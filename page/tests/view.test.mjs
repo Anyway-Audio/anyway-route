@@ -39,7 +39,6 @@ import {
   windowRises,
   nameProblem,
   parseAdaptation,
-  playerStatus,
   formatHeard,
   refusalText,
   portsOf,
@@ -430,40 +429,6 @@ test("every subscription is the engine's, whatever its outputs, a second path co
     ],
   );
   assert.deepEqual(sendsOf(p), [{ id: 1, name: "A inputs", destination: "", inputs: [1, 2], fine: null }]);
-});
-
-test("a subscription's state says playing only while the engine says it receives", () => {
-  const s = (fine, more = {}) => ({ name: "Stage", state: { fine, flags: 0, lastHeard: 0, ...more }, status: null });
-  assert.equal(playerStatus(s(3), true).kind, "playing");
-  for (const fine of [1, 2, 4, 5, 6, 7]) {
-    const st = playerStatus(s(fine), true);
-    assert.equal(st.kind, "nosound", `fine ${fine}`);
-    assert.equal(st.words, "No sound arriving");
-    assert.ok(st.reason.length > 0);
-  }
-  assert.match(playerStatus(s(1), true).reason, /not seen on the network/);
-  assert.match(playerStatus(s(1, { lastHeard: 1797625169000 }), true).reason, /last heard/);
-  assert.match(playerStatus(s(6), true).reason, /no sound device/);
-  assert.equal(playerStatus(s(0), true).kind, "silent");
-  assert.equal(playerStatus(null, true).kind, "silent");
-});
-
-test("a subscription the page cannot reach is unknown, never playing", () => {
-  const s = { name: "Stage", state: { fine: 3, flags: 0, lastHeard: 0 }, status: null };
-  const st = playerStatus(s, false);
-  assert.equal(st.kind, "unknown");
-  assert.equal(st.words, "State unknown");
-});
-
-test("without the extension, the standard state decides, and only Running plays", () => {
-  const s = (State, ErrorCode = 0) => ({ name: "Stage", state: null, status: { State, ErrorCode } });
-  assert.equal(playerStatus(s(4), true).kind, "playing");
-  assert.equal(playerStatus(s(3), true).kind, "nosound");
-  assert.equal(playerStatus(s(2), true).kind, "nosound");
-  assert.equal(playerStatus(s(1), true).kind, "silent");
-  assert.match(playerStatus(s(5, 1), true).reason, /two sources/);
-  assert.match(playerStatus(s(5, 2), true).reason, /format/);
-  assert.equal(playerStatus({ name: "x", state: null, status: null }, true).kind, "unknown");
 });
 
 // --- the view
@@ -1079,43 +1044,6 @@ test("a route whose stream has dropouts says so with the count, and is not drawn
   assert.equal([...[...calm.routes.values()][0].values()][0].kind, "playing");
 });
 
-test("the count beside it is the last minute's, each counter in words", () => {
-  const last = { resyncs: 1, lost: 0, gaps: 0, ms: 2000, dropping: true };
-  const minute = { resyncs: 4, lost: 8, gaps: 1, ms: 60000 };
-  const st = playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, minute } }, true);
-  assert.equal(st.kind, "dropouts");
-  assert.equal(st.words, "Playing with dropouts · 13 in the last minute");
-  assert.equal(st.reason, "Desk: 4 resyncs, 8 packets lost, 1 gap played");
-  const one = playerStatus(
-    { name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, minute: { resyncs: 1, lost: 1, gaps: 0, ms: 60000 } } },
-    true,
-  );
-  assert.equal(one.reason, "Desk: 1 resync, 1 packet lost");
-  // Counts that rose earlier in the minute but not in the last read: still with dropouts, so
-  // that a resync every few seconds does not make it flicker.
-  const held = playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute } }, true);
-  assert.equal(held.kind, "dropouts");
-  assert.equal(held.words, "Playing with dropouts · 13 in the last minute");
-  // A minute that no longer meets the rule (a few lost packets only): playing again.
-  const few = { resyncs: 0, lost: DROPOUT_RULE.lostOrLate - 1, gaps: 0, ms: 60000 };
-  const calm = playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute: few } }, true);
-  assert.equal(calm.kind, "playing");
-  // Gaps, and lost or late packets, are judged per read (ten in 2 s), not over the minute: fifty
-  // scattered over a minute are seldom heard.
-  const scattered = { resyncs: 0, lost: 50, gaps: 50, ms: 60000 };
-  assert.equal(
-    playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute: scattered } }, true).kind,
-    "playing",
-  );
-  const clean = { resyncs: 0, lost: 0, gaps: 0, ms: 60000 };
-  assert.equal(
-    playerStatus({ name: "Desk", state: { fine: 3 }, status: null, rise: { ...last, dropping: false, minute: clean } }, true).kind,
-    "playing",
-  );
-  // Only a receiving subscription is judged by its counts.
-  assert.equal(playerStatus({ name: "x", state: { fine: 1, lastHeard: 0 }, status: null, rise: last }, true).kind, "nosound");
-});
-
 test("a name holding markup is kept as text, and the page writes no markup from data", async () => {
   const name = '<img src=x onerror="alert(1)"><b>Desk</b>';
   const p = engine("ws://a/", name, {
@@ -1527,8 +1455,6 @@ test("a stream last heard is said in this computer's time, on the matrix and in 
       assert.equal(r.reason, `the stream is not seen on the network; last heard ${local}`);
       assert.deepEqual(Object.keys(r).sort(), ["kind", "reason", "words"]);
     }
-    const st = playerStatus({ name: "Stagebox A", state: { fine: 1, flags: 0, lastHeard: at }, status: null, rise: null }, true);
-    assert.equal(st.reason, `the stream is not seen on the network; last heard ${local}`);
   } finally {
     if (was === undefined) delete process.env.TZ;
     else process.env.TZ = was;

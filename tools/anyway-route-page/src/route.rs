@@ -400,152 +400,6 @@ pub(crate) fn take_read_json(reads: &str, read: &str) -> String {
     Value::Array(v.iter().map(read_value).collect()).to_string()
 }
 
-/// What the page's `playerStatus(sub, reachable)` is given: a subscription's name, its state,
-/// its status and its rise as the page keeps them.
-#[derive(Default)]
-struct StatusIn {
-    name: String,
-    /// No subscription: nothing connected.
-    none: bool,
-    reachable: bool,
-    state: Option<StateIn>,
-    status: Option<EndpointStatusIn>,
-    rise: Option<RiseIn>,
-}
-
-#[derive(Default)]
-struct StateIn {
-    fine: u8,
-    flags: u16,
-    last_heard: f64,
-}
-
-#[derive(Default)]
-struct EndpointStatusIn {
-    state: u8,
-    error_code: u16,
-}
-
-#[derive(Default)]
-struct CountsIn {
-    resyncs: u64,
-    lost: u64,
-    gaps: u64,
-    ms: u64,
-}
-
-impl CountsIn {
-    fn model(&self) -> status::Counts {
-        status::Counts {
-            resyncs: self.resyncs,
-            lost: self.lost,
-            late: 0,
-            gaps: self.gaps,
-            ms: self.ms,
-        }
-    }
-}
-
-/// The last counts, flattened into the rise's own object.
-#[derive(Default)]
-struct RiseIn {
-    last: CountsIn,
-    dropping: bool,
-    minute: Option<CountsIn>,
-}
-
-// Read strictly, as serde's derive (`#[serde(default)]`) read them: a member of the wrong
-// shape is an error.
-peer::members!(strict StatusIn {
-    "name" => name: peer::string,
-    "none" => none: peer::boolean,
-    "reachable" => reachable: peer::boolean,
-    "state" => state: |v| peer::option(v, peer::record::<StateIn>),
-    "status" => status: |v| peer::option(v, peer::record::<EndpointStatusIn>),
-    "rise" => rise: |v| peer::option(v, rise_in),
-});
-peer::members!(strict StateIn {
-    "fine" => fine: peer::u8_,
-    "flags" => flags: peer::u16_,
-    "lastHeard" => last_heard: peer::f64_,
-});
-peer::members!(strict EndpointStatusIn {
-    "State" => state: peer::u8_,
-    "ErrorCode" => error_code: peer::u16_,
-});
-peer::members!(strict CountsIn {
-    "resyncs" => resyncs: peer::u64_,
-    "lost" => lost: peer::u64_,
-    "gaps" => gaps: peer::u64_,
-    "ms" => ms: peer::u64_,
-});
-
-/// A rise: an object only (serde's `flatten` reads no array); its own members first, then the
-/// last counts from the others.
-fn rise_in(v: &Value) -> Result<RiseIn, serde_json::Error> {
-    let Value::Object(o) = v else {
-        return Err(peer::wrong(v, "struct RiseIn"));
-    };
-    let mut r = RiseIn::default();
-    for (k, x) in o {
-        match k.as_str() {
-            "dropping" => r.dropping = peer::boolean(x)?,
-            "minute" => r.minute = peer::option(x, peer::record::<CountsIn>)?,
-            _ => {}
-        }
-    }
-    for (k, x) in o {
-        if k != "dropping" && k != "minute" {
-            peer::Members::set(&mut r.last, k, x)?;
-        }
-    }
-    Ok(r)
-}
-
-pub(crate) fn status_of_json(json: &str) -> String {
-    let s: StatusIn = match peer::read_with(json, peer::record::<StatusIn>) {
-        Ok(s) => s,
-        Err(e) => return error(e),
-    };
-    if s.none {
-        let d = Device {
-            reachable: s.reachable,
-            ..Device::default()
-        };
-        return json!(status::player_status(&d, None)).to_string();
-    }
-    let state = s.state.map(|x| anyway_control_face::wire::StateEntry {
-        fine: x.fine,
-        flags: x.flags,
-        name: s.name.clone(),
-        last_heard_unix_ms: x.last_heard.max(0.0) as u64,
-        ..Default::default()
-    });
-    // A standard state outside the ones known is Unknown: "its state is not known".
-    let endpoint = s.status.map(
-        |x| anyway_control_device::model::OcaMediaStreamEndpointStatus {
-            state: x
-                .state
-                .try_into()
-                .unwrap_or(anyway_control_device::model::OcaMediaStreamEndpointState::Unknown),
-            error_code: x.error_code,
-        },
-    );
-    let rise = s.rise.map(|r| status::Rise {
-        last: r.last.model(),
-        minute: r.minute.as_ref().map(CountsIn::model),
-        dropping: r.dropping,
-    });
-    json!(status::status_of(
-        &s.name,
-        s.reachable,
-        state.as_ref(),
-        endpoint.as_ref(),
-        rise.as_ref()
-    ))
-    .to_string()
-}
-
 #[wasm_bindgen(js_name = counterRises)]
 pub fn counter_rises(before: &str, after: &str, ms: f64) -> String {
     counter_rises_json(before, after, ms)
@@ -561,12 +415,6 @@ pub fn take_read(reads: &str, read: &str) -> String {
     take_read_json(reads, read)
 }
 
-/// The page's `playerStatus(sub, reachable)`: `{name, reachable, state, status, rise}`.
-#[wasm_bindgen(js_name = statusOf)]
-pub fn status_of(json: &str) -> String {
-    status_of_json(json)
-}
-
 /// The rule "with dropouts" is judged by: `{resyncs, gaps, lostOrLate, windowMs, pollMs}`.
 #[wasm_bindgen(js_name = dropoutRule)]
 pub fn dropout_rule() -> String {
@@ -578,11 +426,6 @@ pub fn dropout_rule() -> String {
         "pollMs": status::CLOCK_POLL_MS,
     })
     .to_string()
-}
-
-#[wasm_bindgen(js_name = sendText)]
-pub fn send_text(fine: u8) -> String {
-    status::send_text(fine)
 }
 
 // ---------------------------------------------------------------------
@@ -648,33 +491,9 @@ fn location_value(l: &location::Location) -> Value {
     json!({ "levels": l.0, "text": l.text(), "shown": l.shown(), "key": l.key() })
 }
 
-fn in_use(json: &str) -> Result<Vec<location::Location>, String> {
-    let v = peer::read_with(json, |v| peer::seq(v, peer::string))?;
-    Ok(v.iter().map(|t| location::Location::parse(t)).collect())
-}
-
 #[wasm_bindgen(js_name = locationParse)]
 pub fn location_parse(text: &str) -> String {
     location_value(&location::Location::parse(text)).to_string()
-}
-
-#[wasm_bindgen(js_name = locationSuggestions)]
-pub fn location_suggestions(in_use_json: &str, typed: &str) -> String {
-    match in_use(in_use_json) {
-        Ok(u) => json!(location::suggestions(&u, typed)).to_string(),
-        Err(e) => error(e),
-    }
-}
-
-#[wasm_bindgen(js_name = locationNearDuplicate)]
-pub fn location_near_duplicate(in_use_json: &str, text: &str) -> String {
-    match in_use(in_use_json) {
-        Ok(u) => match location::near_duplicate(&u, &location::Location::parse(text)) {
-            Some(l) => json!(l.shown()).to_string(),
-            None => "null".to_string(),
-        },
-        Err(e) => error(e),
-    }
 }
 
 pub(crate) fn location_suggest_json(peers: &str, except: &str, typed: &str) -> String {

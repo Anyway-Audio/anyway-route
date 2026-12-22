@@ -87,10 +87,6 @@ pub(crate) fn u64_(v: &Value) -> Result<u64, Error> {
     uint(v, "u64")
 }
 
-pub(crate) fn f64_(v: &Value) -> Result<f64, Error> {
-    v.as_f64().ok_or_else(|| wrong(v, "f64"))
-}
-
 pub(crate) fn boolean(v: &Value) -> Result<bool, Error> {
     v.as_bool().ok_or_else(|| wrong(v, "a boolean"))
 }

@@ -185,25 +185,6 @@ fn the_route_view_draws_the_matrix() {
 }
 
 #[test]
-fn a_status_is_the_cores_from_what_the_page_holds() {
-    let st = |j: &str| parse(&route::status_of_json(j));
-    assert_eq!(st(r#"{"none":true,"reachable":true}"#)["words"], "Silent");
-    assert_eq!(
-        st(r#"{"none":true,"reachable":true}"#)["reason"],
-        "nothing connected"
-    );
-    assert_eq!(st(r#"{"none":true,"reachable":false}"#)["kind"], "unknown");
-    let playing = st(
-        r#"{"name":"S","reachable":true,"state":{"fine":3,"flags":0,"lastHeard":0},"rise":{"resyncs":1,"lost":0,"gaps":0,"ms":2000,"dropping":true}}"#,
-    );
-    assert_eq!(playing["kind"], "dropouts");
-    assert_eq!(
-        st(r#"{"name":"S","reachable":true,"status":{"State":4,"ErrorCode":0}}"#)["kind"],
-        "playing"
-    );
-}
-
-#[test]
 fn a_value_of_the_wrong_shape_is_left_out_never_the_whole_peer() {
     let d = peer::device(
         r#"{"id":"a","engine":true,"reachable":true,"name":7,
@@ -230,15 +211,6 @@ fn a_value_of_the_wrong_shape_is_left_out_never_the_whole_peer() {
 }
 
 #[test]
-fn a_time_last_heard_comes_as_a_number_for_the_page_to_say() {
-    let st = parse(&route::status_of_json(
-        r#"{"name":"S","reachable":true,"state":{"fine":1,"flags":0,"lastHeard":1797620369000}}"#,
-    ));
-    assert_eq!(st["reason"], "the stream is not seen on the network");
-    assert_eq!(st["heardMs"], 1_797_620_369_000u64);
-}
-
-#[test]
 fn devices_found_and_addresses_are_the_cores() {
     let e = r#"[{"id":"ws://192.0.2.10:8080/","engine":true,"reachable":true,
       "devicesFound":[{"name":"AVIO","wsUrl":"","address":"192.0.2.26","aid":"001dc1fffe0a0b0c0000000000000000","caps":65536},
@@ -262,18 +234,7 @@ fn devices_found_and_addresses_are_the_cores() {
 }
 
 #[test]
-fn a_standard_state_the_page_does_not_know_is_no_sound_of_a_state_not_known() {
-    for state in [0, 9] {
-        let st = parse(&route::status_of_json(&format!(
-            r#"{{"name":"S","reachable":true,"status":{{"State":{state},"ErrorCode":0}}}}"#
-        )));
-        assert_eq!(
-            (st["words"].as_str(), st["reason"].as_str()),
-            (Some("No sound arriving"), Some("its state is not known")),
-            "State {state}"
-        );
-    }
-    // Read from a peer's statuses the same.
+fn a_peers_statuses_are_read_whatever_their_state() {
     let d = peer::device(r#"{"id":"a","statuses":[[2,{"State":9,"ErrorCode":0}]]}"#).unwrap();
     assert_eq!(d.statuses.len(), 1);
 }
@@ -390,7 +351,7 @@ fn a_trace_view_from_json() {
 
 /// The peer's and the page's structs are read by hand (peer::Members) as serde's derive read
 /// them, error for error: an object by name, an array by place, a member of the wrong shape left
-/// out (peer) or an error (statusOf), a rise's counts flattened into it.
+/// out (peer).
 #[test]
 fn members_read_as_serdes_derive_read_them() {
     // By place: `[Owner, ID, Role]`; an entry longer than its struct is left out.
@@ -433,44 +394,6 @@ fn members_read_as_serdes_derive_read_them() {
     assert_eq!(
         peer::counters("{}").unwrap_err(),
         "invalid type: map, expected a sequence"
-    );
-    let st = |s: &str| parse(&route::status_of_json(s))["error"].clone();
-    // An object's members in its (sorted) order: the first wrong one is the error.
-    assert_eq!(
-        st(r#"{"state":{"lastHeard":"a","fine":"b"}}"#),
-        "invalid type: string \"b\", expected u8"
-    );
-    assert_eq!(
-        st(r#"{"name":1,"reachable":"x"}"#),
-        "invalid type: integer `1`, expected a string"
-    );
-    // A rise's own members before its counts; a rise is no array.
-    assert_eq!(
-        st(r#"{"rise":{"dropping":1,"lost":"a"}}"#),
-        "invalid type: integer `1`, expected a boolean"
-    );
-    assert_eq!(
-        st(r#"{"rise":{"lost":"a","gaps":"b"}}"#),
-        "invalid type: string \"b\", expected u64"
-    );
-    assert_eq!(
-        st(r#"{"rise":{"lost":-1}}"#),
-        "invalid value: integer `-1`, expected u64"
-    );
-    assert_eq!(
-        st(r#"["S",false,true,null,null,[1]]"#),
-        "invalid type: sequence, expected struct RiseIn"
-    );
-    assert_eq!(
-        st(r#"["S",false,true,null,null,null,7]"#),
-        "invalid length 7, expected fewer elements in array"
-    );
-    // By place, a struct's members in order.
-    assert_eq!(
-        parse(&route::status_of_json(
-            r#"["S",false,true,[1,2,3],[4,5],{"lost":1}]"#
-        ))["kind"],
-        "nosound"
     );
 }
 

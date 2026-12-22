@@ -860,16 +860,6 @@ function heardSaid({ kind, words, reason, heardMs }) {
   return { kind, words, reason: heardMs ? `${reason}; last heard ${formatHeard(heardMs)}` : reason };
 }
 
-/** What a player says, from one of its subscriptions (or none): `{kind, words, reason}`, the core's (view::status). */
-export function playerStatus(sub, reachable) {
-  const out = JSON.parse(
-    core.statusOf(
-      JSON.stringify({ name: sub ? sub.name : "", none: !sub, reachable: Boolean(reachable), state: sub ? sub.state : null, status: sub ? sub.status : null, rise: sub ? sub.rise : null }),
-    ),
-  );
-  return heardSaid(out);
-}
-
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 
 /** The key of a stream: its name and destination. */
