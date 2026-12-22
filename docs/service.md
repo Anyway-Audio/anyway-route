@@ -23,13 +23,15 @@ program does for that, and how to put it under each system's supervisor. The uni
   held. An interface with no address (a cable pulled) is not a change: the engine waits for the
   address to come back, as it always has. Given an address, the engine never changes it.
 - **Watches itself.** A watchdog thread looks once a second at the engine thread's heartbeat
-  (one number the engine pass writes each round, about 20 a second; nothing is allocated and no
-  lock is taken for it) and at the main loop's (the loop that also serves AES70 and the page).
+  (a number the engine pass writes each round, about 20 a second, and two at each of its eleven
+  parts; nothing is allocated and no lock is taken for them) and at the main loop's (the loop
+  that also serves AES70 and the page).
   When either has not gone round for `--watchdog` seconds (30 by default; 0 for none), or the
   engine thread has ended, the program says why, on stderr and in the history when it can, and
-  ends with **status 70**, so that the supervisor starts it again. The heartbeat is written when
-  a pass is done, not when it begins: a pass that faults every time (and recovers) does not beat,
-  and is ended too. Between two engines (an address changed) the time with none counts against
+  ends with **status 70**, so that the supervisor starts it again. For the engine's pass the line
+  names the part of it the thread is in and for how long ("it is at: opening and closing sends,
+  for 30 s"): put it in a bug report. The heartbeat is written when a pass is done, not when it
+  begins: a pass that faults every time (and recovers) does not beat, and is ended too. Between two engines (an address changed) the time with none counts against
   the same limit, so a stop or a start that hangs is caught as well. Before the first engine (the
   program starting, or waiting for its address) nothing is judged: that wait has its own bound.
   With no supervisor (a program started by hand) a watchdog that trips just ends the program;
@@ -218,9 +220,9 @@ refuses each change with the reason, as before.
 
 ## Small devices
 
-What these features cost: the watchdog is one thread that wakes once a second and reads three
-numbers; the engine pass writes one number a round; following an address lists the interfaces
-once every 2 s (one `getifaddrs`) on the main loop; the notify protocol is one datagram per
+What these features cost: the watchdog is one thread that wakes once a second and reads a few
+numbers; the engine pass writes about two dozen numbers a round; following an address lists the
+interfaces once every 2 s (one `getifaddrs`) on the main loop; the notify protocol is one datagram per
 state and one every half `WatchdogSec`. A save writes the patch file (a few KB) once and syncs
 it, gives the old file its second name (no bytes written), and syncs the folder: two syncs per
 save, at a person's pace, and for values the engine learns, at most once a second per

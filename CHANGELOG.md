@@ -47,6 +47,26 @@ listed at its end.
 - The routing page's phone picker list (each engine's receive channels as a list of
   pickers): a phone draws the matrix.
 
+### Fixed
+
+- **`--card null`: the engine is no longer held up, and ended by its watchdog, by its own
+  card.** The null card (no sound hardware: what `scripts/install.sh` picks where there is no
+  PipeWire, a Raspberry Pi OS Lite among them) played its outputs under a lock the engine's pass
+  also takes. When the card could not play as fast as real time, the pass got the lock seldom or
+  never: after 30 s the watchdog ended the engine ("the engine's pass has not gone round for
+  30 s", status 70), and its sends and receives with it. The pass now reaches the card without
+  waiting for it, as with the PipeWire and Mac cards. Seen whole in debug builds (three engines
+  on a busy desktop). A release build does the same work with about a twentieth of the
+  processor, so there it takes many streams or a small or busy machine: held to 12 % of a
+  desktop core with 8 streams of 8 channels, one wait of the pass was 20 s before and under 1 ms
+  now. In every release since 0.1.0-alpha.3.
+- **`--card null`: the card keeps to the time after a stall and past 107 hours.** What it was
+  more than 100 ms late for was skipped, but its clock was not moved on, so its receives stayed
+  that much late; and its clock, counted in 64 bits, jumped back after 107 hours of playing.
+- **The watchdog's line names the part of the pass that hangs**, and for how long it has: "the
+  engine's pass has not gone round for 30 s (it is at: checking the output device, for 30 s)". A
+  short time there means a pass slow in many places, not stuck in one.
+
 ## 0.1.0-beta.3 (2026-12-22)
 
 The routing page now runs the phone's routing model (anyway-route-core's shared UX models),
