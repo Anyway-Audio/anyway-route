@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::view::fixtures::*;
-use crate::view::lock::{Target, ValueOf};
+use crate::view::lock::{tap, Mode, Open, Tap, Target, ValueOf};
+use crate::view::matrix::{matrix, MatrixOptions};
 use crate::view::status::StatusKind;
 
 fn words(s: &[Said]) -> String {
@@ -104,6 +105,17 @@ fn from_a_send_each_receive_is_a_numbered_section() {
     assert_eq!(v.sections[1].heading, "1 · FOH Booth / Laptop");
     assert_eq!(v.sections[2].heading, "2 · House / Amp rack");
     assert_eq!(v.sections[3].heading, "3 · House / Lobby speaker");
+    let laptop = &v.sections[1].steps;
+    assert_eq!(words(&laptop[0].what), "Laptop · Console mix 1-2");
+    assert_eq!(
+        words(&laptop[0].lines[0].parts),
+        "playing · 0 lost · 0 late"
+    );
+    assert_eq!(laptop[0].lines[0].mark, Some(StatusKind::Playing));
+    assert!(!laptop[0].lines[0].problem);
+    assert_eq!(words(&laptop[0].lines[1].parts), "clock Follower");
+    assert_eq!(words(&laptop[1].lines[0].parts), "level —");
+    assert_eq!(laptop[1].kind, "App");
     // The trace is from this send: its name is not a link.
     assert_eq!(v.sections[0].steps[1].what[0].opens, None);
 }
@@ -216,4 +228,160 @@ fn a_listen_step_is_a_phone_destination() {
     );
     assert!(s.dest);
     assert_eq!(words(&s.lines[0].parts), "playing · packet-timed");
+}
+
+fn view_of(ds: &[Device], from: TraceFrom) -> TraceView {
+    let m = matrix(
+        ds,
+        &MatrixOptions {
+            by_location: true,
+            split_kind: true,
+        },
+    );
+    trace_view(&m, ds, &from, &TraceViewOptions::default())
+}
+
+fn amp_out1() -> TraceFrom {
+    TraceFrom::Receive {
+        device: "amp".into(),
+        output: 1,
+    }
+}
+
+#[test]
+fn several_other_receives_are_listed_in_one_line() {
+    let (_, mut ds) = mockup_system();
+    let amp = ds.iter_mut().find(|d| d.id == "amp").unwrap();
+    *amp = playing_on(
+        amp.clone(),
+        4,
+        "Stage 1-8",
+        vec![crate::view::to_output(1, 4)],
+        3,
+    );
+    let v = view_of(&ds, amp_out1());
+    let rx = &v.sections[1].steps[0];
+    assert_eq!(
+        words(&rx.lines[3].parts),
+        "its other receives, Laptop play: Playing, Stage 1-8: Playing"
+    );
+}
+
+#[test]
+fn the_alert_tool_is_there_only_when_there_is_an_alert() {
+    let (_, mut ds) = mockup_system();
+    ds.iter_mut()
+        .find(|d| d.id == "amp")
+        .unwrap()
+        .alerts
+        .clear();
+    let v = view_of(&ds, amp_out1());
+    assert_eq!(words(&v.tools), "Open Amp rack");
+    let since = v.sections[1].steps[0].lines[1].parts.last().unwrap();
+    assert_eq!(since.opens, None);
+    let (m, ds) = mockup_system();
+    let v = trace_view(
+        &m,
+        &ds,
+        &TraceFrom::Receive {
+            device: "lobby".into(),
+            output: 1,
+        },
+        &TraceViewOptions::default(),
+    );
+    assert_eq!(words(&v.tools), "Open Lobby speaker");
+}
+
+#[test]
+fn the_alert_a_trace_links_opens_the_alert_itself_even_when_locked() {
+    let (m, ds) = mockup_system();
+    let v = trace_view(&m, &ds, &amp_out1(), &TraceViewOptions::default());
+    let target = v.tools[1].opens.clone().expect("alert target");
+    assert_eq!(
+        target,
+        Target::Value {
+            of: ValueOf::Alert {
+                device: "amp".into(),
+                id: "amp#5".into(),
+                subscription: None,
+                send: None
+            }
+        }
+    );
+    for mode in [Mode::Locked, Mode::Unlocked] {
+        assert!(matches!(
+            tap(&m, &ds, mode, &target),
+            Tap::Open { open: Open::Alert { ref device, ref id } } if device == "amp" && id == "amp#5"
+        ));
+    }
+}
+
+#[test]
+fn two_streams_of_one_name_are_told_apart_by_their_row() {
+    let (m, ds) = two_streams_named_stagebox_a();
+    let v = trace_view(
+        &m,
+        &ds,
+        &TraceFrom::Receive {
+            device: "c".into(),
+            output: 1,
+        },
+        &TraceViewOptions::default(),
+    );
+    let Some(Target::Value {
+        of: ValueOf::Send { destination, .. },
+    }) = v.sections[0]
+        .steps
+        .iter()
+        .find(|s| s.kind == "Send")
+        .and_then(|s| s.what[0].opens.clone())
+    else {
+        panic!("the send is linked");
+    };
+    let down = |dest: &str| {
+        trace_view(
+            &m,
+            &ds,
+            &TraceFrom::Send {
+                name: "Stagebox A".into(),
+                destination: dest.into(),
+                channel: 1,
+            },
+            &TraceViewOptions::default(),
+        )
+    };
+    assert_eq!(down(&destination).note, "");
+    let other = ["239.0.0.1:5004", "239.0.0.2:5004"]
+        .into_iter()
+        .find(|d| *d != destination)
+        .unwrap();
+    assert_eq!(down(other).note, "not received anywhere");
+}
+
+#[test]
+fn from_an_input_each_send_channel_it_feeds_is_a_numbered_section() {
+    let (m, ds) = mockup_system();
+    let v = trace_view(
+        &m,
+        &ds,
+        &TraceFrom::Input {
+            device: "c".into(),
+            input: 1,
+        },
+        &TraceViewOptions::default(),
+    );
+    assert_eq!(v.what, "Console in 1 · Main L");
+    assert_eq!(
+        v.sub,
+        "FOH Booth / Rack B / Console, downstream: 3 receives"
+    );
+    let heads: Vec<&str> = v.sections.iter().map(|s| s.heading.as_str()).collect();
+    assert_eq!(
+        heads,
+        [
+            "1 · Console mix 1",
+            "2 · Console mix 1",
+            "3 · Console mix 1"
+        ]
+    );
 }

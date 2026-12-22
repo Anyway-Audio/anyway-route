@@ -17,7 +17,9 @@ use super::matrix::{col_key, row_key, ChannelKind, Matrix};
 use super::status::{sub_status, Status, StatusKind};
 use super::trace::{rows_of, trace, Mark, Step, StepKind, TraceFrom};
 use super::tree::channel_ranges;
-use super::{display_name, location::Location, subscriptions_of, Device, OcaIODirection, Sub};
+use super::{
+    alert_key, display_name, location::Location, subscriptions_of, Device, OcaIODirection, Sub,
+};
 
 /// A piece of a line: its words and what a tap on it opens. With `at_ms` the screen draws that
 /// time (ms since 1970) in its own clock format in place of `words`.
@@ -167,15 +169,16 @@ fn sub_of(d: &Device, row: &Row, output: u16) -> Option<Sub> {
     })
 }
 
-/// A raised alert of `d` about subscription `sub`: what opens it, and when it was raised.
+/// A raised alert of `d` about subscription `sub`: what opens it (the alert itself, not a
+/// trace), and when it was raised.
 fn alert_about(d: &Device, sub: u32) -> Option<(Target, u64)> {
     let a = d.alerts.iter().find(|a| a.endpoint == sub)?;
     let ms = a.since.seconds * 1000 + u64::from(a.since.nanoseconds) / 1_000_000;
     Some((
         value(ValueOf::Alert {
             device: d.id.clone(),
-            id: format!("{}#{}#{}", d.id, a.seq, ms),
-            subscription: Some(sub),
+            id: alert_key(d, a),
+            subscription: None,
             send: None,
         }),
         ms,
@@ -202,10 +205,7 @@ struct View<'a> {
 impl View<'_> {
     /// The row a send step is of.
     fn row_of(&self, send: &Step) -> Option<Row> {
-        if let Some(r) = self.rows.iter().find(|r| {
-            r.device == send.device
-                && format!("{} {}", display_name(&r.name), r.channel) == send.label
-        }) {
+        if let Some(r) = self.rows.iter().find(|r| r.key == send.row) {
             return Some(Row {
                 key: r.key.clone(),
                 name: r.name.clone(),
@@ -312,19 +312,21 @@ impl View<'_> {
             device: s.device.clone(),
             output: s.index,
         });
-        let clock = line(
-            vec![
-                plain("clock "),
-                link(
-                    s.clock.clone(),
-                    value(ValueOf::Clock {
-                        device: s.device.clone(),
-                    }),
-                ),
-            ],
-            None,
-            false,
-        );
+        let clock = (!s.clock.is_empty()).then(|| {
+            line(
+                vec![
+                    plain("clock "),
+                    link(
+                        s.clock.clone(),
+                        value(ValueOf::Clock {
+                            device: s.device.clone(),
+                        }),
+                    ),
+                ],
+                None,
+                false,
+            )
+        });
         let mut lines = Vec::new();
         if kind == StatusKind::Playing {
             lines.push(line(
@@ -336,7 +338,7 @@ impl View<'_> {
                 Some(kind),
                 false,
             ));
-            lines.push(clock);
+            lines.extend(clock);
         } else {
             lines.push(line(
                 vec![link(words, this)],
@@ -361,7 +363,7 @@ impl View<'_> {
                 });
                 lines.push(line(parts, None, false));
             }
-            lines.push(clock);
+            lines.extend(clock);
             if let Some(d) = d {
                 let others: Vec<Sub> = subscriptions_of(d)
                     .into_iter()

@@ -86,6 +86,9 @@ pub struct Step {
     pub label: String,
     /// An input step's input and an output step's (or a receive's) output, 1-based; else 0.
     pub index: u16,
+    /// The matrix key of the send channel's row a send, receive or input step is of ("" for an
+    /// output step).
+    pub row: String,
     /// The kind of the device's channels (an engine's, when read).
     pub channel_kind: Option<ChannelKind>,
     pub words: String,
@@ -243,6 +246,7 @@ pub(super) fn input_step(devices: &[Device], row: &RowAt) -> Option<Step> {
         device_name: row.device_name.clone(),
         label,
         index,
+        row: row.key.clone(),
         channel_kind: channel_kind(d),
         words: words.to_string(),
         mark,
@@ -257,6 +261,7 @@ pub(super) fn send_step(devices: &[Device], row: &RowAt) -> Step {
         device: row.device.clone(),
         device_name: row.device_name.clone(),
         label: format!("{} {}", super::display_name(&row.name), row.channel),
+        row: row.key.clone(),
         ..Step::default()
     };
     let (words, reason, mark) = match send_of(devices, row) {
@@ -306,6 +311,7 @@ pub(super) fn receive_step(
             .unwrap_or_else(|| device.to_string()),
         label: format!("receive {output}"),
         index: output,
+        row: row.key.clone(),
         channel_kind: d.and_then(channel_kind),
         ..Step::default()
     };

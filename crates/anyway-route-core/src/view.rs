@@ -1251,6 +1251,12 @@ fn clock_role_word(c: &DeviceClockEntry) -> &'static str {
     }
 }
 
+/// An alert's key: its device and its number, as the page's alert list keys it. A tap on it
+/// opens the alert.
+pub fn alert_key(d: &Device, a: &AlertEntry) -> String {
+    format!("{}#{}", d.id, a.seq)
+}
+
 /// The clock as it runs, in one word (the page's `clockSummary` state).
 fn clock_state_word(c: &DeviceClockEntry) -> &'static str {
     match c.clock.role {
