@@ -123,3 +123,105 @@ pub(crate) fn seen(name: &str, destination: &str, channels: u16, host: &str) -> 
         ..StreamSeenEntry::default()
     }
 }
+
+/// A send's state: fine `fine`, named `name`, sent to `destination`.
+pub(crate) fn send_state(id: u32, fine: u8, name: &str, destination: &str) -> SendStateEntry {
+    SendStateEntry {
+        endpoint: id,
+        fine,
+        name: name.into(),
+        destination: destination.into(),
+        ..SendStateEntry::default()
+    }
+}
+
+/// An engine whose info is read, with or without bit SETTABLE_PORTS (a virtual card's
+/// settable ports, or a sound device's).
+pub(crate) fn card(mut d: Device, settable: bool) -> Device {
+    d.info = Some(DeviceInfoEntry {
+        caps: if settable {
+            1 << caps::SETTABLE_PORTS
+        } else {
+            0
+        },
+        ..DeviceInfoEntry::default()
+    });
+    d
+}
+
+/// `d` sees stream `name` (2 channels, at 239.69.0.50:5004) from `host`.
+pub(crate) fn seeing(mut d: Device, name: &str, host: &str) -> Device {
+    d.streams_seen.push(seen(name, "239.69.0.50:5004", 2, host));
+    d
+}
+
+/// An AES70 device that is no engine, at `id` (`host:port`), named `name`.
+pub(crate) fn aes70(id: &str, name: &str) -> Device {
+    Device {
+        id: id.to_string(),
+        reachable: true,
+        engine: Some(false),
+        name: name.to_string(),
+        ..Device::default()
+    }
+}
+
+/// `d` at location `role`.
+pub(crate) fn located(mut d: Device, role: &str) -> Device {
+    d.role = Some(role.into());
+    d
+}
+
+/// `d` plays stream `name` with subscription `id` on `map`, in fine state `fine`.
+pub(crate) fn playing_on(
+    mut d: Device,
+    id: u32,
+    name: &str,
+    map: Vec<(u16, OcaPortID)>,
+    fine: u8,
+) -> Device {
+    d.endpoints
+        .get_or_insert_with(Vec::new)
+        .push(sub(id, name, map));
+    d.states.push(state(id, fine, name));
+    d
+}
+
+/// view.test.mjs's `network()`: Studio Mac (served), Desk PC, Kitchen (one output, HDMI), and
+/// Amp, an AES70 device that is no engine and is out of reach.
+pub(crate) fn network() -> [Device; 4] {
+    let mut a = with(
+        engine("ws://192.0.2.10:8080/", "Studio Mac"),
+        vec![send(1, "Studio Mac", &[1, 2]), sub(2, "Desk PC", stereo())],
+    );
+    a.states = vec![StateEntry {
+        flags: 16,
+        ..state(2, 3, "Desk PC")
+    }];
+    a.send_states = vec![send_state(1, 1, "Studio Mac", "239.69.0.10:5004")];
+    a.streams_seen = vec![
+        seen("Desk PC", "239.69.0.11:5004", 2, "192.0.2.11"),
+        StreamSeenEntry {
+            own: true,
+            ..seen("Studio Mac", "239.69.0.10:5004", 2, "192.0.2.10")
+        },
+        seen("Mono mic", "239.69.0.20:5004", 1, "192.0.2.20"),
+    ];
+    let mut b = with(
+        engine("ws://192.0.2.11:8080/", "Desk PC"),
+        vec![
+            send(1, "Desk PC", &[1, 2]),
+            sub(3, "Studio Mac", vec![to_output(2, 1)]),
+            sub(4, "Gone away", vec![to_output(1, 2)]),
+        ],
+    );
+    b.states = vec![state(3, 3, "Studio Mac"), state(4, 1, "Gone away")];
+    b.send_states = vec![send_state(1, 1, "Desk PC", "239.69.0.11:5004")];
+    let c = with_ports(
+        engine("ws://192.0.2.12:8080/", "Kitchen"),
+        vec![out_named(1, "HDMI")],
+    );
+    let mut amp = aes70("ws://192.0.2.30:80/", "Amp");
+    amp.reachable = false;
+    [a, b, c, amp]
+}

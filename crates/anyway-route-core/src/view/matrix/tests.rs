@@ -1,0 +1,543 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The page's buildView cases (`page/tests/view.test.mjs`, "the view"), with the core's names
+//! and order (the engine serving the page is not put first: TODO 11's D3), then the grouping
+//! by location and by channel kind.
+
+use super::*;
+use crate::view::fixtures::*;
+use crate::view::status::StatusKind;
+use crate::view::to_output;
+use anyway_control_face::wire::StreamSeenEntry;
+
+fn devices_of(m: &Matrix) -> Vec<&SendDevice> {
+    m.sends.iter().flat_map(|l| &l.devices).collect()
+}
+
+fn receives_of(m: &Matrix) -> Vec<&ReceiveDevice> {
+    m.receives.iter().flat_map(|l| &l.devices).collect()
+}
+
+/// view.test.mjs's `routeList`: every route as (from, to, kind) in words, by `to` then `from`.
+fn route_list(m: &Matrix) -> Vec<(String, String, StatusKind)> {
+    let mut row = BTreeMap::new();
+    for d in devices_of(m) {
+        for g in &d.groups {
+            for c in &g.channels {
+                row.insert(c.key.clone(), format!("{} {}", g.name, c.n));
+            }
+        }
+    }
+    let mut col = BTreeMap::new();
+    for d in receives_of(m) {
+        for b in &d.blocks {
+            for c in &b.channels {
+                col.insert(c.key.clone(), format!("{} {}", d.name, c.label));
+            }
+        }
+    }
+    let mut out: Vec<_> = m
+        .routes
+        .iter()
+        .flat_map(|(r, cs)| {
+            let row = &row;
+            let col = &col;
+            cs.iter().map(move |(c, s)| {
+                (
+                    row.get(r).cloned().unwrap_or_else(|| r.clone()),
+                    col.get(c).cloned().unwrap_or_else(|| c.clone()),
+                    s.kind,
+                )
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
+fn flat(ds: &[Device]) -> Matrix {
+    matrix(ds, &MatrixOptions::default())
+}
+
+/// "the Send rows: each engine's streams under it (its inputs are no rows), then other
+/// devices' streams, then those not seen"
+#[test]
+fn the_send_rows_are_engines_then_other_devices_then_those_not_seen() {
+    let [a, b, c, amp] = network();
+    let m = flat(&[c, b, amp, a]);
+    let rows: Vec<(String, Vec<String>)> = devices_of(&m)
+        .iter()
+        .map(|d| {
+            let groups = d.groups.iter().map(|g| {
+                let chs: Vec<_> = g.channels.iter().map(|c| c.label.clone()).collect();
+                format!("{}:{}", g.name, chs.join(","))
+            });
+            (d.name.clone(), groups.collect())
+        })
+        .collect();
+    let want = |n: &str, g: &[&str]| {
+        (
+            n.to_string(),
+            g.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        rows,
+        [
+            // D3: by name, the served engine among them.
+            want("Desk PC", &["Desk PC:1,2"]),
+            want("Kitchen", &[]),
+            want("Studio Mac", &["Studio Mac:1,2"]),
+            want("192.0.2.20", &["Mono mic:1"]),
+            want("Amp", &[]),
+            want("Not seen", &["Gone away:1"]),
+        ]
+    );
+    let notes: Vec<_> = devices_of(&m).iter().map(|d| d.note.as_str()).collect();
+    assert_eq!(notes, ["", "no sends", "", "", "no streams", ""]);
+    let kinds: Vec<_> = devices_of(&m).iter().map(|d| d.kind).collect();
+    use RowKind::*;
+    assert_eq!(kinds, [Engine, Engine, Engine, Host, Host, None]);
+    let studio = &devices_of(&m)[2].groups[0];
+    assert_eq!(studio.detail, "2 ch L24 48 kHz");
+    assert!(studio.title.contains("sending"), "{}", studio.title);
+    assert_eq!(studio.sending, Some(true));
+    let gone = &devices_of(&m)[5].groups[0];
+    assert!(gone.missing);
+    assert!(gone.title.contains("not seen on the network"));
+    assert_eq!(gone.sending, Option::None);
+    assert_eq!(m.sends.len(), 1);
+    assert_eq!(
+        (m.sends[0].key.as_str(), m.sends[0].name.as_str()),
+        ("l:", "")
+    );
+}
+
+/// "the Receive columns: each engine's outputs only"
+#[test]
+fn the_receive_columns_are_each_engine_s_outputs() {
+    let [a, b, c, amp] = network();
+    let m = flat(&[c, b, amp, a]);
+    let cols: Vec<_> = receives_of(&m)
+        .iter()
+        .map(|d| {
+            let b: Vec<_> = d
+                .blocks
+                .iter()
+                .map(|blk| {
+                    let chs: Vec<_> = blk.channels.iter().map(|c| c.label.clone()).collect();
+                    format!("{}:{}", blk.name, chs.join(","))
+                })
+                .collect();
+            (d.name.clone(), b)
+        })
+        .collect();
+    assert_eq!(
+        cols,
+        [
+            (
+                "Desk PC".to_string(),
+                vec!["Out:Speakers L,Speakers R".to_string()]
+            ),
+            ("Kitchen".to_string(), vec!["Out:HDMI".to_string()]),
+            (
+                "Studio Mac".to_string(),
+                vec!["Out:Speakers L,Speakers R".to_string()]
+            ),
+        ]
+    );
+    let first = &receives_of(&m)[0].blocks[0];
+    assert_eq!(first.key, "ws://192.0.2.11:8080/\u{1}outputs");
+    assert_eq!(first.kind, BlockKind::Outputs);
+    assert_eq!(
+        first.channels[0].target,
+        ColTarget::Output {
+            device: "ws://192.0.2.11:8080/".into(),
+            index: 1
+        }
+    );
+    assert_eq!(first.channels[0].key, col_key("ws://192.0.2.11:8080/", 1));
+}
+
+/// "a route for each channel each output plays, of its subscription's state"
+#[test]
+fn a_route_for_each_channel_each_output_plays() {
+    let [a, b, c, _] = network();
+    let m = flat(&[a, b, c]);
+    let s = |x: &str| x.to_string();
+    use StatusKind::*;
+    assert_eq!(
+        route_list(&m),
+        [
+            (s("Studio Mac 2"), s("Desk PC Speakers L"), Playing),
+            (s("Gone away 1"), s("Desk PC Speakers R"), NoSound),
+            (s("Desk PC 1"), s("Studio Mac Speakers L"), Playing),
+            (s("Desk PC 2"), s("Studio Mac Speakers R"), Playing),
+        ]
+    );
+    let row = row_key("Studio Mac", "239.69.0.10:5004", 2);
+    let st = m
+        .route(&row, &col_key("ws://192.0.2.11:8080/", 1))
+        .expect("routed");
+    assert_eq!(
+        (st.words.as_str(), st.reason.as_str()),
+        ("Playing", "Studio Mac")
+    );
+}
+
+fn fedora_seen() -> Vec<StreamSeenEntry> {
+    vec![
+        seen("fedora", "239.69.0.10:5004", 2, "192.0.2.10"),
+        seen("fedora", "239.69.0.11:5004", 2, "192.0.2.11"),
+    ]
+}
+
+/// "of two streams of one name, the route goes to the one the subscription's description names"
+#[test]
+fn of_two_streams_of_one_name_the_route_goes_to_the_one_described() {
+    let stored = b"anyway-route-stream 1\nname: fedora\n\nv=0\r\nc=IN IP4 239.69.0.11/32\r\nm=audio 5004 RTP/AVP 97\r\n";
+    let mut e = sub(2, "fedora", stereo());
+    e.adaptation_data = stored.to_vec();
+    let mut a = with_ports(with(engine("ws://a/", "A"), vec![e]), vec![out(1), out(2)]);
+    a.states = vec![state(2, 3, "fedora")];
+    a.streams_seen = fedora_seen();
+    let rows_on = |m: &Matrix| -> Vec<String> {
+        m.routes
+            .keys()
+            .map(|k| k.split('\u{1}').nth(1).unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        rows_on(&flat(std::slice::from_ref(&a))),
+        ["fedora\u{0}239.69.0.11:5004"; 2]
+    );
+    let mut b = a.clone();
+    b.endpoints = Some(vec![sub(2, "fedora", stereo())]);
+    let mb = flat(std::slice::from_ref(&b));
+    assert_eq!(rows_on(&mb), ["fedora\u{0}239.69.0.10:5004"; 2]);
+    let route = mb.routes.values().next().unwrap().values().next().unwrap();
+    assert!(
+        route.reason.contains("one of 2 streams named fedora"),
+        "{}",
+        route.reason
+    );
+    assert!(route.reason.contains("the page cannot tell which"));
+    let mut c = a.clone();
+    c.states[0].flags = 64;
+    let mc = flat(&[c]);
+    let route = mc.routes.values().next().unwrap().values().next().unwrap();
+    assert!(route.reason.contains("another stream carries its name"));
+}
+
+/// "a stream whose name another carries says so: an engine finds a stream by its name"
+#[test]
+fn a_stream_whose_name_another_carries_says_so() {
+    let mut a = engine("ws://a/", "A");
+    a.streams_seen = fedora_seen();
+    let m = flat(&[a.clone()]);
+    let groups: Vec<_> = devices_of(&m).into_iter().flat_map(|d| &d.groups).collect();
+    assert_eq!(groups.len(), 2);
+    for g in groups {
+        assert!(g.shared);
+        assert!(g.title.contains("another stream has this name"));
+    }
+    a.streams_seen.truncate(1);
+    let one = flat(&[a]);
+    assert!(
+        !devices_of(&one)
+            .into_iter()
+            .flat_map(|d| &d.groups)
+            .next()
+            .unwrap()
+            .shared
+    );
+}
+
+/// "an engine the page has lost keeps its routes, drawn unknown, never playing, and is not ready"
+#[test]
+fn an_engine_lost_keeps_its_routes_drawn_unknown() {
+    let [a, mut b, _, _] = network();
+    b.reachable = false;
+    let key = b.id.clone();
+    let m = flat(&[a, b]);
+    let d = receives_of(&m).into_iter().find(|d| d.key == key).unwrap();
+    assert!(!d.reachable);
+    assert!(!d.ready);
+    let to_b: Vec<_> = route_list(&m)
+        .into_iter()
+        .filter(|(_, to, _)| to.starts_with("Desk PC "))
+        .collect();
+    assert!(!to_b.is_empty());
+    assert!(to_b.iter().all(|(_, _, k)| *k == StatusKind::Unknown));
+}
+
+/// "a turned-off subscription's routes are drawn off, not playing"
+#[test]
+fn a_turned_off_subscription_s_routes_are_off() {
+    let p = playing_on(engine("ws://a/", "A"), 2, "Stage", stereo(), 0);
+    let kinds: Vec<_> = route_list(&flat(&[p])).into_iter().map(|r| r.2).collect();
+    assert_eq!(kinds, [StatusKind::Off, StatusKind::Off]);
+}
+
+/// "a stream played on more channels than it is known to have shows them all"
+#[test]
+fn a_stream_played_on_more_channels_shows_them_all() {
+    let p = with_ports(
+        with(
+            engine("ws://a/", "A"),
+            vec![sub(2, "Far", vec![to_output(3, 1), to_output(1, 3)])],
+        ),
+        vec![out(1), out(2), out(3)],
+    );
+    let m = flat(&[p]);
+    let g = &devices_of(&m)
+        .into_iter()
+        .find(|d| d.name == "Not seen")
+        .unwrap()
+        .groups[0];
+    let labels: Vec<_> = g.channels.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["1", "2", "3"]);
+    let q = with_ports(
+        with(
+            engine("ws://a/", "A"),
+            vec![sub(2, "Far", vec![to_output(1, 1), to_output(1, 2)])],
+        ),
+        vec![out(1), out(2)],
+    );
+    let r: Vec<_> = route_list(&flat(&[q]))
+        .into_iter()
+        .map(|r| (r.0, r.1))
+        .collect();
+    assert_eq!(
+        r,
+        [
+            ("Far 1".to_string(), "A Out 1".to_string()),
+            ("Far 1".to_string(), "A Out 2".to_string())
+        ]
+    );
+}
+
+/// "an engine not read yet is not ready, and has no columns yet"
+#[test]
+fn an_engine_not_read_yet_has_no_columns() {
+    let mut p = engine("ws://a/", "A");
+    p.endpoints = Option::None;
+    p.ports = Option::None;
+    let m = flat(&[p]);
+    let r = receives_of(&m)[0];
+    assert!(!r.ready);
+    assert!(r.blocks.is_empty());
+    // Its Send row is not said to have no sends: a dash until its ports are read.
+    assert_eq!(devices_of(&m)[0].note, "—");
+    assert_eq!(devices_of(&m)[0].ready, Some(false));
+}
+
+/// "a device whose model is not the engine's is no receive"
+#[test]
+fn a_device_that_is_no_engine_is_no_receive() {
+    let m = flat(&[aes70("ws://a/", "A")]);
+    assert!(receives_of(&m).is_empty());
+    assert_eq!(devices_of(&m)[0].kind, RowKind::Host);
+}
+
+/// "a stream whose name holds the characters the page's keys are made with keeps its own rows
+/// and routes"
+#[test]
+fn a_name_holding_the_key_characters_keeps_its_rows() {
+    let odd = "a\u{1}b\u{3}c\u{0}d";
+    let p = with(
+        engine("ws://a/", "A"),
+        vec![sub(2, odd, vec![to_output(2, 1)])],
+    );
+    let m = flat(&[p]);
+    let g = &devices_of(&m)
+        .into_iter()
+        .find(|d| d.name == "Not seen")
+        .unwrap()
+        .groups[0];
+    assert_eq!(g.name, odd);
+    assert_eq!(g.channels[1].name, odd);
+    let r: Vec<_> = route_list(&m).into_iter().map(|r| (r.0, r.1)).collect();
+    assert_eq!(r, [(format!("{odd} 2"), "A Speakers L".to_string())]);
+}
+
+/// "subscriptions that play on no output are counted on their engine"
+#[test]
+fn subscriptions_on_no_output_are_counted() {
+    let p = with(
+        engine("ws://a/", "A"),
+        vec![
+            sub(2, "Old", stereo()),
+            sub(5, "Stray", vec![]),
+            sub(6, "Stray 2", vec![]),
+            sub(7, "Zone 2", vec![to_output(1, 3)]),
+        ],
+    );
+    let m = flat(&[p]);
+    assert_eq!(receives_of(&m)[0].orphans, [5, 6]);
+    assert_eq!(receives_of(&m)[0].notes, ["2 subscriptions on no output"]);
+    let q = with(engine("ws://a/", "A"), vec![sub(2, "Old", stereo())]);
+    assert!(receives_of(&flat(&[q]))[0].orphans.is_empty());
+}
+
+/// D1: a blank name reads "(no name)", never a dash.
+#[test]
+fn a_blank_name_reads_no_name() {
+    let mut a = engine("ws://192.0.2.11:8080/", " \u{feff}");
+    a.endpoints = Some(vec![sub(4, "", stereo())]);
+    let mut seen_blank = seen(" ", "239.69.0.60:5004", 2, "");
+    seen_blank.host = String::new();
+    a.streams_seen = vec![seen_blank];
+    let m = flat(&[a]);
+    // The engine's name and found name are blank: its key.
+    assert_eq!(receives_of(&m)[0].name, "ws://192.0.2.11:8080/");
+    let names: Vec<_> = devices_of(&m).iter().map(|d| d.name.as_str()).collect();
+    assert!(!names.contains(&"—"), "{names:?}");
+    assert!(devices_of(&m)
+        .iter()
+        .flat_map(|d| &d.groups)
+        .all(|g| g.name == "(no name)"));
+}
+
+fn names_of(m: &Matrix) -> Vec<(String, Vec<String>)> {
+    m.receives
+        .iter()
+        .map(|l| {
+            (
+                l.name.clone(),
+                l.devices.iter().map(|d| d.name.clone()).collect(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn by_location_groups_devices_no_location_last() {
+    let ds = [
+        located(engine("c", "Console"), "FOH Booth"),
+        engine("l", "Laptop"),
+        located(engine("s", "Stagebox A"), "Stage"),
+    ];
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            by_location: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        names_of(&m),
+        [
+            ("FOH Booth".into(), vec!["Console".into()]),
+            ("Stage".into(), vec!["Stagebox A".into()]),
+            ("No location".into(), vec!["Laptop".into()]),
+        ]
+    );
+    assert!(m.by_location);
+    assert_eq!(m.receives[0].key, "l:FOH Booth");
+    assert_eq!(
+        m.sends.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+        ["FOH Booth", "Stage", "No location"]
+    );
+}
+
+#[test]
+fn without_by_location_there_is_one_unnamed_group() {
+    let ds = [
+        located(engine("c", "Console"), "FOH Booth"),
+        engine("l", "Laptop"),
+    ];
+    let m = matrix(&ds, &MatrixOptions::default());
+    assert_eq!(
+        names_of(&m),
+        [("".into(), vec!["Console".into(), "Laptop".into()])]
+    );
+    assert!(m.receives[0].location.is_none());
+}
+
+#[test]
+fn split_kind_names_a_virtual_card_app_and_a_sound_device_jack() {
+    let ds = [
+        card(engine("c", "Console"), false),
+        card(engine("l", "Laptop"), true),
+        engine("s", "Stagebox A"),
+    ];
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            split_kind: true,
+            ..Default::default()
+        },
+    );
+    let blocks: Vec<_> = m.receives[0]
+        .devices
+        .iter()
+        .map(|d| d.blocks[0].name.clone())
+        .collect();
+    assert_eq!(blocks, ["JACK", "APP", "Out"]); // Stagebox A's info not read yet
+    let kinds: Vec<_> = m.receives[0]
+        .devices
+        .iter()
+        .map(|d| d.blocks[0].kind)
+        .collect();
+    assert_eq!(kinds, [BlockKind::Jack, BlockKind::App, BlockKind::Outputs]);
+    assert_eq!(ChannelKind::App.word(), "APP");
+    // Without it, every block is "Out".
+    let m = matrix(&ds, &MatrixOptions::default());
+    assert!(m.receives[0]
+        .devices
+        .iter()
+        .all(|d| d.blocks[0].name == "Out"));
+}
+
+#[test]
+fn a_host_device_takes_the_location_its_aes70_device_reports() {
+    let ds = [
+        seeing(engine("c", "Console"), "Stagebox A", "192.0.2.20"),
+        located(aes70("192.0.2.20:65000", "Stagebox A"), "Stage"),
+    ];
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            by_location: true,
+            ..Default::default()
+        },
+    );
+    let stage = m.sends.iter().find(|l| l.name == "Stage").expect("Stage");
+    assert_eq!(stage.devices[0].kind, RowKind::Host);
+    assert_eq!(stage.devices[0].groups[0].name, "Stagebox A");
+}
+
+#[test]
+fn a_page_peer_s_host_is_its_url_s() {
+    // The page's keys are ws: URLs; the host of one is its URL's.
+    let ds = [
+        seeing(
+            engine("ws://192.0.2.10:8080/", "Console"),
+            "Stagebox A",
+            "192.0.2.20",
+        ),
+        located(aes70("ws://192.0.2.20:8080/", "Stagebox A"), "Stage"),
+    ];
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            by_location: true,
+            ..Default::default()
+        },
+    );
+    let stage = m.sends.iter().find(|l| l.name == "Stage").expect("Stage");
+    assert_eq!(stage.devices[0].key, "\u{2}host\u{1}192.0.2.20");
+}
+
+#[test]
+fn keys_are_the_page_s() {
+    assert_eq!(group_key("A", "239.0.0.1:5004"), "A\u{0}239.0.0.1:5004");
+    assert_eq!(
+        row_key("A", "239.0.0.1:5004", 2),
+        "s\u{1}A\u{0}239.0.0.1:5004\u{1}2"
+    );
+    assert_eq!(col_key("ws://a/", 3), "o\u{1}ws://a/\u{1}3");
+    assert_eq!(host_key("192.0.2.20"), "\u{2}host\u{1}192.0.2.20");
+}

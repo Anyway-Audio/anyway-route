@@ -30,6 +30,7 @@ use anyway_control_face::wire::{
 
 pub mod listen;
 pub mod location;
+pub mod matrix;
 pub mod status;
 pub mod streams;
 
@@ -294,7 +295,7 @@ fn is_output(p: &OcaPortID) -> bool {
 }
 
 /// A port: its index and name ("Out n" or "In n" when it has none).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Port {
     pub index: u16,
     pub name: String,
@@ -845,6 +846,10 @@ pub struct Routing {
     pub streams: Vec<KnownStream>,
     /// (engine index, output) → (stream key, channel).
     pub routes: BTreeMap<(usize, u16), (String, u16)>,
+    /// (engine index, subscription id) → the stream its routes are drawn on (its key) and how
+    /// many streams it could be (more than one: the engine plays one of them and has not said
+    /// which).
+    pub matched: BTreeMap<(usize, u32), (String, usize)>,
 }
 
 /// Whether `c` is white space as JavaScript's `trim` takes it away (WhiteSpace and
@@ -903,8 +908,23 @@ pub fn engines(devices: &[Device]) -> Vec<&Device> {
     v
 }
 
-/// The host of `host:port` (or of a bare host).
+/// The host of `host:port` (or of a bare host), or of a URL (the page's peers are keyed by
+/// their `ws:` URLs).
 pub fn address_host(address: &str) -> &str {
+    if let Some((scheme, rest)) = address.split_once("://") {
+        if !scheme.is_empty()
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+        {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            let host = authority.rsplit('@').next().unwrap_or("");
+            if let Some(v6) = host.strip_prefix('[') {
+                return v6.split(']').next().unwrap_or("");
+            }
+            return host.split(':').next().unwrap_or("");
+        }
+    }
     if let Some(rest) = address.strip_prefix('[') {
         return rest.split(']').next().unwrap_or("");
     }
@@ -968,6 +988,7 @@ pub fn routing(engines: &[&Device]) -> Routing {
         }
     }
     let mut routes = BTreeMap::new();
+    let mut matched_by = BTreeMap::new();
     for (i, p) in engines.iter().enumerate() {
         for sub in subscriptions_of(p) {
             let mut matched: Vec<usize> = streams
@@ -994,6 +1015,7 @@ pub fn routing(engines: &[&Device]) -> Routing {
             }
             matched.sort_by(|&a, &b| streams[a].destination.cmp(&streams[b].destination));
             let at = matched[0];
+            matched_by.insert((i, sub.id), (streams[at].key.clone(), matched.len()));
             for (ch, port) in &sub.map {
                 if !is_output(port) {
                     continue;
@@ -1024,7 +1046,11 @@ pub fn routing(engines: &[&Device]) -> Routing {
             .then_with(|| name_order(&display_name(&a.name), &display_name(&b.name)))
             .then_with(|| a.destination.cmp(&b.destination))
     });
-    Routing { streams, routes }
+    Routing {
+        streams,
+        routes,
+        matched: matched_by,
+    }
 }
 
 /// What a pick on the phone list asks of engine `d` (one of `devices`): output `output` fed

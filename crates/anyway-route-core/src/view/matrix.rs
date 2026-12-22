@@ -1,0 +1,734 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The routing matrix, one copy for every controller (the routing page's `buildView` rows,
+//! columns and routes, and `foundDevices`): Send rows by device and stream, Receive columns by
+//! engine and output, and the state of every route. Grouped by location (`by_location`) and by
+//! channel kind (`split_kind`, JACK or APP) when asked; with [`MatrixOptions::default`] it is
+//! the page's view as it is drawn today.
+//!
+//! Keys are the page's (`row_key`, `col_key`, [`group_key`]), so that the folds a page has
+//! stored stay valid. Names are shown with [`display_name`] and ordered with [`name_order`].
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyway_control_face::numbers::caps;
+use serde::{Deserialize, Serialize};
+
+use super::location::{location_order, Location};
+use super::status::{send_text, sub_status, Status};
+use super::{
+    address_host, display_name, engines, is_blank, name_order, orphan_ids, ports_of, routing,
+    sends_of, subscriptions_of, Device, Port,
+};
+
+/// What drives an engine's outputs: a sound device's jacks, or a virtual card's channels that
+/// apps play into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChannelKind {
+    Jack,
+    App,
+}
+
+impl ChannelKind {
+    /// The group label: "JACK" or "APP".
+    pub fn word(self) -> &'static str {
+        match self {
+            ChannelKind::Jack => "JACK",
+            ChannelKind::App => "APP",
+        }
+    }
+}
+
+/// An engine's channel kind: none until its info is read; APP when its ports are settable (a
+/// virtual card), else JACK.
+pub fn channel_kind(d: &Device) -> Option<ChannelKind> {
+    let info = d.info.as_ref()?;
+    Some(if (info.caps >> caps::SETTABLE_PORTS) & 1 == 1 {
+        ChannelKind::App
+    } else {
+        ChannelKind::Jack
+    })
+}
+
+/// What the matrix groups by. Each is off by default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MatrixOptions {
+    /// Rows and columns under their device's location, "No location" last.
+    pub by_location: bool,
+    /// An engine's outputs named by their kind, JACK or APP, in place of "Out".
+    pub split_kind: bool,
+    // The phone's Listen L/R columns join here, as a field of their own, once the phone
+    // listen plan's `ListenPatch::columns` (view/listen.rs) has merged.
+}
+
+/// A stream's key: its name and destination (the page's `sourceKey`).
+pub fn group_key(name: &str, destination: &str) -> String {
+    format!("{name}\u{0}{destination}")
+}
+
+/// A row's key: a stream's channel (the page's `streamRowKey`).
+pub fn row_key(name: &str, destination: &str, ch: u16) -> String {
+    format!("s\u{1}{}\u{1}{ch}", group_key(name, destination))
+}
+
+/// A column's key: an engine's output (the page's `outputColKey`).
+pub fn col_key(device: &str, index: u16) -> String {
+    format!("o\u{1}{device}\u{1}{index}")
+}
+
+/// The key of the Send rows' "Not seen" device.
+pub const NOT_SEEN_DEVICE: &str = "\u{2}missing";
+
+/// The key of the Send rows' device at `host` that is no engine.
+pub fn host_key(host: &str) -> String {
+    format!("\u{2}host\u{1}{host}")
+}
+
+/// What a Send device is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RowKind {
+    /// An engine.
+    Engine,
+    /// Another device, by its address.
+    Host,
+    /// Not a device: the streams no engine sees, or those from no known address.
+    None,
+}
+
+/// One row: a stream's channel.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RowChannel {
+    pub key: String,
+    pub n: u16,
+    pub label: String,
+    /// The stream's name and destination, as the network gives them.
+    pub name: String,
+    pub destination: String,
+}
+
+/// A stream, with its channels.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendGroup {
+    pub key: String,
+    /// As shown.
+    pub name: String,
+    pub destination: String,
+    /// "2 ch L24 48 kHz" and the like.
+    pub detail: String,
+    /// What is known of it, in words.
+    pub title: String,
+    /// No engine sees it: a subscription names it.
+    pub missing: bool,
+    /// Another stream carries its name.
+    pub shared: bool,
+    /// For an engine's send: whether it sends.
+    pub sending: Option<bool>,
+    pub channels: Vec<RowChannel>,
+}
+
+/// A device of the Send side.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendDevice {
+    pub key: String,
+    pub name: String,
+    pub kind: RowKind,
+    /// A Dante device (not an engine's own address).
+    pub dante: bool,
+    /// For an engine: whether its ports are read.
+    pub ready: Option<bool>,
+    /// What it says in place of rows when it sends nothing ("" when it sends).
+    pub note: String,
+    pub note_title: String,
+    pub groups: Vec<SendGroup>,
+}
+
+/// The Send devices at one location.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendLocation {
+    pub key: String,
+    pub location: Location,
+    /// As shown: "" when not grouped by location.
+    pub name: String,
+    pub devices: Vec<SendDevice>,
+}
+
+/// The kind of a block of columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BlockKind {
+    /// An engine's outputs ("Out").
+    Outputs,
+    /// A sound device's ("JACK").
+    Jack,
+    /// A virtual card's ("APP").
+    App,
+}
+
+/// What a column is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ColTarget {
+    Output { device: String, index: u16 },
+}
+
+/// One column.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColChannel {
+    pub key: String,
+    pub n: u16,
+    pub label: String,
+    pub target: ColTarget,
+}
+
+/// A block of one engine's columns.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColBlock {
+    pub key: String,
+    pub kind: BlockKind,
+    pub name: String,
+    pub channels: Vec<ColChannel>,
+}
+
+/// An engine of the Receive side.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiveDevice {
+    pub key: String,
+    pub name: String,
+    pub reachable: bool,
+    /// Reachable, and its endpoints read and not being read again.
+    pub ready: bool,
+    /// Its subscriptions that play on no output.
+    pub orphans: Vec<u32>,
+    pub notes: Vec<String>,
+    pub inputs: Vec<Port>,
+    pub blocks: Vec<ColBlock>,
+}
+
+/// The Receive devices at one location.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiveLocation {
+    pub key: String,
+    pub location: Location,
+    pub name: String,
+    pub devices: Vec<ReceiveDevice>,
+}
+
+/// The matrix.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Matrix {
+    pub by_location: bool,
+    pub sends: Vec<SendLocation>,
+    pub receives: Vec<ReceiveLocation>,
+    /// Row key → column key → the route's state.
+    pub routes: BTreeMap<String, BTreeMap<String, Status>>,
+}
+
+impl Matrix {
+    /// The state of the route from `row` to `col`, if there is one.
+    pub fn route(&self, row: &str, col: &str) -> Option<&Status> {
+        self.routes.get(row)?.get(col)
+    }
+}
+
+/// What a Dante device with no stream says (the page's `DANTE_ONLY_SHORT`), and its title.
+const DANTE_ONLY_SHORT: &str = "Dante only";
+const DANTE_ONLY: &str = "Dante only: turn on AES67 and add a multicast flow in Dante Controller";
+/// A value not known yet.
+const NONE: &str = "—";
+
+/// A device found that is no engine here (the page's `foundDevices`).
+struct Found {
+    host: String,
+    name: String,
+    dante: bool,
+}
+
+/// A URL as compared: scheme and host lowercased, the default port dropped, "/" for no path
+/// (as the page's `normalUrl` takes it).
+fn normal_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let (authority, path) = match rest.find(['/', '?', '#']) {
+        Some(at) => (&rest[..at], &rest[at..]),
+        None => (rest, ""),
+    };
+    let mut authority = authority.to_ascii_lowercase();
+    let default = match scheme.as_str() {
+        "ws" | "http" => ":80",
+        "wss" | "https" => ":443",
+        _ => "",
+    };
+    if !default.is_empty() && authority.ends_with(default) {
+        authority.truncate(authority.len() - default.len());
+    }
+    let path = if path.is_empty() || path.starts_with(['?', '#']) {
+        format!("/{path}")
+    } else {
+        path.to_string()
+    };
+    format!("{scheme}://{authority}{path}")
+}
+
+/// The devices found that are no engine the controller has: each engine's DevicesFound entry
+/// that is not a device it has opened, and each device opened that is no engine. A device found
+/// as a Dante device is listed by its address whatever else is there.
+fn found_devices(devices: &[Device], engines: &[&Device]) -> Vec<Found> {
+    let mut aids = BTreeSet::new();
+    let keys: BTreeSet<String> = devices.iter().map(|d| normal_url(&d.id)).collect();
+    let mut hosts: BTreeMap<&str, bool> = BTreeMap::new();
+    for p in engines {
+        let aid = p.info.as_ref().map(|i| i.aid).filter(|a| *a != [0; 16]);
+        if let Some(a) = aid {
+            aids.insert(a);
+        }
+        let h = hosts.entry(address_host(&p.id)).or_insert(true);
+        *h = *h && aid.is_some();
+    }
+    let mut out = Vec::new();
+    for p in engines {
+        for f in &p.devices_found {
+            if (f.caps >> caps::DANTE_FOUND) & 1 == 1 {
+                let host = address_host(&f.address);
+                if !host.is_empty() {
+                    out.push(Found {
+                        host: host.to_string(),
+                        name: f.name.clone(),
+                        dante: true,
+                    });
+                }
+                continue;
+            }
+            let aid = (f.aid != [0; 16]).then_some(f.aid);
+            if aid.is_some_and(|a| aids.contains(&a)) {
+                continue;
+            }
+            if !f.ws_url.is_empty() && keys.contains(&normal_url(&f.ws_url)) {
+                continue;
+            }
+            let host = match address_host(&f.address) {
+                "" => address_host(&f.ws_url),
+                h => h,
+            };
+            if host.is_empty() {
+                continue;
+            }
+            if let Some(all_said) = hosts.get(host) {
+                if aid.is_none() || !all_said {
+                    continue;
+                }
+            }
+            out.push(Found {
+                host: host.to_string(),
+                name: f.name.clone(),
+                dante: false,
+            });
+        }
+    }
+    for p in devices.iter().filter(|d| d.engine == Some(false)) {
+        let host = address_host(&p.id);
+        if !host.is_empty() {
+            out.push(Found {
+                host: host.to_string(),
+                name: p.name.clone(),
+                dante: false,
+            });
+        }
+    }
+    out
+}
+
+/// A sample rate in kHz as the page writes it (48, 44.1).
+fn khz(rate: u32) -> String {
+    let v = f64::from(rate) / 1000.0;
+    format!("{v}")
+}
+
+/// A Send device as it is built: its order (engines by their index, then the other devices,
+/// then "Not seen"), its location.
+struct Building {
+    device: SendDevice,
+    order: usize,
+    location: Location,
+}
+
+/// The matrix of `devices`, grouped as `o` asks.
+pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
+    let list = engines(devices);
+    let r = routing(&list);
+    let n = list.len();
+
+    // The Send side, by device.
+    let mut built: Vec<Building> = Vec::new();
+    let mut at_key: BTreeMap<String, usize> = BTreeMap::new();
+    fn device_at(
+        built: &mut Vec<Building>,
+        at_key: &mut BTreeMap<String, usize>,
+        make: impl FnOnce() -> Building,
+    ) -> usize {
+        let b = make();
+        if let Some(&i) = at_key.get(&b.device.key) {
+            return i;
+        }
+        at_key.insert(b.device.key.clone(), built.len());
+        built.push(b);
+        built.len() - 1
+    }
+    let engine_device = |p: &Device, i: usize| Building {
+        device: SendDevice {
+            key: p.id.clone(),
+            name: display_name(&p.shown_name()),
+            kind: RowKind::Engine,
+            dante: false,
+            ready: Some(p.ports.is_some()),
+            note: String::new(),
+            note_title: String::new(),
+            groups: Vec::new(),
+        },
+        order: i,
+        location: Location::of(p),
+    };
+    for (i, p) in list.iter().enumerate() {
+        device_at(&mut built, &mut at_key, || engine_device(p, i));
+    }
+    // The other devices found, by address: a Dante device's name wins at its address.
+    let mut host_names: Vec<(String, String)> = Vec::new();
+    let mut dante_hosts: BTreeSet<String> = BTreeSet::new();
+    for f in found_devices(devices, &list) {
+        let named = host_names.iter().position(|(h, _)| *h == f.host);
+        if f.dante && !is_blank(&f.name) && !dante_hosts.contains(&f.host) {
+            match named {
+                Some(i) => host_names[i].1 = f.name.clone(),
+                None => host_names.push((f.host.clone(), f.name.clone())),
+            }
+        } else {
+            match named {
+                None => host_names.push((f.host.clone(), f.name.clone())),
+                Some(i) if is_blank(&host_names[i].1) && !is_blank(&f.name) => {
+                    host_names[i].1 = f.name.clone()
+                }
+                Some(_) => {}
+            }
+        }
+        if f.dante {
+            dante_hosts.insert(f.host);
+        }
+    }
+    let engine_hosts: BTreeSet<&str> = list.iter().map(|p| address_host(&p.id)).collect();
+    let host_device = |host: &str| {
+        let found = host_names
+            .iter()
+            .find(|(h, _)| h == host)
+            .map(|(_, n)| n.as_str())
+            .unwrap_or("");
+        let dante = dante_hosts.contains(host) && !engine_hosts.contains(host);
+        let location = if dante || host.is_empty() {
+            Location::default()
+        } else {
+            devices
+                .iter()
+                .find(|d| address_host(&d.id) == host)
+                .map(Location::of)
+                .unwrap_or_default()
+        };
+        Building {
+            device: SendDevice {
+                key: host_key(host),
+                name: display_name(if is_blank(found) { host } else { found }),
+                kind: if host.is_empty() {
+                    RowKind::None
+                } else {
+                    RowKind::Host
+                },
+                dante,
+                ready: None,
+                note: String::new(),
+                note_title: String::new(),
+                groups: Vec::new(),
+            },
+            order: n,
+            location,
+        }
+    };
+    for (host, _) in &host_names {
+        device_at(&mut built, &mut at_key, || host_device(host));
+    }
+    let mut named: BTreeMap<&str, usize> = BTreeMap::new();
+    for s in r.streams.iter().filter(|s| !s.missing) {
+        *named.entry(s.name.as_str()).or_default() += 1;
+    }
+    for s in &r.streams {
+        let at = if s.missing {
+            device_at(&mut built, &mut at_key, || Building {
+                device: SendDevice {
+                    key: NOT_SEEN_DEVICE.to_string(),
+                    name: "Not seen".to_string(),
+                    kind: RowKind::None,
+                    dante: false,
+                    ready: None,
+                    note: String::new(),
+                    note_title: String::new(),
+                    groups: Vec::new(),
+                },
+                order: n + 2,
+                location: Location::default(),
+            })
+        } else if let Some(i) = s.send_of {
+            device_at(&mut built, &mut at_key, || engine_device(list[i], i))
+        } else {
+            let host = s.hosts.first().map(String::as_str).unwrap_or("");
+            device_at(&mut built, &mut at_key, || host_device(host))
+        };
+        let send_words = s
+            .send_of
+            .and_then(|i| {
+                sends_of(list[i])
+                    .into_iter()
+                    .rfind(|x| x.name == s.name && x.destination == s.destination)
+            })
+            .and_then(|x| x.fine)
+            .map(send_text)
+            .unwrap_or_default();
+        let shared = !s.missing && named.get(s.name.as_str()).copied().unwrap_or(0) > 1;
+        let mut facts = Vec::new();
+        if let Some(c) = s.channels {
+            facts.push(format!("{c} ch"));
+        }
+        if !s.encoding.is_empty() {
+            facts.push(s.encoding.clone());
+        }
+        if s.sample_rate != 0 {
+            facts.push(format!("{} kHz", khz(s.sample_rate)));
+        }
+        let shown = display_name(&s.name);
+        let mut title = vec![shown.clone()];
+        if s.missing {
+            title.push("not seen on the network".to_string());
+        }
+        if !s.destination.is_empty() {
+            title.push(s.destination.clone());
+        }
+        if !s.hosts.is_empty() {
+            title.push(format!("from {}", s.hosts.join(", ")));
+        }
+        if !send_words.is_empty() {
+            title.push(send_words.clone());
+        }
+        if shared {
+            title.push(
+                "another stream has this name: an engine finds a stream by its name, and picks either"
+                    .to_string(),
+            );
+        }
+        built[at].device.groups.push(SendGroup {
+            key: group_key(&s.name, &s.destination),
+            name: shown,
+            destination: s.destination.clone(),
+            detail: facts.join(" "),
+            title: title.join(" · "),
+            missing: s.missing,
+            shared,
+            sending: s.send_of.map(|_| send_words == "sending"),
+            channels: (1..=s.count())
+                .map(|ch| RowChannel {
+                    key: row_key(&s.name, &s.destination, ch),
+                    n: ch,
+                    label: ch.to_string(),
+                    name: s.name.clone(),
+                    destination: s.destination.clone(),
+                })
+                .collect(),
+        });
+    }
+    for b in &mut built {
+        let d = &mut b.device;
+        d.note = if !d.groups.is_empty() {
+            String::new()
+        } else if d.dante {
+            DANTE_ONLY_SHORT.to_string()
+        } else if d.kind != RowKind::Engine {
+            "no streams".to_string()
+        } else if d.ready == Some(false) {
+            NONE.to_string()
+        } else {
+            "no sends".to_string()
+        };
+        if d.note == DANTE_ONLY_SHORT {
+            d.note_title = DANTE_ONLY.to_string();
+        }
+    }
+    built.sort_by(|a, b| {
+        a.order
+            .cmp(&b.order)
+            .then_with(|| match a.order < n {
+                true => std::cmp::Ordering::Equal,
+                false => name_order(&a.device.name, &b.device.name),
+            })
+            .then_with(|| a.device.key.cmp(&b.device.key))
+    });
+
+    // The Receive side and the routes.
+    let mut receives: Vec<(Location, ReceiveDevice)> = Vec::new();
+    let mut routes: BTreeMap<String, BTreeMap<String, Status>> = BTreeMap::new();
+    let stream_of: BTreeMap<&str, &super::KnownStream> =
+        r.streams.iter().map(|s| (s.key.as_str(), s)).collect();
+    for (i, p) in list.iter().enumerate() {
+        let (outputs, inputs) = ports_of(p);
+        let ready = p.reachable && p.endpoints.is_some() && !p.endpoints_stale;
+        let (kind, name) = match (o.split_kind, channel_kind(p)) {
+            (true, Some(ChannelKind::Jack)) => (BlockKind::Jack, "JACK"),
+            (true, Some(ChannelKind::App)) => (BlockKind::App, "APP"),
+            _ => (BlockKind::Outputs, "Out"),
+        };
+        let mut blocks = Vec::new();
+        if !outputs.is_empty() {
+            blocks.push(ColBlock {
+                key: format!("{}\u{1}outputs", p.id),
+                kind,
+                name: name.to_string(),
+                channels: outputs
+                    .iter()
+                    .map(|out| ColChannel {
+                        key: col_key(&p.id, out.index),
+                        n: out.index,
+                        label: out.name.clone(),
+                        target: ColTarget::Output {
+                            device: p.id.clone(),
+                            index: out.index,
+                        },
+                    })
+                    .collect(),
+            });
+        }
+        for sub in subscriptions_of(p) {
+            let Some((key, count)) = r.matched.get(&(i, sub.id)) else {
+                continue;
+            };
+            let Some(s) = stream_of.get(key.as_str()) else {
+                continue;
+            };
+            let mut st = sub_status(p, &sub);
+            if *count > 1 {
+                st.reason += &format!(
+                    "; one of {count} streams named {}: the page cannot tell which",
+                    sub.name
+                );
+            }
+            if p.states
+                .iter()
+                .find(|x| x.endpoint == sub.id)
+                .is_some_and(|x| x.flags & 64 != 0)
+            {
+                st.reason += "; another stream carries its name";
+            }
+            for (ch, port) in &sub.map {
+                if !super::is_output(port) {
+                    continue;
+                }
+                routes
+                    .entry(row_key(&s.name, &s.destination, *ch))
+                    .or_default()
+                    .insert(col_key(&p.id, port.index), st.clone());
+            }
+        }
+        let orphans = orphan_ids(p);
+        let mut notes = Vec::new();
+        if !orphans.is_empty() {
+            let n = orphans.len();
+            notes.push(format!(
+                "{n} {} on no output",
+                if n == 1 {
+                    "subscription"
+                } else {
+                    "subscriptions"
+                }
+            ));
+        }
+        receives.push((
+            Location::of(p),
+            ReceiveDevice {
+                key: p.id.clone(),
+                name: display_name(&p.shown_name()),
+                reachable: p.reachable,
+                ready,
+                orphans,
+                notes,
+                inputs,
+                blocks,
+            },
+        ));
+    }
+
+    let sends = by_location(
+        built.into_iter().map(|b| (b.location, b.device)).collect(),
+        o.by_location,
+    )
+    .into_iter()
+    .map(|(key, location, name, devices)| SendLocation {
+        key,
+        location,
+        name,
+        devices,
+    })
+    .collect();
+    let receives = by_location(receives, o.by_location)
+        .into_iter()
+        .map(|(key, location, name, devices)| ReceiveLocation {
+            key,
+            location,
+            name,
+            devices,
+        })
+        .collect();
+    Matrix {
+        by_location: o.by_location,
+        sends,
+        receives,
+        routes,
+    }
+}
+
+/// Devices (in their order) under their locations, in [`location_order`]; one unnamed group
+/// when not grouped. Each group: its key, its location, its name, its devices.
+fn by_location<T>(
+    items: Vec<(Location, T)>,
+    grouped: bool,
+) -> Vec<(String, Location, String, Vec<T>)> {
+    if !grouped {
+        return vec![(
+            Location::default().key(),
+            Location::default(),
+            String::new(),
+            items.into_iter().map(|(_, d)| d).collect(),
+        )];
+    }
+    let mut groups: Vec<(Location, Vec<T>)> = Vec::new();
+    for (l, d) in items {
+        match groups.iter_mut().find(|(g, _)| *g == l) {
+            Some((_, v)) => v.push(d),
+            None => groups.push((l, vec![d])),
+        }
+    }
+    groups.sort_by(|a, b| location_order(&a.0, &b.0));
+    groups
+        .into_iter()
+        .map(|(l, v)| (l.key(), l.clone(), l.shown(), v))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;
