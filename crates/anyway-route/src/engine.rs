@@ -1411,6 +1411,16 @@ impl Pass {
     }
 }
 
+/// Takes the lock of the store at `patch` for an engine in `mode`, as the engine holds it for
+/// its life. A store that writes nothing (not `Mode::Normal`) makes no lock file: it takes one
+/// that is there.
+pub fn claim_store(
+    patch: &std::path::Path,
+    mode: anyway_route_core::store::Mode,
+) -> Result<StoreLock, LockError> {
+    StoreLock::take_with(patch, mode == anyway_route_core::store::Mode::Normal)
+}
+
 impl Engine {
     /// Starts the engine thread (named route-engine: a Linux thread name holds 15 characters). `notify` is called, outside the core's
     /// lock, after each pass that leaves notices waiting in the core. `sends` carries out the
@@ -1422,21 +1432,40 @@ impl Engine {
         options: EngineOptions,
         notify: Box<dyn Fn() + Send>,
     ) -> io::Result<Engine> {
+        Engine::start_holding(core, runner, sends, options, notify, None)
+    }
+
+    /// As [`Engine::start`], holding `held`, the store's lock taken before the core was opened
+    /// ([`claim_store`]): a program that opens the core from a patch file takes the lock first,
+    /// so that a second copy stops before it reads or writes anything of the first's. With
+    /// None the lock is taken here, as `start` does (too late to keep a second copy from
+    /// saving what its options change: for a core no other program shares).
+    pub fn start_holding(
+        core: Shared,
+        runner: Runner,
+        sends: Box<dyn SendPath>,
+        options: EngineOptions,
+        notify: Box<dyn Fn() + Send>,
+        held: Option<StoreLock>,
+    ) -> io::Result<Engine> {
         let clock = options.clock;
         // One engine to a store: a second would send the same sessions to the same addresses,
         // and a send's own session id is never a clash.
-        let (store, mode) = {
-            let c = lock(&core);
-            (c.store_path().to_path_buf(), c.store_mode())
-        };
-        // A store that writes nothing makes no lock file (it takes one that is there).
-        let create = mode == anyway_route_core::store::Mode::Normal;
-        let (claim, claim_said) = match StoreLock::take_with(&store, create) {
-            Ok(claim) => (Some(claim), None),
-            Err(e @ LockError::Held(_)) => {
-                return Err(io::Error::new(io::ErrorKind::AlreadyExists, e.to_string()))
+        let (claim, claim_said) = match held {
+            Some(held) => (Some(held), None),
+            None => {
+                let (store, mode) = {
+                    let c = lock(&core);
+                    (c.store_path().to_path_buf(), c.store_mode())
+                };
+                match claim_store(&store, mode) {
+                    Ok(claim) => (Some(claim), None),
+                    Err(e @ LockError::Held(_)) => {
+                        return Err(io::Error::new(io::ErrorKind::AlreadyExists, e.to_string()))
+                    }
+                    Err(e) => (None, Some(e.to_string())),
+                }
             }
-            Err(e) => (None, Some(e.to_string())),
         };
         if let Some(said) = claim_said {
             lock(&core).say(unix_ms(), 0, said);

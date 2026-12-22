@@ -1526,6 +1526,28 @@ fn anyway_keys(core: &anyway_route::core::core::Core) -> dnssd::AnywayKeys {
     )
 }
 
+/// The lock of the store at `patch`, taken before anything of it is read or written. Err when
+/// another engine holds it: this copy stops. None when it cannot be taken for another reason
+/// (no lock file in a mode that writes none, a folder that cannot be written): the engine
+/// tries again as it starts, and says why. In the mode that writes, the store's folder is made
+/// first, as the first save would make it: the lock file lives there.
+fn hold_store(
+    patch: &Path,
+    mode: Mode,
+) -> Result<Option<anyway_route::core::store::StoreLock>, String> {
+    use anyway_route::core::store::LockError;
+    if mode == Mode::Normal {
+        if let Some(dir) = patch.parent().filter(|d| !d.as_os_str().is_empty()) {
+            let _ = std::fs::create_dir_all(dir);
+        }
+    }
+    match anyway_route::engine::claim_store(patch, mode) {
+        Ok(held) => Ok(Some(held)),
+        Err(e @ LockError::Held(_)) => Err(e.to_string()),
+        Err(_) => Ok(None),
+    }
+}
+
 /// How often the interface the engine serves on is read again for the control network object
 /// (its link and its speed can change while the address stays).
 const CONTROL_INTERFACE_MS: u64 = 10_000;
@@ -2275,6 +2297,11 @@ fn session(
     let stop = program.stop.clone();
     let legacy_note = std::mem::take(&mut program.first_lines);
     let mode = program.storage.mode;
+    // The store's lock first, before the patch is read, a sound device probed or anything
+    // saved: a second copy on a store another engine holds stops here, having changed nothing
+    // of it (before, it had saved what its options change, `--card` say, by the time its
+    // engine found the store held). Held until this session's engine stops.
+    let store_held = hold_store(&path, mode)?;
     // The devices the patch names: the carried patch's, else the file's.
     let (stored_output, stored_input) = match &carried {
         Some(p) => (p.device.clone(), p.input_device.clone()),
@@ -2584,7 +2611,7 @@ fn session(
         // A pinned clock role is refused when no clock may serve.
         lock(&core).set_clock_servable(run.may_serve() && !run.own_clock());
         runner.set_second_interface(run.second_interface);
-        let engine = Engine::start(
+        let engine = Engine::start_holding(
             core.clone(),
             runner,
             Box::new(sends),
@@ -2600,6 +2627,7 @@ fn session(
                 sends: run.send_rules(),
             },
             notify,
+            store_held,
         )
         .map_err(|e| format!("cannot start the engine: {e}"))?;
         watchdog.arm(engine.heartbeat(), core.clone());
