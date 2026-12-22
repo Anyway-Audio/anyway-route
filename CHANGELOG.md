@@ -14,15 +14,9 @@ listed at its end.
 - The routing page's matrix, clicks, channel states, grouping, folds, trace, tree, location
   rules, alerts and device page are anyway-route-core's, the phone's, in the page's
   WebAssembly module (under its 350 KB budget, gzip -9); the page's JavaScript only reads the
-  engines and draws. Besides the screens below:
-  - A blank name (only spaces, or a byte order mark) reads "(no name)" everywhere: a stream,
-    a subscription (no longer "subscription 2"), a device found with no name (no longer a
-    dash: its address, else "(no name)"); an engine with none is shown by its address.
-  - Names sort the same on every screen (by their Unicode lowercase, then as written).
-  - The engine serving the page is no longer listed first: it takes its place by name.
-- The page reads the DeviceRole (AES70 OcaDeviceManager, property 3.6), a device's location,
-  of every AES70 device it opens, an engine or not (a device that is no Anyway device is
-  closed once it has answered, or after 5 s without an answer: no location).
+  engines and draws.
+- The page shows the location (the DeviceRole) it reads of each AES70 device it opens, and
+  an engine's location is set from its device page.
 - A device page's crumb reads "Matrix / <device>", and its sections go as the mockup has
   them: the device, its inputs, outputs, sends and receives, then its clock and history.
 - A send's row says only its channel count ("4 ch"); its format (L24 · 48 kHz) moves into its
@@ -44,6 +38,35 @@ listed at its end.
   duplicate asked about before anything is written. On a phone, the matrix in a grid that
   scrolls both ways, a tap on the nearest crosspoint and a long press that says the crossing
   first.
+
+### Removed
+
+- The routing page's phone picker list (each engine's receive channels as a list of
+  pickers): a phone draws the matrix.
+
+## 0.1.0-beta.3 (2026-12-22)
+
+The routing page now runs the phone's routing model (anyway-route-core's shared UX models),
+the engine gains PTP counters and alerts and an opt-in step guard, and Arch Linux gets pacman
+packages and a signed pacman repository; the engine has a location (the patch file is version 5
+when one is set), on Anyway Control 0.1.0-beta.7. This release has been run only in CI; the hardware not yet run is as listed under 0.1.0-beta.1.
+
+### Changed: the routing page runs the phone's routing model
+
+- The routing page's matrix, clicks and channel states are now anyway-route-core's, the
+  phone's, in the page's WebAssembly module; what is drawn is the same, apart from:
+  - A blank name (only spaces, or a byte order mark) reads "(no name)" everywhere: a stream,
+    a subscription (no longer "subscription 2"), a device found with no name (no longer a
+    dash: its address, else "(no name)"); an engine with none is shown by its address.
+  - Names sort the same on every screen (by their Unicode lowercase, then as written).
+  - The engine serving the page is no longer listed first: it takes its place by name.
+- The page reads the DeviceRole (AES70 OcaDeviceManager, property 3.6), its location, of
+  every AES70 device it opens, an engine or not (a device that is no Anyway device is closed
+  once it has answered, or after 5 s without an answer: no location), and shows nothing of it
+  yet.
+
+### Added
+
 - **PTP counters and alerts a user can see** (SMPTE ER 1009 5.4 to 5.9, 5.12): /metrics gains
   the follower's Delay_Reqs sent and Delay_Resps missing, the Syncs and Announces from the
   master followed with the intervals it states, the measured Sync rate against the stated one
@@ -74,11 +97,6 @@ listed at its end.
 - The patch file is version 5 for an engine with a location (`location`, where the engine is, levels split by "/"); one without a location is written as version 3 or 4 as before, and the first save as version 5 keeps the older bytes as `patch.toml.v3` or `.v4`. See docs/patch-file.md.
 - The engine's location is the AES70 device manager's DeviceRole (3.6): a controller with Administer sets it with SetDeviceRole, any controller reads it, it is saved in the patch and served again after a restart. Docs: docs/aes70.md.
 
-### Removed
-
-- The routing page's phone picker list (each engine's receive channels as a list of
-  pickers): a phone draws the matrix.
-
 ### Fixed
 
 - A master contested for a long time no longer fills the 256-event log: Anyway Stream says it
@@ -89,6 +107,8 @@ listed at its end.
 - The "leader stepped" alert said only the newest step, so a 200 ms step followed within its
   10 minutes by a 1.5 ms relock read "by 1.5 ms": it now says the largest step, how many and
   the last.
+- Tests only: the phone's listen tests and the `--ptp never` tests wait on conditions, not on
+  fixed times, so a slow runner no longer fails them (#127).
 
 ## 0.1.0-beta.2 (2026-12-21)
 
