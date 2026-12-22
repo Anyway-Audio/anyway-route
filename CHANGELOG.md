@@ -9,6 +9,13 @@ listed at its end.
 
 ## Unreleased
 
+## 0.1.0-beta.3 (2026-12-22)
+
+The routing page now runs the phone's routing model (anyway-route-core's shared UX models),
+the engine gains PTP counters and alerts and an opt-in step guard, and Arch Linux gets pacman
+packages and a signed pacman repository. No change to the patch file. This release has been run
+only in CI; the hardware not yet run is as listed under 0.1.0-beta.1.
+
 ### Changed: the routing page runs the phone's routing model
 
 - The routing page's matrix, clicks and channel states are now anyway-route-core's, the
