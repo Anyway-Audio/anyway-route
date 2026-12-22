@@ -141,6 +141,23 @@ fn phone(dir: &Folder) -> Arc<MobileCore> {
     )
 }
 
+/// [`phone`] on another network: the tests' engines (loopback) are on none of its subnets, so
+/// nothing found there is to be connected to; what the person added there still is.
+fn phone_elsewhere(dir: &Folder) -> Arc<MobileCore> {
+    MobileCore::with_options(
+        CoreConfig {
+            state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
+            interface: None,
+        },
+        Options {
+            interface: Some(Ipv4Addr::LOCALHOST),
+            audio: Arc::new(|| Ok(Box::new(TestSink::new(2, 48_000)) as _)),
+            sap: false,
+            pair_loopback: false,
+        },
+    )
+}
+
 /// A phone whose sound output is opened by `audio`.
 fn phone_with(dir: &Folder, audio: anyway_route_mobile::listen::OpenAudio) -> Arc<MobileCore> {
     MobileCore::with_options(
@@ -860,6 +877,105 @@ fn a_device_that_refuses_subscriptions_stays_on_one_connection() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(device.connections.load(Ordering::Relaxed), 1);
+}
+
+/// What an engine lists is judged by the phone's network at each start: a device only found is
+/// not saved as the person's own, so it does not come back on a network where it would be
+/// refused. The one the person added does, on any network.
+#[test]
+fn a_device_only_found_is_not_the_persons_own_after_a_restart() {
+    let dir = Folder::new("found-restart");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let b = Face::serve(&dir, "b.toml", "Bravo", Mode::Normal);
+    lock(&a.core).set_engines(1_000, vec![found_at("Bravo", b.id())]);
+    let reached = |core: &MobileCore, id: &str| {
+        let rows = core.devices();
+        rows.iter().any(|r| r.id == id && r.reachable)
+    };
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), a.port);
+    until("both are reached", || {
+        reached(&core, &a.id()) && reached(&core, &b.id())
+    });
+    drop(core);
+
+    let core = phone_elsewhere(&dir);
+    until("the person's own comes back", || reached(&core, &a.id()));
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(
+        !core.devices().iter().any(|r| r.id == b.id()),
+        "only found, and refused here: {:?}",
+        core.devices().iter().map(|r| &r.id).collect::<Vec<_>>()
+    );
+    // Added by the person, it is theirs: reached at once, and after a restart.
+    core.add_address("127.0.0.1".into(), b.port);
+    until("added, it is reached", || reached(&core, &b.id()));
+    drop(core);
+    let core = phone_elsewhere(&dir);
+    until("and comes back", || reached(&core, &b.id()));
+}
+
+/// A device found and reached, then added by the person: theirs from then on, though it was
+/// connected already.
+#[test]
+fn a_found_device_the_person_adds_is_saved_as_theirs() {
+    let dir = Folder::new("found-added");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let b = Face::serve(&dir, "b.toml", "Bravo", Mode::Normal);
+    lock(&a.core).set_engines(1_000, vec![found_at("Bravo", b.id())]);
+    let reached = |core: &MobileCore, id: &str| {
+        let rows = core.devices();
+        rows.iter().any(|r| r.id == id && r.reachable)
+    };
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), a.port);
+    until("Bravo is reached", || reached(&core, &b.id()));
+    core.add_address("127.0.0.1".into(), b.port);
+    drop(core);
+    let core = phone_elsewhere(&dir);
+    until("Bravo comes back", || reached(&core, &b.id()));
+}
+
+/// A list saved before it said whose each device is: every device in it is still listed, none
+/// is lost, and each is held to the rule for found ones until the person adds it again.
+#[test]
+fn a_list_saved_before_it_said_whose_keeps_every_device_and_judges_it() {
+    let dir = Folder::new("legacy");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let phone_dir = dir.0.join("phone");
+    std::fs::create_dir_all(&phone_dir).unwrap();
+    std::fs::write(phone_dir.join("known-devices.txt"), format!("{}\n", a.id())).unwrap();
+    let row = |core: &MobileCore| core.devices().into_iter().find(|r| r.id == a.id());
+
+    let core = phone_elsewhere(&dir);
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(!row(&core).expect("still listed").reachable, "refused here");
+    drop(core);
+    // On a network it is on: connected with nothing asked of the person.
+    let core = phone(&dir);
+    until("reached", || row(&core).is_some_and(|r| r.reachable));
+    drop(core);
+    // Reached, it is still not known to be theirs; added, it is.
+    let core = phone_elsewhere(&dir);
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(!row(&core).expect("still listed").reachable);
+    core.add_address("127.0.0.1".into(), a.port);
+    until("reached at once", || {
+        row(&core).is_some_and(|r| r.reachable)
+    });
+    drop(core);
+    let core = phone_elsewhere(&dir);
+    until("reached again", || row(&core).is_some_and(|r| r.reachable));
+}
+
+fn found_at(name: &str, address: String) -> FoundEngine {
+    FoundEngine {
+        name: name.into(),
+        ws_url: String::new(),
+        address,
+        aid: [0; 16],
+        caps: 0,
+    }
 }
 
 /// An engine the phone reached is remembered in its state: the next start mirrors it again

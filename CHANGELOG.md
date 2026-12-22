@@ -167,6 +167,13 @@ listed at its end.
   phone's own subnets** (never a name, which it would have resolved through DNS; never
   another subnet's address, a router's or a VPN host's, whatever its range; a link-local
   IPv6 address only with no zone or its own interface's), at most 64 of them, and drops one a minute after no engine lists it, unless it answers.
+  The rule holds after a restart and a change of network too: a device only found is not saved
+  as the person's own, and is judged again at every look at the engines' lists and before every
+  connection; one the rule refuses is dropped, though an engine still lists it. A list held of
+  an engine the phone does not reach no longer keeps its devices. A device the person added,
+  paired or searched for still comes back on any network. **A list saved by an earlier version**
+  did not say which devices were only found: all of them stay listed, and each is connected to
+  only on a network the phone is on, until it is added again.
 - A patch file over 8 MiB is not read (it is left alone, and said).
 
 ### Fixed

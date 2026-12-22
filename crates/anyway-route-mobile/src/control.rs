@@ -20,7 +20,7 @@
 //! endpoints are kept only if no read asked for later has been kept already and no write began
 //! after it was asked for: a slow read never puts older endpoints over newer ones.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -89,10 +89,16 @@ pub type ReachNow = Arc<dyn Fn() -> Reach + Send + Sync>;
 /// is held to a rule narrower than the pairing code's (`anyway_route::core::reach`,
 /// `Reach::takes_found`): only an address written out (a name would be resolved through DNS,
 /// which may answer anything), only one on a subnet the phone itself is on, at most
-/// [`FOUND_MOST`], and dropped again when no engine lists it.
+/// [`FOUND_MOST`], and dropped again when no engine lists it. The rule is asked again at every
+/// look and before every connection ([`Control::may_connect`]), since the phone's network
+/// changes: what it refuses now is dropped, connected or not. None of these is saved.
 #[derive(Default)]
 struct Found {
     listed_at: BTreeMap<String, Instant>,
+    /// The devices of a saved list that did not say whose they are ([`crate::known`]): mirrored
+    /// and never dropped, so that none of the person's is lost, but connected to only where a
+    /// found device may be, until the person adds them again.
+    unsure: BTreeSet<String>,
     /// How many devices the engines listed at the last look that the rule takes and that
     /// are not mirrored only because [`FOUND_MOST`] already are: said, not dropped in
     /// silence (`view::found_not_shown_line`).
@@ -103,8 +109,10 @@ struct Found {
 
 impl Found {
     /// Given what the engines list now and the mirrors there are: the devices to start
-    /// mirroring (id and name), and the ids to drop. `reach` is asked only when there is an
-    /// address not yet mirrored to judge.
+    /// mirroring (id and name), and the ids to drop: those the rule refuses now, and those no
+    /// engine lists any more. While the phone is on no network at all, none is refused (it
+    /// would be mirrored again the moment the network is back; nothing is connected to
+    /// meanwhile). `reach` is asked only when there is an address to judge.
     fn judge(
         &mut self,
         listed: &[(String, String)],
@@ -116,6 +124,17 @@ impl Found {
         let mut rule: Option<Reach> = None;
         self.passed_over = 0;
         self.looked_at = Some(now);
+        let mut drop = Vec::new();
+        if !self.listed_at.is_empty() {
+            let rule = rule.get_or_insert_with(reach);
+            if rule.loopback || !rule.own.is_empty() {
+                let refused = |id: &String| !takes_found(rule, id);
+                drop.extend(self.listed_at.keys().filter(|id| refused(id)).cloned());
+            }
+            for id in &drop {
+                self.listed_at.remove(id);
+            }
+        }
         for (address, name) in listed {
             let Some(at) = anyway_route::core::reach::literal(address) else {
                 continue;
@@ -139,7 +158,7 @@ impl Found {
                 add.push((id, name.clone()));
             }
         }
-        let drop: Vec<String> = self
+        let unlisted: Vec<String> = self
             .listed_at
             .iter()
             .filter(|(id, last)| {
@@ -148,9 +167,10 @@ impl Found {
             })
             .map(|(id, _)| id.clone())
             .collect();
-        for id in &drop {
+        for id in &unlisted {
             self.listed_at.remove(id);
         }
+        drop.extend(unlisted);
         (add, drop)
     }
 
@@ -165,10 +185,29 @@ impl Found {
                 .is_none_or(|at| now.saturating_duration_since(at) >= FOUND_LOOK)
     }
 
-    /// Device `id` is the person's own from now on (they added it): never dropped here.
-    fn taken_over(&mut self, id: &str) {
-        self.listed_at.remove(id);
+    /// Whether device `id` is the person's own: neither found nor of a list that did not say.
+    fn is_own(&self, id: &str) -> bool {
+        !self.listed_at.contains_key(id) && !self.unsure.contains(id)
     }
+
+    /// Device `id` is the person's own from now on (they added it): never dropped here. Whether
+    /// it was not before.
+    fn taken_over(&mut self, id: &str) -> bool {
+        let found = self.listed_at.remove(id).is_some();
+        self.unsure.remove(id) || found
+    }
+}
+
+/// What the engines reachable now list. The list held of one that is not (the phone left its
+/// network, say) is what it said then.
+fn listed_now(devices: &[Device]) -> Vec<(String, String)> {
+    let in_reach: Vec<Device> = devices.iter().filter(|d| d.reachable).cloned().collect();
+    model::aes70_found(&in_reach)
+}
+
+/// Whether `rule` lets the phone connect to `id` (`address:port`), a device nobody chose.
+fn takes_found(rule: &Reach, id: &str) -> bool {
+    anyway_route::core::reach::literal(id).is_some_and(|at| rule.takes_found(at))
 }
 
 /// What the mirrors hold, shared with the tasks.
@@ -182,11 +221,11 @@ struct Inner {
     /// By device: the tickets of its endpoint reads (see the module).
     reads: BTreeMap<String, Reads>,
     tasks: BTreeMap<String, tokio::task::JoinHandle<()>>,
-    /// The devices reached, kept for the next start; None: not kept.
+    /// The person's devices reached, kept for the next start; None: not kept.
     known: Option<crate::known::Known>,
     /// The mirrors made because an engine listed them.
     found: Found,
-    /// What the phone may connect to; None: the local ranges only.
+    /// What the phone may connect to of what the person did not choose; None: nothing.
     reach: Option<ReachNow>,
 }
 
@@ -221,18 +260,26 @@ impl Control {
         }
     }
 
-    /// As [`Control::new`], keeping each device reached in `known`, and mirroring at once every
-    /// device it holds from before.
+    /// As [`Control::new`], keeping each device of the person's own that is reached in `known`,
+    /// and mirroring at once every device it holds from before. `reach` is what the phone may
+    /// connect to among the devices it was not told of by the person, asked as each is judged.
     pub fn remembering(
         rt: Handle,
         changed: Arc<dyn Fn() + Send + Sync>,
         known: crate::known::Known,
+        reach: ReachNow,
     ) -> Control {
-        let ids = known.ids().to_vec();
+        let entries = known.entries().to_vec();
         let control = Control::new(rt, changed);
-        lock(&control.inner).known = Some(known);
-        for id in ids {
-            control.add(id, String::new());
+        {
+            let mut inner = lock(&control.inner);
+            inner.known = Some(known);
+            inner.reach = Some(reach);
+            let unsure = entries.iter().filter(|e| !e.own);
+            inner.found.unsure = unsure.map(|e| e.id.clone()).collect();
+        }
+        for e in entries {
+            control.add(e.id, String::new());
         }
         control
     }
@@ -248,17 +295,42 @@ impl Control {
         model::found_not_shown_line(lock(&self.inner).found.passed_over, FOUND_MOST)
     }
 
-    /// What the phone may connect to among the devices the engines list, asked as each new
-    /// one is judged. Without it: the local ranges only.
-    pub fn set_reach(&self, reach: ReachNow) {
-        lock(&self.inner).reach = Some(reach);
+    /// Whether the phone may connect to device `id` now: the person's own always, any other
+    /// only by the rule for found devices, on the network the phone is on now.
+    fn may_connect(&self, id: &str) -> bool {
+        let reach = {
+            let inner = lock(&self.inner);
+            if inner.found.is_own(id) {
+                return true;
+            }
+            inner.reach.clone()
+        };
+        takes_found(&reach.map_or_else(Reach::default, |r| r()), id)
     }
 
-    /// Starts mirroring `host:port` (nothing when it is mirrored already). It is the person's
-    /// own from now on: kept whether or not an engine lists it.
+    /// Starts mirroring `host:port`, a device the person chose. It is their own from now on:
+    /// kept whether or not an engine lists it, and saved once reached. One mirrored already
+    /// that was not theirs is saved now if it is reached, else tried again at once.
     pub fn add_address(&self, host: &str, port: u16) {
         let id = key(host, port);
-        lock(&self.inner).found.taken_over(&id);
+        let note = {
+            let mut guard = lock(&self.inner);
+            let inner = &mut *guard;
+            let not_theirs = inner.found.taken_over(&id);
+            let reachable = inner.devices.iter().any(|d| d.id == id && d.reachable);
+            if not_theirs && !reachable && inner.devices.iter().any(|d| d.id == id) {
+                if let Some(task) = inner.tasks.remove(&id) {
+                    task.abort();
+                }
+                let task = self.rt.spawn(run(self.clone(), id.clone()));
+                inner.tasks.insert(id.clone(), task);
+            }
+            let known = inner.known.as_mut().filter(|_| not_theirs && reachable);
+            known.and_then(|k| k.note(&id))
+        };
+        if let Some(note) = note {
+            note.write();
+        }
         self.add(id, String::new());
     }
 
@@ -343,7 +415,7 @@ impl Control {
             let list_changed = d.devices_found != before;
             let now = Instant::now();
             if inner.found.due(list_changed, now) {
-                let listed = model::aes70_found(&inner.devices);
+                let listed = listed_now(&inner.devices);
                 let reach = inner.reach.clone();
                 inner.found.judge(
                     &listed,
@@ -613,8 +685,15 @@ fn limits() -> Limits {
 async fn run(control: Control, id: String) {
     let mut wait = RETRY_FIRST;
     loop {
-        let attempt = tokio::time::timeout(CONNECT_WAIT, connect_tcp(id.clone(), limits())).await;
-        if let Ok(Ok(client)) = attempt {
+        // Asked before each connection: the phone may be on another network by now.
+        let attempt = if control.may_connect(&id) {
+            tokio::time::timeout(CONNECT_WAIT, connect_tcp(id.clone(), limits()))
+                .await
+                .ok()
+        } else {
+            None
+        };
+        if let Some(Ok(client)) = attempt {
             lock(&control.inner)
                 .clients
                 .insert(id.clone(), client.clone());
@@ -694,8 +773,15 @@ async fn session(control: &Control, id: &str, client: &Client) -> bool {
         d.engine = Some(engine);
         d.reachable = true;
     });
-    // Written after the lock is let go: the screens' reads wait on it.
-    let note = lock(&control.inner).known.as_mut().and_then(|k| k.note(id));
+    // Only the person's own is saved. Written after the lock is let go: the screens' reads
+    // wait on it.
+    let note = {
+        let mut guard = lock(&control.inner);
+        let inner = &mut *guard;
+        let own = inner.found.is_own(id);
+        let known = inner.known.as_mut().filter(|_| own);
+        known.and_then(|k| k.note(id))
+    };
     if let Some(note) = note {
         note.write();
     }
@@ -960,10 +1046,8 @@ async fn paged<T: Decode + Encode + Send + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{model, Found, Read, Reads, FOUND_KEEP, FOUND_LOOK, FOUND_MOST};
-    use anyway_route::core::reach::Reach;
-    use anyway_route::core::view::Device;
-    use std::time::{Duration, Instant};
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn a_role_read_is_the_device_s_location_and_a_refusal_is_none() {
@@ -1149,6 +1233,128 @@ mod tests {
         found.taken_over("192.0.2.50:65000");
         let (_, drop) = found.judge(&[], &[mirror("192.0.2.50:65000", false)], &doc_nets, later);
         assert!(drop.is_empty());
+    }
+
+    /// A phone on `net` (a /24) alone.
+    fn on(net: &str) -> Reach {
+        Reach {
+            loopback: false,
+            own: vec![(net.parse().unwrap(), 24)],
+            zones: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_found_device_the_rule_refuses_after_a_network_change_is_dropped_though_still_listed() {
+        let mut found = Found::default();
+        let t0 = Instant::now();
+        let list = listed(&["192.0.2.41:65000", "192.0.2.42:65000"]);
+        let home = || on("192.0.2.77");
+        let (add, _) = found.judge(&list, &[], &home, t0);
+        assert_eq!(add.len(), 2);
+        let mirrors = [
+            mirror("192.0.2.41:65000", true),
+            mirror("192.0.2.42:65000", false),
+        ];
+        // No network for a moment: nothing is judged by it, and nothing dropped.
+        let soon = t0 + Duration::from_secs(1);
+        let (add, drop) = found.judge(&list, &mirrors, &Reach::default, soon);
+        assert!(add.is_empty() && drop.is_empty());
+        // Another network: both go, the one that answers too, though an engine lists them.
+        let away = || on("198.51.100.77");
+        let (add, drop) = found.judge(&list, &mirrors, &away, soon);
+        assert!(add.is_empty(), "{add:?}");
+        assert_eq!(drop, ["192.0.2.41:65000", "192.0.2.42:65000"]);
+        // Home again: judged as if new.
+        let (add, drop) = found.judge(&list, &[], &home, soon);
+        assert_eq!((add.len(), drop.len()), (2, 0));
+    }
+
+    #[test]
+    fn what_an_engine_out_of_reach_listed_is_not_listed_now() {
+        let engine = |reachable| Device {
+            engine: Some(true),
+            devices_found: vec![found_entry("192.0.2.41:65000")],
+            ..mirror("192.0.2.9:65000", reachable)
+        };
+        assert_eq!(listed_now(&[engine(true)]).len(), 1);
+        assert!(listed_now(&[engine(false)]).is_empty());
+        // So what only it listed runs out.
+        let mut found = Found::default();
+        let t0 = Instant::now();
+        let of = |d: &Device| listed_now(std::slice::from_ref(d));
+        found.judge(&of(&engine(true)), &[], &doc_nets, t0);
+        let mirrors = [engine(false), mirror("192.0.2.41:65000", false)];
+        let later = t0 + FOUND_KEEP + Duration::from_secs(1);
+        let (_, drop) = found.judge(&of(&engine(false)), &mirrors, &doc_nets, later);
+        assert_eq!(drop, ["192.0.2.41:65000"]);
+    }
+
+    fn found_entry(address: &str) -> FoundDeviceEntry {
+        FoundDeviceEntry {
+            address: address.into(),
+            ..FoundDeviceEntry::default()
+        }
+    }
+
+    /// Before each connection, not only at the engines' lists: a found device's task on a
+    /// network where the rule refuses it connects no more, one of the person's own does.
+    #[test]
+    fn a_connection_to_a_found_device_is_asked_for_by_the_rule_each_time() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let rule = Arc::new(Mutex::new(Reach {
+            loopback: true,
+            ..Reach::default()
+        }));
+        let now = rule.clone();
+        let reach: ReachNow = Arc::new(move || now.lock().unwrap().clone());
+        let dir = std::env::temp_dir().join(format!("anyway-may-connect-{}", std::process::id()));
+        let known = crate::known::Known::load(dir.join("none"));
+        let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, reach);
+        // Two devices that take a connection and close it: each is tried again, 1 s on.
+        let listen = || {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let (id, n) = (l.local_addr().unwrap(), Arc::new(AtomicUsize::new(0)));
+            let count = n.clone();
+            std::thread::spawn(move || {
+                for c in l.incoming() {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    std::mem::drop(c);
+                }
+            });
+            (id, n)
+        };
+        let ((own, to_own), (other, to_found)) = (listen(), listen());
+        lock(&control.inner)
+            .found
+            .listed_at
+            .insert(other.to_string(), Instant::now());
+        control.add(other.to_string(), String::new());
+        control.add_address("127.0.0.1", own.port());
+        let until = |what: &str, f: &dyn Fn() -> bool| {
+            let began = Instant::now();
+            while !f() {
+                assert!(began.elapsed() < Duration::from_secs(20), "{what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let tried = |n: &AtomicUsize| n.load(Ordering::Relaxed);
+        until("both tried", &|| tried(&to_own) > 0 && tried(&to_found) > 0);
+        // Off every network (so that it is not dropped, only not connected to).
+        rule.lock().unwrap().loopback = false;
+        assert!(!control.may_connect(&other.to_string()));
+        assert!(control.may_connect(&own.to_string()));
+        // One connection may have been under way.
+        std::thread::sleep(Duration::from_millis(200));
+        let (a, b) = (tried(&to_own), tried(&to_found));
+        until("the person's own is tried twice more", &|| {
+            tried(&to_own) >= a + 2
+        });
+        assert_eq!(tried(&to_found), b, "the found one is not");
+        // The person adds it: theirs, and tried at once.
+        control.add_address("127.0.0.1", other.port());
+        until("tried again once added", &|| tried(&to_found) > b);
+        control.shutdown();
     }
 
     #[test]

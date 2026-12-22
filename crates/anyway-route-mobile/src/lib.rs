@@ -316,13 +316,13 @@ impl MobileCore {
         // What the core keeps there is written as it goes: the directory must be there.
         let _ = std::fs::create_dir_all(&state_dir);
         let stream_cache = stream_cache::StreamCache::load(state_dir.join(stream_cache::FILE));
+        let pair_loopback = options.pair_loopback;
         let control = control::Control::remembering(
             runtime.handle().clone(),
             changed.clone(),
             known::Known::load(state_dir.join(known::FILE)),
+            Arc::new(move || reach_now(pair_loopback)),
         );
-        let pair_loopback = options.pair_loopback;
-        control.set_reach(Arc::new(move || reach_now(pair_loopback)));
         let sap = options
             .sap
             .then(|| streams::Sap::start(interface, changed.clone()));
