@@ -25,5 +25,5 @@ panic = "abort"
 # anyway-stream stays the release. The pin's commit is this one (release.yml checks the two
 # agree); cargo-deny refuses a git source until then.
 [patch.crates-io]
-anyway-card = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "a693c2f4263c3393a7a8d28fb7efae18bed87964" }
-anyway-card-layout = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "a693c2f4263c3393a7a8d28fb7efae18bed87964" }
+anyway-card = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "a7c30f68ec9a61b39e00bb0c208b4c2e52450bcb" }
+anyway-card-layout = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "a7c30f68ec9a61b39e00bb0c208b4c2e52450bcb" }

@@ -117,12 +117,27 @@ pub fn at_screen() -> Option<bool> {
 /// memory it had was withdrawn for that reason): a wait, not a failure. The bridge gives these
 /// as the card crate's own words, matched here against that crate's text.
 fn away_refusal(error: &OwnError) -> bool {
+    away_words(error).is_some()
+}
+
+/// Said once when Core Audio answers the request for the card's memory with a value meant for
+/// another request, each time it is asked (Anyway Stream's AnswerNotForUs): nothing was opened.
+pub const NOT_FOR_US: &str = "the Anyway Card: Core Audio answered this Anyway's request for the card with an answer meant for another program, so the card was not taken; this Anyway goes on without it and asks again";
+
+/// The words said while the card waits for this refusal, or `None` when it is not one to wait
+/// for.
+fn away_words(error: &OwnError) -> Option<&'static str> {
     match error {
-        OwnError::Other(words) => {
-            *words == AttachError::NotConsoleUser.to_string()
-                || *words == AttachError::Revoked.to_string()
+        OwnError::Other(words)
+            if *words == AttachError::NotConsoleUser.to_string()
+                || *words == AttachError::Revoked.to_string() =>
+        {
+            Some(AWAY)
         }
-        _ => false,
+        OwnError::Other(words) if *words == AttachError::AnswerNotForUs.to_string() => {
+            Some(NOT_FOR_US)
+        }
+        _ => None,
     }
 }
 
@@ -318,7 +333,8 @@ impl Card {
             // the control thread asks again (Away).
             let (host, io, asked) = match first {
                 Err(e) if away_refusal(&e) => {
-                    *lock(&shared.notice) = Some(AWAY.to_string());
+                    let words = away_words(&e).unwrap_or(AWAY);
+                    *lock(&shared.notice) = Some(words.to_string());
                     (None, None, want)
                 }
                 Err(e) => return Err(own_words(&e)),
@@ -804,7 +820,15 @@ fn control_thread<H: CardHost>(
                             }
                         }
                     }
-                    Err(e) if away_refusal(&e) => away.refused(now),
+                    Err(e) if away_refusal(&e) => {
+                        away.refused(now);
+                        // Said again only when the reason changes.
+                        let words = away_words(&e).unwrap_or(AWAY);
+                        let mut notice = lock(&shared.notice);
+                        if notice.as_deref() != Some(words) {
+                            *notice = Some(words.to_string());
+                        }
+                    }
                     Err(e) => {
                         shared.say(Some(own_words(&e)));
                         break;
@@ -1459,6 +1483,15 @@ mod tests {
         )));
         assert!(!away_refusal(&OwnError::Missing));
         assert!(!away_refusal(&OwnError::owned(Some(7))));
+        // Core Audio's answer meant for another request: a wait too, with plain words of its
+        // own (not "another user").
+        let not_for_us = OwnError::Other(AttachError::AnswerNotForUs.to_string());
+        assert_eq!(away_words(&not_for_us), Some(NOT_FOR_US));
+        assert!(!NOT_FOR_US.contains("another user"));
+        assert_eq!(
+            away_words(&OwnError::Other(AttachError::NotConsoleUser.to_string())),
+            Some(AWAY)
+        );
         assert!(!away_refusal(&OwnError::Other("the system refused".into())));
     }
 
@@ -1510,6 +1543,25 @@ mod tests {
         let n = asks.load(Ordering::Relaxed);
         assert!((1..=2).contains(&n), "{n} asks in 1.6 s");
         assert_eq!(sink.notice().as_deref(), Some(AWAY), "said once, kept");
+    }
+
+    #[test]
+    fn an_answer_meant_for_another_request_is_waited_out_and_said_plainly() {
+        let (_flag, at_screen) = screen(true);
+        let asks = Arc::new(AtomicU64::new(0));
+        let counted = asks.clone();
+        let card = Card::with_host_at_screen(count(2), count(2), at_screen, move || {
+            if counted.fetch_add(1, Ordering::Relaxed) == 0 {
+                return Err(OwnError::Other(AttachError::AnswerNotForUs.to_string()));
+            }
+            Ok(FakeHost::new().0)
+        });
+        let sink = card.open_sink(2).expect("a wait, not a failure");
+        assert_eq!(sink.notice().as_deref(), Some(NOT_FOR_US));
+        // Asked again after the first wait (1 s), and taken.
+        wait_for(|| sink.notice().as_deref() == Some(BACK));
+        assert!(sink.failed().is_none());
+        assert_eq!(asks.load(Ordering::Relaxed), 2);
     }
 
     #[test]
