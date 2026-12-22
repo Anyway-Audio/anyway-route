@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyway_route::core::patch::MapEntry;
+use anyway_route::core::view::matrix::{col_key, row_key, LISTEN_DEVICE};
 use anyway_route::core::view::streams::key_of;
 use anyway_route::discover;
 use anyway_route::sink::{Sink, TestSink};
@@ -1616,4 +1617,69 @@ fn a_map_change_leaves_no_gap_in_the_ear_it_keeps() {
     );
     assert!(l.is_empty() && r.is_empty(), "L {l:?} R {r:?}");
     listener.stop();
+}
+
+/// A tap let go on a Listen crossing toggles the ear: on, then off. The other ear plays the
+/// same channel first, so that the matrix has its row (no engine here: a stream is listed
+/// there once an ear plays it).
+#[test]
+fn act_on_a_listen_cell_toggles_the_ear() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("act");
+    let sink = TestSink::new(2, RATE);
+    let core = phone(&dir, interface, &sink);
+    let sender = Sender::start(interface, "Act test", Ipv4Addr::new(239, 69, 252, 90), 5241);
+    let id = key_of(&sender.stream);
+    let mut card = Card::new(&sink);
+    card.until("the stream is listed from SAP", || {
+        core.streams().iter().any(|s| s.id == id)
+    });
+    assert_eq!(core.listen_note(), "");
+    core.set_listen(patch(None, source(&id, 1))).unwrap();
+    card.until("receiving", || {
+        core.listen_report()
+            .and_then(|r| r.right)
+            .is_some_and(|e| e.stats.state == "playing")
+    });
+
+    let (name, destination) = (
+        "Act test",
+        format!("{}:{}", sender.stream.destination, sender.stream.port),
+    );
+    let cell = serde_json::json!({
+        "type": "cell",
+        "row": row_key(name, &destination, 1),
+        "col": col_key(LISTEN_DEVICE, Ear::Left.output()),
+    })
+    .to_string();
+    let said = core.act("unlocked".into(), cell.clone()).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&said).unwrap(),
+        serde_json::json!({ "said": "Act test 1 → Listen Left · done", "open": null })
+    );
+    assert_eq!(core.listen_patch(), patch(source(&id, 1), source(&id, 1)));
+    card.until("both playing", || both_say(&core, "playing"));
+    assert_eq!(core.listen_note(), "Both ears play Act test.");
+
+    core.act("unlocked".into(), cell.clone()).unwrap();
+    assert_eq!(core.listen_patch(), patch(None, source(&id, 1)));
+
+    // Locked, it only opens; a crossing that is gone is refused.
+    let said = core.act("locked".into(), cell).unwrap();
+    let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(
+        (&said["said"], &said["open"]["type"]),
+        (&"".into(), &"trace".into())
+    );
+    assert_eq!(core.listen_patch(), patch(None, source(&id, 1)));
+    let gone = serde_json::json!({ "type": "cell", "row": "x", "col": "y" }).to_string();
+    assert_eq!(
+        core.act("unlocked".into(), gone),
+        Err(CoreError::Refused {
+            reason: "no such crossing".into()
+        })
+    );
+    core.stop();
 }

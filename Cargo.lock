@@ -315,9 +315,12 @@ dependencies = [
  "anyway-control-face",
  "anyway-control-net",
  "anyway-route",
+ "anyway-route-core",
  "anyway-stream",
  "anyway-stream-audio",
  "if-addrs 0.16.0",
+ "serde",
+ "serde_json",
  "tokio",
  "uniffi",
 ]

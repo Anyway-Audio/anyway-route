@@ -17,6 +17,7 @@ use anyway_route::core::network::{FoundEngine, SeenStream, CAP_DANTE_FOUND};
 use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
 use anyway_route::core::send_state::{LinkKind, PtpState, SendAction, SendReport, SendRules};
 use anyway_route::core::store::{Mode, Store};
+use anyway_route::core::view::matrix::col_key;
 use anyway_route::sink::TestSink;
 use anyway_route_mobile::{
     CoreConfig, CoreError, DeviceKind, FeedOption, ListenPatch, ListenSource, MobileCore, Options,
@@ -1531,4 +1532,45 @@ fn an_interrupted_listen_gives_up_at_once_and_leaves_no_send() {
     until("no send to the phone is left", || {
         sends_to_phone(&core, &face) == 0
     });
+}
+
+/// A tap let go on an engine's crossing: the engine then holds the route; again, it does not.
+/// Locked, nothing changes.
+#[test]
+fn act_on_an_engine_crossing_patches_it_and_again_undoes_it() {
+    let dir = Folder::new("act");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        core.device(id.clone())
+            .is_some_and(|d| !d.outputs.is_empty() && !d.sends.is_empty())
+    });
+    let view = core.route_view();
+    let m: serde_json::Value = serde_json::from_str(&view.matrix()).unwrap();
+    let row = m["sends"][0]["devices"][0]["groups"][0]["channels"][0]["key"].clone();
+    // The engine's first output (the Listen columns are drawn before it).
+    let col = col_key(&id, 1);
+    let cell = serde_json::json!({ "type": "cell", "row": row, "col": col }).to_string();
+    assert_eq!(core.link_word(), "Live");
+    core.act("locked".into(), cell.clone()).unwrap();
+    assert!(lock(&face.core).patch().subscriptions.is_empty());
+
+    let said = core.act("unlocked".into(), cell.clone()).unwrap();
+    let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(said["said"], "Desk 1 → Desk Speakers L · done");
+    assert_eq!(said["open"], serde_json::Value::Null);
+    let patch = lock(&face.core).patch().clone();
+    assert_eq!(patch.subscriptions.len(), 1);
+    assert_eq!(
+        (
+            patch.subscriptions[0].map[0].output,
+            patch.subscriptions[0].map[0].channel
+        ),
+        (1, 1)
+    );
+
+    core.act("unlocked".into(), cell).unwrap();
+    assert!(lock(&face.core).patch().subscriptions.is_empty());
 }
