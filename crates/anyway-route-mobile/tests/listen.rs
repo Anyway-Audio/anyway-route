@@ -575,7 +575,9 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     assert_eq!(core.listen_patch(), lr);
     assert_eq!(
         core.set_listen(patch(source("239.69.252.99:5004|Nothing", 1), None)),
-        Err(CoreError::NotFound)
+        Err(CoreError::Refused {
+            reason: "Listen L: the stream is not on the network".into()
+        })
     );
     assert_eq!(core.listen_patch(), lr);
 
