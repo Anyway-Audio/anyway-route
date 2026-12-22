@@ -33,9 +33,10 @@ moves the driver in place (whatever build it was: one installed by hand with Str
 (outside `HAL`, so it is never loaded), and removes a legacy `Paradiso.driver`; its postinstall
 drops that copy when the new driver is in place, and puts it back when it is not (an install
 that went wrong). If the install stops before its postinstall runs, that copy stays aside and
-the Mac has no Anyway Card; put it back with
-`sudo /bin/mv /Library/Audio/Plug-Ins/Anyway.driver.before-install /Library/Audio/Plug-Ins/HAL/Anyway.driver && sudo /usr/bin/killall coreaudiod`
-(or run the package again). It then restarts Core Audio (`killall coreaudiod`, which launchd starts again
+the Mac has no Anyway Card, or a half-installed one in `HAL`; the simplest fix is to run the
+package again. To put the old driver back by hand instead, remove whatever is in `HAL` first
+(else `mv` puts the old driver inside the half-installed one, and Core Audio loads neither):
+`sudo /bin/rm -rf /Library/Audio/Plug-Ins/HAL/Anyway.driver && sudo /bin/mv /Library/Audio/Plug-Ins/Anyway.driver.before-install /Library/Audio/Plug-Ins/HAL/Anyway.driver && sudo /usr/bin/killall coreaudiod`. It then restarts Core Audio (`killall coreaudiod`, which launchd starts again
 at once; not `launchctl kickstart -k`, which macOS refuses for coreaudiod with System
 Integrity Protection on, since 14.4; every program's sound stops for a moment) so that the new driver is loaded, and checks it was, for up to 10 s
 (`restart-core-audio.sh`, run from the package's own scripts, never from `/usr/local`): the
