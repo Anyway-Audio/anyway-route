@@ -967,30 +967,47 @@ fn a_stream_sent_to_the_phones_own_address_is_played() {
     drop(sender);
 }
 
-/// The app came back to the foreground, or the phone's network changed: SAP is joined again on
-/// the interface the phone has now, and what is announced after is listed.
+/// The app came back to the foreground, or the phone's network changed: SAP is joined again
+/// on the interface the phone has now, and what was heard before stays listed at once (it is
+/// not dropped until its sender is announced again); what is announced after is listed too.
 #[test]
-fn sap_is_heard_again_once_the_network_changed() {
+fn sap_is_joined_again_once_the_network_changed_and_keeps_what_it_heard() {
     let Some(interface) = discover::loopback() else {
         return;
     };
     let dir = Folder::new("network-changed");
     let sink = TestSink::new(2, RATE);
     let core = phone(&dir, interface, &sink);
-    core.network_changed();
-    core.network_changed();
-    let sender = Sender::start(
+    let before = Sender::start(
         interface,
-        "Phone network test",
+        "Phone network before",
         Ipv4Addr::new(239, 69, 252, 47),
         5157,
     );
-    let id = key_of(&sender.stream);
+    let id = key_of(&before.stream);
     let mut card = Card::new(&sink);
-    card.until("the stream is listed from SAP joined again", || {
+    card.until("the stream is listed from SAP", || {
         core.streams().iter().any(|s| s.id == id && !s.stale)
     });
-    drop(sender);
+    let joins = core.sap_joins();
+    core.network_changed();
+    assert_eq!(core.sap_joins(), joins + 1, "SAP was joined again");
+    assert!(
+        core.streams().iter().any(|s| s.id == id && !s.stale),
+        "a stream heard before is still listed straight after"
+    );
+    let after = Sender::start(
+        interface,
+        "Phone network after",
+        Ipv4Addr::new(239, 69, 252, 49),
+        5159,
+    );
+    let id_after = key_of(&after.stream);
+    card.until(
+        "a stream announced after is listed from SAP joined again",
+        || core.streams().iter().any(|s| s.id == id_after && !s.stale),
+    );
+    drop((before, after));
 }
 
 /// A stream nothing arrives from, listened to on `group`: what the listener says once

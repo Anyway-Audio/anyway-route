@@ -1119,8 +1119,6 @@ impl Listener {
         self.running().map_or(ListenTiming::Silent, |r| r.timing())
     }
 
-    /// The app's audio session is up or down: while down the output is closed, and the engine
-    /// opens it again once it is up.
     /// Whether the app can receive multicast at all (true until told): an iPhone app needs
     /// Apple's multicast entitlement, and one built without it hears no multicast on any
     /// network, which is what a multicast stream not heard is then said to be.
@@ -1132,6 +1130,8 @@ impl Listener {
         self.can_multicast.load(Ordering::Relaxed)
     }
 
+    /// The app's audio session is up or down: while down the output is closed, and the engine
+    /// opens it again once it is up.
     pub fn set_audio_active(&self, active: bool) {
         self.active.store(active, Ordering::Relaxed);
         (self.changed)();

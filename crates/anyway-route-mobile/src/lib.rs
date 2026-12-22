@@ -268,6 +268,8 @@ pub struct MobileCore {
     listen_turn: Mutex<()>,
     /// Joined again by [`MobileCore::network_changed`]; None when SAP is not heard at all.
     sap: Mutex<Option<streams::Sap>>,
+    /// How many times SAP was joined again (for tests).
+    sap_joins: std::sync::atomic::AtomicU64,
     control: control::Control,
     runtime: Option<tokio::runtime::Runtime>,
     coalescer: Coalescer,
@@ -328,6 +330,7 @@ impl MobileCore {
             listen_patch: Mutex::new(ListenPatch::default()),
             listen_turn: Mutex::new(()),
             sap: Mutex::new(sap),
+            sap_joins: std::sync::atomic::AtomicU64::new(0),
             control,
             runtime: Some(runtime),
             coalescer,
@@ -340,6 +343,12 @@ impl MobileCore {
             stream_cache,
             fading: stream_cache::Fading::default(),
         })
+    }
+
+    /// How many times SAP was joined again by [`MobileCore::network_changed`] (for tests).
+    #[doc(hidden)]
+    pub fn sap_joins(&self) -> u64 {
+        self.sap_joins.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// One device as the mirror holds it (for tests: not in the bindings, where the device page
@@ -753,18 +762,26 @@ impl MobileCore {
 
     /// The phone's network may have changed (the app came back to the foreground, where the
     /// system may have taken its sockets while it was suspended; a Wi-Fi joined or left): SAP
-    /// is joined again on the interface the phone has now, and the observer told. Nothing when
+    /// is joined again on the interface the phone has now (what it heard is kept: see
+    /// [`streams::Sap::rejoin`]), and the observer told. Nothing when
     /// SAP is not heard at all. Waits for the browse before to end (a poll, at most): call it
     /// off the main thread.
     pub fn network_changed(&self) {
-        let mut sap = self.sap.lock().unwrap_or_else(PoisonError::into_inner);
-        if sap.is_none() {
+        let sap = || self.sap.lock().unwrap_or_else(PoisonError::into_inner);
+        // The browse before is told to end under the lock, and waited for outside it: what it
+        // heard stays listed meanwhile, and reads (`heard`, from the main thread) never wait
+        // on its socket.
+        let Some((thread, kept)) = sap().as_mut().map(streams::Sap::end) else {
             return;
+        };
+        // It ends (and lets go of its socket) before the new one joins.
+        if let Some(t) = thread {
+            let _ = t.join();
         }
-        // The browse before ends (and lets go of its socket) before the new one joins.
-        *sap = None;
-        *sap = Some(streams::Sap::start((self.here)(), self.changed.clone()));
-        drop(sap);
+        let joined = streams::Sap::rejoin(kept, (self.here)(), self.changed.clone());
+        *sap() = Some(joined);
+        self.sap_joins
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         (self.changed)();
     }
 }
