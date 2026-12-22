@@ -30,11 +30,11 @@ fnv64 cc16cddd8a8785b5 crates/anyway-route-core/src/resolve/tests.rs
 fnv64 5d8430888f230151 crates/anyway-route-core/src/send_state.rs
 fnv64 747a4b9fc8aae7c0 crates/anyway-route-core/src/send_state/tests.rs
 fnv64 a4d5f64e23c4feb8 crates/anyway-route-core/src/store.rs
-fnv64 4229cd82b2521919 crates/anyway-route-core/src/view.rs
+fnv64 a51a58cb2adb9068 crates/anyway-route-core/src/view.rs
 fnv64 51d09bbaad038b64 crates/anyway-route-core/src/view/fixtures.rs
 fnv64 92d5f13f40ae3462 crates/anyway-route-core/src/view/fold.rs
 fnv64 75435bad9137a2c1 crates/anyway-route-core/src/view/fold/tests.rs
-fnv64 d5bbe5fc6f60b15c crates/anyway-route-core/src/view/listen.rs
+fnv64 5b78263fe22e68bf crates/anyway-route-core/src/view/listen.rs
 fnv64 08398f388f6fd398 crates/anyway-route-core/src/view/location.rs
 fnv64 d28d40021fd25fed crates/anyway-route-core/src/view/location/tests.rs
 fnv64 94777d56f9c6f860 crates/anyway-route-core/src/view/lock.rs
@@ -44,7 +44,7 @@ fnv64 e623bb04b9caaea9 crates/anyway-route-core/src/view/matrix/tests.rs
 fnv64 7934583a7d86064e crates/anyway-route-core/src/view/status.rs
 fnv64 23e16c679b9731ce crates/anyway-route-core/src/view/status/tests.rs
 fnv64 10608f90c4110a28 crates/anyway-route-core/src/view/streams.rs
-fnv64 6d2b19800e930ef1 crates/anyway-route-core/src/view/tests.rs
+fnv64 b5ce5d6773b1e48d crates/anyway-route-core/src/view/tests.rs
 fnv64 dba3c923e37f1378 crates/anyway-route-core/src/view/trace.rs
 fnv64 09687e0f19fd0ef5 crates/anyway-route-core/src/view/trace/tests.rs
 fnv64 b33975b75c2afe3d crates/anyway-route-core/src/view/tree.rs
@@ -189,8 +189,8 @@ lock zerovec-derive 0.11.7
 lock zmij 1.0.23
 built 3774a528817d3cd2 anyway_control_web.js
 built 038db7d4b53fa3c8 anyway_control_web.js.gz
-built 028ffbde65067505 anyway_control_web_bg.wasm
-built 6cf91c5b061ab193 anyway_control_web_bg.wasm.gz
+built 2dc03a05e104a8b0 anyway_control_web_bg.wasm
+built 0c0c1921cfdafa76 anyway_control_web_bg.wasm.gz
 built 8f7b32c4fdf261da favicon.svg
 built ec0902f9f8614c36 favicon.svg.gz
 built ad538d3a7d6a059f index.html
