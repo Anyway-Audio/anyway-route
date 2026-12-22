@@ -1897,12 +1897,8 @@ fn a_restarted_engine_sends_with_the_same_session_and_group() {
     let sdp = running_sdp(&mut controller, t, id);
     let after = identity_of(&sdp);
     // The SDP version may rise (it is the time of the open); the session and the address do not.
-    assert_eq!(
-        (after.0, after.2, after.3),
-        (before.0, before.2, before.3),
-        "{before:?} then {after:?}"
-    );
-    assert!(after.1 >= before.1, "{before:?} then {after:?}");
+    assert_eq!((after.0, after.2, after.3), (before.0, before.2, before.3));
+    assert!(after.1 >= before.1, "the SDP version went back");
     // And it is heard: input 2 on channel 1, input 4 on channel 2.
     let session = receive(&sdp);
     let got = heard(&session, 2);

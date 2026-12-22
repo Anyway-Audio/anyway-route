@@ -222,10 +222,7 @@ mod tests {
         let b = new_uid();
         for u in [&a, &b] {
             assert_eq!(u.len(), 32);
-            assert!(
-                u.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')),
-                "{u}"
-            );
+            assert!(u.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')));
         }
         assert_ne!(a, b);
     }
