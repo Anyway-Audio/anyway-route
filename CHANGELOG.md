@@ -13,14 +13,13 @@ listed at its end.
 
 Fixes since 0.1.0-beta.1, the first of them for anyone who runs `--card virtual` on a Linux
 desktop: the speakers no longer play the card's outputs back into the card's own send. The
-card now also works on Debian 12 (PipeWire 0.3, WirePlumber 0.4), and the phone's listening
-has two fixes. No change to the patch file or to the AES70 face. The hardware not yet run is
+card now also works on Debian 12 (PipeWire 0.3, WirePlumber 0.4), the phone's listening
+has two fixes, and an NMOS Sender's constraints name its multicast group. No change to the patch file or to the AES70 face. The hardware not yet run is
 as listed under 0.1.0-beta.1; this release has been run only in CI (Linux, macOS, and a
 private PipeWire and WirePlumber on Debian 12).
 
 ### Fixed
 
-- **NMOS: a Sender's `/constraints` give `destination_ip` as a multicast group** (a `pattern`), the rule the face already applies, so a controller sees it before it patches (`docs/nmos.md`). A timing test on Windows was made steady, and the macOS getting-started guide's note on the `.pkg` was corrected.
 - **Linux: the card's outputs are never played back into the card.** On a desktop the virtual card could play its outputs back into its own network send; it now plays to one real sound output and never to itself. With `--card virtual`
   the outputs are also played to the speakers (`anyway_route.speakers`), which followed the
   default output: when a person made the card's own "Anyway Route (*name*): to network" sink
@@ -85,6 +84,7 @@ private PipeWire and WirePlumber on Debian 12).
   its card 400 ms after its sink is made, as a slow runner did when it heard
   "output 3 at -inf dBFS" (B-2026-12-20-a, fixed at its cause by `TestSink::start_clock_at` in
   0.1.0-beta.1; the test fails without that).
+- **NMOS: a Sender's `/constraints` give `destination_ip` as a multicast group** (a `pattern`), the rule the face already applies, so a controller sees it before it patches (`docs/nmos.md`). A timing test on Windows was made steady, and the macOS getting-started guide's note on the `.pkg` was corrected.
 
 ## 0.1.0-beta.1 (2026-12-21)
 
