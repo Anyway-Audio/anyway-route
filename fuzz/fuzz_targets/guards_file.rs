@@ -24,8 +24,9 @@ fuzz_target!(|data: &[u8]| {
     if let Some(list) = &guards.trusted_leaders {
         assert!(list.len() <= TRUSTED_LEADERS_MAX);
         for l in list {
-            let id = identity(l).unwrap_or_else(|| panic!("not an identity: {l:?}"));
-            assert_eq!(&identity_text(&id), l, "not as written");
+            // Nothing of the input in the messages: the fuzzer keeps the input itself.
+            let id = identity(l).expect("an entry of a list taken is an identity");
+            assert!(identity_text(&id) == *l, "an identity is kept as written");
         }
         assert_eq!(
             checked(list).as_ref(),
