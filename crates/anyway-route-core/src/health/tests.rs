@@ -563,3 +563,53 @@ fn every_alert_kind_has_its_own_number_and_name() {
     assert_eq!(AlertKind::LeaderThrashing.number(), 15);
     assert_eq!(AlertKind::ClockRoleChanged.number(), 19);
 }
+
+// A large step of the leader followed, within the hold, by a small one (a second relock just
+// over the 1 ms slew limit): the standing alert keeps the largest and says how many, so a
+// 200 ms step is not shown as the 1.5 ms after it.
+#[test]
+fn a_standing_step_alert_keeps_the_largest_step_and_counts_them() {
+    let mut h = Health::new();
+    run(&mut h, 0, 1, &locked(LEADER_A), &[]);
+    for (at, by_ns) in [(2_000, 200_000_000), (3_000, 1_500_000)] {
+        h.clock_event(
+            1_700_000_000_000 + at,
+            &ClockEvent::Stepped {
+                leader: LEADER_A.into(),
+                by_ns,
+            },
+        );
+    }
+    let a = h.alerts().last().unwrap();
+    assert_eq!(a.kind, AlertKind::LeaderStepped);
+    assert!(a.text.contains("by 200.0 ms"), "{}", a.text);
+    assert!(a.text.contains("2 steps"), "{}", a.text);
+    assert!(a.text.contains("last 1.5 ms"), "{}", a.text);
+    // A larger one later is the largest.
+    h.clock_event(
+        1_700_000_004_000,
+        &ClockEvent::Stepped {
+            leader: LEADER_A.into(),
+            by_ns: -300_000_000,
+        },
+    );
+    let a = h.alerts().last().unwrap();
+    assert!(a.text.contains("by -300.0 ms"), "{}", a.text);
+    assert!(a.text.contains("3 steps"), "{}", a.text);
+    // Once it clears, the next step starts afresh.
+    run(&mut h, 2, 700, &locked(LEADER_A), &[]);
+    assert!(h
+        .alerts()
+        .iter()
+        .all(|a| a.kind != AlertKind::LeaderStepped));
+    h.clock_event(
+        1_700_000_800_000,
+        &ClockEvent::Stepped {
+            leader: LEADER_A.into(),
+            by_ns: 1_500_000,
+        },
+    );
+    let a = h.alerts().last().unwrap();
+    assert!(a.text.contains("by 1.5 ms"), "{}", a.text);
+    assert!(!a.text.contains("steps"), "{}", a.text);
+}

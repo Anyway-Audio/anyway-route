@@ -619,6 +619,9 @@ pub struct Health {
     /// Alerts held for a time after the newest that raised them, until when (None: from the
     /// next point, which gives the time they are measured on).
     held: BTreeMap<AlertKind, (u64, Option<u64>)>,
+    /// The steps of the leader said while the LeaderStepped alert stands: the largest (by
+    /// size), the last, and how many.
+    steps: Option<(i64, i64, u32)>,
     links: BTreeMap<u32, Link>,
     alerts: Vec<Alert>,
     next_seq: u64,
@@ -665,6 +668,7 @@ impl Health {
             leader_changes: 0,
             recent_changes: std::collections::VecDeque::with_capacity(THRASHING_CHANGES + 1),
             held: BTreeMap::new(),
+            steps: None,
             links: BTreeMap::new(),
             alerts: Vec::new(),
             next_seq: 1,
@@ -1034,9 +1038,50 @@ impl Health {
 
     /// What the engine's PTP clock told of (Anyway Stream's events): raised, or the standing
     /// alert says the newest, held PTP_EVENT_HOLD_MS from the next point.
+    ///
+    /// A step of the leader while its alert stands is not said alone: the alert keeps the
+    /// largest step, how many there were and the last, so a large step followed by a small one
+    /// (a relock just over the slew limit) still reads as the large one.
     pub fn clock_event(&mut self, unix_ms: u64, event: &ClockEvent) -> Vec<Change> {
-        let (kind, detail) = event.alert();
+        let (kind, mut detail) = event.alert();
+        if let ClockEvent::Stepped { leader, by_ns } = event {
+            if !self.standing(kind) {
+                self.steps = None;
+            }
+            let (largest, _, count) = self.steps.unwrap_or((*by_ns, *by_ns, 0));
+            let largest = if by_ns.unsigned_abs() > largest.unsigned_abs() {
+                *by_ns
+            } else {
+                largest
+            };
+            let count = count + 1;
+            self.steps = Some((largest, *by_ns, count));
+            if count > 1 {
+                detail = format!(
+                    "by {} ms (the largest of {count} steps; last {} ms), same leader {leader}",
+                    ms_text(largest),
+                    ms_text(*by_ns)
+                );
+            }
+        }
         self.raise_held(kind, PTP_EVENT_HOLD_MS, unix_ms, detail)
+    }
+
+    /// Whether an alert of `kind` about the engine stands.
+    fn standing(&self, kind: AlertKind) -> bool {
+        self.alerts
+            .iter()
+            .any(|a| a.kind == kind && a.endpoint == 0)
+    }
+
+    /// Whether what `event` says already stands, word for word, in its alert: a repeat (a
+    /// contested master said again each minute) that the event log need not take again.
+    pub fn says_already(&self, event: &ClockEvent) -> bool {
+        let (kind, _) = event.alert();
+        let text = event.text();
+        self.alerts
+            .iter()
+            .any(|a| a.kind == kind && a.endpoint == 0 && a.text == text)
     }
 
     /// The clock role was set by a controller on another host: `detail` says to what, by whom

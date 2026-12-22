@@ -2661,3 +2661,38 @@ fn a_clock_role_set_from_another_host_raises_an_alert_naming_who_and_from_where(
         said[0]
     );
 }
+
+// F59 follow-up: Stream says a contested master again each minute while it lasts; the standing
+// alert is held again, and the 256-event log takes the first only, so it is not filled.
+#[test]
+fn a_master_contested_again_while_its_alert_stands_adds_no_event() {
+    use crate::event_log::Kind as EventKind;
+    use crate::health::ClockEvent;
+    let d = Dir::new("contested-again");
+    let mut c = open(&d);
+    let contested = || ClockEvent::Contested {
+        master: "00-1D-C1-FF-FE-12-34-56/1".into(),
+    };
+    let before = c.events().len();
+    c.clock_event(1_700_000_000_000, contested());
+    let first = c.events().len();
+    assert!(first > before, "the first is logged");
+    for minute in 1..30u64 {
+        c.clock_event(1_700_000_000_000 + minute * 60_000, contested());
+    }
+    assert_eq!(c.events().len(), first, "a repeat adds nothing");
+    let clock_events = c
+        .events()
+        .newest(256)
+        .filter(|e| matches!(e.kind, EventKind::Clock { .. }))
+        .count();
+    assert_eq!(clock_events, 1);
+    // Another master is news.
+    c.clock_event(
+        1_700_000_000_000 + 31 * 60_000,
+        ClockEvent::Contested {
+            master: "AC-DE-48-FF-FE-00-00-01/1".into(),
+        },
+    );
+    assert!(c.events().len() > first);
+}

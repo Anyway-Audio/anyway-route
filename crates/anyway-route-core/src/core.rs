@@ -1400,9 +1400,17 @@ impl Core {
     }
 
     /// What the engine's PTP clock told of (Anyway Stream's events, read by the engine): an
-    /// event in the log, and an alert raised, or the standing one says the newest.
+    /// event in the log, and an alert raised, or the standing one says the newest. An event
+    /// its standing alert already says word for word (a contested master said again each
+    /// minute) only holds the alert again: it is not logged or said again, so a repeat does not
+    /// fill the event log.
     pub fn clock_event(&mut self, unix_ms: u64, event: ClockEvent) {
+        let repeat = self.health.says_already(&event);
         let changes = self.health.clock_event(unix_ms, &event);
+        if repeat {
+            self.take_held(unix_ms, changes, false);
+            return;
+        }
         let kind = Kind::Clock { event };
         self.say(unix_ms, 0, kind.text());
         self.log(unix_ms, 0, Source::Engine, kind);
