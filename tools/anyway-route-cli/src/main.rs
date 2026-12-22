@@ -1983,7 +1983,7 @@ fn run(mut run: Run) -> Result<(), String> {
         match session(&run, &mut program, at, carried.take())? {
             Ended::Stopped => return Ok(()),
             Ended::Away(patch) => {
-                address = Some(at);
+                address = resume_address(&run.interface, at);
                 carried = patch.map(|p| *p);
             }
             Ended::Readdressed(to, patch) => {
@@ -2293,9 +2293,52 @@ impl ConsoleWatch {
     }
 }
 
-/// Waits while another user is at the Mac's screen. False when a stop is asked meanwhile.
+/// The launchd label of the package's agent (dist/launchd/audio.anyway.route.plist).
+const AGENT_LABEL: &str = "audio.anyway.route";
+
+/// Whether this run is the package's agent: asked to wait for ports, or run by launchd as
+/// the agent's job (launchd sets XPC_SERVICE_NAME to the job's label), so that an agent an
+/// older package wrote, without --wait-for-ports, behaves the same.
+fn as_the_agent(run: &Run, job: Option<&str>) -> bool {
+    run.wait_for_ports || job == Some(AGENT_LABEL)
+}
+
+/// Where the engine starts again after a wait for this user to be back at the screen: a named
+/// interface is read again (the address may have changed meanwhile); an address given stays.
+fn resume_address(interface: &InterfaceArg, at: Ipv4Addr) -> Option<Ipv4Addr> {
+    match interface {
+        InterfaceArg::Address(_) => Some(at),
+        InterfaceArg::Name(_) | InterfaceArg::Auto => None,
+    }
+}
+
+/// Who is at the Mac's screen, when it is not this user: nobody (the login window), or
+/// another user.
+fn away_from_screen(nobody: bool) -> &'static str {
+    if nobody {
+        "nobody is at the Mac's screen"
+    } else {
+        "another user is at the Mac's screen"
+    }
+}
+
+/// Whether nobody is at the Mac's screen (the login window: the console is root's).
+fn nobody_at_screen() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        anyway_route::mac_card::nobody_at_screen()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+/// Waits while another user (or nobody) is at the Mac's screen. False when a stop is asked
+/// meanwhile.
 fn wait_for_console(
     at_screen: &dyn Fn() -> Option<bool>,
+    nobody: &dyn Fn() -> bool,
     stop: &AtomicBool,
     err: &mut dyn std::io::Write,
     resting: &dyn Fn(),
@@ -2306,7 +2349,8 @@ fn wait_for_console(
             resting();
             let _ = writeln!(
                 err,
-                "another user is at the Mac's screen: this Anyway Route waits, without the network and without the Anyway Card, until this user is at the screen again"
+                "{}: this Anyway Route waits, without the network and without the Anyway Card, until this user is at the screen again",
+                away_from_screen(nobody())
             );
             said = true;
         }
@@ -2321,11 +2365,11 @@ fn wait_for_console(
     true
 }
 
-/// Whether this run follows the Mac's screen: on macOS, with --wait-for-ports (launchd's
-/// agent), on the Anyway Card (asked for, or the patch's).
-fn follows_console(run: &Run, patch: &Path) -> bool {
+/// Whether this run follows the Mac's screen: on macOS, as the package's agent
+/// ([`as_the_agent`]), on the Anyway Card (asked for, or the patch's).
+fn follows_console(run: &Run, patch: &Path, agent: bool) -> bool {
     cfg!(target_os = "macos")
-        && run.wait_for_ports
+        && agent
         && run.card.map_or(stored_card(patch), CardArg::kind) == Some(CardKind::Virtual)
 }
 
@@ -2439,17 +2483,22 @@ fn session(
 ) -> Result<Ended, String> {
     // On the Anyway Card under launchd: the network and the card are the screen's user's, so an
     // engine whose user is not at the screen waits before it binds anything.
-    let console = follows_console(run, &program.storage.patch);
+    let agent = as_the_agent(run, std::env::var("XPC_SERVICE_NAME").ok().as_deref());
+    let console = follows_console(run, &program.storage.patch, agent);
     if console
-        && !wait_for_console(&at_screen, &program.stop, &mut std::io::stderr(), &|| {
-            program.watchdog.rest()
-        })
+        && !wait_for_console(
+            &at_screen,
+            &nobody_at_screen,
+            &program.stop,
+            &mut std::io::stderr(),
+            &|| program.watchdog.rest(),
+        )
     {
         return Ok(Ended::Stopped);
     }
-    // Only when asked (--wait-for-ports, as launchd's agent is): else a taken port ends the
+    // Only for the agent (--wait-for-ports, or launchd's job): else a taken port ends the
     // program, as it always has.
-    if run.wait_for_ports
+    if agent
         && !wait_for_ports(
             &needed_ports(run, address),
             &program.stop,
@@ -2837,7 +2886,7 @@ fn session(
                     lock(&core).say(
                         clock.now().1,
                         0,
-                        "another user is at the Mac's screen: this Anyway Route stops, giving up its ports and the Anyway Card, and starts again when this user is back".to_string(),
+                        format!("{}: this Anyway Route stops, giving up its ports and the Anyway Card, and starts again when this user is back", away_from_screen(nobody_at_screen())),
                     );
                     left_for_console = true;
                     break;
@@ -2985,6 +3034,51 @@ mod tests {
     }
 
     #[test]
+    fn the_package_agent_is_known_by_its_launchd_label_whatever_its_arguments() {
+        // An agent written by an older package (no --wait-for-ports) running this program.
+        let Some(Command::Run(run)) = parse(&["run", "--card", "virtual"]).unwrap().command else {
+            panic!("run")
+        };
+        assert!(as_the_agent(&run, Some("audio.anyway.route")));
+        assert!(!as_the_agent(&run, None));
+        assert!(!as_the_agent(&run, Some("0")));
+        assert!(!as_the_agent(&run, Some("com.example.other")));
+        let Some(Command::Run(run)) = parse(&["run", "--wait-for-ports"]).unwrap().command else {
+            panic!("run")
+        };
+        assert!(as_the_agent(&run, None));
+    }
+
+    #[test]
+    fn after_a_wait_for_the_screen_a_named_interface_is_read_again() {
+        let at = Ipv4Addr::new(192, 0, 2, 7);
+        assert_eq!(resume_address(&InterfaceArg::Name("en0".into()), at), None);
+        assert_eq!(resume_address(&InterfaceArg::Address(at), at), Some(at));
+    }
+
+    #[test]
+    fn at_the_login_window_the_wait_says_nobody_is_at_the_screen() {
+        let looks = std::sync::atomic::AtomicUsize::new(0);
+        let at = || Some(looks.fetch_add(1, Ordering::SeqCst) >= 2);
+        let mut said = Vec::new();
+        assert!(wait_for_console(
+            &at,
+            &|| true,
+            &AtomicBool::new(false),
+            &mut said,
+            &|| {}
+        ));
+        let said = String::from_utf8(said).unwrap();
+        assert!(said.contains("nobody is at the Mac's screen"), "{said}");
+        assert!(!said.contains("another user"), "{said}");
+        assert_eq!(away_from_screen(true), "nobody is at the Mac's screen");
+        assert_eq!(
+            away_from_screen(false),
+            "another user is at the Mac's screen"
+        );
+    }
+
+    #[test]
     fn the_engine_waits_for_the_screen_before_it_takes_the_network() {
         let looks = std::sync::atomic::AtomicUsize::new(0);
         let at = || {
@@ -2993,7 +3087,7 @@ mod tests {
         };
         let stop = AtomicBool::new(false);
         let mut said = Vec::new();
-        assert!(wait_for_console(&at, &stop, &mut said, &|| {}));
+        assert!(wait_for_console(&at, &|| false, &stop, &mut said, &|| {}));
         let said = String::from_utf8(said).unwrap();
         let lines: Vec<&str> = said.lines().collect();
         assert_eq!(lines.len(), 2, "{said}");
@@ -3004,13 +3098,26 @@ mod tests {
         assert!(lines[1].contains("at the Mac's screen again"), "{said}");
         // At the screen, or not known: no wait, nothing said.
         let mut said = Vec::new();
-        assert!(wait_for_console(&|| Some(true), &stop, &mut said, &|| {}));
-        assert!(wait_for_console(&|| None, &stop, &mut said, &|| {}));
+        assert!(wait_for_console(
+            &|| Some(true),
+            &|| false,
+            &stop,
+            &mut said,
+            &|| {}
+        ));
+        assert!(wait_for_console(
+            &|| None,
+            &|| false,
+            &stop,
+            &mut said,
+            &|| {}
+        ));
         assert!(said.is_empty());
         // A stop ends the wait.
         let stop = AtomicBool::new(true);
         assert!(!wait_for_console(
             &|| Some(false),
+            &|| false,
             &stop,
             &mut Vec::new(),
             &|| {}
