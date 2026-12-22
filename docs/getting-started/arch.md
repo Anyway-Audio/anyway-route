@@ -6,7 +6,7 @@ running from boot, and `pacman -Syu` brings each new version. x86-64 and arm64 (
 tried on a real machine).
 
 **Not open yet**: the repository and its key exist, but it serves packages only from the first
-release that has them (after 0.1.0-beta.2); until then `pacman -Sy` finds no `[anyway]`
+release that has them (0.1.0-beta.3 or later); until then `pacman -Sy` finds no `[anyway]`
 database.
 
 ## Add the repository

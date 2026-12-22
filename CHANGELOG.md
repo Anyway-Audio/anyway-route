@@ -9,6 +9,13 @@ listed at its end.
 
 ## Unreleased
 
+## 0.1.0-beta.3 (2026-12-22)
+
+The routing page now runs the phone's routing model (anyway-route-core's shared UX models),
+the engine gains PTP counters and alerts and an opt-in step guard, and Arch Linux gets pacman
+packages and a signed pacman repository; the engine has a location (the patch file is version 5
+when one is set), on Anyway Control 0.1.0-beta.7. This release has been run only in CI; the hardware not yet run is as listed under 0.1.0-beta.1.
+
 ### Changed: the routing page runs the phone's routing model
 
 - The routing page's matrix, clicks and channel states are now anyway-route-core's, the
@@ -65,6 +72,8 @@ listed at its end.
 - The "leader stepped" alert said only the newest step, so a 200 ms step followed within its
   10 minutes by a 1.5 ms relock read "by 1.5 ms": it now says the largest step, how many and
   the last.
+- Tests only: the phone's listen tests and the `--ptp never` tests wait on conditions, not on
+  fixed times, so a slow runner no longer fails them (#127).
 
 ## 0.1.0-beta.2 (2026-12-21)
 

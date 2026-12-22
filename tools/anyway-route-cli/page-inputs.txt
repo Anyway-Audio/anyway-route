@@ -190,8 +190,8 @@ lock zerovec-derive 0.11.7
 lock zmij 1.0.23
 built 63995b056dfc0df2 anyway_control_web.js
 built 6036d570708ae2bc anyway_control_web.js.gz
-built cc7ae5ffa9c9c3de anyway_control_web_bg.wasm
-built 2e397126079e2733 anyway_control_web_bg.wasm.gz
+built 638bae55f526ac43 anyway_control_web_bg.wasm
+built e18c2293e81a2725 anyway_control_web_bg.wasm.gz
 built 8f7b32c4fdf261da favicon.svg
 built ec0902f9f8614c36 favicon.svg.gz
 built ad538d3a7d6a059f index.html
