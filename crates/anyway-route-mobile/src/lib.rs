@@ -464,8 +464,8 @@ impl MobileCore {
     ///
     /// A stream with no description (and not held) and a channel the stream has not are
     /// refused naming the ear ("Listen R: ..."): either way nothing changes. An ear whose receive
-    /// fails to start is cleared, the other plays on, and the first failure is refused by
-    /// ear.
+    /// fails to start, or whose stream could not be re-mapped, is cleared and silent (that
+    /// stream ended), the other plays on, and the first failure is refused by ear.
     pub fn set_listen(&self, patch: ListenPatch) -> Result<(), CoreError> {
         let _turn = self
             .listen_turn
@@ -500,12 +500,19 @@ impl MobileCore {
                 .into_iter()
                 .filter(|e| r.map.iter().any(|m| m.output == e.output()))
                 .collect::<Vec<_>>();
-            let said = if self.listener.streams().contains(&r.stream) {
+            let held = self.listener.streams().contains(&r.stream);
+            let stream = r.stream.clone();
+            let said = if held {
                 self.phone_send.set_map(&r.stream, r.map)
             } else {
                 self.receive(&devices, r.stream, info, r.map)
             };
             if let Err(e) = said {
+                // Its ears are cleared: what it played stops with them (a map that could not be
+                // changed plays on as it was), so the patch and the audio agree.
+                if held {
+                    self.phone_send.end_stream(&stream);
+                }
                 for &ear in &ears {
                     kept = kept.set(ear, None);
                 }

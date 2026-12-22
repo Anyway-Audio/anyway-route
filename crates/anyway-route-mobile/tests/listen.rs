@@ -103,6 +103,19 @@ impl Sender {
         model: ClockModel,
         source: Box<dyn PacketSource + Send>,
     ) -> Sender {
+        Sender::start_of(interface, name, group, port, model, source, 2)
+    }
+
+    /// [`Sender::start_with`], of `channels` channels.
+    fn start_of(
+        interface: Ipv4Addr,
+        name: &str,
+        group: Ipv4Addr,
+        port: u16,
+        model: ClockModel,
+        source: Box<dyn PacketSource + Send>,
+        channels: u16,
+    ) -> Sender {
         let (tx, rx) = std::sync::mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stall = Arc::new(AtomicU64::new(0));
@@ -111,7 +124,7 @@ impl Sender {
             inner: source,
             stall: stall.clone(),
         };
-        let mut config = SendConfig::new(name, 2);
+        let mut config = SendConfig::new(name, channels);
         config.destination = Some(group);
         config.port = port;
         let thread = std::thread::spawn(move || {
@@ -705,6 +718,62 @@ fn a_held_stream_whose_description_is_gone_can_still_be_repatched() {
     assert_eq!(core.set_listen(both.clone()), Ok(()));
     assert_eq!(core.listen_patch(), both);
     core.stop();
+}
+
+/// Review finding 7: a map change that fails leaves the patch and the audio agreeing. The
+/// stream is announced again with 8 channels while the phone plays it as it was (2): its ears
+/// moved to channel 5 pass the check but the receive refuses them. The stream's ears are
+/// cleared from the patch, and its audio stops with them.
+#[test]
+fn a_map_change_that_fails_stops_the_ears_it_clears() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("failed-map");
+    let sink = TestSink::new(2, RATE);
+    let core = phone(&dir, interface, &sink);
+    let (name, group, port) = (
+        "Phone failed map test",
+        Ipv4Addr::new(239, 69, 252, 81),
+        5221,
+    );
+    let sender = Sender::start(interface, name, group, port);
+    let id = key_of(&sender.stream);
+    let mut card = Card::new(&sink);
+    card.until("the stream is listed from SAP", || {
+        core.streams().iter().any(|s| s.id == id)
+    });
+    core.set_listen(patch(source(&id, 1), None)).unwrap();
+    card.until("playing", || sink.feeds() == 1);
+    drop(sender);
+    let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+    let wider = Sender::start_of(
+        interface,
+        name,
+        group,
+        port,
+        model,
+        Box::new(Tone::new(1000.0, LEVEL_DB, RATE, 8)),
+        8,
+    );
+    assert_eq!(key_of(&wider.stream), id);
+    card.until("announced with 8 channels", || {
+        core.streams().iter().any(|s| s.id == id && s.channels == 8)
+    });
+    let said = core.set_listen(patch(source(&id, 1), source(&id, 5)));
+    assert!(matches!(said, Err(CoreError::Refused { .. })), "{said:?}");
+    assert_eq!(core.listen_patch(), patch(None, None));
+    // The engine stopped with its last receive: nothing collects the sink's feeds but this.
+    let mut collecting = sink.clone();
+    card.until("its audio stopped", || {
+        collecting.collect();
+        collecting.feeds() == 0
+    });
+    assert!(core
+        .listen_report()
+        .is_none_or(|r| r.left.is_none() && r.right.is_none()));
+    core.stop();
+    drop(wider);
 }
 
 #[test]
