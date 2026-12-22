@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# Tests verify-release.sh, which decides what publish.yml may sign: with a stand-in gh, and
+# for real against Anyway Route's v0.1.0-beta.3, a release made before attestations (its
+# packages pass only because they are pinned; without the pin list they are refused).
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  verify-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # the checkout, and reading anyway-route's release and attestations
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: With a stand-in gh
+        run: sh test-verify-release.sh
+      - name: For real, against v0.1.0-beta.3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download v0.1.0-beta.3 -R Anyway-Audio/anyway-route -D rel -p '*.pkg.tar.zst'
+          sh verify-release.sh v0.1.0-beta.3 rel/*.pkg.tar.zst
+          mkdir nopins
+          cp verify-release.sh nopins/
+          echo "# none" >nopins/unattested.sha256
+          # Refused, and for the right reason: the tag was found, it is on main, and GitHub
+          # has no attestation of the file (not: the questions could not be asked).
+          if sh nopins/verify-release.sh v0.1.0-beta.3 rel/*.pkg.tar.zst >refusal.txt 2>&1; then
+            cat refusal.txt; echo "::error::packages with no attestation and no pin were passed"; exit 1
+          fi
+          cat refusal.txt
+          grep -q "has no build attestation that passes" refusal.txt ||
+            { echo "::error::refused, but not for want of an attestation"; exit 1; }
+          echo "refused, as it must be"

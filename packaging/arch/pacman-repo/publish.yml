@@ -4,15 +4,27 @@
 # Anyway Audio's pacman repository, on GitHub Pages (Anyway-Audio/pacman, as
 # .github/workflows/publish.yml; its source is anyway-route's packaging/arch/pacman-repo/):
 # every hour (and by hand) it takes the pacman packages of the newest Anyway Route release that
-# has them (checked against its SHA256SUMS), makes the repository "anyway" with anyway-route's
-# packaging/arch/make-repo.sh (x86_64/ and aarch64/, unsigned) in the job "build", which never
-# sees the key; the job "sign", which runs no code from anyway-route (only gpg, on a runner of
-# its own), checks the files it was given, signs each package and database with the key in the
-# secret PACMAN_SIGNING_KEY, and the job "deploy" publishes it, when the set of packages
-# changed (or by hand).
+# has them, checks where each came from (below), makes the repository "anyway" with
+# anyway-route's packaging/arch/make-repo.sh (x86_64/ and aarch64/, unsigned) in the job
+# "build", which never sees the key; the job "sign", which runs no code from anyway-route (only
+# gh, gpg and this repository's own files, on a runner of its own), checks the files it was
+# given, signs each package and database with the key in the secret PACMAN_SIGNING_KEY, and the
+# job "deploy" publishes it, when the set of packages changed (or by hand).
 #
-# Until the secret is set (anyway-route's docs/packaging/pacman.md, "The signing key") it stops
-# with a notice and publishes nothing. The secret's key must be the one in
+# What is signed. A package is signed only when verify-release.sh passes it: its build
+# attestation says that anyway-route's release workflow built that very file, for its release's
+# tag, at that tag's commit, on main, on a runner of GitHub's (or it is one of the packages
+# released before attestations, pinned by SHA-256 in unattested.sha256). A file put into a
+# release any other way is refused, and then the run fails and nothing is published: the
+# repository stays as it was. A release's own SHA256SUMS is not used: whoever can change a
+# release can change it too. Checked twice: in "build", before anyway-route's script sees the
+# files, and again in "sign", on the files about to be signed.
+#
+# "sign" runs under the environment `signing` (the key belongs there, with a required reviewer:
+# a person approves each new set of packages).
+#
+# Without the secret (anyway-route's docs/packaging/pacman.md, "The signing key") the job
+# "sign" fails and nothing is published. The secret's key must be the one in
 # anyway-pacman-key.asc here, which users are told to trust.
 name: Publish
 
@@ -23,8 +35,8 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: read
+# Nothing by default: each job names what it needs.
+permissions: {}
 
 concurrency:
   group: pages
@@ -35,6 +47,8 @@ jobs:
     runs-on: ubuntu-latest
     # repo-add and vercmp are pacman's.
     container: archlinux:latest
+    permissions:
+      contents: read # the two checkouts, and reading anyway-route's releases and attestations
     outputs:
       publish: ${{ steps.make.outputs.publish }}
     steps:
@@ -49,7 +63,9 @@ jobs:
           ref: main
           path: anyway-route
           persist-credentials: false
-      - name: The packages of the newest release that has them
+      - name: The verifier refuses what it must (a stand-in gh)
+        run: sh test-verify-release.sh
+      - name: The packages of the newest release that has them, each checked for where it came from
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -63,9 +79,10 @@ jobs:
             grep -q '\.pkg\.tar\.zst$' assets.txt || continue
             dir="rel/$tag"; mkdir -p "$dir"
             # A failed download fails the run, so a repository missing a package is never published.
-            gh release download "$tag" -R Anyway-Audio/anyway-route -D "$dir" -p '*.pkg.tar.zst' -p SHA256SUMS
-            [ -f "$dir/SHA256SUMS" ] || { echo "::error::$tag has packages but no SHA256SUMS"; exit 1; }
-            (cd "$dir" && for f in *.pkg.tar.zst; do grep -E "  \*?$f\$" SHA256SUMS | sha256sum -c; done)
+            gh release download "$tag" -R Anyway-Audio/anyway-route -D "$dir" -p '*.pkg.tar.zst'
+            # Refused (and the run fails, nothing published) unless every file is attested as
+            # built by anyway-route's release workflow for this tag, or pinned.
+            sh verify-release.sh "$tag" "$dir"/*.pkg.tar.zst
             cp "$dir"/*.pkg.tar.zst pkgs/
             echo "the packages of $tag"
             break
@@ -76,15 +93,9 @@ jobs:
       - name: Make the repository (no key in reach)
         id: make
         env:
-          # Whether the secret is set, not the secret: make-repo.sh comes from another repository.
-          HAS_KEY: ${{ secrets.PACMAN_SIGNING_KEY != '' }}
           EVENT: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          if [ "$HAS_KEY" != true ]; then
-            echo "::notice::no PACMAN_SIGNING_KEY secret yet: nothing is published (anyway-route docs/packaging/pacman.md)"
-            echo "publish=false" >>"$GITHUB_OUTPUT"; exit 0
-          fi
           if ! [ -f anyway-pacman-key.asc ]; then
             echo "::notice::no anyway-pacman-key.asc committed yet: nothing is published (anyway-route docs/packaging/pacman.md)"
             echo "publish=false" >>"$GITHUB_OUTPUT"; exit 0
@@ -110,12 +121,16 @@ jobs:
           path: site
           if-no-files-found: error
 
-  # Only gpg and this repository's own files: no code from anyway-route runs while the key is
-  # loaded, on this runner.
+  # The key. Only gh, gpg and this repository's own files: no code from anyway-route runs on
+  # this runner. Under the environment `signing`: with its required reviewer, a person approves
+  # each new set of packages before it is signed.
   sign:
     needs: build
     if: needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    environment: signing
+    permissions:
+      contents: read # the checkout, and reading anyway-route's attestations
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -130,13 +145,37 @@ jobs:
           bad=$(cd site && find . -mindepth 1 \( -type d -o -type f \) | LC_ALL=C sort | grep -Ev \
             '^\./(packages\.txt|x86_64|aarch64|(x86_64|aarch64)/(anyway\.(db|files)(\.tar\.gz)?|anyway-route(-desktop)?-[0-9A-Za-z.+_~]+-[0-9]+-(x86_64|aarch64)\.pkg\.tar\.zst))$' || true)
           [ -z "$bad" ] || { echo "::error::unexpected files from the build job:"; echo "$bad"; exit 1; }
-          if find site ! -type f ! -type d | grep -q .; then echo "::error::a link or special file from the build job"; exit 1; fi
+          [ -z "$(find site ! -type f ! -type d)" ] || { echo "::error::a link or special file from the build job"; exit 1; }
+      # Before the key is on this runner: every package about to be signed is checked again,
+      # here, so nothing the build job ran can have swapped one. The tag is the version in
+      # the file's name (0.1.0beta.4 is v0.1.0-beta.4); a wrong one only fails.
+      - name: Every package is attested (or pinned), checked on this runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          n=0
+          for f in site/*/*.pkg.tar.zst; do
+            name=${f##*/}
+            version=${name#anyway-route-}; version=${version#desktop-}; version=${version%-*-*.pkg.tar.zst}
+            sh verify-release.sh "v$(printf '%s' "$version" | sed -E 's/(alpha|beta|rc)/-\1/')" "$f"
+            n=$((n + 1))
+          done
+          [ "$n" -gt 0 ] || { echo "::error::no package to sign"; exit 1; }
+          # The list published beside them is of these files.
+          [ "$(cd site && sha256sum -- */*.pkg.tar.zst | cut -d' ' -f1 | LC_ALL=C sort)" = "$(cut -d' ' -f1 site/packages.txt | LC_ALL=C sort)" ] ||
+            { echo "::error::packages.txt does not list the packages in the repository"; exit 1; }
       - name: Sign the repository (gpg only)
         env:
           PACMAN_SIGNING_KEY: ${{ secrets.PACMAN_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          export GNUPGHOME=$(mktemp -d)
+          if [ -z "$PACMAN_SIGNING_KEY" ]; then
+            echo "::error::no PACMAN_SIGNING_KEY secret in the environment 'signing' or the repository: nothing is published (anyway-route docs/packaging/pacman.md)"
+            exit 1
+          fi
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
           printf '%s\n' "$PACMAN_SIGNING_KEY" | gpg --batch --import
           key=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/ { print $10; exit }')
           want=$(gpg --batch --with-colons --import-options show-only --import anyway-pacman-key.asc | awk -F: '/^fpr/ { print $10; exit }')

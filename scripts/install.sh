@@ -12,7 +12,10 @@
 # What it does, in order:
 #   1. downloads the archive for this machine and the release's SHA256SUMS,
 #      and checks the one against the other (nothing is installed if they
-#      differ);
+#      differ); then, where the GitHub CLI (`gh`) is installed and signed
+#      in, checks the archive's build attestation: that Anyway Route's
+#      release workflow built this very file, at this version's tag
+#      (nothing is installed if it did not). See "What is checked", below;
 #   2. installs `anyway-route` into PREFIX/bin (default ~/.local/bin), its
 #      licence and notices into PREFIX/share/doc/anyway-route, and its
 #      service files into PREFIX/share/anyway-route;
@@ -45,6 +48,21 @@
 # `--card null` unless another is asked for. The patch file is never touched
 # by this script.
 #
+# What is checked, and what is still trusted (docs/verifying-downloads.md).
+# SHA256SUMS comes from the same release as the archive and is not signed:
+# it shows the download is whole, not who made it. The attestation is the
+# check of that: it is signed through Sigstore with the identity of the
+# GitHub Actions run that built the file, and `gh attestation verify` takes
+# it only for this repository, its workflow .github/workflows/release.yml,
+# this version's tag and a runner of GitHub's. A file put into a release by
+# hand, or by anything but that workflow, has none and is refused. Still
+# trusted: GitHub (its Actions runners and its account of which workflow
+# ran), Sigstore, the people who can push to this repository and tag it,
+# this script itself (the one-liner takes it from the main branch), and
+# `gh`. Without `gh`, or with it not signed in, the attestation is not
+# checked and the script says so: then the release itself is trusted too.
+# Releases up to 0.1.0-beta.3 were made before attestations and have none.
+#
 # Usage: sh install.sh [options]
 #   or:  curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh
 #   --version V   the release to install, e.g. 0.1.0-alpha.1 (default: the
@@ -55,15 +73,22 @@
 #   --no-sudo     never run sudo: print the lines instead, for you to run
 #   --card C      Linux: the engine's sound card, virtual, null or device
 #                 (default: chosen as above), written to service.env
+#   --require-attestation  install nothing unless the build attestation
+#                 was checked (so: needs `gh`, signed in, and a release that
+#                 has attestations)
+#   --no-attestation  do not check the build attestation (SHA256SUMS only)
 #   --uninstall   stop and remove the service and the program (the patch
 #                 file, your routing, is kept)
 #   --help        this text
 # Environment: ANYWAY_ROUTE_VERSION, ANYWAY_ROUTE_PREFIX and
 # ANYWAY_ROUTE_CARD are read as the three options; ANYWAY_ROUTE_RELEASES_URL replaces
 # https://github.com/Anyway-Audio/anyway-route/releases/download (for a
-# mirror or a test).
+# mirror or a test; the attestation is asked of GitHub all the same, by the
+# file's SHA-256); ANYWAY_ROUTE_ATTESTATION is auto (the default: checked
+# where `gh` can), require or off, as the two options.
 #
-# Needs: curl or wget, tar, and sha256sum or shasum.
+# Needs: curl or wget, tar, and sha256sum or shasum. To check the build
+# attestation: the GitHub CLI (`gh`, with `gh attestation verify`), signed in.
 
 set -eu
 
@@ -77,6 +102,7 @@ min_glibc="2.35"
 # than the plain one (see release.yml).
 min_glibc_pipewire="2.35"
 card="${ANYWAY_ROUTE_CARD:-}"
+attestation="${ANYWAY_ROUTE_ATTESTATION:-auto}"
 service=yes
 use_sudo=yes
 uninstall=no
@@ -96,12 +122,20 @@ Usage: sh install.sh [options]
   --no-sudo     never run sudo: print the lines instead
   --card C      Linux: the sound card, virtual, null or device (default:
                 virtual where PipeWire is the sound server, else null)
+  --require-attestation  install nothing unless the download's build
+                attestation was checked (needs the GitHub CLI, gh, signed in)
+  --no-attestation  do not check it: the release's SHA256SUMS only
   --uninstall   stop and remove the service and the program (your patch
                 file is kept)
   --help        this text
 
+The download is checked against the release's SHA256SUMS (that it is whole)
+and, where gh is installed and signed in, against its build attestation (that
+Anyway Route's release workflow built it, at that version's tag). Without gh
+the second check is not made, and the script says so.
+
 Environment: ANYWAY_ROUTE_VERSION, ANYWAY_ROUTE_PREFIX, ANYWAY_ROUTE_CARD
-(the three options),
+(the three options), ANYWAY_ROUTE_ATTESTATION (auto, require or off),
 ANYWAY_ROUTE_RELEASES_URL (a mirror of the releases' download folder).
 USAGE
 }
@@ -259,6 +293,55 @@ write_env_card() {
   mv -f "$1.new" "$1"
 }
 
+# The build attestation of a downloaded file (see "What is checked" at the
+# top): that this repository's release workflow built it, at this version's
+# tag, on a runner of GitHub's. `gh attestation verify` asks GitHub for the
+# attestations of the file's SHA-256 and checks their Sigstore signatures.
+# Ends the script, with nothing installed, when the file has no attestation
+# that passes; says so and goes on when the check cannot be made (no gh, or
+# gh not signed in: its status 4), unless one was required. Uses $version,
+# $tag, $repo and $attestation.
+check_attestation() {
+  _file=$1
+  _name=${_file##*/}
+  if [ "$attestation" = off ]; then
+    say "  build attestation: not checked (turned off); SHA256SUMS alone vouches for this download."
+    return 0
+  fi
+  _why=""
+  case "$version" in
+    0.1.0-alpha.*|0.1.0-beta.1|0.1.0-beta.2|0.1.0-beta.3)
+      _why="$version was released before attestations and has none" ;;
+  esac
+  if [ -z "$_why" ]; then
+    if ! command -v gh >/dev/null 2>&1; then
+      _why="the GitHub CLI (gh) is not installed"
+    elif ! gh attestation verify --help 2>/dev/null | grep -q -- '--source-ref'; then
+      _why="this gh is too old to check one (it has no 'gh attestation verify --source-ref')"
+    else
+      _status=0
+      _out=$(gh attestation verify "$_file" --repo "$repo" \
+        --signer-workflow "$repo/.github/workflows/release.yml" \
+        --source-ref "refs/tags/$tag" --deny-self-hosted-runners 2>&1) || _status=$?
+      case "$_status" in
+        0)
+          say "  build attestation ok: built by $repo's release workflow at $tag."
+          return 0 ;;
+        4) _why="gh is not signed in (gh auth login, then run this again)" ;;
+        *)
+          printf '%s\n' "$_out" | sed 's/^/  gh: /' >&2
+          die "REFUSED: $_name has no build attestation that passes: nothing shows that $repo's release workflow built it at $tag. Nothing was installed. (If GitHub could not be reached, try again; --no-attestation installs on SHA256SUMS alone.)" ;;
+      esac
+    fi
+  fi
+  if [ "$attestation" = require ]; then
+    die "the build attestation of $_name could not be checked: $_why. Nothing was installed (--require-attestation)."
+  fi
+  say "  build attestation: NOT checked: $_why."
+  say "  The checksum shows the download is whole, not who built it: this release on GitHub is trusted as it is."
+  return 0
+}
+
 linux_service_remove() {
   if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
     systemctl --user disable --now anyway-route.service >/dev/null 2>&1 || true
@@ -286,6 +369,8 @@ while [ "$#" -gt 0 ]; do
     --no-service) service=no; shift ;;
     --no-sudo) use_sudo=no; shift ;;
     --card) [ "$#" -ge 2 ] || die "--card needs a value"; card="$2"; shift 2 ;;
+    --require-attestation) attestation=require; shift ;;
+    --no-attestation) attestation=off; shift ;;
     --card=*) card="${1#*=}"; shift ;;
     --uninstall) uninstall=yes; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -294,6 +379,10 @@ while [ "$#" -gt 0 ]; do
 done
 
 version="${version#v}"
+case "$attestation" in
+  auto|require|off) ;;
+  *) die "ANYWAY_ROUTE_ATTESTATION is auto, require or off (got '$attestation')" ;;
+esac
 case "$card" in
   ""|virtual|null|device) ;;
   *) die "--card is virtual, null or device (got '$card')" ;;
@@ -539,6 +628,7 @@ if [ "$got" != "$want" ]; then
   die "checksum mismatch for $archive: got $got, SHA256SUMS says $want. Nothing was installed."
 fi
 say "  checksum ok: $got"
+check_attestation "$tmp/$archive"
 [ -n "${variant:-}" ] && say "  (the program with the virtual sound card, for PipeWire)"
 
 (cd "$tmp" && tar -xzf "$archive") || die "could not unpack $archive"

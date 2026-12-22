@@ -94,9 +94,15 @@ signed (`InRelease` and `Release.gpg`). Every release goes in `stable`, pre-rele
 included, while Anyway Route is in alpha and beta: there is no other suite. Their Debian
 versions (`0.1.0~alpha.3`) sort before the release (`0.1.0`), so an upgrade goes the right
 way. Its workflow, every hour, downloads the `.deb` files of
-every release, checks each against its release's `SHA256SUMS`, remakes the repository with
-[`packaging/debian/make-repo.sh`](../../packaging/debian/make-repo.sh), signs it, and deploys
-it, when the set of packages changed. Nothing is kept in git but the workflow, the page and the
+every release, checks where each came from (its `verify-release.sh`: the file's
+[build attestation](../verifying-downloads.md) must say that this repository's release workflow
+built it, for its release's tag, at that tag's commit, on `main`; the packages released before
+attestations, up to 0.1.0-beta.3, are pinned there by SHA-256), remakes the repository with
+[`packaging/debian/make-repo.sh`](../../packaging/debian/make-repo.sh) in a job that never has
+the key, checks the packages again and signs in a second job that runs no code from here (under
+the environment `signing` there: a person approves each new set of packages), and deploys
+it, when the set of packages changed. A file it cannot vouch for is refused: the run fails and
+the repository stays as it was. Nothing is kept in git but the workflow, the page and the
 public key, so there is no history of binaries to grow, and the repository can be remade from
 the releases at any time. Free, and with no account beyond GitHub's.
 

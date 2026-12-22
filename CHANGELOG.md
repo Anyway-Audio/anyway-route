@@ -9,6 +9,19 @@ listed at its end.
 
 ## Unreleased
 
+### Added: a download can be checked against who built it
+
+- Every file of a release, and its `SHA256SUMS`, now has a build attestation (GitHub artifact
+  attestations): a signed statement that this repository's release workflow built that file,
+  for that version's tag. `gh attestation verify` checks it; `docs/verifying-downloads.md` says
+  how, and what is still trusted. Releases up to 0.1.0-beta.3 have none.
+- `scripts/install.sh` checks it where the GitHub CLI (`gh`) is installed and signed in, and
+  then installs nothing that does not pass. Without `gh` it says the check was not made and
+  goes on with `SHA256SUMS`, as before. New: `--require-attestation`, `--no-attestation`,
+  `ANYWAY_ROUTE_ATTESTATION`.
+- The apt and pacman repositories sign a package only when its attestation passes (the packages
+  already released are pinned by SHA-256), and a person approves each signing.
+
 ## 0.1.0-beta.3 (2026-12-22)
 
 The routing page now runs the phone's routing model (anyway-route-core's shared UX models),

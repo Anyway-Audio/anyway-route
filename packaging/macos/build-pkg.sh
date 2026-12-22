@@ -22,13 +22,33 @@
 # Usage: sh packaging/macos/build-pkg.sh VERSION BINARY DOCDIR OUT.pkg [INSTALLER-IDENTITY]
 # With INSTALLER-IDENTITY ("Developer ID Installer: ..."), the package is signed with it
 # (pkgbuild --sign, with a timestamp). The binary is signed before, by the caller.
+#
+# KIT (environment): a folder. With it no package is built (OUT.pkg is not read; give -): the
+# package's payload is left in KIT/root, its scripts in KIT/scripts and, with DRIVER, the
+# component list in KIT/components.plist, for a `pkgbuild` run later by the caller. This is how
+# release.yml keeps the signing keys away from this script: its build job makes the kit, and
+# its job "mac-package", which holds the keys and runs nothing from the repository, signs the
+# two programs in KIT/root and runs the pkgbuild line at the end of this file. Keep the two
+# lines in step.
 # Runs on macOS (pkgbuild).
 
 set -eu
 version=$1 bin=$2 docdir=$3 out=$4 identity=${5:-}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-root=$(mktemp -d)
+kit=${KIT:-}
+if [ -n "$kit" ]; then
+  mkdir -p "$kit"
+  kit=$(cd "$kit" && pwd)
+  root="$kit/root" scripts="$kit/scripts" components="$kit/components.plist"
+  [ ! -e "$root" ] && [ ! -e "$scripts" ] || { echo "KIT=$kit already holds a payload" >&2; exit 1; }
+  mkdir "$root" "$scripts"
+else
+  root=$(mktemp -d)
+  scripts=$(mktemp -d)
+  components="$root.components.plist"
+  trap 'rm -rf "$root" "$components" "$scripts"' EXIT
+fi
 
 install -d "$root/usr/local/bin" "$root/usr/local/share/anyway-route/launchd" "$root/usr/local/share/doc/anyway-route"
 install -m 0755 "$bin" "$root/usr/local/bin/anyway-route"
@@ -39,8 +59,6 @@ for f in LICENSE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md THIRD-PARTY-
 done
 
 driver=${DRIVER:-}
-scripts=$(mktemp -d)
-trap 'rm -rf "$root" "$root.components.plist" "$scripts"' EXIT
 cp "$here/scripts/"* "$scripts/"
 set -- --root "$root" --scripts "$scripts" --identifier audio.anyway.route.pkg \
   --version "$version" --install-location / --ownership recommended
@@ -68,7 +86,6 @@ if [ -n "$driver" ]; then
   # Installed where it is, never "relocated" to a copy of the bundle found elsewhere.
   # And always: a driver of the same version number already there (one built by hand, of
   # another shared-memory layout) is no reason to skip it.
-  components="$root.components.plist"
   pkgbuild --analyze --root "$root" "$components" >/dev/null
   i=0
   while /usr/libexec/PlistBuddy -c "Print :$i" "$components" >/dev/null 2>&1; do
@@ -79,6 +96,10 @@ if [ -n "$driver" ]; then
     i=$((i + 1))
   done
   set -- "$@" --component-plist "$components"
+fi
+if [ -n "$kit" ]; then
+  echo "Left the package's payload in $kit (root, scripts$([ -n "$driver" ] && echo ', components.plist')): no package built"
+  exit 0
 fi
 if [ -n "$identity" ]; then
   set -- "$@" --sign "$identity" --timestamp
