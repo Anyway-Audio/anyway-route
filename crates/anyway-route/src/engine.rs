@@ -1815,6 +1815,7 @@ mod tests {
             failed: None,
             delay_ms: Some(2.0),
             counters: [0; 4],
+            player: 1,
             second_path: anyway_route_core::resolve::SecondPath::None,
         }
     }

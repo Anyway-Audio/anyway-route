@@ -90,6 +90,7 @@ fn playing() -> Report {
         failed: None,
         delay_ms: Some(2.0),
         counters: [0; 4],
+        player: 1,
         second_path: SecondPath::None,
     }
 }
@@ -2445,6 +2446,7 @@ fn a_join_held_for_ptp_stays_found_until_its_session_starts() {
         failed: None,
         delay_ms: None,
         counters: [0; 4],
+        player: 1,
         second_path: SecondPath::None,
     };
     for ms in (0..=PTP_WAIT_MS).step_by(500) {
@@ -2851,4 +2853,48 @@ fn a_new_session_while_resyncing_keeps_the_old_sessions_jumps_in_the_window() {
     assert_eq!(line, "no longer resyncing: no resyncs in the last 10 s");
     assert!((14_000..=15_100).contains(at), "cleared at {at}");
     assert!(!sim.flags(1).resyncing);
+}
+
+/// Playing by player `player`, its resync count at `count`.
+fn by_player(player: u64, count: u64) -> Report {
+    Report {
+        player,
+        ..resyncs(count)
+    }
+}
+
+#[test]
+fn a_new_players_resyncs_all_count_though_its_first_count_is_past_the_old_ones() {
+    let mut sim = receiving();
+    // The first player jumps twice, which leaves the window.
+    for at in (1_000..=15_000u64).step_by(100) {
+        sim.now = at;
+        sim.report(1, by_player(1, 2));
+    }
+    assert!(!sim.flags(1).resyncing);
+    // A new player, seen first when it already counts 3: three jumps, not one.
+    sim.now = 15_100;
+    let acts = sim.report(1, by_player(2, 3));
+    assert_eq!(
+        said(&acts, 1),
+        Some("resyncing: 3 resyncs in the last 10 s")
+    );
+}
+
+#[test]
+fn a_report_with_no_player_between_two_of_the_same_brings_no_new_resyncs() {
+    let mut sim = receiving();
+    for at in (1_000..=15_000u64).step_by(100) {
+        sim.now = at;
+        sim.report(1, by_player(1, 2));
+    }
+    // One look finds no player (its counts read 0), the next the same one, one jump on.
+    sim.now = 15_100;
+    sim.report(1, by_player(0, 0));
+    for (at, count) in [(15_200, 2), (16_300, 3), (17_400, 4)] {
+        sim.now = at;
+        let acts = sim.report(1, by_player(1, count));
+        assert_eq!(sim.fine(1), Fine::Receiving);
+        assert!(!sim.flags(1).resyncing, "at {at}: {acts:?}");
+    }
 }

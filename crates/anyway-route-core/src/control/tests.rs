@@ -861,6 +861,7 @@ fn report(counters: [u64; 4]) -> Report {
         failed: None,
         delay_ms: None,
         counters,
+        player: 1,
         second_path: SecondPath::None,
     }
 }

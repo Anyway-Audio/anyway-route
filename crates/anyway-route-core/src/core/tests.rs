@@ -120,6 +120,7 @@ fn heard(age: u64) -> Report {
         failed: None,
         delay_ms: Some(2.0),
         counters: [0; 4],
+        player: 1,
         second_path: SecondPath::None,
     }
 }

@@ -724,6 +724,7 @@ fn report(
             player.map_or(0, |p| p.gaps()),
             player.map_or(0, |p| p.read().2),
         ],
+        player: sample.feed,
         second_path,
     };
     (report, sample)

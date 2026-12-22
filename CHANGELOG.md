@@ -36,6 +36,9 @@ listed at its end.
   subscription to one cannot take the other's. **Changed**: a new patch's default send takes the
   engine's name when `--name` gives one, and with another `--port` than 65000 and no
   `--name`, `<computer> (<port>)`. A patch made before keeps its send's name.
+- **"Resyncing" counts every jump of a new player.** One whose first count seen was already
+  at or past the old player's was taken for the same, and its jumps were undercounted; a
+  moment with no player counted the same player's old jumps again.
 ### Changed: how the routing page is delivered (F40, docs/design/page-delivery.md)
 
 - **The page's first load is smaller, and the rest comes when it is needed.** The page's
