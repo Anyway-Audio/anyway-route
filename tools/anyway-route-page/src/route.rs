@@ -249,7 +249,7 @@ pub(crate) fn new_subscription_json(
     };
     let mut e = view::new_subscription(name, map, set_id);
     e.user_label = label.to_string();
-    if let Ok(Some(bytes)) = serde_json::from_str::<Option<Vec<u8>>>(adaptation) {
+    if let Ok(Some(bytes)) = peer::read_json::<Option<Vec<u8>>>(adaptation) {
         e.adaptation_data = bytes;
     }
     endpoint_json(&e).to_string()
@@ -478,7 +478,7 @@ struct RiseIn {
 }
 
 pub(crate) fn status_of_json(json: &str) -> String {
-    let s: StatusIn = match serde_json::from_str(json) {
+    let s: StatusIn = match peer::read_json(json) {
         Ok(s) => s,
         Err(e) => return error(e),
     };
@@ -634,7 +634,7 @@ fn location_value(l: &location::Location) -> Value {
 }
 
 fn in_use(json: &str) -> Result<Vec<location::Location>, String> {
-    let v: Vec<String> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let v: Vec<String> = peer::read_json(json)?;
     Ok(v.iter().map(|t| location::Location::parse(t)).collect())
 }
 
@@ -673,14 +673,14 @@ pub struct RouteView {
 }
 
 fn keys(json: &str) -> Result<Vec<String>, String> {
-    serde_json::from_str(json).map_err(|e| e.to_string())
+    peer::read_json(json)
 }
 
 impl RouteView {
     /// The view of `peers` (snapshots) with `options` (MatrixOptions).
     pub(crate) fn build(peers: &str, options: &str) -> Result<RouteView, String> {
         let devices = peer::devices(peers)?;
-        let o: matrix::MatrixOptions = serde_json::from_str(options).map_err(|e| e.to_string())?;
+        let o: matrix::MatrixOptions = peer::read_json(options)?;
         let m = matrix::matrix(&devices, &o);
         Ok(RouteView {
             devices,
@@ -722,14 +722,14 @@ impl RouteView {
 
     pub(crate) fn trace_json(&self, from: &str) -> String {
         self.on(|m| {
-            let from: trace::TraceFrom = serde_json::from_str(from).map_err(|e| e.to_string())?;
+            let from = crate::input::trace_from(from)?;
             serde_json::to_value(trace::trace(m, &self.devices, &from)).map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn tree_json(&self, options: &str) -> String {
         self.on(|m| {
-            let o: tree::TreeOptions = serde_json::from_str(options).map_err(|e| e.to_string())?;
+            let o: tree::TreeOptions = peer::read_json(options)?;
             serde_json::to_value(tree::tree(m, &self.devices, &o)).map_err(|e| e.to_string())
         })
     }
@@ -738,7 +738,7 @@ impl RouteView {
         self.on(|m| {
             let mode: lock::Mode =
                 serde_json::from_value(json!(mode)).map_err(|e| e.to_string())?;
-            let t: lock::Target = serde_json::from_str(target).map_err(|e| e.to_string())?;
+            let t = crate::input::target(target)?;
             Ok(match lock::tap(m, &self.devices, mode, &t) {
                 lock::Tap::Plan { device, plan } => {
                     json!({ "type": "plan", "device": device, "plan": plan_value(&plan) })

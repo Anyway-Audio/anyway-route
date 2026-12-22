@@ -561,16 +561,21 @@ impl Snapshot {
     }
 }
 
+/// JSON text read as `T`, by way of a `Value`: every input is read by one deserializer (the
+/// `Value`'s), which keeps the page's module small.
+pub(crate) fn read_json<T: DeserializeOwned>(json: &str) -> Result<T, String> {
+    let v: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    T::deserialize(v).map_err(|e| e.to_string())
+}
+
 /// One peer's snapshot as the core's device.
 pub fn device(json: &str) -> Result<Device, String> {
-    serde_json::from_str::<Snapshot>(json)
-        .map(Snapshot::model)
-        .map_err(|e| e.to_string())
+    read_json::<Snapshot>(json).map(Snapshot::model)
 }
 
 /// A list of snapshots as the core's devices.
 pub fn devices(json: &str) -> Result<Vec<Device>, String> {
-    let v: Vec<Value> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let v: Vec<Value> = read_json(json)?;
     Ok(v.into_iter()
         .filter_map(|x| Snapshot::deserialize(x).ok())
         .map(Snapshot::model)
@@ -579,7 +584,7 @@ pub fn devices(json: &str) -> Result<Vec<Device>, String> {
 
 /// A channel map as the page writes it (`[[ch, {Direction, Index}]]`).
 pub fn map(json: &str) -> Result<Vec<(u16, OcaPortID)>, String> {
-    let v: Vec<(u16, PortId)> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let v: Vec<(u16, PortId)> = read_json(json)?;
     Ok(v.iter()
         .filter_map(|(ch, p)| Some((*ch, p.model()?)))
         .collect())
@@ -587,13 +592,13 @@ pub fn map(json: &str) -> Result<Vec<(u16, OcaPortID)>, String> {
 
 /// Counter entries (`[{id, lost, late, gaps, resyncs}]`).
 pub fn counters(json: &str) -> Result<Vec<CounterEntry>, String> {
-    let v: Vec<CounterIn> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let v: Vec<CounterIn> = read_json(json)?;
     Ok(v.into_iter().map(CounterIn::model).collect())
 }
 
 /// Counter reads (`[{at, entries}]`).
 pub fn reads(json: &str) -> Result<Vec<CounterRead>, String> {
-    let v: Vec<CounterReadIn> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let v: Vec<CounterReadIn> = read_json(json)?;
     Ok(v.into_iter()
         .map(|r| CounterRead {
             at_ms: r.at,
@@ -604,7 +609,7 @@ pub fn reads(json: &str) -> Result<Vec<CounterRead>, String> {
 
 /// One counter read (`{at, entries}`).
 pub fn read(json: &str) -> Result<CounterRead, String> {
-    let r: CounterReadIn = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let r: CounterReadIn = read_json(json)?;
     Ok(CounterRead {
         at_ms: r.at,
         entries: r.entries.into_iter().map(CounterIn::model).collect(),

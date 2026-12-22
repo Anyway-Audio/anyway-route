@@ -9,6 +9,7 @@
 
 pub use anyway_control_web::*;
 
+pub mod input;
 pub mod peer;
 pub mod route;
 

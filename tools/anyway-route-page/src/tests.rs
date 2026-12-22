@@ -277,3 +277,67 @@ fn a_standard_state_the_page_does_not_know_is_no_sound_of_a_state_not_known() {
     let d = peer::device(r#"{"id":"a","statuses":[[2,{"State":9,"ErrorCode":0}]]}"#).unwrap();
     assert_eq!(d.statuses.len(), 1);
 }
+
+/// The tagged inputs (where a trace starts, what was tapped) are read by hand to keep the module
+/// small; what they read is what the core's own serde form writes, every variant.
+#[test]
+fn a_tagged_input_reads_as_the_core_writes_it() {
+    use anyway_route_core::view::{lock, trace};
+    let froms = [
+        trace::TraceFrom::Send {
+            name: "Stage".into(),
+            destination: "239.69.0.1".into(),
+            channel: 3,
+        },
+        trace::TraceFrom::Receive {
+            device: "a".into(),
+            output: 2,
+        },
+        trace::TraceFrom::Input {
+            device: "a".into(),
+            input: 1,
+        },
+    ];
+    for f in froms {
+        let v = serde_json::to_value(&f).unwrap();
+        assert_eq!(crate::input::trace_from(&v.to_string()), Ok(f));
+    }
+    let ofs = [
+        lock::ValueOf::Route {
+            row: "r".into(),
+            col: "c".into(),
+        },
+        lock::ValueOf::Send {
+            name: "Stage".into(),
+            destination: "239.69.0.1".into(),
+            channel: 1,
+        },
+        lock::ValueOf::Receive {
+            device: "a".into(),
+            output: 4,
+        },
+        lock::ValueOf::Clock { device: "a".into() },
+        lock::ValueOf::Alert {
+            device: "a".into(),
+            id: "x".into(),
+            subscription: Some(7),
+            send: None,
+        },
+    ];
+    let mut targets = vec![
+        lock::Target::Cell {
+            row: "r".into(),
+            col: "c".into(),
+        },
+        lock::Target::DeviceName { device: "a".into() },
+    ];
+    targets.extend(ofs.into_iter().map(|of| lock::Target::Value { of }));
+    for t in targets {
+        let v = serde_json::to_value(&t).unwrap();
+        assert_eq!(crate::input::target(&v.to_string()), Ok(t));
+    }
+    // What is not one of them is an error, as before.
+    assert!(crate::input::target(r#"{"type":"nope"}"#).is_err());
+    assert!(crate::input::trace_from(r#"{"type":"send","name":"S"}"#).is_err());
+    assert!(crate::input::target(r#"{"type":"cell","row":"r","col":3}"#).is_err());
+}
