@@ -22,7 +22,8 @@ use crate::network::{
 };
 use crate::patch::{
     check_location, check_sdp, check_text, Card, CardKind, ClockPin, Format, MapEntry, Patch,
-    PatchError, SendStream, Subscription, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, MAX_TEXT, SEND_PORT,
+    PatchError, RouteLine, RoutesEdit, SendStream, Subscription, DEFAULT_CARD_PORTS,
+    MAX_CARD_PORTS, MAX_TEXT, SEND_PORT,
 };
 use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
 use crate::send_state::{
@@ -918,6 +919,64 @@ impl Core {
         }
         self.notices.push(Notice::Endpoints);
         Ok(id)
+    }
+
+    /// Makes every route in `lines` as one edit ([`Patch::with_routes`]: Hold and Take, a saved
+    /// set recalled; `set` is the set's name, for the history). One line's `expects` that no
+    /// longer holds refuses all of it (`PatchError::Changed`). The patch is saved once; if it
+    /// cannot be, nothing changes. Then the resolver is told of each subscription changed,
+    /// added and removed, and the endpoints notice is raised once. A take that asks for what
+    /// is there already saves nothing and says nothing. Returns what changed.
+    pub fn take(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        lines: &[RouteLine],
+        set: Option<&str>,
+    ) -> Result<RoutesEdit, Refused> {
+        let edit = self.patch.with_routes(lines)?;
+        if edit.is_empty() {
+            return Ok(edit);
+        }
+        self.commit(unix_ms, edit.patch.clone())?;
+        let n = edit.outputs.len();
+        let of = set.map_or(String::new(), |s| format!(" ({s})"));
+        let routes = if n == 1 { "route" } else { "routes" };
+        self.say(unix_ms, 0, format!("took {n} {routes}{of}"));
+        let said = |p: &crate::patch::Played| match p {
+            Some((name, channel)) => format!("{name:?} channel {channel}"),
+            None => "nothing".to_string(),
+        };
+        for (output, was, now) in &edit.outputs {
+            let name = usize::from(*output)
+                .checked_sub(1)
+                .and_then(|i| self.patch.outputs.get(i))
+                .cloned()
+                .unwrap_or_default();
+            let line = format!("output {output} ({name}): {}, was {}", said(now), said(was));
+            self.say(unix_ms, 0, line);
+        }
+        for gone in &edit.removed {
+            let what = subscription_words(&gone.name);
+            self.route(unix_ms, gone.id, Source::Aes70, RouteChange::Removed, what);
+            let acts = self.resolver.remove(now_ms, gone.id);
+            for line in self.dropouts.remove(now_ms, unix_ms, gone.id) {
+                self.say(unix_ms, gone.id, line);
+            }
+            self.heard.remove(&gone.id);
+            self.remember_saved.remove(&gone.id);
+            self.apply(now_ms, unix_ms, acts);
+        }
+        for &id in &edit.added {
+            self.route_sub(unix_ms, id, RouteChange::Added);
+            self.upsert(now_ms, unix_ms, id);
+        }
+        for &id in &edit.changed {
+            self.route_sub(unix_ms, id, RouteChange::MapSet);
+            self.upsert(now_ms, unix_ms, id);
+        }
+        self.notices.push(Notice::Endpoints);
+        Ok(edit)
     }
 
     pub fn remove(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {

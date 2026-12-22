@@ -361,6 +361,59 @@ pub enum PatchError {
     EmptyText(&'static str),
     /// The outputs and inputs are a hardware device's, fixed: only a virtual card's are set.
     PortsFixed,
+    /// A take of more than MAX_TAKE_LINES routes.
+    TooManyRoutes,
+    /// A take that names this output twice.
+    DuplicateOutputInTake(u16),
+    /// A take's route to a stream name that cannot be a stream's (empty, too long, a control
+    /// character), on this output.
+    BadStreamName(u16),
+    /// A take expected this output to play something else than it does: it was changed since
+    /// the take was made up. Nothing of the take is applied.
+    Changed(u16),
+}
+
+/// The most routes one take changes: an engine's most outputs.
+pub const MAX_TAKE_LINES: usize = 64;
+
+/// The highest channel of a stream a route may name.
+pub const MAX_ROUTE_CHANNEL: u16 = 64;
+
+/// What an output plays: a stream's session name and its channel (1 and up), or nothing.
+pub type Played = Option<(String, u16)>;
+
+/// One route of a take ([`Patch::with_routes`]): what one output is to play.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RouteLine {
+    /// The output, 1 and up.
+    pub output: u16,
+    /// The stream's session name and its channel (1 and up); None: nothing.
+    pub to: Played,
+    /// What the output played when the line was made up ([`Patch::plays`]), to be compared
+    /// before anything is changed; None: not asked.
+    pub expects: Option<Played>,
+}
+
+/// A patch with the routes of a take made ([`Patch::with_routes`]), and what differs from the
+/// patch it was made from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoutesEdit {
+    pub patch: Patch,
+    /// The subscriptions whose map changed or that were turned on, in the patch's order.
+    pub changed: Vec<u32>,
+    /// The subscriptions added, oldest first.
+    pub added: Vec<u32>,
+    /// The subscriptions removed (left with no output), as they were.
+    pub removed: Vec<Subscription>,
+    /// Each output that now plays something else: the output, what it played, what it plays.
+    pub outputs: Vec<(u16, Played, Played)>,
+}
+
+impl RoutesEdit {
+    /// Nothing differs: the take asked for what was there already.
+    pub fn is_empty(&self) -> bool {
+        self.changed.is_empty() && self.added.is_empty() && self.removed.is_empty()
+    }
 }
 
 impl std::fmt::Display for PatchError {
@@ -402,6 +455,19 @@ impl std::fmt::Display for PatchError {
                 "the outputs and inputs are the hardware device's, fixed (only a virtual card's are set)"
             ),
             PatchError::OutputsFixed => write!(f, "the outputs are already set"),
+            PatchError::TooManyRoutes => {
+                write!(f, "too many routes in one take (at most {MAX_TAKE_LINES})")
+            }
+            PatchError::DuplicateOutputInTake(o) => {
+                write!(f, "output {o} is named twice in one take")
+            }
+            PatchError::BadStreamName(o) => {
+                write!(f, "the stream named for output {o} has no name a stream may have")
+            }
+            PatchError::Changed(o) => write!(
+                f,
+                "output {o} no longer plays what it did when the take was made up; nothing was changed"
+            ),
             PatchError::BadGroup(g) => write!(f, "{g} is not a group or address a send may use"),
             PatchError::BadPort => write!(f, "the port is 0"),
             PatchError::EmptyText(field) => write!(f, "the {field}'s name is empty"),
@@ -928,6 +994,188 @@ impl Patch {
         Ok(lost)
     }
 
+    /// What `output` plays: the stream's name and the channel of the subscription, turned on,
+    /// whose map has the output. None: nothing (a subscription turned off plays nothing).
+    pub fn plays(&self, output: u16) -> Option<(&str, u16)> {
+        self.subscriptions
+            .iter()
+            .filter(|s| s.enabled)
+            .find_map(|s| {
+                let e = s.map.iter().find(|e| e.output == output)?;
+                Some((s.name.as_str(), e.channel))
+            })
+    }
+
+    /// This patch with every route in `lines` made, as one edit: the routes a take asks for
+    /// (Hold and Take, a saved set recalled).
+    ///
+    /// First every line's `expects` is compared with what its output plays now; one that
+    /// differs refuses the whole take ([`PatchError::Changed`]). Then each line is made by the
+    /// rules of one click (`view::route_plan`), on the patch as the lines before it left it:
+    /// the subscription to that stream (the one that has the output already, else one turned
+    /// on, else any) gets the output in its map, in place of whatever the output played in
+    /// it, and is turned on; with none, one is added with that route alone. The subscription
+    /// that had the output loses it, and one left with no output at all is removed (one that
+    /// played on nothing before is left alone; a route on a channel a virtual card no longer
+    /// has is an output still, and keeps its subscription). A line to nothing takes the
+    /// output out of the subscription that has it.
+    ///
+    /// The limit of [`MAX_SUBSCRIPTIONS`] holds for the patch that results, not on the way: a
+    /// full engine takes a change that ends within it.
+    pub fn with_routes(&self, lines: &[RouteLine]) -> Result<RoutesEdit, PatchError> {
+        if lines.len() > MAX_TAKE_LINES {
+            return Err(PatchError::TooManyRoutes);
+        }
+        let outputs = self.active_outputs().len();
+        for (i, l) in lines.iter().enumerate() {
+            if l.output == 0 || usize::from(l.output) > outputs {
+                return Err(PatchError::UnknownOutput(l.output));
+            }
+            if lines[..i].iter().any(|p| p.output == l.output) {
+                return Err(PatchError::DuplicateOutputInTake(l.output));
+            }
+            if let Some((name, channel)) = &l.to {
+                if !(1..=MAX_ROUTE_CHANNEL).contains(channel) {
+                    return Err(PatchError::BadChannel(*channel));
+                }
+                let bad = name.trim().is_empty()
+                    || name.chars().count() > MAX_TEXT
+                    || name.chars().any(char::is_control);
+                if bad {
+                    return Err(PatchError::BadStreamName(l.output));
+                }
+            }
+        }
+        let owned = |p: Option<(&str, u16)>| p.map(|(n, c)| (n.to_string(), c));
+        for l in lines {
+            if let Some(expected) = &l.expects {
+                if owned(self.plays(l.output)) != *expected {
+                    return Err(PatchError::Changed(l.output));
+                }
+            }
+        }
+        let mut copy = self.clone();
+        for l in lines {
+            let holder = copy
+                .subscriptions
+                .iter()
+                .find(|s| s.map.iter().any(|e| e.output == l.output))
+                .map(|s| s.id);
+            match &l.to {
+                None => {
+                    let Some(h) = holder else { continue };
+                    copy.drop_output(h, l.output);
+                }
+                Some((name, channel)) => {
+                    let entry = MapEntry {
+                        output: l.output,
+                        channel: *channel,
+                    };
+                    let held = holder.and_then(|h| copy.get(h));
+                    if held.is_some_and(|h| h.name == *name && h.enabled && h.map.contains(&entry))
+                    {
+                        continue;
+                    }
+                    let target = match held {
+                        Some(h) if h.name == *name => Some(h.id),
+                        _ => {
+                            let mut mine = copy.subscriptions.iter().filter(|s| s.name == *name);
+                            let first = mine.clone().next().map(|s| s.id);
+                            mine.find(|s| s.enabled).map(|s| s.id).or(first)
+                        }
+                    };
+                    // A new subscription's redundant set is the lowest none has, counted
+                    // before the one that had the output goes: as the clicks leave it, which
+                    // add the new one first.
+                    let free_set = {
+                        let taken =
+                            |n: &u16| copy.subscriptions.iter().any(|s| s.redundant_set == *n);
+                        (1..=u16::MAX).find(|n| !taken(n)).unwrap_or(0)
+                    };
+                    if let Some(h) = holder.filter(|h| Some(*h) != target) {
+                        copy.drop_output(h, l.output);
+                    }
+                    match target.and_then(|t| copy.get_mut(t)) {
+                        Some(t) => {
+                            t.map.retain(|e| e.output != l.output);
+                            t.map.push(entry);
+                            t.enabled = true;
+                        }
+                        None => {
+                            if copy.last_id == u32::MAX {
+                                return Err(PatchError::TooMany);
+                            }
+                            let id = copy.next_id();
+                            let sub = Subscription {
+                                id,
+                                label: String::new(),
+                                name: name.clone(),
+                                identity: None,
+                                enabled: true,
+                                last_ptp: false,
+                                redundant_set: free_set,
+                                map: vec![entry],
+                                paths: vec![PathEntry {
+                                    endpoint: id,
+                                    sdp: None,
+                                }],
+                            };
+                            sub.check()?;
+                            copy.last_id = id;
+                            copy.subscriptions.push(sub);
+                        }
+                    }
+                }
+            }
+        }
+        if copy.subscriptions.len() > MAX_SUBSCRIPTIONS {
+            return Err(PatchError::TooMany);
+        }
+        let before = |id: u32| self.get(id);
+        let changed = copy
+            .subscriptions
+            .iter()
+            .filter(|s| before(s.id).is_some_and(|b| b != *s))
+            .map(|s| s.id)
+            .collect();
+        let added = copy
+            .subscriptions
+            .iter()
+            .filter(|s| before(s.id).is_none())
+            .map(|s| s.id)
+            .collect();
+        let removed = self
+            .subscriptions
+            .iter()
+            .filter(|s| copy.get(s.id).is_none())
+            .cloned()
+            .collect();
+        let outputs = lines
+            .iter()
+            .filter_map(|l| {
+                let (was, now) = (owned(self.plays(l.output)), owned(copy.plays(l.output)));
+                (was != now).then_some((l.output, was, now))
+            })
+            .collect();
+        Ok(RoutesEdit {
+            patch: copy,
+            changed,
+            added,
+            removed,
+            outputs,
+        })
+    }
+
+    /// Takes `output` out of subscription `id`'s map; left with no output at all, the
+    /// subscription is removed.
+    fn drop_output(&mut self, id: u32, output: u16) {
+        let Some(s) = self.get_mut(id) else { return };
+        s.map.retain(|e| e.output != output);
+        if s.map.is_empty() {
+            self.subscriptions.retain(|s| s.id != id);
+        }
+    }
+
     /// Gives subscription `id` a second path, whose endpoint is `next_id()`, with this
     /// description. Returns the new endpoint.
     pub fn add_path(&mut self, id: u32, sdp: Option<String>) -> Result<u32, PatchError> {
@@ -1060,6 +1308,265 @@ mod tests {
             }]
         );
         assert_eq!(p.set_map(9, vec![]), Err(PatchError::UnknownId(9)));
+    }
+
+    fn line(output: u16, to: Option<(&str, u16)>) -> RouteLine {
+        RouteLine {
+            output,
+            to: to.map(|(n, c)| (n.to_string(), c)),
+            expects: None,
+        }
+    }
+
+    fn expecting(output: u16, to: Option<(&str, u16)>, was: Option<(&str, u16)>) -> RouteLine {
+        RouteLine {
+            expects: Some(was.map(|(n, c)| (n.to_string(), c))),
+            ..line(output, to)
+        }
+    }
+
+    /// Outputs 1 to 4; A on 1 and 2, B on 3, C turned off on 4.
+    fn routed() -> Patch {
+        let mut p = Patch::new(
+            "Engine",
+            None,
+            (1..=4).map(|n| format!("Out {n}")).collect(),
+        );
+        p.add(sub(1, "A", &[(1, 1), (2, 2)])).unwrap();
+        p.add(sub(2, "B", &[(3, 1)])).unwrap();
+        let mut c = sub(3, "C", &[(4, 1)]);
+        c.enabled = false;
+        p.add(c).unwrap();
+        p
+    }
+
+    #[test]
+    fn an_output_plays_the_turned_on_subscription_that_has_it() {
+        let p = routed();
+        assert_eq!(p.plays(1), Some(("A", 1)));
+        assert_eq!(p.plays(2), Some(("A", 2)));
+        assert_eq!(p.plays(3), Some(("B", 1)));
+        assert_eq!(p.plays(4), None, "turned off: nothing plays");
+        assert_eq!(p.plays(5), None);
+    }
+
+    #[test]
+    fn a_take_makes_every_route_in_one_edit() {
+        let p = routed();
+        // 1 moves to B's channel 2; 3 goes silent, and B keeps 1; 4 gets A.
+        let e = p
+            .with_routes(&[
+                line(1, Some(("B", 2))),
+                line(3, None),
+                line(4, Some(("A", 3))),
+            ])
+            .unwrap();
+        let q = &e.patch;
+        assert_eq!(q.plays(1), Some(("B", 2)));
+        assert_eq!(q.plays(2), Some(("A", 2)));
+        assert_eq!(q.plays(3), None);
+        assert_eq!(q.plays(4), Some(("A", 3)));
+        assert_eq!(e.changed, [1, 2]);
+        assert!(e.added.is_empty());
+        // C was turned off on output 4, and has no output left.
+        assert_eq!(e.removed.iter().map(|s| s.id).collect::<Vec<_>>(), [3]);
+        assert_eq!(
+            e.outputs,
+            [
+                (1, Some(("A".to_string(), 1)), Some(("B".to_string(), 2))),
+                (3, Some(("B".to_string(), 1)), None),
+                (4, None, Some(("A".to_string(), 3))),
+            ]
+        );
+        assert_eq!(p, routed(), "the patch it was made from is as it was");
+    }
+
+    #[test]
+    fn two_outputs_swap_in_one_take() {
+        let p = routed();
+        let e = p
+            .with_routes(&[line(1, Some(("B", 1))), line(3, Some(("A", 1)))])
+            .unwrap();
+        assert_eq!(e.patch.plays(1), Some(("B", 1)));
+        assert_eq!(e.patch.plays(3), Some(("A", 1)));
+        assert_eq!(e.patch.plays(2), Some(("A", 2)));
+        assert_eq!(e.changed, [1, 2]);
+        assert!(e.added.is_empty() && e.removed.is_empty());
+    }
+
+    #[test]
+    fn a_take_to_a_stream_not_subscribed_adds_one_subscription_for_all_its_routes() {
+        let p = routed();
+        let e = p
+            .with_routes(&[line(1, Some(("New", 1))), line(2, Some(("New", 2)))])
+            .unwrap();
+        assert_eq!(e.added, [4]);
+        // A had outputs 1 and 2 only.
+        assert_eq!(e.removed.iter().map(|s| s.id).collect::<Vec<_>>(), [1]);
+        let new = e.patch.get(4).unwrap();
+        assert_eq!((new.name.as_str(), new.enabled), ("New", true));
+        assert_eq!(
+            new.paths,
+            [PathEntry {
+                endpoint: 4,
+                sdp: None
+            }]
+        );
+        assert_eq!(new.redundant_set, 1, "the lowest set no subscription has");
+        assert_eq!(e.patch.plays(1), Some(("New", 1)));
+        assert_eq!(e.patch.plays(2), Some(("New", 2)));
+        assert_eq!(e.patch.next_id(), 5);
+    }
+
+    #[test]
+    fn a_take_turns_on_the_subscription_it_routes_to_and_leaves_an_idle_one_alone() {
+        let mut p = routed();
+        // D plays on nothing, and is not of this take.
+        p.add(sub(4, "D", &[])).unwrap();
+        let e = p.with_routes(&[line(4, Some(("C", 1)))]).unwrap();
+        assert_eq!(e.changed, [3]);
+        assert!(e.patch.get(3).unwrap().enabled);
+        assert_eq!(e.patch.plays(4), Some(("C", 1)));
+        assert!(
+            e.patch.get(4).is_some(),
+            "one that played on nothing before stays"
+        );
+        assert!(e.removed.is_empty());
+    }
+
+    #[test]
+    fn a_take_that_asks_for_what_is_there_changes_nothing() {
+        let p = routed();
+        let e = p
+            .with_routes(&[
+                line(1, Some(("A", 1))),
+                line(3, Some(("B", 1))),
+                // Nothing has an entry on no output 5 here; output 4's is C's, turned off.
+            ])
+            .unwrap();
+        assert!(e.is_empty());
+        assert!(e.outputs.is_empty());
+        assert_eq!(e.patch, p);
+        assert!(p.with_routes(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn one_unexpected_output_refuses_the_whole_take() {
+        let p = routed();
+        let lines = [
+            expecting(1, Some(("B", 2)), Some(("A", 1))),
+            // Output 3 plays B's channel 1, not nothing.
+            expecting(3, Some(("A", 3)), None),
+        ];
+        assert_eq!(p.with_routes(&lines), Err(PatchError::Changed(3)));
+        // What is expected is compared with the patch before the take, not with the lines
+        // before: both hold here.
+        let e = p
+            .with_routes(&[
+                expecting(1, Some(("B", 1)), Some(("A", 1))),
+                expecting(3, Some(("A", 1)), Some(("B", 1))),
+                expecting(4, None, None),
+            ])
+            .unwrap();
+        assert_eq!(e.patch.plays(1), Some(("B", 1)));
+        assert_eq!(e.patch.plays(3), Some(("A", 1)));
+    }
+
+    #[test]
+    fn a_take_the_patch_cannot_hold_is_refused() {
+        let p = routed();
+        let bad = |lines: &[RouteLine]| p.with_routes(lines).unwrap_err();
+        assert_eq!(bad(&[line(5, None)]), PatchError::UnknownOutput(5));
+        assert_eq!(bad(&[line(0, None)]), PatchError::UnknownOutput(0));
+        assert_eq!(
+            bad(&[line(1, None), line(1, Some(("A", 1)))]),
+            PatchError::DuplicateOutputInTake(1)
+        );
+        assert_eq!(bad(&[line(1, Some(("A", 0)))]), PatchError::BadChannel(0));
+        assert_eq!(bad(&[line(1, Some(("A", 65)))]), PatchError::BadChannel(65));
+        assert_eq!(
+            bad(&[line(2, Some((" ", 1)))]),
+            PatchError::BadStreamName(2)
+        );
+        assert_eq!(
+            bad(&[line(2, Some(("a\nb", 1)))]),
+            PatchError::BadStreamName(2)
+        );
+        let long = "n".repeat(MAX_TEXT + 1);
+        assert_eq!(
+            bad(&[line(2, Some((&long, 1)))]),
+            PatchError::BadStreamName(2)
+        );
+        let many: Vec<RouteLine> = (0..=MAX_TAKE_LINES).map(|_| line(1, None)).collect();
+        assert_eq!(bad(&many), PatchError::TooManyRoutes);
+    }
+
+    #[test]
+    fn a_full_engine_takes_a_change_that_ends_within_the_limit() {
+        let outputs = (1..=MAX_SUBSCRIPTIONS)
+            .map(|n| format!("Out {n}"))
+            .collect();
+        let mut p = Patch::new("Engine", None, outputs);
+        for n in 1..=MAX_SUBSCRIPTIONS as u16 {
+            p.add(sub(u32::from(n), &format!("S{n}"), &[(n, 1)]))
+                .unwrap();
+        }
+        // One click's calls would add the 33rd before they removed the one it replaces.
+        let e = p.with_routes(&[line(1, Some(("New", 1)))]).unwrap();
+        assert_eq!(e.patch.subscriptions.len(), MAX_SUBSCRIPTIONS);
+        assert_eq!(e.patch.plays(1), Some(("New", 1)));
+        // A 33rd that replaces nothing is refused: output 1's subscription keeps an output.
+        let mut two = p.clone();
+        two.set_map(
+            1,
+            vec![MapEntry {
+                output: 1,
+                channel: 1,
+            }],
+        )
+        .unwrap();
+        let wide = Patch {
+            outputs: (1..=MAX_SUBSCRIPTIONS + 1)
+                .map(|n| format!("Out {n}"))
+                .collect(),
+            ..two
+        };
+        assert_eq!(
+            wide.with_routes(&[line(33, Some(("New", 1)))]),
+            Err(PatchError::TooMany)
+        );
+    }
+
+    #[test]
+    fn a_route_on_a_channel_the_card_no_longer_has_keeps_its_subscription() {
+        let mut p = routed();
+        // A virtual card cut to 2 outputs: B's route on 3 and C's on 4 are kept, missing.
+        p.card = Some(Card {
+            kind: CardKind::Null,
+            outputs: 2,
+            inputs: 0,
+        });
+        let mut a = p.get(1).unwrap().clone();
+        a.map.push(MapEntry {
+            output: 3,
+            channel: 3,
+        });
+        p.set_map(2, vec![]).unwrap();
+        p.get_mut(1).unwrap().map = a.map;
+        assert_eq!(
+            p.with_routes(&[line(3, None)]),
+            Err(PatchError::UnknownOutput(3))
+        );
+        // A loses both outputs the card has, and stays for the one it has no longer.
+        let e = p.with_routes(&[line(1, None), line(2, None)]).unwrap();
+        assert!(e.removed.is_empty());
+        assert_eq!(
+            e.patch.get(1).unwrap().map,
+            [MapEntry {
+                output: 3,
+                channel: 3
+            }]
+        );
     }
 
     #[test]

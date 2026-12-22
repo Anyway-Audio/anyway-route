@@ -99,9 +99,15 @@ pub fn refused(e: Refused) -> FaceRefused {
         // A hardware device's ports (the face answers InvalidRequest before this: the device
         // does not say its ports are settable).
         Refused::Patch(PatchError::PortsFixed) => FaceRefused::NotImplemented,
-        Refused::Patch(PatchError::TooMany | PatchError::TooManySends) => FaceRefused::TooMany,
+        Refused::Patch(
+            PatchError::TooMany | PatchError::TooManySends | PatchError::TooManyRoutes,
+        ) => FaceRefused::TooMany,
+        // A take made up on what an output played, which it no longer plays. The face has no
+        // refusal of its own for it yet (its `Changed` comes with the take's call over AES70).
+        Refused::Patch(PatchError::Changed(_)) => FaceRefused::Failed,
         Refused::Patch(
             PatchError::EmptyName
+            | PatchError::BadStreamName(_)
             | PatchError::EmptyText(_)
             | PatchError::BadText(_)
             | PatchError::DuplicateSendName,
@@ -114,6 +120,7 @@ pub fn refused(e: Refused) -> FaceRefused {
             PatchError::UnknownId(_)
             | PatchError::UnknownOutput(_)
             | PatchError::DuplicateOutputInMap(_)
+            | PatchError::DuplicateOutputInTake(_)
             | PatchError::BadChannel(_)
             | PatchError::UnknownSource(_)
             | PatchError::BadSources

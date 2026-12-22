@@ -1552,6 +1552,6 @@ pub fn pinned(d: &Device) -> bool {
 }
 
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 #[cfg(test)]
 mod tests;
