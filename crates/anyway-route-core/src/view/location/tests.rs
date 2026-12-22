@@ -171,3 +171,21 @@ fn the_question_names_the_location_in_use_and_how_to_keep_ones_own() {
     assert!(question(&ds, "n", "FOH Booth").is_none());
     assert!(question(&ds, "n", "   ").is_none());
 }
+
+#[test]
+fn the_device_being_edited_is_not_counted_in_what_is_offered_or_asked() {
+    let ds = [
+        located(engine("c", "Console"), "FOH Booth"),
+        located(engine("n", "New"), "FOH Booth"),
+    ];
+    let s = suggest(&ds, "n", "Fo");
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].in_use, "1 device");
+    assert_eq!(suggest(&ds, "x", "Fo")[0].in_use, "2 devices");
+    let q = question(&ds, "n", "FohBooth").unwrap();
+    assert_eq!(q.why, "In use by 1 device");
+    // Alone at its path, a device is offered nothing and asked nothing.
+    let alone = [located(engine("n", "New"), "FOH Booth")];
+    assert!(suggest(&alone, "n", "Fo").is_empty());
+    assert!(question(&alone, "n", "FohBooth").is_none());
+}

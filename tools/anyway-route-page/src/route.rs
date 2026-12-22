@@ -707,7 +707,8 @@ pub fn location_question(peers_json: &str, except: &str, typed: &str) -> String 
     location_question_json(peers_json, except, typed)
 }
 
-/// How a screen opens: "locked" or "unlocked"; `screen`: "phone" or "desktop".
+/// How a screen opens: "locked" or "unlocked"; `screen`: "phone" or "desktop". Any screen other
+/// than "phone" is the desktop (the narrow screen shares the desktop's default).
 #[wasm_bindgen(js_name = lockDefault)]
 pub fn lock_default(screen: &str) -> String {
     let screen = match screen {

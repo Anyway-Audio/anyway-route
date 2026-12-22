@@ -258,3 +258,41 @@ fn a_crossing_says_its_names_and_what_letting_go_does() {
     );
     assert!(crossing(&m, &ds, Mode::Locked, "nope", "nope").is_none());
 }
+
+#[test]
+fn a_crossings_words_are_v2s_verbatim() {
+    let (m, ds) = mockup_system();
+    let row = row_key("Laptop play", &dest_of(&ds, "l"), 1);
+    let on = crossing(&m, &ds, Mode::Locked, &row, &col_key("amp", 3)).unwrap();
+    assert_eq!(on.short, "Laptop play 1 → Amp rack Fill L");
+    assert_eq!(on.label, "Laptop play 1 → Amp rack Fill L: on, playing");
+    assert_eq!(on.state, "Playing");
+    let off = crossing(&m, &ds, Mode::Locked, &row, &col_key("amp", 1)).unwrap();
+    assert_eq!(off.label, "Laptop play 1 → Amp rack Main L: off");
+    assert_eq!(off.state, "Off");
+}
+
+#[test]
+fn a_crossing_that_cannot_be_patched_says_why() {
+    let (m, mut ds) = mockup_system();
+    let row = row_key("Stage 1-8", &dest_of(&ds, "s"), 8);
+    // The laptop's card no longer has Rec 4, though the matrix still draws its column.
+    let l = ds.iter_mut().find(|d| d.id == "l").unwrap();
+    l.ports
+        .as_mut()
+        .unwrap()
+        .retain(|p| p.id.index != 4 || p.id.direction != OcaIODirection::Output);
+    let c = crossing(&m, &ds, Mode::Unlocked, &row, &col_key("l", 4)).unwrap();
+    assert_eq!(c.then, "cannot route: this engine has no such output");
+}
+
+#[test]
+fn a_route_not_playing_adds_its_reason_to_the_label() {
+    let (m, ds) = mockup_system();
+    let row = row_key("Console mix", &dest_of(&ds, "c"), 1);
+    let c = crossing(&m, &ds, Mode::Locked, &row, &col_key("amp", 1)).unwrap();
+    assert_eq!(
+        c.label,
+        "Console mix 1 → Amp rack Main L: on, no sound arriving (the stream is not seen on the network)"
+    );
+}

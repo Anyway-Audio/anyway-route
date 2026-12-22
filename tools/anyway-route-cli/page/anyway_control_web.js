@@ -927,7 +927,8 @@ export function locationSuggestions(in_use_json, typed) {
 }
 
 /**
- * How a screen opens: "locked" or "unlocked"; `screen`: "phone" or "desktop".
+ * How a screen opens: "locked" or "unlocked"; `screen`: "phone" or "desktop". Any screen other
+ * than "phone" is the desktop (the narrow screen shares the desktop's default).
  * @param {string} screen
  * @returns {string}
  */

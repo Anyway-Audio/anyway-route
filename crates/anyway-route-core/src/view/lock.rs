@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::matrix::Matrix;
+use super::status::StatusKind;
 use super::trace::{cols_of, input_step, rows_of, TraceFrom};
 use super::{
     display_name, ports_of, route_plan, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
@@ -206,21 +207,28 @@ pub fn crossing(
         Tap::Plan { plan: Err(why), .. } | Tap::Nothing { why } => format!("cannot route: {why}"),
     };
     let to = format!("{receiver_name} {out_name}");
-    let label = format!(
-        "{} channel {n} to {to}, {}",
-        r.device_name,
-        match route {
-            Some(s) => format!("on, {}", s.words),
-            None => "off".to_string(),
-        }
-    );
+    let short = format!("{send} {n} → {to}");
+    // v2's cell aria-label: the short words, then on with the route's words (and its reason
+    // when it is not playing), or off.
+    let label = match route {
+        Some(s) => format!(
+            "{short}: on, {}{}",
+            s.words.to_lowercase(),
+            if s.reason.is_empty() || s.kind == StatusKind::Playing {
+                String::new()
+            } else {
+                format!(" ({})", s.reason)
+            }
+        ),
+        None => format!("{short}: off"),
+    };
     Some(Crossing {
         from: format!("{} · {send} · {channel}", r.device_name),
         to: format!("→ {to}"),
         state: route.map_or_else(|| "Off".to_string(), |s| s.words.clone()),
         then,
         label,
-        short: format!("{send} {n} → {to}"),
+        short,
     })
 }
 
