@@ -78,6 +78,19 @@ extension GridGeometry {
     #expect(o.x + 224 <= 390 - 16 && o.x >= 16)
 }
 
+/// A press on the top row, just under the pinned headers, with a callout taller than the room
+/// above it (large text): the callout stays 16 pt inside the top and bottom.
+@Test func calloutStaysOnScreenUpAndDown() {
+    let g = GridGeometry.sample(rows: 10, cols: 30)
+    let top = g.cellRect(row: 0, col: 0)
+    let size = CGSize(width: 224, height: 320)
+    for bounds in [CGRect(x: 0, y: 0, width: 390, height: 844), CGRect(x: 0, y: 200, width: 390, height: 600)] {
+        let o = g.calloutOrigin(for: top, size: size, in: bounds)
+        #expect(o.y >= bounds.minY + 16, "\(bounds)")
+        #expect(o.y + size.height <= bounds.maxY - 16, "\(bounds)")
+    }
+}
+
 @Test func theCalloutSitsAsInTheMockup() {
     let g = GridGeometry.sample(rows: 20, cols: 10)
     let cell = g.cellRect(row: 10, col: 0)
