@@ -28,7 +28,9 @@
 # (packaging/rpm/: anyway-route and anyway-route-desktop) in AlmaLinux 9, installed and removed
 # in Fedora and AlmaLinux 9; the desktop packages again in Fedora, Debian 12 and Ubuntu 24.04
 # with a user's PipeWire running, where the card must appear (packaging/linux/test-card.sh);
-# and the AUR package (packaging/aur/) from the run's archives, built and installed in Arch Linux.
+# the AUR package (packaging/aur/) from the run's archives, built and installed in Arch Linux;
+# and the pacman packages (packaging/arch/: anyway-route and anyway-route-desktop, from the
+# archives), installed from a signed pacman repository made in the job, in Arch Linux.
 # On macOS it also builds the installer package (packaging/macos/) and installs and removes it
 # on a macOS runner.
 #
@@ -576,6 +578,39 @@ jobs:
           path: out/anyway-route-desktop-${{ needs.version.outputs.version }}-${{ matrix.target }}.deb
           if-no-files-found: error
 
+  # The pacman packages (packaging/arch/, docs/packaging/pacman.md) for Anyway Audio's pacman
+  # repository (Anyway-Audio/pacman): anyway-route from the plain archives and
+  # anyway-route-desktop from the -pipewire ones, x86_64 and aarch64, repackaged by makepkg (no
+  # build from source, as the .deb files) in an Arch Linux container, checked with namcap.
+  # Released as anyway-route{,-desktop}-<pkgver>-1-<arch>.pkg.tar.zst, unsigned: the pacman
+  # repository's workflow takes them from the release and signs them with its own key.
+  pacman:
+    name: pacman packages
+    needs: [version, build, build-pipewire]
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: anyway-route-*-unknown-linux-gnu*
+          path: /tmp/archives
+          merge-multiple: true
+      - name: Build and check the packages
+        run: |
+          set -eu
+          ls -l /tmp/archives
+          sh packaging/arch/build-pkgs.sh "$VERSION" /tmp/archives /tmp/pkgs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: anyway-route-pacman
+          path: /tmp/pkgs/*.pkg.tar.zst
+          if-no-files-found: error
+
   # The static musl program (packaging/musl/build-musl.sh, docs/packaging/musl.md), for
   # headless engines: Alpine, containers, small boards. No `pipewire` feature, alsa-lib built
   # in (made static in the job), no shared library at all:
@@ -713,7 +748,7 @@ jobs:
 
   checksums:
     name: SHA256SUMS
-    needs: [version, build, build-pipewire, build-musl, rpm]
+    needs: [version, build, build-pipewire, build-musl, rpm, pacman]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -741,6 +776,13 @@ jobs:
           done
           for f in "anyway-route-$VERSION.src.rpm" "anyway-route-desktop-$VERSION.src.rpm"; do
             [ -f "$f" ] || { echo "::error::missing $f"; exit 1; }
+          done
+          pkgver=$(printf '%s' "$VERSION" | tr -d -)
+          for n in anyway-route anyway-route-desktop; do
+            for a in x86_64 aarch64; do
+              f="$n-$pkgver-1-$a.pkg.tar.zst"
+              [ -f "$f" ] || { echo "::error::missing $f"; exit 1; }
+            done
           done
           LC_ALL=C sha256sum anyway-route-* | LC_ALL=C sort -k2 >SHA256SUMS
           sha256sum -c SHA256SUMS
@@ -1092,6 +1134,41 @@ jobs:
           sh packaging/aur/bump.sh "$VERSION" "/tmp/release/v$VERSION/SHA256SUMS" "file:///tmp/release/v$VERSION"
           sh packaging/aur/test-aur.sh packaging/aur "$VERSION"
 
+  # Anyway Audio's pacman repository as its users add it, in a clean Arch Linux container: the
+  # run's pacman packages in a repository made by packaging/arch/make-repo.sh, signed with a
+  # throwaway key made here; the key imported and locally signed, the [anyway] entry with
+  # signatures required, `pacman -Syu anyway-route-desktop` for a SUDO_USER, the program's
+  # version, its capabilities (getcap), libpipewire, the units, --card null written, the page
+  # served on loopback; each package swapped for the other; removed; a swap keeping the
+  # services as they were (a stub systemctl); a changed database and a wrongly signed package
+  # refused (packaging/arch/test-pacman.sh). x86-64 only, as the AUR job.
+  pacman-test:
+    name: pacman on Arch Linux
+    needs: [version, checksums]
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-${{ needs.version.outputs.version }}
+          path: /tmp/release
+      - name: Make a signed repository, then add it, install, check, swap, remove
+        run: |
+          set -eu
+          pacman -Syu --noconfirm --needed gnupg >/dev/null
+          export GNUPGHOME=$(mktemp -d)
+          gpg --batch --quick-generate-key --passphrase "" "Anyway Audio CI throwaway key <ci@example.com>" ed25519 sign 1d
+          key=$(gpg --list-keys --with-colons | awk -F: '/^fpr/ { print $10; exit }')
+          sh packaging/arch/make-repo.sh /tmp/release /tmp/repo "$key"
+          rm -rf "$GNUPGHOME"
+          unset GNUPGHOME
+          sh packaging/arch/test-pacman.sh /tmp/repo "$VERSION"
+
   # The static musl program in a clean Alpine container (no alsa-lib, no glibc, no systemd),
   # on x86-64 and arm64, by `docker run` (as build-musl): scripts/install.sh picks the -musl
   # archive and installs it; the program runs on loopback with the null card and serves its
@@ -1121,7 +1198,7 @@ jobs:
 
   release:
     name: GitHub release
-    needs: [version, checksums, install-script, install-script-windows, msi, pkg, apt, rpm-test, card-test, aur, musl-test]
+    needs: [version, checksums, install-script, install-script-windows, msi, pkg, apt, rpm-test, card-test, aur, pacman-test, musl-test]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -1159,7 +1236,7 @@ jobs:
           - Linux x86-64 and arm64 (glibc 2.35 or later; Raspberry Pi OS 64-bit), macOS on Apple silicon: \`scripts/install.sh\` downloads, checks, installs and starts it.
           - Debian 12 and later, Ubuntu, Raspberry Pi OS 64-bit: the packages \`anyway-route-desktop-$VERSION-<target>.deb\` (a desktop with PipeWire, Ubuntu 22.10 and later: the Anyway Route sound card) and \`anyway-route-$VERSION-<target>.deb\` (servers, Raspberry Pi OS Lite, Ubuntu 22.04 and later: the plain program, no virtual sound card), also through the apt repository (docs/packaging/apt.md).
           - Fedora, RHEL 9, AlmaLinux 9, Rocky Linux 9 (x86-64, arm64): the packages \`anyway-route-desktop-$VERSION-<target>.rpm\` (a desktop: the sound card) and \`anyway-route-$VERSION-<target>.rpm\` (servers: the plain program), also through the Fedora COPR (\`sudo dnf copr enable anyway-audio/anyway-route\`; docs/packaging/rpm.md). The source packages: \`anyway-route-$VERSION.src.rpm\` and \`anyway-route-desktop-$VERSION.src.rpm\`.
-          - Arch Linux: the AUR package \`anyway-route-bin\` (packaging/aur/PUBLISHING.md) once it is published.
+          - Arch Linux (x86-64, arm64): the packages \`anyway-route-desktop-<pkgver>-1-<arch>.pkg.tar.zst\` (a desktop: the sound card) and \`anyway-route-<pkgver>-1-<arch>.pkg.tar.zst\` (servers), also through Anyway Audio's signed pacman repository (docs/packaging/pacman.md).
           - Alpine, containers, small boards (x86-64, arm64): \`anyway-route-$VERSION-<arch>-unknown-linux-musl.tar.gz\`, a static program with no library to install and no virtual card; \`scripts/install.sh\` picks it on a musl system.
           - Linux \`-pipewire\` archives: the same program with the virtual sound card (\`--card virtual\`), for a desktop whose sound server is PipeWire (libpipewire 0.3.49 or later). \`scripts/install.sh\` picks it where PipeWire runs.
           - macOS: the installer package \`anyway-route-$VERSION-aarch64-apple-darwin.pkg\` when this release has one (signed with a Developer ID and notarized), and the program in the archive signed the same way; without it, the program has only an ad-hoc signature.

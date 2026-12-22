@@ -25,17 +25,24 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// A free loopback port in 49152 to 65535 (the engine's AES70 range), let go for the engine to
-/// take: each call in this process starts its search past the last one given, so tests running
-/// at once do not pick the same.
+/// take: none given before in this process is given again, so tests running at once, and one
+/// run's two ports, do not pick the same. (Skipping a few past the last one given is not
+/// enough: Windows keeps runs of ports in this range for itself, and every search that starts
+/// in such a run lands on the first port after it.)
 fn free_port() -> u16 {
-    use std::sync::atomic::{AtomicU16, Ordering};
-    static NEXT: AtomicU16 = AtomicU16::new(0);
-    let start =
-        49152 + ((std::process::id() % 8000) as u16 + NEXT.fetch_add(7, Ordering::Relaxed)) % 16000;
-    (start..=65535)
+    use std::sync::Mutex;
+    static GIVEN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+    let mut given = GIVEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let start = 49152 + (std::process::id() % 8000) as u16;
+    let port = (start..=65535)
         .chain(49152..start)
+        .filter(|p| !given.contains(p))
         .find(|p| std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok())
-        .expect("a free port in 49152 to 65535")
+        .expect("a free port in 49152 to 65535");
+    given.push(port);
+    port
 }
 
 /// The local UDP ports of process `pid`'s sockets, from `/proc/<pid>/fd` and `/proc/net/udp`
@@ -80,6 +87,12 @@ fn udp_ports_of(pid: u32) -> Vec<u16> {
     ports
 }
 
+/// The engine ended at start on a port another program took first: "Address already in use"
+/// on Linux and macOS, WSAEADDRINUSE on Windows ("Only one usage of each socket address").
+fn port_taken(lines: &str) -> bool {
+    lines.contains("Address already in use") || lines.contains("os error 10048")
+}
+
 /// What a run of `anyway-route run` said and the PTP ports it was seen holding (Linux only).
 struct Ran {
     lines: String,
@@ -93,8 +106,8 @@ struct Ran {
 /// seconds more (several engine passes), or 20 s at most.
 ///
 /// The AES70 ports are free when picked but let go for the engine to take, so another test (or
-/// program) may take one first: the engine then ends at start with "Address already in use",
-/// and the run is made again on two other ports, up to five times.
+/// program) may take one first: the engine then ends at start ([`port_taken`]), and the run is
+/// made again on two other ports, up to five times.
 fn run(tag: &str, args: &[&str], prepare: impl Fn(&std::path::Path), until: &str) -> Ran {
     let mut ran = None;
     for attempt in 1..=5 {
@@ -107,7 +120,7 @@ fn run(tag: &str, args: &[&str], prepare: impl Fn(&std::path::Path), until: &str
         prepare(&state);
         let this = run_once(&state, args, until);
         let _ = std::fs::remove_dir_all(&state);
-        let taken = this.lines.contains("Address already in use");
+        let taken = port_taken(&this.lines);
         if taken {
             eprintln!("run {attempt}: a port was taken first; again on others");
         }

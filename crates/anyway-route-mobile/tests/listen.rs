@@ -23,7 +23,7 @@ use anyway_route::sink::{Sink, TestSink};
 use anyway_route_mobile::listen::{
     Ear, Listener, HISTORY_FILE, NOT_HEARD_AFTER, STATS_FILE, STATS_HEADER,
 };
-use anyway_route_mobile::listen_timing::ListenTiming;
+use anyway_route_mobile::listen_timing::{self, ListenTiming};
 use anyway_route_mobile::ListenStats;
 use anyway_route_mobile::{CoreConfig, CoreError, ListenPatch, ListenSource, MobileCore, Options};
 use anyway_stream::clock::{ClockModel, MediaClock};
@@ -171,6 +171,38 @@ impl PacketSource for Ramp {
     }
 }
 
+/// [`lag`], once both ears play the ramp (within [`PATIENCE`]): over a silent ear every k
+/// sums alike and the answer, -480, says nothing of the timing. Each 200 ms rendered is
+/// looked at in turn, as [`heard`] does.
+fn ramp_lag(card: &mut Card) -> i64 {
+    let from = card.out.len();
+    // Every 10 ms block of the last 100 ms, in each ear, sounding: the ramp's quietest block,
+    // across its zero, peaks at -26 dBFS.
+    let quietest = |card: &Card| {
+        let last = &card.out[card.out.len() - RAMP_FRAMES as usize * 2..];
+        let blocks = last.as_chunks::<{ BLOCK * 2 }>().0;
+        [0, 1].map(|c| {
+            blocks
+                .iter()
+                .map(|b| peak_db(b, c))
+                .fold(f64::INFINITY, f64::min)
+        })
+    };
+    let sounding = |q: &[f64; 2]| q.iter().all(|q| *q > -40.0);
+    let began = Instant::now();
+    card.levels();
+    while !sounding(&quietest(card)) && began.elapsed() < PATIENCE {
+        card.levels();
+    }
+    let q = quietest(card);
+    assert!(
+        sounding(&q),
+        "the ramp not heard in both ears: quietest blocks {q:?} dBFS{}",
+        card.skipped_since(from)
+    );
+    lag(card)
+}
+
 /// How many frames the right ear plays behind the left over the last 100 ms rendered (the k,
 /// in -480..=480, with the least sum of |L[n] - R[n + k]|).
 fn lag(card: &Card) -> i64 {
@@ -279,12 +311,28 @@ impl Drop for Sender {
 }
 
 /// Renders the sink as the app's audio callback would: a block for each 10 ms.
+///
+/// A slow or shared machine can hold the test's thread off for a while. The blocks due since
+/// are rendered a few at a time, so a wait on a condition is looked at between them; and a
+/// card more than [`MOST_BEHIND`] behind skips the rest, as a real card's next callback is for
+/// the time it is then. Played late instead, the blocks would ask the feeds for audio their
+/// rings no longer hold (silence, though the receives play) at a cost that, in a debug build,
+/// renders a block slower than its 10 ms: the card would then never catch up, and every test
+/// on it would hear silence to its end.
 struct Card {
     sink: TestSink,
     began: Instant,
     blocks: u64,
     out: Vec<f32>,
+    /// Where in `out` the card skipped, and how many blocks.
+    skips: Vec<(usize, u64)>,
 }
+
+/// The most blocks a card renders late: 500 ms, well within a feed's ring (a Windows runner holds
+/// a test off 100 to 160 ms often, and those are played, late, as they were).
+const MOST_BEHIND: u64 = 50;
+/// The most blocks a card renders in one go.
+const AT_ONCE: u64 = 4;
 
 impl Card {
     fn new(sink: &TestSink) -> Card {
@@ -295,6 +343,7 @@ impl Card {
             began: Instant::now(),
             blocks: 0,
             out: Vec::new(),
+            skips: Vec::new(),
         }
     }
 
@@ -302,10 +351,37 @@ impl Card {
         let due = self.began.elapsed().as_millis() as u64 / 10;
         if due <= self.blocks {
             std::thread::sleep(Duration::from_millis(2));
+            return;
         }
-        while self.blocks < due {
+        if due - self.blocks > MOST_BEHIND {
+            let missed = due - self.blocks - 1;
+            eprintln!(
+                "the card was held off {} ms: it skips {missed} blocks",
+                missed * 10
+            );
+            self.sink.skip(missed as usize * BLOCK);
+            self.blocks += missed;
+            self.skips.push((self.out.len(), missed));
+        }
+        for _ in 0..(due - self.blocks).min(AT_ONCE) {
             self.out.extend(self.sink.render(BLOCK));
             self.blocks += 1;
+        }
+    }
+
+    /// How many skips were made since `from` (an index into `out`): each is a jump in the
+    /// callback's time, which a feed resyncs over once.
+    fn skips_since(&self, from: usize) -> u64 {
+        self.skips.iter().filter(|(at, _)| *at >= from).count() as u64
+    }
+
+    /// The skips made since `from` (an index into `out`), said for a failure.
+    fn skipped_since(&self, from: usize) -> String {
+        let skips: Vec<_> = self.skips.iter().filter(|(at, _)| *at >= from).collect();
+        if skips.is_empty() {
+            String::new()
+        } else {
+            format!(" (the card skipped, at (sample, blocks): {skips:?})")
         }
     }
 
@@ -402,12 +478,16 @@ fn heard_at(card: &mut Card, want: [f64; 2]) -> [f64; 2] {
             }
         })
     };
-    let began = Instant::now();
+    let (began, from) = (Instant::now(), card.out.len());
     let mut levels = card.levels();
     while !ok(&levels) && began.elapsed() < PATIENCE {
         levels = card.levels();
     }
-    assert!(ok(&levels), "levels {levels:?}, wanted {want:?}");
+    assert!(
+        ok(&levels),
+        "levels {levels:?}, wanted {want:?}{}",
+        card.skipped_since(from)
+    );
     levels
 }
 
@@ -424,13 +504,18 @@ fn render_for(card: &mut Card, d: Duration) {
 /// packets are in, which is silence and not what the test is about).
 fn heard(card: &mut Card) {
     let near = |l: &f64| (l - LEVEL_DB).abs() < 1.0;
-    let began = Instant::now();
+    let (began, from) = (Instant::now(), card.out.len());
     let mut levels = card.levels();
     while !levels.iter().all(near) && began.elapsed() < PATIENCE {
         levels = card.levels();
     }
     for (i, l) in levels.iter().enumerate() {
-        assert!(near(l), "output {} at {l:.2} dBFS", i + 1);
+        assert!(
+            near(l),
+            "output {} at {l:.2} dBFS{}",
+            i + 1,
+            card.skipped_since(from)
+        );
     }
 }
 
@@ -714,8 +799,10 @@ fn a_held_stream_whose_description_is_gone_can_still_be_repatched() {
             .is_some_and(|l| l.stats.state == "playing")
     });
     drop(sender);
+    // Gone from what is heard: listed no more, or listed stale (from the list kept for the
+    // next start, which is what the phone shows while it hears no stream at all).
     card.until("the description is gone", || {
-        !core.streams().iter().any(|s| s.id == id)
+        !core.streams().iter().any(|s| s.id == id && !s.stale)
     });
     let both = patch(source(&id, 1), source(&id, 2));
     assert_eq!(core.set_listen(both.clone()), Ok(()));
@@ -1040,11 +1127,19 @@ fn repatching_right_leaves_left_playing() {
         let l = peak_db(block, 0);
         assert!(
             (l - LEVEL_DB).abs() < 1.0,
-            "block {i} after the change: left at {l:.2} dBFS"
+            "block {i} after the change: left at {l:.2} dBFS{}",
+            card.skipped_since(from)
         );
     }
     let after = of(&listener, &ka).unwrap();
-    assert_eq!(after.resyncs, before.resyncs, "{after:?}");
+    // None of the change's own; a skip of the card's (the machine held the test off) is the
+    // card's.
+    let skips = card.skips_since(from);
+    assert!(
+        after.resyncs <= before.resyncs + skips,
+        "{after:?}{}",
+        card.skipped_since(from)
+    );
     assert!(after.received > before.received);
     assert_eq!(listener.streams(), [ka, kc]);
     listener.stop();
@@ -1137,7 +1232,7 @@ fn streams_of_one_media_clock_play_in_step_by_timestamp() {
     let mut card = Card::new(&sink);
     card.until("both playing", || all_playing(&listener, 2));
     render_for(&mut card, Duration::from_millis(1500));
-    let lag = lag(&card);
+    let lag = ramp_lag(&mut card);
     eprintln!("shared-clock lag on loopback: {lag} frames");
     assert!(lag.abs() <= 1, "the ears are {lag} frames apart");
     assert_eq!(listener.timing(), ListenTiming::SharedClock);
@@ -1239,6 +1334,7 @@ fn the_leader_stopping_leaves_the_follower_playing() {
     heard_at(&mut card, [LEVEL_DB, LEVEL_DB - 10.0]);
     assert_eq!(listener.timing(), ListenTiming::SharedClock);
     let before = of(&listener, &kb).unwrap();
+    let from = card.out.len();
     drop(a);
     card.until("timed by arrival", || {
         listener.timing()
@@ -1248,7 +1344,13 @@ fn the_leader_stopping_leaves_the_follower_playing() {
     });
     heard_at(&mut card, [f64::NAN, LEVEL_DB - 10.0]);
     let after = of(&listener, &kb).unwrap();
-    assert!(after.resyncs <= before.resyncs + 1, "{before:?} {after:?}");
+    // One step, off the leader's clock (and one for each skip of the card's).
+    let skips = card.skips_since(from);
+    assert!(
+        after.resyncs <= before.resyncs + 1 + skips,
+        "{before:?} {after:?}{}",
+        card.skipped_since(from)
+    );
     assert_eq!(after.state, "playing");
     assert_ne!(of(&listener, &ka).unwrap().state, "playing");
     assert_eq!(listener.streams(), [ka, kb]);
@@ -1369,13 +1471,19 @@ fn the_leader_back_pairs_the_ears_again_after_two_seconds() {
     let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
     let group = a.stream.destination;
     drop(a);
-    card.until("timed by arrival", || {
-        matches!(listener.timing(), ListenTiming::ByArrival { .. })
-    });
+    let leader_stopped = ListenTiming::ByArrival {
+        why: listen_timing::stopped("Stage out"),
+    };
+    card.until("timed by arrival", || listener.timing() == leader_stopped);
     let a = Sender::start_with(interface, "Stage out", group, 5215, model, tone(LEVEL_DB));
     assert_eq!(key_of(&a.stream), ka);
-    card.until("the leader plays again", || all_playing(&listener, 2));
+    // The two seconds count from the leader playing again, whatever the follower does: it is
+    // the leader's receive that is watched, as the listener watches it.
+    card.until("the leader plays again", || {
+        of(&listener, &ka).is_some_and(|s| s.state == "playing")
+    });
     let back = Instant::now();
+    assert_eq!(listener.timing(), leader_stopped);
     card.until("on the shared clock again", || {
         listener.timing() == ListenTiming::SharedClock
     });
@@ -1411,7 +1519,7 @@ fn streams_of_one_media_clock_are_aligned_by_timestamp_not_arrival() {
     let mut card = Card::new(&sink);
     card.until("both playing", || all_playing(&listener, 2));
     render_for(&mut card, Duration::from_millis(1500));
-    let lag = lag(&card);
+    let lag = ramp_lag(&mut card);
     eprintln!("shared-clock lag, B's sender 5 ms ahead: {lag} frames");
     assert_eq!(listener.timing(), ListenTiming::SharedClock);
     assert!(lag.abs() <= 1, "the ears are {lag} frames apart");
@@ -1476,7 +1584,7 @@ fn streams_whose_media_clock_offsets_differ_play_one_instant_together() {
     let mut card = Card::new(&sink);
     card.until("both playing", || all_playing(&listener, 2));
     render_for(&mut card, Duration::from_millis(1500));
-    let lag = lag(&card);
+    let lag = ramp_lag(&mut card);
     eprintln!("shared-clock lag, offsets 100 and 40: {lag} frames");
     assert_eq!(listener.timing(), ListenTiming::SharedClock);
     assert!(lag.abs() <= 1, "the ears are {lag} frames apart");
@@ -1579,8 +1687,9 @@ fn a_map_change_leaves_no_gap_in_the_ear_it_keeps() {
     );
     assert!(
         gaps.is_empty(),
-        "L dipped: {gaps:?}; A now {:?}",
-        of(&listener, &ka)
+        "L dipped: {gaps:?}; A now {:?}{}",
+        of(&listener, &ka),
+        card.skipped_since(from)
     );
 
     // R moved within A (A on L and R, channel 2 on R): L plays on.
@@ -1595,8 +1704,9 @@ fn a_map_change_leaves_no_gap_in_the_ear_it_keeps() {
     eprintln!("L through R moved within A: {} quiet blocks", gaps.len());
     assert!(
         gaps.is_empty(),
-        "L dipped: {gaps:?}; A now {:?}",
-        of(&listener, &ka)
+        "L dipped: {gaps:?}; A now {:?}{}",
+        of(&listener, &ka),
+        card.skipped_since(from)
     );
 
     // Swapped within A: channel 2 on L, channel 1 on R. Both ears play on.

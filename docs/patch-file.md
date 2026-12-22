@@ -60,7 +60,7 @@ Past 1 MiB the file is renamed
 with `.1` added (`patch.log.1`, replacing an older one) and a new one is started. A log that
 cannot be written is said once in the history; the engine carries on without it.
 
-**Versions.** This is version 3, or version 4 for an engine with a virtual sound card. Version 3
+**Versions.** This is version 3, version 4 for an engine with a virtual sound card, or version 5 for an engine with a location. Version 3
 adds one field, `clock_role`, which a person chooses and must not lose: an Anyway Route that
 knows only version 2 would read past it and drop it at its next save, so it raised the version
 (see Frozen), and such a program refuses the file instead.
@@ -74,6 +74,17 @@ a version 3 file is saved as version 4, its exact bytes are kept once as `patch.
 `.v1` and `.v2` copies are. A `[card]` table in a version 3 (or older) file is a field that
 version does not have, read past.
 
+Version 5 is version 4 with one key added, `location` (below): where the engine is, which a
+person chose and must not lose. It is written only by a patch that has a location, as version 4
+is written only with a card: an engine with none writes version 3 or 4 byte for byte as before,
+and an older Anyway Route still reads it. A patch with a location is written as version 5, which
+an Anyway Route that knows only version 4 refuses rather than drop the location. The first time
+a version 3 or 4 file is saved as version 5, its exact bytes are kept once as `patch.toml.v3` or
+`patch.toml.v4`, as the `.v1` and `.v2` copies are; a copy already there is never touched. A
+`location` key in a version 3 or 4 file is a field that version does not have, read past.
+Clearing the location writes the file back as version 3 (4 with a card), with no `location`
+key.
+
 An older file is read as it is, with every field it had unchanged, and the next save writes it as
 version 3. A version 1 file (receiving only) has no inputs and no sends; a version 1 or 2 file
 has the clock role `auto` (a `clock_role` key in one is a field that version does not have, read
@@ -82,7 +93,7 @@ and, once, writes its exact bytes to `patch.toml.v1` or `patch.toml.v2` (by the 
 beside it, through a temporary file, so the copy is whole or absent. Anything already at that
 path is never touched, and the history says the bytes were not copied; if the copy cannot be
 written the save fails and `patch.toml` is left as it was. A migrated file is not given a send:
-only a patch file made for the first time gets the default send. A file with a version above 4
+only a patch file made for the first time gets the default send. A file with a version above 5
 is refused.
 
 **Going back to an older Anyway Route.** An Anyway Route that knows only version 2 (0.1.0-beta and
@@ -92,6 +103,13 @@ history, and does not overwrite the file. To return to it, stop Anyway Route and
 changed since (the clock role, and any change to subscriptions or sends) is lost. An Anyway
 Route that knows only version 1 cannot read version 2 or 3 either: copy `patch.toml.v1` back
 the same way, losing every send as well.
+
+**Going back from version 5.** An Anyway Route that knows only version 4 (0.1.0-beta.1) cannot
+read a version 5 file: it starts with an empty patch, says why in its history, and leaves the
+file alone. Stop Anyway Route and copy `patch.toml.v3` (or `patch.toml.v4`, if the file had a
+card) over `patch.toml`; the location, and whatever else changed since, is lost. Or clear the
+location first (over AES70 or from a controller: set it to empty), after which the next save
+writes version 3 or 4 again.
 
 **Going back from version 4.** An Anyway Route that knows only version 3 (0.1.0-alpha.2 and
 earlier) cannot read a version 4 file. Either run this one once with `--card device` (the card
@@ -169,6 +187,12 @@ stands as it was, in both versions: none is loosened or tightened. A version 4 f
 only for a patch with a card; one without is written as version 3. Version 4 is frozen as
 versions 2 and 3 are.
 
+*Version 5* is version 4 with one key added, `location` (see the table), and the one rule that
+refuses a version 5 file for it: a `location` of more than 255 bytes, with a control character,
+or of only spaces (empty is no location). Every version 3 and 4 rule stands as it was. A
+version 5 file is written only for a patch with a location; one without is written as version 3
+or 4.
+
 *What never changes in version 2:*
 
 - The name, type, meaning and unit of every field in the tables below, and which of them may
@@ -220,10 +244,10 @@ load); the files `patch.log`, `patch.toml.lock` and `patch.toml.damaged`; and th
 AES70 face, which has its own rules in [aes70.md](aes70.md).
 
 *Tests.* `crates/anyway-route-core/tests/patch_file_golden.rs` pins, byte for byte (the goldens, in
-`tests/golden/v3/` and `tests/golden/v4/`, the only files a person regenerates), what a save
+`tests/golden/v3/`, `tests/golden/v4/` and `tests/golden/v5/`, the only files a person regenerates), what a save
 writes for a new patch, a patch using every field, a pinned clock role, a migrated version 1
 and version 2 file, and a virtual card (version 4; a patch without one is still written as
-version 3); loads every fixture of every version (a version 1 or 2 fixture is loaded and
+version 3), and a location (version 5); loads every fixture of every version (a version 1 or 2 fixture is loaded and
 migrated); and checks each golden round-trips byte for byte. The migrations from version 1 and
 2, the `.v1` and `.v2` copies and the way back are tested in `store.rs`. The parser
 `Patch::parse_file` is fed hostile input (oversize, deep, duplicate keys, huge arrays,
@@ -234,8 +258,9 @@ which CI runs for 60 s on a seed corpus made from the fixtures.
 
 | Field | Meaning |
 |---|---|
-| `version` | File format version: 3, or 4 when the patch has a `[card]`. A larger number is refused; 1 and 2 are migrated (see Versions). |
+| `version` | File format version: 3, 4 when the patch has a `[card]`, or 5 when it has a `location`. A larger number is refused; 1 and 2 are migrated (see Versions). |
 | `name` | The engine's name, shown by the AES70 device manager. |
+| `location` | New in version 5. Where the engine is, as levels split by "/" (`FOH Booth / Rack B`); the engine's name is not part of it. Set over AES70 as the device manager's DeviceRole. Empty or left out: no location. At most 255 bytes, no control character, not only spaces. |
 | `device` | Part of the sound device's name. Left out means the default output. `anyway-route run` without `--device` opens this one; with a `--device` that differs, it opens that one and saves it here, with a history line. |
 | `outputs` | One name per output of the device, fixed when the device was first chosen. Empty in a patch made while there was no sound device (an engine with none runs headless: the page and control work, nothing is played): the first device opened later gives it its outputs, once, and they are saved. A patch that already has outputs keeps them, and a pinned patch is never changed. |
 | `input_device` | Part of the sound input device's name. Left out means the default input. |

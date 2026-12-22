@@ -1770,17 +1770,18 @@ impl Editing {
 }
 
 #[test]
-#[ignore = "needs the engine to serve SetDeviceRole (the location-field plan, PR #119)"]
 fn a_location_is_set_and_read_back() {
     let dir = Folder::new("location");
     let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
     let e = editing(&face);
     assert_eq!(e.control.set_location(&e.id, "FOH Booth / Rack B"), Ok(()));
     assert_eq!(e.device().role.as_deref(), Some("FOH Booth / Rack B"));
+    assert_eq!(lock(&face.core).patch().location, "FOH Booth / Rack B");
     // 255 bytes is not over.
     let most = format!("{}a", "é".repeat(127));
     assert_eq!(e.control.set_location(&e.id, &most), Ok(()));
-    assert_eq!(e.device().role, Some(most));
+    assert_eq!(e.device().role.as_deref(), Some(most.as_str()));
+    assert_eq!(lock(&face.core).patch().location, most);
 }
 
 #[test]

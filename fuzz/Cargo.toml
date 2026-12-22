@@ -21,6 +21,7 @@ toml = "1"
 
 [workspace]
 
+
 [[bin]]
 name = "patch_file"
 path = "fuzz_targets/patch_file.rs"
