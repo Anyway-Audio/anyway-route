@@ -503,12 +503,17 @@ impl ClockEvent {
                 AlertKind::PathDelayJumped,
                 format!(
                     "{} µs to {} µs, leader {leader}",
-                    from_ns / 1_000,
-                    to_ns / 1_000
+                    us_text(*from_ns),
+                    us_text(*to_ns)
                 ),
             ),
         }
     }
+}
+
+/// Nanoseconds as whole microseconds, rounded (half away from zero), not cut toward zero.
+fn us_text(ns: i64) -> String {
+    format!("{}", (ns as f64 / 1e3).round() as i64)
 }
 
 /// Nanoseconds as milliseconds with one decimal.
@@ -533,6 +538,24 @@ struct PathChanges {
 /// change it says at all. Stream takes path delays from -1 ms to 10 ms only, so while the alert
 /// stands at most about a dozen more lines are logged, however the delay wanders within.
 pub const PATH_DELAY_LOG_STEP_NS: i64 = 1_000_000;
+
+/// The start of the PTP counts' window, and what its rate is judged against.
+#[derive(Clone, Copy, Debug)]
+struct PtpWindow {
+    from_ms: u64,
+    syncs: u64,
+    limited: u64,
+    master: Option<[u8; 8]>,
+    log: Option<i8>,
+}
+
+/// The Sync rate a master states (logMessageInterval, log2 seconds), a second: only for -7 (128
+/// a second) to 4 (one each 16 s). 127 says none is stated; any other value is out of what any
+/// profile uses, perhaps forged, and is not held against the Syncs.
+pub fn stated_rate(log: Option<i8>) -> Option<f64> {
+    log.filter(|l| (-7..=4).contains(l))
+        .map(|l| 2f64.powi(-i32::from(l)))
+}
 
 /// A condition with hysteresis.
 #[derive(Clone, Copy, Debug, Default)]
@@ -662,12 +685,14 @@ pub struct Health {
     held: BTreeMap<AlertKind, (u64, Option<u64>)>,
     /// The steps of the leader said while the LeaderStepped alert stands: the largest (by
     /// size), the last, and how many.
-    steps: Option<(i64, i64, u32)>,
+    steps: Option<(i64, String, i64, u32)>,
     /// The path-delay changes said while the PathDelayJumped alert stands.
     path: Option<PathChanges>,
     /// The start of the PTP counts' window: when, the Syncs from the master and the management
     /// messages refused for their rate by then.
-    ptp_window: Option<(u64, u64, u64)>,
+    ptp_window: Option<PtpWindow>,
+    /// The StepHeld alert of each PTP domain whose clock holds a step, by sequence number.
+    held_steps: BTreeMap<u8, u64>,
     /// The Sync rate from the master over the last window against the stated one.
     sync_ratio: Option<f64>,
     excess: Hyst,
@@ -720,6 +745,7 @@ impl Health {
             steps: None,
             path: None,
             ptp_window: None,
+            held_steps: BTreeMap::new(),
             sync_ratio: None,
             excess: Hyst::default(),
             links: BTreeMap::new(),
@@ -1101,21 +1127,24 @@ impl Health {
             if !self.standing(kind) {
                 self.steps = None;
             }
-            let (largest, _, count) = self.steps.unwrap_or((*by_ns, *by_ns, 0));
-            let largest = if by_ns.unsigned_abs() > largest.unsigned_abs() {
-                *by_ns
+            let (largest, largest_leader, _, count) =
+                self.steps
+                    .take()
+                    .unwrap_or((*by_ns, leader.clone(), *by_ns, 0));
+            let (largest, largest_leader) = if by_ns.unsigned_abs() > largest.unsigned_abs() {
+                (*by_ns, leader.clone())
             } else {
-                largest
+                (largest, largest_leader)
             };
             let count = count + 1;
-            self.steps = Some((largest, *by_ns, count));
             if count > 1 {
                 detail = format!(
-                    "by {} ms (the largest of {count} steps; last {} ms), same leader {leader}",
+                    "by {} ms, leader {largest_leader} (the largest of {count} steps; last {} ms, leader {leader})",
                     ms_text(largest),
                     ms_text(*by_ns)
                 );
             }
+            self.steps = Some((largest, largest_leader, *by_ns, count));
         }
         if let ClockEvent::PathDelayChanged { from_ns, to_ns, .. } = event {
             let news = self.is_news(event);
@@ -1140,8 +1169,8 @@ impl Health {
                 detail = format!(
                     "{detail} ({} changes, between {} µs and {} µs)",
                     p.count,
-                    p.low_ns / 1_000,
-                    p.high_ns / 1_000
+                    us_text(p.low_ns),
+                    us_text(p.high_ns)
                 );
             }
         }
@@ -1168,45 +1197,48 @@ impl Health {
             if self.excess.reset() {
                 self.clear(AlertKind::PtpExcessTraffic, 0, &mut out);
             }
-            self.clear(AlertKind::StepHeld, 0, &mut out);
             return out;
         };
-        match p.step_held_ns {
-            Some(by_ns) => self.raise_or_say(
-                AlertKind::StepHeld,
-                unix_ms,
-                format!("by {} ms", ms_text(by_ns)),
-                &mut out,
-            ),
-            None => self.clear(AlertKind::StepHeld, 0, &mut out),
-        }
-        if p.master_sync_log_interval.is_none() {
-            // Not following (or no Sync yet): no rate to compare.
+        let log = p.master_sync_log_interval;
+        if stated_rate(log).is_none() {
+            // Not following, no Sync yet, none stated (127) or a suspect interval: no rate to
+            // compare.
             self.sync_ratio = None;
         }
-        let now = (now_ms, p.master_syncs, p.management_rate_limited);
-        let Some((from_ms, syncs, limited)) = self.ptp_window else {
+        let now = PtpWindow {
+            from_ms: now_ms,
+            syncs: p.master_syncs,
+            limited: p.management_rate_limited,
+            master: p.master,
+            log,
+        };
+        let Some(w) = self.ptp_window else {
             self.ptp_window = Some(now);
             return out;
         };
-        if p.master_syncs < syncs || p.management_rate_limited < limited {
+        if p.master_syncs < w.syncs || p.management_rate_limited < w.limited {
             // The clock started again: its counts did too.
             self.ptp_window = Some(now);
             self.sync_ratio = None;
             return out;
         }
-        let span_ms = now_ms.saturating_sub(from_ms);
+        if p.master != w.master || log != w.log {
+            // The Syncs counted span the masters, but the rate stated is the one now: the
+            // window starts again, with no verdict on the one it cut.
+            self.ptp_window = Some(now);
+            self.sync_ratio = None;
+            return out;
+        }
+        let span_ms = now_ms.saturating_sub(w.from_ms);
         if span_ms < PTP_WINDOW_MS {
             return out;
         }
         self.ptp_window = Some(now);
         let seconds = span_ms as f64 / 1000.0;
-        let rate = (p.master_syncs - syncs) as f64 / seconds;
-        let stated = p
-            .master_sync_log_interval
-            .map(|log| 2f64.powi(-i32::from(log)));
+        let rate = (p.master_syncs - w.syncs) as f64 / seconds;
+        let stated = stated_rate(log);
         self.sync_ratio = stated.map(|stated| rate / stated);
-        let refused = p.management_rate_limited - limited;
+        let refused = p.management_rate_limited - w.limited;
         let detail = match (self.sync_ratio, stated) {
             (Some(ratio), Some(stated)) if ratio > PTP_EXCESS_RATIO => Some(format!(
                 "Syncs from the leader at {rate:.1} a second, {stated:.1} stated"
@@ -1234,6 +1266,42 @@ impl Health {
         out
     }
 
+    /// The steps the step guard holds now, by PTP domain (every running clock's, not only the
+    /// engine's own domain's: a stream can name another): one StepHeld alert for each domain
+    /// that holds one, naming it and the size, cleared when that domain holds none.
+    pub fn steps_held(&mut self, unix_ms: u64, held: &[(u8, i64)]) -> Vec<Change> {
+        let mut out = Vec::new();
+        let gone: Vec<u8> = self
+            .held_steps
+            .keys()
+            .filter(|d| !held.iter().any(|(h, _)| h == *d))
+            .copied()
+            .collect();
+        for domain in gone {
+            if let Some(seq) = self.held_steps.remove(&domain) {
+                for a in self.take_alerts(|a| a.seq == seq) {
+                    out.push(Change::Cleared(a));
+                }
+            }
+        }
+        for &(domain, by_ns) in held {
+            let detail = format!("by {} ms, domain {domain}", ms_text(by_ns));
+            let text = format!("{}: {detail}", AlertKind::StepHeld.words());
+            match self.held_steps.get(&domain) {
+                Some(seq) => {
+                    if let Some(a) = self.alerts.iter_mut().find(|a| a.seq == *seq) {
+                        a.text = text;
+                    }
+                }
+                None => {
+                    self.raise(AlertKind::StepHeld, 0, unix_ms, detail, &mut out);
+                    self.held_steps.insert(domain, self.next_seq - 1);
+                }
+            }
+        }
+        out
+    }
+
     /// The Sync rate from the master followed over the last window against the rate it states
     /// (1 as stated); None while not following, or before the master states its interval.
     pub fn sync_ratio(&self) -> Option<f64> {
@@ -1252,7 +1320,7 @@ impl Health {
     /// alert stands, to a delay within PATH_DELAY_LOG_STEP_NS of those already logged (a
     /// wandering Wi-Fi delay). The alert holds every one either way.
     pub fn is_news(&self, event: &ClockEvent) -> bool {
-        if self.says_already(event) {
+        if matches!(event, ClockEvent::Contested { .. }) && self.says_already(event) {
             return false;
         }
         match (event, self.path) {

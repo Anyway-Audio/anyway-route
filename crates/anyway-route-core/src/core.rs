@@ -173,6 +173,7 @@ pub struct Core {
     clock: ClockState,
     /// What the engine's PTP clock received (for /metrics); None while no clock runs.
     ptp_counts: Option<crate::network::PtpCounts>,
+    steps_held: Vec<(u8, i64)>,
     /// The clock's and the subscriptions' recent history, and the alerts.
     health: Health,
     /// Typed events: route changes, leader changes, alerts, start and stop.
@@ -602,6 +603,7 @@ impl Core {
             metrics_url: String::new(),
             clock: ClockState::default(),
             ptp_counts: None,
+            steps_held: Vec::new(),
             clock_servable: true,
             health: Health::new(),
             events: EventLog::new(),
@@ -2313,8 +2315,23 @@ impl Core {
         &self.clock
     }
 
+    /// The steps the step guard holds now, by PTP domain, read from every running clock (F66):
+    /// a StepHeld alert for each, and `anyway_route_ptp_step_held_seconds{domain}`.
+    pub fn set_steps_held(&mut self, unix_ms: u64, held: &[(u8, i64)]) {
+        self.steps_held = held.to_vec();
+        let before = self.health.alerts().to_vec();
+        let changes = self.health.steps_held(unix_ms, held);
+        let moved = !changes.is_empty() || self.health.alerts() != before.as_slice();
+        self.take_held(unix_ms, changes, moved);
+    }
+
+    /// The steps held now, by domain (see set_steps_held).
+    pub fn steps_held(&self) -> &[(u8, i64)] {
+        &self.steps_held
+    }
+
     /// What the engine's PTP clock received, as read now; None while no clock runs. The alerts
-    /// read from it ([`Health::ptp`]: excess traffic, a step held) are raised or cleared here.
+    /// read from it ([`Health::ptp`]: excess traffic) are raised or cleared here.
     pub fn set_ptp_counts(
         &mut self,
         now_ms: u64,

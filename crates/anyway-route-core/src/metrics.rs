@@ -146,6 +146,8 @@ pub struct Snapshot {
     pub ptp: Option<crate::network::PtpCounts>,
     /// The Sync rate from the master followed against the rate it states.
     pub sync_ratio: Option<f64>,
+    /// The steps the step guard holds, by PTP domain.
+    pub steps_held: Vec<(u8, i64)>,
     pub subscriptions: Vec<SubscriptionSnapshot>,
     pub sends: Vec<SendSnapshot>,
     /// Alerts raised now and since the start, in the order of [`AlertKind::ALL`].
@@ -229,6 +231,7 @@ pub fn snapshot(core: &Core, options: Options) -> Snapshot {
         leader_changes: health.clock_summary().leader_changes,
         ptp: core.ptp_counts().copied(),
         sync_ratio: health.sync_ratio(),
+        steps_held: core.steps_held().to_vec(),
         subscriptions,
         sends,
         healthy: !health.alerts().iter().any(|a| a.level() == Level::Fail),
@@ -394,9 +397,11 @@ pub fn format(snap: &Snapshot) -> String {
                 n,
             );
         }
+        // Only an interval of -7..=4: 127 is none stated, anything else is suspect.
+        let in_range = |log: Option<i8>| log.filter(|l| (-7..=4).contains(l));
         let intervals = [
-            ("sync", p.master_sync_log_interval),
-            ("announce", p.master_announce_log_interval),
+            ("sync", in_range(p.master_sync_log_interval)),
+            ("announce", in_range(p.master_announce_log_interval)),
         ];
         if intervals.iter().any(|(_, log)| log.is_some()) {
             o.family(
@@ -449,13 +454,19 @@ pub fn format(snap: &Snapshot) -> String {
                 n,
             );
         }
-        if let Some(by_ns) = p.step_held_ns {
-            o.family(
+    }
+    if !snap.steps_held.is_empty() {
+        o.family(
+            "anyway_route_ptp_step_held_seconds",
+            "gauge",
+            "The step of the leader's time the step guard (--ptp-max-step) holds, new minus old, by PTP domain; only while one is held.",
+        );
+        for (domain, by_ns) in &snap.steps_held {
+            o.sample(
                 "anyway_route_ptp_step_held_seconds",
-                "gauge",
-                "The step of the leader's time the step guard (--ptp-max-step) holds, new minus old; only while one is held.",
+                &format!("domain=\"{domain}\""),
+                *by_ns as f64 / 1e9,
             );
-            o.sample("anyway_route_ptp_step_held_seconds", "", by_ns as f64 / 1e9);
         }
     }
     if let Some(leader) = &snap.leader {

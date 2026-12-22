@@ -731,29 +731,193 @@ fn management_messages_refused_for_their_rate_raise_excess_traffic() {
 }
 
 // ER 1009 5.12 (F66): a step the opt-in step guard holds is a fail that stands while it is
-// held, saying by how much.
+// held, one alert for each domain whose clock holds one, naming the domain and the size.
 #[test]
-fn a_held_step_is_a_fail_while_it_is_held() {
+fn a_held_step_is_a_fail_for_each_domain_while_it_is_held() {
     let mut h = Health::new();
-    let held = |by: Option<i64>| {
-        Some(crate::network::PtpCounts {
-            step_held_ns: by,
-            ..counts(1, 8, -3)
-        })
-    };
-    let c = ptp_run(&mut h, 0, 2, |_| held(None));
-    assert!(raised(&c).is_empty());
-    let c = ptp_run(&mut h, 3, 5, |_| held(Some(200_000_000)));
+    let unix = |s: u64| 1_700_000_000_000 + s * 1000;
+    assert!(raised(&h.steps_held(unix(0), &[])).is_empty());
+    let c = h.steps_held(unix(1), &[(1, 200_000_000)]);
     assert_eq!(raised(&c), [(AlertKind::StepHeld, 0)]);
     let a = h.alerts().last().unwrap();
     assert_eq!(a.level(), Level::Fail);
-    assert!(a.text.contains("200.0 ms"), "{}", a.text);
-    let c = ptp_run(&mut h, 6, 6, |_| held(None));
+    assert!(
+        a.text.contains("200.0 ms") && a.text.contains("domain 1"),
+        "{}",
+        a.text
+    );
+    // Held still: nothing new. A second domain: its own alert.
+    assert!(h.steps_held(unix(2), &[(1, 200_000_000)]).is_empty());
+    let c = h.steps_held(unix(3), &[(1, 200_000_000), (110, -5_000_000)]);
+    assert_eq!(raised(&c), [(AlertKind::StepHeld, 0)]);
+    let texts: Vec<&str> = h
+        .alerts()
+        .iter()
+        .filter(|a| a.kind == AlertKind::StepHeld)
+        .map(|a| a.text.as_str())
+        .collect();
+    assert_eq!(texts.len(), 2);
+    assert!(texts[1].contains("domain 110") && texts[1].contains("-5.0 ms"));
+    // Domain 1's step accepted: its alert alone clears.
+    let c = h.steps_held(unix(4), &[(110, -5_000_000)]);
+    assert_eq!(cleared(&c).len(), 1);
+    let left: Vec<&Alert> = h
+        .alerts()
+        .iter()
+        .filter(|a| a.kind == AlertKind::StepHeld)
+        .collect();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].text.contains("domain 110"));
+    // None held: cleared.
+    let c = h.steps_held(unix(5), &[]);
     assert_eq!(cleared(&c), [(AlertKind::StepHeld, 0)]);
-    // No clock: none held.
-    ptp_run(&mut h, 7, 8, |_| held(Some(5_000_000)));
-    let c = ptp_run(&mut h, 9, 9, |_| None);
-    assert_eq!(cleared(&c), [(AlertKind::StepHeld, 0)]);
+}
+
+// The rate a master states: -7 (128 a second) to 4 (one each 16 s) is a rate; 127 (none
+// stated) and anything else (out of what any profile uses, or forged) give no verdict.
+#[test]
+fn only_a_stated_interval_from_minus_seven_to_four_is_held_against_the_syncs() {
+    for (log, judged) in [
+        (0i8, true),
+        (-3, true),
+        (-7, true),
+        (4, true),
+        (127, false),
+        (-128, false),
+        (5, false),
+        (-8, false),
+    ] {
+        let mut h = Health::new();
+        let stated = if judged {
+            2f64.powi(-i32::from(log))
+        } else {
+            1.0
+        };
+        // Ten times the stated rate (or 10 a second when none is judged).
+        let per_10s = (stated * 100.0).round() as u64;
+        let c = ptp_run(&mut h, 0, 30, |s| {
+            Some(crate::network::PtpCounts {
+                master_syncs: s * per_10s / 10,
+                master_sync_log_interval: Some(log),
+                ..crate::network::PtpCounts::default()
+            })
+        });
+        if judged {
+            assert!(h.sync_ratio().is_some(), "{log}");
+            if per_10s >= 10 {
+                assert_eq!(raised(&c), [(AlertKind::PtpExcessTraffic, 0)], "{log}");
+            }
+        } else {
+            assert_eq!(h.sync_ratio(), None, "{log}");
+            assert!(raised(&c).is_empty(), "{log}");
+        }
+    }
+}
+
+// The Syncs counted span masters, but the rate stated is the master's now: a change of master
+// or of its stated interval starts the window again, with no verdict on the one it cut.
+#[test]
+fn a_change_of_master_or_of_its_interval_starts_the_window_again() {
+    let mut h = Health::new();
+    const A: [u8; 8] = [0, 0x1D, 0xC1, 0xFF, 0xFE, 0x12, 0x34, 0x56];
+    const B: [u8; 8] = [0, 0x1D, 0xC1, 0xFF, 0xFE, 0, 0, 1];
+    // 8 a second from A, stated -3, to 35 s; then 1 a second from B, stated 0.
+    let at = |s: u64| {
+        let (master, syncs, log) = if s <= 35 {
+            (A, s * 8, -3)
+        } else {
+            (B, 35 * 8 + (s - 35), 0)
+        };
+        Some(crate::network::PtpCounts {
+            master: Some(master),
+            master_syncs: syncs,
+            master_sync_log_interval: Some(log),
+            ..crate::network::PtpCounts::default()
+        })
+    };
+    let c = ptp_run(&mut h, 0, 120, at);
+    assert!(raised(&c).is_empty(), "{c:?}");
+    assert!((h.sync_ratio().unwrap() - 1.0).abs() < 0.01);
+    // The interval alone changing (same master, -3 to 0 at 1 a second): no verdict either.
+    let mut h = Health::new();
+    let c = ptp_run(&mut h, 0, 120, |s| {
+        let (syncs, log) = if s <= 35 {
+            (s * 8, -3)
+        } else {
+            (35 * 8 + (s - 35), 0)
+        };
+        Some(crate::network::PtpCounts {
+            master: Some(A),
+            master_syncs: syncs,
+            master_sync_log_interval: Some(log),
+            ..crate::network::PtpCounts::default()
+        })
+    });
+    assert!(raised(&c).is_empty(), "{c:?}");
+}
+
+// A real second step whose text rounds to the first's is still its own event, and the
+// standing alert names the leader of the largest step.
+#[test]
+fn a_second_step_that_reads_the_same_is_news_and_the_largest_names_its_leader() {
+    let mut h = Health::new();
+    run(&mut h, 0, 1, &locked(LEADER_A), &[]);
+    let first = ClockEvent::Stepped {
+        leader: LEADER_A.into(),
+        by_ns: 5_030_000,
+    };
+    h.clock_event(1_700_000_002_000, &first);
+    let again = ClockEvent::Stepped {
+        leader: LEADER_A.into(),
+        by_ns: 5_040_000,
+    };
+    assert!(h.is_news(&again), "a step is news, whatever its text");
+    // Contested said again is not.
+    let contested = ClockEvent::Contested {
+        master: format!("{LEADER_A}/1"),
+    };
+    h.clock_event(1_700_000_003_000, &contested);
+    assert!(!h.is_news(&contested));
+    // The largest step was LEADER_B's; a smaller one of LEADER_A's after it.
+    h.clock_event(
+        1_700_000_004_000,
+        &ClockEvent::Stepped {
+            leader: LEADER_B.into(),
+            by_ns: 90_000_000,
+        },
+    );
+    h.clock_event(1_700_000_005_000, &again);
+    let a = h
+        .alerts()
+        .iter()
+        .find(|a| a.kind == AlertKind::LeaderStepped)
+        .unwrap();
+    assert!(
+        a.text.contains(&format!("by 90.0 ms, leader {LEADER_B}")),
+        "{}",
+        a.text
+    );
+    assert!(
+        a.text.contains(&format!("last 5.0 ms, leader {LEADER_A}")),
+        "{}",
+        a.text
+    );
+}
+
+#[test]
+fn a_path_delay_in_microseconds_is_rounded_not_cut_toward_zero() {
+    let e = ClockEvent::PathDelayChanged {
+        leader: LEADER_A.into(),
+        from_ns: -999,
+        to_ns: 1_499,
+    };
+    assert!(e.text().contains("-1 µs to 1 µs"), "{}", e.text());
+    let e = ClockEvent::PathDelayChanged {
+        leader: LEADER_A.into(),
+        from_ns: -1_500,
+        to_ns: 2_500,
+    };
+    assert!(e.text().contains("-2 µs to 3 µs"), "{}", e.text());
 }
 
 // While the path-delay alert stands, a further change is held in it: the text says the newest

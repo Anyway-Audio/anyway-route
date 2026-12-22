@@ -804,6 +804,15 @@ impl Runner {
         self.ptp.get(&domain).map(|c| c.service.clone())
     }
 
+    /// The step the step guard holds on each running clock, by domain (F66): every clock
+    /// started, for a stream or a send of any domain, carries the guard.
+    pub fn steps_held(&self) -> Vec<(u8, i64)> {
+        self.ptp
+            .iter()
+            .filter_map(|(domain, c)| c.service.status().step_held.map(|by| (*domain, by)))
+            .collect()
+    }
+
     /// The engine's PTP domain (see `set_domain`).
     pub fn domain(&self) -> u8 {
         self.domain
@@ -2955,6 +2964,92 @@ pub(crate) mod tests {
             backup.status().role == Role::Master
         });
         assert_eq!(asked.lock().unwrap().len(), 1, "never started again");
+    }
+
+    /// F66 on every clock (Route #122 review): the step guard is on each clock the runner
+    /// starts, not only the engine's own domain's, and each running clock's held step is read.
+    /// A stream on domain 111 follows a grandmaster that then steps its time by 200 ms (started
+    /// again with the same identity, 200 ms on): held on domain 111, read there. Real clocks on
+    /// the loopback only, domain 111 (never 0).
+    #[test]
+    #[cfg(feature = "ptp")]
+    fn a_step_held_on_a_clock_of_another_domain_is_read() {
+        use anyway_stream::clock::ClockModel;
+        use anyway_stream::net::{local_now_ns, system_tai_ns};
+        const PORT: u16 = 42_196;
+        let network = anyway_stream::ptp_service::TestNetwork {
+            group: Ipv4Addr::new(239, 255, 80, 77),
+            event_port: PORT,
+            general_port: PORT + 1,
+            link: Some(anyway_stream::net::LinkKind::Wired),
+        };
+        let gm_id = ClockIdentity([0x02, 0, 0, 0xFF, 0xFE, 0, 0x01, 0x11]);
+        let gm = |offset_ns: i64| {
+            let mut config = PtpConfig::prefer(111, 1);
+            config.identity = Some(gm_id);
+            config.own_time = Some(ClockModel::fixed(
+                local_now_ns(),
+                system_tai_ns() + offset_ns,
+            ));
+            PtpService::start_for_test(Ipv4Addr::LOCALHOST, config, network)
+                .expect("the grandmaster starts")
+        };
+        let wait = |what: &str, secs: u64, done: &mut dyn FnMut() -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+            while !done() {
+                assert!(std::time::Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let first = gm(0);
+        wait("the grandmaster never served", 30, &mut || {
+            first.status().role == Role::Master
+        });
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(loopback_ptp_on(asked.clone(), PORT));
+        runner.set_domain(110);
+        runner.set_may_serve(false);
+        runner.set_ptp_max_step(Some(10_000_000));
+        // A stream timed by domain 111, not the engine's 110.
+        let follower = runner.ptp_service(111).expect("a loopback clock starts");
+        wait("it never locked", 60, &mut || follower.status().locked());
+        assert!(runner.steps_held().is_empty());
+        // The grandmaster's time moves 200 ms on, its identity the same.
+        drop(first);
+        let _second = gm(200_000_000);
+        wait("no step held on domain 111", 60, &mut || {
+            !runner.steps_held().is_empty()
+        });
+        let held = runner.steps_held();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].0, 111);
+        assert!((held[0].1 - 200_000_000).abs() < 5_000_000, "{held:?}");
+        // What the engine makes of it: alert 21 naming domain 111.
+        let dir = std::env::temp_dir().join(format!("route-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut core = anyway_route_core::core::Core::open(
+            anyway_route_core::store::Store::at(dir.join("patch.toml")),
+            None,
+            "Anyway Route test",
+            None,
+            (1..=2).map(|n| format!("Out {n}")).collect(),
+            true,
+            0,
+            1_000,
+        );
+        core.set_steps_held(1_700_000_000_000, &held);
+        let alert = core
+            .health()
+            .alerts()
+            .iter()
+            .find(|a| a.kind == anyway_route_core::health::AlertKind::StepHeld)
+            .expect("alert 21")
+            .clone();
+        assert!(alert.text.contains("domain 111"), "{}", alert.text);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Where a running clock's role can be changed: a pinned clock starts automatic, alone on

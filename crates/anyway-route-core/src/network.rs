@@ -260,9 +260,9 @@ pub struct PtpCounts {
     pub management_not_supported: u64,
     pub management_ignored: u64,
     pub management_rate_limited: u64,
-    /// The step the opt-in step guard (`--ptp-max-step`) holds, new minus old, in
-    /// nanoseconds; None when none is held.
-    pub step_held_ns: Option<i64>,
+    /// The clock identity of the master followed; None when not following. A change starts
+    /// the Sync rate's window again.
+    pub master: Option<[u8; 8]>,
 }
 
 impl ClockState {

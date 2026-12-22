@@ -2726,7 +2726,9 @@ fn a_wandering_path_delay_does_not_fill_the_event_log() {
         .newest(256)
         .filter(|e| matches!(e.kind, EventKind::Clock { .. }))
         .count();
-    assert!(logged <= 3, "{logged} path delay events");
+    // The first change (0.3 to 3.2 ms) is logged; every later delay, 0.3 to 4.0 ms, lies
+    // within 1 ms of what it said.
+    assert_eq!(logged, 1, "{logged} path delay events");
     let a = c
         .health()
         .alerts()

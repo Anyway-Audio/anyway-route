@@ -325,7 +325,10 @@ fn counts_of(
         management_not_supported: s.management.not_supported,
         management_ignored: s.management.ignored,
         management_rate_limited: s.management.rate_limited,
-        step_held_ns: s.step_held,
+        master: (s.role == anyway_stream::ordinary_clock::Role::Follower)
+            .then_some(s.follower.master)
+            .flatten()
+            .map(|m| m.clock.0),
     }
 }
 
@@ -1235,6 +1238,8 @@ impl Pass {
             core.set_clock(clock);
             let unix = unix_ms();
             core.set_ptp_counts(now, unix, counts);
+            // Every running clock's held step, not only the engine's domain's.
+            core.set_steps_held(unix, &self.runner.steps_held());
             for event in told {
                 core.clock_event(unix, event);
             }
@@ -1494,7 +1499,6 @@ mod tests {
         status.management.not_supported = 2;
         status.management.ignored = 1;
         status.management.rate_limited = 2;
-        status.step_held = Some(-200_000_000);
         let mut r = anyway_stream::ptp_service::ReceiveCounts::default();
         r.received = 100;
         r.syncs_heard = 7;
@@ -1516,7 +1520,7 @@ mod tests {
             ),
             (9, 4, 2, 1, 2)
         );
-        assert_eq!(p.step_held_ns, Some(-200_000_000));
+        assert_eq!(p.master, None, "not following");
     }
 
     /// What `StreamEvent::from_ravenna` makes of a listed RAVENNA session (`RavennaSession` is

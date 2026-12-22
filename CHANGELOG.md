@@ -17,10 +17,15 @@ listed at its end.
   (`anyway_route_ptp_master_sync_rate_ratio`), the PTP management messages received and how
   each was taken, and a held step (see `docs/metrics.md`). New alert 20, **PTP excess
   traffic** (warn): Syncs from the master at more than 1.5 times its stated rate over 10 s, or
-  management messages refused for their rate.
+  management messages refused for their rate. Only a stated interval of -7 to 4 is judged
+  (127 is none stated; other values are suspect), and a change of master or of its interval
+  starts the window again.
 - **`--ptp-max-step <MS>`**, an opt-in step guard, off by default: a step of the leader's
   time beyond it, while the leader stays the same, is held, not followed; the engine keeps
   its old time and raises alert 21, **step held** (fail), until the step is accepted. The
+  guard is on every clock the engine runs, and each domain holding a step has its own alert
+  (`anyway_route_ptp_step_held_seconds{domain}`). With `--ptp never` it says it has no
+  effect. The
   AES70 way to accept it comes with the next Anyway Control release; until then a restart of
   the engine follows it.
 

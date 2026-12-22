@@ -96,11 +96,11 @@ since it was last opened, so a send that reopens looks like a counter reset, whi
 | `anyway_route_ptp_delay_reqs_sent_total` | counter | Delay_Reqs the clock sent to the masters it followed; while a clock runs |
 | `anyway_route_ptp_delay_resps_missing_total` | counter | Of those, the ones that got no Delay_Resp within 1 s (counted 1 s after each was sent; a change of master can add one); while a clock runs |
 | `anyway_route_ptp_master_messages_total` | counter | Label `type` (sync, announce): messages from the port of the master followed, before any check of their content or rate; while a clock runs |
-| `anyway_route_ptp_master_interval_seconds` | gauge | Label `type` (sync, announce): the interval the master followed states in its last message of that type; only while following and once it has been heard |
-| `anyway_route_ptp_master_sync_rate_ratio` | gauge | The Syncs from the master followed over the last 10 s against the rate its Syncs state: 1 as stated; over 1.5 raises the `ptp_excess_traffic` alert; only once a full window was measured while following |
+| `anyway_route_ptp_master_interval_seconds` | gauge | Label `type` (sync, announce): the interval the master followed states in its last message of that type; only while following, once it has been heard, and only for a logMessageInterval of -7 to 4 (127 is none stated; any other value is suspect, perhaps forged, and not shown) |
+| `anyway_route_ptp_master_sync_rate_ratio` | gauge | The Syncs from the master followed over the last 10 s against the rate its Syncs state: 1 as stated; over 1.5 raises the `ptp_excess_traffic` alert; only once a full window was measured while following the same master at the same stated interval, of -7 to 4 |
 | `anyway_route_ptp_management_received_total` | counter | PTP management messages heard (not the clock's own); while a clock runs |
 | `anyway_route_ptp_management_total` | counter | Label `outcome` (answered, not_supported, ignored, rate_limited): how each was taken: answered with the data, answered NOT_SUPPORTED, not answered as no answer is due, not answered for its rate; while a clock runs |
-| `anyway_route_ptp_step_held_seconds` | gauge | The step of the leader's time the step guard (`--ptp-max-step`) holds, new minus old; only while one is held |
+| `anyway_route_ptp_step_held_seconds` | gauge | Label `domain`: the step of the leader's time the step guard (`--ptp-max-step`) holds on that domain's clock, new minus old; only while one is held. Every running clock is read, not only the engine's own domain's |
 
 The PTP counters are SMPTE ER 1009's detection for bad or masked Syncs and denial of service
 (5.4 to 5.7): `rate(anyway_route_ptp_messages_total{type="sync"}[1m])` against the leader's stated
