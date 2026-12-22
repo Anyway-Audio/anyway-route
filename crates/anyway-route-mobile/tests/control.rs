@@ -1342,13 +1342,13 @@ fn a_send_asked_for_again_that_does_not_open_is_asked_for_again_later() {
             .iter()
             .any(|(id, g, _, _)| *g == Ipv4Addr::LOCALHOST && *id != second)
     });
-    // Until the send asked for again is played: a second listen engine has started (its
-    // history says so) and taken the place of the first.
+    // Until the send asked for again is played: the receive has joined its description (its
+    // history says so), in place of the first, in the one listen engine (none stopped).
     let history = dir.0.join("phone").join("listen-history.log");
     until("played from the send asked for again", || {
         std::fs::read_to_string(&history).is_ok_and(|h| {
             h.matches("joining the last known description").count() == 2
-                && h.matches("the engine is stopping").count() == 1
+                && !h.contains("the engine is stopping")
         }) && core.stats().is_some()
     });
     watching.store(false, Ordering::Relaxed);

@@ -413,10 +413,11 @@ impl MobileCore {
         let devices = self.control.snapshot();
         let info = view::streams::description(&devices, &self.heard(), &stream)
             .ok_or(CoreError::NotFound)?;
-        crate::listen::listen_map(&channels, info.channels)?;
-        // The send held and its keeping end first: once the listener has stopped, nothing
-        // starts it again from the send before.
-        let generation = self.phone_send.restart();
+        let map = crate::listen::listen_map(&channels, info.channels)?;
+        // Every send held and its keeping end first, and this stream's receive goes: once
+        // the listener has stopped, nothing starts it again from the send before.
+        self.phone_send.stop();
+        let generation = self.phone_send.restart_stream(&stream);
         let source = phone_send::source_of(&devices, &stream);
         let asked = match &source {
             Some((engine, inputs)) => self.phone_send.ask(engine, &stream, inputs)?,
@@ -427,13 +428,11 @@ impl MobileCore {
             (Some((engine, inputs)), Some(a)) => self.phone_send.play(
                 stream,
                 &a.info,
-                channels,
+                map,
                 Some((engine.clone(), inputs.clone(), a)),
                 generation,
             ),
-            _ => self
-                .phone_send
-                .play(stream, &info, channels, None, generation),
+            _ => self.phone_send.play(stream, &info, map, None, generation),
         }
     }
 

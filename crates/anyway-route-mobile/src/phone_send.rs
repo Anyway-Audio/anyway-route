@@ -10,6 +10,7 @@
 //!
 //! Only an engine's streams: a Dante device's stream is heard by multicast or not at all.
 
+use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,6 +20,7 @@ use anyway_control_client::model::{
     OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint, OcaMultiMap, OcaSecurityType,
 };
 use anyway_control_face::transport::no_stream_mode;
+use anyway_route::core::patch::MapEntry;
 use anyway_route::core::view::{self as model, Device};
 use anyway_stream::proto::sdp::{Sdp, StreamInfo};
 
@@ -74,9 +76,10 @@ impl Engines for Control {
     }
 }
 
-/// The send to the phone the listening plays, kept while it listens: asked for again when the
-/// engine no longer holds it (the phone's session with it closed and opened again, say), with
-/// longer waits while asking fails; ended when the listening stops or moves on.
+/// The sends to the phone the listening plays, one per stream, each kept while it plays: asked
+/// for again when the engine no longer holds it (the phone's session with it closed and opened
+/// again, say), with longer waits while asking fails; ended when its stream is no longer
+/// listened to.
 pub struct Keeper<E: Engines = Control> {
     inner: Arc<Inner<E>>,
 }
@@ -94,11 +97,16 @@ struct Inner<E> {
     listener: Arc<Listener>,
     /// Where the phone is: read at each ask.
     here: crate::Here,
-    /// The send held: (engine, endpoint).
-    held: Mutex<Option<(String, u32)>>,
-    /// Raised by every end: a keeping, or an ask, of an older one stops.
-    generation: AtomicU64,
-    /// One start, play, stop or re-start of the listening at a time, each with its look at the
+    /// The sends held, by stream: (engine, endpoint).
+    held: Mutex<BTreeMap<String, (String, u32)>>,
+    /// The generations. Every end raises `seq`, and stores the new value as the last end of
+    /// every stream (`all`: a stop or a cancel) or of one (`ended`). An ask, a listen or a
+    /// keeping is of the value of `seq` when it began, and is over once its stream, or every
+    /// stream, has been ended since.
+    seq: AtomicU64,
+    all: AtomicU64,
+    ended: Mutex<BTreeMap<String, u64>>,
+    /// One start, play, stop or re-start of a listening at a time, each with its look at the
     /// generation: a stop landing between an ask and the listen it is for can no longer leave
     /// the listener playing (the listen looks at the generation in its turn, after the stop's
     /// or before it), and a listening that saw itself ended can no longer stop a newer one's.
@@ -112,15 +120,48 @@ impl<E: Engines> Keeper<E> {
                 control,
                 listener,
                 here,
-                held: Mutex::new(None),
-                generation: AtomicU64::new(0),
+                held: Mutex::new(BTreeMap::new()),
+                seq: AtomicU64::new(0),
+                all: AtomicU64::new(0),
+                ended: Mutex::new(BTreeMap::new()),
                 turn: Mutex::new(()),
             }),
         }
     }
 
-    fn generation(&self) -> u64 {
-        self.inner.generation.load(Ordering::SeqCst)
+    /// The generation now: what an ask, a listen or a keeping beginning now is of.
+    fn token(&self) -> u64 {
+        self.inner.seq.load(Ordering::SeqCst)
+    }
+
+    /// Whether something of `stream` begun at `token` may go on: neither its stream nor every
+    /// stream has been ended since.
+    fn current(&self, stream: &str, token: u64) -> bool {
+        self.inner.all.load(Ordering::SeqCst) <= token
+            && self
+                .inner
+                .ended
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(stream)
+                .is_none_or(|&e| e <= token)
+    }
+
+    /// Ends every stream's asks and keepings.
+    fn end_all(&self) {
+        let s = self.inner.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        self.inner.all.fetch_max(s, Ordering::SeqCst);
+    }
+
+    /// Ends `stream`'s asks and keepings; the generation after.
+    fn end_one(&self, stream: &str) -> u64 {
+        let s = self.inner.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        self.inner
+            .ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(stream.to_string(), s);
+        s
     }
 
     fn turn(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -130,82 +171,109 @@ impl<E: Engines> Keeper<E> {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Before a new listen: ends the send held and its keeping, and stops the listener (in one
-    /// turn: once it has stopped, nothing starts it again from the send before). The
-    /// generation the new listen is of, for [`Keeper::play`].
-    pub fn restart(&self) -> u64 {
-        let _turn = self.turn();
-        self.end();
-        self.inner.listener.stop();
-        self.generation()
+    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (String, u32)>> {
+        self.inner
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Stops listening: ends the send held and its keeping, and stops the listener, in one
-    /// turn (a [`Keeper::play`] under way plays either before, and is stopped, or after, and
-    /// plays nothing).
+    /// Before a new listen of `stream`: ends its send and keeping and removes its receive (in
+    /// one turn: once it is removed, nothing starts it again from the send before). The
+    /// generation the new listen is of, for [`Keeper::play`]. No other stream is touched.
+    pub fn restart_stream(&self, stream: &str) -> u64 {
+        let _turn = self.turn();
+        self.end_stream_now(stream)
+    }
+
+    /// `stream` is no longer listened to: its send deleted, its keeping ended, its receive
+    /// removed, in one turn.
+    pub fn end_stream(&self, stream: &str) {
+        let _turn = self.turn();
+        self.end_stream_now(stream);
+    }
+
+    /// `end_stream`, with the turn held; the generation after.
+    fn end_stream_now(&self, stream: &str) -> u64 {
+        let generation = self.end_one(stream);
+        let held = self.held().remove(stream);
+        if let Some((engine, endpoint)) = held {
+            let _ = self.inner.control.delete_endpoint(&engine, endpoint);
+        }
+        self.inner.listener.remove(stream);
+        generation
+    }
+
+    /// Stops listening to every stream: ends every send held and its keeping, and stops the
+    /// listener, in one turn (a [`Keeper::play`] under way plays either before, and is stopped,
+    /// or after, and plays nothing).
     pub fn stop(&self) {
         let _turn = self.turn();
-        self.end();
+        self.end_all();
+        let held = std::mem::take(&mut *self.held());
+        for (_, (engine, endpoint)) in held {
+            let _ = self.inner.control.delete_endpoint(&engine, endpoint);
+        }
         self.inner.listener.stop();
     }
 
-    /// Plays `channels` of `stream` from `info`, the listen of `generation` ([`Keeper::restart`]);
-    /// with `asked`, from the send to the phone engine `engine` gave for `inputs`, kept while it
-    /// plays ([`Keeper::keep`]). In one turn, and only if nothing ended or cut short the
-    /// listening since `generation`: else nothing is started, the send asked for is let go of,
-    /// and it is refused. A listen that fails ends the send.
+    /// Plays `map` of `stream` from `info`, the listen of `generation`
+    /// ([`Keeper::restart_stream`]); with `asked`, from the send to the phone engine `engine`
+    /// gave for `inputs`, kept while it plays ([`Keeper::keep`]). In one turn, and only if
+    /// nothing ended or cut short the listening of `stream` since `generation`: else nothing is
+    /// started, the send asked for is let go of, and it is refused. A listen that fails ends
+    /// the stream's send.
     pub fn play(
         &self,
         stream: String,
         info: &StreamInfo,
-        channels: Vec<u16>,
+        map: Vec<MapEntry>,
         asked: Option<(String, Vec<u16>, &Asked)>,
         generation: u64,
     ) -> Result<(), CoreError> {
         let _turn = self.turn();
-        if self.generation() != generation {
+        if !self.current(&stream, generation) {
             if let Some((engine, _, asked)) = &asked {
-                self.let_go(engine, asked.endpoint);
+                self.let_go(&stream, engine, asked.endpoint);
             }
             return Err(CoreError::refused("the listening stopped"));
         }
-        let played = self.inner.listener.listen(&stream, info, &channels);
+        let played = self.inner.listener.set(&stream, info, map);
         match (&played, asked) {
-            (Err(_), _) => self.end(),
+            (Err(_), _) => {
+                self.end_stream_now(&stream);
+            }
             (Ok(()), Some((engine, inputs, asked))) => {
-                let _ = self.keep(engine, stream, inputs, channels, asked.generation);
+                let _ = self.keep(engine, stream, inputs, asked.generation);
             }
             (Ok(()), None) => {}
         }
         played
     }
 
-    /// Ends the send held, and the keeping of it (an engine gone ends it by itself).
-    pub fn end(&self) {
-        self.inner.generation.fetch_add(1, Ordering::SeqCst);
-        let held = self
+    /// A held stream's ears changed: the listener's map only; nothing is asked of an engine.
+    pub fn set_map(&self, stream: &str, map: Vec<MapEntry>) -> Result<(), CoreError> {
+        let _turn = self.turn();
+        let info = self
             .inner
-            .held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some((engine, endpoint)) = held {
-            let _ = self.inner.control.delete_endpoint(&engine, endpoint);
-        }
+            .listener
+            .info_of(stream)
+            .ok_or(CoreError::NotFound)?;
+        self.inner.listener.set(stream, &info, map)
     }
 
     /// Asks engine `engine` for a send of `inputs` to the phone, for stream `stream` (its
     /// key), and waits for its description ([`SEND_WAIT`] at most). None: the engine does
     /// not make sends to a phone (what it made instead is deleted), so the stream is heard by
     /// multicast. With the description, the generation it was asked in, for [`Keeper::keep`]:
-    /// an [`Keeper::end`] or [`Keeper::cancel`] after the ask then ends the keeping too.
+    /// an end of the stream or a [`Keeper::cancel`] after the ask then ends the keeping too.
     pub fn ask(
         &self,
         engine: &str,
         stream: &str,
         inputs: &[u16],
     ) -> Result<Option<Asked>, CoreError> {
-        let generation = self.generation();
+        let generation = self.token();
         let (control, phone) = (&self.inner.control, (self.inner.here)());
         let port = free_port(phone)
             .map_err(|e| CoreError::refused(format!("no port to receive on: {e}")))?;
@@ -221,15 +289,16 @@ impl<E: Engines> Keeper<E> {
             return Ok(None);
         }
         // Held before the wait looks at the generation: an end while it was asked for (which
-        // found nothing held) is seen there, and this send let go of.
-        *self
-            .inner
-            .held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some((engine.to_string(), endpoint));
-        let looked = wait_open(
-            &self.inner.generation,
-            generation,
+        // found nothing held) is seen there, and this send let go of. A send of the stream
+        // held before is let go of: a stream has one.
+        let before = self
+            .held()
+            .insert(stream.to_string(), (engine.to_string(), endpoint));
+        if let Some((e, ep)) = before.filter(|b| *b != (engine.to_string(), endpoint)) {
+            let _ = control.delete_endpoint(&e, ep);
+        }
+        let looked = wait_open_while(
+            || self.current(stream, generation),
             SEND_WAIT,
             POLL_EVERY,
             || {
@@ -246,43 +315,39 @@ impl<E: Engines> Keeper<E> {
                 endpoint,
             })),
             Ok(Waited::Stopped) => {
-                self.let_go(engine, endpoint);
+                self.let_go(stream, engine, endpoint);
                 Err(CoreError::refused("the listening stopped"))
             }
             Ok(Waited::TimedOut) => {
                 // Only this send: the keeping that asked goes on asking (its generation stays).
-                self.let_go(engine, endpoint);
+                self.let_go(stream, engine, endpoint);
                 Err(CoreError::refused(
                     "the engine has not started its send to the phone (it may need a wired network or a PTP clock)",
                 ))
             }
             Err(e) => {
-                self.let_go(engine, endpoint);
+                self.let_go(stream, engine, endpoint);
                 Err(e)
             }
         }
     }
 
-    /// Cuts short an [`Keeper::ask`] under way and the keeping of a send, with no call to an
-    /// engine (it returns at once: for the main thread): the ask deletes what it was given
-    /// itself. The send held is let go of at the next [`Keeper::end`].
+    /// Cuts short every [`Keeper::ask`] under way and every keeping of a send, with no call to
+    /// an engine (it returns at once: for the main thread): an ask deletes what it was given
+    /// itself. The sends held are let go of at the next end of their streams.
     pub fn cancel(&self) {
-        self.inner.generation.fetch_add(1, Ordering::SeqCst);
+        self.end_all();
     }
 
-    /// Deletes send `endpoint` of `engine` if it is the one held.
-    fn let_go(&self, engine: &str, endpoint: u32) {
+    /// Deletes send `endpoint` of `engine` if it is the one held for `stream`.
+    fn let_go(&self, stream: &str, engine: &str, endpoint: u32) {
         let mine = {
-            let mut held = self
-                .inner
-                .held
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut held = self.held();
             let mine = held
-                .as_ref()
+                .get(stream)
                 .is_some_and(|(e, ep)| e == engine && *ep == endpoint);
             if mine {
-                *held = None;
+                held.remove(stream);
             }
             mine
         };
@@ -291,57 +356,38 @@ impl<E: Engines> Keeper<E> {
         }
     }
 
-    /// Keeps the send held while the listening it plays goes on (until the next [`Keeper::end`]):
+    /// Keeps `stream`'s send held while its listening goes on (until its stream is ended):
     /// once engine `engine` is reached and no longer holds it, it is asked for again, and
-    /// `stream`'s `channels` played from it. `generation` is the ask's ([`Asked::generation`]):
-    /// an end or a cancel since that ask, and there is nothing to keep (false; no keeping is
-    /// started).
-    pub fn keep(
-        &self,
-        engine: String,
-        stream: String,
-        inputs: Vec<u16>,
-        channels: Vec<u16>,
-        generation: u64,
-    ) -> bool {
-        if self.generation() != generation {
+    /// played with the map the listener has for the stream. `generation` is the ask's
+    /// ([`Asked::generation`]): an end or a cancel since that ask, and there is nothing to keep
+    /// (false; no keeping is started).
+    pub fn keep(&self, engine: String, stream: String, inputs: Vec<u16>, generation: u64) -> bool {
+        if !self.current(&stream, generation) {
             return false;
         }
         let this = self.clone();
         std::thread::Builder::new()
             .name("phone-send".into())
-            .spawn(move || this.keeping(generation, &engine, &stream, &inputs, &channels))
+            .spawn(move || this.keeping(generation, &engine, &stream, &inputs))
             .is_ok()
     }
 
     /// Sleeps `d`, a little at a time; false once the keeping is over.
-    fn wait(&self, generation: u64, d: Duration) -> bool {
+    fn wait(&self, stream: &str, generation: u64, d: Duration) -> bool {
         let end = Instant::now() + d;
         while Instant::now() < end {
-            if self.generation() != generation {
+            if !self.current(stream, generation) {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        self.generation() == generation
+        self.current(stream, generation)
     }
 
-    fn keeping(
-        &self,
-        generation: u64,
-        engine: &str,
-        stream: &str,
-        inputs: &[u16],
-        channels: &[u16],
-    ) {
+    fn keeping(&self, generation: u64, engine: &str, stream: &str, inputs: &[u16]) {
         let mut again = ASK_AGAIN_FIRST;
-        while self.wait(generation, LOOK_EVERY) {
-            let held = self
-                .inner
-                .held
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone();
+        while self.wait(stream, generation, LOOK_EVERY) {
+            let held = self.held().get(stream).cloned();
             let devices = self.inner.control.snapshot();
             let Some(d) = devices.iter().find(|d| d.id == engine) else {
                 return;
@@ -355,29 +401,29 @@ impl<E: Engines> Keeper<E> {
             if !gone {
                 continue;
             }
-            *self
-                .inner
-                .held
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = None;
-            if !self.wait(generation, again) {
+            self.held().remove(stream);
+            if !self.wait(stream, generation, again) {
                 return;
             }
             match self.ask(engine, stream, inputs) {
                 Ok(Some(Asked { info, .. })) => {
                     let _turn = self.turn();
-                    // Stopped meanwhile: nothing is started (the stop let go of the send, or
-                    // the next end does).
-                    if self.generation() != generation {
+                    // Ended meanwhile: nothing is started (the end let go of the send, or the
+                    // next end does).
+                    if !self.current(stream, generation) {
                         return;
                     }
                     again = ASK_AGAIN_FIRST;
-                    // Not started again: the listening is over (what it played is gone),
-                    // so the send is ended, not held with nothing playing it, and the
-                    // listener stopped.
-                    if self.inner.listener.listen(stream, &info, channels).is_err() {
-                        self.end();
-                        self.inner.listener.stop();
+                    // Played with the ears the stream plays now; none: nothing to keep.
+                    let Some(map) = self.inner.listener.map_of(stream) else {
+                        self.end_stream_now(stream);
+                        return;
+                    };
+                    // Not started again: the listening of the stream is over (what it played
+                    // is gone), so the send is ended, not held with nothing playing it, and
+                    // the receive removed.
+                    if self.inner.listener.set(stream, &info, map).is_err() {
+                        self.end_stream_now(stream);
                         return;
                     }
                 }
@@ -465,7 +511,7 @@ pub const POLL_EVERY: Duration = Duration::from_millis(100);
 #[derive(Debug, PartialEq)]
 pub enum Waited<T> {
     Open(T),
-    /// The listening moved on (`generation` is no longer `at`).
+    /// The listening moved on (`generation` is no longer `at`; or it is no longer current).
     Stopped,
     TimedOut,
 }
@@ -478,11 +524,26 @@ pub fn wait_open<T>(
     at: u64,
     wait: Duration,
     every: Duration,
+    look: impl FnMut() -> Result<Option<T>, CoreError>,
+) -> Result<Waited<T>, CoreError> {
+    wait_open_while(
+        || generation.load(Ordering::SeqCst) == at,
+        wait,
+        every,
+        look,
+    )
+}
+
+/// [`wait_open`], going on while `current` holds.
+pub fn wait_open_while<T>(
+    current: impl Fn() -> bool,
+    wait: Duration,
+    every: Duration,
     mut look: impl FnMut() -> Result<Option<T>, CoreError>,
 ) -> Result<Waited<T>, CoreError> {
     let start = Instant::now();
     loop {
-        if generation.load(Ordering::SeqCst) != at {
+        if !current() {
             return Ok(Waited::Stopped);
         }
         if let Some(open) = look()? {
@@ -522,6 +583,7 @@ pub fn free_port(interface: Ipv4Addr) -> std::io::Result<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::listen::Ear;
 
     #[test]
     fn an_answer_that_is_not_a_send_to_the_phone_is_deleted() {
@@ -723,17 +785,20 @@ mod tests {
     }
 
     /// Stands in for the engines: one engine, "e", reached, holding no endpoint; each send
-    /// asked for is made as endpoint 7, cast as `cast`, and never opens (with `opens`: opens
-    /// at once, to the address asked for, as a stream of two channels; of one once `narrow`).
-    /// What is asked of it is kept, in order.
+    /// asked for is made as endpoint 7 (one of stream "Booth": 8), cast as `cast`, and never
+    /// opens (with `opens`: opens at once, to the address asked for, as a stream of two
+    /// channels; of one once `narrow`). What is asked of it is kept, in order.
     struct Fake {
         cast: OcaMediaStreamCastMode,
         opens: bool,
         narrow: std::sync::atomic::AtomicBool,
-        /// The address the last send was asked to.
-        to: Mutex<Option<SocketAddrV4>>,
+        /// The address each send was asked to, by endpoint.
+        to: Mutex<std::collections::BTreeMap<u32, SocketAddrV4>>,
         calls: Mutex<Vec<String>>,
     }
+
+    /// Stream "Booth"'s key (its sends are endpoint 8).
+    const BOOTH: &str = "239.69.1.3:5004|Booth";
 
     impl Engines for Arc<Fake> {
         fn snapshot(&self) -> Vec<Device> {
@@ -747,17 +812,24 @@ mod tests {
         ) -> Result<OcaMediaStreamEndpoint, CoreError> {
             self.calls.lock().unwrap().push(format!("ask {engine}"));
             let text = String::from_utf8_lossy(&endpoint.adaptation_data).into_owned();
-            *self.to.lock().unwrap() = text
+            endpoint.id_internal = if endpoint.user_label.starts_with("Booth") {
+                8
+            } else {
+                7
+            };
+            if let Some(to) = text
                 .lines()
                 .find_map(|l| l.strip_prefix("group: "))
-                .and_then(|g| g.parse().ok());
-            endpoint.id_internal = 7;
+                .and_then(|g| g.parse().ok())
+            {
+                self.to.lock().unwrap().insert(endpoint.id_internal, to);
+            }
             endpoint.stream_cast_mode = self.cast;
             Ok(endpoint)
         }
 
-        fn adaptation_of(&self, _: &str, _: u32) -> Result<Vec<u8>, CoreError> {
-            let to = *self.to.lock().unwrap();
+        fn adaptation_of(&self, _: &str, endpoint: u32) -> Result<Vec<u8>, CoreError> {
+            let to = self.to.lock().unwrap().get(&endpoint).copied();
             let Some(to) = to.filter(|_| self.opens) else {
                 return Ok(Vec::new());
             };
@@ -801,7 +873,7 @@ mod tests {
             cast,
             opens,
             narrow: std::sync::atomic::AtomicBool::new(false),
-            to: Mutex::new(None),
+            to: Mutex::new(std::collections::BTreeMap::new()),
             calls: Mutex::new(Vec::new()),
         });
         let dir = std::env::temp_dir().join(format!(
@@ -832,17 +904,135 @@ mod tests {
         }
     }
 
-    /// Asks for a send of "Stage" and plays its channel 2, as `MobileCore::listen` does.
-    fn listen(k: &Keeper<Arc<Fake>>) -> Result<(), CoreError> {
-        let generation = k.restart();
-        let asked = k.ask("e", "Stage", &[1])?.expect("a send to the phone");
+    fn on(ear: Ear, channel: u16) -> MapEntry {
+        MapEntry {
+            output: ear.output(),
+            channel,
+        }
+    }
+
+    /// `channel` in both ears.
+    fn both(channel: u16) -> Vec<MapEntry> {
+        vec![on(Ear::Left, channel), on(Ear::Right, channel)]
+    }
+
+    /// Asks for a send of `stream` and plays `map` from it, as `MobileCore` does.
+    fn listen_to(k: &Keeper<Arc<Fake>>, stream: &str, map: Vec<MapEntry>) -> Result<(), CoreError> {
+        let generation = k.restart_stream(stream);
+        let asked = k.ask("e", stream, &[1])?.expect("a send to the phone");
         k.play(
-            "Stage".into(),
+            stream.into(),
             &asked.info,
-            vec![2],
+            map,
             Some(("e".into(), vec![1], &asked)),
             generation,
         )
+    }
+
+    /// Asks for a send of "Stage" and plays its channel 2 in both ears.
+    fn listen(k: &Keeper<Arc<Fake>>) -> Result<(), CoreError> {
+        listen_to(k, "Stage", both(2))
+    }
+
+    fn playing(k: &Keeper<Arc<Fake>>) -> bool {
+        !k.inner.listener.report().is_empty()
+    }
+
+    #[test]
+    fn two_streams_hold_two_sends_and_ending_one_keeps_the_other() {
+        let (k, fake, dir) = keeper_in(OcaMediaStreamCastMode::Unicast, true, "two-sends");
+        listen_to(&k, "Stage", vec![on(Ear::Left, 1)]).expect("Stage plays");
+        listen_to(&k, BOOTH, vec![on(Ear::Right, 1)]).expect("Booth plays");
+        assert_eq!(*fake.calls.lock().unwrap(), ["ask e", "ask e"]);
+        assert_eq!(k.inner.listener.streams(), ["Stage", BOOTH]);
+        k.end_stream(BOOTH);
+        assert_eq!(
+            *fake.calls.lock().unwrap(),
+            ["ask e", "ask e", "delete e 8"]
+        );
+        assert_eq!(k.inner.listener.streams(), ["Stage"]);
+        k.stop();
+        assert_eq!(
+            *fake.calls.lock().unwrap(),
+            ["ask e", "ask e", "delete e 8", "delete e 7"]
+        );
+        assert!(!playing(&k));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn moving_an_ear_within_a_stream_asks_nothing() {
+        let (k, fake, dir) = keeper_in(OcaMediaStreamCastMode::Unicast, true, "move-ear");
+        listen_to(&k, "Stage", vec![on(Ear::Left, 2)]).expect("plays");
+        let moved = vec![on(Ear::Left, 2), on(Ear::Right, 1)];
+        k.set_map("Stage", moved.clone()).unwrap();
+        assert_eq!(*fake.calls.lock().unwrap(), ["ask e"]);
+        assert_eq!(k.inner.listener.map_of("Stage"), Some(moved));
+        assert_eq!(
+            k.set_map(BOOTH, both(1)),
+            Err(CoreError::NotFound),
+            "a stream not held"
+        );
+        k.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cancel_cuts_short_every_ask_under_way() {
+        let (k, fake, dir) = keeper_in(OcaMediaStreamCastMode::Unicast, true, "cut-two");
+        let (ga, gb) = (k.restart_stream("Stage"), k.restart_stream(BOOTH));
+        let a = k.ask("e", "Stage", &[1]).unwrap().unwrap();
+        let b = k.ask("e", BOOTH, &[1]).unwrap().unwrap();
+        k.cancel();
+        for (stream, asked, generation) in [("Stage", &a, ga), (BOOTH, &b, gb)] {
+            let played = k.play(
+                stream.into(),
+                &asked.info,
+                vec![on(Ear::Left, 1)],
+                Some(("e".into(), vec![1], asked)),
+                generation,
+            );
+            assert!(played.is_err(), "{stream} refused");
+        }
+        assert!(!playing(&k), "nothing plays");
+        assert_eq!(
+            *fake.calls.lock().unwrap(),
+            ["ask e", "ask e", "delete e 7", "delete e 8"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ending_one_stream_cuts_short_its_ask_only() {
+        let (k, fake, dir) = keeper_in(OcaMediaStreamCastMode::Unicast, true, "end-one");
+        let (ga, gb) = (k.restart_stream("Stage"), k.restart_stream(BOOTH));
+        let a = k.ask("e", "Stage", &[1]).unwrap().unwrap();
+        let b = k.ask("e", BOOTH, &[1]).unwrap().unwrap();
+        k.end_stream(BOOTH);
+        assert!(k
+            .play(
+                BOOTH.into(),
+                &b.info,
+                vec![on(Ear::Right, 1)],
+                Some(("e".into(), vec![1], &b)),
+                gb,
+            )
+            .is_err());
+        k.play(
+            "Stage".into(),
+            &a.info,
+            vec![on(Ear::Left, 1)],
+            Some(("e".into(), vec![1], &a)),
+            ga,
+        )
+        .expect("Stage plays");
+        assert_eq!(k.inner.listener.streams(), ["Stage"]);
+        assert_eq!(
+            *fake.calls.lock().unwrap(),
+            ["ask e", "ask e", "delete e 8"]
+        );
+        k.stop();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// B-2026-12-21-d: the send asked for again while listening (the engine no longer held
@@ -852,7 +1042,7 @@ mod tests {
     fn a_send_asked_for_again_that_does_not_start_playing_is_ended() {
         let (k, fake, dir) = keeper_in(OcaMediaStreamCastMode::Unicast, true, "again-fails");
         listen(&k).expect("plays");
-        assert!(k.inner.listener.stats().is_some());
+        assert!(playing(&k));
         // The next listen cannot start: the send asked for again has one channel, and the
         // listening plays channel 2.
         fake.narrow.store(true, Ordering::SeqCst);
@@ -864,7 +1054,7 @@ mod tests {
             *fake.calls.lock().unwrap(),
             ["ask e", "ask e", "delete e 7"]
         );
-        assert!(k.inner.listener.stats().is_none(), "nothing plays");
+        assert!(!playing(&k), "nothing plays");
         // Ended: not asked for again.
         std::thread::sleep(LOOK_EVERY + ASK_AGAIN_FIRST + Duration::from_millis(500));
         assert_eq!(fake.calls.lock().unwrap().len(), 3);
@@ -876,26 +1066,26 @@ mod tests {
     #[test]
     fn a_stop_between_the_ask_and_the_listen_leaves_nothing_playing() {
         let (k, fake, dir) = keeper_in(OcaMediaStreamCastMode::Unicast, true, "stop-between");
-        let generation = k.restart();
+        let generation = k.restart_stream("Stage");
         let asked = k.ask("e", "Stage", &[1]).unwrap().unwrap();
         k.stop();
         let played = k.play(
             "Stage".into(),
             &asked.info,
-            vec![1],
+            both(1),
             Some(("e".into(), vec![1], &asked)),
             generation,
         );
         assert!(played.is_err(), "refused");
-        assert!(k.inner.listener.stats().is_none(), "nothing plays");
+        assert!(!playing(&k), "nothing plays");
         assert_eq!(*fake.calls.lock().unwrap(), ["ask e", "delete e 7"]);
         // Nor by multicast.
-        let generation = k.restart();
+        let generation = k.restart_stream("Stage");
         k.stop();
         assert!(k
-            .play("Stage".into(), &asked.info, vec![1], None, generation)
+            .play("Stage".into(), &asked.info, both(1), None, generation)
             .is_err());
-        assert!(k.inner.listener.stats().is_none(), "nothing plays");
+        assert!(!playing(&k), "nothing plays");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -903,24 +1093,24 @@ mod tests {
     #[test]
     fn an_interrupt_between_the_ask_and_the_listen_lets_the_send_go() {
         let (k, fake, dir) = keeper_in(OcaMediaStreamCastMode::Unicast, true, "cut-between");
-        let generation = k.restart();
+        let generation = k.restart_stream("Stage");
         let asked = k.ask("e", "Stage", &[1]).unwrap().unwrap();
         k.cancel();
         let played = k.play(
             "Stage".into(),
             &asked.info,
-            vec![1],
+            both(1),
             Some(("e".into(), vec![1], &asked)),
             generation,
         );
         assert!(played.is_err(), "refused");
-        assert!(k.inner.listener.stats().is_none(), "nothing plays");
+        assert!(!playing(&k), "nothing plays");
         assert_eq!(*fake.calls.lock().unwrap(), ["ask e", "delete e 7"]);
         // And with no stop, it plays, and a stop ends both.
         listen(&k).expect("plays");
-        assert!(k.inner.listener.stats().is_some());
+        assert!(playing(&k));
         k.stop();
-        assert!(k.inner.listener.stats().is_none());
+        assert!(!playing(&k));
         assert_eq!(
             *fake.calls.lock().unwrap(),
             ["ask e", "delete e 7", "ask e", "delete e 7"]
@@ -942,12 +1132,12 @@ mod tests {
     #[test]
     fn a_keep_after_a_cancel_since_the_ask_keeps_nothing() {
         let (k, fake) = keeper(OcaMediaStreamCastMode::Unicast);
-        let asked = k.generation();
+        let asked = k.token();
         k.cancel();
-        assert!(!k.keep("e".into(), "Stage".into(), vec![1], vec![1], asked));
-        let asked = k.generation();
-        assert!(k.keep("e".into(), "Stage".into(), vec![1], vec![1], asked));
-        k.end();
+        assert!(!k.keep("e".into(), "Stage".into(), vec![1], asked));
+        let asked = k.token();
+        assert!(k.keep("e".into(), "Stage".into(), vec![1], asked));
+        k.end_stream("Stage");
         assert!(fake.calls.lock().unwrap().is_empty());
     }
 

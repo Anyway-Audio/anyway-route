@@ -713,6 +713,12 @@ impl Listener {
         info: &StreamInfo,
         map: Vec<MapEntry>,
     ) -> Result<(), CoreError> {
+        let of = info.channels;
+        if map.iter().any(|m| m.channel == 0 || m.channel > of) {
+            return Err(CoreError::refused(format!(
+                "no such channel: the stream has {of}"
+            )));
+        }
         let Some(r) = self.running() else {
             let r = self.start(stream, info, map)?;
             *self.running.lock().unwrap_or_else(PoisonError::into_inner) = Some(r);
@@ -982,6 +988,17 @@ impl Listener {
         r.map_of(sub)
     }
 
+    /// The description a held stream is played from.
+    pub fn info_of(&self, stream: &str) -> Option<StreamInfo> {
+        let r = self.running()?;
+        let info = r
+            .receives()
+            .iter()
+            .find(|x| x.stream == stream)
+            .map(|x| x.info.clone());
+        info
+    }
+
     /// The counts of each receive, in [`Listener::streams`] order; empty when idle.
     pub fn report(&self) -> Vec<(String, ListenStats)> {
         self.running().map_or_else(Vec::new, |r| r.report())
@@ -1224,6 +1241,22 @@ mod tests {
         listener.set("a", &a, vec![on(Ear::Left, 2)]).unwrap();
         assert_eq!(listener.map_of("a"), Some(vec![on(Ear::Left, 2)]));
         assert_eq!(listener.streams(), ["a", "b"]);
+        listener.stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_channel_beyond_the_stream_is_refused_and_changes_nothing() {
+        let (listener, _sink, dir) = test_listener("beyond");
+        let a = fixture("Stage out", 5209);
+        let refused = Err(CoreError::refused("no such channel: the stream has 2"));
+        assert_eq!(listener.set("a", &a, vec![on(Ear::Left, 3)]), refused);
+        assert!(listener.streams().is_empty());
+        listener.set("a", &a, vec![on(Ear::Left, 2)]).unwrap();
+        assert_eq!(listener.set("a", &a, vec![on(Ear::Left, 0)]), refused);
+        assert_eq!(listener.map_of("a"), Some(vec![on(Ear::Left, 2)]));
+        assert_eq!(listener.info_of("a"), Some(a));
+        assert_eq!(listener.info_of("b"), None);
         listener.stop();
         let _ = std::fs::remove_dir_all(dir);
     }
