@@ -237,20 +237,30 @@ create it as a **draft** only, or let the workflow create it.
 ### Pinned build inputs
 
 What a release is built with does not change unless a pull request changes it. The jobs that
-only test (the containers the packages are installed in, `macos-latest` for the install tests)
-float on purpose: they should meet what users have.
+only test (the containers the packages are installed in, the Mac of the install tests,
+`MAC_TEST_RUNNER`) float on purpose: they should meet what users have.
 
 | Input | Pinned how | Where | To move it |
 |---|---|---|---|
 | Rust toolchain | version | `RUST_TOOLCHAIN` in `release.yml` (all archives, `.deb`, MSI, the Mac program and driver, musl) | set the new version; the pull request's dry run builds everything with it |
 | GitHub Actions | commit | each `uses:` | Dependabot, monthly |
-| macOS runner | image version (`macos-26`) | `release.yml`: `mac-driver`, the macOS build, `mac-package` | name the new image |
+| macOS runner | image version (`macos-26-intel`), one of GitHub's own | `MAC_BUILD_RUNNER` in `release.yml`, for `mac-driver`, the macOS build, `mac-sign` and `mac-unsigned` | name the new image in that one line |
 | Linux runners | image version (`ubuntu-22.04`, for glibc 2.35) | `release.yml` | not moved without a decision on the oldest glibc |
 | Build containers: `debian:12` (the `-pipewire` programs), `almalinux:9` (RPMs), `alpine:3.23` (musl), `archlinux` (pacman packages) | digest of the multi-architecture image (`@sha256:...`) | `release.yml` | `skopeo inspect --raw docker://docker.io/library/<image>:<tag> \| sha256sum`, in a pull request |
 | nfpm, alsa-lib's source, rustup's installer | version and SHA-256 | `release.yml`, `packaging/musl/build-musl.sh` | new version and its published SHA-256 |
 | Apple's Developer ID intermediate certificate | SHA-256 (its fingerprint, on apple.com/certificateauthority) | `release.yml`, `mac-package` | only when Apple issues a new one (this one ends 2031-09-17) |
 | The Anyway Card driver | Anyway Stream's tag and commit; the built archive's SHA-256 is compared between the jobs | `packaging/macos/anyway-stream.pin` | with the bridge's version |
 | Crates | `Cargo.lock` checksums, `--locked`, crates.io only | `Cargo.lock`, `deny.toml` | Dependabot, weekly |
+
+The Mac files are for Apple silicon and are built on an Intel Mac, across (`--target
+aarch64-apple-darwin`): GitHub started no Apple silicon Mac for this repository when this
+was written (2026-12-22), and a release is built and signed only on GitHub's own machines.
+An Intel Mac cannot run what it built, so the program is run, and the package installed,
+by the jobs "install.sh on ..." and "pkg on macOS" on an Apple silicon Mac that only tests
+(`MAC_TEST_RUNNER`; it reads no secret and nothing it makes is released), and a release
+waits for both. The Anyway Card is loaded into Core Audio there too (the job "The Anyway
+Card in Core Audio", on every run but a tag's). To go back to an Apple silicon build
+machine, write `macos-26` in `MAC_BUILD_RUNNER`: each step asks the machine what it is.
 
 Not pinned: the packages `apt`, `dnf` and `pacman` install inside the build containers (signed
 by their distributions, taken as of the day; the RPMs are built with AlmaLinux's own Rust, as
