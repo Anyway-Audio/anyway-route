@@ -10,24 +10,25 @@
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use anyway_route::core::patch::MapEntry;
 use anyway_route::core::view::streams::key_of;
 use anyway_route::discover;
-use anyway_route::sink::TestSink;
+use anyway_route::sink::{Sink, TestSink};
 use anyway_route_mobile::listen::{
-    Listener, HISTORY_FILE, NOT_HEARD_AFTER, STATS_FILE, STATS_HEADER,
+    Ear, Listener, HISTORY_FILE, NOT_HEARD_AFTER, STATS_FILE, STATS_HEADER,
 };
 use anyway_route_mobile::ListenStats;
 use anyway_route_mobile::{CoreConfig, CoreError, MobileCore, Options};
-use anyway_stream::clock::ClockModel;
+use anyway_stream::clock::{ClockModel, MediaClock};
 use anyway_stream::net;
 use anyway_stream::proto::ptp::ClockIdentity;
 use anyway_stream::proto::sdp::{RefClock, StreamInfo};
-use anyway_stream::send_session::{SendConfig, SendSession, Tone};
+use anyway_stream::send_session::{PacketSource, SendConfig, SendSession, Tone};
 
 const RATE: u32 = 48_000;
 const BLOCK: usize = 480;
@@ -54,38 +55,90 @@ impl Drop for Folder {
     }
 }
 
-/// A stream sent on loopback, on its own clock, announced by SAP.
+/// A stream sent on loopback, announced by SAP.
 struct Sender {
     stop: Arc<AtomicBool>,
+    /// A stall to make, in ms: the next packet is held this long (as a Wi-Fi stall holds it),
+    /// and the sender then rejoins the present.
+    stall: Arc<AtomicU64>,
     thread: Option<JoinHandle<()>>,
     stream: StreamInfo,
 }
 
+/// A source whose next packet can be held back.
+struct Stalling {
+    inner: Box<dyn PacketSource + Send>,
+    stall: Arc<AtomicU64>,
+}
+
+impl PacketSource for Stalling {
+    fn fill(
+        &mut self,
+        frame: i64,
+        model: &ClockModel,
+        media: &MediaClock,
+        samples: &mut [f32],
+    ) -> i64 {
+        let ms = self.stall.swap(0, Ordering::Relaxed);
+        if ms > 0 {
+            std::thread::sleep(Duration::from_millis(ms));
+        }
+        self.inner.fill(frame, model, media, samples)
+    }
+}
+
 impl Sender {
+    /// A tone at [`LEVEL_DB`], on its own clock.
     fn start(interface: Ipv4Addr, name: &str, group: Ipv4Addr, port: u16) -> Sender {
+        let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+        Sender::start_with(interface, name, group, port, model, tone(LEVEL_DB))
+    }
+
+    fn start_with(
+        interface: Ipv4Addr,
+        name: &str,
+        group: Ipv4Addr,
+        port: u16,
+        model: ClockModel,
+        source: Box<dyn PacketSource + Send>,
+    ) -> Sender {
         let (tx, rx) = std::sync::mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
+        let stall = Arc::new(AtomicU64::new(0));
         let stopping = stop.clone();
+        let mut source = Stalling {
+            inner: source,
+            stall: stall.clone(),
+        };
         let mut config = SendConfig::new(name, 2);
         config.destination = Some(group);
         config.port = port;
         let thread = std::thread::spawn(move || {
-            let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
             let mut session =
                 SendSession::open(interface, config, None, model).expect("the sender opens");
             tx.send(session.stream().clone()).unwrap();
-            let mut tone = Tone::new(1000.0, LEVEL_DB, RATE, 2);
             while !stopping.load(Ordering::Relaxed) {
-                session.send_next(&mut tone);
+                session.send_next(&mut source);
             }
         });
         let stream = rx.recv().expect("the sender started");
         Sender {
             stop,
+            stall,
             thread: Some(thread),
             stream,
         }
     }
+
+    /// Holds the next packet for `d`.
+    #[allow(dead_code)]
+    fn pause(&self, d: Duration) {
+        self.stall.store(d.as_millis() as u64, Ordering::Relaxed);
+    }
+}
+
+fn tone(level_db: f64) -> Box<dyn PacketSource + Send> {
+    Box::new(Tone::new(1000.0, level_db, RATE, 2))
 }
 
 impl Drop for Sender {
@@ -152,6 +205,89 @@ impl Card {
             20.0 * f64::from(p).log10()
         };
         [peak(0), peak(1)]
+    }
+}
+
+/// Patch `channel` to `ear`.
+fn on(ear: Ear, channel: u16) -> MapEntry {
+    MapEntry {
+        output: ear.output(),
+        channel,
+    }
+}
+
+/// `channel` in both ears: an explicit both-ears patch.
+fn both(channel: u16) -> Vec<MapEntry> {
+    vec![on(Ear::Left, channel), on(Ear::Right, channel)]
+}
+
+/// The first receive's counts.
+fn first(listener: &Listener) -> Option<ListenStats> {
+    listener.report().into_iter().next().map(|(_, s)| s)
+}
+
+/// The counts of `stream`'s receive.
+fn of(listener: &Listener, stream: &str) -> Option<ListenStats> {
+    listener
+        .report()
+        .into_iter()
+        .find(|(id, _)| id == stream)
+        .map(|(_, s)| s)
+}
+
+/// Every receive held is playing (and there are `n`).
+fn all_playing(listener: &Listener, n: usize) -> bool {
+    let r = listener.report();
+    r.len() == n && r.iter().all(|(_, s)| s.state == "playing")
+}
+
+/// A listener on a test sound output, on `interface`.
+fn listener_on(dir: &Folder, interface: Ipv4Addr, sink: &TestSink) -> Listener {
+    let opened = sink.clone();
+    Listener::new(
+        dir.0.clone(),
+        Arc::new(move || interface),
+        Arc::new(move || Ok(Box::new(opened.clone()) as _)),
+        Arc::new(|| {}),
+    )
+}
+
+/// The peak level of `channel` (0 left, 1 right) over `samples` (interleaved), in dBFS.
+fn peak_db(samples: &[f32], channel: usize) -> f64 {
+    let p = samples
+        .iter()
+        .skip(channel)
+        .step_by(2)
+        .fold(0.0f32, |p, s| p.max(s.abs()));
+    20.0 * f64::from(p).log10()
+}
+
+/// The levels heard, within [`PATIENCE`], near `want` (each output within 1 dB; a NaN wants
+/// silence, under -90 dBFS).
+fn heard_at(card: &mut Card, want: [f64; 2]) -> [f64; 2] {
+    let ok = |l: &[f64; 2]| {
+        l.iter().zip(want).all(|(l, w)| {
+            if w.is_nan() {
+                *l < -90.0
+            } else {
+                (l - w).abs() < 1.0
+            }
+        })
+    };
+    let began = Instant::now();
+    let mut levels = card.levels();
+    while !ok(&levels) && began.elapsed() < PATIENCE {
+        levels = card.levels();
+    }
+    assert!(ok(&levels), "levels {levels:?}, wanted {want:?}");
+    levels
+}
+
+/// Renders for `d`.
+fn render_for(card: &mut Card, d: Duration) {
+    let began = Instant::now();
+    while began.elapsed() < d {
+        card.run();
     }
 }
 
@@ -344,12 +480,12 @@ fn listening_to_a_stream_that_names_ptp_opens_no_ptp_socket() {
         grandmaster: ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 1]),
         domain: 123,
     };
-    listener.listen(&key_of(&stream), &stream, &[1]).unwrap();
+    listener.set(&key_of(&stream), &stream, both(1)).unwrap();
     let mut card = Card::new(&sink);
     let mut held = Vec::new();
     card.until("receiving", || {
         held.extend(udp_ports().into_iter().filter(|p| *p == 319 || *p == 320));
-        listener.stats().is_some_and(|s| s.state == "playing")
+        first(&listener).is_some_and(|s| s.state == "playing")
     });
     heard(&mut card);
     let began = Instant::now();
@@ -397,20 +533,20 @@ fn a_stream_sent_to_the_phones_own_address_is_played() {
     let sender = Sender::start(interface, "Phone unicast test", interface, 5147);
     assert!(!sender.stream.destination.is_multicast());
     listener
-        .listen(&key_of(&sender.stream), &sender.stream, &[1])
+        .set(&key_of(&sender.stream), &sender.stream, both(1))
         .unwrap();
     let mut card = Card::new(&sink);
     card.until("receiving", || {
-        listener.stats().is_some_and(|s| s.state == "playing")
+        first(&listener).is_some_and(|s| s.state == "playing")
     });
     heard(&mut card);
     // A phone is on Wi-Fi, whose stalls the first 60 ms of the receiver's own allowance did
     // not cover: it starts 250 ms behind, beyond the sound output's own delay.
-    let delay = listener.stats().unwrap().delay_ms;
+    let delay = first(&listener).unwrap().delay_ms;
     assert!(delay >= 250.0, "started {delay} ms behind");
     std::thread::sleep(NOT_HEARD_AFTER);
     assert!(
-        !listener.stats().unwrap().unheard,
+        !first(&listener).unwrap().unheard,
         "a stream playing is heard"
     );
     listener.stop();
@@ -432,10 +568,10 @@ fn unheard_on(name: &str, group: Ipv4Addr, port: u16) -> ListenStats {
     );
     // Its description, with nothing sent: the sender is gone before the listening starts.
     let stream = Sender::start(interface, name, group, port).stream.clone();
-    listener.listen(&key_of(&stream), &stream, &[1]).unwrap();
-    assert!(!listener.stats().unwrap().unheard, "not said at once");
+    listener.set(&key_of(&stream), &stream, both(1)).unwrap();
+    assert!(!first(&listener).unwrap().unheard, "not said at once");
     std::thread::sleep(NOT_HEARD_AFTER + Duration::from_millis(1_500));
-    let s = listener.stats().unwrap();
+    let s = first(&listener).unwrap();
     listener.stop();
     s
 }
@@ -456,6 +592,196 @@ fn a_multicast_stream_nothing_arrives_from_is_said_not_to_be_heard_on_this_netwo
 #[test]
 fn a_unicast_stream_nothing_arrives_from_is_said_not_to_be_heard() {
     let s = unheard_on("Unheard unicast", Ipv4Addr::LOCALHOST, 5153);
-    assert!(s.unheard);
+    assert!(s.unheard, "{s:?}");
     assert_eq!(s.state, "not heard: nothing has arrived from the stream");
+}
+
+#[test]
+fn a_channel_patched_only_to_left_plays_only_in_the_left_ear() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("left-only");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let sender = Sender::start(
+        interface,
+        "Stage out",
+        Ipv4Addr::new(239, 69, 252, 50),
+        5161,
+    );
+    let id = key_of(&sender.stream);
+    listener
+        .set(&id, &sender.stream, vec![on(Ear::Left, 1)])
+        .unwrap();
+    let mut card = Card::new(&sink);
+    card.until("playing", || all_playing(&listener, 1));
+    heard_at(&mut card, [LEVEL_DB, f64::NAN]);
+    listener.stop();
+}
+
+#[test]
+fn two_streams_play_one_in_each_ear() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("two");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+    let a = Sender::start_with(
+        interface,
+        "Stage out",
+        Ipv4Addr::new(239, 69, 252, 51),
+        5163,
+        model,
+        tone(LEVEL_DB),
+    );
+    let b = Sender::start_with(
+        interface,
+        "Booth mix",
+        Ipv4Addr::new(239, 69, 252, 52),
+        5165,
+        model,
+        tone(LEVEL_DB - 10.0),
+    );
+    let (ka, kb) = (key_of(&a.stream), key_of(&b.stream));
+    listener
+        .set(&ka, &a.stream, vec![on(Ear::Left, 1)])
+        .unwrap();
+    listener
+        .set(&kb, &b.stream, vec![on(Ear::Right, 1)])
+        .unwrap();
+    let mut card = Card::new(&sink);
+    card.until("both playing", || all_playing(&listener, 2));
+    heard_at(&mut card, [LEVEL_DB, LEVEL_DB - 10.0]);
+    let report = listener.report();
+    assert_eq!(
+        report.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
+        [ka, kb]
+    );
+    listener.stop();
+}
+
+#[test]
+fn repatching_right_leaves_left_playing() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("repatch");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+    let start = |name: &str, last: u8, port: u16, level: f64| {
+        Sender::start_with(
+            interface,
+            name,
+            Ipv4Addr::new(239, 69, 252, last),
+            port,
+            model,
+            tone(level),
+        )
+    };
+    let a = start("Stage out", 53, 5167, LEVEL_DB);
+    let b = start("Booth mix", 54, 5169, LEVEL_DB - 10.0);
+    let c = start("Third mix", 55, 5171, LEVEL_DB - 20.0);
+    let (ka, kb, kc) = (key_of(&a.stream), key_of(&b.stream), key_of(&c.stream));
+    listener
+        .set(&ka, &a.stream, vec![on(Ear::Left, 1)])
+        .unwrap();
+    listener
+        .set(&kb, &b.stream, vec![on(Ear::Right, 1)])
+        .unwrap();
+    let mut card = Card::new(&sink);
+    card.until("both playing", || all_playing(&listener, 2));
+    heard_at(&mut card, [LEVEL_DB, LEVEL_DB - 10.0]);
+    let before = of(&listener, &ka).unwrap();
+    let from = card.out.len();
+    listener.remove(&kb);
+    listener
+        .set(&kc, &c.stream, vec![on(Ear::Right, 1)])
+        .unwrap();
+    card.until("the new right playing", || all_playing(&listener, 2));
+    heard_at(&mut card, [LEVEL_DB, LEVEL_DB - 20.0]);
+    render_for(&mut card, Duration::from_millis(500));
+    // Every 10 ms block on the left, through the change and after it, at the tone's level.
+    for (i, block) in card.out[from..].chunks_exact(BLOCK * 2).enumerate() {
+        let l = peak_db(block, 0);
+        assert!(
+            (l - LEVEL_DB).abs() < 1.0,
+            "block {i} after the change: left at {l:.2} dBFS"
+        );
+    }
+    let after = of(&listener, &ka).unwrap();
+    assert_eq!(after.resyncs, before.resyncs, "{after:?}");
+    assert!(after.received > before.received);
+    assert_eq!(listener.streams(), [ka, kc]);
+    listener.stop();
+}
+
+#[test]
+fn one_stream_on_both_ears_is_one_receive() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("one-both");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let a = Sender::start(
+        interface,
+        "Stage out",
+        Ipv4Addr::new(239, 69, 252, 56),
+        5173,
+    );
+    let ka = key_of(&a.stream);
+    listener
+        .set(&ka, &a.stream, vec![on(Ear::Left, 1), on(Ear::Right, 2)])
+        .unwrap();
+    let mut card = Card::new(&sink);
+    card.until("playing", || all_playing(&listener, 1));
+    heard_at(&mut card, [LEVEL_DB, LEVEL_DB]);
+    assert_eq!(sink.feeds(), 1);
+    assert_eq!(listener.report().len(), 1);
+    // R moved within the stream: still one receive.
+    listener
+        .set(&ka, &a.stream, vec![on(Ear::Left, 1), on(Ear::Right, 1)])
+        .unwrap();
+    assert_eq!(listener.streams(), [ka.clone()]);
+    assert_eq!(
+        listener.map_of(&ka),
+        Some(vec![on(Ear::Left, 1), on(Ear::Right, 1)])
+    );
+    card.until("one feed", || sink.feeds() == 1);
+    heard_at(&mut card, [LEVEL_DB, LEVEL_DB]);
+    assert_eq!(sink.feeds(), 1);
+    assert_eq!(listener.report().len(), 1);
+    listener.stop();
+}
+
+#[test]
+fn an_empty_patch_is_silence_and_no_engine() {
+    let interface = Ipv4Addr::LOCALHOST;
+    let dir = Folder::new("empty");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let a = Sender::start(interface, "Stage out", interface, 5175);
+    let ka = key_of(&a.stream);
+    listener.set(&ka, &a.stream, both(1)).unwrap();
+    let mut card = Card::new(&sink);
+    card.until("playing", || all_playing(&listener, 1));
+    if cfg!(target_os = "linux") {
+        assert!(udp_ports().contains(&a.stream.port));
+    }
+    listener.remove(&ka);
+    assert!(listener.report().is_empty());
+    assert!(listener.streams().is_empty());
+    heard_at(&mut card, [f64::NAN, f64::NAN]);
+    if cfg!(target_os = "linux") {
+        // The sender's own socket is not on that port: only the listen's was.
+        assert!(
+            !udp_ports().contains(&a.stream.port),
+            "the stream's port {} still held",
+            a.stream.port
+        );
+    }
 }
