@@ -116,7 +116,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 [[package]]
 name = "anyway-card"
 version = "0.1.0-alpha.6"
-source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=84ed15f339fe937abf6ddb41941928abc454eea5#84ed15f339fe937abf6ddb41941928abc454eea5"
+source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=28a2d4c23672804dc54cf1ad3304100b39bfb628#28a2d4c23672804dc54cf1ad3304100b39bfb628"
 dependencies = [
  "anyway-card-layout",
  "libc",
@@ -136,7 +136,7 @@ dependencies = [
 [[package]]
 name = "anyway-card-layout"
 version = "0.1.0-alpha.5"
-source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=84ed15f339fe937abf6ddb41941928abc454eea5#84ed15f339fe937abf6ddb41941928abc454eea5"
+source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=28a2d4c23672804dc54cf1ad3304100b39bfb628#28a2d4c23672804dc54cf1ad3304100b39bfb628"
 
 [[package]]
 name = "anyway-control-client"

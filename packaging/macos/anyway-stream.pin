@@ -8,4 +8,4 @@
 # checks Cargo.lock names the same commit, builds the driver from it on a pull request or a run
 # by hand, and refuses it for a tag. Before merge: back to "v<release> <commit>" of the Stream
 # release that carries this change, with [patch.crates-io] removed.
-git 84ed15f339fe937abf6ddb41941928abc454eea5
+git 28a2d4c23672804dc54cf1ad3304100b39bfb628
