@@ -13,8 +13,9 @@ listed at its end.
 
 - The routing page's matrix, clicks, channel states, grouping, folds, trace, tree, location
   rules, alerts and device page are anyway-route-core's, the phone's, in the page's
-  WebAssembly module (under its 350 KB budget, gzip -9); the page's JavaScript only reads the
-  engines and draws.
+  WebAssembly module (under its 350 KB budget, gzip -9); the page's JavaScript reads the
+  engines and draws what the core returns. The host page (Dante followers, link-health words)
+  and the events list are still the page's own.
 - The page shows the location (the DeviceRole) it reads of each AES70 device it opens, and
   an engine's location is set from its device page.
 - A device page's crumb reads "Matrix / <device>", and its sections go as the mockup has
