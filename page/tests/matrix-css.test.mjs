@@ -42,14 +42,14 @@ test("every channel column is one cell wide, never wider", () => {
 });
 
 test("a device's name stands on end, never widening its columns", () => {
-  // On end, one line wide, over its first column; past 160 px cut short (the title says it whole).
+  // On end, one line wide, over its first column; past 120 px cut short (the title says it whole).
   const dh = rule(".matrix th.device .dh");
   assert.equal(dh.width, "calc(2 * var(--u))");
   assert.equal(dh["flex-direction"], "column");
   const name = rule(".matrix th.device .dh .fold-name");
   assert.equal(name["writing-mode"], "vertical-rl");
   assert.equal(name["line-height"], "calc(2 * var(--u))");
-  assert.equal(name["max-height"], "calc(20 * var(--u))");
+  assert.equal(name["max-height"], "calc(15 * var(--u))");
   assert.equal(name["text-overflow"], "ellipsis");
   // 3 px before it and nothing after: 19 px, with the rule, inside a 24 px column.
   assert.equal(rule(".matrix th.device").padding, "4px 0 4px 3px");
@@ -57,7 +57,16 @@ test("a device's name stands on end, never widening its columns", () => {
 });
 
 test("a folded device's taller row draws its cells one cell square", () => {
-  const box = rule(".matrix tr.device > td.sum::before,\n.matrix tr.device > td.na::before");
+  const box = rule(".matrix tr.device > td.sum::before,\n.matrix tr.device > td.na::before,\n.matrix tr.loc > td.sum::before,\n.matrix tr.loc > td.na::before");
   assert.equal(box.height, CELL);
   assert.equal(box.bottom, "0");
+});
+
+test("the location, device and kind rules are 2, 1 and 1 px", () => {
+  assert.match(rule(".matrix .bl-loc")["border-left"], /^2px solid var\(--rule\)/);
+  assert.match(rule(".matrix .bl-dev,\n.matrix .bl-grp")["border-left"], /^1px solid var\(--rule\)/);
+});
+
+test("a problem inside a folded group is a red dot, nothing else", () => {
+  assert.equal(rule(".matrix td.sum.prob::after").background, "var(--red)");
 });

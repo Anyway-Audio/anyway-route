@@ -326,19 +326,46 @@ table {
   z-index: 1;
 }
 
-.matrix .h-device th {
+/* The location row: its name and fold over its devices. */
+.matrix .h-loc th {
   top: 0;
+  height: calc(3 * var(--u));
+  vertical-align: bottom;
+  padding: 0 0 4px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  border-left: 2px solid var(--rule);
 }
 
-/* Under the device row, as tall as its longest name: the page sets --h1 (and --h2, the block
-   row's height) once the matrix is laid out. */
+.matrix .h-loc th.corner {
+  border-left: 0;
+}
+
+.matrix .h-loc .chev {
+  color: var(--mute);
+  font-weight: 400;
+  margin-right: 4px;
+}
+
+/* Under the location row, as tall as its longest name: the page sets --h0, --h1 (the device row's
+   height) and --h2 (the block row's) once the matrix is laid out. */
+.matrix .h-device th {
+  top: var(--h0, calc(3 * var(--u)));
+  height: calc(18 * var(--u));
+}
+
 .matrix .h-block th {
-  top: var(--h1, calc(3 * var(--u)));
-  height: calc(3 * var(--u));
+  top: calc(var(--h0, calc(3 * var(--u))) + var(--h1, calc(18 * var(--u))));
+  height: calc(6 * var(--u));
+  vertical-align: bottom;
+  padding: 0 0 4px;
 }
 
 .matrix .h-channel th {
-  top: calc(var(--h1, calc(3 * var(--u))) + var(--h2, calc(3 * var(--u))));
+  top: calc(var(--h0, calc(3 * var(--u))) + var(--h1, calc(18 * var(--u))) + var(--h2, calc(6 * var(--u))));
+  height: calc(11 * var(--u));
 }
 
 .matrix th.corner {
@@ -366,7 +393,7 @@ table {
 }
 
 /* A device's name stands on end, as the channels' do (as in Dante Controller and Q-SYS): in
-   full over its first column, its fold under it, so it never widens its columns. Past 160 px
+   full over its first column, its fold under it, so it never widens its columns. Past 120 px
    a name is cut short, and said whole in the title. */
 .matrix th.device .dh {
   display: flex;
@@ -385,11 +412,17 @@ table {
   margin: 0;
   writing-mode: vertical-rl;
   transform: rotate(180deg);
-  max-height: calc(20 * var(--u));
+  max-height: calc(15 * var(--u));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   line-height: calc(2 * var(--u));
+}
+
+/* Its place within its location is quiet, before it. */
+.matrix .pre {
+  font-weight: 400;
+  color: var(--mute);
 }
 
 /* The clip would cut a focus ring drawn outside: it is drawn inside. */
@@ -450,6 +483,46 @@ table {
   border-left: 1px solid var(--rule);
 }
 
+/* A kind's name (JACK, APP) stands on end over its columns. */
+.matrix th.blk .vb {
+  display: block;
+  width: calc(3 * var(--u));
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  line-height: calc(3 * var(--u));
+  text-align: left;
+}
+
+/* A folded location: its name on end in the device row, one summary column. */
+.matrix th.locname {
+  border-left: 2px solid var(--rule);
+  vertical-align: bottom;
+  padding: 4px 0 4px;
+}
+
+.matrix th.locname .vb {
+  display: block;
+  width: calc(3 * var(--u));
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  line-height: calc(3 * var(--u));
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  text-align: left;
+}
+
+/* Where a location, a device and a kind begin: 2 px, 1 px, 1 px rules. */
+.matrix .bl-loc {
+  border-left: 2px solid var(--rule) !important;
+}
+
+.matrix .bl-dev,
+.matrix .bl-grp {
+  border-left: 1px solid var(--rule) !important;
+}
+
 .matrix th.hl,
 .matrix tr:hover > th.rh {
   background: var(--hl);
@@ -472,9 +545,35 @@ table {
   text-overflow: ellipsis;
 }
 
+/* Rows: Location, then Device, then Send, then channel. */
+.matrix tr.loc th.rh {
+  height: calc(4 * var(--u));
+  padding-top: var(--u);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.matrix tr.loc > th.rh,
+.matrix tr.loc > td {
+  border-top: 2px solid var(--rule);
+}
+
+.matrix tr.loc .fold {
+  text-transform: inherit;
+  letter-spacing: inherit;
+  font-size: inherit;
+}
+
+.matrix tr.loc .fold .chev {
+  font-size: 13px;
+}
+
 .matrix tr.device th.rh {
   font-weight: 700;
   padding-top: var(--u);
+  padding-left: calc(2 * var(--u));
   height: calc(4 * var(--u));
 }
 
@@ -484,11 +583,16 @@ table {
 }
 
 .matrix tr.group th.rh {
-  padding-left: calc(2 * var(--u));
+  padding-left: calc(4 * var(--u));
 }
 
 .matrix tr.channel th.rh {
-  padding-left: calc(5 * var(--u));
+  padding-left: calc(6 * var(--u));
+}
+
+/* A group row folded: its cells are summaries, on the row's foot. */
+.matrix tr.group.folded > td {
+  border-color: var(--line);
 }
 
 .matrix tr.channel th.rh .label {
@@ -583,7 +687,9 @@ table {
 /* A folded device's row is taller than a channel's: its cells keep the square, at the foot of the
    row under the device's rule. */
 .matrix tr.device > td.sum,
-.matrix tr.device > td.na {
+.matrix tr.device > td.na,
+.matrix tr.loc > td.sum,
+.matrix tr.loc > td.na {
   position: relative;
   vertical-align: bottom;
   padding-bottom: 9px;
@@ -593,7 +699,9 @@ table {
 }
 
 .matrix tr.device > td.sum::before,
-.matrix tr.device > td.na::before {
+.matrix tr.device > td.na::before,
+.matrix tr.loc > td.sum::before,
+.matrix tr.loc > td.na::before {
   content: "";
   position: absolute;
   left: 0;
@@ -605,13 +713,27 @@ table {
   pointer-events: none;
 }
 
-.matrix tr.device > td.na::before {
+.matrix tr.device > td.na::before,
+.matrix tr.loc > td.na::before {
   background: var(--hl);
   border-color: transparent;
 }
 
+/* A problem inside a folded group: a red dot, nothing else. */
+.matrix td.sum.prob::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--red);
+}
+
 /* Its dot in the middle of that square. */
-.matrix tr.device > td.sum.on::after {
+.matrix tr.device > td.sum.on::after,
+.matrix tr.device > td.sum.prob::after,
+.matrix tr.loc > td.sum.on::after,
+.matrix tr.loc > td.sum.prob::after {
   position: absolute;
   left: calc(50% - 3px);
   bottom: 9px;

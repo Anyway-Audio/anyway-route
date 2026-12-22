@@ -492,7 +492,7 @@ const SQUARES = `(() => {
   const bad = [];
   for (const td of document.querySelectorAll('#matrix tbody td:not(.rule)')) {
     const r = td.getBoundingClientRect();
-    const device = td.parentElement.classList.contains('device');
+    const device = td.parentElement.classList.contains('device') || td.parentElement.classList.contains('loc');
     const h = device ? parseFloat(getComputedStyle(td, '::before').height) : r.height;
     sizes.add(r1(r.width));
     if (Math.abs(r.width - h) > 1 || r.height < h - 1) bad.push([td.parentElement.className, td.dataset.col, r1(r.width), r1(h)]);
@@ -690,6 +690,34 @@ async function main() {
   ok(fold.hidden && fold.dots >= 1 && fold.back, `a folded device hides its streams, shows a dot per column with a route (${fold.dots}), and unfolds`);
   ok(fold.squares.ok, `folded, every cell is square and the same size (${JSON.stringify(fold.squares)})`);
 
+  // 7b. Grouped by location: four header rows, the location's fold in the columns and in the rows
+  // (no engine here has a location: one group, "No location"), cells square when folded.
+  const place = await browser.evaluate(`(() => {
+    const m = document.getElementById('matrix');
+    const heads = [...m.tHead.rows].map((r) => r.className);
+    const corners = [...m.querySelectorAll('th.corner')].map((t) => t.textContent.trim());
+    const kinds = [...m.querySelectorAll('th.blk .vb')].map((e) => e.textContent);
+    const col = () => m.querySelector('tr.h-loc button.fold');
+    const row = () => m.querySelector('tr.loc button.fold');
+    const open = [col().getAttribute('aria-expanded'), col().textContent, row().getAttribute('aria-expanded')];
+    col().click();
+    const colFolded = { loc: m.querySelectorAll('tr.h-loc button.fold[aria-expanded="false"]').length, name: m.querySelectorAll('th.locname .vb').length, ch: m.querySelectorAll('th.ch').length, folded: m.querySelectorAll('th.ch.folded').length, squares: ${SQUARES} };
+    col().click();
+    row().click();
+    const rowFolded = { rows: m.querySelectorAll('tbody tr').length, loc: m.querySelectorAll('tr.loc.folded').length, squares: ${SQUARES} };
+    row().click();
+    return { heads, corners, kinds, open, colFolded, rowFolded, back: m.querySelectorAll('tr.group').length > 0 && m.querySelectorAll('th.device').length === 3 };
+  })()`);
+  ok(
+    same(place.heads, ["h-loc", "h-device", "h-block", "h-channel"]) && same(place.corners, ["", "", "Receive →", "Send ↓"]) && place.kinds.length > 0 && place.kinds.every((k) => k === "JACK" || k === "APP" || k === "Out"),
+    `four header rows, the corner's Receive → and Send ↓, a kind on each block (${JSON.stringify([place.heads, place.corners, place.kinds])})`,
+  );
+  ok(
+    place.open[0] === "true" && place.open[1].includes("▾") && place.open[2] === "true" && place.colFolded.loc === 1 && place.colFolded.name === 1 && place.colFolded.ch === place.colFolded.folded && place.colFolded.squares.ok,
+    `a location folded in the columns is one column, named on end, its cells square (${JSON.stringify([place.open, place.colFolded])})`,
+  );
+  ok(place.rowFolded.rows === 1 && place.rowFolded.loc === 1 && place.rowFolded.squares.ok && place.back, `a location folded in the rows is one row of summaries, and unfolds (${JSON.stringify(place.rowFolded)})`);
+
   // 8. Clocks: one row each.
   const clocks = await browser.evaluate(`document.querySelectorAll('#clocks tbody tr.clock').length`);
   ok(clocks >= 3, `one clock row per engine (${clocks})`);
@@ -715,6 +743,7 @@ async function main() {
   // Each column device's name stands on end over its columns, in full, a link a pointer can hit
   // (as is its fold), and the rows under the header stick below it.
   const colHeads = await browser.evaluate(`(() => {
+    const h0 = document.querySelector('#matrix tr.h-loc').getBoundingClientRect().height;
     const h1 = document.querySelector('#matrix tr.h-device').getBoundingClientRect().height;
     const blkTop = parseFloat(getComputedStyle(document.querySelector('#matrix th.blk')).top);
     const h2 = document.querySelector('#matrix tr.h-block').getBoundingClientRect().height;
@@ -728,14 +757,14 @@ async function main() {
       const foldHit = f ? fold.contains(document.elementFromPoint(f.left + f.width / 2, f.top + f.height / 2)) : null;
       return [n.textContent, r.height > r.width, n.scrollHeight <= n.clientHeight + 1, n.contains(hit), foldHit];
     });
-    return { names, h1: Math.round(h1), blkTop: Math.round(blkTop), h12: Math.round(h1 + h2), chTop: Math.round(chTop) };
+    return { names, h1: Math.round(h1), h01: Math.round(h0 + h1), blkTop: Math.round(blkTop), h12: Math.round(h0 + h1 + h2), chTop: Math.round(chTop) };
   })()`);
   ok(
     colHeads.names.length === 3 && colHeads.names.every(([, onEnd, whole, hit, fold]) => onEnd && whole && hit && fold !== false),
     `every column device's name is on end, whole, and a link to click; its fold too (${JSON.stringify(colHeads.names)})`,
   );
   ok(
-    colHeads.h1 > 48 && colHeads.blkTop === colHeads.h1 && colHeads.chTop === colHeads.h12,
+    colHeads.h1 > 48 && colHeads.blkTop === colHeads.h01 && colHeads.chTop === colHeads.h12,
     `the rows under the names stick right below them (${JSON.stringify(colHeads)})`,
   );
   // Only the test's own engines: nothing of this computer's networks is on the page.

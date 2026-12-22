@@ -371,6 +371,12 @@ function engine(key, name, more = {}) {
 }
 
 /** A view's rows and columns by key, in words. */
+/** `peer` as an engine whose AES70 DeviceRole (its location) is `role`. */
+function located(peer, role) {
+  peer.role = role;
+  return peer;
+}
+
 function names(v) {
   const row = new Map();
   for (const d of v.sends) {
@@ -1763,7 +1769,7 @@ test("the drawn rows and the summary come from the core", () => {
   const rows = JSON.parse(v.core.rows("[]"));
   assert.deepEqual(
     rows.map((r) => r.type),
-    ["device", "device", "group", "channel", "channel"],
+    ["location", "device", "device", "group", "channel", "channel"],
   );
   const keys = rows.filter((r) => r.type === "channel").map((r) => r.key);
   const cols = JSON.parse(v.core.columns("[]")).map((c) => c.key);
@@ -1794,4 +1800,27 @@ test("a stream last heard is said in this computer's time, on the matrix and in 
     if (was === undefined) delete process.env.TZ;
     else process.env.TZ = was;
   }
+});
+
+test("rows and columns are grouped by location, the first level, with No location last", () => {
+  const a = located(
+    engine("ws://192.0.2.11:8080/", "Console", { endpoints: [send(1, "Console mix")], sendStates: [{ id: 1, fine: 1, flags: 0, name: "Console mix", uid: "", destination: "239.69.0.11:5004", sent: 0 }] }),
+    "FOH Booth / Rack B",
+  );
+  const b = engine("ws://192.0.2.12:8080/", "Laptop");
+  const v = buildView([a, b]);
+  const cols = JSON.parse(v.core.columns("[]"));
+  const rows = JSON.parse(v.core.rows("[]"));
+  assert.deepEqual(rows.filter((r) => r.type === "location").map((r) => r.name), ["FOH Booth", "No location"]);
+  assert.ok(cols.length > 0);
+  const console_ = v.receives.find((d) => d.name === "Console");
+  assert.equal(console_.place, "Rack B");
+  assert.equal(console_.located, "FOH Booth / Rack B");
+  assert.equal(v.receives.find((d) => d.name === "Laptop").located, "No location");
+  assert.ok(JSON.parse(v.core.columns(JSON.stringify(["c:l:FOH Booth"]))).some((c) => c.type === "location" && c.name === "FOH Booth"));
+  // The options pass through: not grouped, no location rows; kinds not split.
+  const flat = buildView([a, b], { byLocation: false, splitKind: false });
+  assert.equal(JSON.parse(flat.core.rows("[]")).filter((r) => r.type === "location").length, 0);
+  // The view keeps each device's location, for the headers.
+  assert.deepEqual(v.receiveLocations.map((l) => [l.key, l.name, l.devices]), [["l:FOH Booth", "FOH Booth", [a.key]], ["l:", "No location", [b.key]]]);
 });

@@ -1359,7 +1359,10 @@ export function clockSummary(p, ranking) {
  * - `alerts`, `events` (those after `eventCutoffs`, see clearEvents), `others` (AES70 devices
  *   found that are not Anyway devices).
  */
-export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0 } = {}) {
+export function buildView(
+  peers,
+  { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0, byLocation = true, splitKind = true } = {},
+) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
   // D2, D3: the core's order of names, the served engine among the others.
@@ -1367,7 +1370,7 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
   // The matrix is the core's (view::matrix), built once a draw: its sends, receives and routes
   // as the draw code reads them, with what only the page's peers hold (served, pending, error,
   // links) attached by key. `core` is the view itself, for rows, columns, summary and tap.
-  const routeView = new core.RouteView(JSON.stringify(list.map(peerSnapshot)), "{}");
+  const routeView = new core.RouteView(JSON.stringify(list.map(peerSnapshot)), JSON.stringify({ byLocation, splitKind }));
   const m = JSON.parse(routeView.matrix());
   const peerOf = new Map(engines.map((p) => [p.key, p]));
   const sends = m.sends
@@ -1377,6 +1380,8 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
       name: d.name,
       kind: d.kind,
       dante: d.dante,
+      place: d.place,
+      located: d.located,
       ready: d.ready,
       note: d.note,
       noteTitle: d.noteTitle,
@@ -1399,6 +1404,8 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
       return {
         key: d.key,
         name: d.name,
+        place: d.place,
+        located: d.located,
         served: Boolean(p && p.served),
         reachable: d.reachable,
         ready: d.ready,
@@ -1416,6 +1423,8 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
         })),
       };
     });
+  // The locations, in the core's order, with the devices at each (for the headers' spans).
+  const locationsOf = (list) => list.map((l) => ({ key: l.key, name: l.name, devices: l.devices.map((d) => d.key) }));
   const routes = new Map(Object.entries(m.routes).map(([row, cols]) => [row, new Map(Object.entries(cols).map(([col, st]) => [col, heardSaid(st)]))]));
   // The Dante device each clock identity is, for the clocks list.
   const danteClocks = new Map();
@@ -1451,6 +1460,9 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
   return {
     sends,
     receives,
+    sendLocations: locationsOf(m.sends),
+    receiveLocations: locationsOf(m.receives),
+    byLocation: m.byLocation,
     routes,
     core: routeView,
     clocks,
@@ -3861,25 +3873,48 @@ function start() {
     return v._index;
   }
 
-  /** The columns as drawn (view::fold::drawn_columns): an engine folded is one column standing for all of its own. */
+  /**
+   * The columns as drawn (view::fold::drawn_columns): a folded location is one column standing for
+   * all of its own, as is a folded engine. Each carries the location it is in and the rule that
+   * begins at its left edge: `bl-loc` where a location begins, `bl-dev` a device, `bl-grp` a second
+   * block (JACK, APP) of one device.
+   */
   function columnsOf(v) {
     const ix = indexOf(v);
-    return JSON.parse(v.core.columns(JSON.stringify([...folded]))).map((c) => {
+    const where = new Map();
+    for (const l of v.receiveLocations) for (const k of l.devices) where.set(k, { key: l.key, name: l.name });
+    const list = JSON.parse(v.core.columns(JSON.stringify([...folded]))).map((c) => {
+      if (c.type === "location") {
+        return { key: c.key, location: true, loc: { key: c.key.slice(2), name: c.name }, name: c.name, device: null, fold: c.fold.map((k) => ix.colChannels.get(k)), block: null };
+      }
       const device = ix.receives.get(c.device);
-      if (c.type === "empty") return { key: c.key, device, block: null, empty: true };
-      if (c.type === "folded") return { key: c.key, device, fold: c.fold.map((k) => ix.colChannels.get(k)), block: null };
-      return { key: c.key, device, block: ix.blocks.get(c.block), ch: ix.colChannels.get(c.key) };
+      const loc = where.get(c.device) ?? { key: "", name: "" };
+      if (c.type === "empty") return { key: c.key, device, loc, block: null, empty: true };
+      if (c.type === "folded") return { key: c.key, device, loc, fold: c.fold.map((k) => ix.colChannels.get(k)), block: null };
+      return { key: c.key, device, loc, block: ix.blocks.get(c.block), ch: ix.colChannels.get(c.key) };
     });
+    let before = null;
+    for (const c of list) {
+      if (!before || before.loc.key !== c.loc.key) c.edge = "bl-loc";
+      else if (before.device !== c.device) c.edge = "bl-dev";
+      else if (before.block !== c.block) c.edge = "bl-grp";
+      else c.edge = "";
+      before = c;
+    }
+    return list;
   }
 
-  /** The rows as drawn (view::fold::drawn_rows): headers for each device and stream, a row per channel of what is open. */
+  /** The rows as drawn (view::fold::drawn_rows): headers for each location, device and stream, a row per channel of what is open. */
   function rowsOf(v) {
     const ix = indexOf(v);
     const channels = (keys) => (keys ? keys.map((k) => ix.rowChannels.get(k)) : null);
     return JSON.parse(v.core.rows(JSON.stringify([...folded]))).map((r) => {
+      if (r.type === "location") return { type: "location", key: r.key, name: r.name, fold: channels(r.fold) };
       if (r.type === "device") {
-        if (r.note) return { type: "device", key: r.key, device: r.device, name: r.name, note: r.note, noteTitle: r.noteTitle, fold: null };
-        return { type: "device", key: r.key, device: r.device, name: r.name, fold: channels(r.fold) };
+        const d = ix.sends.get(r.device);
+        const at = { place: d ? d.place : "", located: d ? d.located : "" };
+        if (r.note) return { type: "device", key: r.key, device: r.device, name: r.name, ...at, note: r.note, noteTitle: r.noteTitle, fold: null };
+        return { type: "device", key: r.key, device: r.device, name: r.name, ...at, fold: channels(r.fold) };
       }
       const group = ix.groups.get(`${r.device}${SEP}${r.group}`);
       if (r.type === "group") return { type: "group", key: r.key, group, fold: channels(r.fold) };
@@ -3892,10 +3927,10 @@ function start() {
     return m ? (m.get(colKey) ?? null) : null;
   }
 
-  /** Whether any route is on from these rows to these columns (view::fold::summary). */
-  function anyRoute(rowChannels, colChannels) {
+  /** Whether any route is on from these rows to these columns, and whether any is a problem (view::fold::summary). */
+  function summaryOf(rowChannels, colChannels) {
     const keys = (list) => JSON.stringify(list.map((c) => c.key));
-    return JSON.parse(view.core.summary(keys(rowChannels), keys(colChannels))).on;
+    return JSON.parse(view.core.summary(keys(rowChannels), keys(colChannels)));
   }
 
 
@@ -3909,15 +3944,25 @@ function start() {
     return b;
   }
 
+  /**
+   * A device's name: its place within its location, quiet, before it ("Rack B / "), and the whole
+   * path, location first, as its title.
+   */
+  function nameParts(name, place) {
+    return place ? [el("span", "pre", `${place} / `), name] : [name];
+  }
+
   /** A device's header: a fold button (the chevron) and its name, which opens it. */
-  function deviceHead(key, label, href) {
+  function deviceHead(key, label, href, place = "", located = "") {
     const b = el("button", "fold");
     b.type = "button";
     b.dataset.fold = key;
     b.setAttribute("aria-expanded", folded.has(key) ? "false" : "true");
     b.setAttribute("aria-label", `${folded.has(key) ? "Unfold" : "Fold"} ${label}`);
     b.append(el("span", "chev", folded.has(key) ? "▸" : "▾"));
-    const name = el(href ? "a" : "span", href ? "dev fold-name" : "fold-name", label);
+    const name = el(href ? "a" : "span", href ? "dev fold-name" : "fold-name");
+    name.append(...nameParts(label, place));
+    if (located) name.title = `${located} / ${label}`;
     if (href) name.href = href;
     return [b, name];
   }
@@ -3935,8 +3980,10 @@ function start() {
   }
 
   /** A device's name alone, which opens it: for a device with nothing to fold. */
-  function deviceName(label, href) {
-    const name = el(href ? "a" : "span", href ? "dev fold-name alone" : "fold-name alone", label);
+  function deviceName(label, href, place = "", located = "") {
+    const name = el(href ? "a" : "span", href ? "dev fold-name alone" : "fold-name alone");
+    name.append(...nameParts(label, place));
+    if (located) name.title = `${located} / ${label}`;
     if (href) name.href = href;
     return name;
   }
@@ -3969,6 +4016,7 @@ function start() {
     rows = new Map();
     cols = new Map();
     const thead = el("thead");
+    const h0 = el("tr", "h-loc");
     const h1 = el("tr", "h-device");
     const h2 = el("tr", "h-block");
     const h3 = el("tr", "h-channel");
@@ -3978,79 +4026,127 @@ function start() {
       if (t) th.append(el("span", "axis", t));
       return th;
     };
+    h0.append(corner("c0", ""));
     h1.append(corner("c1", ""));
     h2.append(corner("c2", "Receive →"));
     h3.append(corner("c3", "Send ↓"));
-    for (const d of v.receives) {
-      const fold = folded.has(`c:${d.key}`);
-      const span = d.blocks.reduce((n, b) => n + b.channels.length, 0);
-      const th = el("th", "device");
-      th.colSpan = fold || span === 0 ? 1 : span;
-      th.scope = "colgroup";
-      th.dataset.engine = d.key;
-      if (span === 0) {
-        // No outputs, no sends: its name, which opens it, over one column that routes nothing.
-        th.append(headName(deviceName(d.name, deviceHash("engine", d.key))));
+    // The columns in runs: of one location, then of one device, then of one block.
+    const runs = (list, same) => {
+      const out = [];
+      for (const c of list) {
+        const last = out[out.length - 1];
+        if (last && same(last[0], c)) last.push(c);
+        else out.push([c]);
+      }
+      return out;
+    };
+    const place = (th, c) => {
+      if (c.edge) th.classList.add(c.edge);
+      return th;
+    };
+    for (const inLoc of runs(columns, (a, b) => a.loc.key === b.loc.key)) {
+      const first = inLoc[0];
+      if (first.location) {
+        // A folded location: its chevron, its name on end in the device row, one summary column.
+        const th = place(el("th"), first);
+        th.title = `${first.name}: folded`;
+        const b = foldButton(first.key, "");
+        b.querySelector(".fold-name").remove();
+        b.setAttribute("aria-label", `Unfold ${first.name}`);
+        th.append(b);
+        h0.append(th);
+        const nm = el("th", "locname");
+        nm.title = first.name;
+        nm.append(el("span", "vb", first.name));
+        h1.append(nm);
+        h2.append(place(el("th", "blk"), first));
+        const ch = place(el("th", "ch folded"), first);
+        ch.dataset.col = first.key;
+        h3.append(ch);
+        continue;
+      }
+      const lh = el("th");
+      lh.colSpan = inLoc.length;
+      lh.scope = "colgroup";
+      if (v.byLocation) lh.append(foldButton(`c:${first.loc.key}`, first.loc.name));
+      h0.append(lh);
+      for (const inDev of runs(inLoc, (a, b) => a.device === b.device)) {
+        const c0 = inDev[0];
+        const d = c0.device;
+        const th = place(el("th", "device"), c0);
+        th.colSpan = inDev.length;
+        th.scope = "colgroup";
+        th.dataset.engine = d.key;
+        if (c0.empty) {
+          // No outputs, no sends: its name, which opens it, over one column that routes nothing.
+          th.append(headName(deviceName(d.name, deviceHash("engine", d.key), d.place, d.located)));
+          h1.append(th);
+          const a = place(el("th", "blk"), c0);
+          a.append(el("span", "b", NONE));
+          a.title = d.ready ? `${d.name}: no outputs, no sends` : `${d.name}: being read`;
+          const b = place(el("th", "ch"), c0);
+          b.dataset.col = `e:${d.key}`;
+          h2.append(a);
+          h3.append(b);
+          continue;
+        }
+        th.append(headName(...deviceHead(`c:${d.key}`, d.name, deviceHash("engine", d.key), d.place, d.located)));
         h1.append(th);
-        const a = el("th", "blk");
-        a.append(el("span", "b", NONE));
-        a.title = d.ready ? `${d.name}: no outputs, no sends` : `${d.name}: being read`;
-        const b = el("th", "ch");
-        b.dataset.col = `e:${d.key}`;
-        h2.append(a);
-        h3.append(b);
-        continue;
-      }
-      th.append(headName(...deviceHead(`c:${d.key}`, d.name, deviceHash("engine", d.key))));
-      h1.append(th);
-      if (fold) {
-        const a = el("th", "blk");
-        const b = el("th", "ch folded");
-        b.dataset.col = `c:${d.key}`;
-        h2.append(a);
-        h3.append(b);
-        continue;
-      }
-      for (const blk of d.blocks) {
-        const th2 = el("th", `blk ${blk.kind}`);
-        th2.append(el("span", "b", blk.name));
-        th2.colSpan = blk.channels.length;
-        th2.scope = "colgroup";
-        if (blk.words) th2.title = `${blk.name}: ${blk.words}`;
-        h2.append(th2);
-        for (const c of blk.channels) {
-          const th3 = el("th", "ch");
-          th3.scope = "col";
-          th3.dataset.col = c.key;
-          th3.title = `${d.name} · ${c.label}`;
-          th3.append(el("span", "v", c.label));
-          h3.append(th3);
+        if (c0.fold) {
+          const a = place(el("th", "blk"), c0);
+          const b = place(el("th", "ch folded"), c0);
+          b.dataset.col = c0.key;
+          h2.append(a);
+          h3.append(b);
+          continue;
+        }
+        for (const inBlock of runs(inDev, (a, b) => a.block === b.block)) {
+          const blk = inBlock[0].block;
+          const th2 = place(el("th", `blk ${blk.kind}`), inBlock[0]);
+          th2.append(el("span", "vb", blk.name));
+          th2.colSpan = inBlock.length;
+          th2.scope = "colgroup";
+          if (blk.words) th2.title = `${blk.name}: ${blk.words}`;
+          h2.append(th2);
+          for (const c of inBlock) {
+            const th3 = place(el("th", "ch"), c);
+            th3.scope = "col";
+            th3.dataset.col = c.ch.key;
+            th3.title = `${d.name} · ${c.ch.label}`;
+            th3.append(el("span", "v", c.ch.label));
+            h3.append(th3);
+          }
         }
       }
     }
-    thead.append(h1, h2, h3);
+    thead.append(h0, h1, h2, h3);
     // The rows under the device row stick below it, however tall its names make it (measured
     // whenever the rows change size: laid out, shown again after a phone's lists, a font loaded).
     headSizes?.disconnect();
     if (typeof ResizeObserver === "function") {
       headSizes = new ResizeObserver(() => {
+        table.style.setProperty("--h0", `${h0.getBoundingClientRect().height}px`);
         table.style.setProperty("--h1", `${h1.getBoundingClientRect().height}px`);
         table.style.setProperty("--h2", `${h2.getBoundingClientRect().height}px`);
       });
+      headSizes.observe(h0);
       headSizes.observe(h1);
       headSizes.observe(h2);
     }
     const tbody = el("tbody");
     const width = columns.length;
     for (const r of rowList) {
-      const tr = el("tr", r.type);
+      const kind = r.type === "location" ? "loc" : r.type;
+      const tr = el("tr", r.fold ? `${kind} folded` : kind);
       const th = el("th", "rh");
-      th.scope = "row";
-      if (r.type === "device") {
+      th.scope = r.type === "location" ? "rowgroup" : "row";
+      if (r.type === "location") {
+        th.append(foldButton(r.key, r.name));
+      } else if (r.type === "device") {
         if (r.note) {
           // Nothing to send (an engine with no inputs, a device with no stream): its name, and why.
-          th.append(deviceName(r.name, rowDeviceHref(v, r.device)), noteOf(r.note, r.noteTitle, rowDeviceHref(v, r.device), "detail"));
-        } else th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device)));
+          th.append(deviceName(r.name, rowDeviceHref(v, r.device), r.place, r.located), noteOf(r.note, r.noteTitle, rowDeviceHref(v, r.device), "detail"));
+        } else th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device), r.place, r.located));
       } else if (r.type === "group") {
         const g = r.group;
         const b = foldButton(r.key, g.name, g.title);
@@ -4086,6 +4182,7 @@ function start() {
             td.append(b);
             cells.set(b, { rk: r.key, ck: c.key });
           } else td.className = "na";
+          if (c.edge) td.classList.add(c.edge);
           tr.append(td);
         }
       }
@@ -4117,14 +4214,16 @@ function start() {
       if (!r || !c) continue;
       const rch = r.type === "channel" ? [r.ch] : (r.fold ?? []);
       const cch = c.fold ?? [c.ch];
-      td.classList.toggle("on", anyRoute(rch, cch));
+      const sum = summaryOf(rch, cch);
+      td.classList.toggle("on", sum.on);
+      td.classList.toggle("prob", sum.problem);
     }
     for (const th of ui.matrix.querySelectorAll("th.device")) {
       const d = view.receives.find((x) => x.key === th.dataset.engine);
       if (!d) continue;
       th.classList.toggle("busy", Boolean(d.pending));
       th.classList.toggle("lost", !d.reachable);
-      const facts = [d.name];
+      const facts = [`${d.located} / ${d.name}`];
       if (!d.reachable) facts.push("not reachable");
       else if (!d.ready) facts.push("being read");
       if (d.pending) facts.push(`${d.pending}…`);
@@ -5229,8 +5328,20 @@ function start() {
       small
         ? view.sends.map((d) => [d.key, d.name, d.note, d.groups.map((g) => [g.key, g.name, g.detail, g.title, g.missing, g.shared, g.channels.length])])
         : null,
-      small ? null : columns.map((c) => c.key + (c.ch ? c.ch.label : "") + (c.empty ? String(c.device.ready) : "") + c.device.name + (c.block ? c.block.name + (c.block.words ?? "") : "")),
-      small ? null : rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label : [r.name, r.note ?? ""]]),
+      small
+        ? null
+        : columns.map(
+            (c) =>
+              c.key +
+              c.edge +
+              (c.ch ? c.ch.label : "") +
+              (c.empty ? String(c.device.ready) : "") +
+              (c.device ? c.device.name + c.device.place + c.device.located : c.name) +
+              c.loc.name +
+              (c.block ? c.block.name + (c.block.words ?? "") : ""),
+          ),
+      small ? null : rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label : [r.name, r.note ?? "", r.place ?? "", r.located ?? ""]]),
+      small ? null : view.byLocation,
     ]);
     if (sig !== shape) {
       const active = document.activeElement;
