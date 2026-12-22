@@ -106,7 +106,9 @@ listed at its end.
   under the program's old name is brought forward; the program holds it from start to end,
   so the store is no longer free between one engine and the next when its interface's
   address changes. When the lock cannot be taken for another reason than another engine
-  holding it, the old patch file is left where it is and a start line says so.
+  holding it, the old patch file is left where it is and a start line says so; the copy is
+  not tried again in that run, even when the engine takes the lock later, so the engine
+  starts with an empty patch and the old file can be copied by hand.
 - **A request line with a line break or another control character in it is refused (400)**
   by the NMOS and metrics listeners, and so is a header line with a control character
   other than a tab (NUL, ESC, a bare CR or LF); the Origin and Access-Control-Request-Headers
