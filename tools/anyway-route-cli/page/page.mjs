@@ -1781,7 +1781,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "65bf4c4d2c14143d";
+export const PAGE_ID = "ee67ee6260983b74";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -5767,7 +5767,6 @@ function start() {
     ui.link.dataset.state = link.state;
     // The engine came back (started again, updated perhaps): does it still serve this page?
     const live = link.state === "live";
-    if (restState().state === "stale") partsStale();
     if (live && !homeWasLive) checkServed();
     homeWasLive = live;
     text(ui.linkText, LINK_WORDS[link.state] ?? "Connecting");
@@ -5835,8 +5834,17 @@ function start() {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const part = await WebAssembly.compileStreaming(r);
         const fault = pairFault(PAGE_ID, Object.keys(first), WebAssembly.Module.imports(part));
-        if (fault !== "") throw stalePage(fault);
-        await WebAssembly.instantiate(part, { [`first-${PAGE_ID}`]: first });
+        // Said above the tabs at once, whatever view is open; the view asked for says it too.
+        if (fault !== "") {
+          partsStale();
+          throw stalePage(fault);
+        }
+        try {
+          await WebAssembly.instantiate(part, { [`first-${PAGE_ID}`]: first });
+        } catch (e) {
+          if (e instanceof WebAssembly.LinkError) partsStale();
+          throw e;
+        }
       });
       setTimeout(() => preloadRest(undefined, queueDraw), REST_AFTER_MS);
       mode = readLock(kept(lockKey(screen)), screen);

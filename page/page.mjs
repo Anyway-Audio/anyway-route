@@ -5767,7 +5767,6 @@ function start() {
     ui.link.dataset.state = link.state;
     // The engine came back (started again, updated perhaps): does it still serve this page?
     const live = link.state === "live";
-    if (restState().state === "stale") partsStale();
     if (live && !homeWasLive) checkServed();
     homeWasLive = live;
     text(ui.linkText, LINK_WORDS[link.state] ?? "Connecting");
@@ -5835,8 +5834,17 @@ function start() {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const part = await WebAssembly.compileStreaming(r);
         const fault = pairFault(PAGE_ID, Object.keys(first), WebAssembly.Module.imports(part));
-        if (fault !== "") throw stalePage(fault);
-        await WebAssembly.instantiate(part, { [`first-${PAGE_ID}`]: first });
+        // Said above the tabs at once, whatever view is open; the view asked for says it too.
+        if (fault !== "") {
+          partsStale();
+          throw stalePage(fault);
+        }
+        try {
+          await WebAssembly.instantiate(part, { [`first-${PAGE_ID}`]: first });
+        } catch (e) {
+          if (e instanceof WebAssembly.LinkError) partsStale();
+          throw e;
+        }
       });
       setTimeout(() => preloadRest(undefined, queueDraw), REST_AFTER_MS);
       mode = readLock(kept(lockKey(screen)), screen);

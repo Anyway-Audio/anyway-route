@@ -12,11 +12,11 @@ listed at its end.
 ### Changed: how the routing page is delivered (F40, docs/design/page-delivery.md)
 
 - **The page's first load is smaller, and the rest comes when it is needed.** The page's
-  WebAssembly module is in two parts: the first load (324,170 bytes gzipped, was 346,522),
-  and the device page, the trace and the Location field's editing (27,579 bytes), fetched the
+  WebAssembly module is in two parts: the first load (324,167 bytes gzipped, was 346,522),
+  and the device page, the trace and the Location field's editing (27,578 bytes), fetched the
   first time one of them is opened, or 3 s after the page loads. A view that waits for it says "Loading"; a load that
   fails is said and tried again.
-- **Changed**: the program has the page's files built in gzipped only (449,401 bytes, was
+- **Changed**: the program has the page's files built in gzipped only (449,460 bytes, was
   1,808,415 with the plain copies). Every browser takes gzip. A client that does not (curl
   without `--compressed`) is answered 406 for every file but `index.html`, which is still
   served plain as well.

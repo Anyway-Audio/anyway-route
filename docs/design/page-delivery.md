@@ -120,18 +120,18 @@ the page shows, so they stay.
 | | Raw | gzip -9 |
 |---|---:|---:|
 | Before: one module | 1,056,117 | 346,522 |
-| First load (`anyway_control_web_bg.wasm`) | 990,544 | 324,170 |
-| On demand (`anyway_control_web_rest.wasm`) | 85,182 | 27,579 |
-| Both | 1,075,726 | 351,749 |
+| First load (`anyway_control_web_bg.wasm`) | 990,544 | 324,167 |
+| On demand (`anyway_control_web_rest.wasm`) | 85,182 | 27,578 |
+| Both | 1,075,726 | 351,745 |
 
-The split costs 5,227 bytes in all (the exports and imports between the parts, named by the
-build: see "One build" below) and frees 22,352 in the first load.
+The split costs 5,223 bytes in all (the exports and imports between the parts, named by the
+build: see "One build" below) and frees 22,355 in the first load. (The ID is in the names, so these move by a few bytes from one build to the next.)
 
 ### Budgets (`scripts/page.sh --check`, run by CI)
 
-- **First load: 350,000 bytes** gzip -9, `wasm_gzip_max`, unchanged. Headroom is now 25,830.
+- **First load: 350,000 bytes** gzip -9, `wasm_gzip_max`, unchanged. Headroom is now 25,833.
 - **Both parts: 400,000 bytes** gzip -9, `wasm_total_gzip_max`, new. Without it a split would
-  hide growth: code could pile up in the part loaded later. Both now weigh 351,749.
+  hide growth: code could pile up in the part loaded later. Both now weigh 351,745.
 
 ### When the second part loads, and what can go wrong
 
@@ -221,7 +221,7 @@ bulk memory.
 
 | | Before | Now |
 |---|---|---|
-| Page bytes built into the program | 1,808,415 (each file plain and gzipped) | 449,401 (gzipped; `index.html` plain too) |
+| Page bytes built into the program | 1,808,415 (each file plain and gzipped) | 449,460 (gzipped; `index.html` plain too) |
 | Built without a page | not possible | `--no-default-features` (the feature `page`) |
 | Engine with the WebSocket and no page | not possible | `--no-page` |
 | Engine whose page is elsewhere | not possible | `--page-at <url>` |
@@ -271,7 +271,7 @@ release. Until then every open fetches the first load again.
 - **Long caching** (`Cache-Control: immutable` under names that carry a hash) would save the
   304 round trips as well. It needs the names in `index.html` and in the glue rewritten at
   build, and the listener to send another `Cache-Control` for those paths.
-- **`page.mjs`** (66,359 bytes gzipped) is in the first load and has no budget. Its device
+- **`page.mjs`** (66,423 bytes gzipped) is in the first load and has no budget. Its device
   page and trace drawing can move to a module imported on demand.
 - **Allowed origins that are kept** across restarts (the constrained-devices review, 6.2 item
   13): `--page-at` and `--allow-page` are for one run, so a small engine's service file names

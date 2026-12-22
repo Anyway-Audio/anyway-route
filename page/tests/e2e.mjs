@@ -134,6 +134,8 @@ async function until(what, fn, ms = 15000) {
 const BARE_PATCH = (label) =>
   `version = 3\nname = "Engine ${label}"\noutputs = []\ninputs = []\ndefault_send_decided = true\nlast_id = 0\nsubscription = []\nsend = []\n`;
 
+/** The engines that ended without the test ending them, for the failure's report. */
+const gone = [];
 async function startEngine(label, extra = [], web = null, { sound = true } = {}) {
   const port = await freeDynamicPort();
   mkdirSync(join(temp, label), { recursive: true });
@@ -170,6 +172,10 @@ async function startEngine(label, extra = [], web = null, { sound = true } = {})
   child.stdout.on("data", (d) => (log += d));
   child.stderr.on("data", (d) => (log += d));
   const e = { label, port, web, child, ws: `ws://127.0.0.1:${web}/`, log: () => log };
+  // An engine that goes by itself (not stopped by the test) is said when a step fails.
+  child.on("exit", (code, signal) => {
+    if (!child.stoppedByTest) gone.push(`engine ${label} went by itself (${signal ?? `exit ${code}`}): ${log.trim().split("\n").slice(-4).join(" | ").slice(-600)}`);
+  });
   // With the page, or (--no-page) with its WebSocket alone.
   await until(`engine ${label} serving`, () => log.includes(`web: http://127.0.0.1:${web}/`) || log.includes(`ws://127.0.0.1:${web}/ (no routing page here)`), 20000);
   return e;
@@ -1419,6 +1425,7 @@ async function main() {
 
   // 10. An engine that goes away: its routes are drawn unknown, its crosspoints not usable.
   cc.close();
+  C.child.stoppedByTest = true;
   C.child.kill("SIGINT");
   const gone = await until(
     "C's column lost",
@@ -1994,7 +2001,10 @@ async function mockupScene(browser) {
   // The steps before stop their engines: the scene's are the only ones on loopback, and their
   // streams' SAP goes with them.
   const before = started.filter((c) => c !== browser.child && c.exitCode === null);
-  for (const c of before) c.kill("SIGINT");
+  for (const c of before) {
+    c.stoppedByTest = true;
+    c.kill("SIGINT");
+  }
   await until("the earlier engines stopped", () => before.every((c) => c.exitCode !== null || c.signalCode !== null), 20000);
   const web = await freePort();
   const allow = ["--allow-page", `http://127.0.0.1:${web}`];
@@ -2275,7 +2285,9 @@ try {
       // the page is gone too
     }
   }
+  for (const g of gone) console.log(`--- ${g}`);
 } finally {
+  for (const c of started) c.stoppedByTest = true;
   for (const c of started) if (c.exitCode === null) c.kill("SIGINT");
   await sleep(1500);
   for (const c of started) if (c.exitCode === null) c.kill("SIGKILL");
