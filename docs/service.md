@@ -23,13 +23,15 @@ program does for that, and how to put it under each system's supervisor. The uni
   held. An interface with no address (a cable pulled) is not a change: the engine waits for the
   address to come back, as it always has. Given an address, the engine never changes it.
 - **Watches itself.** A watchdog thread looks once a second at the engine thread's heartbeat
-  (one number the engine pass writes each round, about 20 a second; nothing is allocated and no
-  lock is taken for it) and at the main loop's (the loop that also serves AES70 and the page).
+  (a number the engine pass writes each round, about 20 a second, and one at each of its eleven
+  parts; nothing is allocated and no lock is taken for them) and at the main loop's (the loop
+  that also serves AES70 and the page).
   When either has not gone round for `--watchdog` seconds (30 by default; 0 for none), or the
   engine thread has ended, the program says why, on stderr and in the history when it can, and
-  ends with **status 70**, so that the supervisor starts it again. The heartbeat is written when
-  a pass is done, not when it begins: a pass that faults every time (and recovers) does not beat,
-  and is ended too. Between two engines (an address changed) the time with none counts against
+  ends with **status 70**, so that the supervisor starts it again. For the engine's pass the line
+  names the part of it the thread is in and for how long ("it is at: opening and closing sends,
+  for 30 s"): put it in a bug report. The heartbeat is written when a pass is done, not when it
+  begins: a pass that faults every time (and recovers) does not beat, and is ended too. Between two engines (an address changed) the time with none counts against
   the same limit, so a stop or a start that hangs is caught as well. Before the first engine (the
   program starting, or waiting for its address) nothing is judged: that wait has its own bound.
   With no supervisor (a program started by hand) a watchdog that trips just ends the program;
@@ -53,7 +55,11 @@ program does for that, and how to put it under each system's supervisor. The uni
   as an alert on the page. One edited by hand with its checksum line left in is read as it is,
   with a warning.
 - **Keeps its state where it is told.** `--state-dir DIR` holds the patch file, its previous
-  copy and its lock; `--log-dir DIR` the history log.
+  copy and its lock, and the small files beside it (`device-id`, `labels.toml`,
+  `ptp-guards.toml`; [patch-file.md](patch-file.md), "Beside it"); `--log-dir DIR` the history log.
+  The lock is taken before anything there is read: a second copy started on the same folder
+  stops at once ("another Anyway Route engine is already running on the patch file ..."),
+  having read, probed and written nothing.
   `--read-only` and `--pinned` write nothing beside the patch file (see below).
 - **Lets in the pages it is told of.** The hosts of the `--allow-page` origins are accepted on
   the device core's WebSocket listener (65001, `--ws-port`) on any port, beside the local
@@ -96,6 +102,13 @@ fault that keeps coming back more slowly; older releases do not know them.
 A system service plays through ALSA directly. On a desktop whose sound goes through PipeWire or
 PulseAudio, use the user service below.
 
+**An upgrade of the package restarts the engine**: the system service, and every user's
+running user service, are started again on the new program as the package is installed, so
+every stream it plays or sends has a gap of a few seconds then. With unattended upgrades
+turned on for the repository that can be in the middle of use: hold the package
+(`apt-mark hold anyway-route`, `dnf versionlock`, `IgnorePkg` in pacman.conf) on a machine
+that must not stop, and upgrade it by hand between uses.
+
 ## systemd, as a user service (Linux desktop)
 
 [`dist/systemd/user/anyway-route.service`](../dist/systemd/user/anyway-route.service): the
@@ -126,7 +139,10 @@ loginctl enable-linger "$USER"     # to start at boot, before anyone logs in
 A user service cannot be given capabilities. Two things then need the system's help, once:
 
 - **PTP's ports 319 and 320.** Either `sudo setcap cap_net_bind_service,cap_sys_nice+ep
-  ~/.local/bin/anyway-route` after each install (the old way), or let every user bind ports from
+  ~/.local/bin/anyway-route` after each install (the old way; the two rights then belong to the
+  file, so every user of the machine who can run it gets them, and the kernel drops them when
+  the file is rewritten: the system unit above, with `AmbientCapabilities`, is the tighter
+  form), or let every user bind ports from
   319 up: `echo 'net.ipv4.ip_unprivileged_port_start=319' | sudo tee
   /etc/sysctl.d/50-anyway-route.conf && sudo sysctl --system`.
 - **Real-time priority.** The unit's `LimitRTPRIO=95` is held to the hard limit the system
@@ -148,6 +164,14 @@ sed -e "s|HOME_FOLDER|$HOME|g" -e "s|PROGRAM_PATH|$HOME/.local/bin/anyway-route|
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/audio.anyway.route.plist
 launchctl print gui/$(id -u)/audio.anyway.route
 ```
+
+**One service, not two.** The package's agent and `scripts/install.sh`'s share the label
+`audio.anyway.route` and replace each other. Homebrew's service
+(`brew services start anyway-route`) has its own label, `homebrew.mxcl.anyway-route`, and
+nothing replaces it: with both set to run, the second engine stops at once (one engine to a
+patch file) and launchd starts it again every 2 s. The engine says so in its start lines,
+and `start-agent.sh` when it is run; keep one (`brew services stop anyway-route`, or
+`launchctl bootout gui/$(id -u)/audio.anyway.route` and remove its file).
 
 The program chooses its interface; to name one, add `--interface` and its name (`en0`) to
 `ProgramArguments` after `run`. `KeepAlive` starts it again whenever it ends; `ThrottleInterval` 2 s between starts (launchd's
@@ -218,9 +242,9 @@ refuses each change with the reason, as before.
 
 ## Small devices
 
-What these features cost: the watchdog is one thread that wakes once a second and reads three
-numbers; the engine pass writes one number a round; following an address lists the interfaces
-once every 2 s (one `getifaddrs`) on the main loop; the notify protocol is one datagram per
+What these features cost: the watchdog is one thread that wakes once a second and reads a few
+numbers; the engine pass writes about a dozen numbers a round; following an address lists the
+interfaces once every 2 s (one `getifaddrs`) on the main loop; the notify protocol is one datagram per
 state and one every half `WatchdogSec`. A save writes the patch file (a few KB) once and syncs
 it, gives the old file its second name (no bytes written), and syncs the folder: two syncs per
 save, at a person's pace, and for values the engine learns, at most once a second per

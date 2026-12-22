@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The engine's side of a mixer that a system card renders on its own thread: feeds are added
-//! and removed through channels, never by locking the thread that renders, and the declick
-//! guard watches them. The PipeWire card and the Mac card both play through one.
+//! The engine's side of a mixer that a virtual card renders on its own thread: feeds are added
+//! and removed through channels, never by locking the thread that renders, so that the engine's
+//! pass never waits for a render. The PipeWire card and the Mac card play through one with the
+//! declick guard, which watches the feeds; the null card, heard by nothing, has no guard.
 
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::Arc;
@@ -25,17 +26,24 @@ pub struct MixerFront {
     next_id: u32,
     channels: usize,
     rate: u32,
-    guard: GuardHandle,
+    guard: Option<GuardHandle>,
 }
 
 impl MixerFront {
     /// A mixer of `channels` outputs at `rate`, its guard (blocks of up to `most_frames`), and
     /// the engine's side of both. The mixer and the guard go to the thread that renders.
     pub fn new(channels: usize, rate: u32, most_frames: usize) -> (MixerFront, Box<Mixer>, Guard) {
+        let (mut front, mixer) = MixerFront::unguarded(channels, rate);
+        let (guard, handle) = Guard::new(channels, rate, most_frames);
+        front.guard = Some(handle);
+        (front, mixer, guard)
+    }
+
+    /// [`MixerFront::new`] with no guard: for a card nobody hears.
+    pub fn unguarded(channels: usize, rate: u32) -> (MixerFront, Box<Mixer>) {
         let (commands, command_rx) = sync_channel(CHANNEL_CAPACITY);
         let (retired_tx, retired) = sync_channel(CHANNEL_CAPACITY);
         let mixer = Box::new(Mixer::new(channels, rate, command_rx, retired_tx));
-        let (guard, handle) = Guard::new(channels, rate, most_frames);
         let front = MixerFront {
             commands,
             retired,
@@ -44,9 +52,9 @@ impl MixerFront {
             next_id: 0,
             channels,
             rate,
-            guard: handle,
+            guard: None,
         };
-        (front, mixer, guard)
+        (front, mixer)
     }
 
     pub fn channels(&self) -> usize {
@@ -68,13 +76,17 @@ impl MixerFront {
         let stats = state.stats();
         let id = FeedId(self.next_id);
         self.next_id = self.next_id.checked_add(1).ok_or(AddError::Full)?;
-        self.guard.watch(id, &stats, &map);
+        if let Some(guard) = self.guard.as_mut() {
+            guard.watch(id, &stats, &map);
+        }
         if self
             .commands
             .try_send(MixerCommand::Add(id, state))
             .is_err()
         {
-            self.guard.unwatch(id);
+            if let Some(guard) = self.guard.as_mut() {
+                guard.unwatch(id);
+            }
             return Err(AddError::Busy);
         }
         self.held.push(id);
@@ -85,7 +97,9 @@ impl MixerFront {
     pub fn remove(&mut self, id: FeedId) {
         if self.held.contains(&id) && !self.removals.contains(&id) {
             self.removals.push(id);
-            self.guard.unwatch(id);
+            if let Some(guard) = self.guard.as_mut() {
+                guard.unwatch(id);
+            }
         }
         self.collect();
     }
@@ -93,7 +107,9 @@ impl MixerFront {
     /// Drops the feeds the mixer is done with and sends the removals that did not fit before;
     /// never blocks.
     pub fn collect(&mut self) {
-        self.guard.collect();
+        if let Some(guard) = self.guard.as_mut() {
+            guard.collect();
+        }
         while let Ok(feed) = self.retired.try_recv() {
             if let Some(id) = feed.id() {
                 self.held.retain(|h| *h != id);

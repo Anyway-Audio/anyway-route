@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+#
+# The pacman packages of the Anyway Route release made before Anyway Route's release workflow
+# made build attestations and served by this repository (0.1.0-beta.3), by SHA-256, as they
+# were in the release and in this repository's signed packages.txt on 2026-12-22.
+# verify-release.sh passes a file with one of these SHA-256 without an attestation, and no
+# other. Nothing is ever added here: every later release is attested. A line is: SHA-256, two
+# spaces, the file's name in its release (the name is for the reader; only the SHA-256 is
+# compared).
+5ca46bcbc2ad7f1991a56f95fc24b3e06094de366c3147e55c67fa1c8f5a0758  anyway-route-0.1.0beta.3-1-aarch64.pkg.tar.zst
+6fa30ffa1af14e322e55430be2ea43594f644d04d14fb9e1e256acb46a2fc065  anyway-route-0.1.0beta.3-1-x86_64.pkg.tar.zst
+e48e20f80f34222cc340dca1407fc8b691cf022bd89494bf66c87c30029d221a  anyway-route-desktop-0.1.0beta.3-1-aarch64.pkg.tar.zst
+7a60ce12f0fa63312bdff9aec92e01ef95348f03831e13a49024ffba6912fcc7  anyway-route-desktop-0.1.0beta.3-1-x86_64.pkg.tar.zst

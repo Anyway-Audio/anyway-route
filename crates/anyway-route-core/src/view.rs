@@ -1030,7 +1030,8 @@ pub fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
         .then_with(|| a.cmp(b))
 }
 
-/// The engines, in the page's order (by name).
+/// The engines, in the page's order: by the name shown, and engines of one name by their ids,
+/// both in [`name_order`] (the page's `nameOrder` of the name, then of the key).
 pub fn engines(devices: &[Device]) -> Vec<&Device> {
     let mut v: Vec<&Device> = devices.iter().filter(|d| d.is_engine()).collect();
     sort_with(&mut v, |a, b| {
@@ -1038,7 +1039,7 @@ pub fn engines(devices: &[Device]) -> Vec<&Device> {
             &display_name(&a.shown_name()),
             &display_name(&b.shown_name()),
         )
-        .then_with(|| a.id.cmp(&b.id))
+        .then_with(|| name_order(&a.id, &b.id))
     });
     v
 }
@@ -1432,6 +1433,18 @@ pub fn aes70_found(devices: &[Device]) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// The line for an app that follows at most `most` of the devices the engines found, when
+/// `passed_over` more were found that it may follow and does not (the phone's limit: a
+/// device beyond it was dropped without a word); None when none was passed over. For the
+/// foot of the device list.
+pub fn found_not_shown_line(passed_over: usize, most: usize) -> Option<String> {
+    (passed_over > 0).then(|| {
+        format!(
+            "{most} devices the engines found are shown; {passed_over} more are not (this app follows at most {most} found devices at once)"
+        )
+    })
 }
 
 /// The row of a Dante device found.

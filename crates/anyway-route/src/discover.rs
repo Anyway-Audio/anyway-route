@@ -214,6 +214,16 @@ fn probe() -> Result<(), String> {
 mod tests {
     use super::{require_multicast, REQUIRE_MULTICAST, REQUIRE_MULTICAST_LEGACY};
 
+    /// Whether this machine's loopback carries multicast, asked by itself: CI's macOS job
+    /// runs it (`-- --ignored`) after giving the runner a route for multicast out of
+    /// loopback, and runs the tests that need multicast only if it passes
+    /// (scripts/ci-skips.sh).
+    #[test]
+    #[ignore = "a question for CI, not a test of the program"]
+    fn multicast_sent_out_of_loopback_is_heard_there() {
+        super::probe().unwrap();
+    }
+
     #[test]
     fn the_cores_sap_directory_bounds_are_anyway_streams() {
         use anyway_route_core::core::{SAP_DROPS_OUTSTANDING_MS, SAP_MAX_SESSIONS};

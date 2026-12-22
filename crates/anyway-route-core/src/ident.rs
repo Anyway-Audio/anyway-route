@@ -83,7 +83,9 @@ pub fn device_id(dir: &std::path::Path, write: bool) -> ([u8; 16], Option<String
 }
 
 /// Writes `bytes` to `path` whole or not at all: to a file beside it, flushed to disk, then
-/// renamed over it, so a crash leaves the old file or the new one, never a part.
+/// renamed over it, so a crash leaves the old file or the new one, never a part; and the folder
+/// is synced after the rename, as the patch store does, so that a power loss just after does
+/// not bring the old state back (no device ID: a new one, and a new identity to controllers).
 pub(crate) fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut part = path.as_os_str().to_owned();
@@ -95,8 +97,11 @@ pub(crate) fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Resu
         f.sync_all()?;
         std::fs::rename(&part, path)
     })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&part);
+    match &written {
+        Ok(()) => crate::store::sync_folder(path),
+        Err(_) => {
+            let _ = std::fs::remove_file(&part);
+        }
     }
     written
 }
@@ -138,6 +143,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// System review 2026-12-22, finding 9: the rename is kept by syncing its folder.
+    #[test]
+    fn a_file_written_whole_has_its_folder_synced_after_the_rename() {
+        let d = scratch("folder-sync");
+        let _ = crate::store::take_synced();
+        write_whole(&d.join("device-id"), b"x\n").unwrap();
+        assert_eq!(crate::store::take_synced(), std::slice::from_ref(&d));
+        // A write that fails syncs nothing and leaves no part behind.
+        assert!(write_whole(&d.join("no-such-folder").join("device-id"), b"x\n").is_err());
+        assert!(crate::store::take_synced().is_empty());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

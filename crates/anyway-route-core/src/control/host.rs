@@ -94,6 +94,8 @@ pub fn refused(e: Refused) -> FaceRefused {
         Refused::Pinned => FaceRefused::Locked,
         // A pin the engine could not honour: it runs no clock that may serve.
         Refused::CannotServe => FaceRefused::NotImplemented,
+        // The face checks a list before the core sees it: only the engine's own code gets here.
+        Refused::BadLeaders(_) => FaceRefused::BadText,
         // A hardware device's ports (the face answers InvalidRequest before this: the device
         // does not say its ports are settable).
         Refused::Patch(PatchError::PortsFixed) => FaceRefused::NotImplemented,
@@ -528,6 +530,14 @@ fn edit(
                 Some(of) => done(core.set_object_label(unix_ms, of, label)),
                 None => return Err(FaceRefused::NotImplemented),
             },
+            // The engine's PTP guards (AnywayEngine class version 3). The face has checked the
+            // identities and that the step is the one held; the core checks again.
+            Change::SetTrustedLeaders(list) => done(core.set_trusted_leaders(unix_ms, list)),
+            Change::AcceptStep { by_ns } => match core.accept_step(unix_ms, by_ns) {
+                Ok(true) => Ok(Applied::Done),
+                Ok(false) => return Err(FaceRefused::OutOfRange),
+                Err(e) => Err(e),
+            },
             // Not kept by the engine: it keeps no link offset; it has no phantom power; it is
             // restarted by its service manager, and its patch file is its own to reset.
             _ => return Err(FaceRefused::NotImplemented),
@@ -591,6 +601,12 @@ impl anyway_control_face::Host for EngineHost<'_> {
         label_of(object)
             .and_then(|of| self.core.object_label(of))
             .map(str::to_string)
+    }
+
+    /// The OCP.1 port, the DNS-SD name announced and the interface served on, as the program
+    /// told the core; before it has, no port and no interface.
+    fn control_network(&self) -> anyway_control_face::ControlNetworkFacts {
+        self.core.control_network().clone()
     }
 
     fn info(&self) -> DeviceFacts {
@@ -693,6 +709,7 @@ impl anyway_control_face::Host for EngineHost<'_> {
                 Notice::StreamsSeen => &[FaceNotice::StreamsSeen],
                 Notice::Engines => &[FaceNotice::DevicesFound],
                 Notice::Clock => &[FaceNotice::Clock],
+                Notice::ClockGuards => &[FaceNotice::ClockGuards],
                 Notice::Alerts => &[FaceNotice::Alerts],
                 Notice::Event(_) => &[FaceNotice::Event],
                 Notice::Ports => &[FaceNotice::Ports],
@@ -862,6 +879,22 @@ impl EngineFacts for EngineHost<'_> {
 
     fn events_since(&self, seq: u64, out: &mut Vec<EventEntry>) {
         out.extend(self.core.events().since(seq).map(event_entry));
+    }
+
+    /// The trusted-leader list the core keeps, which the engine gives its clocks.
+    fn trusted_leaders(&self, out: &mut Vec<String>) -> bool {
+        match self.core.trusted_leaders() {
+            Some(list) => {
+                out.extend(list.iter().cloned());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The step the engine read as held on its clocks (the engine's own domain's first).
+    fn step_held(&self) -> Option<i64> {
+        self.core.step_held()
     }
 }
 

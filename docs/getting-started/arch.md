@@ -5,9 +5,8 @@ Anyway Route sound card and the routing page, starts Anyway Route as your servic
 running from boot, and `pacman -Syu` brings each new version. x86-64 and arm64 (arm64 not yet
 tried on a real machine).
 
-**Not open yet**: the repository and its key exist, but it serves packages only from the first
-release that has them (0.1.0-beta.3 or later); until then `pacman -Sy` finds no `[anyway]`
-database.
+The repository has served packages since 0.1.0-beta.3 (`anyway-route` and
+`anyway-route-desktop`, for x86_64 and aarch64, with a signed database).
 
 ## Add the repository
 

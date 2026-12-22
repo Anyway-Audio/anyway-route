@@ -168,3 +168,15 @@ match 172.20.5.0 crates/anyway-route-mobile/src/search.rs 1 -- test address: the
 match 172.20.5.255 crates/anyway-route-mobile/src/search.rs 1 -- test address: the phone sweeps only from a private network, so its tests need one
 match 172.20.5.9 crates/anyway-route-mobile/src/search.rs 1 -- test address: the phone sweeps only from a private network, so its tests need one
 match 172.20.5.11 crates/anyway-route-mobile/src/search.rs 1 -- test address: the phone sweeps only from a private network, so its tests need one
+
+# The rule for the addresses a phone connects to (anyway_route_core::reach) is about the
+# private ranges: its callers' tests name one address of each, made from numbers.
+match Ipv6Addr::new(0xfd00 crates/anyway-route-mobile/src/control.rs 1 -- an invented IPv6 unique-local address in the test that a device found is mirrored only at a local address (no machine's)
+match 192.168.1.5 tools/anyway-route-cli/src/pair.rs 1 -- an invented private address (Ipv4Addr::new) in the test that the pairing code lists only what a phone takes (no machine's)
+match Ipv6Addr::new(0xfd00 tools/anyway-route-cli/src/pair.rs 1 -- an invented IPv6 unique-local address in the test that the pairing code lists only what a phone takes (no machine's)
+# Fuzz seeds (fuzz/corpus): invented values of the kinds the parsers must be shown.
+match 00-00-5e-ff-fe-00-53-01 fuzz/corpus/guards_file/* 4 -- a clock identity made from the documentation MAC range (RFC 7042, 00-00-5E-00-53-xx): a seed of the guards file's fuzz target
+match 00-00-5e-ff-fe-00-53-02 fuzz/corpus/guards_file/two 1 -- a clock identity made from the documentation MAC range (RFC 7042): a seed of the guards file's fuzz target
+match engine.local fuzz/corpus/*_head/* 2 -- an invented host name: the listeners' Host rule takes .local names, and the fuzz seeds show one
+match fe80::50%7 fuzz/corpus/pairing/zone 1 -- an invented link-local address with a zone: a seed of the pairing fuzz target
+match fe80::50%31 fuzz/corpus/pairing/zone-other 1 -- an invented link-local address with another zone: a seed of the pairing fuzz target

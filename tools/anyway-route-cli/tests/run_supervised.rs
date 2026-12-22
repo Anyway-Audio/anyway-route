@@ -12,12 +12,25 @@ use std::process::{Command, Output};
 
 /// A listener on a free loopback port in 49152 to 65535, the range AES70-3-2024 8.4.3.1.1 and
 /// 8.4.3.4.1 hold the engine's AES70 listeners to (the system's own pick may be below it).
+/// No port given before in this process is given again: the tests here run at once, and one
+/// lets its port go for its engine to take while another holds its own to be found taken. A
+/// search that only looked for a free port gave both the same one, whenever the second looked
+/// between the first's letting go and its engine's bind ("cannot listen on ...: Address
+/// already in use" in the test that follows an address).
 fn bind_dynamic() -> std::net::TcpListener {
+    use std::sync::Mutex;
+    static GIVEN: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+    let mut given = GIVEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let start = 49152 + (std::process::id() % 16000) as u16;
-    (start..=65535)
+    let listener = (start..=65535)
         .chain(49152..start)
+        .filter(|p| !given.contains(p))
         .find_map(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok())
-        .expect("a free port in 49152 to 65535")
+        .expect("a free port in 49152 to 65535");
+    given.push(listener.local_addr().expect("a bound port").port());
+    listener
 }
 
 fn dir(tag: &str) -> std::path::PathBuf {
@@ -227,19 +240,45 @@ fn a_damaged_patch_file_is_read_from_its_previous_copy_and_said_on_stderr() {
 /// How many threads and open files the process `pid` has, where the system says (Linux).
 #[cfg(target_os = "linux")]
 fn held(pid: u32) -> Option<(usize, usize)> {
+    // A read that fails fails the test: a check for leaks that is skipped finds none.
     let count = |what: &str| {
-        Some(
-            std::fs::read_dir(format!("/proc/{pid}/{what}"))
-                .ok()?
-                .count(),
-        )
+        let path = format!("/proc/{pid}/{what}");
+        std::fs::read_dir(&path)
+            .unwrap_or_else(|e| panic!("{path} cannot be read: {e}"))
+            .count()
     };
-    Some((count("task")?, count("fd")?))
+    Some((count("task"), count("fd")))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn held(_pid: u32) -> Option<(usize, usize)> {
     None
+}
+
+/// What the process holds once it has settled: the same count read for a second and a half
+/// on end (the new engine's threads are up, the old one's are gone, and whatever a start
+/// runs for a moment is over), waited for up to 30 s. A fixed sleep read one engine in the
+/// middle of its start and another after it on a loaded machine, and the two were compared.
+#[cfg(not(target_os = "macos"))]
+fn settled(pid: u32) -> Option<(usize, usize)> {
+    use std::time::{Duration, Instant};
+    let until = Instant::now() + Duration::from_secs(30);
+    let Some(mut last) = held(pid) else {
+        // Nothing to read here (Windows): the engine is given the time it was always given.
+        std::thread::sleep(Duration::from_millis(1_500));
+        return None;
+    };
+    let mut since = Instant::now();
+    while Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
+        let now = held(pid)?;
+        if now != last {
+            (last, since) = (now, Instant::now());
+        } else if since.elapsed() >= Duration::from_millis(1_500) {
+            return Some(last);
+        }
+    }
+    panic!("the engine's threads and open files never settled: last {last:?}");
 }
 
 // macOS holds only 127.0.0.1 on its loopback, so there is no second address to move to.
@@ -315,12 +354,13 @@ fn an_interface_whose_address_changes_is_followed_and_each_engine_is_let_go() {
     {
         std::fs::write(&list, format!("test0 {to}\n")).unwrap();
         wait_for(&format!("AES70: {to}"));
-        // Settled: the new engine's threads are up.
-        std::thread::sleep(Duration::from_millis(1_500));
-        counts.push((n, held(child.id())));
+        counts.push((n, settled(child.id())));
     }
     let _ = child.kill();
     let _ = child.wait();
+    // On Linux the counts are always there: the check below is never passed over.
+    #[cfg(target_os = "linux")]
+    assert!(counts.iter().all(|(_, c)| c.is_some()), "{counts:?}");
     // The second and the fourth engine run on the same address: the fourth holds no more.
     if let ((_, Some((threads_2, files_2))), (_, Some((threads_4, files_4)))) =
         (counts[1], counts[3])

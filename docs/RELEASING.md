@@ -38,6 +38,7 @@ Run on the commit to be released:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
     cargo doc --workspace --no-deps
+    cargo rustdoc -p anyway-route-cli --bin anyway-route --target-dir target/doc-cli -- --document-private-items
     scripts/test-privacy-scan.sh
     scripts/privacy-scan.sh
     scripts/check-licence-notice.sh
@@ -91,6 +92,15 @@ remote: `v<version>`, e.g. `v0.1.0-beta.3`. A pushed tag never moves and
 is never deleted; a mistake is fixed by a new version and a new tag. The
 tag ruleset "release tags: no move, no deletion" is active for
 `refs/tags/v*` and has no bypass actors.
+
+**Only the owner may create a `v*` tag: required.** A `v*` tag runs the release workflow as it
+is in the tagged commit, and the environment `signing` lets any `v*` tag ask for the signing
+keys. So who can push such a tag can, with one approval, get anything signed and released
+under this repository's name; `gh attestation verify` by hand does not show that a tag is on
+`main` ([verifying-downloads.md](verifying-downloads.md)). The ruleset "release tags: only the
+owner creates" (target: tags `v*`; rule: restrict creations; bypass: the owner, as repository
+admin) must be active before a release is tagged. Check:
+`env -u GH_TOKEN gh api repos/Anyway-Audio/anyway-route/rulesets`.
 
 ## The crates of Anyway Base
 
@@ -212,10 +222,53 @@ appears; builds the AUR package (`packaging/aur/`) from the run's archives in an
 Arch Linux container; builds the pacman packages (`anyway-route-<pkgver>-1-<arch>.pkg.tar.zst`
 and `anyway-route-desktop-...`, [packaging/pacman.md](packaging/pacman.md)) from the run's
 archives and installs them from a signed pacman repository made in the job, in Arch Linux; builds the macOS package ([packaging/macos.md](packaging/macos.md)) and installs
-and removes it on a macOS runner; then creates the tag's GitHub release, a
-pre-release when the version has a pre-release part. A pull request that changes the
+and removes it on a macOS runner; then makes the build attestation of every release file and of
+`SHA256SUMS` ([verifying-downloads.md](verifying-downloads.md)) and creates the tag's GitHub
+release, a pre-release when the version has a pre-release part. A pull request that changes the
 workflow, an install script, the notices script, `dist/` or `packaging/` runs the same dry run,
 with no release; so does a run by hand (`workflow_dispatch`).
+
+**A person approves each release.** The job "macOS signing and package" (`mac-sign`) runs under the
+environment `signing` ([packaging/macos-signing.md](packaging/macos-signing.md)), which has a
+required reviewer: after the tag is pushed the run waits there (GitHub sends a notice) until the
+owner approves it in the run's page, *Review deployments*. Nothing is signed, attested or
+released before that, since every later job needs that one. A run by hand on `main` waits the
+same way; a pull request or a run by hand on another branch does not run that job (its
+unsigned twin, `mac-unsigned`, packs the Mac files instead), signs nothing and does not wait.
+The apt and pacman repositories each wait for an approval of their own before they sign the
+release's packages: three approvals a release, each of which can be given from a phone
+(github.com in the phone's browser).
+
+**Attestations.** The `release` job attests the files it uploads, and nothing else can: a file
+added to a release by hand has no attestation, so `scripts/install.sh` (with `gh`) and the apt
+and pacman repositories refuse it. So never add or replace a release's file by hand; to fix a
+release, make a new version. Creating the release by hand first, for the workflow to add its
+files to, still works, as a draft or not, while the repository's *immutable releases* setting is
+off; with it on (recommended: a published release's files and tag can then never be changed),
+create it as a **draft** only, or let the workflow create it.
+
+### Pinned build inputs
+
+What a release is built with does not change unless a pull request changes it. The jobs that
+only test (the containers the packages are installed in, `macos-latest` for the install tests)
+float on purpose: they should meet what users have.
+
+| Input | Pinned how | Where | To move it |
+|---|---|---|---|
+| Rust toolchain | version | `RUST_TOOLCHAIN` in `release.yml` (all archives, `.deb`, MSI, the Mac program and driver, musl) | set the new version; the pull request's dry run builds everything with it |
+| GitHub Actions | commit | each `uses:` | Dependabot, monthly |
+| macOS runner | image version (`macos-26`) | `release.yml`: `mac-driver`, the macOS build, `mac-package` | name the new image |
+| Linux runners | image version (`ubuntu-22.04`, for glibc 2.35) | `release.yml` | not moved without a decision on the oldest glibc |
+| Build containers: `debian:12` (the `-pipewire` programs), `almalinux:9` (RPMs), `alpine:3.23` (musl), `archlinux` (pacman packages) | digest of the multi-architecture image (`@sha256:...`) | `release.yml` | `skopeo inspect --raw docker://docker.io/library/<image>:<tag> \| sha256sum`, in a pull request |
+| nfpm, alsa-lib's source, rustup's installer | version and SHA-256 | `release.yml`, `packaging/musl/build-musl.sh` | new version and its published SHA-256 |
+| Apple's Developer ID intermediate certificate | SHA-256 (its fingerprint, on apple.com/certificateauthority) | `release.yml`, `mac-package` | only when Apple issues a new one (this one ends 2031-09-17) |
+| The Anyway Card driver | Anyway Stream's tag and commit; the built archive's SHA-256 is compared between the jobs | `packaging/macos/anyway-stream.pin` | with the bridge's version |
+| Crates | `Cargo.lock` checksums, `--locked`, crates.io only | `Cargo.lock`, `deny.toml` | Dependabot, weekly |
+
+Not pinned: the packages `apt`, `dnf` and `pacman` install inside the build containers (signed
+by their distributions, taken as of the day; the RPMs are built with AlmaLinux's own Rust, as
+COPR builds them), the tools on GitHub's runner images, and WiX (by version from NuGet, with
+no checksum of ours).
 
 The user's guides ([getting-started](getting-started/README.md)) fetch the install
 scripts from `main`
@@ -224,8 +277,12 @@ so the scripts must be on `main` before a release is announced.
 
 After the release is out:
 
-- **pacman repository:** nothing: Anyway-Audio/pacman's workflow takes the release's pacman
-  packages within the hour, once the owner has made it ([packaging/pacman.md](packaging/pacman.md)).
+- **apt and pacman repositories:** within the hour Anyway-Audio/apt's and Anyway-Audio/pacman's
+  workflows find the release's packages, check their attestations, and wait in their job
+  `sign` for the owner's approval (the environment `signing` there): approve each
+  ([packaging/apt.md](packaging/apt.md), [packaging/pacman.md](packaging/pacman.md)). A run
+  that fails saying REFUSED means a package in a release is not what the release workflow
+  built: do not approve anything; find out why.
 - **AUR** (on hold while the AUR is down): `sh packaging/aur/bump.sh <version>` (it reads the release's `SHA256SUMS`), a pull
   request with the new `packaging/aur/PKGBUILD` and `.SRCINFO`, then the push to the AUR
   ([packaging/aur/PUBLISHING.md](../packaging/aur/PUBLISHING.md)), once the owner's AUR account
@@ -233,13 +290,14 @@ After the release is out:
 - **COPR:** the tag's webhook builds it by itself once the owner has set COPR up
   ([packaging/rpm/COPR.md](../packaging/rpm/COPR.md)); check its builds are green.
 
-- **macOS signing and notarization:** with the repository's signing secrets
-  ([packaging/macos-signing.md](packaging/macos-signing.md)), which it has, on a tag the
+- **macOS signing and notarization:** with the signing secrets in the environment `signing`
+  ([packaging/macos-signing.md](packaging/macos-signing.md)), on a tag the
   workflow signs the Mac program (Developer ID, hardened runtime), builds the installer
   package, notarizes and staples it, and releases it (done for `0.1.0-alpha.4`,
-  `0.1.0-alpha.5` and `0.1.0-alpha.6`); without them the Mac program has only the linker's ad-hoc signature
-  (installed by `install.sh` or Homebrew it runs; a copy downloaded with a browser is
-  stopped by Gatekeeper) and no package is released.
+  `0.1.0-alpha.5` and `0.1.0-alpha.6`); with any of them missing the signing job fails and nothing is released. (A fork with no
+  Developer ID sets the repository variable `MACOS_UNSIGNED_RELEASE` to `true`: then the Mac
+  program has only the linker's ad-hoc signature (installed by `install.sh` or Homebrew it
+  runs; a copy downloaded with a browser is stopped by Gatekeeper) and no package is released.)
 
 Not yet:
 - **Windows** is labelled not supported in the release note and the guides.

@@ -16,7 +16,10 @@ pub mod host;
 use std::io;
 use std::net::SocketAddr;
 
-use anyway_control_device::{Device, DeviceInfo, Limits};
+use anyway_control_device::model::{object_numbers, oca_subscription_manager};
+use anyway_control_device::{
+    Authorizer, AuthzRequest, Decision, Device, DeviceInfo, Limits, Refusal, RoleAuthorizer,
+};
 use anyway_control_face::FaceOptions;
 use anyway_control_net::device::{DeviceHandle, Server};
 use anyway_control_net::web::WebOptions;
@@ -57,6 +60,8 @@ pub const PROVISIONAL: &[&str] = &[
     "the controller port is 65000 by default, as Primo Mobile's virtual amp",
     "the device core's WebSocket listener is on port 65001 by default (anyway-control-net's WebOptions::device_core: the stateless local-network Origin rule, with the hosts of the --allow-page origins allowed too, GET /sdp/<endpoint>), announced as _ocaws._tcp; the page's listener on 8080 keeps its WebSocket for the engines' own pages, is private (anyway-control-net's WebOptions::private: not an AES70 transport, so outside AES70-3-2024 8.4.3.4.1's port range) and is not announced",
     "the Labels set over AES70 on the transport object, AnywayDevice and AnywayEngine are kept in the file labels.toml beside the patch file (keys streams, device, engine), not in the patch file; a file that does not read is said in the history and replaced at the next label set",
+    "the trusted-leader list set over AES70 (AnywayEngine SetTrustedLeaders) is kept in the file ptp-guards.toml beside the patch file (key trusted_leaders; no key is off), is given to every clock the engine runs, and is refused Locked on a pinned engine; a file that does not read leaves the list on with no clock listed, which is said in the history (a key not known is read past and said, and is no such file); alert 22 (leader refused) stands while a clock hears a grandmaster the list refuses",
+    "GetHeldStep answers one held step, the engine's own domain's first, else the lowest domain's, as the figure first read while the clock's own stays within 1 ms of it; AcceptHeldStep is given to that clock at the engine's next pass, reads as no longer held from its answer on, and is refused Locked by a pinned engine (until secure control, a held step on a pinned engine is released only by a restart at the machine); a read-only engine takes it",
     "the page's web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the devices found): each device's announced _ocaws._tcp way by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local (since the device core, those ways are the devices' 65001 listeners, which serve no page: another engine's page reaches this engine at its own 65001 listener instead), and http://anyway.local:8080 while an engine (this one, or one found that announces itself its holder) holds that name; only hosts that pass the Host rule, not loopback nor localhost, are listed; names that are not ASCII are left out; each origin given to --allow-page is listed too",
 ];
 
@@ -91,6 +96,26 @@ pub fn firmware() -> String {
 /// The device manager's model name; DNS-SD names the engine by it when its name is empty.
 pub const MODEL: &str = "Anyway Route engine";
 
+/// The engine's rule for commands, over the roles' own ([`RoleAuthorizer`]): no session may
+/// turn the device's notifications off (OcaSubscriptionManager's DisableNotifications, 3.3;
+/// PermissionDenied). The method silences the device for every controller, and until there
+/// are roles (secure control, F4) every session of the subnet is an administrator: any
+/// program on the network could blind every page and phone for as long as it stayed
+/// connected. A departure from AES70-2-2024 Annex A, said in docs/aes70.md.
+/// ReEnableNotifications is taken as ever. Code of the engine's own is never asked.
+struct NoQuiet;
+
+impl Authorizer for NoQuiet {
+    fn decide(&self, req: &AuthzRequest<'_>) -> Decision {
+        if req.ono == object_numbers::SUBSCRIPTION_MANAGER
+            && req.method == oca_subscription_manager::DISABLE_NOTIFICATIONS
+        {
+            return Decision::Deny(Refusal::PermissionDenied);
+        }
+        RoleAuthorizer.decide(req)
+    }
+}
+
 /// Builds the device: device manager named from the patch (a controller may rename it), model
 /// "Anyway Route engine", manufacturer "Anyway Audio", version = the crate's; and the face on
 /// it, the core its host.
@@ -103,6 +128,7 @@ pub fn build(core: Shared, clock: Clock) -> Face {
     info.version = env!("CARGO_PKG_VERSION").into();
     info.organization_id = anyway_control_face::numbers::ORGANISATION_ID;
     let mut device = Device::new(info, Limits::default());
+    device.set_authorizer(NoQuiet);
     let cell = cell(core, clock);
     let objects = anyway_control_face::build(&mut device, cell.clone(), FaceOptions::default())
         .expect("a new device has free object numbers");

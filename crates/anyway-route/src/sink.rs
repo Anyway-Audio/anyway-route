@@ -79,7 +79,7 @@ impl Sink for DeviceSink {
 /// Room in each of the mixer's channels: more than the most feeds there can be.
 const CHANNEL_CAPACITY: usize = 128;
 /// How far ahead of the call a rendered block is taken to play, as a card would say.
-const AHEAD_NS: i64 = 5_000_000;
+pub(crate) const AHEAD_NS: i64 = 5_000_000;
 
 struct Inner {
     mixer: Mixer,

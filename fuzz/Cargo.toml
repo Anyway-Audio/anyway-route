@@ -1,15 +1,16 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Chase Fiore
 
-# cargo-fuzz targets for the patch file's parser. Its own workspace: it is
-# not a member of the repository's, and has a lockfile of its own.
+# cargo-fuzz targets for what Anyway Route reads from a file or from the
+# network (fuzz/README.md). Its own workspace: it is not a member of the
+# repository's, and has a lockfile of its own.
 [package]
 name = "anyway-route-fuzz"
 version = "0.0.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 publish = false
-description = "Fuzz targets for Anyway Route's patch file parser. Not published."
+description = "Fuzz targets for Anyway Route's parsers. Not published."
 
 [package.metadata]
 cargo-fuzz = true
@@ -17,6 +18,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 anyway-route-core = { path = "../crates/anyway-route-core" }
+# The phone's core, for the pairing code's parser (it brings the engine with it).
+anyway-route-mobile = { path = "../crates/anyway-route-mobile" }
 toml = "1"
 
 [workspace]
@@ -25,6 +28,41 @@ toml = "1"
 [[bin]]
 name = "patch_file"
 path = "fuzz_targets/patch_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "metrics_head"
+path = "fuzz_targets/metrics_head.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nmos_head"
+path = "fuzz_targets/nmos_head.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nmos_sdp"
+path = "fuzz_targets/nmos_sdp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "guards_file"
+path = "fuzz_targets/guards_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pairing"
+path = "fuzz_targets/pairing.rs"
 test = false
 doc = false
 bench = false
