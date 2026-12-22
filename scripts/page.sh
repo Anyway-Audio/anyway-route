@@ -15,18 +15,27 @@
 #                            copy built into the program (checked in), and
 #                            tools/anyway-route-cli/page-inputs.txt, the record
 #                            of what it was built from, which cargo test checks
-#   scripts/page.sh --check  builds it in a fresh directory and compares it,
-#                            byte for byte, with that copy; exits 1 if any
-#                            file differs, or if the module is heavier than
-#                            wasm_gzip_max below (CI runs this)
+#   scripts/page.sh --check  builds it in a fresh directory and compares it
+#                            with that copy: each file byte for byte, and each
+#                            name.gz by what it holds (it must unpack to the
+#                            file beside it, and carry no name or time);
+#                            exits 1 if any differs, or if the module built in
+#                            is heavier than wasm_gzip_max below (CI runs this)
+#   scripts/page.sh --compare BUILT COPY
+#                            that comparison alone, of a page already built
+#                            with a copy of it (scripts/test-page-check.sh)
 #
 # Reproducible: built with the Rust toolchain PAGE_TOOLCHAIN names (by
 # default the one below, rustup +toolchain), source paths remapped
 # (--remap-path-prefix: the workspace to /anyway-route, the Cargo home to
 # /cargo, the standard library's sources to /rustc/<commit> whether or not
 # rust-src is installed), wasm-bindgen's name and producers sections removed, gzip -n. So
-# the same source gives the same bytes on any machine (measured: Linux
-# laptop and CI).
+# the same source gives the same files on any machine (measured: Linux
+# laptop and CI). The name.gz copies are the exception: their bytes are the
+# gzip program's own, and macOS's gzip and GNU gzip write different bytes for
+# the same input (a few bytes' difference in size), so --check does not compare
+# them with a fresh build's; it unpacks them. The copy checked in is whichever
+# program wrote it last, and its weight is the one the budget is held to.
 #
 # Only the twelve names it writes are removed and written in DIR; a DIR holding
 # anything else is refused, and so is a symbolic link. Needs the target
@@ -43,8 +52,8 @@ NAMES=(index.html page.css page.mjs favicon.svg anyway_control_web.js anyway_con
 # it does not move with stable (a new rustc gives other bytes).
 toolchain="${PAGE_TOOLCHAIN:-1.95}"
 embedded="$root/tools/anyway-route-cli/page"
-# The most the module may weigh, gzip -9 (anyway_control_web_bg.wasm.gz): --check fails above
-# it. The budget the owner set (B24, 2026-12-21): 350 KB. Moving it is the owner's decision,
+# The most the module may weigh, gzip -9 (anyway_control_web_bg.wasm.gz as built into the
+# program): --check fails above it. The budget the owner set (B24, 2026-12-21): 350 KB. Moving it is the owner's decision,
 # not a build's.
 wasm_gzip_max=350000
 
@@ -52,19 +61,47 @@ mode=build
 case "${1:-}" in
     --embed) mode=embed; set -- "$embedded" ;;
     --check) mode=check ;;
+    --compare)
+        # The comparison --check makes, of a page already built (BUILT) with a copy of it
+        # (COPY): what scripts/test-page-check.sh tries.
+        if [ "$#" -ne 3 ]; then
+            echo "usage: scripts/page.sh --compare BUILT COPY" >&2
+            exit 2
+        fi
+        mode=check
+        fresh_page="$(cd "$here" && cd "$2" && pwd -P)"
+        embedded="$(cd "$here" && cd "$3" && pwd -P)"
+        ;;
 esac
 if [ "$mode" = check ]; then
-    fresh="$(mktemp -d)"
-    trap 'rm -rf -- "$fresh"' EXIT
-    "$root/scripts/page.sh" "$fresh/page" >/dev/null
+    if [ -z "${fresh_page:-}" ]; then
+        fresh="$(mktemp -d)"
+        trap 'rm -rf -- "$fresh"' EXIT
+        "$root/scripts/page.sh" "$fresh/page" >/dev/null
+        fresh_page="$fresh/page"
+    fi
+    # As it is named in what is said: the copy checked in, or the one --compare was given.
+    case "$embedded" in
+        "$root"/*) shown="${embedded#"$root"/}" ;;
+        *) shown="$embedded" ;;
+    esac
     bad=0
     for n in "${NAMES[@]}"; do
-        for f in "$n" "$n.gz"; do
-            if ! cmp -s -- "$fresh/page/$f" "$embedded/$f"; then
-                echo "differs: tools/anyway-route-cli/page/$f" >&2
-                bad=1
-            fi
-        done
+        if ! cmp -s -- "$fresh_page/$n" "$embedded/$n"; then
+            echo "differs: $shown/$n" >&2
+            bad=1
+        fi
+        # The gzip copy: not the fresh build's bytes (they are the gzip program's own, and
+        # differ between macOS and GNU gzip), but what it holds, which must be the file
+        # built from this source; and its header, which must name no file and no time
+        # (flags 0 and time 0, bytes 3 to 7: gzip -n), so that one program gives one answer.
+        if ! gzip -dc -- "$embedded/$n.gz" 2>/dev/null | cmp -s -- - "$fresh_page/$n"; then
+            echo "differs: $shown/$n.gz (it does not unpack to $n as built from this source)" >&2
+            bad=1
+        elif [ "$(od -An -tx1 -j3 -N5 -- "$embedded/$n.gz" | tr -d ' \n')" != 0000000000 ]; then
+            echo "differs: $shown/$n.gz (its header carries a name or a time; it was not written with gzip -n)" >&2
+            bad=1
+        fi
     done
     extra="$(cd "$embedded" && ls -A)"
     for e in $extra; do
@@ -72,19 +109,20 @@ if [ "$mode" = check ]; then
         for n in "${NAMES[@]}"; do
             if [ "$e" = "$n" ] || [ "$e" = "$n.gz" ]; then ok=yes; fi
         done
-        if [ "$ok" = no ]; then echo "not built: tools/anyway-route-cli/page/$e" >&2; bad=1; fi
+        if [ "$ok" = no ]; then echo "not built: $shown/$e" >&2; bad=1; fi
     done
     if [ "$bad" = 1 ]; then
         echo "error: the page built into the program is not the page built from this source; run scripts/page.sh --embed and commit tools/anyway-route-cli/page" >&2
         exit 1
     fi
     echo "the page built into the program matches its source (toolchain $toolchain)"
-    weight="$(wc -c <"$fresh/page/anyway_control_web_bg.wasm.gz" | tr -d ' ')"
+    # The weight of the copy built into the program: the bytes a browser is sent.
+    weight="$(wc -c <"$embedded/anyway_control_web_bg.wasm.gz" | tr -d ' ')"
     if [ "$weight" -gt "$wasm_gzip_max" ]; then
-        echo "error: anyway_control_web_bg.wasm is $weight bytes gzip -9, over the $wasm_gzip_max this allows (scripts/page.sh, wasm_gzip_max)" >&2
+        echo "error: anyway_control_web_bg.wasm is $weight bytes gzip -9 as built into the program, over the $wasm_gzip_max this allows (scripts/page.sh, wasm_gzip_max)" >&2
         exit 1
     fi
-    echo "anyway_control_web_bg.wasm: $weight bytes gzip -9, at most $wasm_gzip_max"
+    echo "anyway_control_web_bg.wasm: $weight bytes gzip -9 as built into the program, at most $wasm_gzip_max"
     exit 0
 fi
 

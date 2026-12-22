@@ -161,8 +161,10 @@ jobs:
   # be the page built from this source: scripts/page.sh --check builds it with
   # the pinned toolchain (the workspace's rust-version) and wasm-bindgen of the
   # version in Cargo.lock, in Fedora as on the laptop it was built on, and
-  # compares every byte; it also fails if the module is heavier, gzip -9, than
-  # scripts/page.sh allows (wasm_gzip_max).
+  # compares every byte of each file, and each gzip copy by what it unpacks to
+  # (macOS's gzip and GNU gzip write different bytes); it also fails if the
+  # module built in is heavier, gzip -9, than scripts/page.sh allows
+  # (wasm_gzip_max).
   page:
     name: The page built into the program
     runs-on: ubuntu-latest
@@ -185,6 +187,10 @@ jobs:
       # The core builds for the browser without its AES70 face (feature engine).
       - name: The core for wasm32
         run: cargo check -p anyway-route-core --no-default-features --target wasm32-unknown-unknown --locked
+      # What --check compares, tried on copies of the page checked in (a name.gz from another
+      # gzip passes; other content, a name or a time, or too heavy a module fails).
+      - name: The check itself
+        run: scripts/test-page-check.sh
       - name: Check
         run: scripts/page.sh --check
 
