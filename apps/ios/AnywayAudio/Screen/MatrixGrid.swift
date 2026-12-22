@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+import SwiftUI
+
+/// The matrix: a two-way scroll under pinned headers and labels. The cells are one Canvas of
+/// what is on screen; what a finger on one means is asked of the screen's model.
+struct MatrixGrid: View {
+    let model: ScreenModel
+
+    var body: some View {
+        // The names are looked up here, once a change of the core's or a fold; a scroll reads
+        // only the view below.
+        GridScroller(model: model, content: GridContent(rows: model.rows, columns: model.columns, data: model.data))
+    }
+
+    /// One channel crossing for the accessibility tree.
+    struct AccessibilityCell: Identifiable {
+        let row: String
+        let col: String
+        let label: String
+        /// In the grid's coordinates.
+        let rect: CGRect
+        var id: [String] { [row, col] }
+    }
+
+    /// The channel crossings among `visible` (nil: all), in reading order, in the core's words.
+    static func accessibilityCells(_ model: ScreenModel, visible: (rows: Range<Int>, cols: Range<Int>)? = nil)
+        -> [AccessibilityCell] {
+        let (rows, columns) = (model.rows, model.columns)
+        let geometry = GridGeometry(rows: rows, columns: columns)
+        let range = visible ?? (rows.indices, columns.indices)
+        return range.rows.clamped(to: rows.indices).flatMap { r -> [AccessibilityCell] in
+            guard case .channel(let row, _, _) = rows[r] else { return [] }
+            return range.cols.clamped(to: columns.indices).compactMap { c in
+                guard case .channel(let col, _, _) = columns[c],
+                      let words = model.data.crossing(model.mode, row: row, col: col) else { return nil }
+                return AccessibilityCell(row: row, col: col, label: words.label, rect: geometry.cellRect(row: r, col: c))
+            }
+        }
+    }
+
+    /// Draws the cells in `visible`, in the grid's coordinates.
+    static func draw(_ context: inout GraphicsContext, content: GridContent,
+                     visible: (rows: Range<Int>, cols: Range<Int>),
+                     litRows: Set<String>, litCols: Set<String>, tapped: (row: Int, col: Int)?) {
+        let geometry = content.geometry
+        guard !visible.cols.isEmpty else { return }
+        let left = geometry.x(visible.cols.lowerBound)
+        let width = geometry.x(visible.cols.upperBound) - left
+        let lit = (rows: Set(litRows.compactMap { content.rowIndex[$0] }),
+                   cols: Set(litCols.compactMap { content.colIndex[$0] }))
+        // One path a colour, filled once.
+        var shade = Path(), lines = Path(), rules = Path(), ink = Path(), grey = Path(), red = Path()
+        for row in visible.rows {
+            let top = geometry.y(row), height = geometry.height(row: row)
+            let across = CGRect(x: left, y: top, width: width, height: 1)
+            // Each row has a hairline under it, but the last before a location, which begins
+            // with 2 pt of rule.
+            let next = row + 1 < geometry.rowCount ? content.rows[row + 1] : nil
+            let lined = content.hasCells(row: row) || content.isLocation(row)
+            if case .location = next {} else if lined {
+                lines.addRect(across.offsetBy(dx: 0, dy: height - 1))
+            }
+            if content.isLocation(row), row > 0 {
+                rules.addRect(CGRect(x: left, y: top, width: width, height: 2))
+            }
+            // A device under a header with no line of its own draws one over itself.
+            if case .device = content.rows[row], row > 0,
+               !content.hasCells(row: row - 1), !content.isLocation(row - 1) {
+                lines.addRect(across)
+            }
+            guard content.hasCells(row: row) else { continue }
+            for col in visible.cols {
+                let cell = geometry.cellRect(row: row, col: col)
+                let nothing = content.routesNothing(col: col)
+                if nothing || lit.rows.contains(row) || lit.cols.contains(col) { shade.addRect(cell) }
+                let boundary = content.boundaries[col]
+                if boundary == .none {
+                    lines.addRect(CGRect(x: cell.minX, y: cell.minY, width: 1, height: cell.height))
+                } else {
+                    rules.addRect(CGRect(x: cell.minX, y: cell.minY, width: boundary.width, height: cell.height))
+                }
+                guard !nothing, let mark = content.mark(row: row, col: col) else { continue }
+                // In a taller row the square keeps to the foot.
+                let centre = CGPoint(x: cell.midX, y: cell.maxY - GridGeometry.cell / 2)
+                func square(_ side: CGFloat) -> CGRect {
+                    CGRect(x: centre.x - side / 2, y: centre.y - side / 2, width: side, height: side)
+                }
+                func ring(_ path: inout Path, _ width: CGFloat) {
+                    let outer = square(12)
+                    path.addRect(CGRect(x: outer.minX, y: outer.minY, width: 12, height: width))
+                    path.addRect(CGRect(x: outer.minX, y: outer.maxY - width, width: 12, height: width))
+                    path.addRect(CGRect(x: outer.minX, y: outer.minY + width, width: width, height: 12 - 2 * width))
+                    path.addRect(CGRect(x: outer.maxX - width, y: outer.minY + width, width: width, height: 12 - 2 * width))
+                }
+                switch mark {
+                case .playing: ink.addRect(square(12))
+                case .problem: ring(&red, 2)
+                case .off: ring(&ink, 1)
+                case .unknown: grey.addRect(square(12))
+                case .dot: ink.addEllipse(in: square(6))
+                case .problemDot: red.addEllipse(in: square(6))
+                }
+            }
+        }
+        context.fill(shade, with: .color(Style.highlight))
+        context.fill(lines, with: .color(Style.lineColor))
+        context.fill(rules, with: .color(Style.ruleColor))
+        context.fill(ink, with: .color(.primary))
+        context.fill(grey, with: .color(Style.mute))
+        context.fill(red, with: .color(Style.attention))
+        if let tapped, tapped.row < geometry.rowCount, tapped.col < geometry.columnCount {
+            let cell = geometry.cellRect(row: tapped.row, col: tapped.col)
+            context.stroke(Path(cell.insetBy(dx: 1, dy: 1)), with: .color(.primary), lineWidth: 2)
+        }
+    }
+}
+
+/// Where the scroll stands: the part of the grid on screen.
+private struct ScrollPort: Equatable {
+    var offset = CGPoint.zero
+    var size = CGSize.zero
+    var rect: CGRect { CGRect(origin: offset, size: size) }
+}
+
+/// A crossing by its keys.
+private struct Crosspoint: Equatable {
+    let row: String
+    let col: String
+}
+
+private struct GridScroller: View {
+    let model: ScreenModel
+    let content: GridContent
+    @State private var port = ScrollPort()
+    /// Where the scroll last came to rest: what the accessibility tree lists.
+    @State private var rested = ScrollPort()
+    @State private var scrolling = false
+    /// The crossing last tapped or held, outlined while its callout or trace shows.
+    @State private var tapped: Crosspoint?
+    /// The finger left the held crossing: nothing more until it lifts.
+    @State private var gone = false
+    @State private var calloutSize = CGSize(width: 224, height: 72)
+
+    var body: some View {
+        let geometry = content.geometry
+        ScrollView([.horizontal, .vertical]) {
+            ZStack(alignment: .topLeading) {
+                cells
+                labels
+                headers
+                corner
+                callout
+            }
+            // At least the screen's size, or a small grid would sit in its middle.
+            .frame(width: max(geometry.size.width, port.size.width),
+                   height: max(geometry.size.height, port.size.height), alignment: .topLeading)
+        }
+        .onScrollGeometryChange(for: ScrollPort.self) { scroll in
+            ScrollPort(offset: CGPoint(x: scroll.contentOffset.x + scroll.contentInsets.leading,
+                                 y: scroll.contentOffset.y + scroll.contentInsets.top),
+                 size: scroll.containerSize)
+        } action: { _, new in
+            port = new
+            if !scrolling { rested = new }
+        }
+        .onScrollPhaseChange { _, phase in
+            scrolling = phase.isScrolling
+            if !scrolling { rested = port }
+        }
+    }
+
+    // MARK: Cells and fingers
+
+    private var cells: some View {
+        let port = port
+        let lit = (rows: Set(model.trace?.rows ?? []), cols: Set(model.trace?.cols ?? []))
+        let outlined = outlined
+        return ZStack(alignment: .topLeading) {
+            // Takes the fingers, over the whole grid.
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(tap)
+                .gesture(HoldGesture { state, start, now in hold(state, start: start, now: now) })
+                .accessibilityHidden(true)
+            Canvas { context, _ in
+                context.translateBy(x: -port.offset.x, y: -port.offset.y)
+                MatrixGrid.draw(&context, content: content, visible: content.geometry.visible(port.rect),
+                                litRows: lit.rows, litCols: lit.cols, tapped: outlined)
+            }
+            .allowsHitTesting(false)
+            .accessibilityChildren { AccessibilityCells(model: model, content: content, port: rested, tap: choose) }
+            .frame(width: port.size.width, height: port.size.height)
+            .offset(x: port.offset.x, y: port.offset.y)
+        }
+    }
+
+    private var outlined: (row: Int, col: Int)? {
+        guard let at = model.callout.map({ Crosspoint(row: $0.row, col: $0.col) })
+                ?? (model.traced == nil ? nil : tapped),
+              let row = content.rowIndex[at.row], let col = content.colIndex[at.col] else { return nil }
+        return (row, col)
+    }
+
+    /// The channel crossing a finger at `p` means.
+    private func crosspoint(at p: CGPoint) -> Crosspoint? {
+        guard let near = content.geometry.nearest(p),
+              case .channel(let row, _, _) = content.rows[near.row],
+              case .channel(let col, _, _) = content.columns[near.col] else { return nil }
+        return Crosspoint(row: row, col: col)
+    }
+
+    private func choose(_ row: String, _ col: String) {
+        tapped = Crosspoint(row: row, col: col)
+        model.tap(row: row, col: col)
+    }
+
+    private var tap: some Gesture {
+        SpatialTapGesture().onEnded { value in
+            if let at = crosspoint(at: value.location) { choose(at.row, at.col) }
+        }
+    }
+
+    /// A finger held: the callout says what letting go will do, until the finger leaves the
+    /// crossing's 44 pt. `start` is where it was held, `now` where it is.
+    private func hold(_ state: UIGestureRecognizer.State, start: CGPoint, now: CGPoint) {
+        switch state {
+        case .began:
+            gone = false
+            guard let at = crosspoint(at: start) else { return }
+            tapped = at
+            model.press(row: at.row, col: at.col)
+        case .changed:
+            guard !gone, let held = model.callout, !inBand(now, row: held.row, col: held.col) else { return }
+            gone = true
+            model.cancelPress()
+        case .ended:
+            model.letGo()
+        case .cancelled, .failed:
+            model.cancelPress()
+        default:
+            break
+        }
+    }
+
+    /// Whether `p` is still within the 44 pt about the crossing's centre.
+    private func inBand(_ p: CGPoint, row: String, col: String) -> Bool {
+        guard let r = content.rowIndex[row], let c = content.colIndex[col] else { return false }
+        let cell = content.geometry.cellRect(row: r, col: c)
+        return abs(p.x - cell.midX) <= GridGeometry.reach && abs(p.y - cell.midY) <= GridGeometry.reach
+    }
+
+    @ViewBuilder
+    private var callout: some View {
+        if let held = model.callout, let r = content.rowIndex[held.row], let c = content.colIndex[held.col] {
+            let origin = content.geometry.calloutOrigin(for: content.geometry.cellRect(row: r, col: c),
+                                                        size: calloutSize, in: port.rect)
+            Callout(crossing: held.crossing)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { calloutSize = $0 }
+                .offset(x: origin.x, y: origin.y)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    // MARK: Pinned labels and headers
+
+    private var labels: some View {
+        ForEach(content.geometry.visible(port.rect).rows, id: \.self) { row in
+            GridRowLabel(label: content.rowLabel(row), lit: litRow(row), first: row == 0) { model.toggleFold($0) }
+                .frame(width: GridGeometry.labelWidth, height: content.geometry.height(row: row))
+                .offset(x: port.offset.x, y: content.geometry.y(row))
+        }
+    }
+
+    private func litRow(_ row: Int) -> Bool {
+        model.trace?.rows.contains { content.rowIndex[$0] == row } ?? false
+    }
+
+    private var headers: some View {
+        GridHeaders(content: content, cols: content.geometry.visible(port.rect).cols, port: port.rect,
+                    lit: Set((model.trace?.cols ?? []).compactMap { content.colIndex[$0] })) { model.toggleFold($0) }
+            .offset(y: port.offset.y)
+    }
+
+    private var corner: some View {
+        GridCorner()
+            .offset(x: port.offset.x, y: port.offset.y)
+    }
+}
+
+/// The crossings on screen, as buttons for VoiceOver and the other ways of using the phone. Its
+/// own view, so that the core is asked for their words when a scroll comes to rest, not as it
+/// moves.
+private struct AccessibilityCells: View {
+    let model: ScreenModel
+    let content: GridContent
+    let port: ScrollPort
+    let tap: (String, String) -> Void
+
+    var body: some View {
+        // One on another: in a stack that shares out the height, each would sit in its own share.
+        ZStack(alignment: .topLeading) {
+            ForEach(MatrixGrid.accessibilityCells(model, visible: content.geometry.visible(port.rect))) { cell in
+                Rectangle()
+                    .frame(width: cell.rect.width, height: cell.rect.height)
+                    .accessibilityElement()
+                    .accessibilityLabel(cell.label)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { tap(cell.row, cell.col) }
+                    .position(x: cell.rect.midX - port.offset.x, y: cell.rect.midY - port.offset.y)
+            }
+        }
+    }
+}
+
+/// The mockup's callout: from, to, and what letting go does.
+private struct Callout: View {
+    let crossing: Crossing
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(crossing.from).pageText(weight: .bold)
+            Text(crossing.to).pageText()
+            Text("\(crossing.state) · \(crossing.then)")
+                .smallCaps()
+                .foregroundStyle(Style.mute)
+                .padding(.top, Style.unit / 2)
+        }
+        .padding(.horizontal, Style.unit * 1.5)
+        .padding(.vertical, Style.unit)
+        .frame(width: 224, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Style.background)
+        .overlay(Rectangle().strokeBorder(Color.primary, lineWidth: 2))
+    }
+}
+
+/// A long press that leaves the scroll to scroll: SwiftUI's own, sequenced with a drag, holds
+/// back a ScrollView's pan, and gives no place for a finger that has not moved.
+private struct HoldGesture: UIGestureRecognizerRepresentable {
+    let action: (_ state: UIGestureRecognizer.State, _ start: CGPoint, _ now: CGPoint) -> Void
+
+    final class Coordinator {
+        var start = CGPoint.zero
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let recognizer = UILongPressGestureRecognizer()
+        recognizer.minimumPressDuration = 0.5
+        return recognizer
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UILongPressGestureRecognizer, context: Context) {
+        let at = context.converter.localLocation
+        if recognizer.state == .began { context.coordinator.start = at }
+        action(recognizer.state, context.coordinator.start, at)
+    }
+}

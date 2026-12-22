@@ -19,6 +19,11 @@ enum Style {
     static let lineColor = Color.primary.opacity(0.12)
     static let ruleColor = Color.primary.opacity(0.85)
     static let mute = Color.primary.opacity(0.5)
+    /// The page's `--hl` (a lit path, a crossing that routes nothing) and `--bg`.
+    static let highlight = Color(UIColor {
+        UIColor.label.withAlphaComponent($0.userInterfaceStyle == .dark ? 0.08 : 0.05)
+    })
+    static let background = Color(.systemBackground)
 }
 
 /// The system's typeface at one of the page's sizes, growing with Dynamic Type.

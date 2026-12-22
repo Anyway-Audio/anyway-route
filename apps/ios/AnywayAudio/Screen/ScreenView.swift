@@ -19,7 +19,6 @@ struct ScreenView: View {
                 switches.padding(.top, Style.unit)
                 status
                 pane
-                Spacer(minLength: 0)
             }
             .padding(.horizontal, Style.margin)
             // With the header's 44 pt row, the logo sits 16 pt down, as on the page.
@@ -152,17 +151,20 @@ struct ScreenView: View {
         }
     }
 
-    /// The grid and the tree are still to be drawn: for now, how much there is of each.
+    /// The grid; the tree is still to be drawn: for now, how much there is of it.
+    @ViewBuilder
     private var pane: some View {
-        Group {
-            switch model.pane {
-            case .matrix: Text("\(model.rows.count) rows · \(model.columns.count) columns")
-            case .tree: Text("\(model.tree?.locations.count ?? 0) locations")
-            }
+        switch model.pane {
+        case .matrix:
+            // To the screen's right edge, as the mockup's.
+            MatrixGrid(model: model).padding(.trailing, -Style.margin)
+        case .tree:
+            Text("\(model.tree?.locations.count ?? 0) locations")
+                .pageText()
+                .foregroundStyle(Style.mute)
+                .padding(.top, Style.unit)
+            Spacer(minLength: 0)
         }
-        .pageText()
-        .foregroundStyle(Style.mute)
-        .padding(.top, Style.unit)
     }
 }
 
