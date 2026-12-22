@@ -233,10 +233,11 @@ fn a_route_the_engine_would_refuse_is_not_tried() {
     assert!(err(route_plan(&p, "S", 0, 1, true)).contains("no such channel"));
     assert!(err(route_plan(&p, "S", 65, 1, true)).contains("no such channel"));
     assert!(err(route_plan(&p, "  ", 1, 1, true)).contains("no name"));
-    let long: String = "é".repeat(256);
-    assert!(err(route_plan(&p, &long, 1, 1, true)).contains("longer than 255"));
-    // 255 characters (510 bytes) is still a name.
-    assert!(route_plan(&p, &"é".repeat(255), 1, 1, true).is_ok());
+    // 256 bytes: 128 two-byte characters.
+    let long: String = "é".repeat(128);
+    assert!(err(route_plan(&p, &long, 1, 1, true)).contains("longer than 255 bytes"));
+    // 255 bytes is still a name: 127 two-byte characters and one more byte.
+    assert!(route_plan(&p, &format!("{}x", "é".repeat(127)), 1, 1, true).is_ok());
 }
 
 /// "a route leaves subscriptions that play on no output alone: the page cannot tell whose

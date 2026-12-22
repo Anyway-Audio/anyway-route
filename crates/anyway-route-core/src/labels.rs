@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::patch::check_text;
+use crate::patch::check_text_saved;
 
 /// The file beside the patch file that keeps the labels.
 pub const LABELS_FILE: &str = "labels.toml";
@@ -91,7 +91,7 @@ impl Labels {
         let labels: Labels = toml::from_str(text).map_err(|e| e.message().to_string())?;
         for of in [LabelOf::Streams, LabelOf::Device, LabelOf::Engine] {
             if let Some(l) = labels.get(of) {
-                check_text("label", l).map_err(|e| format!("{}: {e}", of.key()))?;
+                check_text_saved("label", l).map_err(|e| format!("{}: {e}", of.key()))?;
             }
         }
         Ok(labels)
