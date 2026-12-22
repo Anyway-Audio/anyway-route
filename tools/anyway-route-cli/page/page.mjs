@@ -43,9 +43,6 @@ export const KEEP_ALIVE_MS = 10000;
  */
 export const CLOCK_POLL_MS = 2000;
 
-/** The window the count beside "Playing with dropouts" covers. */
-export const DROPOUT_WINDOW_MS = 60000;
-
 /** Events shown, newest first, across the engines (GetEvents asks each for as many). */
 export const EVENTS_SHOWN = 10;
 
@@ -627,96 +624,17 @@ export function streamAdaptation(name) {
 
 /** What an endpoint's adaptation data names: `{kind, name, identity}`, or null. */
 export function parseAdaptation(bytes) {
-  let text;
+  let data;
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(bytes ?? []));
+    data = Uint8Array.from(bytes ?? []);
   } catch {
     return null;
   }
-  const lines = text.split(/\r?\n/);
-  const head = lines[0];
-  const kind =
-    head === "anyway-route-stream 1" || head === "cielo-stream 1"
-      ? "stream"
-      : head === "anyway-route-send 1" || head === "cielo-send 1"
-        ? "send"
-        : null;
-  if (!kind) return null;
-  const out = { kind, name: "", identity: "", destination: "" };
-  let at = 1;
-  for (; at < lines.length; at++) {
-    const line = lines[at];
-    if (line === "") break;
-    if (line.startsWith("name: ")) out.name = line.slice(6);
-    else if (line.startsWith("identity: ")) out.identity = line.slice(10);
-  }
-  out.destination = sdpDestination(lines.slice(at + 1));
-  return out;
-}
-
-/**
- * Where a description's first audio stream goes, `a.b.c.d:port`, from its
- * c= line (the media's own, else the session's) and its m= port; "" when
- * it does not say.
- */
-function sdpDestination(lines) {
-  let session = "";
-  let media = "";
-  let port = "";
-  for (const line of lines) {
-    const c = /^c=IN IP4 ([0-9.]+)/.exec(line);
-    if (c) {
-      if (port) media = media || c[1];
-      else session = c[1];
-      continue;
-    }
-    const m = /^m=audio ([0-9]+)/.exec(line);
-    if (m) {
-      if (port) break;
-      port = m[1];
-    }
-  }
-  const group = media || session;
-  return group && port ? `${group}:${port}` : "";
+  return JSON.parse(core.parseAdaptation(data));
 }
 
 // ---------------------------------------------------------------------
 // Words.
-
-/** A subscription's fine state as the page says it: [is it playing, the words]. */
-export const FINE_WORDS = Object.freeze({
-  0: "turned off",
-  1: "the stream is not seen on the network",
-  2: "the stream is found, not playing yet",
-  3: "playing",
-  4: "two sources on the network carry its name",
-  5: "its format cannot be played here",
-  6: "this computer has no sound device",
-  7: "no outputs are given to it",
-});
-
-/** A send's fine state, in words. */
-export const SEND_WORDS = Object.freeze({
-  0: "turned off",
-  1: "sending",
-  2: "opening",
-  3: "needs a wired network",
-  4: "no network",
-  5: "no PTP clock",
-  6: "no input device",
-  7: "an input picked is beyond the device's",
-  8: "failed, trying again",
-  9: "a format it cannot send",
-  10: "another device announces its address",
-  11: "another device announces its name",
-});
-
-/** An endpoint's standard state, for a device whose AnywayDevice did not answer. */
-const ENDPOINT_WORDS = Object.freeze({
-  1: "turned off",
-  2: "looking for the stream, or no sound device",
-  3: "the stream is found, not playing yet",
-});
 
 /** Nanoseconds as text: ns, µs or ms; a sign when `signed`. */
 export function formatNs(ns, signed = false) {
@@ -1144,7 +1062,7 @@ export function notReported(peers, key) {
   return peers
     .filter((p) => p.reachable && Array.isArray(p.unsupported) && p.unsupported.includes(key))
     .map(engineName)
-    .sort((a, b) => a.localeCompare(b));
+    .sort(nameOrder);
 }
 
 /**
@@ -1186,7 +1104,7 @@ export function linkHealth(peer) {
     let detail = parts.length ? `${parts.join(", ")} in the last minute` : "nothing lost in the last minute";
     if (h.known & 1) detail += `; headroom ${h.headroomMs.toFixed(1)} ms`;
     if (h.grade === 0) detail = "not graded yet";
-    out.push({ key: `${peer.key}#${h.id}`, id: h.id, name: state.name || `subscription ${h.id}`, ...g, detail });
+    out.push({ key: `${peer.key}#${h.id}`, id: h.id, name: displayName(state.name), ...g, detail });
   }
   return out;
 }
@@ -1231,7 +1149,7 @@ export function alertList(peers) {
         level: a.level === 2 ? "fail" : a.level === 0 ? "info" : "warn",
         text: a.text,
         since: Number(a.since) || 0,
-        about: a.id ? (sub && sub.name ? sub.name : `subscription ${a.id}`) : engineAlertAbout(a.kind),
+        about: a.id ? displayName(sub ? sub.name : "") : engineAlertAbout(a.kind),
       });
     }
   }
@@ -1289,10 +1207,7 @@ export const SEND_MAX_CHANNELS = 8;
 
 /** A channel map as text that does not depend on the entries' order, to compare two maps. */
 export function mapKey(map) {
-  return (Array.isArray(map) ? map : [])
-    .map(([ch, p]) => `${ch}:${p ? p.Direction : 0}:${p ? p.Index : 0}`)
-    .sort()
-    .join(",");
+  return core.mapKey(JSON.stringify(Array.isArray(map) ? map : []));
 }
 
 /**
@@ -1300,13 +1215,7 @@ export function mapKey(map) {
  * name is "Out n" or "In n".
  */
 export function portsOf(peer) {
-  const ports = Array.isArray(peer.ports) ? peer.ports : [];
-  const list = (dir, word) =>
-    ports
-      .filter((p) => p && p.ID && p.ID.Direction === dir)
-      .map((p) => ({ index: p.ID.Index, name: p.Role || `${word} ${p.ID.Index}` }))
-      .sort((a, b) => a.index - b.index);
-  return { outputs: list(2, "Out"), inputs: list(1, "In") };
+  return JSON.parse(core.portsOf(asCore(peer)));
 }
 
 /**
@@ -1316,53 +1225,15 @@ export function portsOf(peer) {
  * subscription, and the engine plays the first path's map.
  */
 export function subscriptionsOf(peer) {
-  const eps = Array.isArray(peer.endpoints) ? peer.endpoints : [];
   const states = new Map((peer.states ?? []).map((s) => [s.id, s]));
   const statuses = new Map(Array.isArray(peer.statuses) ? peer.statuses : []);
   const rises = peer.rises instanceof Map ? peer.rises : new Map();
-  const firstOfSet = new Map();
-  for (const e of eps) {
-    if (e.Direction !== 1 || !e.RedundantSetID) continue;
-    const at = firstOfSet.get(e.RedundantSetID);
-    if (at === undefined || e.IDInternal < at) firstOfSet.set(e.RedundantSetID, e.IDInternal);
-  }
-  // Each set's later path (ST 2022-7): its endpoint, by the set.
-  const secondOfSet = new Map();
-  for (const e of eps) {
-    if (e.Direction !== 1 || !e.RedundantSetID || firstOfSet.get(e.RedundantSetID) === e.IDInternal) continue;
-    if (!secondOfSet.has(e.RedundantSetID)) secondOfSet.set(e.RedundantSetID, e);
-  }
-  const out = [];
-  for (const e of eps) {
-    if (e.Direction !== 1) continue;
-    if (e.RedundantSetID && firstOfSet.get(e.RedundantSetID) !== e.IDInternal) continue;
-    const map = Array.isArray(e.ChannelMap) ? e.ChannelMap : [];
-    const state = states.get(e.IDInternal) ?? null;
-    const status = statuses.get(e.IDInternal) ?? null;
-    const ad = parseAdaptation(e.AdaptationData);
-    const name = state && state.name ? state.name : ad ? ad.name : "";
-    const destination = ad ? ad.destination : "";
-    const on = state ? state.fine !== 0 : status ? status.State !== 1 : true;
-    const two = e.RedundantSetID ? (secondOfSet.get(e.RedundantSetID) ?? null) : null;
-    const twoAd = two ? parseAdaptation(two.AdaptationData) : null;
-    out.push({
-      id: e.IDInternal,
-      name,
-      destination,
-      map,
-      redundant: Boolean(e.RedundantSetID),
-      setId: e.RedundantSetID || 0,
-      label: e.UserLabel ?? "",
-      adaptation: Array.isArray(e.AdaptationData) ? e.AdaptationData : [],
-      second: two ? { id: two.IDInternal, destination: twoAd ? twoAd.destination : "" } : null,
-      state,
-      status,
-      rise: rises.get(e.IDInternal) ?? null,
-      on,
-    });
-  }
-  out.sort((a, b) => a.id - b.id);
-  return out;
+  return JSON.parse(core.subscriptionsOf(asCore(peer))).map((s) => ({
+    ...s,
+    state: states.get(s.id) ?? null,
+    status: statuses.get(s.id) ?? null,
+    rise: rises.get(s.id) ?? null,
+  }));
 }
 
 /**
@@ -1370,171 +1241,40 @@ export function subscriptionsOf(peer) {
  * (channel 1 first), `fine` its AnywayDevice send state (null when not read).
  */
 export function sendsOf(peer) {
-  const eps = Array.isArray(peer.endpoints) ? peer.endpoints : [];
-  const states = new Map((peer.sendStates ?? []).map((s) => [s.id, s]));
-  return eps
-    .filter((e) => e.Direction === 2)
-    .map((e) => {
-      const map = (Array.isArray(e.ChannelMap) ? e.ChannelMap : []).slice().sort((a, b) => a[0] - b[0]);
-      const st = states.get(e.IDInternal) ?? null;
-      return {
-        id: e.IDInternal,
-        name: (st && st.name) || e.UserLabel || `Send ${e.IDInternal}`,
-        destination: st ? st.destination : "",
-        inputs: map.map(([, p]) => (p ? p.Index : 0)),
-        fine: st ? st.fine : null,
-      };
-    })
-    .sort((a, b) => a.id - b.id);
+  return JSON.parse(core.sendsOf(asCore(peer)));
 }
 
 /**
- * When a stream that plays is said to play "with dropouts": what rose
- * between two reads of its counts (CLOCK_POLL_MS apart) at or past these.
- *
- * The counts are the transport object's per-endpoint counter set
- * (GetEndpointCounterSet; IDs 1 lost packets, 2 late packets, 3 gaps played,
- * 4 resyncs). They replace the withdrawn GetCounters, whose counts since the
- * engine started (the only ones the page used) also had a dropout count, of
- * gaps of 20 ms or more. The counter set has no such count: a gap played is
- * any gap, however short, so it is judged like lost packets, not like a
- * dropout. What changed: a single 20 ms dropout no longer says "with
- * dropouts" on its own; ten gaps played in one read do.
- *
- * - `resyncs` 1: a resync is the playout jumping to the stream's position,
- *   which is heard as a skip or a click every time.
- * - `gaps` 10: the player played silence where audio was missing, ten times
- *   in 2 s: heard as crackle.
- * - `lostOrLate` 10: packets that never came, and those that came too late to
- *   be kept (the same to a listener), together. One now and then is played as
- *   a short faded gap that is seldom noticed. Ten in 2 s is ten such gaps in a
- *   short time (10 ms of audio at 1 ms packets, more at longer ones): heard as
- *   crackle.
- */
-export const DROPOUT_RULE = Object.freeze({ resyncs: 1, gaps: 10, lostOrLate: 10 });
-
-/**
- * What rose between two reads of the counts (each `[{id, lost, late, gaps,
- * resyncs}]`, readCounterSet) `ms` apart, by receiver: `Map(id → {resyncs,
- * lost, gaps, ms, dropping})`, where `lost` is lost and late packets together
- * and `dropping` is DROPOUT_RULE's verdict. A receiver not in both, or whose
- * counts fell (they were reset, or the device joined the stream again), is
- * left out.
+ * What rose between two reads of the counts (each `[{id, lost, late, gaps, resyncs}]`,
+ * readCounterSet) `ms` apart, by receiver: `Map(id → {resyncs, lost, gaps, ms, dropping})`,
+ * where `lost` is lost and late packets together and `dropping` the core's dropout rule
+ * (anyway-route-core view::status). A receiver not in both, or whose counts fell, is left out.
  */
 export function counterRises(before, after, ms) {
-  const out = new Map();
-  const old = new Map((Array.isArray(before) ? before : []).map((c) => [c.id, c]));
-  for (const b of Array.isArray(after) ? after : []) {
-    const a = old.get(b.id);
-    if (!a) continue;
-    const d = (k) => b[k] - a[k];
-    if (["lost", "late", "gaps", "resyncs"].some((k) => d(k) < 0)) continue;
-    const rise = { resyncs: d("resyncs"), lost: d("lost") + d("late"), gaps: d("gaps"), ms };
-    rise.dropping = meetsDropoutRule(rise);
-    out.set(b.id, rise);
-  }
-  return out;
+  const list = (x) => JSON.stringify(Array.isArray(x) ? x : []);
+  return new Map(JSON.parse(core.counterRises(list(before), list(after), ms)));
 }
 
-/**
- * The rises of a run of reads (oldest first, each `{at, entries}`) added up,
- * pair by pair, by receiver: a pair whose counts fell (a reset) adds nothing,
- * so a reset in the window loses only its own interval.
- */
+/** The rises of a run of reads (oldest first, each `{at, entries}`) added up, by receiver. */
 export function windowRises(reads) {
-  const out = new Map();
-  for (let i = 1; i < reads.length; i++) {
-    for (const [id, r] of counterRises(reads[i - 1].entries, reads[i].entries, reads[i].at - reads[i - 1].at)) {
-      const m = out.get(id) ?? { resyncs: 0, lost: 0, gaps: 0, ms: 0 };
-      out.set(id, { resyncs: m.resyncs + r.resyncs, lost: m.lost + r.lost, gaps: m.gaps + r.gaps, ms: m.ms + r.ms });
-    }
-  }
-  return out;
-}
-
-/** Whether counts that rose (`{resyncs, lost, gaps}`) meet DROPOUT_RULE. */
-function meetsDropoutRule(r) {
-  return r.resyncs >= DROPOUT_RULE.resyncs || r.gaps >= DROPOUT_RULE.gaps || r.lost >= DROPOUT_RULE.lostOrLate;
+  return new Map(JSON.parse(core.windowRises(JSON.stringify(reads))));
 }
 
 /**
- * Whether a subscription's rise says "with dropouts": its last read met DROPOUT_RULE, or the
- * last minute held a resync, so that one every few seconds holds the state, not a flicker
- * between it and "Playing". Gaps and lost or late packets are judged per read only: the rule's
- * ten is ten gaps in 2 s, and as many scattered over a minute are seldom heard.
+ * What a player says, from one of its subscriptions (or none): `{kind, words, reason}`, the
+ * core's (view::status). The time a stream was last heard is the page's, in local time.
  */
-function withDropouts(rise) {
-  if (!rise) return false;
-  if (rise.dropping) return true;
-  const m = rise.minute;
-  return Boolean(m && m.resyncs >= DROPOUT_RULE.resyncs);
+export function playerStatus(sub, reachable) {
+  const state = sub && sub.state ? { ...sub.state, lastHeard: 0 } : null;
+  const out = JSON.parse(
+    core.statusOf(JSON.stringify({ name: sub ? sub.name : "", none: !sub, reachable: Boolean(reachable), state, status: sub ? sub.status : null, rise: sub ? sub.rise : null })),
+  );
+  const s = sub && sub.state;
+  if (reachable && s && s.fine === 1 && s.lastHeard > 0) out.reason += `; last heard ${formatHeard(s.lastHeard)}`;
+  return out;
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-
-/** A span of time in words: "the last minute", or "the last 12 s" for a shorter one. */
-function lastSpan(ms) {
-  if (ms >= DROPOUT_WINDOW_MS - CLOCK_POLL_MS / 2) return "the last minute";
-  return `the last ${Math.max(1, Math.round(ms / 1000))} s`;
-}
-
-/** "Playing with dropouts", with its count and each counter in words, from a rise. */
-function dropoutStatus(name, rise) {
-  const m = rise.minute ?? rise;
-  const parts = [];
-  if (m.resyncs) parts.push(plural(m.resyncs, "resync", "resyncs"));
-  if (m.lost) parts.push(plural(m.lost, "packet lost", "packets lost"));
-  if (m.gaps) parts.push(plural(m.gaps, "gap played", "gaps played"));
-  const total = m.resyncs + m.lost + m.gaps;
-  return {
-    kind: "dropouts",
-    words: `Playing with dropouts · ${total} in ${lastSpan(m.ms)}`,
-    reason: `${name}: ${parts.join(", ")}`,
-  };
-}
-
-/**
- * What a player says, from one of its subscriptions (or none): `{kind,
- * words, reason}`. `kind` is "playing", "dropouts" (playing, but its
- * counts rose past DROPOUT_RULE in the last read or the last minute), "nosound" (connected, no
- * sound arriving), "silent" (nothing connected) or "unknown" (the page
- * cannot tell: never drawn as connected). Only the engine's word
- * "receiving" (fine state 3), or the standard state Running where the
- * device's states were not read, is "playing".
- */
-export function playerStatus(sub, reachable) {
-  if (!reachable) {
-    return { kind: "unknown", words: "State unknown", reason: "the page cannot reach this engine now" };
-  }
-  if (!sub) return { kind: "silent", words: "Silent", reason: "nothing connected" };
-  if (sub.state) {
-    const s = sub.state;
-    if (s.fine === 3) {
-      if (withDropouts(sub.rise)) return dropoutStatus(sub.name, sub.rise);
-      return { kind: "playing", words: "Playing", reason: sub.name };
-    }
-    if (s.fine === 0) return { kind: "silent", words: "Silent", reason: "its subscription is turned off" };
-    let reason = FINE_WORDS[s.fine] ?? `state ${s.fine}`;
-    if (s.fine === 1 && s.lastHeard > 0) reason += `; last heard ${formatHeard(s.lastHeard)}`;
-    return { kind: "nosound", words: "No sound arriving", reason };
-  }
-  if (sub.status) {
-    const st = sub.status.State;
-    if (st === 4) return { kind: "playing", words: "Playing", reason: sub.name };
-    if (st === 1) return { kind: "silent", words: "Silent", reason: "its subscription is turned off" };
-    if (st === 5) {
-      const why =
-        sub.status.ErrorCode === 1
-          ? FINE_WORDS[4]
-          : sub.status.ErrorCode === 2
-            ? FINE_WORDS[5]
-            : `error ${sub.status.ErrorCode}`;
-      return { kind: "nosound", words: "No sound arriving", reason: why };
-    }
-    return { kind: "nosound", words: "No sound arriving", reason: ENDPOINT_WORDS[st] ?? "its state is not known" };
-  }
-  return { kind: "unknown", words: "State unknown", reason: "its state has not been read yet" };
-}
 
 /** The key of a stream: its name and destination. */
 export function sourceKey(name, destination) {
@@ -1623,7 +1363,8 @@ export function clockSummary(p, ranking) {
 export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0 } = {}) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
-  engines.sort((a, b) => Number(Boolean(b.served)) - Number(Boolean(a.served)) || engineName(a).localeCompare(engineName(b)));
+  // D2, D3: the core's order of names, the served engine among the others.
+  engines.sort((a, b) => nameOrder(engineName(a), engineName(b)) || nameOrder(a.key, b.key));
   const streams = new Map();
   const stream = (name, destination) => {
     const key = sourceKey(name, destination);
@@ -1650,7 +1391,7 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
       if (!send.destination) continue;
       const s = stream(send.name, send.destination);
       s.sendOf = p;
-      s.sendWords = send.fine === null ? "" : (SEND_WORDS[send.fine] ?? `state ${send.fine}`);
+      s.sendWords = send.fine === null ? "" : core.sendText(send.fine);
       if (s.channels === null) s.channels = send.inputs.length;
     }
   }
@@ -1695,7 +1436,7 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
       }
       // Still two: the engine plays one of them and has not said which. The route is drawn on
       // the first, and said so.
-      matched.sort((a, b) => a.destination.localeCompare(b.destination));
+      matched.sort((a, b) => nameOrder(a.destination, b.destination));
       const s = matched[0];
       const status = sub.on ? playerStatus(sub, p.reachable) : { kind: p.reachable ? "off" : "unknown", words: "Off", reason: "turned off" };
       let reason = status.reason;
@@ -1756,14 +1497,16 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
   // An engine's own address: Dante software there (a Dante Virtual Soundcard) is not told to turn on AES67.
   const engineHosts = new Set(engines.map((p) => addressHost(p.url ?? p.key)));
   const hostDevice = (host) => {
-    const d = device(`\u0002host${SEP}${host}`, hostNames.get(host) || host || NONE, engines.length, host ? "host" : "none");
+    // D1: a blank name is the host's address, else "(no name)".
+    const named = hostNames.get(host);
+    const d = device(`\u0002host${SEP}${host}`, (!isBlank(named) && named) || host || displayName(""), engines.length, host ? "host" : "none");
     d.dante = danteHosts.has(host) && !engineHosts.has(host);
     return d;
   };
   for (const host of hostNames.keys()) hostDevice(host);
   const named = new Map();
   for (const s of streams.values()) if (!s.missing) named.set(s.name, (named.get(s.name) ?? 0) + 1);
-  const sorted = [...streams.values()].sort((a, b) => a.name.localeCompare(b.name) || a.destination.localeCompare(b.destination));
+  const sorted = [...streams.values()].sort((a, b) => nameOrder(a.name, b.name) || nameOrder(a.destination, b.destination));
   for (const s of sorted) {
     let d;
     if (s.missing) d = device("\u0002missing", "Not seen", engines.length + 2, "none");
@@ -1775,7 +1518,7 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
     if (s.channels !== null) facts.push(`${s.channels} ch`);
     if (s.encoding) facts.push(s.encoding);
     if (s.sampleRate) facts.push(`${s.sampleRate / 1000} kHz`);
-    const title = [s.name];
+    const title = [displayName(s.name)];
     if (s.missing) title.push("not seen on the network");
     if (s.destination) title.push(s.destination);
     if (s.hosts.length) title.push(`from ${s.hosts.join(", ")}`);
@@ -1784,12 +1527,12 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
     d.groups.push({
       key: s.key,
       kind: "stream",
-      name: s.name,
+      name: displayName(s.name),
       detail: facts.join(" "),
       title: title.join(" · "),
       missing: s.missing,
       shared,
-      sending: s.sendOf ? s.sendWords === SEND_WORDS[1] : null,
+      sending: s.sendOf ? s.sendWords === core.sendText(1) : null,
       channels: Array.from({ length: count }, (_, i) => ({
         key: streamRowKey(s.key, i + 1),
         n: i + 1,
@@ -1798,7 +1541,7 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
       })),
     });
   }
-  const sends = [...devices.values()].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+  const sends = [...devices.values()].sort((a, b) => a.order - b.order || nameOrder(a.name, b.name) || nameOrder(a.key, b.key));
   // A device with nothing to send says so in a word, in place of rows.
   // An engine whose ports are not read yet is not said to have none: a dash until they are.
   // A Dante device with no stream says how to make one.
@@ -1824,7 +1567,7 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
         : clockHealthRows(p.health, p.reachable, !(p.unsupported ?? []).includes("health"))),
     ],
   }));
-  clocks.sort((a, b) => a.name.localeCompare(b.name));
+  clocks.sort((a, b) => nameOrder(a.name, b.name) || nameOrder(a.key, b.key));
   // The clocks no engine is (a Dante unit, the grandmaster appliance), after the engines'.
   const danteFound = new Set(foundDevices(list, engines).filter((f) => f.dante && f.clock).map((f) => f.clock));
   const alarms = settledAlarms(leaderAlarms(engines, ranking, { known: knownLeaders, dante: danteFound }), now, alarmsSeen, settleMs);
@@ -1886,7 +1629,8 @@ export function leaderAlerts(alarms, seen = new Map()) {
 }
 
 function engineName(p) {
-  return (p.identity && p.identity.name) || p.foundName || p.key;
+  const name = p.identity && p.identity.name;
+  return (!isBlank(name) && name) || (!isBlank(p.foundName) && p.foundName) || p.key;
 }
 
 /** The host of an address `host:port` or `[v6]:port` (a found device's AES70 address), or of a URL. */
@@ -1962,39 +1706,17 @@ export function foundDevices(list, engines) {
  * `adaptation` (bytes) when they are given.
  */
 export function newSubscription(name, map, setId = 0, { label = "", adaptation = null } = {}) {
-  return {
-    IDInternal: 0,
-    IDExternal: [],
-    Direction: 1,
-    UserLabel: label,
-    NetworkAssignmentIDs: [],
-    StreamModeCapabilityIDs: [],
-    ClockONo: 0,
-    ChannelMapDynamic: true,
-    ChannelMap: map,
-    AlignmentLevel: 0,
-    CurrentStreamMode: { FrameFormat: 0, EncodingType: "", SamplingRate: 0, ChannelCount: 0, PacketTime: 0 },
-    SecurityType: 0,
-    StreamCastMode: 0,
-    AdaptationData: adaptation ?? streamAdaptation(name),
-    RedundantSetID: setId,
-  };
+  return JSON.parse(core.newSubscription(String(name ?? ""), JSON.stringify(map), setId, label, JSON.stringify(adaptation ? Array.from(adaptation) : null)));
 }
 
 /** The lowest redundant set ID (1 to 65535) none of an engine's endpoints has; 0 when all are taken. */
 export function freeSetId(peer) {
-  const taken = new Set((Array.isArray(peer.endpoints) ? peer.endpoints : []).map((e) => e.RedundantSetID));
-  for (let n = 1; n <= 0xffff; n++) if (!taken.has(n)) return n;
-  return 0;
+  return JSON.parse(core.freeSetId(asCore(peer)));
 }
 
 /** Why a stream name cannot be given to an engine, or "". */
 export function nameProblem(name) {
-  if (typeof name !== "string" || name.trim() === "") return "the stream has no name";
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f]/.test(name)) return "the stream's name holds a control character";
-  if (Array.from(name).length > 255) return "the stream's name is longer than 255 characters";
-  return "";
+  return core.nameProblem(typeof name === "string" ? name : "");
 }
 
 const NOT_READ = "this engine has not been read yet; try again in a moment";
@@ -2018,79 +1740,15 @@ const STALE = "this engine's state is being read again; try again in a moment";
  * path's ID removes that path alone; patch.rs remove_path).
  */
 export function routePlan(peer, { name, channel, output }, on) {
-  const problem = nameProblem(name);
-  if (problem) return { error: problem };
-  if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
-  if (peer.endpointsStale) return { error: STALE };
-  if (!Number.isInteger(channel) || channel < 1 || channel > 64) return { error: "no such channel" };
-  if (!portsOf(peer).outputs.some((o) => o.index === output)) return { error: "this engine has no such output" };
-  const subs = subscriptionsOf(peer);
-  const at = ([, p]) => isOutput(p) && p.Index === output;
-  // A route on an output a virtual card no longer has is kept by the engine, missing: it is
-  // left out of the map given (the engine refuses a port it does not have) and kept all the same.
-  const have = new Set(portsOf(peer).outputs.map((o) => o.index));
-  const missing = (map) => map.filter(([, p]) => isOutput(p) && !have.has(p.Index));
-  const without = (map) => map.filter((e) => !at(e) && !missing([e]).length);
-  const exact = (s) => s.map.some((e) => e[0] === channel && at(e));
-  const setMap = (s, rest) => {
-    const kept = missing(s.map);
-    return kept.length ? { method: "SetEndpointChannelMap", args: [s.id, rest], kept } : { method: "SetEndpointChannelMap", args: [s.id, rest] };
-  };
-  const shrink = (s, rest) => (rest.length || missing(s.map).length ? setMap(s, rest) : { method: "DeleteEndpoint", args: [s.id] });
-  if (!on) {
-    const s = subs.find((x) => x.name === name && exact(x));
-    if (!s) return { error: "that route is not there" };
-    return { ops: [shrink(s, s.map.filter((e) => !(e[0] === channel && at(e)) && !missing([e]).length))] };
-  }
-  const holder = subs.find((s) => s.map.some(at)) ?? null;
-  if (holder && holder.name === name && exact(holder) && holder.on) return { ops: [] };
-  const mine = subs.filter((s) => s.name === name);
-  const target = holder && holder.name === name ? holder : (mine.find((s) => s.on) ?? mine[0] ?? null);
-  const ops = [];
-  if (target) {
-    ops.push(setMap(target, [...without(target.map), toOutput(channel, output)]));
-    if (!target.on) ops.push({ method: "ApplyEndpointCommand", args: [target.id, "Start"] });
-  } else {
-    // In a redundant set of its own, so a second path can be added later without making it again.
-    ops.push({ method: "AddEndpoint", args: [newSubscription(name, [toOutput(channel, output)], freeSetId(peer)), "Running"] });
-  }
-  if (holder && holder !== target) ops.push(shrink(holder, without(holder.map)));
-  return { ops };
+  return JSON.parse(core.routePlan(asCore(peer), String(name ?? ""), u16(channel), u16(output), Boolean(on)));
 }
 
 /**
  * The calls that make send `sendId`'s channel `k` carry input `input`: `{ops}` or `{error}`.
  * `k` one past its last channel adds a channel (at most 8).
  */
-/**
- * Why a send's map cannot be given again as it stands: the channels of it, other than `k`,
- * that take an input a virtual card no longer has (the engine refuses such a map; a send's
- * channels run 1 to n, so one cannot be left out). "" when none does.
- */
-function missingInputs(peer, map, k = 0, upTo = Infinity) {
-  const have = new Set(portsOf(peer).inputs.map((x) => x.index));
-  const gone = map.filter(([ch, p]) => ch !== k && ch <= upTo && p && !have.has(p.Index)).map(([ch]) => ch);
-  if (!gone.length) return "";
-  // Picking that one channel again works only while it is the only one gone.
-  const alone = gone.length === 1 && !map.some(([ch, p]) => ch === k && p && !have.has(p.Index));
-  const which = gone.length === 1 ? `channel ${gone[0]} takes an input` : `channels ${gone.join(", ")} take inputs`;
-  return `${which} the card no longer has: give ${gone.length === 1 ? "it" : "them"} back first${alone ? ", or pick that channel again" : ""}`;
-}
-
 export function pickPlan(peer, sendId, k, input) {
-  if (!Array.isArray(peer.endpoints)) return { error: NOT_READ };
-  if (peer.endpointsStale) return { error: STALE };
-  const e = peer.endpoints.find((x) => x.Direction === 2 && x.IDInternal === sendId);
-  if (!e) return { error: "that send is gone" };
-  if (!portsOf(peer).inputs.some((x) => x.index === input)) return { error: "this engine has no such input" };
-  const map = (Array.isArray(e.ChannelMap) ? e.ChannelMap : []).slice().sort((a, b) => a[0] - b[0]);
-  if (!Number.isInteger(k) || k < 1 || k > map.length + 1) return { error: "no such channel" };
-  if (k > SEND_MAX_CHANNELS) return { error: `a send carries at most ${SEND_MAX_CHANNELS} channels` };
-  const gone = missingInputs(peer, map, k);
-  if (gone) return { error: gone };
-  const next = [...map.filter(([ch]) => ch !== k), fromInput(k, input)].sort((a, b) => a[0] - b[0]);
-  if (mapKey(next) === mapKey(map)) return { ops: [] };
-  return { ops: [{ method: "SetEndpointChannelMap", args: [sendId, next] }] };
+  return JSON.parse(core.pickPlan(asCore(peer), Number.isInteger(sendId) && sendId >= 0 ? sendId : 0, u16(k), u16(input)));
 }
 
 /**
@@ -2099,10 +1757,7 @@ export function pickPlan(peer, sendId, k, input) {
  * outputs yet. Shown, and removed only when the person asks (orphanPlan).
  */
 export function orphanIds(peer) {
-  return subscriptionsOf(peer)
-    .filter((s) => !s.map.length)
-    .map((s) => s.id)
-    .sort((a, b) => a - b);
+  return JSON.parse(core.orphanIds(asCore(peer)));
 }
 
 // ---------------------------------------------------------------------
@@ -2285,7 +1940,7 @@ export function formatUptime(seconds) {
  */
 export function labelProblem(text, { bytes = false, empty = false } = {}) {
   if (typeof text !== "string") return "a name must be text";
-  if (!empty && text.trim() === "") return "a name cannot be empty";
+  if (!empty && isBlank(text)) return "a name cannot be empty";
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(text)) return "a name cannot hold a control character";
   if (bytes && ENCODER.encode(text).length > 255) return "a name holds at most 255 bytes";
@@ -2412,7 +2067,7 @@ export function engineDetail(peers, key, ranking = null) {
     inputs: s.inputs.map((index) => ({ index, missing: !inName.has(index) })),
     destination: s.destination || NONE,
     on: s.fine === null ? true : s.fine !== 0,
-    words: s.fine === null ? NONE : capital(SEND_WORDS[s.fine] ?? `state ${s.fine}`),
+    words: s.fine === null ? NONE : capital(core.sendText(s.fine)),
     problem: s.fine !== null && s.fine !== 0 && s.fine !== 1 && s.fine !== 2,
   }));
   const labels = new Map((Array.isArray(p.endpoints) ? p.endpoints : []).map((e) => [e.IDInternal, e.UserLabel ?? ""]));
@@ -2434,7 +2089,7 @@ export function engineDetail(peers, key, ranking = null) {
     }
     return {
       id: s.id,
-      name: s.name || `subscription ${s.id}`,
+      name: displayName(s.name),
       label: labels.get(s.id) ?? "",
       outputs: map.join(", ") || NONE,
       path2: s.second ? { id: s.second.id, destination: s.second.destination || NONE, words: pathWords.join(", "), problem: pathWords.length > 0 } : null,
@@ -2544,7 +2199,7 @@ export function hostDetail(peers, host) {
     }
   }
   const out = [...streams.values()]
-    .sort((a, b) => a.name.localeCompare(b.name) || a.destination.localeCompare(b.destination))
+    .sort((a, b) => nameOrder(a.name, b.name) || nameOrder(a.destination, b.destination))
     .map(({ seen, ...s }) => ({ ...s, seenBy: seen.join(", ") }));
   const facts = [
     { label: "Address", value: host || NONE },
@@ -2628,7 +2283,7 @@ export function sendChannelsPlan(peer, id, n) {
   if (!inputs.length) return { error: "this engine has no inputs" };
   const map = (Array.isArray(e.ChannelMap) ? e.ChannelMap : []).slice().sort((a, b) => a[0] - b[0]);
   if (n === map.length) return { ops: [] };
-  const gone = missingInputs(peer, map, 0, n);
+  const gone = core.missingInputs(asCore(peer), JSON.stringify(map.filter(([ch]) => ch <= n)), 0);
   if (gone) return { error: gone };
   let next = map.slice(0, n);
   const at = (index) => Math.max(0, inputs.findIndex((x) => x.index === index));
@@ -2933,19 +2588,7 @@ export function normalUrl(url) {
 
 /** A refused call's error as a short sentence. */
 export function refusalText(error) {
-  const text = String(error ?? "").slice(0, 200);
-  const words = {
-    ParameterOutOfRange: "the engine refused it (out of range)",
-    ParameterError: "the engine refused it (a bad name or value)",
-    BufferOverflow: "the engine has no room for another subscription",
-    DeviceError: "the engine could not save its patch",
-    NotImplemented: "the engine does not do that",
-    Locked: "the engine's patch is pinned, or another controller has locked it",
-    Timeout: "the engine did not answer in time",
-  };
-  const m = /answered ([A-Za-z]+)/.exec(text);
-  if (m && Object.hasOwn(words, m[1])) return words[m[1]];
-  return text || "it failed";
+  return core.refusalText(String(error ?? ""));
 }
 
 // ---------------------------------------------------------------------
@@ -2993,6 +2636,21 @@ export function peerSnapshot(p) {
   for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
   return out;
 }
+
+/** A peer's snapshot as the JSON the core's exports take. */
+const asCore = (p) => JSON.stringify(peerSnapshot(p));
+
+/** A whole number for a u16 argument; anything else 0, which the core refuses. */
+const u16 = (n) => (Number.isInteger(n) && n >= 0 && n <= 0xffff ? n : 0);
+
+/** The core's order of names (view::name_order): -1, 0 or 1. */
+export const nameOrder = (a, b) => core.nameOrder(String(a ?? ""), String(b ?? ""));
+
+/** A name as drawn: "(no name)" for a blank one (view::display_name). */
+export const displayName = (name) => core.displayName(String(name ?? ""));
+
+/** Whether a name is blank, U+FEFF counted as white space (view::is_blank). */
+export const isBlank = (name) => core.isBlank(String(name ?? ""));
 
 // ---------------------------------------------------------------------
 // One engine: an anyway-control-web engine over a WebSocket.
@@ -3418,12 +3076,9 @@ export class Peer {
 
   /** A read of the counts, taken at `at`: what rose in the last read, and in the window. */
   takeCounters(entries, at = this.now()) {
-    const reads = this.counterReads;
-    reads.push({ at, entries });
-    // Keep the newest read at or before the window's start, and those after it.
-    let base = 0;
-    for (let i = 0; i < reads.length - 1; i++) if (reads[i].at <= at - DROPOUT_WINDOW_MS) base = i;
-    reads.splice(0, base);
+    // The newest read at or before the window's start, and those after it (view::status::take_read).
+    const reads = JSON.parse(core.takeRead(JSON.stringify(this.counterReads), JSON.stringify({ at, entries })));
+    this.counterReads = reads;
     if (reads.length < 2) {
       this.rises = new Map();
       return;
@@ -4574,7 +4229,7 @@ function start() {
     for (const dev of v.sends) {
       for (const g of dev.groups) {
         if (g.kind !== "stream") continue;
-        out.push([`${dev.name} · ${g.name}`, g.channels.map((ch) => [ch.key, `${g.name} ${ch.n}`])]);
+        out.push([`${dev.name} · ${g.name}`, g.channels.map((ch) => [ch.key, core.optionLabel(ch.row.name, ch.n)])]);
       }
     }
     return out;

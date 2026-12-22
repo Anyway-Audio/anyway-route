@@ -3,6 +3,7 @@
 
 // The routing page's Peer and Network, over a stand-in for anyway-control-web's Engine:
 // node --test page/tests/
+import "./core.mjs";
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 

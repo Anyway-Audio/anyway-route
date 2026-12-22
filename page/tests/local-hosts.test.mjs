@@ -3,6 +3,7 @@
 
 // Which hosts the routing page opens: node --test page/tests/
 // The cases are the ranges' own edges (private, unique local, link-local), no one's network.
+import "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 

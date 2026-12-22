@@ -784,6 +784,12 @@ fn missing_inputs(have: &BTreeSet<u16>, map: &[(u16, OcaPortID)], k: u16) -> Opt
     ))
 }
 
+/// [`missing_inputs`] against `d`'s inputs (the page's sendChannelsPlan check).
+pub fn missing_inputs_of(d: &Device, map: &[(u16, OcaPortID)], k: u16) -> Option<String> {
+    let have: BTreeSet<u16> = ports_of(d).1.iter().map(|p| p.index).collect();
+    missing_inputs(&have, map, k)
+}
+
 /// A map as text that does not depend on the entries' order (the page's `mapKey`).
 pub fn map_key(map: &[(u16, OcaPortID)]) -> Vec<(u16, u8, u16)> {
     let mut v: Vec<(u16, u8, u16)> = map

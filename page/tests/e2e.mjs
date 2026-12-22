@@ -28,7 +28,7 @@ import net from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-import { Peer, newSendPlan, normalUrl, outputColKey, portsOf, sendsOf, subscriptionsOf } from "../page.mjs";
+import { Peer, newSendPlan, normalUrl, outputColKey, portsOf, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
 // namespace, loopback only), so that nothing on this computer's networks, an engine running here
@@ -175,6 +175,7 @@ async function startEngine(label, extra = [], web = null, { sound = true } = {})
 
 const glue = await import(pathToFileURL(join(PAGE, "anyway_control_web.js")).href);
 await glue.default({ module_or_path: readFileSync(join(PAGE, "anyway_control_web_bg.wasm")) });
+useCore(glue);
 
 async function checker(engine) {
   const peer = new Peer({

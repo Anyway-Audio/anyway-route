@@ -601,6 +601,23 @@ export function displayName(name) {
 }
 
 /**
+ * The rule "with dropouts" is judged by: `{resyncs, gaps, lostOrLate, windowMs, pollMs}`.
+ * @returns {string}
+ */
+export function dropoutRule() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.dropoutRule();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * @param {string} peer
  * @returns {string}
  */
@@ -723,6 +740,38 @@ export function mapKey(map) {
         return getStringFromWasm0(ret[0], ret[1]);
     } finally {
         wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
+ * Why send map `map` cannot be given again (its channels other than `k` on an input gone), or "".
+ * @param {string} peer
+ * @param {string} map
+ * @param {number} k
+ * @returns {string}
+ */
+export function missingInputs(peer, map, k) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const val3 = +k;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(peer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(map, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.missingInputs(ptr0, len0, ptr1, len1, val3);
+        deferred4_0 = ret[0];
+        deferred4_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
 }
 

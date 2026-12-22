@@ -183,3 +183,22 @@ fn the_route_view_draws_the_matrix() {
         json!({"type": "open", "open": {"type": "device", "device": "ws://s/", "editable": false}})
     );
 }
+
+#[test]
+fn a_status_is_the_cores_from_what_the_page_holds() {
+    let st = |j: &str| parse(&route::status_of_json(j));
+    assert_eq!(st(r#"{"none":true,"reachable":true}"#)["words"], "Silent");
+    assert_eq!(
+        st(r#"{"none":true,"reachable":true}"#)["reason"],
+        "nothing connected"
+    );
+    assert_eq!(st(r#"{"none":true,"reachable":false}"#)["kind"], "unknown");
+    let playing = st(
+        r#"{"name":"S","reachable":true,"state":{"fine":3,"flags":0,"lastHeard":0},"rise":{"resyncs":1,"lost":0,"gaps":0,"ms":2000,"dropping":true}}"#,
+    );
+    assert_eq!(playing["kind"], "dropouts");
+    assert_eq!(
+        st(r#"{"name":"S","reachable":true,"status":{"State":4,"ErrorCode":0}}"#)["kind"],
+        "playing"
+    );
+}

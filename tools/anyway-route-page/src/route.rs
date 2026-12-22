@@ -164,6 +164,23 @@ pub(crate) fn pick_plan_json(peer: &str, send: u32, k: u16, input: u16) -> Strin
     with_peer(peer, |d| plan_value(&view::pick_plan(d, send, k, input)))
 }
 
+pub(crate) fn missing_inputs_json(peer: &str, map: &str, k: u16) -> String {
+    let map = match peer::map(map) {
+        Ok(m) => m,
+        Err(e) => return error(e),
+    };
+    match peer::device(peer) {
+        Ok(d) => view::missing_inputs_of(&d, &map, k).unwrap_or_default(),
+        Err(e) => error(e),
+    }
+}
+
+/// Why send map `map` cannot be given again (its channels other than `k` on an input gone), or "".
+#[wasm_bindgen(js_name = missingInputs)]
+pub fn missing_inputs(peer: &str, map: &str, k: u16) -> String {
+    missing_inputs_json(peer, map, k)
+}
+
 #[wasm_bindgen(js_name = portsOf)]
 pub fn ports_of(peer: &str) -> String {
     ports_of_json(peer)
@@ -405,6 +422,8 @@ pub(crate) fn sub_status_json(peer: &str, sub: u32) -> String {
 #[serde(default)]
 struct StatusIn {
     name: String,
+    /// No subscription: nothing connected.
+    none: bool,
     reachable: bool,
     state: Option<StateIn>,
     status: Option<EndpointStatusIn>,
@@ -463,6 +482,13 @@ pub(crate) fn status_of_json(json: &str) -> String {
         Ok(s) => s,
         Err(e) => return error(e),
     };
+    if s.none {
+        let d = Device {
+            reachable: s.reachable,
+            ..Device::default()
+        };
+        return json!(status::player_status(&d, None)).to_string();
+    }
     let state = s.state.map(|x| anyway_control_face::wire::StateEntry {
         fine: x.fine,
         flags: x.flags,
@@ -520,6 +546,19 @@ pub fn sub_status(peer: &str, sub: u32) -> String {
 #[wasm_bindgen(js_name = statusOf)]
 pub fn status_of(json: &str) -> String {
     status_of_json(json)
+}
+
+/// The rule "with dropouts" is judged by: `{resyncs, gaps, lostOrLate, windowMs, pollMs}`.
+#[wasm_bindgen(js_name = dropoutRule)]
+pub fn dropout_rule() -> String {
+    json!({
+        "resyncs": status::DROPOUT_RESYNCS,
+        "gaps": status::DROPOUT_GAPS,
+        "lostOrLate": status::DROPOUT_LOST_OR_LATE,
+        "windowMs": status::DROPOUT_WINDOW_MS,
+        "pollMs": status::CLOCK_POLL_MS,
+    })
+    .to_string()
 }
 
 #[wasm_bindgen(js_name = sendText)]

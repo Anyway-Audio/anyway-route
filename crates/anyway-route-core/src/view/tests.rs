@@ -974,3 +974,16 @@ fn adaptation_says_its_kind_and_identity() {
 fn a_name_of_only_a_byte_order_mark_has_no_name() {
     assert_eq!(name_problem("\u{feff}"), Some("the stream has no name"));
 }
+
+/// sendChannelsPlan's check: a send's channels (up to the count asked) on an input the engine
+/// no longer has.
+#[test]
+fn a_send_on_an_input_gone_is_named_by_its_channel() {
+    let d = with_ports(engine("a", "A"), ports());
+    let map = vec![from_input(1, 1), from_input(2, 9)];
+    assert_eq!(
+        missing_inputs_of(&d, &map, 0).as_deref(),
+        Some("channel 2 takes an input the card no longer has: give it back first, or pick that channel again")
+    );
+    assert_eq!(missing_inputs_of(&d, &map[..1], 0), None);
+}

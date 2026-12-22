@@ -8,6 +8,7 @@
 // On the bench three AVIOs announced `_netaudio-arc._udp`; one sent an AES67 stream. The page
 // listed that one by its address and the other two not at all. These fixtures are the bench's,
 // with documentation addresses and made-up names and identities.
+import "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";

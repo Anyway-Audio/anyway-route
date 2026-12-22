@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Chase Fiore
 
 // The routing page's pure part: node --test page/tests/
+import { glue } from "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -45,7 +46,6 @@ import {
   sourceText,
   counterRises,
   windowRises,
-  DROPOUT_RULE,
   formatNs,
   nameProblem,
   parseAdaptation,
@@ -133,6 +133,10 @@ const writeSeen = (w, s) =>
     .bool(s.own);
 
 // --- reading
+
+
+// The core's dropout rule (view::status), as the page judges by it.
+const DROPOUT_RULE = JSON.parse(glue.dropoutRule());
 
 test("a string counts characters, not bytes", () => {
   const w = new Writer().string("Küche \u{1F50A}").u8(7);
@@ -532,11 +536,12 @@ test("the Send rows: each engine's streams under it (its inputs are no rows), th
   const v = buildView([c, b, amp, a]);
   assert.deepEqual(
     v.sends.map((d) => [d.name, d.groups.map((g) => `${g.name}:${g.channels.map((x) => x.label).join(",")}`)]),
+    // D3: the served engine (Studio Mac) in the order of names, not first.
     [
-      ["Studio Mac", ["Studio Mac:1,2"]],
       ["Desk PC", ["Desk PC:1,2"]],
       // An engine that sends nothing, and a device that is no engine, sending nothing: listed all the same.
       ["Kitchen", []],
+      ["Studio Mac", ["Studio Mac:1,2"]],
       ["192.0.2.20", ["Mono mic:1"]],
       ["Amp", []],
       ["Not seen", ["Gone away:1"]],
@@ -544,9 +549,9 @@ test("the Send rows: each engine's streams under it (its inputs are no rows), th
   );
   assert.deepEqual(
     v.sends.map((d) => d.note),
-    ["", "", "no sends", "", "no streams", ""],
+    ["", "no sends", "", "", "no streams", ""], // D3
   );
-  const studio = v.sends[0].groups[0];
+  const studio = v.sends[2].groups[0]; // D3
   assert.equal(studio.detail, "2 ch L24 48 kHz");
   assert.match(studio.title, /sending/);
   assert.equal(v.sends[5].groups[0].missing, true);
@@ -562,10 +567,11 @@ test("the Receive columns: each engine's outputs only (a send's channels are pic
   const v = buildView([c, b, amp, a]);
   assert.deepEqual(
     v.receives.map((d) => [d.name, d.blocks.map((blk) => `${blk.name}:${blk.channels.map((x) => x.label).join(",")}`)]),
+    // D3
     [
-      ["Studio Mac", ["Out:Speakers L,Speakers R"]],
       ["Desk PC", ["Out:Speakers L,Speakers R"]],
       ["Kitchen", ["Out:HDMI"]],
+      ["Studio Mac", ["Out:Speakers L,Speakers R"]],
     ],
   );
   // No "+" column anywhere: nothing on the matrix adds a channel.
@@ -1721,4 +1727,21 @@ test("a leader alarm is listed once it has stood its settling time, with a stead
   observeAlerts(book, [], new Set(["clocks"]), 30_000);
   assert.equal(book.resolved[0].id, a.id);
   assert.deepEqual(leaderAlerts([]), []);
+});
+
+test("a blank name reads (no name) everywhere, never a dash or a number", () => {
+  const a = engine("ws://192.0.2.11:8080/", " ﻿", { endpoints: [sub(4, "")], states: [{ id: 4, fine: 3, name: "" }] });
+  const v = buildView([a]);
+  assert.equal(v.receives[0].name, "ws://192.0.2.11:8080/"); // the key: name and found name are blank
+  assert.ok(v.sends.flatMap((d) => d.groups).every((g) => g.name !== ""));
+  assert.equal(subscriptionsOf(a)[0].name, "");
+  assert.equal(nameProblem("﻿"), "the stream has no name"); // D4
+});
+
+test("engines are in the core's order, the served one among them", () => {
+  const v = buildView([engine("ws://b/", "b", { served: true }), engine("ws://a/", "B"), engine("ws://c/", "a")]);
+  assert.deepEqual(
+    v.receives.map((r) => r.name),
+    ["a", "B", "b"],
+  ); // D2, D3
 });
