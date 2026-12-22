@@ -3257,6 +3257,7 @@ export class Peer {
       reachable: this.reachable,
       link: this.link,
       identity: this.identity,
+      role: this.role,
       isAnyway: this.isAnyway,
       hasEngine: this.isAnyway ? this.engineObject !== null : null,
       deviceInfo: this.deviceInfo,
@@ -3283,6 +3284,7 @@ export class Peer {
       devicesFound: this.devicesFound,
       unsupported: [...this.unsupported],
       rises: this.rises,
+      counterReads: this.counterReads,
       pending: this.pending,
       error: this.error,
     };
@@ -5090,7 +5092,10 @@ function start() {
 
   function draw() {
     if (!network) return;
+    // The last draw's core view is freed: nothing holds it past its draw.
+    const last = view;
     view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000 });
+    if (last && last.core) last.core.free();
     drawDevice(view);
     const small = narrow.matches;
     const columns = columnsOf(view);

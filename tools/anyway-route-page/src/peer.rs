@@ -19,44 +19,47 @@ use anyway_control_face::wire::{
 };
 use anyway_route_core::view::status::{CounterEntry, CounterRead};
 use anyway_route_core::view::{new_subscription, Device};
-use serde::de::{self, Deserializer};
+use serde::de::{DeserializeOwned, Deserializer};
 use serde::Deserialize;
+use serde_json::Value;
 
-/// A whole number from a JSON number or its text (a u64 past 2^53 comes as text).
-fn num<'de, D: Deserializer<'de>, T: TryFrom<u64>>(d: D) -> Result<T, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum N {
-        U(u64),
-        F(f64),
-        S(String),
-        Null(()),
-    }
-    let v = match N::deserialize(d)? {
-        N::U(v) => v,
-        N::F(f) if f.is_finite() && f >= 0.0 => f as u64,
-        N::F(_) => 0,
-        N::S(s) => s.parse().map_err(de::Error::custom)?,
-        N::Null(()) => 0,
+// Each member is read leniently: a value of the wrong shape is its default (a number 0, a
+// text "", a list without the entries it cannot read, an object left out), never an error for
+// the whole peer, as the page's own functions read them.
+
+/// A whole number from a JSON number or its text (a u64 past 2^53 comes as text); else 0.
+fn num<'de, D: Deserializer<'de>, T: TryFrom<u64> + Default>(d: D) -> Result<T, D::Error> {
+    let n = match Value::deserialize(d)? {
+        Value::Number(n) => n.as_u64().or_else(|| {
+            n.as_f64()
+                .filter(|f| f.is_finite() && *f >= 0.0)
+                .map(|f| f as u64)
+        }),
+        Value::String(s) => s.parse().ok(),
+        _ => None,
     };
-    T::try_from(v).map_err(|_| de::Error::custom("a number out of range"))
+    Ok(n.and_then(|n| T::try_from(n).ok()).unwrap_or_default())
 }
 
 fn real<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
-    Ok(Option::<f64>::deserialize(d)?.unwrap_or(0.0) as f32)
+    Ok(Value::deserialize(d)?.as_f64().unwrap_or(0.0) as f32)
 }
 
 fn text<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+    Ok(match Value::deserialize(d)? {
+        Value::String(s) => s,
+        _ => String::new(),
+    })
 }
 
 fn flag<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    Ok(Option::<bool>::deserialize(d)?.unwrap_or(false))
+    Ok(Value::deserialize(d)?.as_bool().unwrap_or(false))
 }
 
 /// A device ID as 32 hex digits (`readAid`); anything else is zero.
 fn aid<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 16], D::Error> {
-    let s = Option::<String>::deserialize(d)?.unwrap_or_default();
+    let v = Value::deserialize(d)?;
+    let s = v.as_str().unwrap_or_default();
     let mut out = [0u8; 16];
     if s.len() == 32 && s.is_ascii() {
         for (i, b) in out.iter_mut().enumerate() {
@@ -66,8 +69,37 @@ fn aid<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 16], D::Error> {
     Ok(out)
 }
 
-fn list<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Vec<T>, D::Error> {
-    Ok(Option::<Vec<T>>::deserialize(d)?.unwrap_or_default())
+/// The entries of a list that can be read.
+fn entries<T: DeserializeOwned>(v: Value) -> Option<Vec<T>> {
+    match v {
+        Value::Array(a) => Some(
+            a.into_iter()
+                .filter_map(|x| T::deserialize(x).ok())
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+fn list<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+    Ok(entries(Value::deserialize(d)?).unwrap_or_default())
+}
+
+/// A list read (`None`: not read yet, or not a list).
+fn opt_list<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> Result<Option<Vec<T>>, D::Error> {
+    Ok(entries(Value::deserialize(d)?))
+}
+
+/// A value read (`None`: not read yet, or not of its shape).
+fn opt<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    Ok(T::deserialize(Value::deserialize(d)?).ok())
+}
+
+/// A value, its default when not of its shape.
+fn any<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    Ok(T::deserialize(Value::deserialize(d)?).unwrap_or_default())
 }
 
 #[derive(Deserialize, Default)]
@@ -93,8 +125,8 @@ impl PortId {
 struct Port {
     #[serde(rename = "Owner", deserialize_with = "num")]
     owner: u32,
-    #[serde(rename = "ID")]
-    id: PortId,
+    #[serde(rename = "ID", deserialize_with = "opt")]
+    id: Option<PortId>,
     #[serde(rename = "Role", deserialize_with = "text")]
     role: String,
 }
@@ -281,6 +313,7 @@ struct Clock {
     role: u8,
     #[serde(deserialize_with = "flag")]
     locked: bool,
+    #[serde(deserialize_with = "any")]
     settings: ClockSettings,
 }
 
@@ -337,18 +370,23 @@ struct Snapshot {
     id: String,
     #[serde(deserialize_with = "flag")]
     reachable: bool,
+    #[serde(deserialize_with = "opt")]
     engine: Option<bool>,
     #[serde(deserialize_with = "text")]
     name: String,
     #[serde(deserialize_with = "text")]
     found_name: String,
+    #[serde(deserialize_with = "opt")]
     role: Option<String>,
+    #[serde(deserialize_with = "opt_list")]
     ports: Option<Vec<Port>>,
+    #[serde(deserialize_with = "opt_list")]
     endpoints: Option<Vec<Endpoint>>,
     #[serde(deserialize_with = "flag")]
     endpoints_stale: bool,
     #[serde(deserialize_with = "list")]
     statuses: Vec<(u32, EndpointStatus)>,
+    #[serde(deserialize_with = "opt")]
     device_info: Option<Info>,
     #[serde(deserialize_with = "list")]
     states: Vec<State>,
@@ -360,7 +398,9 @@ struct Snapshot {
     devices_found: Vec<Found>,
     #[serde(deserialize_with = "list")]
     alerts: Vec<Alert>,
+    #[serde(deserialize_with = "opt")]
     health: Option<Health>,
+    #[serde(deserialize_with = "opt")]
     clock: Option<Clock>,
     #[serde(deserialize_with = "list")]
     device_states: Vec<DeviceState>,
@@ -388,7 +428,7 @@ impl Snapshot {
                     .filter_map(|p| {
                         Some(OcaPort {
                             owner: p.owner,
-                            id: p.id.model()?,
+                            id: p.id.as_ref()?.model()?,
                             role: p.role,
                         })
                     })
@@ -528,9 +568,11 @@ pub fn device(json: &str) -> Result<Device, String> {
 
 /// A list of snapshots as the core's devices.
 pub fn devices(json: &str) -> Result<Vec<Device>, String> {
-    serde_json::from_str::<Vec<Snapshot>>(json)
-        .map(|v| v.into_iter().map(Snapshot::model).collect())
-        .map_err(|e| e.to_string())
+    let v: Vec<Value> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    Ok(v.into_iter()
+        .filter_map(|x| Snapshot::deserialize(x).ok())
+        .map(Snapshot::model)
+        .collect())
 }
 
 /// A channel map as the page writes it (`[[ch, {Direction, Index}]]`).

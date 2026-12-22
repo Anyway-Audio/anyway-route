@@ -237,6 +237,8 @@ test("counters are read while a subscription receives, and the last read and the
   assert.equal(r.dropping, true);
   assert.equal(r.resyncs, 4);
   assert.equal(r.minute.resyncs, 4);
+  // The reads go to the core with the peer's snapshot: it judges the routes from them.
+  assert.equal(peerSnapshot(peer.snapshot()).counterReads.length, 2);
   // Steady for a while: the last read is clean, the minute still holds the 4.
   for (t = 4000; t <= 50000; t += 2000) await answer({ lost: t / 2000, resyncs: 4 });
   r = peer.snapshot().rises.get(2);
@@ -902,5 +904,5 @@ test("a device's role is read from its device manager, and a device without one 
   // A change of it (the device manager's property 3.6) is taken as it comes.
   assert.equal(withRole.managerChanged({ id: "3.6", value: "Stage" }), true);
   assert.equal(withRole.role, "Stage");
-  assert.equal(peerSnapshot(withRole).role, "Stage");
+  assert.equal(peerSnapshot(withRole.snapshot()).role, "Stage");
 });

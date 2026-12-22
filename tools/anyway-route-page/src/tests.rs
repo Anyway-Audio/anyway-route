@@ -202,3 +202,29 @@ fn a_status_is_the_cores_from_what_the_page_holds() {
         "playing"
     );
 }
+
+#[test]
+fn a_value_of_the_wrong_shape_is_left_out_never_the_whole_peer() {
+    let d = peer::device(
+        r#"{"id":"a","engine":true,"reachable":true,"name":7,
+        "ports":[{"Owner":1,"ID":null,"Role":"x"},{"Owner":4096,"ID":{"Direction":2,"Index":1},"Role":null}],
+        "states":[null,{"id":2,"fine":3,"name":"S","lastHeard":"soon"}],
+        "deviceInfo":"no","health":{"links":["x",{"id":2,"grade":1}]}}"#,
+    )
+    .unwrap();
+    assert_eq!(d.name, "");
+    assert_eq!(d.ports.as_ref().unwrap().len(), 1);
+    assert_eq!(d.ports.as_ref().unwrap()[0].role, "");
+    assert_eq!(
+        (
+            d.states.len(),
+            d.states[0].fine,
+            d.states[0].last_heard_unix_ms
+        ),
+        (1, 3, 0)
+    );
+    assert!(d.info.is_none());
+    assert_eq!(d.health.as_ref().unwrap().links.len(), 1);
+    // One snapshot of a list that is no object is left out; the others are read.
+    assert_eq!(peer::devices(r#"[1,{"id":"b"}]"#).unwrap().len(), 1);
+}
