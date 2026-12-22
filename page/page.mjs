@@ -3678,15 +3678,18 @@ export function routable(row, col) {
 /**
  * The crosspoint under a finger: the `button.x` of `table` whose centre is nearest to the point
  * (client coordinates), among the cell rows and columns the point falls between; `null` outside
- * the body of the grid (over the sticky headers, the row names, or past its edge), and where no
+ * the body of the grid (over the sticky headers, the row names, or past its edge, as drawn after
+ * a scroll), and where no
  * crosspoint is within a finger's 44 px. Geometry only: what the cell means is the core's.
  */
 export function nearestCell(table, x, y) {
   const inside = (r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
   const body = table.querySelector("tbody");
   if (!body || !inside(body.getBoundingClientRect())) return null;
-  const head = table.querySelector("thead");
-  if (head && inside(head.getBoundingClientRect())) return null;
+  // The headers and the names are sticky: where they are drawn, not where their rows are, bounds
+  // the grid once it has scrolled (the last header row's first cell, the first name cell).
+  const head = table.querySelector("thead tr:last-child th");
+  if (head && y < head.getBoundingClientRect().bottom) return null;
   const names = table.querySelector("tbody th.rh");
   if (names && x < names.getBoundingClientRect().right) return null;
   let best = null;
@@ -4681,10 +4684,19 @@ function start() {
     return callout;
   }
 
+  /** The pressed cell as the grid has it now (it is drawn anew when its shape changes). */
+  const pressedCell = () => {
+    const b = press.b;
+    return b.isConnected ? b : ui.matrix.querySelector(`button.x[data-row="${CSS.escape(b.dataset.row)}"][data-col="${CSS.escape(b.dataset.col)}"]`);
+  };
   ui.matrix.addEventListener("pointerdown", (ev) => {
+    // A click after this press is its own, not the last press's.
+    swallow = 0;
     if (ev.pointerType !== "touch" || !phoneQ.matches) return;
     // A second finger cancels.
     if (press) return clearPress();
+    // A header, a name or a fold is a control of its own, whatever cell lies under it.
+    if (ev.target.closest("th")) return;
     const b = nearestCell(ui.matrix, ev.clientX, ev.clientY);
     if (!b || !ev.isPrimary) return;
     press = { id: ev.pointerId, b, fired: false, callout: null, timer: 0 };
@@ -4696,7 +4708,9 @@ function start() {
   });
   ui.matrix.addEventListener("pointermove", (ev) => {
     if (!press || ev.pointerId !== press.id) return;
-    const r = press.b.getBoundingClientRect();
+    const cell = pressedCell();
+    if (!cell) return clearPress();
+    const r = cell.getBoundingClientRect();
     const halfW = Math.max(r.width, FINGER) / 2;
     const halfH = Math.max(r.height, FINGER) / 2;
     if (Math.abs(ev.clientX - (r.left + r.width / 2)) > halfW || Math.abs(ev.clientY - (r.top + r.height / 2)) > halfH) {
@@ -4706,11 +4720,10 @@ function start() {
   });
   ui.matrix.addEventListener("pointerup", (ev) => {
     if (!press || ev.pointerId !== press.id) return;
-    const { b } = press;
+    const again = pressedCell();
     clearPress();
     // The click that follows is this press's, acted on here.
     swallow = Date.now() + 500;
-    const again = b.isConnected ? b : ui.matrix.querySelector(`button.x[data-row="${CSS.escape(b.dataset.row)}"][data-col="${CSS.escape(b.dataset.col)}"]`);
     if (again) clickCell(again);
   });
   ui.matrix.addEventListener("pointercancel", () => clearPress());

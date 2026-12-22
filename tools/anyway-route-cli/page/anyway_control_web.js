@@ -1150,27 +1150,6 @@ export function normalUrl(url) {
 }
 
 /**
- * @param {string} name
- * @param {number} channel
- * @returns {string}
- */
-export function optionLabel(name, channel) {
-    let deferred3_0;
-    let deferred3_1;
-    try {
-        const val2 = +channel;
-        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.optionLabel(ptr0, len0, val2);
-        deferred3_0 = ret[0];
-        deferred3_1 = ret[1];
-        return getStringFromWasm0(ret[0], ret[1]);
-    } finally {
-        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
-    }
-}
-
-/**
  * @param {string} peer
  * @returns {string}
  */

@@ -40,14 +40,16 @@ test("readFocus keeps a device still seen, else all devices", () => {
 
 // A fake grid: the rectangles are all nearestCell reads. Names column 0-100, header 0-50 tall,
 // then crosspoints 40 px square at x 100.. and y 50.., two of the three rows having one in column 2.
+// `scrolled` moves the body's rows up, the sticky header and names staying where they are drawn.
 const rect = (left, top, w, h) => ({ left, top, right: left + w, bottom: top + h, width: w, height: h });
-function fakeTable() {
-  const cell = (name, l, t) => ({ name, getBoundingClientRect: () => rect(l, t, 40, 40) });
+function fakeTable(scrolled = 0) {
+  const cell = (name, l, t) => ({ name, getBoundingClientRect: () => rect(l, t - scrolled, 40, 40) });
   const buttons = [cell("a1", 100, 50), cell("a2", 140, 50), cell("b1", 100, 90), cell("c2", 140, 130)];
   const parts = {
-    tbody: { getBoundingClientRect: () => rect(0, 50, 180, 120) },
-    thead: { getBoundingClientRect: () => rect(0, 0, 180, 50) },
-    "tbody th.rh": { getBoundingClientRect: () => rect(0, 50, 100, 40) },
+    tbody: { getBoundingClientRect: () => rect(0, 50 - scrolled, 180, 120) },
+    // the thead's own box has scrolled away; its sticky cell has not
+    "thead tr:last-child th": { getBoundingClientRect: () => rect(0, 0, 100, 50) },
+    "tbody th.rh": { getBoundingClientRect: () => rect(0, 50 - scrolled, 100, 40) },
   };
   return {
     querySelector: (q) => parts[q] ?? null,
@@ -70,4 +72,12 @@ test("nearestCell is null over the headers, the names, past the grid and where n
   assert.equal(nearestCell(t, 300, 70), null, "past the right edge");
   assert.equal(nearestCell(t, 120, 400), null, "below the grid");
   assert.equal(nearestCell(t, 110, 150), null, "no crosspoint in that cell: b2 is not routable");
+});
+
+test("nearestCell after a scroll: the sticky header still covers the cells under it", () => {
+  const t = fakeTable(30);
+  // a1 now spans y 20-60, half under the header (0-50): a point in the header is the header's.
+  assert.equal(nearestCell(t, 120, 40), null, "under the sticky header");
+  assert.equal(nearestCell(t, 120, 55).name, "a1", "below it, the cell that shows");
+  assert.equal(nearestCell(t, 50, 70), null, "the sticky names");
 });

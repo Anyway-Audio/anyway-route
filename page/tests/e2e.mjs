@@ -1140,7 +1140,18 @@ async function main() {
     await browser.touchDown(at);
     await sleep(600);
     const said = await until("the callout", () => browser.evaluate(`(() => { const c = document.querySelector('.callout[role=tooltip]'); return c ? { from: c.querySelector('.from')?.textContent ?? '', lines: c.querySelectorAll('p').length, tapped: document.querySelectorAll('td.tapped').length } : null; })()`));
-    ok(said.from !== "" && said.lines === 3 && said.tapped === 1, `a long press says the crossing before acting (${JSON.stringify(said)})`);
+    // The core's words for this cell: its crossing, whose label is the cell's aria-label.
+    const words = await browser.evaluate(`(() => { ${HELPERS}; const c = document.querySelector('.callout'); const b = __cell("Kitchen line 1", ${JSON.stringify(kitchenC2)}); return { to: c.querySelectorAll('p')[1].textContent, then: c.querySelector('.then').textContent, label: b.getAttribute('aria-label') }; })()`);
+    ok(
+      said.lines === 3 &&
+        said.tapped === 1 &&
+        said.from === "Engine B · Kitchen line · 1 In 1" &&
+        words.to.startsWith("→ Engine C ") &&
+        words.label.includes(words.to.slice(2)) &&
+        words.label.startsWith("Kitchen line 1 → ") &&
+        words.then === "let go to connect",
+      `a long press says the crossing before acting (${JSON.stringify({ said, words })})`,
+    );
     await sleep(500);
     ok(!routesOf(cc).includes("Kitchen line: 1>2"), "a long press routes nothing while the finger is down");
     await browser.touchUp();
@@ -1159,6 +1170,32 @@ async function main() {
     await browser.touchUp();
     await sleep(500);
     ok(!routesOf(cc).includes("Kitchen line: 1>2") && (await browser.evaluate(`!document.querySelector('.callout')`)), "a press moved past its cell is cancelled, nothing done");
+    // The grid scrolled, a press on a sticky channel header or name is that control's, never a hidden cell's.
+    await browser.evaluate(`(() => { const w = document.querySelector('.phone-grid'); w.scrollLeft = 60; w.scrollTop = 60; })()`);
+    await sleep(200);
+    const stuck = await browser.evaluate(`(() => {
+      const hs = [...document.querySelectorAll('#matrix thead tr.h-channel th.ch')].map((t) => t.getBoundingClientRect()).filter((r) => r.left > 150 && r.right < innerWidth);
+      const nm = document.querySelector('#matrix tbody th.rh');
+      const r = hs[0];
+      const n = nm.getBoundingClientRect();
+      return { head: r ? { x: r.left + r.width / 2, y: r.top + 4 } : null, name: { x: n.left + 4, y: Math.max(n.top, 0) + 4 } };
+    })()`);
+    const before = JSON.stringify([routesOf(ca), routesOf(cb), routesOf(cc)]);
+    if (stuck.head) {
+      await browser.touchDown(stuck.head);
+      await sleep(600);
+      const shown = await browser.evaluate(`Boolean(document.querySelector('.callout'))`);
+      await browser.touchUp();
+      await sleep(400);
+      ok(!shown && JSON.stringify([routesOf(ca), routesOf(cb), routesOf(cc)]) === before, "a press on a sticky header in a scrolled phone grid shows no callout and routes nothing");
+    }
+    await browser.touchDown(stuck.name);
+    await sleep(600);
+    const shownName = await browser.evaluate(`Boolean(document.querySelector('.callout'))`);
+    await browser.touchUp();
+    await sleep(400);
+    ok(!shownName && JSON.stringify([routesOf(ca), routesOf(cb), routesOf(cc)]) === before, "a press on a sticky name in a scrolled phone grid shows no callout and routes nothing");
+    await browser.evaluate(`(() => { const t = [...document.querySelectorAll('[role=dialog] button')].find((x) => x.textContent === 'Close'); if (t) t.click(); const w = document.querySelector('.phone-grid'); w.scrollLeft = 0; w.scrollTop = 0; })()`);
   } else {
     console.log("skip: the long press needs Chrome's Input.dispatchTouchEvent (Firefox: WebDriver BiDi touch actions are the follow-up)");
   }
@@ -1299,18 +1336,26 @@ async function bareEngines(browser) {
   await browser.evaluate(`location.hash = ''`);
   await until("the matrix again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
 
-  // The phone: the matrix draws every engine, its name a link.
+  // The phone: the matrix draws every engine, its name a link a finger can hit, and the sender's stream.
   await viewport(browser, true);
   const phone = await until("the phone's matrix with the bare engines", () =>
     browser.evaluate(`(() => {
-      const names = [...document.querySelectorAll('.phone-grid #matrix a.dev')].map((a) => [a.textContent, a.getAttribute('href') ?? '']);
-      return ['Engine D', 'Engine E', 'Engine F'].every((n) => names.some(([t]) => t === n)) ? names : null;
+      const links = (q) => [...document.querySelectorAll(q)].map((a) => [a.textContent, a.getAttribute('href') ?? '', Math.round(a.getBoundingClientRect().height)]);
+      const cols = links('.phone-grid #matrix th.device a.dev');
+      const rows = [...document.querySelectorAll('.phone-grid #matrix tr.device th.rh')].map((th) => [th.querySelector('.fold-name')?.textContent ?? '', th.querySelector('a.dev')?.getAttribute('href') ?? '', th.querySelector(':scope > .detail')?.textContent ?? '']);
+      const groups = [...document.querySelectorAll('.phone-grid #matrix tr.group .fold-name')].map((e) => e.textContent);
+      const bareRead = ['Engine D', 'Engine E'].every((n) => rows.some(([name, , detail]) => name === n && detail !== '—'));
+      return cols.length === 3 && groups.includes('Garage feed') && bareRead ? { cols, rows, groups } : null;
     })()`),
   );
-  ok(phone.every(([, h]) => h.startsWith("#device=")), `phone: every engine's name in the matrix is a link to its device view (${phone.map(([n]) => n).join(", ")})`);
+  ok(same(phone.cols.map(([n]) => n).sort(), ["Engine D", "Engine E", "Engine F"]) && phone.cols.every(([, h]) => h.startsWith("#device=engine")), `phone: every engine's name in the matrix is a link to its device view (${JSON.stringify(phone.cols)})`);
+  ok(phone.cols.every(([, , h]) => h >= 44), `phone: each engine's name link is at least 44 px tall (${phone.cols.map((r) => r[2]).join(", ")})`);
+  const bare = phone.rows.filter(([n]) => n === "Engine D" || n === "Engine E");
+  ok(bare.length === 2 && bare.every(([, h, d]) => h.startsWith("#device=engine") && d === "no sends"), `phone: the engines with no sound device are Send devices, linked, saying "no sends" (${JSON.stringify(bare)})`);
+  ok(phone.rows.some(([n]) => n === "Engine F") && phone.groups.includes("Garage feed"), "phone: the sender's stream is listed under its engine");
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-bare-phone.png`));
   const dLink = await browser.evaluate(
-    `(() => { ${HELPERS}; const a = [...document.querySelectorAll('.phone-grid #matrix a.dev')].find((x) => x.textContent === 'Engine D'); return a ? __center(a) : null; })()`,
+    `(() => { ${HELPERS}; const a = [...document.querySelectorAll('.phone-grid #matrix th.device a.dev')].find((x) => x.textContent === 'Engine D'); return a ? __center(a) : null; })()`,
   );
   await browser.tap(dLink);
   ok(

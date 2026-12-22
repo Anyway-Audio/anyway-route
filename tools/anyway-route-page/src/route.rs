@@ -345,11 +345,6 @@ pub fn name_order(a: &str, b: &str) -> i32 {
     view::name_order(a, b) as i32
 }
 
-#[wasm_bindgen(js_name = optionLabel)]
-pub fn option_label(name: &str, channel: u16) -> String {
-    view::option_label(name, channel)
-}
-
 #[wasm_bindgen(js_name = mapKey)]
 pub fn map_key(map: &str) -> String {
     map_key_json(map)
