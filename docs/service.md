@@ -137,7 +137,10 @@ loginctl enable-linger "$USER"     # to start at boot, before anyone logs in
 A user service cannot be given capabilities. Two things then need the system's help, once:
 
 - **PTP's ports 319 and 320.** Either `sudo setcap cap_net_bind_service,cap_sys_nice+ep
-  ~/.local/bin/anyway-route` after each install (the old way), or let every user bind ports from
+  ~/.local/bin/anyway-route` after each install (the old way; the two rights then belong to the
+  file, so every user of the machine who can run it gets them, and the kernel drops them when
+  the file is rewritten: the system unit above, with `AmbientCapabilities`, is the tighter
+  form), or let every user bind ports from
   319 up: `echo 'net.ipv4.ip_unprivileged_port_start=319' | sudo tee
   /etc/sysctl.d/50-anyway-route.conf && sudo sysctl --system`.
 - **Real-time priority.** The unit's `LimitRTPRIO=95` is held to the hard limit the system

@@ -83,6 +83,25 @@ listed at its end.
 - The routing page's phone picker list (each engine's receive channels as a list of
   pickers): a phone draws the matrix.
 
+### Added: a download can be checked against who built it
+
+- Every file of a release, and its `SHA256SUMS`, now has a build attestation (GitHub artifact
+  attestations): a signed statement that this repository's release workflow built that file,
+  for that version's tag. `gh attestation verify` checks it; `docs/verifying-downloads.md` says
+  how, and what is still trusted. Releases up to 0.1.0-beta.3 have none.
+- `scripts/install.sh` checks it where the GitHub CLI (`gh`) is installed and signed in (and
+  that the version's tag is on `main`), and then installs nothing that does not pass. Without
+  `gh` it says the check was not made and goes on with `SHA256SUMS`, as before. New:
+  `--require-attestation`, `--no-attestation`, `ANYWAY_ROUTE_ATTESTATION`.
+- For the releases up to 0.1.0-beta.3, `scripts/install.sh` now installs only the archives
+  that were in them on 2026-12-22 (it holds their SHA-256): a mirror
+  (`ANYWAY_ROUTE_RELEASES_URL`) with other files for those versions needs `--no-attestation`.
+- A release whose macOS signing secrets are missing now fails instead of going out with
+  unsigned Mac files. A fork with no Developer ID sets the repository variable
+  `MACOS_UNSIGNED_RELEASE` to `true`.
+- The apt and pacman repositories sign a package only when its attestation passes (the packages
+  already released are pinned by SHA-256), and a person approves each signing.
+
 ### Changed
 
 - **A phone's pairing code lists only addresses the phone takes.** The code lists the engine's

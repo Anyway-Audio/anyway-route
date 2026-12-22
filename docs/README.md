@@ -4,6 +4,7 @@ The reference documents for this repository. The [README](../README.md) is the s
 
 - [getting-started/](getting-started/README.md): installing it as a user, per computer (Raspberry Pi, Linux, Mac, Windows), and the first route.
 - [status.md](status.md): what the engine does and does not do yet, and the trust statement.
+- [verifying-downloads.md](verifying-downloads.md): checking a download against the release's build attestation, what the install script and the package repositories check, and what is still trusted.
 - [running.md](running.md): building and running `anyway-route`, its flags, and patching from a terminal.
 - [routing-page.md](routing-page.md): the routing page, how it is built and checked, and opening it by name.
 - [service.md](service.md): running it as a service (systemd, launchd, read-only and pinned, small devices).
