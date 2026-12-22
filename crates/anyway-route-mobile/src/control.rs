@@ -78,6 +78,9 @@ pub const FOUND_MOST: usize = crate::known::MOST;
 /// when it does not answer. One that answers stays for as long as it does.
 pub const FOUND_KEEP: Duration = Duration::from_secs(60);
 
+/// How often the engines' lists of devices found are looked at when none of them changed.
+pub const FOUND_LOOK: Duration = Duration::from_secs(10);
+
 /// What the phone may connect to now (its subnets change with its network).
 pub type ReachNow = Arc<dyn Fn() -> Reach + Send + Sync>;
 
@@ -90,6 +93,12 @@ pub type ReachNow = Arc<dyn Fn() -> Reach + Send + Sync>;
 #[derive(Default)]
 struct Found {
     listed_at: BTreeMap<String, Instant>,
+    /// How many devices the engines listed at the last look that the rule takes and that
+    /// are not mirrored only because [`FOUND_MOST`] already are: said, not dropped in
+    /// silence (`view::found_not_shown_line`).
+    passed_over: usize,
+    /// When the engines' lists were last looked at ([`Found::due`]).
+    looked_at: Option<Instant>,
 }
 
 impl Found {
@@ -105,6 +114,8 @@ impl Found {
     ) -> (Vec<(String, String)>, Vec<String>) {
         let mut add = Vec::new();
         let mut rule: Option<Reach> = None;
+        self.passed_over = 0;
+        self.looked_at = Some(now);
         for (address, name) in listed {
             let Some(at) = anyway_route::core::reach::literal(address) else {
                 continue;
@@ -115,10 +126,15 @@ impl Found {
                 continue;
             }
             // Mirrored already for another reason (the person's own, one remembered): theirs.
-            if mirrors.iter().any(|d| d.id == id) || self.listed_at.len() >= FOUND_MOST {
+            if mirrors.iter().any(|d| d.id == id) {
                 continue;
             }
-            if rule.get_or_insert_with(reach).takes_found(at) {
+            let taken = rule.get_or_insert_with(reach).takes_found(at);
+            if self.listed_at.len() >= FOUND_MOST {
+                self.passed_over += usize::from(taken);
+                continue;
+            }
+            if taken {
                 self.listed_at.insert(id.clone(), now);
                 add.push((id, name.clone()));
             }
@@ -136,6 +152,17 @@ impl Found {
             self.listed_at.remove(id);
         }
         (add, drop)
+    }
+
+    /// Whether the engines' lists are to be looked at again now: when one of them changed,
+    /// and otherwise every [`FOUND_LOOK`], which keeps what is still listed from being
+    /// dropped ([`FOUND_KEEP`] is several of them). Every other update of a mirror (a level,
+    /// a counter, many a second) leaves the lists alone.
+    fn due(&self, list_changed: bool, now: Instant) -> bool {
+        list_changed
+            || self
+                .looked_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= FOUND_LOOK)
     }
 
     /// Device `id` is the person's own from now on (they added it): never dropped here.
@@ -213,6 +240,12 @@ impl Control {
     /// Every device's mirror, as it stands.
     pub fn snapshot(&self) -> Vec<Device> {
         lock(&self.inner).devices.clone()
+    }
+
+    /// The line to show when the engines found more devices than are followed
+    /// (`view::found_not_shown_line`); None when all that may be followed are.
+    pub fn found_note(&self) -> Option<String> {
+        model::found_not_shown_line(lock(&self.inner).found.passed_over, FOUND_MOST)
     }
 
     /// What the phone may connect to among the devices the engines list, asked as each new
@@ -305,15 +338,22 @@ impl Control {
             let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) else {
                 return;
             };
+            let before = d.devices_found.clone();
             f(d, inner.reads.entry(id.to_string()).or_default());
-            let listed = model::aes70_found(&inner.devices);
-            let reach = inner.reach.clone();
-            inner.found.judge(
-                &listed,
-                &inner.devices,
-                &|| reach.as_ref().map_or_else(Reach::default, |r| r()),
-                Instant::now(),
-            )
+            let list_changed = d.devices_found != before;
+            let now = Instant::now();
+            if inner.found.due(list_changed, now) {
+                let listed = model::aes70_found(&inner.devices);
+                let reach = inner.reach.clone();
+                inner.found.judge(
+                    &listed,
+                    &inner.devices,
+                    &|| reach.as_ref().map_or_else(Reach::default, |r| r()),
+                    now,
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            }
         };
         let (add, drop) = found;
         for id in drop {
@@ -920,7 +960,7 @@ async fn paged<T: Decode + Encode + Send + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Found, Read, Reads, FOUND_KEEP, FOUND_MOST};
+    use super::{model, Found, Read, Reads, FOUND_KEEP, FOUND_LOOK, FOUND_MOST};
     use anyway_route::core::reach::Reach;
     use anyway_route::core::view::Device;
     use std::time::{Duration, Instant};
@@ -1020,6 +1060,19 @@ mod tests {
     }
 
     #[test]
+    fn the_engines_lists_are_looked_at_when_one_changes_and_every_ten_seconds() {
+        let mut found = Found::default();
+        let t0 = Instant::now();
+        assert!(found.due(false, t0), "never looked at yet");
+        found.judge(&[], &[], &doc_nets, t0);
+        assert!(!found.due(false, t0 + Duration::from_secs(1)), "a level");
+        assert!(found.due(true, t0 + Duration::from_secs(1)), "a list");
+        assert!(found.due(false, t0 + FOUND_LOOK));
+        // Often enough that a device still listed is never dropped for not being looked at.
+        assert!(FOUND_LOOK * 4 <= FOUND_KEEP);
+    }
+
+    #[test]
     fn at_most_64_found_devices_are_mirrored() {
         let mut found = Found::default();
         let now = Instant::now();
@@ -1031,10 +1084,22 @@ mod tests {
         let (add, _) = found.judge(&listed(&many), &[], &doc_nets, now);
         assert_eq!(add.len(), FOUND_MOST);
         assert_eq!(FOUND_MOST, 64);
+        // The rest are not dropped in silence: how many is kept, for the line the app shows.
+        assert_eq!(found.passed_over, 600 - FOUND_MOST);
+        assert_eq!(
+            model::found_not_shown_line(found.passed_over, FOUND_MOST).as_deref(),
+            Some("64 devices the engines found are shown; 536 more are not (this app follows at most 64 found devices at once)")
+        );
         // Again: none more, and none twice.
         let mirrors: Vec<Device> = add.iter().map(|(a, _)| mirror(a, false)).collect();
         let (again, drop) = found.judge(&listed(&many), &mirrors, &doc_nets, now);
         assert!(again.is_empty() && drop.is_empty());
+        assert_eq!(found.passed_over, 600 - FOUND_MOST, "the same, asked again");
+        // One the rule refuses is not one passed over for want of room; and with room for
+        // all, none is.
+        found.judge(&listed(&["8.8.8.8:65000"]), &mirrors, &doc_nets, now);
+        assert_eq!(found.passed_over, 0);
+        assert_eq!(model::found_not_shown_line(0, FOUND_MOST), None);
         // A device the person added is not one of the 64, and is never dropped here.
         let mut found = Found::default();
         let own = [mirror("192.0.2.1:65000", false)];
