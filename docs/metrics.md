@@ -93,14 +93,27 @@ since it was last opened, so a send that reopens looks like a counter reset, whi
 | `anyway_route_ptp_received_total` | counter | Datagrams the PTP clock read on its two ports, before any check; while a clock runs |
 | `anyway_route_ptp_messages_total` | counter | Label `type` (announce, sync, follow_up, delay_resp): messages of other clocks accepted; while a clock runs |
 | `anyway_route_ptp_refused_total` | counter | Label `why` (malformed, other_domain, off_link, not_for_us): datagrams refused before the clock read them; while a clock runs |
+| `anyway_route_ptp_delay_reqs_sent_total` | counter | Delay_Reqs the clock sent to the masters it followed; while a clock runs |
+| `anyway_route_ptp_delay_resps_missing_total` | counter | Of those, the ones that got no Delay_Resp within 1 s (counted 1 s after each was sent; a change of master can add one); while a clock runs |
+| `anyway_route_ptp_master_messages_total` | counter | Label `type` (sync, announce): messages from the port of the master followed, before any check of their content or rate; while a clock runs |
+| `anyway_route_ptp_master_interval_seconds` | gauge | Label `type` (sync, announce): the interval the master followed states in its last message of that type; only while following and once it has been heard |
+| `anyway_route_ptp_master_sync_rate_ratio` | gauge | The Syncs from the master followed over the last 10 s against the rate its Syncs state: 1 as stated; over 1.5 raises the `ptp_excess_traffic` alert; only once a full window was measured while following |
+| `anyway_route_ptp_management_received_total` | counter | PTP management messages heard (not the clock's own); while a clock runs |
+| `anyway_route_ptp_management_total` | counter | Label `outcome` (answered, not_supported, ignored, rate_limited): how each was taken: answered with the data, answered NOT_SUPPORTED, not answered as no answer is due, not answered for its rate; while a clock runs |
+| `anyway_route_ptp_step_held_seconds` | gauge | The step of the leader's time the step guard (`--ptp-max-step`) holds, new minus old; only while one is held |
 
 The PTP counters are SMPTE ER 1009's detection for bad or masked Syncs and denial of service
 (5.4 to 5.7): `rate(anyway_route_ptp_messages_total{type="sync"}[1m])` against the leader's stated
 Sync rate (AES67's media profile default is 8 a second) shows forged or flooded Syncs, and a
 rising `anyway_route_ptp_refused_total` shows traffic the clock throws away. They count from the
-clock's start, so a restart of the clock resets them (Prometheus's `rate` allows for it). The
-leader's stated interval, unanswered Delay_Reqs and an excess-traffic alert wait for an Anyway
-Stream release that gives them.
+clock's start, so a restart of the clock resets them (Prometheus's `rate` allows for it).
+`anyway_route_ptp_master_messages_total{type="sync"}` counts only the port of the master
+followed, so its rate is the one to hold against `1 / anyway_route_ptp_master_interval_seconds{type="sync"}`;
+the engine does that itself over 10 s windows (`anyway_route_ptp_master_sync_rate_ratio`) and
+raises the `ptp_excess_traffic` alert past 1.5 times, or when any management message is refused
+for its rate (ER 1009 5.8, 5.9). A rising `anyway_route_ptp_delay_resps_missing_total` against
+`_delay_reqs_sent_total` is a leader that leaves its followers' requests unanswered (ER 1009
+5.6).
 
 Read `clock_locked` with `clock_role`: `role="following"` and `clock_locked == 1` is following a leader and locked; `role="following"` with `clock_locked == 0` is still settling; `role="leading"` is serving time.
 

@@ -2309,9 +2309,20 @@ impl Core {
         &self.clock
     }
 
-    /// What the engine's PTP clock received, as read now; None while no clock runs.
-    pub fn set_ptp_counts(&mut self, counts: Option<crate::network::PtpCounts>) {
+    /// What the engine's PTP clock received, as read now; None while no clock runs. The alerts
+    /// read from it ([`Health::ptp`]: excess traffic, a step held) are raised or cleared here.
+    pub fn set_ptp_counts(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        counts: Option<crate::network::PtpCounts>,
+    ) {
         self.ptp_counts = counts;
+        let before = self.health.alerts().to_vec();
+        let changes = self.health.ptp(now_ms, unix_ms, counts.as_ref());
+        // A standing alert that says something new is news too.
+        let moved = !changes.is_empty() || self.health.alerts() != before.as_slice();
+        self.take_held(unix_ms, changes, moved);
     }
 
     pub fn ptp_counts(&self) -> Option<&crate::network::PtpCounts> {

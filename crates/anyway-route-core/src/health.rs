@@ -85,6 +85,12 @@ pub const THRASHING_CHANGES: usize = 3;
 /// How long a contested master, a step of the leader's time or a path delay jump stays raised
 /// after the newest.
 pub const PTP_EVENT_HOLD_MS: u64 = 600_000;
+/// The window the PTP counts are compared over.
+pub const PTP_WINDOW_MS: u64 = 10_000;
+/// Syncs beyond this many times the stated rate are excess traffic (ER 1009 review, S2).
+pub const PTP_EXCESS_RATIO: f64 = 1.5;
+/// Excess traffic clears after this long within.
+pub const PTP_EXCESS_CLEAR_MS: u64 = 60_000;
 /// How long a clock role set from another host stays raised.
 pub const ROLE_CHANGED_HOLD_MS: u64 = 3_600_000;
 pub const SILENCE_RAISE_MS: u64 = 5_000;
@@ -223,10 +229,16 @@ pub enum AlertKind {
     PathDelayJumped,
     /// The clock role was set by a controller on another host (ER 1009 5.14, over AES70).
     ClockRoleChanged,
+    /// Syncs from the master followed at more than 1.5 times the rate it states, or management
+    /// messages refused for their rate (ER 1009 5.4, 5.5, 5.8, 5.9).
+    PtpExcessTraffic,
+    /// The opt-in step guard (`--ptp-max-step`) holds a step of the leader's time: the old time
+    /// is kept until the step is accepted (ER 1009 5.12, 5.13).
+    StepHeld,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 19] = [
+    pub const ALL: [AlertKind; 21] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -246,6 +258,8 @@ impl AlertKind {
         AlertKind::LeaderStepped,
         AlertKind::PathDelayJumped,
         AlertKind::ClockRoleChanged,
+        AlertKind::PtpExcessTraffic,
+        AlertKind::StepHeld,
     ];
 
     pub fn number(self) -> u8 {
@@ -269,6 +283,8 @@ impl AlertKind {
             AlertKind::LeaderStepped => 17,
             AlertKind::PathDelayJumped => 18,
             AlertKind::ClockRoleChanged => 19,
+            AlertKind::PtpExcessTraffic => 20,
+            AlertKind::StepHeld => 21,
         }
     }
 
@@ -294,6 +310,8 @@ impl AlertKind {
             AlertKind::LeaderStepped => "leader_stepped",
             AlertKind::PathDelayJumped => "path_delay_jumped",
             AlertKind::ClockRoleChanged => "clock_role_changed",
+            AlertKind::PtpExcessTraffic => "ptp_excess_traffic",
+            AlertKind::StepHeld => "step_held",
         }
     }
 
@@ -303,7 +321,8 @@ impl AlertKind {
             | AlertKind::Silence
             | AlertKind::PatchUnreadable
             | AlertKind::LeaderThrashing
-            | AlertKind::MasterContested => Level::Fail,
+            | AlertKind::MasterContested
+            | AlertKind::StepHeld => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned => Level::Info,
             _ => Level::Warn,
@@ -346,6 +365,10 @@ impl AlertKind {
             AlertKind::LeaderStepped => "PTP leader's time jumped",
             AlertKind::PathDelayJumped => "PTP path delay jumped",
             AlertKind::ClockRoleChanged => "clock role set from another host",
+            AlertKind::PtpExcessTraffic => "PTP traffic beyond what the leader states",
+            AlertKind::StepHeld => {
+                "PTP step held: the leader's time moved beyond --ptp-max-step, and the old time is kept"
+            }
         }
     }
 }
@@ -622,6 +645,12 @@ pub struct Health {
     /// The steps of the leader said while the LeaderStepped alert stands: the largest (by
     /// size), the last, and how many.
     steps: Option<(i64, i64, u32)>,
+    /// The start of the PTP counts' window: when, the Syncs from the master and the management
+    /// messages refused for their rate by then.
+    ptp_window: Option<(u64, u64, u64)>,
+    /// The Sync rate from the master over the last window against the stated one.
+    sync_ratio: Option<f64>,
+    excess: Hyst,
     links: BTreeMap<u32, Link>,
     alerts: Vec<Alert>,
     next_seq: u64,
@@ -669,6 +698,9 @@ impl Health {
             recent_changes: std::collections::VecDeque::with_capacity(THRASHING_CHANGES + 1),
             held: BTreeMap::new(),
             steps: None,
+            ptp_window: None,
+            sync_ratio: None,
+            excess: Hyst::default(),
             links: BTreeMap::new(),
             alerts: Vec::new(),
             next_seq: 1,
@@ -1065,6 +1097,98 @@ impl Health {
             }
         }
         self.raise_held(kind, PTP_EVENT_HOLD_MS, unix_ms, detail)
+    }
+
+    /// What the PTP clock counts now (`None` while no clock runs), read each pass (ER 1009 5.4
+    /// to 5.9, 5.12). Over windows of PTP_WINDOW_MS, the Syncs from the master followed against
+    /// the rate it states (kept as [`Health::sync_ratio`]) and the management messages refused
+    /// for their rate: Syncs beyond PTP_EXCESS_RATIO times the stated rate, or any management
+    /// message refused for its rate, raise PtpExcessTraffic at once; it clears after
+    /// PTP_EXCESS_CLEAR_MS of windows within. A step held by the step guard raises StepHeld
+    /// while it is held.
+    pub fn ptp(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        counts: Option<&crate::network::PtpCounts>,
+    ) -> Vec<Change> {
+        let mut out = Vec::new();
+        let Some(p) = counts else {
+            self.ptp_window = None;
+            self.sync_ratio = None;
+            if self.excess.reset() {
+                self.clear(AlertKind::PtpExcessTraffic, 0, &mut out);
+            }
+            self.clear(AlertKind::StepHeld, 0, &mut out);
+            return out;
+        };
+        match p.step_held_ns {
+            Some(by_ns) => self.raise_or_say(
+                AlertKind::StepHeld,
+                unix_ms,
+                format!("by {} ms", ms_text(by_ns)),
+                &mut out,
+            ),
+            None => self.clear(AlertKind::StepHeld, 0, &mut out),
+        }
+        if p.master_sync_log_interval.is_none() {
+            // Not following (or no Sync yet): no rate to compare.
+            self.sync_ratio = None;
+        }
+        let now = (now_ms, p.master_syncs, p.management_rate_limited);
+        let Some((from_ms, syncs, limited)) = self.ptp_window else {
+            self.ptp_window = Some(now);
+            return out;
+        };
+        if p.master_syncs < syncs || p.management_rate_limited < limited {
+            // The clock started again: its counts did too.
+            self.ptp_window = Some(now);
+            self.sync_ratio = None;
+            return out;
+        }
+        let span_ms = now_ms.saturating_sub(from_ms);
+        if span_ms < PTP_WINDOW_MS {
+            return out;
+        }
+        self.ptp_window = Some(now);
+        let seconds = span_ms as f64 / 1000.0;
+        let rate = (p.master_syncs - syncs) as f64 / seconds;
+        let stated = p
+            .master_sync_log_interval
+            .map(|log| 2f64.powi(-i32::from(log)));
+        self.sync_ratio = stated.map(|stated| rate / stated);
+        let refused = p.management_rate_limited - limited;
+        let detail = match (self.sync_ratio, stated) {
+            (Some(ratio), Some(stated)) if ratio > PTP_EXCESS_RATIO => Some(format!(
+                "Syncs from the leader at {rate:.1} a second, {stated:.1} stated"
+            )),
+            _ if refused > 0 => Some(format!(
+                "{refused} management messages refused for their rate in {seconds:.0} s"
+            )),
+            _ => None,
+        };
+        let bad = detail.is_some();
+        match self.excess.step(now_ms, Some(bad), 0, PTP_EXCESS_CLEAR_MS) {
+            Some(true) => self.raise_or_say(
+                AlertKind::PtpExcessTraffic,
+                unix_ms,
+                detail.unwrap_or_default(),
+                &mut out,
+            ),
+            Some(false) => self.clear(AlertKind::PtpExcessTraffic, 0, &mut out),
+            None => {
+                if let (true, Some(detail)) = (self.excess.raised, detail) {
+                    self.raise_or_say(AlertKind::PtpExcessTraffic, unix_ms, detail, &mut out);
+                }
+            }
+        }
+        out
+    }
+
+    /// The Sync rate from the master followed over the last window against the rate it states
+    /// (1 as stated); None while not following, or before the master states its interval.
+    pub fn sync_ratio(&self) -> Option<f64> {
+        self.sync_ratio
     }
 
     /// Whether an alert of `kind` about the engine stands.

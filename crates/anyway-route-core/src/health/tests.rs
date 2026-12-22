@@ -613,3 +613,145 @@ fn a_standing_step_alert_keeps_the_largest_step_and_counts_them() {
     assert!(a.text.contains("by 1.5 ms"), "{}", a.text);
     assert!(!a.text.contains("steps"), "{}", a.text);
 }
+
+/// The PTP counts after `s` seconds of Syncs from the master at `per_s` a second, stated at
+/// `log` (log2 seconds).
+fn counts(s: u64, per_s: u64, log: i8) -> crate::network::PtpCounts {
+    crate::network::PtpCounts {
+        master_syncs: s * per_s,
+        master_sync_log_interval: Some(log),
+        ..crate::network::PtpCounts::default()
+    }
+}
+
+/// Feeds one PtpCounts a second from `from_s` to `to_s`, made by `at`.
+fn ptp_run(
+    h: &mut Health,
+    from_s: u64,
+    to_s: u64,
+    at: impl Fn(u64) -> Option<crate::network::PtpCounts>,
+) -> Vec<Change> {
+    let mut all = Vec::new();
+    for s in from_s..=to_s {
+        all.extend(h.ptp(s * 1000, 1_700_000_000_000 + s * 1000, at(s).as_ref()));
+    }
+    all
+}
+
+// ER 1009 5.4, 5.5 (F65): Syncs from the master at more than 1.5 times the rate it states are
+// excess traffic (forged or flooded Syncs), a warning; the measured ratio is kept for /metrics.
+#[test]
+fn syncs_beyond_one_and_a_half_times_the_stated_rate_raise_excess_traffic() {
+    let mut h = Health::new();
+    // 8 a second, as stated (-3): no alert; the ratio reads 1.
+    let c = ptp_run(&mut h, 0, 30, |s| Some(counts(s, 8, -3)));
+    assert!(raised(&c).is_empty());
+    let ratio = h.sync_ratio().unwrap();
+    assert!((ratio - 1.0).abs() < 0.01, "{ratio}");
+    // 12 a second (1.5 times) is still within.
+    let base = 30 * 8;
+    let c = ptp_run(&mut h, 31, 60, |s| {
+        Some(crate::network::PtpCounts {
+            master_syncs: base + (s - 30) * 12,
+            ..counts(0, 0, -3)
+        })
+    });
+    assert!(raised(&c).is_empty());
+    // 64 a second: raised, saying the rates.
+    let base = base + 30 * 12;
+    let c = ptp_run(&mut h, 61, 90, |s| {
+        Some(crate::network::PtpCounts {
+            master_syncs: base + (s - 60) * 64,
+            ..counts(0, 0, -3)
+        })
+    });
+    assert_eq!(raised(&c), [(AlertKind::PtpExcessTraffic, 0)]);
+    let a = h.alerts().last().unwrap();
+    assert_eq!(a.level(), Level::Warn);
+    assert!(
+        a.text.contains("64.0 a second") && a.text.contains("8.0 stated"),
+        "{}",
+        a.text
+    );
+    assert!((h.sync_ratio().unwrap() - 8.0).abs() < 0.1);
+    // Back to 8: cleared after a minute as stated.
+    let base = base + 30 * 64;
+    let c = ptp_run(&mut h, 91, 130, |s| {
+        Some(crate::network::PtpCounts {
+            master_syncs: base + (s - 90) * 8,
+            ..counts(0, 0, -3)
+        })
+    });
+    assert!(cleared(&c).is_empty(), "held a minute");
+    let c = ptp_run(&mut h, 131, 170, |s| {
+        Some(crate::network::PtpCounts {
+            master_syncs: base + (s - 90) * 8,
+            ..counts(0, 0, -3)
+        })
+    });
+    assert_eq!(cleared(&c), [(AlertKind::PtpExcessTraffic, 0)]);
+}
+
+#[test]
+fn no_stated_interval_or_a_restarted_clock_gives_no_ratio_and_no_alert() {
+    let mut h = Health::new();
+    let c = ptp_run(&mut h, 0, 30, |s| {
+        Some(crate::network::PtpCounts {
+            master_syncs: s * 64,
+            ..crate::network::PtpCounts::default()
+        })
+    });
+    assert!(raised(&c).is_empty());
+    assert_eq!(h.sync_ratio(), None);
+    // A clock started again counts from 0: not a negative rate.
+    let c = ptp_run(&mut h, 31, 60, |s| Some(counts(s - 31, 8, -3)));
+    assert!(raised(&c).is_empty());
+    // No clock: nothing.
+    ptp_run(&mut h, 61, 70, |_| None);
+    assert_eq!(h.sync_ratio(), None);
+}
+
+// ER 1009 5.8, 5.9 (F65): management messages refused for their rate are excess traffic too.
+#[test]
+fn management_messages_refused_for_their_rate_raise_excess_traffic() {
+    let mut h = Health::new();
+    let at = |s: u64, limited: u64| {
+        Some(crate::network::PtpCounts {
+            management_received: s * 100,
+            management_rate_limited: limited,
+            ..counts(s, 8, -3)
+        })
+    };
+    let c = ptp_run(&mut h, 0, 20, |s| at(s, 0));
+    assert!(raised(&c).is_empty());
+    let c = ptp_run(&mut h, 21, 40, |s| at(s, (s - 20) * 30));
+    assert_eq!(raised(&c), [(AlertKind::PtpExcessTraffic, 0)]);
+    let a = h.alerts().last().unwrap();
+    assert!(a.text.contains("management"), "{}", a.text);
+}
+
+// ER 1009 5.12 (F66): a step the opt-in step guard holds is a fail that stands while it is
+// held, saying by how much.
+#[test]
+fn a_held_step_is_a_fail_while_it_is_held() {
+    let mut h = Health::new();
+    let held = |by: Option<i64>| {
+        Some(crate::network::PtpCounts {
+            step_held_ns: by,
+            ..counts(1, 8, -3)
+        })
+    };
+    let c = ptp_run(&mut h, 0, 2, |_| held(None));
+    assert!(raised(&c).is_empty());
+    let c = ptp_run(&mut h, 3, 5, |_| held(Some(200_000_000)));
+    assert_eq!(raised(&c), [(AlertKind::StepHeld, 0)]);
+    let a = h.alerts().last().unwrap();
+    assert_eq!(a.level(), Level::Fail);
+    assert!(a.text.contains("200.0 ms"), "{}", a.text);
+    let c = ptp_run(&mut h, 6, 6, |_| held(None));
+    assert_eq!(cleared(&c), [(AlertKind::StepHeld, 0)]);
+    // No clock: none held.
+    ptp_run(&mut h, 7, 8, |_| held(Some(5_000_000)));
+    let c = ptp_run(&mut h, 9, 9, |_| None);
+    assert_eq!(cleared(&c), [(AlertKind::StepHeld, 0)]);
+}

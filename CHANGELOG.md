@@ -9,7 +9,28 @@ listed at its end.
 
 ## Unreleased
 
+### Added
+
+- **PTP counters and alerts a user can see** (SMPTE ER 1009 5.4 to 5.9, 5.12): /metrics gains
+  the follower's Delay_Reqs sent and Delay_Resps missing, the Syncs and Announces from the
+  master followed with the intervals it states, the measured Sync rate against the stated one
+  (`anyway_route_ptp_master_sync_rate_ratio`), the PTP management messages received and how
+  each was taken, and a held step (see `docs/metrics.md`). New alert 20, **PTP excess
+  traffic** (warn): Syncs from the master at more than 1.5 times its stated rate over 10 s, or
+  management messages refused for their rate.
+- **`--ptp-max-step <MS>`**, an opt-in step guard, off by default: a step of the leader's
+  time beyond it, while the leader stays the same, is held, not followed; the engine keeps
+  its old time and raises alert 21, **step held** (fail), until the step is accepted. The
+  AES70 way to accept it comes with the next Anyway Control release; until then a restart of
+  the engine follows it.
+
 ### Fixed
+
+- A master contested for a long time no longer fills the 256-event log: Anyway Stream says it
+  again each minute, and a repeat its standing alert already says only holds the alert again.
+- The "leader stepped" alert said only the newest step, so a 200 ms step followed within its
+  10 minutes by a 1.5 ms relock read "by 1.5 ms": it now says the largest step, how many and
+  the last.
 
 - **Linux, on Debian 12's PipeWire 0.3.65 and WirePlumber 0.4.13** (found by a run there;
   now checked in CI there too, "Linux (pipewire, Debian 12)"):

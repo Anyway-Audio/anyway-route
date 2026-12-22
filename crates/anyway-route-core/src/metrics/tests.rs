@@ -438,18 +438,23 @@ fn the_ptp_messages_received_are_counted_by_type_and_refusal() {
         .is_none(),
         "no clock: no series"
     );
-    c.set_ptp_counts(Some(crate::network::PtpCounts {
-        received: 100,
-        accepted: 90,
-        malformed: 1,
-        other_domain: 4,
-        off_link: 3,
-        not_for_us: 2,
-        announces: 10,
-        syncs: 40,
-        follow_ups: 38,
-        delay_resps: 2,
-    }));
+    c.set_ptp_counts(
+        0,
+        1_700_000_000_000,
+        Some(crate::network::PtpCounts {
+            received: 100,
+            accepted: 90,
+            malformed: 1,
+            other_domain: 4,
+            off_link: 3,
+            not_for_us: 2,
+            announces: 10,
+            syncs: 40,
+            follow_ups: 38,
+            delay_resps: 2,
+            ..crate::network::PtpCounts::default()
+        }),
+    );
     let samples = parse_strict(&render(&c, Options::default()));
     for (t, n) in [
         ("announce", 10.0),
@@ -478,5 +483,99 @@ fn the_ptp_messages_received_are_counted_by_type_and_refusal() {
             Some(n),
             "{why}"
         );
+    }
+}
+
+// F65: the follower's Delay_Reqs and their missing answers (ER 1009 5.6), the Syncs and
+// Announces from the master followed with the intervals it states, and the measured Sync rate
+// against the stated one (5.4, 5.5), the management messages (5.8, 5.9), and a held step (F66).
+#[test]
+fn the_ptp_counters_a_user_compares_are_in_the_metrics() {
+    let d = Dir::new("ptp-more");
+    let mut c = core(&d);
+    let at = |s: u64| crate::network::PtpCounts {
+        delay_reqs_sent: 50,
+        delay_resps_missing: 3,
+        master_syncs: s * 16,
+        master_announces: 40,
+        master_sync_log_interval: Some(-3),
+        master_announce_log_interval: Some(0),
+        management_received: 9,
+        management_answered: 4,
+        management_not_supported: 2,
+        management_ignored: 1,
+        management_rate_limited: 2,
+        step_held_ns: Some(-200_000_000),
+        ..crate::network::PtpCounts::default()
+    };
+    for s in 0..=20 {
+        c.set_ptp_counts(s * 1000, 1_700_000_000_000 + s * 1000, Some(at(s)));
+    }
+    let samples = parse_strict(&render(&c, Options::default()));
+    let v = |n: &str, l: &[(&str, &str)]| value(&samples, n, l);
+    assert_eq!(v("anyway_route_ptp_delay_reqs_sent_total", &[]), Some(50.0));
+    assert_eq!(
+        v("anyway_route_ptp_delay_resps_missing_total", &[]),
+        Some(3.0)
+    );
+    assert_eq!(
+        v(
+            "anyway_route_ptp_master_messages_total",
+            &[("type", "sync")]
+        ),
+        Some(320.0)
+    );
+    assert_eq!(
+        v(
+            "anyway_route_ptp_master_messages_total",
+            &[("type", "announce")]
+        ),
+        Some(40.0)
+    );
+    assert_eq!(
+        v(
+            "anyway_route_ptp_master_interval_seconds",
+            &[("type", "sync")]
+        ),
+        Some(0.125)
+    );
+    assert_eq!(
+        v(
+            "anyway_route_ptp_master_interval_seconds",
+            &[("type", "announce")]
+        ),
+        Some(1.0)
+    );
+    assert_eq!(v("anyway_route_ptp_master_sync_rate_ratio", &[]), Some(2.0));
+    assert_eq!(
+        v("anyway_route_ptp_management_received_total", &[]),
+        Some(9.0)
+    );
+    for (outcome, n) in [
+        ("answered", 4.0),
+        ("not_supported", 2.0),
+        ("ignored", 1.0),
+        ("rate_limited", 2.0),
+    ] {
+        assert_eq!(
+            v("anyway_route_ptp_management_total", &[("outcome", outcome)]),
+            Some(n),
+            "{outcome}"
+        );
+    }
+    assert_eq!(v("anyway_route_ptp_step_held_seconds", &[]), Some(-0.2));
+    // Not following: no intervals, no ratio, nothing held.
+    c.set_ptp_counts(
+        21_000,
+        1_700_000_021_000,
+        Some(crate::network::PtpCounts::default()),
+    );
+    let samples = parse_strict(&render(&c, Options::default()));
+    for n in [
+        "anyway_route_ptp_master_interval_seconds",
+        "anyway_route_ptp_master_sync_rate_ratio",
+        "anyway_route_ptp_step_held_seconds",
+    ] {
+        assert!(samples.iter().all(|(name, _, _)| name != n), "{n}");
     }
 }

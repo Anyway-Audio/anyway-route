@@ -222,6 +222,8 @@ pub struct Runner {
     domain: u8,
     /// Whether PTP may run at all (see set_ptp_policy).
     ptp_policy: PtpPolicy,
+    /// The step guard given to every clock started (see set_ptp_max_step).
+    ptp_max_step_ns: Option<i64>,
     #[cfg(feature = "ptp")]
     ptp_start: PtpStart,
     /// How a running clock's priority1 is changed (see stream_set_priority1): None, and a role
@@ -737,6 +739,7 @@ impl Runner {
             may_serve: true,
             domain: 0,
             ptp_policy: PtpPolicy::default(),
+            ptp_max_step_ns: None,
             #[cfg(feature = "ptp")]
             ptp_start: Box::new(PtpService::start_with),
             // Without the feature `ptp` no clock runs whose role could be changed.
@@ -834,7 +837,8 @@ impl Runner {
             return Ok(clock.service.clone());
         }
         let started = self.start_role(domain);
-        let config = ptp_config(domain, started);
+        let mut config = ptp_config(domain, started);
+        config.max_step_ns = self.ptp_max_step_ns;
         let service = (self.ptp_start)(self.interface, config)
             .map_err(|e| format!("PTP in domain {domain} could not start: {e}"))?;
         let service = Arc::new(service);
@@ -990,6 +994,15 @@ impl Runner {
     /// starts: a policy of `Never` set later starts no new clock, but stops none already running.
     pub fn set_ptp_policy(&mut self, policy: PtpPolicy) {
         self.ptp_policy = policy;
+    }
+
+    /// The opt-in step guard (`--ptp-max-step`, ER 1009 5.12): a step of the time of the
+    /// grandmaster followed beyond `max_step_ns`, while its identity stays the same, is held
+    /// (Anyway Stream's `PtpConfig::max_step_ns`) until it is accepted. `None`, the default,
+    /// follows every step, as a real grandmaster's must be. Given to every clock started after
+    /// it is set; set it before the engine starts.
+    pub fn set_ptp_max_step(&mut self, max_step_ns: Option<i64>) {
+        self.ptp_max_step_ns = max_step_ns;
     }
 
     /// Whether PTP may run at all (see set_ptp_policy).
@@ -2703,6 +2716,25 @@ pub(crate) mod tests {
             asked.lock().unwrap().push(config);
             Err(std::io::Error::other("no clock in this test"))
         })
+    }
+
+    // F66: the opt-in step guard reaches every clock started; off by default.
+    #[test]
+    #[cfg(feature = "ptp")]
+    fn the_step_guard_is_off_by_default_and_given_to_every_clock_started() {
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(Ipv4Addr::new(192, 0, 2, 20), opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(keeping_ptp(asked.clone()));
+        assert!(runner.ptp_service(110).is_err());
+        runner.set_ptp_max_step(Some(50_000_000));
+        runner.keep_serving(Some(111));
+        assert!(runner.ptp_service(111).is_err());
+        assert!(runner.ptp_service(112).is_err());
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked[0].max_step_ns, None, "off by default");
+        assert_eq!(asked[1].max_step_ns, Some(50_000_000), "a serving clock");
+        assert_eq!(asked[2].max_step_ns, Some(50_000_000), "a following one");
     }
 
     #[test]
