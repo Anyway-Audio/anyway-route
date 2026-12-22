@@ -115,7 +115,29 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     }
     private var refusalsLeft = 0
 
+    /// While true, act number `n` (from 0, counted from the first act) waits until
+    /// `letAct(n)`, as an engine slow to answer would: for tests of acts that overlap.
+    var holdActs: Bool {
+        get { lock.withLock { holdingActs } }
+        set { lock.withLock { holdingActs = newValue } }
+    }
+    private var holdingActs = false
+    private var actsBegun = 0
+    private var actsLet: Set<Int> = []
+
+    /// Lets act number `n` go on.
+    func letAct(_ n: Int) {
+        lock.withLock { _ = actsLet.insert(n) }
+    }
+
     private func act(_ mode: Mode, _ target: Target, wanted: Bool?) throws(CoreError) -> Acted {
+        let number = lock.withLock {
+            actsBegun += 1
+            return actsBegun - 1
+        }
+        while lock.withLock({ holdingActs && !actsLet.contains(number) }) {
+            Thread.sleep(forTimeInterval: 0.005)
+        }
         let refuse: Bool = lock.withLock {
             guard refusalsLeft > 0 else { return false }
             refusalsLeft -= 1
@@ -194,6 +216,10 @@ final class FakeCore: RouteCore, @unchecked Sendable {
 
     func addAddress(host: String, port: UInt16) {
         lock.withLock { calls.append("addAddress \(host) \(port)") }
+    }
+
+    func foundNearby(host: String, port: UInt16, name: String) {
+        lock.withLock { calls.append("foundNearby \(host) \(port) \(name)") }
     }
 
     func search() {

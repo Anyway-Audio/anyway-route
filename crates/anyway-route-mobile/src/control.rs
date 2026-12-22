@@ -329,10 +329,21 @@ impl Control {
         lock(&self.inner).devices.clone()
     }
 
-    /// The line to show when the engines found more devices than are followed
-    /// (`view::found_not_shown_line`); None when all that may be followed are.
+    /// The lines to show at the foot of the device list, one a line: when the engines found
+    /// more devices than are followed (`view::found_not_shown_line`), and when devices kept by
+    /// an earlier version are not connected because nobody said they are the person's
+    /// (`view::unsure_not_connected_line`). None when there is neither.
     pub fn found_note(&self) -> Option<String> {
-        model::found_not_shown_line(lock(&self.inner).found.passed_over, FOUND_MOST)
+        let inner = lock(&self.inner);
+        let unsure = inner.found.unsure.iter();
+        let refused =
+            unsure.filter(|id| !inner.devices.iter().any(|d| &d.id == *id && d.reachable));
+        let lines = [
+            model::found_not_shown_line(inner.found.passed_over, FOUND_MOST),
+            model::unsure_not_connected_line(refused.count()),
+        ];
+        let lines: Vec<String> = lines.into_iter().flatten().collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     /// Whether the phone may connect to device `id` now: the person's own always, any other

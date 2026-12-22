@@ -1027,6 +1027,34 @@ struct ScreenModelTests {
         #expect(f.acts.count == 1 && f.model.lastSaid == Self.moved)
     }
 
+    /// The end of an act clears only its own "own" switch: one that ends with nothing changed
+    /// while a later act is under way leaves the later one's, so that route coming on is no
+    /// switch from elsewhere and undoing it at once is not refused.
+    @Test func anActsEndClearsOnlyItsOwnSwitch() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        f.core.holdActs = true
+        let (a, b, col) = (f.row(7), f.row(8), f.lobby)
+        f.model.touchDown(row: a, col: col)
+        f.model.press(tapped: a, col: col)
+        f.model.touchDown(row: b, col: col)
+        f.model.press(tapped: b, col: col)
+        // The first ends with nothing changed; then the engine makes the second.
+        f.core.letAct(0)
+        await until { f.acts.count == 1 }
+        f.core.screenData = TestData(routed: [b: [col]])
+        await until { f.model.matrix?.route(row: b, col: col) != nil }
+        f.core.letAct(1)
+        await until { f.acts.count == 2 }
+        await f.idle()
+        f.model.touchDown(row: b, col: col)
+        f.model.press(tapped: b, col: col)
+        f.core.letAct(2)
+        await f.idle()
+        #expect(f.acts.count == 3 && f.acts[2].hasSuffix(" to off"))
+        #expect(f.model.lastSaid != Self.moved)
+    }
+
     /// I7: "From here" offers the core's list.
     @Test func fromHereIsTheCoresList() {
         let f = Fixture()

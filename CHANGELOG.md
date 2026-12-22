@@ -176,7 +176,11 @@ listed at its end.
   only on a network the phone is on, until it is added again.
   What the phone's own Bonjour browser hears is held to the same rule and the same limit of 64
   through a call of its own in the phone's core (`found_nearby`), where it was taken as the
-  person's; the app does not call it yet.
+  person's. The iPhone app now calls it, by the service's name, and tells it again of what it
+  still hears every 20 s; it learns each address by DNS-SD and no longer opens a connection to
+  every device that announces itself before the rule is asked. The device list says, at its
+  foot, how many devices saved by an earlier version are not connected and why ("… connects
+  only on a network the phone is on, until it is added again").
 - A patch file over 8 MiB is not read (it is left alone, and said).
 
 ### Fixed

@@ -58,6 +58,10 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func addAddress(host: String, port: UInt16) { core.addAddress(host: host, port: port) }
 
+    func foundNearby(host: String, port: UInt16, name: String) {
+        core.foundNearby(host: host, port: port, name: name)
+    }
+
     func search() { core.search() }
 
     func isSearching() -> Bool { core.isSearching() }

@@ -368,11 +368,15 @@ final class ScreenModel {
     /// When this phone asked for `ownSwitch`: after `ownSwitchKeep` it is no longer its own.
     @ObservationIgnored private var ownSwitchAt: ContinuousClock.Instant?
     static let ownSwitchKeep: Duration = .seconds(3)
+    /// Which switch `ownSwitch` is, counted: an act's end clears it only while it is that
+    /// act's, never a later act's.
+    @ObservationIgnored private var ownSwitchNumber = 0
 
     /// This phone asks crossing `row`, `col` to be `on`.
     private func switching(row: String, col: String, on: Bool) {
         ownSwitch = [Self.cellKey(row, col): on]
         ownSwitchAt = now()
+        ownSwitchNumber += 1
         guard on, let routes = matrix?.routes else { return }
         for (other, cols) in routes where other != row && cols[col] != nil {
             ownSwitch[Self.cellKey(other, col)] = false
@@ -633,6 +637,8 @@ final class ScreenModel {
         // The status line is about what was asked last.
         listen.lastProblem = nil
         acting += 1
+        // The switch this act asked for, if it is the last asked (`tap` has just noted it).
+        let switchNumber = ownSwitchNumber
         var key: String?
         if on != nil, case .cell(let row, let col) = target {
             key = Self.cellKey(row, col)
@@ -660,11 +666,12 @@ final class ScreenModel {
             }
             refresh()
             // The act ended: refused, failed or with nothing changed, its crossing is not left
-            // waiting to count a later change from elsewhere as this phone's.
-            if let key, let on, case .cell(let row, let col) = target {
+            // waiting to count a later change from elsewhere as this phone's. Only its own: a
+            // later act's switch, asked while this one was under way, stays that act's.
+            if key != nil, let on, case .cell(let row, let col) = target,
+               ownSwitchNumber == switchNumber {
                 let failed = if case .failure = result { true } else { false }
                 if failed || (matrix?.route(row: row, col: col) != nil) != on { ownSwitch = [:] }
-                _ = key
             }
         }
     }

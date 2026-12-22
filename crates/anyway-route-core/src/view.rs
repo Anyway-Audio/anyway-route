@@ -1522,6 +1522,22 @@ pub fn found_not_shown_line(passed_over: usize, most: usize) -> Option<String> {
     })
 }
 
+/// The line for the foot of the device list when `unsure` devices, kept by an earlier version
+/// that did not say whose each is, are not connected now: each connects only on a network the
+/// phone is on until the person adds it again. None when there is none.
+pub fn unsure_not_connected_line(unsure: usize) -> Option<String> {
+    (unsure > 0).then(|| {
+        let (devices, connect) = if unsure == 1 {
+            ("device", "connects")
+        } else {
+            ("devices", "connect")
+        };
+        format!(
+            "{unsure} {devices} saved by an earlier version {connect} only on a network the phone is on, until it is added again (Add by address)"
+        )
+    })
+}
+
 /// The row of a Dante device found.
 pub fn dante_row(x: &Dante) -> DeviceRow {
     let name = [&x.name, &x.host, &x.id]

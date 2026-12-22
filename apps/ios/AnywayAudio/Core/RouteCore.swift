@@ -179,10 +179,19 @@ protocol RouteCore: AnyObject, Sendable {
     func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError)
     /// Every device, in the core's order (by the name shown).
     func devices() -> [DeviceRow]
-    /// The line for the foot of the device list when the engines found more devices than the
-    /// app follows; nil when every one that may be followed is.
+    /// The lines for the foot of the device list: when the engines found more devices than the
+    /// app follows, and when devices saved by an earlier version are not connected (and why);
+    /// nil when there is neither.
     func devicesNote() -> String?
+    /// Mirrors a device **the person chose** (typed its address): theirs from then on, saved
+    /// once reached. Never for one the app only heard of: that is `foundNearby`.
     func addAddress(host: String, port: UInt16)
+    /// The app's own Bonjour browse heard a device called `name` at `host`:`port` (an address
+    /// written out). Nobody chose it: the core holds it to the rule for what an engine lists
+    /// (on one of the phone's own subnets, one limit of 64 with those, never saved) and drops
+    /// it a minute after it was last heard, so it is called again for each one still heard, at
+    /// least every 30 s.
+    func foundNearby(host: String, port: UInt16, name: String)
     /// Looks for engines with no Bonjour (anyway.local, then the phone's subnet); nothing while
     /// a search is under way. The observer is told as engines are found and when it ends.
     func search()

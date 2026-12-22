@@ -951,6 +951,9 @@ fn a_list_saved_before_it_said_whose_keeps_every_device_and_judges_it() {
     let core = phone_elsewhere(&dir);
     std::thread::sleep(Duration::from_millis(700));
     assert!(!row(&core).expect("still listed").reachable, "refused here");
+    // The foot of the list says why, and how to make it the person's again.
+    let unsure = "1 device saved by an earlier version connects only on a network the phone is on, until it is added again (Add by address)";
+    assert_eq!(core.devices_note().as_deref(), Some(unsure));
     drop(core);
     // On a network it is on: connected with nothing asked of the person.
     let core = phone(&dir);
@@ -964,6 +967,7 @@ fn a_list_saved_before_it_said_whose_keeps_every_device_and_judges_it() {
     until("reached at once", || {
         row(&core).is_some_and(|r| r.reachable)
     });
+    assert_eq!(core.devices_note(), None, "added: nothing to say");
     drop(core);
     let core = phone_elsewhere(&dir);
     until("reached again", || row(&core).is_some_and(|r| r.reachable));

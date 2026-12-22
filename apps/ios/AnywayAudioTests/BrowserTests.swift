@@ -11,8 +11,12 @@ final class RecordingCore: RouteCore, @unchecked Sendable {
     private let inner = FakeCore()
     private let lock = NSLock()
     private var added: [(String, UInt16)] = []
+    private var heard: [(host: String, port: UInt16, name: String)] = []
 
+    /// What was given to `addAddress`: what the person chose, saved by the core once reached.
     var addresses: [(String, UInt16)] { lock.withLock { added } }
+    /// What was given to `foundNearby`, every call.
+    var nearby: [(host: String, port: UInt16, name: String)] { lock.withLock { heard } }
 
     func screen() -> ScreenData { inner.screen() }
     func act(_ mode: Mode, _ target: Target) throws(CoreError) -> Acted { try inner.act(mode, target) }
@@ -25,6 +29,9 @@ final class RecordingCore: RouteCore, @unchecked Sendable {
     }
     func devices() -> [DeviceRow] { inner.devices() }
     func addAddress(host: String, port: UInt16) { lock.withLock { added.append((host, port)) } }
+    func foundNearby(host: String, port: UInt16, name: String) {
+        lock.withLock { heard.append((host, port, name)) }
+    }
     func search() { inner.search() }
     func isSearching() -> Bool { inner.isSearching() }
     func pair(code: String) throws(CoreError) -> String { try inner.pair(code: code) }
@@ -38,32 +45,99 @@ final class RecordingCore: RouteCore, @unchecked Sendable {
     func setObserver(_ observer: CoreObserver?) { inner.setObserver(observer) }
 }
 
-struct BrowserTests {
-    @Test func findsAnnouncedService() async throws {
-        let listener = try NWListener(using: .tcp, on: .any)
-        listener.service = NWListener.Service(name: "Browser Test \(UUID().uuidString.prefix(8))", type: "_oca._tcp")
-        listener.newConnectionHandler = { $0.start(queue: .global()); $0.cancel() }
+/// An `_oca._tcp` service announced by Bonjour on the Mac, which counts every connection
+/// made to it.
+private final class Announced: @unchecked Sendable {
+    let name = "Browser Test \(UUID().uuidString.prefix(8))"
+    private let listener: NWListener
+    private let lock = NSLock()
+    private var opened = 0
+    /// How many connections were made to it.
+    var connections: Int { lock.withLock { opened } }
+
+    init() throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        listener.service = NWListener.Service(name: name, type: "_oca._tcp")
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.lock.withLock { self?.opened += 1 }
+            connection.start(queue: .global())
+            connection.cancel()
+        }
         listener.start(queue: .global())
-        defer { listener.cancel() }
-        var port: UInt16?
-        for _ in 0..<100 where port == nil {
-            port = listener.port?.rawValue
-            if port == 0 { port = nil }
+    }
+
+    /// Its port, once it listens.
+    func port() async throws -> UInt16 {
+        for _ in 0..<100 {
+            if let p = listener.port?.rawValue, p != 0 { return p }
             try await Task.sleep(for: .milliseconds(50))
         }
-        let want = try #require(port)
+        throw CancellationError()
+    }
 
+    deinit { listener.cancel() }
+}
+
+/// Waits up to `seconds` for `what`.
+private func until(_ seconds: Double, _ what: () -> Bool) async -> Bool {
+    let end = Date().addingTimeInterval(seconds)
+    while Date() < end {
+        if what() { return true }
+        try? await Task.sleep(for: .milliseconds(50))
+    }
+    return what()
+}
+
+@Suite(.serialized)
+struct BrowserTests {
+    /// A device heard by Bonjour goes to `foundNearby` by its service's name, with an IPv4
+    /// address the core can dial; never to `addAddress`, which saves it as the person's (the
+    /// core's own test, a_device_heard_nearby_is_mirrored_by_the_rule_and_never_saved, shows
+    /// what `foundNearby` is given is not in the saved list after a restart).
+    @Test func aHeardDeviceIsFoundNearbyNeverAdded() async throws {
+        let service = try Announced()
+        let want = try await service.port()
         let core = RecordingCore()
         let browser = Browser(core: core)
         browser.start()
         defer { browser.stop() }
-        for _ in 0..<100 where !core.addresses.contains(where: { $0.1 == want }) {
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        let found = try #require(core.addresses.first { $0.1 == want })
-        // An IPv4 address the core can dial, with no interface suffix.
-        #expect(IPv4Address(found.0) != nil)
-        #expect(!found.0.contains("%"))
+        _ = await until(10) { core.nearby.contains { $0.port == want } }
+        let found = try #require(core.nearby.first { $0.port == want })
+        #expect(IPv4Address(found.host) != nil)
+        #expect(!found.host.contains("%"))
+        #expect(found.name == service.name)
+        #expect(core.addresses.isEmpty)
+    }
+
+    /// The address is learnt by DNS-SD, not by connecting: a device the core's rule refuses
+    /// (this core refuses every one) has had no connection from the phone.
+    @Test func noConnectionIsOpenedToLearnTheAddress() async throws {
+        let service = try Announced()
+        let want = try await service.port()
+        let core = RecordingCore()
+        let browser = Browser(core: core)
+        browser.start()
+        defer { browser.stop() }
+        _ = await until(10) { core.nearby.contains { $0.port == want } }
+        #expect(core.nearby.contains { $0.port == want })
+        try await Task.sleep(for: .seconds(1))
+        #expect(service.connections == 0)
+    }
+
+    /// A device still heard is told to the core again and again (the core drops one a minute
+    /// after it was last told): at least every 30 s, here every 200 ms so that the test is quick.
+    /// One heard for 90 s has been told at least three times, the last under 30 s ago.
+    @Test func aDeviceStillHeardIsToldAgain() async throws {
+        #expect(Browser.refresh <= .seconds(30))
+        let service = try Announced()
+        let want = try await service.port()
+        let core = RecordingCore()
+        let browser = Browser(core: core, refresh: .milliseconds(200))
+        browser.start()
+        defer { browser.stop() }
+        let told = { core.nearby.filter { $0.port == want }.count }
+        _ = await until(10) { told() >= 4 }
+        #expect(told() >= 4)
     }
 }
 
