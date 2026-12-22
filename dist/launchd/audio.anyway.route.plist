@@ -26,7 +26,8 @@
     <string>PROGRAM_PATH</string>
     <string>run</string>
     <!-- A port another program holds (another user's Anyway Route) is waited for: KeepAlive
-         would otherwise start the program again every 2 s. -->
+         would otherwise start the program again every 2 s. On the Anyway Card, it also binds
+         nothing while another user is at the Mac's screen, and stops after 2 s away. -->
     <string>--wait-for-ports</string>
   </array>
   <key>RunAtLoad</key>

@@ -43,7 +43,11 @@ fn fd_path(fd: RawFd) -> std::io::Result<std::ffi::CString> {
 /// When the file `fds[0]` is open on is a regular file of this user, opened for appending and
 /// over `most` bytes: renames it to `<path>.1` and opens a new, empty file at its path on each
 /// of `fds` that is open on the same file. True when it did.
-pub fn rotate(fds: &[RawFd], most: u64) -> std::io::Result<bool> {
+///
+/// `base`, when given, is the path the output was first found at: a file at any other path
+/// (the older copy, which the descriptors would still be on had a new file not been made in
+/// its place) is never rotated, so no `.1.1` is ever made.
+pub fn rotate(fds: &[RawFd], most: u64, base: Option<&std::ffi::CStr>) -> std::io::Result<bool> {
     let Some(&first) = fds.first() else {
         return Ok(false);
     };
@@ -65,6 +69,9 @@ pub fn rotate(fds: &[RawFd], most: u64) -> std::io::Result<bool> {
         return Ok(false);
     }
     let path = fd_path(first)?;
+    if base.is_some_and(|b| b != path.as_c_str()) {
+        return Ok(false);
+    }
     let mut older = path.as_bytes().to_vec();
     older.extend_from_slice(b".1");
     let older = std::ffi::CString::new(older).map_err(std::io::Error::other)?;
@@ -87,7 +94,11 @@ pub fn rotate(fds: &[RawFd], most: u64) -> std::io::Result<bool> {
         )
     };
     if new == -1 {
-        return Err(std::io::Error::last_os_error());
+        let e = std::io::Error::last_os_error();
+        // Put the file back where it was, so that the output goes on at its own path.
+        // SAFETY: both are NUL-terminated paths.
+        unsafe { libc::rename(older.as_ptr(), path.as_ptr()) };
+        return Err(e);
     }
     for &fd in fds {
         let same = fstat(fd).is_ok_and(|s| s.st_dev == st.st_dev && s.st_ino == st.st_ino);
@@ -109,14 +120,18 @@ pub fn rotate(fds: &[RawFd], most: u64) -> std::io::Result<bool> {
 pub fn watch() {
     let _ = std::thread::Builder::new()
         .name("anyway-output-cap".into())
-        .spawn(|| loop {
-            if let Ok(true) = rotate(&[libc::STDOUT_FILENO, libc::STDERR_FILENO], MOST_BYTES) {
+        .spawn(|| {
+            // Where the output is at the first look: the only path rotated.
+            let base = fd_path(libc::STDOUT_FILENO).ok();
+            loop {
+            if let Ok(true) = rotate(&[libc::STDOUT_FILENO, libc::STDERR_FILENO], MOST_BYTES, base.as_deref()) {
                 eprintln!(
                     "anyway-route: the output file was over {} MiB, so it started again; the earlier output is in the same file name with .1",
                     MOST_BYTES / (1024 * 1024)
                 );
             }
             std::thread::sleep(LOOK);
+            }
         });
 }
 
@@ -147,7 +162,7 @@ mod tests {
         let path = d.join("output.log");
         let (mut out, mut err) = (appended(&path), appended(&path));
         out.write_all(&[b'a'; 100]).unwrap();
-        assert!(rotate(&[out.as_raw_fd(), err.as_raw_fd()], 50).unwrap());
+        assert!(rotate(&[out.as_raw_fd(), err.as_raw_fd()], 50, None).unwrap());
         assert_eq!(
             std::fs::metadata(d.join("output.log.1")).unwrap().len(),
             100
@@ -163,7 +178,7 @@ mod tests {
 
         // Again: the older copy is replaced, never a third kept.
         out.write_all(&[b'b'; 60]).unwrap();
-        assert!(rotate(&[out.as_raw_fd(), err.as_raw_fd()], 50).unwrap());
+        assert!(rotate(&[out.as_raw_fd(), err.as_raw_fd()], 50, None).unwrap());
         assert_eq!(std::fs::metadata(d.join("output.log.1")).unwrap().len(), 62);
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
         let _ = std::fs::remove_dir_all(&d);
@@ -175,14 +190,33 @@ mod tests {
         let path = d.join("output.log");
         let mut out = appended(&path);
         out.write_all(&[b'a'; 50]).unwrap();
-        assert!(!rotate(&[out.as_raw_fd()], 50).unwrap());
+        assert!(!rotate(&[out.as_raw_fd()], 50, None).unwrap());
         // Written as a shell's `>` does: not appended, so never rotated (its offset would
         // leave a hole).
         let plain_path = d.join("plain.log");
         let mut plain = std::fs::File::create(&plain_path).unwrap();
         plain.write_all(&[b'a'; 100]).unwrap();
-        assert!(!rotate(&[plain.as_raw_fd()], 50).unwrap());
+        assert!(!rotate(&[plain.as_raw_fd()], 50, None).unwrap());
         assert!(!d.join("output.log.1").exists() && !d.join("plain.log.1").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_descriptor_left_on_the_older_copy_is_never_rotated_again() {
+        let d = dir("older");
+        let base = d.join("output.log");
+        std::fs::write(&base, b"").unwrap();
+        let base = std::fs::canonicalize(&base).unwrap();
+        let older = d.join("output.log.1");
+        let mut out = appended(&older);
+        out.write_all(&[b'a'; 100]).unwrap();
+        let base = std::ffi::CString::new(base.as_os_str().as_encoded_bytes()).unwrap();
+        assert!(!rotate(&[out.as_raw_fd()], 50, Some(&base)).unwrap());
+        assert!(!d.join("output.log.1.1").exists());
+        // At the path it was found at, it is rotated as before.
+        let mut at_base = appended(std::path::Path::new(base.to_str().unwrap()));
+        at_base.write_all(&[b'b'; 100]).unwrap();
+        assert!(rotate(&[at_base.as_raw_fd()], 50, Some(&base)).unwrap());
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -194,7 +228,7 @@ mod tests {
         let mut out = appended(&path);
         let mut other = appended(&other_path);
         out.write_all(&[b'a'; 100]).unwrap();
-        assert!(rotate(&[out.as_raw_fd(), other.as_raw_fd()], 50).unwrap());
+        assert!(rotate(&[out.as_raw_fd(), other.as_raw_fd()], 50, None).unwrap());
         other.write_all(b"z").unwrap();
         assert_eq!(std::fs::read(&other_path).unwrap(), b"z");
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);

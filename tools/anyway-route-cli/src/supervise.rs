@@ -257,6 +257,13 @@ impl Watchdog {
         }
     }
 
+    /// Waiting on purpose, between engines (for this user to be back at the Mac's screen, or for
+    /// a port another program holds): nothing is judged until the next engine is armed, as
+    /// before the first one.
+    pub fn rest(&self) {
+        *self.lock() = State::Starting;
+    }
+
     /// The main loop went round.
     pub fn beat(&self) {
         let now = self.watched.clock.now_ms();
