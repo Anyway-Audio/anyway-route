@@ -69,6 +69,7 @@ fn settings(port: u16) -> NodeSettings {
         aes70_tcp: None,
         aes70_ws: None,
         connection_api: false,
+        ncp: false,
         second_address: None,
     }
 }
@@ -989,6 +990,145 @@ async fn a_receiver_is_patched_over_http_and_the_change_is_registered_and_kept()
             .active
     );
     task.abort();
+}
+
+/// A message on a WebSocket, as a client frames it (RFC 6455 section 5.2), its mask zero.
+fn frame(text: &str) -> Vec<u8> {
+    let len = u16::try_from(text.len()).unwrap();
+    let mut f = vec![0x81, 0x80 | 126];
+    f.extend(len.to_be_bytes());
+    f.extend([0; 4]);
+    f.extend(text.as_bytes());
+    f
+}
+
+/// The next text of a server.
+async fn next_text(s: &mut TcpStream) -> Value {
+    let read = async {
+        assert_eq!(s.read_u8().await.unwrap(), 0x81);
+        let len = match s.read_u8().await.unwrap() {
+            126 => usize::from(s.read_u16().await.unwrap()),
+            127 => usize::try_from(s.read_u64().await.unwrap()).unwrap(),
+            n => usize::from(n),
+        };
+        let mut text = vec![0; len];
+        s.read_exact(&mut text).await.unwrap();
+        serde_json::from_slice(&text).unwrap()
+    };
+    tokio::time::timeout(Duration::from_secs(5), read)
+        .await
+        .expect("a message")
+}
+
+#[tokio::test]
+async fn a_controller_watches_a_receiver_over_is12_and_sees_its_activation() {
+    let d = Dir::new("is12");
+    let core = core(&d);
+    let mut s = settings(0);
+    (s.connection_api, s.ncp) = (true, true);
+    let edits: Arc<AtomicU64> = Default::default();
+    let start = Start {
+        settings: s.clone(),
+        edits: edits.clone(),
+        options: Options::default(),
+        registries: Vec::new(),
+        development: false,
+        query_apis: Default::default(),
+    };
+    let face = core_face(&core, &s, edits);
+    let running = super::start(&core, start, None, face, Arc::new(|_| {}))
+        .await
+        .unwrap();
+    let at = running.at;
+    let (receivers, device) = {
+        let n = lock_node(&running.node);
+        let r = n.api.resources();
+        (r.receivers.clone(), r.devices[0].clone())
+    };
+    let href = format!("ws://127.0.0.1:{}/x-nmos/ncp/v1.0", at.port());
+    assert!(device
+        .controls
+        .iter()
+        .any(|c| c.kind == "urn:x-nmos:control:ncp/v1.0" && c.href == href));
+
+    let ask = |more: &str| {
+        format!("GET /x-nmos/ncp/v1.0 HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{more}\r\n")
+    };
+    let (status, _) = http(at, &ask("Origin: http://evil.example\r\n")).await;
+    assert_eq!(status, 403);
+    // More sessions than the short requests' places: they hold none of them.
+    let mut open = Vec::new();
+    for _ in 0..MAX_PER_PEER {
+        let mut c = TcpStream::connect(at).await.unwrap();
+        c.write_all(ask("").as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(c.read_u8().await.unwrap());
+        }
+        assert!(head.starts_with(b"HTTP/1.1 101 "));
+        open.push(c);
+    }
+    let (status, _) = http(
+        at,
+        "GET /x-nmos/node/v1.3/self HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+    )
+    .await;
+    assert_eq!(status, 200);
+
+    let c = &mut open[0];
+    let command = |oid: &Value, level: u8, index: u8, arguments: Value| {
+        frame(
+            &serde_json::json!({"messageType": 0, "commands": [{"handle": 1, "oid": oid,
+            "methodId": {"level": level, "index": index}, "arguments": arguments}]})
+            .to_string(),
+        )
+    };
+    let role = format!("receiver-{}", receivers[0].core.id);
+    let find = serde_json::json!({"path": ["receivers", role]});
+    c.write_all(&command(&1.into(), 2, 2, find)).await.unwrap();
+    let r = next_text(c).await;
+    let oid = r["responses"][0]["result"]["value"][0]["oid"].clone();
+    assert!(oid.is_u64(), "{r}");
+    // A setting of the monitor is an operator's, as an NMOS peer is; a label is not.
+    for (level, index, value, want) in [(3, 3, 1.into(), 200), (1, 6, Value::from("x"), 401)] {
+        let set = serde_json::json!({"id": {"level": level, "index": index}, "value": value});
+        c.write_all(&command(&oid, 1, 2, set)).await.unwrap();
+        let r = next_text(c).await;
+        assert_eq!(r["responses"][0]["result"]["status"], want, "{r}");
+    }
+    let subscribe = serde_json::json!({"messageType": 3, "subscriptions": [oid]}).to_string();
+    c.write_all(&frame(&subscribe)).await.unwrap();
+    assert_eq!(next_text(c).await["messageType"], 4);
+
+    let body = serde_json::json!({
+        "master_enable": true,
+        "activation": {"mode": "activate_immediate"},
+        "transport_file": {"data": DESK_SDP, "type": "application/sdp"},
+    })
+    .to_string();
+    let (status, _) = http(
+        at,
+        &format!(
+            "PATCH /x-nmos/connection/v1.1/single/receivers/{}/staged HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            receivers[0].core.id,
+            body.len()
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    // connectionStatus: healthy with the activation, as BCP-008-01 has it, then, no packet
+    // coming in the 1 s set above, unhealthy.
+    let mut seen = Vec::new();
+    while seen.len() < 2 {
+        for n in next_text(c).await["notifications"].as_array().unwrap() {
+            let e = &n["eventData"];
+            if e["propertyId"] == serde_json::json!({"level": 4, "index": 4}) {
+                seen.push(e["value"].clone());
+            }
+        }
+    }
+    assert_eq!(seen, [1, 3]);
+    running.stop().await;
 }
 
 // ---- The Query API: a Sender's transport file for a Receiver given none. ----

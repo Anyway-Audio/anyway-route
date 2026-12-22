@@ -172,6 +172,7 @@ fn settings() -> NodeSettings {
         aes70_tcp: Some(65000),
         aes70_ws: Some(65001),
         connection_api: true,
+        ncp: true,
         second_address: None,
     }
 }
@@ -648,7 +649,9 @@ mod is05 {
 
         fn call(&mut self, method: &str, target: &str, body: Option<Value>) -> (u16, Value) {
             let body = body.map(|b| b.to_string()).unwrap_or_default();
-            let req = Request::new(method, target).with_body(body.as_bytes());
+            let req = Request::new(method, target)
+                .with_host("192.0.2.10")
+                .with_json(body.as_bytes());
             let mut face = self.face();
             let r = self.api.handle(&req, t(20), &mut face);
             let v = serde_json::from_slice(&r.body).unwrap_or(Value::Null);

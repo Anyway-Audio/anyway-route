@@ -2390,6 +2390,7 @@ async fn start_nmos(
         aes70_tcp: Some(bound.tcp.port()),
         aes70_ws: bound.core_web.map(|a| a.port()),
         connection_api: true,
+        ncp: true,
         second_address: run.second_interface.filter(|s| *s != address),
     };
     let cors = if run.nmos_allow_origin.iter().any(|o| o == "*") {

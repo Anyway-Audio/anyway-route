@@ -59,6 +59,8 @@ qrcodegen = "1.8"
 # The machine's IPv4 and IPv6 addresses, for the pairing link (already in the lock file, through
 # Anyway Stream).
 if-addrs = "0.13"
+# The IS-12 sessions on the NMOS listener (WebSocket).
+anyway-control-nmos-net = { version = "=0.1.0-beta.7", features = ["is12"] }
 # The NMOS listener's error bodies (the version anyway-control-nmos writes JSON with).
 serde_json = "1"
 

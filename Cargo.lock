@@ -209,12 +209,24 @@ dependencies = [
 [[package]]
 name = "anyway-control-nmos"
 version = "0.1.0-beta.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd41482e820caf3daced56ef8f6a84966cc24e1258890c3126395ec5898d8ca2"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=92287b9b63620a349826c3d643e6e1c42e838d44#92287b9b63620a349826c3d643e6e1c42e838d44"
 dependencies = [
  "serde",
  "serde_json",
  "sha1",
+]
+
+[[package]]
+name = "anyway-control-nmos-net"
+version = "0.1.0-beta.7"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=92287b9b63620a349826c3d643e6e1c42e838d44#92287b9b63620a349826c3d643e6e1c42e838d44"
+dependencies = [
+ "anyway-control-nmos",
+ "futures-util",
+ "httparse",
+ "if-addrs 0.16.0",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]
@@ -275,6 +287,7 @@ version = "0.1.0-beta.3"
 dependencies = [
  "anyway-control-discovery",
  "anyway-control-net",
+ "anyway-control-nmos-net",
  "anyway-dns",
  "anyway-route",
  "anyway-stream",
