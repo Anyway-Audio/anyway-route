@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! Listening on the phone: Route's own engine, with one subscription and the phone's sound
-//! output as its card (two outputs, left and right), on Anyway Stream's receiver, timed by the
-//! stream's own packets. One stream at a time.
+//! Listening on the phone: Route's own engine, with the phone's sound output as its card (two
+//! outputs: output 1 is Listen L, output 2 Listen R), on Anyway Stream's receiver, timed by
+//! the streams' own packets. Listen L and R are two independent mono receives: one
+//! subscription per distinct stream (a stream on both ears is one), at most two, added,
+//! re-mapped and removed while the engine runs; the two are kept in step
+//! ([`crate::listen_timing`]).
 //!
 //! The engine keeps its patch in memory only (its store, in `state_dir`, is never written) and
 //! writes its history to `listen-history.log` in `state_dir`; while it listens a line of counts
-//! goes to `listen-stats.csv` there once a second.
+//! for each receive goes to `listen-stats.csv` there once a second.
 //!
 //! No PTP: see `ptp_never`, the one place that keeps the engine off it.
 
@@ -1045,48 +1048,6 @@ impl Listener {
             .filter_map(|p| std::path::absolute(&p).ok())
             .map(|p| p.to_string_lossy().into_owned())
             .collect()
-    }
-
-    // -----------------------------------------------------------------
-    // The one-stream calls, until their callers are moved onto `set` (they go then).
-
-    /// Plays `channels` of `stream` (its id `id`) as the only receive: one channel in both
-    /// ears, two in L and R.
-    pub fn listen(&self, id: &str, stream: &StreamInfo, channels: &[u16]) -> Result<(), CoreError> {
-        let map = listen_map(channels, stream.channels)?;
-        let _turn = self.turn.lock().unwrap_or_else(PoisonError::into_inner);
-        for other in self.streams().into_iter().filter(|s| s != id) {
-            self.remove_now(&other);
-        }
-        let said = self.set_now(id, stream, map);
-        (self.changed)();
-        said
-    }
-
-    /// The first receive's counts.
-    pub fn stats(&self) -> Option<ListenStats> {
-        self.report().into_iter().next().map(|(_, s)| s)
-    }
-
-    /// The first receive's stream.
-    pub fn stream(&self) -> Option<String> {
-        self.streams().into_iter().next()
-    }
-}
-
-/// The map for `channels`: one channel to both outputs, two to left and right (the one-stream
-/// calls' rule, until they go).
-pub(crate) fn listen_map(channels: &[u16], of: u16) -> Result<Vec<MapEntry>, CoreError> {
-    let entry = |output, channel| MapEntry { output, channel };
-    if channels.iter().any(|&c| c == 0 || c > of) {
-        return Err(CoreError::refused(format!(
-            "no such channel: the stream has {of}"
-        )));
-    }
-    match channels {
-        [a] => Ok(vec![entry(1, *a), entry(2, *a)]),
-        [a, b] => Ok(vec![entry(1, *a), entry(2, *b)]),
-        _ => Err(CoreError::refused("1 or 2 channels")),
     }
 }
 

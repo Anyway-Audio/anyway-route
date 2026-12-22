@@ -24,7 +24,7 @@ use anyway_route_mobile::listen::{
 };
 use anyway_route_mobile::listen_timing::ListenTiming;
 use anyway_route_mobile::ListenStats;
-use anyway_route_mobile::{CoreConfig, CoreError, MobileCore, Options};
+use anyway_route_mobile::{CoreConfig, CoreError, ListenPatch, ListenSource, MobileCore, Options};
 use anyway_stream::clock::{ClockModel, MediaClock};
 use anyway_stream::net;
 use anyway_stream::proto::ptp::ClockIdentity;
@@ -462,6 +462,43 @@ fn udp_ports() -> Vec<u16> {
     Vec::new()
 }
 
+fn source(stream: &str, channel: u16) -> Option<ListenSource> {
+    Some(ListenSource {
+        stream: stream.to_string(),
+        channel,
+    })
+}
+
+fn patch(left: Option<ListenSource>, right: Option<ListenSource>) -> ListenPatch {
+    ListenPatch { left, right }
+}
+
+/// The phone's core on loopback, playing into `sink`, hearing SAP.
+fn phone(dir: &Folder, interface: Ipv4Addr, sink: &TestSink) -> Arc<MobileCore> {
+    let sink = sink.clone();
+    MobileCore::with_options(
+        CoreConfig {
+            state_dir: dir.0.to_string_lossy().into_owned(),
+            interface: None,
+        },
+        Options {
+            interface: Some(interface),
+            audio: Arc::new(move || Ok(Box::new(sink.clone()) as _)),
+            sap: true,
+            pair_loopback: false,
+        },
+    )
+}
+
+/// Both ears' counts, once both say `state`.
+fn both_say(core: &MobileCore, state: &str) -> bool {
+    core.listen_report().is_some_and(|r| {
+        [&r.left, &r.right]
+            .iter()
+            .all(|e| e.as_ref().is_some_and(|e| e.stats.state == state))
+    })
+}
+
 #[test]
 fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     let Some(interface) = discover::loopback() else {
@@ -469,22 +506,9 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     };
     let dir = Folder::new("whole");
     let sink = TestSink::new(2, RATE);
-    let core = {
-        let sink = sink.clone();
-        MobileCore::with_options(
-            CoreConfig {
-                state_dir: dir.0.to_string_lossy().into_owned(),
-                interface: None,
-            },
-            Options {
-                interface: Some(interface),
-                audio: Arc::new(move || Ok(Box::new(sink.clone()) as _)),
-                sap: true,
-                pair_loopback: false,
-            },
-        )
-    };
-    assert_eq!(core.stats(), None);
+    let core = phone(&dir, interface, &sink);
+    assert_eq!(core.listen_report(), None);
+    assert_eq!(core.listen_patch(), ListenPatch::default());
     core.stop(); // idle: nothing
     let name = "Phone listen test";
     let sender = Sender::start(interface, name, Ipv4Addr::new(239, 69, 252, 41), 5141);
@@ -497,50 +521,68 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     assert_eq!((row.name.as_str(), row.channels), (name, 2));
     assert_eq!(row.format, "L24 48 kHz");
 
-    // One channel: both ears.
-    core.listen(id.clone(), vec![1]).unwrap();
-    card.until("receiving", || {
-        core.stats().is_some_and(|s| s.state == "playing")
-    });
+    // L and R: channels 1 and 2 of the one stream, one receive.
+    let lr = patch(source(&id, 1), source(&id, 2));
+    core.set_listen(lr.clone()).unwrap();
+    assert_eq!(core.listen_patch(), lr);
+    card.until("receiving", || both_say(&core, "playing"));
     heard(&mut card);
-    let s = core.stats().unwrap();
+    let r = core.listen_report().unwrap();
+    assert_eq!(r.timing, ListenTiming::OneStream);
+    let (l, rr) = (r.left.unwrap(), r.right.unwrap());
+    assert_eq!((l.ear, l.source.channel), (Ear::Left, 1));
+    assert_eq!((rr.ear, rr.source.channel), (Ear::Right, 2));
+    // (Debug: NaN is not equal to itself.)
+    assert_eq!(
+        format!("{:?}", l.stats),
+        format!("{:?}", rr.stats),
+        "one receive: the same counts"
+    );
+    let s = l.stats;
     assert!(s.received > 0);
     assert!(s.delay_ms.is_finite(), "{s:?}");
     assert!(s.rate_correction_ppm.is_finite(), "{s:?}");
     assert!(s.jitter_ms.is_nan(), "not given by Route yet");
-
-    // A count the phone cannot play is refused, and what plays plays on.
+    let columns = core.listen_columns();
     assert_eq!(
-        core.listen(id.clone(), vec![1, 2, 1]),
+        columns
+            .iter()
+            .map(|c| c.current.as_ref().map(|o| o.label.clone()))
+            .collect::<Vec<_>>(),
+        [Some(format!("{name} 1")), Some(format!("{name} 2"))]
+    );
+
+    // A channel the stream has not is refused by ear, and what plays plays on.
+    assert_eq!(
+        core.set_listen(patch(source(&id, 1), source(&id, 9))),
         Err(CoreError::Refused {
-            reason: "1 or 2 channels".into()
+            reason: "Listen R: no such channel: the stream has 2".into()
         })
     );
-    assert!(core.stats().is_some());
+    assert_eq!(core.listen_patch(), lr);
     assert_eq!(
-        core.listen("239.69.252.99:5004|Nothing".into(), vec![1]),
+        core.set_listen(patch(source("239.69.252.99:5004|Nothing", 1), None)),
         Err(CoreError::NotFound)
     );
-
-    // Two: left and right. The first listen is stopped inside the core first (the engine's
-    // store is one engine's at a time: it would not start otherwise).
-    core.listen(id.clone(), vec![1, 2]).unwrap();
-    card.until("receiving again", || {
-        core.stats().is_some_and(|s| s.state == "playing")
-    });
-    heard(&mut card);
+    assert_eq!(core.listen_patch(), lr);
 
     // The audio session goes down and comes back.
     core.set_audio_active(false);
     card.until("waiting for the output", || {
-        core.stats()
-            .is_some_and(|s| s.state == "this computer has no sound device")
+        both_say(&core, "this computer has no sound device")
     });
     core.set_audio_active(true);
     card.until("receiving after the interruption", || {
-        core.stats().is_some_and(|s| s.state == "playing")
+        both_say(&core, "playing")
     });
     heard(&mut card);
+
+    // L only: the right ear is silent.
+    core.set_listen(patch(source(&id, 1), None)).unwrap();
+    let r = core.listen_report().unwrap();
+    assert!(r.right.is_none());
+    assert_eq!(r.timing, ListenTiming::OneEar);
+    heard_at(&mut card, [LEVEL_DB, f64::NAN]);
 
     // The counts once a second, and the history.
     let began = Instant::now();
@@ -561,8 +603,67 @@ fn a_stream_announced_is_listed_played_counted_exported_and_stopped() {
     let history = std::fs::read_to_string(dir.0.join(HISTORY_FILE)).unwrap();
     assert!(!history.is_empty());
 
+    // Nothing patched: nothing plays.
+    core.set_listen(ListenPatch::default()).unwrap();
+    assert_eq!(core.listen_report(), None);
+    core.set_listen(lr).unwrap();
     core.stop();
-    assert_eq!(core.stats(), None);
+    assert_eq!(core.listen_report(), None);
+    assert_eq!(core.listen_patch(), ListenPatch::default());
+    core.stop();
+    drop(sender);
+}
+
+#[test]
+fn a_bad_ear_is_refused_by_name_and_the_other_plays_on() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("bad-ear");
+    let sink = TestSink::new(2, RATE);
+    let core = phone(&dir, interface, &sink);
+    // A name of its own: SAP from this process's other senders (a deletion as one stops) is
+    // heard by this core too.
+    let sender = Sender::start(
+        interface,
+        "Phone bad ear test",
+        Ipv4Addr::new(239, 69, 252, 72),
+        5205,
+    );
+    let id = key_of(&sender.stream);
+    let mut card = Card::new(&sink);
+    card.until("the stream is listed from SAP", || {
+        core.streams().iter().any(|s| s.id == id)
+    });
+    let left = patch(source(&id, 1), None);
+    core.set_listen(left.clone()).unwrap();
+    card.until("playing", || {
+        core.listen_report()
+            .and_then(|r| r.left)
+            .is_some_and(|l| l.stats.state == "playing")
+    });
+    assert_eq!(
+        core.set_listen(patch(source(&id, 1), source(&id, 9))),
+        Err(CoreError::Refused {
+            reason: "Listen R: no such channel: the stream has 2".into()
+        })
+    );
+    assert_eq!(core.listen_patch(), left);
+    assert_eq!(
+        core.set_listen(patch(
+            source(&id, 1),
+            source("239.69.252.99:5004|Nothing", 1)
+        )),
+        Err(CoreError::NotFound)
+    );
+    assert_eq!(core.listen_patch(), left);
+    heard_at(&mut card, [LEVEL_DB, f64::NAN]);
+    assert_eq!(
+        core.listen_report()
+            .and_then(|r| r.left)
+            .map(|l| l.stats.state),
+        Some("playing".to_string())
+    );
     core.stop();
     drop(sender);
 }

@@ -13,9 +13,11 @@
 //! possibly empty; `display_name` is the same name as every controller shows it.
 
 pub use anyway_route::core::view::{
-    DeviceDetail, DeviceKind, DeviceRow, FeedGroup, FeedOption, Health, OutputPick, SendPick,
-    StreamRow,
+    DeviceDetail, DeviceKind, DeviceRow, Ear, FeedGroup, FeedOption, Health, ListenColumn,
+    ListenPatch, ListenSource, OutputPick, SendPick, StreamRow,
 };
+
+pub use crate::listen_timing::ListenTiming;
 
 /// What a device is.
 #[uniffi::remote(Enum)]
@@ -125,6 +127,68 @@ pub struct StreamRow {
     pub stale: bool,
     /// The send of an engine that answers, switched off: shown as off, not to be listened to.
     pub off: bool,
+}
+
+/// One of the phone's two ears: a Listen column.
+#[uniffi::remote(Enum)]
+pub enum Ear {
+    Left,
+    Right,
+}
+
+/// A send channel an ear plays: a stream (a [`StreamRow::id`]) and its channel, 1-based.
+#[uniffi::remote(Record)]
+pub struct ListenSource {
+    pub stream: String,
+    pub channel: u16,
+}
+
+/// What each ear plays; None is silent. Listen L and R are two independent mono receives:
+/// each may take any send channel of any stream. Changed with [`listen_set`] and
+/// [`listen_toggle`], played with `MobileCore::set_listen`.
+#[uniffi::remote(Record)]
+pub struct ListenPatch {
+    pub left: Option<ListenSource>,
+    pub right: Option<ListenSource>,
+}
+
+/// A Listen column as the matrix draws it.
+#[uniffi::remote(Record)]
+pub struct ListenColumn {
+    pub ear: Ear,
+    /// "L" or "R".
+    pub name: String,
+    /// What it plays; None is silent.
+    pub current: Option<FeedOption>,
+}
+
+/// `patch` with `ear` playing `source` (None, or channel 0: silent); the other ear is kept.
+#[uniffi::export]
+pub fn listen_set(patch: ListenPatch, ear: Ear, source: Option<ListenSource>) -> ListenPatch {
+    patch.set(ear, source)
+}
+
+/// A tap on a crossing: `source` on `ear`, or, when the ear already plays it, silence.
+#[uniffi::export]
+pub fn listen_toggle(patch: ListenPatch, ear: Ear, source: ListenSource) -> ListenPatch {
+    patch.toggle(ear, source)
+}
+
+/// One ear while it plays: what it plays and the counts of the receive that plays it (when
+/// both ears play one stream, both carry that one receive's counts).
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ListenEarReport {
+    pub ear: Ear,
+    pub source: ListenSource,
+    pub stats: ListenStats,
+}
+
+/// The listening: each ear (None: silent) and how the two are timed.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct ListenReport {
+    pub left: Option<ListenEarReport>,
+    pub right: Option<ListenEarReport>,
+    pub timing: ListenTiming,
 }
 
 /// A name from the network as shown (one the rows do not carry already): the whole name, or

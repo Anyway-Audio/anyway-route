@@ -18,7 +18,9 @@ use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
 use anyway_route::core::send_state::{LinkKind, PtpState, SendAction, SendReport, SendRules};
 use anyway_route::core::store::{Mode, Store};
 use anyway_route::sink::TestSink;
-use anyway_route_mobile::{CoreConfig, CoreError, DeviceKind, FeedOption, MobileCore, Options};
+use anyway_route_mobile::{
+    CoreConfig, CoreError, DeviceKind, FeedOption, ListenPatch, ListenSource, MobileCore, Options,
+};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -153,6 +155,32 @@ fn phone_with(dir: &Folder, audio: anyway_route_mobile::listen::OpenAudio) -> Ar
             pair_loopback: true,
         },
     )
+}
+
+/// Channel `channel` of `stream` in both ears.
+fn both_ears(stream: &str, channel: u16) -> ListenPatch {
+    let s = ListenSource {
+        stream: stream.to_string(),
+        channel,
+    };
+    ListenPatch {
+        left: Some(s.clone()),
+        right: Some(s),
+    }
+}
+
+/// Channels 1 and 2 of `stream` in L and R.
+fn left_right(stream: &str) -> ListenPatch {
+    let s = |channel| {
+        Some(ListenSource {
+            stream: stream.to_string(),
+            channel,
+        })
+    };
+    ListenPatch {
+        left: s(1),
+        right: s(2),
+    }
 }
 
 fn until(what: &str, mut f: impl FnMut() -> bool) {
@@ -1043,7 +1071,7 @@ fn a_stream_an_engine_sends_is_heard_by_a_send_to_the_phone() {
                 .is_some_and(|d| d.sends.iter().any(|s| s.send_name == "Stage"))
     });
 
-    core.listen(stream.clone(), vec![1]).expect("listening");
+    core.set_listen(both_ears(&stream, 1)).expect("listening");
     let to_phone: Vec<(u32, u16, Vec<u16>)> = opened
         .lock()
         .unwrap()
@@ -1059,7 +1087,7 @@ fn a_stream_an_engine_sends_is_heard_by_a_send_to_the_phone() {
         &vec![2, 1],
         "the inputs the stream carries, in order"
     );
-    assert!(core.stats().is_some());
+    assert!(core.listen_report().is_some());
 
     core.stop();
     until("the send to the phone is ended", || {
@@ -1114,12 +1142,12 @@ fn a_send_to_the_phone_that_does_not_open_is_said_and_ended() {
                 .device(face.id())
                 .is_some_and(|d| d.sends.iter().any(|s| s.send_name == "Stage"))
     });
-    let said = core.listen(stream, vec![1]);
+    let said = core.set_listen(both_ears(&stream, 1));
     assert!(
         matches!(&said, Err(CoreError::Refused { reason }) if reason.contains("has not started its send to the phone")),
         "{said:?}"
     );
-    assert!(core.stats().is_none());
+    assert!(core.listen_report().is_none());
     until("no send to the phone is left", || {
         core.device(face.id())
             .is_some_and(|d| d.sends.iter().all(|s| !s.send_name.contains("(phone")))
@@ -1175,7 +1203,7 @@ fn a_send_to_the_phone_the_engine_ended_is_asked_for_again_while_listening() {
                 .device(face.id())
                 .is_some_and(|d| d.sends.iter().any(|s| s.send_name == "Stage"))
     });
-    core.listen(stream, vec![1, 2]).expect("listening");
+    core.set_listen(left_right(&stream)).expect("listening");
     let to_phone = |o: &Opened| -> Vec<u32> {
         o.opens
             .iter()
@@ -1192,7 +1220,7 @@ fn a_send_to_the_phone_the_engine_ended_is_asked_for_again_while_listening() {
     });
     let second = to_phone(&opened.lock().unwrap())[1];
     assert_ne!(second, first);
-    until("played again", || core.stats().is_some());
+    until("played again", || core.listen_report().is_some());
 
     core.stop();
     until("the second send is ended", || {
@@ -1204,7 +1232,7 @@ fn a_send_to_the_phone_the_engine_ended_is_asked_for_again_while_listening() {
         2,
         "not asked for after the stop"
     );
-    assert!(core.stats().is_none());
+    assert!(core.listen_report().is_none());
     stop.store(true, Ordering::Relaxed);
 }
 
@@ -1289,7 +1317,7 @@ fn a_send_asked_for_again_that_does_not_open_is_asked_for_again_later() {
     let stop = Arc::new(AtomicBool::new(false));
     let opened = run_sends(face.core.clone(), stop.clone());
     let core = phone_seeing(&dir, &face, &stream);
-    core.listen(stream, vec![1, 2]).expect("listening");
+    core.set_listen(left_right(&stream)).expect("listening");
     // Watched closely from here until the stop: the listening goes on throughout, so it never
     // reads as idle, not even while the send asked for again starts its listen afresh.
     let (watching, idle_seen) = (
@@ -1300,7 +1328,7 @@ fn a_send_asked_for_again_that_does_not_open_is_asked_for_again_later() {
         let (core, watching, idle_seen) = (core.clone(), watching.clone(), idle_seen.clone());
         std::thread::spawn(move || {
             while watching.load(Ordering::Relaxed) {
-                if core.stats().is_none() {
+                if core.listen_report().is_none() {
                     eprintln!("IDLE");
                     idle_seen.store(true, Ordering::Relaxed);
                 }
@@ -1349,7 +1377,7 @@ fn a_send_asked_for_again_that_does_not_open_is_asked_for_again_later() {
         std::fs::read_to_string(&history).is_ok_and(|h| {
             h.matches("joining the last known description").count() == 2
                 && !h.contains("the engine is stopping")
-        }) && core.stats().is_some()
+        }) && core.listen_report().is_some()
     });
     watching.store(false, Ordering::Relaxed);
     watcher.join().unwrap();
@@ -1421,10 +1449,10 @@ impl Drop for Watched {
     }
 }
 
-/// A listen again (a new pick on the phone) ends the send to the phone held, and its keeping,
-/// before the listener stops: once the listener has stopped, nothing can start it again from
-/// the send before. So by the time the first listen lets its sound output go, the engine no
-/// longer holds that send.
+/// A stream patched away from (a new pick on the phone) has its send to the phone, and its
+/// keeping, ended before its receive goes: once it has gone, nothing can start it again from
+/// the send before. So by the time the listen lets its sound output go, the engine no longer
+/// holds that send.
 #[test]
 fn a_listen_again_ends_the_send_held_before_the_listener_stops() {
     let dir = Folder::new("phonesendorder");
@@ -1446,7 +1474,7 @@ fn a_listen_again_ends_the_send_held_before_the_listener_stops() {
         })
     };
     let core = mirroring(phone_with(&dir, audio), &face, &stream);
-    core.listen(stream.clone(), vec![1, 2]).expect("listening");
+    core.set_listen(left_right(&stream)).expect("listening");
     until("the sound output is open", || {
         opens.load(Ordering::SeqCst) > 0
     });
@@ -1459,7 +1487,9 @@ fn a_listen_again_ends_the_send_held_before_the_listener_stops() {
             .count()
     };
     assert_eq!(unicast(&face.core), 1);
-    core.listen(stream, vec![1, 2]).expect("listening again");
+    // Moved off the stream: nothing patched.
+    core.set_listen(ListenPatch::default())
+        .expect("listening to nothing");
     let held = held_at_close.lock().unwrap().clone();
     assert_eq!(
         held.first(),
@@ -1486,7 +1516,7 @@ fn an_interrupted_listen_gives_up_at_once_and_leaves_no_send() {
         })
     };
     let began = Instant::now();
-    let said = core.listen(stream, vec![1]);
+    let said = core.set_listen(both_ears(&stream, 1));
     cutter.join().unwrap();
     assert!(
         matches!(&said, Err(CoreError::Refused { reason }) if reason.contains("stopped")),
@@ -1497,7 +1527,7 @@ fn an_interrupted_listen_gives_up_at_once_and_leaves_no_send() {
         "{:?}",
         began.elapsed()
     );
-    assert!(core.stats().is_none());
+    assert!(core.listen_report().is_none());
     until("no send to the phone is left", || {
         sends_to_phone(&core, &face) == 0
     });
