@@ -262,11 +262,15 @@ fn an_engine_is_mirrored_and_a_pick_is_what_it_then_holds() {
             .is_some_and(|c| c.label == "Desk 2")
     });
 
-    // The engine goes: the device is unreachable.
+    // The engine goes: the device is unreachable, and a write says so.
     face.gone();
     until("the engine is seen gone", || {
         core.devices().iter().any(|r| r.id == id && !r.reachable)
     });
+    assert_eq!(
+        core.set_name(id.clone(), "Gone".into()),
+        Err(CoreError::Unreachable)
+    );
 }
 
 /// The crossing of engine `id`'s first send channel ("Desk 1") and its output `output`, as
@@ -351,6 +355,12 @@ fn an_address_where_nothing_answers_is_listed_unreachable() {
     let rows = core.devices();
     assert_eq!(rows.len(), 1);
     assert!(!rows[0].reachable);
+    let started = Instant::now();
+    assert_eq!(
+        core.set_name(rows[0].id.clone(), "Nobody".into()),
+        Err(CoreError::Unreachable)
+    );
+    assert!(started.elapsed() < Duration::from_secs(4));
     // Twice is once.
     core.add_address("127.0.0.1".into(), port);
     assert_eq!(core.devices().len(), 1);
