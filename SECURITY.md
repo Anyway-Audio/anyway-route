@@ -35,6 +35,14 @@ Anyway Route is beta (`0.1.0-beta.3`, the newest release, with programs and on
 crates.io; alpha before it). Fixes
 go to `main`; there are no backports.
 
+## Checking a download
+
+Every file of a release made after 0.1.0-beta.3 has a build attestation, which says that this
+repository's release workflow built it: [docs/verifying-downloads.md](docs/verifying-downloads.md)
+says how to check one, what the install script and the package repositories check by
+themselves, and what is still trusted. A release file that fails that check is a security
+report.
+
 ## What to expect
 
 Reports are read. This is a small volunteer project with one maintainer,

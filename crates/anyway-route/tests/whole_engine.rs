@@ -2799,6 +2799,70 @@ fn the_heartbeat_is_fresh_while_running_and_the_thread_is_marked_ended_at_stop()
     assert!(!beat.alive(), "the thread ended");
 }
 
+/// An output that holds the engine's thread whenever it is asked to let go of finished feeds,
+/// until `go`.
+struct Stuck(TestSink, Arc<AtomicBool>);
+
+impl Sink for Stuck {
+    fn channels(&self) -> usize {
+        self.0.channels()
+    }
+    fn rate(&self) -> u32 {
+        self.0.rate()
+    }
+    fn add(&mut self, config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError> {
+        self.0.add(config)
+    }
+    fn remove(&mut self, id: FeedId) {
+        self.0.remove(id)
+    }
+    fn collect(&mut self) {
+        while !self.1.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.0.collect()
+    }
+    fn failed(&self) -> Option<String> {
+        self.0.failed()
+    }
+    fn feeds(&self) -> usize {
+        self.0.feeds()
+    }
+}
+
+/// The watchdog's line can name the part of the pass that hangs, and for how long it has.
+#[test]
+fn a_pass_that_hangs_says_in_which_part() {
+    let dir = Dir::new("hangs");
+    let core = dir.core(true);
+    let go = Arc::new(AtomicBool::new(false));
+    let (sink, held) = (TestSink::new(OUTPUTS, RATE), go.clone());
+    let (_dns, lookup) = silent_dns();
+    let interface = Ipv4Addr::LOCALHOST;
+    let engine = Engine::start(
+        core,
+        Runner::new(
+            interface,
+            Box::new(move || Ok(Box::new(Stuck(sink.clone(), held.clone())) as Box<dyn Sink>)),
+        ),
+        no_sends(interface),
+        options(interface, lookup),
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let beat = engine.heartbeat();
+    let began = Instant::now();
+    let part = "letting go of finished feeds on the output device";
+    // In the same part for a second, which no pass that goes round is.
+    while beat.doing().0 != part || beat.doing().1 < 1_000 {
+        assert!(began.elapsed() < DEADLINE, "at {:?}", beat.doing());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(beat.alive() && beat.age_ms() >= 1_000);
+    go.store(true, Ordering::Relaxed);
+    engine.stop();
+}
+
 /// A subscription by name alone whose stream is not announced yet keeps looking: missing, its
 /// silence alert raised, and then found and played when the first announcement comes, however
 /// late. SAP senders repeat about every 30 s once their first burst is over, so a stream

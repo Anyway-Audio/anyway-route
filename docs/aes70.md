@@ -167,17 +167,48 @@ announce a stream and send one (see the README).
 |---|---|---|---|
 | 1 | DeviceManager | OcaDeviceManager | The engine's name (the patch's `name`), model "Anyway Route engine", manufacturer "Anyway Audio", version; the operational state (below) |
 | 4 | SubscriptionManager | OcaSubscriptionManager | Subscriptions to change notifications |
-| 100 | (empty) | OcaBlock | The three objects below |
+| 100 | (empty) | OcaBlock | The four objects below |
 | 4096 | Streams | OcaMediaTransportApplication | The subscriptions, as input endpoints; the sends, as output endpoints; the outputs and inputs, as ports; a counter set per endpoint |
 | 4097 | Anyway Device | AnywayDevice (class index 2, below) | The device's identity and limits, fine states of subscriptions and sends, device states, the re-pick of a send's address, the PTP clock, the history, the session's access |
 | 4098 | Anyway Engine | AnywayEngine (class index 3, below) | What the engine sees on the network (streams seen, devices found), its page's address, alerts, health, the clock's history, the event log |
+| 4099 | Control Network | OcaControlNetwork (class ID 1.4.1, deprecated in AES70-2-2024) | How the engine is controlled: the OCP.1 protocol, the DNS-SD name it is announced under, the control port and the interface it is on; read-only (below) |
 
 The objects, roles and numbers are the device core's register: anyway-control's
 `crates/anyway-control-face/NUMBERS.md`, with its constants in `src/numbers.rs` and
 `numbers.json` generated from them. [aes70-numbers.md](aes70-numbers.md) says where the members
 of Anyway Route's own class, AnywayRouteSubscriptions (role `Anyway Route`, object 4097), went:
-that class is withdrawn. The object numbers of the last three are those a new engine gives
+that class is withdrawn. The object numbers of the last four are those a new engine gives
 them; a controller should find them by role in the root block (object 100).
+
+**The control network (object 4099, role `Control Network`) says how the engine is controlled.**
+It is the device core's OcaControlNetwork, there for AES70-1-2018 clause 7.3.1 (every device has
+at least one) and the controllers and compliance tools of that edition; AES70-2-2024 deprecates
+the class and its Annex B no longer asks for the object. It is read-only and raises nothing: a
+change shows at the next read. The engine fills it with what it knows and nothing else:
+
+- **GetControlProtocol** answers OCP.1 (1), the only protocol the engine speaks.
+- **GetServiceID** answers the DNS-SD instance name the engine is announced under now, as bytes
+  of UTF-8: the engine's name as the announcer cut and cleaned it, and the name a conflict
+  renamed it to (`Studio (2)`) while that lasts. While the engine is not announced
+  (`--no-announce`, `--discovery sap`, or before the announcement is live) it answers the
+  instance name the engine's name would give.
+- **GetSystemInterfaces** answers one interface: the one the engine's listeners are bound to
+  (the engine serves one address). Its address and the OCP.1 TCP port as bound (65000 unless
+  `--port` says otherwise), its prefix length, its index as the system numbers it, and the
+  computer's host name. On Linux also its hardware address, whether its link carries, and its
+  speed, read from `/sys/class/net`; on macOS and Windows these three are not read, and are
+  sent as not known (an all-zero hardware address, speed 0) with the link shown up, since the
+  interface holds the address served. The link type is wireless when Anyway Stream reads the
+  interface as Wi-Fi, and wired Ethernet for every other, a kind not known included (loopback,
+  a bridge, a tunnel): the descriptor has no "not known". The gateway, the DNS servers, the
+  domain and how the address was assigned are not known to the engine and are sent empty. The
+  interface is read when the listener is bound and every 10 s after; the list is empty only
+  when no interface holds the address at that moment.
+- SetLabel, SetServiceID, SetSystemInterfaces, GetState, GetErrorCode and Control answer
+  **NotImplemented**. GetLabel answers the role.
+
+The descriptor's bytes are the 2018 layout, as the device core writes them (its PROVISIONAL
+list): not checked against another maker's controller.
 
 **The device name is the patch's `name`, and SetDeviceName saves it.** A name set over AES70 is
 written to the patch file before it is answered, with a line in the history; subscribed
@@ -309,6 +340,26 @@ while that path brings the stream, and Ready while it is down and the subscripti
 the other; the second path's endpoint reads NotReady while it is not played. The counters of
 the subscription are those of the stream played: a packet one path lost and the other brought
 is not lost.
+
+### A departure: DisableNotifications is refused
+
+OcaSubscriptionManager's DisableNotifications (object 4, method 3.3; AES70-2-2024 Annex A)
+is answered **PermissionDenied (15)** to every session, a session from the machine itself
+included, and changes nothing. The method turns the device's notifications off for every
+controller at once, and until secure control gives sessions roles, every session of the
+subnet is an administrator: one program on the network could make every routing page and
+phone show old values as current, for as long as it stayed connected. ReEnableNotifications
+(3.4) is answered OK as ever (notifications are always on), and the caller's session and
+its subscriptions go on.
+
+This is a declared departure: the method is not among those required of the subscription
+manager (AES70-2-2024 B.3.3), and what B.3.0 prescribes for a method a device does not
+have is NotImplemented (8). Anyway Control's device answers a refused command with
+PermissionDenied or Locked only (0.1.0-beta.7); the answer changes to NotImplemented when
+it offers that, and no departure is left. A controller that calls it carries on: both
+answers are an ordinary status of a command's response (anyway-control's client returns it
+as the call's error and keeps the session; a test of the engine holds that the session
+goes on and that a change is still told). With AES70py it has not been run yet.
 
 ### Limits
 
@@ -628,8 +679,9 @@ IEEE Company ID is registered), and the class index: AnywayDevice `1.2.65535.0.0
 AnywayEngine `1.2.65535.0.0.3`. Anyway Route built with anyway-control 0.1.0-beta.2 or earlier
 served the placeholder `FF FF FF` (`1.2.65535.255.65535.<index>`); a controller that finds the
 objects by role, as the routing page does, is not affected. AnywayDevice is class version
-1, AnywayEngine class version 2 (version 2 added AcknowledgeAlert, ClearEvents and the
-metrics' address; a version 1 engine answers them BadMethod), their members at level 3. A method a class does not have answers BadMethod.
+1, AnywayEngine class version 3 (version 2 added AcknowledgeAlert, ClearEvents and the
+metrics' address; version 3 added the PTP guards, methods 3.13 to 3.16; an engine of an earlier
+version answers the later methods BadMethod), their members at level 3. A method a class does not have answers BadMethod.
 
 Every number, role, wire layout and TXT key is in the device core's register,
 anyway-control's `crates/anyway-control-face/NUMBERS.md` (constants in `src/numbers.rs`,
@@ -812,7 +864,9 @@ once.
 What a controller needs to draw the network as sources and players, from any one engine: the
 streams announced (the sources), the other devices (the players, and where to reach them), and
 the engine's own page; and the engine's health. All read-only, except AcknowledgeAlert and
-ClearEvents (Operate), which change only what every controller shows.
+ClearEvents (Operate), which change only what every controller shows, and the PTP guards'
+SetTrustedLeaders and AcceptHeldStep (Administer), which change what the engine's clocks follow
+(see "The PTP guards", below).
 
 | ID | Member | Carries |
 |---|---|---|
@@ -828,6 +882,10 @@ ClearEvents (Operate), which change only what every controller shows.
 | Method 3.10 | ClearEvents() | Operate. The newest event becomes the cutoff (GetEventsCleared): a controller hides the events at or before it. The log itself is not touched: GetEvents still answers every event |
 | Method 3.11 | GetEventsCleared() | The cutoff: (Sequence: u64, Time: AnywayTime), the newest event's when ClearEvents was last called; 0 and no time when never |
 | Method 3.12 | GetMetricsURL() | The address of the engine's metrics, `http://a.b.c.d:port/metrics`, while it serves `--metrics` on a given address; empty otherwise (none, or on every address, `0.0.0.0`) |
+| Method 3.13 | GetTrustedLeaders() | The trusted-leader list: (On: boolean, Leaders: list of string), each leader a clock identity as `00-1D-C1-FF-FE-12-34-56`. Off, with no list, by default |
+| Method 3.14 | SetTrustedLeaders(On: boolean, Leaders: list of string) | Administer. Sets the list, or turns it off (see "The PTP guards") |
+| Method 3.15 | GetHeldStep() | The step the step guard holds: (Held: boolean, By: i64, nanoseconds, new minus old); not held, and 0, when none is |
+| Method 3.16 | AcceptHeldStep(By: i64) | Administer. Accepts the step held, as GetHeldStep reads it; another figure, or none held, is ParameterOutOfRange |
 | Property 3.1 | StreamsSeen | Raised as PropertyChanged with the list's new generation when the streams seen or the sends change |
 | Property 3.2 | DevicesFound | Raised as PropertyChanged with the list's new generation when the devices found change |
 | Property 3.3 | WebURL | Read with GetWebURL. Read-only, and never raised: it is set each time the AES70 server starts, and stays the same while the server runs |
@@ -836,6 +894,8 @@ ClearEvents (Operate), which change only what every controller shows.
 | Property 3.6 | AcknowledgedAlerts | Raised as PropertyChanged, with the GetAcknowledgedAlerts list, when it changes |
 | Property 3.7 | EventsCleared | Raised as PropertyChanged, with the cutoff, when ClearEvents moves it |
 | Property 3.8 | MetricsURL | Read with GetMetricsURL. Read-only, and never raised: it is set when the metrics listener starts |
+| Property 3.9 | TrustedLeaders | Raised as PropertyChanged, with the GetTrustedLeaders answer, when the list changes |
+| Property 3.10 | HeldStep | Raised as PropertyChanged, with the GetHeldStep answer, when the step read as held changes |
 | Event 3.1 | EventAdded | One event of the event log, each time one is added |
 
 The generation of the events is the newest event's sequence number (as a u32); it has no
@@ -979,12 +1039,71 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 19 clock role set from another host | warn | SetClockSettings changed the clock role from a session on another host (not loopback, not the local way in); the text names the session (name, principal, or `anonymous`) and its peer. ER 1009 5.14 over AES70: every session may set it until secure control (F4) | 1 h after the newest |
 | 20 PTP excess traffic | warn | over a 10 s window, the Syncs from the port of the master followed come at more than 1.5 times the rate its Syncs state (logMessageInterval), or a PTP management message was refused for its rate (ER 1009 5.4, 5.5, 5.8, 5.9; the text says the rates, or how many were refused). Only a stated interval of -7 (128 a second) to 4 (one each 16 s) is a rate: 127 says none is stated, and any other value is out of what any profile uses (perhaps forged) and is suspect: neither is judged. A change of the master followed, or of the interval it states, starts the window again with no verdict on the one it cut | 60 s of windows within; at once when no clock runs |
 | 21 step held | fail | with `--ptp-max-step` (off by default), the step guard of a clock holds a step of the leader's time beyond the limit while the grandmaster stayed the same: that clock keeps its old time (ER 1009 5.12, 5.13). One alert for each PTP domain whose clock holds one (the engine's, or one a stream or a send names); the text says by how much and the domain | the step is no longer held: accepted, gone back, or the guard let it go (a sleep); at once when no clock runs |
+| 22 leader refused | warn | the trusted-leader list is on (off by default) and a clock of this engine heard Announces naming a grandmaster the list does not hold: it is not followed, and does not hold the engine's clock back from serving (ER 1009 5.2). One alert; its text names the grandmasters refused in the last minute (at most 8 a clock), and follows them | none was heard for a minute, the list now holds them, or the list is turned off |
 
-Kind 21 needs the operator: the held step is followed once it is accepted. AnywayEngine's
-AcceptHeldStep (class version 3 of Anyway Control's device core) is that way in, and comes to
-the engine with the Anyway Control release that has it; until then a held step is followed by
-starting the engine again (a clock's first lock is never held), and `--ptp-max-step` is left off
-where no one is there to do that.
+Kind 21 needs the operator: the held step is followed once it is accepted, with AnywayEngine's
+AcceptHeldStep (see "The PTP guards", below). Starting the engine again follows it too (a
+clock's first lock is never held). Leave `--ptp-max-step` off where no one is there to do
+either.
+
+### The PTP guards
+
+Two guards against a wrong or rogue PTP leader (SMPTE ER 1009 5.2, 5.12), both **off by
+default**: with neither, the best clock heard leads and every step of its time is followed, as
+AES67 and the PTP profiles expect. Both are the engine's own: every clock it runs carries them
+(the engine's domain's, and one a stream or a send names in another domain).
+
+**The trusted-leader list** (GetTrustedLeaders, SetTrustedLeaders; property 3.9). On, the
+engine's clocks follow only the grandmasters listed, by clock identity; the engine's own clock
+always counts as listed, so an engine that may serve serves when no listed clock is heard, and
+one that may not (`--no-serve`) runs unlocked. A list that is on and empty lets only the
+engine's own clock lead.
+
+- SetTrustedLeaders is **Administer**. A leader is eight hex bytes joined by `-`, in either
+  case; it is kept in upper case, once (the first of each). Text that is not one, all ones or
+  all zero, or a list given with On false, is **ParameterError**; more than 64 clocks is
+  **ParameterOutOfRange**; a pinned engine answers **Locked**; a file that cannot be written,
+  **DeviceError**. A refused edit changes nothing.
+- The list is saved before the answer is given, in `ptp-guards.toml` beside the patch file (in
+  memory only with `--read-only`), with a history line that names the clocks and who set it.
+  It is read at the next start and in force before any clock starts. Off is a file with no
+  `trusted_leaders` key (or no file). A file that is there and does not read leaves the list
+  **on and empty**, and the history says why: a guard someone set is not dropped because its
+  file was damaged. Set the list again, or remove the file and start the engine again.
+  Under `--pinned` (the edit is refused) and `--read-only` (the list set is kept in memory
+  only) the file is never written again, so there the list is closed at every start until
+  the file is removed by hand. A file with a key this version does not know (written by a
+  later one, then a downgrade) is no damage: the key is read past, said in the history, and
+  the list is as the file gives it.
+- A change reaches the running clocks at the engine's next pass (well within a second), without
+  starting them again. A leader followed that is no longer listed is left at once, for the
+  best listed clock already heard if there is one.
+- While a clock hears a grandmaster the list refuses, alert 22 stands and names it.
+- Changing the list can move the time every stream of this engine is timed by, as choosing
+  another grandmaster does. Until secure control (F4) every session may administer.
+
+**The step guard** (`anyway-route run --ptp-max-step <ms>`; GetHeldStep, AcceptHeldStep;
+property 3.10). On, a step of the followed grandmaster's time beyond the limit, while the
+grandmaster stays the same, is **held**: the clock keeps the time it gave before, run on at the
+leader's rate, and alert 21 stands. Whether the guard is on is the program's option, not set
+over AES70.
+
+- GetHeldStep answers one step: the engine's own domain's clock's when it holds one, else that
+  of the lowest domain that does. The figure is how far the leader's time is from the time
+  kept. It creeps while the step is held (the two rates differ), so the engine answers the
+  figure it first read for as long as the clock's own stays within 1 ms of it; further off, it
+  is read anew and HeldStep is raised.
+- AcceptHeldStep(By) is **Administer** and takes only the figure GetHeldStep reads now. The
+  engine gives the accept to the clock at its next pass; that clock then follows the leader's
+  time, as a step, **which moves the time of everything timed by it**: every subscription and
+  send of that domain resyncs. From the answer on, GetHeldStep reads that step as no longer
+  held (the next domain's, if another holds one); alert 21 clears once the clock has taken
+  it. An accept whose step is gone by then (the leader's time came back, the grandmaster
+  changed) does nothing. It is said in the history with who accepted it.
+- **A pinned engine answers Locked.** Until secure control (F4) every session of the subnet
+  may administer, and a held step on an engine someone pinned is released only at the
+  machine, by a restart, as before there was an accept. A read-only engine takes an accept:
+  it is not a change of the patch.
 
 Kinds 7 to 11 are about the engine (endpoint 0) and its patch file, and stand from the start
 until the engine stops; a start that reads the file whole and as written has none of them but
@@ -1389,6 +1508,8 @@ built on, nor the device core's face settles them. They may change:
 - the controller port is 65000 by default, as Primo Mobile's virtual amp
 - the device core's WebSocket listener is on port 65001 by default (anyway-control-net's WebOptions::device_core: the stateless local-network Origin rule, with the hosts of the --allow-page origins allowed too, GET /sdp/<endpoint>), announced as _ocaws._tcp; the page's listener on 8080 keeps its WebSocket for the engines' own pages, is private (anyway-control-net's WebOptions::private: not an AES70 transport, so outside AES70-3-2024 8.4.3.4.1's port range) and is not announced
 - the Labels set over AES70 on the transport object, AnywayDevice and AnywayEngine are kept in the file labels.toml beside the patch file (keys streams, device, engine), not in the patch file; a file that does not read is said in the history and replaced at the next label set
+- the trusted-leader list set over AES70 (AnywayEngine SetTrustedLeaders) is kept in the file ptp-guards.toml beside the patch file (key trusted_leaders; no key is off), is given to every clock the engine runs, and is refused Locked on a pinned engine; a file that does not read leaves the list on with no clock listed, which is said in the history (a key not known is read past and said, and is no such file); alert 22 (leader refused) stands while a clock hears a grandmaster the list refuses
+- GetHeldStep answers one held step, the engine's own domain's first, else the lowest domain's, as the figure first read while the clock's own stays within 1 ms of it; AcceptHeldStep is given to that clock at the engine's next pass, reads as no longer held from its answer on, and is refused Locked by a pinned engine (until secure control, a held step on a pinned engine is released only by a restart at the machine); a read-only engine takes it
 - the page's web listener lets in the pages of the engines found by DNS-SD and its own (anyway-control-net's OriginPolicy::Listed, an OriginList of at most 256, set again at each change of the devices found): each device's announced _ocaws._tcp way by address, by its SRV host and by the computer name read from anyway-dns's <computer>-mdns.local (since the device core, those ways are the devices' 65001 listeners, which serve no page: another engine's page reaches this engine at its own 65001 listener instead), and http://anyway.local:8080 while an engine (this one, or one found that announces itself its holder) holds that name; only hosts that pass the Host rule, not loopback nor localhost, are listed; names that are not ASCII are left out; each origin given to --allow-page is listed too
 
 The face's own rules (the transport object, AnywayDevice and AnywayEngine, the adaptation data,

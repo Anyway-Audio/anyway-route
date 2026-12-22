@@ -25,7 +25,7 @@
 //!   connection past them is closed unanswered), the answer written within [`WRITE_TIMEOUT`].
 
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -41,7 +41,7 @@ pub const HEAD_TIMEOUT: Duration = Duration::from_secs(5);
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_CONNECTIONS: usize = 4;
 /// The path served.
-pub const PATH: &str = "/metrics";
+pub use crate::heads::METRICS_PATH as PATH;
 
 /// When the program started: the first call fixes it, so `main` calls it first thing.
 pub fn started() -> (Instant, u64) {
@@ -104,129 +104,9 @@ pub fn peer_allowed(peer: IpAddr, local: IpAddr, subnets: &[IpPrefix]) -> bool {
         .any(|p| p.contains(peer) && p.contains(local))
 }
 
-/// An IPv4 literal as browsers and the web listener read one: four decimal parts, no leading
-/// zero.
-pub(crate) fn strict_v4(text: &str) -> Option<Ipv4Addr> {
-    let parts: Vec<&str> = text.split('.').collect();
-    if parts.len() != 4 {
-        return None;
-    }
-    let mut out = [0u8; 4];
-    for (o, p) in out.iter_mut().zip(&parts) {
-        if p.is_empty() || p.len() > 3 || (p.len() > 1 && p.starts_with('0')) {
-            return None;
-        }
-        if !p.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        *o = p.parse().ok()?;
-    }
-    Some(Ipv4Addr::from(out))
-}
-
-/// The Host rule: a private, link-local or loopback address, a `.local` name or `localhost`,
-/// with or without a port.
-pub fn host_allowed(host: &str) -> bool {
-    let host = host.trim().to_ascii_lowercase();
-    let (name, port) = if let Some(rest) = host.strip_prefix('[') {
-        match rest.split_once(']') {
-            Some((inner, after)) => (format!("[{inner}]"), after.strip_prefix(':')),
-            None => return false,
-        }
-    } else {
-        match host.rsplit_once(':') {
-            Some((n, p)) => (n.to_string(), Some(p)),
-            None => (host.clone(), None),
-        }
-    };
-    if let Some(p) = port {
-        let ok = !p.is_empty()
-            && !p.starts_with('0')
-            && p.bytes().all(|b| b.is_ascii_digit())
-            && p.parse::<u16>().is_ok_and(|n| n > 0);
-        if !ok {
-            return false;
-        }
-    }
-    if let Some(inner) = name.strip_prefix('[').and_then(|n| n.strip_suffix(']')) {
-        if inner.contains('%') || inner.contains('.') {
-            return false;
-        }
-        return match inner.parse::<Ipv6Addr>() {
-            Ok(v6) => {
-                let s = v6.segments()[0];
-                v6.is_loopback() || s & 0xfe00 == 0xfc00 || s & 0xffc0 == 0xfe80
-            }
-            Err(_) => false,
-        };
-    }
-    if let Some(v4) = strict_v4(&name) {
-        return v4.is_private() || v4.is_link_local() || v4.is_loopback();
-    }
-    if name == "localhost" {
-        return true;
-    }
-    let Some(label) = name.strip_suffix(".local") else {
-        return false;
-    };
-    let labels: Vec<&str> = label.split('.').collect();
-    !label.is_empty()
-        && labels
-            .iter()
-            .all(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-}
-
-/// What a request asks, read from its head.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Asked {
-    /// GET (false) or HEAD (true) of /metrics.
-    Metrics { head: bool },
-    /// An answer to refuse it with: status and reason.
-    Refused(u16, &'static str),
-}
-
-/// Reads a request head (without its final blank line).
-pub fn read_request(head: &str) -> Asked {
-    let mut lines = head.split("\r\n");
-    let Some(first) = lines.next() else {
-        return Asked::Refused(400, "Bad Request");
-    };
-    let parts: Vec<&str> = first.split(' ').collect();
-    let [method, target, version] = parts[..] else {
-        return Asked::Refused(400, "Bad Request");
-    };
-    if version != "HTTP/1.1" && version != "HTTP/1.0" {
-        return Asked::Refused(400, "Bad Request");
-    }
-    let mut hosts = Vec::new();
-    let mut origin = false;
-    for line in lines {
-        let Some((name, value)) = line.split_once(':') else {
-            return Asked::Refused(400, "Bad Request");
-        };
-        match name.to_ascii_lowercase().as_str() {
-            "host" => hosts.push(value.trim()),
-            "origin" => origin = true,
-            _ => {}
-        }
-    }
-    let [host] = hosts[..] else {
-        return Asked::Refused(400, "Bad Request");
-    };
-    if !host_allowed(host) || origin {
-        return Asked::Refused(403, "Forbidden");
-    }
-    let head = match method {
-        "GET" => false,
-        "HEAD" => true,
-        _ => return Asked::Refused(405, "Method Not Allowed"),
-    };
-    let path = target.split('?').next().unwrap_or("");
-    if path != PATH {
-        return Asked::Refused(404, "Not Found");
-    }
-    Asked::Metrics { head }
-}
+#[cfg(test)]
+pub use crate::heads::metrics_host_allowed as host_allowed;
+pub use crate::heads::{read_request, Asked};
 
 fn answer(status: u16, reason: &str, content_type: &str, body: &[u8], head_only: bool) -> Vec<u8> {
     let mut out = format!(
@@ -336,6 +216,7 @@ pub async fn serve(listener: TcpListener, core: Shared, options: Options) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::Ipv4Addr;
 
     // Invented addresses and names (no machine's): the rule needs local ones, since public and
     // documentation addresses are refused.

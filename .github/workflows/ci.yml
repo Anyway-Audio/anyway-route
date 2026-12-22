@@ -23,10 +23,13 @@ env:
   # number. A local build has none, and says 0.
   ANYWAY_BUILD: ${{ github.run_number }}
 
+# Runners: WarpBuild's machines, for tests only. GitHub's free plan runs few
+# jobs at once and has no Apple silicon capacity to spare (2026-12-22). Jobs
+# that hold a secret or may write, and every release, stay on GitHub's.
 jobs:
   linux:
     name: Linux
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     # Fedora, as on the bench.
     container: fedora:latest
     steps:
@@ -40,6 +43,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Format
         run: cargo fmt --all --check
+      - name: The list of tests macOS and Windows leave out reads, and names tests
+        run: scripts/ci-skips.sh check
       - name: Lints
         run: cargo clippy --workspace --all-targets -- -D warnings
       # The engine as a phone builds it: without the feature `ptp`, PtpPolicy::Never only.
@@ -48,7 +53,11 @@ jobs:
       - name: Docs
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps
+        # The program's binary by itself, in a folder of its own: it is named as the
+        # library is, and the two wrote to one folder (tools/anyway-route-cli/Cargo.toml).
+        run: |
+          cargo doc --workspace --no-deps
+          cargo rustdoc -p anyway-route-cli --bin anyway-route --target-dir target/doc-cli -- --document-private-items
       - name: Tests
         # The container runs as root, which a read-only file does not stop:
         # the one test that makes its previous copy unwritable is left out
@@ -81,7 +90,7 @@ jobs:
     # A computer with two interfaces on one network (wired and Wi-Fi), in network namespaces:
     # on the runner itself (a container cannot make them), as root by sudo.
     name: Linux (two interfaces on one network)
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     steps:
       - name: Packages
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libasound2-dev pkg-config
@@ -107,7 +116,7 @@ jobs:
   # speakers stream never plays into the card's own sink.
   linux-pipewire:
     name: Linux (pipewire)
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     container: fedora:latest
     steps:
       - name: Packages
@@ -123,7 +132,9 @@ jobs:
       - name: Docs
         env:
           RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps --features anyway-route-cli/pipewire
+        run: |
+          cargo doc --workspace --no-deps --features anyway-route-cli/pipewire
+          cargo rustdoc -p anyway-route-cli --bin anyway-route --features pipewire --target-dir target/doc-cli -- --document-private-items
       - name: Tests
         env:
           ANYWAY_ROUTE_REQUIRE_MULTICAST: "1"
@@ -146,7 +157,7 @@ jobs:
   # its tests cover both.
   linux-pipewire-debian12:
     name: Linux (pipewire, Debian 12)
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-2x
     container: rust:1-bookworm
     steps:
       - name: Packages
@@ -166,13 +177,15 @@ jobs:
   # be the page built from this source: scripts/page.sh --check builds it with
   # the pinned toolchain (the workspace's rust-version) and wasm-bindgen of the
   # version in Cargo.lock, in Fedora as on the laptop it was built on, and
-  # compares every byte; it also fails if the module's first load is heavier,
-  # gzip -9, than scripts/page.sh allows (wasm_gzip_max), or both its parts
-  # together (wasm_total_gzip_max). The module is split with Binaryen, of the
-  # version page.sh names, fetched by scripts/binaryen.sh (SHA-256 checked).
+  # compares every byte of each file, and each gzip copy by what it unpacks to
+  # (macOS's gzip and GNU gzip write different bytes); it also fails if the
+  # module's first load built in is heavier, gzip -9, than scripts/page.sh
+  # allows (wasm_gzip_max), or both its parts together (wasm_total_gzip_max).
+  # The module is split with Binaryen, of the release page.sh names, fetched by
+  # scripts/binaryen.sh (SHA-256 checked).
   page:
     name: The page built into the program
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     container: fedora:latest
     steps:
       - name: Packages
@@ -194,12 +207,18 @@ jobs:
       # The core builds for the browser without its AES70 face (feature engine).
       - name: The core for wasm32
         run: cargo check -p anyway-route-core --no-default-features --target wasm32-unknown-unknown --locked
+      # What --check compares, tried on copies of the page checked in (a name.gz from another
+      # gzip passes; other content, a name or a time, or too heavy a module fails).
+      - name: The check itself
+        run: scripts/test-page-check.sh
       - name: Check
         run: scripts/page.sh --check
 
   macos:
     name: macOS
-    runs-on: macos-latest
+    # WarpBuild, for tests only: GitHub has no Apple silicon capacity to
+    # spare (2026-12-22). Releases stay on GitHub's machines.
+    runs-on: warp-macos-26-arm64-6x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
@@ -211,76 +230,37 @@ jobs:
         run: cargo fmt --all --check
       - name: Lints
         run: cargo clippy --workspace --all-targets -- -D warnings
-      # These tests send a stream or an announcement to a multicast group
-      # out of loopback and expect to hear it there (twenty-four in
-      # crates/anyway-route/tests/whole_engine.rs, ten of the runner's own and five
-      # of the send runner's). GitHub's macOS runners do not deliver that, so
-      # they are left out here; the Linux job runs them, and so does a Mac on
-      # a real network. Two more of the send runner's tests need a packet to
-      # a multicast group to leave at all, which those runners also refuse
-      # (every send fails there), so they are left out too.
+      # A hosted macOS runner has no route for multicast out of loopback, so every send to
+      # a group fails there and the tests that send or hear a stream on loopback cannot
+      # run. Give it one, then ask the tests' own probe whether a datagram sent to a group
+      # out of loopback is heard: if it is, every test runs, and none may skip itself
+      # (ANYWAY_ROUTE_REQUIRE_MULTICAST=1, as on Linux); if it is not, the tests listed in
+      # .github/test-skips.txt for macOS are left out, and the job says so.
+      - name: Multicast on loopback
+        run: |
+          sudo route -nq add -net 224.0.0.0/4 -interface lo0 || echo "::warning::no route for multicast out of loopback could be added"
+          if cargo test --locked -p anyway-route --lib multicast_sent_out_of_loopback_is_heard_there -- --ignored; then
+            echo "MULTICAST=yes" >>"$GITHUB_ENV"
+            echo "ANYWAY_ROUTE_REQUIRE_MULTICAST=1" >>"$GITHUB_ENV"
+          else
+            echo "::warning::this runner's loopback does not carry multicast: the tests of .github/test-skips.txt are left out"
+            echo "MULTICAST=no" >>"$GITHUB_ENV"
+          fi
+      - name: The list of tests left out reads, and names tests
+        run: scripts/ci-skips.sh check
       - name: Tests
-        run: >
-          cargo test --workspace --no-fail-fast --
-          --skip a_subscription_added_while_running_is_heard
-          --skip the_sender_stopping_is_missing_and_starting_again_is_heard
-          --skip a_restarted_engine_plays_before_discovery_speaks
-          --skip no_device_then_a_device
-          --skip patched_over_tcp_and_heard
-          --skip a_fault_in_a_pass_is_said_and_the_engine_carries_on
-          --skip an_output_given_to_another_subscription_falls_silent_at_once
-          --skip a_busy_sink_takes_the_feed_on_a_later_report
-          --skip a_join_plays_the_tone_on_the_mapped_output_only
-          --skip a_leave_fades_to_silence
-          --skip a_map_partly_beyond_the_device_plays_what_it_has_and_says_so
-          --skip a_refeed_moves_an_output_away_without_restarting_the_session
-          --skip stopping_waits_for_the_fades_until_the_feeds_are_retired_and_no_longer
-          --skip a_send_is_announced_as_stored_and_a_second_engine_hears_its_inputs_in_the_order_picked
-          --skip a_rename_keeps_the_session_and_a_disable_withdraws_it
-          --skip another_origin_at_a_sends_address_stops_it_and_a_repick_sends_it_at_a_new_one
-          --skip a_restarted_engine_sends_the_same_session_to_the_same_address
-          --skip close_withdraws_and_reopen_leaves_announced
-          --skip a_withdraw_after_a_leave_announced_takes_the_parked_announcement_down
-          --skip a_withdraw_right_after_a_reopen_takes_down_the_announcement_that_is_up
-          --skip a_reopen_that_dies_before_announcing_leaves_the_old_announcement_to_withdraw
-          --skip a_rename_lets_the_old_announcement_go_only_once_the_new_one_is_up
-          --skip a_send_carries_its_spec_and_reports_its_packets
-          --skip a_panicking_send_thread_is_reported_died
-          --skip a_send_is_heard_in_its_channel_order
-          --skip a_restarted_engine_sends_with_the_same_session_and_group
-          --skip a_disabled_send_is_withdrawn
-          --skip a_deleted_send_is_withdrawn
-          --skip a_new_store_sends_the_default_stream_at_once
-          --skip a_known_loss_is_said_exactly_in_the_history_and_by_get_counters
-          --skip a_gap_of_10_ms_is_counted_but_not_said
-          --skip a_gap_of_25_ms_is_one_line
-          --skip a_gap_of_1_3_s_is_one_line
-          --skip a_gap_of_3_s_is_one_line_until_it_stopped_receiving
-          --skip a_sender_restart_is_one_line_saying_so
-          --skip a_subscription_on_two_paths_rides_through_either_failing
-          --skip two_paths_are_played_as_one_and_either_failing_loses_nothing
-          --skip a_second_path_that_cannot_be_taken_plays_the_first_alone_and_says_why
-          --skip a_second_path_refused_at_join_is_tried_again_until_it_is_taken
-          --skip the_second_path_alone_plays_when_the_first_cannot_be_joined
-          --skip a_second_path_announced_at_a_new_group_is_followed_and_stored
-          --skip a_stream_announced_is_listed_played_counted_exported_and_stopped
-          --skip listening_to_a_stream_that_names_ptp_opens_no_ptp_socket
+        run: |
+          skips=$(scripts/ci-skips.sh skip macos "$MULTICAST")
+          echo "left out: ${skips:-nothing}"
+          # shellcheck disable=SC2086
+          cargo test --workspace --no-fail-fast -- $skips
 
-  # Not a required check: a Windows build is new and not yet held to the
-  # bar of the other two. The macOS job's list is skipped here too, except
-  # the six second-path tests, for a like reason: Windows sends no multicast out of its loopback interface to
-  # a group no socket on the machine has joined yet (sendto fails with
-  # WSAENETUNREACH, 10051), so a send opened on loopback before its listener
-  # fails, and the tests built on one cannot pass. The six tests of a second
-  # path run here: they pass on Windows, since their test senders
-  # keep sending after early refused sends and the receiver joins within a
-  # few packets. On one Windows machine (2026-12-18, Anyway Stream beta.3)
-  # the receive-only tests of the macOS list passed too, and the tests of
-  # the engine's own sends failed; the list below is not yet trimmed to that.
-  # The rest runs, the patch file's migration and the store lock among them.
+  # Not a required check: a Windows build is new and not yet held to the bar of the other
+  # two. The tests left out are those .github/test-skips.txt lists for Windows, with why;
+  # the rest runs, the patch file's migration and the store lock among them.
   windows:
     name: Windows (not required)
-    runs-on: windows-latest
+    runs-on: warp-windows-latest-x64-4x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
@@ -289,59 +269,32 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Tests
         shell: bash
-        run: >
-          cargo test --workspace --locked --no-fail-fast --
-          --skip a_subscription_added_while_running_is_heard
-          --skip the_sender_stopping_is_missing_and_starting_again_is_heard
-          --skip a_restarted_engine_plays_before_discovery_speaks
-          --skip no_device_then_a_device
-          --skip patched_over_tcp_and_heard
-          --skip a_fault_in_a_pass_is_said_and_the_engine_carries_on
-          --skip an_output_given_to_another_subscription_falls_silent_at_once
-          --skip a_busy_sink_takes_the_feed_on_a_later_report
-          --skip a_join_plays_the_tone_on_the_mapped_output_only
-          --skip a_leave_fades_to_silence
-          --skip a_map_partly_beyond_the_device_plays_what_it_has_and_says_so
-          --skip a_refeed_moves_an_output_away_without_restarting_the_session
-          --skip stopping_waits_for_the_fades_until_the_feeds_are_retired_and_no_longer
-          --skip a_send_is_announced_as_stored_and_a_second_engine_hears_its_inputs_in_the_order_picked
-          --skip a_rename_keeps_the_session_and_a_disable_withdraws_it
-          --skip another_origin_at_a_sends_address_stops_it_and_a_repick_sends_it_at_a_new_one
-          --skip a_restarted_engine_sends_the_same_session_to_the_same_address
-          --skip close_withdraws_and_reopen_leaves_announced
-          --skip a_withdraw_after_a_leave_announced_takes_the_parked_announcement_down
-          --skip a_withdraw_right_after_a_reopen_takes_down_the_announcement_that_is_up
-          --skip a_reopen_that_dies_before_announcing_leaves_the_old_announcement_to_withdraw
-          --skip a_rename_lets_the_old_announcement_go_only_once_the_new_one_is_up
-          --skip a_send_carries_its_spec_and_reports_its_packets
-          --skip a_panicking_send_thread_is_reported_died
-          --skip a_send_is_heard_in_its_channel_order
-          --skip a_restarted_engine_sends_with_the_same_session_and_group
-          --skip a_disabled_send_is_withdrawn
-          --skip a_deleted_send_is_withdrawn
-          --skip a_new_store_sends_the_default_stream_at_once
-          --skip a_known_loss_is_said_exactly_in_the_history_and_by_get_counters
-          --skip a_gap_of_10_ms_is_counted_but_not_said
-          --skip a_gap_of_25_ms_is_one_line
-          --skip a_gap_of_1_3_s_is_one_line
-          --skip a_gap_of_3_s_is_one_line_until_it_stopped_receiving
-          --skip a_sender_restart_is_one_line_saying_so
-          --skip a_stream_announced_is_listed_played_counted_exported_and_stopped
-          --skip listening_to_a_stream_that_names_ptp_opens_no_ptp_socket
+        run: |
+          skips=$(scripts/ci-skips.sh skip windows no)
+          # shellcheck disable=SC2086
+          cargo test --workspace --locked --no-fail-fast -- $skips
 
-  # A cargo-fuzz target for the patch file's parser (fuzz/README.md), built
-  # and run 60 s on the seed corpus. Nightly Rust and cargo-fuzz are installed
-  # with rustup and cargo (no third-party action), as in Paradiso's CI.
-  # Memory in a fuzz run only: nothing touches the network or the disk.
+  # The cargo-fuzz targets (fuzz/README.md): the patch file's parser, the request heads of
+  # the metrics and NMOS listeners, the SDP an NMOS controller gives, the PTP guards file,
+  # and the pairing code with the rule for what a phone may connect to. Built, and each run
+  # for 30 s on its seed corpus; the nightly workflow (fuzz-nightly.yml) runs each for
+  # longer. Nightly Rust and cargo-fuzz are installed with rustup and cargo (no third-party
+  # action), as in Anyway Stream's CI. Memory in a fuzz run only: nothing touches the
+  # network or the disk.
   fuzz:
+    # The name is the one the repository's ruleset requires: it stays, though the job now
+    # runs every target.
     name: Fuzz patch file parser (60 s)
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     timeout-minutes: 30
     env:
       # A dated nightly, so a nightly that breaks does not turn CI red by itself;
-      # moved on by hand.
+      # moved on by hand (fuzz-nightly.yml names the same one).
       NIGHTLY: nightly-2026-12-16
     steps:
+      # The phone's core, which two targets build, links ALSA on Linux.
+      - name: Packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libasound2-dev pkg-config
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Nightly toolchain and cargo-fuzz
         run: |
@@ -350,16 +303,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz
-      - name: Build the target
+      - name: Build the targets
         working-directory: fuzz
         run: cargo "+$NIGHTLY" fuzz build
-      # Runs on a scratch copy of the seeds, so the checked-in corpus stays
-      # the seeds. A crash fails the step and prints its input.
-      - name: Run for 60 s
-        working-directory: fuzz
-        run: |
-          mkdir -p "$RUNNER_TEMP/corpus/patch_file"
-          cargo "+$NIGHTLY" fuzz run patch_file "$RUNNER_TEMP/corpus/patch_file" corpus/patch_file -- -max_total_time=60
+      # Each on a scratch copy of its seeds, so the checked-in corpus stays the seeds. A
+      # crash fails the step and prints its input.
+      - name: Run each for 30 s
+        run: fuzz/run.sh 30
       - name: The crashing inputs, if any
         if: ${{ failure() }}
         working-directory: fuzz
@@ -372,7 +322,7 @@ jobs:
   sign-off:
     name: Commits are signed off
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-2x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -417,7 +367,7 @@ jobs:
   cla:
     name: CLA signatures
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-2x
     permissions:
       contents: read
       pull-requests: read
@@ -457,7 +407,7 @@ jobs:
   # (see docs/RELEASING.md).
   privacy:
     name: Privacy scan and licence notices
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
@@ -481,7 +431,7 @@ jobs:
   # builds for iOS.
   ios:
     name: iOS check (aarch64-apple-ios, aarch64-apple-ios-sim)
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
@@ -502,7 +452,7 @@ jobs:
   # Cargo.toml), every target.
   msrv-linux:
     name: MSRV, Linux
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     container: fedora:latest
     steps:
       - name: Packages
@@ -527,7 +477,7 @@ jobs:
   # it red with no change here.
   deny:
     name: Dependency audit (cargo-deny)
-    runs-on: ubuntu-latest
+    runs-on: warp-ubuntu-2604-x64-4x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch

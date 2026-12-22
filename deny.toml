@@ -5,12 +5,17 @@
 # pinned cargo-deny; see CONTRIBUTING.md.
 
 [graph]
-# The systems Anyway Route is built and tested on: Linux and macOS. Every feature.
+# The systems Anyway Route is built and tested on, Linux and macOS, and those it is released or
+# built for besides: Windows (the MSI and the zip) and iOS (anyway-route-mobile). Every feature.
 targets = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-ios",
 ]
 all-features = true
 
@@ -25,7 +30,8 @@ ignore = [
     # basic-toml, unmaintained: through UniFFI's Swift generator (uniffi_bindgen, askama), which
     # the phone core's bindings test and its uniffi-bindgen-swift bin run at build time; never
     # linked into the app or a shipped binary. Issue #84.
-    { id = "RUSTSEC-2026-0374", reason = "build-time only, through UniFFI's Swift generator (#84)" },
+    # Looked at again on 2026-12-22; look again at each release.
+    { id = "RUSTSEC-2026-0374", reason = "build-time only, through UniFFI's Swift generator (#84); reviewed 2026-12-22, re-check at each release" },
 ]
 
 [licenses]

@@ -94,9 +94,15 @@ signed (`InRelease` and `Release.gpg`). Every release goes in `stable`, pre-rele
 included, while Anyway Route is in alpha and beta: there is no other suite. Their Debian
 versions (`0.1.0~alpha.3`) sort before the release (`0.1.0`), so an upgrade goes the right
 way. Its workflow, every hour, downloads the `.deb` files of
-every release, checks each against its release's `SHA256SUMS`, remakes the repository with
-[`packaging/debian/make-repo.sh`](../../packaging/debian/make-repo.sh), signs it, and deploys
-it, when the set of packages changed. Nothing is kept in git but the workflow, the page and the
+every release, checks where each came from (its `verify-release.sh`: the file's
+[build attestation](../verifying-downloads.md) must say that this repository's release workflow
+built it, for its release's tag, at that tag's commit, on `main`; the packages released before
+attestations, up to 0.1.0-beta.3, are pinned there by SHA-256), and hands only the packages to a second job, which runs no code from here: it checks them
+again, remakes the repository with that repository's own copy of
+[`packaging/debian/make-repo.sh`](../../packaging/debian/make-repo.sh) (when the script changes
+here, copy it there) and signs (under the environment `signing` there: a person approves each
+new set of packages), and deploys it, when the set of packages changed. A file it cannot vouch for is refused: the run fails and
+the repository stays as it was. Nothing is kept in git but the workflow, the page and the
 public key, so there is no history of binaries to grow, and the repository can be remade from
 the releases at any time. Free, and with no account beyond GitHub's.
 
@@ -116,8 +122,8 @@ working after that, so sources files already written do not break.
 
 ## The signing key (the owner, once)
 
-An OpenPGP key that signs only this repository: Ed25519, no passphrase (it lives only in the
-repository's encrypted secret, where CI must use it unattended), and **no expiry**: users
+An OpenPGP key that signs only this repository: Ed25519, no passphrase (CI must use it
+unattended, from the encrypted secret), and **no expiry**: users
 fetch the public key once into `/etc/apt/keyrings`, so a renewed expiry would never reach
 them, and every `apt update` would fail on the day it ran out. If the key is ever lost or
 exposed: revoke it (the revocation certificate), make a new one, and tell users to fetch the
@@ -140,13 +146,21 @@ Then: commit `anyway-archive-keyring.asc` to the root of Anyway-Audio/apt (the p
 workflow, which checks the secret's key is that one and publishes), and put the fingerprint in
 this page and in `docs/getting-started/linux.md` and `raspberry-pi.md` so users can check it
 (done: the key above, made by the owner on 2026-12-20).
-The workflow runs `make-repo.sh` (from anyway-route's `main`) unsigned, and signs the
-`Release` in a separate step that runs only gpg, so no code from another repository runs while
-the key is loaded.
+The workflow runs its own copy of `make-repo.sh` unsigned, in the job that signs, and signs the
+`Release` in a separate step that runs only gpg: no code from another repository runs in that
+job, and nothing it signs was made by another job.
 
 Not done by this project's agents: no private key of the repository has been made or kept
 on any machine. The tests below made throwaway keys inside containers and CI jobs, deleted
 with them.
+
+An offline copy of the private key exists, with the owner (stated 2026-12-22); nobody else
+holds one. The secret is an **environment secret** of the environment `signing` in
+Anyway-Audio/apt, not a repository secret. Before the key is stored anywhere, check that
+it is this one, with a line that prints only the fingerprint and imports nothing:
+
+    gpg --show-keys --with-colons <the private key file> | awk -F: '/^fpr/ { print $10; exit }'   # E013795F7B526971474AF4A693A2C6F3F159C694
+    gh secret set APT_SIGNING_KEY --env signing -R Anyway-Audio/apt < <the private key file>
 
 ## Tested
 

@@ -35,6 +35,11 @@ pipewire = ["anyway-route/pipewire"]
 [[bin]]
 name = "anyway-route"
 path = "src/main.rs"
+# Not by `cargo doc --workspace`: the library anyway-route (anyway_route) writes its pages
+# to the same folder, target/doc/anyway_route, and the two raced ("No such file or
+# directory" from rustdoc, now and then). CI documents this binary by itself, in a folder
+# of its own, so its rustdoc lints still run (ci.yml, "Docs").
+doc = false
 
 [dependencies]
 anyway-route = { path = "../../crates/anyway-route", version = "=0.1.0-beta.3" }
