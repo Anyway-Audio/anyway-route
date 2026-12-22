@@ -654,7 +654,9 @@ fn a_bad_ear_is_refused_by_name_and_the_other_plays_on() {
             source(&id, 1),
             source("239.69.252.99:5004|Nothing", 1)
         )),
-        Err(CoreError::NotFound)
+        Err(CoreError::Refused {
+            reason: "Listen R: the stream is not on the network".into()
+        })
     );
     assert_eq!(core.listen_patch(), left);
     heard_at(&mut card, [LEVEL_DB, f64::NAN]);
@@ -666,6 +668,43 @@ fn a_bad_ear_is_refused_by_name_and_the_other_plays_on() {
     );
     core.stop();
     drop(sender);
+}
+
+/// Review finding 6: a stream held whose description is gone (its sender stopped announcing)
+/// keeps its ears settable: R moved within it is not refused while L plays it.
+#[test]
+fn a_held_stream_whose_description_is_gone_can_still_be_repatched() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("gone-description");
+    let sink = TestSink::new(2, RATE);
+    let core = phone(&dir, interface, &sink);
+    let sender = Sender::start(
+        interface,
+        "Phone gone description test",
+        Ipv4Addr::new(239, 69, 252, 80),
+        5219,
+    );
+    let id = key_of(&sender.stream);
+    let mut card = Card::new(&sink);
+    card.until("the stream is listed from SAP", || {
+        core.streams().iter().any(|s| s.id == id)
+    });
+    core.set_listen(patch(source(&id, 1), None)).unwrap();
+    card.until("playing", || {
+        core.listen_report()
+            .and_then(|r| r.left)
+            .is_some_and(|l| l.stats.state == "playing")
+    });
+    drop(sender);
+    card.until("the description is gone", || {
+        !core.streams().iter().any(|s| s.id == id)
+    });
+    let both = patch(source(&id, 1), source(&id, 2));
+    assert_eq!(core.set_listen(both.clone()), Ok(()));
+    assert_eq!(core.listen_patch(), both);
+    core.stop();
 }
 
 #[test]

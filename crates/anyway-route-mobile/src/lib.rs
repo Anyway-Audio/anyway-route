@@ -462,8 +462,8 @@ impl MobileCore {
     /// [`phone_send`]), which a Wi-Fi that keeps multicast off the air does not stop; any
     /// other stream is heard by multicast.
     ///
-    /// A stream with no description is not found, and a channel the stream has not is refused
-    /// naming the ear ("Listen R: ..."): either way nothing changes. An ear whose receive
+    /// A stream with no description (and not held) and a channel the stream has not are
+    /// refused naming the ear ("Listen R: ..."): either way nothing changes. An ear whose receive
     /// fails to start is cleared, the other plays on, and the first failure is refused by
     /// ear.
     pub fn set_listen(&self, patch: ListenPatch) -> Result<(), CoreError> {
@@ -473,11 +473,15 @@ impl MobileCore {
             .unwrap_or_else(PoisonError::into_inner);
         let devices = self.control.snapshot();
         let heard = self.heard();
+        // A stream held whose description is gone (no longer announced) is known by the one
+        // it plays from; one with neither is refused by ear in the check.
         let mut infos = std::collections::BTreeMap::new();
         for s in [&patch.left, &patch.right].into_iter().flatten() {
             let info = view::streams::description(&devices, &heard, &s.stream)
-                .ok_or(CoreError::NotFound)?;
-            infos.insert(s.stream.clone(), info);
+                .or_else(|| self.listener.info_of(&s.stream));
+            if let Some(info) = info {
+                infos.insert(s.stream.clone(), info);
+            }
         }
         patch
             .check(|id| infos.get(id).map(|i| i.channels))
