@@ -183,6 +183,8 @@ struct Held {
     /// an output the change keeps plays on without a gap.
     outgoing: Vec<FeedId>,
     outgoing_since: i64,
+    /// Whether the feed that replaced them has sounded yet.
+    sounded: Sounded,
     /// The feed's number; 0 before the first.
     feed_number: u64,
     /// The sink was busy, or was replaced: the feed is added on the next report.
@@ -448,24 +450,52 @@ fn remove_feeds(sink: &mut dyn Sink, held: &mut Held) {
     }
 }
 
+/// Whether a new feed has sounded, from its counts at each report: it has played audio for its
+/// link offset and SOUNDED_MS more since the offset last changed. A feed of a session already
+/// running plays its first blocks from audio received before it was added, but the mixer holds
+/// it unheard until it reaches the frames that were newest then (its link offset on, and the
+/// resampler's reach); a raise of the offset restarts its playout that much further back, so
+/// the audio played before a raise does not count.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+struct Sounded {
+    /// The offset (ms, times raised) last seen, and the audio frames played by then.
+    seen: Option<(f64, u64)>,
+    from_frames: u64,
+}
+
+impl Sounded {
+    /// One report: the feed's offset (None while the card is being learned), its audio frames
+    /// played so far, the device rate.
+    fn check(&mut self, offset: Option<(f64, u64)>, audio_frames: u64, rate: u32) -> bool {
+        let Some((offset_ms, raises)) = offset else {
+            return false;
+        };
+        match self.seen {
+            // First seen: nothing moved it before.
+            None if raises == 0 => {}
+            Some(seen) if seen == (offset_ms, raises) => {}
+            _ => self.from_frames = audio_frames,
+        }
+        self.seen = Some((offset_ms, raises));
+        let frames = (offset_ms + f64::from(SOUNDED_MS)) * f64::from(rate) / 1000.0;
+        audio_frames.saturating_sub(self.from_frames) as f64 >= frames
+    }
+}
+
 /// Removes the feeds a map change replaced once the new one has sounded (and so taken their
-/// outputs), it is gone, or OUTGOING_NS is over. A feed of a session already running plays its
-/// first blocks from audio received before it was added, but the mixer holds it unheard until
-/// it reaches the frames that were newest then: its link offset on, and the resampler's reach.
-/// So it has sounded once it has played its offset and SOUNDED_MS more.
+/// outputs; see [`Sounded`]), it is gone, or OUTGOING_NS is over.
 fn settle_outgoing(sink: &mut dyn Sink, held: &mut Held, now_ns: i64) {
     if held.outgoing.is_empty() {
         return;
     }
-    let sounded = |stats: &PlayerStats| {
-        stats.offset().is_some_and(|(offset_ms, _)| {
-            let frames = (offset_ms + f64::from(SOUNDED_MS)) * f64::from(sink.rate()) / 1000.0;
-            stats.delivery().audio_frames as f64 >= frames
-        })
+    let rate = sink.rate();
+    let sounded = match held.feed.as_ref() {
+        None => true,
+        Some((_, stats)) => held
+            .sounded
+            .check(stats.offset(), stats.delivery().audio_frames, rate),
     };
-    let done = held.feed.as_ref().is_none_or(|(_, stats)| sounded(stats))
-        || now_ns.saturating_sub(held.outgoing_since) >= OUTGOING_NS;
-    if done {
+    if sounded || now_ns.saturating_sub(held.outgoing_since) >= OUTGOING_NS {
         for feed in held.outgoing.drain(..) {
             sink.remove(feed);
         }
@@ -733,6 +763,7 @@ impl Held {
             feed: None,
             outgoing: Vec::new(),
             outgoing_since: 0,
+            sounded: Sounded::default(),
             add_pending: false,
             failed: None,
             grandmaster: None,
@@ -1153,6 +1184,7 @@ impl Runner {
         if let Some((feed, _)) = held.feed.take() {
             held.outgoing.push(feed);
             held.outgoing_since = local_now_ns();
+            held.sounded = Sounded::default();
         }
         let added = add_feed(sink, held);
         if held.feed.is_none() {
@@ -2060,6 +2092,27 @@ pub(crate) mod tests {
         assert!(packets(&runner, 1) > before, "the session was restarted");
         runner.stop_all();
         sender.stop();
+    }
+
+    /// macOS CI: a new feed's offset raised after a report has seen it. The audio it played
+    /// before the raise does not count: the old feed is kept until it has played the raised
+    /// offset and SOUNDED_MS from the raise.
+    #[test]
+    fn a_new_feed_whose_offset_is_raised_has_not_sounded_until_past_the_raised_offset() {
+        let ms = |ms: u64| ms * u64::from(RATE) / 1000;
+        let mut s = Sounded::default();
+        assert!(!s.check(None, ms(50), RATE), "the card not learned yet");
+        assert!(!s.check(Some((250.0, 0)), ms(100), RATE));
+        // Raised to 450 ms when it had played 300 ms.
+        assert!(!s.check(Some((450.0, 1)), ms(300), RATE));
+        // 500 ms played in all, 200 since the raise: not yet (it would be by the total).
+        assert!(!s.check(Some((450.0, 1)), ms(500), RATE));
+        assert!(!s.check(Some((450.0, 1)), ms(300 + 480), RATE));
+        assert!(s.check(Some((450.0, 1)), ms(300 + 490), RATE));
+        // Not raised: its offset and SOUNDED_MS from the start.
+        let mut s = Sounded::default();
+        assert!(!s.check(Some((250.0, 0)), ms(289), RATE));
+        assert!(s.check(Some((250.0, 0)), ms(290), RATE));
     }
 
     #[test]

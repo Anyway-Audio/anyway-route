@@ -1487,7 +1487,11 @@ fn a_map_change_leaves_no_gap_in_the_ear_it_keeps() {
         "L through A both -> A on L, C on R: {} quiet blocks",
         gaps.len()
     );
-    assert!(gaps.is_empty(), "L dipped: {gaps:?}");
+    assert!(
+        gaps.is_empty(),
+        "L dipped: {gaps:?}; A now {:?}",
+        of(&listener, &ka)
+    );
 
     // R moved within A (A on L and R, channel 2 on R): L plays on.
     listener.remove(&kc);
@@ -1499,7 +1503,11 @@ fn a_map_change_leaves_no_gap_in_the_ear_it_keeps() {
     render_for(&mut card, Duration::from_millis(300));
     let gaps = dips(&card, from, 0, LEVEL_DB);
     eprintln!("L through R moved within A: {} quiet blocks", gaps.len());
-    assert!(gaps.is_empty(), "L dipped: {gaps:?}");
+    assert!(
+        gaps.is_empty(),
+        "L dipped: {gaps:?}; A now {:?}",
+        of(&listener, &ka)
+    );
 
     // Swapped within A: channel 2 on L, channel 1 on R. Both ears play on.
     let from = card.out.len();
