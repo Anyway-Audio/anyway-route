@@ -496,12 +496,16 @@ pub(crate) fn status_of_json(json: &str) -> String {
         last_heard_unix_ms: x.last_heard.max(0.0) as u64,
         ..Default::default()
     });
-    let endpoint = s.status.and_then(|x| {
-        Some(anyway_control_device::model::OcaMediaStreamEndpointStatus {
-            state: x.state.try_into().ok()?,
+    // A standard state outside the ones known is Unknown: "its state is not known".
+    let endpoint = s.status.map(
+        |x| anyway_control_device::model::OcaMediaStreamEndpointStatus {
+            state: x
+                .state
+                .try_into()
+                .unwrap_or(anyway_control_device::model::OcaMediaStreamEndpointState::Unknown),
             error_code: x.error_code,
-        })
-    });
+        },
+    );
     let rise = s.rise.map(|r| status::Rise {
         last: r.last.model(),
         minute: r.minute.as_ref().map(CountsIn::model),

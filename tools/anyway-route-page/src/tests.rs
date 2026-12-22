@@ -260,3 +260,20 @@ fn devices_found_and_addresses_are_the_cores() {
     );
     assert_eq!(route::dante_clock_identity("xyz"), "");
 }
+
+#[test]
+fn a_standard_state_the_page_does_not_know_is_no_sound_of_a_state_not_known() {
+    for state in [0, 9] {
+        let st = parse(&route::status_of_json(&format!(
+            r#"{{"name":"S","reachable":true,"status":{{"State":{state},"ErrorCode":0}}}}"#
+        )));
+        assert_eq!(
+            (st["words"].as_str(), st["reason"].as_str()),
+            (Some("No sound arriving"), Some("its state is not known")),
+            "State {state}"
+        );
+    }
+    // Read from a peer's statuses the same.
+    let d = peer::device(r#"{"id":"a","statuses":[[2,{"State":9,"ErrorCode":0}]]}"#).unwrap();
+    assert_eq!(d.statuses.len(), 1);
+}

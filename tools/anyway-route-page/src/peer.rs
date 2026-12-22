@@ -441,14 +441,16 @@ impl Snapshot {
             statuses: self
                 .statuses
                 .into_iter()
-                .filter_map(|(id, s)| {
-                    Some((
+                .map(|(id, s)| {
+                    (
                         id,
                         OcaMediaStreamEndpointStatus {
-                            state: OcaMediaStreamEndpointState::try_from(s.state).ok()?,
+                            // A state outside the ones known is Unknown ("its state is not known").
+                            state: OcaMediaStreamEndpointState::try_from(s.state)
+                                .unwrap_or(OcaMediaStreamEndpointState::Unknown),
                             error_code: s.error_code,
                         },
-                    ))
+                    )
                 })
                 .collect(),
             states: self
