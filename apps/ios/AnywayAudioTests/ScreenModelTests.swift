@@ -146,12 +146,23 @@ struct ScreenModelTests {
 
     @Test func launchArgumentsOpenTheViewAndTheLockWithoutSaving() async {
         let f = Fixture {
+            $0.set(true, forKey: "fake-core")
             $0.set("tree", forKey: "open-view")
             $0.set("unlocked", forKey: "open-lock")
         }
         #expect(f.model.pane == .tree)
         #expect(f.model.mode == .unlocked)
         #expect(f.defaults.string(forKey: "anyway-route-lock") == nil)
+    }
+
+    /// Without -fake-core they would act on a real system: not read.
+    @Test func theViewAndLockArgumentsNeedTheFakeCore() async {
+        let f = Fixture {
+            $0.set("tree", forKey: "open-view")
+            $0.set("unlocked", forKey: "open-lock")
+        }
+        #expect(f.model.pane == .matrix)
+        #expect(f.model.mode == .locked)
     }
 
     @Test func aLaunchArgumentNamesAStreamAndChannel() {

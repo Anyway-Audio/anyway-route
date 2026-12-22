@@ -67,10 +67,12 @@ final class ScreenModel {
         self.core = core
         self.listen = listen
         self.defaults = defaults
-        // `-open-lock` and `-open-view` (screenshots and hand checks) are read, never saved.
-        mode = (defaults.string(forKey: "open-lock") ?? defaults.string(forKey: Saved.lock))
+        // With -fake-core only, `-open-lock` and `-open-view` (screenshots and hand checks):
+        // read, never saved.
+        let fake = defaults.bool(forKey: "fake-core")
+        mode = ((fake ? defaults.string(forKey: "open-lock") : nil) ?? defaults.string(forKey: Saved.lock))
             .flatMap(Mode.init(rawValue:)) ?? CoreRules.lockDefault()
-        if defaults.string(forKey: "open-view") == "tree" { pane = .tree }
+        if fake, defaults.string(forKey: "open-view") == "tree" { pane = .tree }
         folds = Set(defaults.stringArray(forKey: Saved.folded) ?? [])
         wantedFocus = defaults.string(forKey: Saved.focus)
         let screen = core.screen()

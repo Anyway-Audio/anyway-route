@@ -172,7 +172,7 @@ private struct GridScroller: View {
 
     private var cells: some View {
         let port = port
-        let lit = (rows: Set(model.trace?.rows ?? []), cols: Set(model.trace?.cols ?? []))
+        let lit = lit
         let outlined = outlined
         return ZStack(alignment: .topLeading) {
             // Takes the fingers, over the whole grid.
@@ -191,6 +191,16 @@ private struct GridScroller: View {
             .frame(width: port.size.width, height: port.size.height)
             .offset(x: port.offset.x, y: port.offset.y)
         }
+    }
+
+    /// The rows and columns shaded: the trace's, and those of the crossing held.
+    private var lit: (rows: Set<String>, cols: Set<String>) {
+        var rows = Set(model.trace?.rows ?? []), cols = Set(model.trace?.cols ?? [])
+        if let held = model.callout {
+            rows.insert(held.row)
+            cols.insert(held.col)
+        }
+        return (rows, cols)
     }
 
     private var outlined: (row: Int, col: Int)? {
@@ -271,12 +281,12 @@ private struct GridScroller: View {
     }
 
     private func litRow(_ row: Int) -> Bool {
-        model.trace?.rows.contains { content.rowIndex[$0] == row } ?? false
+        lit.rows.contains { content.rowIndex[$0] == row }
     }
 
     private var headers: some View {
         GridHeaders(content: content, cols: content.geometry.visible(port.rect).cols, port: port.rect,
-                    lit: Set((model.trace?.cols ?? []).compactMap { content.colIndex[$0] }),
+                    lit: Set(lit.cols.compactMap { content.colIndex[$0] }),
                     toggle: { model.toggleFold($0) }, open: { model.openDevice($0) })
             .offset(y: port.offset.y)
     }

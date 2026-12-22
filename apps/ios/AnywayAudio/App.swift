@@ -27,17 +27,9 @@ struct AnywayAudioApp: App {
         }
         _listen = State(initialValue: listen)
         let screen = ScreenModel(core: core, listen: listen, changes: changes)
-        // Screenshots and hand checks: `-open-device <id>`.
-        if let id = UserDefaults.standard.string(forKey: "open-device") { screen.openDevice(id) }
-        // With -fake-core only, `-open-trace left` or `right`: that ear's trace.
-        if UserDefaults.standard.bool(forKey: "fake-core"),
-           let ear = UserDefaults.standard.string(forKey: "open-trace").flatMap(Ear.init(rawValue:)) {
-            screen.showTrace(.listen(ear: ear))
-        }
-        // With -fake-core only, `-open-problems YES` and `-open-here <id>`: the tree's tools.
+        // Screenshots and hand checks, with -fake-core only: none acts on a real system.
         if UserDefaults.standard.bool(forKey: "fake-core") {
-            if UserDefaults.standard.bool(forKey: "open-problems") { screen.treeOptions.problemsOnly = true }
-            if let id = UserDefaults.standard.string(forKey: "open-here") { screen.treeOptions.fromHere = id }
+            screen.openStates(UserDefaults.standard, listen: listen)
         }
         _screen = State(initialValue: screen)
         browser = Browser(core: core)
@@ -51,6 +43,42 @@ struct AnywayAudioApp: App {
                 // Offered only: the screen asks before it connects.
                 .onOpenURL { url in devices.offer(code: url.absoluteString) }
         }
+    }
+}
+
+extension ScreenModel {
+    /// The states the launch arguments ask for (`-open-view` and `-open-lock` are the model's
+    /// own, `-open-typed` and `-open-submit` the device page's):
+    /// - `-open-device <id>`: that device's page;
+    /// - `-open-problems YES` and `-open-here <id>`: the tree's tools;
+    /// - `-open-callout <input>-<ear>`, as `vox-left`: a finger held on that crossing;
+    /// - `-open-trace listen-left` (or `left`): that ear's trace, with the ear listening to
+    ///   what the sample system patches to it, so that there is something measured.
+    fileprivate func openStates(_ arguments: UserDefaults, listen: ListenModel) {
+        if let id = arguments.string(forKey: "open-device") { openDevice(id) }
+        if arguments.bool(forKey: "open-problems") { treeOptions.problemsOnly = true }
+        if let id = arguments.string(forKey: "open-here") { treeOptions.fromHere = id }
+        if let words = arguments.string(forKey: "open-callout")?.split(separator: "-"), words.count == 2,
+           let ear = Ear(rawValue: String(words[1])), let col = column(of: ear),
+           let row = data.matrix()?.sends.lazy.flatMap(\.devices).flatMap(\.groups).flatMap(\.channels)
+               .first(where: { $0.input.lowercased() == words[0] }) {
+            press(row: row.key, col: col)
+        }
+        if let word = arguments.string(forKey: "open-trace"),
+           let ear = Ear(rawValue: String(word.trimmingPrefix("listen-"))) {
+            if let col = column(of: ear),
+               let row = data.matrix()?.routes.first(where: { $0.value[col] != nil })?.key,
+               case .listen(_, let source) = data.tap(.unlocked, .cell(row: row, col: col)) {
+                listen.setEar(ear, source)
+            }
+            showTrace(.listen(ear: ear))
+        }
+    }
+
+    /// The key of that ear's Listen column.
+    private func column(of ear: Ear) -> String? {
+        data.matrix()?.receives.lazy.flatMap(\.devices).flatMap(\.blocks).flatMap(\.channels)
+            .first { $0.target == .listen(ear: ear) }?.key
     }
 }
 
