@@ -115,7 +115,7 @@ fn say(text: impl Into<String>) -> Line {
     line(vec![plain(text)], None, false)
 }
 
-fn kind_word(k: Option<ChannelKind>) -> &'static str {
+pub(super) fn kind_word(k: Option<ChannelKind>) -> &'static str {
     match k {
         Some(ChannelKind::App) => "App",
         _ => "Jack",
@@ -192,7 +192,7 @@ fn alert_about(d: &Device, sub: u32) -> Option<(Target, Option<u64>)> {
 }
 
 /// A send state's square: sending is playing, turned off is off, a problem is red.
-fn send_kind(m: Mark) -> StatusKind {
+pub(super) fn send_kind(m: Mark) -> StatusKind {
     match m {
         Mark::Ok => StatusKind::Playing,
         Mark::Off => StatusKind::Off,

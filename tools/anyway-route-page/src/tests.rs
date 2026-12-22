@@ -414,9 +414,9 @@ fn members_read_as_serdes_derive_read_them() {
     );
     assert_eq!(
         err(peer::device(
-            "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27]"
+            "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]"
         )),
-        "invalid length 27, expected fewer elements in array"
+        "invalid length 31, expected fewer elements in array"
     );
     assert_eq!(
         peer::map("[[1]]").unwrap_err(),
@@ -551,7 +551,7 @@ fn alerts_and_a_device_page_from_json() {
         "access":{"role":2,"locked":false},"operational":"NormalOperation"},
         {"id":"192.0.2.30:65000","reachable":true,"engine":false,"name":"Other"}]"#;
     let v = route::RouteView::build(peers, "{}").unwrap();
-    let a = parse(&v.alerts_json());
+    let a = parse(&v.alerts_json("{}"));
     assert_eq!(a[0]["about"], "clock", "fail first");
     assert_eq!(a[0]["acked"], false);
     assert_eq!(a[1]["acked"], true);
@@ -561,7 +561,11 @@ fn alerts_and_a_device_page_from_json() {
         a[1]["id"],
         "0123456789abcdef0123456789abcdef#5#1766349666000"
     );
-    assert_eq!(a[1]["sinceMs"], 1766349666000u64);
+    assert_eq!(a[1]["since"], 1766349666000u64);
+    assert_eq!(
+        a[0]["opens"]["of"],
+        json!({"type": "clock", "device": "ws://192.0.2.10:65001/"})
+    );
     assert_eq!(a[1]["about"], "Console mix");
     assert_eq!(a[1]["opens"]["of"]["type"], "alert");
     assert_eq!(a[1]["opens"]["of"]["subscription"], 2);
@@ -596,7 +600,7 @@ fn alerts_and_a_device_page_from_json() {
         "{}",
     )
     .unwrap();
-    let a = parse(&old.alerts_json());
+    let a = parse(&old.alerts_json("{}"));
     assert_eq!(
         (a[0]["engineKeeps"].clone(), a[0]["acked"].clone()),
         (json!(false), json!(false))
@@ -624,15 +628,26 @@ fn a_full_snapshot_comes_through_member_by_member() {
         "devicesFound":[{"name":"F","wsUrl":"ws://192.0.2.30/","address":"192.0.2.30:65000",
           "aid":"0f0e0d0c0b0a09080706050403020100","caps":65536}],
         "alerts":[{"seq":4,"kind":3,"level":2,"id":2,"since":1500,"text":"t"}],
-        "health":{"links":[{"id":2,"grade":2}]},
-        "clock":{"domain":5,"role":2,"locked":true,"settings":{"priority1":1,"priority2":128,"neverLead":true}},
+        "health":{"links":[{"id":2,"grade":2}],"known":5,"pathDelayNs":31000,"offsetMinNs":-20,"offsetMaxNs":30,
+          "jitterMinNs":400,"jitterMaxNs":900,"leaderChanges":"9007199254740993"},
+        "clock":{"domain":5,"role":2,"locked":true,"settings":{"priority1":1,"priority2":128,"neverLead":true},
+          "known":255,"leader":{"identity":"L-ID","priority1":128,"clockClass":6,"accuracy":33,"variance":20061},
+          "own":{"identity":"O-ID","priority1":250,"priority2":127,"clockClass":248,"accuracy":254,"variance":65535},
+          "offsetNs":-1500,"jitterNs":830,"steadiness":17,"timestamping":2},
         "deviceStates":[{"code":3,"text":"x"}],
         "counterReads":[{"at":2000,"entries":[{"id":2,"lost":1,"late":2,"gaps":3,"resyncs":4}]}],
         "identity":{"name":"ignored","model":"Anyway Route engine","version":"0.1.0"},
         "access":{"role":2,"locked":true},
         "webUrl":"http://192.0.2.10:8080/","metricsUrl":"http://192.0.2.10:9100/metrics",
         "operational":3,
-        "acknowledgedAlerts":[{"seq":4,"text":"t"}]}"#,
+        "acknowledgedAlerts":[{"seq":4,"text":"t"}],
+        "hasEngine":false,
+        "history":[{"seq":9,"time":9500,"id":2,"line":"renamed",
+          "source":{"kind":3,"principal":"p","name":"Laptop","via":2,"peer":"192.0.2.50:5000"}},
+          {"seq":8,"time":0,"id":0,"line":"x","source":"Console"}],
+        "clockHistory":[{"time":2000,"role":2,"locked":true,"known":7,"offsetNs":-3,"pathDelayNs":12000,
+          "jitterNs":300,"leader":"L-ID"}],
+        "unsupported":["clock",7,"health"]}"#,
     )
     .unwrap();
     assert_eq!(
@@ -785,6 +800,92 @@ fn a_full_snapshot_comes_through_member_by_member() {
     );
     assert_eq!(d.operational, Some(3));
     assert_eq!(d.acknowledged, Some(vec![(4, "t".to_string())]));
+    let h = d.health.as_ref().unwrap();
+    assert_eq!(
+        (
+            h.known,
+            h.path_delay_ns,
+            h.offset_min_ns,
+            h.offset_max_ns,
+            h.jitter_min_ns,
+            h.jitter_max_ns,
+            h.leader_changes
+        ),
+        (5, 31000, -20, 30, 400, 900, 9007199254740993)
+    );
+    let k = &c.clock;
+    assert_eq!(
+        (
+            k.known,
+            k.leader_identity.as_str(),
+            k.leader_priority1,
+            k.leader_class,
+            k.leader_accuracy,
+            k.leader_variance
+        ),
+        (255, "L-ID", 128, 6, 33, 20061)
+    );
+    assert_eq!(
+        (
+            k.own_identity.as_str(),
+            k.own_priority1,
+            k.own_priority2,
+            k.own_class,
+            k.own_accuracy,
+            k.own_variance
+        ),
+        ("O-ID", 250, 127, 248, 254, 65535)
+    );
+    assert_eq!(
+        (k.offset_ns, k.jitter_ns, k.steadiness, k.timestamping),
+        (-1500, 830, 17, 2)
+    );
+    assert_eq!(d.has_engine, Some(false));
+    let l = &d.history[0];
+    assert_eq!(
+        (
+            l.seq,
+            l.time.seconds,
+            l.time.nanoseconds,
+            l.endpoint,
+            l.line.as_str()
+        ),
+        (9, 9, 500_000_000, 2, "renamed")
+    );
+    let s = &l.source;
+    assert_eq!(
+        (
+            s.kind,
+            s.principal.as_str(),
+            s.name.as_str(),
+            s.via,
+            s.peer.as_str()
+        ),
+        (3, "p", "Laptop", 2, "192.0.2.50:5000")
+    );
+    assert_eq!(
+        d.history[1].source.name, "Console",
+        "a source as text is its name"
+    );
+    let p = &d.clock_history[0];
+    assert_eq!(
+        (
+            p.time.seconds,
+            p.role,
+            p.locked,
+            p.known,
+            p.offset_ns,
+            p.path_delay_ns,
+            p.jitter_ns,
+            p.leader.as_str()
+        ),
+        (2, 2, true, 7, -3, 12000, 300, "L-ID")
+    );
+    assert_eq!(
+        d.unsupported,
+        ["clock", "health"],
+        "a member that is no name is left out"
+    );
     // The operational state by its name, as anyway-control-web may give it.
     let n = peer::device(r#"{"id":"a","operational":"NormalOperation"}"#).unwrap();
     assert_eq!(n.operational, Some(0));
@@ -798,4 +899,248 @@ fn a_full_snapshot_comes_through_member_by_member() {
     assert!(!n.device_states_read, "left out: not read");
     let n = peer::device(r#"{"id":"a","deviceStates":[]}"#).unwrap();
     assert!(n.device_states_read && n.device_states.is_empty());
+}
+
+#[test]
+fn answers_serialise_as_serde_json_serialises_them() {
+    use anyway_route_core::view::{
+        alerts, device_page, fold, lock, matrix, trace, trace_view, tree,
+    };
+    use std::collections::BTreeSet;
+    fn same<T: serde::Serialize>(what: &str, t: T) {
+        assert_eq!(
+            crate::out::value(&t).unwrap().to_string(),
+            serde_json::to_value(&t).unwrap().to_string(),
+            "{what}"
+        );
+    }
+    let peers = r#"[
+        {"id":"ws://c/","reachable":true,"engine":true,"name":"Console","role":"FOH Booth",
+         "ports":[{"Owner":4096,"ID":{"Direction":1,"Index":1},"Role":"Main L"},{"Owner":4096,"ID":{"Direction":2,"Index":1},"Role":"Ch 1"}],
+         "endpoints":[{"IDInternal":1,"Direction":2,"UserLabel":"Console mix","ChannelMap":[[1,{"Direction":1,"Index":1}]],"AdaptationData":[],"RedundantSetID":0},
+                      {"IDInternal":3,"Direction":1,"UserLabel":"Gone","ChannelMap":[[1,{"Direction":2,"Index":1}]],"AdaptationData":[],"RedundantSetID":0}],
+         "sendStates":[{"id":1,"fine":1,"name":"Console mix","destination":"239.0.0.2:5004"}],
+         "states":[{"id":3,"fine":2,"name":"Gone","delay":1.25}],
+         "deviceInfo":{"aid":"000102030405060708090a0b0c0d0e0f","caps":131072,"uptime":90061},
+         "alerts":[{"seq":1,"kind":3,"level":2,"id":3,"since":1797856496123,"text":"late"}],
+         "clock":{"domain":0,"role":2,"locked":true,"settings":{"priority1":1,"priority2":128}}},
+        {"id":"ws://amp/","reachable":true,"engine":true,"name":"Amp rack","role":"House",
+         "ports":[{"Owner":4096,"ID":{"Direction":2,"Index":1},"Role":"Main L"}],
+         "endpoints":[{"IDInternal":2,"Direction":1,"UserLabel":"Console mix","ChannelMap":[[1,{"Direction":2,"Index":1}]],"AdaptationData":[],"RedundantSetID":0}],
+         "states":[{"id":2,"fine":3,"name":"Console mix"}]}]"#;
+    let devices = peer::devices(peers).unwrap();
+    for o in [
+        matrix::MatrixOptions::default(),
+        matrix::MatrixOptions {
+            by_location: true,
+            split_kind: true,
+            ..Default::default()
+        },
+    ] {
+        let m = matrix::matrix(&devices, &o);
+        same("matrix", &m);
+        same("devices", fold::devices(&m));
+        same("rows", fold::drawn_rows(&m, &BTreeSet::new()));
+        same("columns", fold::drawn_columns(&m, &BTreeSet::new()));
+        same("alerts", alerts::alert_list(&devices));
+        same(
+            "tree",
+            tree::tree(&m, &devices, &tree::TreeOptions::default()),
+        );
+        for id in ["ws://c/", "ws://amp/", "none"] {
+            same("device page", device_page::device_page(&m, &devices, id));
+            same("focus", fold::focus(&m, id));
+        }
+        let froms = [
+            trace::TraceFrom::Send {
+                name: "Console mix".into(),
+                destination: "239.0.0.2:5004".into(),
+                channel: 1,
+            },
+            trace::TraceFrom::Receive {
+                device: "ws://amp/".into(),
+                output: 1,
+            },
+            trace::TraceFrom::Input {
+                device: "ws://c/".into(),
+                input: 1,
+            },
+        ];
+        for f in &froms {
+            same("trace", trace::trace(&m, &devices, f));
+            for phone in [false, true] {
+                let o = trace_view::TraceViewOptions { phone };
+                same("trace view", trace_view::trace_view(&m, &devices, f, &o));
+            }
+        }
+        for mode in [lock::Mode::Locked, lock::Mode::Unlocked] {
+            let rows = fold::drawn_rows(&m, &BTreeSet::new());
+            let cols = fold::drawn_columns(&m, &BTreeSet::new());
+            for r in &rows {
+                for c in &cols {
+                    let r = serde_json::to_value(r).unwrap();
+                    let c = serde_json::to_value(c).unwrap();
+                    let (r, c) = (
+                        r["key"].as_str().unwrap_or(""),
+                        c["key"].as_str().unwrap_or(""),
+                    );
+                    same("crossing", lock::crossing(&m, &devices, mode, r, c));
+                }
+            }
+        }
+    }
+    // The values serde_json gives for the shapes the derive can write.
+    same("float", (1.5f32, f64::NAN, 0.1f32, -0.0f64));
+    same("text", ('x', "a\u{1}b", String::new()));
+    same("options", (Some(1u8), None::<u8>, ()));
+    same("numbers", (i64::MIN, u64::MAX, -1i8, 65535u16));
+    same("bytes", serde_bytes_like(&[1, 2, 255]));
+    let mut map = std::collections::BTreeMap::new();
+    map.insert(3u32, "c");
+    map.insert(1u32, "a");
+    same("number keys", &map);
+    same(
+        "bool keys",
+        std::collections::BTreeMap::from([(true, 1), (false, 2)]),
+    );
+    assert!(crate::out::value(std::collections::BTreeMap::from([((1, 2), 1)])).is_err());
+    assert!(serde_json::to_value(std::collections::BTreeMap::from([((1, 2), 1)])).is_err());
+}
+
+/// A value serialised as bytes (`serialize_bytes`).
+fn serde_bytes_like(b: &[u8]) -> impl serde::Serialize + '_ {
+    struct Bytes<'a>(&'a [u8]);
+    impl serde::Serialize for Bytes<'_> {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_bytes(self.0)
+        }
+    }
+    Bytes(b)
+}
+
+#[test]
+fn the_clocks_tab_and_a_device_pages_clock_and_history_from_json() {
+    let peers = r#"[{"id":"ws://192.0.2.11:65001/","reachable":true,"engine":true,"name":"Stagebox A",
+        "ports":[],"endpoints":[{"IDInternal":2,"Direction":2,"UserLabel":"Stage","ChannelMap":[],
+          "AdaptationData":[],"RedundantSetID":0}],
+        "clock":{"domain":0,"role":1,"locked":true,"known":12,
+          "own":{"identity":"02-00-00-FF-FE-00-00-01","priority1":1,"priority2":128,"clockClass":248,
+            "accuracy":254,"variance":65535},
+          "settings":{"priority1":1,"priority2":128,"neverLead":false}},
+        "health":{"known":1,"pathDelayNs":900,"leaderChanges":0},
+        "history":[{"seq":3,"time":4000,"id":2,"line":"renamed","source":{"kind":2}}],
+        "clockHistory":[{"time":1000,"role":1,"locked":true,"known":2,"pathDelayNs":900}],
+        "unsupported":[]},
+        {"id":"ws://192.0.2.12:65001/","reachable":true,"engine":true,"name":"Console","clock":null,
+          "unsupported":["clock"]}]"#;
+    let v = route::RouteView::build(peers, "{}").unwrap();
+    let tab = parse(&v.clocks_json("{}"));
+    let c = tab["items"].as_array().unwrap();
+    assert_eq!(c.len(), 2);
+    assert_eq!(
+        (
+            &c[0]["key"],
+            &c[0]["name"],
+            &c[0]["settable"],
+            &c[0]["role"]
+        ),
+        (
+            &json!("ws://192.0.2.12:65001/"),
+            &json!("Console"),
+            &json!(false),
+            &json!("auto")
+        )
+    );
+    assert_eq!(
+        c[0]["rows"][0]["value"],
+        "unknown (not reported by this device)"
+    );
+    assert_eq!(
+        c[1]["summary"],
+        json!({"state": "Leader", "offset": "—", "rank": "1/1", "warning": "", "alarm": false, "title": ""})
+    );
+    assert_eq!(c[1]["role"], "primary");
+    assert_eq!(
+        c[1]["rows"][0],
+        json!({"label": "Clock", "value": "leading: it serves as a PTP master, domain 0"})
+    );
+    let p = parse(&v.device_page_json("ws://192.0.2.11:65001/"));
+    assert_eq!(p["clock"]["settable"], true);
+    assert_eq!(p["clock"]["role"], "primary");
+    let labels: Vec<&str> = p["clock"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["label"].as_str().unwrap())
+        .collect();
+    assert!(labels.contains(&"Never lead") && labels.contains(&"Last 1 s"));
+    assert!(
+        !labels.contains(&"Role"),
+        "the role in force is the select's"
+    );
+    assert_eq!(
+        p["history"],
+        json!([{"seq": 3, "time": 4000, "about": "Stage", "text": "renamed", "who": "anonymous"}])
+    );
+}
+
+#[test]
+fn the_clocks_options_are_read_and_a_leader_alarm_settles_from_json() {
+    use anyway_route_core::view::clocks::ClockOptions;
+    let read = |s: &str| crate::peer::read_with(s, crate::peer::record::<ClockOptions>);
+    assert_eq!(read("{}"), Ok(ClockOptions::default()));
+    assert_eq!(
+        read(r#"{"known":["x"],"seen":[["clocks#a#0",5]],"now":9,"settleMs":3}"#),
+        Ok(ClockOptions {
+            known: vec!["x".into()],
+            seen: vec![("clocks#a#0".into(), 5)],
+            now: 9,
+            settle_ms: 3,
+        })
+    );
+    assert!(read(r#"{"seen":[["a"]]}"#).is_err());
+    assert!(read(r#"{"now":"soon"}"#).is_err());
+    // Two engines follow a clock that is no engine's, at priority1 0: an unknown leader.
+    let follower = |id: &str, own: &str| {
+        format!(
+            r#"{{"id":"{id}","reachable":true,"engine":true,"name":"{id}","clock":{{"domain":0,"role":2,
+            "locked":true,"known":{k},"leader":{{"identity":"02-00-00-FF-FE-AA-BB-CC","priority1":0,
+            "clockClass":248,"accuracy":254,"variance":65535}},"own":{{"identity":"{own}"}},
+            "settings":{{"priority1":250,"priority2":128,"neverLead":false}}}}}}"#,
+            k = 1 | 2 | 4
+        )
+    };
+    let peers = format!(
+        "[{},{}]",
+        follower("ws://192.0.2.11/", "02-00-00-FF-FE-00-00-01"),
+        follower("ws://192.0.2.12/", "02-00-00-FF-FE-00-00-02")
+    );
+    let v = route::RouteView::build(&peers, "{}").unwrap();
+    let id = "clocks#unknown-0-02-00-00-FF-FE-AA-BB-CC#0";
+    let early = format!(r#"{{"now":2000,"settleMs":10000,"seen":[["{id}",1000]]}}"#);
+    assert_eq!(parse(&v.alerts_json(&early)), json!([]));
+    let tab = parse(&v.clocks_json(&early));
+    assert_eq!(tab["seen"], json!([[id, 1000]]));
+    assert_eq!(tab["leadersNow"], json!(["02-00-00-FF-FE-AA-BB-CC"]));
+    assert_eq!(tab["items"][2]["summary"]["alarm"], false, "not yet");
+    let late = format!(r#"{{"now":11000,"settleMs":10000,"seen":[["{id}",1000]]}}"#);
+    let a = parse(&v.alerts_json(&late));
+    assert_eq!(
+        (
+            &a[0]["id"],
+            &a[0]["since"],
+            &a[0]["engine"],
+            &a[0]["opens"]["of"]
+        ),
+        (
+            &json!(id),
+            &json!(1000),
+            &json!("Clocks"),
+            &json!({"type": "clock", "device": "clock:02-00-00-FF-FE-AA-BB-CC"})
+        )
+    );
+    let tab = parse(&v.clocks_json(&late));
+    assert_eq!(tab["items"][2]["key"], "clock:02-00-00-FF-FE-AA-BB-CC");
+    assert_eq!(tab["items"][2]["summary"]["alarm"], true);
+    assert!(v.clocks_json("7").contains("error"));
 }

@@ -11,9 +11,11 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use super::matrix::{Matrix, LISTEN_DEVICE};
+use super::status::StatusKind;
 use super::trace::{
-    cols_of, mark_line, output_step, receive_step, rows_of, send_step, Mark, RowAt, Step,
+    cols_of, mark_line, output_step, receive_step, rows_of, send_step, Mark, RowAt, Step, TraceFrom,
 };
+use super::trace_view::{kind_word, send_kind};
 use super::Device;
 
 /// What the tree keeps.
@@ -50,6 +52,57 @@ pub struct Leaf {
     pub step: Step,
 }
 
+/// The outputs of one kind (Jack or App) a branch plays on, in the core's order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeafRun {
+    /// "Jack" or "App".
+    pub kind: String,
+    pub labels: Vec<String>,
+    /// The first bad output's words, else "after a problem", else "".
+    pub words: String,
+    /// `Problem` for a bad output, `AfterProblem`, else `Ok`.
+    pub mark: Mark,
+}
+
+/// The square a step's mark is drawn with: none after a problem, and none where nothing is
+/// measured.
+pub fn square(m: Mark) -> Option<StatusKind> {
+    match m {
+        Mark::AfterProblem | Mark::NotMeasured => None,
+        m => Some(send_kind(m)),
+    }
+}
+
+fn runs_of(leaves: &[Leaf]) -> Vec<LeafRun> {
+    let mut runs: Vec<LeafRun> = Vec::new();
+    for l in leaves {
+        let kind = kind_word(l.step.channel_kind);
+        let at = match runs.iter().position(|r| r.kind == kind) {
+            Some(i) => i,
+            None => {
+                runs.push(LeafRun {
+                    kind: kind.to_string(),
+                    labels: Vec::new(),
+                    words: String::new(),
+                    mark: Mark::Ok,
+                });
+                runs.len() - 1
+            }
+        };
+        let r = &mut runs[at];
+        r.labels.push(l.step.label.clone());
+        if l.step.mark == Mark::Problem && r.mark != Mark::Problem {
+            r.mark = Mark::Problem;
+            r.words = l.step.words.clone();
+        } else if l.step.mark == Mark::AfterProblem && r.mark == Mark::Ok {
+            r.mark = Mark::AfterProblem;
+            r.words = "after a problem".into();
+        }
+    }
+    runs
+}
+
 /// An engine that receives a root's send.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,8 +117,14 @@ pub struct Branch {
     pub channels: String,
     /// The Receive step of its worst route.
     pub step: Step,
+    /// The square of its state.
+    pub square: Option<StatusKind>,
     pub problem: bool,
     pub leaves: Vec<Leaf>,
+    /// The leaves by kind.
+    pub runs: Vec<LeafRun>,
+    /// What a tap on it traces: its first output, up to what feeds it.
+    pub from: TraceFrom,
 }
 
 /// A send.
@@ -87,9 +146,13 @@ pub struct Root {
     pub folded: bool,
     /// The Send step.
     pub step: Step,
+    /// The square of its state.
+    pub square: Option<StatusKind>,
     pub side: RootSide,
     pub problem: bool,
     pub branches: Vec<Branch>,
+    /// What a tap on it traces: its first channel, down to every receive of it.
+    pub from: TraceFrom,
 }
 
 /// The roots at one location.
@@ -109,6 +172,26 @@ pub struct TreeLocation {
 pub struct HereLine {
     pub words: String,
     pub step: Step,
+    pub square: Option<StatusKind>,
+}
+
+/// A send that feeds the "from here" device, with where it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HereAbove {
+    /// Its location's name.
+    pub location: String,
+    /// The send, with only the branch that is the device.
+    pub root: Root,
+}
+
+/// A receive of what the "from here" device sends.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HereBelow {
+    /// Its root's key.
+    pub root: String,
+    pub branch: Branch,
 }
 
 /// The head of a "from here" tree: the device, and what it receives and sends.
@@ -124,6 +207,10 @@ pub struct Here {
     pub receives: Vec<HereLine>,
     /// "{send} · {n} ch" for each send.
     pub sends: Vec<HereLine>,
+    /// What feeds it, in the tree's order.
+    pub above: Vec<HereAbove>,
+    /// What it feeds, in the tree's order.
+    pub below: Vec<HereBelow>,
 }
 
 /// The tree.
@@ -250,13 +337,20 @@ fn root_of(
             .collect();
         let chs: Vec<u16> = routes.iter().map(|(r, _)| r.channel).collect();
         let (location, place) = receive_location(&device);
+        let from = TraceFrom::Receive {
+            device: device.clone(),
+            output: routes[0].1,
+        };
         branches.push(Branch {
+            from,
             device_name: step.device_name.clone(),
             location,
             place,
             device,
             channels: channel_ranges(&chs),
             problem: bad(step.mark) || leaves.iter().any(|l| bad(l.step.mark)),
+            square: None,
+            runs: Vec::new(),
             step,
             leaves,
         });
@@ -273,8 +367,14 @@ fn root_of(
     } else if send.mark == Mark::Problem {
         root_bad = true;
     }
+    // The squares and runs are read last: a problem above has marked what follows it.
+    for b in &mut branches {
+        b.square = square(b.step.mark);
+        b.runs = runs_of(&b.leaves);
+    }
     let chs: Vec<u16> = rows.iter().map(|r| r.channel).collect();
     Root {
+        square: square(send.mark),
         key: super::matrix::group_key(&first.name, &first.destination),
         device: first.device.clone(),
         device_name: first.device_name.clone(),
@@ -287,6 +387,11 @@ fn root_of(
         side: RootSide::All,
         problem: root_bad || branches.iter().any(|b| b.problem),
         branches,
+        from: TraceFrom::Send {
+            name: first.name.clone(),
+            destination: first.destination.clone(),
+            channel: first.channel,
+        },
     }
 }
 
@@ -371,10 +476,29 @@ pub fn tree(m: &Matrix, devices: &[Device], o: &TreeOptions) -> Tree {
             });
         }
     }
-    let here = o
+    let mut here = o
         .from_here
         .as_deref()
         .and_then(|id| here_of(m, devices, &all_rows, id));
+    if let Some(h) = &mut here {
+        for l in &locations {
+            for r in &l.roots {
+                if r.side == RootSide::Above {
+                    h.above.push(HereAbove {
+                        location: l.name.clone(),
+                        root: r.clone(),
+                    });
+                } else {
+                    for b in &r.branches {
+                        h.below.push(HereBelow {
+                            root: r.key.clone(),
+                            branch: b.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
     Tree { locations, here }
 }
 
@@ -424,6 +548,7 @@ fn here_of(m: &Matrix, devices: &[Device], rows: &[RowAt], id: &str) -> Option<H
         step.label = super::display_name(&r.name);
         receives.push(HereLine {
             words: format!("{} → {}", super::display_name(&r.name), names_run(&names)),
+            square: square(step.mark),
             step,
         });
     }
@@ -443,6 +568,7 @@ fn here_of(m: &Matrix, devices: &[Device], rows: &[RowAt], id: &str) -> Option<H
         step.label = super::display_name(&r.name);
         sends.push(HereLine {
             words: format!("{} · {n} ch", super::display_name(&r.name)),
+            square: square(step.mark),
             step,
         });
     }
@@ -453,6 +579,8 @@ fn here_of(m: &Matrix, devices: &[Device], rows: &[RowAt], id: &str) -> Option<H
         clock: super::device_row(d).clock_state,
         receives,
         sends,
+        above: Vec::new(),
+        below: Vec::new(),
     })
 }
 

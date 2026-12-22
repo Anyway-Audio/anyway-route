@@ -398,7 +398,7 @@ pub fn player_status(d: &Device, sub: Option<&Sub>) -> Status {
         .iter()
         .find(|(id, _)| *id == sub.id)
         .map(|(_, s)| s);
-    let rise = rises(&d.counter_reads).remove(&sub.id);
+    let rise = rises(&d.counter_reads).get(&sub.id).cloned();
     status_of(&sub.name, d.reachable, state, endpoint, rise.as_ref())
 }
 

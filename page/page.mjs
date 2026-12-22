@@ -558,14 +558,20 @@ export function acknowledgeParams(seq, text) {
   return out;
 }
 
-/** Whether engine snapshot `p` keeps its alerts' acknowledgements itself (AnywayEngine version 2). */
-export function engineKeepsAlerts(p) {
-  return Boolean(p) && Array.isArray(p.acknowledgedAlerts) && !(p.unsupported ?? []).includes("acknowledgedAlerts");
+/** Whether `p` (a Peer, whose `unsupported` is a Set, or its snapshot, an array) answered member `key` as missing. */
+function unsupportedOf(p, key) {
+  const u = p.unsupported;
+  return u instanceof Set ? u.has(key) : Array.isArray(u) && u.includes(key);
 }
 
-/** Whether engine snapshot `p` keeps its events' cutoff itself (AnywayEngine version 2). */
+/** Whether engine `p` (a Peer or its snapshot) keeps its alerts' acknowledgements itself (AnywayEngine version 2). */
+export function engineKeepsAlerts(p) {
+  return Boolean(p) && Array.isArray(p.acknowledgedAlerts) && !unsupportedOf(p, "acknowledgedAlerts");
+}
+
+/** Whether engine `p` (a Peer or its snapshot) keeps its events' cutoff itself (AnywayEngine version 2). */
 export function engineKeepsEvents(p) {
-  return Boolean(p) && Boolean(p.eventsCleared) && !(p.unsupported ?? []).includes("eventsCleared");
+  return Boolean(p) && Boolean(p.eventsCleared) && !unsupportedOf(p, "eventsCleared");
 }
 
 /** An answer's bytes read by `read`. */
@@ -634,101 +640,10 @@ export function parseAdaptation(bytes) {
 // ---------------------------------------------------------------------
 // Words.
 
-/** Nanoseconds as text: ns, µs or ms; a sign when `signed`. */
-export function formatNs(ns, signed = false) {
-  if (typeof ns !== "number" || !Number.isFinite(ns)) return "unknown";
-  const sign = signed ? (ns > 0 ? "+" : ns < 0 ? "−" : "") : ns < 0 ? "−" : "";
-  const a = Math.abs(ns);
-  if (a < 1000) return `${sign}${a} ns`;
-  if (a < 1e6) return `${sign}${(a / 1e3).toFixed(1)} µs`;
-  if (a < 1e9) return `${sign}${(a / 1e6).toFixed(1)} ms`;
-  return `${sign}${(a / 1e9).toFixed(2)} s`;
-}
-
-const hex = (n, width) => `0x${n.toString(16).toUpperCase().padStart(width, "0")}`;
-
 /** A time in milliseconds since 1970 as the time of day, or "never". */
 export function formatHeard(ms) {
   if (typeof ms !== "number" || ms <= 0) return "never";
   return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-}
-
-/** Why an engine's clock idles (GetClock's role 0: no PTP clock runs), in words. */
-export const CLOCK_IDLE = "no PTP clock runs until a stream is received or sent, or the clock is pinned";
-
-/**
- * A computer's clock, as rows of words: `[{label, value}]`. A field the
- * engine does not know (its Known bit clear) says "unknown"; so does every
- * field of an engine the page cannot reach (`clock` null).
- */
-export function clockRows(clock, reachable = true, reported = true) {
-  const U = "unknown";
-  if (!clock || !reachable || !reported) {
-    const why = !reachable
-      ? "unknown (not reachable)"
-      : !reported
-        ? "unknown (not reported by this device)"
-        : "unknown (not read yet)";
-    return [
-      { label: "Clock", value: why },
-      { label: "Follows", value: U },
-      { label: "Offset", value: U },
-      { label: "Jitter", value: U },
-      { label: "Steadiness", value: U },
-      { label: "Timestamping", value: U },
-    ];
-  }
-  const has = (bit) => (clock.known & bit) !== 0;
-  const role =
-    clock.role === 1
-      ? "leading: it serves as a PTP master"
-      : clock.role === 2
-        ? clock.locked
-          ? "following, locked"
-          : "following, not locked yet"
-        : clock.role === 3
-          ? "alone: free-running (no leader)"
-          : clock.role === 0
-            ? `idle: ${CLOCK_IDLE}`
-            : "no PTP clock";
-  let follows;
-  if (clock.role === 1) follows = "nobody: it leads";
-  else if (clock.role === 2) {
-    follows = has(KNOWN.leaderIdentity) ? clock.leader.identity : U;
-    if (has(KNOWN.leaderQuality)) {
-      const l = clock.leader;
-      follows += ` (priority1 ${l.priority1}, class ${l.clockClass}, accuracy ${hex(l.accuracy, 2)}, variance ${hex(l.variance, 4)})`;
-    }
-  } else if (clock.role === 3) follows = "nobody";
-  else follows = U;
-  if (clock.role === 0) {
-    // Nothing runs, so nothing is unknown: there is no offset, jitter or timestamping to know.
-    return [
-      { label: "Clock", value: `${role}, domain ${clock.domain}` },
-      { label: "Follows", value: NONE },
-      { label: "Offset", value: NONE },
-      { label: "Jitter", value: NONE },
-      { label: "Steadiness", value: NONE },
-      { label: "Timestamping", value: NONE },
-    ];
-  }
-  return [
-    { label: "Clock", value: `${role}, domain ${clock.domain}` },
-    { label: "Follows", value: follows },
-    { label: "Offset", value: has(KNOWN.offset) ? formatNs(clock.offsetNs, true) : U },
-    { label: "Jitter", value: has(KNOWN.jitter) ? formatNs(clock.jitterNs) : U },
-    { label: "Steadiness", value: has(KNOWN.steadiness) ? `${hex(clock.steadiness, 4)} (offsetScaledLogVariance)` : U },
-    {
-      label: "Timestamping",
-      value: has(KNOWN.timestamping)
-        ? clock.timestamping === 2
-          ? "hardware"
-          : clock.timestamping === 1
-            ? "software"
-            : U
-        : U,
-    },
-  ];
 }
 
 /**
@@ -745,194 +660,13 @@ export function clockRole(clock) {
   return p === CLOCK_ROLE.primary ? "primary" : p === CLOCK_ROLE.backup ? "backup" : "auto";
 }
 
-const ROLE_WORDS = { primary: "pinned primary", backup: "pinned backup", auto: "automatic (by quality)" };
-
-/** Audinate's OUI, which a Dante device's clock identity starts with. */
-const DANTE_OUI = "00-1D-C1";
-
-/** How a person sets a clock Anyway cannot set, by its identity. */
-export function handSetHint(identity) {
-  return identity.toUpperCase().startsWith(DANTE_OUI)
-    ? "a Dante device: Anyway cannot set it. To pin it, make it Preferred Leader in Dante Controller."
-    : "not an Anyway engine: Anyway cannot set it. Set its priority1 by hand (the Anyway grandmaster appliance: PTP_PRIORITY1 in its site.env, 1 for primary, 2 for backup).";
-}
-
-/**
- * Every clock the page knows of, ranked as the best master clock algorithm
- * ranks them (IEEE 1588-2019 9.3.4: priority1, class, accuracy, variance,
- * priority2, identity; lower wins): each reachable engine's own dataset
- * (one that only follows has none and is not ranked), and each leader an
- * engine follows that is not an engine (its priority2 is not in the clock
- * property, so it ranks after an equal clock whose priority2 is known).
- * Each PTP domain is its own network of clocks: clocks are ranked within
- * their domain, and the warnings look only at one domain.
- * Gives `{ ranked: [{identity, engineKey, name, domain, rank}], byEngine:
- * Map(key -> rank), total (clocks of the first engine's domain, as before),
- * totals: Map(domain -> clocks), others: [{identity, domain, rank, quality,
- * hint}], leaders: Map(domain -> {identity, name, rank, followers}),
- * warnings: Map(key -> [text]) }`. Only clocks some engine sees are here: a
- * clock no engine hears is not.
- *
- * The leader of a domain is the grandmaster the engines follow: the one most
- * of them follow (the better ranked of two alike). Where no engine follows
- * one, it is the best ranked engine that serves. Any other clock that serves,
- * or that an engine follows, is a rival master (see clockSummary).
- */
-export function clockRanking(engines) {
-  const all = new Map();
-  for (const p of engines) {
-    const c = p.clock;
-    if (!c || !p.reachable) continue;
-    if ((c.known & KNOWN.ownDataset) !== 0 && (c.known & KNOWN.ownIdentity) !== 0) {
-      const o = c.own;
-      all.set(`${c.domain}/${o.identity}`, {
-        identity: o.identity,
-        engineKey: p.key,
-        name: engineName(p),
-        domain: c.domain,
-        tuple: [o.priority1, o.clockClass, o.accuracy, o.variance, o.priority2],
-        quality: o,
-      });
-    }
-  }
-  for (const p of engines) {
-    const c = p.clock;
-    if (!c || !p.reachable || c.role !== 2) continue;
-    const both = KNOWN.leaderIdentity | KNOWN.leaderQuality;
-    if ((c.known & both) !== both || all.has(`${c.domain}/${c.leader.identity}`)) continue;
-    const l = c.leader;
-    all.set(`${c.domain}/${l.identity}`, {
-      identity: l.identity,
-      engineKey: null,
-      name: l.identity,
-      domain: c.domain,
-      tuple: [l.priority1, l.clockClass, l.accuracy, l.variance, 256],
-      quality: l,
-    });
-  }
-  const ranked = [...all.values()].sort((a, b) => {
-    if (a.domain !== b.domain) return a.domain - b.domain;
-    for (let i = 0; i < a.tuple.length; i++) if (a.tuple[i] !== b.tuple[i]) return a.tuple[i] - b.tuple[i];
-    return a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0;
-  });
-  const totals = new Map();
-  for (const r of ranked) {
-    totals.set(r.domain, (totals.get(r.domain) ?? 0) + 1);
-    r.rank = totals.get(r.domain);
-  }
-  const byEngine = new Map(ranked.filter((r) => r.engineKey !== null).map((r) => [r.engineKey, r.rank]));
-  const others = ranked
-    .filter((r) => r.engineKey === null)
-    .map((r) => ({ identity: r.identity, domain: r.domain, rank: r.rank, quality: r.quality, hint: handSetHint(r.identity) }));
-  const warnings = new Map();
-  const warn = (key, text) => warnings.set(key, [...(warnings.get(key) ?? []), text]);
-  for (const role of ["primary", "backup"]) {
-    const pinned = engines.filter((p) => p.reachable && p.clock && clockRole(p.clock) === role);
-    for (const domain of new Set(pinned.map((p) => p.clock.domain))) {
-      const here = pinned.filter((p) => p.clock.domain === domain);
-      if (here.length < 2) continue;
-      const names = here.map(engineName).join(" and ");
-      for (const p of here) {
-        warn(p.key, `${names} are both pinned ${role} in domain ${domain}: the better quality, then the lower identity, wins. Set one to another role.`);
-      }
-    }
-  }
-  for (const o of others) {
-    if (o.quality.priority1 > CLOCK_ROLE.backup) continue;
-    for (const p of engines) {
-      if (p.reachable && p.clock && p.clock.domain === o.domain && clockRole(p.clock) !== "auto") {
-        warn(p.key, `${o.identity} announces priority1 ${o.quality.priority1}, as a pinned clock does: it ranks with the pins by its quality. ${o.hint}`);
-      }
-    }
-  }
-  const leaders = new Map();
-  const rankOf = (domain, identity) => ranked.find((r) => r.domain === domain && r.identity === identity);
-  const votes = new Map();
-  for (const p of engines) {
-    const c = p.clock;
-    if (!c || !p.reachable || c.role !== 2 || (c.known & KNOWN.leaderIdentity) === 0) continue;
-    const key = `${c.domain}/${c.leader.identity}`;
-    const v = votes.get(key) ?? { domain: c.domain, identity: c.leader.identity, followers: [] };
-    v.followers.push(engineName(p));
-    votes.set(key, v);
-  }
-  for (const v of votes.values()) {
-    const was = leaders.get(v.domain);
-    const r = rankOf(v.domain, v.identity);
-    const better =
-      !was || v.followers.length > was.followers.length || (v.followers.length === was.followers.length && (r?.rank ?? Infinity) < (was.rank ?? Infinity));
-    if (better) leaders.set(v.domain, { identity: v.identity, name: r?.name ?? v.identity, rank: r?.rank, followers: v.followers });
-  }
-  for (const r of ranked) {
-    if (leaders.has(r.domain) || r.engineKey === null) continue;
-    const p = engines.find((x) => x.key === r.engineKey);
-    if (p && p.clock.role === 1) leaders.set(r.domain, { identity: r.identity, name: r.name, rank: r.rank, followers: [] });
-  }
-  for (const o of others) {
-    const l = leaders.get(o.domain);
-    o.leads = l !== undefined && l.identity === o.identity;
-    o.total = totals.get(o.domain);
-  }
-  const first = ranked[0];
-  return { ranked, byEngine, total: first ? totals.get(first.domain) : 0, totals, others, leaders, warnings };
-}
-
-/**
- * The leader alarms (ER 1009 5.2 Rogue Leader, 5.14 Change Leader Priority, 6.4; F57), one per
- * domain at most, each a fail: detection only, the best clock still leads.
- * - "unknown leader": the domain's leader is not an engine, a Dante device found (`dante`, its
- *   clock identities), or a clock trusted on this page (`known`); it says why it won: by
- *   priority (priority1 under 128, or over a better clock) or by quality.
- * - "leader by priority": a known leader that is no pin (an engine pinned primary or backup, or
- *   a clock at priority1 1 or 2, set by hand) and wins by priority1 under 128, or by priority1
- *   over a clock of better quality (a better class, or accuracy; IEEE 1588-2019 9.3.4).
- * Gives `[{domain, identity, kind: "unknown"|"priority", text}]`.
- */
-export function leaderAlarms(engines, ranking, { known = new Set(), dante = new Set() } = {}) {
-  const out = [];
-  for (const [domain, leader] of ranking.leaders ?? new Map()) {
-    const id = leader.identity;
-    const r = (ranking.ranked ?? []).find((x) => x.domain === domain && x.identity === id);
-    const engine = engines.find(
-      (p) => p.reachable && p.clock && p.clock.domain === domain && (p.clock.known & KNOWN.ownIdentity) !== 0 && p.clock.own.identity === id,
-    );
-    const isKnown = Boolean(engine) || dante.has(id) || known.has(id);
-    if (!r) {
-      // Its quality is not known: only whether it is known can be said.
-      if (!isKnown) out.push({ domain, identity: id, kind: "unknown", text: `unknown leader ${id}` });
-      continue;
-    }
-    const [p1, cls, acc] = r.tuple;
-    // A clock it beats on priority1 alone: of a better class, or of the same class and a better
-    // accuracy. The variance is left out: it is measured, and clocks alike differ in it a little.
-    const better = (ranking.ranked ?? []).find(
-      (x) => x.domain === domain && x.identity !== id && x.tuple[0] > p1 && (x.tuple[1] < cls || (x.tuple[1] === cls && x.tuple[2] < acc)),
-    );
-    const byPriority = p1 < 128 || better !== undefined;
-    if (!isKnown) {
-      const why = byPriority ? `won by priority (priority1 ${p1})` : `won by quality (class ${cls}, accuracy ${hex(acc, 2)}, priority1 ${p1})`;
-      out.push({ domain, identity: id, kind: "unknown", text: `unknown leader ${id}: ${why}` });
-      continue;
-    }
-    const pin = engine ? clockRole(engine.clock) !== "auto" : p1 === CLOCK_ROLE.primary || p1 === CLOCK_ROLE.backup;
-    if (!byPriority || pin) continue;
-    const name = r.engineKey === null ? id : r.name;
-    const why = better ? `priority1 ${p1} over ${better.name}, a better clock (class ${better.tuple[1]})` : `priority1 ${p1}, not a pin`;
-    out.push({ domain, identity: id, kind: "priority", text: `leader by priority ${name}: ${why}` });
-  }
-  return out;
-}
-
 /**
  * The clocks trusted on this page (F61, "Trust leaders"): kept by this browser, as the alert
  * book is, until the engines can keep them (they need an Anyway Control and an Anyway Stream
- * release for it). `now(ranking)`: the leaders seen now, one per domain; `read(text)`: the
- * list kept, as a Set (anything else is empty).
+ * release for it). `read(text)`: the list kept, as a Set (anything else is empty); the
+ * leaders seen now are the core's (the Clocks tab's `leadersNow`).
  */
 export const trustedLeaders = Object.freeze({
-  now(ranking) {
-    return [...(ranking.leaders ?? new Map()).values()].map((l) => l.identity);
-  },
   read(text) {
     try {
       const v = JSON.parse(text ?? "[]");
@@ -942,108 +676,6 @@ export const trustedLeaders = Object.freeze({
     }
   },
 });
-
-/** Why a clock that serves, or that an engine follows, is a rival: words for its warning. */
-function rivalWarning(leader, domain) {
-  const followed = leader.followers.length ? `${leader.followers.join(", ")} follow${leader.followers.length === 1 ? "s" : ""} ${leader.name}` : `${leader.name} leads`;
-  const rank = leader.rank === undefined ? "" : ` (rank ${leader.rank})`;
-  return `A second master in domain ${domain}: ${followed}${rank}, the grandmaster, while this clock serves too, or is followed by another engine. Most often one of the two does not hear the other: a firewall that does not let PTP (UDP 319 and 320) in does this. During a handover it lasts a moment.`;
-}
-
-/**
- * An engine's clock role and rank, as rows to add under its clock: the role
- * kept (and the priority1 in force, if its clock has not taken the role
- * yet), its rank among the clocks the page knows of, its true quality, and
- * any warning (two pins of one role; another clock announcing a pin's
- * priority1).
- */
-export function clockRankRows(p, ranking) {
-  const c = p.clock;
-  if (!c || !p.reachable) return [];
-  const role = clockRole(c);
-  const ownKnown = (c.known & KNOWN.ownDataset) !== 0;
-  let roleText = ROLE_WORDS[role];
-  if (ownKnown && c.own.priority1 !== c.settings.priority1) {
-    roleText += `; its clock still announces priority1 ${c.own.priority1}: the role is taken once its clock has locked, or, on an engine that cannot change a running clock, when its clock next starts (when no send or stream holds it, or when the engine restarts)`;
-  }
-  const rank = ranking.byEngine.get(p.key);
-  const rows = [
-    { label: "Role", value: roleText },
-    {
-      label: "Rank",
-      value: rank === undefined ? "unknown (its clock only follows, or has not said its own)" : `${rank} of ${ranking.totals?.get(p.clock.domain) ?? ranking.total} clocks seen in domain ${p.clock.domain}`,
-    },
-    {
-      label: "Quality",
-      value: ownKnown
-        ? `class ${c.own.clockClass}, accuracy ${hex(c.own.accuracy, 2)}, variance ${hex(c.own.variance, 4)} (priority1 ${c.own.priority1}, priority2 ${c.own.priority2})`
-        : "unknown",
-    },
-  ];
-  for (const w of ranking.warnings.get(p.key) ?? []) rows.push({ label: "Warning", value: w });
-  const leader = ranking.leaders?.get(c.domain);
-  if (c.role === 1 && leader && (c.known & KNOWN.ownIdentity) !== 0 && leader.identity !== c.own.identity) {
-    rows.push({ label: "Warning", value: rivalWarning(leader, c.domain) });
-  }
-  return rows;
-}
-
-/** A clock the page sees but cannot set (no engine's), as an entry of the clock list. */
-export function otherClockItem(o, dante = "", leaders = new Map(), alarm = null) {
-  const q = o.quality;
-  // Each is here because an engine follows it: the leader, or a rival to it.
-  const leader = leaders.get(o.domain);
-  const state = o.leads === false && leader ? "Rival" : "Leader";
-  const warning = [alarm ? alarm.text : "", state === "Rival" ? rivalWarning(leader, o.domain) : ""].filter(Boolean).join(" ");
-  return {
-    key: `clock:${o.identity}`,
-    // A Dante device's clock is named by the device, as Dante Controller names it.
-    name: dante || `Other clock ${o.identity}`,
-    settable: false,
-    summary: {
-      state,
-      offset: NONE,
-      rank: o.total ? `${o.rank}/${o.total}` : `${o.rank}`,
-      warning,
-      ...(alarm ? { alarm: true } : {}),
-    },
-    rows: [
-      ...(alarm ? [{ label: "Alarm", value: alarm.text }] : []),
-      { label: "Rank", value: `${o.rank}` },
-      {
-        label: "Quality",
-        value: `class ${q.clockClass}, accuracy ${hex(q.accuracy, 2)}, variance ${hex(q.variance, 4)} (priority1 ${q.priority1})`,
-      },
-      { label: "Set by", value: o.hint },
-      ...(state === "Rival" ? [{ label: "Warning", value: rivalWarning(leader, o.domain) }] : []),
-    ],
-  };
-}
-
-/**
- * A computer's clock health (GetHealth), as rows to add under its clock:
- * the path delay now, the jitter's range over the last minute, and the
- * leader's changes since the engine started.
- */
-export function clockHealthRows(health, reachable = true, reported = true) {
-  const U = reported ? "unknown" : "unknown (not reported by this engine)";
-  if (!health || !reachable || !reported) {
-    return [
-      { label: "Path delay", value: U },
-      { label: "Jitter, last minute", value: U },
-      { label: "Leader changes", value: U },
-    ];
-  }
-  const has = (bit) => (health.known & bit) !== 0;
-  return [
-    { label: "Path delay", value: has(1) ? formatNs(health.pathDelayNs) : U },
-    {
-      label: "Jitter, last minute",
-      value: has(4) ? `${formatNs(health.jitterMinNs)} to ${formatNs(health.jitterMaxNs)}` : U,
-    },
-    { label: "Leader changes", value: String(health.leaderChanges) },
-  ];
-}
 
 /**
  * Whether a refusal says the device has no such member (BadMethod or
@@ -1104,55 +736,6 @@ export function linkHealth(peer) {
     if (h.grade === 0) detail = "not graded yet";
     out.push({ key: `${peer.key}#${h.id}`, id: h.id, name: displayName(state.name), ...g, detail });
   }
-  return out;
-}
-
-/** The alert kinds about the engine's patch file (7 to 10), which are not the clock's. */
-const PATCH_FILE_ALERTS = new Set([7, 8, 9, 10, 11]);
-
-/**
- * The alert kinds about the network: the engine's lists of it full (12, 13), its DNS-SD keys not
- * announced (14).
- */
-const NETWORK_ALERTS = new Set([12, 13, 14]);
-
-/** What an alert of the engine itself (endpoint 0) is about. */
-function engineAlertAbout(kind) {
-  if (PATCH_FILE_ALERTS.has(kind)) return "patch file";
-  return NETWORK_ALERTS.has(kind) ? "network" : "clock";
-}
-
-/** The alerts of every engine (`{key, engine, level, text, since, about}`), fail first, then newest. */
-export function alertList(peers) {
-  const out = [];
-  for (const p of peers) {
-    if (!p.reachable || !Array.isArray(p.alerts)) continue;
-    const states = new Map((p.states ?? []).map((s) => [s.id, s]));
-    const keeps = engineKeepsAlerts(p);
-    for (const a of p.alerts) {
-      const sub = a.id ? states.get(a.id) : null;
-      const eid = engineId(p);
-      out.push({
-        seq: a.seq,
-        // Kept by the engine (every controller agrees), else by this browser (the alert book).
-        engineKeeps: keeps,
-        acked: keeps && p.acknowledgedAlerts.some((x) => String(x.seq) === String(a.seq) && x.text === a.text),
-        key: `${p.key}#${a.seq}`,
-        // What this browser keeps of it (acknowledged, resolved) by: the engine's device ID, the
-        // alert's number and when it was raised (an engine that restarts numbers them again).
-        id: `${eid}#${a.seq}#${Number(a.since) || 0}`,
-        engineId: eid,
-        engineKey: p.key,
-        engine: engineName(p),
-        level: a.level === 2 ? "fail" : a.level === 0 ? "info" : "warn",
-        text: a.text,
-        since: Number(a.since) || 0,
-        about: a.id ? displayName(sub ? sub.name : "") : engineAlertAbout(a.kind),
-      });
-    }
-  }
-  const rank = { fail: 2, warn: 1, info: 0 };
-  out.sort((a, b) => rank[b.level] - rank[a.level] || b.since - a.since);
   return out;
 }
 
@@ -1296,43 +879,6 @@ export function shown(value) {
 }
 
 /**
- * A clock in one row: `{state, offset, rank, warning}`. State is one word (Leader, Rival,
- * Follower, Locking, Free-run, Idle) or a dash; rank is "n/total" in its domain. Leader is the
- * domain's grandmaster as the engines follow it (clockRanking's leaders): an engine that serves
- * while the others follow another clock is a Rival, a second master, with a warning.
- */
-export function clockSummary(p, ranking) {
-  const c = p.clock;
-  const none = { state: NONE, offset: NONE, rank: NONE, warning: "" };
-  if (!c || !p.reachable) return none;
-  const warnings = [...(ranking.warnings.get(p.key) ?? [])];
-  const rank = ranking.byEngine.get(p.key);
-  // Role 0: no PTP clock runs. An engine starts one for its first stream received or sent, or
-  // for a pinned role; until then GetClock truly has nothing to say, and the page says it idles.
-  let state =
-    c.role === 1 ? "Leader" : c.role === 2 ? (c.locked ? "Follower" : "Locking") : c.role === 3 ? "Free-run" : c.role === 0 ? "Idle" : NONE;
-  if (c.role === 1) {
-    const leader = ranking.leaders?.get(c.domain);
-    const own = (c.known & KNOWN.ownIdentity) !== 0 ? c.own.identity : null;
-    if (leader && own !== null && leader.identity !== own) {
-      state = "Rival";
-      warnings.push(rivalWarning(leader, c.domain));
-    } else if (rank !== undefined && rank !== 1) {
-      const best = (ranking.ranked ?? []).find((r) => r.domain === c.domain);
-      if (best) warnings.push(`It leads, but ${best.name} ranks above it (rank 1).`);
-    }
-  }
-  const offset = c.role === 2 && (c.known & KNOWN.offset) !== 0 ? formatNs(c.offsetNs, true) : NONE;
-  const total = ranking.totals?.get(c.domain) ?? ranking.total;
-  return {
-    state,
-    offset,
-    rank: rank === undefined ? NONE : `${rank}/${total}`,
-    warning: warnings.join(" "),
-  };
-}
-
-/**
  * The view, from the peers (each a device as the page knows it: `{key, url, served,
  * reachable, identity, isAnyway, hasEngine, ports, endpoints, statuses, states, sendStates,
  * streamsSeen, clock, pending, error}`; `isAnyway`: it has AnywayDevice; `hasEngine`: it has
@@ -1348,12 +894,17 @@ export function clockSummary(p, ranking) {
  * - `routes`: `Map(rowKey → Map(colKey → {kind, words, reason}))`, every route on: a
  *   subscription's map entries, of its state's kind (playing, dropouts, nosound, off,
  *   unknown).
- * - `clocks`: each engine's clock in one row (`summary`) and its rows of detail, then each
- *   clock an engine follows that is no engine's;
- * - `alerts`, `events` (those after `eventCutoffs`, see clearEvents), `others` (AES70 devices
+ * - `clocks`: the core's Clocks tab (view::clocks): each engine's clock in one row (`summary`)
+ *   and its rows of detail, then each clock an engine follows that is no engine's;
+ *   `leadersNow`, the leaders "Trust leaders" trusts; `followedBy`, identity → who follows it;
+ * - `alerts`: the core's (view::alerts), the leader alarms first, each with what it `opens`;
+ * - `events` (those after `eventCutoffs`, see clearEvents), `others` (AES70 devices
  *   found that are not Anyway devices).
  */
-export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0 } = {}) {
+export function buildView(
+  peers,
+  { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0, byLocation = true, splitKind = true } = {},
+) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
   // D2, D3: the core's order of names, the served engine among the others.
@@ -1361,7 +912,7 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
   // The matrix is the core's (view::matrix), built once a draw: its sends, receives and routes
   // as the draw code reads them, with what only the page's peers hold (served, pending, error,
   // links) attached by key. `core` is the view itself, for rows, columns, summary and tap.
-  const routeView = new core.RouteView(JSON.stringify(list.map(peerSnapshot)), "{}");
+  const routeView = new core.RouteView(JSON.stringify(list.map(peerSnapshot)), JSON.stringify({ byLocation, splitKind }));
   const m = JSON.parse(routeView.matrix());
   const peerOf = new Map(engines.map((p) => [p.key, p]));
   const sends = m.sends
@@ -1371,6 +922,8 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
       name: d.name,
       kind: d.kind,
       dante: d.dante,
+      place: d.place,
+      located: d.located,
       ready: d.ready,
       note: d.note,
       noteTitle: d.noteTitle,
@@ -1378,12 +931,13 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
         key: g.key,
         kind: "stream",
         name: g.name,
+        destination: g.destination,
         detail: g.detail,
         title: g.title,
         missing: g.missing,
         shared: g.shared,
         sending: g.sending,
-        channels: g.channels.map((c) => ({ key: c.key, n: c.n, label: c.label, row: { kind: "stream", name: c.name, channel: c.n } })),
+        channels: g.channels.map((c) => ({ key: c.key, n: c.n, label: c.label, row: { kind: "stream", name: c.name, channel: c.n, destination: g.destination } })),
       })),
     }));
   const receives = m.receives
@@ -1393,6 +947,8 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
       return {
         key: d.key,
         name: d.name,
+        place: d.place,
+        located: d.located,
         served: Boolean(p && p.served),
         reachable: d.reachable,
         ready: d.ready,
@@ -1410,87 +966,42 @@ export function buildView(peers, { eventCutoffs = {}, knownLeaders = new Set(), 
         })),
       };
     });
+  // The locations, in the core's order, with the devices at each (for the headers' spans).
+  const locationsOf = (list) => list.map((l) => ({ key: l.key, name: l.name, devices: l.devices.map((d) => d.key) }));
   const routes = new Map(Object.entries(m.routes).map(([row, cols]) => [row, new Map(Object.entries(cols).map(([col, st]) => [col, heardSaid(st)]))]));
-  // The Dante device each clock identity is, for the clocks list.
-  const danteClocks = new Map();
-  for (const f of foundDevices(list, engines)) if (f.dante && f.clock && f.name) danteClocks.set(f.clock, f.name);
-
-  const ranking = clockRanking(engines);
-  const clocks = engines.map((p) => ({
-    key: p.key,
-    name: engineName(p),
-    settable: p.reachable && p.clock !== null && p.clock !== undefined && p.hasEngine !== false,
-    role: p.clock ? clockRole(p.clock) : "auto",
-    summary: clockSummary(p, ranking),
-    rows: [
-      ...clockRows(p.clock, p.reachable, !(p.unsupported ?? []).includes("clock")),
-      ...clockRankRows(p, ranking),
-      // The health is an engine's (AnywayEngine): a device without one shows none.
-      ...(p.hasEngine === false
-        ? []
-        : clockHealthRows(p.health, p.reachable, !(p.unsupported ?? []).includes("health"))),
-    ],
-  }));
-  clocks.sort((a, b) => nameOrder(a.name, b.name) || nameOrder(a.key, b.key));
-  // The clocks no engine is (a Dante unit, the grandmaster appliance), after the engines'.
-  const danteFound = new Set(foundDevices(list, engines).filter((f) => f.dante && f.clock).map((f) => f.clock));
-  const alarms = settledAlarms(leaderAlarms(engines, ranking, { known: knownLeaders, dante: danteFound }), now, alarmsSeen, settleMs);
-  const alarmOf = (o) => alarms.find((a) => a.domain === o.domain && a.identity === o.identity) ?? null;
-  clocks.push(...ranking.others.map((o) => otherClockItem(o, danteClocks.get(o.identity) ?? "", ranking.leaders, alarmOf(o))));
+  // The Clocks tab and the alerts are the core's (view::clocks, view::alerts): the leader alarms
+  // settle by when each was first seen, which the page keeps across draws (`alarmsSeen`).
+  const clockOptions = JSON.stringify({ known: [...knownLeaders], seen: [...alarmsSeen], now, settleMs });
+  const answer = JSON.parse(routeView.clocks(clockOptions));
+  // An answer of {error} (a bad input) keeps what the page kept and draws no clocks.
+  const tab = Array.isArray(answer.items) ? answer : { items: [], leadersNow: [], seen: null, followedBy: [] };
+  if (tab.seen) {
+    alarmsSeen.clear();
+    for (const [id, t] of tab.seen) alarmsSeen.set(id, t);
+  }
   const others = list
     .filter((p) => p.isAnyway === false)
     .map((p) => ({ key: p.key, name: (p.identity && (p.identity.name || p.identity.model)) || p.key }));
-  const alerts = [...leaderAlerts(alarms, alarmsSeen), ...alertList(engines)];
+  const listed = JSON.parse(routeView.alerts(clockOptions));
+  const alerts = Array.isArray(listed) ? listed : [];
   const events = eventList(engines, EVENTS_SHOWN, eventCutoffs);
   return {
     sends,
     receives,
+    sendLocations: locationsOf(m.sends),
+    receiveLocations: locationsOf(m.receives),
+    byLocation: m.byLocation,
     routes,
     core: routeView,
-    clocks,
-    leadersNow: trustedLeaders.now(ranking),
+    clocks: tab.items,
+    leadersNow: tab.leadersNow,
+    followedBy: new Map(tab.followedBy),
     others,
     alerts,
     events,
     alertsNote: listNote(alerts.length, notReported(engines, "alerts"), NONE, "Alerts"),
     eventsNote: listNote(events.length, notReported(engines, "events"), NONE, "Events"),
   };
-}
-
-/** A leader alarm's ID, as an engine's alert ID reads (engine#number#since), so that the alert book forgets it alike. */
-const alarmId = (a) => `clocks#${a.kind}-${a.domain}-${a.identity}#0`;
-
-/**
- * The leader alarms that have stood `settleMs` (the page gives 10 s): a leading engine out of
- * reach for a moment, whose followers still name it, is not called an unknown leader. `seen`
- * keeps when each was first seen (the page's, across draws); one no longer raised is forgotten.
- */
-export function settledAlarms(alarms, now, seen = new Map(), settleMs = 0) {
-  const live = new Set(alarms.map(alarmId));
-  for (const id of [...seen.keys()]) if (!live.has(id)) seen.delete(id);
-  for (const id of live) if (!seen.has(id)) seen.set(id, now);
-  return alarms.filter((a) => now - seen.get(alarmId(a)) >= settleMs);
-}
-
-/** The leader alarms as alerts the page raises itself (engine "Clocks"), kept by this browser; `since` is when each was first seen. */
-export function leaderAlerts(alarms, seen = new Map()) {
-  return alarms.map((a) => {
-    const id = alarmId(a);
-    return {
-      seq: 0,
-      engineKeeps: false,
-      acked: false,
-      key: id,
-      id,
-      engineId: "clocks",
-      engineKey: "",
-      engine: "Clocks",
-      level: "fail",
-      text: a.text,
-      since: seen.get(id) ?? 0,
-      about: `domain ${a.domain}`,
-    };
-  });
 }
 
 function engineName(p) {
@@ -1733,27 +1244,6 @@ export function planShown(endpoints, ops, before) {
 // ---------------------------------------------------------------------
 // A device, opened: what it is, and what of it the engine lets a person change.
 
-/** Seconds as the two largest units ("1 d 2 h", "4 min 10 s"); a dash when not known. */
-export function formatUptime(seconds) {
-  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return NONE;
-  const units = [
-    [86400, "d"],
-    [3600, "h"],
-    [60, "min"],
-    [1, "s"],
-  ];
-  let s = Math.floor(seconds);
-  const parts = [];
-  for (const [n, word] of units) {
-    if (parts.length === 0 && s < n && n > 1) continue;
-    const q = Math.floor(s / n);
-    s -= q * n;
-    parts.push(`${q} ${word}`);
-    if (parts.length === 2) break;
-  }
-  return parts.join(" ");
-}
-
 /**
  * Why `text` cannot be a name, or "": empty (only spaces), a control character, or longer than
  * 255 characters (`bytes`: 255 bytes of UTF-8, the device name's limit, SetDeviceName).
@@ -1776,6 +1266,11 @@ export function deviceHash(kind, id) {
   return `#device=${encodeURIComponent(`${kind}:${id}`)}`;
 }
 
+/** A clock's view, by its Clocks tab key: an engine's device view, or `clock:{identity}`'s. */
+export function clockHash(key) {
+  return key.startsWith("clock:") ? deviceHash("clock", key.slice(6)) : deviceHash("engine", key);
+}
+
 /** The device a page address opens (`{kind, id}`), or null. */
 export function deviceRoute(hash) {
   const m = /^#device=(.+)$/.exec(String(hash ?? ""));
@@ -1792,191 +1287,46 @@ export function deviceRoute(hash) {
   return { kind, id: v.slice(at + 1) };
 }
 
-/** The state bit "locked" of GetDeviceInfo (bit 1): the engine is pinned. */
-const STATE_LOCKED = 1 << 1;
-
-/** GetMyAccess's role, in one word. */
-const ACCESS_WORDS = Object.freeze({ 1: "Viewer", 2: "Operator", 3: "Admin" });
-
-/** OcaDeviceGenericState (GetOperationalState), by number or name. */
-const OPERATIONAL = Object.freeze({ 0: "Normal", 1: "Initializing", 2: "Updating", 3: "Fault", 4: "Shutdown" });
-function operationalWord(v) {
-  if (v === null || v === undefined) return "";
-  if (typeof v === "number") return OPERATIONAL[v] ?? `state ${v}`;
-  const s = String(v);
-  return s === "NormalOperation" ? "Normal" : s;
+/** The screen a width is: a phone below 700 px, narrow below 1200 px, else the desktop. */
+export function screenOf(width) {
+  return width < 700 ? "phone" : width < 1200 ? "narrow" : "desktop";
 }
 
-/** A page's address as a link only when it is http: or https: (an engine says it; never script). */
-export function webHref(url) {
-  try {
-    const u = new URL(url);
-    return u.protocol === "http:" || u.protocol === "https:" ? u.href : "";
-  } catch {
-    return "";
-  }
+/** Where a screen's lock is remembered: the narrow screen shares the desktop's. */
+export function lockKey(screen) {
+  return screen === "phone" ? "anyway-route-lock-phone" : "anyway-route-lock-desktop";
 }
 
-const capital = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
-
-/** The host and port of a URL, or the URL. */
-function hostOf(url) {
-  try {
-    return new URL(url).host;
-  } catch {
-    return String(url ?? "");
-  }
+/** The lock a screen opens in: the stored word when it is one of the two, else the core's default. */
+export function readLock(stored, screen) {
+  if (stored === "locked" || stored === "unlocked") return stored;
+  return core.lockDefault(screen === "phone" ? "phone" : "desktop");
 }
 
-/**
- * An engine opened (`key`, one of `peers`), or null: `{kind: "engine", key, name, reachable,
- * ready, locked, canOperate, canAdminister, editable, why, adminWhy, fault, facts: [{label,
- * value, href?}], inputs, outputs, sends, receives, history, clock}`. What it can be asked to
- * change follows its access (GetMyAccess: a viewer changes nothing, an operator routes, an
- * admin also renames and sets the clock) and its patch (pinned: nothing); `why` and
- * `adminWhy` say what holds a control back.
- */
-export function engineDetail(peers, key, ranking = null) {
-  const list = Array.isArray(peers) ? peers : [];
-  const p = list.find((x) => x.key === key && x.isAnyway === true);
-  if (!p) return null;
-  const info = p.deviceInfo ?? null;
-  const access = p.access ?? null;
-  // Pinned (`--pinned`): the patch file decides. The device lock (GetMyAccess's Locked) is apart.
-  const locked = Boolean(info && info.state & STATE_LOCKED);
-  const ready = Boolean(p.reachable && Array.isArray(p.endpoints) && !p.endpointsStale);
-  const role = access ? access.role : 3;
-  let why = "";
-  if (!p.reachable) why = "not reachable";
-  else if (!ready) why = "being read";
-  else if (locked) why = "pinned";
-  else if (access && access.locked) why = "locked";
-  else if (role < 2) why = "viewer";
-  const canOperate = why === "";
-  const canAdminister = canOperate && role >= 3;
-  const adminWhy = why || (role < 3 ? "needs admin" : "");
-  const id = p.identity ?? {};
-  const states = Array.isArray(p.deviceStates) ? p.deviceStates : null;
-  const op = operationalWord(p.operational);
-  let state = NONE;
-  if (states && states.length) state = `Fault: ${states.map((s) => s.text || `state ${s.code}`).join(", ")}`;
-  else if (op && op !== "Normal") state = op;
-  else if (states || op) state = "Normal";
-  const facts = [
-    { label: "Model", value: id.model || NONE },
-    { label: "Version", value: id.version || NONE },
-    { label: "Device ID", value: info && info.aid && info.aid !== NO_AID ? info.aid : NONE },
-    { label: "Address", value: hostOf(p.url) || NONE },
-    p.webUrl ? { label: "Page", value: p.webUrl, href: webHref(p.webUrl) } : { label: "Page", value: NONE },
-    // AnywayEngine's MetricsURL (class version 2): the engine's --metrics, Prometheus text.
-    p.metricsUrl && webHref(p.metricsUrl)
-      ? { label: "Metrics", value: p.metricsUrl, href: webHref(p.metricsUrl) }
-      : { label: "Metrics", value: NONE },
-    { label: "Uptime", value: info ? formatUptime(info.uptime) : NONE },
-    { label: "State", value: p.reachable ? state : NONE },
-    { label: "Access", value: access ? (ACCESS_WORDS[access.role] ?? `role ${access.role}`) : NONE },
-  ];
-  if (locked) facts.push({ label: "Patch", value: "Pinned" });
-  const { inputs, outputs } = portsOf(p);
-  const outName = new Map(outputs.map((o) => [o.index, o.name]));
-  const inName = new Map(inputs.map((x) => [x.index, x.name]));
-  const sends = sendsOf(p).map((s) => ({
-    id: s.id,
-    name: s.name,
-    channels: s.inputs.length,
-    // Its pick: the input each channel carries, by index (one taken away: missing, kept).
-    inputs: s.inputs.map((index) => ({ index, missing: !inName.has(index) })),
-    destination: s.destination || NONE,
-    on: s.fine === null ? true : s.fine !== 0,
-    words: s.fine === null ? NONE : capital(core.sendText(s.fine)),
-    problem: s.fine !== null && s.fine !== 0 && s.fine !== 1 && s.fine !== 2,
-  }));
-  const labels = new Map((Array.isArray(p.endpoints) ? p.endpoints : []).map((e) => [e.IDInternal, e.UserLabel ?? ""]));
-  const receives = subscriptionsOf(p).map((s) => {
-    const status = s.on ? playerStatus(s, p.reachable) : { kind: "off", words: "Off", reason: "turned off" };
-    const map = s.map
-      .filter(([, port]) => isOutput(port))
-      .sort((a, b) => a[1].Index - b[1].Index || a[0] - b[0])
-      // A route on an output a virtual card no longer has: kept in the patch, missing.
-      .map(([ch, port]) => (outName.has(port.Index) ? `${ch} → ${outName.get(port.Index)}` : `${ch} → Out ${port.Index} (missing)`));
-    const delay = s.state && s.state.delay > 0 ? `${s.state.delay.toFixed(1)} ms` : NONE;
-    // The second path (ST 2022-7): its address, and what the state's flags say of the two.
-    const flags = s.state ? s.state.flags : 0;
-    const pathWords = [];
-    if (s.second) {
-      if (flags & PATH_FLAGS.notPlayed) pathWords.push("not played");
-      if (flags & PATH_FLAGS.firstDown) pathWords.push("path 1 down");
-      if (flags & PATH_FLAGS.secondDown) pathWords.push("path 2 down");
-    }
-    return {
-      id: s.id,
-      name: displayName(s.name),
-      label: labels.get(s.id) ?? "",
-      outputs: map.join(", ") || NONE,
-      path2: s.second ? { id: s.second.id, destination: s.second.destination || NONE, words: pathWords.join(", "), problem: pathWords.length > 0 } : null,
-      inSet: s.setId !== 0,
-      delay,
-      on: s.on,
-      words: status.words,
-      problem: status.kind === "nosound" || status.kind === "dropouts",
-    };
-  });
-  const about = new Map([...sends.map((s) => [s.id, s.name]), ...receives.map((r) => [r.id, r.name])]);
-  const history = (Array.isArray(p.history) ? p.history : []).map((h) => ({
-    seq: h.seq,
-    time: Number(h.time) || 0,
-    about: h.id ? (about.get(h.id) ?? `endpoint ${h.id}`) : "engine",
-    text: h.line,
-    who: sourceText(h.source),
-  }));
-  const rank = ranking ?? clockRanking(list.filter((x) => x.isAnyway === true));
-  const reported = (k) => !(p.unsupported ?? []).includes(k);
-  const clock = {
-    settable: canAdminister && Boolean(p.clock) && p.hasEngine !== false,
-    role: p.clock ? clockRole(p.clock) : "auto",
-    rows: [
-      ...clockRows(p.clock, p.reachable, reported("clock")),
-      // The role is the select above the rows: its row only when it says more (not taken yet).
-      ...clockRankRows(p, rank).filter((r) => r.label !== "Role" || r.value.includes(";")),
-      ...(p.clock && p.reachable
-        ? [
-            { label: "Domain", value: String(p.clock.domain) },
-            { label: "Priority2", value: String(p.clock.settings.priority2) },
-            { label: "Never lead", value: p.clock.settings.neverLead ? "yes" : "no" },
-          ]
-        : []),
-      ...(p.hasEngine === false ? [] : clockHealthRows(p.health, p.reachable, reported("health"))),
-      ...clockHistoryRows(p.clockHistory),
-    ],
-  };
-  return {
-    kind: "engine",
-    key: p.key,
-    name: engineName(p),
-    reachable: Boolean(p.reachable),
-    ready,
-    locked,
-    canOperate,
-    canAdminister,
-    editable: canOperate,
-    why,
-    adminWhy,
-    fault: Boolean(states && states.length),
-    facts,
-    inputs,
-    outputs,
-    // A virtual sound card's counts are set (AddPort, DeletePort; an admin's); a hardware
-    // device's are what it has.
-    portsSettable: portsSettable(p),
-    sends,
-    receives,
-    history,
-    clock,
-  };
+/** The device the matrix is focused on: the stored key when it is still in the matrix, else "" (All devices). */
+export function readFocus(stored, devices) {
+  return typeof stored === "string" && stored !== "" && Array.isArray(devices) && devices.includes(stored) ? stored : "";
 }
 
-/** A subscription's flags about its two paths (AnywayDevice GetStates; docs/aes70.md). */
-export const PATH_FLAGS = Object.freeze({ notPlayed: 32, firstDown: 128, secondDown: 256 });
+/** The lock after the window changed screen: the one in force stays. */
+export function lockAfterResize(current, _from, _to) {
+  return current;
+}
+
+const TABS = Object.freeze(["matrix", "tree", "clocks", "alerts"]);
+
+/** The tab a page address names; a device route (`#device=…`) is not a tab. */
+export function tabOf(hash) {
+  const h = String(hash ?? "").replace(/^#/, "");
+  return TABS.includes(h) && h !== "matrix" ? h : "matrix";
+}
+
+const TAB_WORDS = Object.freeze({ matrix: "Matrix", tree: "Tree", clocks: "Clocks", alerts: "Alerts" });
+
+const LOCK_TITLES = Object.freeze({
+  locked: "Locked: a tap looks; unlock to patch",
+  unlocked: "Unlocked: a click patches; lock to look",
+});
 
 /**
  * A device that is not an engine, by the address its streams are announced from: what the
@@ -2041,24 +1391,6 @@ export function hostDetail(peers, host) {
     facts,
     streams: out,
   };
-}
-
-/** The clock's last points (GetClockHistory), summed up as rows; none when there are none. */
-export function clockHistoryRows(points) {
-  // None, or no clock ran in them: nothing to sum up.
-  if (!Array.isArray(points) || !points.some((x) => x.role !== 0)) return [];
-  const n = points.length;
-  const span = `last ${n} s`;
-  const range = (bit, field, fmt) => {
-    const vs = points.filter((x) => (x.known & bit) !== 0).map((x) => x[field]);
-    if (!vs.length) return NONE;
-    return `${fmt(Math.min(...vs))} to ${fmt(Math.max(...vs))}`;
-  };
-  return [
-    { label: capital(span), value: `locked ${points.filter((x) => x.locked).length} s of ${n}` },
-    { label: `Path delay, ${span}`, value: range(2, "pathDelayNs", (v) => formatNs(v)) },
-    { label: `Jitter, ${span}`, value: range(4, "jitterNs", (v) => formatNs(v)) },
-  ];
 }
 
 /** The endpoint `id` of direction `dir` (1 a subscription, 2 a send), or a refusal. */
@@ -2218,7 +1550,7 @@ export function saveAlertBook(book) {
 }
 
 /**
- * Takes the alerts standing now (alertList), of the engines read now (`read`, their engineId):
+ * Takes the alerts standing now (the core's, RouteView.alerts), of the engines read now (`read`, their engineId):
  * an alert seen before that one of them no longer raises is resolved (at `now`); an
  * acknowledgement of an alert gone is dropped. An engine not read now changes nothing.
  */
@@ -2457,6 +1789,12 @@ export function peerSnapshot(p) {
     operational: p.operational,
     // Only from an engine that keeps them (engineKeepsAlerts); null: this browser's book.
     acknowledgedAlerts: engineKeepsAlerts(p) ? p.acknowledgedAlerts : null,
+    // The clocks' and the device page's history (view::clocks, view::device_page).
+    hasEngine: p.hasEngine,
+    history: p.history,
+    clockHistory: p.clockHistory,
+    // A Peer keeps them as a Set, its snapshot as an array (unsupportedOf).
+    unsupported: p.unsupported instanceof Set ? [...p.unsupported] : p.unsupported,
   };
   for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
   return out;
@@ -3236,6 +2574,15 @@ export class Peer {
     });
   }
 
+  /** The device's location (the device manager's SetDeviceRole): "" for none, kept by the device. */
+  setRole(text) {
+    return this.callOn(DEVICE_MANAGER, "SetDeviceRole", [text]).then((c) => {
+      this.role = text;
+      this.onChange(this);
+      return c;
+    });
+  }
+
   /** After a hidden tab is shown again: what is due, and a retry at once if waiting. */
   wake() {
     if (this.closedForGood) return;
@@ -3551,6 +2898,18 @@ export class Network {
     }
   }
 
+  /** Sets the location of device `key` (SetDeviceRole); "" clears it. At most 255 bytes, as a name. */
+  async setLocation(key, text) {
+    const problem = labelProblem(text, { bytes: true, empty: true });
+    if (problem) throw new Error(problem);
+    const peer = this.reach(key);
+    try {
+      await peer.setRole(text);
+    } finally {
+      this.onChange();
+    }
+  }
+
   /** Names output (`output` true) or input `index` of engine `key` (SetPortName, kept in its patch). */
   async renamePort(key, output, index, name) {
     const problem = labelProblem(name);
@@ -3615,11 +2974,46 @@ export function routable(row, col) {
   return Boolean(row && col) && row.kind === "stream" && col.kind === "output";
 }
 
+/**
+ * The crosspoint under a finger: the `button.x` of `table` whose centre is nearest to the point
+ * (client coordinates), among the cell rows and columns the point falls between; `null` outside
+ * the body of the grid (over the sticky headers, the row names, or past its edge, as drawn after
+ * a scroll), and where no
+ * crosspoint is within a finger's 44 px. Geometry only: what the cell means is the core's.
+ */
+export function nearestCell(table, x, y) {
+  const inside = (r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  const body = table.querySelector("tbody");
+  if (!body || !inside(body.getBoundingClientRect())) return null;
+  // The headers and the names are sticky: where they are drawn, not where their rows are, bounds
+  // the grid once it has scrolled (the last header row's first cell, the first name cell).
+  const head = table.querySelector("thead tr:last-child th");
+  if (head && y < head.getBoundingClientRect().bottom) return null;
+  const names = table.querySelector("tbody th.rh");
+  if (names && x < names.getBoundingClientRect().right) return null;
+  let best = null;
+  let bestD = Infinity;
+  for (const b of table.querySelectorAll("tbody button.x")) {
+    const r = b.getBoundingClientRect();
+    const dx = Math.abs(x - (r.left + r.width / 2));
+    const dy = Math.abs(y - (r.top + r.height / 2));
+    if (dx > Math.max(r.width, 44) / 2 || dy > Math.max(r.height, 44) / 2) continue;
+    const d = dx * dx + dy * dy;
+    if (d < bestD) {
+      best = b;
+      bestD = d;
+    }
+  }
+  return best;
+}
+
 /** The link's state in one word. */
 const LINK_WORDS = { live: "Live", waiting: "Lost", closed: "Closed", connecting: "Connecting" };
 
-/** Below this width the matrix gives way to one list per engine (a select per channel). */
-const NARROW = "(max-width: 699px)";
+/** Below this width the matrix is the phone's: a grid that scrolls both ways, a long press says first. */
+const PHONE = "(max-width: 699px)";
+/** Below this width the trace is the sheet, not a panel. */
+const NARROW = "(max-width: 1199px)";
 
 function start() {
   const $ = (id) => document.getElementById(id);
@@ -3628,7 +3022,6 @@ function start() {
     linkText: $("link-text"),
     status: $("status"),
     matrix: $("matrix"),
-    lists: $("lists"),
     emptyRouting: $("empty-routing"),
     orphans: $("orphans"),
     clocks: $("clocks"),
@@ -3654,6 +3047,17 @@ function start() {
     alertsAckedList: $("alerts-acked-list"),
     eventsTools: $("events-tools"),
     eventsClear: $("events-clear"),
+    lock: $("lock"),
+    block: $("matrix-block"),
+    side: $("side"),
+    focus: $("focus"),
+    tabs: $("tabs"),
+    views: Object.fromEntries(TABS.map((t) => [t, $(`view-${t}`)])),
+    tree: $("tree"),
+    ptree: $("ptree"),
+    treeSide: $("tree-side"),
+    treeTools: $("tree-tools"),
+    treePick: $("tree-pick"),
   };
   // The pairing code is shown once /pair.svg loads. The engine serves it beside the page (its own
   // or a --page folder's) unless its AES70 listener is on loopback or the link is too long for a
@@ -3667,7 +3071,13 @@ function start() {
     if (pairCode.complete) showPair();
   }
   const now = () => performance.now();
-  const narrow = typeof window.matchMedia === "function" ? window.matchMedia(NARROW) : { matches: false };
+  const media = (q) => (typeof window.matchMedia === "function" ? window.matchMedia(q) : { matches: false });
+  const phoneQ = media(PHONE);
+  const narrowQ = media(NARROW);
+  const screenNow = () => (phoneQ.matches ? "phone" : narrowQ.matches ? "narrow" : "desktop");
+  let screen = screenNow();
+  let standing = 0;
+  let tabsShape = "";
   let network = null;
   let view = null;
   let drawQueued = false;
@@ -3707,6 +3117,52 @@ function start() {
       // not kept
     }
   }
+  // Locked: a tap looks. Unlocked: a click patches. Kept per screen kind, by the word.
+  // Null until the core is loaded (its default is the core's): nothing is kept while null.
+  let mode = null;
+  /** The Location being typed for an engine, kept across draws: `{key, typed, question}` (the core's Question, or null). */
+  let locEdit = null;
+  const applyScreen = () => document.body.classList.toggle("phone", screen === "phone");
+  applyScreen();
+  function applyMode() {
+    if (mode === null) return;
+    document.body.classList.toggle("locked", mode === "locked");
+    text(ui.lock, mode === "locked" ? "Locked" : "Unlocked");
+    attr(ui.lock, "aria-pressed", mode === "locked" ? "true" : "false");
+    ui.focus.disabled = mode === "locked";
+    ui.lock.title = LOCK_TITLES[mode];
+    ui.lock.hidden = false;
+  }
+  function setMode(m) {
+    if (mode === null) return;
+    mode = m;
+    // Locked while a field is being edited: the engine's value back, any question closed unanswered.
+    if (mode === "locked") {
+      locEdit = null;
+      for (const i of ui.device.querySelectorAll("input.edit")) if (i.value !== i.dataset.was) i.value = i.dataset.was;
+      if (ui.device.contains(document.activeElement)) document.activeElement.blur();
+    }
+    keep(lockKey(screen), mode);
+    applyMode();
+    queueDraw();
+  }
+  $("trace-close").addEventListener("click", () => closeTrace());
+  // The lock is pressed without leaving a field first (leaving it would write what was typed).
+  ui.lock.addEventListener("mousedown", (ev) => ev.preventDefault());
+  ui.lock.addEventListener("click", () => setMode(mode === "locked" ? "unlocked" : "locked"));
+  const screenChanged = () => {
+    const to = screenNow();
+    if (to === screen) return;
+    const from = screen;
+    screen = to;
+    applyScreen();
+    if (mode !== null) {
+      mode = lockAfterResize(mode, from, to);
+      keep(lockKey(screen), mode);
+      applyMode();
+    }
+    queueDraw();
+  };
   const book = loadAlertBook(kept("anyway-route-alerts"));
   // The clocks trusted on this page (Trust leaders), and when each leader alarm was first seen.
   let trusted = trustedLeaders.read(kept("anyway-route-trusted-leaders"));
@@ -3774,25 +3230,48 @@ function start() {
     return v._index;
   }
 
-  /** The columns as drawn (view::fold::drawn_columns): an engine folded is one column standing for all of its own. */
+  /**
+   * The columns as drawn (view::fold::drawn_columns): a folded location is one column standing for
+   * all of its own, as is a folded engine. Each carries the location it is in and the rule that
+   * begins at its left edge: `bl-loc` where a location begins, `bl-dev` a device, `bl-grp` a second
+   * block (JACK, APP) of one device.
+   */
   function columnsOf(v) {
     const ix = indexOf(v);
-    return JSON.parse(v.core.columns(JSON.stringify([...folded]))).map((c) => {
+    const where = new Map();
+    for (const l of v.receiveLocations) for (const k of l.devices) where.set(k, { key: l.key, name: l.name });
+    const list = JSON.parse((v.focused ?? v.core).columns(JSON.stringify([...folded]))).map((c) => {
+      if (c.type === "location") {
+        return { key: c.key, location: true, loc: { key: c.key.slice(2), name: c.name }, name: c.name, device: null, fold: c.fold.map((k) => ix.colChannels.get(k)), block: null };
+      }
       const device = ix.receives.get(c.device);
-      if (c.type === "empty") return { key: c.key, device, block: null, empty: true };
-      if (c.type === "folded") return { key: c.key, device, fold: c.fold.map((k) => ix.colChannels.get(k)), block: null };
-      return { key: c.key, device, block: ix.blocks.get(c.block), ch: ix.colChannels.get(c.key) };
+      const loc = where.get(c.device) ?? { key: "", name: "" };
+      if (c.type === "empty") return { key: c.key, device, loc, block: null, empty: true };
+      if (c.type === "folded") return { key: c.key, device, loc, fold: c.fold.map((k) => ix.colChannels.get(k)), block: null };
+      return { key: c.key, device, loc, block: ix.blocks.get(c.block), ch: ix.colChannels.get(c.key) };
     });
+    let before = null;
+    for (const c of list) {
+      if (!before || before.loc.key !== c.loc.key) c.edge = "bl-loc";
+      else if (before.device !== c.device) c.edge = "bl-dev";
+      else if (before.block !== c.block) c.edge = "bl-grp";
+      else c.edge = "";
+      before = c;
+    }
+    return list;
   }
 
-  /** The rows as drawn (view::fold::drawn_rows): headers for each device and stream, a row per channel of what is open. */
+  /** The rows as drawn (view::fold::drawn_rows): headers for each location, device and stream, a row per channel of what is open. */
   function rowsOf(v) {
     const ix = indexOf(v);
     const channels = (keys) => (keys ? keys.map((k) => ix.rowChannels.get(k)) : null);
-    return JSON.parse(v.core.rows(JSON.stringify([...folded]))).map((r) => {
+    return JSON.parse((v.focused ?? v.core).rows(JSON.stringify([...folded]))).map((r) => {
+      if (r.type === "location") return { type: "location", key: r.key, name: r.name, fold: channels(r.fold) };
       if (r.type === "device") {
-        if (r.note) return { type: "device", key: r.key, device: r.device, name: r.name, note: r.note, noteTitle: r.noteTitle, fold: null };
-        return { type: "device", key: r.key, device: r.device, name: r.name, fold: channels(r.fold) };
+        const d = ix.sends.get(r.device);
+        const at = { place: d ? d.place : "", located: d ? d.located : "" };
+        if (r.note) return { type: "device", key: r.key, device: r.device, name: r.name, ...at, note: r.note, noteTitle: r.noteTitle, fold: null };
+        return { type: "device", key: r.key, device: r.device, name: r.name, ...at, fold: channels(r.fold) };
       }
       const group = ix.groups.get(`${r.device}${SEP}${r.group}`);
       if (r.type === "group") return { type: "group", key: r.key, group, fold: channels(r.fold) };
@@ -3805,10 +3284,10 @@ function start() {
     return m ? (m.get(colKey) ?? null) : null;
   }
 
-  /** Whether any route is on from these rows to these columns (view::fold::summary). */
-  function anyRoute(rowChannels, colChannels) {
+  /** Whether any route is on from these rows to these columns, and whether any is a problem (view::fold::summary). */
+  function summaryOf(rowChannels, colChannels) {
     const keys = (list) => JSON.stringify(list.map((c) => c.key));
-    return JSON.parse(view.core.summary(keys(rowChannels), keys(colChannels))).on;
+    return JSON.parse(view.core.summary(keys(rowChannels), keys(colChannels)));
   }
 
 
@@ -3822,15 +3301,25 @@ function start() {
     return b;
   }
 
+  /**
+   * A device's name: its place within its location, quiet, before it ("Rack B / "), and the whole
+   * path, location first, as its title.
+   */
+  function nameParts(name, place) {
+    return place ? [el("span", "pre", `${place} / `), name] : [name];
+  }
+
   /** A device's header: a fold button (the chevron) and its name, which opens it. */
-  function deviceHead(key, label, href) {
+  function deviceHead(key, label, href, place = "", located = "") {
     const b = el("button", "fold");
     b.type = "button";
     b.dataset.fold = key;
     b.setAttribute("aria-expanded", folded.has(key) ? "false" : "true");
     b.setAttribute("aria-label", `${folded.has(key) ? "Unfold" : "Fold"} ${label}`);
     b.append(el("span", "chev", folded.has(key) ? "▸" : "▾"));
-    const name = el(href ? "a" : "span", href ? "dev fold-name" : "fold-name", label);
+    const name = el(href ? "a" : "span", href ? "dev fold-name" : "fold-name");
+    name.append(...nameParts(label, place));
+    if (located) name.title = `${located} / ${label}`;
     if (href) name.href = href;
     return [b, name];
   }
@@ -3848,8 +3337,10 @@ function start() {
   }
 
   /** A device's name alone, which opens it: for a device with nothing to fold. */
-  function deviceName(label, href) {
-    const name = el(href ? "a" : "span", href ? "dev fold-name alone" : "fold-name alone", label);
+  function deviceName(label, href, place = "", located = "") {
+    const name = el(href ? "a" : "span", href ? "dev fold-name alone" : "fold-name alone");
+    name.append(...nameParts(label, place));
+    if (located) name.title = `${located} / ${label}`;
     if (href) name.href = href;
     return name;
   }
@@ -3882,6 +3373,7 @@ function start() {
     rows = new Map();
     cols = new Map();
     const thead = el("thead");
+    const h0 = el("tr", "h-loc");
     const h1 = el("tr", "h-device");
     const h2 = el("tr", "h-block");
     const h3 = el("tr", "h-channel");
@@ -3891,79 +3383,134 @@ function start() {
       if (t) th.append(el("span", "axis", t));
       return th;
     };
+    h0.append(corner("c0", ""));
     h1.append(corner("c1", ""));
     h2.append(corner("c2", "Receive →"));
     h3.append(corner("c3", "Send ↓"));
-    for (const d of v.receives) {
-      const fold = folded.has(`c:${d.key}`);
-      const span = d.blocks.reduce((n, b) => n + b.channels.length, 0);
-      const th = el("th", "device");
-      th.colSpan = fold || span === 0 ? 1 : span;
-      th.scope = "colgroup";
-      th.dataset.engine = d.key;
-      if (span === 0) {
-        // No outputs, no sends: its name, which opens it, over one column that routes nothing.
-        th.append(headName(deviceName(d.name, deviceHash("engine", d.key))));
+    // The columns in runs: of one location, then of one device, then of one block.
+    const runs = (list, same) => {
+      const out = [];
+      for (const c of list) {
+        const last = out[out.length - 1];
+        if (last && same(last[0], c)) last.push(c);
+        else out.push([c]);
+      }
+      return out;
+    };
+    const withEdge = (th, c) => {
+      if (c.edge) th.classList.add(c.edge);
+      return th;
+    };
+    for (const inLoc of runs(columns, (a, b) => a.loc.key === b.loc.key)) {
+      const first = inLoc[0];
+      if (first.location) {
+        // A folded location: its chevron, its name on end in the device row, one summary column.
+        const th = withEdge(el("th"), first);
+        th.title = `${first.name}: folded`;
+        const b = foldButton(first.key, "");
+        b.querySelector(".fold-name").remove();
+        b.setAttribute("aria-label", `Unfold ${first.name}`);
+        th.append(b);
+        h0.append(th);
+        const nm = el("th", "locname");
+        nm.title = first.name;
+        nm.append(el("span", "vb", first.name));
+        h1.append(nm);
+        h2.append(withEdge(el("th", "blk"), first));
+        const ch = withEdge(el("th", "ch folded"), first);
+        ch.dataset.col = first.key;
+        h3.append(ch);
+        continue;
+      }
+      const lh = el("th");
+      lh.colSpan = inLoc.length;
+      lh.scope = "colgroup";
+      if (v.byLocation) {
+        lh.title = first.loc.name;
+        lh.append(foldButton(`c:${first.loc.key}`, first.loc.name, first.loc.name));
+      }
+      h0.append(lh);
+      for (const inDev of runs(inLoc, (a, b) => a.device === b.device)) {
+        const c0 = inDev[0];
+        const d = c0.device;
+        const th = withEdge(el("th", "device"), c0);
+        th.colSpan = inDev.length;
+        th.scope = "colgroup";
+        th.dataset.engine = d.key;
+        if (c0.empty) {
+          // No outputs, no sends: its name, which opens it, over one column that routes nothing.
+          th.append(headName(deviceName(d.name, deviceHash("engine", d.key), d.place, d.located)));
+          h1.append(th);
+          const a = withEdge(el("th", "blk"), c0);
+          a.append(el("span", "b", NONE));
+          a.title = d.ready ? `${d.name}: no outputs, no sends` : `${d.name}: being read`;
+          const b = withEdge(el("th", "ch"), c0);
+          b.dataset.col = `e:${d.key}`;
+          h2.append(a);
+          h3.append(b);
+          continue;
+        }
+        th.append(headName(...deviceHead(`c:${d.key}`, d.name, deviceHash("engine", d.key), d.place, d.located)));
         h1.append(th);
-        const a = el("th", "blk");
-        a.append(el("span", "b", NONE));
-        a.title = d.ready ? `${d.name}: no outputs, no sends` : `${d.name}: being read`;
-        const b = el("th", "ch");
-        b.dataset.col = `e:${d.key}`;
-        h2.append(a);
-        h3.append(b);
-        continue;
-      }
-      th.append(headName(...deviceHead(`c:${d.key}`, d.name, deviceHash("engine", d.key))));
-      h1.append(th);
-      if (fold) {
-        const a = el("th", "blk");
-        const b = el("th", "ch folded");
-        b.dataset.col = `c:${d.key}`;
-        h2.append(a);
-        h3.append(b);
-        continue;
-      }
-      for (const blk of d.blocks) {
-        const th2 = el("th", `blk ${blk.kind}`);
-        th2.append(el("span", "b", blk.name));
-        th2.colSpan = blk.channels.length;
-        th2.scope = "colgroup";
-        if (blk.words) th2.title = `${blk.name}: ${blk.words}`;
-        h2.append(th2);
-        for (const c of blk.channels) {
-          const th3 = el("th", "ch");
-          th3.scope = "col";
-          th3.dataset.col = c.key;
-          th3.title = `${d.name} · ${c.label}`;
-          th3.append(el("span", "v", c.label));
-          h3.append(th3);
+        if (c0.fold) {
+          const a = withEdge(el("th", "blk"), c0);
+          const b = withEdge(el("th", "ch folded"), c0);
+          b.dataset.col = c0.key;
+          h2.append(a);
+          h3.append(b);
+          continue;
+        }
+        for (const inBlock of runs(inDev, (a, b) => a.block === b.block)) {
+          const blk = inBlock[0].block;
+          const th2 = withEdge(el("th", `blk ${blk.kind}`), inBlock[0]);
+          th2.append(el("span", "vb", blk.name));
+          th2.colSpan = inBlock.length;
+          th2.scope = "colgroup";
+          if (blk.words) th2.title = `${blk.name}: ${blk.words}`;
+          h2.append(th2);
+          for (const c of inBlock) {
+            const th3 = withEdge(el("th", "ch"), c);
+            th3.scope = "col";
+            th3.dataset.col = c.ch.key;
+            th3.title = `${d.name} · ${c.ch.label}`;
+            const nm = el("button", "name v", c.ch.label);
+            nm.type = "button";
+            nm.dataset.receive = c.key;
+            th3.append(nm);
+            h3.append(th3);
+          }
         }
       }
     }
-    thead.append(h1, h2, h3);
+    thead.append(h0, h1, h2, h3);
     // The rows under the device row stick below it, however tall its names make it (measured
-    // whenever the rows change size: laid out, shown again after a phone's lists, a font loaded).
+    // whenever the rows change size: laid out, a font loaded).
     headSizes?.disconnect();
     if (typeof ResizeObserver === "function") {
       headSizes = new ResizeObserver(() => {
+        table.style.setProperty("--h0", `${h0.getBoundingClientRect().height}px`);
         table.style.setProperty("--h1", `${h1.getBoundingClientRect().height}px`);
         table.style.setProperty("--h2", `${h2.getBoundingClientRect().height}px`);
       });
+      headSizes.observe(h0);
       headSizes.observe(h1);
       headSizes.observe(h2);
     }
     const tbody = el("tbody");
     const width = columns.length;
     for (const r of rowList) {
-      const tr = el("tr", r.type);
+      const kind = r.type === "location" ? "loc" : r.type;
+      const tr = el("tr", r.fold ? `${kind} folded` : kind);
       const th = el("th", "rh");
-      th.scope = "row";
-      if (r.type === "device") {
+      th.scope = r.type === "location" ? "rowgroup" : "row";
+      if (r.type === "location") {
+        th.title = r.name;
+        th.append(foldButton(r.key, r.name, r.name));
+      } else if (r.type === "device") {
         if (r.note) {
           // Nothing to send (an engine with no inputs, a device with no stream): its name, and why.
-          th.append(deviceName(r.name, rowDeviceHref(v, r.device)), noteOf(r.note, r.noteTitle, rowDeviceHref(v, r.device), "detail"));
-        } else th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device)));
+          th.append(deviceName(r.name, rowDeviceHref(v, r.device), r.place, r.located), noteOf(r.note, r.noteTitle, rowDeviceHref(v, r.device), "detail"));
+        } else th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device), r.place, r.located));
       } else if (r.type === "group") {
         const g = r.group;
         const b = foldButton(r.key, g.name, g.title);
@@ -3973,7 +3520,10 @@ function start() {
         th.append(b);
         tr.dataset.kind = g.kind;
       } else {
-        th.append(el("span", "label", r.ch.label));
+        const nm = el("button", "name label", r.ch.label);
+        nm.type = "button";
+        nm.dataset.send = r.key;
+        th.append(nm);
         th.title = `${r.group.name} · channel ${r.ch.n}`;
         th.dataset.row = r.key;
         rows.set(r.key, r);
@@ -3999,6 +3549,7 @@ function start() {
             td.append(b);
             cells.set(b, { rk: r.key, ck: c.key });
           } else td.className = "na";
+          if (c.edge) td.classList.add(c.edge);
           tr.append(td);
         }
       }
@@ -4018,10 +3569,17 @@ function start() {
       attr(b, "aria-pressed", route ? "true" : "false");
       const usable = d.ready && !d.pending;
       attr(b, "aria-disabled", usable ? null : "true");
-      const what = cellWords(r, c);
-      const state = route ? `on, ${route.words.toLowerCase()}${route.reason && route.kind !== "playing" ? ` (${route.reason})` : ""}` : "off";
-      attr(b, "aria-label", `${what}: ${state}`);
-      b.title = `${what}\n${route ? `${route.words}${route.reason ? ` · ${route.reason}` : ""}` : "—"}`;
+      // The words are the core's (view::lock::crossing): v2's aria-label, and the cell's title.
+      const x = mode === null ? null : JSON.parse(view.core.crossing(mode, rk, ck) ?? "null");
+      if (x) {
+        attr(b, "aria-label", x.label);
+        b.title = x.label;
+      } else {
+        const what = cellWords(r, c);
+        const state = route ? `on, ${route.words.toLowerCase()}${route.reason && route.kind !== "playing" ? ` (${route.reason})` : ""}` : "off";
+        attr(b, "aria-label", `${what}: ${state}`);
+        b.title = `${what}\n${route ? `${route.words}${route.reason ? ` · ${route.reason}` : ""}` : "—"}`;
+      }
     }
     // Folded blocks: a dot where any route inside is on.
     for (const td of ui.matrix.querySelectorAll("td.sum")) {
@@ -4030,14 +3588,16 @@ function start() {
       if (!r || !c) continue;
       const rch = r.type === "channel" ? [r.ch] : (r.fold ?? []);
       const cch = c.fold ?? [c.ch];
-      td.classList.toggle("on", anyRoute(rch, cch));
+      const sum = summaryOf(rch, cch);
+      td.classList.toggle("on", sum.on);
+      td.classList.toggle("prob", sum.problem);
     }
     for (const th of ui.matrix.querySelectorAll("th.device")) {
       const d = view.receives.find((x) => x.key === th.dataset.engine);
       if (!d) continue;
       th.classList.toggle("busy", Boolean(d.pending));
       th.classList.toggle("lost", !d.reachable);
-      const facts = [d.name];
+      const facts = [`${d.located} / ${d.name}`];
       if (!d.reachable) facts.push("not reachable");
       else if (!d.ready) facts.push("being read");
       if (d.pending) facts.push(`${d.pending}…`);
@@ -4059,21 +3619,276 @@ function start() {
     return `${from} → ${to}`;
   }
 
+  const tapOf = (target) => JSON.parse(view.core.tap(mode ?? "unlocked", JSON.stringify(target)));
+
+  /**
+   * What a tap's result opens: the trace of a send or receive (on the Matrix tab, when opened
+   * from the Clocks or Alerts tab), a device, a clock's view, or the alert itself (the Alerts
+   * tab, where it is listed).
+   */
+  function opens(open, opener) {
+    if (open.type === "trace") {
+      if (["clocks", "alerts"].includes(tabOf(location.hash))) location.hash = "#";
+      openTrace(open.from, opener);
+    } else if (open.type === "device") openDevice(open.device, open.editable);
+    else if (open.type === "clock") {
+      if (open.device.startsWith("clock:")) location.hash = clockHash(open.device);
+      else openDevice(open.device, false);
+    } else if (open.type === "alert") location.hash = "#alerts";
+  }
+
   function clickCell(b) {
     const r = rows.get(b.dataset.row);
     const c = cols.get(b.dataset.col);
-    if (!r || !c) return;
+    if (!r || !c || mode === null) return;
     const d = deviceOf(c);
     const what = cellWords(r, c);
+    // What the core says the tap does (view::lock::tap): Unlocked, a plan on one engine, made
+    // again when that engine's queue reaches it, from its endpoints as they are then, so that
+    // two quick taps never plan from the same endpoints; Locked, the crossing's trace.
+    const t = tapOf({ type: "cell", row: r.key, col: c.key });
+    if (t.type === "open") return opens(t.open, b);
+    if (t.type !== "plan") return say(`${what}: ${t.why || "nothing to do"}`);
     if (!d.reachable) return say(`${what}: ${d.name} is not reachable`);
     if (!d.ready) return say(`${what}: ${d.name} is being read; try again in a moment`);
-    // What the core says the tap does (view::lock::tap, unlocked): a plan on one engine. The
-    // plan is made again when that engine's queue reaches it, from its endpoints as they are
-    // then, so that two quick taps never plan from the same endpoints.
-    const t = JSON.parse(view.core.tap("unlocked", JSON.stringify({ type: "cell", row: r.key, col: c.key })));
-    if (t.type !== "plan") return say(`${what}: ${t.why || "nothing to do"}`);
     const on = routeAt(r.key, c.key) !== null;
-    act(what, network.route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on));
+    const x = JSON.parse(view.core.crossing(mode, r.key, c.key) ?? "null");
+    act(x ? x.short : what, network.route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on));
+  }
+
+  // The trace open now (a TraceFrom), and what opened it, which takes the focus back on Close.
+  // It is drawn again from the core on every draw (the panel on the desktop, the sheet below
+  // 1200 px); it stays open when its route goes, the core's note says so.
+  let traced = null;
+  let press = null;
+  let tracer = null;
+  let tracedCell = null;
+  let tracedIn = null;
+  let tracedSig = "";
+  let tracerSel = null;
+  /** A selector that finds an opener again after the matrix is drawn anew. */
+  function selectorOf(n) {
+    const d = n && n.dataset;
+    if (!d) return null;
+    const q = (k, v) => `[data-${k}="${CSS.escape(v)}"]`;
+    if (d.row && d.col) return `button.x${q("row", d.row)}${q("col", d.col)}`;
+    if (d.send) return `button.name${q("send", d.send)}`;
+    if (d.receive) return `button.name${q("receive", d.receive)}`;
+    if (d.tree) return `button.open${q("tree", d.tree)}`;
+    return null;
+  }
+  /** Where focus goes back to: the opener, found again if it was redrawn, else the matrix's first control. */
+  function focusBack(back, sel) {
+    let n = back && back.isConnected ? back : sel ? document.querySelector(sel) : null;
+    if (!n) n = ui.matrix.querySelector("button, a[href]") ?? (traceEl.hidden ? null : $("trace-close"));
+    if (n) n.focus();
+  }
+  const traceEl = $("trace");
+  const sheetEl = $("sheet");
+  const scrimEl = $("scrim");
+  const modalOff = ["header.top", "nav.tabs", "main", "footer.foot"];
+  function openTrace(from, opener) {
+    const within = opener && (traceEl.contains(opener) || sheetEl.contains(opener));
+    traced = from;
+    if (!within) {
+      tracer = opener ?? null;
+      tracerSel = selectorOf(opener);
+      tracedCell = opener && opener.dataset && opener.dataset.row && opener.dataset.col ? { row: opener.dataset.row, col: opener.dataset.col } : null;
+    }
+    if (view) drawTrace();
+    else drawTraceBlock();
+  }
+  function closeTrace() {
+    traced = null;
+    tracedCell = null;
+    drawTrace();
+    const back = tracer;
+    const sel = tracerSel;
+    tracer = null;
+    tracerSel = null;
+    focusBack(back, sel);
+  }
+  function drawTraceBlock() {
+    ui.block.classList.toggle("with-trace", traced !== null && screen === "desktop");
+  }
+  const traceTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+
+  /** A tap on a value (a Said's `opens`): what the core says it does. */
+  function tapSaid(target, opener) {
+    const t = tapOf(target);
+    if (t.type !== "open") {
+      if (t.why) say(t.why);
+      return;
+    }
+    // The sheet is modal: what it opens (a device, an alert) is seen with the sheet closed.
+    if (t.open.type !== "trace" && tracedIn === "sheet") {
+      const back = tracer;
+      const sel = tracerSel;
+      traced = null;
+      tracer = null;
+      tracerSel = null;
+      drawTrace();
+      focusBack(back, sel);
+    }
+    opens(t.open, opener);
+  }
+  function saidNode(x) {
+    const words = x.atMs != null ? traceTime(x.atMs) : x.words;
+    if (!x.opens) return document.createTextNode(words);
+    const a = el("a", "ctx", words);
+    a.href = "#";
+    a.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      tapSaid(x.opens, a);
+    });
+    return a;
+  }
+  function traceNodes(tv) {
+    const out = [];
+    out.push(...[tv.what && el("p", "what", tv.what), tv.sub && el("p", "sub", tv.sub)].filter(Boolean));
+    for (const sec of tv.sections) {
+      if (sec.heading !== "") out.push(el("h3", "", sec.heading));
+      const ol = el("ol", "steps");
+      for (const st of sec.steps) {
+        const li = el("li", st.dest ? "dest" : "");
+        li.append(el("span", "k", st.kind));
+        const w = el("span", "");
+        w.append(...st.what.map(saidNode));
+        li.append(w);
+        for (const ln of st.lines) {
+          const s = el("span", ln.problem ? "s problem" : "s");
+          if (ln.mark) {
+            const m = el("span", "mk");
+            m.dataset.kind = ln.mark;
+            s.append(m);
+          }
+          s.append(...ln.parts.map(saidNode));
+          li.append(s);
+        }
+        ol.append(li);
+      }
+      out.push(ol);
+    }
+    if (tv.tools.length) {
+      const p = el("p", "tools");
+      for (const t of tv.tools) {
+        const b = el("button", "text", t.words);
+        b.type = "button";
+        if (t.opens) b.addEventListener("click", () => tapSaid(t.opens, b));
+        p.append(b);
+      }
+      out.push(p);
+    }
+    if (tv.note) out.push(el("p", "quiet", tv.note));
+    return out;
+  }
+  let litOf = { rows: new Set(), cols: new Set() };
+  /** The path in the matrix: its cells lit, its headers marked, the cell that opened it. */
+  function applyLit() {
+    for (const n of ui.matrix.querySelectorAll("td.lit, td.tapped, th.hl[data-trace]")) {
+      n.classList.remove("lit", "tapped");
+      if (n.dataset.trace) {
+        n.classList.remove("hl");
+        delete n.dataset.trace;
+      }
+    }
+    if (traced === null) return outlinePress();
+    const rowOf = new Map();
+    for (const rh of ui.matrix.querySelectorAll("tbody th.rh[data-row]")) rowOf.set(rh.parentElement, rh.dataset.row);
+    for (const td of ui.matrix.querySelectorAll("tbody td")) {
+      if (litOf.cols.has(td.dataset.col) || litOf.rows.has(rowOf.get(td.parentElement))) td.classList.add("lit");
+    }
+    for (const th of ui.matrix.querySelectorAll("th.rh[data-row], th.ch[data-col]")) {
+      if (litOf.rows.has(th.dataset.row) || litOf.cols.has(th.dataset.col)) {
+        th.classList.add("hl");
+        th.dataset.trace = "1";
+      }
+    }
+    if (tracedCell) {
+      const b = ui.matrix.querySelector(`button.x[data-row="${CSS.escape(tracedCell.row)}"][data-col="${CSS.escape(tracedCell.col)}"]`);
+      if (b && b.parentElement) b.parentElement.classList.add("tapped");
+    }
+    outlinePress();
+  }
+  /** The cell a long press holds stays outlined through a redraw. */
+  function outlinePress() {
+    if (!press || !press.fired) return;
+    const b = ui.matrix.querySelector(`button.x[data-row="${CSS.escape(press.b.dataset.row)}"][data-col="${CSS.escape(press.b.dataset.col)}"]`);
+    if (b && b.parentElement) b.parentElement.classList.add("tapped");
+  }
+  function setSheet(on) {
+    scrimEl.hidden = !on;
+    sheetEl.hidden = !on;
+    for (const q of modalOff) for (const n of document.querySelectorAll(q)) n.inert = on;
+  }
+  function drawTrace() {
+    let tv = null;
+    if (traced !== null && view && view.core) {
+      try {
+        const r = JSON.parse(view.core.traceView(JSON.stringify(traced), JSON.stringify({ phone: screen === "phone" })));
+        if (r && Array.isArray(r.sections)) tv = r;
+      } catch {
+        tv = null;
+      }
+    }
+    const on = traced !== null && tv !== null;
+    // The panel sits beside the matrix: on any other view the trace is the sheet.
+    const where = !on ? null : screen === "desktop" && !deviceRoute(location.hash) && tabOf(location.hash) === "matrix" ? "panel" : "sheet";
+    const sig = `${where}|${JSON.stringify(tv)}`;
+    const wasIn = tracedIn;
+    if (sig !== tracedSig) {
+      tracedSig = sig;
+      const body = where === "sheet" ? $("sheet-body") : $("trace-body");
+      // Focus inside the body goes to the same control (by index) in the new one.
+      const at = document.activeElement;
+      let idx = -1;
+      for (const b of [$("trace-body"), $("sheet-body")]) if (at && b.contains(at)) idx = [...b.querySelectorAll("a, button")].indexOf(at);
+      $("trace-body").replaceChildren();
+      $("sheet-body").replaceChildren();
+      if (tv) body.replaceChildren(...traceNodes(tv));
+      if (idx >= 0 && where !== null && wasIn === where) {
+        const all = [...body.querySelectorAll("a, button")];
+        (all[Math.min(idx, all.length - 1)] ?? $(where === "sheet" ? "sheet-close" : "trace-close")).focus();
+      }
+    }
+    litOf = { rows: new Set(tv ? tv.rows : []), cols: new Set(tv ? tv.cols : []) };
+    traceEl.hidden = where !== "panel";
+    if (where !== "sheet") setSheet(false);
+    else if (tracedIn !== "sheet") {
+      setSheet(true);
+      $("sheet-close").focus();
+    }
+    if (wasIn === "sheet" && where === "panel") {
+      const at = document.activeElement;
+      if (!at || at === document.body || sheetEl.contains(at)) $("trace-close").focus();
+    }
+    tracedIn = where;
+    drawTraceBlock();
+    applyLit();
+  }
+  $("sheet-close").addEventListener("click", () => closeTrace());
+  scrimEl.addEventListener("click", () => closeTrace());
+  sheetEl.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Tab") return;
+    const f = [...sheetEl.querySelectorAll("button, a[href]")];
+    if (!f.length) return;
+    const first = f[0];
+    const last = f[f.length - 1];
+    if (ev.shiftKey && document.activeElement === first) {
+      ev.preventDefault();
+      last.focus();
+    } else if (!ev.shiftKey && document.activeElement === last) {
+      ev.preventDefault();
+      first.focus();
+    }
+  });
+
+  /** A device's page opens (read-only while Locked, as the core says). */
+  let deviceEditable = false;
+  function openDevice(key, editable) {
+    deviceEditable = Boolean(editable);
+    const kind = view && view.receives.some((x) => x.key === key) ? "engine" : "host";
+    location.hash = deviceHash(kind, key);
   }
 
   function act(what, promise, after) {
@@ -4095,13 +3910,38 @@ function start() {
       return;
     }
     const b = ev.target.closest("button.x");
-    if (b) clickCell(b);
+    if (b) return clickCell(b);
+    // A channel's name opens its trace, in either mode: a send's down to what plays it, a
+    // receive's up to what feeds it.
+    const nm = ev.target.closest("button.name");
+    if (nm && view && mode !== null) {
+      const r = rows.get(nm.dataset.send);
+      const c = cols.get(nm.dataset.receive);
+      const of = r
+        ? { type: "send", name: r.ch.row.name, destination: r.ch.row.destination ?? "", channel: r.ch.row.channel }
+        : c && c.ch ? { type: "receive", device: c.device.key, output: c.ch.col.index } : null;
+      if (!of) return;
+      const t = tapOf({ type: "value", of });
+      if (t.type === "open") opens(t.open, nm);
+      else say(t.why || "nothing to do");
+      return;
+    }
+    // A device's name opens its page: the core says whether it can be changed.
+    const dev = ev.target.closest("a.dev");
+    if (dev && view && mode !== null && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && ev.button === 0) {
+      const route = deviceRoute(dev.getAttribute("href"));
+      if (!route) return;
+      ev.preventDefault();
+      const t = tapOf({ type: "deviceName", device: route.id });
+      if (t.type === "open") opens(t.open, dev);
+      else say(t.why || "nothing to do");
+    }
   });
 
   // The row and column under the pointer, marked in their headers.
   let marked = [];
   ui.matrix.addEventListener("pointerover", (ev) => {
-    for (const m of marked) m.classList.remove("hl");
+    for (const m of marked) if (!m.dataset.trace) m.classList.remove("hl");
     marked = [];
     const td = ev.target.closest("td, th.ch");
     if (!td) return;
@@ -4116,7 +3956,7 @@ function start() {
     for (const m of marked) m.classList.add("hl");
   });
   ui.matrix.addEventListener("pointerleave", () => {
-    for (const m of marked) m.classList.remove("hl");
+    for (const m of marked) if (!m.dataset.trace) m.classList.remove("hl");
     marked = [];
   });
 
@@ -4129,133 +3969,101 @@ function start() {
     if (again) again.focus();
   }
 
-  // --- the phone: one select per receive channel
+  // --- the phone: the matrix in a grid that scrolls both ways; a tap acts, a long press says first
 
-  function optionsFor(v, c) {
-    // `[[group label, [[value, label]]]]`
-    const out = [];
-    for (const dev of v.sends) {
-      for (const g of dev.groups) {
-        if (g.kind !== "stream") continue;
-        out.push([`${dev.name} · ${g.name}`, g.channels.map((ch) => [ch.key, core.optionLabel(ch.row.name, ch.n)])]);
-      }
-    }
-    return out;
+  const HOLD_MS = 500;
+  /** The least a finger's cell is: 44 px each way, whatever the cell's own size. */
+  const FINGER = 44;
+  let swallow = 0;
+  const clearPress = () => {
+    if (!press) return;
+    clearTimeout(press.timer);
+    if (press.callout) press.callout.remove();
+    const was = press.b;
+    press = null;
+    // The cell outlined only for the press, not the one a trace is of.
+    if (was.parentElement && !(tracedCell && was.dataset.row === tracedCell.row && was.dataset.col === tracedCell.col)) was.parentElement.classList.remove("tapped");
+  };
+
+  /** The long press's callout, over its cell: the crossing's names, from the core. */
+  function showCallout(b) {
+    const x = mode === null ? null : JSON.parse(view.core.crossing(mode, b.dataset.row, b.dataset.col) ?? "null");
+    if (!x) return null;
+    const wrap = ui.matrix.parentElement;
+    const callout = el("div", "callout");
+    callout.setAttribute("role", "tooltip");
+    callout.append(el("p", "from", x.from), el("p", "", x.to), el("p", "then", x.then));
+    wrap.append(callout);
+    b.parentElement.classList.add("tapped");
+    // Over the cell, kept inside the grid's width; below it where there is no room above.
+    const w = wrap.getBoundingClientRect();
+    const c = b.getBoundingClientRect();
+    const k = callout.getBoundingClientRect();
+    const left = Math.max(wrap.scrollLeft, Math.min(c.left - w.left + wrap.scrollLeft + c.width / 2 - k.width / 2, wrap.scrollLeft + w.width - k.width));
+    let top = c.top - w.top + wrap.scrollTop - k.height - 4;
+    if (top < wrap.scrollTop) top = c.bottom - w.top + wrap.scrollTop + 4;
+    callout.style.left = `${left}px`;
+    callout.style.top = `${top}px`;
+    return callout;
   }
 
-  function buildLists(v) {
-    rows = new Map();
-    const byRow = new Map();
-    for (const dev of v.sends) for (const g of dev.groups) for (const ch of g.channels) byRow.set(ch.key, { group: g, ch });
-    rows = byRow;
-    // The name of each device opens it: a link the size of a finger.
-    const head = (name, href) => {
-      const h = el("h3");
-      if (href) {
-        const a = el("a", "dev", name);
-        a.href = href;
-        h.append(a);
-      } else h.append(el("span", "", name));
-      return h;
-    };
-    const parts = [el("p", "axis", "Receive")];
-    for (const d of v.receives) {
-      const sec = el("section", "engine-list");
-      sec.dataset.engine = d.key;
-      sec.append(head(d.name, deviceHash("engine", d.key)));
-      if (!d.blocks.length) sec.append(el("p", "empty", d.ready ? "no outputs" : NONE));
-      for (const b of d.blocks) {
-        sec.append(el("p", "block-name", b.name));
-        const dl = el("dl", "picks");
-        for (const c of b.channels) {
-          const dt = el("dt", "", c.label);
-          const dd = el("dd");
-          const sel = el("select");
-          sel.dataset.col = c.key;
-          sel.dataset.engine = d.key;
-          sel.setAttribute("aria-label", `${d.name} ${c.label}`);
-          sel.append(new Option(NONE, ""));
-          for (const [label, opts] of optionsFor(v, c)) {
-            const og = document.createElement("optgroup");
-            og.label = label;
-            for (const [value, t] of opts) og.append(new Option(t, value));
-            sel.append(og);
-          }
-          sel._col = c.col;
-          dd.append(sel);
-          dl.append(dt, dd);
-        }
-        sec.append(dl);
-      }
-      parts.push(sec);
-    }
-    // The Send side: every device, what it sends, or that it sends nothing. Its channels are
-    // picked in the Receive side's lists.
-    parts.push(el("p", "axis", "Send"));
-    for (const dev of v.sends) {
-      const sec = el("section", "send-list");
-      sec.dataset.device = dev.key;
-      sec.append(head(dev.name, rowDeviceHref(v, dev.key)));
-      if (dev.note) {
-        const p = el("p", "empty");
-        p.append(noteOf(dev.note, dev.noteTitle, rowDeviceHref(v, dev.key), ""));
-        sec.append(p);
-      }
-      for (const g of dev.groups) {
-        const line = el("p", "send-line");
-        line.title = g.title;
-        line.append(el("span", "name", g.name));
-        const detail = g.detail || `${g.channels.length} ch`;
-        line.append(el("span", "detail", detail));
-        if (g.missing) line.append(el("span", "flag", "not seen"));
-        if (g.shared) line.append(el("span", "flag", "≡"));
-        sec.append(line);
-      }
-      parts.push(sec);
-    }
-    ui.lists.replaceChildren(...parts);
-  }
-
-  function currentRow(colKey) {
-    for (const [rk, m] of view.routes) if (m.has(colKey)) return rk;
-    return "";
-  }
-
-  function updateLists() {
-    for (const sel of ui.lists.querySelectorAll("select")) {
-      const d = view.receives.find((x) => x.key === sel.dataset.engine);
-      const rk = currentRow(sel.dataset.col);
-      if (document.activeElement !== sel) sel.value = rk;
-      const r = rk ? routeAt(rk, sel.dataset.col) : null;
-      attr(sel, "data-kind", r ? r.kind : null);
-      sel.disabled = !d || !d.ready || Boolean(d.pending);
-    }
-  }
-
-  ui.lists.addEventListener("change", (ev) => {
-    const sel = ev.target.closest("select");
-    if (!sel) return;
-    const col = sel._col;
-    const d = view.receives.find((x) => x.key === col.engine);
-    // Whatever happens, the picker then shows what the engine keeps, not what was picked.
-    const done = () => sel.blur();
-    if (!d || !d.ready) {
-      say(`${sel.getAttribute("aria-label")}: the engine cannot be changed now`);
-      done();
-      return;
-    }
-    const was = currentRow(sel.dataset.col);
-    const label = sel.getAttribute("aria-label");
-    if (sel.value === "") {
-      const r = rows.get(was);
-      if (!r) return done();
-      act(`${label} off`, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: col.index }, false), done);
-      return;
-    }
-    const r = rows.get(sel.value);
-    if (!r) return done();
-    act(`${r.group.name} ${r.ch.n} → ${label}`, network.route(d.key, { name: r.ch.row.name, channel: r.ch.row.channel, output: col.index }, true), done);
+  /** The pressed cell as the grid has it now (it is drawn anew when its shape changes). */
+  const pressedCell = () => {
+    const b = press.b;
+    return b.isConnected ? b : ui.matrix.querySelector(`button.x[data-row="${CSS.escape(b.dataset.row)}"][data-col="${CSS.escape(b.dataset.col)}"]`);
+  };
+  ui.matrix.addEventListener("pointerdown", (ev) => {
+    // A click after this press is its own, not the last press's.
+    swallow = 0;
+    if (ev.pointerType !== "touch" || !phoneQ.matches) return;
+    // A second finger cancels.
+    if (press) return clearPress();
+    // A header, a name or a fold is a control of its own, whatever cell lies under it.
+    if (ev.target.closest("th")) return;
+    const b = nearestCell(ui.matrix, ev.clientX, ev.clientY);
+    if (!b || !ev.isPrimary) return;
+    press = { id: ev.pointerId, b, fired: false, callout: null, timer: 0 };
+    press.timer = setTimeout(() => {
+      if (!press) return;
+      press.fired = true;
+      press.callout = showCallout(b);
+    }, HOLD_MS);
   });
+  ui.matrix.addEventListener("pointermove", (ev) => {
+    if (!press || ev.pointerId !== press.id) return;
+    const cell = pressedCell();
+    if (!cell) return clearPress();
+    const r = cell.getBoundingClientRect();
+    const halfW = Math.max(r.width, FINGER) / 2;
+    const halfH = Math.max(r.height, FINGER) / 2;
+    if (Math.abs(ev.clientX - (r.left + r.width / 2)) > halfW || Math.abs(ev.clientY - (r.top + r.height / 2)) > halfH) {
+      press.moved = true;
+      clearPress();
+    }
+  });
+  ui.matrix.addEventListener("pointerup", (ev) => {
+    if (!press || ev.pointerId !== press.id) return;
+    const again = pressedCell();
+    clearPress();
+    // The click that follows is this press's, acted on here.
+    swallow = Date.now() + 500;
+    if (again) clickCell(again);
+  });
+  ui.matrix.addEventListener("pointercancel", () => clearPress());
+  ui.matrix.addEventListener("contextmenu", (ev) => {
+    if (phoneQ.matches) ev.preventDefault();
+  });
+  ui.matrix.addEventListener(
+    "click",
+    (ev) => {
+      if (swallow > Date.now() && ev.target.closest("button.x")) {
+        swallow = 0;
+        ev.stopImmediatePropagation();
+        ev.preventDefault();
+      }
+    },
+    true,
+  );
 
 
   // --- clocks: one row each; its name opens its view, which has every detail
@@ -4268,7 +4076,7 @@ function start() {
       const name = el("th", "name");
       name.scope = "row";
       const link = el("a", "dev", c.name);
-      link.href = c.key.startsWith("clock:") ? deviceHash("clock", c.key.slice(6)) : deviceHash("engine", c.key);
+      link.href = clockHash(c.key);
       name.append(link);
       const role = el("td", "role");
       if (c.settable) {
@@ -4279,9 +4087,9 @@ function start() {
         sel.dataset.key = c.key;
         role.append(sel);
       } else role.textContent = NONE;
-      const s = c.summary ?? { state: NONE, offset: NONE, rank: c.rows.find((r) => r.label === "Rank")?.value ?? NONE, warning: "" };
+      const s = c.summary;
       const state = el("td", "state", s.state);
-      if (s.state === "Idle") state.title = `Idle: ${CLOCK_IDLE}`;
+      if (s.title) state.title = s.title;
       if (s.warning) {
         const w = el("span", "warn", " !");
         w.title = s.warning;
@@ -4345,11 +4153,22 @@ function start() {
 
   // --- alerts and events
 
+  /** An alert as listed: its text opens what the core says it opens (its trace, its clock, or itself). */
   function alertItem(a, ended) {
     const li = el("li", "alert");
     li.dataset.level = a.level;
     const when = ended ? `${formatHeard(a.since)}–${formatHeard(a.ended)}` : formatHeard(a.since);
-    li.append(el("span", "level", a.level.toUpperCase()), el("span", "who", `${a.engine} · ${a.about}`), el("span", "what", a.text), el("span", "when", when));
+    const what = el("span", "what");
+    if (a.opens) {
+      const link = el("a", "ctx", a.text);
+      link.href = "#";
+      link.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        tapSaid(a.opens, link);
+      });
+      what.append(link);
+    } else what.textContent = a.text;
+    li.append(el("span", "level", a.level.toUpperCase()), el("span", "who", `${a.engine} · ${a.about}`), what, el("span", "when", when));
     if (ended) li.title = `ended ${formatHeard(a.ended)}`;
     return li;
   }
@@ -4381,6 +4200,34 @@ function start() {
     attr(ui.alertsAcked, "aria-expanded", ackedOpen ? "true" : "false");
     ui.alertsAckedList.hidden = !ackedOpen || s.acknowledged.length === 0;
     ui.alertsTools.hidden = ui.alertsClear.hidden && ui.alertsAcked.hidden;
+    standing = s.standing.length;
+  }
+
+  /** The tabs (the phone's Alerts and Clocks at the end) and the one view shown. */
+  function drawTabs() {
+    const onDevice = Boolean(deviceRoute(location.hash));
+    const tab = onDevice ? "" : tabOf(location.hash);
+    for (const t of TABS) ui.views[t].hidden = t !== (tab || "matrix");
+    const shape = `${screen === "phone"}|${tab}|${standing}`;
+    if (shape === tabsShape) return;
+    tabsShape = shape;
+    const link = (t) => {
+      const a = el("a", "", TAB_WORDS[t]);
+      a.href = t === "matrix" ? "#" : `#${t}`;
+      if (t === tab) a.setAttribute("aria-current", "page");
+      if (t === "alerts" && standing > 0) {
+        a.append(el("span", "count red", String(standing)));
+        a.setAttribute("aria-label", `Alerts, ${standing} standing`);
+      }
+      return a;
+    };
+    if (screen === "phone") {
+      const end = el("span", "end");
+      end.append(link("alerts"), link("clocks"));
+      ui.tabs.replaceChildren(link("matrix"), link("tree"), end);
+    } else {
+      ui.tabs.replaceChildren(...TABS.map(link));
+    }
   }
 
   ui.alertsClear.addEventListener("click", () => {
@@ -4604,22 +4451,107 @@ function start() {
     return c;
   }
 
-  const WHY = {
-    "not reachable": "the page cannot reach this engine now",
-    "being read": "this engine is being read",
-    pinned: "pinned: its patch file decides, and changes are refused",
-    locked: "locked by another controller",
-    viewer: "your access is viewer: changes need an operator",
-    "needs admin": "your access is operator: this needs an admin",
-  };
+  /** Locked: every control that writes is held back, and says so. */
+  const LOCKED_WHY = "Locked: unlock to edit";
+
+  /** Every device known, as the core reads them (for the location's suggestions and question). */
+  const peersJson = () => JSON.stringify(network.snapshots().map(peerSnapshot));
+
+  /**
+   * The Location field: the engine's location, or what is being typed; under it the locations
+   * in use while it is typed (the core's locationSuggest), and the core's question when what was
+   * typed is very nearly one of them.
+   */
+  function locationField(d, why) {
+    const wrap = el("div", "loc-field");
+    const editing = locEdit && locEdit.key === d.id ? locEdit : null;
+    const i = field(editing ? editing.typed : d.location, "Location", "location", {}, why);
+    i.dataset.was = d.location;
+    i.setAttribute("role", "combobox");
+    i.setAttribute("aria-autocomplete", "list");
+    i.setAttribute("aria-controls", "loc-suggest");
+    i.setAttribute("aria-expanded", "false");
+    const list = el("ul", "suggest");
+    list.id = "loc-suggest";
+    list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", "Locations in use");
+    list.hidden = true;
+    wrap.append(i, list);
+    if (editing && editing.question) {
+      const q = editing.question;
+      const dup = el("div", "dup");
+      dup.id = "loc-dup";
+      i.setAttribute("aria-describedby", "loc-dup");
+      const tools = el("p", "tools");
+      for (const [word, edit] of [[q.take, "loc-take"], [q.keep, "loc-keep"]]) {
+        const b = el("button", edit === "loc-take" ? "text take" : "text", word);
+        b.type = "button";
+        b.dataset.edit = edit;
+        tools.append(b);
+      }
+      dup.append(el("p", "", q.ask), el("p", "why", q.why), tools);
+      wrap.append(dup);
+    }
+    return wrap;
+  }
+
+  /** The locations in use for what is typed in the Location field `t`; none drawn when none. */
+  function suggestLocations(t) {
+    const list = t.parentElement.querySelector("ul.suggest");
+    const all = JSON.parse(core.locationSuggest(peersJson(), openEngine(), t.value));
+    const items = (Array.isArray(all) ? all : []).map((x, n) => {
+      const li = el("li");
+      li.id = `loc-s${n}`;
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", "false");
+      const b = el("button", "");
+      b.type = "button";
+      b.tabIndex = -1;
+      b.dataset.text = x.text;
+      const name = el("span", "");
+      name.append(el("span", "lvl", x.parent), document.createTextNode(x.last));
+      b.append(name, el("span", "in-use", x.inUse));
+      li.append(b);
+      return li;
+    });
+    list.replaceChildren(...items);
+    list.hidden = items.length === 0;
+    t.setAttribute("aria-expanded", items.length ? "true" : "false");
+    t.removeAttribute("aria-activedescendant");
+  }
+
+  function closeSuggest(t) {
+    const list = t.parentElement && t.parentElement.querySelector("ul.suggest");
+    if (list) {
+      list.hidden = true;
+      list.replaceChildren();
+    }
+    t.setAttribute("aria-expanded", "false");
+    t.removeAttribute("aria-activedescendant");
+  }
+
+  /** Up or Down (`by`) through the suggestions: the one at is marked, and Enter takes it. */
+  function moveSuggest(t, by) {
+    const list = t.parentElement.querySelector("ul.suggest");
+    const items = [...list.children];
+    if (list.hidden || !items.length) return false;
+    const at = items.findIndex((li) => li.getAttribute("aria-selected") === "true");
+    const next = at < 0 ? (by > 0 ? 0 : items.length - 1) : (at + by + items.length) % items.length;
+    items.forEach((li, n) => li.setAttribute("aria-selected", n === next ? "true" : "false"));
+    t.setAttribute("aria-activedescendant", items[next].id);
+    return true;
+  }
 
   function engineView(d) {
-    const op = d.canOperate ? "" : WHY[d.why] ?? d.why;
-    const admin = d.canAdminister ? "" : WHY[d.adminWhy] ?? d.adminWhy;
+    const held = mode === "locked" ? LOCKED_WHY : "";
+    const op = held || d.whyReason;
+    const admin = held || d.adminWhyReason;
     const parts = [];
-    const head = [{ label: "Name", node: field(d.name, "Engine name", "name", {}, admin) }, ...d.facts];
-    const state = head.find((f) => f.label === "State");
-    if (state && d.fault) state.problem = true;
+    const head = [
+      { label: "Name", node: field(d.name, "Engine name", "name", {}, admin) },
+      { label: "Location", node: locationField(d, admin) },
+      ...d.facts,
+    ];
     const intro = [facts(head)];
     if (d.why) intro.unshift(el("p", "quiet", `Read only · ${d.why}`));
     parts.push(block("Device", ...intro));
@@ -4755,7 +4687,7 @@ function start() {
     const ports = (list, dir) => {
       const what = dir === "out" ? "outputs" : "inputs";
       let count;
-      if (d.portsSettable) {
+      if (d.settable) {
         const sel = el("select");
         sel.dataset.edit = "port-count";
         sel.dataset.dir = dir;
@@ -4769,23 +4701,31 @@ function start() {
         }
         count = { label: "Count", node: sel };
       } else count = { label: "Count", value: d.ready ? `${list.length} (hardware)` : NONE };
-      return facts([
-        count,
-        ...list.map((x) => ({
-          label: String(x.index),
-          node: field(x.name, `${dir === "out" ? "Output" : "Input"} ${x.index} name`, "port-name", { id: String(x.index), dir }, admin),
-        })),
-      ]);
+      // One column a kind of channel (Jack, App), as the core groups them.
+      const split = el("div", "split");
+      for (const g of dir === "out" ? d.outputGroups : d.inputGroups) {
+        const col = el("div");
+        if (g.kind) col.append(el("h3", "", g.kind));
+        const dl = el("dl");
+        for (const x of g.ports) {
+          const dd = el("dd");
+          dd.append(field(x.name, `${dir === "out" ? "Output" : "Input"} ${x.index} name`, "port-name", { id: String(x.index), dir }, admin));
+          dl.append(el("dt", "", String(x.index)), dd);
+        }
+        col.append(dl);
+        split.append(col);
+      }
+      return [facts([count]), ...(split.children.length ? [split] : [])];
     };
-    parts.push(block("Inputs", ports(d.inputs, "in")));
-    parts.push(block("Outputs", ports(d.outputs, "out")));
+    parts.push(block("Inputs", ...ports(d.inputs, "in")));
+    parts.push(block("Outputs", ...ports(d.outputs, "out")));
 
     const role = el("select");
     role.dataset.edit = "clock-role";
     role.setAttribute("aria-label", `${d.name} clock role`);
     for (const [value, t] of [["auto", "Auto"], ["primary", "Primary"], ["backup", "Backup"]]) role.append(new Option(t, value));
     role.value = d.clock.role;
-    if (!d.clock.settable) {
+    if (!d.clock.settable || held) {
       role.disabled = true;
       role.title = admin || "this engine's clock is not read yet";
     }
@@ -4813,15 +4753,11 @@ function start() {
 
   function clockView(v, identity) {
     const c = v.clocks.find((x) => x.key === `clock:${identity}`);
-    const follow = network
-      .snapshots()
-      .filter((p) => p.isAnyway && p.reachable && p.clock && p.clock.role === 2 && p.clock.leader.identity === identity)
-      .map((p) => (p.identity && p.identity.name) || p.key);
     return [
       block(
         "Clock",
         el("p", "quiet", "Read only · not an Anyway engine"),
-        facts([{ label: "Identity", value: identity }, ...(c ? c.rows : []), { label: "Followed by", value: follow.join(", ") || NONE }]),
+        facts([{ label: "Identity", value: identity }, ...(c ? c.rows : []), { label: "Followed by", value: v.followedBy.get(identity) || NONE }]),
       ),
     ];
   }
@@ -4834,6 +4770,7 @@ function start() {
     const routeKey = route ? `${route.kind}:${route.id}` : "";
     const moved = routeKey !== shownDetail;
     shownDetail = routeKey;
+    if (moved) locEdit = null;
     ui.overview.hidden = Boolean(route);
     ui.device.hidden = !route;
     if (!route) {
@@ -4847,8 +4784,8 @@ function start() {
     let name = route.id;
     let parts;
     if (route.kind === "engine") {
-      const d = engineDetail(network.snapshots(), route.id);
-      parts = d ? engineView(d) : [block("Device", el("p", "empty", "Not found"))];
+      const d = JSON.parse(v.core.devicePage(route.id));
+      parts = d && d.id ? engineView(d) : [block("Device", el("p", "empty", "Not found"))];
       if (d) name = d.name;
     } else if (route.kind === "host") {
       const d = hostDetail(network.snapshots(), route.id);
@@ -4884,8 +4821,8 @@ function start() {
     const key = openEngine();
     if (!key) return;
     const id = Number(t.dataset.id);
-    const d = engineDetail(network.snapshots(), key);
-    if (!d) return;
+    const d = view && JSON.parse(view.core.devicePage(key));
+    if (!d || !d.id) return;
     const done = () => {
       t.blur();
       draw();
@@ -4894,6 +4831,35 @@ function start() {
       case "name": {
         if (t.value === t.dataset.was) return;
         act(`${d.name} renamed`, network.renameEngine(key, t.value), done);
+        return;
+      }
+      case "location": {
+        // Once a text: the change its leaving raises after a suggestion was taken is the same one.
+        if (t.dataset.done) return;
+        t.dataset.done = "1";
+        closeSuggest(t);
+        const typed = t.value;
+        const text = JSON.parse(core.locationParse(typed)).text;
+        if (text === d.location) {
+          locEdit = null;
+          return;
+        }
+        // Very nearly a location in use: asked first, and nothing is written until answered.
+        const q = JSON.parse(core.locationQuestion(peersJson(), key, typed));
+        if (q && q.ask) {
+          locEdit = { key, typed, question: q };
+          t.blur();
+          draw();
+          ui.device.querySelector("button[data-edit='loc-take']")?.focus();
+          return;
+        }
+        locEdit = null;
+        // Refused: leaving the field again tries again.
+        const write = network.setLocation(key, text).catch((err) => {
+          delete t.dataset.done;
+          throw err;
+        });
+        act(`${d.name} location`, write, done);
         return;
       }
       case "send-name": {
@@ -5030,21 +4996,99 @@ function start() {
     const t = ev.target.closest("[data-edit]");
     if (t && t.tagName !== "BUTTON") deviceEdit(t);
   });
+  ui.device.addEventListener("input", (ev) => {
+    const t = ev.target;
+    if (!(t instanceof HTMLInputElement) || t.dataset.edit !== "location") return;
+    delete t.dataset.done;
+    // Typed again: the question asked of the last text goes.
+    if (locEdit && locEdit.question) {
+      locEdit = null;
+      t.parentElement.querySelector(".dup")?.remove();
+      t.removeAttribute("aria-describedby");
+    }
+    suggestLocations(t);
+  });
+  /** The device page drawn anew, the focus on its Location field (drawing first: a focused field is not drawn over). */
+  function focusLocation() {
+    draw();
+    ui.device.querySelector("input[data-edit='location']")?.focus();
+  }
+
   ui.device.addEventListener("keydown", (ev) => {
     const t = ev.target;
+    // Escape on the question: closed unanswered (Keep: nothing written), the page stays open.
+    if (ev.key === "Escape" && t instanceof Element && t.closest(".dup") && locEdit) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      locEdit = null;
+      focusLocation();
+      return;
+    }
     if (!(t instanceof HTMLInputElement) || t.type !== "text") return;
+    if (t.dataset.edit === "location") {
+      const list = t.parentElement.querySelector("ul.suggest");
+      const open = list && !list.hidden;
+      if ((ev.key === "ArrowDown" || ev.key === "ArrowUp") && moveSuggest(t, ev.key === "ArrowDown" ? 1 : -1)) {
+        ev.preventDefault();
+        return;
+      }
+      if (ev.key === "Enter") {
+        const at = open && list.querySelector("li[aria-selected='true'] button");
+        if (at) t.value = at.dataset.text;
+        // Taken here, not left to the change its leaving raises (which a value set by a script may not).
+        deviceEdit(t);
+        t.blur();
+        return;
+      }
+      if (ev.key === "Escape" && open) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeSuggest(t);
+        return;
+      }
+      if (ev.key === "Escape" && locEdit) {
+        locEdit = null;
+        t.value = t.dataset.was;
+        t.blur();
+        draw();
+        return;
+      }
+    }
     if (ev.key === "Enter") t.blur();
     else if (ev.key === "Escape") {
       t.value = t.dataset.was;
       t.blur();
     }
   });
+  // A suggestion is taken without leaving the field first (which would write what was typed).
+  ui.device.addEventListener("mousedown", (ev) => {
+    if (ev.target.closest("ul.suggest")) ev.preventDefault();
+  });
   ui.device.addEventListener("click", (ev) => {
+    const offer = ev.target.closest("ul.suggest button");
+    if (offer) {
+      const t = offer.closest(".loc-field").querySelector("input");
+      t.value = offer.dataset.text;
+      deviceEdit(t);
+      t.blur();
+      return;
+    }
+    const answer = ev.target.closest("button[data-edit='loc-take'], button[data-edit='loc-keep']");
+    if (answer && locEdit) {
+      const key = openEngine();
+      const e = locEdit;
+      locEdit = null;
+      const text = answer.dataset.edit === "loc-take" ? e.question.text : JSON.parse(core.locationParse(e.typed)).text;
+      const d = view && JSON.parse(view.core.devicePage(key));
+      // Answered: the focus goes back to the field asked about, once it is drawn anew.
+      act(`${d && d.name ? d.name : "engine"} location`, network.setLocation(key, text), focusLocation);
+      return;
+    }
     const add = ev.target.closest("button[data-edit='new-send']");
     if (add) {
       const key = openEngine();
-      const d = engineDetail(network.snapshots(), key);
-      if (!d) return;
+      const d = view && JSON.parse(view.core.devicePage(key));
+      if (!d || !d.id) return;
       const name = (ui.device.querySelector("[data-edit='new-send-name']")?.value ?? newSend.name).trim();
       const first = d.inputs.findIndex((p) => p.index === newSend.from);
       const picked = d.inputs.slice(Math.max(0, first)).concat(d.inputs).slice(0, Math.min(newSend.channels, d.inputs.length)).map((p) => p.index);
@@ -5080,11 +5124,17 @@ function start() {
     );
   });
   window.addEventListener("hashchange", () => {
+    if (tracedIn === "sheet" && deviceRoute(location.hash)) {
+      traced = null;
+      tracer = null;
+      tracerSel = null;
+    }
     draw();
     window.scrollTo(0, 0);
   });
   document.addEventListener("keydown", (ev) => {
     const typing = ev.target instanceof HTMLInputElement && ev.target.type === "text";
+    if (ev.key === "Escape" && traced !== null && !typing && !(ui.dialog && ui.dialog.open)) closeTrace();
     if (ev.key === "Escape" && deviceRoute(location.hash) && !(ui.dialog && ui.dialog.open) && !typing) {
       location.hash = "";
     }
@@ -5092,44 +5142,371 @@ function start() {
 
   // --- drawing
 
+  // The matrix of the device in focus (RouteView.focus), freed with the draw after.
+  let lastFocused = null;
+  let focus = kept("anyway-route-focus") ?? "";
+  let focusSig = "";
+
+  /** The Focus select: All devices, then every device of the matrix in its order; the matrix drawn is the focused one. */
+  function drawFocus(v) {
+    // The devices and their order are the core's (view::fold::devices).
+    const devices = JSON.parse(v.core.devices()).map((d) => [d.key, d.name]);
+    const at = readFocus(focus, devices.map((d) => d[0]));
+    const sig = JSON.stringify([devices, at]);
+    if (sig !== focusSig) {
+      focusSig = sig;
+      ui.focus.replaceChildren(...[["", "All devices"], ...devices].map(([k, n]) => {
+        const o = el("option", "", n);
+        o.value = k;
+        return o;
+      }));
+      ui.focus.value = at;
+    }
+    ui.focus.disabled = mode === "locked";
+    ui.side.hidden = phoneQ.matches;
+    v.focused = at && !phoneQ.matches ? v.core.focus(at) : null;
+    lastFocused = v.focused;
+    v.focus = at;
+  }
+  ui.focus.addEventListener("change", () => {
+    focus = ui.focus.value;
+    keep("anyway-route-focus", focus);
+    queueDraw();
+  });
+
+  // --- the signal tree (RouteView.tree): drawn as the core returns it
+
+  /** What the tree keeps, in this browser: Problems only, and the device "From here" ("" when off). */
+  let treeOptions = (() => {
+    try {
+      const v = JSON.parse(kept("anyway-route-tree") || "{}");
+      return { problemsOnly: v.problemsOnly === true, fromHere: typeof v.fromHere === "string" ? v.fromHere : "" };
+    } catch {
+      return { problemsOnly: false, fromHere: "" };
+    }
+  })();
+  // The device the select shows while "From here" is off.
+  let treeDevice = treeOptions.fromHere;
+  let treeSig = "";
+  const keepTree = () => keep("anyway-route-tree", JSON.stringify(treeOptions));
+
+  /** A step's state: the core's square and words ("after a problem" has no square). */
+  function stateOf(step, square) {
+    const s = el("span", "");
+    if (square) {
+      const m = el("span", "mk");
+      m.dataset.kind = square;
+      s.append(m);
+    }
+    s.append(document.createTextNode(step.mark === "afterProblem" ? "after a problem" : step.words));
+    return s;
+  }
+  const countOf = (n) => (n === null || n === undefined ? "—" : String(n));
+  const pre = (t) => el("span", "pre", t);
+  function openButton(tree, from, ...kids) {
+    const b = el("button", "open");
+    b.type = "button";
+    b.dataset.tree = tree;
+    b.append(...kids);
+    b.addEventListener("click", () => openTrace(from, b));
+    return b;
+  }
+  function chevron(key, label, folded_) {
+    const b = foldButton(key, "");
+    b.querySelector(".fold-name").remove();
+    b.setAttribute("aria-label", `${folded_ ? "Unfold" : "Fold"} ${label}`);
+    return b;
+  }
+  function treeRow(cls, cells) {
+    const tr = el("tr", cls);
+    tr.append(...cells);
+    return tr;
+  }
+  const td = (cls, ...kids) => {
+    const c = el("td", cls);
+    c.append(...kids);
+    return c;
+  };
+  const blank = () => td("");
+
+  /** The desktop tree's rows. */
+  function treeRows(t) {
+    const rows = [];
+    const prefix = (loc, place) => [loc, place].filter(Boolean).join(" / ");
+    if (t.here) {
+      const h = t.here;
+      const loc = (words) => {
+        const c = td("");
+        c.colSpan = 5;
+        c.textContent = words;
+        return treeRow("loc", [c]);
+      };
+      rows.push(loc("Feeds it"));
+      for (const { location, root: r } of h.above) {
+        const b = r.branches[0];
+        const where = prefix(location, r.place);
+        rows.push(
+          treeRow("branch", [
+            td("", openButton(`a:${r.key}`, r.from, ...(where ? [pre(`${where} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name}${b ? ` · ch ${b.channels}` : ""}`))),
+            td("", stateOf(r.step, r.square)),
+            blank(),
+            blank(),
+            td("", r.step.clock),
+          ]),
+        );
+      }
+      rows.push(
+        treeRow("here", [
+          td("", ...(h.located ? [pre(`${h.located} / `)] : []), document.createTextNode(h.deviceName)),
+          blank(),
+          blank(),
+          blank(),
+          td("", h.clock),
+        ]),
+      );
+      for (const [word, lines] of [["Receives", h.receives], ["Sends", h.sends]]) {
+        for (const ln of lines) {
+          rows.push(treeRow("root", [td("", document.createTextNode(`${word} `), pre(`· ${ln.words}`)), td("", stateOf(ln.step, ln.square)), td("num", countOf(ln.step.lost)), td("num", countOf(ln.step.late)), blank()]));
+        }
+      }
+      rows.push(loc("It feeds"));
+      for (const { root, branch: b } of h.below) {
+        rows.push(
+          treeRow("branch", [
+            td("", openButton(`b:${root}\u0001${b.device}`, b.from, ...(prefix(b.location, b.place) ? [pre(`${prefix(b.location, b.place)} / `)] : []), document.createTextNode(b.deviceName), pre(` · ch ${b.channels}`))),
+            td(b.step.mark === "problem" ? "problem" : "", stateOf(b.step, b.square)),
+            td("num", countOf(b.step.lost)),
+            td("num", countOf(b.step.late)),
+            td("", b.step.clock),
+          ]),
+        );
+      }
+      return rows;
+    }
+    for (const l of t.locations) {
+      const c = td("");
+      c.colSpan = 5;
+      c.append(foldButton(`t:${l.key}`, l.name, l.name));
+      rows.push(treeRow("loc", [c]));
+      for (const r of l.roots) {
+        const g = el("span", "g");
+        if (r.branches.length || r.folded) g.append(chevron(`t:${r.key}`, r.deviceName, r.folded));
+        else g.textContent = "▸";
+        const name = openButton(`r:${r.key}`, r.from, ...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName), pre(` · ${r.name} · ${r.count} ch`));
+        const state = td(r.step.mark === "problem" ? "problem" : "", stateOf(r.step, r.square));
+        if (!r.branches.length && !r.folded) state.append(document.createTextNode(" "), pre("· no receives"));
+        rows.push(treeRow("root", [td("", g, name), state, blank(), blank(), td("", r.step.clock)]));
+        for (const b of r.branches) {
+          rows.push(
+            treeRow("branch", [
+              td("", openButton(`b:${r.key}\u0001${b.device}`, b.from, ...(b.place ? [pre(`${b.place} / `)] : []), document.createTextNode(b.deviceName), document.createTextNode(` · ch ${b.channels}`))),
+              td(b.step.mark === "problem" ? "problem" : "", stateOf(b.step, b.square)),
+              td("num", countOf(b.step.lost)),
+              td("num", countOf(b.step.late)),
+              td("", b.step.clock),
+            ]),
+          );
+          for (const run of b.runs) {
+            rows.push(treeRow("leaf", [td("", el("span", "kind", run.kind), document.createTextNode(run.labels.join(" · "))), td(run.mark === "problem" ? "problem" : "", document.createTextNode(run.words)), blank(), blank(), blank()]));
+          }
+        }
+      }
+    }
+    return rows;
+  }
+
+  /** The phone's list. */
+  function treeItems(t) {
+    const items = [];
+    const li = (cls, ...kids) => {
+      const n = el("li", cls);
+      n.append(...kids);
+      return n;
+    };
+    const v = (...kids) => {
+      const s = el("span", "v");
+      s.append(...kids);
+      return s;
+    };
+    const line = (name, tail, step, square) => {
+      const counts = step.kind === "receive" ? ` · ${countOf(step.lost)} lost · ${countOf(step.late)} late` : "";
+      const second = el("span", step.mark === "problem" ? "problem" : "v");
+      second.append(stateOf(step, square), document.createTextNode(`${counts}${step.clock ? ` · clock ${step.clock}` : ""}`));
+      const first = el("span", "");
+      first.append(...name, v(document.createTextNode(tail)));
+      return [first, second];
+    };
+    const prefix = (loc, place) => [loc, place].filter(Boolean).join(" / ");
+    if (t.here) {
+      const h = t.here;
+      const hd = (words) => li("loc", document.createTextNode(words));
+      items.push(hd("Feeds it"));
+      for (const { location, root: r } of h.above) {
+        const w = prefix(location, r.place);
+        const b = r.branches[0];
+        items.push(li("branch", openButton(`a:${r.key}`, r.from, ...line([...(w ? [pre(`${w} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name}${b ? ` · ch ${b.channels}` : ""}`, r.step, r.square))));
+      }
+      items.push(li("root", el("span", "", `${h.located ? `${h.located} / ` : ""}${h.deviceName}${h.clock ? ` · clock ${h.clock}` : ""}`)));
+      for (const [word, lines] of [["Receives", h.receives], ["Sends", h.sends]])
+        for (const ln of lines) items.push(li("branch", ...line([document.createTextNode(word)], ` · ${ln.words}`, ln.step, ln.square)));
+      items.push(hd("It feeds"));
+      for (const { root, branch: b } of h.below) {
+        const w = prefix(b.location, b.place);
+        items.push(li("branch", openButton(`b:${root}\u0001${b.device}`, b.from, ...line([...(w ? [pre(`${w} / `)] : []), document.createTextNode(b.deviceName)], ` · ch ${b.channels}`, b.step, b.square))));
+      }
+      return items;
+    }
+    for (const l of t.locations) {
+      items.push(li("loc", foldButton(`t:${l.key}`, l.name, l.name)));
+      for (const r of l.roots) {
+        const row = el("span", "row");
+        if (r.branches.length || r.folded) row.append(chevron(`t:${r.key}`, r.deviceName, r.folded));
+        else row.append(el("span", "g", "▸"));
+        row.append(openButton(`r:${r.key}`, r.from, ...line([...(r.place ? [pre(`${r.place} / `)] : []), document.createTextNode(r.deviceName)], ` · ${r.name} · ${r.count} ch`, r.step, r.square)));
+        items.push(li("root", row));
+        for (const b of r.branches) {
+          items.push(li("branch", openButton(`b:${r.key}\u0001${b.device}`, b.from, ...line([...(b.place ? [pre(`${b.place} / `)] : []), document.createTextNode(b.deviceName)], ` · ch ${b.channels}`, b.step, b.square))));
+          for (const run of b.runs) {
+            items.push(li("leaf", el("span", run.mark === "problem" ? "problem" : "", `${run.kind} ${run.labels.join(" · ")}${run.words ? ` · ${run.words}` : ""}`)));
+          }
+        }
+      }
+    }
+    return items;
+  }
+
+  function drawTree(v) {
+    const on = !deviceRoute(location.hash) && tabOf(location.hash) === "tree";
+    if (!on) return;
+    const devices = JSON.parse(v.core.devices());
+    const keys = devices.map((d) => d.key);
+    // A device that is gone: "From here" is off until it returns.
+    const here = treeOptions.fromHere && keys.includes(treeOptions.fromHere) ? treeOptions.fromHere : "";
+    if (!treeDevice || !keys.includes(treeDevice)) treeDevice = keys[0] ?? "";
+    const small = phoneQ.matches;
+    const t = JSON.parse(v.core.tree(JSON.stringify({ problemsOnly: treeOptions.problemsOnly, fromHere: here || null, folds: [...folded] })));
+    const sig = JSON.stringify([t, small, devices, here, treeDevice, treeOptions.problemsOnly]);
+    if (sig === treeSig) return;
+    treeSig = sig;
+    const active = document.activeElement;
+    const at = active && active.dataset && (active.dataset.fold || active.dataset.tree) ? active.dataset : null;
+    ui.treeSide.hidden = small;
+    ui.treeTools.hidden = !small;
+    ui.treePick.hidden = !small || !here;
+    ui.tree.hidden = small;
+    ui.ptree.hidden = !small;
+    $("tree-problems").checked = treeOptions.problemsOnly;
+    $("tree-here").checked = here !== "";
+    attr($("tree-problems-b"), "aria-pressed", treeOptions.problemsOnly ? "true" : "false");
+    attr($("tree-here-b"), "aria-pressed", here ? "true" : "false");
+    for (const sel of [$("tree-device"), $("tree-device-b")]) {
+      sel.replaceChildren(
+        ...devices.map((d) => {
+          const o = el("option", "", d.name);
+          o.value = d.key;
+          return o;
+        }),
+      );
+      sel.value = here || treeDevice;
+      sel.disabled = !here && sel === $("tree-device-b");
+    }
+    $("tree-device").disabled = here === "";
+    if (small) {
+      ui.ptree.replaceChildren(...treeItems(t));
+    } else {
+      const head = el("tr", "");
+      const heads = t.here ? [`From here · ${t.here.deviceName}, one step each way`, "State", "Lost", "Late", "Clock"] : ["Send → receive → where it goes", "State", "Lost", "Late", "Clock"];
+      heads.forEach((w, i) => {
+        const th = el("th", i === 2 || i === 3 ? "num" : "", w);
+        th.scope = "col";
+        if (i === 2 || i === 3) th.title = "In the last 2 s";
+        head.append(th);
+      });
+      const thead = el("thead");
+      thead.append(head);
+      const tbody = el("tbody");
+      tbody.append(...treeRows(t));
+      ui.tree.replaceChildren(thead, tbody);
+    }
+    if (at) {
+      const sel = at.fold ? `button.fold[data-fold="${CSS.escape(at.fold)}"]` : `button.open[data-tree="${CSS.escape(at.tree)}"]`;
+      const again = document.querySelector(sel);
+      if (again) again.focus();
+    }
+  }
+  $("tree-problems").addEventListener("change", (ev) => {
+    treeOptions.problemsOnly = ev.target.checked;
+    keepTree();
+    queueDraw();
+  });
+  $("tree-problems-b").addEventListener("click", () => {
+    treeOptions.problemsOnly = !treeOptions.problemsOnly;
+    keepTree();
+    queueDraw();
+  });
+  const hereOn = (on) => {
+    treeOptions.fromHere = on ? treeDevice : "";
+    keepTree();
+    queueDraw();
+  };
+  $("tree-here").addEventListener("change", (ev) => hereOn(ev.target.checked));
+  $("tree-here-b").addEventListener("click", () => hereOn(!treeOptions.fromHere));
+  for (const id of ["tree-device", "tree-device-b"]) {
+    $(id).addEventListener("change", (ev) => {
+      treeDevice = ev.target.value;
+      if (treeOptions.fromHere) treeOptions.fromHere = treeDevice;
+      keepTree();
+      queueDraw();
+    });
+  }
+  for (const root of [ui.tree, ui.ptree]) {
+    root.addEventListener("click", (ev) => {
+      const fold = ev.target.closest("button.fold");
+      if (fold) toggleFold(fold.dataset.fold);
+    });
+  }
+
   function draw() {
     if (!network) return;
     // The last draw's core view is freed: nothing holds it past its draw.
     const last = view;
     view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000 });
     if (last && last.core) last.core.free();
+    if (lastFocused) lastFocused.free();
+    lastFocused = null;
+    drawFocus(view);
     drawDevice(view);
-    const small = narrow.matches;
+    const small = phoneQ.matches;
     const columns = columnsOf(view);
     const rowList = rowsOf(view);
     const empty = view.receives.length === 0;
     ui.emptyRouting.hidden = !empty;
-    ui.matrix.hidden = small || empty;
-    ui.lists.hidden = !small || empty;
+    ui.matrix.hidden = empty;
+    ui.matrix.parentElement.classList.toggle("phone-grid", small);
     const sig = JSON.stringify([
-      small,
-      small
-        ? view.receives.map((d) => [d.key, d.name, d.ready, d.inputs.map((i) => i.name), d.blocks.map((b) => [b.name, b.channels.map((c) => c.key + c.label)])])
-        : null,
-      small
-        ? view.sends.map((d) => [d.key, d.name, d.note, d.groups.map((g) => [g.key, g.name, g.detail, g.title, g.missing, g.shared, g.channels.length])])
-        : null,
-      small ? null : columns.map((c) => c.key + (c.ch ? c.ch.label : "") + (c.empty ? String(c.device.ready) : "") + c.device.name + (c.block ? c.block.name + (c.block.words ?? "") : "")),
-      small ? null : rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label : [r.name, r.note ?? ""]]),
+      columns.map(
+        (c) =>
+          c.key +
+          c.edge +
+          (c.ch ? c.ch.label : "") +
+          (c.empty ? String(c.device.ready) : "") +
+          (c.device ? c.device.name + c.device.place + c.device.located : c.name) +
+          c.loc.name +
+          (c.block ? c.block.name + (c.block.words ?? "") : ""),
+      ),
+      rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label : [r.name, r.note ?? "", r.place ?? "", r.located ?? ""]]),
+      view.byLocation,
+      view.focus,
     ]);
     if (sig !== shape) {
       const active = document.activeElement;
       const at =
         active && active.dataset
-          ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold, select: active.tagName === "SELECT" }
+          ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold }
           : null;
-      if (small) buildLists(view);
-      else buildMatrix(view, columns, rowList);
+      buildMatrix(view, columns, rowList);
       shape = sig;
-      if (at && at.select && at.col) {
-        const again = [...ui.lists.querySelectorAll("select")].find((x) => x.dataset.col === at.col);
-        if (again) again.focus();
-      } else if (at && (at.row || at.fold)) {
+      if (at && (at.row || at.fold)) {
         const sel = at.fold
           ? `button.fold[data-fold="${CSS.escape(at.fold)}"]`
           : `button.x[data-row="${CSS.escape(at.row)}"][data-col="${CSS.escape(at.col)}"]`;
@@ -5137,12 +5514,14 @@ function start() {
         if (again) again.focus();
       }
     }
-    if (small) updateLists();
-    else updateMatrix(columns, rowList);
+    updateMatrix(columns, rowList);
+    drawTrace();
     drawOrphans(view);
     drawClocks(view);
     drawAlerts(view);
     drawEvents(view);
+    drawTree(view);
+    drawTabs();
     ui.others.hidden = view.others.length === 0;
     text(ui.others, view.others.length ? `Not Anyway devices: ${view.others.map((o) => o.name).join(", ")}` : "");
     const notes = network.notes();
@@ -5164,7 +5543,7 @@ function start() {
       queueDraw();
     }
   });
-  if (typeof narrow.addEventListener === "function") narrow.addEventListener("change", () => queueDraw());
+  for (const q of [phoneQ, narrowQ]) if (typeof q.addEventListener === "function") q.addEventListener("change", screenChanged);
   // "last heard" and the retry countdown age even when nothing is raised.
   setInterval(() => queueDraw(), 5000);
 
@@ -5172,6 +5551,8 @@ function start() {
     .then(async (glue) => {
       await glue.default();
       useCore(glue);
+      mode = readLock(kept(lockKey(screen)), screen);
+      applyMode();
       const named = extraEngines(location.search);
       network = new Network({
         homeUrl: `ws://${location.host}/`,

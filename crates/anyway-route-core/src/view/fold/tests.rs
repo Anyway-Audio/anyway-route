@@ -193,3 +193,28 @@ fn the_listen_columns_take_no_fold() {
         .iter()
         .all(|c| matches!(c, DrawnColumn::Channel { device, .. } if device == LISTEN_DEVICE)));
 }
+
+#[test]
+fn the_matrix_lists_each_device_once_in_the_order_it_draws_them() {
+    let m = matrix(&two_engines_one_route(), &MatrixOptions::default());
+    let list = devices(&m);
+    let keys: Vec<&str> = list.iter().map(|d| d.key.as_str()).collect();
+    let mut once = keys.clone();
+    once.sort_unstable();
+    once.dedup();
+    assert_eq!(once.len(), keys.len());
+    assert!(!keys.contains(&NOT_SEEN_DEVICE));
+    // The Send rows' devices come first, in row order.
+    let rows: Vec<String> = drawn_rows(&m, &BTreeSet::new())
+        .iter()
+        .filter_map(|r| match r {
+            DrawnRow::Device { device, .. } => Some(device.clone()),
+            _ => None,
+        })
+        .filter(|d| d != NOT_SEEN_DEVICE)
+        .collect();
+    assert_eq!(
+        &keys[..rows.len()],
+        rows.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+}

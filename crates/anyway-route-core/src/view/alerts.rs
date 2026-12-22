@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The alerts of every engine in one list (page.mjs's `alertList`), with what each opens.
+//! The alerts of every engine in one list (page.mjs's `alertList`), after the leader alarms the
+//! controller raises itself (`leaderAlerts`), with what each opens.
 //!
 //! What a controller keeps of an alert itself (the browser's alert book: acknowledged,
 //! resolved) is the controller's storage, not a rule, and stays with it; `id` is what it keeps
@@ -11,8 +12,9 @@ use anyway_control_face::numbers::time_source;
 use anyway_control_face::wire::{AlertEntry, WireTime};
 use serde::Serialize;
 
+use super::clocks::{alarms, ClockOptions, LeaderAlarm};
 use super::lock::{Target, ValueOf};
-use super::{alert_key, display_name, sort_with, Device};
+use super::{alert_key, display_name, engines, sort_with, Device};
 
 /// One alert of one engine. `level` is "fail", "warn" or "info".
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -38,13 +40,15 @@ pub struct AlertItem {
     pub acked: bool,
     pub level: String,
     pub text: String,
-    /// When it was raised, ms since 1970; 0 when not known.
+    /// When it was raised, ms since 1970; 0 when not known (`since`, as the alert book keeps it).
+    #[serde(rename = "since")]
     pub since_ms: u64,
     /// What it is about: its subscription's name, else "patch file", "network" or "clock".
     pub about: String,
     /// The subscription it is about, when it is about one.
     pub subscription: Option<u32>,
-    /// What a tap on it opens: the alert itself.
+    /// What a tap on it opens: the trace of the subscription it is about, the clock's view for
+    /// an alert about a clock, else the alert itself.
     pub opens: Target,
 }
 
@@ -131,6 +135,19 @@ fn alerts_of_device(d: &Device) -> Vec<AlertItem> {
                 ),
                 None => engine_alert_about(a.kind).to_string(),
             };
+            // About a subscription: its trace; about the clock: the clock's view.
+            let of = if subscription.is_none() && about == "clock" {
+                ValueOf::Clock {
+                    device: d.id.clone(),
+                }
+            } else {
+                ValueOf::Alert {
+                    device: d.id.clone(),
+                    id: key.clone(),
+                    subscription,
+                    send: None,
+                }
+            };
             AlertItem {
                 seq: a.seq,
                 id: format!("{eid}#{}#{since}", a.seq),
@@ -144,28 +161,64 @@ fn alerts_of_device(d: &Device) -> Vec<AlertItem> {
                 since_ms: since,
                 about,
                 subscription,
-                opens: Target::Value {
-                    of: ValueOf::Alert {
-                        device: d.id.clone(),
-                        id: key.clone(),
-                        subscription,
-                        send: None,
-                    },
-                },
+                opens: Target::Value { of },
                 key,
             }
         })
         .collect()
 }
 
-/// The alerts of every reachable engine, fail first, then newest (page.mjs `alertList`).
+/// The alerts of every reachable engine, fail first, then newest, then in the engines' name
+/// order (page.mjs `alertList`, which read the engines by name).
 pub fn alert_list(devices: &[Device]) -> Vec<AlertItem> {
-    let mut out: Vec<AlertItem> = devices.iter().flat_map(alerts_of_device).collect();
+    let mut out: Vec<AlertItem> = engines(devices)
+        .into_iter()
+        .flat_map(alerts_of_device)
+        .collect();
     sort_with(&mut out, |a, b| {
         rank(&b.level)
             .cmp(&rank(&a.level))
             .then_with(|| b.since_ms.cmp(&a.since_ms))
     });
+    out
+}
+
+/// The leader alarms raised, as alerts the controller raises itself (engine "Clocks", kept by
+/// its own book), each since it was first seen and opening its clock (page.mjs `leaderAlerts`).
+pub fn leader_alerts(raised: &[(LeaderAlarm, u64)]) -> Vec<AlertItem> {
+    raised
+        .iter()
+        .map(|(a, since)| {
+            let id = a.id();
+            AlertItem {
+                seq: 0,
+                key: id.clone(),
+                id,
+                engine_id: "clocks".into(),
+                engine_key: String::new(),
+                engine: "Clocks".into(),
+                engine_keeps: false,
+                acked: false,
+                level: "fail".into(),
+                text: a.text.clone(),
+                since_ms: *since,
+                about: format!("domain {}", a.domain),
+                subscription: None,
+                opens: Target::Value {
+                    of: ValueOf::Clock {
+                        device: a.clock.clone(),
+                    },
+                },
+            }
+        })
+        .collect()
+}
+
+/// Every alert a controller lists: the leader alarms raised (settled by `o`), then every
+/// reachable engine's (page.mjs `buildView`'s alerts).
+pub fn alerts(devices: &[Device], o: &ClockOptions) -> Vec<AlertItem> {
+    let mut out = leader_alerts(&alarms(devices, o).1.raised);
+    out.append(&mut alert_list(devices));
     out
 }
 

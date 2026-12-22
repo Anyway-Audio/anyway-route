@@ -316,6 +316,16 @@ async function startChrome() {
       await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
       await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     },
+    // A finger held down and let go again (the long press); Firefox's BiDi touch source is the follow-up.
+    async touchDown({ x, y }) {
+      await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    },
+    async touchMove({ x, y }) {
+      await page("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y }] });
+    },
+    async touchUp() {
+      await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    },
     async key(k, code, keyCode) {
       const base = { key: k, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
       await page("Input.dispatchKeyEvent", { type: "rawKeyDown", ...base });
@@ -492,7 +502,7 @@ const SQUARES = `(() => {
   const bad = [];
   for (const td of document.querySelectorAll('#matrix tbody td:not(.rule)')) {
     const r = td.getBoundingClientRect();
-    const device = td.parentElement.classList.contains('device');
+    const device = td.parentElement.classList.contains('device') || td.parentElement.classList.contains('loc');
     const h = device ? parseFloat(getComputedStyle(td, '::before').height) : r.height;
     sizes.add(r1(r.width));
     if (Math.abs(r.width - h) > 1 || r.height < h - 1) bad.push([td.parentElement.className, td.dataset.col, r1(r.width), r1(h)]);
@@ -690,6 +700,175 @@ async function main() {
   ok(fold.hidden && fold.dots >= 1 && fold.back, `a folded device hides its streams, shows a dot per column with a route (${fold.dots}), and unfolds`);
   ok(fold.squares.ok, `folded, every cell is square and the same size (${JSON.stringify(fold.squares)})`);
 
+  // 7b. Grouped by location: four header rows, the location's fold in the columns and in the rows
+  // (no engine here has a location: one group, "No location"), cells square when folded.
+  const place = await browser.evaluate(`(() => {
+    const m = document.getElementById('matrix');
+    const heads = [...m.tHead.rows].map((r) => r.className);
+    const corners = [...m.querySelectorAll('th.corner')].map((t) => t.textContent.trim());
+    const kinds = [...m.querySelectorAll('th.blk .vb')].map((e) => e.textContent);
+    const col = () => m.querySelector('tr.h-loc button.fold');
+    const row = () => m.querySelector('tr.loc button.fold');
+    const open = [col().getAttribute('aria-expanded'), col().textContent, row().getAttribute('aria-expanded')];
+    col().click();
+    const colFolded = { loc: m.querySelectorAll('tr.h-loc button.fold[aria-expanded="false"]').length, name: m.querySelectorAll('th.locname .vb').length, ch: m.querySelectorAll('th.ch').length, folded: m.querySelectorAll('th.ch.folded').length, squares: ${SQUARES} };
+    col().click();
+    row().click();
+    const rowFolded = { rows: m.querySelectorAll('tbody tr').length, loc: m.querySelectorAll('tr.loc.folded').length, squares: ${SQUARES} };
+    row().click();
+    return { heads, corners, kinds, open, colFolded, rowFolded, back: m.querySelectorAll('tr.group').length > 0 && m.querySelectorAll('th.device').length === 3 };
+  })()`);
+  ok(
+    same(place.heads, ["h-loc", "h-device", "h-block", "h-channel"]) && same(place.corners, ["", "", "Receive →", "Send ↓"]) && place.kinds.length > 0 && place.kinds.every((k) => k === "JACK" || k === "APP" || k === "Out"),
+    `four header rows, the corner's Receive → and Send ↓, a kind on each block (${JSON.stringify([place.heads, place.corners, place.kinds])})`,
+  );
+  ok(
+    place.open[0] === "true" && place.open[1].includes("▾") && place.open[2] === "true" && place.colFolded.loc === 1 && place.colFolded.name === 1 && place.colFolded.ch === place.colFolded.folded && place.colFolded.squares.ok,
+    `a location folded in the columns is one column, named on end, its cells square (${JSON.stringify([place.open, place.colFolded])})`,
+  );
+  ok(place.rowFolded.rows === 1 && place.rowFolded.loc === 1 && place.rowFolded.squares.ok && place.back, `a location folded in the rows is one row of summaries, and unfolds (${JSON.stringify(place.rowFolded)})`);
+
+  // 7c. A long location name (120 two-byte characters and a place) is cut, whole in its title,
+  // and widens nothing: the cells stay square. (Set in the DOM: no engine here serves SetDeviceRole.)
+  const longName = await browser.evaluate(`(() => {
+    const m = document.getElementById('matrix');
+    const long = '\u00e9'.repeat(120) + ' / Rack B';
+    for (const e of m.querySelectorAll('tr.h-loc th > .fold .fold-name, tr.loc th.rh .fold-name')) e.textContent = long;
+    const widths = [...m.querySelectorAll('th.ch')].map((t) => Math.round(t.getBoundingClientRect().width));
+    const cut = [...m.querySelectorAll('tr.h-loc th > .fold .fold-name, tr.loc th.rh .fold-name')].map((e) => e.scrollWidth > e.clientWidth && getComputedStyle(e).textOverflow === 'ellipsis');
+    const squares = ${SQUARES};
+    const titles = [...m.querySelectorAll('tr.h-loc th:not(.corner), tr.loc th.rh')].map((t) => t.title);
+    return { cut, squares, titles, same: new Set(widths).size === 1 };
+  })()`);
+  ok(longName.cut.length === 2 && longName.cut.every(Boolean) && longName.squares.ok && longName.same && longName.titles.every((t) => t !== ''), `a long location name is cut with an ellipsis, has its title, and widens nothing (${JSON.stringify(longName)})`);
+  await browser.evaluate(`document.querySelector('#matrix tr.loc button.fold').click(); document.querySelector('#matrix tr.loc button.fold').click();`);
+
+  // 7d. Locked, a crosspoint opens its trace and changes nothing; Unlocked it patches (steps 1 to 4).
+  const routesBefore = [routesOf(ca), routesOf(cb)];
+  await browser.evaluate(`(() => { const b = document.getElementById('lock'); if (b.getAttribute('aria-pressed') !== 'true') b.click(); })()`);
+  await until("Locked", () => browser.evaluate(`document.body.classList.contains('locked')`));
+  ok(await browser.evaluate(`document.getElementById('focus').disabled`), "Locked, the focus select is disabled");
+  ok(await browser.evaluate(`document.getElementById('trace').hidden`), "no trace is open before a crosspoint is tapped");
+  await click(browser, await cellAt(browser, "Studio desk 2", outA(1)));
+  const traced = await until("the trace shown", () => browser.evaluate(`!document.getElementById('trace').hidden && document.getElementById('matrix-block').classList.contains('with-trace')`));
+  await new Promise((r) => setTimeout(r, 400));
+  ok(traced && same(routesOf(ca), routesBefore[0]) && same(routesOf(cb), routesBefore[1]), `locked, a crosspoint opens its trace and changes nothing (${JSON.stringify([routesOf(ca), routesOf(cb)])})`);
+  const names = await browser.evaluate(`(() => ({ row: document.querySelectorAll('#matrix th.rh button.name').length, col: document.querySelectorAll('#matrix th.ch button.name').length, label: document.querySelector('#matrix button.x').getAttribute('aria-label') === document.querySelector('#matrix button.x').title }))()`);
+  ok(names.row > 0 && names.col > 0 && names.label, `channel names are buttons; a cell's title is its aria-label (${JSON.stringify(names)})`);
+  await browser.evaluate(`document.getElementById('trace-close').click()`);
+  ok(await browser.evaluate(`document.getElementById('trace').hidden && !document.getElementById('matrix-block').classList.contains('with-trace')`), "Close shuts the trace");
+  await browser.evaluate(`document.querySelector('#matrix th.rh button.name').click()`);
+  ok(await browser.evaluate(`!document.getElementById('trace').hidden`), "a row's channel name opens its trace while Locked");
+  await browser.evaluate(`document.getElementById('trace-close').click()`);
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+  await click(browser, await cellAt(browser, "Kitchen line 2", outA(2)));
+  ok(await until("Unlocked, a crosspoint patches as before", () => same(routesOf(ca), ["Kitchen line: 2>2", "Studio desk: 2>1"])), "unlocked, a crosspoint patches as before");
+  await until("the page shows it", async () => (await cellState(browser, "Kitchen line 2", outA(2)))?.pressed === "true");
+  await click(browser, await cellAt(browser, "Kitchen line 2", outA(2)));
+  await until("back", () => same(routesOf(ca), routesBefore[0]));
+
+  // 7e. The focus narrows to a device and what it is connected to.
+  const allRows = await browser.evaluate(`[...document.querySelectorAll('#matrix tr.device th.rh .fold-name')].map((e) => e.textContent)`);
+  await browser.evaluate(`(() => { const f = document.getElementById('focus'); f.value = [...f.options].find((o) => o.textContent === 'Engine B').value; f.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  const focused = await until("the matrix focused on Engine B", async () => {
+    const rowsNow = await browser.evaluate(`[...document.querySelectorAll('#matrix tr.device th.rh .fold-name')].map((e) => e.textContent)`);
+    return rowsNow.length < allRows.length ? rowsNow : null;
+  });
+  const kept = await browser.evaluate(`localStorage.getItem('anyway-route-focus')`);
+  ok(
+    focused && same(focused, ["Engine B", "Engine C"]) && ["Engine A", "Not seen"].every((n) => allRows.includes(n) && !focused.includes(n)) && kept && kept !== "",
+    `focus on Engine B narrows the rows to its own and its feeds (${JSON.stringify([allRows, focused])}), and is kept`,
+  );
+  await browser.evaluate(`(() => { const f = document.getElementById('focus'); f.value = ''; f.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  ok(await until("all devices again", async () => same(await browser.evaluate(`[...document.querySelectorAll('#matrix tr.device th.rh .fold-name')].map((e) => e.textContent)`), allRows)), "All devices draws the whole matrix again");
+
+  // 8a. The trace: a panel at 1280 px, a sheet below 1200 px.
+  const traceText = (sel) => browser.evaluate(`(() => { const t = document.querySelector(${JSON.stringify(sel)}); return t && !t.hidden ? { what: (t.querySelector('p.what') || {}).textContent || '', h3: [...t.querySelectorAll('h3')].map((h) => h.textContent), quiet: (t.querySelector('p.quiet') || {}).textContent || '' } : null; })()`);
+  const litCount = () => browser.evaluate(`document.querySelectorAll('#matrix td.lit').length`);
+  await browser.evaluate(HELPERS);
+  const deskRow = await browser.evaluate(`__cell("Studio desk 2", ${JSON.stringify(outA(1))}).dataset.row`);
+  const nameOfRow = (r) => `[...document.querySelectorAll('#matrix th.rh[data-row]')].find((t) => t.dataset.row === ${JSON.stringify(r)}).querySelector('button.name')`;
+  await browser.evaluate(`${nameOfRow(deskRow)}.click()`);
+  const rowTrace = await traceText('#trace');
+  ok(
+    rowTrace && rowTrace.what.trim() !== '' && rowTrace.h3[0] === 'Starts' && /^1 · /.test(rowTrace.h3[1] ?? '') && (await litCount()) > 0 &&
+      (await browser.evaluate(`document.querySelectorAll('#matrix th.rh.hl').length === 1 && [...document.querySelectorAll('#matrix td.lit')].some((td) => td.closest('tr').querySelector('th.rh').dataset.row === ${JSON.stringify(deskRow)})`)),
+    `a trace from a row name: the core's what, Starts then 1 · …, the row's cells lit (${JSON.stringify(rowTrace)})`,
+  );
+  await browser.evaluate(`document.getElementById('trace-close').click()`);
+  ok((await litCount()) === 0, "closing the trace lights nothing");
+
+  // A trace kept open while its route goes.
+  const colOn = outA(1);
+  await browser.evaluate(`[...document.querySelectorAll('#matrix th.ch[data-col]')].find((t) => t.dataset.col === ${JSON.stringify(colOn)}).querySelector('button.name').click()`);
+  ok(await until("a receive's trace", async () => (await traceText('#trace'))?.what), "a receive's name opens its trace");
+  await click(browser, await cellAt(browser, "Studio desk 2", colOn));
+  const kept2 = await until("the trace after its route went", async () => {
+    const t = await traceText('#trace');
+    return t && t.quiet.includes('nothing connected') && (await browser.evaluate(`[...document.querySelectorAll('#matrix td.lit')].filter((td) => td.dataset.col !== ${JSON.stringify(colOn)}).length`)) === 0 ? t : null;
+  });
+  ok(kept2, `a trace kept open while its route goes: the core note, the lit path follows (only the receive's own column stays lit; the row that fed it is not) (${JSON.stringify(kept2)})`);
+  await click(browser, await cellAt(browser, "Studio desk 2", colOn));
+  await until("the route back", () => same(routesOf(ca), routesBefore[0]));
+  await browser.evaluate(`document.getElementById('trace-close').click()`);
+
+  // The trace moves from panel to sheet and back, the same trace.
+  await browser.evaluate(`${nameOfRow(deskRow)}.click()`);
+  const panelWhat = (await traceText('#trace'))?.what;
+  await viewport(browser, false, 760);
+  const sheet = await until("the sheet", async () => {
+    const t = await traceText('#sheet');
+    return t && (await browser.evaluate(`document.getElementById('trace').hidden && document.activeElement === document.getElementById('sheet-close') && document.getElementById('sheet').getAttribute('aria-modal') === 'true' && document.getElementById('sheet').getAttribute('role') === 'dialog'`)) ? t : null;
+  });
+  ok(sheet && sheet.what === panelWhat, `crossing 1200 px moves the trace from the panel to the sheet, the same trace, focus on Close (${JSON.stringify([panelWhat, sheet])})`);
+  const inertNow = () => browser.evaluate(`['header.top', 'nav.tabs', 'main', 'footer.foot'].map((q) => document.querySelector(q).inert)`);
+  ok(same(await inertNow(), [true, true, true, true]), "the page behind the open sheet is inert");
+  await key(browser, 'Escape');
+  ok(await browser.evaluate(`document.activeElement === ${nameOfRow(deskRow)}`) && same(await inertNow(), [false, false, false, false]), "Escape on the sheet gives focus back to the opener and the page is not inert");
+  ok(await until("the sheet closed", () => browser.evaluate(`document.getElementById('sheet').hidden && document.getElementById('scrim').hidden`)), "Escape closes the sheet");
+  await browser.evaluate(`${nameOfRow(deskRow)}.click()`);
+  await until("the sheet again", () => browser.evaluate(`!document.getElementById('sheet').hidden`));
+  await browser.evaluate(`document.getElementById('scrim').click()`);
+  ok(await until("the scrim closed it", () => browser.evaluate(`document.getElementById('sheet').hidden`)) && same(await inertNow(), [false, false, false, false]), "a click on the scrim closes the sheet and the page is not inert");
+  await browser.evaluate(`${nameOfRow(deskRow)}.click()`);
+  await until("the sheet before the resize", () => browser.evaluate(`document.activeElement === document.getElementById('sheet-close')`));
+  await viewport(browser, false, 1280);
+  ok(await until("back to the panel", async () => (await traceText('#trace'))?.what === panelWhat && (await browser.evaluate(`document.getElementById('sheet').hidden`))) && same(await inertNow(), [false, false, false, false]) && (await browser.evaluate(`document.activeElement === document.getElementById('trace-close')`)), "back above 1200 px the same trace is the panel, focus on its Close, the page not inert");
+  await browser.evaluate(`document.getElementById('trace-close').click()`);
+
+  // Locked, a value opens what it comes from.
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("Locked", () => browser.evaluate(`document.body.classList.contains('locked')`));
+  await browser.evaluate(`${nameOfRow(deskRow)}.click()`);
+  const ctx = await browser.evaluate(`[...document.querySelectorAll('#trace a.ctx')].map((a) => a.textContent)`);
+  const clockLink = await browser.evaluate(`(() => { const a = [...document.querySelectorAll('#trace a.ctx')].find((x) => x.previousSibling && /clock $/.test(x.previousSibling.textContent)); if (!a) return false; a.click(); return true; })()`);
+  ok(clockLink && (await until("the clock's device view", () => browser.evaluate(`!document.getElementById('device').hidden`))), `in Locked mode the clock's value opens the clock's device view (${JSON.stringify(ctx)})`);
+  await browser.evaluate(`location.hash = ''`);
+  await until("the page again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
+  await browser.evaluate(`document.getElementById('trace-close') && !document.getElementById('trace').hidden && document.getElementById('trace-close').click()`);
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+
+  // 7f. A long location is cut, whole in its title: B's, set by another controller (SetDeviceRole).
+  const LONG = "Upstage left wing behind the second fly rail";
+  await cb.setRole(LONG);
+  const longLoc = await until("B's long location in the matrix", () =>
+    browser.evaluate(`(() => {
+      const th = [...document.querySelectorAll('#matrix tr.h-loc th')].find((x) => x.title === ${JSON.stringify(LONG)});
+      const n = th && th.querySelector('.fold-name');
+      return n ? { cut: n.scrollWidth > n.clientWidth, ellipsis: getComputedStyle(n).textOverflow, text: n.textContent } : null;
+    })()`),
+  );
+  ok(
+    longLoc && longLoc.cut && longLoc.ellipsis === "ellipsis" && longLoc.text === LONG,
+    `a long location is cut with an ellipsis, whole in its title (${JSON.stringify(longLoc)})`,
+  );
+  await cb.setRole("");
+  await until("B's location cleared", () =>
+    browser.evaluate(`![...document.querySelectorAll('#matrix tr.h-loc th')].some((x) => x.title === ${JSON.stringify(LONG)})`),
+  );
+
   // 8. Clocks: one row each.
   const clocks = await browser.evaluate(`document.querySelectorAll('#clocks tbody tr.clock').length`);
   ok(clocks >= 3, `one clock row per engine (${clocks})`);
@@ -715,6 +894,7 @@ async function main() {
   // Each column device's name stands on end over its columns, in full, a link a pointer can hit
   // (as is its fold), and the rows under the header stick below it.
   const colHeads = await browser.evaluate(`(() => {
+    const h0 = document.querySelector('#matrix tr.h-loc').getBoundingClientRect().height;
     const h1 = document.querySelector('#matrix tr.h-device').getBoundingClientRect().height;
     const blkTop = parseFloat(getComputedStyle(document.querySelector('#matrix th.blk')).top);
     const h2 = document.querySelector('#matrix tr.h-block').getBoundingClientRect().height;
@@ -728,14 +908,14 @@ async function main() {
       const foldHit = f ? fold.contains(document.elementFromPoint(f.left + f.width / 2, f.top + f.height / 2)) : null;
       return [n.textContent, r.height > r.width, n.scrollHeight <= n.clientHeight + 1, n.contains(hit), foldHit];
     });
-    return { names, h1: Math.round(h1), blkTop: Math.round(blkTop), h12: Math.round(h1 + h2), chTop: Math.round(chTop) };
+    return { names, h1: Math.round(h1), h01: Math.round(h0 + h1), blkTop: Math.round(blkTop), h12: Math.round(h0 + h1 + h2), chTop: Math.round(chTop) };
   })()`);
   ok(
     colHeads.names.length === 3 && colHeads.names.every(([, onEnd, whole, hit, fold]) => onEnd && whole && hit && fold !== false),
     `every column device's name is on end, whole, and a link to click; its fold too (${JSON.stringify(colHeads.names)})`,
   );
   ok(
-    colHeads.h1 > 48 && colHeads.blkTop === colHeads.h1 && colHeads.chTop === colHeads.h12,
+    colHeads.h1 > 48 && colHeads.blkTop === colHeads.h01 && colHeads.chTop === colHeads.h12,
     `the rows under the names stick right below them (${JSON.stringify(colHeads)})`,
   );
   // Only the test's own engines: nothing of this computer's networks is on the page.
@@ -752,6 +932,9 @@ async function main() {
   ok(true, "clicking an engine's name opens its device view");
   const facts = await browser.evaluate(`[...document.querySelectorAll('#device dl.facts dt')].map((x) => x.textContent)`);
   ok(["Version", "Address", "Uptime", "Access"].every((f) => facts.includes(f)), `the device view says its facts (${facts.join(", ")})`);
+  ok(same(facts.slice(0, 4), ["Name", "Location", "Model", "Card"]), `Location is the fact after Name, Card after Model (${facts.slice(0, 4).join(", ")})`);
+  const splits = await browser.evaluate(`[...document.querySelectorAll('#device section.block')].filter((b) => ['Inputs', 'Outputs'].includes(b.querySelector('h2').textContent)).map((b) => [b.querySelector('h2').textContent, [...b.querySelectorAll('.split > div > h3')].map((h) => h.textContent)])`);
+  ok(same(splits, [["Inputs", ["Jack"]], ["Outputs", ["Jack"]]]), `Inputs and Outputs are drawn by kind, one column for a device of one kind (${JSON.stringify(splits)})`);
   const setField = (sel, value) =>
     browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   const confirmYes = () =>
@@ -760,6 +943,100 @@ async function main() {
   // The engine's name.
   await setField('#device input[data-edit="name"]', "Engine A1");
   ok(await until("A renamed", () => ca.snapshot().identity.name === "Engine A1"), "the engine's name is set (SetDeviceName), and another controller is told");
+
+  // The Location: what is in use is suggested while typing; a near duplicate is asked about
+  // before anything is written; locking drops an edit under way. B is at FOH Booth.
+  await cb.setRole("FOH Booth");
+  const LOC = '#device input[data-edit="location"]';
+  const typeLoc = (value) =>
+    browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(LOC)}); i.focus(); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  // A key pressed where the focus is (the field, or a button of the question).
+  const keyAt = (k) =>
+    browser.evaluate(`(() => { (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true })); return true; })()`);
+  const enterLoc = () =>
+    browser.evaluate(`(() => { document.querySelector(${JSON.stringify(LOC)}).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+  const onDevice = () => browser.evaluate(`!document.getElementById('device').hidden`);
+  await until("the Location field", () => browser.evaluate(`Boolean(document.querySelector(${JSON.stringify(LOC)}))`));
+  const offered = await until("B's location suggested", async () => {
+    await typeLoc("FO");
+    const li = await browser.evaluate(`[...document.querySelectorAll('#device ul.suggest li')].map((li) => [li.querySelector('button').firstChild.textContent, li.querySelector('.in-use').textContent])`);
+    return li.length ? li : null;
+  });
+  ok(same(offered, [["FOH Booth", "1 device"]]), `the Location field suggests what is in use (${JSON.stringify(offered)})`);
+  const combo = await browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(LOC)}); const ul = document.querySelector('#device ul.suggest'); return [i.getAttribute('role'), i.getAttribute('aria-expanded'), ul.getAttribute('role'), [...ul.children].map((li) => li.getAttribute('role'))]; })()`);
+  ok(same(combo, ["combobox", "true", "listbox", ["option"]]), `the field is a combobox over a listbox of options (${JSON.stringify(combo)})`);
+  // Escape closes the list, and the page stays open.
+  await keyAt("Escape");
+  const closed = await browser.evaluate(`[document.querySelector('#device ul.suggest').hidden, document.querySelector(${JSON.stringify(LOC)}).getAttribute('aria-expanded'), !document.getElementById('device').hidden]`);
+  ok(same(closed, [true, "false", true]), `Escape closes the suggestions, the device page stays (${JSON.stringify(closed)})`);
+  // Down, then Enter: the suggestion is written.
+  await typeLoc("FO");
+  await keyAt("ArrowDown");
+  const marked = await browser.evaluate(`[...document.querySelectorAll('#device ul.suggest li')].map((li) => li.getAttribute('aria-selected'))`);
+  await enterLoc();
+  ok(
+    same(marked, ["true"]) && (await until("A at FOH Booth by the suggestion", () => ca.role === "FOH Booth")),
+    `Down marks the suggestion and Enter writes it (SetDeviceRole ${JSON.stringify(ca.role)}; marked ${JSON.stringify(marked)})`,
+  );
+  await ca.setRole("");
+  await until("A's field empty again", () => browser.evaluate(`document.querySelector(${JSON.stringify(LOC)})?.value === ''`));
+  // A near duplicate: asked first; Escape on the question closes it, nothing written, the page stays.
+  const question = () => browser.evaluate(`(() => { const p = document.querySelector('#device .dup p'); return p ? p.textContent : null; })()`);
+  await typeLoc("fohbooth");
+  await enterLoc();
+  const asked = await until("the near-duplicate question", question);
+  await sleep(500);
+  ok(asked === "Use FOH Booth?" && ca.role === "", `a near duplicate is asked about before saving (${asked}; A's DeviceRole ${JSON.stringify(ca.role)})`);
+  const onTake = await browser.evaluate(`document.activeElement?.dataset?.edit ?? ''`);
+  await keyAt("Escape");
+  await sleep(500);
+  const dropped = { question: await question(), device: await onDevice(), role: ca.role, focus: await browser.evaluate(`document.activeElement?.dataset?.edit ?? ''`) };
+  ok(
+    onTake === "loc-take" && dropped.question === null && dropped.device && dropped.role === "" && dropped.focus === "location",
+    `Escape on the question closes it as Keep: nothing written, the page stays, the focus on the field (${onTake}; ${JSON.stringify(dropped)})`,
+  );
+  await typeLoc("fohbooth");
+  await enterLoc();
+  await until("the question again", question);
+  await browser.evaluate(`document.querySelector('#device button[data-edit="loc-take"]').click()`);
+  ok(await until("A at FOH Booth", () => ca.role === "FOH Booth"), "taking the location in use writes it (SetDeviceRole)");
+  const answeredFocus = await until("the focus back on the field", () =>
+    browser.evaluate(`document.activeElement === document.querySelector(${JSON.stringify(LOC)})`),
+  );
+  ok(answeredFocus, "once answered, the focus is on the Location field, not the page's body");
+  // Locked while it is typed: the engine's value is back, and nothing is written.
+  await until("the field drawn anew", () => browser.evaluate(`document.querySelector(${JSON.stringify(LOC)})?.value === 'FOH Booth'`));
+  await typeLoc("Stage");
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("Locked", () => browser.evaluate(`document.body.classList.contains('locked')`));
+  await sleep(500);
+  const lockedField = await browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(LOC)}); return { value: i.value, disabled: i.disabled, title: i.title }; })()`);
+  ok(
+    lockedField.value === "FOH Booth" && ca.role === "FOH Booth",
+    `locking drops an edit under way (${JSON.stringify(lockedField)}; A's DeviceRole ${JSON.stringify(ca.role)})`,
+  );
+  const held = await browser.evaluate(`[...document.querySelectorAll('#device input, #device select, #device button[data-edit]')].filter((c) => !c.disabled || c.title !== 'Locked: unlock to edit').map((c) => c.dataset.edit || c.tagName)`);
+  ok(held.length === 0, `Locked: every control that writes is disabled, titled "Locked: unlock to edit" (${JSON.stringify(held)})`);
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+  // A blank text clears it: A is under No location again.
+  await until("the field enabled", () => browser.evaluate(`document.querySelector(${JSON.stringify(LOC)})?.disabled === false`));
+  await typeLoc("  ");
+  await enterLoc();
+  ok(await until("A's location cleared", () => ca.role === ""), "a blank Location clears it (SetDeviceRole \"\")");
+  // The matrix (drawn behind the device page) has A's columns under No location.
+  const locOfA = () =>
+    browser.evaluate(`(() => {
+      const spans = (tr, pick) => { let at = 0; const out = []; for (const th of tr.cells) { if (!th.classList.contains('corner')) out.push([at, at + th.colSpan, pick(th)]); if (!th.classList.contains('corner')) at += th.colSpan; } return out; };
+      const locs = spans(document.querySelector('#matrix tr.h-loc'), (th) => th.title);
+      const dev = spans(document.querySelector('#matrix tr.h-device'), (th) => th.dataset.engine || '').find((d) => d[2] === ${JSON.stringify(keyA)});
+      const loc = dev && locs.find((l) => l[0] <= dev[0] && dev[1] <= l[1]);
+      return loc ? loc[2] : null;
+    })()`);
+  const aUnder = await until("A under No location in the matrix", async () => ((await locOfA()) === "No location" ? "No location" : null));
+  ok(aUnder === "No location", `the matrix shows A under No location once cleared (${aUnder})`);
+  await cb.setRole("");
+  await until("B's location cleared", () => cb.role === "");
   // A send's name.
   await setField('#device input[data-edit="send-name"][data-id="1"]', "Studio mics");
   await confirmYes();
@@ -943,10 +1220,15 @@ async function main() {
   await browser.evaluate(`location.hash = ''`);
   await until("the page again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
 
-  // 9. The phone: a select per receive channel.
+  // 9. The phone: the matrix, drawn in place of the picker list; a tap acts, a long press says first.
   await viewport(browser, true);
-  await until("the lists", () => browser.evaluate(`!document.getElementById('lists').hidden && document.getElementById('matrix').hidden`));
-  ok(true, "on a phone the matrix gives way to a list per engine");
+  const phoneGrid = await until("the matrix on a phone", () =>
+    browser.evaluate(`(() => {
+      const m = document.querySelector('.phone-grid table.matrix');
+      return m && !m.hidden && m.getBoundingClientRect().height > 0 ? { lists: Boolean(document.getElementById('lists')), squares: ${SQUARES} } : null;
+    })()`),
+  );
+  ok(!phoneGrid.lists && phoneGrid.squares.ok, `on a phone the matrix is drawn, no list, every crosspoint square (${JSON.stringify(phoneGrid.squares)})`);
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-phone.png`));
   if (SHOTS) await screenshot(browser, join(SHOTS, `square-phone.png`));
   // A phone on its side, or a small tablet: the matrix again, its cells square.
@@ -956,23 +1238,85 @@ async function main() {
   ok(narrowSquares.ok, `at 760 px every crosspoint is square and the same size (${JSON.stringify(narrowSquares)})`);
   if (SHOTS) await screenshot(browser, join(SHOTS, `square-narrow.png`));
   await viewport(browser, true);
-  await until("the lists again", () => browser.evaluate(`!document.getElementById('lists').hidden && document.getElementById('matrix').hidden`));
+  await until("the phone grid again", () => browser.evaluate(`Boolean(document.querySelector('.phone-grid table.matrix'))`));
   await browser.evaluate(`location.hash = ${JSON.stringify(`#device=${encodeURIComponent(`engine:${keyB}`)}`)}`);
   await until("B's device view on a phone", () => browser.evaluate(`!document.getElementById('device').hidden`));
   await sleep(800);
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-device-phone.png`));
   await browser.evaluate(`location.hash = ''`);
-  await until("the lists again", () => browser.evaluate(`!document.getElementById('lists').hidden`));
-  const picked = await browser.evaluate(`(() => {
-    const sel = [...document.querySelectorAll('#lists select')].find((x) => x.dataset.col === ${JSON.stringify(outputColKey(keyC, 2))});
-    const opt = [...sel.options].find((o) => o.textContent === 'Kitchen line 1');
-    sel.value = opt.value;
-    sel.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
-  })()`);
+  await until("the phone grid again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
+  await browser.evaluate(`(() => { const b = document.getElementById('lock'); if (b.getAttribute('aria-pressed') === 'true') b.click(); })()`);
+  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+  const kitchenC2 = outputColKey(keyC, 2);
+  if (browser.touchDown) {
+    const at = await cellAt(browser, "Kitchen line 1", kitchenC2);
+    await browser.touchDown(at);
+    await sleep(600);
+    const said = await until("the callout", () => browser.evaluate(`(() => { const c = document.querySelector('.callout[role=tooltip]'); return c ? { from: c.querySelector('.from')?.textContent ?? '', lines: c.querySelectorAll('p').length, tapped: document.querySelectorAll('td.tapped').length } : null; })()`));
+    // The core's words for this cell: its crossing, whose label is the cell's aria-label.
+    const words = await browser.evaluate(`(() => { ${HELPERS}; const c = document.querySelector('.callout'); const b = __cell("Kitchen line 1", ${JSON.stringify(kitchenC2)}); return { to: c.querySelectorAll('p')[1].textContent, then: c.querySelector('.then').textContent, label: b.getAttribute('aria-label') }; })()`);
+    ok(
+      said.lines === 3 &&
+        said.tapped === 1 &&
+        said.from === "Engine B · Kitchen line · 1 In 1" &&
+        words.to.startsWith("→ Engine C ") &&
+        words.label.includes(words.to.slice(2)) &&
+        words.label.startsWith("Kitchen line 1 → ") &&
+        words.then === "let go to connect",
+      `a long press says the crossing before acting (${JSON.stringify({ said, words })})`,
+    );
+    await sleep(500);
+    ok(!routesOf(cc).includes("Kitchen line: 1>2"), "a long press routes nothing while the finger is down");
+    await browser.touchUp();
+    ok(
+      await until("C plays Kitchen line 1 on output 2", () => routesOf(cc).includes("Kitchen line: 1>2")),
+      "phone: letting go after a long press makes the route (AES70)",
+    );
+    ok(await until("the callout gone", () => browser.evaluate(`!document.querySelector('.callout') && !document.querySelector('td.tapped')`)), "the callout goes when the finger does");
+    // Off again, then a long press moved away from its cell does nothing.
+    await browser.tap(await cellAt(browser, "Kitchen line 1", kitchenC2));
+    await until("off", () => !routesOf(cc).includes("Kitchen line: 1>2"));
+    const from = await cellAt(browser, "Kitchen line 1", kitchenC2);
+    await browser.touchDown(from);
+    await sleep(600);
+    await browser.touchMove({ x: from.x, y: from.y + 120 });
+    await browser.touchUp();
+    await sleep(500);
+    ok(!routesOf(cc).includes("Kitchen line: 1>2") && (await browser.evaluate(`!document.querySelector('.callout')`)), "a press moved past its cell is cancelled, nothing done");
+    // The grid scrolled, a press on a sticky channel header or name is that control's, never a hidden cell's.
+    await browser.evaluate(`(() => { const w = document.querySelector('.phone-grid'); w.scrollLeft = 60; w.scrollTop = 60; })()`);
+    await sleep(200);
+    const stuck = await browser.evaluate(`(() => {
+      const hs = [...document.querySelectorAll('#matrix thead tr.h-channel th.ch')].map((t) => t.getBoundingClientRect()).filter((r) => r.left > 150 && r.right < innerWidth);
+      const nm = document.querySelector('#matrix tbody th.rh');
+      const r = hs[0];
+      const n = nm.getBoundingClientRect();
+      return { head: r ? { x: r.left + r.width / 2, y: r.top + 4 } : null, name: { x: n.left + 4, y: Math.max(n.top, 0) + 4 } };
+    })()`);
+    const before = JSON.stringify([routesOf(ca), routesOf(cb), routesOf(cc)]);
+    if (stuck.head) {
+      await browser.touchDown(stuck.head);
+      await sleep(600);
+      const shown = await browser.evaluate(`Boolean(document.querySelector('.callout'))`);
+      await browser.touchUp();
+      await sleep(400);
+      ok(!shown && JSON.stringify([routesOf(ca), routesOf(cb), routesOf(cc)]) === before, "a press on a sticky header in a scrolled phone grid shows no callout and routes nothing");
+    }
+    await browser.touchDown(stuck.name);
+    await sleep(600);
+    const shownName = await browser.evaluate(`Boolean(document.querySelector('.callout'))`);
+    await browser.touchUp();
+    await sleep(400);
+    ok(!shownName && JSON.stringify([routesOf(ca), routesOf(cb), routesOf(cc)]) === before, "a press on a sticky name in a scrolled phone grid shows no callout and routes nothing");
+    await browser.evaluate(`(() => { const t = [...document.querySelectorAll('[role=dialog] button')].find((x) => x.textContent === 'Close'); if (t) t.click(); const w = document.querySelector('.phone-grid'); w.scrollLeft = 0; w.scrollTop = 0; })()`);
+  } else {
+    console.log("skip: the long press needs Chrome's Input.dispatchTouchEvent (Firefox: WebDriver BiDi touch actions are the follow-up)");
+  }
+  // A tap on a cell acts, on the nearest of them.
+  await browser.tap(await cellAt(browser, "Kitchen line 1", kitchenC2));
   ok(
-    picked && (await until("C plays Kitchen line 1 on output 2", () => routesOf(cc).includes("Kitchen line: 1>2"))),
-    "phone: picking Kitchen line 1 for Engine C output 2 routes it (AES70)",
+    await until("C plays Kitchen line 1 on output 2", () => routesOf(cc).includes("Kitchen line: 1>2")),
+    "phone: a tap on Kitchen line 1 for Engine C output 2 routes it (AES70)",
   );
   await viewport(browser, false);
 
@@ -993,6 +1337,152 @@ async function main() {
   ca.close();
   cb.close();
   return browser;
+}
+
+// --- the signal tree
+
+/**
+ * The tree: every send a root under its location, the engines that play it branches, the outputs
+ * leaves. Two engines of their own: TA sends "Tree desk", TB plays it.
+ */
+async function signalTree(browser) {
+  const aWeb = await freePort();
+  const allow = ["--allow-page", `http://127.0.0.1:${aWeb}`];
+  const A = await startEngine("TA", ["--page", PAGE], aWeb);
+  const B = await startEngine("TB", allow);
+  const ca = await checker(A);
+  const cb = await checker(B);
+  await firstSend(ca, "Tree desk");
+  const keyA = normalUrl(`ws://127.0.0.1:${A.web}/`);
+  const keyB = normalUrl(B.ws);
+  await viewport(browser, false);
+  await browser.evaluate(`localStorage.clear()`).catch(() => {});
+  await browser.navigate(`http://127.0.0.1:${A.web}/?engine=${encodeURIComponent(B.ws)}`);
+  await until("the matrix with Tree desk", () => browser.evaluate(`[...document.querySelectorAll('#matrix tr.group .fold-name')].some((e) => e.textContent === 'Tree desk')`));
+  await click(browser, await cellAt(browser, "Tree desk 1", outputColKey(keyB, 1)));
+  ok(await until("B plays Tree desk 1", () => same(routesOf(cb), ["Tree desk: 1>1"])), "tree: Engine TB plays Tree desk channel 1");
+  const tree = (js) => browser.evaluate(`(() => { const t = document.getElementById('tree'); if (!t || document.getElementById('view-tree').hidden) return null; return ${js}; })()`);
+  await browser.evaluate(`location.hash = '#tree'`);
+  const roots = await until("the tree's roots", () =>
+    tree(`(() => { const rows = [...t.querySelectorAll('tbody tr')]; const root = rows.find((r) => r.classList.contains('root')); if (!root || !rows.some((r) => r.classList.contains('branch'))) return null; return { first: rows[0].className, loc: rows[0].textContent, roots: rows.filter((r) => r.classList.contains('root')).map((r) => r.querySelector('td').textContent), head: t.querySelector('thead').textContent }; })()`),
+  );
+  ok(
+    roots.first === "loc" && roots.roots.some((r) => r.includes("Engine TA") && r.includes("Tree desk")) && roots.head.includes("Send → receive → where it goes") && roots.head.includes("Late"),
+    `tree: the roots are sends, under a location (${JSON.stringify(roots)})`,
+  );
+  // The trace as drawn: its heading line and the kinds of its steps.
+  const traceText = () =>
+    browser.evaluate(`(() => { const t = [document.getElementById('trace'), document.getElementById('sheet')].find((x) => !x.hidden); if (!t) return null; return { what: t.querySelector('.what')?.textContent ?? '', kinds: [...t.querySelectorAll('ol.steps > li > .k')].map((k) => k.textContent) }; })()`);
+  const closeTrace = () => browser.evaluate(`[document.getElementById('trace-close'), document.getElementById('sheet-close')].find((b) => b.offsetParent !== null).click()`);
+  // A branch opens its trace on the receive.
+  await browser.evaluate(`document.querySelector('#tree tr.branch button').click()`);
+  const rx = await until("the receive trace", async () => {
+    const t = await traceText();
+    return t && t.what.includes('Engine TB') ? t : null;
+  });
+  ok(rx.what === "Tree desk 1 → Engine TB Out 1", `tree: a branch opens a Receive trace (${JSON.stringify(rx)})`);
+  await closeTrace();
+  // A root opens a Send trace, on its first channel.
+  await browser.evaluate(`document.querySelector('#tree tr.root button.open').click()`);
+  const tx = await until("the send trace", async () => {
+    const t = await traceText();
+    return t && t.what.startsWith('Tree desk ·') ? t : null;
+  });
+  ok(tx.what === "Tree desk · 1 In 1" && tx.kinds.includes("Send"), `tree: a root opens a Send trace on its first channel (${JSON.stringify(tx)})`);
+  ok(tx.what !== rx.what, "tree: the root's trace is not the branch's");
+  await closeTrace();
+  // A fold hides a root's branches and shows them again.
+  const branches = () => browser.evaluate(`document.querySelectorAll('#tree tr.branch').length`);
+  ok((await branches()) >= 1, "tree: the root has its branch");
+  await browser.evaluate(`document.querySelector('#tree tr.root button.fold').click()`);
+  ok(await until("the root folded", async () => (await branches()) === 0), "tree: folding a root hides its branches");
+  await browser.evaluate(`document.querySelector('#tree tr.root button.fold').click()`);
+  ok(await until("the root unfolded", async () => (await branches()) >= 1), "tree: unfolding shows them again");
+  // Engine TA's send off, once asked; TB still plays it.
+  await browser.evaluate(`location.hash = ${JSON.stringify(`#device=${encodeURIComponent(`engine:${keyA}`)}`)}`);
+  await until("the switch drawn", () => browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="1"]')?.checked === true`));
+  await browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="1"]').click()`);
+  await until("the question", () => browser.evaluate(`document.getElementById('confirm').open ? (document.getElementById('confirm-yes').click(), true) : false`));
+  await until("TA's send off", () => sendsOf(ca.snapshot()).find((x) => x.id === 1)?.fine === 0);
+  await browser.evaluate(`location.hash = '#tree'`);
+  await browser.evaluate(`document.querySelector('#view-tree input[type=checkbox]').click()`);
+  const bad = await until("problems only", () =>
+    tree(`(() => { const rows = [...t.querySelectorAll('tbody tr')]; const b = rows.find((r) => r.classList.contains('branch')); const leaf = rows.find((r) => r.classList.contains('leaf')); const root = rows.find((r) => r.classList.contains('root')); if (!b || !root || !root.querySelector('td.problem') || !leaf) return null; return { branch: b.textContent, roots: rows.filter((r) => r.classList.contains('root')).length, branches: rows.filter((r) => r.classList.contains('branch')).length, leaf: leaf.textContent }; })()`),
+    20000,
+  );
+  // The send turned off is the first bad step (red, on the root); the receive after it is "after a problem", not red again.
+  ok(bad.roots === 1 && bad.branches === 1 && bad.branch.includes("after a problem") && bad.leaf.includes("after a problem"), `tree: problems only keeps the bad path (${JSON.stringify(bad)})`);
+  await browser.evaluate(`document.querySelector('#view-tree input[type=checkbox]').click()`);
+  // An alert about a receive opens its trace: TB's alert (Tree desk gone silent), its text
+  // clicked in the Alerts tab, shows the Matrix tab with the trace on TB's receive.
+  await browser.evaluate(`location.hash = '#alerts'`);
+  const alertText = await until(
+    "TB's alert, its text a link",
+    () =>
+      browser.evaluate(`(() => {
+        const li = [...document.querySelectorAll('#alerts li')].find((l) => (l.querySelector('.who')?.textContent ?? '').startsWith('Engine TB · '));
+        const a = li && li.querySelector('a.ctx');
+        if (!a) return null;
+        a.click();
+        return a.textContent;
+      })()`),
+    30000,
+  );
+  const fromAlert = await until("the trace the alert opens", async () => {
+    const t = await traceText();
+    const matrix = await browser.evaluate(`!document.getElementById('view-matrix').hidden && document.getElementById('view-alerts').hidden`);
+    return matrix && t && t.what === "Tree desk 1 → Engine TB Out 1" ? t : null;
+  });
+  ok(fromAlert, `an alert about a receive opens its trace: the Matrix tab, the trace on Engine TB's receive ("${alertText}", ${JSON.stringify(fromAlert)})`);
+  await closeTrace();
+  // Locked, the same: a value opens what it comes from in either mode.
+  await browser.evaluate(`(() => { const b = document.getElementById('lock'); if (b.getAttribute('aria-pressed') !== 'true') b.click(); })()`);
+  await browser.evaluate(`location.hash = '#alerts'`);
+  await until(
+    "TB's alert, Locked",
+    () =>
+      browser.evaluate(`(() => {
+        if (!document.body.classList.contains('locked')) return null;
+        const li = [...document.querySelectorAll('#alerts li')].find((l) => (l.querySelector('.who')?.textContent ?? '').startsWith('Engine TB · '));
+        const a = li && li.querySelector('a.ctx');
+        if (!a) return null;
+        a.click();
+        return true;
+      })()`),
+    30000,
+  );
+  const lockedAlert = await until("the trace the alert opens, Locked", async () => {
+    const t = await traceText();
+    const matrix = await browser.evaluate(`!document.getElementById('view-matrix').hidden`);
+    return matrix && t && t.what === "Tree desk 1 → Engine TB Out 1" ? t : null;
+  });
+  ok(lockedAlert, `Locked, the alert's text opens its trace too (${JSON.stringify(lockedAlert)})`);
+  await closeTrace();
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await browser.evaluate(`location.hash = '#tree'`);
+  // From here: Engine TB, what feeds it and what it feeds.
+  await browser.evaluate(`(() => { const c = [...document.querySelectorAll('#view-tree input[type=checkbox]')][1]; c.click(); })()`);
+  await browser.evaluate(`(() => { const s = document.querySelector('#view-tree select'); s.value = [...s.options].find((o) => o.textContent === 'Engine TB').value; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  const here = await until("from here", () =>
+    tree(`(() => { const rows = [...t.querySelectorAll('tbody tr')]; const h = rows.find((r) => r.classList.contains('here')); if (!h) return null; const at = rows.indexOf(h); const locs = rows.filter((r) => r.classList.contains('loc')).map((r) => [rows.indexOf(r), r.textContent.trim()]); return { here: h.textContent, head: t.querySelector('thead').textContent, locs, at }; })()`),
+  );
+  const feeds = here.locs.find(([, w]) => w === "Feeds it");
+  const feeding = here.locs.find(([, w]) => w === "It feeds");
+  ok(
+    here.here.includes("Engine TB") && here.head.includes("From here · Engine TB") && feeds && feeds[0] < here.at && feeding && feeding[0] > here.at,
+    `tree: from here roots the tree at Engine TB (${JSON.stringify(here)})`,
+  );
+  // The phone: the tools, the select of devices, and a list a finger can press.
+  await viewport(browser, true);
+  const small = await until("the phone's tree", () =>
+    browser.evaluate(`(() => { const u = document.getElementById('ptree'); if (u.hidden || !u.querySelector('li.branch button')) return null; return { tools: [...document.querySelectorAll('#tree-tools button')].map((b) => b.textContent), pick: !document.getElementById('tree-pick').hidden, table: document.getElementById('tree').hidden, h: Math.round(u.querySelector('li.branch button').getBoundingClientRect().height), first: u.querySelector('li.branch').textContent }; })()`),
+  );
+  ok(same(small.tools, ["Problems only", "From here"]) && small.pick && small.table && small.h >= 44, `tree: the phone lists it with its tools and a select (${JSON.stringify(small)})`);
+  await viewport(browser, false);
+  await browser.evaluate(`location.hash = ''`);
+  ok(browser.errors.length === 0, `no script errors in the tree${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
+  ca.close();
+  cb.close();
 }
 
 // --- engines with no sound device
@@ -1105,31 +1595,26 @@ async function bareEngines(browser) {
   await browser.evaluate(`location.hash = ''`);
   await until("the matrix again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
 
-  // The phone: the Receive lists and the Send side, every name a link a finger can hit.
+  // The phone: the matrix draws every engine, its name a link a finger can hit, and the sender's stream.
   await viewport(browser, true);
-  const phone = await until("the phone's lists with the bare engines", () =>
+  const phone = await until("the phone's matrix with the bare engines", () =>
     browser.evaluate(`(() => {
-      if (document.getElementById('lists').hidden) return null;
-      const rec = [...document.querySelectorAll('#lists section.engine-list')].map((s) => [s.querySelector('h3 a.dev')?.textContent ?? '', s.querySelector('h3 a.dev')?.getAttribute('href') ?? '', s.querySelector('.empty')?.textContent ?? '', Math.round(s.querySelector('h3 a.dev')?.getBoundingClientRect().height ?? 0)]);
-      const snd = [...document.querySelectorAll('#lists section.send-list')].map((s) => [s.querySelector('h3 a.dev')?.textContent ?? '', s.querySelector('h3 a.dev')?.getAttribute('href') ?? '', [...s.querySelectorAll('.send-line .name')].map((n) => n.textContent)]);
-      return rec.length === 3 && snd.some(([, , g]) => g.includes('Garage feed')) ? { rec, snd } : null;
+      const links = (q) => [...document.querySelectorAll(q)].map((a) => [a.textContent, a.getAttribute('href') ?? '', Math.round(a.getBoundingClientRect().height)]);
+      const cols = links('.phone-grid #matrix th.device a.dev');
+      const rows = [...document.querySelectorAll('.phone-grid #matrix tr.device th.rh')].map((th) => [th.querySelector('.fold-name')?.textContent ?? '', th.querySelector('a.dev')?.getAttribute('href') ?? '', th.querySelector(':scope > .detail')?.textContent ?? '']);
+      const groups = [...document.querySelectorAll('.phone-grid #matrix tr.group .fold-name')].map((e) => e.textContent);
+      const bareRead = ['Engine D', 'Engine E'].every((n) => rows.some(([name, , detail]) => name === n && detail !== '—'));
+      return cols.length === 3 && groups.includes('Garage feed') && bareRead ? { cols, rows, groups } : null;
     })()`),
   );
-  const recBare = phone.rec.filter(([n]) => n === "Engine D" || n === "Engine E");
-  ok(
-    same(phone.rec.map(([n]) => n).sort(), ["Engine D", "Engine E", "Engine F"]) && recBare.every(([, h, e]) => h.startsWith("#device=engine") && e === "no outputs"),
-    `phone: every engine is listed to receive, linked; those with no outputs say so (${JSON.stringify(phone.rec)})`,
-  );
-  ok(phone.rec.every(([, , , hgt]) => hgt >= 44), `phone: each engine's name is at least 44 px tall (${phone.rec.map((r) => r[3]).join(", ")})`);
-  const sndNames = phone.snd.map(([n]) => n);
-  ok(
-    ["Engine D", "Engine E", "Engine F"].every((n) => sndNames.includes(n)) && phone.snd.every(([, h]) => h.startsWith("#device=")),
-    `phone: the Send side lists every engine, linked (${sndNames.join(", ")})`,
-  );
-  ok(phone.snd.some(([n, , g]) => n === "Engine F" && g.includes("Garage feed")), "phone: the sender's stream is listed under it");
+  ok(same(phone.cols.map(([n]) => n).sort(), ["Engine D", "Engine E", "Engine F"]) && phone.cols.every(([, h]) => h.startsWith("#device=engine")), `phone: every engine's name in the matrix is a link to its device view (${JSON.stringify(phone.cols)})`);
+  ok(phone.cols.every(([, , h]) => h >= 44), `phone: each engine's name link is at least 44 px tall (${phone.cols.map((r) => r[2]).join(", ")})`);
+  const bare = phone.rows.filter(([n]) => n === "Engine D" || n === "Engine E");
+  ok(bare.length === 2 && bare.every(([, h, d]) => h.startsWith("#device=engine") && d === "no sends"), `phone: the engines with no sound device are Send devices, linked, saying "no sends" (${JSON.stringify(bare)})`);
+  ok(phone.rows.some(([n]) => n === "Engine F") && phone.groups.includes("Garage feed"), "phone: the sender's stream is listed under its engine");
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-bare-phone.png`));
   const dLink = await browser.evaluate(
-    `(() => { ${HELPERS}; const a = [...document.querySelectorAll('#lists section.engine-list h3 a.dev')].find((x) => x.textContent === 'Engine D'); return a ? __center(a) : null; })()`,
+    `(() => { ${HELPERS}; const a = [...document.querySelectorAll('.phone-grid #matrix th.device a.dev')].find((x) => x.textContent === 'Engine D'); return a ? __center(a) : null; })()`,
   );
   await browser.tap(dLink);
   ok(
@@ -1258,6 +1743,48 @@ async function virtualCard(browser) {
   await until("the matrix again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
   await sleep(1000);
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-virtual.png`));
+  // The tabs and the lock, in the header.
+  const tabs = () => browser.evaluate(`[...document.querySelectorAll('nav.tabs a')].map((a) => a.textContent.replace(/\\d+$/, '') + (a.hasAttribute('aria-current') ? '*' : ''))`);
+  ok(same(await tabs(), ["Matrix*", "Tree", "Clocks", "Alerts"]), `the tabs are Matrix, Tree, Clocks, Alerts (${(await tabs()).join(", ")})`);
+  await browser.evaluate(`location.hash = '#clocks'`);
+  ok(
+    await until("the Clocks tab", () => browser.evaluate(`!document.getElementById('view-clocks').hidden && document.getElementById('view-matrix').hidden && document.querySelector('nav.tabs a[aria-current]').textContent === 'Clocks'`)),
+    "the Clocks tab shows the clocks and not the matrix",
+  );
+  await browser.evaluate(`location.hash = ''`);
+  const lock = () => browser.evaluate(`(() => { const b = document.getElementById('lock'); return [b.hidden ? 'hidden' : b.textContent, b.getAttribute('aria-pressed'), b.title, document.body.classList.contains('locked')].join('|'); })()`);
+  const keyOf = `anyway-route-lock-desktop`;
+  const reload = async () => {
+    await browser.navigate(`http://127.0.0.1:${G.web}/?engine=${encodeURIComponent(H.ws)}`);
+    await until("the lock drawn", () => browser.evaluate(`!document.getElementById('lock').hidden`));
+  };
+  await browser.evaluate(`localStorage.removeItem(${JSON.stringify(keyOf)}); localStorage.removeItem('anyway-route-lock-phone')`);
+  await reload();
+  const before = await lock();
+  ok(before === "Unlocked|false|Unlocked: a click patches; lock to look|false", `a fresh profile opens Unlocked at 1280 px (${before})`);
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  const after = await lock();
+  ok(
+    after === "Locked|true|Locked: a tap looks; unlock to patch|true" && (await browser.evaluate(`localStorage.getItem(${JSON.stringify(keyOf)})`)) === "locked",
+    `the lock toggles to its word and is kept (${after})`,
+  );
+  await reload();
+  ok((await lock()).startsWith("Locked|true"), "a stored Locked is read again on load");
+  await viewport(browser, false, 760);
+  await viewport(browser, false, 1280);
+  ok(
+    (await lock()).startsWith("Locked|true") && (await browser.evaluate(`localStorage.getItem(${JSON.stringify(keyOf)})`)) === "locked",
+    "Locked stays Locked after a resize to 760 px and back, and stays kept",
+  );
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  // The phone opens Locked on a fresh profile.
+  await viewport(browser, true);
+  await browser.evaluate(`localStorage.removeItem(${JSON.stringify(keyOf)}); localStorage.removeItem('anyway-route-lock-phone')`);
+  await reload();
+  const phoneLock = await lock();
+  ok(phoneLock === "Locked|true|Locked: a tap looks; unlock to patch|true", `the phone opens Locked on a fresh profile (${phoneLock})`);
+  await viewport(browser, false);
+  await browser.evaluate(`localStorage.removeItem(${JSON.stringify(keyOf)}); localStorage.removeItem('anyway-route-lock-phone')`);
   ok(browser.errors.length === 0, `no script errors in the page${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
   cg.close();
   ch.close();
@@ -1266,6 +1793,7 @@ async function virtualCard(browser) {
 try {
   const browser = await main();
   await bareEngines(browser);
+  await signalTree(browser);
   await virtualCard(browser);
   browser.close();
 } catch (e) {

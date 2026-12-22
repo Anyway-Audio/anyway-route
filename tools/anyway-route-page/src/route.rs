@@ -8,6 +8,7 @@
 //! Each export wraps a plain `…_json` function, which the native tests call.
 
 use anyway_control_device::model::{OcaMediaStreamEndpoint, OcaPortID, OcaStatus};
+use anyway_route_core::view::clocks::ClockOptions;
 use anyway_route_core::view::matrix::MatrixOptions;
 use anyway_route_core::view::trace_view::TraceViewOptions;
 use anyway_route_core::view::tree::TreeOptions;
@@ -343,11 +344,6 @@ pub fn is_blank(name: &str) -> bool {
 #[wasm_bindgen(js_name = nameOrder)]
 pub fn name_order(a: &str, b: &str) -> i32 {
     view::name_order(a, b) as i32
-}
-
-#[wasm_bindgen(js_name = optionLabel)]
-pub fn option_label(name: &str, channel: u16) -> String {
-    view::option_label(name, channel)
 }
 
 #[wasm_bindgen(js_name = mapKey)]
@@ -745,6 +741,13 @@ peer::members!(strict TreeOptions {
     "folds" => folds: |v| Ok(set(peer::seq(v, peer::string)?)),
 });
 
+peer::members!(strict ClockOptions {
+    "known" => known: |v| peer::seq(v, peer::string),
+    "seen" => seen: |v| peer::seq(v, |x| peer::pair(x, peer::string, peer::u64_)),
+    "now" => now: peer::u64_,
+    "settleMs" => settle_ms: peer::u64_,
+});
+
 peer::members!(strict TraceViewOptions {
     "phone" => phone: peer::boolean,
 });
@@ -791,25 +794,28 @@ impl RouteView {
     }
 
     pub(crate) fn matrix_json(&self) -> String {
-        self.on(|m| serde_json::to_value(m).map_err(|e| e.to_string()))
+        self.on(|m| crate::out::value(m).map_err(|e| e.to_string()))
+    }
+
+    pub(crate) fn devices_json(&self) -> String {
+        self.on(|m| crate::out::value(fold::devices(m)).map_err(|e| e.to_string()))
     }
 
     pub(crate) fn rows_json(&self, folds: &str) -> String {
         self.on(|m| {
-            serde_json::to_value(fold::drawn_rows(m, &set(keys(folds)?))).map_err(|e| e.to_string())
+            crate::out::value(fold::drawn_rows(m, &set(keys(folds)?))).map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn columns_json(&self, folds: &str) -> String {
         self.on(|m| {
-            serde_json::to_value(fold::drawn_columns(m, &set(keys(folds)?)))
-                .map_err(|e| e.to_string())
+            crate::out::value(fold::drawn_columns(m, &set(keys(folds)?))).map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn summary_json(&self, rows: &str, cols: &str) -> String {
         self.on(|m| {
-            serde_json::to_value(fold::summary(m, &keys(rows)?, &keys(cols)?))
+            crate::out::value(fold::summary(m, &keys(rows)?, &keys(cols)?))
                 .map_err(|e| e.to_string())
         })
     }
@@ -817,7 +823,7 @@ impl RouteView {
     pub(crate) fn trace_json(&self, from: &str) -> String {
         self.on(|m| {
             let from = crate::input::trace_from(from)?;
-            serde_json::to_value(trace::trace(m, &self.devices, &from)).map_err(|e| e.to_string())
+            crate::out::value(trace::trace(m, &self.devices, &from)).map_err(|e| e.to_string())
         })
     }
 
@@ -825,7 +831,7 @@ impl RouteView {
         self.on(|m| {
             let from = crate::input::trace_from(from)?;
             let o = peer::read_with(options, peer::record::<TraceViewOptions>)?;
-            serde_json::to_value(trace_view::trace_view(m, &self.devices, &from, &o))
+            crate::out::value(trace_view::trace_view(m, &self.devices, &from, &o))
                 .map_err(|e| e.to_string())
         })
     }
@@ -833,27 +839,36 @@ impl RouteView {
     pub(crate) fn tree_json(&self, options: &str) -> String {
         self.on(|m| {
             let o = peer::read_with(options, peer::record::<TreeOptions>)?;
-            serde_json::to_value(tree::tree(m, &self.devices, &o)).map_err(|e| e.to_string())
+            crate::out::value(tree::tree(m, &self.devices, &o)).map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn crossing_json(&self, mode: &str, row: &str, col: &str) -> String {
         self.on(|m| {
             let mode = mode_of(mode)?;
-            serde_json::to_value(lock::crossing(m, &self.devices, mode, row, col))
+            crate::out::value(lock::crossing(m, &self.devices, mode, row, col))
                 .map_err(|e| e.to_string())
         })
     }
 
-    pub(crate) fn alerts_json(&self) -> String {
+    pub(crate) fn alerts_json(&self, options: &str) -> String {
         self.on(|_| {
-            serde_json::to_value(view::alerts::alert_list(&self.devices)).map_err(|e| e.to_string())
+            let o = peer::read_with(options, peer::record::<ClockOptions>)?;
+            crate::out::value(view::alerts::alerts(&self.devices, &o)).map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn device_page_json(&self, id: &str) -> String {
         self.on(|m| {
-            serde_json::to_value(view::device_page::device_page(m, &self.devices, id))
+            crate::out::value(view::device_page::device_page(m, &self.devices, id))
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub(crate) fn clocks_json(&self, options: &str) -> String {
+        self.on(|_| {
+            let o = peer::read_with(options, peer::record::<ClockOptions>)?;
+            crate::out::value(view::clocks::clocks_tab(&self.devices, &o))
                 .map_err(|e| e.to_string())
         })
     }
@@ -891,6 +906,11 @@ impl RouteView {
 
     pub fn matrix(&self) -> String {
         self.matrix_json()
+    }
+
+    /// The matrix's devices, each once, in the order it draws them (`[{key, name}]`).
+    pub fn devices(&self) -> String {
+        self.devices_json()
     }
 
     pub fn rows(&self, folds: &str) -> String {
@@ -941,9 +961,16 @@ impl RouteView {
         self.tap_json(mode, target)
     }
 
-    /// Every engine's alerts, fail first, then newest (`[AlertItem]`).
-    pub fn alerts(&self) -> String {
-        self.alerts_json()
+    /// The leader alarms raised, then every engine's alerts, fail first, then newest
+    /// (`[AlertItem]`); `options`: ClockOptions (`{known, seen, now, settleMs}`).
+    pub fn alerts(&self, options: &str) -> String {
+        self.alerts_json(options)
+    }
+
+    /// The Clocks tab (`{items: [ClockItem], leadersNow, seen}`): each engine's clock by name,
+    /// then the clocks no engine is; `options` as for `alerts`.
+    pub fn clocks(&self, options: &str) -> String {
+        self.clocks_json(options)
     }
 
     /// Engine `id` opened (`DevicePage`), or `null` for a device that is no engine.

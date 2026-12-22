@@ -4,14 +4,14 @@
 //! An engine opened: what it is, what it sends and receives, and what of it the engine lets a
 //! person change (page.mjs's `engineDetail`, its words unchanged), and the same in the app's
 //! one-line form.
-//!
-//! Its history and its clock rows are not here yet: the core's [`Device`] does not hold the
-//! history, and the clock rows (`clockRows`, `clockRankRows`, `clockHealthRows`,
-//! `clockHistoryRows`) are still the page's.
+//! Its clock is [`super::clocks`]'s.
 
 use serde::Serialize;
 
-use super::alerts::{alert_list, AlertItem};
+use anyway_control_face::wire::SourceEntry;
+
+use super::alerts::{alert_list, time_ms, AlertItem};
+use super::clocks::{page_clock, PageClock};
 use super::location::Location;
 use super::lock::{Target, ValueOf};
 use super::matrix::{channel_kind, normal_url, ChannelKind, Matrix};
@@ -146,6 +146,42 @@ pub struct DevicePage {
     pub send_lines: Vec<PageLine>,
     pub receive_lines: Vec<PageLine>,
     pub alerts: Vec<AlertItem>,
+    /// Its history, newest first.
+    pub history: Vec<HistoryItem>,
+    pub clock: PageClock,
+}
+
+/// One line of the device's history (page.mjs `engineDetail`'s `history`): its number, its
+/// time (ms since 1970, 0 not known), what it is about (a send's or receive's name, "endpoint
+/// n" for one gone, "engine" for the device), its text and who made it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryItem {
+    pub seq: u64,
+    pub time: u64,
+    pub about: String,
+    pub text: String,
+    pub who: String,
+}
+
+/// Who made a change, as the page says it: its name, else its kind in words (the register's
+/// source_kind; page.mjs `sourceText`, `SOURCE_KINDS`).
+pub fn source_text(s: &SourceEntry) -> String {
+    if !s.name.is_empty() {
+        return s.name.clone();
+    }
+    match s.kind {
+        0 => "the device",
+        1 => "local",
+        2 => "anonymous",
+        3 => "a paired controller",
+        4 => "a site member",
+        5 => "an engine",
+        6 => "a token",
+        255 => "other",
+        n => return format!("source {n}"),
+    }
+    .to_string()
 }
 
 /// Seconds as the two largest units ("1 d 2 h", "4 min 10 s"); a dash when not known
@@ -520,7 +556,34 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
         }
         None => NONE.to_string(),
     };
+    // The card, right after the model (the approved mockup's facts).
+    facts.insert(1, fact("Card", card.clone()));
+    let about = |id: u32| {
+        receives
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.name.clone())
+            .or_else(|| sends.iter().find(|s| s.id == id).map(|s| s.name.clone()))
+            .unwrap_or_else(|| format!("endpoint {id}"))
+    };
+    let history = d
+        .history
+        .iter()
+        .map(|h| HistoryItem {
+            seq: h.seq,
+            time: time_ms(&h.time),
+            about: if h.endpoint == 0 {
+                "engine".into()
+            } else {
+                about(h.endpoint)
+            },
+            text: h.line.clone(),
+            who: source_text(&h.source),
+        })
+        .collect();
     Some(DevicePage {
+        clock: page_clock(d, devices, can_administer),
+        history,
         id: d.id.clone(),
         name: d.shown_name(),
         location: d.role.clone().unwrap_or_default(),

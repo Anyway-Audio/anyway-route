@@ -20,8 +20,9 @@ use anyway_control_device::model::{
 };
 use anyway_control_face::numbers::time_source;
 use anyway_control_face::wire::{
-    AlertEntry, ClockEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry,
-    HealthEntry, LinkHealthEntry, SendStateEntry, StateEntry, StreamSeenEntry, WireTime,
+    AlertEntry, ClockEntry, ClockPointEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry,
+    FoundDeviceEntry, HealthEntry, HistoryEntry, LinkHealthEntry, SendStateEntry, SourceEntry,
+    StateEntry, StreamSeenEntry, WireTime,
 };
 use anyway_route_core::view::status::{CounterEntry, CounterRead};
 use anyway_route_core::view::{new_subscription, Access, Device};
@@ -117,7 +118,7 @@ pub(crate) fn seq<T>(v: &Value, read: Read<T>) -> Result<Vec<T>, Error> {
 }
 
 /// `[a, b]`, as serde reads a pair.
-fn pair<A, B>(v: &Value, a: Read<A>, b: Read<B>) -> Result<(A, B), Error> {
+pub(crate) fn pair<A, B>(v: &Value, a: Read<A>, b: Read<B>) -> Result<(A, B), Error> {
     const PAIR: &str = "a tuple of size 2";
     let Value::Array(x) = v else {
         return Err(wrong(v, PAIR));
@@ -150,21 +151,33 @@ pub(crate) trait Members: Default {
 /// there are members); a member left out is its default; any other value is an error.
 pub(crate) fn record<T: Members>(v: &Value) -> Result<T, Error> {
     let mut t = T::default();
+    fill(v, T::NAME, T::MEMBERS, &mut |k, x| t.set(k, x))?;
+    Ok(t)
+}
+
+/// [`record`]'s reading, once for every struct (for the module's size): `set` takes each member.
+#[inline(never)]
+fn fill(
+    v: &Value,
+    name: &str,
+    members: &[&str],
+    set: &mut dyn FnMut(&str, &Value) -> Result<(), Error>,
+) -> Result<(), Error> {
     match v {
         Value::Object(o) => {
             for (k, x) in o {
-                t.set(k, x)?;
+                set(k, x)?;
             }
         }
         Value::Array(a) => {
-            for (k, x) in T::MEMBERS.iter().zip(a) {
-                t.set(k, x)?;
+            for (k, x) in members.iter().zip(a) {
+                set(k, x)?;
             }
-            fewer(a, T::MEMBERS.len())?;
+            fewer(a, members.len())?;
         }
-        _ => return Err(wrong(v, T::NAME)),
+        _ => return Err(wrong(v, name)),
     }
-    Ok(t)
+    Ok(())
 }
 
 /// `Members` for a struct: `key => field: reader`, a lenient reader (`&Value -> T`) or, after
@@ -176,9 +189,12 @@ macro_rules! members {
     (@set $self:ident $v:ident strict $field:ident $read:expr) => {
         $self.$field = ($read)($v)?
     };
-    ($mode:ident $t:ident { $($key:literal => $field:ident: $read:expr),* $(,)? }) => {
+    ($mode:ident $t:ident { $($body:tt)* }) => {
+        $crate::peer::members!($mode $t as stringify!($t), { $($body)* });
+    };
+    ($mode:ident $t:ident as $name:expr, { $($key:literal => $field:ident: $read:expr),* $(,)? }) => {
         impl $crate::peer::Members for $t {
-            const NAME: &'static str = concat!("struct ", stringify!($t));
+            const NAME: &'static str = concat!("struct ", $name);
             const MEMBERS: &'static [&'static str] = &[$($key),*];
             fn set(&mut self, key: &str, v: &serde_json::Value) -> Result<(), serde_json::Error> {
                 match key {
@@ -210,6 +226,11 @@ fn num<T: TryFrom<u64> + Default>(v: &Value) -> T {
     n.and_then(|n| T::try_from(n).ok()).unwrap_or_default()
 }
 
+/// A whole number that may be negative (the page's `Reader.i64`, always a number); else 0.
+fn int(v: &Value) -> i64 {
+    v.as_i64().unwrap_or(0)
+}
+
 fn real(v: &Value) -> f32 {
     v.as_f64().unwrap_or(0.0) as f32
 }
@@ -239,10 +260,16 @@ fn aid(v: &Value) -> [u8; 16] {
 
 /// The entries of a list that can be read.
 fn entries<T>(v: &Value, read: Read<T>) -> Option<Vec<T>> {
-    match v {
-        Value::Array(a) => Some(a.iter().filter_map(|x| read(x).ok()).collect()),
-        _ => None,
+    let Value::Array(a) = v else {
+        return None;
+    };
+    let mut out = Vec::new();
+    for x in a {
+        if let Ok(t) = read(x) {
+            out.push(t);
+        }
     }
+    Some(out)
 }
 
 fn list<T>(v: &Value, read: Read<T>) -> Vec<T> {
@@ -313,68 +340,19 @@ struct EndpointStatus {
     error_code: u16,
 }
 
-#[derive(Default)]
-struct Info {
-    aid: [u8; 16],
-    caps: u32,
-    state: u32,
-    uptime: u64,
+impl EndpointStatus {
+    fn model(self) -> OcaMediaStreamEndpointStatus {
+        OcaMediaStreamEndpointStatus {
+            // A state outside the ones known is Unknown ("its state is not known").
+            state: OcaMediaStreamEndpointState::try_from(self.state)
+                .unwrap_or(OcaMediaStreamEndpointState::Unknown),
+            error_code: self.error_code,
+        }
+    }
 }
 
-#[derive(Default)]
-struct State {
-    id: u32,
-    fine: u8,
-    flags: u16,
-    name: String,
-    identity: String,
-    last_heard: u64,
-    delay: f32,
-}
-
-#[derive(Default)]
-struct SendState {
-    id: u32,
-    fine: u8,
-    flags: u16,
-    name: String,
-    uid: String,
-    destination: String,
-    sent: u64,
-}
-
-#[derive(Default)]
-struct Seen {
-    name: String,
-    origin: String,
-    session_id: u64,
-    host: String,
-    destination: String,
-    channels: u16,
-    encoding: String,
-    sample_rate: u32,
-    packet_time: u32,
-    own: bool,
-}
-
-#[derive(Default)]
-struct Found {
-    name: String,
-    ws_url: String,
-    address: String,
-    aid: [u8; 16],
-    caps: u32,
-}
-
-#[derive(Default)]
-struct Alert {
-    seq: u64,
-    kind: u8,
-    level: u8,
-    id: u32,
-    /// When it was raised, ms since 1970 (page.mjs `readTime`); 0 when not known.
-    since: u64,
-    text: String,
+fn endpoint_status(v: &Value) -> Result<OcaMediaStreamEndpointStatus, Error> {
+    record::<EndpointStatus>(v).map(EndpointStatus::model)
 }
 
 /// The device manager's model and version (the page's `identity`; its name comes as `name`).
@@ -398,21 +376,31 @@ struct Acked {
 }
 
 #[derive(Default)]
-struct Link {
-    id: u32,
-    grade: u8,
-}
-
-#[derive(Default)]
-struct Health {
-    links: Vec<Link>,
-}
-
-#[derive(Default)]
 struct ClockSettings {
     priority1: u8,
     priority2: u8,
     never_lead: bool,
+}
+
+/// The leader a clock follows (`readClock`'s `leader`).
+#[derive(Default)]
+struct ClockLeader {
+    identity: String,
+    priority1: u8,
+    class: u8,
+    accuracy: u8,
+    variance: u16,
+}
+
+/// A clock's own dataset (`readClock`'s `own`).
+#[derive(Default)]
+struct ClockOwn {
+    identity: String,
+    priority1: u8,
+    priority2: u8,
+    class: u8,
+    accuracy: u8,
+    variance: u16,
 }
 
 #[derive(Default)]
@@ -421,42 +409,28 @@ struct Clock {
     role: u8,
     locked: bool,
     settings: ClockSettings,
+    known: u16,
+    leader: ClockLeader,
+    own: ClockOwn,
+    offset: i64,
+    jitter: i64,
+    steadiness: u16,
+    timestamping: u8,
 }
 
-#[derive(Default)]
-struct DeviceState {
-    code: u16,
-    text: String,
-}
-
-#[derive(Default)]
-struct CounterReadIn {
-    at: u64,
-    entries: Vec<CounterIn>,
-}
-
-#[derive(Default)]
-struct CounterIn {
-    id: u32,
-    lost: u64,
-    late: u64,
-    gaps: u64,
-    resyncs: u64,
-}
-
-impl CounterIn {
-    fn model(self) -> CounterEntry {
-        CounterEntry {
-            id: self.id,
-            lost: self.lost,
-            late: self.late,
-            gaps: self.gaps,
-            resyncs: self.resyncs,
-        }
+/// Who made a change (`readSource`); a text is a name.
+fn source(v: &Value) -> SourceEntry {
+    match v {
+        Value::String(s) => SourceEntry {
+            name: s.clone(),
+            ..SourceEntry::default()
+        },
+        _ => any(v, record::<SourceEntry>),
     }
 }
 
-/// The snapshot page.mjs's `peerSnapshot` writes.
+/// The snapshot page.mjs's `peerSnapshot` writes. The entries the core keeps as the wire's
+/// own structs are read straight into them (`members!` below), for the module's size.
 #[derive(Default)]
 struct Snapshot {
     id: String,
@@ -468,23 +442,27 @@ struct Snapshot {
     ports: Option<Vec<Port>>,
     endpoints: Option<Vec<Endpoint>>,
     endpoints_stale: bool,
-    statuses: Vec<(u32, EndpointStatus)>,
-    device_info: Option<Info>,
-    states: Vec<State>,
-    send_states: Vec<SendState>,
-    streams_seen: Vec<Seen>,
-    devices_found: Vec<Found>,
-    alerts: Vec<Alert>,
-    health: Option<Health>,
+    statuses: Vec<(u32, OcaMediaStreamEndpointStatus)>,
+    device_info: Option<DeviceInfoEntry>,
+    states: Vec<StateEntry>,
+    send_states: Vec<SendStateEntry>,
+    streams_seen: Vec<StreamSeenEntry>,
+    devices_found: Vec<FoundDeviceEntry>,
+    alerts: Vec<AlertEntry>,
+    health: Option<HealthEntry>,
     clock: Option<Clock>,
-    device_states: Option<Vec<DeviceState>>,
-    counter_reads: Vec<CounterReadIn>,
+    device_states: Option<Vec<DeviceStateEntry>>,
+    counter_reads: Vec<CounterRead>,
     identity: Identity,
     access: Option<AccessIn>,
     web_url: String,
     metrics_url: String,
     operational: Option<u8>,
     acknowledged_alerts: Option<Vec<Acked>>,
+    has_engine: Option<bool>,
+    history: Vec<HistoryEntry>,
+    clock_history: Vec<ClockPointEntry>,
+    unsupported: Vec<String>,
 }
 
 /// The operational state as a number (OcaDeviceGenericState), or by its name as
@@ -504,8 +482,9 @@ fn operational(v: &Value) -> Option<u8> {
     }
 }
 
-/// A time in ms since 1970 as the engine's own clock says it (0: not set).
-fn wire_time(ms: u64) -> WireTime {
+/// A time in ms since 1970 as the engine's own clock says it (0: not set, as the default).
+fn wire_time(v: &Value) -> WireTime {
+    let ms: u64 = num(v);
     WireTime {
         negative: false,
         seconds: ms / 1000,
@@ -533,23 +512,23 @@ members!(lenient Endpoint {
     "RedundantSetID" => redundant_set_id: num,
 });
 members!(lenient EndpointStatus { "State" => state: num, "ErrorCode" => error_code: num });
-members!(lenient Info {
+members!(lenient DeviceInfoEntry {
     "aid" => aid: aid,
     "caps" => caps: num,
     "state" => state: num,
-    "uptime" => uptime: num,
+    "uptime" => uptime_s: num,
 });
-members!(lenient State {
-    "id" => id: num,
+members!(lenient StateEntry {
+    "id" => endpoint: num,
     "fine" => fine: num,
     "flags" => flags: num,
     "name" => name: text,
     "identity" => identity: text,
-    "lastHeard" => last_heard: num,
-    "delay" => delay: real,
+    "lastHeard" => last_heard_unix_ms: num,
+    "delay" => delay_ms: real,
 });
-members!(lenient SendState {
-    "id" => id: num,
+members!(lenient SendStateEntry {
+    "id" => endpoint: num,
     "fine" => fine: num,
     "flags" => flags: num,
     "name" => name: text,
@@ -557,7 +536,7 @@ members!(lenient SendState {
     "destination" => destination: text,
     "sent" => sent: num,
 });
-members!(lenient Seen {
+members!(lenient StreamSeenEntry {
     "name" => name: text,
     "origin" => origin: text,
     "sessionId" => session_id: num,
@@ -566,29 +545,38 @@ members!(lenient Seen {
     "channels" => channels: num,
     "encoding" => encoding: text,
     "sampleRate" => sample_rate: num,
-    "packetTime" => packet_time: num,
+    "packetTime" => packet_time_us: num,
     "own" => own: flag,
 });
-members!(lenient Found {
+members!(lenient FoundDeviceEntry {
     "name" => name: text,
     "wsUrl" => ws_url: text,
     "address" => address: text,
     "aid" => aid: aid,
     "caps" => caps: num,
 });
-members!(lenient Alert {
+members!(lenient AlertEntry {
     "seq" => seq: num,
     "kind" => kind: num,
     "level" => level: num,
-    "id" => id: num,
-    "since" => since: num,
+    "id" => endpoint: num,
+    "since" => since: wire_time,
     "text" => text: text,
 });
 members!(lenient Identity { "model" => model: text, "version" => version: text });
 members!(lenient AccessIn { "role" => role: num, "locked" => locked: flag });
 members!(lenient Acked { "seq" => seq: num, "text" => text: text });
-members!(lenient Link { "id" => id: num, "grade" => grade: num });
-members!(lenient Health { "links" => links: |v| list(v, record::<Link>) });
+members!(lenient LinkHealthEntry { "id" => endpoint: num, "grade" => grade: num });
+members!(lenient HealthEntry {
+    "links" => links: |v| list(v, record::<LinkHealthEntry>),
+    "known" => known: num,
+    "pathDelayNs" => path_delay_ns: int,
+    "offsetMinNs" => offset_min_ns: int,
+    "offsetMaxNs" => offset_max_ns: int,
+    "jitterMinNs" => jitter_min_ns: int,
+    "jitterMaxNs" => jitter_max_ns: int,
+    "leaderChanges" => leader_changes: num,
+});
 members!(lenient ClockSettings {
     "priority1" => priority1: num,
     "priority2" => priority2: num,
@@ -599,13 +587,59 @@ members!(lenient Clock {
     "role" => role: num,
     "locked" => locked: flag,
     "settings" => settings: |v| any(v, record::<ClockSettings>),
+    "known" => known: num,
+    "leader" => leader: |v| any(v, record::<ClockLeader>),
+    "own" => own: |v| any(v, record::<ClockOwn>),
+    "offsetNs" => offset: int,
+    "jitterNs" => jitter: int,
+    "steadiness" => steadiness: num,
+    "timestamping" => timestamping: num,
 });
-members!(lenient DeviceState { "code" => code: num, "text" => text: text });
-members!(lenient CounterReadIn {
-    "at" => at: num,
-    "entries" => entries: |v| list(v, record::<CounterIn>),
+members!(lenient ClockLeader {
+    "identity" => identity: text,
+    "priority1" => priority1: num,
+    "clockClass" => class: num,
+    "accuracy" => accuracy: num,
+    "variance" => variance: num,
 });
-members!(lenient CounterIn {
+members!(lenient ClockOwn {
+    "identity" => identity: text,
+    "priority1" => priority1: num,
+    "priority2" => priority2: num,
+    "clockClass" => class: num,
+    "accuracy" => accuracy: num,
+    "variance" => variance: num,
+});
+members!(lenient SourceEntry {
+    "kind" => kind: num,
+    "principal" => principal: text,
+    "name" => name: text,
+    "via" => via: num,
+    "peer" => peer: text,
+});
+members!(lenient HistoryEntry {
+    "seq" => seq: num,
+    "time" => time: wire_time,
+    "id" => endpoint: num,
+    "line" => line: text,
+    "source" => source: source,
+});
+members!(lenient ClockPointEntry {
+    "time" => time: wire_time,
+    "role" => role: num,
+    "locked" => locked: flag,
+    "known" => known: num,
+    "offsetNs" => offset_ns: int,
+    "pathDelayNs" => path_delay_ns: int,
+    "jitterNs" => jitter_ns: int,
+    "leader" => leader: text,
+});
+members!(lenient DeviceStateEntry { "code" => code: num, "text" => text: text });
+members!(lenient CounterRead as "CounterReadIn", {
+    "at" => at_ms: num,
+    "entries" => entries: |v| list(v, record::<CounterEntry>),
+});
+members!(lenient CounterEntry as "CounterIn", {
     "id" => id: num,
     "lost" => lost: num,
     "late" => late: num,
@@ -622,23 +656,27 @@ members!(lenient Snapshot {
     "ports" => ports: |v| entries(v, record::<Port>),
     "endpoints" => endpoints: |v| entries(v, record::<Endpoint>),
     "endpointsStale" => endpoints_stale: flag,
-    "statuses" => statuses: |v| list(v, |x| pair(x, u32_, record::<EndpointStatus>)),
-    "deviceInfo" => device_info: |v| opt(v, record::<Info>),
-    "states" => states: |v| list(v, record::<State>),
-    "sendStates" => send_states: |v| list(v, record::<SendState>),
-    "streamsSeen" => streams_seen: |v| list(v, record::<Seen>),
-    "devicesFound" => devices_found: |v| list(v, record::<Found>),
-    "alerts" => alerts: |v| list(v, record::<Alert>),
-    "health" => health: |v| opt(v, record::<Health>),
+    "statuses" => statuses: |v| list(v, |x| pair(x, u32_, endpoint_status)),
+    "deviceInfo" => device_info: |v| opt(v, record::<DeviceInfoEntry>),
+    "states" => states: |v| list(v, record::<StateEntry>),
+    "sendStates" => send_states: |v| list(v, record::<SendStateEntry>),
+    "streamsSeen" => streams_seen: |v| list(v, record::<StreamSeenEntry>),
+    "devicesFound" => devices_found: |v| list(v, record::<FoundDeviceEntry>),
+    "alerts" => alerts: |v| list(v, record::<AlertEntry>),
+    "health" => health: |v| opt(v, record::<HealthEntry>),
     "clock" => clock: |v| opt(v, record::<Clock>),
-    "deviceStates" => device_states: |v| entries(v, record::<DeviceState>),
-    "counterReads" => counter_reads: |v| list(v, record::<CounterReadIn>),
+    "deviceStates" => device_states: |v| entries(v, record::<DeviceStateEntry>),
+    "counterReads" => counter_reads: |v| list(v, record::<CounterRead>),
     "identity" => identity: |v| any(v, record::<Identity>),
     "access" => access: |v| opt(v, record::<AccessIn>),
     "webUrl" => web_url: text,
     "metricsUrl" => metrics_url: text,
     "operational" => operational: operational,
     "acknowledgedAlerts" => acknowledged_alerts: |v| entries(v, record::<Acked>),
+    "hasEngine" => has_engine: |v| opt(v, boolean),
+    "history" => history: |v| list(v, record::<HistoryEntry>),
+    "clockHistory" => clock_history: |v| list(v, record::<ClockPointEntry>),
+    "unsupported" => unsupported: |v| list(v, string),
 });
 
 impl Snapshot {
@@ -650,13 +688,7 @@ impl Snapshot {
             name: self.name,
             found_name: self.found_name,
             role: self.role,
-            info: self.device_info.map(|i| DeviceInfoEntry {
-                aid: i.aid,
-                caps: i.caps,
-                state: i.state,
-                uptime_s: i.uptime,
-                ..DeviceInfoEntry::default()
-            }),
+            info: self.device_info,
             ports: self.ports.map(|v| {
                 v.into_iter()
                     .filter_map(|p| {
@@ -672,127 +704,42 @@ impl Snapshot {
                 .endpoints
                 .map(|v| v.into_iter().filter_map(Endpoint::model).collect()),
             endpoints_stale: self.endpoints_stale,
-            statuses: self
-                .statuses
-                .into_iter()
-                .map(|(id, s)| {
-                    (
-                        id,
-                        OcaMediaStreamEndpointStatus {
-                            // A state outside the ones known is Unknown ("its state is not known").
-                            state: OcaMediaStreamEndpointState::try_from(s.state)
-                                .unwrap_or(OcaMediaStreamEndpointState::Unknown),
-                            error_code: s.error_code,
-                        },
-                    )
-                })
-                .collect(),
-            states: self
-                .states
-                .into_iter()
-                .map(|s| StateEntry {
-                    endpoint: s.id,
-                    fine: s.fine,
-                    flags: s.flags,
-                    name: s.name,
-                    identity: s.identity,
-                    last_heard_unix_ms: s.last_heard,
-                    delay_ms: s.delay,
-                })
-                .collect(),
-            send_states: self
-                .send_states
-                .into_iter()
-                .map(|s| SendStateEntry {
-                    endpoint: s.id,
-                    fine: s.fine,
-                    flags: s.flags,
-                    name: s.name,
-                    uid: s.uid,
-                    destination: s.destination,
-                    sent: s.sent,
-                })
-                .collect(),
-            streams_seen: self
-                .streams_seen
-                .into_iter()
-                .map(|s| StreamSeenEntry {
-                    name: s.name,
-                    origin: s.origin,
-                    session_id: s.session_id,
-                    host: s.host,
-                    destination: s.destination,
-                    channels: s.channels,
-                    encoding: s.encoding,
-                    sample_rate: s.sample_rate,
-                    packet_time_us: s.packet_time,
-                    own: s.own,
-                })
-                .collect(),
-            devices_found: self
-                .devices_found
-                .into_iter()
-                .map(|f| FoundDeviceEntry {
-                    name: f.name,
-                    ws_url: f.ws_url,
-                    address: f.address,
-                    aid: f.aid,
-                    caps: f.caps,
-                })
-                .collect(),
-            alerts: self
-                .alerts
-                .into_iter()
-                .map(|a| AlertEntry {
-                    seq: a.seq,
-                    kind: a.kind,
-                    level: a.level,
-                    endpoint: a.id,
-                    since: wire_time(a.since),
-                    text: a.text,
-                })
-                .collect(),
-            health: self.health.map(|h| HealthEntry {
-                links: h
-                    .links
-                    .into_iter()
-                    .map(|l| LinkHealthEntry {
-                        endpoint: l.id,
-                        grade: l.grade,
-                        ..LinkHealthEntry::default()
-                    })
-                    .collect(),
-                ..HealthEntry::default()
-            }),
+            statuses: self.statuses,
+            states: self.states,
+            send_states: self.send_states,
+            streams_seen: self.streams_seen,
+            devices_found: self.devices_found,
+            alerts: self.alerts,
+            health: self.health,
             clock: self.clock.map(|c| DeviceClockEntry {
                 clock: ClockEntry {
                     domain: c.domain,
                     role: c.role,
                     locked: c.locked,
-                    ..ClockEntry::default()
+                    known: c.known,
+                    leader_identity: c.leader.identity,
+                    leader_priority1: c.leader.priority1,
+                    leader_class: c.leader.class,
+                    leader_accuracy: c.leader.accuracy,
+                    leader_variance: c.leader.variance,
+                    own_identity: c.own.identity,
+                    own_priority1: c.own.priority1,
+                    own_priority2: c.own.priority2,
+                    own_class: c.own.class,
+                    own_accuracy: c.own.accuracy,
+                    own_variance: c.own.variance,
+                    offset_ns: c.offset,
+                    jitter_ns: c.jitter,
+                    steadiness: c.steadiness,
+                    timestamping: c.timestamping,
                 },
                 priority1: c.settings.priority1,
                 priority2: c.settings.priority2,
                 never_lead: c.settings.never_lead,
             }),
             device_states_read: self.device_states.is_some(),
-            device_states: self
-                .device_states
-                .unwrap_or_default()
-                .into_iter()
-                .map(|s| DeviceStateEntry {
-                    code: s.code,
-                    text: s.text,
-                })
-                .collect(),
-            counter_reads: self
-                .counter_reads
-                .into_iter()
-                .map(|r| CounterRead {
-                    at_ms: r.at,
-                    entries: r.entries.into_iter().map(CounterIn::model).collect(),
-                })
-                .collect(),
+            device_states: self.device_states.unwrap_or_default(),
+            counter_reads: self.counter_reads,
             model: self.identity.model,
             version: self.identity.version,
             access: self.access.map(|a| Access {
@@ -805,6 +752,10 @@ impl Snapshot {
             acknowledged: self
                 .acknowledged_alerts
                 .map(|v| v.into_iter().map(|a| (a.seq, a.text)).collect()),
+            has_engine: self.has_engine,
+            history: self.history,
+            clock_history: self.clock_history,
+            unsupported: self.unsupported,
         }
     }
 }
@@ -849,24 +800,15 @@ pub fn map(json: &str) -> Result<Vec<(u16, OcaPortID)>, String> {
 
 /// Counter entries (`[{id, lost, late, gaps, resyncs}]`).
 pub fn counters(json: &str) -> Result<Vec<CounterEntry>, String> {
-    let v = read_with(json, |v| seq(v, record::<CounterIn>))?;
-    Ok(v.into_iter().map(CounterIn::model).collect())
-}
-
-fn counter_read(r: CounterReadIn) -> CounterRead {
-    CounterRead {
-        at_ms: r.at,
-        entries: r.entries.into_iter().map(CounterIn::model).collect(),
-    }
+    read_with(json, |v| seq(v, record::<CounterEntry>))
 }
 
 /// Counter reads (`[{at, entries}]`).
 pub fn reads(json: &str) -> Result<Vec<CounterRead>, String> {
-    let v = read_with(json, |v| seq(v, record::<CounterReadIn>))?;
-    Ok(v.into_iter().map(counter_read).collect())
+    read_with(json, |v| seq(v, record::<CounterRead>))
 }
 
 /// One counter read (`{at, entries}`).
 pub fn read(json: &str) -> Result<CounterRead, String> {
-    read_with(json, record::<CounterReadIn>).map(counter_read)
+    read_with(json, record::<CounterRead>)
 }

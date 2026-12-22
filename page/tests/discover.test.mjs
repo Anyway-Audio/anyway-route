@@ -13,14 +13,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  CLOCK_IDLE,
   NONE,
   NO_AID,
   ROUTE_MODEL,
   addressHost,
   buildView,
-  clockRows,
-  clockSummary,
   foundDevices,
   hostDetail,
 } from "../page.mjs";
@@ -221,20 +218,19 @@ test("a device's address gives its host: IPv4 and port, IPv6 in brackets, a URL"
 });
 
 test("a clock that runs no PTP says it idles, not a dash and not unknown", () => {
-  const { pi1 } = bench();
-  const ranking = { byEngine: new Map(), totals: new Map(), total: 0, warnings: new Map() };
-  assert.deepEqual(clockSummary(pi1, ranking), { state: "Idle", offset: NONE, rank: NONE, warning: "" });
-  const rows = clockRows(IDLE);
-  const by = Object.fromEntries(rows.map((r) => [r.label, r.value]));
-  assert.equal(by.Clock, `idle: ${CLOCK_IDLE}, domain 0`);
-  assert.ok(!rows.some((r) => /unknown/.test(r.value)), "no unknown");
-  // Not read, or not reached: still a dash, never "Idle".
-  assert.equal(clockSummary({ ...pi1, clock: null }, ranking).state, NONE);
-  assert.equal(clockSummary({ ...pi1, reachable: false }, ranking).state, NONE);
-  // The view's clock rows say it too, for both engines.
-  const v = buildView([pi1, bench().pi2]);
+  // The rule is the core's (view::clocks, twinned there); the view draws what it says.
+  const { pi1, pi2 } = bench();
+  const v = buildView([pi1, pi2]);
   assert.deepEqual(
     v.clocks.map((c) => c.summary.state),
     ["Idle", "Idle"],
   );
+  const by = Object.fromEntries(v.clocks[0].rows.map((r) => [r.label, r.value]));
+  assert.equal(by.Clock, "idle: no PTP clock runs until a stream is received or sent, or the clock is pinned, domain 0");
+  assert.equal(v.clocks[0].summary.title, "Idle: no PTP clock runs until a stream is received or sent, or the clock is pinned");
+  // The clock's own six rows (the rank and health rows follow them).
+  assert.ok(!v.clocks[0].rows.slice(0, 6).some((r) => /unknown/.test(r.value)), "no unknown");
+  // Not read, or not reached: still a dash, never "Idle".
+  assert.equal(buildView([{ ...pi1, clock: null }]).clocks[0].summary.state, NONE);
+  assert.equal(buildView([{ ...pi1, reachable: false }]).clocks[0].summary.state, NONE);
 });

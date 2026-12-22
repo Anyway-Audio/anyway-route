@@ -10,13 +10,14 @@
 //! Keys are the page's (`row_key`, `col_key`, [`group_key`]), so that the folds a page has
 //! stored stay valid. Names are shown with [`display_name`] and ordered with [`name_order`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use anyway_control_face::numbers::caps;
 use serde::{Deserialize, Serialize};
 
 use super::listen::{Ear, ListenColumn};
 use super::location::{location_order, Location, NO_LOCATION};
+use super::sorted::{SortedMap, SortedSet};
 use super::status::{send_text, sub_status, Status, StatusKind};
 use super::trace::send_input;
 use super::Inserted;
@@ -374,15 +375,15 @@ pub fn normal_url(url: &str) -> String {
 /// that is not a device it has opened, and each device opened that is no engine. A device found
 /// as a Dante device is listed by its address whatever else is there.
 pub fn found_devices(devices: &[Device], engines: &[&Device]) -> Vec<Found> {
-    let mut aids = BTreeSet::new();
-    let keys: BTreeSet<String> = devices.iter().map(|d| normal_url(&d.id)).inserted();
-    let mut hosts: BTreeMap<&str, bool> = BTreeMap::new();
+    let mut aids = SortedSet::new();
+    let keys: SortedSet<String> = devices.iter().map(|d| normal_url(&d.id)).inserted();
+    let mut hosts: SortedMap<&str, bool> = SortedMap::new();
     for p in engines {
         let aid = p.info.as_ref().map(|i| i.aid).filter(|a| *a != [0; 16]);
         if let Some(a) = aid {
             aids.insert(a);
         }
-        let h = hosts.entry(address_host(&p.id)).or_insert(true);
+        let h = hosts.or_insert(address_host(&p.id), true);
         *h = *h && aid.is_some();
     }
     let mut out = Vec::new();
@@ -462,7 +463,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     let n = list.len();
     // A stream the phone hears, or an ear plays, has its rows, under "Not seen" when no
     // engine knows it.
-    let mut heard_keys: BTreeSet<&str> = BTreeSet::new();
+    let mut heard_keys: SortedSet<&str> = SortedSet::new();
     if let Some(listen) = &o.listen {
         // Anyone on the network may announce any channel count: a stream of more than can be
         // received is left out.
@@ -484,10 +485,10 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
 
     // The Send side, by device.
     let mut built: Vec<Building> = Vec::new();
-    let mut at_key: BTreeMap<String, usize> = BTreeMap::new();
+    let mut at_key: SortedMap<String, usize> = SortedMap::new();
     fn device_at(
         built: &mut Vec<Building>,
-        at_key: &mut BTreeMap<String, usize>,
+        at_key: &mut SortedMap<String, usize>,
         make: impl FnOnce() -> Building,
     ) -> usize {
         let b = make();
@@ -519,7 +520,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     }
     // The other devices found, by address: a Dante device's name wins at its address.
     let mut host_names: Vec<(String, String)> = Vec::new();
-    let mut dante_hosts: BTreeSet<String> = BTreeSet::new();
+    let mut dante_hosts: SortedSet<String> = SortedSet::new();
     for f in found_devices(devices, &list) {
         let named = host_names.iter().position(|(h, _)| *h == f.host);
         if f.dante && !is_blank(&f.name) && !dante_hosts.contains(&f.host) {
@@ -540,7 +541,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             dante_hosts.insert(f.host);
         }
     }
-    let engine_hosts: BTreeSet<&str> = list.iter().map(|p| address_host(&p.id)).inserted();
+    let engine_hosts: SortedSet<&str> = list.iter().map(|p| address_host(&p.id)).inserted();
     let host_device = |host: &str| {
         let found = host_names
             .iter()
@@ -581,13 +582,13 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     for (host, _) in &host_names {
         device_at(&mut built, &mut at_key, || host_device(host));
     }
-    let mut named: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut named: SortedMap<&str, usize> = SortedMap::new();
     for s in r
         .streams
         .iter()
         .filter(|s| !s.missing || heard_keys.contains(s.key.as_str()))
     {
-        *named.entry(s.name.as_str()).or_default() += 1;
+        *named.or_default(s.name.as_str()) += 1;
     }
     for s in &r.streams {
         let at = if s.missing {
@@ -713,7 +714,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     // The Receive side and the routes.
     let mut receives: Vec<(Location, ReceiveDevice)> = Vec::new();
     let mut routes: BTreeMap<String, BTreeMap<String, Status>> = BTreeMap::new();
-    let stream_of: BTreeMap<&str, &super::KnownStream> =
+    let stream_of: SortedMap<&str, &super::KnownStream> =
         r.streams.iter().map(|s| (s.key.as_str(), s)).inserted();
     for (i, p) in list.iter().enumerate() {
         let (outputs, inputs) = ports_of(p);
@@ -865,8 +866,8 @@ fn hear(streams: &mut Vec<KnownStream>, s: &StreamRow) {
 /// Where the phone hears streams of that name, it is drawn on one of them instead, picked as
 /// [`routing`] picks, and the listing by name goes. (`Routing::routes`, not drawn from here,
 /// is left as it is.)
-fn fold_named(r: &mut Routing, list: &[&Device], heard: &BTreeSet<&str>) {
-    let mut folded: BTreeSet<String> = BTreeSet::new();
+fn fold_named(r: &mut Routing, list: &[&Device], heard: &SortedSet<&str>) {
+    let mut folded: SortedSet<String> = SortedSet::new();
     for (i, p) in list.iter().enumerate() {
         for sub in subscriptions_of(p) {
             let alone = stream_key(&sub.name, "");
