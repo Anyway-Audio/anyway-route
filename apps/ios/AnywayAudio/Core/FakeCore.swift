@@ -108,7 +108,23 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         try act(mode, target, wanted: on)
     }
 
+    /// How many acts still to refuse, as an engine would (-fake-refuse-acts, UI tests).
+    var refuseActs: Int {
+        get { lock.withLock { refusalsLeft } }
+        set { lock.withLock { refusalsLeft = newValue } }
+    }
+    private var refusalsLeft = 0
+
     private func act(_ mode: Mode, _ target: Target, wanted: Bool?) throws(CoreError) -> Acted {
+        let refuse: Bool = lock.withLock {
+            guard refusalsLeft > 0 else { return false }
+            refusalsLeft -= 1
+            return true
+        }
+        if refuse {
+            lock.withLock { calls.append("act refused") }
+            throw .refused("the fake engine refused it")
+        }
         defer {
             let to = wanted.map { $0 ? " to on" : " to off" } ?? ""
             let text = "act \(mode.rawValue) \(RustScreenData.json(target))\(to)"

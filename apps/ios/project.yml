@@ -75,7 +75,37 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: audio.anyway.app.tests
         GENERATE_INFOPLIST_FILE: YES
+  # Real touches through UIKit (scripts/uitest.sh only).
+  AnywayAudioUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [AnywayAudioUITests]
+    dependencies:
+      - target: AnywayAudio
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: audio.anyway.app.uitests
+        GENERATE_INFOPLIST_FILE: YES
+  # The assistive paths from inside the app (scripts/uitest.sh only).
+  AnywayAudioA11yTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [AnywayAudioA11yTests]
+    dependencies:
+      - target: AnywayAudio
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: audio.anyway.app.a11ytests
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
+  AnywayAudioUI:
+    build:
+      targets:
+        AnywayAudio: all
+        AnywayAudioUITests: [test]
+        AnywayAudioA11yTests: [test]
+    test:
+      targets: [AnywayAudioUITests, AnywayAudioA11yTests]
   AnywayAudio:
     build:
       targets:

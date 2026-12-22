@@ -16,6 +16,8 @@ struct AnywayAudioApp: App {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let stateDir = (try? StateDirectory.make(in: support)) ?? support.appendingPathComponent("core")
         let core: RouteCore = UserDefaults.standard.bool(forKey: "fake-core") ? FakeCore() : RustCore(stateDir: stateDir.path)
+        // UI tests: the fake engine refuses its first acts.
+        (core as? FakeCore)?.refuseActs = UserDefaults.standard.integer(forKey: "fake-refuse-acts")
         let changes = CoreChanges()
         core.setObserver(changes)
         _devices = State(initialValue: DevicesModel(core: core, changes: changes))
