@@ -99,7 +99,8 @@ final class ScreenModel {
     }
 
     /// The core's tree. The folds are the grid's set (the core takes those that start "t:");
-    /// "from here" takes none, as a folded location would hide what feeds the device. A device
+    /// "from here" takes none: the core's two lists come from what is not folded, and it draws
+    /// no fold to open again. A device
     /// that is not there is not asked for.
     private func drawTree() {
         var options = treeOptions
@@ -175,7 +176,8 @@ final class ScreenModel {
         callout = nil
     }
 
-    /// A trace put up directly (screenshots and hand checks); no cell is its own.
+    /// A trace put up directly (a tree row's `from`, screenshots and hand checks); no cell is
+    /// its own.
     func showTrace(_ from: TraceFrom) {
         traced = from
         tracedCell = nil
@@ -188,27 +190,14 @@ final class ScreenModel {
         if let target = said.opens { act(target) }
     }
 
-    /// A send in the tree: the trace of its first channel.
-    func openRoot(_ root: Root) {
-        openSend(row: root.step.row)
-    }
-
-    /// A receive in the tree: the trace of its first output.
-    func openBranch(_ branch: Branch) {
-        openReceive(branch.device, branch.leaves.first?.step.index ?? branch.step.index)
-    }
-
-    /// The trace of the send channel on matrix row `row`.
+    /// The trace of the send channel on matrix row `row`: for a "Sends" line "from here", the
+    /// one line of the tree the core gives no trace target.
     func openSend(row: String) {
         let channel = whole.matrix()?.sends.lazy.flatMap(\.devices).flatMap(\.groups).flatMap(\.channels)
             .first { $0.key == row }
         if let channel {
             act(.value(of: .send(name: channel.name, destination: channel.destination, channel: channel.n)))
         }
-    }
-
-    func openReceive(_ device: String, _ output: UInt16) {
-        act(.value(of: .receive(device: device, output: output)))
     }
 
     func openAlert(_ alert: AlertItem) {

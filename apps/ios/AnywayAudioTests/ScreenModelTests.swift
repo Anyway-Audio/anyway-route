@@ -355,17 +355,25 @@ struct ScreenModelTests {
     @Test func aBranchOpensItsTrace() async throws {
         let f = Fixture()
         let branch = try #require(roots(f.model).flatMap(\.branches).first { $0.device == "amp" })
-        f.model.openBranch(branch)
-        await f.idle()
-        #expect(f.model.traced == .receive(device: "amp", output: 1))
+        f.model.showTrace(branch.from)
+        #expect(f.model.traced == .receive(device: "amp", output: 1) && f.model.trace != nil)
     }
 
     @Test func aRootOpensTheTraceOfItsFirstChannel() async throws {
         let f = Fixture()
         let root = try #require(roots(f.model).first { $0.name == "Stage 1-8" })
-        f.model.openRoot(root)
-        await f.idle()
+        f.model.showTrace(root.from)
         #expect(f.model.traced == .send(name: "Stage 1-8", destination: "239.0.0.1:5004", channel: 1))
+    }
+
+    /// The core's "Sends" line names no trace: its matrix row does.
+    @Test func aSendsLineFromHereOpensItsSendsTrace() async throws {
+        let f = Fixture()
+        f.model.treeOptions.fromHere = "c"
+        let line = try #require(f.model.tree?.here?.sends.first)
+        f.model.openSend(row: line.step.row)
+        await f.idle()
+        #expect(f.model.traced == .send(name: "Console mix", destination: "239.0.0.2:5004", channel: 1))
     }
 
     @Test func aTreeFoldIsTheCoresAndIsRemembered() throws {
@@ -384,11 +392,25 @@ struct ScreenModelTests {
         for location in f.model.tree?.locations ?? [] { f.model.toggleFold("t:\(location.key)") }
         f.model.treeOptions.fromHere = "c"
         #expect(f.model.tree?.here?.deviceName == "Console")
-        #expect(roots(f.model).contains { $0.side == .above })
-        #expect(roots(f.model).contains { $0.side == .below })
+        // What feeds it and what it feeds are the core's two lists.
+        #expect(f.model.tree?.here?.above.map(\.root.device) == ["s"])
+        #expect(f.model.tree?.here?.below.contains { $0.branch.device == "amp" } == true)
         // A device that is not there: the whole tree, not an empty one.
         f.model.treeOptions.fromHere = "gone"
         #expect(f.model.tree?.here == nil && f.model.tree?.locations.isEmpty == false)
+    }
+
+    private func step(
+        _ kind: StepKind, _ words: String, _ mark: Mark, lost: UInt64? = nil, late: UInt64? = nil, clock: String = ""
+    ) -> Step {
+        Step(kind: kind, device: "amp", deviceName: "Amp rack", label: "", index: 1, row: "", channelKind: nil,
+             words: words, reason: "", heardMs: nil, mark: mark, lost: lost, late: late, clock: clock)
+    }
+
+    private func root(_ words: String, _ mark: Mark, problem: Bool) -> Root {
+        Root(key: "k", device: "c", deviceName: "Console", channels: "1-4", name: "Console mix", count: 4,
+             place: "", folded: false, step: step(.send, words, mark), square: nil, side: .all,
+             problem: problem, branches: [], from: .unknown)
     }
 
     @Test func theTreesRowsReadAsTheMockups() throws {
@@ -400,16 +422,43 @@ struct ScreenModelTests {
         #expect(TreeText.state(stage.step).text == "sending")
         let console = try #require(stage.branches.first { $0.device == "c" })
         #expect(TreeText.name(console).text == "FOH Booth / Rack B / Console · ch 1-6")
-        #expect(TreeText.state(console.step).text.hasPrefix("Playing · "))
-        #expect(TreeText.state(console.step).text.hasSuffix("clock \(console.step.clock)"))
         #expect(!console.step.clock.isEmpty)
-        #expect(TreeText.leaves(console.leaves).text == "In 1 · In 2 · In 3 · In 4 · In 5 · In 6")
-        #expect(TreeText.kind(console.leaves) == "Jack")
+        #expect(TreeText.state(console.step).text == "Playing · — lost · — late · clock \(console.step.clock)")
+        #expect(console.runs.map(\.kind) == ["Jack"])
+        #expect(TreeText.run(console.runs[0]).text == "In 1 · In 2 · In 3 · In 4 · In 5 · In 6")
         let amp = try #require(all.flatMap(\.branches).first { $0.device == "amp" && $0.problem })
         #expect(TreeText.state(amp.step).problem)
-        #expect(TreeText.leaves(amp.leaves).text == "Main L · Main R · after a problem")
+        #expect(TreeText.run(amp.runs[0]).text == "Main L · Main R · after a problem")
         // After the problem: said, not red again.
-        #expect(!TreeText.leaves(amp.leaves).problem)
+        #expect(!TreeText.run(amp.runs[0]).problem)
+    }
+
+    @Test func aReceivesCountsAreShownKnownOrNot() {
+        #expect(TreeText.state(step(.receive, "Playing", .ok)).text == "Playing · — lost · — late")
+        #expect(TreeText.state(step(.receive, "Playing", .ok, lost: 0, late: 3)).text == "Playing · 0 lost · 3 late")
+        #expect(TreeText.state(step(.send, "sending", .ok)).text == "sending")
+    }
+
+    @Test func aStepAfterAProblemSaysSoAndIsNotRed() {
+        let line = TreeText.state(step(.receive, "Playing", .afterProblem))
+        #expect(line.text == "after a problem · — lost · — late")
+        #expect(!line.problem)
+    }
+
+    @Test func aFailedOutputsRunIsRedWithTheCoresWords() {
+        let line = TreeText.run(LeafRun(kind: "Jack", labels: ["Out 1", "Out 3"],
+                                        words: "the card no longer has this output", mark: .problem))
+        #expect(line.text == "Out 1 · Out 3 · the card no longer has this output")
+        #expect(line.problem)
+    }
+
+    @Test func aSendThatListsNoReceivesShowsAndSpeaksItsProblem() {
+        let failed = root("not seen on the network", .problem, problem: true)
+        #expect(TreeText.hidesProblem(failed))
+        #expect(TreeText.spoken(failed) == ["Console · Console mix · 4 ch", "not seen on the network"])
+        let quiet = root("sending", .ok, problem: false)
+        #expect(!TreeText.hidesProblem(quiet))
+        #expect(TreeText.spoken(quiet) == ["Console · Console mix · 4 ch"])
     }
 
     @Test func unlockedTapTogglesListen() async {
