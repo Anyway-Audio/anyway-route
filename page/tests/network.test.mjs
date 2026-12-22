@@ -988,3 +988,30 @@ test("a reconnect asks for the role again: it is not read until the new answer",
     peer.close();
   });
 });
+
+test("a location is set with SetDeviceRole and read back", async () => {
+  const { net, peer, fake } = liveNetwork();
+  const p = net.setLocation(peer.key, "FOH Booth / Rack B");
+  const call = fake.calls.at(-1);
+  assert.deepEqual({ ono: call.ono, method: call.method, args: call.args }, { ono: 1, method: "SetDeviceRole", args: ["FOH Booth / Rack B"] });
+  fake.push({ type: "answer", request: call.id, ok: true });
+  peer.drive();
+  await p;
+  assert.equal(peer.role, "FOH Booth / Rack B");
+  assert.equal(peerSnapshot(peer.snapshot()).role, "FOH Booth / Rack B");
+  // A blank text clears it.
+  const q = net.setLocation(peer.key, "");
+  const clear = fake.calls.at(-1);
+  assert.deepEqual(clear.args, [""]);
+  fake.push({ type: "answer", request: clear.id, ok: true });
+  peer.drive();
+  await q;
+  assert.equal(peer.role, "");
+});
+
+test("a location over 255 bytes is refused before the engine is asked", async () => {
+  const { net, peer, fake } = liveNetwork();
+  const before = fake.calls.length;
+  await assert.rejects(net.setLocation(peer.key, "é".repeat(128)), /255/);
+  assert.equal(fake.calls.length, before, "nothing is asked of the engine");
+});

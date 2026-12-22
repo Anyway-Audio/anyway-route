@@ -10,13 +10,15 @@
 //! Keys are the page's (`row_key`, `col_key`, [`group_key`]), so that the folds a page has
 //! stored stay valid. Names are shown with [`display_name`] and ordered with [`name_order`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use anyway_control_face::numbers::caps;
 use serde::{Deserialize, Serialize};
 
-use super::location::{location_order, Location};
+use super::location::{location_order, Location, NO_LOCATION};
+use super::sorted::{SortedMap, SortedSet};
 use super::status::{send_text, sub_status, Status};
+use super::Inserted;
 use super::{
     address_host, display_name, engines, is_blank, name_order, orphan_ids, ports_of, routing,
     sends_of, subscriptions_of, Device, Port,
@@ -106,6 +108,8 @@ pub struct RowChannel {
     pub key: String,
     pub n: u16,
     pub label: String,
+    /// The name of the input the channel carries, when an engine sends it ("Kick"), else "".
+    pub input: String,
     /// The stream's name and destination, as the network gives them.
     pub name: String,
     pub destination: String,
@@ -146,6 +150,10 @@ pub struct SendDevice {
     /// What it says in place of rows when it sends nothing ("" when it sends).
     pub note: String,
     pub note_title: String,
+    /// The levels of its location after the first, joined by " / " ("" when none).
+    pub place: String,
+    /// Its location as shown: "FOH Booth / Rack B", or "No location".
+    pub located: String,
     pub groups: Vec<SendGroup>,
 }
 
@@ -205,6 +213,10 @@ pub struct ColBlock {
 pub struct ReceiveDevice {
     pub key: String,
     pub name: String,
+    /// The levels of its location after the first, joined by " / " ("" when none).
+    pub place: String,
+    /// Its location as shown: "FOH Booth / Rack B", or "No location".
+    pub located: String,
     pub reachable: bool,
     /// Reachable, and its endpoints read and not being read again.
     pub ready: bool,
@@ -304,15 +316,15 @@ pub fn normal_url(url: &str) -> String {
 /// that is not a device it has opened, and each device opened that is no engine. A device found
 /// as a Dante device is listed by its address whatever else is there.
 pub fn found_devices(devices: &[Device], engines: &[&Device]) -> Vec<Found> {
-    let mut aids = BTreeSet::new();
-    let keys: BTreeSet<String> = devices.iter().map(|d| normal_url(&d.id)).collect();
-    let mut hosts: BTreeMap<&str, bool> = BTreeMap::new();
+    let mut aids = SortedSet::new();
+    let keys: SortedSet<String> = devices.iter().map(|d| normal_url(&d.id)).inserted();
+    let mut hosts: SortedMap<&str, bool> = SortedMap::new();
     for p in engines {
         let aid = p.info.as_ref().map(|i| i.aid).filter(|a| *a != [0; 16]);
         if let Some(a) = aid {
             aids.insert(a);
         }
-        let h = hosts.entry(address_host(&p.id)).or_insert(true);
+        let h = hosts.or_insert(address_host(&p.id), true);
         *h = *h && aid.is_some();
     }
     let mut out = Vec::new();
@@ -393,10 +405,10 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
 
     // The Send side, by device.
     let mut built: Vec<Building> = Vec::new();
-    let mut at_key: BTreeMap<String, usize> = BTreeMap::new();
+    let mut at_key: SortedMap<String, usize> = SortedMap::new();
     fn device_at(
         built: &mut Vec<Building>,
-        at_key: &mut BTreeMap<String, usize>,
+        at_key: &mut SortedMap<String, usize>,
         make: impl FnOnce() -> Building,
     ) -> usize {
         let b = make();
@@ -416,6 +428,8 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             ready: Some(p.ports.is_some()),
             note: String::new(),
             note_title: String::new(),
+            place: Location::of(p).place(),
+            located: Location::of(p).shown(),
             groups: Vec::new(),
         },
         order: i,
@@ -426,7 +440,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     }
     // The other devices found, by address: a Dante device's name wins at its address.
     let mut host_names: Vec<(String, String)> = Vec::new();
-    let mut dante_hosts: BTreeSet<String> = BTreeSet::new();
+    let mut dante_hosts: SortedSet<String> = SortedSet::new();
     for f in found_devices(devices, &list) {
         let named = host_names.iter().position(|(h, _)| *h == f.host);
         if f.dante && !is_blank(&f.name) && !dante_hosts.contains(&f.host) {
@@ -447,7 +461,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             dante_hosts.insert(f.host);
         }
     }
-    let engine_hosts: BTreeSet<&str> = list.iter().map(|p| address_host(&p.id)).collect();
+    let engine_hosts: SortedSet<&str> = list.iter().map(|p| address_host(&p.id)).inserted();
     let host_device = |host: &str| {
         let found = host_names
             .iter()
@@ -477,6 +491,8 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                 ready: None,
                 note: String::new(),
                 note_title: String::new(),
+                place: location.place(),
+                located: location.shown(),
                 groups: Vec::new(),
             },
             order: n,
@@ -486,9 +502,9 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     for (host, _) in &host_names {
         device_at(&mut built, &mut at_key, || host_device(host));
     }
-    let mut named: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut named: SortedMap<&str, usize> = SortedMap::new();
     for s in r.streams.iter().filter(|s| !s.missing) {
-        *named.entry(s.name.as_str()).or_default() += 1;
+        *named.or_default(s.name.as_str()) += 1;
     }
     for s in &r.streams {
         let at = if s.missing {
@@ -501,6 +517,8 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                     ready: None,
                     note: String::new(),
                     note_title: String::new(),
+                    place: String::new(),
+                    located: NO_LOCATION.to_string(),
                     groups: Vec::new(),
                 },
                 order: n + 2,
@@ -512,29 +530,31 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             let host = s.hosts.first().map(String::as_str).unwrap_or("");
             device_at(&mut built, &mut at_key, || host_device(host))
         };
-        let send_words = s
-            .send_of
-            .and_then(|i| {
-                sends_of(list[i])
-                    .into_iter()
-                    .rfind(|x| x.name == s.name && x.destination == s.destination)
-            })
-            .and_then(|x| x.fine)
+        let send = s.send_of.and_then(|i| {
+            sends_of(list[i])
+                .into_iter()
+                .rfind(|x| x.name == s.name && x.destination == s.destination)
+                .map(|x| (x, ports_of(list[i]).1))
+        });
+        let send_words = send
+            .as_ref()
+            .and_then(|(x, _)| x.fine)
             .map(send_text)
             .unwrap_or_default();
         let shared = !s.missing && named.get(s.name.as_str()).copied().unwrap_or(0) > 1;
+        // The detail is the channel count; the format is in the title.
         let mut facts = Vec::new();
         if let Some(c) = s.channels {
             facts.push(format!("{c} ch"));
         }
-        if !s.encoding.is_empty() {
-            facts.push(s.encoding.clone());
-        }
-        if s.sample_rate != 0 {
-            facts.push(format!("{} kHz", khz(s.sample_rate)));
-        }
         let shown = display_name(&s.name);
         let mut title = vec![shown.clone()];
+        if !s.encoding.is_empty() {
+            title.push(s.encoding.clone());
+        }
+        if s.sample_rate != 0 {
+            title.push(format!("{} kHz", khz(s.sample_rate)));
+        }
         if s.missing {
             title.push("not seen on the network".to_string());
         }
@@ -567,6 +587,13 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                     key: row_key(&s.name, &s.destination, ch),
                     n: ch,
                     label: ch.to_string(),
+                    input: send
+                        .as_ref()
+                        .and_then(|(x, inputs)| {
+                            let i = *x.inputs.get(usize::from(ch) - 1)?;
+                            inputs.iter().find(|p| p.index == i).map(|p| p.name.clone())
+                        })
+                        .unwrap_or_default(),
                     name: s.name.clone(),
                     destination: s.destination.clone(),
                 })
@@ -603,8 +630,8 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     // The Receive side and the routes.
     let mut receives: Vec<(Location, ReceiveDevice)> = Vec::new();
     let mut routes: BTreeMap<String, BTreeMap<String, Status>> = BTreeMap::new();
-    let stream_of: BTreeMap<&str, &super::KnownStream> =
-        r.streams.iter().map(|s| (s.key.as_str(), s)).collect();
+    let stream_of: SortedMap<&str, &super::KnownStream> =
+        r.streams.iter().map(|s| (s.key.as_str(), s)).inserted();
     for (i, p) in list.iter().enumerate() {
         let (outputs, inputs) = ports_of(p);
         let ready = p.reachable && p.endpoints.is_some() && !p.endpoints_stale;
@@ -682,6 +709,8 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             ReceiveDevice {
                 key: p.id.clone(),
                 name: display_name(&p.shown_name()),
+                place: Location::of(p).place(),
+                located: Location::of(p).shown(),
                 reachable: p.reachable,
                 ready,
                 orphans,
@@ -721,7 +750,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     }
 }
 
-/// Devices (in their order) under their locations, in [`location_order`]; one unnamed group
+/// Devices (in their order) under the first level of their locations, in [`location_order`]; one unnamed group
 /// when not grouped. Each group: its key, its location, its name, its devices.
 fn by_location<T>(
     items: Vec<(Location, T)>,
@@ -737,6 +766,7 @@ fn by_location<T>(
     }
     let mut groups: Vec<(Location, Vec<T>)> = Vec::new();
     for (l, d) in items {
+        let l = l.first();
         match groups.iter_mut().find(|(g, _)| *g == l) {
             Some((_, v)) => v.push(d),
             None => groups.push((l, vec![d])),

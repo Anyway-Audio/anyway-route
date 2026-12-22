@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::view::fixtures::*;
+use crate::view::status::StatusKind;
 use crate::view::to_output;
 use crate::view::trace::StepKind;
 
@@ -30,6 +33,8 @@ fn roots_are_sends_by_location_branches_are_receives_leaves_their_channels() {
         (r.side, r.problem, r.step.mark),
         (RootSide::All, false, Mark::Ok)
     );
+    // A send's state is said as a receive's is: "Sending", as "Playing".
+    assert_eq!(r.step.words, "Sending");
     assert_eq!(r.branches[0].step.kind, StepKind::Receive);
     assert_eq!(r.branches[0].leaves[7].channel, 8);
     assert_eq!(r.branches[0].leaves[7].step.label, "Out 8");
@@ -233,4 +238,229 @@ fn a_leaf_gone_leaves_its_siblings_alone() {
         "an output is not measured: {marks:?}"
     );
     assert_eq!(b.step.mark, Mark::Ok);
+}
+
+#[test]
+fn names_run_shortens_a_run_and_joins_the_rest() {
+    let n = |v: &[&str]| names_run(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(n(&["In 1", "In 2", "In 3"]), "In 1-3");
+    assert_eq!(n(&["In 7"]), "In 7");
+    assert_eq!(n(&["Main L", "Main R"]), "Main L · Main R");
+    assert_eq!(n(&["In 1", "In 3"]), "In 1 · In 3");
+}
+
+#[test]
+fn a_root_says_its_send_and_count_and_folds() {
+    let (m, ds) = mockup_system();
+    let stage = |t: &Tree| {
+        t.locations
+            .iter()
+            .find(|l| l.name == "Stage")
+            .cloned()
+            .expect("Stage")
+    };
+    let r = stage(&tree(&m, &ds, &TreeOptions::default())).roots[0].clone();
+    assert_eq!((r.name.as_str(), r.count), ("Stage 1-8", 8));
+    let folded = tree(
+        &m,
+        &ds,
+        &TreeOptions {
+            folds: BTreeSet::from([format!("t:{}", r.key)]),
+            ..Default::default()
+        },
+    );
+    let f = &stage(&folded).roots[0];
+    assert!(f.folded && f.branches.is_empty());
+    let loc = tree(
+        &m,
+        &ds,
+        &TreeOptions {
+            folds: BTreeSet::from(["t:l:Stage".to_string()]),
+            ..Default::default()
+        },
+    );
+    let l = loc.locations.iter().find(|l| l.name == "Stage").unwrap();
+    assert!(l.folded && l.roots.is_empty());
+}
+
+#[test]
+fn from_here_has_a_head_with_what_the_device_receives_and_sends() {
+    let (m, ds) = mockup_system();
+    let t = tree(
+        &m,
+        &ds,
+        &TreeOptions {
+            from_here: Some("c".into()),
+            ..Default::default()
+        },
+    );
+    let h = t.here.expect("here");
+    assert_eq!(
+        h.receives
+            .iter()
+            .map(|l| l.words.as_str())
+            .collect::<Vec<_>>(),
+        ["Stage 1-8 → In 1-6"]
+    );
+    assert_eq!(
+        h.sends.iter().map(|l| l.words.as_str()).collect::<Vec<_>>(),
+        ["Console mix · 4 ch"]
+    );
+}
+
+#[test]
+fn the_mockup_system_has_no_sound_only_on_amp_rack() {
+    let (m, ds) = mockup_system();
+    let bad: Vec<_> = m
+        .routes
+        .values()
+        .flat_map(|c| c.iter())
+        .filter(|(_, s)| s.kind == crate::view::status::StatusKind::NoSound)
+        .map(|(k, _)| k.clone())
+        .collect();
+    assert_eq!(bad.len(), 2);
+    assert!(bad.iter().all(|k| k.contains("amp")));
+    assert_eq!(dest_of(&ds, "c"), "239.0.0.2:5004");
+    assert_eq!(ds.iter().find(|d| d.id == "amp").unwrap().alerts.len(), 1);
+}
+
+#[test]
+fn from_here_head_says_the_device_its_place_clock_and_each_lines_step() {
+    let (m, ds) = mockup_system();
+    let here = |id: &str| {
+        tree(
+            &m,
+            &ds,
+            &TreeOptions {
+                from_here: Some(id.into()),
+                ..Default::default()
+            },
+        )
+        .here
+    };
+    let h = here("c").expect("here");
+    assert_eq!(
+        (
+            h.device.as_str(),
+            h.device_name.as_str(),
+            h.located.as_str(),
+            h.clock.as_str()
+        ),
+        ("c", "Console", "FOH Booth / Rack B", "Follower")
+    );
+    assert_eq!(h.receives.len(), 1);
+    let r = &h.receives[0].step;
+    assert_eq!(
+        (r.kind, r.device.as_str(), r.label.as_str(), r.mark),
+        (StepKind::Receive, "c", "Stage 1-8", Mark::Ok)
+    );
+    assert_eq!(h.sends.len(), 1);
+    let s = &h.sends[0].step;
+    assert_eq!(
+        (s.kind, s.device.as_str(), s.label.as_str(), s.mark),
+        (StepKind::Send, "c", "Console mix", Mark::Ok)
+    );
+
+    let s = here("s").expect("here");
+    assert_eq!(
+        (s.located.as_str(), s.clock.as_str()),
+        ("Stage", "Follower")
+    );
+    assert!(s
+        .receives
+        .iter()
+        .all(|l| l.words.starts_with("Console mix")));
+    assert_eq!(
+        s.sends.iter().map(|l| l.words.as_str()).collect::<Vec<_>>(),
+        ["Stage 1-8 · 8 ch"]
+    );
+
+    assert!(here("nobody").is_none());
+}
+
+#[test]
+fn a_speaker_output_is_a_jack_block() {
+    let (m, _) = mockup_system();
+    let amp = m
+        .receives
+        .iter()
+        .flat_map(|l| &l.devices)
+        .find(|d| d.key == "amp")
+        .expect("amp");
+    assert_eq!(amp.blocks[0].kind, crate::view::matrix::BlockKind::Jack);
+}
+
+#[test]
+fn a_tap_traces_a_root_from_its_first_channel_and_a_branch_from_its_first_output() {
+    let (m, ds) = located_stage_to_foh();
+    let r = &tree(&m, &ds, &TreeOptions::default()).locations[0].roots[0];
+    assert_eq!(
+        r.from,
+        TraceFrom::Send {
+            name: "Stagebox A".into(),
+            destination: "239.0.0.1:5004".into(),
+            channel: 1
+        }
+    );
+    assert_eq!(
+        r.branches[0].from,
+        TraceFrom::Receive {
+            device: "c".into(),
+            output: 1
+        }
+    );
+}
+
+#[test]
+fn a_branch_says_its_leaves_by_kind_and_a_step_its_square() {
+    let (m, ds) = send_turned_off_receive_without_sound();
+    let r = &tree(&m, &ds, &TreeOptions::default()).locations[0].roots[0];
+    // The send is the first bad step: its square is the problem's; after it, none.
+    assert_eq!(r.square, Some(StatusKind::NoSound));
+    let b = &r.branches[0];
+    assert_eq!(b.square, None);
+    assert!(!b.runs.is_empty());
+    assert!(b
+        .runs
+        .iter()
+        .all(|x| x.mark == Mark::AfterProblem && x.words == "after a problem"));
+    assert_eq!(
+        b.runs.iter().map(|x| x.labels.len()).sum::<usize>(),
+        b.leaves.len()
+    );
+    let (m, ds) = located_stage_to_foh();
+    let b = &tree(&m, &ds, &TreeOptions::default()).locations[0].roots[0].branches[0];
+    assert_eq!(b.square, Some(StatusKind::Playing));
+    assert!(b
+        .runs
+        .iter()
+        .all(|x| x.mark == Mark::Ok && x.words.is_empty()));
+}
+
+#[test]
+fn from_here_comes_split_into_what_feeds_it_and_what_it_feeds() {
+    let (m, ds) = chain_with_routes();
+    let t = tree(
+        &m,
+        &ds,
+        &TreeOptions {
+            from_here: Some("c".into()),
+            ..Default::default()
+        },
+    );
+    let h = t.here.expect("here");
+    assert_eq!(
+        h.above
+            .iter()
+            .map(|a| a.root.device_name.as_str())
+            .collect::<Vec<_>>(),
+        ["Stagebox A"]
+    );
+    assert!(h
+        .above
+        .iter()
+        .all(|a| a.root.side == RootSide::Above && a.root.branches.len() == 1));
+    assert!(!h.below.is_empty());
+    assert!(h.below.iter().all(|b| !b.root.is_empty()));
+    assert!(h.receives.iter().all(|l| l.square.is_some()));
 }

@@ -1,0 +1,678 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! device.test.mjs's `engineDetail` and `formatUptime` cases, its history and its clock among
+//! them (the clock's own rows are view/clocks/tests.rs's).
+
+use super::*;
+use crate::view::fixtures::*;
+use crate::view::lock::{Target, ValueOf};
+use crate::view::{to_output, Access};
+use anyway_control_device::model::{OcaIODirection, OcaPort};
+use anyway_control_face::wire::{DeviceInfoEntry, DeviceStateEntry, StateEntry};
+
+const AID: [u8; 16] = [
+    0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
+];
+const KEY: &str = "ws://192.0.2.10:65001/";
+const NONE: &str = "—";
+
+/// device.test.mjs's PORTS: Speakers L and R out; Mic, In 2 and In 3 in.
+fn ports3() -> Vec<OcaPort> {
+    vec![
+        out_named(1, "Speakers L"),
+        out_named(2, "Speakers R"),
+        port(OcaIODirection::Input, 1, "Mic"),
+        inp(2),
+        inp(3),
+    ]
+}
+
+/// device.test.mjs's `engine()`: Desk, read, a sound device; Stage received, Desk sent.
+fn desk() -> Device {
+    let mut d = with(
+        with_ports(engine(KEY, "Desk"), ports3()),
+        vec![
+            sub(2, "Stage", vec![to_output(1, 1), to_output(2, 2)]),
+            send(1, "Desk", &[1, 2]),
+        ],
+    );
+    d.model = "Anyway Route engine".into();
+    d.version = "0.1.0-alpha.1".into();
+    d.info = Some(DeviceInfoEntry {
+        aid: AID,
+        uptime_s: 93784,
+        ..DeviceInfoEntry::default()
+    });
+    d.web_url = "http://192.0.2.10:8080/".into();
+    d.states = vec![StateEntry {
+        delay_ms: 3.25,
+        ..state(2, 3, "Stage")
+    }];
+    d.send_states = vec![send_state(1, 1, "Desk", "239.69.1.2:5004")];
+    d
+}
+
+fn page(d: Device) -> DevicePage {
+    let ds = [d];
+    let m = crate::view::matrix::matrix(&ds, &Default::default());
+    device_page(&m, &ds, &ds[0].id).expect("an engine")
+}
+
+fn fact<'a>(p: &'a DevicePage, label: &str) -> Option<&'a Fact> {
+    p.facts.iter().find(|f| f.label == label)
+}
+
+fn value<'a>(p: &'a DevicePage, label: &str) -> &'a str {
+    fact(p, label).map(|f| f.value.as_str()).unwrap_or("(none)")
+}
+
+#[test]
+fn an_uptime_is_said_in_its_two_largest_units() {
+    assert_eq!(format_uptime(Some(45)), "45 s");
+    assert_eq!(format_uptime(Some(250)), "4 min 10 s");
+    assert_eq!(format_uptime(Some(7500)), "2 h 5 min");
+    assert_eq!(format_uptime(Some(93784)), "1 d 2 h");
+    assert_eq!(format_uptime(Some(0)), "0 s");
+    assert_eq!(format_uptime(None), NONE);
+    // Past 2^53 the page reads a u64 as text, which is no number: a dash.
+    assert_eq!(format_uptime(Some(u64::MAX)), NONE);
+}
+
+#[test]
+fn an_engine_opened_shows_its_facts_channels_sends_and_receives() {
+    let d = page(desk());
+    assert_eq!(d.name, "Desk");
+    assert!(d.editable);
+    assert_eq!(value(&d, "Model"), "Anyway Route engine");
+    assert_eq!(value(&d, "Version"), "0.1.0-alpha.1");
+    assert_eq!(value(&d, "Address"), "192.0.2.10:65001");
+    assert_eq!(value(&d, "Page"), "http://192.0.2.10:8080/");
+    assert_eq!(
+        fact(&d, "Page").unwrap().href.as_deref(),
+        Some("http://192.0.2.10:8080/")
+    );
+    assert_eq!(
+        value(&d, "Metrics"),
+        NONE,
+        "an engine that serves no metrics, or does not say"
+    );
+    assert_eq!(value(&d, "Uptime"), "1 d 2 h");
+    assert_eq!(value(&d, "Device ID"), "0123456789abcdef0123456789abcdef");
+    assert_eq!(value(&d, "Access"), NONE);
+    assert!(
+        fact(&d, "Patch").is_none(),
+        "nothing said of a patch that takes changes"
+    );
+    let labels: Vec<&str> = d.facts.iter().map(|f| f.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Model",
+            "Card",
+            "Version",
+            "Device ID",
+            "Address",
+            "Page",
+            "Metrics",
+            "Uptime",
+            "State",
+            "Access"
+        ]
+    );
+    assert_eq!(
+        d.inputs
+            .iter()
+            .map(|x| (x.index, x.name.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, "Mic"), (2, "In 2"), (3, "In 3")]
+    );
+    assert_eq!(
+        d.outputs
+            .iter()
+            .map(|x| x.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Speakers L", "Speakers R"]
+    );
+    assert_eq!(
+        d.sends,
+        [PageSend {
+            id: 1,
+            name: "Desk".into(),
+            channels: 2,
+            inputs: vec![
+                InputPick {
+                    index: 1,
+                    missing: false
+                },
+                InputPick {
+                    index: 2,
+                    missing: false
+                },
+            ],
+            destination: "239.69.1.2:5004".into(),
+            on: true,
+            words: "Sending".into(),
+            problem: false,
+        }]
+    );
+    assert_eq!(
+        d.receives,
+        [PageReceive {
+            id: 2,
+            name: "Stage".into(),
+            label: String::new(),
+            outputs: "1 → Speakers L, 2 → Speakers R".into(),
+            path2: None,
+            in_set: false,
+            delay: "3.3 ms".into(),
+            on: true,
+            words: "Playing".into(),
+            problem: false,
+        }]
+    );
+}
+
+#[test]
+fn a_pinned_engine_is_shown_and_nothing_of_it_can_be_changed() {
+    let mut e = desk();
+    e.info = Some(DeviceInfoEntry {
+        aid: AID,
+        state: 2,
+        uptime_s: 5,
+        ..DeviceInfoEntry::default()
+    });
+    let d = page(e);
+    assert!(!d.editable);
+    assert_eq!(d.why, "pinned");
+    assert_eq!(value(&d, "Patch"), "Pinned");
+}
+
+#[test]
+fn an_engine_the_page_cannot_reach_is_shown_not_editable_its_values_a_dash() {
+    let mut e = desk();
+    e.reachable = false;
+    let d = page(e);
+    assert!(!d.editable);
+    assert_eq!(d.why, "not reachable");
+    assert_eq!(value(&d, "State"), NONE);
+    let ds = [desk()];
+    let m = crate::view::matrix::matrix(&ds, &Default::default());
+    assert!(device_page(&m, &ds, "ws://elsewhere/").is_none());
+    let mut unread = desk();
+    unread.endpoints = None;
+    unread.info = None;
+    let u = page(unread);
+    assert!(!u.editable);
+    assert_eq!(u.why, "being read");
+    assert_eq!(value(&u, "Uptime"), NONE);
+    assert_eq!(u.card, NONE, "its kind is not read yet");
+}
+
+#[test]
+fn a_device_that_is_no_engine_has_no_device_page() {
+    let ds = [aes70("192.0.2.30:65000", "Amp")];
+    let m = crate::view::matrix::matrix(&ds, &Default::default());
+    assert!(device_page(&m, &ds, "192.0.2.30:65000").is_none());
+}
+
+#[test]
+fn a_sends_state_words_and_problem_come_from_its_fine_state() {
+    let mut e = desk();
+    e.send_states = vec![send_state(1, 10, "Desk", "239.69.1.2:5004")];
+    let d = page(e);
+    assert!(d.sends[0].problem);
+    assert!(d.sends[0].words.contains("announces its address"));
+    let mut e = desk();
+    e.send_states = vec![send_state(1, 0, "Desk", "239.69.1.2:5004")];
+    let off = page(e);
+    assert!(!off.sends[0].on);
+    assert!(!off.sends[0].problem);
+}
+
+fn with_access(role: u8, locked: bool) -> Device {
+    let mut e = desk();
+    e.access = Some(Access { role, locked });
+    e
+}
+
+#[test]
+fn a_viewer_sees_every_control_disabled_and_why_an_operator_may_route_but_not_rename() {
+    let viewer = page(with_access(1, false));
+    assert!(!viewer.can_operate);
+    assert!(!viewer.can_administer);
+    assert_eq!(viewer.why, "viewer");
+    assert_eq!(
+        viewer.why_reason,
+        "your access is viewer: changes need an operator"
+    );
+    assert_eq!(value(&viewer, "Access"), "Viewer");
+    let op = page(with_access(2, false));
+    assert!(op.can_operate);
+    assert!(!op.can_administer);
+    assert_eq!(op.admin_why, "needs admin");
+    assert_eq!(
+        op.admin_why_reason,
+        "your access is operator: this needs an admin"
+    );
+    assert_eq!(op.why_reason, "");
+    let admin = page(desk());
+    assert!(
+        admin.can_administer,
+        "an engine that does not say gives full access"
+    );
+    let locked = page(with_access(3, true));
+    assert!(!locked.can_operate);
+    assert_eq!(locked.why, "locked");
+    assert_eq!(locked.why_reason, "locked by another controller");
+    assert_eq!(value(&page(with_access(7, false)), "Access"), "role 7");
+}
+
+#[test]
+fn device_wide_faults_and_the_operational_state_are_said() {
+    let mut e = desk();
+    e.operational = Some(0);
+    let ok = page(e);
+    assert_eq!(value(&ok, "State"), "Normal");
+    assert!(!fact(&ok, "State").unwrap().problem);
+    let mut e = desk();
+    e.device_states = vec![
+        DeviceStateEntry {
+            code: 1,
+            text: "needs a wired network".into(),
+        },
+        DeviceStateEntry {
+            code: 2,
+            text: "no input device".into(),
+        },
+    ];
+    e.operational = Some(3);
+    let bad = page(e);
+    assert_eq!(
+        value(&bad, "State"),
+        "Fault: needs a wired network, no input device"
+    );
+    assert!(bad.fault);
+    assert!(fact(&bad, "State").unwrap().problem);
+    // Device states read, none of them, and no operational state read: Normal, as page.mjs.
+    let mut e = desk();
+    e.device_states_read = true;
+    assert_eq!(value(&page(e), "State"), "Normal");
+    assert_eq!(
+        value(&page(desk()), "State"),
+        NONE,
+        "nothing read: nothing said"
+    );
+    let mut e = desk();
+    e.device_states_read = true;
+    e.operational = Some(1);
+    assert_eq!(value(&page(e), "State"), "Initializing");
+    let mut e = desk();
+    e.operational = Some(2);
+    assert_eq!(value(&page(e), "State"), "Updating");
+    let mut e = desk();
+    e.operational = Some(9);
+    assert_eq!(value(&page(e), "State"), "state 9");
+}
+
+#[test]
+fn an_engines_page_address_is_a_link_only_when_it_is_http_or_https() {
+    assert_eq!(
+        web_href("http://192.0.2.10:8080/").as_deref(),
+        Some("http://192.0.2.10:8080/")
+    );
+    assert_eq!(web_href("javascript:alert(1)"), None);
+    assert_eq!(web_href("not a url"), None);
+    let mut e = desk();
+    e.web_url = "javascript:alert(1)".into();
+    let d = page(e);
+    let p = fact(&d, "Page").unwrap();
+    assert_eq!(p.href, None);
+    assert_eq!(p.value, "javascript:alert(1)", "said as text");
+}
+
+#[test]
+fn the_metrics_link_is_the_engines_metrics_url_only_when_http() {
+    let mut e = desk();
+    e.metrics_url = "http://192.0.2.10:9100/metrics".into();
+    let d = page(e);
+    let m = fact(&d, "Metrics").unwrap();
+    assert_eq!(m.value, "http://192.0.2.10:9100/metrics");
+    assert_eq!(m.href.as_deref(), Some("http://192.0.2.10:9100/metrics"));
+    let mut e = desk();
+    e.metrics_url = "javascript:alert(1)".into();
+    let odd = page(e);
+    assert_eq!(fact(&odd, "Metrics").unwrap().href, None);
+    assert_eq!(value(&odd, "Metrics"), NONE);
+}
+
+#[test]
+fn a_second_path_is_shown_with_its_address_and_what_the_flags_say_of_the_two() {
+    let mut path = sub(5, "Stage", vec![]);
+    path.adaptation_data = b"anyway-route-stream 1\nname: Stage\n\nv=0\r\nc=IN IP4 239.2.2.2/32\r\nm=audio 5006 RTP/AVP 97\r\n".to_vec();
+    path.redundant_set_id = 7;
+    let mut e = desk();
+    e.endpoints = Some(vec![
+        sub_in_set(2, "Stage", vec![to_output(1, 1)], 7),
+        path,
+        send(1, "Desk", &[1]),
+    ]);
+    e.states = vec![StateEntry {
+        flags: 256,
+        delay_ms: 3.0,
+        ..state(2, 3, "Stage")
+    }];
+    let d = page(e);
+    assert_eq!(
+        d.receives[0].path2,
+        Some(Path2 {
+            id: 5,
+            destination: "239.2.2.2:5006".into(),
+            words: "path 2 down".into(),
+            problem: true,
+        })
+    );
+    assert!(d.receives[0].in_set);
+}
+
+#[test]
+fn a_hardware_devices_ports_are_fixed_a_virtual_cards_are_settable() {
+    assert!(!page(desk()).settable);
+    assert!(page(card(desk(), true)).settable);
+}
+
+#[test]
+fn a_route_on_an_output_taken_away_is_kept_missing_and_said() {
+    let mut e = card(desk(), true);
+    e.endpoints = Some(vec![
+        sub(2, "Stage", vec![to_output(1, 1), to_output(2, 3)]),
+        send(1, "Desk", &[1, 5]),
+    ]);
+    let d = page(e);
+    assert_eq!(d.receives[0].outputs, "1 → Speakers L, 2 → Out 3 (missing)");
+    assert_eq!(
+        d.sends[0].inputs,
+        [
+            InputPick {
+                index: 1,
+                missing: false
+            },
+            InputPick {
+                index: 5,
+                missing: true
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_device_page_holds_its_own_alerts() {
+    let (m, ds) = mockup_system();
+    let amp = device_page(&m, &ds, "amp").expect("Amp rack");
+    assert_eq!(
+        amp.alerts
+            .iter()
+            .map(|a| a.about.as_str())
+            .collect::<Vec<_>>(),
+        ["Console mix"]
+    );
+    assert!(device_page(&m, &ds, "l").unwrap().alerts.is_empty());
+    assert_eq!(
+        (amp.card.as_str(), amp.located.as_str()),
+        ("Sound device, 0 in, 4 out", "House")
+    );
+    assert_eq!(amp.input_groups.len(), 0, "no inputs: no group of them");
+}
+
+#[test]
+fn a_device_page_says_its_card_ports_by_kind_and_its_streams_in_words() {
+    let (m, ds) = mockup_system();
+    let p = device_page(&m, &ds, "l").expect("Laptop");
+    assert_eq!(
+        (p.location.as_str(), p.card.as_str()),
+        ("FOH Booth", "Virtual card, 2 in, 4 out")
+    );
+    assert_eq!(
+        p.output_groups
+            .iter()
+            .map(|g| g.kind.as_str())
+            .collect::<Vec<_>>(),
+        ["App"]
+    );
+    assert_eq!(p.send_lines[0].words, "2 ch · App 1-2 · Sending");
+    assert_eq!(
+        p.receive_lines
+            .iter()
+            .map(|r| (r.name.as_str(), r.words.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("Console mix", "Playing → App 1-2"),
+            ("Stage 1-8", "Playing → App 3-4")
+        ]
+    );
+    assert_eq!(
+        p.receive_lines[1].opens,
+        Some(Target::Value {
+            of: ValueOf::Receive {
+                device: "l".into(),
+                output: 3
+            }
+        })
+    );
+    // The card is a fact, right after the model (the approved mockup's).
+    assert_eq!(
+        p.facts
+            .iter()
+            .take(2)
+            .map(|f| (f.label.as_str(), f.value.as_str()))
+            .collect::<Vec<_>>()[1],
+        ("Card", "Virtual card, 2 in, 4 out")
+    );
+    assert_eq!(p.facts[0].label, "Model");
+    let c = device_page(&m, &ds, "c").expect("Console");
+    assert_eq!(c.located, "FOH Booth / Rack B");
+    assert_eq!(c.location, "FOH Booth / Rack B");
+}
+
+fn at(ms: u64) -> anyway_control_face::wire::WireTime {
+    anyway_control_face::wire::WireTime {
+        negative: false,
+        seconds: ms / 1000,
+        nanoseconds: (ms % 1000) as u32 * 1_000_000,
+        source: anyway_control_face::numbers::time_source::SYSTEM,
+    }
+}
+
+#[test]
+fn the_devices_history_is_listed_newest_first_each_line_about_its_endpoint() {
+    use anyway_control_face::wire::{HistoryEntry, SourceEntry};
+    let src = SourceEntry {
+        kind: 2,
+        via: 2,
+        peer: "192.0.2.50:5000".into(),
+        ..SourceEntry::default()
+    };
+    let line = |seq: u64, ms: u64, endpoint: u32, text: &str, source: &SourceEntry| HistoryEntry {
+        seq,
+        time: at(ms),
+        endpoint,
+        line: text.into(),
+        source: source.clone(),
+    };
+    let mut d = desk();
+    d.history = vec![
+        line(9, 9000, 1, "renamed", &src),
+        line(8, 8000, 2, "added", &src),
+        line(7, 7000, 0, "engine started", &SourceEntry::default()),
+        // A source with a name is said by it; an endpoint gone by its number; a kind not in the
+        // register by its number.
+        line(
+            6,
+            0,
+            7,
+            "removed",
+            &SourceEntry {
+                name: "Console".into(),
+                ..src.clone()
+            },
+        ),
+        line(
+            5,
+            5000,
+            0,
+            "x",
+            &SourceEntry {
+                kind: 9,
+                ..SourceEntry::default()
+            },
+        ),
+    ];
+    let p = page(d);
+    assert_eq!(
+        p.history
+            .iter()
+            .map(|h| (h.about.as_str(), h.text.as_str(), h.who.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("Desk", "renamed", "anonymous"),
+            ("Stage", "added", "anonymous"),
+            ("engine", "engine started", "the device"),
+            ("endpoint 7", "removed", "Console"),
+            ("engine", "x", "source 9"),
+        ]
+    );
+    assert_eq!(
+        p.history
+            .iter()
+            .map(|h| (h.seq, h.time))
+            .collect::<Vec<_>>(),
+        [(9, 9000), (8, 8000), (7, 7000), (6, 0), (5, 5000)]
+    );
+}
+
+#[test]
+fn a_device_pages_clock_is_its_rows_its_settings_its_health_and_its_last_seconds() {
+    use anyway_control_face::numbers::clock_known as k;
+    use anyway_control_face::wire::{ClockEntry, ClockPointEntry, DeviceClockEntry, HealthEntry};
+    let clock = |priority1: u8| DeviceClockEntry {
+        clock: ClockEntry {
+            domain: 5,
+            role: 2,
+            locked: true,
+            known: k::OWN_IDENTITY | k::OWN_DATASET | k::LEADER_IDENTITY,
+            leader_identity: "02-00-00-FF-FE-00-00-0A".into(),
+            own_identity: "02-00-00-FF-FE-00-00-01".into(),
+            own_priority1: 250,
+            own_priority2: 128,
+            own_class: 248,
+            own_accuracy: 0xfe,
+            own_variance: 0xffff,
+            ..ClockEntry::default()
+        },
+        priority1,
+        priority2: 7,
+        never_lead: true,
+    };
+    let mut d = desk();
+    d.clock = Some(clock(1));
+    d.health = Some(HealthEntry {
+        known: 1,
+        path_delay_ns: 31_000,
+        leader_changes: 2,
+        ..HealthEntry::default()
+    });
+    d.clock_history = vec![ClockPointEntry {
+        role: 2,
+        locked: true,
+        known: 2,
+        path_delay_ns: 12_000,
+        ..ClockPointEntry::default()
+    }];
+    let p = page(d.clone());
+    assert!(p.clock.settable);
+    assert_eq!(p.clock.role, "primary");
+    assert_eq!(
+        p.clock
+            .rows
+            .iter()
+            .map(|r| r.label.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Clock",
+            "Follows",
+            "Offset",
+            "Jitter",
+            "Steadiness",
+            "Timestamping",
+            "Role",
+            "Rank",
+            "Quality",
+            "Domain",
+            "Priority2",
+            "Never lead",
+            "Path delay",
+            "Jitter, last minute",
+            "Leader changes",
+            "Last 1 s",
+            "Path delay, last 1 s",
+            "Jitter, last 1 s",
+        ]
+    );
+    let row = |p: &DevicePage, label: &str| {
+        p.clock
+            .rows
+            .iter()
+            .find(|r| r.label == label)
+            .map(|r| r.value.clone())
+    };
+    // The role not yet in force says so; once in force, the select above says it alone.
+    assert!(row(&p, "Role")
+        .unwrap()
+        .starts_with("pinned primary; its clock still announces priority1 250"));
+    assert_eq!(
+        row(&p, "Rank").as_deref(),
+        Some("1 of 1 clocks seen in domain 5")
+    );
+    assert_eq!(row(&p, "Domain").as_deref(), Some("5"));
+    assert_eq!(row(&p, "Priority2").as_deref(), Some("7"));
+    assert_eq!(row(&p, "Never lead").as_deref(), Some("yes"));
+    assert_eq!(row(&p, "Path delay").as_deref(), Some("31.0 µs"));
+    assert_eq!(
+        row(&p, "Path delay, last 1 s").as_deref(),
+        Some("12.0 µs to 12.0 µs")
+    );
+    let mut auto = d.clone();
+    auto.clock = Some(clock(250));
+    let a = page(auto);
+    assert_eq!((a.clock.role, row(&a, "Role")), ("auto", None));
+    // A viewer may not set it; a device without the engine object has no health.
+    let mut viewer = d.clone();
+    viewer.access = Some(Access {
+        role: 1,
+        locked: false,
+    });
+    assert!(!page(viewer).clock.settable);
+    let mut bare = d.clone();
+    bare.has_engine = Some(false);
+    let b = page(bare);
+    assert!(!b.clock.settable);
+    assert_eq!(row(&b, "Path delay"), None);
+    // A clock the device does not report, and one not reachable.
+    let mut unsupported = d.clone();
+    unsupported.unsupported = vec!["clock".into(), "health".into()];
+    let u = page(unsupported);
+    assert_eq!(
+        row(&u, "Clock").as_deref(),
+        Some("unknown (not reported by this device)")
+    );
+    assert_eq!(
+        row(&u, "Path delay").as_deref(),
+        Some("unknown (not reported by this engine)")
+    );
+    let mut lost = d;
+    lost.reachable = false;
+    let l = page(lost);
+    assert!(!l.clock.settable);
+    assert_eq!(row(&l, "Domain"), None);
+    assert_eq!(row(&l, "Clock").as_deref(), Some("unknown (not reachable)"));
+}

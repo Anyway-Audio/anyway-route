@@ -11,21 +11,17 @@ import {
   NONE,
   NO_AID,
   ROUTE_MODEL,
-  alertList,
-  webHref,
+  buildView,
   readCutoffs,
   CUTOFFS_KEPT,
-  clockHistoryRows,
   subLabelPlan,
   alertSections,
   clearAlerts,
   clearEvents,
   deviceRoute,
   deviceHash,
-  engineDetail,
   enablePlan,
   eventList,
-  formatUptime,
   fromInput,
   hostDetail,
   labelProblem,
@@ -92,15 +88,6 @@ function engine(more = {}) {
 
 // --- small words
 
-test("an uptime is said in its two largest units", () => {
-  assert.equal(formatUptime(45), "45 s");
-  assert.equal(formatUptime(250), "4 min 10 s");
-  assert.equal(formatUptime(7500), "2 h 5 min");
-  assert.equal(formatUptime(93784), "1 d 2 h");
-  assert.equal(formatUptime(null), NONE);
-  assert.equal(formatUptime("18446744073709551615"), NONE);
-});
-
 test("a name is refused when empty, with a control character, or too long", () => {
   assert.equal(labelProblem("Desk"), "");
   assert.match(labelProblem("  "), /empty/);
@@ -126,86 +113,6 @@ test("a device's place in the address is read back as written", () => {
 });
 
 // --- an engine opened
-
-test("an engine opened shows its facts, channels, sends and receives", () => {
-  const d = engineDetail([engine()], "ws://192.0.2.10:65001/");
-  assert.equal(d.kind, "engine");
-  assert.equal(d.name, "Desk");
-  assert.equal(d.editable, true);
-  const facts = Object.fromEntries(d.facts.map((f) => [f.label, f.value]));
-  assert.equal(facts.Version, "0.1.0-alpha.1");
-  assert.equal(facts.Address, "192.0.2.10:65001");
-  assert.equal(facts.Page, "http://192.0.2.10:8080/");
-  assert.equal(facts.Metrics, NONE, "an engine that serves no metrics, or does not say");
-  assert.equal(facts.Uptime, "1 d 2 h");
-  assert.equal(facts["Device ID"], AID);
-  assert.ok(!("Patch" in facts), "nothing said of a patch that takes changes");
-  assert.deepEqual(d.inputs.map((x) => [x.index, x.name]), [[1, "Mic"], [2, "In 2"], [3, "In 3"]]);
-  assert.deepEqual(d.outputs.map((x) => x.name), ["Speakers L", "Speakers R"]);
-  assert.deepEqual(d.sends, [
-    {
-      id: 1,
-      name: "Desk",
-      channels: 2,
-      inputs: [
-        { index: 1, missing: false },
-        { index: 2, missing: false },
-      ],
-      destination: "239.69.1.2:5004",
-      on: true,
-      words: "Sending",
-      problem: false,
-    },
-  ]);
-  assert.equal(d.receives.length, 1);
-  assert.deepEqual(
-    { ...d.receives[0], words: d.receives[0].words },
-    {
-      id: 2,
-      name: "Stage",
-      label: "",
-      outputs: "1 → Speakers L, 2 → Speakers R",
-      path2: null,
-      inSet: false,
-      delay: "3.3 ms",
-      on: true,
-      words: "Playing",
-      problem: false,
-    },
-  );
-});
-
-test("a pinned engine is shown, and nothing of it can be changed", () => {
-  const d = engineDetail([engine({ deviceInfo: { aid: AID, state: 2, uptime: 5 } })], "ws://192.0.2.10:65001/");
-  assert.equal(d.editable, false);
-  assert.equal(d.why, "pinned");
-  assert.equal(d.facts.find((f) => f.label === "Patch").value, "Pinned");
-});
-
-test("an engine the page cannot reach is shown, not editable, its values a dash", () => {
-  const d = engineDetail([engine({ reachable: false })], "ws://192.0.2.10:65001/");
-  assert.equal(d.editable, false);
-  assert.equal(d.why, "not reachable");
-  assert.equal(engineDetail([engine()], "ws://elsewhere/"), null);
-  const unread = engineDetail([engine({ endpoints: null, deviceInfo: null })], "ws://192.0.2.10:65001/");
-  assert.equal(unread.editable, false);
-  assert.equal(unread.facts.find((f) => f.label === "Uptime").value, NONE);
-});
-
-test("a send's state words and problem come from its fine state", () => {
-  const d = engineDetail(
-    [engine({ sendStates: [{ id: 1, fine: 10, flags: 0, name: "Desk", uid: "", destination: "239.69.1.2:5004", sent: 0 }] })],
-    "ws://192.0.2.10:65001/",
-  );
-  assert.equal(d.sends[0].problem, true);
-  assert.match(d.sends[0].words, /announces its address/);
-  const off = engineDetail(
-    [engine({ sendStates: [{ id: 1, fine: 0, flags: 0, name: "Desk", uid: "", destination: "239.69.1.2:5004", sent: 0 }] })],
-    "ws://192.0.2.10:65001/",
-  );
-  assert.equal(off.sends[0].on, false);
-  assert.equal(off.sends[0].problem, false);
-});
 
 // --- a device that is not an engine
 
@@ -281,11 +188,13 @@ test("a rename is shown once the endpoints carry the new label", () => {
 // --- alerts: acknowledged, resolved, cleared
 
 const alerting = (alerts, more = {}) => engine({ alerts, ...more });
+/** The alerts the page lists: the core's (RouteView.alerts, through buildView). */
+const listed = (peers) => buildView(peers).alerts;
 const alert = (seq, text, level = 1, since = 1000) => ({ seq, kind: 3, level, id: 2, since, text });
 
 test("clear acknowledges the alerts that stand: they are kept, not dropped", () => {
   const book = loadAlertBook(null);
-  const now = alertList([alerting([alert(1, "silence: no packets", 2), alert(2, "resyncing")])]);
+  const now = listed([alerting([alert(1, "silence: no packets", 2), alert(2, "resyncing")])]);
   observeAlerts(book, now, new Set([AID]), 5000);
   let s = alertSections(book, now);
   assert.equal(s.standing.length, 2);
@@ -297,22 +206,22 @@ test("clear acknowledges the alerts that stand: they are kept, not dropped", () 
 
 test("an acknowledged alert comes back when its text changes or it is raised again", () => {
   const book = loadAlertBook(null);
-  let now = alertList([alerting([alert(1, "PTP leader changed: from A to B")])]);
+  let now = listed([alerting([alert(1, "PTP leader changed: from A to B")])]);
   observeAlerts(book, now, new Set([AID]), 1);
   clearAlerts(book, now);
-  now = alertList([alerting([alert(1, "PTP leader changed: from B to C")])]);
+  now = listed([alerting([alert(1, "PTP leader changed: from B to C")])]);
   observeAlerts(book, now, new Set([AID]), 2);
   assert.equal(alertSections(book, now).standing.length, 1, "the condition changed");
   clearAlerts(book, now);
-  now = alertList([alerting([alert(2, "PTP leader changed: from B to C", 1, 9000)])]);
+  now = listed([alerting([alert(2, "PTP leader changed: from B to C", 1, 9000)])]);
   observeAlerts(book, now, new Set([AID]), 3);
   assert.equal(alertSections(book, now).standing.length, 1, "raised again: a new alert");
 });
 
 test("an alert that goes is kept as resolved until cleared", () => {
   const book = loadAlertBook(null);
-  observeAlerts(book, alertList([alerting([alert(1, "silence: no packets", 2)])]), new Set([AID]), 1000);
-  const none = alertList([alerting([])]);
+  observeAlerts(book, listed([alerting([alert(1, "silence: no packets", 2)])]), new Set([AID]), 1000);
+  const none = listed([alerting([])]);
   observeAlerts(book, none, new Set([AID]), 2000);
   let s = alertSections(book, none);
   assert.equal(s.resolved.length, 1);
@@ -325,28 +234,20 @@ test("an alert that goes is kept as resolved until cleared", () => {
 
 test("an engine the page cannot read now resolves none of its alerts", () => {
   const book = loadAlertBook(null);
-  observeAlerts(book, alertList([alerting([alert(1, "x")])]), new Set([AID]), 1);
+  observeAlerts(book, listed([alerting([alert(1, "x")])]), new Set([AID]), 1);
   observeAlerts(book, [], new Set(), 2);
   assert.equal(alertSections(book, []).resolved.length, 0);
 });
 
 test("the book is kept as text and read back; a broken one starts empty", () => {
   const book = loadAlertBook(null);
-  const now = alertList([alerting([alert(1, "a")])]);
+  const now = listed([alerting([alert(1, "a")])]);
   observeAlerts(book, now, new Set([AID]), 1);
   clearAlerts(book, now);
   const again = loadAlertBook(saveAlertBook(book));
   assert.equal(alertSections(again, now).acknowledged.length, 1);
   assert.equal(alertSections(loadAlertBook("{broken"), now).standing.length, 1);
   assert.equal(alertSections(loadAlertBook('{"acked":5}'), now).standing.length, 1);
-});
-
-test("an alert is known by the engine's device ID, so another address of it agrees", () => {
-  const [a] = alertList([alerting([alert(4, "x")])]);
-  const [b] = alertList([alerting([alert(4, "x")], { key: "ws://192.0.2.10:65002/" })]);
-  assert.equal(a.id, b.id);
-  const [c] = alertList([alerting([alert(4, "x")], { deviceInfo: null })]);
-  assert.notEqual(c.id, a.id);
 });
 
 // --- events: clear is a cutoff
@@ -376,71 +277,6 @@ test("clear never moves a cutoff back", () => {
 
 // --- what else the device says: access, faults, history, the clock's last minutes
 
-test("a viewer sees every control disabled, and why; an operator may route but not rename", () => {
-  const viewer = engineDetail([engine({ access: { role: 1, kind: 2, name: "", locked: false } })], "ws://192.0.2.10:65001/");
-  assert.equal(viewer.canOperate, false);
-  assert.equal(viewer.canAdminister, false);
-  assert.equal(viewer.why, "viewer");
-  assert.equal(viewer.facts.find((f) => f.label === "Access").value, "Viewer");
-  const op = engineDetail([engine({ access: { role: 2, kind: 2, name: "", locked: false } })], "ws://192.0.2.10:65001/");
-  assert.equal(op.canOperate, true);
-  assert.equal(op.canAdminister, false);
-  assert.equal(op.adminWhy, "needs admin");
-  const admin = engineDetail([engine()], "ws://192.0.2.10:65001/");
-  assert.equal(admin.canAdminister, true, "an engine that does not say gives full access");
-  const locked = engineDetail([engine({ access: { role: 3, kind: 1, name: "", locked: true } })], "ws://192.0.2.10:65001/");
-  assert.equal(locked.canOperate, false);
-  assert.equal(locked.why, "locked");
-});
-
-test("device-wide faults and the operational state are said", () => {
-  const ok = engineDetail([engine({ deviceStates: [], operational: "NormalOperation" })], "ws://192.0.2.10:65001/");
-  assert.equal(ok.facts.find((f) => f.label === "State").value, "Normal");
-  const bad = engineDetail(
-    [engine({ deviceStates: [{ code: 1, text: "needs a wired network" }, { code: 2, text: "no input device" }], operational: 3 })],
-    "ws://192.0.2.10:65001/",
-  );
-  assert.equal(bad.facts.find((f) => f.label === "State").value, "Fault: needs a wired network, no input device");
-  assert.equal(bad.fault, true);
-});
-
-test("the device's history is listed newest first, each line about its endpoint", () => {
-  const src = { kind: 2, principal: "", name: "", via: 2, peer: "192.0.2.50:5000" };
-  const d = engineDetail(
-    [
-      engine({
-        history: [
-          { seq: 9, time: 9000, id: 1, line: "renamed", source: src },
-          { seq: 8, time: 8000, id: 2, line: "added", source: src },
-          { seq: 7, time: 7000, id: 0, line: "engine started", source: { kind: 0, principal: "", name: "", via: 0, peer: "" } },
-        ],
-      }),
-    ],
-    "ws://192.0.2.10:65001/",
-  );
-  assert.deepEqual(
-    d.history.map((h) => [h.about, h.text, h.who]),
-    [
-      ["Desk", "renamed", "anonymous"],
-      ["Stage", "added", "anonymous"],
-      ["engine", "engine started", "the device"],
-    ],
-  );
-});
-
-test("the clock's last minutes are summed up: locked seconds, path delay and jitter ranges", () => {
-  const pt = (locked, delay, jitter, known = 2 | 4) => ({ time: 1, role: 2, locked, known, offsetNs: 0, pathDelayNs: delay, jitterNs: jitter, leader: "L" });
-  const rows = clockHistoryRows([pt(true, 12000, 300), pt(true, 40000, 900), pt(false, 0, 0, 0)]);
-  assert.deepEqual(rows, [
-    { label: "Last 3 s", value: "locked 2 s of 3" },
-    { label: "Path delay, last 3 s", value: "12.0 µs to 40.0 µs" },
-    { label: "Jitter, last 3 s", value: "300 ns to 900 ns" },
-  ]);
-  assert.deepEqual(clockHistoryRows([]), []);
-  assert.deepEqual(clockHistoryRows([pt(false, 0, 0, 0)].map((x) => ({ ...x, role: 0 }))), [], "no clock ran");
-  assert.deepEqual(clockHistoryRows(null), []);
-});
-
 test("a subscription's label may be set, or emptied", () => {
   const p = engine();
   assert.deepEqual(subLabelPlan(p, 2, "Stage left"), { ops: [{ method: "SetEndpointUserLabel", args: [2, "Stage left"] }] });
@@ -451,16 +287,6 @@ test("a subscription's label may be set, or emptied", () => {
 
 // --- from the review
 
-test("an engine's page address is a link only when it is http or https", () => {
-  assert.equal(webHref("http://192.0.2.10:8080/"), "http://192.0.2.10:8080/");
-  assert.equal(webHref("javascript:alert(1)"), "");
-  assert.equal(webHref("not a url"), "");
-  const d = engineDetail([engine({ webUrl: "javascript:alert(1)" })], "ws://192.0.2.10:65001/");
-  const page = d.facts.find((f) => f.label === "Page");
-  assert.equal(page.href, "");
-  assert.equal(page.value, "javascript:alert(1)", "said as text");
-});
-
 test("an event whose time is not known is never hidden by a cutoff", () => {
   const cut = { [AID]: { seq: 50, time: 9000 } };
   assert.equal(eventList([engine({ events: [ev(2, 0)] })], 10, cut).length, 1);
@@ -470,7 +296,7 @@ test("a kept book with a malformed ended alert drops it; standing alerts are not
   const good = { id: "a#1#1", engineId: "a", engine: "Desk", about: "clock", level: "warn", text: "x", since: 1, ended: 2 };
   const book = loadAlertBook(JSON.stringify({ acked: {}, resolved: [good, { ...good, level: 5 }, { id: "b", text: "y" }] }));
   assert.equal(book.resolved.length, 1);
-  observeAlerts(book, alertList([engine({ alerts: [alert(1, "z")] })]), new Set([AID]), 1);
+  observeAlerts(book, listed([engine({ alerts: [alert(1, "z")] })]), new Set([AID]), 1);
   assert.ok(!("standing" in JSON.parse(saveAlertBook(book))));
 });
 
@@ -488,7 +314,6 @@ test("event cutoffs kept are checked and capped", () => {
 import {
   ENGINE,
   ENGINE_CALLS,
-  PATH_FLAGS,
   Reader,
   acknowledgeParams,
   engineKeepsAlerts,
@@ -506,17 +331,7 @@ import {
   subscriptionsOf,
 } from "../page.mjs";
 
-test("the metrics link is the engine's MetricsURL, only when http", () => {
-  const d = engineDetail([engine({ metricsUrl: "http://192.0.2.10:9100/metrics" })], "ws://192.0.2.10:65001/");
-  const m = d.facts.find((f) => f.label === "Metrics");
-  assert.equal(m.value, "http://192.0.2.10:9100/metrics");
-  assert.equal(m.href, "http://192.0.2.10:9100/metrics");
-  const odd = engineDetail([engine({ metricsUrl: "javascript:alert(1)" })], "ws://192.0.2.10:65001/");
-  assert.equal(odd.facts.find((f) => f.label === "Metrics").href, undefined);
-  assert.equal(ENGINE.metricsUrl.method, 12);
-});
-
-test("a second path is shown with its address and what the flags say of the two", () => {
+test("a second path is the same subscription, and never an orphan", () => {
   const set = (e, id) => ({ ...e, RedundantSetID: id });
   const path = set(
     { ...sub(5, "Stage", []), AdaptationData: secondPathAdaptation(streamAdaptation("Stage"), "Stage", "239.2.2.2", 5006) },
@@ -524,14 +339,11 @@ test("a second path is shown with its address and what the flags say of the two"
   );
   const p = engine({
     endpoints: [set(sub(2, "Stage", [toOutput(1, 1)]), 7), path, send(1, "Desk", [1])],
-    states: [{ id: 2, fine: 3, flags: PATH_FLAGS.secondDown, name: "Stage", identity: "", lastHeard: 0, delay: 3 }],
+    states: [{ id: 2, fine: 3, flags: 256, name: "Stage", identity: "", lastHeard: 0, delay: 3 }],
   });
   const subs = subscriptionsOf(p);
   assert.equal(subs.length, 1, "the second path is the same subscription");
   assert.deepEqual(subs[0].second, { id: 5, destination: "239.2.2.2:5006" });
-  const d = engineDetail([p], p.key);
-  assert.deepEqual(d.receives[0].path2, { id: 5, destination: "239.2.2.2:5006", words: "path 2 down", problem: true });
-  assert.equal(d.receives[0].inSet, true);
   // A subscription that plays nowhere is an orphan even in a set; its second path never is.
   const lonely = engine({ endpoints: [set(sub(2, "Stage", []), 7), path] });
   assert.deepEqual(orphanIds(lonely), [2]);
@@ -625,7 +437,7 @@ test("alerts acknowledged on the engine are every browser's; an engine without t
   ];
   const kept = engine({ alerts, acknowledgedAlerts: [{ seq: 1, text: "silence" }] });
   assert.equal(engineKeepsAlerts(kept), true);
-  const list = alertList([kept]);
+  const list = listed([kept]);
   const book = loadAlertBook("");
   let s = alertSections(book, list);
   assert.deepEqual(s.acknowledged.map((a) => a.seq), [1]);
@@ -636,12 +448,12 @@ test("alerts acknowledged on the engine are every browser's; an engine without t
   assert.equal(book.acked.size, 0);
   // Another text than the one acknowledged: standing again.
   const changed = engine({ alerts: [{ ...alerts[0], text: "silence for 10 s" }], acknowledgedAlerts: [{ seq: 1, text: "silence" }] });
-  s = alertSections(book, alertList([changed]));
+  s = alertSections(book, listed([changed]));
   assert.equal(s.standing.length, 1);
   // An engine that answers BadMethod (version 1): the book, as before.
   const old = engine({ alerts, acknowledgedAlerts: null, unsupported: ["acknowledgedAlerts", "eventsCleared"] });
   assert.equal(engineKeepsAlerts(old), false);
-  const oldList = alertList([old]);
+  const oldList = listed([old]);
   assert.deepEqual(clearAlerts(book, oldList), []);
   assert.equal(alertSections(book, oldList).acknowledged.length, 2);
 });
@@ -668,11 +480,9 @@ const VIRTUAL = { aid: AID, caps: 1 << 17, state: 0, uptime: 5 };
 test("a hardware device's outputs and inputs are fixed; a virtual card's are set by AddPort and DeletePort", () => {
   const hw = engine();
   assert.equal(portsSettable(hw), false);
-  assert.equal(engineDetail([hw], hw.key).portsSettable, false);
   assert.match(portCountPlan(hw, true, 4).error, /hardware/);
   const v = engine({ deviceInfo: VIRTUAL });
   assert.equal(portsSettable(v), true);
-  assert.equal(engineDetail([v], v.key).portsSettable, true);
   // Two outputs to four: two AddPorts (the engine names them). Three inputs to one: the last two, last first.
   assert.deepEqual(portCountPlan(v, true, 4).ops, [
     { method: "AddPort", args: ["", 2] },
@@ -692,12 +502,6 @@ test("a hardware device's outputs and inputs are fixed; a virtual card's are set
 test("a route on an output taken away is kept, missing: said in the device view and kept through an edit", () => {
   // Stage plays channel 2 on output 3, which the card no longer has.
   const p = engine({ deviceInfo: VIRTUAL, endpoints: [sub(2, "Stage", [toOutput(1, 1), toOutput(2, 3)]), send(1, "Desk", [1, 5])] });
-  const d = engineDetail([p], p.key);
-  assert.equal(d.receives[0].outputs, "1 → Speakers L, 2 → Out 3 (missing)");
-  assert.deepEqual(d.sends[0].inputs, [
-    { index: 1, missing: false },
-    { index: 5, missing: true },
-  ]);
   // A route made beside it: the map given leaves output 3 out (the engine refuses a port it has
   // not), and the plan is shown once the engine's map has it back.
   const on = routePlan(p, { name: "Stage", channel: 2, output: 2 }, true);

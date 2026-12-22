@@ -82,7 +82,7 @@ fn up_from_a_receive_reaches_the_send_and_the_input_it_carries() {
     );
     assert_eq!(
         (l[1].words.as_str(), l[2].words.as_str()),
-        ("sending", "Playing")
+        ("Sending", "Playing")
     );
     assert_eq!(t.cols, [crate::view::matrix::col_key("c", 3)]);
 }
@@ -107,7 +107,7 @@ fn the_first_bad_step_is_red_and_the_rest_are_after_a_problem() {
             Mark::AfterProblem
         ]
     );
-    assert_eq!(t.lines[0][1].words, "turned off");
+    assert_eq!(t.lines[0][1].words, "Turned off");
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn another_device_s_stream_is_seen_on_the_network_with_no_input_step() {
     );
     assert_eq!(
         (l[0].words.as_str(), l[0].mark),
-        ("seen on the network", Mark::Ok)
+        ("Seen on the network", Mark::Ok)
     );
     assert_eq!(l[0].device_name, "192.0.2.20");
 }

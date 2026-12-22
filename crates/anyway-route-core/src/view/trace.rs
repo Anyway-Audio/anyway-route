@@ -10,11 +10,10 @@
 //! It follows the stream the matrix draws a route on, so that a trace and the matrix agree on
 //! which of two streams of one name a receive plays.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 use super::matrix::{channel_kind, col_key, row_key, ChannelKind, Matrix, RowKind};
+use super::sorted::SortedMap;
 use super::status::{rises, send_text, StatusKind};
 use super::{device_row, ports_of, sends_of, subscriptions_of, Device, OcaIODirection};
 
@@ -84,6 +83,11 @@ pub struct Step {
     pub device: String,
     pub device_name: String,
     pub label: String,
+    /// An input step's input and an output step's (or a receive's) output, 1-based; else 0.
+    pub index: u16,
+    /// The matrix key of the send channel's row a send, receive or input step is of ("" for an
+    /// output step).
+    pub row: String,
     /// The kind of the device's channels (an engine's, when read).
     pub channel_kind: Option<ChannelKind>,
     pub words: String,
@@ -178,7 +182,7 @@ pub(super) fn cols_of(m: &Matrix, devices: &[Device]) -> Vec<(String, String, u1
             }
         }
     }
-    let mut extra: BTreeMap<(usize, u16), (String, String, u16)> = BTreeMap::new();
+    let mut extra: SortedMap<(usize, u16), (String, String, u16)> = SortedMap::new();
     let order: Vec<&str> = m
         .receives
         .iter()
@@ -240,6 +244,8 @@ pub(super) fn input_step(devices: &[Device], row: &RowAt) -> Option<Step> {
         device: d.id.clone(),
         device_name: row.device_name.clone(),
         label,
+        index,
+        row: row.key.clone(),
         channel_kind: channel_kind(d),
         words: words.to_string(),
         mark,
@@ -254,11 +260,13 @@ pub(super) fn send_step(devices: &[Device], row: &RowAt) -> Step {
         device: row.device.clone(),
         device_name: row.device_name.clone(),
         label: format!("{} {}", super::display_name(&row.name), row.channel),
+        row: row.key.clone(),
         ..Step::default()
     };
     let (words, reason, mark) = match send_of(devices, row) {
         Some((d, s)) => {
             step.channel_kind = channel_kind(d);
+            step.clock = device_row(d).clock_state;
             match (d.reachable, s.fine) {
                 (false, _) => (
                     "State unknown".to_string(),
@@ -278,7 +286,8 @@ pub(super) fn send_step(devices: &[Device], row: &RowAt) -> Step {
         None if row.missing => ("not seen on the network".to_string(), "", Mark::Problem),
         None => ("seen on the network".to_string(), "", Mark::Ok),
     };
-    step.words = words;
+    // "Sending", as a receive's "Playing" (the tree draws it so; the trace's line lowers it).
+    step.words = super::device_page::capital(&words);
     step.reason = reason.to_string();
     step.mark = mark;
     step
@@ -301,6 +310,8 @@ pub(super) fn receive_step(
             .map(|d| super::display_name(&d.shown_name()))
             .unwrap_or_else(|| device.to_string()),
         label: format!("receive {output}"),
+        index: output,
+        row: row.key.clone(),
         channel_kind: d.and_then(channel_kind),
         ..Step::default()
     };
@@ -325,7 +336,7 @@ pub(super) fn receive_step(
                     *ch == row.channel && p.direction == OcaIODirection::Output && p.index == output
                 })
         });
-        if let Some(r) = sub.and_then(|s| rises(&d.counter_reads).remove(&s.id)) {
+        if let Some(r) = sub.and_then(|s| rises(&d.counter_reads).get(&s.id).cloned()) {
             step.lost = Some(r.last.lost);
             step.late = Some(r.last.late);
         }
@@ -352,6 +363,7 @@ pub(super) fn output_step(devices: &[Device], device: &str, output: u16) -> Step
             .map(|d| super::display_name(&d.shown_name()))
             .unwrap_or_else(|| device.to_string()),
         label,
+        index: output,
         channel_kind: d.and_then(channel_kind),
         words: words.to_string(),
         mark,
