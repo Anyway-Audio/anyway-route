@@ -1527,13 +1527,18 @@ mod is05 {
         assert_eq!(s, 200, "{body}");
         assert_eq!(n.paths(), ["239.69.1.2:5004", "239.70.1.9:5006"]);
         assert_eq!((endpoint(&n), n.joins().last()), (was, Some(&true)));
-        // Turned off: one edit, one line, and received on the first alone.
-        let at = history_len(&n);
+        // Turned off: one edit, one event, and received on the first alone.
+        let at = lock(&n.core).events().len();
         let (s, body) = n.activate(json!({"transport_params": [{}, {"rtp_enabled": false}]}));
         assert_eq!(s, 200, "{body}");
         assert_eq!(n.paths(), ["239.69.1.2:5004"]);
         assert_eq!(n.joins(), [false]);
-        assert!(history_len(&n) > at);
+        {
+            let c = lock(&n.core);
+            assert_eq!(c.events().len(), at + 1);
+            let last = c.events().newest(1).next().unwrap().kind.text();
+            assert!(last.contains("second path removed"), "{last}");
+        }
         assert_eq!(n.active()["transport_params"][1]["rtp_enabled"], false);
     }
 

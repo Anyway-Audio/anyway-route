@@ -84,7 +84,7 @@ A change made from the routing page or over AES70 shows within 250 ms.
 ## Connection management (IS-05)
 
 An activation is one edit of the patch, all of it or none (saved, one line in the history as made
-over NMOS by its peer); an activation that changes nothing saves nothing. A change made from the
+over NMOS by its peer); an activation that changes nothing saves nothing, and starts the stream again (below). A change made from the
 page or over AES70 shows in `/active` within 250 ms; what a controller staged is left as it was.
 Times are TAI read from the system clock.
 
@@ -96,7 +96,13 @@ Times are TAI read from the system clock.
   subscription is made, which takes the pair's outputs from any other.
 - The first leg's `multicast_ip`, `destination_port` and `source_ip`, where they differ from the
   SDP, are written into it (its `c=`, `m=` port and `a=source-filter` lines only; an SDP of two
-  streams is not rewritten); the second leg (the `--second-interface`) is shown, not applied yet.
+  streams is not rewritten).
+- **The second leg** (with `--second-interface`) is the subscription's second path: the stream is
+  received on both and played as one (SMPTE ST 2022-7). A transport file that sends one stream
+  twice (`a=group:DUP`) turns it on; a controller can turn it on itself with `rtp_enabled` and
+  `multicast_ip`. Turned on with nothing that says where it is, it is refused (400); so is the
+  first leg turned off alone, which the engine does not do. An engine on one interface has one
+  leg, and takes the first of such a file.
 - A group the engine does not join (the control blocks 224.0.0.0/24 and 224.0.1.0/24, SAP's)
   or port 0, 319, 320 or 9875 is refused when staged (400).
 - With no transport file, the subscription's own SDP is used. With no
@@ -137,6 +143,13 @@ Times are TAI read from the system clock.
   again: a Receiver can always be turned off); if it also feeds other outputs, this pair's
   outputs are taken from it instead. Parked with a transport file and nothing held, a disabled
   subscription with no outputs keeps the file for the next activation.
+- **The same activation again** joins the stream again, as IS-05 asks ("Re-Activating Senders &
+  Receivers"): a short break, said in the history. A controller that repeats itself must not keep
+  a stream down, so there is a bound: while the stream plays, only the first of a run of repeats
+  less than 30 s apart does it; while it does not play, one in 30 s at most, so that it has time
+  to come up. One held back is answered 200 all the same (the parameters are the active ones),
+  and the first of a run is said in the history. A Sender's is the same: its send is opened again
+  on the same session and group.
 - IS-04's `subscription.sender_id` is the `sender_id` IS-05 set, while it is active and nothing
   else has changed the subscription since.
 
@@ -195,7 +208,7 @@ Times are TAI read from the system clock.
   the NMOS node's lock is held, so other NMOS requests and the registration's next heartbeat
   wait up to 2 s (well inside the registry's 12 s expiry).
 - Not yet: unicast DNS-SD, IS-09, BCP-004-01 receiver capabilities, IS-08, BCP-008, IS-12; the
-  routing page as an NMOS controller; a Receiver's second leg applied; the `sender_id` kept in
+  routing page as an NMOS controller; the `sender_id` kept in
   the patch file (it is kept while the engine runs); a transport file for a send that is not
   sending.
 - Times are the system clock on the PTP timescale (UTC + 37 s), not the engine's PTP time.
