@@ -157,12 +157,13 @@ pub fn stopped(display_name: &str) -> String {
 /// sample rate)`): the latest of them in time, so that feeds of different rates are told one
 /// lateness.
 pub fn told_lateness(own: &[(u32, u32)]) -> Vec<u32> {
+    // In u128: the latest in ns times the highest rate can pass u64.
     let ns =
-        |(frames, rate): (u32, u32)| u64::from(frames) * 1_000_000_000 / u64::from(rate.max(1));
+        |(frames, rate): (u32, u32)| u128::from(frames) * 1_000_000_000 / u128::from(rate.max(1));
     let latest = own.iter().copied().map(ns).max().unwrap_or(0);
     own.iter()
         .map(|&(_, rate)| {
-            u32::try_from((latest * u64::from(rate)).div_ceil(1_000_000_000)).unwrap_or(u32::MAX)
+            u32::try_from((latest * u128::from(rate)).div_ceil(1_000_000_000)).unwrap_or(u32::MAX)
         })
         .collect()
 }
@@ -181,6 +182,11 @@ mod tests {
         assert_eq!(told_lateness(&[(96, 96_000), (480, 48_000)]), [960, 480]);
         assert_eq!(told_lateness(&[(0, 48_000), (0, 44_100)]), [0, 0]);
         assert_eq!(told_lateness(&[]), Vec::<u32>::new());
+        // No overflow at the extremes: the latest at the lowest rate, told at the highest.
+        assert_eq!(
+            told_lateness(&[(u32::MAX, 8_000), (0, 384_000)]),
+            [u32::MAX, u32::MAX]
+        );
     }
 
     fn info(ref_clock: RefClock, rate: u32, offset: Option<u32>) -> StreamInfo {
