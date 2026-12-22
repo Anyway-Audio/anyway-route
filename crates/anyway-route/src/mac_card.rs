@@ -56,6 +56,9 @@ pub const PASS: Duration = Duration::from_millis(2);
 pub const CONTROL: Duration = Duration::from_millis(100);
 /// How long a refused resize waits before it is asked again.
 pub const RESIZE_RETRY: Duration = Duration::from_secs(1);
+/// How long the card's thread may go without a pass before it is said to hang; and how long the
+/// line that it runs again stands, for the engine's pass to find.
+const HUNG_AFTER: Duration = Duration::from_secs(1);
 /// How far beyond the card's input lead the engine's outputs are written: room for a late
 /// pass (10 ms; the card's ring holds 170 ms).
 pub const AHEAD_FRAMES: u64 = 480;
@@ -154,6 +157,10 @@ struct Shared {
     trouble: Mutex<Option<String>>,
     /// A resize the card refused (asked again): not fatal.
     notice: Mutex<Option<String>>,
+    /// The passes the card's thread has made, and what was last seen of them: a thread that
+    /// hangs while alive makes none, and nothing else tells of it.
+    passes: AtomicU64,
+    rounds: Mutex<Rounds>,
     /// Counts the times the card was taken: a sink or source of an earlier run is failed.
     generation: AtomicU64,
     /// Why the last run stopped, for the sinks and sources of earlier runs.
@@ -210,6 +217,38 @@ impl Commands {
                 Err(TrySendError::Disconnected(_)) => return self.waiting.clear(),
             }
         }
+    }
+}
+
+/// Whether the card's thread goes round, as the engine's passes see its count.
+#[derive(Default)]
+struct Rounds {
+    seen: Option<(u64, Instant)>,
+    hung: bool,
+    moved: Option<Instant>,
+}
+
+impl Rounds {
+    /// What to say at `now`, the thread having made `passes`: that it hangs, for as long as it
+    /// does; that it runs again, for [`HUNG_AFTER`]; else nothing.
+    fn look(&mut self, passes: u64, now: Instant) -> Option<&'static str> {
+        match self.seen {
+            Some((seen, at)) if seen == passes => {
+                self.hung |= now.saturating_duration_since(at) >= HUNG_AFTER;
+            }
+            _ => {
+                self.seen = Some((passes, now));
+                if std::mem::take(&mut self.hung) {
+                    self.moved = Some(now);
+                }
+            }
+        }
+        if self.hung {
+            return Some("the Anyway Card's audio thread hangs: nothing is played or captured until it runs again");
+        }
+        self.moved
+            .is_some_and(|at| now.saturating_duration_since(at) < HUNG_AFTER)
+            .then_some("the Anyway Card's audio thread runs again")
     }
 }
 
@@ -364,7 +403,15 @@ impl Card {
         lock(&self.shared.trouble).clone()
     }
 
+    /// Said, not fatal: the card's thread hangs, or runs again; else a resize refused.
     fn notice(&self) -> Option<String> {
+        // Stopped: `failed` says why.
+        if !self.shared.stop.load(Ordering::Relaxed) {
+            let passes = self.shared.passes.load(Ordering::Relaxed);
+            if let Some(line) = lock(&self.shared.rounds).look(passes, Instant::now()) {
+                return Some(line.to_string());
+            }
+        }
         lock(&self.shared.notice).clone()
     }
 
@@ -477,6 +524,7 @@ fn card_thread<H: CardHost>(
         Err(TrySendError::Full(what)) => drop(what),
     };
     while !shared.stop.load(Ordering::Relaxed) {
+        shared.passes.fetch_add(1, Ordering::Relaxed);
         while let Some(what) = held.pop() {
             match handed.try_send(what) {
                 Ok(()) | Err(TrySendError::Disconnected(_)) => {}
@@ -996,6 +1044,8 @@ mod tests {
         /// The real-time side's next pass takes 300 ms, and says when it has begun.
         slow: AtomicBool,
         in_slow_pass: AtomicBool,
+        /// The audio thread hangs in its pass while set.
+        hang: AtomicBool,
     }
 
     /// A fake card that is watched ([`Watch`]).
@@ -1060,6 +1110,9 @@ mod tests {
                 !self.watch.panic.load(Ordering::Relaxed),
                 "the card's side panicked"
             );
+            while self.watch.hang.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             if self.watch.slow.swap(false, Ordering::Relaxed) {
                 self.watch.in_slow_pass.store(true, Ordering::Relaxed);
                 std::thread::sleep(3 * CONTROL);
@@ -1119,6 +1172,55 @@ mod tests {
         wait_for(|| watch.in_slow_pass.load(Ordering::Relaxed));
         drop((sink, card));
         assert_eq!(handle.release_order(), ["io", "host"]);
+    }
+
+    #[test]
+    fn a_thread_that_makes_no_pass_for_a_second_is_said_to_hang_and_once_to_run_again() {
+        let mut rounds = Rounds::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        // Each pass of the engine's, 100 ms apart: the thread stands still from 300 to 2000 ms.
+        let said: Vec<(u64, &str)> = (0..50u64)
+            .filter_map(|i| {
+                let ms = i * 100;
+                let passes = if ms < 300 {
+                    ms
+                } else {
+                    300 + ms.saturating_sub(2_000)
+                };
+                rounds.look(passes, at(ms)).map(|line| (ms, line))
+            })
+            .collect();
+        let of = |word: &str| -> Vec<u64> {
+            let with = said.iter().filter(|(_, l)| l.contains(word));
+            with.map(|(ms, _)| *ms).collect()
+        };
+        let (hangs, again) = (of("hangs"), of("thread runs again"));
+        assert_eq!((hangs[0], hangs[hangs.len() - 1]), (1_300, 2_000));
+        assert_eq!((again[0], again[again.len() - 1]), (2_100, 3_000));
+        assert_eq!(hangs.len() + again.len(), said.len());
+        // An engine that did not look for long, the thread running: nothing to say.
+        assert_eq!(rounds.look(9_000, at(60_000)), None);
+    }
+
+    #[test]
+    fn an_audio_thread_that_hangs_is_a_notice_and_not_a_failure() {
+        let (host, _handle) = FakeHost::new();
+        let watch = Arc::new(Watch::default());
+        let card = watched(
+            Arc::new(std::sync::atomic::AtomicUsize::new(2)),
+            vec![(host, watch.clone())],
+        );
+        let sink = sink_opener(card)().unwrap();
+        watch.hang.store(true, Ordering::Relaxed);
+        wait_for(|| sink.notice().is_some_and(|l| l.contains("hangs")));
+        assert_eq!(sink.failed(), None);
+        watch.hang.store(false, Ordering::Relaxed);
+        wait_for(|| {
+            sink.notice()
+                .is_some_and(|l| l.contains("thread runs again"))
+        });
+        wait_for(|| sink.notice().is_none());
     }
 
     #[test]

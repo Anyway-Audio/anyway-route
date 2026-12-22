@@ -35,12 +35,14 @@ listed at its end.
 - **Two engines on one computer no longer make their default sends under one name**, so a
   subscription to one cannot take the other's. **Changed**: a new patch's default send takes the
   engine's name when `--name` gives one, and with another `--port` than 65000 and no
-  `--name`, `<computer> (<port>)`. A patch made before keeps its send's name.
+  `--name`, `<computer> (<port>)`. A patch made before keeps its send's name. Two engines given the
+  same `--name` still share one.
 - **"Resyncing" counts every jump of a new player.** One whose first count seen was already
   at or past the old player's was taken for the same, and its jumps were undercounted; a
   moment with no player counted the same player's old jumps again.
 - **macOS: an Anyway Card thread that hangs no longer holds the engine up.** Opening and
   letting go of the card's sides waited for room in that thread's channel, without bound.
+  The history now says when that thread has hung for a second, and when it runs again.
 ### Changed: how the routing page is delivered (F40, docs/design/page-delivery.md)
 
 - **The page's first load is smaller, and the rest comes when it is needed.** The page's
