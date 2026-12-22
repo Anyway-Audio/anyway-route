@@ -1782,7 +1782,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "d47e7ca732818574";
+export const PAGE_ID = "e6ec7540dc5bee46";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3257,11 +3257,22 @@ export function controlKey(n) {
 
 /** The controls a press acts on, outside the matrix's crosspoints (theirs is cellUnsettled). */
 export const CONTROLS = "button, a, select, input, textarea, summary";
+/**
+ * Not measured at each draw: the matrix's own header controls (a fold, a channel's name, a
+ * device's link), which are most of a large page's controls and only open something. A press
+ * on one that slid under the pointer opens the wrong trace or fold, never changes a route.
+ * The crosspoints have their own rule (cellUnsettled); every other control is measured.
+ * The e2e lists what this leaves out and fails if any of it sends a change to an engine.
+ */
+export const UNMEASURED = "table.matrix";
+const PLACED = CONTROLS.split(", ")
+  .map((c) => `${c}:not(${UNMEASURED} *)`)
+  .join(", ");
 
 /** The controls drawn under `root` and where (client coordinates): `[{ key, left, top, right, bottom }]`. */
 export function controlPlaces(root) {
   const out = [];
-  for (const n of root.querySelectorAll(CONTROLS)) {
+  for (const n of root.querySelectorAll(PLACED)) {
     if (n.classList.contains("x")) continue;
     const r = n.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) continue;
@@ -3458,8 +3469,11 @@ function start() {
     }
   })();
 
+  // The status line has one height whatever it says (page.css): it is above the matrix, and
+  // must never move it under a pointer. What does not fit is cut, and whole in its title.
   const say = (t) => {
     if (ui.status.textContent !== t) ui.status.textContent = t;
+    if (ui.status.title !== t) ui.status.title = t;
   };
   const text = (el, t) => {
     const v = t ?? "";
@@ -3844,9 +3858,26 @@ function start() {
   }
 
   function updateMatrix(columns, rowList) {
+    const nowOn = new Map();
+    const at = performance.now();
+    for (const [k, m] of mine) if (m.until < at) mine.delete(k);
+    for (const [k, when] of flipped) if (at - when >= PRESS_SETTLE_MS) flipped.delete(k);
     for (const [b, { rk, ck }] of cells) {
       const c = cols.get(ck);
       const route = routeAt(rk, ck);
+      // A route that went on or off since the last draw, by another's doing: a press aimed at
+      // it as it was would undo what it now is.
+      const key = crossKey(rk, ck);
+      const was = cellOn.get(key);
+      nowOn.set(key, route !== null);
+      if (was !== undefined && was !== (route !== null)) {
+        // This page's own press, come true: seen once.
+        if (mine.get(key)?.on === (route !== null)) mine.delete(key);
+        else {
+          flipped.set(key, at);
+          settling();
+        }
+      }
       const d = deviceOf(c);
       attr(b, "data-kind", route ? route.kind : null);
       attr(b, "aria-pressed", route ? "true" : "false");
@@ -3861,6 +3892,7 @@ function start() {
         b.parentElement?.classList.toggle("own", x.own);
       }
     }
+    cellOn = nowOn;
     // The route just made, on its row and its column.
     for (const th of ui.matrix.querySelectorAll("th.made")) th.classList.remove("made");
     if (madeAt) {
@@ -3936,19 +3968,29 @@ function start() {
     // What the press does, said when it is done: "off", "on", or "on, replaced" and what the
     // output played until now (an output plays one channel).
     let word = "off";
+    const asked = [[crossKey(r.key, c.key), !on]];
     if (!on) {
       word = "on";
       for (const [rk, m] of view.routes) {
         if (rk === r.key || !m.get(c.key)) continue;
         const was = JSON.parse(view.core.crossing(mode, rk, c.key) ?? "null");
         word = `on, replaced ${was ? was.short.split(" → ")[0] : "another"}`;
+        asked.push([crossKey(rk, c.key), false]);
         break;
       }
     }
-    const made = network.route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on).then(() => {
-      showMade(r.key, c.key);
-      return word;
-    });
+    // This page's own change: these crosspoints taking these states are no surprise, until
+    // the engine has said it is done and the page has drawn it.
+    for (const [k, state] of asked) mine.set(k, { on: state, until: performance.now() + 10_000 });
+    const made = network
+      .route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on)
+      .then(() => {
+        showMade(r.key, c.key);
+        return word;
+      })
+      .finally(() => {
+        for (const [k, state] of asked) if (mine.get(k)?.on === state) mine.set(k, { on: state, until: performance.now() + 1000 });
+      });
     act(what, made);
   }
 
@@ -3970,6 +4012,53 @@ function start() {
   // --- presses: nothing acts on a control that has just slid under the pointer
 
   const MOVED = "The matrix moved as you pressed. Nothing changed; press again.";
+  const FLIPPED = "This route changed as you pressed. Nothing changed; press again.";
+  /** Each crosspoint drawn, on or off (by its row and column), as the last draw had it. */
+  let cellOn = new Map();
+  /** When a crosspoint went on or off other than by this page's own press. */
+  const flipped = new Map();
+  /**
+   * What this page's own press asked for, each until when: the crosspoint it switches, and the
+   * one it replaces, with the state each is to take. Only those are no surprise; anything
+   * else in the column is another's doing.
+   */
+  const mine = new Map();
+  const crossKey = (row, col) => `${row}\u0001${col}`;
+  /** Where the matrix's box is on the page, whatever is scrolled: what a draw left, to compare at a press. */
+  let wrapWas = null;
+  const wrapPlace = () => {
+    const w = ui.matrix.parentElement;
+    if (w.getClientRects().length === 0) return null;
+    const r = w.getBoundingClientRect();
+    return `${Math.round(r.left + window.scrollX)},${Math.round(r.top + window.scrollY)}`;
+  };
+  /**
+   * At a press: the matrix's box is not where the last draw left it, so something outside a
+   * draw moved it (a line above it grew, the window changed), nobody knows when: it has
+   * moved now.
+   */
+  function movedOutsideADraw() {
+    const now = wrapPlace();
+    if (now === wrapWas) return;
+    wrapWas = now;
+    gridMoves.push({ at: performance.now(), all: true, rows: new Set(), cols: new Set() });
+    settling();
+  }
+  /** Whether a press on this crosspoint must wait: it moved, or went on or off, a moment ago. Says so. */
+  function unsettled(b) {
+    const now = performance.now();
+    movedOutsideADraw();
+    if (cellUnsettled(gridMoves, b.dataset.row, b.dataset.col, now)) {
+      say(MOVED);
+      return true;
+    }
+    const at = flipped.get(crossKey(b.dataset.row, b.dataset.col));
+    if (at !== undefined && now - at < PRESS_SETTLE_MS) {
+      say(FLIPPED);
+      return true;
+    }
+    return false;
+  }
   const MOVED_PAGE = "The page moved as you pressed. Nothing changed; press again.";
   const mainEl = document.querySelector("main");
   let gridMoves = [];
@@ -4008,6 +4097,9 @@ function start() {
       pointerAt = { x: ev.clientX, y: ev.clientY };
       const c = controlOf(ev.target);
       down = { key: c ? controlKey(c) : null, at: ev.target, refused: false, moved: false };
+      // Beside the matrix, in its view, where a row that has just gone may have been.
+      const t = ev.target;
+      if (!c && t.closest && ui.views.matrix.contains(t) && !t.closest("tbody") && !t.closest(CONTROLS) && recentMoves(gridMoves, performance.now()).length) say(MOVED);
       if (c && otherWasThere(pageMoves, down.key, ev.clientX, ev.clientY, performance.now())) {
         down.refused = true;
         // Nothing takes the press: no focus, no list opened.
@@ -4062,6 +4154,18 @@ function start() {
 
   /** The controls outside the matrix, where they are drawn, for the draw that may move them. */
   const placesNow = () => controlPlaces(mainEl);
+  // Measured once a draw, not twice: where the last draw left them is where this one finds
+  // them, unless something was scrolled since (then they are measured anew). A move no draw
+  // made is then counted to the next draw, later than it was, which holds a press back longer.
+  let placesKept = null;
+  document.addEventListener(
+    "scroll",
+    () => {
+      placesKept = null;
+    },
+    true,
+  );
+  const placesBefore = () => placesKept ?? placesNow();
 
   /** After a draw: what it moved is kept for PRESS_SETTLE_MS, and a press under way is told. */
   function noteMoves(controlsWas, tableWas, gridWas) {
@@ -4069,7 +4173,8 @@ function start() {
     gridMoves = recentMoves(gridMoves, now);
     pageMoves = recentMoves(pageMoves, now);
     let moved = false;
-    if (!samePlaces(controlsWas, placesNow())) {
+    placesKept = placesNow();
+    if (!samePlaces(controlsWas, placesKept)) {
       pageMoves.push({ at: now, was: controlsWas });
       if (down) down.moved = true;
       moved = true;
@@ -4083,6 +4188,7 @@ function start() {
       moved = true;
     }
     if (moved) settling();
+    wrapWas = wrapPlace();
   }
 
   /**
@@ -4530,12 +4636,15 @@ function start() {
     const b = phone ? nearestCell(ui.matrix, ev.clientX, ev.clientY) : ev.target.closest("button.x");
     if (!b) {
       // Where no crossing is now, in a matrix that has just moved: one may have been there.
+      movedOutsideADraw();
       const bare = ev.target.closest("tbody") && !ev.target.closest(CONTROLS);
       if (bare && recentMoves(gridMoves, performance.now()).length) say(MOVED);
       return;
     }
-    if (cellUnsettled(gridMoves, b.dataset.row, b.dataset.col, performance.now())) return say(MOVED);
-    press = { id: ev.pointerId, b, phone, fired: false, redrawn: false, callout: null, timer: 0 };
+    if (unsettled(b)) return;
+    // Whether the route is on now: the press is to change that, and acts only if it still is so at the release.
+    const on = routeAt(b.dataset.row, b.dataset.col) !== null;
+    press = { id: ev.pointerId, b, phone, on, fired: false, redrawn: false, callout: null, timer: 0 };
     if (!phone) return;
     press.timer = setTimeout(() => {
       if (!press) return;
@@ -4559,9 +4668,11 @@ function start() {
   // The release is heard wherever it lands: the pressed element may be gone, drawn anew.
   document.addEventListener("pointerup", (ev) => {
     if (!press || ev.pointerId !== press.id) return;
-    const { phone, redrawn } = press;
+    const { phone, redrawn, on: wasOn } = press;
     const again = pressedCell();
     clearPress();
+    // Another made or took away this very route while the pointer was down: the press would undo it.
+    if (again && (routeAt(again.dataset.row, again.dataset.col) !== null) !== wasOn) return say(FLIPPED);
     let on = false;
     if (again && phone) {
       // A finger: within its 44 px of the crossing, as when it went down.
@@ -6042,7 +6153,9 @@ function start() {
   function draw() {
     if (!network) return;
     // What a press may be on, where it is before this draw.
-    const controlsWas = placesNow();
+    // A move no draw made, since the last one: known from now (not later than this draw).
+    movedOutsideADraw();
+    const controlsWas = placesBefore();
     const t = ui.matrix.getClientRects().length ? ui.matrix.getBoundingClientRect() : null;
     gridWas = null;
     drawAll();
