@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use anyway_control_client::model::OcaIODirection;
 use anyway_route::core::control::{self, Clock, Listen};
 use anyway_route::core::core::{lock, Core, NewPatch, NewSend, Shared};
 use anyway_route::core::network::{FoundEngine, SeenStream, CAP_DANTE_FOUND};
@@ -19,8 +20,10 @@ use anyway_route::core::send_state::{LinkKind, PtpState, SendAction, SendReport,
 use anyway_route::core::store::{Mode, Store};
 use anyway_route::core::view::matrix::{col_key, row_key, LISTEN_DEVICE};
 use anyway_route::core::view::streams::key_of;
+use anyway_route::core::view::Device;
 use anyway_route::discover;
 use anyway_route::sink::TestSink;
+use anyway_route_mobile::control::Control;
 use anyway_route_mobile::listen::Ear;
 use anyway_route_mobile::{
     CoreConfig, CoreError, DeviceKind, FeedOption, ListenPatch, ListenSource, MobileCore, Options,
@@ -1707,4 +1710,123 @@ fn two_listen_taps_overlapping_leave_both_ears_set() {
     assert_eq!(core.listen_patch(), left_right(&stream));
     core.stop();
     stop.store(true, Ordering::Relaxed);
+}
+
+/// The routing page's edits over a bare control client (what the phone's device pages call).
+struct Editing {
+    control: Control,
+    id: String,
+    _runtime: tokio::runtime::Runtime,
+}
+
+impl Drop for Editing {
+    fn drop(&mut self) {
+        self.control.shutdown();
+    }
+}
+
+fn editing(face: &Face) -> Editing {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let control = Control::new(runtime.handle().clone(), Arc::new(|| {}));
+    control.add_address("127.0.0.1", face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        control
+            .snapshot()
+            .iter()
+            .any(|d| d.id == id && d.reachable && d.ports.is_some())
+    });
+    Editing {
+        control,
+        id,
+        _runtime: runtime,
+    }
+}
+
+impl Editing {
+    fn device(&self) -> Device {
+        let devices = self.control.snapshot();
+        devices.into_iter().find(|d| d.id == self.id).unwrap()
+    }
+
+    /// The names of the outputs (true) or inputs, as the mirror holds them.
+    fn ports(&self, output: bool) -> Vec<String> {
+        let direction = if output {
+            OcaIODirection::Output
+        } else {
+            OcaIODirection::Input
+        };
+        let ports = self.device().ports.unwrap();
+        ports
+            .into_iter()
+            .filter(|p| p.id.direction == direction)
+            .map(|p| p.role)
+            .collect()
+    }
+}
+
+#[test]
+#[ignore = "needs the engine to serve SetDeviceRole (the location-field plan, PR #119)"]
+fn a_location_is_set_and_read_back() {
+    let dir = Folder::new("location");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let e = editing(&face);
+    assert_eq!(e.control.set_location(&e.id, "FOH Booth / Rack B"), Ok(()));
+    assert_eq!(e.device().role.as_deref(), Some("FOH Booth / Rack B"));
+    // 255 bytes is not over.
+    let most = format!("{}a", "é".repeat(127));
+    assert_eq!(e.control.set_location(&e.id, &most), Ok(()));
+    assert_eq!(e.device().role, Some(most));
+}
+
+#[test]
+fn a_location_over_255_bytes_is_refused_before_asking() {
+    let dir = Folder::new("long");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let e = editing(&face);
+    // 128 characters, which the engine would take, but 256 bytes.
+    let long = "é".repeat(128);
+    let refused = Err(CoreError::Refused {
+        reason: "at most 255 bytes".into(),
+    });
+    assert_eq!(e.control.set_location(&e.id, &long), refused);
+    assert_eq!(e.control.rename(&e.id, &long), refused);
+    assert_eq!(e.control.name_port(&e.id, true, 1, &long), refused);
+    let patch = lock(&face.core).patch().clone();
+    assert_eq!(patch.name, "Desk");
+    assert_eq!(patch.outputs[0], "Speakers L");
+    // 255 bytes is not over.
+    let most = format!("{}a", "é".repeat(127));
+    assert_eq!(e.control.rename(&e.id, &most), Ok(()));
+    assert_eq!(e.device().name, most);
+}
+
+#[test]
+fn a_rename_and_a_channel_name_are_kept() {
+    let dir = Folder::new("names");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let e = editing(&face);
+    assert_eq!(e.control.rename(&e.id, "Stage"), Ok(()));
+    assert_eq!(e.device().name, "Stage");
+    assert_eq!(e.control.name_port(&e.id, true, 2, "Wedge"), Ok(()));
+    assert_eq!(e.ports(true), ["Speakers L", "Wedge"]);
+    assert_eq!(e.control.name_port(&e.id, false, 1, "Vocal"), Ok(()));
+    assert_eq!(e.ports(false), ["Vocal", "Line"]);
+    let patch = lock(&face.core).patch().clone();
+    assert_eq!(patch.name, "Stage");
+    assert_eq!(patch.outputs, ["Speakers L", "Wedge"]);
+    assert_eq!(patch.inputs, ["Vocal", "Line"]);
+    // The engine's refusals are said.
+    assert!(matches!(
+        e.control.name_port(&e.id, true, 9, "Nine"),
+        Err(CoreError::Refused { .. })
+    ));
+    assert_eq!(
+        e.control.rename("192.0.2.9:65000", "Nobody"),
+        Err(CoreError::NotFound)
+    );
 }

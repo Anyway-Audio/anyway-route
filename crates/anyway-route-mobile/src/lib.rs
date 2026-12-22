@@ -528,6 +528,29 @@ impl MobileCore {
         self.control.set_send_input(&device, send, channel, input)
     }
 
+    /// Engine `device` named `name`. Waits for the engine: call it off the main thread.
+    pub fn set_name(&self, device: String, name: String) -> Result<(), CoreError> {
+        self.control.rename(&device, &name)
+    }
+
+    /// Engine `device` placed at location `text`. Waits for the engine: call it off the main
+    /// thread.
+    pub fn set_location(&self, device: String, text: String) -> Result<(), CoreError> {
+        self.control.set_location(&device, &text)
+    }
+
+    /// Output (`output` true) or input `index`, from 1, of engine `device` named `name`. Waits
+    /// for the engine: call it off the main thread.
+    pub fn set_port_name(
+        &self,
+        device: String,
+        output: bool,
+        index: u16,
+        name: String,
+    ) -> Result<(), CoreError> {
+        self.control.name_port(&device, output, index, &name)
+    }
+
     /// Mirrors the AES70 device at `host`:`port` (from the app's Bonjour browse); nothing when
     /// it is mirrored already.
     pub fn add_address(&self, host: String, port: u16) {

@@ -29,7 +29,8 @@ use anyway_control_client::generated::calls::oca_device_manager;
 use anyway_control_client::generated::events::oca_root::PROPERTY_CHANGED;
 use anyway_control_client::generated::OcaMediaTransportApplicationProxy;
 use anyway_control_client::model::{
-    OcaMediaStreamEndpointCommand, OcaMediaStreamEndpointState, OcaMultiMap,
+    OcaIODirection, OcaMediaStreamEndpointCommand, OcaMediaStreamEndpointState, OcaMultiMap,
+    OcaPortID,
 };
 use anyway_control_client::ocp1::{Decode, Encode, Params};
 use anyway_control_client::{generic, Call, Caller, Error, Limits};
@@ -64,6 +65,9 @@ pub const POLL: Duration = Duration::from_secs(5);
 /// The most items a page of StreamsSeen or DevicesFound asks for, and the most pages read.
 const PAGE_ITEMS: u16 = 64;
 const PAGES_MOST: u32 = 32;
+
+/// The most bytes of UTF-8 a name or a location set from the phone holds.
+const TEXT_MOST: usize = 255;
 
 /// The default AES70 port.
 pub const DEFAULT_PORT: u16 = 65000;
@@ -348,6 +352,79 @@ impl Control {
         };
         self.write(id, move |_, d| {
             Ok(model::pick_plan(d, send, channel, input))
+        })
+    }
+}
+
+/// The routing page's edits of an engine, by the calls it makes. Each waits its turn as a write
+/// does, and reads the part it changed again before it ends, so the mirror shows the new value.
+impl Control {
+    /// The engine's name (the device manager's SetDeviceName).
+    pub fn rename(&self, id: &str, name: &str) -> Result<(), CoreError> {
+        let name_set = name.to_string();
+        self.edit(id, name, Part::Manager, |client| async move {
+            client
+                .call(oca_device_manager::set_device_name(1, name_set))
+                .await
+        })
+    }
+
+    /// Where the engine is (the device manager's SetDeviceRole).
+    pub fn set_location(&self, id: &str, text: &str) -> Result<(), CoreError> {
+        let role = text.to_string();
+        self.edit(id, text, Part::Manager, |client| async move {
+            client
+                .call(oca_device_manager::set_device_role(1, role))
+                .await
+        })
+    }
+
+    /// Output (`output` true) or input `index`, from 1, named `name` (the transport object's
+    /// SetPortName).
+    pub fn name_port(
+        &self,
+        id: &str,
+        output: bool,
+        index: u16,
+        name: &str,
+    ) -> Result<(), CoreError> {
+        let direction = if output {
+            OcaIODirection::Output
+        } else {
+            OcaIODirection::Input
+        };
+        let port = OcaPortID { direction, index };
+        let role = name.to_string();
+        self.edit(id, name, Part::Transport, |client| async move {
+            let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
+            app.set_port_name(port, role).await
+        })
+    }
+
+    /// Makes `call`, which sets `text` on engine `id`, and reads `part` again.
+    fn edit<F: Future<Output = Result<(), Error>>>(
+        &self,
+        id: &str,
+        text: &str,
+        part: Part,
+        call: impl FnOnce(Client) -> F,
+    ) -> Result<(), CoreError> {
+        if text.len() > TEXT_MOST {
+            return Err(CoreError::refused("at most 255 bytes"));
+        }
+        let (client, writing) = self.engine(id)?;
+        self.block(async {
+            let _turn = writing.lock().await;
+            if part == Part::Transport {
+                // Endpoint reads asked for before this are older than it (see the module).
+                self.write_begins(id, |_| {});
+            }
+            let outcome = call(client.clone()).await.map_err(refusal);
+            let ticket = self.ticket(id);
+            if let Ok(read) = read_parts(&client, &[part]).await {
+                self.apply_read(id, ticket, read, |_| {});
+            }
+            outcome
         })
     }
 }
