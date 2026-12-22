@@ -9,6 +9,9 @@ on:
   push:
     branches: [main]
   pull_request:
+    # ready_for_review: the macOS job waits until a pull request is ready.
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,13 +26,14 @@ env:
   # number. A local build has none, and says 0.
   ANYWAY_BUILD: ${{ github.run_number }}
 
-# Runners: WarpBuild's machines, for tests only. GitHub's free plan runs few
-# jobs at once and has no Apple silicon capacity to spare (2026-12-22). Jobs
-# that hold a secret or may write, and every release, stay on GitHub's.
+# Runners: GitHub's machines, which are free for a public repository, except
+# macOS: GitHub has too few Apple silicon ones (2026-12-22), so that job runs
+# on WarpBuild, which is paid by the minute, and only on a pull request that is
+# ready to merge (not a draft), or by hand. It never builds or signs a release.
 jobs:
   linux:
     name: Linux
-    runs-on: warp-ubuntu-2604-x64-4x
+    runs-on: ubuntu-latest
     # Fedora, as on the bench.
     container: fedora:latest
     steps:
@@ -90,7 +94,7 @@ jobs:
     # A computer with two interfaces on one network (wired and Wi-Fi), in network namespaces:
     # on the runner itself (a container cannot make them), as root by sudo.
     name: Linux (two interfaces on one network)
-    runs-on: warp-ubuntu-2604-x64-4x
+    runs-on: ubuntu-latest
     steps:
       - name: Packages
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libasound2-dev pkg-config
@@ -116,7 +120,7 @@ jobs:
   # speakers stream never plays into the card's own sink.
   linux-pipewire:
     name: Linux (pipewire)
-    runs-on: warp-ubuntu-2604-x64-4x
+    runs-on: ubuntu-latest
     container: fedora:latest
     steps:
       - name: Packages
@@ -157,7 +161,7 @@ jobs:
   # its tests cover both.
   linux-pipewire-debian12:
     name: Linux (pipewire, Debian 12)
-    runs-on: warp-ubuntu-2604-x64-2x
+    runs-on: ubuntu-latest
     container: rust:1-bookworm
     steps:
       - name: Packages
@@ -185,7 +189,7 @@ jobs:
   # scripts/binaryen.sh (SHA-256 checked).
   page:
     name: The page built into the program
-    runs-on: warp-ubuntu-2604-x64-4x
+    runs-on: ubuntu-latest
     container: fedora:latest
     steps:
       - name: Packages
@@ -216,8 +220,7 @@ jobs:
 
   macos:
     name: macOS
-    # WarpBuild, for tests only: GitHub has no Apple silicon capacity to
-    # spare (2026-12-22). Releases stay on GitHub's machines.
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !github.event.pull_request.draft) }}
     runs-on: warp-macos-26-arm64-6x
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -260,7 +263,7 @@ jobs:
   # the rest runs, the patch file's migration and the store lock among them.
   windows:
     name: Windows (not required)
-    runs-on: warp-windows-latest-x64-4x
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
@@ -285,7 +288,7 @@ jobs:
     # The name is the one the repository's ruleset requires: it stays, though the job now
     # runs every target.
     name: Fuzz patch file parser (60 s)
-    runs-on: warp-ubuntu-2604-x64-4x
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       # A dated nightly, so a nightly that breaks does not turn CI red by itself;
@@ -322,7 +325,7 @@ jobs:
   sign-off:
     name: Commits are signed off
     if: github.event_name == 'pull_request'
-    runs-on: warp-ubuntu-2604-x64-2x
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -367,7 +370,7 @@ jobs:
   cla:
     name: CLA signatures
     if: github.event_name == 'pull_request'
-    runs-on: warp-ubuntu-2604-x64-2x
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
@@ -407,7 +410,7 @@ jobs:
   # (see docs/RELEASING.md).
   privacy:
     name: Privacy scan and licence notices
-    runs-on: warp-ubuntu-2604-x64-4x
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
@@ -431,7 +434,7 @@ jobs:
   # builds for iOS.
   ios:
     name: iOS check (aarch64-apple-ios, aarch64-apple-ios-sim)
-    runs-on: warp-ubuntu-2604-x64-4x
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
@@ -452,7 +455,7 @@ jobs:
   # Cargo.toml), every target.
   msrv-linux:
     name: MSRV, Linux
-    runs-on: warp-ubuntu-2604-x64-4x
+    runs-on: ubuntu-latest
     container: fedora:latest
     steps:
       - name: Packages
@@ -477,7 +480,7 @@ jobs:
   # it red with no change here.
   deny:
     name: Dependency audit (cargo-deny)
-    runs-on: warp-ubuntu-2604-x64-4x
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
