@@ -9,28 +9,38 @@ listed at its end.
 
 ## Unreleased
 
-### Changed: the routing page runs the phone's routing model
+### Changed: the routing page draws the approved screens, from the shared core
 
-- The routing page's matrix, clicks and channel states are now anyway-route-core's, the
-  phone's, in the page's WebAssembly module; what is drawn is the same, apart from:
+- The routing page's matrix, clicks, channel states, grouping, folds, trace, tree, location
+  rules, alerts and device page are anyway-route-core's, the phone's, in the page's
+  WebAssembly module (under its 350 KB budget, gzip -9); the page's JavaScript only reads the
+  engines and draws. Besides the screens below:
   - A blank name (only spaces, or a byte order mark) reads "(no name)" everywhere: a stream,
     a subscription (no longer "subscription 2"), a device found with no name (no longer a
     dash: its address, else "(no name)"); an engine with none is shown by its address.
   - Names sort the same on every screen (by their Unicode lowercase, then as written).
   - The engine serving the page is no longer listed first: it takes its place by name.
-- The page reads the DeviceRole (AES70 OcaDeviceManager, property 3.6), its location, of
-  every AES70 device it opens, an engine or not (a device that is no Anyway device is closed
-  once it has answered, or after 5 s without an answer: no location), and shows nothing of it
-  yet.
-- The page's WebAssembly module now carries the rules of the approved UX screens, shared
-  with the phone, ahead of the screens that draw them: locations grouped by their first
-  level, the signal tree's folds and "from here" head, the trace in the screens' words, a
-  crossing's words, location suggestions with counts and the near-duplicate question, the
-  alert list and the device page. Nothing on the page changes yet. The module stays under
-  its 350 KB budget (gzip -9).
+- The page reads the DeviceRole (AES70 OcaDeviceManager, property 3.6), a device's location,
+  of every AES70 device it opens, an engine or not (a device that is no Anyway device is
+  closed once it has answered, or after 5 s without an answer: no location).
+- A device page's crumb reads "Matrix / <device>".
 
 ### Added
 
+- **The routing page's approved screens** (docs/design/ux-standard.md, mockups in
+  docs/design/mockups/): **Locked and Unlocked**, a word in the header (Locked, a tap looks:
+  a crosspoint, a name or a value opens its trace, device, clock or alert; Unlocked, a click
+  patches), a phone opening Locked and a wider screen Unlocked, each kept per screen;
+  **tabs** Matrix, Tree, Clocks, Alerts (with the count standing); the matrix **grouped by
+  location** (Location → Device → Send in the rows, Location → Device → JACK │ APP in the
+  columns, each location folding); **Focus** on one device and what it is connected to; the
+  **trace** of a send or a receive, a panel at the matrix's right on the desktop and a sheet
+  on narrower screens, its path lit in the matrix; the **signal tree** (sends by location,
+  the devices that receive them, where each plays; Problems only; From here); and the
+  **Location** field in a device's page, with the locations in use suggested and a near
+  duplicate asked about before anything is written. On a phone, the matrix in a grid that
+  scrolls both ways, a tap on the nearest crosspoint and a long press that says the crossing
+  first.
 - **PTP counters and alerts a user can see** (SMPTE ER 1009 5.4 to 5.9, 5.12): /metrics gains
   the follower's Delay_Reqs sent and Delay_Resps missing, the Syncs and Announces from the
   master followed with the intervals it states, the measured Sync rate against the stated one
@@ -60,6 +70,11 @@ listed at its end.
 
 - The patch file is version 5 for an engine with a location (`location`, where the engine is, levels split by "/"); one without a location is written as version 3 or 4 as before, and the first save as version 5 keeps the older bytes as `patch.toml.v3` or `.v4`. See docs/patch-file.md.
 - The engine's location is the AES70 device manager's DeviceRole (3.6): a controller with Administer sets it with SetDeviceRole, any controller reads it, it is saved in the patch and served again after a restart. Docs: docs/aes70.md.
+
+### Removed
+
+- The routing page's phone picker list (each engine's receive channels as a list of
+  pickers): a phone draws the matrix.
 
 ### Fixed
 

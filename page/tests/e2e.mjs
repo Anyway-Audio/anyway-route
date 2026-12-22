@@ -23,12 +23,12 @@
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import os, { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import net from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { Peer, newSendPlan, normalUrl, outputColKey, portsOf, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
+import { Peer, enablePlan, newSendPlan, normalUrl, outputColKey, portCountPlan, portsOf, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
 // namespace, loopback only), so that nothing on this computer's networks, an engine running here
@@ -312,6 +312,7 @@ async function startChrome() {
       }
       await page("Input.dispatchMouseEvent", { type: "mouseReleased", x: b.x, y: b.y, button: "left", clickCount: 1 });
     },
+    move: ({ x, y }) => page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }),
     async tap({ x, y }) {
       await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
       await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
@@ -345,6 +346,8 @@ async function startChrome() {
       const { data } = await page("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
       return data;
     },
+    // The system's dark appearance (prefers-color-scheme), or the light one again.
+    dark: (on) => page("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: on ? "dark" : "light" }] }),
   };
 }
 
@@ -460,6 +463,7 @@ async function startFirefox() {
         })),
         { type: "pointerUp", button: 0 },
       ]),
+    move: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }]),
     tap: (p) => pointer("touch", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
     key: (k) =>
       send("input.performActions", {
@@ -1790,11 +1794,319 @@ async function virtualCard(browser) {
   ch.close();
 }
 
+// --- the mockup scene
+
+/** The approved mockups (docs/design/mockups/png), by name: the shots of the scene are named so. */
+const MOCKUPS = resolve(dirname(fileURLToPath(import.meta.url)), "../../docs/design/mockups/png");
+const UX_SHOTS = [
+  ["desktop-matrix.png", 1280],
+  ["desktop-matrix-locked.png", 1280],
+  ["desktop-matrix-dark.png", 1280],
+  ["desktop-tree.png", 1280],
+  ["desktop-tree-problems.png", 1280],
+  ["desktop-tree-fromhere.png", 1280],
+  ["phone-matrix.png", 390],
+  ["phone-matrix-dark.png", 390],
+  ["phone-trace.png", 390],
+  ["phone-tree.png", 390],
+  ["phone-device.png", 390],
+  ["phone-device-duplicate.png", 390],
+];
+
+/**
+ * A static page that shows each mockup beside the shot of the same name, at the same CSS width
+ * (desktop 1280, phone 390), with a checkbox per pair that lays the shot over the mockup at 50 %.
+ */
+function compareHtml(dir) {
+  const rel = relative(dir, MOCKUPS).split("\\").join("/");
+  const pairs = UX_SHOTS.map(
+    ([name, w]) => `<section>
+<h2>${name}</h2>
+<label><input type="checkbox"> the shot over the mockup at 50 %</label>
+<div class="pair${w < 1280 ? " phone" : ""}" style="--w:${w}px">
+<figure><figcaption>Mockup</figcaption><img src="${rel}/${name}" alt="mockup ${name}"></figure>
+<figure class="shot"><figcaption>Shot</figcaption><img src="${name}" alt="shot ${name}"></figure>
+</div>
+</section>`,
+  ).join("\n");
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The screens against the approved mockups</title>
+<style>
+body { font: 14px/1.4 system-ui, sans-serif; margin: 24px; }
+section { margin: 0 0 48px; border-top: 2px solid #000; }
+.pair { display: flex; gap: 24px; align-items: flex-start; position: relative; }
+figure { margin: 0; width: var(--w); flex: none; }
+figure img { display: block; outline: 1px solid #ccc; }
+.pair.phone figure img { width: var(--w); }
+section:has(input:checked) .shot { position: absolute; left: 0; top: 0; opacity: 0.5; }
+section:has(input:checked) .shot figcaption { visibility: hidden; }
+</style>
+</head>
+<body>
+<h1>The screens against the approved mockups</h1>
+<p>Each mockup (docs/design/mockups/png) beside the shot of the same name. Allowed differences: three engines in place of six (no Dante unit, Amp rack or Lobby speaker, so no House); no device of two kinds; locations in name order; clock words "—" on loopback; "also played to the speakers" not drawn.</p>
+${pairs}
+</body>
+</html>
+`;
+}
+
+/**
+ * The mockups' scene on three engines of the test's own (virtual cards: their outputs and inputs
+ * are set over AES70): Stagebox A at Stage sending Stage 1-8, Console at FOH Booth / Rack B
+ * sending Console mix, Laptop at FOH Booth sending Laptop play, routed as the mockups draw them
+ * where three engines allow. Laptop play is routed to Console In 7 and 8 and then turned off: the
+ * one receive with no sound. With SCREENSHOTS, the twelve shots in `<dir>/ux/`, each named as
+ * its mockup, and compare.html.
+ */
+async function mockupScene(browser) {
+  // The steps before stop their engines: the scene's are the only ones on loopback, and their
+  // streams' SAP goes with them.
+  const before = started.filter((c) => c !== browser.child && c.exitCode === null);
+  for (const c of before) c.kill("SIGINT");
+  await until("the earlier engines stopped", () => before.every((c) => c.exitCode !== null || c.signalCode !== null), 20000);
+  const web = await freePort();
+  const allow = ["--allow-page", `http://127.0.0.1:${web}`];
+  const CON = await startEngine("console", ["--page", PAGE, "--card", "null"], web, { sound: false });
+  const STB = await startEngine("stagebox", [...allow, "--card", "null"], null, { sound: false });
+  const LAP = await startEngine("laptop", [...allow, "--card", "null"], null, { sound: false });
+  const [cc, cs, cl] = [await checker(CON), await checker(STB), await checker(LAP)];
+  const keyCon = normalUrl(`ws://127.0.0.1:${CON.web}/`);
+  const keyStb = normalUrl(STB.ws);
+  const keyLap = normalUrl(LAP.ws);
+
+  /** Engine `peer` given these outputs and inputs, by name, its device name and its location. */
+  const setUp = async (peer, name, place, outputs, inputs) => {
+    for (const [output, names] of [[true, outputs], [false, inputs]]) {
+      const plan = portCountPlan(peer, output, names.length);
+      if (plan.error) throw new Error(`${name}: ${plan.error}`);
+      for (const op of plan.ops) await peer.call(op.method, op.args);
+      const of = () => (output ? portsOf(peer.snapshot()).outputs : portsOf(peer.snapshot()).inputs);
+      await until(`${name}: ${names.length} ${output ? "outputs" : "inputs"}`, () => of().length === names.length);
+      for (const [k, n] of names.entries()) await peer.setPortName(output, k + 1, n);
+      await until(`${name}: its channels named`, () => names.every((n, k) => of().find((p) => p.index === k + 1)?.name === n));
+    }
+    await peer.rename(name);
+    await peer.setRole(place);
+    await until(`${name} named and placed`, () => peer.snapshot().identity?.name === name && peer.role === place);
+  };
+  await setUp(cs, "Stagebox A", "Stage", ["Wedge 1", "Wedge 2"], ["Kick", "Snare", "Hat", "Bass DI", "Guitar", "Keys L", "Keys R", "Vox"]);
+  await setUp(cc, "Console", "FOH Booth / Rack B", ["In 1", "In 2", "In 3", "In 4", "In 5", "In 6", "In 7", "In 8"], ["Main L", "Main R", "Wedge 1", "Wedge 2"]);
+  await setUp(cl, "Laptop", "FOH Booth", ["Rec 1", "Rec 2", "Rec 3", "Rec 4"], ["Play L", "Play R"]);
+  const send = async (peer, name, n) => {
+    const plan = newSendPlan(peer, name, Array.from({ length: n }, (_, k) => k + 1));
+    if (plan.error) throw new Error(`${name}: ${plan.error}`);
+    for (const op of plan.ops) await peer.call(op.method, op.args);
+    return until(`the send ${name}`, () => sendsOf(peer.snapshot()).find((x) => x.name === name));
+  };
+  await send(cs, "Stage 1-8", 8);
+  await send(cc, "Console mix", 4);
+  const play = await send(cl, "Laptop play", 2);
+
+  await viewport(browser, false);
+  // Full-page shots as wide as the mockups: no scrollbar taking 15 px of the width (Chrome).
+  if (browser.page) await browser.page("Emulation.setScrollbarsHidden", { hidden: true });
+  const url = `http://127.0.0.1:${CON.web}/?engine=${encodeURIComponent(STB.ws)}&engine=${encodeURIComponent(LAP.ws)}`;
+  await browser.navigate(url);
+  await until("the scene's matrix", () =>
+    browser.evaluate(`(() => {
+      const devices = [...document.querySelectorAll('#matrix th.device .fold-name')].map((e) => e.textContent.trim());
+      const rows = [...document.querySelectorAll('#matrix tr.group .fold-name')].map((e) => e.textContent);
+      return ['Stagebox A', 'Console', 'Laptop'].every((n) => devices.some((d) => d.endsWith(n))) && rows.length === 3 && ['Stage 1-8', 'Console mix', 'Laptop play'].every((n) => rows.includes(n));
+    })()`),
+  60000);
+  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+
+  // The routes, made on the page as the mockups draw them.
+  const routes = [
+    ...[1, 2, 3, 4, 5, 6].map((k) => ["Stage 1-8", k, cc, keyCon, k]),
+    ["Stage 1-8", 7, cl, keyLap, 3],
+    ["Stage 1-8", 8, cl, keyLap, 4],
+    ["Console mix", 1, cl, keyLap, 1],
+    ["Console mix", 2, cl, keyLap, 2],
+    ["Console mix", 3, cs, keyStb, 1],
+    ["Console mix", 4, cs, keyStb, 2],
+    ["Laptop play", 1, cc, keyCon, 7],
+    ["Laptop play", 2, cc, keyCon, 8],
+  ];
+  const routed = (peer, name, ch, out) => routesOf(peer).some((r) => r.startsWith(`${name}: `) && r.slice(name.length + 2).split(" ").includes(`${ch}>${out}`));
+  for (const [name, ch, peer, key, out] of routes) {
+    await click(browser, await cellAt(browser, `${name} ${ch}`, outputColKey(key, out)));
+    await until(`${name} ${ch} on output ${out}`, () => routed(peer, name, ch, out));
+  }
+  ok(routes.every(([name, ch, peer, , out]) => routed(peer, name, ch, out)), `the scene: ${routes.length} routes made as the mockups draw them (AES70)`);
+  // Laptop play turned off: Console's receive of it has no sound, the one red.
+  for (const op of enablePlan(cl, play.id, false).ops) await cl.call(op.method, op.args);
+  await until("Laptop play off", () => sendsOf(cl.snapshot()).find((x) => x.id === play.id)?.fine === 0);
+  const red = await until(
+    "Console's receive of Laptop play without sound",
+    async () => {
+      const s = await cellState(browser, "Laptop play 1", outputColKey(keyCon, 7));
+      return s && s.kind === "nosound" ? s : null;
+    },
+    30000,
+  );
+  ok(red, `the scene: Laptop play turned off, Console's receive of it has no sound (${red.label})`);
+  const reds = await browser.evaluate(`[...document.querySelectorAll('#matrix button.x')].filter((b) => b.dataset.kind === 'nosound').map((b) => b.getAttribute('aria-label'))`);
+  ok(reds.length === 2 && reds.every((l) => l.startsWith("Laptop play ")), `the scene: red only on the receive with no sound (${JSON.stringify(reds)})`);
+  const places = await browser.evaluate(`[...document.querySelectorAll('#matrix tr.h-loc th:not(.corner)')].map((t) => t.title)`);
+  ok(same(places, ["FOH Booth", "Stage"]), `the scene: the columns grouped by location, in name order (${JSON.stringify(places)})`);
+  await until("the alert counted in its tab", () => browser.evaluate(`Boolean(document.querySelector('nav.tabs .count'))`), 30000);
+  // Stage folded in the columns, as the mockups have it.
+  await browser.evaluate(`[...document.querySelectorAll('#matrix tr.h-loc th')].find((t) => t.title === 'Stage').querySelector('button.fold').click()`);
+  await until("Stage folded", () => browser.evaluate(`Boolean(document.querySelector('#matrix th.locname'))`));
+
+  const dir = SHOTS ? join(SHOTS, "ux") : "";
+  if (dir) mkdirSync(dir, { recursive: true });
+  // A shot of the page from its top, its matrix scrolled to its start and no pointer over it
+  // (`held`: as it is, a finger down on the phone).
+  const shot = async (name, held = false) => {
+    if (!dir) return;
+    if (!held) {
+      await browser.move({ x: 1, y: 1 });
+      await browser.evaluate(`(() => { for (const w of document.querySelectorAll('.matrix-wrap, .phone-grid')) { w.scrollTop = 0; w.scrollLeft = 0; } window.scrollTo(0, 0); })()`);
+    }
+    await sleep(600);
+    await screenshot(browser, join(dir, name));
+  };
+  const dark = async (name, held = false) => {
+    if (!browser.dark) {
+      console.log(`skip: ${name} needs Chrome's Emulation.setEmulatedMedia (prefers-color-scheme: dark)`);
+      return;
+    }
+    if (!dir) return;
+    await browser.dark(true);
+    await shot(name, held);
+    await browser.dark(false);
+  };
+  await browser.evaluate(HELPERS);
+  const rowOf = (name, ch, key, out) => browser.evaluate(`__cell(${JSON.stringify(`${name} ${ch}`)}, ${JSON.stringify(outputColKey(key, out))}).dataset.row`);
+  const nameOfRow = (r) => `[...document.querySelectorAll('#matrix th.rh[data-row]')].find((t) => t.dataset.row === ${JSON.stringify(r)}).querySelector('button.name')`;
+  const mixRow = await rowOf("Console mix", 1, keyLap, 1);
+
+  // desktop-matrix: Unlocked, the trace from Console mix 1's name.
+  await browser.evaluate(`${nameOfRow(mixRow)}.click()`);
+  await until("Console mix 1's trace", () => browser.evaluate(`!document.getElementById('trace').hidden && (document.querySelector('#trace p.what')?.textContent ?? '').startsWith('Console mix')`));
+  await shot("desktop-matrix.png");
+  await dark("desktop-matrix-dark.png");
+  await browser.evaluate(`document.getElementById('trace-close').click()`);
+
+  // desktop-matrix-locked: Locked, the red crosspoint tapped.
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("Locked", () => browser.evaluate(`document.body.classList.contains('locked')`));
+  await click(browser, await cellAt(browser, "Laptop play 1", outputColKey(keyCon, 7)));
+  await until("the red crosspoint's trace", () => browser.evaluate(`!document.getElementById('trace').hidden && (document.querySelector('#trace p.what')?.textContent ?? '').startsWith('Laptop play 1')`));
+  const tapped = await browser.evaluate(`[...document.querySelectorAll('#matrix td.tapped')].map((td) => td.querySelector('button.x')?.getAttribute('aria-label') ?? '')`);
+  ok(
+    routed(cc, "Laptop play", 1, 7) && tapped.length === 1 && tapped[0].startsWith("Laptop play 1 → Console In 7"),
+    `the scene: Locked, the red crosspoint opens its trace, is outlined, and changes nothing (${JSON.stringify(tapped)})`,
+  );
+  await shot("desktop-matrix-locked.png");
+  await browser.evaluate(`document.getElementById('trace-close').click()`);
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+
+  // The tree, whole; problems only; from here, Console.
+  await browser.evaluate(`location.hash = '#tree'`);
+  const treeRows = () => browser.evaluate(`document.getElementById('view-tree').hidden ? null : [...document.querySelectorAll('#tree tbody tr')].map((r) => r.className)`);
+  await until("the tree", async () => (await treeRows())?.filter((c) => c.includes("root")).length === 3);
+  await shot("desktop-tree.png");
+  await browser.evaluate(`document.getElementById('tree-problems').click()`);
+  const problems = await until("problems only", async () => {
+    const r = await treeRows();
+    return r && r.filter((c) => c.includes("root")).length === 1 ? r : null;
+  });
+  ok(problems, `the scene: problems only keeps Laptop play's path (${JSON.stringify(problems)})`);
+  await shot("desktop-tree-problems.png");
+  await browser.evaluate(`document.getElementById('tree-problems').click()`);
+  await browser.evaluate(`document.getElementById('tree-here').click()`);
+  await browser.evaluate(`(() => { const s = document.getElementById('tree-device'); s.value = [...s.options].find((o) => o.textContent.endsWith('Console')).value; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await until("from here, Console", () => browser.evaluate(`Boolean(document.querySelector('#tree tr.here')) && document.querySelector('#tree thead').textContent.includes('Console')`));
+  await shot("desktop-tree-fromhere.png");
+  await browser.evaluate(`document.getElementById('tree-here').click()`);
+  await browser.evaluate(`location.hash = ''`);
+  await until("the matrix again", () => browser.evaluate(`!document.getElementById('view-matrix').hidden`));
+
+  // The phone: Locked (its default), the long press on Stage 1-8 8 × Laptop Rec 4.
+  await viewport(browser, true);
+  // As a phone opens the page: Locked (a resize keeps the mode the page had, and stores it).
+  await browser.evaluate(`localStorage.removeItem('anyway-route-lock-phone')`);
+  await browser.navigate(url);
+  await until("the phone grid, Locked", () => browser.evaluate(`Boolean(document.querySelector('.phone-grid table.matrix')) && document.body.classList.contains('locked')`));
+  // Stage 1-8 8 (Vox) to Laptop Rec 4, as the mockup's long press is on Vox.
+  const vox = () => cellAt(browser, "Stage 1-8 8", outputColKey(keyLap, 4));
+  await browser.evaluate(`(() => { const w = document.querySelector('.phone-grid'); w.scrollLeft = 0; w.scrollTop = 0; window.scrollTo(0, 0); })()`);
+  if (browser.touchDown) {
+    // The long press on the red crosspoint, which stands in the grid as it opens (Stage's rows,
+    // in name order, are below the fold).
+    const at = await browser.evaluate(`(() => { ${HELPERS}; const r = __cell("Laptop play 1", ${JSON.stringify(outputColKey(keyCon, 7))}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await browser.touchDown(at);
+    await until("the callout", () => browser.evaluate(`Boolean(document.querySelector('.callout[role=tooltip]'))`));
+    await shot("phone-matrix.png", true);
+    await dark("phone-matrix-dark.png", true);
+    await browser.touchMove({ x: at.x, y: at.y + 160 });
+    await browser.touchUp();
+    await until("the callout gone", () => browser.evaluate(`!document.querySelector('.callout')`));
+  } else {
+    console.log("skip: the phone's long-press callout needs Chrome's Input.dispatchTouchEvent; phone-matrix.png is the grid without it");
+    await shot("phone-matrix.png");
+    await dark("phone-matrix-dark.png");
+  }
+  // phone-trace: a tap on the same crosspoint, Locked: the sheet.
+  await browser.tap(await vox());
+  await until("the sheet", () => browser.evaluate(`!document.getElementById('sheet').hidden`));
+  await browser.evaluate(`window.scrollTo(0, 0)`);
+  await shot("phone-trace.png");
+  await browser.evaluate(`document.getElementById('sheet-close').click()`);
+  await until("the sheet closed", () => browser.evaluate(`document.getElementById('sheet').hidden`));
+  // phone-tree.
+  await browser.evaluate(`location.hash = '#tree'`);
+  await until("the phone's tree, its counts read", () => browser.evaluate(`!document.getElementById('ptree').hidden && document.querySelectorAll('#ptree li.branch').length > 0 && document.getElementById('ptree').textContent.includes('0 lost')`), 20000);
+  await shot("phone-tree.png");
+  // phone-device: Laptop's page, Unlocked, "Fo" typed in its Location; then a near duplicate.
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+  await browser.evaluate(`location.hash = ${JSON.stringify(`#device=${encodeURIComponent(`engine:${keyLap}`)}`)}`);
+  const LOC = '#device input[data-edit="location"]';
+  await until("Laptop's Location field", () => browser.evaluate(`document.querySelector(${JSON.stringify(LOC)})?.disabled === false`));
+  const typeLoc = (value) =>
+    browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(LOC)}); i.focus(); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  await typeLoc("Fo");
+  const offered = await until("the suggestions", () => browser.evaluate(`(() => { const li = [...document.querySelectorAll('#device ul.suggest li')]; return li.length ? li.map((x) => x.textContent) : null; })()`));
+  ok(offered.length >= 1 && offered.every((t) => t.startsWith("FOH Booth")), `the scene: "Fo" suggests the locations in use (${JSON.stringify(offered)})`);
+  await browser.evaluate(`window.scrollTo(0, 0)`);
+  await shot("phone-device.png");
+  await typeLoc("FohBooth");
+  await browser.evaluate(`document.querySelector(${JSON.stringify(LOC)}).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
+  const asked = await until("the near-duplicate question", () => browser.evaluate(`document.querySelector('#device .dup p')?.textContent ?? null`));
+  ok(asked === "Use FOH Booth?" && cl.role === "FOH Booth", `the scene: "FohBooth" asks first (${asked}; Laptop's DeviceRole ${JSON.stringify(cl.role)})`);
+  await browser.evaluate(`window.scrollTo(0, 0)`);
+  await shot("phone-device-duplicate.png");
+  // Escape: the question closes, nothing written.
+  await browser.evaluate(`(document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+  await sleep(300);
+  ok(cl.role === "FOH Booth", `the scene: Escape on the question writes nothing (${JSON.stringify(cl.role)})`);
+  await browser.evaluate(`location.hash = ''`);
+  await viewport(browser, false);
+
+  if (dir) {
+    writeFileSync(join(dir, "compare.html"), compareHtml(dir));
+    console.log(`     compare: ${join(dir, "compare.html")}`);
+  }
+  ok(browser.errors.length === 0, `no script errors in the scene${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
+  if (browser.page) await browser.page("Emulation.setScrollbarsHidden", { hidden: false });
+  for (const p of [cc, cs, cl]) p.close();
+}
+
 try {
   const browser = await main();
   await bareEngines(browser);
   await signalTree(browser);
   await virtualCard(browser);
+  await mockupScene(browser);
   browser.close();
 } catch (e) {
   failures += 1;

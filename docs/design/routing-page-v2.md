@@ -318,10 +318,14 @@ stands).
 
 ## Screenshots
 
-Taken by `page/tests/e2e.mjs` (three engines on loopback, headless Chromium), after its
-steps: [desktop](routing-page-v2-desktop.png), 1280 px wide; [phone](routing-page-v2-phone.png),
-390 px wide; an engine opened after its edits, [desktop](routing-page-v2-device.png) and
-[phone](routing-page-v2-device-phone.png). On loopback the engines have no PTP clock, so the clock rows read "—".
+Taken by `page/tests/e2e.mjs` in its last step, the mockups' scene (three engines on loopback
+named and placed as in [mockups/](mockups/), headless Chromium), now that the page draws the
+approved screens of [ux-standard.md](ux-standard.md): the [desktop matrix](screens/desktop-matrix.png),
+1280 px wide, Unlocked, with a trace; the [phone matrix](screens/phone-matrix.png), 390 px wide,
+Locked, a long press on the red crosspoint; a device's page on the phone, the Location field
+[suggesting](screens/phone-device.png) and [asking about a near duplicate](screens/phone-device-duplicate.png).
+The run's `<SCREENSHOTS>/ux/compare.html` shows each of the twelve shots beside its mockup. On
+loopback the engines run no PTP clock, so the clock words read "Idle" or "—".
 
 ## Not changed
 
