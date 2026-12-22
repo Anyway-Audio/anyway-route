@@ -1912,6 +1912,33 @@ fn a_pinned_engine_refuses_a_location_as_locked() {
 }
 
 #[test]
+fn an_operator_or_a_viewer_cannot_set_the_location() {
+    let d = Dir::new("location-roles");
+    let core = open(&d);
+    let (mut dev, _, _, mut admin, _) = rig(&core);
+    assert_eq!(set_role(&mut admin, &mut dev, "Stage"), Ok(()));
+    let lines = lock(&core).history().newest(1000).len();
+    let bytes = fs::read(d.file()).unwrap();
+    for role in [Role::Operator, Role::Viewer] {
+        let mut p = Peer::connect_as(&mut dev, Grant::new(Principal::anonymous(), role, Via::Tcp));
+        assert_eq!(
+            set_role(&mut p, &mut dev, "Rack B"),
+            Err(OcaStatus::PermissionDenied),
+            "{role:?}"
+        );
+        assert_eq!(
+            set_role(&mut p, &mut dev, ""),
+            Err(OcaStatus::PermissionDenied)
+        );
+        // Reading is anyone's.
+        assert_eq!(get_role(&mut p, &mut dev), "Stage");
+    }
+    assert_eq!(saved(&d).location, "Stage");
+    assert_eq!(fs::read(d.file()).unwrap(), bytes);
+    assert_eq!(lock(&core).history().newest(1000).len(), lines);
+}
+
+#[test]
 fn a_location_that_cannot_be_saved_answers_device_error_and_is_not_kept() {
     let d = Dir::new("location-not-saved");
     let core = open(&d);
