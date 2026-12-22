@@ -39,8 +39,12 @@ uid=$(/usr/bin/id -u "$user") || exit 0
 roots_up() {
   p=$1
   while :; do
-    acl=$(/bin/ls -lde "${p:-/}" 2>/dev/null || echo "x")
-    case "${acl%% *}" in *+ | x) return 1 ;; esac
+    # An ACL is told by ls's entry lines (" 0: ..."), not by the mode's last character (@
+    # when there is an extended attribute too). ls failing is a refusal.
+    acl=$(/bin/ls -lde "${p:-/}" 2>/dev/null) || return 1
+    [ -n "$acl" ] || return 1
+    [ "$(printf '%s\n' "$acl" | /usr/bin/wc -l)" -eq 1 ] || return 1
+    if printf '%s\n' "$acl" | /usr/bin/grep -q -E ' [0-9]+: '; then return 1; fi
     set -- $(/usr/bin/stat -f '%u %Lp' "${p:-/}" 2>/dev/null || echo "x x")
     [ "$1" = 0 ] || return 1
     case "$2" in *[!0-7]* | "") return 1 ;; esac

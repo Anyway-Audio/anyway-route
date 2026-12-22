@@ -78,10 +78,25 @@ esac
 EOF
   cat >"$w/bin/ls" <<EOF
 #!/bin/sh
-# ls -lde PATH: a + after the mode when the path has an ACL.
+# ls -lde PATH: as macOS prints it. A path in acl: a + after the mode and an entry line;
+# in acl-xattr: an @ after the mode (an extended attribute too), then the entry line; in
+# ls-fails: an error.
 for a; do f=\$a; done
-if grep -q -x -F "\$f" "$w/state/acl" 2>/dev/null; then echo "drwxr-xr-x+ 2 root wheel 64 Jan 1 00:00 \$f"; else echo "drwxr-xr-x  2 root wheel 64 Jan 1 00:00 \$f"; fi
+if grep -q -x -F "\$f" "$w/state/ls-fails" 2>/dev/null; then echo "ls: \$f: Permission denied" >&2; exit 1; fi
+if grep -q -x -F "\$f" "$w/state/acl" 2>/dev/null; then
+  echo "drwxr-xr-x+ 2 root wheel 64 Jan 1 00:00 \$f"
+  echo " 0: group:everyone allow add_file,add_subdirectory"
+elif grep -q -x -F "\$f" "$w/state/acl-xattr" 2>/dev/null; then
+  echo "drwxr-xr-x@ 2 root wheel 64 Jan 1 00:00 \$f"
+  echo " 0: group:everyone allow add_file,add_subdirectory"
+else
+  echo "drwxr-xr-x  2 root wheel 64 Jan 1 00:00 \$f"
+fi
 EOF
+  # The real wc and grep, behind names of the test's own (the guard below wants every
+  # absolute command stood in for).
+  printf '#!/bin/sh\nexec /usr/bin/wc "$@"\n' >"$w/bin/wc"
+  printf '#!/bin/sh\nexec /usr/bin/grep "$@"\n' >"$w/bin/grep"
   echo 0 >"$w/state/clock"
   cat >"$w/bin/date" <<EOF
 #!/bin/sh
@@ -108,7 +123,7 @@ EOF
   # be one of them, or the case stops before it runs.
   sed -e "s|/bin/launchctl|$w/bin/launchctl|g" -e "s|/usr/bin/pgrep|$w/bin/pgrep|g" \
     -e "s|/bin/kill |$w/bin/kill |g" -e "s|/usr/bin/killall|$w/bin/killall|g" \
-    -e "s|/bin/sleep|$w/bin/sleep|g" -e "s|/usr/bin/sudo|$w/bin/sudo|g" -e "s|/usr/bin/stat|$w/bin/stat|g" -e "s|/bin/date|$w/bin/date|g" -e "s|/bin/ls|$w/bin/ls|g" -e "s|^program=/usr/local/bin/anyway-route$|program=$w/bin/anyway-route|" \
+    -e "s|/bin/sleep|$w/bin/sleep|g" -e "s|/usr/bin/sudo|$w/bin/sudo|g" -e "s|/usr/bin/stat|$w/bin/stat|g" -e "s|/bin/date|$w/bin/date|g" -e "s|/bin/ls|$w/bin/ls|g" -e "s|/usr/bin/wc|$w/bin/wc|g" -e "s|/usr/bin/grep|$w/bin/grep|g" -e "s|^program=/usr/local/bin/anyway-route$|program=$w/bin/anyway-route|" \
     "$here/restart-core-audio.sh" >"$w/script.sh"
   left=$(sed -e "s|$w/bin/||g" "$w/script.sh" | grep -n -E '(^|[^A-Za-z0-9_./-])/(usr/)?s?bin/' | grep -v -E '/bin/sh|^[0-9]+:#' || true)
   if [ -n "$left" ]; then
@@ -262,6 +277,34 @@ echo 777 >"$w/state/after-kickstart"
 echo "$w/bin" >"$w/state/acl"
 run loaded
 check acl "the program is not run" not_called "anyway-route"
+
+# 13b. An ACL on a folder that also has an extended attribute (ls shows @, not +): not run.
+world acl-xattr
+echo 777 >"$w/state/after-kickstart"
+: >"$w/state/loads"
+echo "$w/bin" >"$w/state/acl-xattr"
+run loaded
+check acl-xattr "the program is not run" not_called "anyway-route"
+
+# 13c. A folder ls cannot read: not run.
+world ls-fails
+echo 777 >"$w/state/after-kickstart"
+: >"$w/state/loads"
+echo "$w/bin" >"$w/state/ls-fails"
+run loaded
+check ls-fails "the program is not run" not_called "anyway-route"
+
+# 13d. postinstall's own check of start-agent.sh (its roots_up, run with the stand-ins).
+for kind in plain acl acl-xattr ls-fails; do
+  world "post-$kind"
+  [ "$kind" = plain ] || echo "$w/bin" >"$w/state/$kind"
+  sed -n '/^roots_up() {$/,/^}$/p' "$here/scripts/postinstall" |
+    sed -e "s|/bin/ls|$w/bin/ls|g" -e "s|/usr/bin/stat|$w/bin/stat|g" >"$w/roots.sh"
+  [ -s "$w/roots.sh" ] || { echo "FAIL post-$kind: no roots_up in postinstall"; failures=$((failures + 1)); continue; }
+  got=$(sh -c '. "$1"; roots_up "$2" && echo trusted || echo refused' sh "$w/roots.sh" "$w/bin/start-agent.sh")
+  if [ "$kind" = plain ]; then want=trusted; else want=refused; fi
+  check "post-$kind" "postinstall: start-agent.sh $want" is "$got" "$want"
+done
 
 # 14. A word it does not know.
 world usage

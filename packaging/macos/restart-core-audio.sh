@@ -52,12 +52,14 @@ running() {
   return 1
 }
 
-# Whether $1 is root's, neither its group nor others can write it, and it has no ACL.
+# Whether $1 is root's, neither its group nor others can write it, and it has no ACL. An ACL
+# is told by the entry lines ls -lde prints after the first (" 0: ..."), not by the mode's
+# last character, which is @ when the path also has an extended attribute.
 roots() {
-  acl=$(/bin/ls -lde "$1" 2>/dev/null || echo "x")
-  case "${acl%% *}" in
-    *+ | x) return 1 ;;
-  esac
+  acl=$(/bin/ls -lde "$1" 2>/dev/null) || return 1
+  [ -n "$acl" ] || return 1
+  [ "$(printf '%s\n' "$acl" | /usr/bin/wc -l)" -eq 1 ] || return 1
+  if printf '%s\n' "$acl" | /usr/bin/grep -q -E ' [0-9]+: '; then return 1; fi
   set -- $(/usr/bin/stat -f '%u %Lp' "$1" 2>/dev/null || echo "x x")
   [ "$1" = 0 ] || return 1
   case "$2" in
