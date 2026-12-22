@@ -122,3 +122,52 @@ fn the_locations_in_use_are_distinct_and_in_order() {
     let u = in_use(&[a, b, c, d]);
     assert_eq!(u, paths(&["FOH Booth / Rack B", "Stage"]));
 }
+
+#[test]
+fn suggestions_are_paths_in_use_with_how_many_devices() {
+    let ds = [
+        located(engine("c", "Console"), "FOH Booth / Rack B"),
+        located(engine("l", "Laptop"), "FOH Booth"),
+        located(engine("s", "Stagebox A"), "Stage"),
+    ];
+    let s = suggest(&ds, "x", "Fo");
+    assert_eq!(
+        s.iter()
+            .map(|x| (x.text.as_str(), x.in_use.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("FOH Booth", "2 devices"),
+            ("FOH Booth / Rack B", "1 device")
+        ]
+    );
+    assert_eq!(
+        (s[1].parent.as_str(), s[1].last.as_str()),
+        ("FOH Booth / ", "Rack B")
+    );
+}
+
+#[test]
+fn the_question_names_the_location_in_use_and_how_to_keep_ones_own() {
+    let ds = [
+        located(engine("c", "Console"), "FOH Booth / Rack B"),
+        located(engine("l", "Laptop"), "FOH Booth"),
+        engine("n", "New"),
+    ];
+    let q = question(&ds, "n", "FohBooth").expect("question");
+    assert_eq!(
+        (
+            q.ask.as_str(),
+            q.why.as_str(),
+            q.take.as_str(),
+            q.keep.as_str()
+        ),
+        (
+            "Use FOH Booth?",
+            "In use by 2 devices",
+            "Use FOH Booth",
+            "Keep FohBooth"
+        )
+    );
+    assert!(question(&ds, "n", "FOH Booth").is_none());
+    assert!(question(&ds, "n", "   ").is_none());
+}

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::view::fixtures::*;
-use crate::view::matrix::col_key;
+use crate::view::matrix::{col_key, row_key};
 
 #[test]
 fn unlocked_a_crossing_patches_locked_it_opens_its_trace() {
@@ -234,4 +234,27 @@ fn a_crossing_no_one_has_does_nothing() {
         tap(&m, &ds, Mode::Locked, &t),
         Tap::Nothing { .. }
     ));
+}
+
+#[test]
+fn a_crossing_says_its_names_and_what_letting_go_does() {
+    let (m, ds) = mockup_system();
+    let row = row_key("Stage 1-8", &dest_of(&ds, "s"), 8);
+    let c = crossing(&m, &ds, Mode::Locked, &row, &col_key("l", 4)).expect("crossing");
+    assert_eq!(c.from, "Stagebox A · Stage 1-8 · 8 Vox");
+    assert_eq!(c.to, "→ Laptop Rec 4");
+    assert_eq!(c.then, "let go to trace");
+    assert_eq!(
+        crossing(&m, &ds, Mode::Unlocked, &row, &col_key("l", 4))
+            .unwrap()
+            .then,
+        "let go to disconnect"
+    );
+    assert_eq!(
+        crossing(&m, &ds, Mode::Unlocked, &row, &col_key("c", 8))
+            .unwrap()
+            .then,
+        "let go to connect"
+    );
+    assert!(crossing(&m, &ds, Mode::Locked, "nope", "nope").is_none());
 }

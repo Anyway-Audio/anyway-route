@@ -38,3 +38,17 @@ test("a peer's snapshot is what the core reads of it, a member not there left ou
   const d = JSON.parse(glue.portsOf(JSON.stringify(peerSnapshot({ key: "k", reachable: true, isAnyway: true, ports: [] }))));
   assert.deepEqual(d, { outputs: [], inputs: [] });
 });
+
+test("the core answers the lock's default, and the location the user typed", () => {
+  assert.equal(glue.lockDefault("phone"), "locked");
+  assert.equal(glue.lockDefault("desktop"), "unlocked");
+  const engine = (id, name, role) => ({ id, reachable: true, engine: true, name, role });
+  const peers = JSON.stringify([
+    engine("c", "Console", "FOH Booth / Rack B"),
+    engine("l", "Laptop", "FOH Booth"),
+    engine("n", "New"),
+  ]);
+  assert.equal(JSON.parse(glue.locationQuestion(peers, "n", "FohBooth")).ask, "Use FOH Booth?");
+  assert.equal(glue.locationQuestion(peers, "n", "FOH Booth"), "null");
+  assert.deepEqual(JSON.parse(glue.locationSuggest(peers, "n", "Fo")).map((s) => s.inUse), ["2 devices", "1 device"]);
+});

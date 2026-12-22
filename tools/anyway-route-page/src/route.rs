@@ -681,6 +681,46 @@ pub fn location_near_duplicate(in_use_json: &str, text: &str) -> String {
     }
 }
 
+pub(crate) fn location_suggest_json(peers: &str, except: &str, typed: &str) -> String {
+    match peer::devices(peers) {
+        Ok(d) => json!(location::suggest(&d, except, typed)).to_string(),
+        Err(e) => error(e),
+    }
+}
+
+pub(crate) fn location_question_json(peers: &str, except: &str, typed: &str) -> String {
+    match peer::devices(peers) {
+        Ok(d) => json!(location::question(&d, except, typed)).to_string(),
+        Err(e) => error(e),
+    }
+}
+
+/// What to offer while a location is typed for device `except`: `[{text, parent, last, inUse}]`.
+#[wasm_bindgen(js_name = locationSuggest)]
+pub fn location_suggest(peers_json: &str, except: &str, typed: &str) -> String {
+    location_suggest_json(peers_json, except, typed)
+}
+
+/// The near-duplicate question for what is typed, or `null`.
+#[wasm_bindgen(js_name = locationQuestion)]
+pub fn location_question(peers_json: &str, except: &str, typed: &str) -> String {
+    location_question_json(peers_json, except, typed)
+}
+
+/// How a screen opens: "locked" or "unlocked"; `screen`: "phone" or "desktop".
+#[wasm_bindgen(js_name = lockDefault)]
+pub fn lock_default(screen: &str) -> String {
+    let screen = match screen {
+        "phone" => lock::Screen::Phone,
+        _ => lock::Screen::Desktop,
+    };
+    match lock::Mode::default_for(screen) {
+        lock::Mode::Locked => "locked",
+        lock::Mode::Unlocked => "unlocked",
+    }
+    .to_string()
+}
+
 // ---------------------------------------------------------------------
 // The matrix, built once per draw.
 
@@ -796,6 +836,14 @@ impl RouteView {
         })
     }
 
+    pub(crate) fn crossing_json(&self, mode: &str, row: &str, col: &str) -> String {
+        self.on(|m| {
+            let mode = mode_of(mode)?;
+            serde_json::to_value(lock::crossing(m, &self.devices, mode, row, col))
+                .map_err(|e| e.to_string())
+        })
+    }
+
     pub(crate) fn tap_json(&self, mode: &str, target: &str) -> String {
         self.on(|m| {
             let mode = mode_of(mode)?;
@@ -863,6 +911,11 @@ impl RouteView {
 
     pub fn tree(&self, options: &str) -> String {
         self.tree_json(options)
+    }
+
+    /// A crossing in words (or `null` when it is gone); `mode`: "locked" or "unlocked".
+    pub fn crossing(&self, mode: &str, row: &str, col: &str) -> String {
+        self.crossing_json(mode, row, col)
     }
 
     /// `mode`: "locked" or "unlocked".

@@ -514,3 +514,26 @@ fn options_read_as_the_core_reads_them() {
         assert_eq!(route::mode_of(m), serde_mode, "{m}");
     }
 }
+
+#[test]
+fn locations_and_the_lock_answer_from_peers_and_screens() {
+    let peers = r#"[{"id":"c","engine":true,"name":"Console","role":"FOH Booth / Rack B"},
+        {"id":"l","engine":true,"name":"Laptop","role":"FOH Booth"},
+        {"id":"n","engine":true,"name":"New"}]"#;
+    let s = parse(&route::location_suggest_json(peers, "n", "Fo"));
+    assert_eq!(s[0]["text"], "FOH Booth");
+    assert_eq!(s[0]["inUse"], "2 devices");
+    assert_eq!(s[1]["parent"], "FOH Booth / ");
+    let q = parse(&route::location_question_json(peers, "n", "FohBooth"));
+    assert_eq!(q["ask"], "Use FOH Booth?");
+    assert_eq!(q["keep"], "Keep FohBooth");
+    assert_eq!(
+        route::location_question_json(peers, "n", "FOH Booth"),
+        "null"
+    );
+    assert_eq!(route::lock_default("phone"), "locked");
+    assert_eq!(route::lock_default("desktop"), "unlocked");
+    let v = route::RouteView::build("[]", "{}").unwrap();
+    assert_eq!(v.crossing_json("locked", "a", "b"), "null");
+    assert!(v.crossing_json("bad", "a", "b").contains("error"));
+}
