@@ -786,29 +786,28 @@ impl RouteView {
     }
 
     pub(crate) fn matrix_json(&self) -> String {
-        self.on(|m| serde_json::to_value(m).map_err(|e| e.to_string()))
+        self.on(|m| crate::out::value(m).map_err(|e| e.to_string()))
     }
 
     pub(crate) fn devices_json(&self) -> String {
-        self.on(|m| serde_json::to_value(fold::devices(m)).map_err(|e| e.to_string()))
+        self.on(|m| crate::out::value(fold::devices(m)).map_err(|e| e.to_string()))
     }
 
     pub(crate) fn rows_json(&self, folds: &str) -> String {
         self.on(|m| {
-            serde_json::to_value(fold::drawn_rows(m, &set(keys(folds)?))).map_err(|e| e.to_string())
+            crate::out::value(fold::drawn_rows(m, &set(keys(folds)?))).map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn columns_json(&self, folds: &str) -> String {
         self.on(|m| {
-            serde_json::to_value(fold::drawn_columns(m, &set(keys(folds)?)))
-                .map_err(|e| e.to_string())
+            crate::out::value(fold::drawn_columns(m, &set(keys(folds)?))).map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn summary_json(&self, rows: &str, cols: &str) -> String {
         self.on(|m| {
-            serde_json::to_value(fold::summary(m, &keys(rows)?, &keys(cols)?))
+            crate::out::value(fold::summary(m, &keys(rows)?, &keys(cols)?))
                 .map_err(|e| e.to_string())
         })
     }
@@ -816,7 +815,7 @@ impl RouteView {
     pub(crate) fn trace_json(&self, from: &str) -> String {
         self.on(|m| {
             let from = crate::input::trace_from(from)?;
-            serde_json::to_value(trace::trace(m, &self.devices, &from)).map_err(|e| e.to_string())
+            crate::out::value(trace::trace(m, &self.devices, &from)).map_err(|e| e.to_string())
         })
     }
 
@@ -824,7 +823,7 @@ impl RouteView {
         self.on(|m| {
             let from = crate::input::trace_from(from)?;
             let o = peer::read_with(options, peer::record::<TraceViewOptions>)?;
-            serde_json::to_value(trace_view::trace_view(m, &self.devices, &from, &o))
+            crate::out::value(trace_view::trace_view(m, &self.devices, &from, &o))
                 .map_err(|e| e.to_string())
         })
     }
@@ -832,27 +831,27 @@ impl RouteView {
     pub(crate) fn tree_json(&self, options: &str) -> String {
         self.on(|m| {
             let o = peer::read_with(options, peer::record::<TreeOptions>)?;
-            serde_json::to_value(tree::tree(m, &self.devices, &o)).map_err(|e| e.to_string())
+            crate::out::value(tree::tree(m, &self.devices, &o)).map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn crossing_json(&self, mode: &str, row: &str, col: &str) -> String {
         self.on(|m| {
             let mode = mode_of(mode)?;
-            serde_json::to_value(lock::crossing(m, &self.devices, mode, row, col))
+            crate::out::value(lock::crossing(m, &self.devices, mode, row, col))
                 .map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn alerts_json(&self) -> String {
         self.on(|_| {
-            serde_json::to_value(view::alerts::alert_list(&self.devices)).map_err(|e| e.to_string())
+            crate::out::value(view::alerts::alert_list(&self.devices)).map_err(|e| e.to_string())
         })
     }
 
     pub(crate) fn device_page_json(&self, id: &str) -> String {
         self.on(|m| {
-            serde_json::to_value(view::device_page::device_page(m, &self.devices, id))
+            crate::out::value(view::device_page::device_page(m, &self.devices, id))
                 .map_err(|e| e.to_string())
         })
     }

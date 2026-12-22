@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use super::matrix::{Matrix, ReceiveDevice, SendDevice, NOT_SEEN_DEVICE};
+use super::sorted::SortedSet;
 use super::Inserted;
 
 /// One row as drawn. `fold`: the channel keys a folded header stands for (`None` when open).
@@ -239,7 +240,7 @@ pub struct Listed {
 /// from the top (locations in order, within each as drawn; not "Not seen"), then the devices
 /// that only receive, in the Receive columns' order. The focus picker lists them.
 pub fn devices(m: &Matrix) -> Vec<Listed> {
-    let mut seen = BTreeSet::new();
+    let mut seen = SortedSet::new();
     let mut out = Vec::new();
     let sends = m
         .sends
@@ -268,7 +269,7 @@ pub fn devices(m: &Matrix) -> Vec<Listed> {
 /// empty are dropped; routes stay only between rows and columns still there. No such device:
 /// an empty matrix.
 pub fn focus(m: &Matrix, device: &str) -> Matrix {
-    let own_rows: BTreeSet<&str> = m
+    let own_rows: SortedSet<&str> = m
         .sends
         .iter()
         .flat_map(|l| &l.devices)
@@ -276,7 +277,7 @@ pub fn focus(m: &Matrix, device: &str) -> Matrix {
         .flat_map(|d| d.groups.iter().flat_map(|g| &g.channels))
         .map(|c| c.key.as_str())
         .inserted();
-    let own_cols: BTreeSet<&str> = m
+    let own_cols: SortedSet<&str> = m
         .receives
         .iter()
         .flat_map(|l| &l.devices)
@@ -285,12 +286,12 @@ pub fn focus(m: &Matrix, device: &str) -> Matrix {
         .map(|c| c.key.as_str())
         .inserted();
     // The columns its rows play on, and the rows its columns play.
-    let fed: BTreeSet<&str> = own_rows
+    let fed: SortedSet<&str> = own_rows
         .iter()
         .filter_map(|r| m.routes.get(*r))
         .flat_map(|cs| cs.keys().map(String::as_str))
         .inserted();
-    let feeding: BTreeSet<&str> = m
+    let feeding: SortedSet<&str> = m
         .routes
         .iter()
         .filter(|(_, cs)| cs.keys().any(|c| own_cols.contains(c.as_str())))
@@ -324,13 +325,13 @@ pub fn focus(m: &Matrix, device: &str) -> Matrix {
     }
     receives.retain(|l| !l.devices.is_empty());
 
-    let rows: BTreeSet<&str> = sends
+    let rows: SortedSet<&str> = sends
         .iter()
         .flat_map(|l| &l.devices)
         .flat_map(|d| d.groups.iter().flat_map(|g| &g.channels))
         .map(|c| c.key.as_str())
         .inserted();
-    let cols: BTreeSet<&str> = receives
+    let cols: SortedSet<&str> = receives
         .iter()
         .flat_map(|l| &l.devices)
         .flat_map(|d| d.blocks.iter().flat_map(|b| &b.channels))

@@ -799,3 +799,119 @@ fn a_full_snapshot_comes_through_member_by_member() {
     let n = peer::device(r#"{"id":"a","deviceStates":[]}"#).unwrap();
     assert!(n.device_states_read && n.device_states.is_empty());
 }
+
+#[test]
+fn answers_serialise_as_serde_json_serialises_them() {
+    use anyway_route_core::view::{
+        alerts, device_page, fold, lock, matrix, trace, trace_view, tree,
+    };
+    use std::collections::BTreeSet;
+    fn same<T: serde::Serialize>(what: &str, t: T) {
+        assert_eq!(
+            crate::out::value(&t).unwrap(),
+            serde_json::to_value(&t).unwrap(),
+            "{what}"
+        );
+    }
+    let peers = r#"[
+        {"id":"ws://c/","reachable":true,"engine":true,"name":"Console","role":"FOH Booth",
+         "ports":[{"Owner":4096,"ID":{"Direction":1,"Index":1},"Role":"Main L"},{"Owner":4096,"ID":{"Direction":2,"Index":1},"Role":"Ch 1"}],
+         "endpoints":[{"IDInternal":1,"Direction":2,"UserLabel":"Console mix","ChannelMap":[[1,{"Direction":1,"Index":1}]],"AdaptationData":[],"RedundantSetID":0},
+                      {"IDInternal":3,"Direction":1,"UserLabel":"Gone","ChannelMap":[[1,{"Direction":2,"Index":1}]],"AdaptationData":[],"RedundantSetID":0}],
+         "sendStates":[{"id":1,"fine":1,"name":"Console mix","destination":"239.0.0.2:5004"}],
+         "states":[{"id":3,"fine":2,"name":"Gone","delay":1.25}],
+         "deviceInfo":{"aid":"000102030405060708090a0b0c0d0e0f","caps":131072,"uptime":90061},
+         "alerts":[{"seq":1,"kind":3,"level":2,"id":3,"since":1797856496123,"text":"late"}],
+         "clock":{"domain":0,"role":2,"locked":true,"settings":{"priority1":1,"priority2":128}}},
+        {"id":"ws://amp/","reachable":true,"engine":true,"name":"Amp rack","role":"House",
+         "ports":[{"Owner":4096,"ID":{"Direction":2,"Index":1},"Role":"Main L"}],
+         "endpoints":[{"IDInternal":2,"Direction":1,"UserLabel":"Console mix","ChannelMap":[[1,{"Direction":2,"Index":1}]],"AdaptationData":[],"RedundantSetID":0}],
+         "states":[{"id":2,"fine":3,"name":"Console mix"}]}]"#;
+    let devices = peer::devices(peers).unwrap();
+    for o in [
+        matrix::MatrixOptions::default(),
+        matrix::MatrixOptions {
+            by_location: true,
+            split_kind: true,
+        },
+    ] {
+        let m = matrix::matrix(&devices, &o);
+        same("matrix", &m);
+        same("devices", fold::devices(&m));
+        same("rows", fold::drawn_rows(&m, &BTreeSet::new()));
+        same("columns", fold::drawn_columns(&m, &BTreeSet::new()));
+        same("alerts", alerts::alert_list(&devices));
+        same(
+            "tree",
+            tree::tree(&m, &devices, &tree::TreeOptions::default()),
+        );
+        for id in ["ws://c/", "ws://amp/", "none"] {
+            same("device page", device_page::device_page(&m, &devices, id));
+            same("focus", fold::focus(&m, id));
+        }
+        let froms = [
+            trace::TraceFrom::Send {
+                name: "Console mix".into(),
+                destination: "239.0.0.2:5004".into(),
+                channel: 1,
+            },
+            trace::TraceFrom::Receive {
+                device: "ws://amp/".into(),
+                output: 1,
+            },
+            trace::TraceFrom::Input {
+                device: "ws://c/".into(),
+                input: 1,
+            },
+        ];
+        for f in &froms {
+            same("trace", trace::trace(&m, &devices, f));
+            for phone in [false, true] {
+                let o = trace_view::TraceViewOptions { phone };
+                same("trace view", trace_view::trace_view(&m, &devices, f, &o));
+            }
+        }
+        for mode in [lock::Mode::Locked, lock::Mode::Unlocked] {
+            let rows = fold::drawn_rows(&m, &BTreeSet::new());
+            let cols = fold::drawn_columns(&m, &BTreeSet::new());
+            for r in &rows {
+                for c in &cols {
+                    let r = serde_json::to_value(r).unwrap();
+                    let c = serde_json::to_value(c).unwrap();
+                    let (r, c) = (
+                        r["key"].as_str().unwrap_or(""),
+                        c["key"].as_str().unwrap_or(""),
+                    );
+                    same("crossing", lock::crossing(&m, &devices, mode, r, c));
+                }
+            }
+        }
+    }
+    // The values serde_json gives for the shapes the derive can write.
+    same("float", (1.5f32, f64::NAN, 0.1f32, -0.0f64));
+    same("text", ('x', "a\u{1}b", String::new()));
+    same("options", (Some(1u8), None::<u8>, ()));
+    same("numbers", (i64::MIN, u64::MAX, -1i8, 65535u16));
+    same("bytes", serde_bytes_like(&[1, 2, 255]));
+    let mut map = std::collections::BTreeMap::new();
+    map.insert(3u32, "c");
+    map.insert(1u32, "a");
+    same("number keys", &map);
+    same(
+        "bool keys",
+        std::collections::BTreeMap::from([(true, 1), (false, 2)]),
+    );
+    assert!(crate::out::value(std::collections::BTreeMap::from([((1, 2), 1)])).is_err());
+    assert!(serde_json::to_value(std::collections::BTreeMap::from([((1, 2), 1)])).is_err());
+}
+
+/// A value serialised as bytes (`serialize_bytes`).
+fn serde_bytes_like(b: &[u8]) -> impl serde::Serialize + '_ {
+    struct Bytes<'a>(&'a [u8]);
+    impl serde::Serialize for Bytes<'_> {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.serialize_bytes(self.0)
+        }
+    }
+    Bytes(b)
+}

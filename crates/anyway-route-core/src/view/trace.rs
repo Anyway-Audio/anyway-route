@@ -10,11 +10,10 @@
 //! It follows the stream the matrix draws a route on, so that a trace and the matrix agree on
 //! which of two streams of one name a receive plays.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 use super::matrix::{channel_kind, col_key, row_key, ChannelKind, Matrix, RowKind};
+use super::sorted::SortedMap;
 use super::status::{rises, send_text, StatusKind};
 use super::{device_row, ports_of, sends_of, subscriptions_of, Device, OcaIODirection};
 
@@ -183,7 +182,7 @@ pub(super) fn cols_of(m: &Matrix, devices: &[Device]) -> Vec<(String, String, u1
             }
         }
     }
-    let mut extra: BTreeMap<(usize, u16), (String, String, u16)> = BTreeMap::new();
+    let mut extra: SortedMap<(usize, u16), (String, String, u16)> = SortedMap::new();
     let order: Vec<&str> = m
         .receives
         .iter()
@@ -336,7 +335,7 @@ pub(super) fn receive_step(
                     *ch == row.channel && p.direction == OcaIODirection::Output && p.index == output
                 })
         });
-        if let Some(r) = sub.and_then(|s| rises(&d.counter_reads).remove(&s.id)) {
+        if let Some(r) = sub.and_then(|s| rises(&d.counter_reads).get(&s.id).cloned()) {
             step.lost = Some(r.last.lost);
             step.late = Some(r.last.late);
         }

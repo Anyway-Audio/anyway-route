@@ -15,7 +15,7 @@
 //! counters `u64`; times in ms and rates in ppm as `f64`. Names from the network come through
 //! as they are: any length, any script, possibly empty.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use anyway_control_device::model::{
     OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint, OcaMediaStreamEndpointState,
@@ -36,6 +36,7 @@ pub mod listen;
 pub mod location;
 pub mod lock;
 pub mod matrix;
+mod sorted;
 pub mod status;
 pub mod streams;
 pub mod trace;
@@ -526,18 +527,17 @@ pub struct Second {
 /// An engine's subscriptions, by id.
 pub fn subscriptions_of(d: &Device) -> Vec<Sub> {
     let eps = d.endpoints.as_deref().unwrap_or(&[]);
-    let mut first_of_set: BTreeMap<u16, u32> = BTreeMap::new();
+    let mut first_of_set: sorted::SortedMap<u16, u32> = sorted::SortedMap::new();
     for e in eps {
         if e.direction != OcaIODirection::Input || e.redundant_set_id == 0 {
             continue;
         }
-        let at = first_of_set
-            .entry(e.redundant_set_id)
-            .or_insert(e.id_internal);
+        let at = first_of_set.or_insert(e.redundant_set_id, e.id_internal);
         *at = (*at).min(e.id_internal);
     }
     // Each set's later path: the first such endpoint in the list, by the set.
-    let mut second_of_set: BTreeMap<u16, &OcaMediaStreamEndpoint> = BTreeMap::new();
+    let mut second_of_set: sorted::SortedMap<u16, &OcaMediaStreamEndpoint> =
+        sorted::SortedMap::new();
     for e in eps {
         if e.direction != OcaIODirection::Input
             || e.redundant_set_id == 0
@@ -545,7 +545,7 @@ pub fn subscriptions_of(d: &Device) -> Vec<Sub> {
         {
             continue;
         }
-        second_of_set.entry(e.redundant_set_id).or_insert(e);
+        second_of_set.or_insert(e.redundant_set_id, e);
     }
     let mut out: Vec<Sub> = eps
         .iter()
@@ -692,7 +692,7 @@ pub fn new_subscription(
 /// The lowest redundant set ID (1 to 65535) none of an engine's endpoints has; 0 when all are
 /// taken (the page's `freeSetId`).
 pub fn free_set_id(d: &Device) -> u16 {
-    let taken: BTreeSet<u16> = d
+    let taken: sorted::SortedSet<u16> = d
         .endpoints
         .as_deref()
         .unwrap_or(&[])
@@ -731,7 +731,7 @@ pub fn route_plan(d: &Device, name: &str, channel: u16, output: u16, on: bool) -
     if !outputs.iter().any(|o| o.index == output) {
         return Err("this engine has no such output".into());
     }
-    let have: BTreeSet<u16> = outputs.iter().map(|o| o.index).inserted();
+    let have: sorted::SortedSet<u16> = outputs.iter().map(|o| o.index).inserted();
     let subs = subscriptions_of(d);
     let at = |e: &(u16, OcaPortID)| is_output(&e.1) && e.1.index == output;
     let missing = |e: &(u16, OcaPortID)| is_output(&e.1) && !have.contains(&e.1.index);
@@ -804,7 +804,11 @@ pub fn route_plan(d: &Device, name: &str, channel: u16, output: u16, on: bool) -
 
 /// Why a send's map cannot be given again as it stands: the channels of it, other than `k`,
 /// that take an input the engine no longer has (the page's `missingInputs`).
-fn missing_inputs(have: &BTreeSet<u16>, map: &[(u16, OcaPortID)], k: u16) -> Option<String> {
+fn missing_inputs(
+    have: &sorted::SortedSet<u16>,
+    map: &[(u16, OcaPortID)],
+    k: u16,
+) -> Option<String> {
     let gone: Vec<u16> = map
         .iter()
         .filter(|(ch, p)| *ch != k && !have.contains(&p.index))
@@ -837,7 +841,7 @@ fn missing_inputs(have: &BTreeSet<u16>, map: &[(u16, OcaPortID)], k: u16) -> Opt
 /// Why send map `map` cannot be given again on `d`: its channels other than `k` that take an
 /// input `d` no longer has (the page's `missingInputs`, its sendChannelsPlan check).
 pub fn missing_inputs_of(d: &Device, map: &[(u16, OcaPortID)], k: u16) -> Option<String> {
-    let have: BTreeSet<u16> = ports_of(d).1.iter().map(|p| p.index).inserted();
+    let have: sorted::SortedSet<u16> = ports_of(d).1.iter().map(|p| p.index).inserted();
     missing_inputs(&have, map, k)
 }
 
@@ -875,7 +879,7 @@ pub fn pick_plan(d: &Device, send: u32, k: u16, input: u16) -> Plan {
             "a send carries at most {SEND_MAX_CHANNELS} channels"
         ));
     }
-    let have: BTreeSet<u16> = inputs.iter().map(|x| x.index).inserted();
+    let have: sorted::SortedSet<u16> = inputs.iter().map(|x| x.index).inserted();
     if let Some(why) = missing_inputs(&have, &map, k) {
         return Err(why);
     }
@@ -1451,7 +1455,7 @@ pub fn rows(devices: &[Device]) -> Vec<DeviceRow> {
         }
         out.push(device_row(d));
     }
-    let mirrored: BTreeSet<&str> = devices.iter().map(|d| address_host(&d.id)).inserted();
+    let mirrored: sorted::SortedSet<&str> = devices.iter().map(|d| address_host(&d.id)).inserted();
     for x in dante_found(devices) {
         if !mirrored.contains(x.host.as_str()) {
             out.push(dante_row(&x));
