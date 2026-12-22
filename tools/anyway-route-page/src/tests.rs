@@ -237,3 +237,26 @@ fn a_time_last_heard_comes_as_a_number_for_the_page_to_say() {
     assert_eq!(st["reason"], "the stream is not seen on the network");
     assert_eq!(st["heardMs"], 1_797_620_369_000u64);
 }
+
+#[test]
+fn devices_found_and_addresses_are_the_cores() {
+    let e = r#"[{"id":"ws://192.0.2.10:8080/","engine":true,"reachable":true,
+      "devicesFound":[{"name":"AVIO","wsUrl":"","address":"192.0.2.26","aid":"001dc1fffe0a0b0c0000000000000000","caps":65536},
+        {"name":"Amp","wsUrl":"ws://192.0.2.30:65001/","address":"192.0.2.30:65001","aid":"00000000000000000000000000000000","caps":0}]}]"#;
+    assert_eq!(
+        parse(&route::found_devices_json(e, e)),
+        json!([
+            {"host": "192.0.2.26", "name": "AVIO", "dante": true, "clock": "00-1D-C1-FF-FE-0A-0B-0C"},
+            {"host": "192.0.2.30", "name": "Amp"}
+        ])
+    );
+    assert_eq!(
+        route::address_host("ws://[2001:db8::1]:65001/"),
+        "2001:db8::1"
+    );
+    assert_eq!(
+        route::normal_url("ws://192.0.2.10:8080"),
+        "ws://192.0.2.10:8080/"
+    );
+    assert_eq!(route::dante_clock_identity("xyz"), "");
+}

@@ -223,9 +223,7 @@ export const DANTE_ONLY_SHORT = "Dante only";
  * device found's device ID (its EUI-64, then zeros); "" when it has none.
  */
 export function danteClockIdentity(aid) {
-  const a = String(aid ?? "").toLowerCase();
-  if (!/^[0-9a-f]{32}$/.test(a) || a === NO_AID || a.slice(16) !== "0".repeat(16)) return "";
-  return a.slice(0, 16).toUpperCase().match(/../g).join("-");
+  return core.danteClockIdentity(String(aid ?? ""));
 }
 
 /**
@@ -1502,19 +1500,7 @@ function engineName(p) {
 
 /** The host of an address `host:port` or `[v6]:port` (a found device's AES70 address), or of a URL. */
 export function addressHost(address) {
-  const a = String(address ?? "");
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(a)) {
-    try {
-      return new URL(a).hostname.replace(/^\[(.*)\]$/, "$1");
-    } catch {
-      return "";
-    }
-  }
-  const v6 = /^\[([^\]]*)\](?::\d+)?$/.exec(a);
-  if (v6) return v6[1];
-  const colons = (a.match(/:/g) ?? []).length;
-  // One colon: host and port. More: an IPv6 address without a port.
-  return colons === 1 ? a.slice(0, a.indexOf(":")) : a;
+  return core.addressHost(String(address ?? ""));
 }
 
 /**
@@ -1528,40 +1514,8 @@ export function addressHost(address) {
  * PTP clock's identity ("" when unknown); it is listed whatever else is at its address.
  */
 export function foundDevices(list, engines) {
-  const aids = new Set();
-  const keys = new Set(list.map((p) => normalUrl(p.key)));
-  // Each engine's address: whether every engine there has said its device ID.
-  const hosts = new Map();
-  for (const p of engines) {
-    const aid = p.deviceInfo && p.deviceInfo.aid && p.deviceInfo.aid !== NO_AID ? p.deviceInfo.aid : "";
-    if (aid) aids.add(aid);
-    const host = addressHost(p.url ?? p.key);
-    hosts.set(host, (hosts.get(host) ?? true) && Boolean(aid));
-  }
-  const out = [];
-  for (const p of engines) {
-    for (const f of p.devicesFound ?? []) {
-      // A Dante device (bit 16) is never an engine: listed by its bare address, whoever else is there.
-      if (isDanteFound(f)) {
-        const host = addressHost(f.address);
-        if (host) out.push({ host, name: String(f.name ?? ""), dante: true, clock: danteClockIdentity(f.aid) });
-        continue;
-      }
-      const aid = f.aid && f.aid !== NO_AID ? f.aid : "";
-      if (aid && aids.has(aid)) continue;
-      if (f.wsUrl && keys.has(normalUrl(f.wsUrl))) continue;
-      const host = addressHost(f.address) || addressHost(f.wsUrl);
-      if (!host) continue;
-      if (hosts.has(host) && (!aid || !hosts.get(host))) continue;
-      out.push({ host, name: String(f.name ?? "") });
-    }
-  }
-  for (const p of list) {
-    if (p.isAnyway !== false) continue;
-    const host = addressHost(p.url ?? p.key);
-    if (host) out.push({ host, name: (p.identity && (p.identity.name || p.identity.model)) || "" });
-  }
-  return out;
+  const all = (x) => JSON.stringify((Array.isArray(x) ? x : []).map(peerSnapshot));
+  return JSON.parse(core.foundDevices(all(list), all(engines)));
 }
 
 // ---------------------------------------------------------------------
@@ -2446,11 +2400,7 @@ export function extraEngines(search) {
 
 /** A WebSocket URL in one spelling, to tell two names of one engine apart from two engines. */
 export function normalUrl(url) {
-  try {
-    return new URL(url).toString();
-  } catch {
-    return String(url);
-  }
+  return core.normalUrl(String(url ?? ""));
 }
 
 /** A refused call's error as a short sentence. */

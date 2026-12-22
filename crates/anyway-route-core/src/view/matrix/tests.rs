@@ -541,3 +541,44 @@ fn keys_are_the_page_s() {
     assert_eq!(col_key("ws://a/", 3), "o\u{1}ws://a/\u{1}3");
     assert_eq!(host_key("192.0.2.20"), "\u{2}host\u{1}192.0.2.20");
 }
+
+/// A Dante device's PTP clock identity is its device ID's first 8 bytes (its EUI-64), when the
+/// last 8 are zero; any other ID is no clock (the page's `danteClockIdentity`).
+#[test]
+fn a_dante_device_s_clock_is_its_eui_64() {
+    let mut avio = [0u8; 16];
+    avio[..8].copy_from_slice(&[0x00, 0x1d, 0xc1, 0xff, 0xfe, 0x0a, 0x0b, 0x0c]);
+    assert_eq!(dante_clock_identity(&avio), "00-1D-C1-FF-FE-0A-0B-0C");
+    assert_eq!(dante_clock_identity(&[0; 16]), "");
+    let mut other = avio;
+    other[15] = 1;
+    assert_eq!(dante_clock_identity(&other), "");
+}
+
+/// The page's foundDevices and normalUrl are the core's.
+#[test]
+fn the_devices_found_carry_a_dante_clock_and_urls_compare_normalized() {
+    assert_eq!(normal_url("WS://Host:80"), "ws://host/");
+    assert_eq!(normal_url("ws://192.0.2.10:8080"), "ws://192.0.2.10:8080/");
+    let mut e = engine("ws://192.0.2.10:8080/", "Console");
+    let mut aid = [0u8; 16];
+    aid[..8].copy_from_slice(&[0x00, 0x1d, 0xc1, 0xff, 0xfe, 0x0a, 0x0b, 0x0c]);
+    e.devices_found = vec![anyway_control_face::wire::FoundDeviceEntry {
+        name: "AVIO".into(),
+        address: "192.0.2.26".into(),
+        aid,
+        caps: 1 << anyway_control_face::numbers::caps::DANTE_FOUND,
+        ..Default::default()
+    }];
+    let all = vec![e];
+    let found = found_devices(&all, &all.iter().collect::<Vec<_>>());
+    assert_eq!(
+        found,
+        [Found {
+            host: "192.0.2.26".into(),
+            name: "AVIO".into(),
+            dante: true,
+            clock: "00-1D-C1-FF-FE-0A-0B-0C".into(),
+        }]
+    );
+}

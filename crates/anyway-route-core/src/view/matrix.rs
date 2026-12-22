@@ -249,16 +249,32 @@ const DANTE_ONLY: &str = "Dante only: turn on AES67 and add a multicast flow in 
 /// A value not known yet.
 const NONE: &str = "—";
 
-/// A device found that is no engine here (the page's `foundDevices`).
-struct Found {
-    host: String,
-    name: String,
-    dante: bool,
+/// A device found that is no engine here (the page's `foundDevices`): `clock` is a Dante
+/// device's PTP clock identity ("" when not known, and for any other device).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Found {
+    pub host: String,
+    pub name: String,
+    pub dante: bool,
+    pub clock: String,
+}
+
+/// A Dante device's PTP clock identity from its device ID: its EUI-64 (the first 8 bytes, as
+/// `00-1D-C1-FF-FE-0A-0B-0C`) when the last 8 are zero; "" for any other ID.
+pub fn dante_clock_identity(aid: &[u8; 16]) -> String {
+    if *aid == [0; 16] || aid[8..] != [0; 8] {
+        return String::new();
+    }
+    aid[..8]
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 /// A URL as compared: scheme and host lowercased, the default port dropped, "/" for no path
 /// (as the page's `normalUrl` takes it).
-fn normal_url(url: &str) -> String {
+pub fn normal_url(url: &str) -> String {
     let Some((scheme, rest)) = url.split_once("://") else {
         return url.to_string();
     };
@@ -287,7 +303,7 @@ fn normal_url(url: &str) -> String {
 /// The devices found that are no engine the controller has: each engine's DevicesFound entry
 /// that is not a device it has opened, and each device opened that is no engine. A device found
 /// as a Dante device is listed by its address whatever else is there.
-fn found_devices(devices: &[Device], engines: &[&Device]) -> Vec<Found> {
+pub fn found_devices(devices: &[Device], engines: &[&Device]) -> Vec<Found> {
     let mut aids = BTreeSet::new();
     let keys: BTreeSet<String> = devices.iter().map(|d| normal_url(&d.id)).collect();
     let mut hosts: BTreeMap<&str, bool> = BTreeMap::new();
@@ -309,6 +325,7 @@ fn found_devices(devices: &[Device], engines: &[&Device]) -> Vec<Found> {
                         host: host.to_string(),
                         name: f.name.clone(),
                         dante: true,
+                        clock: dante_clock_identity(&f.aid),
                     });
                 }
                 continue;
@@ -336,6 +353,7 @@ fn found_devices(devices: &[Device], engines: &[&Device]) -> Vec<Found> {
                 host: host.to_string(),
                 name: f.name.clone(),
                 dante: false,
+                clock: String::new(),
             });
         }
     }
@@ -346,6 +364,7 @@ fn found_devices(devices: &[Device], engines: &[&Device]) -> Vec<Found> {
                 host: host.to_string(),
                 name: p.name.clone(),
                 dante: false,
+                clock: String::new(),
             });
         }
     }

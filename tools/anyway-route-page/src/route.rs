@@ -567,6 +567,62 @@ pub fn send_text(fine: u8) -> String {
 }
 
 // ---------------------------------------------------------------------
+// Devices found and addresses.
+
+pub(crate) fn found_devices_json(list: &str, engines: &str) -> String {
+    let (list, engines) = match (peer::devices(list), peer::devices(engines)) {
+        (Ok(l), Ok(e)) => (l, e),
+        (Err(e), _) | (_, Err(e)) => return error(e),
+    };
+    let refs: Vec<&Device> = engines.iter().collect();
+    let out: Vec<Value> = matrix::found_devices(&list, &refs)
+        .into_iter()
+        .map(|f| {
+            if f.dante {
+                json!({ "host": f.host, "name": f.name, "dante": true, "clock": f.clock })
+            } else {
+                json!({ "host": f.host, "name": f.name })
+            }
+        })
+        .collect();
+    Value::Array(out).to_string()
+}
+
+/// The devices found that are no engine the page has (`list` and `engines`: peer snapshots), as
+/// the page's `foundDevices` gave them: `[{host, name}]`, a Dante device `{host, name, dante,
+/// clock}`.
+#[wasm_bindgen(js_name = foundDevices)]
+pub fn found_devices(list: &str, engines: &str) -> String {
+    found_devices_json(list, engines)
+}
+
+/// A URL as compared (view::matrix::normal_url).
+#[wasm_bindgen(js_name = normalUrl)]
+pub fn normal_url(url: &str) -> String {
+    matrix::normal_url(url)
+}
+
+/// The host of an address or URL (view::address_host).
+#[wasm_bindgen(js_name = addressHost)]
+pub fn address_host(address: &str) -> String {
+    view::address_host(address).to_string()
+}
+
+/// A Dante device's PTP clock identity from its device ID (32 hex digits), or "".
+#[wasm_bindgen(js_name = danteClockIdentity)]
+pub fn dante_clock_identity(aid: &str) -> String {
+    let a = aid.to_ascii_lowercase();
+    if a.len() != 32 || !a.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return String::new();
+    }
+    let mut bytes = [0u8; 16];
+    for (i, b) in bytes.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&a[2 * i..2 * i + 2], 16).unwrap_or(0);
+    }
+    matrix::dante_clock_identity(&bytes)
+}
+
+// ---------------------------------------------------------------------
 // Location.
 
 fn location_value(l: &location::Location) -> Value {
