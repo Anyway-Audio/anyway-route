@@ -105,10 +105,13 @@ listed at its end.
   next start. The lock is now taken before the file is read, and before a patch file kept
   under the program's old name is brought forward; the program holds it from start to end,
   so the store is no longer free between one engine and the next when its interface's
-  address changes.
+  address changes. When the lock cannot be taken for another reason than another engine
+  holding it, the old patch file is left where it is and a start line says so.
 - **A request line with a line break or another control character in it is refused (400)**
-  by the NMOS and metrics listeners. A header line was; the request line was not, so a
-  request's target could carry a bare CR or LF. Found by the new fuzz target.
+  by the NMOS and metrics listeners, and so is a header line with a control character
+  other than a tab (NUL, ESC, a bare CR or LF); the Origin and Access-Control-Request-Headers
+  values, which the NMOS listener writes back in its answer, take no control character at
+  all. The request's target could carry a bare CR or LF. Found by the new fuzz target.
 - ufw's rules cannot be read by an engine that is not root, so the line "its rules cannot be
   read from here" was said at every start: it is now said once for a store (kept in
   `firewall-noted` beside the patch file), and again only if it changes.

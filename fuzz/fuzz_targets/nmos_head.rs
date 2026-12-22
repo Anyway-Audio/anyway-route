@@ -31,13 +31,22 @@ fuzz_target!(|data: &[u8]| {
         assert!(head.content_length <= MAX_BODY);
         assert!(!head.method.contains([' ', '\r', '\n']));
         assert!(!head.target.contains([' ', '\r', '\n']));
+        // No control byte anywhere in a head let in, but a tab in a header line.
+        assert!(
+            !text
+                .split("\r\n")
+                .any(|l| l.chars().any(|c| c.is_control() && c != '\t')),
+            "{text:?}"
+        );
+        assert!(!text.split("\r\n").next().unwrap_or("").contains('\t'));
         let lower = text.to_ascii_lowercase();
         assert!(!lower.contains("\r\ntransfer-encoding:"), "{text:?}");
     }
     // Every Origin allowed: whatever is let in without one is let in with this rule too.
     if let Ok(head) = read_nmos_head(text, &names, MAX_BODY, &|_| true) {
-        if let Some(origin) = &head.origin {
-            assert!(!origin.contains(['\r', '\n']), "{text:?}");
+        // What is written back in the answer carries no control byte at all.
+        for echoed in [&head.origin, &head.request_headers].into_iter().flatten() {
+            assert!(!echoed.chars().any(char::is_control), "{text:?}");
         }
     }
 });

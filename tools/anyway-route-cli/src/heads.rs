@@ -90,6 +90,12 @@ fn request_line_ok(line: &str) -> bool {
     !line.chars().any(char::is_control)
 }
 
+/// A header line with no control byte in it but a tab (a header's own white space): no NUL,
+/// no ESC, no bare CR or LF.
+fn header_line_ok(line: &str) -> bool {
+    !line.chars().any(|c| c.is_control() && c != '\t')
+}
+
 /// What a request asks, read from its head.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Asked {
@@ -115,6 +121,9 @@ pub fn read_request(head: &str) -> Asked {
     let mut hosts = Vec::new();
     let mut origin = false;
     for line in lines {
+        if !header_line_ok(line) {
+            return Asked::Refused(400, "Bad Request");
+        }
         let Some((name, value)) = line.split_once(':') else {
             return Asked::Refused(400, "Bad Request");
         };
@@ -176,8 +185,9 @@ pub fn read_nmos_head(
     }
     let (mut host, mut origin, mut acrh, mut length) = (Vec::new(), None, None, None);
     for line in lines {
-        // A bare CR or LF inside a line is refused, not taken into a value.
-        if line.contains(['\r', '\n']) {
+        // A bare CR or LF, or another control byte, inside a line is refused, not taken
+        // into a value.
+        if !header_line_ok(line) {
             return Err(400);
         }
         let (name, value) = line.split_once(':').ok_or(400u16)?;
@@ -187,6 +197,10 @@ pub fn read_nmos_head(
         let value = value.trim_matches([' ', '\t']);
         match name.to_ascii_lowercase().as_str() {
             "host" => host.push(value),
+            // Written back in the answer: no control byte at all, a tab included.
+            "origin" | "access-control-request-headers" if value.chars().any(char::is_control) => {
+                return Err(400);
+            }
             "origin" => {
                 if origin.replace(value.to_string()).is_some() {
                     return Err(400);
@@ -308,6 +322,47 @@ mod tests {
         assert!(read_nmos_head(ok, &[], 1024, &|_| true).is_ok());
         assert_eq!(
             read_request("GET /metrics HTTP/1.1\r\nHost: localhost"),
+            Asked::Metrics { head: false }
+        );
+    }
+
+    /// A header line is refused for a control byte as the request line is: NUL, ESC, a bare
+    /// CR or LF (a tab between a name and its value is a header's own). Origin and
+    /// Access-Control-Request-Headers are written back in the answer, so their values take
+    /// no control byte at all.
+    #[test]
+    fn a_header_line_with_a_control_byte_is_refused_by_both_readers() {
+        for bad in [
+            "X-A: b\u{0}c",
+            "X-A: b\u{1b}[31m",
+            "X-A: b\rc",
+            "X-A: b\nc",
+            "X-A: b\u{7f}",
+            "Origin: http://example.com\u{0}",
+            "Access-Control-Request-Headers: a\u{1b}b",
+            "Origin: http://exa\tmple.com",
+            "Access-Control-Request-Headers: a\tb",
+        ] {
+            let head = format!("GET /x HTTP/1.1\r\nHost: localhost\r\n{bad}");
+            assert_eq!(
+                read_nmos_head(&head, &[], 1024, &|_| true),
+                Err(400),
+                "{bad:?}"
+            );
+        }
+        for bad in ["X-A: b\u{0}c", "X-A: b\u{1b}[31m", "X-A: b\rc", "X-A: b\nc"] {
+            let head = format!("GET /metrics HTTP/1.1\r\nHost: localhost\r\n{bad}");
+            assert_eq!(
+                read_request(&head),
+                Asked::Refused(400, "Bad Request"),
+                "{bad:?}"
+            );
+        }
+        // A tab as a header's white space is taken, as before.
+        let ok = "GET /x HTTP/1.1\r\nHost:\tlocalhost\r\nAccept: a,\tb";
+        assert!(read_nmos_head(ok, &[], 1024, &|_| true).is_ok());
+        assert_eq!(
+            read_request("GET /metrics HTTP/1.1\r\nHost:\tlocalhost\r\nAccept: a,\tb"),
             Asked::Metrics { head: false }
         );
     }

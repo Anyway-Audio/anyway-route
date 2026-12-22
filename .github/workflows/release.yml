@@ -176,7 +176,9 @@ jobs:
       # the card within a minute says so in a warning and the test is not run: whether
       # that is the runner or the driver cannot be told from here, and the package's own
       # job (pkg on macos-latest) and a Mac at a desk still check the install.
+      # Not on a tag push: a runner's Core Audio must not be able to fail a release.
       - name: The Anyway Card, loaded by Core Audio and taken by the engine
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: |
           set -euo pipefail
           sudo mkdir -p /Library/Audio/Plug-Ins/HAL
@@ -191,9 +193,15 @@ jobs:
           system_profiler SPAudioDataType || true
           if [ "$listed" = no ]; then
             echo "::warning::Core Audio on this runner does not list the Anyway Card a minute after its driver was installed: the card was not opened here"
+            {
+              echo "### The Anyway Card was NOT opened in this run"
+              echo
+              echo "Core Audio on this runner did not list the card within a minute of its driver being installed, so the engine's card test did not run. The driver was built and its signature verified; nothing here says whether the card works."
+            } >>"$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           cargo test --locked -p anyway-route --lib the_installed_anyway_card -- --ignored --nocapture
+          echo "### The Anyway Card was loaded by Core Audio and opened by the engine's own code" >>"$GITHUB_STEP_SUMMARY"
 
   build:
     name: Build ${{ matrix.target }}

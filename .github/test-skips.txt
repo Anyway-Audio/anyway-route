@@ -8,7 +8,8 @@
 # Linux runs every one of them (ANYWAY_ROUTE_REQUIRE_MULTICAST=1: none may skip itself).
 #
 # macOS: a hosted runner has no route for multicast out of loopback, so a send to a group
-# fails. The job adds one (route add -net 224.0.0.0/4 -interface lo0), asks the tests' own
+# fails. The job adds one (route add -net 224.0.0.0/4 -interface lo0: runner only; on a real
+# Mac this sends all multicast to loopback; undo: route delete -net 224.0.0.0/4), asks the tests' own
 # probe (anyway_route::discover) whether a datagram sent to a group out of loopback is heard
 # there, and leaves these out only if it is not.
 #

@@ -240,14 +240,14 @@ fn a_damaged_patch_file_is_read_from_its_previous_copy_and_said_on_stderr() {
 /// How many threads and open files the process `pid` has, where the system says (Linux).
 #[cfg(target_os = "linux")]
 fn held(pid: u32) -> Option<(usize, usize)> {
+    // A read that fails fails the test: a check for leaks that is skipped finds none.
     let count = |what: &str| {
-        Some(
-            std::fs::read_dir(format!("/proc/{pid}/{what}"))
-                .ok()?
-                .count(),
-        )
+        let path = format!("/proc/{pid}/{what}");
+        std::fs::read_dir(&path)
+            .unwrap_or_else(|e| panic!("{path} cannot be read: {e}"))
+            .count()
     };
-    Some((count("task")?, count("fd")?))
+    Some((count("task"), count("fd")))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -358,6 +358,9 @@ fn an_interface_whose_address_changes_is_followed_and_each_engine_is_let_go() {
     }
     let _ = child.kill();
     let _ = child.wait();
+    // On Linux the counts are always there: the check below is never passed over.
+    #[cfg(target_os = "linux")]
+    assert!(counts.iter().all(|(_, c)| c.is_some()), "{counts:?}");
     // The second and the fourth engine run on the same address: the fourth holds no more.
     if let ((_, Some((threads_2, files_2))), (_, Some((threads_4, files_4)))) =
         (counts[1], counts[3])

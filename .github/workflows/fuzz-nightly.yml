@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Chase Fiore
 
 # The fuzz targets (fuzz/README.md), each run for ten minutes every night and
-# when asked. A pull request runs each for 30 s (ci.yml, "Fuzz the parsers").
+# when asked. A pull request runs each for 30 s (ci.yml, the job "Fuzz patch file parser (60 s)").
 # A crash fails the run and keeps its input as an artifact for 30 days: add it
 # to fuzz/corpus/<target>/ with the fix. Memory only: nothing here touches the
 # network or the disk, and no secret is read.

@@ -38,5 +38,12 @@ fuzz_target!(|data: &[u8]| {
             "an Origin was let in: {text:?}"
         );
         assert_eq!(lower.matches("\r\nhost:").count(), 1, "{text:?}");
+        // No control byte in a line let in but a tab: no NUL, no ESC, no bare CR or LF.
+        assert!(
+            !text
+                .split("\r\n")
+                .any(|l| l.chars().any(|c| c.is_control() && c != '\t')),
+            "a control byte was let in: {text:?}"
+        );
     }
 });

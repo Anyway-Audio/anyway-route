@@ -1787,6 +1787,24 @@ fn bring_legacy_patch_forward(
     }
 }
 
+/// The old patch file brought forward (`bring_legacy_patch_forward`) only when this copy holds
+/// the store's lock (`held`). Without it nothing is written to the store: the lock that could
+/// not be taken for another reason than "held" proves nothing about another engine. Then, when
+/// only `old` has a patch file, the line says it was left where it is.
+fn legacy_patch_note(held: bool, new: &Path, old: Option<&Path>) -> Option<String> {
+    if held {
+        return bring_legacy_patch_forward(new, old);
+    }
+    let old = old?;
+    (old.is_file() && new.symlink_metadata().is_err()).then(|| {
+        format!(
+            "patch file: not copied from {} (where it was kept when this program was called Cielo): the store at {} could not be locked, so nothing is written to it yet; starting without it",
+            old.display(),
+            new.display()
+        )
+    })
+}
+
 /// On a Mac with both the package's (or install.sh's) launchd agent and Homebrew's service
 /// set to run for the user whose home is `home`: the line that says so. Each has a label of
 /// its own, so neither replaces the other; the second engine stops at once (one engine to a
@@ -1943,7 +1961,11 @@ fn run(mut run: Run) -> Result<(), String> {
     // lines. Not in a mode that writes nothing.
     let legacy_note =
         if run.patch.is_none() && run.state_dir.is_none() && storage.mode == Mode::Normal {
-            bring_legacy_patch_forward(&storage.patch, legacy_default_path().as_deref())
+            legacy_patch_note(
+                store_held.is_some(),
+                &storage.patch,
+                legacy_default_path().as_deref(),
+            )
         } else {
             None
         };
@@ -2874,6 +2896,32 @@ mod tests {
             "said once"
         );
         assert_eq!(bring_legacy_patch_forward(&new, None), None);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// Without the store's lock nothing is copied into the store: another engine may hold it
+    /// by a lock this copy could not even ask for. The line says the file was left.
+    #[test]
+    fn an_old_patch_file_is_not_brought_into_a_store_that_is_not_locked() {
+        let d = std::env::temp_dir().join(format!("anyway-route-legacy-nl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("old")).unwrap();
+        let (new, old) = (d.join("new/patch.toml"), d.join("old/patch.toml"));
+        assert_eq!(
+            legacy_patch_note(false, &new, Some(&old)),
+            None,
+            "nothing to say"
+        );
+        std::fs::write(&old, b"version = 2\n").unwrap();
+        let said = legacy_patch_note(false, &new, Some(&old)).expect("said");
+        assert!(said.starts_with("patch file: not copied from "), "{said}");
+        assert!(said.contains("could not be locked"), "{said}");
+        assert!(!new.exists(), "nothing was written to the store");
+        // With the lock it is copied, as before; with a patch file there, nothing is said.
+        let said = legacy_patch_note(true, &new, Some(&old)).expect("said");
+        assert!(said.starts_with("patch file: copied from "), "{said}");
+        assert_eq!(legacy_patch_note(false, &new, Some(&old)), None);
+        assert_eq!(legacy_patch_note(false, &new, None), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 

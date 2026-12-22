@@ -16,8 +16,8 @@ cargo +nightly-2026-12-16 fuzz run patch_file -- -max_total_time=60
 they are, name a scratch directory first:
 `cargo +nightly-2026-12-16 fuzz run patch_file /some/scratch/dir corpus/patch_file`
 (`run.sh` does). Nothing here touches the network or the disk: inputs are bytes in memory.
-CI runs every target for 30 s on that dated nightly on each pull request (job "Fuzz the
-parsers"), and for 10 minutes each every night (`.github/workflows/fuzz-nightly.yml`); any
+CI runs every target for 30 s on that dated nightly on each pull request (job "Fuzz patch
+file parser (60 s)", the name the ruleset requires), and for 10 minutes each every night (`.github/workflows/fuzz-nightly.yml`); any
 nightly will do locally. A crash found is fixed with a test beside the code, and its input
 is added to the seeds (named `found-...`).
 

@@ -268,7 +268,9 @@ jobs:
   # action), as in Anyway Stream's CI. Memory in a fuzz run only: nothing touches the
   # network or the disk.
   fuzz:
-    name: Fuzz the parsers (30 s each)
+    # The name is the one the repository's ruleset requires: it stays, though the job now
+    # runs every target.
+    name: Fuzz patch file parser (60 s)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
