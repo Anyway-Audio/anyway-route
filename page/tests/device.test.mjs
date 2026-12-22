@@ -3,6 +3,7 @@
 
 // A device opened (its view, what an edit plans) and the clear of alerts and events:
 // node --test page/tests/
+import "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 

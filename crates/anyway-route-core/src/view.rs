@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The routing model, one copy for every controller of Anyway Route engines (the phone's core
-//! today; the routing page and the desktop next): what a controller knows of each device in,
-//! rows and pickers out; a pick in, the AES70 calls out. No I/O.
+//! The routing model, one copy for every controller of Anyway Route engines (the phone's core,
+//! and the routing page, which runs it in its WebAssembly module: `tools/anyway-route-page`;
+//! the desktop next): what a controller knows of each device in, rows and pickers out; a pick
+//! in, the AES70 calls out. No I/O.
 //!
-//! It is the routing page's logic (`page/page.mjs`: `portsOf`, `subscriptionsOf`, `sendsOf`,
-//! `buildView`'s streams and routes, `routePlan`, `pickPlan`, `refusalText`), so that a pick
-//! anywhere makes the same change as the same click on the page; `view/tests.rs` holds the
-//! page's cases. [`streams`] lists the streams on the network from the same mirrors.
+//! It is the routing page's logic (`page/page.mjs`'s `portsOf`, `subscriptionsOf`, `sendsOf`,
+//! `buildView`'s matrix, `routePlan`, `pickPlan`, `refusalText` and the rest call it), so that
+//! a pick anywhere makes the same change as the same click on the page; `view/tests.rs` holds
+//! the page's cases. [`streams`] lists the streams on the network from the same mirrors.
 //!
 //! Numbers: channels, outputs and inputs are 1-based `u16`; send ids `u32` (the engine's own);
 //! counters `u64`; times in ms and rates in ppm as `f64`. Names from the network come through
@@ -28,8 +29,15 @@ use anyway_control_face::wire::{
     SendStateEntry, StateEntry, StreamSeenEntry,
 };
 
+pub mod fold;
 pub mod listen;
+pub mod location;
+pub mod lock;
+pub mod matrix;
+pub mod status;
 pub mod streams;
+pub mod trace;
+pub mod tree;
 
 pub use listen::{
     columns as listen_columns, Ear, ListenColumn, ListenPatch, ListenReceive, ListenSource,
@@ -205,6 +213,9 @@ pub struct Device {
     pub name: String,
     /// The name an engine found it by (DNS-SD), for one not read yet.
     pub found_name: String,
+    /// Its DeviceRole (OcaDeviceManager property 3.6) as read: where it is
+    /// ([`location::Location`]). `None`: not read, refused or not served.
+    pub role: Option<String>,
     pub info: Option<DeviceInfoEntry>,
     pub ports: Option<Vec<OcaPort>>,
     pub endpoints: Option<Vec<OcaMediaStreamEndpoint>>,
@@ -219,6 +230,9 @@ pub struct Device {
     pub health: Option<HealthEntry>,
     pub clock: Option<DeviceClockEntry>,
     pub device_states: Vec<DeviceStateEntry>,
+    /// The receivers' counts as read, oldest first: the newest read at or before the dropout
+    /// window's start and every later one ([`status::take_read`] keeps it so).
+    pub counter_reads: Vec<status::CounterRead>,
 }
 
 impl Device {
@@ -242,8 +256,14 @@ impl Device {
 /// page makes it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Call {
-    /// SetEndpointChannelMap(id, map).
-    SetMap { id: u32, map: Vec<(u16, OcaPortID)> },
+    /// SetEndpointChannelMap(id, map). `kept`: the entries on outputs the card no longer has,
+    /// left out of `map` (the engine refuses them) and kept by the engine all the same, so that
+    /// the map it shows after is `map` and `kept` together.
+    SetMap {
+        id: u32,
+        map: Vec<(u16, OcaPortID)>,
+        kept: Vec<(u16, OcaPortID)>,
+    },
     /// AddEndpoint(endpoint, Running).
     Add { endpoint: OcaMediaStreamEndpoint },
     /// DeleteEndpoint(id).
@@ -282,7 +302,7 @@ fn is_output(p: &OcaPortID) -> bool {
 }
 
 /// A port: its index and name ("Out n" or "In n" when it has none).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Port {
     pub index: u16,
     pub name: String,
@@ -304,7 +324,7 @@ pub fn ports_of(d: &Device) -> (Vec<Port>, Vec<Port>) {
                 },
             })
             .collect();
-        v.sort_by_key(|p| p.index);
+        sort_with(&mut v, |a, b| a.index.cmp(&b.index));
         v
     };
     (
@@ -320,21 +340,46 @@ pub struct Named {
     pub destination: String,
 }
 
-/// A receiver's adaptation data: its stream's name and, from the description kept with it, its
-/// destination `a.b.c.d:port`. None when it is not a receiver's.
-pub fn parse_adaptation(bytes: &[u8]) -> Option<Named> {
+/// Whose an endpoint's adaptation data is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AdaptationKind {
+    /// A receiver's: the stream it follows.
+    Stream,
+    /// A send's.
+    Send,
+}
+
+/// All an endpoint's adaptation data says (the page's `parseAdaptation`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adapted {
+    pub kind: AdaptationKind,
+    pub name: String,
+    pub identity: String,
+    pub destination: String,
+}
+
+/// An endpoint's adaptation data: whose it is, its stream's name and identity and, from the
+/// description kept with it, its destination `a.b.c.d:port`. None when it is neither a
+/// receiver's nor a send's.
+pub fn read_adaptation(bytes: &[u8]) -> Option<Adapted> {
     let text = std::str::from_utf8(bytes).ok()?;
+    // A byte order mark before it is no part of the text (as TextDecoder reads it).
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let lines: Vec<&str> = text
         .split('\n')
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
         .collect();
-    if !matches!(
-        lines.first().copied(),
-        Some("anyway-route-stream 1" | "cielo-stream 1")
-    ) {
-        return None;
-    }
-    let mut out = Named::default();
+    let kind = match lines.first().copied() {
+        Some("anyway-route-stream 1" | "cielo-stream 1") => AdaptationKind::Stream,
+        Some("anyway-route-send 1" | "cielo-send 1") => AdaptationKind::Send,
+        _ => return None,
+    };
+    let mut out = Adapted {
+        kind,
+        name: String::new(),
+        identity: String::new(),
+        destination: String::new(),
+    };
     let mut at = 1;
     while at < lines.len() {
         let line = lines[at];
@@ -343,11 +388,24 @@ pub fn parse_adaptation(bytes: &[u8]) -> Option<Named> {
         }
         if let Some(n) = line.strip_prefix("name: ") {
             out.name = n.to_string();
+        } else if let Some(n) = line.strip_prefix("identity: ") {
+            out.identity = n.to_string();
         }
         at += 1;
     }
     out.destination = sdp_destination(lines.get(at + 1..).unwrap_or(&[]));
     Some(out)
+}
+
+/// A receiver's adaptation data: its stream's name and, from the description kept with it, its
+/// destination `a.b.c.d:port`. None when it is not a receiver's.
+pub fn parse_adaptation(bytes: &[u8]) -> Option<Named> {
+    read_adaptation(bytes)
+        .filter(|a| a.kind == AdaptationKind::Stream)
+        .map(|a| Named {
+            name: a.name,
+            destination: a.destination,
+        })
 }
 
 /// Where a description's first audio stream goes, `a.b.c.d:port`, from its c= line (the
@@ -403,6 +461,21 @@ pub struct Sub {
     pub on: bool,
     /// Its AnywayDevice fine state, when read.
     pub fine: Option<u8>,
+    /// Its redundant set (0: none). A subscription with one is redundant.
+    pub set_id: u16,
+    /// Its user label.
+    pub label: String,
+    /// Its adaptation data, as it is.
+    pub adaptation: Vec<u8>,
+    /// Its set's later path (ST 2022-7), when it has one.
+    pub second: Option<Second>,
+}
+
+/// A subscription's second path: its endpoint and the destination its description names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Second {
+    pub id: u32,
+    pub destination: String,
 }
 
 /// An engine's subscriptions, by id.
@@ -417,6 +490,17 @@ pub fn subscriptions_of(d: &Device) -> Vec<Sub> {
             .entry(e.redundant_set_id)
             .or_insert(e.id_internal);
         *at = (*at).min(e.id_internal);
+    }
+    // Each set's later path: the first such endpoint in the list, by the set.
+    let mut second_of_set: BTreeMap<u16, &OcaMediaStreamEndpoint> = BTreeMap::new();
+    for e in eps {
+        if e.direction != OcaIODirection::Input
+            || e.redundant_set_id == 0
+            || first_of_set.get(&e.redundant_set_id) == Some(&e.id_internal)
+        {
+            continue;
+        }
+        second_of_set.entry(e.redundant_set_id).or_insert(e);
     }
     let mut out: Vec<Sub> = eps
         .iter()
@@ -448,11 +532,33 @@ pub fn subscriptions_of(d: &Device) -> Vec<Sub> {
                 map: e.channel_map.0.clone(),
                 on,
                 fine: state.map(|s| s.fine),
+                set_id: e.redundant_set_id,
+                label: e.user_label.clone(),
+                adaptation: e.adaptation_data.clone(),
+                second: (e.redundant_set_id != 0)
+                    .then(|| second_of_set.get(&e.redundant_set_id))
+                    .flatten()
+                    .map(|two| Second {
+                        id: two.id_internal,
+                        destination: parse_adaptation(&two.adaptation_data)
+                            .map(|a| a.destination)
+                            .unwrap_or_default(),
+                    }),
             }
         })
         .collect();
-    out.sort_by_key(|s| s.id);
+    sort_with(&mut out, |a, b| a.id.cmp(&b.id));
     out
+}
+
+/// An engine's subscriptions that play on no output at all (an empty map), by id (the page's
+/// `orphanIds`): shown, and removed only when the person asks.
+pub fn orphan_ids(d: &Device) -> Vec<u32> {
+    subscriptions_of(d)
+        .into_iter()
+        .filter(|s| s.map.is_empty())
+        .map(|s| s.id)
+        .collect()
 }
 
 /// One send of an engine (the page's `sendsOf`).
@@ -474,7 +580,7 @@ pub fn sends_of(d: &Device) -> Vec<Send> {
         .filter(|e| e.direction == OcaIODirection::Output)
         .map(|e| {
             let mut map = e.channel_map.0.clone();
-            map.sort_by_key(|(k, _)| *k);
+            sort_with(&mut map, |a, b| a.0.cmp(&b.0));
             let st = d.send_states.iter().find(|s| s.endpoint == e.id_internal);
             let name = match st {
                 Some(s) if !is_blank(&s.name) => s.name.clone(),
@@ -490,13 +596,13 @@ pub fn sends_of(d: &Device) -> Vec<Send> {
             }
         })
         .collect();
-    out.sort_by_key(|s| s.id);
+    sort_with(&mut out, |a, b| a.id.cmp(&b.id));
     out
 }
 
 /// Why a stream name cannot be given to an engine (the page's `nameProblem`).
 pub fn name_problem(name: &str) -> Option<&'static str> {
-    if name.trim().is_empty() {
+    if is_blank(name) {
         return Some("the stream has no name");
     }
     if name.chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}') {
@@ -595,6 +701,7 @@ pub fn route_plan(d: &Device, name: &str, channel: u16, output: u16, on: bool) -
     let set_map = |s: &Sub, rest: Vec<(u16, OcaPortID)>| Call::SetMap {
         id: s.id,
         map: rest,
+        kept: s.map.iter().filter(|e| missing(e)).cloned().collect(),
     };
     let shrink = |s: &Sub, rest: Vec<(u16, OcaPortID)>| {
         if !rest.is_empty() || any_missing(&s.map) {
@@ -682,13 +789,20 @@ fn missing_inputs(have: &BTreeSet<u16>, map: &[(u16, OcaPortID)], k: u16) -> Opt
     ))
 }
 
+/// Why send map `map` cannot be given again on `d`: its channels other than `k` that take an
+/// input `d` no longer has (the page's `missingInputs`, its sendChannelsPlan check).
+pub fn missing_inputs_of(d: &Device, map: &[(u16, OcaPortID)], k: u16) -> Option<String> {
+    let have: BTreeSet<u16> = ports_of(d).1.iter().map(|p| p.index).collect();
+    missing_inputs(&have, map, k)
+}
+
 /// A map as text that does not depend on the entries' order (the page's `mapKey`).
-fn map_key(map: &[(u16, OcaPortID)]) -> Vec<(u16, u8, u16)> {
+pub fn map_key(map: &[(u16, OcaPortID)]) -> Vec<(u16, u8, u16)> {
     let mut v: Vec<(u16, u8, u16)> = map
         .iter()
         .map(|(ch, p)| (*ch, p.direction as u8, p.index))
         .collect();
-    v.sort();
+    sort_with(&mut v, Ord::cmp);
     v
 }
 
@@ -707,7 +821,7 @@ pub fn pick_plan(d: &Device, send: u32, k: u16, input: u16) -> Plan {
         return Err("this engine has no such input".into());
     }
     let mut map = e.channel_map.0.clone();
-    map.sort_by_key(|(ch, _)| *ch);
+    sort_with(&mut map, |a, b| a.0.cmp(&b.0));
     if k < 1 || usize::from(k) > map.len() + 1 {
         return Err("no such channel".into());
     }
@@ -722,13 +836,14 @@ pub fn pick_plan(d: &Device, send: u32, k: u16, input: u16) -> Plan {
     }
     let mut next: Vec<(u16, OcaPortID)> = map.iter().filter(|(ch, _)| *ch != k).cloned().collect();
     next.push(from_input(k, input));
-    next.sort_by_key(|(ch, _)| *ch);
+    sort_with(&mut next, |a, b| a.0.cmp(&b.0));
     if map_key(&next) == map_key(&map) {
         return Ok(Vec::new());
     }
     Ok(vec![Call::SetMap {
         id: send,
         map: next,
+        kept: Vec::new(),
     }])
 }
 
@@ -783,12 +898,16 @@ pub struct Routing {
     pub streams: Vec<KnownStream>,
     /// (engine index, output) → (stream key, channel).
     pub routes: BTreeMap<(usize, u16), (String, u16)>,
+    /// (engine index, subscription id) → the stream its routes are drawn on (its key) and how
+    /// many streams it could be (more than one: the engine plays one of them and has not said
+    /// which).
+    pub matched: BTreeMap<(usize, u32), (String, usize)>,
 }
 
 /// Whether `c` is white space as JavaScript's `trim` takes it away (WhiteSpace and
 /// LineTerminator: U+FEFF is, U+0085 is not), so that the page and the core agree on a blank
 /// name.
-fn js_space(c: char) -> bool {
+pub(crate) fn js_space(c: char) -> bool {
     matches!(
         c,
         '\u{9}' | '\u{a}' | '\u{b}' | '\u{c}' | '\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
@@ -818,6 +937,24 @@ pub fn display_name(name: &str) -> String {
     }
 }
 
+/// Sorts `v` by `cmp`, stably, as `sort_by` does. Every list the view sorts goes through this one
+/// sort of indices, built once, instead of a sort built for each kind of list: the page's
+/// WebAssembly module is that much smaller.
+pub(crate) fn sort_with<T>(v: &mut Vec<T>, cmp: impl Fn(&T, &T) -> std::cmp::Ordering) {
+    if v.len() < 2 {
+        return;
+    }
+    let order = sorted_indices(v.len(), &|a, b| cmp(&v[a], &v[b]));
+    let mut slots: Vec<Option<T>> = v.drain(..).map(Some).collect();
+    v.extend(order.into_iter().filter_map(|i| slots[i].take()));
+}
+
+fn sorted_indices(n: usize, cmp: &dyn Fn(usize, usize) -> std::cmp::Ordering) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|a, b| cmp(*a, *b));
+    order
+}
+
 /// The order names are listed in, for every controller: by the names' Unicode lowercase (Rust's
 /// `to_lowercase`), then exactly (by code point) where those are the same; callers break a
 /// tie of both by id. It is not the page's `localeCompare` (which follows the browser's
@@ -831,7 +968,7 @@ pub fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
 /// The engines, in the page's order (by name).
 pub fn engines(devices: &[Device]) -> Vec<&Device> {
     let mut v: Vec<&Device> = devices.iter().filter(|d| d.is_engine()).collect();
-    v.sort_by(|a, b| {
+    sort_with(&mut v, |a, b| {
         name_order(
             &display_name(&a.shown_name()),
             &display_name(&b.shown_name()),
@@ -841,8 +978,23 @@ pub fn engines(devices: &[Device]) -> Vec<&Device> {
     v
 }
 
-/// The host of `host:port` (or of a bare host).
+/// The host of `host:port` (or of a bare host), or of a URL (the page's peers are keyed by
+/// their `ws:` URLs).
 pub fn address_host(address: &str) -> &str {
+    if let Some((scheme, rest)) = address.split_once("://") {
+        if !scheme.is_empty()
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c))
+        {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            let host = authority.rsplit('@').next().unwrap_or("");
+            if let Some(v6) = host.strip_prefix('[') {
+                return v6.split(']').next().unwrap_or("");
+            }
+            return host.split(':').next().unwrap_or("");
+        }
+    }
     if let Some(rest) = address.strip_prefix('[') {
         return rest.split(']').next().unwrap_or("");
     }
@@ -906,6 +1058,7 @@ pub fn routing(engines: &[&Device]) -> Routing {
         }
     }
     let mut routes = BTreeMap::new();
+    let mut matched_by = BTreeMap::new();
     for (i, p) in engines.iter().enumerate() {
         for sub in subscriptions_of(p) {
             let mut matched: Vec<usize> = streams
@@ -930,8 +1083,11 @@ pub fn routing(engines: &[&Device]) -> Routing {
                 let key = s.key.clone();
                 matched = vec![streams.iter().position(|s| s.key == key).expect("there")];
             }
-            matched.sort_by(|&a, &b| streams[a].destination.cmp(&streams[b].destination));
+            sort_with(&mut matched, |&a, &b| {
+                streams[a].destination.cmp(&streams[b].destination)
+            });
             let at = matched[0];
+            matched_by.insert((i, sub.id), (streams[at].key.clone(), matched.len()));
             for (ch, port) in &sub.map {
                 if !is_output(port) {
                     continue;
@@ -954,7 +1110,7 @@ pub fn routing(engines: &[&Device]) -> Routing {
             (engines.len(), s.hosts.first().cloned().unwrap_or_default())
         }
     };
-    streams.sort_by(|a, b| {
+    sort_with(&mut streams, |a, b| {
         let (oa, ha) = order(a);
         let (ob, hb) = order(b);
         oa.cmp(&ob)
@@ -962,7 +1118,11 @@ pub fn routing(engines: &[&Device]) -> Routing {
             .then_with(|| name_order(&display_name(&a.name), &display_name(&b.name)))
             .then_with(|| a.destination.cmp(&b.destination))
     });
-    Routing { streams, routes }
+    Routing {
+        streams,
+        routes,
+        matched: matched_by,
+    }
 }
 
 /// What a pick on the phone list asks of engine `d` (one of `devices`): output `output` fed
@@ -1239,7 +1399,9 @@ pub fn rows(devices: &[Device]) -> Vec<DeviceRow> {
             out.push(dante_row(&x));
         }
     }
-    out.sort_by(|a, b| name_order(&a.display_name, &b.display_name).then_with(|| a.id.cmp(&b.id)));
+    sort_with(&mut out, |a, b| {
+        name_order(&a.display_name, &b.display_name).then_with(|| a.id.cmp(&b.id))
+    });
     out
 }
 
@@ -1298,5 +1460,7 @@ pub fn pinned(d: &Device) -> bool {
         .is_some_and(|i| (i.state >> st::LOCKED) & 1 == 1)
 }
 
+#[cfg(test)]
+mod fixtures;
 #[cfg(test)]
 mod tests;

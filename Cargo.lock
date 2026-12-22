@@ -326,7 +326,13 @@ dependencies = [
 name = "anyway-route-page"
 version = "0.1.0-beta.2"
 dependencies = [
+ "anyway-control-device",
+ "anyway-control-face",
  "anyway-control-web",
+ "anyway-route-core",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

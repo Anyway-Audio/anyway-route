@@ -1,0 +1,508 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The fixtures every view test shares: view.test.mjs's ports, endpoints and engines.
+
+use super::*;
+use anyway_control_device::model::OcaPort;
+
+pub(crate) fn port(dir: OcaIODirection, i: u16, role: &str) -> OcaPort {
+    OcaPort {
+        owner: 4096,
+        id: OcaPortID {
+            direction: dir,
+            index: i,
+        },
+        role: role.to_string(),
+    }
+}
+
+pub(crate) fn out(i: u16) -> OcaPort {
+    port(OcaIODirection::Output, i, &format!("Out {i}"))
+}
+
+pub(crate) fn out_named(i: u16, role: &str) -> OcaPort {
+    port(OcaIODirection::Output, i, role)
+}
+
+pub(crate) fn inp(i: u16) -> OcaPort {
+    port(OcaIODirection::Input, i, &format!("In {i}"))
+}
+
+/// view.test.mjs's PORTS: two outputs (Speakers L and R), two inputs.
+pub(crate) fn ports() -> Vec<OcaPort> {
+    vec![
+        out_named(1, "Speakers L"),
+        out_named(2, "Speakers R"),
+        inp(1),
+        inp(2),
+    ]
+}
+
+pub(crate) fn stereo() -> Vec<(u16, OcaPortID)> {
+    vec![to_output(1, 1), to_output(2, 2)]
+}
+
+/// view.test.mjs's `sub(id, name, map)`.
+pub(crate) fn sub(id: u32, name: &str, map: Vec<(u16, OcaPortID)>) -> OcaMediaStreamEndpoint {
+    let mut e = new_subscription(name, map, 0);
+    e.id_internal = id;
+    e
+}
+
+pub(crate) fn sub_in_set(
+    id: u32,
+    name: &str,
+    map: Vec<(u16, OcaPortID)>,
+    set: u16,
+) -> OcaMediaStreamEndpoint {
+    let mut e = sub(id, name, map);
+    e.redundant_set_id = set;
+    e
+}
+
+/// view.test.mjs's `send(id, name, inputs)`.
+pub(crate) fn send(id: u32, name: &str, inputs: &[u16]) -> OcaMediaStreamEndpoint {
+    let mut e = new_subscription(name, Vec::new(), 0);
+    e.id_internal = id;
+    e.direction = OcaIODirection::Output;
+    e.user_label = name.to_string();
+    e.adaptation_data = Vec::new();
+    e.channel_map = OcaMultiMap(
+        inputs
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| from_input(k as u16 + 1, i))
+            .collect(),
+    );
+    e
+}
+
+/// view.test.mjs's `engine(key, name, more)`: reachable, read, PORTS, no endpoints.
+pub(crate) fn engine(id: &str, name: &str) -> Device {
+    Device {
+        id: id.to_string(),
+        reachable: true,
+        engine: Some(true),
+        name: name.to_string(),
+        ports: Some(ports()),
+        endpoints: Some(Vec::new()),
+        ..Device::default()
+    }
+}
+
+pub(crate) fn with(mut d: Device, endpoints: Vec<OcaMediaStreamEndpoint>) -> Device {
+    d.endpoints = Some(endpoints);
+    d
+}
+
+pub(crate) fn with_ports(mut d: Device, ports: Vec<OcaPort>) -> Device {
+    d.ports = Some(ports);
+    d
+}
+
+pub(crate) fn state(id: u32, fine: u8, name: &str) -> StateEntry {
+    StateEntry {
+        endpoint: id,
+        fine,
+        name: name.to_string(),
+        ..StateEntry::default()
+    }
+}
+
+pub(crate) fn seen(name: &str, destination: &str, channels: u16, host: &str) -> StreamSeenEntry {
+    StreamSeenEntry {
+        name: name.into(),
+        origin: host.into(),
+        host: host.into(),
+        destination: destination.into(),
+        channels,
+        encoding: "L24".into(),
+        sample_rate: 48_000,
+        packet_time_us: 1000,
+        ..StreamSeenEntry::default()
+    }
+}
+
+/// A send's state: fine `fine`, named `name`, sent to `destination`.
+pub(crate) fn send_state(id: u32, fine: u8, name: &str, destination: &str) -> SendStateEntry {
+    SendStateEntry {
+        endpoint: id,
+        fine,
+        name: name.into(),
+        destination: destination.into(),
+        ..SendStateEntry::default()
+    }
+}
+
+/// An engine whose info is read, with or without bit SETTABLE_PORTS (a virtual card's
+/// settable ports, or a sound device's).
+pub(crate) fn card(mut d: Device, settable: bool) -> Device {
+    d.info = Some(DeviceInfoEntry {
+        caps: if settable {
+            1 << caps::SETTABLE_PORTS
+        } else {
+            0
+        },
+        ..DeviceInfoEntry::default()
+    });
+    d
+}
+
+/// `d` sees stream `name` (2 channels, at 239.69.0.50:5004) from `host`.
+pub(crate) fn seeing(mut d: Device, name: &str, host: &str) -> Device {
+    d.streams_seen.push(seen(name, "239.69.0.50:5004", 2, host));
+    d
+}
+
+/// An AES70 device that is no engine, at `id` (`host:port`), named `name`.
+pub(crate) fn aes70(id: &str, name: &str) -> Device {
+    Device {
+        id: id.to_string(),
+        reachable: true,
+        engine: Some(false),
+        name: name.to_string(),
+        ..Device::default()
+    }
+}
+
+/// `d` at location `role`.
+pub(crate) fn located(mut d: Device, role: &str) -> Device {
+    d.role = Some(role.into());
+    d
+}
+
+/// `d` plays stream `name` with subscription `id` on `map`, in fine state `fine`.
+pub(crate) fn playing_on(
+    mut d: Device,
+    id: u32,
+    name: &str,
+    map: Vec<(u16, OcaPortID)>,
+    fine: u8,
+) -> Device {
+    d.endpoints
+        .get_or_insert_with(Vec::new)
+        .push(sub(id, name, map));
+    d.states.push(state(id, fine, name));
+    d
+}
+
+/// view.test.mjs's `network()`: Studio Mac (served), Desk PC, Kitchen (one output, HDMI), and
+/// Amp, an AES70 device that is no engine and is out of reach.
+pub(crate) fn network() -> [Device; 4] {
+    let mut a = with(
+        engine("ws://192.0.2.10:8080/", "Studio Mac"),
+        vec![send(1, "Studio Mac", &[1, 2]), sub(2, "Desk PC", stereo())],
+    );
+    a.states = vec![StateEntry {
+        flags: 16,
+        ..state(2, 3, "Desk PC")
+    }];
+    a.send_states = vec![send_state(1, 1, "Studio Mac", "239.69.0.10:5004")];
+    a.streams_seen = vec![
+        seen("Desk PC", "239.69.0.11:5004", 2, "192.0.2.11"),
+        StreamSeenEntry {
+            own: true,
+            ..seen("Studio Mac", "239.69.0.10:5004", 2, "192.0.2.10")
+        },
+        seen("Mono mic", "239.69.0.20:5004", 1, "192.0.2.20"),
+    ];
+    let mut b = with(
+        engine("ws://192.0.2.11:8080/", "Desk PC"),
+        vec![
+            send(1, "Desk PC", &[1, 2]),
+            sub(3, "Studio Mac", vec![to_output(2, 1)]),
+            sub(4, "Gone away", vec![to_output(1, 2)]),
+        ],
+    );
+    b.states = vec![state(3, 3, "Studio Mac"), state(4, 1, "Gone away")];
+    b.send_states = vec![send_state(1, 1, "Desk PC", "239.69.0.11:5004")];
+    let c = with_ports(
+        engine("ws://192.0.2.12:8080/", "Kitchen"),
+        vec![out_named(1, "HDMI")],
+    );
+    let mut amp = aes70("ws://192.0.2.30:80/", "Amp");
+    amp.reachable = false;
+    [a, b, c, amp]
+}
+
+/// An engine `id` named `name` that sends 2 channels (send 1, inputs 1 and 2), named as it,
+/// to `destination`.
+pub(crate) fn sender(id: &str, name: &str, destination: &str) -> Device {
+    let mut d = with(engine(id, name), vec![send(1, name, &[1, 2])]);
+    d.send_states = vec![send_state(1, 1, name, destination)];
+    d
+}
+
+/// Console (`c`) and Stagebox A (`s`) each send 2 channels; Console plays Stagebox A.
+pub(crate) fn two_engines_one_route() -> Vec<Device> {
+    vec![
+        playing_on(
+            sender("c", "Console", "239.0.0.2:5004"),
+            2,
+            "Stagebox A",
+            stereo(),
+            3,
+        ),
+        sender("s", "Stagebox A", "239.0.0.1:5004"),
+    ]
+}
+
+/// Console plays Stagebox A, with no sound arriving.
+pub(crate) fn one_route_without_sound() -> Vec<Device> {
+    vec![
+        playing_on(engine("c", "Console"), 2, "Stagebox A", stereo(), 1),
+        sender("s", "Stagebox A", "239.0.0.1:5004"),
+    ]
+}
+
+/// Console at "FOH Booth" plays Stagebox A, at "Stage".
+pub(crate) fn located_console_and_stagebox() -> Vec<Device> {
+    vec![
+        located(
+            playing_on(engine("c", "Console"), 2, "Stagebox A", stereo(), 3),
+            "FOH Booth",
+        ),
+        located(sender("s", "Stagebox A", "239.0.0.1:5004"), "Stage"),
+    ]
+}
+
+/// Stagebox A → Console; Laptop → nothing; Console → House amp.
+pub(crate) fn chain() -> Vec<Device> {
+    vec![
+        sender("s", "Stagebox A", "239.0.0.1:5004"),
+        sender("l", "Laptop", "239.0.0.3:5004"),
+        playing_on(
+            sender("c", "Console", "239.0.0.2:5004"),
+            2,
+            "Stagebox A",
+            stereo(),
+            3,
+        ),
+        playing_on(engine("h", "House amp"), 2, "Console", stereo(), 3),
+    ]
+}
+
+/// Stagebox A (`s`), sending 2 channels (send 1, inputs 1 and 2) to 239.0.0.1:5004.
+pub(crate) fn stagebox() -> Device {
+    sender("s", "Stagebox A", "239.0.0.1:5004")
+}
+
+/// The destination of the first send of `ds` that has a state.
+pub(crate) fn dest(ds: &[Device]) -> String {
+    ds.iter()
+        .flat_map(|d| &d.send_states)
+        .map(|s| s.destination.clone())
+        .next()
+        .expect("a send")
+}
+
+/// `devices` and their matrix, as the page draws it.
+pub(crate) fn drawn(devices: Vec<Device>) -> (crate::view::matrix::Matrix, Vec<Device>) {
+    let m = crate::view::matrix::matrix(&devices, &Default::default());
+    (m, devices)
+}
+
+/// ports(), with three outputs.
+pub(crate) fn three_outputs() -> Vec<OcaPort> {
+    vec![out(1), out(2), out(3), inp(1), inp(2)]
+}
+
+/// Stagebox A's channel 1 → Console (`c`) out 3 and House amp (`h`) out 1, both playing.
+pub(crate) fn stagebox_to_console_and_amp() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    drawn(vec![
+        stagebox(),
+        playing_on(
+            with_ports(engine("c", "Console"), three_outputs()),
+            5,
+            "Stagebox A",
+            vec![to_output(1, 3)],
+            3,
+        ),
+        playing_on(
+            engine("h", "House amp"),
+            2,
+            "Stagebox A",
+            vec![to_output(1, 1)],
+            3,
+        ),
+    ])
+}
+
+/// Stagebox A's send turned off; Console plays its channel 1 on out 1, no sound arriving.
+pub(crate) fn send_turned_off_receive_without_sound() -> (crate::view::matrix::Matrix, Vec<Device>)
+{
+    let mut s = stagebox();
+    s.send_states[0].fine = 0;
+    drawn(vec![
+        s,
+        playing_on(
+            engine("c", "Console"),
+            2,
+            "Stagebox A",
+            vec![to_output(1, 1)],
+            1,
+        ),
+    ])
+}
+
+/// Stagebox A → Console out 1, Console out of reach.
+pub(crate) fn route_into_unreachable_console() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    let mut c = playing_on(
+        engine("c", "Console"),
+        2,
+        "Stagebox A",
+        vec![to_output(1, 1)],
+        3,
+    );
+    c.reachable = false;
+    drawn(vec![stagebox(), c])
+}
+
+/// Two engines named Stagebox A, sending to 239.0.0.1:5004 and 239.0.0.2:5004; Console plays
+/// one on out 1 with no description to say which.
+pub(crate) fn two_streams_named_stagebox_a() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    drawn(vec![
+        sender("s2", "Stagebox A", "239.0.0.2:5004"),
+        sender("s1", "Stagebox A", "239.0.0.1:5004"),
+        playing_on(
+            engine("c", "Console"),
+            2,
+            "Stagebox A",
+            vec![to_output(1, 1)],
+            3,
+        ),
+    ])
+}
+
+/// Console plays Stagebox A on out 1, a stream it sees from 192.0.2.20 (no engine).
+pub(crate) fn seen_stagebox_to_console() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    let mut c = playing_on(
+        engine("c", "Console"),
+        2,
+        "Stagebox A",
+        vec![to_output(1, 1)],
+        3,
+    );
+    c.streams_seen = vec![seen("Stagebox A", "239.0.0.1:5004", 2, "192.0.2.20")];
+    drawn(vec![c])
+}
+
+/// Console's send 1 channel 1 → Console out 1.
+pub(crate) fn loopback_console() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    drawn(vec![playing_on(
+        sender("c", "Console", "239.0.0.2:5004"),
+        2,
+        "Console",
+        vec![to_output(1, 1)],
+        3,
+    )])
+}
+
+/// Laptop (`l`, a virtual card) kept a route of Stagebox A's channel 1 on out 3; it has 2
+/// outputs now.
+pub(crate) fn route_on_missing_output() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    drawn(vec![
+        stagebox(),
+        card(
+            playing_on(
+                engine("l", "Laptop"),
+                2,
+                "Stagebox A",
+                vec![to_output(1, 3)],
+                3,
+            ),
+            true,
+        ),
+    ])
+}
+
+/// Stagebox A sending, Console playing nothing.
+pub(crate) fn stagebox_unrouted() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    drawn(vec![stagebox(), engine("c", "Console")])
+}
+
+/// Stagebox A at "Stage" sends channels 1-8 → Console at "FOH Booth" outs 1-8, by location.
+pub(crate) fn located_stage_to_foh() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    let eight: Vec<u16> = (1..=8).collect();
+    let mut s = with(
+        with_ports(
+            engine("s", "Stagebox A"),
+            eight.iter().map(|&i| inp(i)).collect(),
+        ),
+        vec![send(1, "Stagebox A", &eight)],
+    );
+    s.send_states = vec![send_state(1, 1, "Stagebox A", "239.0.0.1:5004")];
+    let c = playing_on(
+        with_ports(
+            engine("c", "Console"),
+            eight.iter().map(|&i| out(i)).collect(),
+        ),
+        2,
+        "Stagebox A",
+        eight.iter().map(|&i| to_output(i, i)).collect(),
+        3,
+    );
+    let ds = vec![located(s, "Stage"), located(c, "FOH Booth")];
+    let m = crate::view::matrix::matrix(
+        &ds,
+        &crate::view::matrix::MatrixOptions {
+            by_location: true,
+            ..Default::default()
+        },
+    );
+    (m, ds)
+}
+
+/// Stagebox A → Console (playing) and → House amp (no sound); Laptop → Console (playing).
+pub(crate) fn one_good_one_bad_receive() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    let c = playing_on(
+        playing_on(
+            engine("c", "Console"),
+            2,
+            "Stagebox A",
+            vec![to_output(1, 1)],
+            3,
+        ),
+        3,
+        "Laptop",
+        vec![to_output(1, 2)],
+        3,
+    );
+    drawn(vec![
+        stagebox(),
+        sender("l", "Laptop", "239.0.0.3:5004"),
+        c,
+        playing_on(
+            engine("h", "House amp"),
+            2,
+            "Stagebox A",
+            vec![to_output(1, 1)],
+            1,
+        ),
+    ])
+}
+
+/// Stagebox A → Console; Console → House amp (and Laptop, connected to nothing).
+pub(crate) fn chain_with_routes() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    drawn(chain())
+}
+
+/// The key of the row of the stream named `name` (as shown), channel `ch`.
+pub(crate) fn row_of(m: &crate::view::matrix::Matrix, name: &str, ch: u16) -> String {
+    m.sends
+        .iter()
+        .flat_map(|l| &l.devices)
+        .flat_map(|d| &d.groups)
+        .filter(|g| g.name == name)
+        .flat_map(|g| &g.channels)
+        .find(|c| c.n == ch)
+        .map(|c| c.key.clone())
+        .expect("a row")
+}
+
+/// Console's (`c`) first subscription.
+pub(crate) fn sub_id(ds: &[Device]) -> u32 {
+    let c = ds.iter().find(|d| d.id == "c").expect("Console");
+    subscriptions_of(c)[0].id
+}

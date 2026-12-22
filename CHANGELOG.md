@@ -9,6 +9,20 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: the routing page runs the phone's routing model
+
+- The routing page's matrix, clicks and channel states are now anyway-route-core's, the
+  phone's, in the page's WebAssembly module; what is drawn is the same, apart from:
+  - A blank name (only spaces, or a byte order mark) reads "(no name)" everywhere: a stream,
+    a subscription (no longer "subscription 2"), a device found with no name (no longer a
+    dash: its address, else "(no name)"); an engine with none is shown by its address.
+  - Names sort the same on every screen (by their Unicode lowercase, then as written).
+  - The engine serving the page is no longer listed first: it takes its place by name.
+- The page reads the DeviceRole (AES70 OcaDeviceManager, property 3.6), its location, of
+  every AES70 device it opens, an engine or not (a device that is no Anyway device is closed
+  once it has answered, or after 5 s without an answer: no location), and shows nothing of it
+  yet.
+
 ### Added
 
 - **PTP counters and alerts a user can see** (SMPTE ER 1009 5.4 to 5.9, 5.12): /metrics gains

@@ -4,7 +4,12 @@
 //! Anyway Route's core: the patch, the patch file, the event history, the resolver and the AES70 face.
 //! Nothing here depends on a particular operating system: the face serves over TCP with anyway-control-net (on tokio),
 //! which builds for the desktop and mobile systems alike.
+//!
+//! Feature `engine` (on by default) holds the face ([`control`]) and the tokio and
+//! anyway-control-net it serves on. Without it the crate builds for `wasm32-unknown-unknown`:
+//! the routing page runs [`view`] in its WebAssembly module.
 
+#[cfg(feature = "engine")]
 pub mod control;
 pub mod core;
 pub mod dropouts;

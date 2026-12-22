@@ -105,8 +105,9 @@ pub fn rows(devices: &[Device], heard: &BTreeMap<String, StreamInfo>) -> Vec<Str
             off: false,
         })
         .collect();
-    only_sap
-        .sort_by(|a, b| model::name_order(&a.display_name, &b.display_name).then(a.id.cmp(&b.id)));
+    super::sort_with(&mut only_sap, |a, b| {
+        model::name_order(&a.display_name, &b.display_name).then(a.id.cmp(&b.id))
+    });
     out.extend(only_sap);
     out
 }

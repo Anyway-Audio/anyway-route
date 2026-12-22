@@ -3,6 +3,7 @@
 
 // The page's member tables against the device core's register (page/numbers.json, a copy of
 // anyway-control-face's numbers.json): node --test page/tests/
+import "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";

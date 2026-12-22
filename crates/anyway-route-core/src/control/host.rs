@@ -39,14 +39,7 @@ use crate::patch::{
 use crate::resolve::{Fine, Flags, State};
 use crate::send_state::{SendFine, SendFlags, SendState};
 
-/// The capability bits of an engine: sends and receives AES67, follows streams by name, has
-/// the engine's facts (AnywayEngine), and is a hosted program. The program adds bit 3 when it
-/// serves the page.
-pub const ENGINE_CAPS: u32 = 1 << caps::SENDS
-    | 1 << caps::RECEIVES
-    | 1 << caps::FOLLOWS_BY_NAME
-    | 1 << caps::ENGINE_FACTS
-    | 1 << caps::HOSTED;
+pub use crate::core::ENGINE_CAPS;
 
 /// What an engine keeps, in GetDeviceInfo; a subscription takes a stream of at most 64
 /// channels, a send at most 8.

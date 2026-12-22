@@ -204,6 +204,18 @@ pub struct Core {
     sap: SapDirectory,
 }
 
+/// The capability bits of an engine: sends and receives AES67, follows streams by name, has
+/// the engine's facts (AnywayEngine), and is a hosted program. The program adds bit 3 when it
+/// serves the page.
+pub const ENGINE_CAPS: u32 = {
+    use anyway_control_face::numbers::caps;
+    1 << caps::SENDS
+        | 1 << caps::RECEIVES
+        | 1 << caps::FOLLOWS_BY_NAME
+        | 1 << caps::ENGINE_FACTS
+        | 1 << caps::HOSTED
+};
+
 /// The SAP directory's sessions at most (anyway-stream's `discovery::MAX_SESSIONS`).
 pub const SAP_MAX_SESSIONS: usize = 1024;
 /// How long after the SAP directory last dropped a session its drops are outstanding: its
@@ -612,7 +624,7 @@ impl Core {
             face_states: Vec::new(),
             identity: Identity {
                 aid: [0; 16],
-                caps: crate::control::ENGINE_CAPS,
+                caps: ENGINE_CAPS,
             },
             opened_ms: now_ms,
             labels,

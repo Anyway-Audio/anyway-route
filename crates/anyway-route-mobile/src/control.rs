@@ -291,7 +291,7 @@ impl Control {
             let mut outcome = Ok(());
             for call in calls {
                 let r = match call {
-                    model::Call::SetMap { id, map } => {
+                    model::Call::SetMap { id, map, .. } => {
                         app.set_endpoint_channel_map(id, OcaMultiMap(map)).await
                     }
                     model::Call::Add { endpoint } => app
@@ -624,6 +624,8 @@ impl Reads {
 #[derive(Default)]
 struct Read {
     name: Option<String>,
+    /// The DeviceRole, when the device manager was read: `Some(None)` when it was refused.
+    role: Option<Option<String>>,
     transport: Option<Transport>,
     device: Option<DeviceRead>,
     engine: Option<EngineRead>,
@@ -657,6 +659,9 @@ impl Read {
     fn apply(self, d: &mut Device) {
         if let Some(n) = self.name {
             d.name = n;
+        }
+        if let Some(r) = self.role {
+            d.role = r;
         }
         if let Some((ports, endpoints, statuses)) = self.transport {
             d.ports = Some(ports);
@@ -693,6 +698,14 @@ async fn read_parts(client: &Client, parts: &[Part]) -> Result<Read, Error> {
                         .map(Some)
                         .or_else(soft)?
                         .unwrap_or_default(),
+                );
+                // Where it is (property 3.6): a device that does not answer has no location.
+                read.role = Some(
+                    client
+                        .call(oca_device_manager::get_device_role(1))
+                        .await
+                        .map(Some)
+                        .or_else(soft)?,
                 );
             }
             Part::Transport => read.transport = Some(read_transport(client).await?),
@@ -793,7 +806,27 @@ async fn paged<T: Decode + Encode + Send + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::Reads;
+    use super::{Read, Reads};
+    use anyway_route::core::view::Device;
+
+    #[test]
+    fn a_role_read_is_the_device_s_location_and_a_refusal_is_none() {
+        let mut d = Device::default();
+        Read {
+            role: Some(Some("Stage".into())),
+            ..Read::default()
+        }
+        .apply(&mut d);
+        assert_eq!(d.role.as_deref(), Some("Stage"));
+        Read::default().apply(&mut d);
+        assert_eq!(d.role.as_deref(), Some("Stage"), "not read again: kept");
+        Read {
+            role: Some(None),
+            ..Read::default()
+        }
+        .apply(&mut d);
+        assert_eq!(d.role, None);
+    }
 
     #[test]
     fn a_read_asked_for_later_wins_whichever_answers_first() {
