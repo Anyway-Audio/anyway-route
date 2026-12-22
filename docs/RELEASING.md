@@ -102,6 +102,19 @@ owner creates" (target: tags `v*`; rule: restrict creations; bypass: the owner, 
 admin) must be active before a release is tagged. Check:
 `env -u GH_TOKEN gh api repos/Anyway-Audio/anyway-route/rulesets`.
 
+## The crates of Anyway Base
+
+`anyway-dns` and `anyway-stream-proto` come from Anyway Base
+(https://github.com/Anyway-Audio/anyway-base), the repository of the crates
+the Anyway products share. They are required by an ordinary requirement
+(`"0.1.0-beta.4"`, `"0.1.0-beta.7"`: that version or any later 0.1), never
+`=`, and a release of Anyway Base needs no release here: `Cargo.lock` takes
+a newer one when `cargo update` or Dependabot moves it. The crates of
+Anyway Stream and Anyway Control are still pinned with `=`, and move only
+in a release's pin change. While a published `anyway-stream` or
+`anyway-control-discovery` still pins an Anyway Base crate with `=` (up to
+their 0.1.0-beta.7), `Cargo.lock` cannot hold a newer one than they name.
+
 ## First publish: 0.1.0-alpha.1 (done 2026-12-18)
 
 Kept as the record of how it was made, and as the steps for the next publish (with its

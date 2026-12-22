@@ -1158,7 +1158,12 @@ fn describe_lines(
 ) -> Vec<String> {
     let mut lines = vec![
         format!("patch file: {}", path.display()),
-        format!("AES70: {}", bound.tcp),
+        // Said plainly at every start: nobody is asked who they are (secure control, which
+        // Anyway Control 0.1.0-beta.8 brings, is not turned on here yet).
+        format!(
+            "AES70: {} (control is open to everyone on this network: any controller that reaches the engine can change it)",
+            bound.tcp
+        ),
         format!("source (AGPL-3.0-or-later): {SOURCE}"),
     ];
     if let Some(ws) = bound.core_web {
@@ -2405,6 +2410,7 @@ async fn start_nmos(
         allow: run.nmos_allow.clone(),
         cors,
         names: hostname.into_iter().collect(),
+        host_name: Some(host_name),
     };
     let edits = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let query_apis = nmos::QueryApis::default();
@@ -4859,7 +4865,10 @@ mod tests {
             page_here: true,
         };
         let lines = describe_lines(&core, &path, bound, Some("studio"));
-        assert_eq!(lines[1], "AES70: 192.0.2.10:65000");
+        assert_eq!(
+            lines[1],
+            "AES70: 192.0.2.10:65000 (control is open to everyone on this network: any controller that reaches the engine can change it)"
+        );
         assert_eq!(
             lines[3],
             "web: http://studio.local:8080/ (the routing page, by this computer's name)"

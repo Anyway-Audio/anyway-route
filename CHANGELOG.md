@@ -62,6 +62,38 @@ listed at its end.
   checked). `scripts/page.sh --check` holds the first load to 350,000 bytes gzipped, as
   before, and both parts together to 400,000.
 
+### Changed: Anyway Control 0.1.0-beta.8
+
+- **The engine says that control is open.** Its start line now reads "AES70: <address>
+  (control is open to everyone on this network: any controller that reaches the engine can
+  change it)", and docs/aes70.md says the same. Nothing changed in who may connect: Anyway
+  Control 0.1.0-beta.8 makes a server say it (`Server::open_to_everyone`), and has secure
+  control (approved controllers only), which the engine does not turn on yet.
+- **NMOS, security**: a web page of any site could change the node through the IS-05 bulk
+  `POST` (fixed in anyway-control-nmos 0.1.0-beta.8, which checks `Host`, `Origin` and
+  `Content-Type` before anything is done). The engine's listener now passes the request's
+  `Host` and `Content-Type` on; a `PATCH` of `/staged` or a bulk `POST` whose `Content-Type`
+  is not `application/json` is answered 415, and two `Content-Type` headers 400.
+- **NMOS, changed**: of `.local` names the listener answers only to the computer's own
+  (`<name>.local`, the `<name>-mdns` the engine's own mDNS answers for, and either renamed
+  after a conflict, with `-2` and so on after it),
+  and only on a connection that came in on a network address. Before, any name ending in
+  `.local` was served, so a host of the network that answered for a `.local` name of its own
+  choosing could point a browser at the engine under it (DNS rebinding). docs/nmos.md.
+- Under a controller's lock against reading (AES70 `LockNoReadWrite`) the engine no longer
+  sends the locked object's changes to other controllers; they read again when it ends.
+- Who made a change is no longer in the `HistoryAdded` event, which every subscriber gets;
+  a controller that may see it (Operator or above) reads the line with `GetHistory`.
+
+### Changed: anyway-dns and anyway-stream-proto come from Anyway Base, by range
+
+- `anyway-dns` and `anyway-stream-proto` are now released from Anyway Base
+  (https://github.com/Anyway-Audio/anyway-base), the repository of the crates the Anyway
+  products share; their names on crates.io are the same. `anyway-route-core`, `anyway-route`
+  and `anyway-route-cli` require them as `0.1.0-beta.7` and `0.1.0-beta.4` (that version or
+  any later `0.1`), no longer with `=`. Nothing changes in behaviour, and `Cargo.lock` holds
+  the same versions as before. Dependabot now proposes their updates.
+
 ### Changed: the routing page draws the approved screens, from the shared core
 
 - The routing page's matrix, clicks, channel states, grouping, folds, trace, tree, location
