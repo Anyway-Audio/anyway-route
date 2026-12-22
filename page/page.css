@@ -829,6 +829,17 @@ table {
   font-weight: 700;
 }
 
+/* The route just made or taken away: its row and its column, for a moment. */
+.matrix th.made {
+  background: var(--hl);
+  box-shadow: inset 0 0 0 2px var(--fg);
+}
+
+.matrix th.ch.made .v,
+.matrix th.rh.made .label {
+  font-weight: 700;
+}
+
 .matrix tbody th.rh {
   position: sticky;
   left: 0;
