@@ -121,13 +121,84 @@ impl Default for Clock {
     }
 }
 
-/// What a watchdog reads of the engine thread: when its pass last went round, and whether the
-/// thread is still there. The pass writes one atomic number a round, no more: nothing is
-/// allocated and no lock is taken for it.
+/// The parts of a pass, in order, so that a watchdog can say in which one it hangs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Part {
+    /// No pass is under way: none has begun, or the last one is done.
+    Between,
+    Discovery,
+    SendWorld,
+    SendReports,
+    Decide,
+    Receives,
+    Sends,
+    Reports,
+    Feeds,
+    OutputDevice,
+    Clock,
+    Notify,
+}
+
+impl Part {
+    const ALL: [Part; 12] = [
+        Part::Between,
+        Part::Discovery,
+        Part::SendWorld,
+        Part::SendReports,
+        Part::Decide,
+        Part::Receives,
+        Part::Sends,
+        Part::Reports,
+        Part::Feeds,
+        Part::OutputDevice,
+        Part::Clock,
+        Part::Notify,
+    ];
+
+    /// As a line says it: what the pass is doing.
+    fn name(self) -> &'static str {
+        match self {
+            Part::Between => "between two passes",
+            Part::Discovery => "discovery (reading what is announced)",
+            Part::SendWorld => "the sends' input device, link and clock",
+            Part::SendReports => "the sends' reports",
+            Part::Decide => "deciding what to start and stop",
+            Part::Receives => "starting and stopping receives",
+            Part::Sends => "opening and closing sends",
+            Part::Reports => "the receives' reports",
+            Part::Feeds => "letting go of finished feeds on the output device",
+            Part::OutputDevice => "checking the output device",
+            Part::Clock => "reading the PTP clock",
+            Part::Notify => "telling the controllers what changed",
+        }
+    }
+}
+
+/// The part of the pass the engine thread is in, and since when (the engine clock's `now_ms`):
+/// one atomic number, so that a reader never has one part with another's time.
+#[derive(Default)]
+struct Doing(AtomicU64);
+
+impl Doing {
+    fn at(&self, part: Part, now_ms: u64) {
+        // The time in 56 bits of ms: two million years.
+        self.0.store(now_ms << 8 | part as u64, Ordering::Relaxed);
+    }
+
+    fn read(&self) -> (Part, u64) {
+        let n = self.0.load(Ordering::Relaxed);
+        (Part::ALL[(n & 0xff) as usize], n >> 8)
+    }
+}
+
+/// What a watchdog reads of the engine thread: when its pass last went round, the part of it the
+/// thread is in, and whether the thread is still there. The pass writes atomic numbers, no
+/// more: nothing is allocated and no lock is taken for it.
 #[derive(Clone)]
 pub struct Heartbeat {
     /// The engine clock's `now_ms` at the start of the last round.
     beat: Arc<AtomicU64>,
+    doing: Arc<Doing>,
     alive: Arc<AtomicBool>,
     clock: Clock,
 }
@@ -138,6 +209,13 @@ impl Heartbeat {
         self.clock
             .now_ms()
             .saturating_sub(self.beat.load(Ordering::Relaxed))
+    }
+
+    /// What the pass is doing, and for how many milliseconds it has been. A pass held for long
+    /// in a part it has just begun is slow in many places, not stuck in one.
+    pub fn doing(&self) -> (&'static str, u64) {
+        let (part, since) = self.doing.read();
+        (part.name(), self.clock.now_ms().saturating_sub(since))
     }
 
     /// The engine thread has not ended (it ends only when the engine is stopped, or by a fault
@@ -479,6 +557,8 @@ type LinkOf = Box<dyn Fn(Ipv4Addr) -> net::LinkKind + Send>;
 /// The engine thread's own state.
 struct Pass {
     core: Shared,
+    /// The part of the pass it is in, for the watchdog.
+    doing: Arc<Doing>,
     runner: Runner,
     sends: Box<dyn SendPath>,
     options: EngineOptions,
@@ -555,6 +635,11 @@ struct Pass {
 impl Pass {
     fn now_ms(&self) -> u64 {
         self.options.clock.now_ms()
+    }
+
+    /// The pass is at `part` from now.
+    fn at(&self, part: Part) {
+        self.doing.at(part, self.now_ms());
     }
 
     /// An engine history line (subscription 0).
@@ -1192,6 +1277,9 @@ impl Pass {
         if self.fault_each_pass {
             panic!("a fault in every pass");
         }
+        // The first part named covers the PTP guards too (two locks and a list handed over):
+        // a watchdog that finds the pass there says discovery.
+        self.at(Part::Discovery);
         // The PTP guards first, before any clock is started in this pass.
         self.give_guards();
         self.discover();
@@ -1199,9 +1287,12 @@ impl Pass {
         // first, once to the pass: a stall is judged from them, so that a pass held for a second
         // while the send threads went on finds the count risen, and not a send with nothing to
         // show for it (a send opened in this pass reports at the next).
+        self.at(Part::SendWorld);
         self.check_sends();
+        self.at(Part::SendReports);
         self.read_send_reports();
 
+        self.at(Part::Decide);
         let (now, unix) = (self.now_ms(), unix_ms());
         let (actions, send_actions): (Vec<MappedAction>, _) = {
             let mut core = lock(&self.core);
@@ -1224,6 +1315,7 @@ impl Pass {
             (actions, core.take_send_actions())
         };
 
+        self.at(Part::Receives);
         for (action, map) in actions {
             let id = action_id(&action);
             let runner = &mut self.runner;
@@ -1247,15 +1339,20 @@ impl Pass {
             }
         }
 
+        self.at(Part::Sends);
         self.apply_sends(send_actions);
 
+        self.at(Part::Reports);
         self.report();
         // Lines from sessions started or feeds added in reports, said by the same rule.
         for (id, line) in self.runner.take_notes() {
             self.say_for(id, line);
         }
+        self.at(Part::Feeds);
         self.runner.collect();
+        self.at(Part::OutputDevice);
         self.check_device();
+        self.at(Part::Clock);
         let domain = self.runner.domain();
         let running = self.runner.running_ptp(domain);
         let clock = clock_state(domain, running.as_deref());
@@ -1282,10 +1379,12 @@ impl Pass {
             }
         }
 
+        self.at(Part::Notify);
         let waiting = lock(&self.core).has_notices();
         if waiting {
             (self.notify)();
         }
+        self.at(Part::Between);
     }
 
     /// Tells the core what the runner sees: each subscription's counts first, so that a gap
@@ -1366,6 +1465,7 @@ impl Pass {
     ) -> Pass {
         Pass {
             core,
+            doing: Arc::default(),
             runner,
             sends,
             options,
@@ -1478,6 +1578,7 @@ impl Engine {
         let stopping = stop.clone();
         let heartbeat = Heartbeat {
             beat: Arc::new(AtomicU64::new(clock.now_ms())),
+            doing: pass.doing.clone(),
             alive: Arc::new(AtomicBool::new(true)),
             clock,
         };
@@ -3041,6 +3142,20 @@ mod tests {
         let path = fake.path.clone();
         fake.pass.run(&stop, &AtomicU64::new(0));
         assert_eq!(path.world().calls, ["close 1 Withdraw"]);
+    }
+
+    #[test]
+    fn a_part_is_read_with_its_own_time_and_none_is_between_two_passes() {
+        let doing = Doing::default();
+        assert_eq!(doing.read(), (Part::Between, 0));
+        for (n, part) in Part::ALL.into_iter().enumerate() {
+            assert_eq!(part as usize, n, "ALL is in the order of the parts");
+            doing.at(part, 1_000 + n as u64);
+            assert_eq!(doing.read(), (part, 1_000 + n as u64));
+        }
+        let mut fake = Fake::new("between", own_clock(), Some(2));
+        fake.pass();
+        assert_eq!(fake.pass.doing.read().0, Part::Between, "the pass is done");
     }
 
     #[test]
