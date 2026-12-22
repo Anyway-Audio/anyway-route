@@ -105,26 +105,21 @@ struct GridHeaders: View {
             Text("\(Text(run.place.isEmpty ? "" : "\(run.place) / ").fontWeight(.regular).foregroundStyle(Style.mute))\(run.name)")
                 .pageText(weight: .bold)
         }
-        // The name opens the device's page; the chevron under it folds.
-        // The chevron's 44 pt of height lie over the foot of the name.
-        ZStack(alignment: .bottomLeading) {
-            VStack(alignment: .leading, spacing: Style.unit / 2) {
-                if let page = run.page {
-                    Button { open(page) } label: { name.contentShape(Rectangle()) }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(spoken)
-                        .accessibilityHint("Opens the device")
-                } else {
-                    name.accessibilityLabel(spoken)
-                }
-                // The chevron's room.
-                if run.fold != nil { Chevron(folded: run.folded).hidden() }
+        // The name opens the device's page; the chevron in its own slot under it folds.
+        VStack(alignment: .leading, spacing: 0) {
+            if let page = run.page {
+                Button { open(page) } label: { name.contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(spoken)
+                    .accessibilityHint("Opens the device")
+            } else {
+                name.accessibilityLabel(spoken)
             }
             if let key = run.fold {
                 Button { toggle(key) } label: {
                     Chevron(folded: run.folded)
                         .frame(width: GridGeometry.cell)
-                        .frame(width: width(run), height: Style.target, alignment: .bottomLeading)
+                        .frame(width: width(run), height: Style.cell, alignment: .leading)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -132,7 +127,7 @@ struct GridHeaders: View {
                 .accessibilityValue(run.folded ? "Folded" : "Open")
             }
         }
-        .padding(.bottom, Style.unit / 2)
+        .padding(.bottom, run.fold == nil ? Style.unit / 2 : 0)
         .frame(width: width(run), height: GridGeometry.deviceHeader, alignment: .bottomLeading)
         .offset(x: geometry.x(run.cols.lowerBound), y: GridGeometry.locationHeader)
     }
@@ -265,13 +260,24 @@ struct GridRowLabel: View {
         if !label.note.isEmpty { Text(label.note).pageText().foregroundStyle(Style.mute) }
     }
 
-    /// A device whose name opens its page. One that folds: the chevron's 44 pt lie over the
-    /// start of the name, and the name's button takes the rest of the row.
+    /// A device whose name opens its page. One that folds: the chevron's target ends where the
+    /// name begins, and the name's button takes the rest of the row.
     private func device(opening page: String) -> some View {
         HStack(spacing: 0) {
+            if let key = label.fold {
+                Button { toggle(key) } label: {
+                    Chevron(folded: label.folded)
+                        .padding(.leading, indent)
+                        .frame(width: Style.cell, alignment: .leading)
+                        .frame(maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Fold \(label.name)")
+                .accessibilityValue(label.folded ? "Folded" : "Open")
+            }
             Button { open(page) } label: {
                 deviceName
-                    .padding(.leading, label.fold == nil ? indent : Style.cell)
+                    .padding(.leading, label.fold == nil ? indent : 0)
                     .frame(maxWidth: label.fold == nil ? nil : .infinity, maxHeight: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
             }
@@ -280,19 +286,6 @@ struct GridRowLabel: View {
             if label.fold == nil {
                 note.padding(.leading, Style.unit / 2)
                 Spacer(minLength: 0)
-            }
-        }
-        .overlay(alignment: .leading) {
-            if let key = label.fold {
-                Button { toggle(key) } label: {
-                    Chevron(folded: label.folded)
-                        .padding(.leading, indent)
-                        .frame(width: Style.target, alignment: .leading)
-                        .frame(maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Fold \(label.name)")
-                .accessibilityValue(label.folded ? "Folded" : "Open")
             }
         }
         .buttonStyle(.plain)

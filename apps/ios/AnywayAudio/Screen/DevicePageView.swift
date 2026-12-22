@@ -43,7 +43,8 @@ struct DevicePageView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.bottom, Style.unit * 4)
             }
-            .scrollDismissesKeyboard(.interactively)        }
+            .scrollDismissesKeyboard(.interactively)
+        }
         .padding(.horizontal, Style.margin)
         .padding(.top, Style.unit)
         .toolbar(.hidden, for: .navigationBar)
