@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 
 use super::*;
 use crate::view::fixtures::*;
+use crate::view::matrix::{matrix, MatrixOptions};
+use crate::view::sample::mockup_devices;
 use crate::view::to_output;
 use crate::view::trace::StepKind;
 
@@ -385,4 +387,23 @@ fn a_speaker_output_is_a_jack_block() {
         .find(|d| d.key == "amp")
         .expect("amp");
     assert_eq!(amp.blocks[0].kind, crate::view::matrix::BlockKind::Jack);
+}
+
+#[test]
+fn the_tree_is_of_the_engines_the_listen_columns_are_not_branches() {
+    let (ds, listen) = mockup_devices();
+    let with = |listen| {
+        matrix(
+            &ds,
+            &MatrixOptions {
+                by_location: true,
+                listen,
+                ..Default::default()
+            },
+        )
+    };
+    assert_eq!(
+        tree(&with(Some(listen)), &ds, &TreeOptions::default()),
+        tree(&with(None), &ds, &TreeOptions::default())
+    );
 }

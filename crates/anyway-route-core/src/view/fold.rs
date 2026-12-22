@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::matrix::{Matrix, ReceiveDevice, SendDevice};
+use super::matrix::{Matrix, ReceiveDevice, SendDevice, LISTEN_DEVICE};
 use super::Inserted;
 
 /// One row as drawn. `fold`: the channel keys a folded header stands for (`None` when open).
@@ -159,11 +159,12 @@ pub fn drawn_rows(m: &Matrix, folds: &BTreeSet<String>) -> Vec<DrawnRow> {
 
 /// The columns as drawn: a folded location or engine is one column standing for all of its
 /// own; an engine with no channels is one empty column. An open location has no column of its
-/// own (its header spans its engines').
+/// own (its header spans its engines'). The phone's Listen columns take no fold.
 pub fn drawn_columns(m: &Matrix, folds: &BTreeSet<String>) -> Vec<DrawnColumn> {
     let mut out = Vec::new();
     for l in &m.receives {
-        if m.by_location {
+        let listen = l.devices.iter().any(|d| d.key == LISTEN_DEVICE);
+        if m.by_location && !listen {
             let key = format!("c:{}", l.key);
             if folds.contains(&key) {
                 out.push(DrawnColumn::Location {
@@ -181,7 +182,7 @@ pub fn drawn_columns(m: &Matrix, folds: &BTreeSet<String>) -> Vec<DrawnColumn> {
                     key: format!("e:{}", d.key),
                     device: d.key.clone(),
                 });
-            } else if folds.contains(&format!("c:{}", d.key)) {
+            } else if !listen && folds.contains(&format!("c:{}", d.key)) {
                 out.push(DrawnColumn::Folded {
                     key: format!("c:{}", d.key),
                     device: d.key.clone(),

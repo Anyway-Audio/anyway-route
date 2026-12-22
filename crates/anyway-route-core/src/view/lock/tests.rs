@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::view::fixtures::*;
-use crate::view::matrix::{col_key, row_key};
+use crate::view::matrix::{col_key, matrix, row_key, MatrixOptions, LISTEN_DEVICE};
+use crate::view::sample::mockup_devices;
+use crate::view::{stream_key, Ear};
 
 #[test]
 fn unlocked_a_crossing_patches_locked_it_opens_its_trace() {
@@ -295,4 +297,80 @@ fn a_route_not_playing_adds_its_reason_to_the_label() {
         c.label,
         "Console mix 1 → Amp rack Main L: on, no sound arriving (the stream is not seen on the network)"
     );
+}
+
+#[test]
+fn a_listen_crossing_toggles_the_phones_patch_in_either_mode_only_unlocked() {
+    let (ds, listen) = mockup_devices();
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            listen: Some(listen),
+            ..Default::default()
+        },
+    );
+    let row = row_key("Stage 1-8", &dest_of(&ds, "s"), 3);
+    let cell = Target::Cell {
+        row: row.clone(),
+        col: col_key(LISTEN_DEVICE, 2),
+    };
+    assert!(matches!(
+        tap(&m, &ds, Mode::Unlocked, &cell),
+        Tap::Listen { ear: Ear::Right, source } if source.channel == 3
+    ));
+    assert!(matches!(
+        tap(&m, &ds, Mode::Locked, &cell),
+        Tap::Open {
+            open: Open::Trace {
+                from: TraceFrom::Send { channel: 3, .. }
+            }
+        }
+    ));
+    let on = Target::Cell {
+        row: row_key("Stage 1-8", &dest_of(&ds, "s"), 8),
+        col: col_key(LISTEN_DEVICE, 1),
+    };
+    assert!(matches!(
+        tap(&m, &ds, Mode::Locked, &on),
+        Tap::Open {
+            open: Open::Trace {
+                from: TraceFrom::Listen { ear: Ear::Left }
+            }
+        }
+    ));
+    // Unlocked, the crossing that is on gives the source the ear plays, so that a toggle
+    // silences it.
+    assert!(matches!(
+        tap(&m, &ds, Mode::Unlocked, &on),
+        Tap::Listen { ear: Ear::Left, source }
+            if source.stream == stream_key("Stage 1-8", &dest_of(&ds, "s")) && source.channel == 8
+    ));
+}
+
+#[test]
+fn a_crossing_to_a_listen_column_is_said_as_listen() {
+    let (ds, listen) = mockup_devices();
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            listen: Some(listen),
+            ..Default::default()
+        },
+    );
+    let row = row_key("Stage 1-8", &dest_of(&ds, "s"), 8);
+    let col = col_key(LISTEN_DEVICE, 1);
+    let x = crossing(&m, &ds, Mode::Unlocked, &row, &col).expect("a crossing");
+    assert_eq!(
+        (x.to.as_str(), x.state.as_str(), x.then.as_str()),
+        ("→ Listen Left", "Playing", "let go to disconnect")
+    );
+    assert_eq!(x.label, "Stage 1-8 8 → Listen Left: on, playing");
+    let col = col_key(LISTEN_DEVICE, 2);
+    let x = crossing(&m, &ds, Mode::Unlocked, &row, &col).expect("a crossing");
+    assert_eq!(
+        (x.to.as_str(), x.then.as_str()),
+        ("→ Listen Right", "let go to connect")
+    );
+    let x = crossing(&m, &ds, Mode::Locked, &row, &col).expect("a crossing");
+    assert_eq!(x.then, "let go to trace");
 }

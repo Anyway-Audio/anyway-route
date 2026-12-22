@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::matrix::Matrix;
+use super::matrix::{Matrix, LISTEN_DEVICE};
 use super::trace::{
     cols_of, mark_line, output_step, receive_step, rows_of, send_step, Mark, RowAt, Step,
 };
@@ -294,7 +294,10 @@ fn root_of(
 /// location named "").
 pub fn tree(m: &Matrix, devices: &[Device], o: &TreeOptions) -> Tree {
     let all_rows = rows_of(m);
-    let cols = cols_of(m, devices);
+    let mut cols = cols_of(m, devices);
+    // The tree is of the engines: the phone's ears are no branches of it (the phone's tree
+    // mockup draws none).
+    cols.retain(|(_, device, _)| device != LISTEN_DEVICE);
     let receive_location = |device: &str| -> (String, String) {
         m.receives
             .iter()

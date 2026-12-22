@@ -4,6 +4,7 @@
 //! A trace: the path of one channel, up to where it comes from and down to everywhere it goes,
 //! step by step with each step's health. A line is `[Input?, Send, Receive, Output?]`: the
 //! input a send carries (an engine's), the send, an engine's receive, the output it plays on.
+//! A line into one of the phone's ears ends `[Send, Listen]`.
 //! The first bad step is red; every step after it is "after a problem". There are no level
 //! meters: the input and output steps measure nothing ([`Mark::NotMeasured`], "—").
 //!
@@ -14,7 +15,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::matrix::{channel_kind, col_key, row_key, ChannelKind, Matrix, RowKind};
+use super::listen::Ear;
+use super::matrix::{
+    channel_kind, col_key, row_key, ChannelKind, ColTarget, Matrix, RowKind, LISTEN_DEVICE,
+};
 use super::status::{rises, send_text, StatusKind};
 use super::{device_row, ports_of, sends_of, subscriptions_of, Device, OcaIODirection};
 
@@ -32,6 +36,8 @@ pub enum TraceFrom {
     Receive { device: String, output: u16 },
     /// An engine's input: down through every send channel that carries it.
     Input { device: String, input: u16 },
+    /// One of the phone's ears: up to what it plays.
+    Listen { ear: Ear },
 }
 
 /// A step's health.
@@ -73,6 +79,8 @@ pub enum StepKind {
     Send,
     Receive,
     Output,
+    /// One of the phone's ears.
+    Listen,
 }
 
 /// One step of a line.
@@ -177,8 +185,11 @@ pub(super) fn cols_of(m: &Matrix, devices: &[Device]) -> Vec<(String, String, u1
         for d in &l.devices {
             for b in &d.blocks {
                 for c in &b.channels {
-                    let super::matrix::ColTarget::Output { device, index } = &c.target;
-                    out.push((c.key.clone(), device.clone(), *index));
+                    let (device, output) = match &c.target {
+                        ColTarget::Output { device, index } => (device.clone(), *index),
+                        ColTarget::Listen { ear } => (LISTEN_DEVICE.to_string(), ear.output()),
+                    };
+                    out.push((c.key.clone(), device, output));
                 }
             }
         }
@@ -371,6 +382,34 @@ pub(super) fn output_step(devices: &[Device], device: &str, output: u16) -> Step
     }
 }
 
+/// The step of the phone's ear `ear`, playing `row` if it plays anything.
+fn listen_end(m: &Matrix, row: Option<&RowAt>, ear: Ear) -> Step {
+    let status = row.and_then(|r| m.route(&r.key, &col_key(LISTEN_DEVICE, ear.output())));
+    let mut step = Step {
+        kind: StepKind::Listen,
+        device: LISTEN_DEVICE.to_string(),
+        device_name: "This phone".to_string(),
+        label: format!("Listen {}", ear.side()),
+        index: ear.output(),
+        row: row.map(|r| r.key.clone()).unwrap_or_default(),
+        ..Step::default()
+    };
+    match status {
+        Some(s) => {
+            step.words = s.words.clone();
+            step.reason = s.reason.clone();
+            step.heard_ms = s.heard_ms;
+            step.mark = Mark::of(s.kind);
+        }
+        None => {
+            step.words = "Silent".to_string();
+            step.reason = "nothing connected".to_string();
+            step.mark = Mark::Off;
+        }
+    }
+    step
+}
+
 /// One line, marked: from `row` to engine `device`'s output `output`, or the row alone.
 pub(super) fn line(
     m: &Matrix,
@@ -380,9 +419,15 @@ pub(super) fn line(
 ) -> Vec<Step> {
     let mut steps: Vec<Step> = input_step(devices, row).into_iter().collect();
     steps.push(send_step(devices, row));
-    if let Some((device, output)) = to {
-        steps.push(receive_step(m, devices, row, device, output));
-        steps.push(output_step(devices, device, output));
+    match to {
+        Some((LISTEN_DEVICE, output)) => {
+            steps.push(listen_end(m, Some(row), Ear::of_output(output)));
+        }
+        Some((device, output)) => {
+            steps.push(receive_step(m, devices, row, device, output));
+            steps.push(output_step(devices, device, output));
+        }
+        None => {}
     }
     mark_line(&mut steps);
     steps
@@ -466,6 +511,24 @@ pub fn trace(m: &Matrix, devices: &[Device], from: &TraceFrom) -> Trace {
                     let mut steps = vec![output_step(devices, device, *output)];
                     mark_line(&mut steps);
                     t.lines.push(steps);
+                    t.note = "nothing connected".to_string();
+                }
+            }
+        }
+        TraceFrom::Listen { ear } => {
+            let col = col_key(LISTEN_DEVICE, ear.output());
+            t.cols.push(col.clone());
+            let feeding = rows
+                .iter()
+                .find(|r| m.routes.get(&r.key).is_some_and(|c| c.contains_key(&col)));
+            match feeding {
+                Some(row) => {
+                    t.rows.push(row.key.clone());
+                    let to = Some((LISTEN_DEVICE, ear.output()));
+                    t.lines.push(line(m, devices, row, to));
+                }
+                None => {
+                    t.lines.push(vec![listen_end(m, None, *ear)]);
                     t.note = "nothing connected".to_string();
                 }
             }

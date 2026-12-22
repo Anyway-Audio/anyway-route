@@ -36,6 +36,8 @@ pub mod listen;
 pub mod location;
 pub mod lock;
 pub mod matrix;
+#[cfg(any(test, feature = "sample"))]
+pub mod sample;
 pub mod status;
 pub mod streams;
 pub mod trace;

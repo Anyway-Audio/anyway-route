@@ -7,8 +7,9 @@
 
 use super::*;
 use crate::view::fixtures::*;
+use crate::view::sample::mockup_devices;
 use crate::view::status::StatusKind;
-use crate::view::to_output;
+use crate::view::{listen_columns, stream_key, to_output, Ear, ListenPatch, ListenSource};
 use anyway_control_face::wire::StreamSeenEntry;
 
 fn devices_of(m: &Matrix) -> Vec<&SendDevice> {
@@ -630,4 +631,102 @@ fn a_location_groups_by_its_first_level_the_rest_is_the_place() {
             ("Laptop", "", "FOH Booth")
         ]
     );
+}
+
+#[test]
+fn the_listen_columns_are_first_and_play_what_the_patch_says() {
+    let (ds, listen) = mockup_devices();
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            by_location: true,
+            split_kind: true,
+            listen: Some(listen),
+        },
+    );
+    let first = &m.receives[0];
+    assert_eq!(
+        (first.key.as_str(), first.name.as_str()),
+        ("l:\u{2}listen", "Listen")
+    );
+    let d = &first.devices[0];
+    assert_eq!(
+        (d.key.as_str(), d.name.as_str()),
+        (LISTEN_DEVICE, "This phone")
+    );
+    assert_eq!(
+        (d.blocks.len(), d.blocks[0].kind, d.blocks[0].name.as_str()),
+        (1, BlockKind::Listen, "")
+    );
+    let labels: Vec<_> = d.blocks[0]
+        .channels
+        .iter()
+        .map(|c| (c.n, c.label.as_str(), c.title.as_str()))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            (1, "Left", "Listen Left: this phone's left ear"),
+            (2, "Right", "Listen Right: this phone's right ear")
+        ]
+    );
+    let row = row_key("Stage 1-8", &dest_of(&ds, "s"), 8);
+    assert_eq!(
+        m.route(&row, &col_key(LISTEN_DEVICE, 1)).map(|s| s.kind),
+        Some(StatusKind::Playing)
+    );
+    assert_eq!(m.route(&row, &col_key(LISTEN_DEVICE, 2)), None);
+}
+
+#[test]
+fn an_output_column_is_titled_by_its_device_and_label() {
+    let (ds, _) = mockup_devices();
+    let m = matrix(&ds, &MatrixOptions::default());
+    let amp = receives_of(&m)
+        .into_iter()
+        .find(|d| d.key == "amp")
+        .expect("Amp rack");
+    assert_eq!(amp.blocks[0].channels[0].title, "Amp rack · Main L");
+}
+
+#[test]
+fn a_listen_stream_no_row_shows_is_under_not_seen_and_an_unread_ear_is_unknown() {
+    let (ds, mut listen) = mockup_devices();
+    let gone = ListenPatch::default().set(
+        Ear::Left,
+        Some(ListenSource {
+            stream: stream_key("Gone away", "239.0.0.9:5004"),
+            channel: 2,
+        }),
+    );
+    listen.columns = listen_columns(&gone, &[]);
+    listen.left = None;
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            listen: Some(listen),
+            ..Default::default()
+        },
+    );
+    let not_seen = devices_of(&m)
+        .into_iter()
+        .find(|d| d.key == NOT_SEEN_DEVICE)
+        .expect("Not seen");
+    assert_eq!(not_seen.groups[0].name, "Gone away");
+    let row = row_key("Gone away", "239.0.0.9:5004", 2);
+    let st = m.route(&row, &col_key(LISTEN_DEVICE, 1)).expect("routed");
+    assert_eq!((st.kind, st.words.as_str()), (StatusKind::Unknown, "—"));
+}
+
+#[test]
+fn without_listen_the_matrix_is_as_before() {
+    let (ds, _) = mockup_devices();
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            by_location: true,
+            ..Default::default()
+        },
+    );
+    assert!(m.receives.iter().all(|l| l.key != "l:\u{2}listen"));
 }

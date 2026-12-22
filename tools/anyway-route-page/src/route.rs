@@ -867,6 +867,10 @@ impl RouteView {
                     json!({ "type": "plan", "device": device, "plan": plan_value(&plan) })
                 }
                 lock::Tap::Open { open } => json!({ "type": "open", "open": open }),
+                // The page's matrix has no Listen columns (it never asks for them).
+                lock::Tap::Listen { ear, source } => {
+                    json!({ "type": "listen", "ear": ear, "source": source })
+                }
                 lock::Tap::Nothing { why } => json!({ "type": "nothing", "why": why }),
             })
         })

@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::view::fixtures::*;
-use crate::view::matrix::{matrix, MatrixOptions};
+use crate::view::matrix::{matrix, MatrixOptions, LISTEN_DEVICE};
+use crate::view::sample::mockup_devices;
 
 fn kinds(rows: &[DrawnRow]) -> Vec<&'static str> {
     rows.iter()
@@ -173,4 +174,22 @@ fn focus_keeps_a_device_and_what_it_is_connected_to_one_step_away() {
     // Routes only between what is left: Stagebox A → Console and Console → House amp.
     assert_eq!(f.routes.values().map(|c| c.len()).sum::<usize>(), 4);
     assert!(focus(&m, "nobody").sends.is_empty());
+}
+
+#[test]
+fn the_listen_columns_take_no_fold() {
+    let (ds, listen) = mockup_devices();
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            by_location: true,
+            listen: Some(listen),
+            ..Default::default()
+        },
+    );
+    let folds = BTreeSet::from(["c:l:\u{2}listen".to_string(), format!("c:{LISTEN_DEVICE}")]);
+    let cols = drawn_columns(&m, &folds);
+    assert!(cols[..2]
+        .iter()
+        .all(|c| matches!(c, DrawnColumn::Channel { device, .. } if device == LISTEN_DEVICE)));
 }

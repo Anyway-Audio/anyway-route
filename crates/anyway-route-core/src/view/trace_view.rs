@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::listen::Ear;
 use super::lock::{Target, ValueOf};
-use super::matrix::{col_key, row_key, ChannelKind, Matrix};
+use super::matrix::{col_key, row_key, ChannelKind, Matrix, LISTEN_DEVICE};
 use super::status::{sub_status, Status, StatusKind};
 use super::trace::{rows_of, trace, Mark, Step, StepKind, TraceFrom};
 use super::tree::channel_ranges;
@@ -439,17 +439,38 @@ impl View<'_> {
         }
     }
 
+    fn listen(&self, s: &Step, row: Option<&Row>) -> StepView {
+        let status = row
+            .and_then(|r| self.m.route(&r.key, &col_key(&s.device, s.index)))
+            .cloned()
+            .unwrap_or_else(|| Status {
+                kind: StatusKind::Silent,
+                words: s.words.clone(),
+                reason: s.reason.clone(),
+                heard_ms: None,
+            });
+        let mut view = listen_step(Ear::of_output(s.index), &status);
+        for l in &mut view.lines {
+            l.problem = s.mark == Mark::Problem;
+        }
+        view
+    }
+
     fn step(&self, s: &Step, row: Option<&Row>) -> StepView {
         match s.kind {
             StepKind::Input => self.input(s),
             StepKind::Send => self.send(s),
             StepKind::Receive => self.receive(s, row),
             StepKind::Output => self.output(s),
+            StepKind::Listen => self.listen(s, row),
         }
     }
 
     /// Where a device is: "{located} / {name}" from the matrix.
     fn placed(&self, device: &str, name: &str) -> String {
+        if device == LISTEN_DEVICE {
+            return name.to_string();
+        }
         let located = self
             .m
             .sends
@@ -476,15 +497,16 @@ fn of_kind(line: &[Step], k: StepKind) -> Option<&Step> {
     line.iter().find(|s| s.kind == k)
 }
 
+/// The step of a line where an engine receives it, or the phone's ear does.
+fn receiver_of(line: &[Step]) -> Option<&Step> {
+    of_kind(line, StepKind::Receive).or_else(|| of_kind(line, StepKind::Listen))
+}
+
 /// The Listen step of one ear of this phone, with the state of what it plays.
 pub fn listen_step(ear: Ear, status: &Status) -> StepView {
-    let side = match ear {
-        Ear::Left => "Left",
-        Ear::Right => "Right",
-    };
     StepView {
         kind: "Listen".into(),
-        what: vec![plain(format!("{side} · this phone"))],
+        what: vec![plain(format!("{} · this phone", ear.side()))],
         lines: vec![line(
             vec![plain(format!(
                 "{} · packet-timed",
@@ -526,23 +548,31 @@ pub fn trace_view(
         .iter()
         .map(|l| of_kind(l, StepKind::Send).and_then(|s| v.row_of(s)))
         .collect();
-    let receives = t
-        .lines
-        .iter()
-        .filter(|l| of_kind(l, StepKind::Receive).is_some())
-        .count();
+    let receives = t.lines.iter().filter(|l| receiver_of(l).is_some()).count();
     let first = t.lines.first();
 
     match from {
-        TraceFrom::Receive { device, output } => {
+        TraceFrom::Receive { .. } | TraceFrom::Listen { .. } => {
+            let (device, output) = match from {
+                TraceFrom::Receive { device, output } => (device.as_str(), *output),
+                TraceFrom::Listen { ear } => (LISTEN_DEVICE, ear.output()),
+                _ => unreachable!("matched above"),
+            };
+            let listening = device == LISTEN_DEVICE;
             let line0 = first.map(Vec::as_slice).unwrap_or(&[]);
             let send = of_kind(line0, StepKind::Send);
-            let end = of_kind(line0, StepKind::Output);
-            let name = end.map_or(device.clone(), |s| s.device_name.clone());
+            let end = of_kind(line0, StepKind::Output).or_else(|| of_kind(line0, StepKind::Listen));
+            let name = end.map_or(device.to_string(), |s| s.device_name.clone());
             let label = end.map(|s| s.label.clone()).unwrap_or_default();
+            // An ear is said by its own name, "Listen Left", not as an output of the phone.
+            let to = if listening {
+                label
+            } else {
+                format!("{name} {label}")
+            };
             out.what = match send {
-                Some(s) => format!("{} → {name} {label}", s.label),
-                None => format!("{name} {label}"),
+                Some(s) => format!("{} → {to}", s.label),
+                None => to,
             };
             out.sub = format!(
                 "{}, upstream to where the sound starts",
@@ -556,7 +586,12 @@ pub fn trace_view(
                 .collect();
             let ends: Vec<StepView> = line0
                 .iter()
-                .filter(|s| matches!(s.kind, StepKind::Receive | StepKind::Output))
+                .filter(|s| {
+                    matches!(
+                        s.kind,
+                        StepKind::Receive | StepKind::Output | StepKind::Listen
+                    )
+                })
                 .map(|s| v.step(s, row))
                 .collect();
             let alone = o.phone;
@@ -570,7 +605,10 @@ pub fn trace_view(
                 }
                 out.sections.push(section("Ends", ends));
             }
-            if let (Some(row), Some(send)) = (row, send) {
+            // The phone's sheet from an ear is its one path, then what it measures: no other
+            // receives (the phone trace mockup).
+            let alone_on_an_ear = listening && o.phone;
+            if let (Some(row), Some(send), false) = (row, send, alone_on_an_ear) {
                 let others = trace(
                     m,
                     devices,
@@ -583,24 +621,30 @@ pub fn trace_view(
                 let also: Vec<StepView> = others
                     .lines
                     .iter()
-                    .filter_map(|l| of_kind(l, StepKind::Receive))
-                    .filter(|r| !(r.device == *device && r.index == *output))
-                    .map(|r| v.also(r, Some(row)))
+                    .filter_map(|l| receiver_of(l))
+                    .filter(|r| !(r.device == device && r.index == output))
+                    .map(|r| match r.kind {
+                        StepKind::Listen => v.listen(r, Some(row)),
+                        _ => v.also(r, Some(row)),
+                    })
                     .collect();
                 if !also.is_empty() {
                     out.sections
                         .push(section(&format!("Also from {}", send.label), also));
                 }
             }
-            out.tools.push(link(
-                format!("Open {name}"),
-                Target::DeviceName {
-                    device: device.clone(),
-                },
-            ));
+            // The phone is no device to open.
+            if !listening {
+                out.tools.push(link(
+                    format!("Open {name}"),
+                    Target::DeviceName {
+                        device: device.to_string(),
+                    },
+                ));
+            }
             let alert = find(devices, device)
                 .zip(row)
-                .and_then(|(d, r)| Some((d, sub_of(d, r, *output)?)))
+                .and_then(|(d, r)| Some((d, sub_of(d, r, output)?)))
                 .and_then(|(d, sub)| alert_about(d, sub.id));
             if let Some((opens, _)) = alert {
                 out.tools.push(link("Alert", opens));
@@ -661,14 +705,19 @@ pub fn trace_view(
                     out.sections.push(section("Starts", starts));
                     let mut i = 0;
                     for l in &t.lines {
-                        let Some(rx) = of_kind(l, StepKind::Receive) else {
+                        let Some(rx) = receiver_of(l) else {
                             continue;
                         };
                         i += 1;
                         out.sections.push(section(
                             &format!("{i} · {}", v.placed(&rx.device, &rx.device_name)),
                             l.iter()
-                                .filter(|s| matches!(s.kind, StepKind::Receive | StepKind::Output))
+                                .filter(|s| {
+                                    matches!(
+                                        s.kind,
+                                        StepKind::Receive | StepKind::Output | StepKind::Listen
+                                    )
+                                })
                                 .map(|s| v.step(s, row))
                                 .collect(),
                         ));
