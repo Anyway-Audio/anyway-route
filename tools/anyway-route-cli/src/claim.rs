@@ -26,8 +26,8 @@
 //! is answered (RFC 6762 §8.1), simultaneous probes are settled by the tiebreak (§8.2), and it
 //! is announced (§8.3). When another host holds it, the probe meets its answer, a conflict
 //! (§9): the engine gives the claim up ([`Election::lost`]) and does not try again until the
-//! holders announced then have all gone, or a candidate it knew has gone, or [`RETRY_MS`] have
-//! passed. A holder that goes says goodbye for
+//! holders announced then have all gone, or a candidate it knew has gone, or a while has passed:
+//! [`FIRST_RETRY_MS`], doubled at each loss in a row up to [`RETRY_MS`]. A holder that goes says goodbye for
 //! the name (§10.1), and its candidate service goes with it, so the next lowest claims after
 //! [`HOLD_DOWN_MS`] and its probes; one that stops without a goodbye is found gone when its
 //! records expire (120 s, anyway-dns's `HOST_TTL`).
@@ -42,9 +42,14 @@ pub const PORT: u16 = 8080;
 pub const TXT_KEY: &str = "anyway-route";
 /// How long an engine must be the lowest candidate, the candidates unchanged, before it claims.
 pub const HOLD_DOWN_MS: u64 = 3_000;
-/// After a claim was lost to another holder: how long before the next try when no candidate
-/// has gone meanwhile (for a holder that is not a candidate, which no candidate's leaving
-/// frees).
+/// After a claim was lost to another holder: how long before the next try when neither a holder
+/// known nor a candidate has gone meanwhile. Short at first: when two parts of a network join,
+/// every holder announces one and the same service ([`net::HOLDER_INSTANCE`]), so the other's may
+/// never be seen, and it gives the name up at that same moment: then nobody answers until this
+/// engine tries again.
+pub const FIRST_RETRY_MS: u64 = 10_000;
+/// The longest such wait, for a holder that is no engine and keeps the name: each loss in a row
+/// doubles the wait up to this.
 pub const RETRY_MS: u64 = 300_000;
 /// How long a holder seen is remembered for a lost claim: one whose goodbye came just before the
 /// loss (in the same poll, or while the conflict was being settled) is still what it was lost
@@ -73,6 +78,8 @@ enum State {
 #[derive(Debug)]
 struct Lost {
     at: u64,
+    /// How long to wait at most ([`FIRST_RETRY_MS`], doubled at each loss in a row).
+    wait: u64,
     candidates: BTreeSet<String>,
     holders: BTreeSet<String>,
 }
@@ -93,6 +100,9 @@ pub struct Election {
     lowest_since: Option<u64>,
     /// The last loss, and the candidates then.
     lost: Option<Lost>,
+    /// When the current claim was made, and the wait of the loss before it: a claim lost within
+    /// [`FIRST_RETRY_MS`] is one more loss in a row.
+    claimed: Option<(u64, u64)>,
 }
 
 impl Default for Election {
@@ -111,6 +121,7 @@ impl Election {
             holders_seen: BTreeMap::new(),
             lowest_since: None,
             lost: None,
+            claimed: None,
         }
     }
 
@@ -193,7 +204,7 @@ impl Election {
         let since = *self.lowest_since.get_or_insert(now);
         if now >= since.saturating_add(HOLD_DOWN_MS) {
             self.state = State::Claiming;
-            self.lost = None;
+            self.claimed = Some((now, self.lost.take().map_or(0, |l| l.wait)));
             self.lowest_since = None;
             Some(Act::Claim)
         } else {
@@ -205,8 +216,13 @@ impl Election {
     pub fn lost(&mut self, now: u64) {
         self.state = State::Standing;
         self.lowest_since = None;
+        let before = match self.claimed.take() {
+            Some((at, wait)) if now.saturating_sub(at) < FIRST_RETRY_MS => wait,
+            _ => 0,
+        };
         self.lost = Some(Lost {
             at: now,
+            wait: (before * 2).clamp(FIRST_RETRY_MS, RETRY_MS),
             candidates: self.others.clone(),
             // Those announced now, and those whose goodbye came just before.
             holders: self
@@ -222,12 +238,12 @@ impl Election {
     /// Until when a lost claim holds this engine back (None: it does not). It is tried again
     /// once what it lost to is gone: every holder announced then (two halves of a network
     /// rejoined; asked only while none is announced), or one of the candidates then (for a
-    /// holder that was not announced), or else after [`RETRY_MS`].
+    /// holder that was not announced), or else after the loss's wait.
     fn retry_at(&self) -> Option<u64> {
         let lost = self.lost.as_ref()?;
         let holders_gone = !lost.holders.is_empty() && self.holders.is_empty();
         let one_gone = lost.candidates.iter().any(|t| !self.others.contains(t));
-        (!holders_gone && !one_gone).then(|| lost.at.saturating_add(RETRY_MS))
+        (!holders_gone && !one_gone).then(|| lost.at.saturating_add(lost.wait))
     }
 
     /// When to call [`Election::tick`] next, if nothing changes before: None for never.
@@ -761,19 +777,19 @@ mod tests {
         assert_eq!(desk.tick(HOLD_DOWN_MS), Some(Act::Claim));
         desk.lost(4_000);
         assert!(!desk.claiming());
-        for t in [4_000 + HOLD_DOWN_MS, 60_000, 4_000 + RETRY_MS - 1] {
+        for t in [4_000 + HOLD_DOWN_MS, 4_000 + FIRST_RETRY_MS - 1] {
             assert_eq!(desk.tick(t), None, "at {t}");
         }
         // A new candidate is no reason to try again.
         assert_eq!(
-            desk.candidates(70_000, Some("desk"), ["stage", "studio"], []),
+            desk.candidates(8_000, Some("desk"), ["stage", "studio"], []),
             None
         );
-        assert_eq!(desk.tick(70_000 + HOLD_DOWN_MS), None);
+        assert_eq!(desk.tick(8_000 + HOLD_DOWN_MS), None);
         // The holder goes: claimed after the hold-down.
-        assert_eq!(desk.candidates(80_000, Some("desk"), ["studio"], []), None);
-        assert_eq!(desk.tick(80_000 + HOLD_DOWN_MS - 1), None);
-        assert_eq!(desk.tick(80_000 + HOLD_DOWN_MS), Some(Act::Claim));
+        assert_eq!(desk.candidates(12_000, Some("desk"), ["studio"], []), None);
+        assert_eq!(desk.tick(12_000 + HOLD_DOWN_MS - 1), None);
+        assert_eq!(desk.tick(12_000 + HOLD_DOWN_MS), Some(Act::Claim));
     }
 
     #[test]
@@ -782,10 +798,66 @@ mod tests {
         e.candidates(0, Some("desk"), ["stage"], []);
         e.tick(HOLD_DOWN_MS);
         e.lost(4_000);
-        assert_eq!(e.next_deadline(), Some(4_000 + RETRY_MS));
-        assert_eq!(e.tick(4_000 + RETRY_MS - 1), None);
-        assert_eq!(e.tick(4_000 + RETRY_MS), None, "the hold-down starts now");
-        assert_eq!(e.tick(4_000 + RETRY_MS + HOLD_DOWN_MS), Some(Act::Claim));
+        assert_eq!(e.next_deadline(), Some(4_000 + FIRST_RETRY_MS));
+        assert_eq!(e.tick(4_000 + FIRST_RETRY_MS - 1), None);
+        let retry = 4_000 + FIRST_RETRY_MS;
+        assert_eq!(e.tick(retry), None, "the hold-down starts now");
+        assert_eq!(e.tick(retry + HOLD_DOWN_MS), Some(Act::Claim));
+    }
+
+    #[test]
+    fn two_halves_rejoining_with_the_other_holder_unseen_leave_no_long_silence() {
+        // Both halves hold the name. l loses it by multicast DNS's rule, and never saw up's
+        // holder service (both announce the one instance name); up hears l's, and gives up.
+        let (mut l, mut h) = (Election::new(), Election::new());
+        l.candidates(0, Some("lo"), [], []);
+        h.candidates(0, Some("up"), [], []);
+        assert_eq!(l.tick(HOLD_DOWN_MS), Some(Act::Claim));
+        assert_eq!(h.tick(HOLD_DOWN_MS), Some(Act::Claim));
+        let t = 60_000;
+        l.candidates(t, Some("lo"), ["up"], []);
+        l.lost(t);
+        assert_eq!(
+            h.candidates(t, Some("up"), ["lo"], ["lo"]),
+            Some(Act::Release)
+        );
+        h.candidates(t + 100, Some("up"), ["lo"], []);
+        // Nobody answers now: l must again, within seconds.
+        let again = (t..t + RETRY_MS)
+            .step_by(100)
+            .find(|&at| l.tick(at) == Some(Act::Claim));
+        assert!(
+            again.is_some_and(|at| at <= t + 15_000),
+            "claimed again at {again:?}, the networks joined at {t}"
+        );
+    }
+
+    #[test]
+    fn losses_in_a_row_wait_longer_up_to_the_retry_and_a_claim_that_held_starts_over() {
+        let mut e = Election::new();
+        let mut now = 0;
+        e.candidates(now, Some("desk"), [], []);
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            now += HOLD_DOWN_MS;
+            assert_eq!(e.tick(now), Some(Act::Claim));
+            now += 1_000;
+            e.lost(now);
+            let retry = e.next_deadline().expect("tried again");
+            waits.push(retry - now);
+            now = retry;
+            assert_eq!(e.tick(now), None);
+        }
+        assert_eq!(
+            waits,
+            [10_000, 20_000, 40_000, 80_000, 160_000, RETRY_MS, RETRY_MS]
+        );
+        now += HOLD_DOWN_MS;
+        assert_eq!(e.tick(now), Some(Act::Claim));
+        // Held for a minute, then lost: the first of its row.
+        now += 60_000;
+        e.lost(now);
+        assert_eq!(e.next_deadline(), Some(now + FIRST_RETRY_MS));
     }
 
     #[test]
@@ -898,11 +970,11 @@ mod tests {
         let late = t + HOLDER_MEMORY_MS + 1;
         l.lost(late);
         assert_eq!(
-            l.tick(late + 10 * HOLD_DOWN_MS),
+            l.tick(late + FIRST_RETRY_MS - 1),
             None,
             "waits for the retry"
         );
-        assert_eq!(l.next_deadline(), Some(late + RETRY_MS));
+        assert_eq!(l.next_deadline(), Some(late + FIRST_RETRY_MS));
     }
 
     #[test]

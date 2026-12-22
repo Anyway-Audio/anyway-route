@@ -132,7 +132,9 @@ network also answers to the name `anyway.local`. By this rule, which is **provis
   or in the 5 s before (one whose goodbye came just before the loss counts).
   It tries again (after the 3 s and its probes, as above) as soon as those holders have all
   gone (two halves of a network that each elected a holder and rejoined), or when a candidate
-  it knew has gone, or else after 5 minutes. Of two holders that come to hear each other, the one
+  it knew has gone, or else after 10 s (it may have heard no holder announced: every holder
+  announces the same service, and in a rejoining network one may hide the other), then 20 s,
+  40 s and so on up to 5 minutes while it keeps losing. Of two holders that come to hear each other, the one
   whose candidate name is higher gives the name up.
 - A holder keeps the name while it stands, even when a lower engine comes. When it stops it
   says goodbye (RFC 6762 §10.1) for the name and its services; the next lowest claims 3 s later

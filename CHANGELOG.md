@@ -26,6 +26,12 @@ listed at its end.
   replaced Booth mic 1" when the output played another channel. The made route's row and
   column are outlined for a moment.
 
+### Fixed: small faults
+
+- **`anyway.local` answers again within seconds after two parts of a network join.** Each part
+  may have an engine that holds the name; one could lose it while the other gave it up, and
+  then nobody answered for up to 5 minutes. A lost claim is now tried again after 10 s, then
+  20 s, 40 s and so on up to 5 minutes.
 ### Changed: how the routing page is delivered (F40, docs/design/page-delivery.md)
 
 - **The page's first load is smaller, and the rest comes when it is needed.** The page's
