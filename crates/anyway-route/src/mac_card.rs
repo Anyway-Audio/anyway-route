@@ -27,6 +27,7 @@
 //! both run it. The plug-in has 2 to 256 channels a side, so a side the patch gives fewer is
 //! sized 2, the rest silent.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -145,8 +146,8 @@ enum Handed<Io> {
 /// What the openers, sinks and sources share with the card's threads.
 #[derive(Default)]
 struct Shared {
-    /// To the card's thread, while it runs.
-    commands: Mutex<Option<SyncSender<Command>>>,
+    /// To the card's thread, while it runs, and what waits for room there.
+    commands: Mutex<Commands>,
     /// The card's (inputs, outputs) the engine wants.
     want: Mutex<(usize, usize)>,
     /// Why the card stopped; `None` while it runs.
@@ -161,13 +162,61 @@ struct Shared {
     next_id: AtomicU64,
 }
 
-impl Shared {
-    /// Sends to the card's thread, waiting (not holding the lock) when its channel is full.
-    fn send(&self, command: Command) {
-        let tx = lock(&self.commands).clone();
-        if let Some(tx) = tx {
-            let _ = tx.send(command);
+/// The way to the card's thread. The engine never waits for that thread: a command its full
+/// channel has no room for waits here, in order, for the next command or the control thread.
+#[derive(Default)]
+struct Commands {
+    tx: Option<SyncSender<Command>>,
+    waiting: VecDeque<Command>,
+}
+
+impl Commands {
+    fn send(&mut self, command: Command) {
+        if self.tx.is_none() {
+            return;
         }
+        // What the card's thread would only take and give back is not kept, so what waits stays
+        // small however long the thread takes nothing: a side opened or let go replaces the one
+        // that still waits, and letting go of one that waits is done here.
+        let before = self.waiting.len();
+        match &command {
+            Command::Render(_) => self.waiting.retain(|c| !matches!(c, Command::Render(_))),
+            Command::Capture(_) => self.waiting.retain(|c| !matches!(c, Command::Capture(_))),
+            Command::LetGoRender(id) => self
+                .waiting
+                .retain(|c| !matches!(c, Command::Render(r) if r.id == *id)),
+            Command::LetGoCapture(id) => self
+                .waiting
+                .retain(|c| !matches!(c, Command::Capture(w) if w.id == *id)),
+        }
+        let done_here = matches!(command, Command::LetGoRender(_) | Command::LetGoCapture(_))
+            && self.waiting.len() < before;
+        if !done_here {
+            self.waiting.push_back(command);
+        }
+        self.pass_on();
+    }
+
+    /// Gives the card's thread what waits, as far as its channel has room.
+    fn pass_on(&mut self) {
+        let Some(tx) = &self.tx else { return };
+        while let Some(command) = self.waiting.pop_front() {
+            match tx.try_send(command) {
+                Ok(()) => {}
+                Err(TrySendError::Full(command)) => {
+                    self.waiting.push_front(command);
+                    return;
+                }
+                Err(TrySendError::Disconnected(_)) => return self.waiting.clear(),
+            }
+        }
+    }
+}
+
+impl Shared {
+    /// Sends to the card's thread, never waiting for it.
+    fn send(&self, command: Command) {
+        lock(&self.commands).send(command);
     }
 
     fn say(&self, trouble: Option<String>) {
@@ -229,7 +278,10 @@ impl Card {
             let (commands_tx, commands) = sync_channel(CHANNEL_ROOM);
             let (handed_tx, handed) = sync_channel(CHANNEL_ROOM);
             let (back_tx, back) = sync_channel(1);
-            *lock(&shared.commands) = Some(commands_tx);
+            *lock(&shared.commands) = Commands {
+                tx: Some(commands_tx),
+                waiting: VecDeque::new(),
+            };
             let rt_shared = shared.clone();
             let card = std::thread::Builder::new()
                 .name("anyway-mac-card".into())
@@ -271,7 +323,7 @@ impl Card {
         for t in threads.drain(..) {
             let _ = t.join();
         }
-        *lock(&self.shared.commands) = None;
+        *lock(&self.shared.commands) = Commands::default();
         self.shared.stop.store(false, Ordering::Relaxed);
         match (lock(&self.own))(want, self.shared.clone()) {
             Ok(started) => {
@@ -369,7 +421,7 @@ impl Card {
 impl Drop for Card {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
-        *lock(&self.shared.commands) = None;
+        *lock(&self.shared.commands) = Commands::default();
         for t in lock(&self.threads).drain(..) {
             let _ = t.join();
         }
@@ -489,7 +541,7 @@ fn card_thread<H: CardHost>(
     }
 }
 
-/// The control thread: every [`CONTROL`], drops what the card's thread is done with,
+/// The control thread: every [`CONTROL`], passes on the commands that waited for room, drops what the card's thread is done with,
 /// attaches a stale card again and hands it back, and asks for the size the engine wants
 /// (again after [`RESIZE_RETRY`] when refused, the refusal said meanwhile).
 fn control_thread<H: CardHost>(
@@ -512,6 +564,7 @@ fn control_thread<H: CardHost>(
                 done => drop(done),
             }
         }
+        lock(&shared.commands).pass_on();
         if let Some(mut card) = stale.take() {
             match card.reattach() {
                 Reattached::Counts(..) => {
@@ -875,6 +928,54 @@ mod tests {
         handle.make_stale();
         wait_for(|| sink.failed().is_some());
         assert!(sink.failed().unwrap().contains("process 42"));
+    }
+
+    /// The engine's pass opens and lets go of sides: a card thread that hangs, its channel full,
+    /// must not hold it up.
+    #[test]
+    fn a_card_thread_that_takes_nothing_never_holds_the_engine_up() {
+        let (tx, rx) = sync_channel(CHANNEL_ROOM);
+        let shared = Arc::new(Shared::default());
+        lock(&shared.commands).tx = Some(tx);
+        let render = |id| {
+            let (_front, mixer, guard) = MixerFront::new(2, RATE, MOST_FRAMES);
+            Command::Render(Box::new(Render {
+                mixer,
+                guard,
+                channels: 2,
+                id,
+            }))
+        };
+        let last = 2 * CHANNEL_ROOM as u64;
+        let (done_tx, done) = sync_channel(1);
+        let engine = shared.clone();
+        std::thread::spawn(move || {
+            for id in 0..last {
+                engine.send(render(id));
+                engine.send(Command::LetGoRender(id));
+            }
+            engine.send(render(last));
+            let _ = done_tx.send(());
+        });
+        // A guard against a hang, not a measure: nothing here waits.
+        done.recv_timeout(Duration::from_secs(60))
+            .expect("the engine is not held up");
+        assert!(lock(&shared.commands).waiting.len() <= 2, "it stays small");
+        // The thread goes on: it has every command that still matters, in order, the last side
+        // opened in place.
+        let mut in_place = None;
+        for _ in 0..4 {
+            while let Ok(command) = rx.try_recv() {
+                match command {
+                    Command::Render(r) => in_place = Some(r.id),
+                    Command::LetGoRender(id) if in_place == Some(id) => in_place = None,
+                    _ => {}
+                }
+            }
+            lock(&shared.commands).pass_on();
+        }
+        assert_eq!(in_place, Some(last));
+        assert!(lock(&shared.commands).waiting.is_empty());
     }
 
     #[test]

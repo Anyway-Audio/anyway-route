@@ -39,6 +39,8 @@ listed at its end.
 - **"Resyncing" counts every jump of a new player.** One whose first count seen was already
   at or past the old player's was taken for the same, and its jumps were undercounted; a
   moment with no player counted the same player's old jumps again.
+- **macOS: an Anyway Card thread that hangs no longer holds the engine up.** Opening and
+  letting go of the card's sides waited for room in that thread's channel, without bound.
 ### Changed: how the routing page is delivered (F40, docs/design/page-delivery.md)
 
 - **The page's first load is smaller, and the rest comes when it is needed.** The page's
