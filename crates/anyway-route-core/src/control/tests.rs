@@ -1526,9 +1526,11 @@ fn text_over_the_limits_is_refused_and_not_stored() {
         assert!(saved(&d).subscriptions.is_empty(), "{what}");
     }
 
-    // At the limits it is taken; edits past them are refused and change nothing.
+    // At the limits it is taken (255 bytes: 63 four-byte characters and three more bytes);
+    // edits past them are refused and change nothing.
     let mut e = ok.clone();
-    let most = "\u{1F3B5}".repeat(MAX_TEXT);
+    let most = format!("{}abc", "\u{1F3B5}".repeat(MAX_TEXT / 4));
+    assert_eq!(most.len(), MAX_TEXT);
     e.user_label = most.clone();
     e.adaptation_data = data(&most, Some(&most), Some("v".repeat(MAX_SDP)));
     add(&mut p, &mut dev, t, &e, EpState::Running).unwrap();
@@ -1573,7 +1575,7 @@ fn text_over_the_limits_is_refused_and_not_stored() {
 fn the_largest_patch_answers_get_endpoints_under_a_mebibyte() {
     use crate::patch::{MAX_SDP, MAX_SUBSCRIPTIONS, MAX_TEXT};
     let d = Dir::new("largest");
-    let most = "\u{1F3B5}".repeat(MAX_TEXT);
+    let most = format!("{}abc", "\u{1F3B5}".repeat(MAX_TEXT / 4));
     let core = Arc::new(Mutex::new(Core::open(
         Store::at(d.file()),
         None,

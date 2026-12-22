@@ -9,6 +9,16 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: a name or label holds at most 255 bytes
+
+- **Changed: the limit for a stream's name, a label, an identity and an output's or input's
+  name is 255 bytes of UTF-8, not 255 characters.** One limit everywhere, the AES70 face's:
+  the engine, the page and the device name now agree. Only text outside ASCII is affected (a
+  name of 100 Thai or 70 emoji characters is too long now); 256 bytes are refused with
+  ParameterOutOfRange and nothing is stored, and a character is never cut in two. A longer
+  name saved by an earlier release still loads, is shown as it was and stays through changes
+  of anything else; it has to fit when it is itself next changed.
+
 ### Fixed: a press could make another route than the one aimed at
 
 - **A press on the matrix acts only on the crossing aimed at.** When another controller

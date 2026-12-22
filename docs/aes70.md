@@ -217,8 +217,8 @@ spaces or holds a control character (**ParameterError**), when it is longer than
 (**ParameterOutOfRange**), when the engine is pinned (**Locked**), or when the patch file cannot
 be written (**DeviceError**). The other
 Sets on object 1 (user inventory code, message and the rest) answer **NotImplemented**.
-A patch name longer than 255 bytes (255 characters outside ASCII can be) reads cut, at a
-character boundary, over AES70; the patch file keeps it whole. A send's name does not follow the
+A patch name longer than 255 bytes (one saved by a release that counted characters) reads cut,
+at a character boundary, over AES70; the patch file keeps it whole. A send's name does not follow the
 device name: renaming the engine leaves every send as it was.
 
 **The engine's location is DeviceRole (3.6), the patch's `location`.** GetDeviceRole (3.7) answers
@@ -363,7 +363,8 @@ goes on and that a change is still told). With AES70py it has not been run yet.
 
 ### Limits
 
-A stream name, a label and an identity hold at most 255 characters and no control characters;
+A stream name, a label and an identity hold at most 255 bytes of UTF-8 (not 255 characters:
+a character outside ASCII takes two to four) and no control characters;
 a stored description holds at most 4096 bytes. Longer text is refused with ParameterOutOfRange,
 text with a control character with ParameterError, and nothing is stored. With 32 subscriptions
 of two paths each at these limits, GetEndpoints answers about 550 KB.
@@ -726,7 +727,8 @@ With `--read-only` a label is kept in memory only; with `--pinned` SetLabel is r
 locked. A patch file that cannot be read, and so is left alone with every patch change refused,
 does not stop a label: the labels file is not the patch file, and writing it puts nothing in the
 patch file at risk. A file that does not read (not TOML, an unknown key, a control character or more than
-255 characters, larger than 16 KiB) is said in the history at start, the labels start unset,
+255 characters, larger than 16 KiB; a label of up to 255 characters saved by an earlier release
+still reads) is said in the history at start, the labels start unset,
 and the next label set replaces it.
 
 ### AnywayDevice (role `Anyway Device`)

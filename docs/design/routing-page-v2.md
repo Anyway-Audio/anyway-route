@@ -235,7 +235,7 @@ it by git rev until the next Control release):
   SetPortName, a new face `Change` (`SetPortName { port, name }`). The engine keeps the name in
   the patch's `inputs`/`outputs` (no patch version change), says it in the history (`output 1
   is now named "Speakers L" (was "Out 1"); saved`) and raises Ports, so every controller's
-  matrix headers follow. An empty name, a control character or past 255 characters is refused.
+  matrix headers follow. An empty name, a control character or past 255 bytes is refused.
 - **A metrics link.** AnywayEngine's MetricsURL (property 3.8, GetMetricsURL 3.12), read-only:
   `http://a.b.c.d:port/metrics` while the engine serves `--metrics` on a given address, else
   empty. Device: Metrics links it.

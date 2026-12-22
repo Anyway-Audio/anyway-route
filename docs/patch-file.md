@@ -170,8 +170,13 @@ at most 255 characters; `name`, `label` and `identity` hold no control character
 or tabs); a send's `name` and `format.encoding` hold at most 255 characters and no control
 characters, and the `name` is not empty; each name in `inputs` holds at most 255 characters; a
 path's `sdp` holds at most 4096 bytes. A file past these limits cannot be read (see
-above). Output names longer than 255 characters, as a sound device reports them, are cut when a
-patch is first made.
+above). **These are the limits for reading a file.** What is set while the engine runs (over
+AES70, from the page) is held to 255 **bytes** of UTF-8, the limit of the AES70 face: 256 bytes
+are refused, and a character is never cut in two. A name or label of up to 255 characters that
+an earlier release saved (up to 1,020 bytes) still reads, is shown as it is and stays through
+changes of anything else; it meets the 255 bytes when it is itself next changed. Output and
+input names longer than 255 bytes, as a sound device reports them, are cut between characters
+when a patch is first made.
 
 ## Frozen
 
