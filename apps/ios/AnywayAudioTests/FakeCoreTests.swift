@@ -67,8 +67,11 @@ struct FakeCoreTests {
         #expect(throws: CoreError.refused("Listen R: no such channel: the stream has 2")) {
             try core.setListen(ListenPatch(left: playing.left, right: ListenSource(stream: stream.id, channel: 3)))
         }
-        #expect(throws: CoreError.notFound) {
+        #expect(throws: CoreError.refused("Listen L: the stream is not on the network")) {
             try core.setListen(ListenPatch(left: ListenSource(stream: "s-none", channel: 1), right: nil))
+        }
+        #expect(throws: CoreError.refused("Listen R: the stream is not on the network")) {
+            try core.setListen(ListenPatch(left: playing.left, right: ListenSource(stream: "s-none", channel: 1)))
         }
         #expect(core.listenPatch() == playing)
     }

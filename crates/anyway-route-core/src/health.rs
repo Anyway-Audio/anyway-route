@@ -85,6 +85,12 @@ pub const THRASHING_CHANGES: usize = 3;
 /// How long a contested master, a step of the leader's time or a path delay jump stays raised
 /// after the newest.
 pub const PTP_EVENT_HOLD_MS: u64 = 600_000;
+/// The window the PTP counts are compared over.
+pub const PTP_WINDOW_MS: u64 = 10_000;
+/// Syncs beyond this many times the stated rate are excess traffic (ER 1009 review, S2).
+pub const PTP_EXCESS_RATIO: f64 = 1.5;
+/// Excess traffic clears after this long within.
+pub const PTP_EXCESS_CLEAR_MS: u64 = 60_000;
 /// How long a clock role set from another host stays raised.
 pub const ROLE_CHANGED_HOLD_MS: u64 = 3_600_000;
 pub const SILENCE_RAISE_MS: u64 = 5_000;
@@ -223,10 +229,16 @@ pub enum AlertKind {
     PathDelayJumped,
     /// The clock role was set by a controller on another host (ER 1009 5.14, over AES70).
     ClockRoleChanged,
+    /// Syncs from the master followed at more than 1.5 times the rate it states, or management
+    /// messages refused for their rate (ER 1009 5.4, 5.5, 5.8, 5.9).
+    PtpExcessTraffic,
+    /// The opt-in step guard (`--ptp-max-step`) holds a step of the leader's time: the old time
+    /// is kept until the step is accepted (ER 1009 5.12, 5.13).
+    StepHeld,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 19] = [
+    pub const ALL: [AlertKind; 21] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -246,6 +258,8 @@ impl AlertKind {
         AlertKind::LeaderStepped,
         AlertKind::PathDelayJumped,
         AlertKind::ClockRoleChanged,
+        AlertKind::PtpExcessTraffic,
+        AlertKind::StepHeld,
     ];
 
     pub fn number(self) -> u8 {
@@ -269,6 +283,8 @@ impl AlertKind {
             AlertKind::LeaderStepped => 17,
             AlertKind::PathDelayJumped => 18,
             AlertKind::ClockRoleChanged => 19,
+            AlertKind::PtpExcessTraffic => 20,
+            AlertKind::StepHeld => 21,
         }
     }
 
@@ -294,6 +310,8 @@ impl AlertKind {
             AlertKind::LeaderStepped => "leader_stepped",
             AlertKind::PathDelayJumped => "path_delay_jumped",
             AlertKind::ClockRoleChanged => "clock_role_changed",
+            AlertKind::PtpExcessTraffic => "ptp_excess_traffic",
+            AlertKind::StepHeld => "step_held",
         }
     }
 
@@ -303,7 +321,8 @@ impl AlertKind {
             | AlertKind::Silence
             | AlertKind::PatchUnreadable
             | AlertKind::LeaderThrashing
-            | AlertKind::MasterContested => Level::Fail,
+            | AlertKind::MasterContested
+            | AlertKind::StepHeld => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned => Level::Info,
             _ => Level::Warn,
@@ -346,6 +365,10 @@ impl AlertKind {
             AlertKind::LeaderStepped => "PTP leader's time jumped",
             AlertKind::PathDelayJumped => "PTP path delay jumped",
             AlertKind::ClockRoleChanged => "clock role set from another host",
+            AlertKind::PtpExcessTraffic => "PTP traffic beyond what the leader states",
+            AlertKind::StepHeld => {
+                "PTP step held: the leader's time moved beyond --ptp-max-step, and the old time is kept"
+            }
         }
     }
 }
@@ -480,17 +503,58 @@ impl ClockEvent {
                 AlertKind::PathDelayJumped,
                 format!(
                     "{} µs to {} µs, leader {leader}",
-                    from_ns / 1_000,
-                    to_ns / 1_000
+                    us_text(*from_ns),
+                    us_text(*to_ns)
                 ),
             ),
         }
     }
 }
 
+/// Nanoseconds as whole microseconds, rounded (half away from zero), not cut toward zero.
+fn us_text(ns: i64) -> String {
+    format!("{}", (ns as f64 / 1e3).round() as i64)
+}
+
 /// Nanoseconds as milliseconds with one decimal.
 fn ms_text(ns: i64) -> String {
     format!("{:.1}", ns as f64 / 1e6)
+}
+
+/// The path-delay changes said while the PathDelayJumped alert stands.
+#[derive(Clone, Copy, Debug)]
+struct PathChanges {
+    /// The lowest and highest delay moved to, and how many changes.
+    low_ns: i64,
+    high_ns: i64,
+    count: u32,
+    /// The delays the event log has said (from and to of each change logged).
+    logged_low_ns: i64,
+    logged_high_ns: i64,
+}
+
+/// A path-delay change while its alert stands is logged again only when it moves to a delay
+/// this far beyond every delay already logged: Anyway Stream's lock bound (1 ms), the size of
+/// change it says at all. Stream takes path delays from -1 ms to 10 ms only, so while the alert
+/// stands at most about a dozen more lines are logged, however the delay wanders within.
+pub const PATH_DELAY_LOG_STEP_NS: i64 = 1_000_000;
+
+/// The start of the PTP counts' window, and what its rate is judged against.
+#[derive(Clone, Copy, Debug)]
+struct PtpWindow {
+    from_ms: u64,
+    syncs: u64,
+    limited: u64,
+    master: Option<[u8; 8]>,
+    log: Option<i8>,
+}
+
+/// The Sync rate a master states (logMessageInterval, log2 seconds), a second: only for -7 (128
+/// a second) to 4 (one each 16 s). 127 says none is stated; any other value is out of what any
+/// profile uses, perhaps forged, and is not held against the Syncs.
+pub fn stated_rate(log: Option<i8>) -> Option<f64> {
+    log.filter(|l| (-7..=4).contains(l))
+        .map(|l| 2f64.powi(-i32::from(l)))
 }
 
 /// A condition with hysteresis.
@@ -619,6 +683,19 @@ pub struct Health {
     /// Alerts held for a time after the newest that raised them, until when (None: from the
     /// next point, which gives the time they are measured on).
     held: BTreeMap<AlertKind, (u64, Option<u64>)>,
+    /// The steps of the leader said while the LeaderStepped alert stands: the largest (by
+    /// size), the last, and how many.
+    steps: Option<(i64, String, i64, u32)>,
+    /// The path-delay changes said while the PathDelayJumped alert stands.
+    path: Option<PathChanges>,
+    /// The start of the PTP counts' window: when, the Syncs from the master and the management
+    /// messages refused for their rate by then.
+    ptp_window: Option<PtpWindow>,
+    /// The StepHeld alert of each PTP domain whose clock holds a step, by sequence number.
+    held_steps: BTreeMap<u8, u64>,
+    /// The Sync rate from the master over the last window against the stated one.
+    sync_ratio: Option<f64>,
+    excess: Hyst,
     links: BTreeMap<u32, Link>,
     alerts: Vec<Alert>,
     next_seq: u64,
@@ -665,6 +742,12 @@ impl Health {
             leader_changes: 0,
             recent_changes: std::collections::VecDeque::with_capacity(THRASHING_CHANGES + 1),
             held: BTreeMap::new(),
+            steps: None,
+            path: None,
+            ptp_window: None,
+            held_steps: BTreeMap::new(),
+            sync_ratio: None,
+            excess: Hyst::default(),
             links: BTreeMap::new(),
             alerts: Vec::new(),
             next_seq: 1,
@@ -1034,9 +1117,231 @@ impl Health {
 
     /// What the engine's PTP clock told of (Anyway Stream's events): raised, or the standing
     /// alert says the newest, held PTP_EVENT_HOLD_MS from the next point.
+    ///
+    /// A step of the leader while its alert stands is not said alone: the alert keeps the
+    /// largest step, how many there were and the last, so a large step followed by a small one
+    /// (a relock just over the slew limit) still reads as the large one.
     pub fn clock_event(&mut self, unix_ms: u64, event: &ClockEvent) -> Vec<Change> {
-        let (kind, detail) = event.alert();
+        let (kind, mut detail) = event.alert();
+        if let ClockEvent::Stepped { leader, by_ns } = event {
+            if !self.standing(kind) {
+                self.steps = None;
+            }
+            let (largest, largest_leader, _, count) =
+                self.steps
+                    .take()
+                    .unwrap_or((*by_ns, leader.clone(), *by_ns, 0));
+            let (largest, largest_leader) = if by_ns.unsigned_abs() > largest.unsigned_abs() {
+                (*by_ns, leader.clone())
+            } else {
+                (largest, largest_leader)
+            };
+            let count = count + 1;
+            if count > 1 {
+                detail = format!(
+                    "by {} ms, leader {largest_leader} (the largest of {count} steps; last {} ms, leader {leader})",
+                    ms_text(largest),
+                    ms_text(*by_ns)
+                );
+            }
+            self.steps = Some((largest, largest_leader, *by_ns, count));
+        }
+        if let ClockEvent::PathDelayChanged { from_ns, to_ns, .. } = event {
+            let news = self.is_news(event);
+            if !self.standing(kind) {
+                self.path = None;
+            }
+            let p = self.path.get_or_insert(PathChanges {
+                low_ns: *to_ns,
+                high_ns: *to_ns,
+                count: 0,
+                logged_low_ns: (*from_ns).min(*to_ns),
+                logged_high_ns: (*from_ns).max(*to_ns),
+            });
+            p.count += 1;
+            p.low_ns = p.low_ns.min(*to_ns);
+            p.high_ns = p.high_ns.max(*to_ns);
+            if news {
+                p.logged_low_ns = p.logged_low_ns.min(*from_ns).min(*to_ns);
+                p.logged_high_ns = p.logged_high_ns.max(*from_ns).max(*to_ns);
+            }
+            if p.count > 1 {
+                detail = format!(
+                    "{detail} ({} changes, between {} µs and {} µs)",
+                    p.count,
+                    us_text(p.low_ns),
+                    us_text(p.high_ns)
+                );
+            }
+        }
         self.raise_held(kind, PTP_EVENT_HOLD_MS, unix_ms, detail)
+    }
+
+    /// What the PTP clock counts now (`None` while no clock runs), read each pass (ER 1009 5.4
+    /// to 5.9, 5.12). Over windows of PTP_WINDOW_MS, the Syncs from the master followed against
+    /// the rate it states (kept as [`Health::sync_ratio`]) and the management messages refused
+    /// for their rate: Syncs beyond PTP_EXCESS_RATIO times the stated rate, or any management
+    /// message refused for its rate, raise PtpExcessTraffic at once; it clears after
+    /// PTP_EXCESS_CLEAR_MS of windows within. A step held by the step guard raises StepHeld
+    /// while it is held.
+    pub fn ptp(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        counts: Option<&crate::network::PtpCounts>,
+    ) -> Vec<Change> {
+        let mut out = Vec::new();
+        let Some(p) = counts else {
+            self.ptp_window = None;
+            self.sync_ratio = None;
+            if self.excess.reset() {
+                self.clear(AlertKind::PtpExcessTraffic, 0, &mut out);
+            }
+            return out;
+        };
+        let log = p.master_sync_log_interval;
+        if stated_rate(log).is_none() {
+            // Not following, no Sync yet, none stated (127) or a suspect interval: no rate to
+            // compare.
+            self.sync_ratio = None;
+        }
+        let now = PtpWindow {
+            from_ms: now_ms,
+            syncs: p.master_syncs,
+            limited: p.management_rate_limited,
+            master: p.master,
+            log,
+        };
+        let Some(w) = self.ptp_window else {
+            self.ptp_window = Some(now);
+            return out;
+        };
+        if p.master_syncs < w.syncs || p.management_rate_limited < w.limited {
+            // The clock started again: its counts did too.
+            self.ptp_window = Some(now);
+            self.sync_ratio = None;
+            return out;
+        }
+        if p.master != w.master || log != w.log {
+            // The Syncs counted span the masters, but the rate stated is the one now: the
+            // window starts again, with no verdict on the one it cut.
+            self.ptp_window = Some(now);
+            self.sync_ratio = None;
+            return out;
+        }
+        let span_ms = now_ms.saturating_sub(w.from_ms);
+        if span_ms < PTP_WINDOW_MS {
+            return out;
+        }
+        self.ptp_window = Some(now);
+        let seconds = span_ms as f64 / 1000.0;
+        let rate = (p.master_syncs - w.syncs) as f64 / seconds;
+        let stated = stated_rate(log);
+        self.sync_ratio = stated.map(|stated| rate / stated);
+        let refused = p.management_rate_limited - w.limited;
+        let detail = match (self.sync_ratio, stated) {
+            (Some(ratio), Some(stated)) if ratio > PTP_EXCESS_RATIO => Some(format!(
+                "Syncs from the leader at {rate:.1} a second, {stated:.1} stated"
+            )),
+            _ if refused > 0 => Some(format!(
+                "{refused} management messages refused for their rate in {seconds:.0} s"
+            )),
+            _ => None,
+        };
+        let bad = detail.is_some();
+        match self.excess.step(now_ms, Some(bad), 0, PTP_EXCESS_CLEAR_MS) {
+            Some(true) => self.raise_or_say(
+                AlertKind::PtpExcessTraffic,
+                unix_ms,
+                detail.unwrap_or_default(),
+                &mut out,
+            ),
+            Some(false) => self.clear(AlertKind::PtpExcessTraffic, 0, &mut out),
+            None => {
+                if let (true, Some(detail)) = (self.excess.raised, detail) {
+                    self.raise_or_say(AlertKind::PtpExcessTraffic, unix_ms, detail, &mut out);
+                }
+            }
+        }
+        out
+    }
+
+    /// The steps the step guard holds now, by PTP domain (every running clock's, not only the
+    /// engine's own domain's: a stream can name another): one StepHeld alert for each domain
+    /// that holds one, naming it and the size, cleared when that domain holds none.
+    pub fn steps_held(&mut self, unix_ms: u64, held: &[(u8, i64)]) -> Vec<Change> {
+        let mut out = Vec::new();
+        let gone: Vec<u8> = self
+            .held_steps
+            .keys()
+            .filter(|d| !held.iter().any(|(h, _)| h == *d))
+            .copied()
+            .collect();
+        for domain in gone {
+            if let Some(seq) = self.held_steps.remove(&domain) {
+                for a in self.take_alerts(|a| a.seq == seq) {
+                    out.push(Change::Cleared(a));
+                }
+            }
+        }
+        for &(domain, by_ns) in held {
+            let detail = format!("by {} ms, domain {domain}", ms_text(by_ns));
+            let text = format!("{}: {detail}", AlertKind::StepHeld.words());
+            match self.held_steps.get(&domain) {
+                Some(seq) => {
+                    if let Some(a) = self.alerts.iter_mut().find(|a| a.seq == *seq) {
+                        a.text = text;
+                    }
+                }
+                None => {
+                    self.raise(AlertKind::StepHeld, 0, unix_ms, detail, &mut out);
+                    self.held_steps.insert(domain, self.next_seq - 1);
+                }
+            }
+        }
+        out
+    }
+
+    /// The Sync rate from the master followed over the last window against the rate it states
+    /// (1 as stated); None while not following, or before the master states its interval.
+    pub fn sync_ratio(&self) -> Option<f64> {
+        self.sync_ratio
+    }
+
+    /// Whether an alert of `kind` about the engine stands.
+    fn standing(&self, kind: AlertKind) -> bool {
+        self.alerts
+            .iter()
+            .any(|a| a.kind == kind && a.endpoint == 0)
+    }
+
+    /// Whether the event log takes `event`: not when its standing alert already says it word
+    /// for word (a contested master said again each minute), nor a path-delay change, while its
+    /// alert stands, to a delay within PATH_DELAY_LOG_STEP_NS of those already logged (a
+    /// wandering Wi-Fi delay). The alert holds every one either way.
+    pub fn is_news(&self, event: &ClockEvent) -> bool {
+        if matches!(event, ClockEvent::Contested { .. }) && self.says_already(event) {
+            return false;
+        }
+        match (event, self.path) {
+            (ClockEvent::PathDelayChanged { to_ns, .. }, Some(p))
+                if self.standing(AlertKind::PathDelayJumped) =>
+            {
+                *to_ns < p.logged_low_ns - PATH_DELAY_LOG_STEP_NS
+                    || *to_ns > p.logged_high_ns + PATH_DELAY_LOG_STEP_NS
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether what `event` says already stands, word for word, in its alert: a repeat (a
+    /// contested master said again each minute) that the event log need not take again.
+    pub fn says_already(&self, event: &ClockEvent) -> bool {
+        let (kind, _) = event.alert();
+        let text = event.text();
+        self.alerts
+            .iter()
+            .any(|a| a.kind == kind && a.endpoint == 0 && a.text == text)
     }
 
     /// The clock role was set by a controller on another host: `detail` says to what, by whom

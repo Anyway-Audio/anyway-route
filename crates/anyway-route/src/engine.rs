@@ -293,9 +293,16 @@ pub fn clock_state(domain: u8, service: Option<&PtpService>) -> ClockState {
     state
 }
 
-/// What a PTP service received, for /metrics.
+/// What a PTP service received and counts, for /metrics and the alerts.
 pub fn ptp_counts(service: &PtpService) -> anyway_route_core::network::PtpCounts {
-    let r = service.receive_counts();
+    counts_of(service.receive_counts(), &service.status())
+}
+
+/// The counts of a clock's receive counts and status (F65, F66).
+fn counts_of(
+    r: anyway_stream::ptp_service::ReceiveCounts,
+    s: &anyway_stream::ordinary_clock::ClockStatus,
+) -> anyway_route_core::network::PtpCounts {
     anyway_route_core::network::PtpCounts {
         received: r.received,
         accepted: r.accepted,
@@ -307,6 +314,21 @@ pub fn ptp_counts(service: &PtpService) -> anyway_route_core::network::PtpCounts
         syncs: r.syncs_heard,
         follow_ups: r.follow_ups_heard,
         delay_resps: r.delay_resps_heard,
+        delay_reqs_sent: s.delay_reqs_sent,
+        delay_resps_missing: s.delay_resps_missing,
+        master_syncs: s.master_syncs,
+        master_announces: s.master_announces,
+        master_sync_log_interval: s.master_sync_log_interval,
+        master_announce_log_interval: s.master_announce_log_interval,
+        management_received: s.management.received,
+        management_answered: s.management.answered,
+        management_not_supported: s.management.not_supported,
+        management_ignored: s.management.ignored,
+        management_rate_limited: s.management.rate_limited,
+        master: (s.role == anyway_stream::ordinary_clock::Role::Follower)
+            .then_some(s.follower.master)
+            .flatten()
+            .map(|m| m.clock.0),
     }
 }
 
@@ -1211,10 +1233,13 @@ impl Pass {
             }
         };
         {
+            let now = self.now_ms();
             let mut core = lock(&self.core);
             core.set_clock(clock);
-            core.set_ptp_counts(counts);
             let unix = unix_ms();
+            core.set_ptp_counts(now, unix, counts);
+            // Every running clock's held step, not only the engine's domain's.
+            core.set_steps_held(unix, &self.runner.steps_held());
             for event in told {
                 core.clock_event(unix, event);
             }
@@ -1446,6 +1471,57 @@ mod tests {
     use std::net::IpAddr;
 
     use super::*;
+
+    // F65, F66: what /metrics and the alerts read of a running clock, from its receive counts
+    // and its status, field for field.
+    #[test]
+    fn the_ptp_counts_carry_the_clocks_status() {
+        use anyway_stream::clock::ClockModel;
+        use anyway_stream::ordinary_clock::{ClockConfig, OrdinaryClock};
+        use anyway_stream::proto::ptp::{ClockIdentity, PortIdentity};
+        let me = PortIdentity {
+            clock: ClockIdentity([0x02, 0, 0, 0xFF, 0xFE, 0, 0, 0x6E]),
+            port: 1,
+        };
+        let clock = OrdinaryClock::new(
+            ClockConfig::last_resort(110, me, false),
+            ClockModel::fixed(0, 0),
+        );
+        let mut status = clock.status();
+        status.delay_reqs_sent = 50;
+        status.delay_resps_missing = 3;
+        status.master_syncs = 320;
+        status.master_announces = 40;
+        status.master_sync_log_interval = Some(-3);
+        status.master_announce_log_interval = Some(1);
+        status.management.received = 9;
+        status.management.answered = 4;
+        status.management.not_supported = 2;
+        status.management.ignored = 1;
+        status.management.rate_limited = 2;
+        let mut r = anyway_stream::ptp_service::ReceiveCounts::default();
+        r.received = 100;
+        r.syncs_heard = 7;
+        let p = counts_of(r, &status);
+        assert_eq!((p.received, p.syncs), (100, 7));
+        assert_eq!((p.delay_reqs_sent, p.delay_resps_missing), (50, 3));
+        assert_eq!((p.master_syncs, p.master_announces), (320, 40));
+        assert_eq!(
+            (p.master_sync_log_interval, p.master_announce_log_interval),
+            (Some(-3), Some(1))
+        );
+        assert_eq!(
+            (
+                p.management_received,
+                p.management_answered,
+                p.management_not_supported,
+                p.management_ignored,
+                p.management_rate_limited
+            ),
+            (9, 4, 2, 1, 2)
+        );
+        assert_eq!(p.master, None, "not following");
+    }
 
     /// What `StreamEvent::from_ravenna` makes of a listed RAVENNA session (`RavennaSession` is
     /// `#[non_exhaustive]`, so a test cannot build one): one Found per stream, then one LeftOut

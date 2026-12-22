@@ -240,6 +240,29 @@ pub struct PtpCounts {
     pub syncs: u64,
     pub follow_ups: u64,
     pub delay_resps: u64,
+    /// Delay_Reqs this clock sent to the masters it followed, and of those the ones that got
+    /// no Delay_Resp within 1 s (ER 1009 5.6).
+    pub delay_reqs_sent: u64,
+    pub delay_resps_missing: u64,
+    /// Syncs and Announces from the port of the master followed, before any check of their
+    /// content or rate (ER 1009 5.4, 5.5).
+    pub master_syncs: u64,
+    pub master_announces: u64,
+    /// The logMessageInterval the master followed states in its Syncs and its Announces (log2
+    /// seconds); None when not following, or before the first.
+    pub master_sync_log_interval: Option<i8>,
+    pub master_announce_log_interval: Option<i8>,
+    /// PTP management messages heard (not this clock's own), and how each was taken: answered,
+    /// answered NOT_SUPPORTED, not answered as no answer is due, not answered for their rate
+    /// (ER 1009 5.8, 5.9).
+    pub management_received: u64,
+    pub management_answered: u64,
+    pub management_not_supported: u64,
+    pub management_ignored: u64,
+    pub management_rate_limited: u64,
+    /// The clock identity of the master followed; None when not following. A change starts
+    /// the Sync rate's window again.
+    pub master: Option<[u8; 8]>,
 }
 
 impl ClockState {
