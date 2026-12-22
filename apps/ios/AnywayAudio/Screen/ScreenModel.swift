@@ -32,6 +32,8 @@ final class ScreenModel {
         didSet { tree = whole.tree(treeOptions) }
     }
     private(set) var traced: TraceFrom?
+    /// The crossing whose tap opened `traced`; nil when it was opened another way.
+    private(set) var tracedCell: (row: String, col: String)?
     private(set) var callout: (row: String, col: String, crossing: Crossing)?
     var alertsShown = false
     /// The device pages on the navigation stack.
@@ -167,6 +169,7 @@ final class ScreenModel {
 
     func closeTrace() {
         traced = nil
+        tracedCell = nil
         trace = nil
     }
 
@@ -196,7 +199,7 @@ final class ScreenModel {
             case .success(let acted):
                 lastSaid = acted.said
                 lastProblem = nil
-                if let open = acted.open { show(open) }
+                if let open = acted.open { show(open, from: target) }
             case .failure(let error):
                 lastSaid = ""
                 lastProblem = switch error {
@@ -209,10 +212,11 @@ final class ScreenModel {
         }
     }
 
-    private func show(_ open: Open) {
+    private func show(_ open: Open, from target: Target) {
         switch open {
         case .trace(let from):
             traced = from
+            tracedCell = if case .cell(let row, let col) = target { (row, col) } else { nil }
         case .device(let device, _), .clock(let device), .alert(let device, _):
             openDevice(device)
         case .unknown:

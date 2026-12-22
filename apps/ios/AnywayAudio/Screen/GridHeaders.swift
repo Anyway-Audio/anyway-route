@@ -225,8 +225,8 @@ struct GridRowLabel: View {
         .lineLimit(1)
         .padding(.leading, indent)
         .padding(.trailing, Style.unit)
-        // A location's name sits low, under its rule.
-        .padding(.top, label.kind == .location ? Style.unit : 0)
+        // A location's name and a device's sit low, under their rules.
+        .padding(.top, label.kind == .location || label.kind == .device ? Style.unit : 0)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }

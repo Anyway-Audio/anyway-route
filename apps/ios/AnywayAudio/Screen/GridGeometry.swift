@@ -16,7 +16,8 @@ struct GridGeometry: Sendable {
     static let channelHeader: CGFloat = 72
     static let headerHeight = locationHeader + deviceHeader + blockHeader + channelHeader
     static let cell: CGFloat = 24
-    static let locationRow: CGFloat = 32
+    /// A location's row and a device's (page.css's 4 units); the others are a cell high.
+    static let headRow: CGFloat = 32
     /// How far from a cell's centre, each way, a finger still means it: half of 44 pt.
     static let reach: CGFloat = 22
 
@@ -33,7 +34,10 @@ struct GridGeometry: Sendable {
         tops.reserveCapacity(rows.count + 1)
         var channelRows: [Int] = []
         for (i, row) in rows.enumerated() {
-            let height = if case .location = row { Self.locationRow } else { Self.cell }
+            let height = switch row {
+            case .location, .device: Self.headRow
+            default: Self.cell
+            }
             if case .channel = row { channelRows.append(i) }
             tops.append(tops[i] + height)
         }

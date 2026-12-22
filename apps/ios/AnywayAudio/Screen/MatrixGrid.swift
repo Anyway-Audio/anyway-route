@@ -25,10 +25,9 @@ struct MatrixGrid: View {
     }
 
     /// The channel crossings among `visible` (nil: all), in reading order, in the core's words.
-    static func accessibilityCells(_ model: ScreenModel, visible: (rows: Range<Int>, cols: Range<Int>)? = nil)
-        -> [AccessibilityCell] {
-        let (rows, columns) = (model.rows, model.columns)
-        let geometry = GridGeometry(rows: rows, columns: columns)
+    static func accessibilityCells(_ model: ScreenModel, content: GridContent,
+                                   visible: (rows: Range<Int>, cols: Range<Int>)? = nil) -> [AccessibilityCell] {
+        let (rows, columns, geometry) = (content.rows, content.columns, content.geometry)
         let range = visible ?? (rows.indices, columns.indices)
         return range.rows.clamped(to: rows.indices).flatMap { r -> [AccessibilityCell] in
             guard case .channel(let row, _, _) = rows[r] else { return [] }
@@ -137,8 +136,6 @@ private struct GridScroller: View {
     /// Where the scroll last came to rest: what the accessibility tree lists.
     @State private var rested = ScrollPort()
     @State private var scrolling = false
-    /// The crossing last tapped or held, outlined while its callout or trace shows.
-    @State private var tapped: Crosspoint?
     /// The finger left the held crossing: nothing more until it lifts.
     @State private var gone = false
     @State private var calloutSize = CGSize(width: 224, height: 72)
@@ -197,8 +194,8 @@ private struct GridScroller: View {
     }
 
     private var outlined: (row: Int, col: Int)? {
-        guard let at = model.callout.map({ Crosspoint(row: $0.row, col: $0.col) })
-                ?? (model.traced == nil ? nil : tapped),
+        // The crossing held, or else the one whose tap opened the trace shown.
+        guard let at = model.callout.map({ (row: $0.row, col: $0.col) }) ?? model.tracedCell,
               let row = content.rowIndex[at.row], let col = content.colIndex[at.col] else { return nil }
         return (row, col)
     }
@@ -212,7 +209,6 @@ private struct GridScroller: View {
     }
 
     private func choose(_ row: String, _ col: String) {
-        tapped = Crosspoint(row: row, col: col)
         model.tap(row: row, col: col)
     }
 
@@ -229,7 +225,6 @@ private struct GridScroller: View {
         case .began:
             gone = false
             guard let at = crosspoint(at: start) else { return }
-            tapped = at
             model.press(row: at.row, col: at.col)
         case .changed:
             guard !gone, let held = model.callout, !inBand(now, row: held.row, col: held.col) else { return }
@@ -302,7 +297,8 @@ private struct AccessibilityCells: View {
     var body: some View {
         // One on another: in a stack that shares out the height, each would sit in its own share.
         ZStack(alignment: .topLeading) {
-            ForEach(MatrixGrid.accessibilityCells(model, visible: content.geometry.visible(port.rect))) { cell in
+            ForEach(MatrixGrid.accessibilityCells(model, content: content,
+                                                      visible: content.geometry.visible(port.rect))) { cell in
                 Rectangle()
                     .frame(width: cell.rect.width, height: cell.rect.height)
                     .accessibilityElement()

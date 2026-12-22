@@ -38,10 +38,11 @@ extension GridGeometry {
         .channel(key: "k", device: "s", group: "g"),
     ]
     let g = GridGeometry(rows: rows, columns: GridGeometry.sampleColumns(2))
-    // 144 pt of labels; headers of 24, 136, 48 and 72 pt; rows of 32, 24, 24; cells of 24.
+    // 144 pt of labels; headers of 24, 136, 48 and 72 pt; rows of 32 (a location, a device) and 24.
     #expect(g.cellRect(row: 0, col: 0) == CGRect(x: 144, y: 280, width: 24, height: 32))
-    #expect(g.cellRect(row: 3, col: 1) == CGRect(x: 168, y: 360, width: 24, height: 24))
-    #expect(g.size == CGSize(width: 192, height: 384))
+    #expect(g.cellRect(row: 1, col: 0) == CGRect(x: 144, y: 312, width: 24, height: 32))
+    #expect(g.cellRect(row: 3, col: 1) == CGRect(x: 168, y: 368, width: 24, height: 24))
+    #expect(g.size == CGSize(width: 192, height: 392))
 }
 
 @Test func onlyChannelCrossingsAreTapped() {
@@ -97,7 +98,8 @@ private func sampleModel() -> ScreenModel {
 @Test @MainActor func accessibilityCellsCarryTheCoresLabels() {
     let model = sampleModel()
     let visible = (rows: 0..<12, cols: 0..<6)
-    let cells = MatrixGrid.accessibilityCells(model, visible: visible)
+    let content = GridContent(rows: model.rows, columns: model.columns, data: model.data)
+    let cells = MatrixGrid.accessibilityCells(model, content: content, visible: visible)
     var want: [String] = []
     for r in visible.rows {
         guard case .channel(let row, _, _) = model.rows[r] else { continue }
@@ -166,7 +168,6 @@ private func sampleModel() -> ScreenModel {
         }
     }.sorted()
     let median = times[times.count / 2]
-    print("grid frame at 4096×4096: median \(median)")
     #expect(drawn >= 20)
     // Something was drawn.
     let pixels = UnsafeRawBufferPointer(start: bitmap.data, count: bitmap.bytesPerRow * bitmap.height)

@@ -234,6 +234,24 @@ struct ScreenModelTests {
         #expect(f.model.traced == nil && f.model.trace == nil)
     }
 
+    @Test func theTracedCellIsTheOneThatOpenedTheTraceShown() async {
+        let f = Fixture()
+        let (row, left) = (f.row(8), f.left)
+        f.model.tap(row: row, col: left)
+        await f.idle()
+        #expect(f.model.tracedCell?.row == row && f.model.tracedCell?.col == left)
+        // Another trace, not opened from a cell: no cell is its own.
+        f.model.open(Said(words: "", opens: .value(of: .send(name: "Stage 1-8", destination: "239.0.0.1:5004", channel: 1)),
+                          atMs: nil))
+        await f.idle()
+        #expect(f.model.traced == .send(name: "Stage 1-8", destination: "239.0.0.1:5004", channel: 1))
+        #expect(f.model.tracedCell == nil)
+        f.model.tap(row: row, col: left)
+        await f.idle()
+        f.model.closeTrace()
+        #expect(f.model.tracedCell == nil)
+    }
+
     @Test func unlockedTapTogglesListen() async {
         let f = Fixture()
         f.model.toggleLock()
