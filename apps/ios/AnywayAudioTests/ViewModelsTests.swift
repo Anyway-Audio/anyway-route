@@ -232,6 +232,13 @@ struct ViewModelsTests {
         #expect(throws: (any Error).self) { try core.setName(device: "gone", name: "n") }
     }
 
+    /// An act that ran is not undone by a retry: an answer that does not decode is an act
+    /// with nothing to say or open (and a line in the log), not a refusal.
+    @Test func anActWhoseAnswerDoesNotDecodeIsStillDone() {
+        #expect(RustCore.acted("not json") == Acted(said: "", open: nil))
+        #expect(RustCore.acted(#"{"said":"x · done","open":null}"#) == Acted(said: "x · done", open: nil))
+    }
+
     @Test func theFakeRecordsItsEdits() throws {
         let core = FakeCore()
         try core.setName(device: "amp", name: "Amp 2")

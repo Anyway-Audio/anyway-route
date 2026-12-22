@@ -21,8 +21,14 @@ final class RustCore: RouteCore, @unchecked Sendable {
     func act(_ mode: Mode, _ target: Target) throws(CoreError) -> Acted {
         var json = ""
         try mapped { json = try core.act(mode: mode.rawValue, targetJson: RustScreenData.json(target)) }
-        guard let acted: Acted = RustScreenData.decode(json) else { throw .refused("the core's answer was not read") }
-        return acted
+        return Self.acted(json)
+    }
+
+    /// The answer of an act the core carried out. One that does not decode is logged (by
+    /// `decode`) and reads as done with nothing to say or open: the act ran, so it is no
+    /// refusal, and a retry would undo it.
+    static func acted(_ json: String) -> Acted {
+        RustScreenData.decode(json) ?? Acted(said: "", open: nil)
     }
 
     func linkWord() -> String { core.linkWord() }
@@ -146,8 +152,10 @@ struct RustScreenData: ScreenData {
         do {
             return try JSONDecoder().decode(T.self, from: Data(json.utf8))
         } catch {
+            // The type's name is the app's own; the error's coding path can hold stream names and
+            // addresses, so it stays private.
             Logger(subsystem: "audio.anyway.app", category: "core")
-                .error("\(String(describing: T.self)) not read: \(String(describing: error))")
+                .error("\(String(describing: T.self), privacy: .public) not read: \(String(describing: error), privacy: .private)")
             return nil
         }
     }
