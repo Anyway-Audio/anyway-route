@@ -13,7 +13,8 @@ or build dependencies, and not proc-macro crates or their dependencies,
 which run in the compiler and are not linked), and for each crate from a
 registry writes its name, version, licence expression and repository, then
 the text of every licence file in its package (LICENSE*, LICENCE*, COPYING*,
-NOTICE*, COPYRIGHT*, UNLICENSE*, and the manifest's `license-file`).
+NOTICE*, COPYRIGHT*, UNLICENSE*, and the manifest's `license-file`), and of
+each folder under its `schemas/` (another project's files built into it).
 Identical texts are written once, with every crate that carries them.
 A crate whose published package has no licence file takes its text from
 LICENCE_OVERRIDES below (keyed by crate name and version), copied from the
@@ -121,6 +122,18 @@ def licence_texts(pkg):
                 names.add(name)
     except OSError:
         pass
+    # Another project's files that a crate builds in, each folder with its own licence
+    # (AMWA's NMOS descriptors in anyway-control-nmos: schemas/<set>/LICENSE and NOTICE).
+    schemas = os.path.join(folder, "schemas")
+    if os.path.isdir(schemas):
+        for sub in os.listdir(schemas):
+            path = os.path.join(schemas, sub)
+            if os.path.isdir(path):
+                names.update(
+                    os.path.join("schemas", sub, name)
+                    for name in os.listdir(path)
+                    if LICENCE_FILE.match(name)
+                )
     if pkg.get("license_file"):
         names.add(os.path.normpath(pkg["license_file"]))
     texts = []
