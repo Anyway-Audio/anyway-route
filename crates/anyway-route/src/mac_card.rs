@@ -94,6 +94,8 @@ pub const FEWEST: usize = 2;
 const MOST_CHANNELS: usize = 256;
 /// Room in the channels between the threads.
 const CHANNEL_ROOM: usize = 64;
+/// A sink or source not opened because the card's thread left its commands unread.
+const BUSY: &str = "the Anyway Card's thread is not taking commands (its channel stayed full); the engine opens it again on its next check";
 /// While another user is at the Mac's screen: the first wait before the card is asked for
 /// again.
 pub const AWAY_FIRST: Duration = Duration::from_secs(1);
@@ -304,15 +306,45 @@ struct Shared {
     stopped: Mutex<Option<String>>,
     stop: AtomicBool,
     next_id: AtomicU64,
+    /// Commands dropped because the card's thread left its channel full (said once).
+    dropped: AtomicU64,
 }
 
+/// How many times a command is offered to a full channel, and the pause between: the card's
+/// thread drains it every period, so a full channel for this long is a card thread that is not
+/// running, and the caller (the engine's pass, a sink's drop) is not held longer.
+const SEND_TRIES: u32 = 20;
+const SEND_PAUSE: Duration = Duration::from_millis(1);
+
 impl Shared {
-    /// Sends to the card's thread, waiting (not holding the lock) when its channel is full.
-    fn send(&self, command: Command) {
-        let tx = lock(&self.commands).clone();
-        if let Some(tx) = tx {
-            let _ = tx.send(command);
+    /// Offers a command to the card's thread, never blocking: a full channel is tried again
+    /// [`SEND_TRIES`] times, [`SEND_PAUSE`] apart (not holding the lock), and then the command
+    /// is dropped here (off the card's thread), counted, and said once. False only when it was
+    /// dropped so; with no card thread running it is true (nothing to send to: the sink's or
+    /// source's `failed` says why the card stopped).
+    fn send(&self, command: Command) -> bool {
+        let Some(tx) = lock(&self.commands).clone() else {
+            return true;
+        };
+        let mut command = command;
+        for _ in 0..SEND_TRIES {
+            match tx.try_send(command) {
+                Ok(()) => return true,
+                Err(TrySendError::Disconnected(_)) => return true,
+                Err(TrySendError::Full(c)) => {
+                    command = c;
+                    std::thread::sleep(SEND_PAUSE);
+                }
+            }
         }
+        drop(command);
+        if self.dropped.fetch_add(1, Ordering::Relaxed) == 0 {
+            eprintln!(
+                "the Anyway Card: its thread left {CHANNEL_ROOM} commands unread for {} ms; one was dropped (later ones are counted, not said)",
+                SEND_TRIES as u128 * SEND_PAUSE.as_millis()
+            );
+        }
+        false
     }
 
     fn say(&self, trouble: Option<String>) {
@@ -510,12 +542,14 @@ impl Card {
         let generation = self.generation();
         let (front, mixer, guard) = MixerFront::new(channels, RATE, MOST_FRAMES);
         let id = self.id();
-        self.shared.send(Command::Render(Box::new(Render {
+        if !self.shared.send(Command::Render(Box::new(Render {
             mixer,
             guard,
             channels,
             id,
-        })));
+        }))) {
+            return Err(BUSY.to_string());
+        }
         Ok(MacSink {
             front,
             card: self.clone(),
@@ -530,15 +564,19 @@ impl Card {
         self.ensure()?;
         let generation = self.generation();
         let id = self.id();
-        let reader = (channels > 0).then(|| {
+        let reader = if channels > 0 {
             let (writer, reader) = capture::buffer(channels, RATE, CAPTURE_FRAMES);
-            self.shared.send(Command::Capture(Box::new(Capture {
+            if !self.shared.send(Command::Capture(Box::new(Capture {
                 writer,
                 channels,
                 id,
-            })));
-            reader
-        });
+            }))) {
+                return Err(BUSY.to_string());
+            }
+            Some(reader)
+        } else {
+            None
+        };
         Ok(MacSource {
             reader,
             channels,
@@ -1065,7 +1103,9 @@ impl Sink for MacSink {
 
 impl Drop for MacSink {
     fn drop(&mut self) {
-        self.card.shared.send(Command::LetGoRender(self.id));
+        // Not sent (a card thread that is not draining): the render stays in place, playing
+        // the silence of a mixer nobody feeds, until the next sink takes its place.
+        let _ = self.card.shared.send(Command::LetGoRender(self.id));
     }
 }
 
@@ -1095,7 +1135,7 @@ impl SoundSource for MacSource {
 
 impl Drop for MacSource {
     fn drop(&mut self) {
-        self.card.shared.send(Command::LetGoCapture(self.id));
+        let _ = self.card.shared.send(Command::LetGoCapture(self.id));
     }
 }
 
@@ -1200,6 +1240,58 @@ mod tests {
         std::thread::sleep(Duration::from_secs(1));
         assert_eq!(sink.failed(), None, "the card's thread");
         assert_eq!(source.failed(), None);
+    }
+
+    /// A channel the card's thread does not drain: the command is offered a bounded number of
+    /// times and dropped, the caller is not held, and the drop is counted.
+    #[test]
+    fn a_full_channel_drops_the_command_after_a_bounded_wait_and_counts_it() {
+        let shared = Shared::default();
+        let (tx, rx) = sync_channel(1);
+        *lock(&shared.commands) = Some(tx);
+        assert!(shared.send(Command::LetGoRender(1)), "room for one");
+        let started = Instant::now();
+        assert!(!shared.send(Command::LetGoRender(2)), "full: dropped");
+        assert!(
+            !shared.send(Command::LetGoCapture(3)),
+            "still full: dropped"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(shared.dropped.load(Ordering::Relaxed), 2);
+        // The one sent is the one there; once drained, a send goes through again.
+        assert!(matches!(rx.try_recv(), Ok(Command::LetGoRender(1))));
+        assert!(shared.send(Command::LetGoRender(4)));
+        assert!(matches!(rx.try_recv(), Ok(Command::LetGoRender(4))));
+        // No card thread (none yet, or it ended): nothing to send to, and nothing dropped.
+        drop(rx);
+        assert!(shared.send(Command::LetGoRender(5)));
+        *lock(&shared.commands) = None;
+        assert!(shared.send(Command::LetGoRender(6)));
+        assert_eq!(shared.dropped.load(Ordering::Relaxed), 2);
+    }
+
+    /// A drain that catches up within the retries: the command goes through, nothing dropped.
+    #[test]
+    fn a_channel_drained_within_the_retries_takes_the_command() {
+        let shared = Shared::default();
+        let (tx, rx) = sync_channel(1);
+        *lock(&shared.commands) = Some(tx);
+        assert!(shared.send(Command::LetGoRender(1)));
+        let drain = std::thread::spawn(move || {
+            std::thread::sleep(SEND_PAUSE * 3);
+            let first = rx.recv().ok();
+            let second = rx.recv_timeout(Duration::from_secs(2)).ok();
+            (first, second)
+        });
+        assert!(shared.send(Command::LetGoRender(2)));
+        let (first, second) = drain.join().unwrap();
+        assert!(matches!(first, Some(Command::LetGoRender(1))));
+        assert!(matches!(second, Some(Command::LetGoRender(2))));
+        assert_eq!(shared.dropped.load(Ordering::Relaxed), 0);
     }
 
     #[test]
