@@ -206,7 +206,7 @@ built 8f7b32c4fdf261da favicon.svg
 built ec0902f9f8614c36 favicon.svg.gz
 built 0321c63ef14c6c0c index.html
 built a286c3b856239139 index.html.gz
-built 3a3d1077353c4761 page.css
-built 9a277e92d1b87801 page.css.gz
-built 759e0d116565c490 page.mjs
-built fe48585e4f71f663 page.mjs.gz
+built 112f6515b82cebc5 page.css
+built 336ebf267a15b119 page.css.gz
+built 71635587dc09c4b7 page.mjs
+built 7a5c7e3989b09276 page.mjs.gz

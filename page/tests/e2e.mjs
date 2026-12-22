@@ -850,8 +850,24 @@ async function main() {
   await browser.evaluate(`document.getElementById('lock').click()`);
   await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
 
-  // 7f. A long location is cut, whole in its title: needs SetDeviceRole from the test's controller.
-  console.log("skip a long location is cut, whole in its title: parked until Route serves SetDeviceRole (#119)");
+  // 7f. A long location is cut, whole in its title: B's, set by another controller (SetDeviceRole).
+  const LONG = "Upstage left wing behind the second fly rail";
+  await cb.setRole(LONG);
+  const longLoc = await until("B's long location in the matrix", () =>
+    browser.evaluate(`(() => {
+      const th = [...document.querySelectorAll('#matrix tr.h-loc th')].find((x) => x.title === ${JSON.stringify(LONG)});
+      const n = th && th.querySelector('.fold-name');
+      return n ? { cut: n.scrollWidth > n.clientWidth, ellipsis: getComputedStyle(n).textOverflow, text: n.textContent } : null;
+    })()`),
+  );
+  ok(
+    longLoc && longLoc.cut && longLoc.ellipsis === "ellipsis" && longLoc.text === LONG,
+    `a long location is cut with an ellipsis, whole in its title (${JSON.stringify(longLoc)})`,
+  );
+  await cb.setRole("");
+  await until("B's location cleared", () =>
+    browser.evaluate(`![...document.querySelectorAll('#matrix tr.h-loc th')].some((x) => x.title === ${JSON.stringify(LONG)})`),
+  );
 
   // 8. Clocks: one row each.
   const clocks = await browser.evaluate(`document.querySelectorAll('#clocks tbody tr.clock').length`);
@@ -916,6 +932,9 @@ async function main() {
   ok(true, "clicking an engine's name opens its device view");
   const facts = await browser.evaluate(`[...document.querySelectorAll('#device dl.facts dt')].map((x) => x.textContent)`);
   ok(["Version", "Address", "Uptime", "Access"].every((f) => facts.includes(f)), `the device view says its facts (${facts.join(", ")})`);
+  ok(facts[0] === "Name" && facts[1] === "Location", `Location is the fact after Name (${facts.slice(0, 2).join(", ")})`);
+  const splits = await browser.evaluate(`[...document.querySelectorAll('#device section.block')].filter((b) => ['Inputs', 'Outputs'].includes(b.querySelector('h2').textContent)).map((b) => [b.querySelector('h2').textContent, [...b.querySelectorAll('.split > div > h3')].map((h) => h.textContent)])`);
+  ok(same(splits, [["Inputs", ["Jack"]], ["Outputs", ["Jack"]]]), `Inputs and Outputs are drawn by kind, one column for a device of one kind (${JSON.stringify(splits)})`);
   const setField = (sel, value) =>
     browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(sel)}); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
   const confirmYes = () =>
@@ -924,6 +943,53 @@ async function main() {
   // The engine's name.
   await setField('#device input[data-edit="name"]', "Engine A1");
   ok(await until("A renamed", () => ca.snapshot().identity.name === "Engine A1"), "the engine's name is set (SetDeviceName), and another controller is told");
+
+  // The Location: what is in use is suggested while typing; a near duplicate is asked about
+  // before anything is written; locking drops an edit under way. B is at FOH Booth.
+  await cb.setRole("FOH Booth");
+  const LOC = '#device input[data-edit="location"]';
+  const typeLoc = (value) =>
+    browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(LOC)}); i.focus(); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  const enterLoc = () =>
+    browser.evaluate(`(() => { document.querySelector(${JSON.stringify(LOC)}).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+  await until("the Location field", () => browser.evaluate(`Boolean(document.querySelector(${JSON.stringify(LOC)}))`));
+  const offered = await until("B's location suggested", async () => {
+    await typeLoc("FO");
+    const li = await browser.evaluate(`[...document.querySelectorAll('#device ul.suggest li')].map((li) => [li.querySelector('button').firstChild.textContent, li.querySelector('.in-use').textContent])`);
+    return li.length ? li : null;
+  });
+  ok(same(offered, [["FOH Booth", "1 device"]]), `the Location field suggests what is in use (${JSON.stringify(offered)})`);
+  await typeLoc("fohbooth");
+  await enterLoc();
+  const asked = await until("the near-duplicate question", () =>
+    browser.evaluate(`(() => { const p = document.querySelector('#device .dup p'); return p ? p.textContent : null; })()`),
+  );
+  await sleep(500);
+  ok(asked === "Use FOH Booth?" && !ca.role, `a near duplicate is asked about before saving (${asked}; A's DeviceRole ${JSON.stringify(ca.role)})`);
+  await browser.evaluate(`document.querySelector('#device button[data-edit="loc-take"]').click()`);
+  ok(await until("A at FOH Booth", () => ca.role === "FOH Booth"), "taking the location in use writes it (SetDeviceRole)");
+  // Locked while it is typed: the engine's value is back, and nothing is written.
+  await until("the field drawn anew", () => browser.evaluate(`document.querySelector(${JSON.stringify(LOC)})?.value === 'FOH Booth'`));
+  await typeLoc("Stage");
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("Locked", () => browser.evaluate(`document.body.classList.contains('locked')`));
+  await sleep(500);
+  const lockedField = await browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(LOC)}); return { value: i.value, disabled: i.disabled, title: i.title }; })()`);
+  ok(
+    lockedField.value === "FOH Booth" && ca.role === "FOH Booth",
+    `locking drops an edit under way (${JSON.stringify(lockedField)}; A's DeviceRole ${JSON.stringify(ca.role)})`,
+  );
+  const held = await browser.evaluate(`[...document.querySelectorAll('#device input, #device select, #device button[data-edit]')].filter((c) => !c.disabled || c.title !== 'Locked: unlock to edit').map((c) => c.dataset.edit || c.tagName)`);
+  ok(held.length === 0, `Locked: every control that writes is disabled, titled "Locked: unlock to edit" (${JSON.stringify(held)})`);
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+  // A blank text clears it: A is under No location again.
+  await until("the field enabled", () => browser.evaluate(`document.querySelector(${JSON.stringify(LOC)})?.disabled === false`));
+  await typeLoc("  ");
+  await enterLoc();
+  ok(await until("A's location cleared", () => ca.role === ""), "a blank Location clears it (SetDeviceRole \"\")");
+  await cb.setRole("");
+  await until("B's location cleared", () => cb.role === "");
   // A send's name.
   await setField('#device input[data-edit="send-name"][data-id="1"]', "Studio mics");
   await confirmYes();

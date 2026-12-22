@@ -1752,27 +1752,6 @@ export function planShown(endpoints, ops, before) {
 // ---------------------------------------------------------------------
 // A device, opened: what it is, and what of it the engine lets a person change.
 
-/** Seconds as the two largest units ("1 d 2 h", "4 min 10 s"); a dash when not known. */
-export function formatUptime(seconds) {
-  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) return NONE;
-  const units = [
-    [86400, "d"],
-    [3600, "h"],
-    [60, "min"],
-    [1, "s"],
-  ];
-  let s = Math.floor(seconds);
-  const parts = [];
-  for (const [n, word] of units) {
-    if (parts.length === 0 && s < n && n > 1) continue;
-    const q = Math.floor(s / n);
-    s -= q * n;
-    parts.push(`${q} ${word}`);
-    if (parts.length === 2) break;
-  }
-  return parts.join(" ");
-}
-
 /**
  * Why `text` cannot be a name, or "": empty (only spaces), a control character, or longer than
  * 255 characters (`bytes`: 255 bytes of UTF-8, the device name's limit, SetDeviceName).
@@ -1852,192 +1831,6 @@ const LOCK_TITLES = Object.freeze({
   unlocked: "Unlocked: a click patches; lock to look",
 });
 
-/** The state bit "locked" of GetDeviceInfo (bit 1): the engine is pinned. */
-const STATE_LOCKED = 1 << 1;
-
-/** GetMyAccess's role, in one word. */
-const ACCESS_WORDS = Object.freeze({ 1: "Viewer", 2: "Operator", 3: "Admin" });
-
-/** OcaDeviceGenericState (GetOperationalState), by number or name. */
-const OPERATIONAL = Object.freeze({ 0: "Normal", 1: "Initializing", 2: "Updating", 3: "Fault", 4: "Shutdown" });
-function operationalWord(v) {
-  if (v === null || v === undefined) return "";
-  if (typeof v === "number") return OPERATIONAL[v] ?? `state ${v}`;
-  const s = String(v);
-  return s === "NormalOperation" ? "Normal" : s;
-}
-
-/** A page's address as a link only when it is http: or https: (an engine says it; never script). */
-export function webHref(url) {
-  try {
-    const u = new URL(url);
-    return u.protocol === "http:" || u.protocol === "https:" ? u.href : "";
-  } catch {
-    return "";
-  }
-}
-
-const capital = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
-
-/** The host and port of a URL, or the URL. */
-function hostOf(url) {
-  try {
-    return new URL(url).host;
-  } catch {
-    return String(url ?? "");
-  }
-}
-
-/**
- * An engine opened (`key`, one of `peers`), or null: `{kind: "engine", key, name, reachable,
- * ready, locked, canOperate, canAdminister, editable, why, adminWhy, fault, facts: [{label,
- * value, href?}], inputs, outputs, sends, receives, history, clock}`. What it can be asked to
- * change follows its access (GetMyAccess: a viewer changes nothing, an operator routes, an
- * admin also renames and sets the clock) and its patch (pinned: nothing); `why` and
- * `adminWhy` say what holds a control back.
- */
-export function engineDetail(peers, key, ranking = null) {
-  const list = Array.isArray(peers) ? peers : [];
-  const p = list.find((x) => x.key === key && x.isAnyway === true);
-  if (!p) return null;
-  const info = p.deviceInfo ?? null;
-  const access = p.access ?? null;
-  // Pinned (`--pinned`): the patch file decides. The device lock (GetMyAccess's Locked) is apart.
-  const locked = Boolean(info && info.state & STATE_LOCKED);
-  const ready = Boolean(p.reachable && Array.isArray(p.endpoints) && !p.endpointsStale);
-  const role = access ? access.role : 3;
-  let why = "";
-  if (!p.reachable) why = "not reachable";
-  else if (!ready) why = "being read";
-  else if (locked) why = "pinned";
-  else if (access && access.locked) why = "locked";
-  else if (role < 2) why = "viewer";
-  const canOperate = why === "";
-  const canAdminister = canOperate && role >= 3;
-  const adminWhy = why || (role < 3 ? "needs admin" : "");
-  const id = p.identity ?? {};
-  const states = Array.isArray(p.deviceStates) ? p.deviceStates : null;
-  const op = operationalWord(p.operational);
-  let state = NONE;
-  if (states && states.length) state = `Fault: ${states.map((s) => s.text || `state ${s.code}`).join(", ")}`;
-  else if (op && op !== "Normal") state = op;
-  else if (states || op) state = "Normal";
-  const facts = [
-    { label: "Model", value: id.model || NONE },
-    { label: "Version", value: id.version || NONE },
-    { label: "Device ID", value: info && info.aid && info.aid !== NO_AID ? info.aid : NONE },
-    { label: "Address", value: hostOf(p.url) || NONE },
-    p.webUrl ? { label: "Page", value: p.webUrl, href: webHref(p.webUrl) } : { label: "Page", value: NONE },
-    // AnywayEngine's MetricsURL (class version 2): the engine's --metrics, Prometheus text.
-    p.metricsUrl && webHref(p.metricsUrl)
-      ? { label: "Metrics", value: p.metricsUrl, href: webHref(p.metricsUrl) }
-      : { label: "Metrics", value: NONE },
-    { label: "Uptime", value: info ? formatUptime(info.uptime) : NONE },
-    { label: "State", value: p.reachable ? state : NONE },
-    { label: "Access", value: access ? (ACCESS_WORDS[access.role] ?? `role ${access.role}`) : NONE },
-  ];
-  if (locked) facts.push({ label: "Patch", value: "Pinned" });
-  const { inputs, outputs } = portsOf(p);
-  const outName = new Map(outputs.map((o) => [o.index, o.name]));
-  const inName = new Map(inputs.map((x) => [x.index, x.name]));
-  const sends = sendsOf(p).map((s) => ({
-    id: s.id,
-    name: s.name,
-    channels: s.inputs.length,
-    // Its pick: the input each channel carries, by index (one taken away: missing, kept).
-    inputs: s.inputs.map((index) => ({ index, missing: !inName.has(index) })),
-    destination: s.destination || NONE,
-    on: s.fine === null ? true : s.fine !== 0,
-    words: s.fine === null ? NONE : capital(core.sendText(s.fine)),
-    problem: s.fine !== null && s.fine !== 0 && s.fine !== 1 && s.fine !== 2,
-  }));
-  const labels = new Map((Array.isArray(p.endpoints) ? p.endpoints : []).map((e) => [e.IDInternal, e.UserLabel ?? ""]));
-  const receives = subscriptionsOf(p).map((s) => {
-    const status = s.on ? playerStatus(s, p.reachable) : { kind: "off", words: "Off", reason: "turned off" };
-    const map = s.map
-      .filter(([, port]) => isOutput(port))
-      .sort((a, b) => a[1].Index - b[1].Index || a[0] - b[0])
-      // A route on an output a virtual card no longer has: kept in the patch, missing.
-      .map(([ch, port]) => (outName.has(port.Index) ? `${ch} → ${outName.get(port.Index)}` : `${ch} → Out ${port.Index} (missing)`));
-    const delay = s.state && s.state.delay > 0 ? `${s.state.delay.toFixed(1)} ms` : NONE;
-    // The second path (ST 2022-7): its address, and what the state's flags say of the two.
-    const flags = s.state ? s.state.flags : 0;
-    const pathWords = [];
-    if (s.second) {
-      if (flags & PATH_FLAGS.notPlayed) pathWords.push("not played");
-      if (flags & PATH_FLAGS.firstDown) pathWords.push("path 1 down");
-      if (flags & PATH_FLAGS.secondDown) pathWords.push("path 2 down");
-    }
-    return {
-      id: s.id,
-      name: displayName(s.name),
-      label: labels.get(s.id) ?? "",
-      outputs: map.join(", ") || NONE,
-      path2: s.second ? { id: s.second.id, destination: s.second.destination || NONE, words: pathWords.join(", "), problem: pathWords.length > 0 } : null,
-      inSet: s.setId !== 0,
-      delay,
-      on: s.on,
-      words: status.words,
-      problem: status.kind === "nosound" || status.kind === "dropouts",
-    };
-  });
-  const about = new Map([...sends.map((s) => [s.id, s.name]), ...receives.map((r) => [r.id, r.name])]);
-  const history = (Array.isArray(p.history) ? p.history : []).map((h) => ({
-    seq: h.seq,
-    time: Number(h.time) || 0,
-    about: h.id ? (about.get(h.id) ?? `endpoint ${h.id}`) : "engine",
-    text: h.line,
-    who: sourceText(h.source),
-  }));
-  const rank = ranking ?? clockRanking(list.filter((x) => x.isAnyway === true));
-  const reported = (k) => !(p.unsupported ?? []).includes(k);
-  const clock = {
-    settable: canAdminister && Boolean(p.clock) && p.hasEngine !== false,
-    role: p.clock ? clockRole(p.clock) : "auto",
-    rows: [
-      ...clockRows(p.clock, p.reachable, reported("clock")),
-      // The role is the select above the rows: its row only when it says more (not taken yet).
-      ...clockRankRows(p, rank).filter((r) => r.label !== "Role" || r.value.includes(";")),
-      ...(p.clock && p.reachable
-        ? [
-            { label: "Domain", value: String(p.clock.domain) },
-            { label: "Priority2", value: String(p.clock.settings.priority2) },
-            { label: "Never lead", value: p.clock.settings.neverLead ? "yes" : "no" },
-          ]
-        : []),
-      ...(p.hasEngine === false ? [] : clockHealthRows(p.health, p.reachable, reported("health"))),
-      ...clockHistoryRows(p.clockHistory),
-    ],
-  };
-  return {
-    kind: "engine",
-    key: p.key,
-    name: engineName(p),
-    reachable: Boolean(p.reachable),
-    ready,
-    locked,
-    canOperate,
-    canAdminister,
-    editable: canOperate,
-    why,
-    adminWhy,
-    fault: Boolean(states && states.length),
-    facts,
-    inputs,
-    outputs,
-    // A virtual sound card's counts are set (AddPort, DeletePort; an admin's); a hardware
-    // device's are what it has.
-    portsSettable: portsSettable(p),
-    sends,
-    receives,
-    history,
-    clock,
-  };
-}
-
-/** A subscription's flags about its two paths (AnywayDevice GetStates; docs/aes70.md). */
-export const PATH_FLAGS = Object.freeze({ notPlayed: 32, firstDown: 128, secondDown: 256 });
-
 /**
  * A device that is not an engine, by the address its streams are announced from: what the
  * engines know of it, read-only (`{kind: "host", key, name, editable: false, facts, streams}`):
@@ -2101,24 +1894,6 @@ export function hostDetail(peers, host) {
     facts,
     streams: out,
   };
-}
-
-/** The clock's last points (GetClockHistory), summed up as rows; none when there are none. */
-export function clockHistoryRows(points) {
-  // None, or no clock ran in them: nothing to sum up.
-  if (!Array.isArray(points) || !points.some((x) => x.role !== 0)) return [];
-  const n = points.length;
-  const span = `last ${n} s`;
-  const range = (bit, field, fmt) => {
-    const vs = points.filter((x) => (x.known & bit) !== 0).map((x) => x[field]);
-    if (!vs.length) return NONE;
-    return `${fmt(Math.min(...vs))} to ${fmt(Math.max(...vs))}`;
-  };
-  return [
-    { label: capital(span), value: `locked ${points.filter((x) => x.locked).length} s of ${n}` },
-    { label: `Path delay, ${span}`, value: range(2, "pathDelayNs", (v) => formatNs(v)) },
-    { label: `Jitter, ${span}`, value: range(4, "jitterNs", (v) => formatNs(v)) },
-  ];
 }
 
 /** The endpoint `id` of direction `dir` (1 a subscription, 2 a send), or a refusal. */
@@ -3302,6 +3077,15 @@ export class Peer {
     });
   }
 
+  /** The device's location (the device manager's SetDeviceRole): "" for none, kept by the device. */
+  setRole(text) {
+    return this.callOn(DEVICE_MANAGER, "SetDeviceRole", [text]).then((c) => {
+      this.role = text;
+      this.onChange(this);
+      return c;
+    });
+  }
+
   /** After a hidden tab is shown again: what is due, and a retry at once if waiting. */
   wake() {
     if (this.closedForGood) return;
@@ -3617,6 +3401,18 @@ export class Network {
     }
   }
 
+  /** Sets the location of device `key` (SetDeviceRole); "" clears it. At most 255 bytes, as a name. */
+  async setLocation(key, text) {
+    const problem = labelProblem(text, { bytes: true, empty: true });
+    if (problem) throw new Error(problem);
+    const peer = this.reach(key);
+    try {
+      await peer.setRole(text);
+    } finally {
+      this.onChange();
+    }
+  }
+
   /** Names output (`output` true) or input `index` of engine `key` (SetPortName, kept in its patch). */
   async renamePort(key, output, index, name) {
     const problem = labelProblem(name);
@@ -3827,6 +3623,8 @@ function start() {
   // Locked: a tap looks. Unlocked: a click patches. Kept per screen kind, by the word.
   // Null until the core is loaded (its default is the core's): nothing is kept while null.
   let mode = null;
+  /** The Location being typed for an engine, kept across draws: `{key, typed, question}` (the core's Question, or null). */
+  let locEdit = null;
   const applyScreen = () => document.body.classList.toggle("phone", screen === "phone");
   applyScreen();
   function applyMode() {
@@ -3841,11 +3639,19 @@ function start() {
   function setMode(m) {
     if (mode === null) return;
     mode = m;
+    // Locked while a field is being edited: the engine's value back, any question closed unanswered.
+    if (mode === "locked") {
+      locEdit = null;
+      for (const i of ui.device.querySelectorAll("input.edit")) if (i.value !== i.dataset.was) i.value = i.dataset.was;
+      if (ui.device.contains(document.activeElement)) document.activeElement.blur();
+    }
     keep(lockKey(screen), mode);
     applyMode();
     queueDraw();
   }
   $("trace-close").addEventListener("click", () => closeTrace());
+  // The lock is pressed without leaving a field first (leaving it would write what was typed).
+  ui.lock.addEventListener("mousedown", (ev) => ev.preventDefault());
   ui.lock.addEventListener("click", () => setMode(mode === "locked" ? "unlocked" : "locked"));
   const screenChanged = () => {
     const to = screenNow();
@@ -5130,22 +4936,100 @@ function start() {
     return c;
   }
 
-  const WHY = {
-    "not reachable": "the page cannot reach this engine now",
-    "being read": "this engine is being read",
-    pinned: "pinned: its patch file decides, and changes are refused",
-    locked: "locked by another controller",
-    viewer: "your access is viewer: changes need an operator",
-    "needs admin": "your access is operator: this needs an admin",
-  };
+  /** Locked: every control that writes is held back, and says so. */
+  const LOCKED_WHY = "Locked: unlock to edit";
+
+  /** Every device known, as the core reads them (for the location's suggestions and question). */
+  const peersJson = () => JSON.stringify(network.snapshots().map(peerSnapshot));
+
+  /**
+   * The Location field: the engine's location, or what is being typed; under it the locations
+   * in use while it is typed (the core's locationSuggest), and the core's question when what was
+   * typed is very nearly one of them.
+   */
+  function locationField(d, why) {
+    const wrap = el("div", "loc-field");
+    const editing = locEdit && locEdit.key === d.id ? locEdit : null;
+    const i = field(editing ? editing.typed : d.location, "Location", "location", {}, why);
+    i.dataset.was = d.location;
+    i.setAttribute("aria-autocomplete", "list");
+    i.setAttribute("aria-controls", "loc-suggest");
+    const list = el("ul", "suggest");
+    list.id = "loc-suggest";
+    list.setAttribute("aria-label", "Locations in use");
+    list.hidden = true;
+    wrap.append(i, list);
+    if (editing && editing.question) {
+      const q = editing.question;
+      const dup = el("div", "dup");
+      dup.id = "loc-dup";
+      i.setAttribute("aria-describedby", "loc-dup");
+      const tools = el("p", "tools");
+      for (const [word, edit] of [[q.take, "loc-take"], [q.keep, "loc-keep"]]) {
+        const b = el("button", edit === "loc-take" ? "text take" : "text", word);
+        b.type = "button";
+        b.dataset.edit = edit;
+        tools.append(b);
+      }
+      dup.append(el("p", "", q.ask), el("p", "why", q.why), tools);
+      wrap.append(dup);
+    }
+    return wrap;
+  }
+
+  /** The locations in use for what is typed in the Location field `t`; none drawn when none. */
+  function suggestLocations(t) {
+    const list = t.parentElement.querySelector("ul.suggest");
+    const all = JSON.parse(core.locationSuggest(peersJson(), openEngine(), t.value));
+    const items = (Array.isArray(all) ? all : []).map((x, n) => {
+      const li = el("li");
+      li.id = `loc-s${n}`;
+      const b = el("button", "");
+      b.type = "button";
+      b.tabIndex = -1;
+      b.dataset.text = x.text;
+      const name = el("span", "");
+      name.append(el("span", "lvl", x.parent), document.createTextNode(x.last));
+      b.append(name, el("span", "in-use", x.inUse));
+      li.append(b);
+      return li;
+    });
+    list.replaceChildren(...items);
+    list.hidden = items.length === 0;
+    t.removeAttribute("aria-activedescendant");
+  }
+
+  function closeSuggest(t) {
+    const list = t.parentElement && t.parentElement.querySelector("ul.suggest");
+    if (list) {
+      list.hidden = true;
+      list.replaceChildren();
+    }
+    t.removeAttribute("aria-activedescendant");
+  }
+
+  /** Up or Down (`by`) through the suggestions: the one at is marked, and Enter takes it. */
+  function moveSuggest(t, by) {
+    const list = t.parentElement.querySelector("ul.suggest");
+    const items = [...list.children];
+    if (list.hidden || !items.length) return false;
+    const at = items.findIndex((li) => li.getAttribute("aria-current") === "true");
+    const next = at < 0 ? (by > 0 ? 0 : items.length - 1) : (at + by + items.length) % items.length;
+    items.forEach((li, n) => (n === next ? li.setAttribute("aria-current", "true") : li.removeAttribute("aria-current")));
+    t.setAttribute("aria-activedescendant", items[next].id);
+    return true;
+  }
 
   function engineView(d) {
-    const op = d.canOperate ? "" : WHY[d.why] ?? d.why;
-    const admin = d.canAdminister ? "" : WHY[d.adminWhy] ?? d.adminWhy;
+    const held = mode === "locked" ? LOCKED_WHY : "";
+    const op = held || d.whyReason;
+    const admin = held || d.adminWhyReason;
     const parts = [];
-    const head = [{ label: "Name", node: field(d.name, "Engine name", "name", {}, admin) }, ...d.facts];
-    const state = head.find((f) => f.label === "State");
-    if (state && d.fault) state.problem = true;
+    const head = [
+      { label: "Name", node: field(d.name, "Engine name", "name", {}, admin) },
+      { label: "Location", node: locationField(d, admin) },
+      ...d.facts,
+    ];
     const intro = [facts(head)];
     if (d.why) intro.unshift(el("p", "quiet", `Read only · ${d.why}`));
     parts.push(block("Device", ...intro));
@@ -5281,7 +5165,7 @@ function start() {
     const ports = (list, dir) => {
       const what = dir === "out" ? "outputs" : "inputs";
       let count;
-      if (d.portsSettable) {
+      if (d.settable) {
         const sel = el("select");
         sel.dataset.edit = "port-count";
         sel.dataset.dir = dir;
@@ -5295,23 +5179,31 @@ function start() {
         }
         count = { label: "Count", node: sel };
       } else count = { label: "Count", value: d.ready ? `${list.length} (hardware)` : NONE };
-      return facts([
-        count,
-        ...list.map((x) => ({
-          label: String(x.index),
-          node: field(x.name, `${dir === "out" ? "Output" : "Input"} ${x.index} name`, "port-name", { id: String(x.index), dir }, admin),
-        })),
-      ]);
+      // One column a kind of channel (Jack, App), as the core groups them.
+      const split = el("div", "split");
+      for (const g of dir === "out" ? d.outputGroups : d.inputGroups) {
+        const col = el("div");
+        if (g.kind) col.append(el("h3", "", g.kind));
+        const dl = el("dl");
+        for (const x of g.ports) {
+          const dd = el("dd");
+          dd.append(field(x.name, `${dir === "out" ? "Output" : "Input"} ${x.index} name`, "port-name", { id: String(x.index), dir }, admin));
+          dl.append(el("dt", "", String(x.index)), dd);
+        }
+        col.append(dl);
+        split.append(col);
+      }
+      return [facts([count]), ...(split.children.length ? [split] : [])];
     };
-    parts.push(block("Inputs", ports(d.inputs, "in")));
-    parts.push(block("Outputs", ports(d.outputs, "out")));
+    parts.push(block("Inputs", ...ports(d.inputs, "in")));
+    parts.push(block("Outputs", ...ports(d.outputs, "out")));
 
     const role = el("select");
     role.dataset.edit = "clock-role";
     role.setAttribute("aria-label", `${d.name} clock role`);
     for (const [value, t] of [["auto", "Auto"], ["primary", "Primary"], ["backup", "Backup"]]) role.append(new Option(t, value));
     role.value = d.clock.role;
-    if (!d.clock.settable) {
+    if (!d.clock.settable || held) {
       role.disabled = true;
       role.title = admin || "this engine's clock is not read yet";
     }
@@ -5360,6 +5252,7 @@ function start() {
     const routeKey = route ? `${route.kind}:${route.id}` : "";
     const moved = routeKey !== shownDetail;
     shownDetail = routeKey;
+    if (moved) locEdit = null;
     ui.overview.hidden = Boolean(route);
     ui.device.hidden = !route;
     if (!route) {
@@ -5373,8 +5266,8 @@ function start() {
     let name = route.id;
     let parts;
     if (route.kind === "engine") {
-      const d = engineDetail(network.snapshots(), route.id);
-      parts = d ? engineView(d) : [block("Device", el("p", "empty", "Not found"))];
+      const d = JSON.parse(v.core.devicePage(route.id));
+      parts = d && d.id ? engineView(d) : [block("Device", el("p", "empty", "Not found"))];
       if (d) name = d.name;
     } else if (route.kind === "host") {
       const d = hostDetail(network.snapshots(), route.id);
@@ -5410,8 +5303,8 @@ function start() {
     const key = openEngine();
     if (!key) return;
     const id = Number(t.dataset.id);
-    const d = engineDetail(network.snapshots(), key);
-    if (!d) return;
+    const d = view && JSON.parse(view.core.devicePage(key));
+    if (!d || !d.id) return;
     const done = () => {
       t.blur();
       draw();
@@ -5420,6 +5313,30 @@ function start() {
       case "name": {
         if (t.value === t.dataset.was) return;
         act(`${d.name} renamed`, network.renameEngine(key, t.value), done);
+        return;
+      }
+      case "location": {
+        // Once a text: the change its leaving raises after a suggestion was taken is the same one.
+        if (t.dataset.done) return;
+        t.dataset.done = "1";
+        closeSuggest(t);
+        const typed = t.value;
+        const text = JSON.parse(core.locationParse(typed)).text;
+        if (text === d.location) {
+          locEdit = null;
+          return;
+        }
+        // Very nearly a location in use: asked first, and nothing is written until answered.
+        const q = JSON.parse(core.locationQuestion(peersJson(), key, typed));
+        if (q && q.ask) {
+          locEdit = { key, typed, question: q };
+          t.blur();
+          draw();
+          ui.device.querySelector("button[data-edit='loc-take']")?.focus();
+          return;
+        }
+        locEdit = null;
+        act(`${d.name} location`, network.setLocation(key, text), done);
         return;
       }
       case "send-name": {
@@ -5556,21 +5473,84 @@ function start() {
     const t = ev.target.closest("[data-edit]");
     if (t && t.tagName !== "BUTTON") deviceEdit(t);
   });
+  ui.device.addEventListener("input", (ev) => {
+    const t = ev.target;
+    if (!(t instanceof HTMLInputElement) || t.dataset.edit !== "location") return;
+    delete t.dataset.done;
+    // Typed again: the question asked of the last text goes.
+    if (locEdit && locEdit.question) {
+      locEdit = null;
+      t.parentElement.querySelector(".dup")?.remove();
+      t.removeAttribute("aria-describedby");
+    }
+    suggestLocations(t);
+  });
   ui.device.addEventListener("keydown", (ev) => {
     const t = ev.target;
     if (!(t instanceof HTMLInputElement) || t.type !== "text") return;
+    if (t.dataset.edit === "location") {
+      const list = t.parentElement.querySelector("ul.suggest");
+      const open = list && !list.hidden;
+      if ((ev.key === "ArrowDown" || ev.key === "ArrowUp") && moveSuggest(t, ev.key === "ArrowDown" ? 1 : -1)) {
+        ev.preventDefault();
+        return;
+      }
+      if (ev.key === "Enter") {
+        const at = open && list.querySelector("li[aria-current='true'] button");
+        if (at) t.value = at.dataset.text;
+        // Taken here, not left to the change its leaving raises (which a value set by a script may not).
+        deviceEdit(t);
+        t.blur();
+        return;
+      }
+      if (ev.key === "Escape" && open) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeSuggest(t);
+        return;
+      }
+      if (ev.key === "Escape" && locEdit) {
+        locEdit = null;
+        t.value = t.dataset.was;
+        t.blur();
+        draw();
+        return;
+      }
+    }
     if (ev.key === "Enter") t.blur();
     else if (ev.key === "Escape") {
       t.value = t.dataset.was;
       t.blur();
     }
   });
+  // A suggestion is taken without leaving the field first (which would write what was typed).
+  ui.device.addEventListener("mousedown", (ev) => {
+    if (ev.target.closest("ul.suggest")) ev.preventDefault();
+  });
   ui.device.addEventListener("click", (ev) => {
+    const offer = ev.target.closest("ul.suggest button");
+    if (offer) {
+      const t = offer.closest(".loc-field").querySelector("input");
+      t.value = offer.dataset.text;
+      deviceEdit(t);
+      t.blur();
+      return;
+    }
+    const answer = ev.target.closest("button[data-edit='loc-take'], button[data-edit='loc-keep']");
+    if (answer && locEdit) {
+      const key = openEngine();
+      const e = locEdit;
+      locEdit = null;
+      const text = answer.dataset.edit === "loc-take" ? e.question.text : JSON.parse(core.locationParse(e.typed)).text;
+      const d = view && JSON.parse(view.core.devicePage(key));
+      act(`${d && d.name ? d.name : "engine"} location`, network.setLocation(key, text), () => draw());
+      return;
+    }
     const add = ev.target.closest("button[data-edit='new-send']");
     if (add) {
       const key = openEngine();
-      const d = engineDetail(network.snapshots(), key);
-      if (!d) return;
+      const d = view && JSON.parse(view.core.devicePage(key));
+      if (!d || !d.id) return;
       const name = (ui.device.querySelector("[data-edit='new-send-name']")?.value ?? newSend.name).trim();
       const first = d.inputs.findIndex((p) => p.index === newSend.from);
       const picked = d.inputs.slice(Math.max(0, first)).concat(d.inputs).slice(0, Math.min(newSend.channels, d.inputs.length)).map((p) => p.index);

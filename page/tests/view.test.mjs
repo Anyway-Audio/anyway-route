@@ -15,7 +15,6 @@ import {
   leaderAlerts,
   trustedLeaders,
   Reader,
-  engineDetail,
   DEVICE,
   ENGINE,
   KNOWN,
@@ -902,7 +901,7 @@ test("a clock's row has no details of its own: its name opens its view, which ha
   const v = buildView([a, b]);
   for (const p of [a, b]) {
     const item = v.clocks.find((c) => c.key === p.key);
-    const detail = engineDetail([a, b], p.key).clock.rows.map((r) => `${r.label}: ${r.value}`);
+    const detail = JSON.parse(v.core.devicePage(p.key)).clock.rows.map((r) => `${r.label}: ${r.value}`);
     const overview = item.rows.filter((r) => r.label !== "Role").map((r) => `${r.label}: ${r.value}`);
     assert.ok(overview.length >= 5, overview.join("; "));
     for (const row of overview) assert.ok(detail.includes(row), `${p.key} ${row} is in its view`);
