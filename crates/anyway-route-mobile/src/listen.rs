@@ -217,8 +217,10 @@ impl Sink for Seam {
         let media_offset = config.media.offset;
         let (mut follows, mut cannot_tell) = (None, false);
         let leader = stream.as_ref().and_then(|(key, info)| {
+            // The newest: a feed a map change replaced plays on only until its successor sounds.
             p.live
                 .iter()
+                .rev()
                 .filter_map(|l| Some((l, l.stream.as_ref()?)))
                 .find(|(_, (k, _))| k != key)
                 .and_then(|(l, (_, li))| Some((l, shared_timeline(li, info)?)))
@@ -261,12 +263,28 @@ impl Sink for Seam {
     fn remove(&mut self, id: FeedId) {
         {
             let mut p = pairing(&self.pairing);
-            p.live.retain(|f| f.id != id);
-            // A follower of this one is alone now, for good.
+            let key = |f: &Feed| f.stream.as_ref().map(|(k, _)| k.clone());
+            let gone = p
+                .live
+                .iter()
+                .position(|f| f.id == id)
+                .map(|i| p.live.remove(i));
+            // A feed of the same receive that replaced this one (a map change: the same session,
+            // so the same clock) leads on; else a follower of this one is alone now, for good.
+            let successor = gone.and_then(|g| {
+                let k = key(&g)?;
+                p.live
+                    .iter()
+                    .rev()
+                    .find(|f| key(f) == Some(k.clone()))
+                    .map(|f| f.id)
+            });
             for f in p.live.iter_mut() {
                 if let Some(follow) = f.follows.as_mut().filter(|w| w.leader == Some(id)) {
-                    follow.leader = None;
-                    follow.paired.store(false, Ordering::Relaxed);
+                    follow.leader = successor;
+                    if successor.is_none() {
+                        follow.paired.store(false, Ordering::Relaxed);
+                    }
                 }
             }
         }

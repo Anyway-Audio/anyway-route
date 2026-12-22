@@ -971,9 +971,10 @@ fn one_stream_on_both_ears_is_one_receive() {
         listener.map_of(&ka),
         Some(vec![on(Ear::Left, 1), on(Ear::Right, 1)])
     );
-    card.until("one feed", || sink.feeds() == 1);
     heard_at(&mut card, [LEVEL_DB, LEVEL_DB]);
-    assert_eq!(sink.feeds(), 1);
+    // The feed the change replaced plays on only until its successor sounds.
+    render_for(&mut card, Duration::from_millis(600));
+    card.until("one feed", || sink.feeds() == 1);
     assert_eq!(listener.report().len(), 1);
     listener.stop();
 }
@@ -1203,4 +1204,101 @@ fn streams_of_two_clocks_differing_play_apart_by_arrival() {
     assert!(matches!(listener.timing(), ListenTiming::ByArrival { .. }));
     listener.stop();
     drop(p);
+}
+
+/// The 10 ms blocks of `channel` after `from` (an index into the card's samples) quieter than
+/// 1 dB under `level`, as (block, level).
+fn dips(card: &Card, from: usize, channel: usize, level: f64) -> Vec<(usize, f64)> {
+    card.out[from..]
+        .as_chunks::<{ BLOCK * 2 }>()
+        .0
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (i, peak_db(b, channel)))
+        .filter(|(_, l)| (l - level).abs() >= 1.0)
+        .collect()
+}
+
+/// The ear a map change does not touch plays on through it: one stream on both ears, then R
+/// to another stream; R moved within the stream; L and R swapped within the stream (both play
+/// on).
+#[test]
+fn a_map_change_leaves_no_gap_in_the_ear_it_keeps() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("remap");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+    let a = Sender::start_with(
+        interface,
+        "Stage out",
+        Ipv4Addr::new(239, 69, 252, 74),
+        5207,
+        model,
+        tone(LEVEL_DB),
+    );
+    let c = Sender::start_with(
+        interface,
+        "Booth mix",
+        Ipv4Addr::new(239, 69, 252, 75),
+        5209,
+        model,
+        tone(LEVEL_DB - 10.0),
+    );
+    let (ka, kc) = (key_of(&a.stream), key_of(&c.stream));
+    listener.set(&ka, &a.stream, both(1)).unwrap();
+    let mut card = Card::new(&sink);
+    card.until("playing", || all_playing(&listener, 1));
+    heard_at(&mut card, [LEVEL_DB, LEVEL_DB]);
+
+    // A on both, then A on L and C on R: L plays on.
+    let from = card.out.len();
+    listener
+        .set(&ka, &a.stream, vec![on(Ear::Left, 1)])
+        .unwrap();
+    listener
+        .set(&kc, &c.stream, vec![on(Ear::Right, 1)])
+        .unwrap();
+    card.until("both playing", || all_playing(&listener, 2));
+    heard_at(&mut card, [LEVEL_DB, LEVEL_DB - 10.0]);
+    render_for(&mut card, Duration::from_millis(300));
+    let gaps = dips(&card, from, 0, LEVEL_DB);
+    eprintln!(
+        "L through A both -> A on L, C on R: {} quiet blocks",
+        gaps.len()
+    );
+    assert!(gaps.is_empty(), "L dipped: {gaps:?}");
+
+    // R moved within A (A on L and R, channel 2 on R): L plays on.
+    listener.remove(&kc);
+    let from = card.out.len();
+    listener
+        .set(&ka, &a.stream, vec![on(Ear::Left, 1), on(Ear::Right, 2)])
+        .unwrap();
+    heard_at(&mut card, [LEVEL_DB, LEVEL_DB]);
+    render_for(&mut card, Duration::from_millis(300));
+    let gaps = dips(&card, from, 0, LEVEL_DB);
+    eprintln!("L through R moved within A: {} quiet blocks", gaps.len());
+    assert!(gaps.is_empty(), "L dipped: {gaps:?}");
+
+    // Swapped within A: channel 2 on L, channel 1 on R. Both ears play on.
+    let from = card.out.len();
+    listener
+        .set(&ka, &a.stream, vec![on(Ear::Left, 2), on(Ear::Right, 1)])
+        .unwrap();
+    heard_at(&mut card, [LEVEL_DB, LEVEL_DB]);
+    render_for(&mut card, Duration::from_millis(300));
+    let (l, r) = (
+        dips(&card, from, 0, LEVEL_DB),
+        dips(&card, from, 1, LEVEL_DB),
+    );
+    eprintln!(
+        "L and R through a swap within A: {} and {} quiet blocks",
+        l.len(),
+        r.len()
+    );
+    assert!(l.is_empty() && r.is_empty(), "L {l:?} R {r:?}");
+    listener.stop();
 }

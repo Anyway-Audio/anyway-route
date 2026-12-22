@@ -178,6 +178,11 @@ struct Held {
     /// The session's number (see STARTED); 0 before the first.
     session_number: u64,
     feed: Option<(FeedId, Arc<PlayerStats>)>,
+    /// Feeds a map change replaced, playing on until `feed` sounds (the mixer hands their
+    /// outputs over with a crossfade) or OUTGOING_NS after `outgoing_since`, then removed: so
+    /// an output the change keeps plays on without a gap.
+    outgoing: Vec<FeedId>,
+    outgoing_since: i64,
     /// The feed's number; 0 before the first.
     feed_number: u64,
     /// The sink was busy, or was replaced: the feed is added on the next report.
@@ -361,9 +366,7 @@ fn retry_both(
     options.stream_clock = held.stream_clock;
     match open_both(interfaces, held, &second, ptp, options) {
         Ok(session) => {
-            if let Some((feed, _)) = held.feed.take() {
-                sink.remove(feed);
-            }
+            remove_feeds(sink, held);
             held.session = Some(session);
             held.session_number = next_number();
             held.second_refused = None;
@@ -428,6 +431,51 @@ fn combine(results: impl IntoIterator<Item = Result<(), String>>) -> Result<(), 
 /// Adds the feed of a held session, as `paradiso receive --play` builds it, on the outputs the
 /// device has (an Err with nothing failed says which it lacks). A busy sink is tried again on
 /// the next report; a refusal, or a map with no output on the device, stops the session.
+/// How long a feed a map change replaced plays on at most while its replacement has not
+/// sounded.
+const OUTGOING_NS: i64 = 2_000_000_000;
+
+/// Removes a held join's feed and any it replaced.
+fn remove_feeds(sink: &mut dyn Sink, held: &mut Held) {
+    for feed in held
+        .feed
+        .take()
+        .map(|(f, _)| f)
+        .into_iter()
+        .chain(held.outgoing.drain(..))
+    {
+        sink.remove(feed);
+    }
+}
+
+/// Removes the feeds a map change replaced once the new one has sounded (and so taken their
+/// outputs), it is gone, or OUTGOING_NS is over. A feed of a session already running plays its
+/// first blocks from audio received before it was added, but the mixer holds it unheard until
+/// it reaches the frames that were newest then: its link offset on, and the resampler's reach.
+/// So it has sounded once it has played its offset and SOUNDED_MS more.
+fn settle_outgoing(sink: &mut dyn Sink, held: &mut Held, now_ns: i64) {
+    if held.outgoing.is_empty() {
+        return;
+    }
+    let sounded = |stats: &PlayerStats| {
+        stats.offset().is_some_and(|(offset_ms, _)| {
+            let frames = (offset_ms + f64::from(SOUNDED_MS)) * f64::from(sink.rate()) / 1000.0;
+            stats.delivery().audio_frames as f64 >= frames
+        })
+    };
+    let done = held.feed.as_ref().is_none_or(|(_, stats)| sounded(stats))
+        || now_ns.saturating_sub(held.outgoing_since) >= OUTGOING_NS;
+    if done {
+        for feed in held.outgoing.drain(..) {
+            sink.remove(feed);
+        }
+    }
+}
+
+/// How long past its link offset a new feed plays before the feeds it replaced go: the
+/// resampler's reach and two blocks of 10 ms.
+const SOUNDED_MS: u32 = 40;
+
 fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
     let Some(session) = held.session.as_ref() else {
         return Ok(());
@@ -683,6 +731,8 @@ impl Held {
             wait_until_ns: None,
             session: None,
             feed: None,
+            outgoing: Vec::new(),
+            outgoing_since: 0,
             add_pending: false,
             failed: None,
             grandmaster: None,
@@ -1012,10 +1062,8 @@ impl Runner {
 
     /// Stops a subscription's session, removing its feed, which fades.
     fn leave(&mut self, id: u32) {
-        if let Some(mut held) = self.held.remove(&id) {
-            if let (Some(sink), Some((feed, _))) = (self.sink.as_mut(), held.feed.take()) {
-                sink.remove(feed);
-            }
+        if let (Some(mut held), Some(sink)) = (self.held.remove(&id), self.sink.as_deref_mut()) {
+            remove_feeds(sink, &mut held);
         }
     }
 
@@ -1087,7 +1135,8 @@ impl Runner {
         combine([started, ptp_error.map_or(Ok(()), Err)])
     }
 
-    /// A new feed from the same running session on the current map.
+    /// A new feed from the same running session on the current map. The feed it replaces plays
+    /// on until the new one sounds (see `settle_outgoing`): an output on both keeps its audio.
     fn refeed(&mut self, id: u32, feed_map: Option<Vec<Option<u16>>>) -> Result<(), String> {
         let Some(map) = feed_map else {
             self.leave(id);
@@ -1102,9 +1151,14 @@ impl Runner {
             return Ok(());
         };
         if let Some((feed, _)) = held.feed.take() {
-            sink.remove(feed);
+            held.outgoing.push(feed);
+            held.outgoing_since = local_now_ns();
         }
-        add_feed(sink, held)
+        let added = add_feed(sink, held);
+        if held.feed.is_none() {
+            settle_outgoing(sink, held, local_now_ns());
+        }
+        added
     }
 
     /// After `apply` panicked on this action: leaves nothing the resolver cannot mend. A Join or
@@ -1118,8 +1172,8 @@ impl Runner {
             Action::Leave { id } => self.leave(*id),
             Action::Refeed { id } => {
                 if let Some(held) = self.held.get_mut(id) {
-                    if let (Some(sink), Some((feed, _))) = (self.sink.as_mut(), held.feed.take()) {
-                        sink.remove(feed);
+                    if let Some(sink) = self.sink.as_deref_mut() {
+                        remove_feeds(sink, held);
                     }
                     held.session = None;
                     held.wait_until_ns = None;
@@ -1160,6 +1214,9 @@ impl Runner {
             if let (true, Some(sink)) = (held.add_pending, self.sink.as_deref_mut()) {
                 let added = add_feed(sink, held);
                 note(&mut self.notes, *id, held, added);
+            }
+            if let Some(sink) = self.sink.as_deref_mut() {
+                settle_outgoing(sink, held, now_ns);
             }
             let (report, sample) = report(held, ptp.as_deref(), now_ns, device_rate);
             reports.push((*id, report));
@@ -1206,6 +1263,7 @@ impl Runner {
         self.sink = None;
         for held in self.held.values_mut() {
             held.feed = None;
+            held.outgoing.clear();
             held.add_pending = held.session.is_some();
         }
         self.device_error = Some(failure.clone());
@@ -1231,6 +1289,7 @@ impl Runner {
         self.sink = None;
         for held in self.held.values_mut() {
             held.feed = None;
+            held.outgoing.clear();
             held.add_pending = held.session.is_some();
         }
         self.open();
@@ -1240,8 +1299,8 @@ impl Runner {
     /// Removes every feed from the sink, waiting for their fades (at most FADE_WAIT).
     fn stop_feeds(&mut self) {
         for held in self.held.values_mut() {
-            if let (Some(sink), Some((feed, _))) = (self.sink.as_mut(), held.feed.take()) {
-                sink.remove(feed);
+            if let Some(sink) = self.sink.as_deref_mut() {
+                remove_feeds(sink, held);
             }
         }
         if let Some(sink) = self.sink.as_mut() {
@@ -1299,8 +1358,8 @@ impl Runner {
     /// FADE_WAIT), stops the sessions.
     pub fn stop_all(&mut self) {
         for held in self.held.values_mut() {
-            if let (Some(sink), Some((feed, _))) = (self.sink.as_mut(), held.feed.take()) {
-                sink.remove(feed);
+            if let Some(sink) = self.sink.as_deref_mut() {
+                remove_feeds(sink, held);
             }
         }
         if let Some(sink) = self.sink.as_mut() {
@@ -1959,14 +2018,22 @@ pub(crate) mod tests {
                 Some(vec![None, Some(0), None, None]),
             )
             .unwrap();
+        // The old feed plays on until the new one sounds (the reports hand over): output 2,
+        // on both, has no gap.
         let began = Instant::now();
+        let mut quiet = 0;
         loop {
             assert!(began.elapsed() < DEADLINE, "output 3 never went silent");
-            let block = Card::channel(card.run_blocks(1), 2, 4);
-            if block.iter().all(|s| *s == 0.0) {
+            runner.reports(net::local_now_ns());
+            let blocks = card.run_blocks(1).to_vec();
+            if peak(&Card::channel(&blocks, 1, 4)) < 0.05 {
+                quiet += 1;
+            }
+            if Card::channel(&blocks, 2, 4).iter().all(|s| *s == 0.0) {
                 break;
             }
         }
+        assert_eq!(quiet, 0, "output 2 had quiet blocks");
         let began = Instant::now();
         let playing = |runner: &mut Runner| {
             runner
