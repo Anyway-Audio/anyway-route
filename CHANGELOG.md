@@ -27,8 +27,12 @@ listed at its end.
   none, and a press is dropped at its release if the route is no longer as it was when the
   pointer went down: "This route changed as you pressed. Nothing changed; press again."
 - **The status line never moves the matrix.** It has one height whatever it says (one line,
-  three on a phone); what does not fit is cut, and whole in its title. A move of the matrix
-  that no draw made is caught at the press as well.
+  three on a phone); what does not fit is cut, and whole in its title.
+- **Whatever moves the matrix holds a press back, not only a draw.** The page looks where
+  its rows, columns and controls stand in the window ten times a second and at every press;
+  anything that is not where it stood less than 800 ms before takes no press, whether a draw
+  moved it, a line that grew, the window, or the browser scrolling by itself when the page
+  got shorter. Your own scrolling (wheel, finger, keys, scrollbar) holds nothing back.
 - **Changed**: the status line says what a press did, not "done": "on", "off", or "on,
   replaced Booth mic 1" when the output played another channel. The made route's row and
   column are outlined for a moment.

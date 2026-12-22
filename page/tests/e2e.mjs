@@ -330,6 +330,7 @@ async function startChrome() {
     move: ({ x, y }) => page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }),
     // The button down and up apart, for what happens between them.
     mouseDown: ({ x, y }) => page("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 }),
+    wheel: ({ x, y }, dy) => page("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY: dy }),
     mouseUp: ({ x, y }) => page("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 }),
     async tap({ x, y }) {
       await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
@@ -483,6 +484,7 @@ async function startFirefox() {
       ]),
     move: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }]),
     mouseDown: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }]),
+    wheel: (p, dy) => send("input.performActions", { context, actions: [{ type: "wheel", id: "wheel", actions: [{ type: "scroll", ...at(p), deltaX: 0, deltaY: Math.round(dy) }] }] }),
     mouseUp: () => pointer("mouse", [{ type: "pointerUp", button: 0 }]),
     tap: (p) => pointer("touch", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
     key: (k) =>
@@ -509,7 +511,7 @@ const HELPERS = `
       (b) => b.dataset.col === col && (b.dataset.row === rowPrefix || b.getAttribute('aria-label').startsWith(rowPrefix + ' → ')),
     ) || null;
   window.__center = (el) => {
-    el.scrollIntoView({ block: 'center', inline: 'center' });
+    document.dispatchEvent(new WheelEvent('wheel')); el.scrollIntoView({ block: 'center', inline: 'center' });
     const r = el.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   };
@@ -1420,7 +1422,7 @@ async function main() {
     await sleep(500);
     ok(!routesOf(cc).includes("Kitchen line: 1>2") && (await browser.evaluate(`!document.querySelector('.callout')`)), "a press moved past its cell is cancelled, nothing done");
     // The grid scrolled, a press on a sticky channel header or name is that control's, never a hidden cell's.
-    await browser.evaluate(`(() => { const w = document.querySelector('.phone-grid'); w.scrollLeft = 60; w.scrollTop = 60; })()`);
+    await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); const w = document.querySelector('.phone-grid'); w.scrollLeft = 60; w.scrollTop = 60; })()`);
     await sleep(200);
     const stuck = await browser.evaluate(`(() => {
       const hs = [...document.querySelectorAll('#matrix thead tr.h-channel th.ch')].map((t) => t.getBoundingClientRect()).filter((r) => r.left > 150 && r.right < innerWidth);
@@ -2140,7 +2142,7 @@ async function mockupScene(browser) {
     if (!dir) return;
     if (!held) {
       await browser.move({ x: 1, y: 1 });
-      await browser.evaluate(`(() => { for (const w of document.querySelectorAll('.matrix-wrap, .phone-grid')) { w.scrollTop = 0; w.scrollLeft = 0; } window.scrollTo(0, 0); })()`);
+      await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); for (const w of document.querySelectorAll('.matrix-wrap, .phone-grid')) { w.scrollTop = 0; w.scrollLeft = 0; } window.scrollTo(0, 0); })()`);
     }
     await sleep(600);
     await screenshot(browser, join(dir, name));
@@ -2214,7 +2216,7 @@ async function mockupScene(browser) {
   await until("Stage 1-8's rows", async () => Boolean(await cellState(browser, "Stage 1-8 8", outputColKey(keyLap, 4))));
   // Stage 1-8 8 (Vox) to Laptop Rec 4, as the mockup's long press is on Vox.
   const vox = () => cellAt(browser, "Stage 1-8 8", outputColKey(keyLap, 4));
-  await browser.evaluate(`(() => { const w = document.querySelector('.phone-grid'); w.scrollLeft = 0; w.scrollTop = 0; window.scrollTo(0, 0); })()`);
+  await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); const w = document.querySelector('.phone-grid'); w.scrollLeft = 0; w.scrollTop = 0; window.scrollTo(0, 0); })()`);
   if (browser.touchDown) {
     // The long press on a playing crosspoint that stands in the grid as it opens (Stage's rows,
     // in name order, are below the fold): Console mix 1 to Laptop Rec 1, at the grid's right edge.
@@ -2240,7 +2242,7 @@ async function mockupScene(browser) {
   // phone-trace: a tap on the same crosspoint, Locked: the sheet.
   await tap(browser, await vox());
   await until("the sheet", () => browser.evaluate(`!document.getElementById('sheet').hidden`));
-  await browser.evaluate(`window.scrollTo(0, 0)`);
+  await browser.evaluate(`document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 0)`);
   await shot("phone-trace.png");
   await browser.evaluate(`document.getElementById('sheet-close').click()`);
   await until("the sheet closed", () => browser.evaluate(`document.getElementById('sheet').hidden`));
@@ -2275,13 +2277,13 @@ async function mockupScene(browser) {
   await typeLoc("Fo");
   const offered = await until("the suggestions", () => browser.evaluate(`(() => { const li = [...document.querySelectorAll('#device ul.suggest li')]; return li.length ? li.map((x) => x.textContent) : null; })()`));
   ok(offered.length >= 1 && offered.every((t) => t.startsWith("FOH Booth")), `the scene: "Fo" suggests the locations in use (${JSON.stringify(offered)})`);
-  await browser.evaluate(`window.scrollTo(0, 0)`);
+  await browser.evaluate(`document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 0)`);
   await shot("phone-device.png");
   await typeLoc("FohBooth");
   await browser.evaluate(`document.querySelector(${JSON.stringify(LOC)}).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))`);
   const asked = await until("the near-duplicate question", () => browser.evaluate(`document.querySelector('#device .dup p')?.textContent ?? null`));
   ok(asked === "Use FOH Booth?" && cl.role === "FOH Booth", `the scene: "FohBooth" asks first (${asked}; Laptop's DeviceRole ${JSON.stringify(cl.role)})`);
-  await browser.evaluate(`window.scrollTo(0, 0)`);
+  await browser.evaluate(`document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 0)`);
   await shot("phone-device-duplicate.png");
   // Escape: the question closes, nothing written.
   await browser.evaluate(`(document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
@@ -2490,6 +2492,60 @@ async function movedUnderThePointer(browser) {
     for (const x of sendsOf(ca.snapshot())) if (x.name === L1 || x.name === L2) await ca.call("DeleteEndpoint", [x.id]);
   }
 
+  // Only the place in the window counts. The page is scrolled to its end; the user's own
+  // scroll holds no press back; then something below the matrix gets shorter with no draw,
+  // the browser scrolls by itself, and the rows slide under the pointer.
+  {
+    await fresh(false);
+    await aim();
+    const added = await browser.evaluate(`(() => { ${HELPERS}; const r = __cell("Tree desk 1", ${JSON.stringify(outputColKey(keyA, 1))}).getBoundingClientRect(); const d = document.createElement('div'); d.id = 'e2e-below'; const h = Math.max(48, Math.round(r.top + window.scrollY - 100 + window.innerHeight - document.documentElement.scrollHeight)); d.style.height = h + 'px'; document.body.append(d); return h; })()`);
+    await sleep(1200);
+    // A real wheel, as the browser hears a user's: down to the page's end.
+    const scrollY = () => browser.evaluate(`Math.round(window.scrollY)`);
+    const y0 = await scrollY();
+    let q = await where("Tree desk 1");
+    await browser.move(q);
+    await browser.wheel(q, 4000);
+    await until("the wheel's scroll", async () => (await scrollY()) !== y0);
+    // The press comes as soon as the scroll has ended (two looks 60 ms apart the same).
+    await until("the scroll at its end", async () => {
+      const a = await scrollY();
+      await sleep(60);
+      return a === (await scrollY());
+    });
+    const wheeled = (await scrollY()) - y0;
+    q = await where("Tree desk 1");
+    await browser.move(q);
+    await browser.mouseDown(q);
+    await browser.mouseUp(q);
+    await sleep(700);
+    const [r0, said0] = [routes(), await status()];
+    ok(same(r0, ["Tree desk: 1>1"]), `moved: a press right after the user's own wheel (${wheeled} px, to the end of a page ${added} px longer) acts at once (${JSON.stringify(r0)}; "${said0}")`);
+    for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
+    await until("no routes", () => routes().length === 0);
+    await sleep(1200);
+    await settled(browser);
+    q = await where("Tree desk 2");
+    await browser.move(q);
+    const slid = await browser.evaluate(`(() => { ${HELPERS}; const c = __cell("Tree desk 2", ${JSON.stringify(outputColKey(keyA, 1))}); const y0 = c.getBoundingClientRect().top; const d = document.getElementById('e2e-below'); d.style.height = (parseFloat(d.style.height) - 24) + 'px'; return Math.round(c.getBoundingClientRect().top - y0); })()`);
+    await browser.mouseDown(q);
+    await browser.mouseUp(q);
+    await sleep(1500);
+    const [r, said] = [routes(), await status()];
+    ok(slid !== 0, `moved: the page got shorter below the matrix and the browser slid the rows by ${slid} px with no draw`);
+    // Aimed at Tree desk 2; the row that slid under the pointer is Tree desk 1.
+    ok(r.length === 0 && said === MOVED, `moved: a press as the browser scrolled by itself makes no route and the page says so (${r.length ? `ANOTHER ROUTE ${JSON.stringify(r)}` : "[]"}; "${said}")`);
+    for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
+    await until("no routes", () => routes().length === 0);
+    await settled(browser);
+    q = await where("Tree desk 2");
+    await browser.move(q);
+    await browser.mouseDown(q);
+    await browser.mouseUp(q);
+    await until("the route once at rest", () => same(routes(), ["Tree desk: 2>1"]));
+    ok(true, "moved: the press after it, once the page is at rest, makes the route aimed at");
+  }
+
   // The controls the guard does not measure (the matrix's own headers): each kind is listed
   // here, and none of them may ever send a change to an engine. A new kind (a Take, a clear)
   // fails this until it is either measured or shown to change nothing.
@@ -2520,7 +2576,7 @@ async function movedUnderThePointer(browser) {
   await fresh(false);
   const sendId = (name) => sendsOf(ca.snapshot()).find((x) => x.name === name).id;
   const sw = (id) => `#device input[data-edit="send-on"][data-id="${id}"]`;
-  const at = (sel) => browser.evaluate(`(() => { const n = document.querySelector(${JSON.stringify(sel)}); if (!n) return null; n.scrollIntoView({ block: 'center' }); const r = n.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, on: n.checked }; })()`);
+  const at = (sel) => browser.evaluate(`(() => { const n = document.querySelector(${JSON.stringify(sel)}); if (!n) return null; document.dispatchEvent(new WheelEvent('wheel')); n.scrollIntoView({ block: 'center' }); const r = n.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, on: n.checked }; })()`);
   await browser.evaluate(`document.querySelector('#matrix a.dev').click()`);
   const tree = sendId("Tree desk");
   const first = await until("the device page's switches", () => at(sw(tree)));
