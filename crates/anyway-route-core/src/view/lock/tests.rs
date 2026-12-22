@@ -243,7 +243,8 @@ fn a_crossing_says_its_names_and_what_letting_go_does() {
     let c = crossing(&m, &ds, Mode::Locked, &row, &col_key("l", 4)).expect("crossing");
     assert_eq!(c.from, "Stagebox A · Stage 1-8 · 8 Vox");
     assert_eq!(c.to, "→ Laptop Rec 4");
-    assert_eq!(c.then, "let go to trace");
+    // Locked on a route: its state first, as the mockup's callout.
+    assert_eq!(c.then, "playing · let go to trace");
     assert_eq!(
         crossing(&m, &ds, Mode::Unlocked, &row, &col_key("l", 4))
             .unwrap()

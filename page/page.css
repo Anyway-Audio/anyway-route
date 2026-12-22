@@ -263,6 +263,11 @@ body.phone nav.tabs a {
   font-weight: 700;
 }
 
+/* A view's own heading (Matrix, Signal tree): larger, as the mockups draw it. */
+.block > .title > h2 {
+  font-size: 20px;
+}
+
 .block .body {
   min-width: 0;
 }
@@ -870,6 +875,12 @@ table {
 
 .matrix tr.channel th.rh .label {
   color: var(--fg);
+}
+
+.matrix tr.channel .n {
+  display: inline-block;
+  width: calc(3 * var(--u));
+  color: var(--mute);
 }
 
 .matrix tr.group[data-kind="inputs"] .fold-name {

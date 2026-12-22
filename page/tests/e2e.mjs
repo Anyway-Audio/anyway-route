@@ -1468,7 +1468,7 @@ async function signalTree(browser) {
   await browser.evaluate(`(() => { const c = [...document.querySelectorAll('#view-tree input[type=checkbox]')][1]; c.click(); })()`);
   await browser.evaluate(`(() => { const s = document.querySelector('#view-tree select'); s.value = [...s.options].find((o) => o.textContent === 'Engine TB').value; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   const here = await until("from here", () =>
-    tree(`(() => { const rows = [...t.querySelectorAll('tbody tr')]; const h = rows.find((r) => r.classList.contains('here')); if (!h) return null; const at = rows.indexOf(h); const locs = rows.filter((r) => r.classList.contains('loc')).map((r) => [rows.indexOf(r), r.textContent.trim()]); return { here: h.textContent, head: t.querySelector('thead').textContent, locs, at }; })()`),
+    tree(`(() => { const rows = [...t.querySelectorAll('tbody tr')]; const h = rows.find((r) => r.classList.contains('here')); if (!h || !h.textContent.includes('Engine TB')) return null; const at = rows.indexOf(h); const locs = rows.filter((r) => r.classList.contains('loc')).map((r) => [rows.indexOf(r), r.textContent.trim()]); return { here: h.textContent, head: t.querySelector('thead').textContent, locs, at }; })()`),
   );
   const feeds = here.locs.find(([, w]) => w === "Feeds it");
   const feeding = here.locs.find(([, w]) => w === "It feeds");
@@ -2040,11 +2040,13 @@ async function mockupScene(browser) {
   const vox = () => cellAt(browser, "Stage 1-8 8", outputColKey(keyLap, 4));
   await browser.evaluate(`(() => { const w = document.querySelector('.phone-grid'); w.scrollLeft = 0; w.scrollTop = 0; window.scrollTo(0, 0); })()`);
   if (browser.touchDown) {
-    // The long press on the red crosspoint, which stands in the grid as it opens (Stage's rows,
-    // in name order, are below the fold).
-    const at = await browser.evaluate(`(() => { ${HELPERS}; const r = __cell("Laptop play 1", ${JSON.stringify(outputColKey(keyCon, 7))}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    // The long press on a playing crosspoint that stands in the grid as it opens (Stage's rows,
+    // in name order, are below the fold): Console mix 1 to Laptop Rec 1, at the grid's right edge.
+    const at = await browser.evaluate(`(() => { ${HELPERS}; const r = __cell("Console mix 1", ${JSON.stringify(outputColKey(keyLap, 1))}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    ok(at.x > 0 && at.x < 390, `the pressed crosspoint is in the phone's width (x ${at.x})`);
     await browser.touchDown(at);
-    await until("the callout", () => browser.evaluate(`Boolean(document.querySelector('.callout[role=tooltip]'))`));
+    const then = await until("the callout", () => browser.evaluate(`document.querySelector('.callout[role=tooltip] .then')?.textContent ?? null`));
+    ok(then === "playing · let go to trace", `a locked long press on a route says its state and what letting go does (${JSON.stringify(then)})`);
     await shot("phone-matrix.png", true);
     await dark("phone-matrix-dark.png", true);
     await browser.touchMove({ x: at.x, y: at.y + 160 });

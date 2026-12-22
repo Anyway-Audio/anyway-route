@@ -120,6 +120,13 @@ fn from_a_send_each_receive_is_a_numbered_section() {
     assert_eq!(words(&laptop[0].lines[1].parts), "clock Follower");
     assert_eq!(words(&laptop[1].lines[0].parts), "level —");
     assert_eq!(laptop[1].kind, "App");
+    // An app's channel is said by its block's word, a jack's in or out (as the mockups).
+    assert_eq!(words(&laptop[1].what), "Laptop app 1 · Rec 1");
+    assert_eq!(words(&v.sections[0].steps[0].what), "Console in 1 · Main L");
+    assert_eq!(
+        words(&v.sections[2].steps[1].what),
+        "Amp rack out 1 · Main L"
+    );
     // The trace is from this send: its name is not a link.
     assert_eq!(v.sections[0].steps[1].what[0].opens, None);
 }
@@ -449,4 +456,36 @@ fn one_device_sending_two_streams_of_a_name_is_traced_on_the_one_played() {
             }
         })
     );
+}
+
+#[test]
+fn a_send_that_is_the_problem_has_its_clock_on_a_line_of_its_own() {
+    // The mockups' Console mix turned off: Amp rack's receive of it is after the problem.
+    let (_, mut ds) = mockup_system();
+    for st in &mut ds
+        .iter_mut()
+        .find(|d| d.id == "c")
+        .expect("Console")
+        .send_states
+    {
+        st.fine = 0;
+    }
+    let v = view_of(&ds, amp_out1());
+    let send = v
+        .sections
+        .iter()
+        .flat_map(|s| &s.steps)
+        .find(|s| s.kind == "Send")
+        .expect("the send");
+    let lines: Vec<String> = send.lines.iter().map(|l| words(&l.parts)).collect();
+    assert_eq!(lines[0], "turned off");
+    assert!(send.lines[0].problem);
+    assert!(lines[1].starts_with("clock "), "{lines:?}");
+    assert!(!send.lines[1].problem);
+    // A send that is well keeps its clock on its state's line.
+    let (m, ds) = mockup_system();
+    let ok = trace_view(&m, &ds, &amp_out1(), &TraceViewOptions::default());
+    let send = &ok.sections[0].steps[1];
+    assert_eq!(send.lines.len(), 1);
+    assert_eq!(words(&send.lines[0].parts), "sending · clock Follower");
 }

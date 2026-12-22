@@ -33,6 +33,8 @@ fn roots_are_sends_by_location_branches_are_receives_leaves_their_channels() {
         (r.side, r.problem, r.step.mark),
         (RootSide::All, false, Mark::Ok)
     );
+    // A send's state is said as a receive's is: "Sending", as "Playing".
+    assert_eq!(r.step.words, "Sending");
     assert_eq!(r.branches[0].step.kind, StepKind::Receive);
     assert_eq!(r.branches[0].leaves[7].channel, 8);
     assert_eq!(r.branches[0].leaves[7].step.label, "Out 8");

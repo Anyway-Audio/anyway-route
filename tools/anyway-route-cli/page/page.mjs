@@ -948,7 +948,7 @@ export function buildView(
         missing: g.missing,
         shared: g.shared,
         sending: g.sending,
-        channels: g.channels.map((c) => ({ key: c.key, n: c.n, label: c.label, row: { kind: "stream", name: c.name, channel: c.n, destination: g.destination } })),
+        channels: g.channels.map((c) => ({ key: c.key, n: c.n, label: c.label, input: c.input, row: { kind: "stream", name: c.name, channel: c.n, destination: g.destination } })),
       })),
     }));
   const receives = m.receives
@@ -3531,11 +3531,12 @@ function start() {
         th.append(b);
         tr.dataset.kind = g.kind;
       } else {
-        const nm = el("button", "name label", r.ch.label);
+        const nm = el("button", "name label");
+        nm.append(el("span", "n", r.ch.label), r.ch.input);
         nm.type = "button";
         nm.dataset.send = r.key;
         th.append(nm);
-        th.title = `${r.group.name} · channel ${r.ch.n}`;
+        th.title = `${r.group.name} · channel ${r.ch.n}${r.ch.input ? ` · ${r.ch.input}` : ""}`;
         th.dataset.row = r.key;
         rows.set(r.key, r);
       }
@@ -4734,8 +4735,8 @@ function start() {
       }
       return [facts([count]), ...(split.children.length ? [split] : [])];
     };
-    parts.push(block("Inputs", ...ports(d.inputs, "in")));
-    parts.push(block("Outputs", ...ports(d.outputs, "out")));
+    // The mockups' order: the device, its inputs and outputs, then its sends and receives.
+    parts.splice(1, 0, block("Inputs", ...ports(d.inputs, "in")), block("Outputs", ...ports(d.outputs, "out")));
 
     const role = el("select");
     role.dataset.edit = "clock-role";
@@ -5515,7 +5516,7 @@ function start() {
           c.loc.name +
           (c.block ? c.block.name + (c.block.words ?? "") : ""),
       ),
-      rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label : [r.name, r.note ?? "", r.place ?? "", r.located ?? ""]]),
+      rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label + "\0" + r.ch.input : [r.name, r.note ?? "", r.place ?? "", r.located ?? ""]]),
       view.byLocation,
       view.focus,
     ]);

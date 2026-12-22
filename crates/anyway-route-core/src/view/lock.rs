@@ -201,7 +201,11 @@ pub fn crossing(
         col: col.to_string(),
     };
     let then = match tap(m, devices, mode, &target) {
-        Tap::Open { .. } => "let go to trace".to_string(),
+        // The route's state first, when there is one: "playing · let go to trace".
+        Tap::Open { .. } => match route {
+            Some(s) => format!("{} · let go to trace", s.words.to_lowercase()),
+            None => "let go to trace".to_string(),
+        },
         Tap::Plan { plan: Ok(_), .. } if route.is_some() => "let go to disconnect".to_string(),
         Tap::Plan { plan: Ok(_), .. } => "let go to connect".to_string(),
         Tap::Plan { plan: Err(why), .. } | Tap::Nothing { why } => format!("cannot route: {why}"),

@@ -108,6 +108,8 @@ pub struct RowChannel {
     pub key: String,
     pub n: u16,
     pub label: String,
+    /// The name of the input the channel carries, when an engine sends it ("Kick"), else "".
+    pub input: String,
     /// The stream's name and destination, as the network gives them.
     pub name: String,
     pub destination: String,
@@ -528,29 +530,31 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             let host = s.hosts.first().map(String::as_str).unwrap_or("");
             device_at(&mut built, &mut at_key, || host_device(host))
         };
-        let send_words = s
-            .send_of
-            .and_then(|i| {
-                sends_of(list[i])
-                    .into_iter()
-                    .rfind(|x| x.name == s.name && x.destination == s.destination)
-            })
-            .and_then(|x| x.fine)
+        let send = s.send_of.and_then(|i| {
+            sends_of(list[i])
+                .into_iter()
+                .rfind(|x| x.name == s.name && x.destination == s.destination)
+                .map(|x| (x, ports_of(list[i]).1))
+        });
+        let send_words = send
+            .as_ref()
+            .and_then(|(x, _)| x.fine)
             .map(send_text)
             .unwrap_or_default();
         let shared = !s.missing && named.get(s.name.as_str()).copied().unwrap_or(0) > 1;
+        // The detail is the channel count; the format is in the title.
         let mut facts = Vec::new();
         if let Some(c) = s.channels {
             facts.push(format!("{c} ch"));
         }
-        if !s.encoding.is_empty() {
-            facts.push(s.encoding.clone());
-        }
-        if s.sample_rate != 0 {
-            facts.push(format!("{} kHz", khz(s.sample_rate)));
-        }
         let shown = display_name(&s.name);
         let mut title = vec![shown.clone()];
+        if !s.encoding.is_empty() {
+            title.push(s.encoding.clone());
+        }
+        if s.sample_rate != 0 {
+            title.push(format!("{} kHz", khz(s.sample_rate)));
+        }
         if s.missing {
             title.push("not seen on the network".to_string());
         }
@@ -583,6 +587,13 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                     key: row_key(&s.name, &s.destination, ch),
                     n: ch,
                     label: ch.to_string(),
+                    input: send
+                        .as_ref()
+                        .and_then(|(x, inputs)| {
+                            let i = *x.inputs.get(usize::from(ch) - 1)?;
+                            inputs.iter().find(|p| p.index == i).map(|p| p.name.clone())
+                        })
+                        .unwrap_or_default(),
                     name: s.name.clone(),
                     destination: s.destination.clone(),
                 })

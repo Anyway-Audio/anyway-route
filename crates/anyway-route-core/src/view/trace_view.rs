@@ -119,6 +119,16 @@ pub(super) fn kind_word(k: Option<ChannelKind>) -> &'static str {
     }
 }
 
+/// A channel of a step in words, as its block is named: an app's "app 1", a jack's "in 1" or
+/// "out 1" (the mockups' "Laptop app 1 · Rec 1", "Amp rack out 1 · Main L").
+fn channel_of(s: &Step, jack: &str) -> String {
+    let word = match s.channel_kind {
+        Some(ChannelKind::App) => "app",
+        _ => jack,
+    };
+    format!("{word} {} · {}", s.index, s.label)
+}
+
 fn device_link(device: &str, name: &str) -> Said {
     link(
         name,
@@ -246,7 +256,7 @@ impl View<'_> {
             kind: kind_word(s.channel_kind).into(),
             what: vec![
                 device_link(&s.device, &s.device_name),
-                plain(format!(" in {} · {}", s.index, s.label)),
+                plain(format!(" {}", channel_of(s, "in"))),
             ],
             lines: vec![line],
             dest: false,
@@ -265,28 +275,34 @@ impl View<'_> {
             Some(o) if !row.as_ref().is_some_and(|r| self.is_from(r)) => link(name, o.clone()),
             _ => plain(name),
         };
+        let problem = s.mark == Mark::Problem;
         let mut parts = vec![Said {
             words: s.words.to_lowercase(),
             opens,
             at_ms: None,
         }];
+        let mut clock = Vec::new();
         if !s.clock.is_empty() {
-            parts.push(plain(" · clock "));
-            parts.push(link(
+            // A problem's clock is a line of its own, as a receive's is.
+            clock.push(plain(if problem { "clock " } else { " · clock " }));
+            clock.push(link(
                 s.clock.clone(),
                 value(ValueOf::Clock {
                     device: s.device.clone(),
                 }),
             ));
         }
+        let mut lines = vec![];
+        if problem && !clock.is_empty() {
+            lines.push(line(clock, None, false));
+        } else {
+            parts.append(&mut clock);
+        }
+        lines.insert(0, line(parts, Some(send_kind(s.mark)), problem));
         StepView {
             kind: "Send".into(),
             what: vec![name_said, plain(format!(" · channel {channel}"))],
-            lines: vec![line(
-                parts,
-                Some(send_kind(s.mark)),
-                s.mark == Mark::Problem,
-            )],
+            lines,
             dest: false,
         }
     }
@@ -416,10 +432,7 @@ impl View<'_> {
         };
         StepView {
             kind: kind_word(s.channel_kind).into(),
-            what: vec![plain(format!(
-                "{} out {} · {}",
-                s.device_name, s.index, s.label
-            ))],
+            what: vec![plain(format!("{} {}", s.device_name, channel_of(s, "out")))],
             lines: vec![line],
             dest: true,
         }
@@ -612,7 +625,7 @@ pub fn trace_view(
                 let at = of_kind(line0, StepKind::Input);
                 let name = at.map_or(device.clone(), |s| s.device_name.clone());
                 out.what = match at {
-                    Some(s) => format!("{name} in {} · {}", s.index, s.label),
+                    Some(s) => format!("{name} {}", channel_of(s, "in")),
                     None => name.clone(),
                 };
                 out.sub = format!(

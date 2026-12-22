@@ -100,7 +100,9 @@ fn the_send_rows_are_engines_then_other_devices_then_those_not_seen() {
     use RowKind::*;
     assert_eq!(kinds, [Engine, Engine, Engine, Host, Host, None]);
     let studio = &devices_of(&m)[2].groups[0];
-    assert_eq!(studio.detail, "2 ch L24 48 kHz");
+    // The detail is the count; the format is in the title.
+    assert_eq!(studio.detail, "2 ch");
+    assert!(studio.title.contains("L24 · 48 kHz"), "{}", studio.title);
     assert!(studio.title.contains("sending"), "{}", studio.title);
     assert_eq!(studio.sending, Some(true));
     let gone = &devices_of(&m)[5].groups[0];
@@ -630,4 +632,22 @@ fn a_location_groups_by_its_first_level_the_rest_is_the_place() {
             ("Laptop", "", "FOH Booth")
         ]
     );
+}
+
+/// "1 Kick": a channel row carries the name of the input it is fed from, where an engine sends it.
+#[test]
+fn a_channel_row_says_the_input_it_carries() {
+    let (m, _) = mockup_system();
+    let stage = devices_of(&m)
+        .into_iter()
+        .flat_map(|d| &d.groups)
+        .find(|g| g.name == "Stage 1-8")
+        .expect("Stage 1-8");
+    let inputs: Vec<_> = stage
+        .channels
+        .iter()
+        .map(|c| (c.label.as_str(), c.input.as_str()))
+        .collect();
+    assert_eq!(inputs[0], ("1", "Kick"));
+    assert_eq!(inputs[7], ("8", "Vox"));
 }
