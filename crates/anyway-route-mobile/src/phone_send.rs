@@ -106,6 +106,9 @@ struct Inner<E> {
     seq: AtomicU64,
     all: AtomicU64,
     ended: Mutex<BTreeMap<String, u64>>,
+    /// The streams being started: from [`Keeper::restart_stream`] to [`Keeper::started`]. A
+    /// [`Keeper::cancel`] ends these only.
+    starting: Mutex<std::collections::BTreeSet<String>>,
     /// One start, play, stop or re-start of a listening at a time, each with its look at the
     /// generation: a stop landing between an ask and the listen it is for can no longer leave
     /// the listener playing (the listen looks at the generation in its turn, after the stop's
@@ -124,6 +127,7 @@ impl<E: Engines> Keeper<E> {
                 seq: AtomicU64::new(0),
                 all: AtomicU64::new(0),
                 ended: Mutex::new(BTreeMap::new()),
+                starting: Mutex::new(std::collections::BTreeSet::new()),
                 turn: Mutex::new(()),
             }),
         }
@@ -183,7 +187,21 @@ impl<E: Engines> Keeper<E> {
     /// generation the new listen is of, for [`Keeper::play`]. No other stream is touched.
     pub fn restart_stream(&self, stream: &str) -> u64 {
         let _turn = self.turn();
+        self.starting().insert(stream.to_string());
         self.end_stream_now(stream)
+    }
+
+    /// The start of `stream` begun by [`Keeper::restart_stream`] is over, played or not: a
+    /// [`Keeper::cancel`] no longer ends it.
+    pub fn started(&self, stream: &str) {
+        self.starting().remove(stream);
+    }
+
+    fn starting(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeSet<String>> {
+        self.inner
+            .starting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `stream` is no longer listened to: its send deleted, its keeping ended, its receive
@@ -332,11 +350,16 @@ impl<E: Engines> Keeper<E> {
         }
     }
 
-    /// Cuts short every [`Keeper::ask`] under way and every keeping of a send, with no call to
-    /// an engine (it returns at once: for the main thread): an ask deletes what it was given
-    /// itself. The sends held are let go of at the next end of their streams.
+    /// Cuts short the streams being started ([`Keeper::restart_stream`] not yet
+    /// [`Keeper::started`]): their asks under way and their keepings, with no call to an engine
+    /// (it returns at once: for the main thread); an ask deletes what it was given itself. A
+    /// stream already playing keeps its send, and its keeping. The sends of the streams cut
+    /// short are let go of at the next end of their streams.
     pub fn cancel(&self) {
-        self.end_all();
+        let starting = std::mem::take(&mut *self.starting());
+        for stream in starting {
+            self.end_one(&stream);
+        }
     }
 
     /// Deletes send `endpoint` of `engine` if it is the one held for `stream`.
@@ -920,13 +943,15 @@ mod tests {
     fn listen_to(k: &Keeper<Arc<Fake>>, stream: &str, map: Vec<MapEntry>) -> Result<(), CoreError> {
         let generation = k.restart_stream(stream);
         let asked = k.ask("e", stream, &[1])?.expect("a send to the phone");
-        k.play(
+        let played = k.play(
             stream.into(),
             &asked.info,
             map,
             Some(("e".into(), vec![1], &asked)),
             generation,
-        )
+        );
+        k.started(stream);
+        played
     }
 
     /// Asks for a send of "Stage" and plays its channel 2 in both ears.
@@ -999,6 +1024,33 @@ mod tests {
             *fake.calls.lock().unwrap(),
             ["ask e", "ask e", "delete e 7", "delete e 8"]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review finding 2: an interrupt cuts short only the streams being started. Stage plays
+    /// over a send on L; Booth's start on R is interrupted; then the engine no longer lists
+    /// Stage's send (the fake lists none): Stage's keeping asks for it again.
+    #[test]
+    fn an_interrupt_keeps_the_sends_of_streams_already_playing() {
+        let (k, fake, dir) = keeper_in(OcaMediaStreamCastMode::Unicast, true, "interrupt-one");
+        listen_to(&k, "Stage", vec![on(Ear::Left, 1)]).expect("Stage plays");
+        let gb = k.restart_stream(BOOTH);
+        let b = k.ask("e", BOOTH, &[1]).unwrap().unwrap();
+        k.cancel();
+        let played = k.play(
+            BOOTH.into(),
+            &b.info,
+            vec![on(Ear::Right, 1)],
+            Some(("e".into(), vec![1], &b)),
+            gb,
+        );
+        assert!(played.is_err(), "Booth refused");
+        until("Stage's send is asked for again", || {
+            let calls = fake.calls.lock().unwrap();
+            calls.iter().filter(|c| *c == "ask e").count() == 3
+        });
+        assert_eq!(k.inner.listener.streams(), ["Stage"]);
+        k.stop();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1132,6 +1184,7 @@ mod tests {
     #[test]
     fn a_keep_after_a_cancel_since_the_ask_keeps_nothing() {
         let (k, fake) = keeper(OcaMediaStreamCastMode::Unicast);
+        k.restart_stream("Stage");
         let asked = k.token();
         k.cancel();
         assert!(!k.keep("e".into(), "Stage".into(), vec![1], asked));

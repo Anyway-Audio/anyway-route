@@ -351,6 +351,20 @@ impl MobileCore {
         map: Vec<anyway_route::core::patch::MapEntry>,
     ) -> Result<(), CoreError> {
         let generation = self.phone_send.restart_stream(&stream);
+        let started = self.start(devices, stream.clone(), info, map, generation);
+        self.phone_send.started(&stream);
+        started
+    }
+
+    /// `receive` from its generation on.
+    fn start(
+        &self,
+        devices: &[view::Device],
+        stream: String,
+        info: &anyway_stream::proto::sdp::StreamInfo,
+        map: Vec<anyway_route::core::patch::MapEntry>,
+        generation: u64,
+    ) -> Result<(), CoreError> {
         let source = phone_send::source_of(devices, &stream);
         let asked = match &source {
             Some((engine, inputs)) => self.phone_send.ask(engine, &stream, inputs)?,
