@@ -582,3 +582,20 @@ fn the_devices_found_carry_a_dante_clock_and_urls_compare_normalized() {
         }]
     );
 }
+
+/// The Send side's devices that are no engine are in the order of their names, not of their
+/// addresses (the page's sort: order, then name).
+#[test]
+fn other_devices_are_listed_by_name() {
+    let found = |name: &str, address: &str| anyway_control_face::wire::FoundDeviceEntry {
+        name: name.into(),
+        ws_url: format!("ws://{address}:65001/"),
+        address: format!("{address}:65001"),
+        ..Default::default()
+    };
+    let mut e = engine("ws://192.0.2.10:8080/", "Console");
+    e.devices_found = vec![found("Zed", "192.0.2.20"), found("Alpha", "192.0.2.21")];
+    let m = matrix(&[e], &MatrixOptions::default());
+    let names: Vec<&str> = m.sends[0].devices.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["Console", "Alpha", "Zed"]);
+}

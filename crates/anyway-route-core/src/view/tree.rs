@@ -268,9 +268,8 @@ pub fn tree(m: &Matrix, devices: &[Device], o: &TreeOptions) -> Tree {
         if o.from_here.is_some() {
             roots.sort_by_key(|r| r.side != RootSide::Below);
         }
-        if o.problems_only {
-            roots.sort_by_key(|r| !r.problem);
-        }
+        // "Problems first" (spec 8.2) is problems only: no root without a problem is left to
+        // sort below them (tests: problems_only_keeps_bad_paths_problems_first).
         if !roots.is_empty() {
             locations.push(TreeLocation {
                 key: l.key.clone(),
