@@ -237,14 +237,25 @@ fn send_of<'a>(devices: &'a [Device], row: &RowAt) -> Option<(&'a Device, super:
     Some((d, s))
 }
 
+/// The input a send's channel carries: its index, and its name when `inputs` (the sending
+/// device's, from [`ports_of`]) lists it. None: the send carries no input on this channel.
+pub(super) fn send_input<'a>(
+    inputs: &'a [super::Port],
+    send: &super::Send,
+    channel: u16,
+) -> Option<(u16, Option<&'a str>)> {
+    let index = *send.inputs.get(usize::from(channel).checked_sub(1)?)?;
+    let port = inputs.iter().find(|p| p.index == index);
+    Some((index, port.map(|p| p.name.as_str())))
+}
+
 /// The input step of a row whose send is an engine's: the input its channel carries.
 pub(super) fn input_step(devices: &[Device], row: &RowAt) -> Option<Step> {
     let (d, s) = send_of(devices, row)?;
-    let index = *s.inputs.get(usize::from(row.channel).checked_sub(1)?)?;
     let (_, inputs) = ports_of(d);
-    let port = inputs.iter().find(|p| p.index == index);
-    let (label, words, mark) = match port {
-        Some(p) => (p.name.clone(), "—", Mark::NotMeasured),
+    let (index, name) = send_input(&inputs, &s, row.channel)?;
+    let (label, words, mark) = match name {
+        Some(name) => (name.to_string(), "—", Mark::NotMeasured),
         None => (
             format!("In {index}"),
             "the card no longer has this input",

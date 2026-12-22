@@ -203,9 +203,8 @@ final class GridContent {
             return RowLabel(kind: .group, name: groupNames[device]?[group] ?? "", fold: key, folded: fold != nil)
         case .channel(let key, _, _):
             let channel = rowChannels[key]
-            let number = channel.map { String($0.n) } ?? ""
-            return RowLabel(kind: .channel, number: number,
-                            name: channel?.label == number ? "" : channel?.label ?? "")
+            return RowLabel(kind: .channel, number: channel.map { String($0.n) } ?? "",
+                            name: channel?.input ?? "")
         case .unknown:
             return RowLabel(kind: .channel)
         }

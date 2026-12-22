@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::view::fixtures::*;
-use crate::view::sample::mockup_devices;
+use crate::view::sample::{mockup_devices, named_ports, sending};
 use crate::view::status::StatusKind;
 use crate::view::{
     listen_columns, stream_key, to_output, Ear, ListenPatch, ListenSource, StreamRow,
@@ -917,4 +917,49 @@ fn without_listen_the_matrix_is_as_before() {
         },
     );
     assert!(m.receives.iter().all(|l| l.key != "l:\u{2}listen"));
+}
+
+/// Each engine's channel row carries the name of the input it sends.
+#[test]
+fn a_channel_row_names_the_input_it_carries() {
+    let (ds, _) = mockup_devices();
+    let m = flat(&ds);
+    let stage = devices_of(&m)
+        .into_iter()
+        .flat_map(|d| &d.groups)
+        .find(|g| g.name == "Stage 1-8")
+        .expect("Stage 1-8");
+    let inputs: Vec<_> = stage.channels.iter().map(|c| c.input.as_str()).collect();
+    assert_eq!(
+        inputs,
+        ["Kick", "Snare", "Hat", "Bass DI", "Guitar", "Keys L", "Keys R", "Vox"]
+    );
+    assert_eq!(stage.channels[7].label, "8");
+    let json = serde_json::to_value(&stage.channels[7]).expect("serialises");
+    assert_eq!(json["input"], "Vox");
+}
+
+#[test]
+fn a_channel_whose_input_is_not_known_names_none() {
+    // Three channels sent, one input listed.
+    let d = sending(
+        named_ports("s", "Box", &["Kick"], &[]),
+        "Box",
+        3,
+        "239.0.0.9:5004",
+    );
+    let m = flat(&[d]);
+    let channels = &devices_of(&m)[0].groups[0].channels;
+    let inputs: Vec<_> = channels.iter().map(|c| c.input.as_str()).collect();
+    assert_eq!(inputs, ["Kick", "", ""]);
+    // Streams no engine here sends have no inputs to name.
+    let [a, b, c, amp] = network();
+    let m = flat(&[c, b, amp, a]);
+    let elsewhere: Vec<_> = devices_of(&m)
+        .into_iter()
+        .filter(|d| d.kind != RowKind::Engine)
+        .flat_map(|d| &d.groups)
+        .flat_map(|g| &g.channels)
+        .collect();
+    assert!(!elsewhere.is_empty() && elsewhere.iter().all(|c| c.input.is_empty()));
 }

@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use super::listen::{Ear, ListenColumn};
 use super::location::{location_order, Location, NO_LOCATION};
 use super::status::{send_text, sub_status, Status, StatusKind};
+use super::trace::send_input;
 use super::Inserted;
 use super::{
     address_host, display_name, engines, is_blank, name_order, orphan_ids, pick_named, ports_of,
@@ -153,6 +154,9 @@ pub struct RowChannel {
     pub key: String,
     pub n: u16,
     pub label: String,
+    /// The name of the input this channel sends; "" when the sending device or its inputs do
+    /// not say.
+    pub input: String,
     /// The stream's name and destination, as the network gives them.
     pub name: String,
     pub destination: String,
@@ -609,13 +613,14 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             let host = s.hosts.first().map(String::as_str).unwrap_or("");
             device_at(&mut built, &mut at_key, || host_device(host))
         };
-        let send_words = s
-            .send_of
-            .and_then(|i| {
-                sends_of(list[i])
-                    .into_iter()
-                    .rfind(|x| x.name == s.name && x.destination == s.destination)
-            })
+        let send = s.send_of.and_then(|i| {
+            sends_of(list[i])
+                .into_iter()
+                .rfind(|x| x.name == s.name && x.destination == s.destination)
+        });
+        let inputs = s.send_of.map(|i| ports_of(list[i]).1).unwrap_or_default();
+        let send_words = send
+            .as_ref()
             .and_then(|x| x.fine)
             .map(send_text)
             .unwrap_or_default();
@@ -666,6 +671,12 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                     key: row_key(&s.name, &s.destination, ch),
                     n: ch,
                     label: ch.to_string(),
+                    input: send
+                        .as_ref()
+                        .and_then(|x| send_input(&inputs, x, ch))
+                        .and_then(|(_, name)| name)
+                        .unwrap_or_default()
+                        .to_string(),
                     name: s.name.clone(),
                     destination: s.destination.clone(),
                 })

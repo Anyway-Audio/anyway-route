@@ -134,8 +134,22 @@ struct RowChannel: Decodable, Equatable, Sendable {
     let key: String
     let n: UInt16
     let label: String
+    /// The name of the input the channel sends ("" when not known, and from an older engine).
+    let input: String
     let name: String
     let destination: String
+
+    private enum CodingKeys: String, CodingKey { case key, n, label, input, name, destination }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        n = try c.decode(UInt16.self, forKey: .n)
+        label = try c.decode(String.self, forKey: .label)
+        input = try c.decodeIfPresent(String.self, forKey: .input) ?? ""
+        name = try c.decode(String.self, forKey: .name)
+        destination = try c.decode(String.self, forKey: .destination)
+    }
 }
 
 struct SendGroup: Decodable, Equatable, Sendable {

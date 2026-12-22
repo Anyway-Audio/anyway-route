@@ -140,8 +140,15 @@ struct ViewModelsTests {
         let group = try #require(m.sends.flatMap(\.devices).flatMap(\.groups).first { $0.name == "Stage 1-8" })
         let vox = try #require(group.channels.first { $0.n == 8 })
         #expect(vox.key == s.vox)
+        #expect(vox.input == "Vox")
         #expect(m.route(row: vox.key, col: ears.channels[0].key)?.kind == .playing)
         #expect(m.route(row: vox.key, col: ears.channels[1].key) == nil)
+    }
+
+    @Test func aChannelRowFromAnOlderEngineHasNoInputName() throws {
+        let json = #"{"key":"k","n":8,"label":"8","name":"Stage 1-8","destination":"239.0.0.1:5004"}"#
+        let channel = try JSONDecoder().decode(RowChannel.self, from: Data(json.utf8))
+        #expect(channel.input == "" && channel.label == "8")
     }
 
     @Test func foldsDecodeAsDrawn() throws {

@@ -119,6 +119,7 @@ private func sampleModel() -> ScreenModel {
     let vox = model.rows.indices.first { content.rowLabel($0).number == "8" }!
     #expect(content.mark(row: vox, col: 0) == .playing)
     #expect(content.mark(row: vox, col: 1) == nil)
+    #expect(content.rowLabel(vox).name == "Vox" && content.rowLabel(vox).number == "8")
     #expect(content.locationRuns.first?.name == "Listen")
     #expect(content.deviceRuns.first?.name == "This phone")
     #expect(content.deviceRuns.first?.fold == nil)
