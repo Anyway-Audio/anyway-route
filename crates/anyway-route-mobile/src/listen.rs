@@ -467,6 +467,10 @@ impl Running {
     fn tick(&self, last: &mut Option<ListenTiming>) {
         let lead = {
             let p = pairing(&self.pairing);
+            // Known limit (review finding 5, in the backlog): a follower's own lateness is its
+            // receive's, measured against its own stream clock (its arrivals), even while it
+            // plays on its leader's clock; how late it runs against the leader's timeline is
+            // not what is shared.
             let own: Vec<(u32, u32)> = p
                 .live
                 .iter()
