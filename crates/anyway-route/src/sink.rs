@@ -195,6 +195,16 @@ impl TestSink {
         }
     }
 
+    /// Moves its clock on by `frames` with nothing rendered: the callbacks a card missed. A
+    /// real card's next callback is for the time it is then, not for the blocks it did not
+    /// play; a test's card that fell behind skips them so, rather than playing them late.
+    pub fn skip(&self, frames: usize) {
+        let mut inner = self.inner();
+        inner.frames += frames as u64;
+        inner.next_ns =
+            inner.began_ns + (inner.frames * 1_000_000_000 / u64::from(inner.rate)) as i64;
+    }
+
     /// failed() returns it from then on.
     pub fn fail(&self, error: &str) {
         self.inner().failed = Some(error.to_string());
@@ -285,6 +295,11 @@ mod tests {
         sink.start_clock_at(card + 1_000_000_000);
         sink.render(480);
         assert_eq!(sink.inner().next_ns, card + 20_000_000);
+        // Callbacks missed move the clock on, as they would a card's.
+        sink.skip(4800);
+        assert_eq!(sink.inner().next_ns, card + 120_000_000);
+        sink.render(480);
+        assert_eq!(sink.inner().next_ns, card + 130_000_000);
     }
 
     #[test]
