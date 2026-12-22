@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The routing model, one copy for every controller of Anyway Route engines (the phone's core
-//! today; the routing page and the desktop next): what a controller knows of each device in,
-//! rows and pickers out; a pick in, the AES70 calls out. No I/O.
+//! The routing model, one copy for every controller of Anyway Route engines (the phone's core,
+//! and the routing page, which runs it in its WebAssembly module: `tools/anyway-route-page`;
+//! the desktop next): what a controller knows of each device in, rows and pickers out; a pick
+//! in, the AES70 calls out. No I/O.
 //!
-//! It is the routing page's logic (`page/page.mjs`: `portsOf`, `subscriptionsOf`, `sendsOf`,
-//! `buildView`'s streams and routes, `routePlan`, `pickPlan`, `refusalText`), so that a pick
-//! anywhere makes the same change as the same click on the page; `view/tests.rs` holds the
-//! page's cases. [`streams`] lists the streams on the network from the same mirrors.
+//! It is the routing page's logic (`page/page.mjs`'s `portsOf`, `subscriptionsOf`, `sendsOf`,
+//! `buildView`'s matrix, `routePlan`, `pickPlan`, `refusalText` and the rest call it), so that
+//! a pick anywhere makes the same change as the same click on the page; `view/tests.rs` holds
+//! the page's cases. [`streams`] lists the streams on the network from the same mirrors.
 //!
 //! Numbers: channels, outputs and inputs are 1-based `u16`; send ids `u32` (the engine's own);
 //! counters `u64`; times in ms and rates in ppm as `f64`. Names from the network come through
@@ -784,7 +785,8 @@ fn missing_inputs(have: &BTreeSet<u16>, map: &[(u16, OcaPortID)], k: u16) -> Opt
     ))
 }
 
-/// [`missing_inputs`] against `d`'s inputs (the page's sendChannelsPlan check).
+/// Why send map `map` cannot be given again on `d`: its channels other than `k` that take an
+/// input `d` no longer has (the page's `missingInputs`, its sendChannelsPlan check).
 pub fn missing_inputs_of(d: &Device, map: &[(u16, OcaPortID)], k: u16) -> Option<String> {
     let have: BTreeSet<u16> = ports_of(d).1.iter().map(|p| p.index).collect();
     missing_inputs(&have, map, k)

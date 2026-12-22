@@ -18,6 +18,7 @@ import {
   Peer,
   ROUTE_MODEL,
   STREAMS_ROLE,
+  peerSnapshot,
 } from "../page.mjs";
 
 // The objects' usual numbers; the page finds them by role (numbers are not contract), so the
@@ -84,7 +85,7 @@ class FakeEngine {
   }
   call(ono, method, args) {
     const id = this.next++;
-    this.calls.push({ id, method, args });
+    this.calls.push({ id, ono, method, args });
     if (this.serve) this.serve(id, method, args);
     return id;
   }
@@ -92,6 +93,10 @@ class FakeEngine {
     this.queue.push(...changes);
   }
 }
+
+// The calls a plan makes: those on the transport object (the device manager's, its role read
+// when the peer goes live, left out).
+const planCalls = (fake) => fake.calls.filter((c) => c.ono !== 1);
 
 // The roles each new stand-in has (a test may change them before it makes a peer).
 FakeEngine.roles = { [STREAMS_ROLE]: STREAMS, [DEVICE_ROLE]: DEVICE, [ENGINE_ROLE]: ENGINE };
@@ -462,7 +467,7 @@ test("two quick clicks on one output run one after the other, and leave one subs
   await Promise.all([first, second]);
   // The second takes the output from the first, which is left on none and removed.
   assert.deepEqual(
-    fake.calls.map((c) => c.method),
+    planCalls(fake).map((c) => c.method),
     ["AddEndpoint", "AddEndpoint", "DeleteEndpoint"],
   );
   const inputs = endpoints.filter((e) => e.Direction === 1);
@@ -481,7 +486,7 @@ test("the next plan waits for the endpoints raised after the last call, not afte
   await Promise.all([net.route(peer.key, studio, true), net.route(peer.key, kitchen, true)]);
   // Planned from what the first did: the second removes Studio desk's subscription, not L again.
   assert.deepEqual(
-    fake.calls.map((c) => [c.method, c.args[0] && c.args[0].IDInternal === 0 ? "new" : c.args[0]]),
+    planCalls(fake).map((c) => [c.method, c.args[0] && c.args[0].IDInternal === 0 ? "new" : c.args[0]]),
     [
       ["AddEndpoint", "new"],
       ["DeleteEndpoint", 2],
@@ -504,7 +509,7 @@ test("a change that comes before its own answer ends the wait at once", async ()
   await Promise.all([net.route(peer.key, studio, true), net.route(peer.key, kitchen, true)]);
   assert.ok(Date.now() - t0 < 500, `took ${Date.now() - t0} ms: it waited for the cap`);
   assert.deepEqual(
-    fake.calls.map((c) => c.method),
+    planCalls(fake).map((c) => c.method),
     ["AddEndpoint", "AddEndpoint", "DeleteEndpoint"],
   );
   assert.equal(endpoints.filter((e) => e.Direction === 1).length, 1);
@@ -520,7 +525,7 @@ test("when the engine does not say what it did in time, the next click is not pl
   await assert.rejects(second, /still waiting for the engine/);
   assert.match(peer.error, /still waiting for the engine/);
   assert.deepEqual(
-    fake.calls.map((c) => c.method),
+    planCalls(fake).map((c) => c.method),
     ["AddEndpoint"],
   );
   // The engine's change comes at last; the person clicks again: planned from it.
@@ -529,7 +534,7 @@ test("when the engine does not say what it did in time, the next click is not pl
   peer.drive();
   await net.route(peer.key, kitchen, true);
   assert.deepEqual(
-    fake.calls.map((c) => c.method),
+    planCalls(fake).map((c) => c.method),
     ["AddEndpoint", "AddEndpoint", "DeleteEndpoint"],
   );
   assert.equal(peer.error, "");
@@ -542,7 +547,7 @@ test("endpoints raised as stale are not planned from", async () => {
   peer.drive();
   assert.equal(peer.snapshot().endpointsStale, true);
   await assert.rejects(net.route(peer.key, studio, true), /being read again/);
-  assert.equal(fake.calls.length, 0);
+  assert.equal(planCalls(fake).length, 0);
   fake.push(prop("3.10", []));
   peer.drive();
   assert.equal(peer.snapshot().endpointsStale, false);
@@ -565,7 +570,7 @@ test("no plan is made while the engine's endpoints are not read yet", async () =
   fake.push(prop("3.1", PORTS));
   peer.drive();
   await assert.rejects(net.route(peer.key, studio, true), /not been read yet/);
-  assert.equal(fake.calls.length, 0);
+  assert.equal(planCalls(fake).length, 0);
   peer.close();
 });
 
@@ -578,7 +583,7 @@ test("a route refused leaves the old route as it was, and says why", async () =>
   assert.match(peer.error, /no room for another subscription/);
   // The new route is asked for first: refused, the old one is never touched.
   assert.deepEqual(
-    fake.calls.map((c) => c.method),
+    planCalls(fake).map((c) => c.method),
     ["AddEndpoint"],
   );
   assert.deepEqual(
@@ -596,7 +601,7 @@ test("a send's channel is given another input, and a channel added, with SetEndp
   await net.pick(peer.key, 1, 2, 1);
   await net.pick(peer.key, 1, 3, 2);
   assert.deepEqual(
-    fake.calls.map((c) => c.method),
+    planCalls(fake).map((c) => c.method),
     ["SetEndpointChannelMap", "SetEndpointChannelMap"],
   );
   assert.deepEqual(send.ChannelMap.map(([k, p]) => [k, p.Index]), [
@@ -606,7 +611,7 @@ test("a send's channel is given another input, and a channel added, with SetEndp
   ]);
   // The one already there: nothing is called.
   await net.pick(peer.key, 1, 1, 1);
-  assert.equal(fake.calls.length, 2);
+  assert.equal(planCalls(fake).length, 2);
   peer.close();
 });
 test("engines found are opened and closed as the served engine's list changes, local ones only", () => {
@@ -876,4 +881,26 @@ test("a channel is named with the transport object's SetPortName", async () => {
   peer.drive();
   await p;
   peer.close();
+});
+
+test("a device's role is read from its device manager, and a device without one has none", async () => {
+  const one = livePeer();
+  const two = livePeer();
+  const ask = (fake) => fake.calls.find((c) => c.method === "GetDeviceRole");
+  assert.ok(ask(one.fake), "asked of the device manager");
+  assert.equal(one.peer.role, null, "null until read");
+  one.fake.push({ type: "answer", request: ask(one.fake).id, ok: true, outputs: ["FOH Booth"] });
+  two.fake.push({ type: "answer", request: ask(two.fake).id, ok: false, error: "the device answered NotImplemented" });
+  one.peer.drive();
+  two.peer.drive();
+  await new Promise((r) => setTimeout(r, 0));
+  const withRole = one.peer;
+  const without = two.peer;
+  assert.equal(withRole.role, "FOH Booth");
+  assert.equal(without.role, null);
+  assert.ok(without.unsupported.has("role"));
+  // A change of it (the device manager's property 3.6) is taken as it comes.
+  assert.equal(withRole.managerChanged({ id: "3.6", value: "Stage" }), true);
+  assert.equal(withRole.role, "Stage");
+  assert.equal(peerSnapshot(withRole).role, "Stage");
 });

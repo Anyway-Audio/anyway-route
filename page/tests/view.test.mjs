@@ -1181,7 +1181,9 @@ test("with dropouts: any resync, or gaps, or lost and late packets past the thre
   assert.equal(rise({ lost: DROPOUT_RULE.lostOrLate - 2, late: 2 }).lost, DROPOUT_RULE.lostOrLate);
 });
 
-const kitchen = (rises) =>
+// Its counts read twice, 2 s apart, as a Peer holds them: the reads (which the core judges the
+// route from) and what rose between them.
+const kitchen = (before, after) =>
   engine("ws://a/", "A", {
     endpoints: [sub(2, "Kitchen line")],
     states: [{ id: 2, fine: 3, flags: 16, name: "Kitchen line", identity: "", lastHeard: 0, delay: 34 }],
@@ -1199,11 +1201,15 @@ const kitchen = (rises) =>
         own: false,
       },
     ],
-    rises,
+    counterReads: [
+      { at: 0, entries: before },
+      { at: 2000, entries: after },
+    ],
+    rises: counterRises(before, after, 2000),
   });
 
 test("a route whose stream has dropouts says so with the count, and is not drawn as a clean one", () => {
-  const v = buildView([kitchen(counterRises(COUNTS_1, COUNTS_2, 2000))]);
+  const v = buildView([kitchen(COUNTS_1, COUNTS_2)]);
   const routes = [...v.routes.values()].flatMap((m) => [...m.values()]);
   assert.deepEqual(
     routes.map((r) => r.kind),
@@ -1213,7 +1219,7 @@ test("a route whose stream has dropouts says so with the count, and is not drawn
   assert.equal(routes[0].words, "Playing with dropouts · 440 in the last 2 s");
   assert.equal(routes[0].reason, "Kitchen line: 440 resyncs");
   // The same stream with steady counts plays.
-  const calm = buildView([kitchen(counterRises(COUNTS_2, COUNTS_2, 2000))]);
+  const calm = buildView([kitchen(COUNTS_2, COUNTS_2)]);
   assert.equal([...[...calm.routes.values()][0].values()][0].kind, "playing");
 });
 
@@ -1744,4 +1750,21 @@ test("engines are in the core's order, the served one among them", () => {
     v.receives.map((r) => r.name),
     ["a", "B", "b"],
   ); // D2, D3
+});
+
+test("the drawn rows and the summary come from the core", () => {
+  const a = engine("ws://192.0.2.11:8080/", "Stagebox A", {
+    endpoints: [send(1, "Stagebox A")],
+    sendStates: [{ id: 1, fine: 1, name: "Stagebox A", destination: "239.0.0.1:5004" }],
+  });
+  const b = engine("ws://192.0.2.12:8080/", "Console", { endpoints: [sub(2, "Stagebox A")], states: [{ id: 2, fine: 1, name: "Stagebox A" }] });
+  const v = buildView([a, b]);
+  const rows = JSON.parse(v.core.rows("[]"));
+  assert.deepEqual(
+    rows.map((r) => r.type),
+    ["device", "device", "group", "channel", "channel"],
+  );
+  const keys = rows.filter((r) => r.type === "channel").map((r) => r.key);
+  const cols = JSON.parse(v.core.columns("[]")).map((c) => c.key);
+  assert.deepEqual(JSON.parse(v.core.summary(JSON.stringify(keys), JSON.stringify(cols))), { on: true, problem: true }); // fine 1: no sound arriving
 });

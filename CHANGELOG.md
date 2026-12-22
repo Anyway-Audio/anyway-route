@@ -9,6 +9,18 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: the routing page runs the phone's routing model
+
+- The routing page's matrix, clicks and channel states are now anyway-route-core's, the
+  phone's, in the page's WebAssembly module; what is drawn is the same, apart from:
+  - A blank name (only spaces, or a byte order mark) reads "(no name)" everywhere: a stream,
+    a subscription (no longer "subscription 2"), a device found with no name (no longer a
+    dash: its address, else "(no name)"); an engine with none is shown by its address.
+  - Names sort the same on every screen (by their Unicode lowercase, then as written).
+  - The engine serving the page is no longer listed first: it takes its place by name.
+- The page reads each engine's DeviceRole (AES70 OcaDeviceManager, property 3.6), its
+  location, and shows nothing of it yet.
+
 ### Fixed
 
 - **Linux, on Debian 12's PipeWire 0.3.65 and WirePlumber 0.4.13** (found by a run there;
