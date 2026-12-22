@@ -1,0 +1,879 @@
+/*
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  Copyright (C) 2026 Chase Fiore
+*/
+/*
+  Mockups for the UX standard (docs/design/ux-standard.md): only what page.css lacks.
+  Same type, sizes, weights, 8 px unit, hairlines; nothing here adds a colour or a mark.
+*/
+
+/* --- header: link state, the lock in a word; tabs */
+
+header.top .right {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--u));
+}
+
+button.lock {
+  border: 1px solid var(--fg);
+  background: none;
+  height: calc(3 * var(--u));
+  padding: 0 var(--u);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+
+nav.tabs {
+  display: flex;
+  align-items: baseline;
+  gap: calc(3 * var(--u));
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  line-height: calc(3 * var(--u));
+  padding-top: var(--u);
+}
+
+nav.tabs a {
+  color: var(--mute);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+}
+
+nav.tabs a[aria-current] {
+  color: var(--fg);
+  font-weight: 700;
+  border-bottom-color: var(--fg);
+}
+
+nav.tabs .end {
+  margin-left: auto;
+  display: flex;
+  gap: calc(3 * var(--u));
+}
+
+.count.red,
+.red {
+  color: var(--red);
+}
+
+/* --- a section with a trace panel at its right */
+
+.block.with-trace {
+  grid-template-columns: var(--label) minmax(0, 1fr) calc(38 * var(--u));
+}
+
+.side {
+  margin: var(--u) 0 0;
+  font-size: 11px;
+  color: var(--mute);
+}
+
+.side label {
+  display: flex;
+  align-items: center;
+  gap: var(--u);
+  min-height: calc(3 * var(--u));
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.side select {
+  font: inherit;
+  font-size: 13px;
+  color: var(--fg);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: none;
+  padding: 2px 0;
+  width: 100%;
+}
+
+/* --- the matrix: Location → Device → JACK │ APP */
+
+.matrix .h-loc th {
+  position: sticky;
+  top: 0;
+  height: calc(3 * var(--u));
+  vertical-align: bottom;
+  padding: 0 0 4px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  border-left: 2px solid var(--rule);
+}
+
+.matrix .h-loc th.corner {
+  border-left: 0;
+}
+
+.matrix .h-device th {
+  top: calc(3 * var(--u));
+  height: calc(18 * var(--u));
+}
+
+.matrix th.device .dh .fold-name {
+  max-height: calc(15 * var(--u));
+}
+
+.matrix th.device .pre {
+  font-weight: 400;
+  color: var(--mute);
+}
+
+.matrix .h-block th {
+  top: calc(21 * var(--u));
+  height: calc(6 * var(--u));
+  vertical-align: bottom;
+  padding: 0 0 4px;
+}
+
+.matrix th.blk .vb {
+  display: block;
+  width: calc(3 * var(--u));
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  line-height: calc(3 * var(--u));
+  text-align: left;
+}
+
+.matrix .h-channel th {
+  top: calc(27 * var(--u));
+  height: calc(11 * var(--u));
+}
+
+/* A folded location: its name on end in the device row, one summary column. */
+.matrix th.locname {
+  border-left: 2px solid var(--rule);
+  vertical-align: bottom;
+  padding: 4px 0 4px;
+}
+
+.matrix th.locname .vb {
+  display: block;
+  width: calc(3 * var(--u));
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  line-height: calc(3 * var(--u));
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  text-align: left;
+}
+
+/* Where a location, a device and a kind begin: 2 px, 1 px, 1 px rules. */
+.matrix .bl-loc {
+  border-left: 2px solid var(--rule) !important;
+}
+
+.matrix .bl-dev,
+.matrix .bl-grp {
+  border-left: 1px solid var(--rule) !important;
+}
+
+.matrix .h-loc .chev {
+  color: var(--mute);
+  font-weight: 400;
+  margin-right: 4px;
+}
+
+/* Rows: Location → Device → Send → channel. */
+.matrix tr.loc th.rh {
+  height: calc(4 * var(--u));
+  padding-top: var(--u);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.matrix tr.loc > th.rh,
+.matrix tr.loc > td {
+  border-top: 2px solid var(--rule);
+}
+
+.matrix tr.loc .fold .chev {
+  font-size: 13px;
+}
+
+.matrix tr.device th.rh {
+  padding-left: calc(2 * var(--u));
+}
+
+.matrix tr.device > th.rh,
+.matrix tr.device > td.rule {
+  border-top: 1px solid var(--line);
+}
+
+.matrix tr.device .pre {
+  font-weight: 400;
+  color: var(--mute);
+}
+
+.matrix tr.group th.rh {
+  padding-left: calc(4 * var(--u));
+}
+
+.matrix tr.channel th.rh {
+  padding-left: calc(6 * var(--u));
+}
+
+.matrix tr.channel .n {
+  display: inline-block;
+  width: calc(3 * var(--u));
+  color: var(--mute);
+}
+
+.matrix td.sum.prob::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--red);
+}
+
+/* A group row folded: its cells are summaries, on the row's foot. */
+.matrix tr.group.folded > td {
+  border-color: var(--line);
+}
+
+/* The trace's path, lit in the matrix: its row and its columns. */
+.matrix td.lit {
+  background: var(--hl);
+}
+
+.matrix td.tapped {
+  outline: 2px solid var(--fg);
+  outline-offset: -2px;
+}
+
+/* --- trace */
+
+.trace {
+  border-left: 1px solid var(--line);
+  padding-left: calc(2 * var(--u));
+  align-self: start;
+  position: sticky;
+  top: 0;
+}
+
+.trace .head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.trace h2 {
+  margin: 0;
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 700;
+}
+
+.trace .what {
+  margin: var(--u) 0 0;
+  font-weight: 700;
+}
+
+.trace .sub {
+  margin: 0;
+  color: var(--mute);
+}
+
+.trace h3,
+.sheet h3 {
+  margin: calc(2 * var(--u)) 0 0;
+  height: calc(3 * var(--u));
+  font-size: 11px;
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--mute);
+  border-bottom: 2px solid var(--rule);
+}
+
+ol.steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+ol.steps li {
+  display: grid;
+  grid-template-columns: calc(7 * var(--u)) minmax(0, 1fr);
+  column-gap: var(--u);
+  padding: 4px 0;
+  min-height: calc(3 * var(--u));
+  border-bottom: 1px solid var(--line);
+}
+
+ol.steps li.dest {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+
+ol.steps .k {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--mute);
+}
+
+ol.steps .s {
+  grid-column: 2;
+  color: var(--mute);
+}
+
+ol.steps .s.problem {
+  color: var(--red);
+  font-weight: 700;
+}
+
+ol.steps .s .problem {
+  color: var(--red);
+}
+
+/* In Locked mode a value is a link to what it comes from: a hairline under it. */
+.locked a.ctx {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 3px;
+}
+
+a.ctx {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* --- a state's mark, in words' company (the crosspoint's own shapes) */
+
+.mk {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: var(--u);
+  vertical-align: -1px;
+}
+
+.mk[data-kind="playing"],
+.mk[data-kind="sending"] {
+  background: var(--fg);
+}
+
+.mk[data-kind="nosound"] {
+  box-shadow: inset 0 0 0 2px var(--red);
+}
+
+.mk[data-kind="unknown"] {
+  background: var(--mute);
+}
+
+.mk[data-kind="none"] {
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+/* --- the signal tree */
+
+table.tree {
+  width: 100%;
+  max-width: calc(130 * var(--u));
+}
+
+table.tree th,
+table.tree td {
+  text-align: left;
+  font-weight: 400;
+  height: calc(4 * var(--u));
+  padding: 0 calc(2 * var(--u)) 0 0;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+table.tree thead th {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--mute);
+  border-bottom: 2px solid var(--rule);
+  height: calc(3 * var(--u));
+}
+
+table.tree .num {
+  text-align: right;
+}
+
+table.tree tr.loc td {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  border-top: 2px solid var(--rule);
+  padding-top: var(--u);
+}
+
+table.tree tr.root td:first-child {
+  padding-left: calc(2 * var(--u));
+  font-weight: 700;
+}
+
+table.tree .g {
+  color: var(--mute);
+  font-weight: 400;
+  display: inline-block;
+  width: calc(2 * var(--u));
+}
+
+table.tree tr.branch td:first-child {
+  padding-left: calc(4 * var(--u));
+}
+
+table.tree tr.leaf td {
+  height: calc(3 * var(--u));
+  font-size: 11px;
+  color: var(--mute);
+}
+
+table.tree tr.leaf td:first-child {
+  padding-left: calc(4 * var(--u));
+}
+
+table.tree tr.leaf .kind {
+  display: inline-block;
+  width: calc(5 * var(--u));
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+table.tree .pre,
+.ptree .pre {
+  color: var(--mute);
+  font-weight: 400;
+}
+
+table.tree td.problem,
+.ptree .problem {
+  color: var(--red);
+  font-weight: 700;
+}
+
+table.tree tr.here td {
+  border-top: 2px solid var(--rule);
+  border-bottom: 2px solid var(--rule);
+  font-weight: 700;
+}
+
+/* States: the full tree, problems only, from here. */
+body:not([data-state="problems"]) .only-problems,
+body[data-state="problems"] .not-problem,
+body:not([data-state="fromhere"]) .only-here,
+body[data-state="fromhere"] .not-here {
+  display: none;
+}
+
+/* --- notes for the person approving, outside the screen's design */
+
+.mock-note {
+  margin-top: calc(4 * var(--u));
+  padding-top: var(--u);
+  border-top: 1px dashed var(--line);
+  font-size: 11px;
+  color: var(--mute);
+  max-width: calc(110 * var(--u));
+}
+
+.mock-note p {
+  margin: 0 0 4px;
+}
+
+/* --- the phone */
+
+.phone body,
+body.phone {
+  padding: calc(2 * var(--u)) calc(2 * var(--u)) calc(4 * var(--u));
+}
+
+body.phone nav.tabs {
+  gap: calc(2 * var(--u));
+}
+
+body.phone nav.tabs a {
+  display: inline-flex;
+  align-items: center;
+  min-height: calc(5.5 * var(--u));
+}
+
+body.phone .phone-grid {
+  margin-right: calc(-2 * var(--u));
+  overflow: hidden;
+  position: relative;
+}
+
+body.phone .matrix th.corner {
+  min-width: calc(16 * var(--u));
+  max-width: calc(16 * var(--u));
+}
+
+body.phone .matrix tbody th.rh {
+  max-width: calc(16 * var(--u));
+  min-width: calc(16 * var(--u));
+}
+
+body.phone .matrix tr.device th.rh {
+  padding-left: var(--u);
+}
+
+body.phone .matrix tr.group th.rh {
+  padding-left: calc(2 * var(--u));
+}
+
+body.phone .matrix tr.channel th.rh {
+  padding-left: calc(3 * var(--u));
+}
+
+body.phone .matrix tr.channel .n {
+  width: calc(2 * var(--u));
+}
+
+body.phone .matrix .h-device th {
+  height: calc(15 * var(--u));
+}
+
+body.phone .matrix th.device .dh .fold-name {
+  max-height: calc(12 * var(--u));
+}
+
+body.phone .matrix .h-block th {
+  top: calc(18 * var(--u));
+}
+
+body.phone .matrix .h-channel th {
+  top: calc(24 * var(--u));
+  height: calc(9 * var(--u));
+}
+
+body.phone .matrix th.ch .v {
+  max-height: calc(8 * var(--u));
+}
+
+/* The long press: the crossing's names, before acting. */
+.callout {
+  position: absolute;
+  z-index: 5;
+  width: calc(28 * var(--u));
+  padding: var(--u) calc(1.5 * var(--u));
+  border: 2px solid var(--fg);
+  background: var(--bg);
+  white-space: normal;
+}
+
+.callout p {
+  margin: 0;
+}
+
+.callout .from {
+  font-weight: 700;
+}
+
+.callout .then {
+  margin-top: 4px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--mute);
+}
+
+/* The trace as a sheet over the matrix. */
+.scrim {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+  z-index: 8;
+}
+
+.sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  top: calc(26 * var(--u));
+  z-index: 9;
+  background: var(--bg);
+  border-top: 2px solid var(--fg);
+  padding: var(--u) calc(2 * var(--u)) calc(4 * var(--u));
+  overflow: auto;
+}
+
+.sheet .head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-height: calc(5.5 * var(--u));
+}
+
+.sheet h2 {
+  margin: 0;
+  font-size: 15px;
+  line-height: 24px;
+  font-weight: 700;
+}
+
+.sheet dl.facts {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.sheet dl.facts dd {
+  text-align: right;
+}
+
+/* The tree on the phone: two lines a branch, 44 px a target. */
+.ptree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ptree li {
+  border-bottom: 1px solid var(--line);
+  min-height: calc(5.5 * var(--u));
+  padding: 6px 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.ptree li.loc {
+  min-height: calc(4 * var(--u));
+  padding: var(--u) 0 4px;
+  border-top: 2px solid var(--rule);
+  border-bottom: 0;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.ptree li.root {
+  font-weight: 700;
+}
+
+.ptree li.branch {
+  padding-left: calc(2 * var(--u));
+}
+
+.ptree li.leaf {
+  min-height: calc(3 * var(--u));
+  padding: 2px 0 6px calc(4 * var(--u));
+  font-size: 11px;
+  color: var(--mute);
+}
+
+.ptree .v {
+  color: var(--mute);
+  font-weight: 400;
+}
+
+.ptree .g {
+  color: var(--mute);
+  font-weight: 400;
+}
+
+.ptree .kind {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin-right: var(--u);
+}
+
+/* The device page: a location field and its suggestions; Inputs and Outputs JACK │ APP. */
+.loc-field {
+  position: relative;
+}
+
+ul.suggest {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--fg);
+}
+
+ul.suggest li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: calc(5.5 * var(--u));
+  border-bottom: 1px solid var(--line);
+}
+
+ul.suggest .in-use {
+  font-size: 11px;
+  color: var(--mute);
+}
+
+ul.suggest .lvl {
+  color: var(--mute);
+}
+
+.dup {
+  margin: var(--u) 0 0;
+  padding: var(--u) 0 0;
+  border-top: 1px solid var(--fg);
+}
+
+.dup p {
+  margin: 0;
+  font-weight: 700;
+}
+
+.dup .why {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--mute);
+}
+
+.dup .tools {
+  margin-top: 0;
+}
+
+.dup .tools button {
+  min-height: calc(5.5 * var(--u));
+}
+
+.split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.split > div + div {
+  border-left: 1px solid var(--rule);
+  padding-left: var(--u);
+}
+
+.split > div:first-child {
+  padding-right: var(--u);
+}
+
+.split h3 {
+  margin: 0;
+  height: calc(3 * var(--u));
+  font-size: 11px;
+  font-weight: 400;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--mute);
+  border-bottom: 2px solid var(--rule);
+}
+
+.split dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: calc(2 * var(--u)) minmax(0, 1fr);
+  column-gap: var(--u);
+}
+
+.split dt,
+.split dd {
+  margin: 0;
+  min-height: calc(5.5 * var(--u));
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+
+.split dt {
+  color: var(--mute);
+}
+
+.split dd input.edit {
+  min-width: 0;
+}
+
+.split .quiet {
+  line-height: 16px;
+  padding-top: 4px;
+}
+
+/* --- second pass */
+
+/* A lit path reads apart from a cell that cannot route (which is --hl already). */
+.matrix td.lit {
+  box-shadow: inset 0 0 0 calc(3 * var(--u)) var(--hl);
+}
+
+.matrix tr.loc .fold {
+  text-transform: inherit;
+  letter-spacing: inherit;
+  font-size: inherit;
+}
+
+nav.tabs .count {
+  margin-left: 4px;
+}
+
+table.tree tr.root td:first-child .g {
+  margin-left: calc(-2 * var(--u));
+}
+
+table.tree tr.leaf td:first-child {
+  padding-left: calc(6 * var(--u));
+}
+
+table.tree tr.branch:has(+ tr.leaf) td,
+.ptree li.branch:has(+ li.leaf) {
+  border-bottom: 0;
+}
+
+body.phone header.top .right {
+  gap: var(--u);
+}
+
+body.phone nav.tabs a {
+  border-bottom: 0;
+}
+
+body.phone .matrix th.corner,
+body.phone .matrix tbody th.rh {
+  min-width: calc(18 * var(--u));
+  max-width: calc(18 * var(--u));
+}
+
+body.phone .matrix tr.group .fold .detail {
+  display: none;
+}
+
+body.phone .matrix .h-device th {
+  height: calc(17 * var(--u));
+}
+
+body.phone .matrix th.device .dh .fold-name {
+  max-height: calc(14 * var(--u));
+}
+
+body.phone .matrix .h-block th {
+  top: calc(20 * var(--u));
+}
+
+body.phone .matrix .h-channel th {
+  top: calc(26 * var(--u));
+}
+
+.sheet .quiet {
+  line-height: 16px;
+  padding-top: var(--u);
+}
+
+.split dt,
+.split dd {
+  border-bottom: 0;
+}
+
+.dup .tools {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
