@@ -5,7 +5,7 @@ import SwiftUI
 import VisionKit
 
 /// Scans an engine's pairing code (the QR code its page shows) with the camera and offers it:
-/// the Devices screen asks before it connects. Where the camera cannot scan (the Simulator, no permission), says so.
+/// the screen asks before it connects. Where the camera cannot scan (the Simulator, no permission), says so.
 struct ScanCodeView: View {
     let model: DevicesModel
     @Environment(\.dismiss) private var dismiss
@@ -17,7 +17,7 @@ struct ScanCodeView: View {
                 if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
                     CodeScanner { text in
                         guard text.lowercased().hasPrefix("anyway://") else { return }
-                        // Offered, not connected: the Devices screen asks first.
+                        // Offered, not connected: the screen asks first.
                         if model.offer(code: text, scanned: true) { dismiss() } else { problem = model.lastProblem }
                     }
                     .ignoresSafeArea()

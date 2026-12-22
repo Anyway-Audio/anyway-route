@@ -25,19 +25,23 @@ pub mod listen;
 pub mod listen_timing;
 pub mod pairing;
 pub mod phone_send;
+pub mod route_view;
 pub mod search;
 pub mod stream_cache;
 pub mod streams;
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 pub use api::*;
+pub use route_view::{lock_default, RouteView};
 
 use anyway_route::core::view;
+use anyway_route::core::view::lock;
+use anyway_route::core::view::matrix::ListenOptions;
 
 /// What the core is started with.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -329,6 +333,13 @@ impl MobileCore {
         })
     }
 
+    /// One device as the mirror holds it (for tests: not in the bindings, where the device page
+    /// is `RouteView.devicePage` and a patch is `act`).
+    #[doc(hidden)]
+    pub fn device(&self, id: String) -> Option<DeviceDetail> {
+        view::detail(&self.control.snapshot(), &id)
+    }
+
     /// Tries each of `hosts` on `port` and mirrors what answers (a search's sweep, for tests).
     #[doc(hidden)]
     pub fn sweep_hosts(&self, hosts: Vec<Ipv4Addr>, port: u16) {
@@ -382,95 +393,20 @@ impl MobileCore {
         }
     }
 
-    fn heard(&self) -> std::collections::BTreeMap<String, anyway_stream::proto::sdp::StreamInfo> {
-        self.sap.as_ref().map(|s| s.heard()).unwrap_or_default()
-    }
-}
-
-#[uniffi::export]
-impl MobileCore {
-    /// Starts the core: no devices yet (`add_address` adds them), SAP heard on the phone's
-    /// interface.
-    #[uniffi::constructor]
-    pub fn new(config: CoreConfig) -> Arc<MobileCore> {
-        MobileCore::with_options(config, Options::default())
-    }
-
-    /// Every device known, by name.
-    pub fn devices(&self) -> Vec<DeviceRow> {
-        view::rows(&self.control.snapshot())
-    }
-
-    /// One device, opened.
-    pub fn device(&self, id: String) -> Option<DeviceDetail> {
-        view::detail(&self.control.snapshot(), &id)
-    }
-
-    /// Output `output` of engine `device` fed by `option`; None: by nothing.
-    pub fn set_feed(
-        &self,
-        device: String,
-        output: u16,
-        option: Option<FeedOption>,
-    ) -> Result<(), CoreError> {
-        self.control.set_feed(&device, output, option)
-    }
-
-    /// Channel `channel` of send `send` on engine `device` carrying input `input`.
-    pub fn set_send_input(
-        &self,
-        device: String,
-        send: u32,
-        channel: u16,
-        input: Option<u16>,
-    ) -> Result<(), CoreError> {
-        self.control.set_send_input(&device, send, channel, input)
-    }
-
-    /// Mirrors the AES70 device at `host`:`port` (from the app's Bonjour browse); nothing when
-    /// it is mirrored already.
-    pub fn add_address(&self, host: String, port: u16) {
-        self.control.add_address(&host, port);
-    }
-
-    /// Every stream: what the engines know, then what only SAP announces. Until an engine
-    /// is read or SAP heard, the streams listed last run, each stale.
-    pub fn streams(&self) -> Vec<StreamRow> {
-        let devices = self.control.snapshot();
-        let heard = self.heard();
-        let seen = !heard.is_empty()
-            || devices
-                .iter()
-                .any(|d| d.reachable && d.engine == Some(true));
-        if !seen {
-            return self.stream_cache.stale();
-        }
-        let rows = self.fading.pass(
-            view::streams::rows(&devices, &heard),
-            std::time::Instant::now(),
-        );
-        self.stream_cache.keep(&rows);
-        rows
-    }
-
-    /// Plays `patch` in Listen L and R: two independent mono receives, each any send channel
-    /// of any stream (one stream on both ears is one receive). What plays and is still patched
-    /// plays on untouched; a stream moved within is re-mapped, nothing asked; a stream no
-    /// longer patched is ended.
-    ///
-    /// A stream an Anyway engine sends is asked of that engine as a send to the phone (see
-    /// [`phone_send`]), which a Wi-Fi that keeps multicast off the air does not stop; any
-    /// other stream is heard by multicast.
-    ///
-    /// A stream with no description (and not held) and a channel the stream has not are
-    /// refused naming the ear ("Listen R: ..."): either way nothing changes. An ear whose receive
-    /// fails to start, or whose stream could not be re-mapped, is cleared and silent (that
-    /// stream ended), the other plays on, and the first failure is refused by ear.
-    pub fn set_listen(&self, patch: ListenPatch) -> Result<(), CoreError> {
-        let _turn = self
-            .listen_turn
+    /// The one turn at changing what the ears play.
+    fn listen_turn(&self) -> MutexGuard<'_, ()> {
+        self.listen_turn
             .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// [`MobileCore::set_listen`] by a caller that holds the turn (`_turn`), so that what it
+    /// read of the patch to make `patch` is still so when `patch` is applied.
+    fn set_listen_locked(
+        &self,
+        _turn: &MutexGuard<'_, ()>,
+        patch: ListenPatch,
+    ) -> Result<(), CoreError> {
         let devices = self.control.snapshot();
         let heard = self.heard();
         // A stream held whose description is gone (no longer announced) is known by the one
@@ -535,6 +471,109 @@ impl MobileCore {
             .unwrap_or_else(PoisonError::into_inner) = kept;
         (self.changed)();
         first.map_or(Ok(()), Err)
+    }
+
+    /// The phone's two ears as the matrix draws them: what each plays and its state, and the
+    /// streams the phone hears that may be listened to.
+    fn listen_options(&self) -> ListenOptions {
+        let report = self.listen_report();
+        let status = |e: Option<&ListenEarReport>| e.map(route_view::listen_status);
+        ListenOptions {
+            columns: self.listen_columns(),
+            left: status(report.as_ref().and_then(|r| r.left.as_ref())),
+            right: status(report.as_ref().and_then(|r| r.right.as_ref())),
+            heard: self
+                .streams()
+                .into_iter()
+                .filter(|s| !s.stale && !s.off)
+                .collect(),
+        }
+    }
+
+    fn heard(&self) -> std::collections::BTreeMap<String, anyway_stream::proto::sdp::StreamInfo> {
+        self.sap.as_ref().map(|s| s.heard()).unwrap_or_default()
+    }
+}
+
+#[uniffi::export]
+impl MobileCore {
+    /// Starts the core: no devices yet (`add_address` adds them), SAP heard on the phone's
+    /// interface.
+    #[uniffi::constructor]
+    pub fn new(config: CoreConfig) -> Arc<MobileCore> {
+        MobileCore::with_options(config, Options::default())
+    }
+
+    /// Every device known, by name.
+    pub fn devices(&self) -> Vec<DeviceRow> {
+        view::rows(&self.control.snapshot())
+    }
+
+    /// Engine `device` named `name`. Waits for the engine: call it off the main thread.
+    pub fn set_name(&self, device: String, name: String) -> Result<(), CoreError> {
+        self.control.rename(&device, &name)
+    }
+
+    /// Engine `device` placed at location `text`. Waits for the engine: call it off the main
+    /// thread.
+    pub fn set_location(&self, device: String, text: String) -> Result<(), CoreError> {
+        self.control.set_location(&device, &text)
+    }
+
+    /// Output (`output` true) or input `index`, from 1, of engine `device` named `name`. Waits
+    /// for the engine: call it off the main thread.
+    pub fn set_port_name(
+        &self,
+        device: String,
+        output: bool,
+        index: u16,
+        name: String,
+    ) -> Result<(), CoreError> {
+        self.control.name_port(&device, output, index, &name)
+    }
+
+    /// Mirrors the AES70 device at `host`:`port` (from the app's Bonjour browse); nothing when
+    /// it is mirrored already.
+    pub fn add_address(&self, host: String, port: u16) {
+        self.control.add_address(&host, port);
+    }
+
+    /// Every stream: what the engines know, then what only SAP announces. Until an engine
+    /// is read or SAP heard, the streams listed last run, each stale.
+    pub fn streams(&self) -> Vec<StreamRow> {
+        let devices = self.control.snapshot();
+        let heard = self.heard();
+        let seen = !heard.is_empty()
+            || devices
+                .iter()
+                .any(|d| d.reachable && d.engine == Some(true));
+        if !seen {
+            return self.stream_cache.stale();
+        }
+        let rows = self.fading.pass(
+            view::streams::rows(&devices, &heard),
+            std::time::Instant::now(),
+        );
+        self.stream_cache.keep(&rows);
+        rows
+    }
+
+    /// Plays `patch` in Listen L and R: two independent mono receives, each any send channel
+    /// of any stream (one stream on both ears is one receive). What plays and is still patched
+    /// plays on untouched; a stream moved within is re-mapped, nothing asked; a stream no
+    /// longer patched is ended.
+    ///
+    /// A stream an Anyway engine sends is asked of that engine as a send to the phone (see
+    /// [`phone_send`]), which a Wi-Fi that keeps multicast off the air does not stop; any
+    /// other stream is heard by multicast.
+    ///
+    /// A stream with no description (and not held) and a channel the stream has not are
+    /// refused naming the ear ("Listen R: ..."): either way nothing changes. An ear whose receive
+    /// fails to start, or whose stream could not be re-mapped, is cleared and silent (that
+    /// stream ended), the other plays on, and the first failure is refused by ear.
+    pub fn set_listen(&self, patch: ListenPatch) -> Result<(), CoreError> {
+        let turn = self.listen_turn();
+        self.set_listen_locked(&turn, patch)
     }
 
     /// What plays now: the patch last set, less any ear whose stream is no longer received
@@ -696,6 +735,84 @@ impl MobileCore {
     /// The app's audio session is up (true) or down (an interruption).
     pub fn set_audio_active(&self, active: bool) {
         self.listener.set_audio_active(active);
+    }
+}
+
+/// The screens (see [`route_view`]).
+#[uniffi::export]
+impl MobileCore {
+    /// The view of the devices as they stand, with the phone's two ears as Listen columns.
+    pub fn route_view(&self) -> Arc<RouteView> {
+        RouteView::of(self.control.snapshot(), self.listen_options())
+    }
+
+    /// Does what a tap on `target_json` (a `Target`) means in `mode`, as the core says it now:
+    /// patches an engine, toggles an ear, or hands back the view to open.
+    /// `{"said": "… · done" | "", "open": Open | null}`. Waits for an engine: call it off the
+    /// main thread.
+    pub fn act(&self, mode: String, target_json: String) -> Result<String, CoreError> {
+        let mode = route_view::mode_of(&mode).map_err(CoreError::refused)?;
+        let target = route_view::target_of(&target_json).map_err(CoreError::refused)?;
+        let listen = self.listen_options();
+        let v = RouteView::of(self.control.snapshot(), listen.clone());
+        let done = || match &target {
+            lock::Target::Cell { row, col } => {
+                lock::crossing(&v.matrix, &v.devices, mode, row, col)
+                    .map(|c| format!("{} · done", c.short))
+                    .unwrap_or_default()
+            }
+            _ => String::new(),
+        };
+        let (said, open) = match lock::tap(&v.matrix, &v.devices, mode, &target) {
+            lock::Tap::Plan { device, .. } => {
+                // Planned again from the mirror the write holds: a write that waited its turn
+                // behind another on this engine plans from what that one left.
+                self.control.write(&device, |devices, _| {
+                    let m = route_view::drawn(devices, Some(listen.clone()));
+                    match lock::tap(&m, devices, mode, &target) {
+                        lock::Tap::Plan { plan, .. } => Ok(plan),
+                        _ => Err(CoreError::refused("no such crossing")),
+                    }
+                })?;
+                (done(), None)
+            }
+            lock::Tap::Listen { ear, source } => {
+                // Read, toggled and applied in one turn: a tap on the other ear still
+                // starting is waited for, not written over.
+                let turn = self.listen_turn();
+                let patch = self.listen_patch().toggle(ear, source);
+                self.set_listen_locked(&turn, patch)?;
+                (done(), None)
+            }
+            lock::Tap::Open { open } => (String::new(), Some(open)),
+            lock::Tap::Nothing { why } => return Err(CoreError::refused(why)),
+        };
+        Ok(serde_json::json!({ "said": said, "open": open }).to_string())
+    }
+
+    /// The phone's link: "Live" while any device is reachable, "Searching" while a search is
+    /// under way with none, else "No devices".
+    pub fn link_word(&self) -> String {
+        let reachable = self.control.snapshot().iter().any(|d| d.reachable);
+        route_view::link_word(reachable, self.is_searching()).to_string()
+    }
+
+    /// How the two ears are timed, in a sentence; "" with fewer than two.
+    pub fn listen_note(&self) -> String {
+        let Some(report) = self.listen_report() else {
+            return String::new();
+        };
+        let devices = self.control.snapshot();
+        let rows = view::streams::rows(&devices, &self.heard());
+        let stream = |id: &str| {
+            rows.iter()
+                .find(|r| r.id == id)
+                .map(|r| r.display_name.clone())
+                .or_else(|| view::stream_name(id).map(|n| view::display_name(&n)))
+                .unwrap_or_default()
+        };
+        let label = |s: &ListenSource| route_view::heard_label(&devices, &stream(&s.stream), s);
+        route_view::listen_note(&report, label, stream)
     }
 }
 

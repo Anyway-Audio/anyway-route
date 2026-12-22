@@ -3,6 +3,7 @@
 
 import AnywayRouteMobile
 import Foundation
+import os
 
 /// The real core, anyway-route-mobile, through its UniFFI bindings: a thin mapping between its
 /// types and the app's, with nothing decided here.
@@ -15,17 +16,38 @@ final class RustCore: RouteCore, @unchecked Sendable {
         core = MobileCore(config: CoreConfig(stateDir: stateDir))
     }
 
+    func screen() -> ScreenData { RustScreenData(core.routeView()) }
+
+    func act(_ mode: Mode, _ target: Target) throws(CoreError) -> Acted {
+        var json = ""
+        try mapped { json = try core.act(mode: mode.rawValue, targetJson: RustScreenData.json(target)) }
+        return Self.acted(json)
+    }
+
+    /// The answer of an act the core carried out. One that does not decode is logged (by
+    /// `decode`) and reads as done with nothing to say or open: the act ran, so it is no
+    /// refusal, and a retry would undo it.
+    static func acted(_ json: String) -> Acted {
+        RustScreenData.decode(json) ?? Acted(said: "", open: nil)
+    }
+
+    func linkWord() -> String { core.linkWord() }
+
+    func listenNote() -> String { core.listenNote() }
+
+    func setName(device: String, name: String) throws(CoreError) {
+        try mapped { try core.setName(device: device, name: name) }
+    }
+
+    func setLocation(device: String, text: String) throws(CoreError) {
+        try mapped { try core.setLocation(device: device, text: text) }
+    }
+
+    func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError) {
+        try mapped { try core.setPortName(device: device, output: output, index: index, name: name) }
+    }
+
     func devices() -> [DeviceRow] { core.devices().map(DeviceRow.init) }
-
-    func device(id: String) -> DeviceDetail? { core.device(id: id).map(DeviceDetail.init) }
-
-    func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError) {
-        try mapped { try core.setFeed(device: device, output: output, option: option.map(\.rust)) }
-    }
-
-    func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws(CoreError) {
-        try mapped { try core.setSendInput(device: device, send: send, channel: channel, input: input) }
-    }
 
     func addAddress(host: String, port: UInt16) { core.addAddress(host: host, port: port) }
 
@@ -78,6 +100,67 @@ final class RustCore: RouteCore, @unchecked Sendable {
     }
 }
 
+/// A `RouteView` of the core's, its JSON decoded. An answer that does not decode (an error in
+/// JSON, say) is logged and gives nothing.
+struct RustScreenData: ScreenData {
+    private let view: RouteView
+
+    init(_ view: RouteView) { self.view = view }
+
+    func matrix() -> Matrix? { Self.decode(view.matrix()) }
+
+    func rows(folds: Set<String>) -> [DrawnRow] { Self.decode(view.rows(folds: Array(folds))) ?? [] }
+
+    func columns(folds: Set<String>) -> [DrawnColumn] { Self.decode(view.columns(folds: Array(folds))) ?? [] }
+
+    func summary(rows: [String], cols: [String]) -> Summary {
+        Self.decode(view.summary(rows: rows, cols: cols)) ?? Summary()
+    }
+
+    func focus(_ device: String) -> ScreenData { RustScreenData(view.focus(device: device)) }
+
+    func trace(_ from: TraceFrom) -> TraceView? { Self.decode(view.traceView(fromJson: Self.json(from))) }
+
+    func tree(_ o: TreeOptions) -> Tree? { Self.decode(view.tree(optionsJson: Self.json(o))) }
+
+    func tap(_ mode: Mode, _ target: Target) -> Tap {
+        Self.decode(view.tap(mode: mode.rawValue, targetJson: Self.json(target))) ?? .nothing(why: "")
+    }
+
+    func crossing(_ mode: Mode, row: String, col: String) -> Crossing? {
+        view.crossing(mode: mode.rawValue, row: row, col: col).flatMap { Self.decode($0) }
+    }
+
+    func alerts() -> [AlertItem] { Self.decode(view.alerts()) ?? [] }
+
+    func devicePage(_ id: String) -> DevicePage? { view.devicePage(id: id).flatMap { Self.decode($0) } }
+
+    func suggest(except: String, typed: String) -> [Suggestion] {
+        Self.decode(view.locationSuggest(except: except, typed: typed)) ?? []
+    }
+
+    func question(except: String, typed: String) -> Question? {
+        view.locationQuestion(except: except, typed: typed).flatMap { Self.decode($0) }
+    }
+
+    /// As the core reads it.
+    static func json(_ value: some Encodable) -> String {
+        (try? JSONEncoder().encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    static func decode<T: Decodable>(_ json: String) -> T? {
+        do {
+            return try JSONDecoder().decode(T.self, from: Data(json.utf8))
+        } catch {
+            // The type's name is the app's own; the error's coding path can hold stream names and
+            // addresses, so it stays private.
+            Logger(subsystem: "audio.anyway.app", category: "core")
+                .error("\(String(describing: T.self), privacy: .public) not read: \(String(describing: error), privacy: .private)")
+            return nil
+        }
+    }
+}
+
 /// Passes the core's "something changed" to the app's observer, which it keeps: the app holds
 /// no other reference to it (App.init). No cycle: the observer holds only handlers, and they
 /// hold their models weakly.
@@ -111,30 +194,6 @@ private extension DeviceRow {
     init(_ r: AnywayRouteMobile.DeviceRow) {
         self.init(id: r.id, name: r.name, displayName: r.displayName, kind: DeviceKind(r.kind), health: Health(r.health),
                   clockRole: r.clockRole, clockState: r.clockState, reachable: r.reachable)
-    }
-}
-
-private extension FeedOption {
-    init(_ o: AnywayRouteMobile.FeedOption) {
-        self.init(stream: o.stream, channel: o.channel, label: o.label)
-    }
-    var rust: AnywayRouteMobile.FeedOption {
-        AnywayRouteMobile.FeedOption(stream: stream, channel: channel, label: label)
-    }
-}
-
-private extension DeviceDetail {
-    init(_ d: AnywayRouteMobile.DeviceDetail) {
-        self.init(
-            row: DeviceRow(d.row),
-            outputs: d.outputs.map { o in
-                OutputPick(output: o.output, label: o.label, current: o.current.map(FeedOption.init),
-                           groups: o.groups.map { FeedGroup(stream: $0.stream, options: $0.options.map(FeedOption.init)) })
-            },
-            sends: d.sends.map {
-                SendPick(send: $0.send, sendName: $0.sendName, channel: $0.channel, current: $0.current, inputs: $0.inputs)
-            },
-            alerts: d.alerts)
     }
 }
 

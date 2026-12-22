@@ -14,14 +14,16 @@ final class RecordingCore: RouteCore, @unchecked Sendable {
 
     var addresses: [(String, UInt16)] { lock.withLock { added } }
 
+    func screen() -> ScreenData { inner.screen() }
+    func act(_ mode: Mode, _ target: Target) throws(CoreError) -> Acted { try inner.act(mode, target) }
+    func linkWord() -> String { inner.linkWord() }
+    func listenNote() -> String { inner.listenNote() }
+    func setName(device: String, name: String) throws(CoreError) { try inner.setName(device: device, name: name) }
+    func setLocation(device: String, text: String) throws(CoreError) { try inner.setLocation(device: device, text: text) }
+    func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError) {
+        try inner.setPortName(device: device, output: output, index: index, name: name)
+    }
     func devices() -> [DeviceRow] { inner.devices() }
-    func device(id: String) -> DeviceDetail? { inner.device(id: id) }
-    func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError) {
-        try inner.setFeed(device: device, output: output, option: option)
-    }
-    func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws(CoreError) {
-        try inner.setSendInput(device: device, send: send, channel: channel, input: input)
-    }
     func addAddress(host: String, port: UInt16) { lock.withLock { added.append((host, port)) } }
     func search() { inner.search() }
     func isSearching() -> Bool { inner.isSearching() }

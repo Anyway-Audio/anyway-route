@@ -4,14 +4,12 @@
 import Observation
 import SwiftUI
 
-/// The devices the core sees, and the picks made on an engine's channels.
+/// The devices the core sees, and how one is added: a search, a code, an address.
 @Observable @MainActor
 final class DevicesModel {
     private let core: RouteCore
     private(set) var rows: [DeviceRow] = []
-    /// Bumped on every change, so a detail screen reads the core again.
-    private(set) var revision = 0
-    /// The last change the engine refused or could not take, in one line; nil after a good one.
+    /// Why the last code did not connect, in one line; nil after one that did.
     var lastProblem: String?
 
     init(core: RouteCore, changes: CoreChanges? = nil) {
@@ -23,7 +21,6 @@ final class DevicesModel {
     func refresh() {
         rows = core.devices()
         searching = core.isSearching()
-        revision += 1
     }
 
     /// A search for engines with no Bonjour is under way.
@@ -102,17 +99,6 @@ final class DevicesModel {
         search()
     }
 
-    func detail(_ id: String) -> DeviceDetail? {
-        _ = revision
-        return core.device(id: id)
-    }
-
-    /// Only a reachable engine is patched from the phone; Dante and other AES70 devices are shown only.
-    func canEdit(_ id: String) -> Bool {
-        guard let row = detail(id)?.row else { return false }
-        return row.reachable && row.kind == .engine
-    }
-
     func dotColor(_ row: DeviceRow) -> Color? {
         row.health == .attention ? Style.attention : nil
     }
@@ -131,50 +117,5 @@ final class DevicesModel {
         else { return false }
         core.addAddress(host: host, port: port)
         return true
-    }
-
-    func pickFeed(device: String, output: UInt16, option: FeedOption?) {
-        let core = self.core
-        attempt(device) { () throws(CoreError) in try core.setFeed(device: device, output: output, option: option) }
-    }
-
-    func pickInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) {
-        let core = self.core
-        attempt(device) { () throws(CoreError) in try core.setSendInput(device: device, send: send, channel: channel, input: input) }
-    }
-
-    /// Changes being carried out (each waits for the engine, seconds at most): shown as
-    /// "applying…".
-    private(set) var applying = 0
-
-    /// Returns once every change asked for so far has been carried out (for tests).
-    func untilIdle() async {
-        while applying > 0 {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-    }
-
-    /// Carries out `change` off the main thread (the core waits for the engine's answer), then
-    /// shows how it went.
-    private func attempt(_ device: String, _ change: @escaping @Sendable () throws(CoreError) -> Void) {
-        applying += 1
-        Task {
-            let result: Result<Void, CoreError> = await Task.detached {
-                do throws(CoreError) { try change(); return .success(()) } catch { return .failure(error) }
-            }.value
-            applying -= 1
-            switch result {
-            case .success:
-                lastProblem = nil
-            case .failure(let error):
-                let name = rows.first { $0.id == device }?.displayName ?? displayName(device)
-                switch error {
-                case .refused(let why): lastProblem = "\(name) refused: \(why)"
-                case .unreachable: lastProblem = "\(name) is not reachable"
-                case .notFound: lastProblem = "\(name) no longer has that channel"
-                }
-            }
-            refresh()
-        }
     }
 }

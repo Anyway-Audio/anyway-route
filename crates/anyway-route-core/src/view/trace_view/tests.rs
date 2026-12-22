@@ -6,6 +6,8 @@ use crate::view::fixtures::*;
 use crate::view::lock::{tap, Mode, Open, Tap, Target, ValueOf};
 use crate::view::matrix::{matrix, MatrixOptions};
 use crate::view::status::StatusKind;
+#[cfg(feature = "phone")]
+use crate::view::{sample::mockup_devices, Ear};
 
 fn words(s: &[Said]) -> String {
     s.iter().map(|x| x.words.as_str()).collect()
@@ -225,6 +227,7 @@ fn a_send_nothing_receives_is_a_start_and_a_note() {
     );
 }
 
+#[cfg(feature = "phone")]
 #[test]
 fn a_listen_step_is_a_phone_destination() {
     let playing = crate::view::status::Status {
@@ -248,6 +251,8 @@ fn view_of(ds: &[Device], from: TraceFrom) -> TraceView {
         &MatrixOptions {
             by_location: true,
             split_kind: true,
+            #[cfg(feature = "phone")]
+            listen: None,
         },
     );
     trace_view(&m, ds, &from, &TraceViewOptions::default())
@@ -457,6 +462,81 @@ fn one_device_sending_two_streams_of_a_name_is_traced_on_the_one_played() {
             }
         })
     );
+}
+
+#[cfg(feature = "phone")]
+fn listening(from: TraceFrom, phone: bool) -> TraceView {
+    let (ds, listen) = mockup_devices();
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            listen: Some(listen),
+            ..Default::default()
+        },
+    );
+    trace_view(&m, &ds, &from, &TraceViewOptions { phone })
+}
+
+#[cfg(feature = "phone")]
+#[test]
+fn a_listen_column_traces_to_this_phone() {
+    let v = listening(TraceFrom::Listen { ear: Ear::Left }, true);
+    let step = v
+        .sections
+        .last()
+        .and_then(|s| s.steps.last())
+        .expect("steps");
+    assert_eq!(step.kind, "Listen");
+    assert_eq!(words(&step.what), "Left · this phone");
+    assert_eq!(words(&step.lines[0].parts), "playing · packet-timed");
+    assert!(v.tools.is_empty());
+    assert_eq!(
+        v.sections.len(),
+        1,
+        "the one path, as the phone's mockup draws it"
+    );
+
+    let v = listening(TraceFrom::Listen { ear: Ear::Left }, false);
+    assert_eq!(v.what, "Stage 1-8 8 → Listen Left");
+    assert_eq!(v.sub, "This phone, upstream to where the sound starts");
+    let also = v.sections.last().expect("also");
+    assert_eq!(also.heading, "Also from Stage 1-8 8");
+}
+
+#[cfg(feature = "phone")]
+#[test]
+fn only_a_listen_step_says_its_ear() {
+    for ear in [Ear::Left, Ear::Right] {
+        let v = listening(TraceFrom::Listen { ear }, true);
+        let steps = &v.sections.last().expect("a section").steps;
+        assert_eq!(steps.last().expect("steps").ear, Some(ear));
+        assert!(steps
+            .iter()
+            .all(|s| s.ear.is_some() == (s.kind == "Listen")));
+        let json = serde_json::to_value(steps).expect("json");
+        assert_eq!(
+            json.as_array().and_then(|a| a.last()).expect("a step")["ear"],
+            serde_json::to_value(ear).expect("json")
+        );
+        assert!(json[0].get("ear").is_none(), "absent where there is none");
+    }
+}
+
+#[cfg(feature = "phone")]
+#[test]
+fn a_send_that_the_phone_listens_to_shows_it_among_its_ends() {
+    let ds = mockup_engines();
+    let v = listening(
+        TraceFrom::Send {
+            name: "Stage 1-8".into(),
+            destination: dest_of(&ds, "s"),
+            channel: 8,
+        },
+        false,
+    );
+    assert!(v.sub.ends_with("downstream: 2 receives"), "{}", v.sub);
+    assert_eq!(v.sections[1].heading, "1 · This phone");
+    assert_eq!(v.sections[1].steps[0].kind, "Listen");
 }
 
 #[test]

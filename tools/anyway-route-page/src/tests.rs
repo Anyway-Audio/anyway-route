@@ -857,6 +857,7 @@ fn answers_serialise_as_serde_json_serialises_them() {
         matrix::MatrixOptions {
             by_location: true,
             split_kind: true,
+            ..Default::default()
         },
     ] {
         let m = matrix::matrix(&devices, &o);

@@ -64,7 +64,7 @@ final class ListenModel {
         streams.first { $0.id == id }
     }
 
-    /// The Streams screen's tap: that channel of the stream to both Listen L and Listen R (an
+    /// That channel of the stream to both Listen L and Listen R (an
     /// explicit both-ears patch), replacing what played. Returns at once: the stream shows as
     /// starting until the core has started it.
     func listen(_ stream: StreamRow, channel: UInt16) {
@@ -94,6 +94,14 @@ final class ListenModel {
     func setEar(_ ear: Ear, _ source: ListenSource?) {
         var patch = current?.patch ?? ListenPatch()
         patch.set(ear, source)
+        apply(patch)
+    }
+
+    /// A tap on a Listen crossing: `source` on that ear, or silent if the ear already has
+    /// exactly it; the other ear is kept.
+    func toggle(_ ear: Ear, _ source: ListenSource) {
+        var patch = current?.patch ?? ListenPatch()
+        patch.toggle(ear, source)
         apply(patch)
     }
 

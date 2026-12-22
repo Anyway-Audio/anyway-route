@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+import Foundation
+import Observation
+
+/// Which of the screen's two drawings shows.
+enum Pane: Sendable { case matrix, tree }
+
+/// The one screen's state: the lock, what is folded and focused, what is traced, the callout
+/// under a finger. What is drawn and what a tap means are the core's.
+@Observable @MainActor
+final class ScreenModel {
+    private enum Saved {
+        static let lock = "anyway-route-lock"
+        static let folded = "anyway-route-folded"
+        static let focus = "anyway-route-focus"
+    }
+
+    private let core: RouteCore
+    private let listen: ListenModel
+    private let defaults: UserDefaults
+
+    private(set) var mode: Mode
+    /// How many times the lock has been turned: what was typed before a turn is dropped.
+    private(set) var lockTurns = 0
+    var pane = Pane.matrix
+    private(set) var folds: Set<String>
+    /// The one device the matrix is narrowed to; nil: all devices.
+    private(set) var focus: String?
+    /// The device asked for, kept while it is not there (not found yet, say).
+    private var wantedFocus: String?
+    var treeOptions = TreeOptions() {
+        didSet { drawTree() }
+    }
+    private(set) var traced: TraceFrom?
+    /// The crossing whose tap opened `traced`; nil when it was opened another way.
+    private(set) var tracedCell: (row: String, col: String)?
+    private(set) var callout: (row: String, col: String, crossing: Crossing)?
+    var alertsShown = false
+    /// The device pages on the navigation stack.
+    var devicePath: [String] = []
+    private(set) var lastSaid = ""
+    private(set) var lastProblem: String? {
+        didSet { problemOf = nil }
+    }
+    /// The field whose refused save `lastProblem` tells of; nil: of something else.
+    private var problemOf: String?
+    /// The last save asked for: each waits for the one before it.
+    private var lastSave: Task<Void, Never>?
+
+    /// The whole system: the trace, the tree, the alerts and the device pages.
+    private(set) var whole: ScreenData
+    /// What the matrix draws: `whole`, narrowed to `focus`.
+    private(set) var data: ScreenData
+    /// `whole`'s matrix and `data`'s, each decoded once a refresh.
+    private var wholeMatrix: Matrix?
+    private(set) var matrix: Matrix?
+    /// Counts the refreshes: what is read from `whole` is kept until the next.
+    private(set) var generation = 0
+    private(set) var rows: [DrawnRow] = []
+    private(set) var columns: [DrawnColumn] = []
+    private(set) var trace: TraceView?
+    private(set) var tree: Tree?
+    /// What "From here" offers: the matrix's devices, without the phone's ears.
+    private(set) var hereDevices: [(key: String, name: String)] = []
+    private(set) var alerts: [AlertItem] = []
+    private(set) var link = ""
+    private(set) var listenNote = ""
+
+    init(core: RouteCore, listen: ListenModel, changes: CoreChanges? = nil, defaults: UserDefaults = .standard) {
+        self.core = core
+        self.listen = listen
+        self.defaults = defaults
+        // With -fake-core only, `-open-lock` and `-open-view` (screenshots and hand checks):
+        // read, never saved.
+        let fake = defaults.bool(forKey: "fake-core")
+        mode = ((fake ? defaults.string(forKey: "open-lock") : nil) ?? defaults.string(forKey: Saved.lock))
+            .flatMap(Mode.init(rawValue:)) ?? CoreRules.lockDefault()
+        if fake, defaults.string(forKey: "open-view") == "tree" { pane = .tree }
+        folds = Set(defaults.stringArray(forKey: Saved.folded) ?? [])
+        wantedFocus = defaults.string(forKey: Saved.focus)
+        let screen = core.screen()
+        whole = screen
+        data = screen
+        changes?.add { [weak self] in self?.refresh() }
+        refresh()
+    }
+
+    /// Reads the core again.
+    private func refresh() {
+        whole = core.screen()
+        wholeMatrix = whole.matrix()
+        generation += 1
+        narrow()
+        // A callout held says what letting go does now; gone with its crossing.
+        if let held = callout {
+            callout = data.crossing(mode, row: held.row, col: held.col).map { (held.row, held.col, $0) }
+        }
+        trace = traced.flatMap { whole.trace($0) }
+        // What was traced is gone: no empty sheet.
+        if traced != nil, trace == nil { closeTrace() }
+        drawTree()
+        hereDevices = Self.devices(wholeMatrix)
+        alerts = whole.alerts()
+        link = core.linkWord()
+        listenNote = core.listenNote()
+    }
+
+    /// The matrix from `whole`, the focus and the folds.
+    private func narrow() {
+        focus = wantedFocus.flatMap { Self.has(wholeMatrix, $0) ? $0 : nil }
+        if let focus {
+            data = whole.focus(focus)
+            matrix = data.matrix()
+        } else {
+            data = whole
+            matrix = wholeMatrix
+        }
+        draw()
+    }
+
+    private func draw() {
+        rows = data.rows(folds: folds)
+        columns = data.columns(folds: folds)
+    }
+
+    /// The core's tree. The folds are the grid's set (the core takes those that start "t:");
+    /// "from here" takes none: the core's two lists come from what is not folded, and it draws
+    /// no fold to open again. A device
+    /// that is not there is not asked for.
+    private func drawTree() {
+        var options = treeOptions
+        options.fromHere = options.fromHere.flatMap { Self.has(wholeMatrix, $0) ? $0 : nil }
+        options.folds = options.fromHere == nil ? folds : []
+        tree = whole.tree(options)
+    }
+
+    private static func devices(_ matrix: Matrix?) -> [(key: String, name: String)] {
+        guard let m = matrix else { return [] }
+        let sends = m.sends.flatMap(\.devices).map { (key: $0.key, name: $0.name) }
+        let receives = m.receives.flatMap(\.devices)
+            .filter { !$0.blocks.contains { $0.kind == .listen } }
+            .map { (key: $0.key, name: $0.name) }
+        var seen: Set<String> = []
+        return (sends + receives).filter { seen.insert($0.key).inserted }
+    }
+
+    private static func has(_ matrix: Matrix?, _ device: String) -> Bool {
+        guard let m = matrix else { return false }
+        return m.sends.contains { $0.devices.contains { $0.key == device } }
+            || m.receives.contains { $0.devices.contains { $0.key == device } }
+    }
+
+    func toggleLock() {
+        mode = mode == .locked ? .unlocked : .locked
+        lockTurns += 1
+        defaults.set(mode.rawValue, forKey: Saved.lock)
+        callout = nil
+    }
+
+    func toggleFold(_ key: String) {
+        folds.formSymmetricDifference([key])
+        defaults.set(folds.sorted(), forKey: Saved.folded)
+        draw()
+        drawTree()
+    }
+
+    func setFocus(_ device: String?) {
+        wantedFocus = device
+        defaults.set(device, forKey: Saved.focus)
+        narrow()
+    }
+
+    /// A tap on a crossing. An ear goes to the listen model, whose one worker lets the last pick
+    /// win; anything else is the core's to do.
+    func tap(row: String, col: String) {
+        let target = Target.cell(row: row, col: col)
+        if case .listen(let ear, let source) = data.tap(mode, target) {
+            lastSaid = ""
+            lastProblem = nil
+            listen.toggle(ear, source)
+        } else {
+            act(target)
+        }
+    }
+
+    /// A finger held on a crossing: says what letting go will do.
+    func press(row: String, col: String) {
+        callout = data.crossing(mode, row: row, col: col).map { (row, col, $0) }
+    }
+
+    /// Taps the crossing under the finger, if the core still has it at this moment.
+    func letGo() {
+        guard let held = callout else { return }
+        callout = nil
+        // A change may be on its way and not yet here.
+        refresh()
+        guard data.crossing(mode, row: held.row, col: held.col) != nil else { return }
+        tap(row: held.row, col: held.col)
+    }
+
+    func cancelPress() {
+        callout = nil
+    }
+
+    /// A trace put up directly (a tree row's `from`, screenshots and hand checks); no cell is
+    /// its own.
+    func showTrace(_ from: TraceFrom) {
+        traced = from
+        tracedCell = nil
+        trace = whole.trace(from)
+        if trace == nil { closeTrace() }
+    }
+
+    /// A link in a trace or the tree.
+    func open(_ said: Said) {
+        if let target = said.opens { open(target) }
+    }
+
+    /// A line that opens something (a device page's sends and receives).
+    func open(_ target: Target) {
+        act(target)
+    }
+
+    /// Carries out an edit of a device off the main actor (it waits for the engine), after the
+    /// edits asked for before it; a refusal shows in `lastProblem`, and stays there when
+    /// another field (`field`) is saved. `done` is told whether it was carried out.
+    func save(_ field: String, _ change: @escaping @Sendable (RouteCore) throws(CoreError) -> Void,
+              done: @escaping @MainActor (Bool) -> Void) {
+        let (core, before) = (self.core, lastSave)
+        listen.lastProblem = nil
+        lastSaid = ""
+        acting += 1
+        lastSave = Task {
+            await before?.value
+            let result: Result<Void, CoreError> = await Task.detached {
+                do throws(CoreError) { try change(core); return .success(()) } catch { return .failure(error) }
+            }.value
+            acting -= 1
+            switch result {
+            case .success:
+                if problemOf == nil || problemOf == field { lastProblem = nil }
+            case .failure(let error):
+                lastProblem = Self.words(error)
+                problemOf = field
+            }
+            refresh()
+            if case .success = result { done(true) } else { done(false) }
+        }
+    }
+
+    private static func words(_ error: CoreError) -> String {
+        switch error {
+        case .refused(let why): why
+        case .unreachable: "the engine is not reachable"
+        case .notFound: "it is no longer there"
+        }
+    }
+
+    func openAlert(_ alert: AlertItem) {
+        alertsShown = false
+        act(alert.opens)
+    }
+
+    /// A device chosen by name: its page.
+    func openDevice(_ device: String) {
+        if devicePath.last != device { devicePath.append(device) }
+    }
+
+    /// Why the last act, or the listening, did not do what was asked: the status line's.
+    var problem: String? { lastProblem ?? listen.lastProblem }
+
+    func closeTrace() {
+        traced = nil
+        tracedCell = nil
+        trace = nil
+    }
+
+    /// Acts under way.
+    private var acting = 0
+
+    /// Returns once every act asked for so far has been carried out (for tests).
+    func untilIdle() async {
+        while acting > 0 {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// Has the core do what a tap on `target` means, off the main actor (it waits for an
+    /// engine), then shows what came of it.
+    private func act(_ target: Target) {
+        let (core, mode) = (self.core, self.mode)
+        // The status line is about what was asked last.
+        listen.lastProblem = nil
+        acting += 1
+        Task {
+            let result: Result<Acted, CoreError> = await Task.detached {
+                do throws(CoreError) { return .success(try core.act(mode, target)) } catch { return .failure(error) }
+            }.value
+            acting -= 1
+            switch result {
+            case .success(let acted):
+                lastSaid = acted.said
+                lastProblem = nil
+                if let open = acted.open { show(open, from: target) }
+            case .failure(let error):
+                lastSaid = ""
+                lastProblem = Self.words(error)
+            }
+            refresh()
+        }
+    }
+
+    private func show(_ open: Open, from target: Target) {
+        switch open {
+        case .trace(let from):
+            traced = from
+            tracedCell = if case .cell(let row, let col) = target { (row, col) } else { nil }
+        case .device(let device, _), .clock(let device), .alert(let device, _):
+            // The page is pushed under the trace's sheet: the sheet goes.
+            closeTrace()
+            openDevice(device)
+        case .unknown:
+            break
+        }
+    }
+}

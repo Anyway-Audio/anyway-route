@@ -7,8 +7,13 @@
 
 use super::*;
 use crate::view::fixtures::*;
+use crate::view::sample::{named_ports, sending};
 use crate::view::status::StatusKind;
-use crate::view::to_output;
+#[cfg(feature = "phone")]
+use crate::view::{
+    listen_columns, sample::mockup_devices, stream_key, Ear, ListenPatch, ListenSource, StreamRow,
+};
+use crate::view::{to_output, MAX_STREAM_CHANNEL};
 use anyway_control_face::wire::StreamSeenEntry;
 
 fn devices_of(m: &Matrix) -> Vec<&SendDevice> {
@@ -634,20 +639,364 @@ fn a_location_groups_by_its_first_level_the_rest_is_the_place() {
     );
 }
 
-/// "1 Kick": a channel row carries the name of the input it is fed from, where an engine sends it.
+#[cfg(feature = "phone")]
 #[test]
-fn a_channel_row_says_the_input_it_carries() {
-    let (m, _) = mockup_system();
+fn the_listen_columns_are_first_and_play_what_the_patch_says() {
+    let (ds, listen) = mockup_devices();
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            by_location: true,
+            split_kind: true,
+            listen: Some(listen),
+        },
+    );
+    let first = &m.receives[0];
+    assert_eq!(
+        (first.key.as_str(), first.name.as_str()),
+        ("l:\u{2}listen", "Listen")
+    );
+    let d = &first.devices[0];
+    assert_eq!(
+        (d.key.as_str(), d.name.as_str()),
+        (LISTEN_DEVICE, "This phone")
+    );
+    assert_eq!(
+        (d.blocks.len(), d.blocks[0].kind, d.blocks[0].name.as_str()),
+        (1, BlockKind::Listen, "")
+    );
+    let labels: Vec<_> = d.blocks[0]
+        .channels
+        .iter()
+        .map(|c| (c.n, c.label.as_str(), c.title.as_str()))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            (1, "Left", "Listen Left: this phone's left ear"),
+            (2, "Right", "Listen Right: this phone's right ear")
+        ]
+    );
+    let row = row_key("Stage 1-8", &dest_of(&ds, "s"), 8);
+    assert_eq!(
+        m.route(&row, &col_key(LISTEN_DEVICE, 1)).map(|s| s.kind),
+        Some(StatusKind::Playing)
+    );
+    assert_eq!(m.route(&row, &col_key(LISTEN_DEVICE, 2)), None);
+}
+
+#[test]
+fn an_output_column_is_titled_by_its_device_and_label() {
+    let ds = mockup_engines();
+    let m = matrix(&ds, &MatrixOptions::default());
+    let amp = receives_of(&m)
+        .into_iter()
+        .find(|d| d.key == "amp")
+        .expect("Amp rack");
+    assert_eq!(amp.blocks[0].channels[0].title, "Amp rack · Main L");
+}
+
+#[cfg(feature = "phone")]
+#[test]
+fn a_listen_stream_no_row_shows_is_under_not_seen_and_an_unread_ear_is_unknown() {
+    let (ds, mut listen) = mockup_devices();
+    let gone = ListenPatch::default().set(
+        Ear::Left,
+        Some(ListenSource {
+            stream: stream_key("Gone away", "239.0.0.9:5004"),
+            channel: 2,
+        }),
+    );
+    listen.columns = listen_columns(&gone, &[]);
+    listen.left = None;
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            listen: Some(listen),
+            ..Default::default()
+        },
+    );
+    let not_seen = devices_of(&m)
+        .into_iter()
+        .find(|d| d.key == NOT_SEEN_DEVICE)
+        .expect("Not seen");
+    assert_eq!(not_seen.groups[0].name, "Gone away");
+    let row = row_key("Gone away", "239.0.0.9:5004", 2);
+    let st = m.route(&row, &col_key(LISTEN_DEVICE, 1)).expect("routed");
+    assert_eq!((st.kind, st.words.as_str()), (StatusKind::Unknown, "—"));
+}
+
+/// A stream as the phone's own list gives it.
+#[cfg(feature = "phone")]
+fn heard(name: &str, destination: &str) -> StreamRow {
+    StreamRow {
+        id: stream_key(name, destination),
+        name: name.to_string(),
+        display_name: name.to_string(),
+        origin: "192.0.2.40".to_string(),
+        format: "L24 48 kHz".to_string(),
+        channels: 2,
+        stale: false,
+        off: false,
+    }
+}
+
+#[cfg(feature = "phone")]
+fn listening(ds: &[Device], listen: ListenOptions) -> Matrix {
+    matrix(
+        ds,
+        &MatrixOptions {
+            listen: Some(listen),
+            ..Default::default()
+        },
+    )
+}
+
+fn row_count(m: &Matrix) -> usize {
+    devices_of(m)
+        .iter()
+        .flat_map(|d| &d.groups)
+        .map(|g| g.channels.len())
+        .sum()
+}
+
+#[cfg(feature = "phone")]
+#[test]
+fn a_stream_only_the_phone_hears_is_a_row_under_not_seen() {
+    let (ds, mut listen) = mockup_devices();
+    listen.heard = vec![heard("Lobby feed", "239.1.2.3:5004")];
+    let m = listening(&ds, listen);
+    let not_seen = devices_of(&m)
+        .into_iter()
+        .find(|d| d.key == NOT_SEEN_DEVICE)
+        .expect("Not seen");
+    assert_eq!(not_seen.name, "Not seen");
+    let [g] = not_seen.groups.as_slice() else {
+        panic!("one group: {:?}", not_seen.groups);
+    };
+    assert_eq!(g.name, "Lobby feed");
+    assert_eq!(g.key, group_key("Lobby feed", "239.1.2.3:5004"));
+    // The detail is the channel count; the format is in the title, as an engine's stream has it.
+    assert_eq!(g.detail, "2 ch");
+    assert!(g.title.contains("L24 48 kHz"), "{}", g.title);
+    let rows: Vec<_> = g.channels.iter().map(|c| c.key.clone()).collect();
+    assert_eq!(
+        rows,
+        [1, 2].map(|n| row_key("Lobby feed", "239.1.2.3:5004", n))
+    );
+    // It is on the network: neither its title nor a trace from it says otherwise.
+    assert!(!g.missing);
+    assert!(!g.title.contains("not seen"), "{}", g.title);
+}
+
+#[cfg(feature = "phone")]
+#[test]
+fn a_heard_stream_an_engine_reports_shows_once_as_the_engines_row() {
+    let (ds, mut listen) = mockup_devices();
+    let before = listening(&ds, listen.clone());
+    listen.heard = vec![heard("Stage 1-8", "239.0.0.1:5004")];
+    let m = listening(&ds, listen);
+    assert_eq!(row_count(&m), row_count(&before));
+    assert_eq!(m.sends, before.sends);
+    assert!(devices_of(&m).iter().all(|d| d.key != NOT_SEEN_DEVICE));
+}
+
+#[cfg(feature = "phone")]
+#[test]
+fn a_heard_stream_already_on_an_ear_is_one_group() {
+    let (ds, mut listen) = mockup_devices();
+    let patch = ListenPatch::default().set(
+        Ear::Left,
+        Some(ListenSource {
+            stream: stream_key("Lobby feed", "239.1.2.3:5004"),
+            channel: 2,
+        }),
+    );
+    listen.columns = listen_columns(&patch, &[]);
+    listen.heard = vec![heard("Lobby feed", "239.1.2.3:5004")];
+    let m = listening(&ds, listen);
+    let groups: Vec<_> = devices_of(&m)
+        .into_iter()
+        .flat_map(|d| &d.groups)
+        .filter(|g| g.name == "Lobby feed")
+        .collect();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].channels.len(), 2);
+    let row = row_key("Lobby feed", "239.1.2.3:5004", 2);
+    assert!(m.route(&row, &col_key(LISTEN_DEVICE, 1)).is_some());
+}
+
+fn groups_named<'a>(m: &'a Matrix, name: &str) -> Vec<&'a SendGroup> {
+    devices_of(m)
+        .into_iter()
+        .flat_map(|d| &d.groups)
+        .filter(|g| g.name == name)
+        .collect()
+}
+
+/// An engine subscribed to "Far", which no engine reports.
+#[cfg(feature = "phone")]
+fn subscribed_to_far() -> [Device; 1] {
+    [with(
+        engine("ws://a/", "A"),
+        vec![sub(2, "Far", vec![to_output(2, 1)])],
+    )]
+}
+
+#[cfg(feature = "phone")]
+/// The engine names the stream alone, the phone with its address: one group, under the
+/// phone's key, with the route on its row.
+#[test]
+fn a_heard_stream_a_subscription_names_is_one_group_with_its_route() {
+    let (_, mut listen) = mockup_devices();
+    listen.columns = listen_columns(&ListenPatch::default(), &[]);
+    listen.heard = vec![heard("Far", "239.1.2.3:5004")];
+    let m = listening(&subscribed_to_far(), listen);
+    let groups = groups_named(&m, "Far");
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].key, group_key("Far", "239.1.2.3:5004"));
+    assert_eq!(groups[0].channels.len(), 2);
+    assert!(!groups[0].missing);
+    let row = row_key("Far", "239.1.2.3:5004", 2);
+    assert!(m.route(&row, &col_key("ws://a/", 1)).is_some());
+    assert_eq!(m.routes.len(), 1);
+}
+
+#[cfg(feature = "phone")]
+#[test]
+fn a_subscription_to_a_name_two_heard_streams_have_is_drawn_on_the_first() {
+    let (_, mut listen) = mockup_devices();
+    listen.columns = listen_columns(&ListenPatch::default(), &[]);
+    listen.heard = vec![
+        heard("Far", "239.1.2.4:5004"),
+        heard("Far", "239.1.2.3:5004"),
+    ];
+    let m = listening(&subscribed_to_far(), listen);
+    let groups = groups_named(&m, "Far");
+    assert_eq!(groups.len(), 2);
+    assert!(groups.iter().all(|g| g.shared && !g.missing));
+    let row = row_key("Far", "239.1.2.3:5004", 2);
+    let st = m.route(&row, &col_key("ws://a/", 1)).expect("routed");
+    assert!(
+        st.reason.contains("one of 2 streams named Far"),
+        "{}",
+        st.reason
+    );
+    assert_eq!(m.routes.len(), 1);
+}
+
+#[cfg(feature = "phone")]
+#[test]
+fn a_heard_stream_with_an_engine_streams_name_marks_both_shared() {
+    let (ds, mut listen) = mockup_devices();
+    assert!(!groups_named(&listening(&ds, listen.clone()), "Stage 1-8")[0].shared);
+    listen.heard = vec![heard("Stage 1-8", "239.1.2.3:5004")];
+    let m = listening(&ds, listen);
+    let groups = groups_named(&m, "Stage 1-8");
+    assert_eq!(groups.len(), 2);
+    for g in groups {
+        assert!(g.shared, "{}", g.destination);
+        assert!(
+            g.title.contains("another stream has this name"),
+            "{}",
+            g.title
+        );
+    }
+}
+
+#[cfg(feature = "phone")]
+/// Anyone on the network may announce any channel count: above what can be received, no rows.
+#[test]
+fn a_heard_stream_of_too_many_channels_is_no_row() {
+    let (ds, mut listen) = mockup_devices();
+    let before = row_count(&listening(&ds, listen.clone()));
+    let of = |channels| StreamRow {
+        channels,
+        ..heard("Wide", "239.1.2.3:5004")
+    };
+    listen.heard = vec![of(MAX_STREAM_CHANNEL)];
+    let m = listening(&ds, listen.clone());
+    assert_eq!(row_count(&m), before + usize::from(MAX_STREAM_CHANNEL));
+    listen.heard = vec![of(MAX_STREAM_CHANNEL + 1)];
+    let m = listening(&ds, listen);
+    assert_eq!(row_count(&m), before);
+    assert!(groups_named(&m, "Wide").is_empty());
+}
+
+/// An engine reports what a LAN announcement said, and anyone may announce any channel count:
+/// a stream seen of more than can be received is left out, as a heard one is.
+#[test]
+fn an_engines_stream_of_too_many_channels_is_no_row() {
+    let of = |channels| {
+        let mut a = engine("ws://a/", "A");
+        a.streams_seen = vec![seen("Wide", "239.69.0.60:5004", channels, "192.0.2.60")];
+        flat(&[a])
+    };
+    let none = row_count(&flat(&[engine("ws://a/", "A")]));
+    assert_eq!(
+        row_count(&of(MAX_STREAM_CHANNEL)),
+        none + usize::from(MAX_STREAM_CHANNEL)
+    );
+    let wide = of(MAX_STREAM_CHANNEL + 1);
+    assert_eq!(row_count(&wide), none);
+    assert!(groups_named(&wide, "Wide").is_empty());
+    assert_eq!(row_count(&of(u16::MAX)), none);
+}
+
+#[test]
+fn without_listen_the_matrix_is_as_before() {
+    let ds = mockup_engines();
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            by_location: true,
+            ..Default::default()
+        },
+    );
+    assert!(m.receives.iter().all(|l| l.key != "l:\u{2}listen"));
+}
+
+/// Each engine's channel row carries the name of the input it sends.
+#[test]
+fn a_channel_row_names_the_input_it_carries() {
+    let ds = mockup_engines();
+    let m = flat(&ds);
     let stage = devices_of(&m)
         .into_iter()
         .flat_map(|d| &d.groups)
         .find(|g| g.name == "Stage 1-8")
         .expect("Stage 1-8");
-    let inputs: Vec<_> = stage
-        .channels
-        .iter()
-        .map(|c| (c.label.as_str(), c.input.as_str()))
+    let inputs: Vec<_> = stage.channels.iter().map(|c| c.input.as_str()).collect();
+    assert_eq!(
+        inputs,
+        ["Kick", "Snare", "Hat", "Bass DI", "Guitar", "Keys L", "Keys R", "Vox"]
+    );
+    assert_eq!(stage.channels[7].label, "8");
+    let json = serde_json::to_value(&stage.channels[7]).expect("serialises");
+    assert_eq!(json["input"], "Vox");
+}
+
+#[test]
+fn a_channel_whose_input_is_not_known_names_none() {
+    // Three channels sent, one input listed.
+    let d = sending(
+        named_ports("s", "Box", &["Kick"], &[]),
+        "Box",
+        3,
+        "239.0.0.9:5004",
+    );
+    let m = flat(&[d]);
+    let channels = &devices_of(&m)[0].groups[0].channels;
+    let inputs: Vec<_> = channels.iter().map(|c| c.input.as_str()).collect();
+    assert_eq!(inputs, ["Kick", "", ""]);
+    // Streams no engine here sends have no inputs to name.
+    let [a, b, c, amp] = network();
+    let m = flat(&[c, b, amp, a]);
+    let elsewhere: Vec<_> = devices_of(&m)
+        .into_iter()
+        .filter(|d| d.kind != RowKind::Engine)
+        .flat_map(|d| &d.groups)
+        .flat_map(|g| &g.channels)
         .collect();
-    assert_eq!(inputs[0], ("1", "Kick"));
-    assert_eq!(inputs[7], ("8", "Vox"));
+    assert!(!elsewhere.is_empty() && elsewhere.iter().all(|c| c.input.is_empty()));
 }

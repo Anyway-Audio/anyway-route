@@ -145,6 +145,17 @@ if [ "$have" != "$want" ]; then
     exit 1
 fi
 
+# The page's module has none of the phone's own view code: anyway-route-core's feature `phone`
+# (the Listen columns, the streams only the phone hears, the trace from an ear, the sample
+# system) is for anyway-route-mobile alone. Built by itself (-p anyway-route-page), the page
+# does not take the mobile crate's features; this fails if anything ever turns it on for the
+# page, so that the budget below is never met or missed by the phone's code.
+page_features="$(cargo "+$toolchain" tree -q --locked -p anyway-route-page -e features --target wasm32-unknown-unknown)"
+if grep -qF 'anyway-route-core feature "phone"' <<<"$page_features"; then
+    echo "error: the page would be built with anyway-route-core's feature phone (the phone's own view code); only anyway-route-mobile turns it on (cargo tree -p anyway-route-page -e features -i anyway-route-core says why)" >&2
+    exit 1
+fi
+
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
 cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 cargo_home="$(cd "$cargo_home" && pwd -P)"

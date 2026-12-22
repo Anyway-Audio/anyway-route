@@ -542,7 +542,7 @@ fn of_two_streams_of_one_name_the_one_its_description_names_is_shown() {
 #[test]
 fn a_pick_on_the_phone_list_is_the_page_s_route_plan() {
     // Picking a stream's channel for an output: routePlan(on); picking "—": routePlan(off) of
-    // what fed it. The phone's set_feed takes the same path (control.rs), from the same names.
+    // what fed it (feed_plan, from the same names).
     let a = with(
         engine("192.0.2.1:65000", "A"),
         vec![sub(2, "Desk", stereo())],

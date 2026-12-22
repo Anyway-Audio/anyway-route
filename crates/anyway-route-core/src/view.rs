@@ -37,6 +37,8 @@ pub mod listen;
 pub mod location;
 pub mod lock;
 pub mod matrix;
+#[cfg(any(test, feature = "phone"))]
+pub mod sample;
 mod sorted;
 pub mod status;
 pub mod streams;
@@ -152,7 +154,7 @@ pub struct DeviceDetail {
 }
 
 /// A stream on the network.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamRow {
     /// The core's key for the stream: its destination and name. Not to be parsed.
     pub id: String,
@@ -1076,6 +1078,26 @@ pub fn address_host(address: &str) -> &str {
     }
 }
 
+/// Of the streams `named` (indices into `streams`, one at least, all of one name), the one a
+/// subscription asking for `destination` is drawn on: the one at that address, else the first
+/// by address. With it, how many streams it could be.
+fn pick_named(streams: &[KnownStream], mut named: Vec<usize>, destination: &str) -> (usize, usize) {
+    if named.len() > 1 && !destination.is_empty() {
+        let exact: Vec<usize> = named
+            .iter()
+            .copied()
+            .filter(|&i| streams[i].destination == destination)
+            .collect();
+        if !exact.is_empty() {
+            named = exact;
+        }
+    }
+    sort_with(&mut named, |&a, &b| {
+        streams[a].destination.cmp(&streams[b].destination)
+    });
+    (named[0], named.len())
+}
+
 /// The streams and routes of `engines` (in that order), as the page's `buildView` finds them.
 pub fn routing(engines: &[&Device]) -> Routing {
     let mut streams: Vec<KnownStream> = Vec::new();
@@ -1104,7 +1126,14 @@ pub fn routing(engines: &[&Device]) -> Routing {
         streams.last_mut().expect("just pushed")
     }
     for p in engines {
-        for st in &p.streams_seen {
+        // An engine reports what was announced, and anyone on the network may announce any
+        // channel count: a stream of more than can be received is left out, as a heard one is
+        // (see `matrix`).
+        for st in p
+            .streams_seen
+            .iter()
+            .filter(|st| st.channels <= MAX_STREAM_CHANNEL)
+        {
             let s = stream(&mut streams, &st.name, &st.destination);
             if s.channels.is_none() {
                 s.channels = Some(st.channels);
@@ -1139,27 +1168,14 @@ pub fn routing(engines: &[&Device]) -> Routing {
                 .filter(|(_, s)| s.name == sub.name && !s.missing)
                 .map(|(i, _)| i)
                 .collect();
-            if matched.len() > 1 && !sub.destination.is_empty() {
-                let exact: Vec<usize> = matched
-                    .iter()
-                    .copied()
-                    .filter(|&i| streams[i].destination == sub.destination)
-                    .collect();
-                if !exact.is_empty() {
-                    matched = exact;
-                }
-            }
             if matched.is_empty() {
                 let s = stream(&mut streams, &sub.name, "");
                 s.missing = true;
                 let key = s.key.clone();
                 matched = vec![streams.iter().position(|s| s.key == key).expect("there")];
             }
-            sort_with(&mut matched, |&a, &b| {
-                streams[a].destination.cmp(&streams[b].destination)
-            });
-            let at = matched[0];
-            matched_by.insert((i, sub.id), (streams[at].key.clone(), matched.len()));
+            let (at, count) = pick_named(&streams, matched, &sub.destination);
+            matched_by.insert((i, sub.id), (streams[at].key.clone(), count));
             for (ch, port) in &sub.map {
                 if !is_output(port) {
                     continue;

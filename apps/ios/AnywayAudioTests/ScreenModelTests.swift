@@ -1,0 +1,858 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+import AnywayRouteMobile
+import Foundation
+import SwiftUI
+import Testing
+@testable import AnywayAudio
+
+private final class Count: @unchecked Sendable {
+    private let lock = NSLock()
+    private var n = 0
+    var value: Int { lock.withLock { n } }
+    func add() { lock.withLock { n += 1 } }
+}
+
+/// The sample, with rows that can be gone and its traces counted.
+private struct TestData: ScreenData {
+    var base: ScreenData = RustScreenData(RouteView.sample())
+    var gone: Set<String> = []
+    var traces = Count()
+    var noTraces = false
+    /// What letting go of any crossing would do, in place of the sample's.
+    var then: String?
+    /// How many times the matrix, the alerts (once a refresh) and a device page were read.
+    var matrices = Count()
+    var alertReads = Count()
+    var pages = Count()
+
+    func matrix() -> Matrix? {
+        matrices.add()
+        return base.matrix()
+    }
+    func rows(folds: Set<String>) -> [DrawnRow] {
+        base.rows(folds: folds).filter {
+            if case .channel(let key, _, _) = $0 { !gone.contains(key) } else { true }
+        }
+    }
+    func columns(folds: Set<String>) -> [DrawnColumn] { base.columns(folds: folds) }
+    func summary(rows: [String], cols: [String]) -> Summary { base.summary(rows: rows, cols: cols) }
+    func focus(_ device: String) -> ScreenData {
+        TestData(base: base.focus(device), gone: gone, traces: traces, then: then)
+    }
+    func trace(_ from: TraceFrom) -> TraceView? {
+        traces.add()
+        return noTraces ? nil : base.trace(from)
+    }
+    func tree(_ o: TreeOptions) -> Tree? { base.tree(o) }
+    func tap(_ mode: Mode, _ target: Target) -> Tap {
+        if case .cell(let row, _) = target, gone.contains(row) { return .nothing(why: "no such crossing") }
+        return base.tap(mode, target)
+    }
+    func crossing(_ mode: Mode, row: String, col: String) -> Crossing? {
+        guard !gone.contains(row), let c = base.crossing(mode, row: row, col: col) else { return nil }
+        guard let then else { return c }
+        return Crossing(from: c.from, to: c.to, state: c.state, then: then, label: c.label, short: c.short,
+                        own: c.own)
+    }
+    func alerts() -> [AlertItem] {
+        alertReads.add()
+        return base.alerts()
+    }
+    func devicePage(_ id: String) -> DevicePage? {
+        pages.add()
+        return base.devicePage(id)
+    }
+    func suggest(except: String, typed: String) -> [Suggestion] { base.suggest(except: except, typed: typed) }
+    func question(except: String, typed: String) -> Question? { base.question(except: except, typed: typed) }
+}
+
+@MainActor
+private struct Fixture {
+    let core = FakeCore()
+    let changes = CoreChanges()
+    let listen: ListenModel
+    let defaults: UserDefaults
+    let model: ScreenModel
+
+    init(_ prepare: (UserDefaults) -> Void = { _ in }) {
+        let suite = "screen-\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        prepare(defaults)
+        core.setObserver(changes)
+        listen = ListenModel(core: core, changes: changes, session: FakeSession(),
+                             notifications: NotificationCenter())
+        model = ScreenModel(core: core, listen: listen, changes: changes, defaults: defaults)
+    }
+
+    /// Another model on the same core and defaults, as after a restart.
+    func again() -> ScreenModel {
+        ScreenModel(core: core, listen: listen, changes: changes, defaults: defaults)
+    }
+
+    func idle() async {
+        await model.untilIdle()
+        await listen.untilIdle()
+    }
+
+    /// The row of Stage 1-8 channel `n`.
+    func row(_ n: UInt16) -> String {
+        model.data.matrix()?.sends.flatMap(\.devices).flatMap(\.groups)
+            .first { $0.name == "Stage 1-8" }?.channels.first { $0.n == n }?.key ?? ""
+    }
+
+    var left: String { column(0) }
+    var right: String { column(1) }
+    private func column(_ i: Int) -> String {
+        let keys = model.columns.compactMap { if case .channel(let key, _, _) = $0 { key } else { nil } }
+        return keys[i]
+    }
+
+    /// The first engine column of the Lobby speaker.
+    var lobby: String {
+        model.columns.compactMap {
+            if case .channel(let key, "lobby", _) = $0 { key } else { nil }
+        }.first ?? ""
+    }
+
+    var acts: [String] { core.calls.filter { $0.hasPrefix("act ") } }
+}
+
+/// Waits for a change to reach the model (it hops to the main actor).
+@MainActor
+private func until(_ done: () -> Bool) async {
+    for _ in 0..<400 where !done() {
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+}
+
+@MainActor
+struct ScreenModelTests {
+    @Test func theAlertsCountIsTheCoresList() async {
+        let f = Fixture()
+        let sample = f.core.screen().alerts()
+        #expect(!sample.isEmpty)
+        #expect(f.model.alerts.count == sample.count)
+    }
+
+    /// As the page: red is for what needs attention, and only a failure does.
+    @Test func onlyAFailingAlertIsRed() {
+        #expect(Style.levelColor("fail") == Style.attention)
+        #expect(Style.levelColor("warn") == Style.mute)
+        #expect(Style.levelColor("info") == Style.mute)
+    }
+
+    @Test func aDeviceChosenInTheMenuIsPushed() async {
+        let f = Fixture()
+        f.model.openDevice("c")
+        #expect(f.model.devicePath == ["c"])
+        // Chosen again while it shows: not pushed on itself.
+        f.model.openDevice("c")
+        #expect(f.model.devicePath == ["c"])
+    }
+
+    /// A failed Listen tap is only in the listen model's problem; the status line has both.
+    @Test func aListenFailureIsOnTheStatusLineUntilTheNextAct() async {
+        let f = Fixture()
+        f.listen.lastProblem = "the stream is gone"
+        #expect(f.model.problem == "the stream is gone")
+        f.model.tap(row: "x", col: "y")
+        await f.idle()
+        #expect(f.model.problem == "no such crossing")
+        #expect(f.listen.lastProblem == nil)
+    }
+
+    @Test func launchArgumentsOpenTheViewAndTheLockWithoutSaving() async {
+        let f = Fixture {
+            $0.set(true, forKey: "fake-core")
+            $0.set("tree", forKey: "open-view")
+            $0.set("unlocked", forKey: "open-lock")
+        }
+        #expect(f.model.pane == .tree)
+        #expect(f.model.mode == .unlocked)
+        #expect(f.defaults.string(forKey: "anyway-route-lock") == nil)
+    }
+
+    /// Without -fake-core they would act on a real system: not read.
+    @Test func theViewAndLockArgumentsNeedTheFakeCore() async {
+        let f = Fixture {
+            $0.set("tree", forKey: "open-view")
+            $0.set("unlocked", forKey: "open-lock")
+        }
+        #expect(f.model.pane == .matrix)
+        #expect(f.model.mode == .locked)
+    }
+
+    @Test func aLaunchArgumentNamesAStreamAndChannel() {
+        #expect(ListenSource(argument: "239.0.0.1:5004|Stage 1-8:3")
+            == ListenSource(stream: "239.0.0.1:5004|Stage 1-8", channel: 3))
+        #expect(ListenSource(argument: "Stage") == nil)
+        #expect(ListenSource(argument: "Stage:x") == nil)
+        #expect(ListenSource(argument: ":1") == nil)
+    }
+
+    @Test func opensLockedAndRemembers() async {
+        let f = Fixture()
+        #expect(f.model.mode == .locked)
+        #expect(f.model.pane == .matrix)
+        #expect(!f.model.rows.isEmpty && !f.model.columns.isEmpty)
+        #expect(f.model.tree != nil && !f.model.alerts.isEmpty)
+        #expect(f.model.link == "Live" && f.model.listenNote == "")
+        f.model.toggleLock()
+        #expect(f.model.mode == .unlocked)
+        #expect(f.defaults.string(forKey: "anyway-route-lock") == "unlocked")
+        #expect(f.again().mode == .unlocked)
+        f.model.toggleLock()
+        #expect(f.again().mode == .locked)
+    }
+
+    @Test func foldsAndFocusAreRemembered() async {
+        let f = Fixture()
+        let all = f.model.rows
+        let location = all.lazy.compactMap {
+            if case .location(let key, _, _) = $0 { key } else { nil }
+        }.first ?? ""
+        f.model.toggleFold(location)
+        #expect(f.model.folds == [location])
+        #expect(f.model.rows.count < all.count)
+        #expect(f.again().rows == f.model.rows)
+        f.model.toggleFold(location)
+        #expect(f.model.folds.isEmpty && f.model.rows == all)
+
+        let columns = f.model.columns.count
+        f.model.setFocus("lobby")
+        #expect(f.model.focus == "lobby")
+        #expect(f.model.columns.count < columns)
+        let again = f.again()
+        #expect(again.focus == "lobby" && again.columns == f.model.columns)
+        f.model.setFocus(nil)
+        #expect(f.model.focus == nil && f.model.columns.count == columns)
+        #expect(f.again().focus == nil)
+    }
+
+    @Test func aFocusOnAGoneDeviceIsAllDevices() async {
+        let f = Fixture { $0.set("gone", forKey: "anyway-route-focus") }
+        #expect(f.model.focus == nil)
+        #expect(f.model.rows == f.core.screen().rows(folds: []))
+        #expect(f.model.columns == f.core.screen().columns(folds: []))
+        // Kept: a device not found yet may still come.
+        #expect(f.defaults.string(forKey: "anyway-route-focus") == "gone")
+    }
+
+    /// The focus narrows the matrix only: a trace and the tree are of the whole system.
+    @Test func theFocusNarrowsOnlyTheMatrix() async {
+        let f = Fixture()
+        let tree = f.model.tree
+        f.model.open(Said(words: "", opens: .value(of: .receive(device: "amp", output: 1)), atMs: nil))
+        await f.idle()
+        let trace = f.model.trace
+        #expect(trace != nil)
+        f.model.setFocus("lobby")
+        #expect(f.model.trace == trace && f.model.tree == tree)
+    }
+
+    @Test func lockedTapOpensTheTraceAndChangesNothing() async {
+        let f = Fixture()
+        f.model.tap(row: f.row(8), col: f.left)
+        await f.idle()
+        #expect(f.model.traced == .listen(ear: .left))
+        #expect(f.model.trace != nil)
+        #expect(f.core.listenPatch().isEmpty)
+        #expect(!f.core.calls.contains { $0.hasPrefix("setListen") })
+        #expect(f.acts.count == 1 && f.acts[0].hasPrefix("act locked"))
+        f.model.closeTrace()
+        #expect(f.model.traced == nil && f.model.trace == nil)
+    }
+
+    @Test func listenTraceHasTheMeasuredLabelsInOrder() async throws {
+        let f = Fixture()
+        f.listen.setEar(.left, ListenSource(stream: "239.0.0.1:5004|Stage 1-8", channel: 8))
+        await f.idle()
+        f.model.tap(row: f.row(8), col: f.left)
+        await f.idle()
+        f.listen.refreshReport()
+        let trace = try #require(f.model.trace)
+        #expect(TraceSheet.ear(of: trace) == .left)
+        let report = try #require(f.listen.report?.left)
+        #expect(TraceSheet.measuredLabels(report: report) == [
+            "State", "Delay", "Margin", "Received", "Lost", "Late", "Duplicated", "Reordered", "Jitter",
+            "Dropouts", "Longest", "Rate", "Underruns", "Resyncs",
+        ])
+        let values = TraceSheet.measured(report.stats).map(\.value)
+        #expect(values[0] == "receiving" && values[1] == "92 ms" && values[2] == "31 ms")
+        #expect(values[8] == "0.4 ms" && values[11] == "\u{2212}3.2 ppm")
+    }
+
+    @Test func onlyATraceEndingAtListenHasAnEar() async throws {
+        let f = Fixture()
+        let data = f.model.whole
+        let left = try #require(data.trace(.listen(ear: .left)))
+        let right = try #require(data.trace(.listen(ear: .right)))
+        #expect(TraceSheet.ear(of: left) == .left)
+        #expect(TraceSheet.ear(of: right) == .right)
+        let receive = try #require(data.trace(.receive(device: "amp", output: 1)))
+        #expect(TraceSheet.ear(of: receive) == nil)
+    }
+
+    @Test func theSheetDrawsTheCoresToolsInOrder() throws {
+        let f = Fixture()
+        let data = f.model.whole
+        let receive = try #require(data.trace(.receive(device: "amp", output: 1)))
+        #expect(TraceSheet.toolWords(receive) == ["Open Amp rack", "Alert"])
+        #expect(receive.tools.allSatisfy { $0.opens != nil })
+        let ear = try #require(data.trace(.listen(ear: .left)))
+        #expect(TraceSheet.toolWords(ear).isEmpty)
+    }
+
+    @Test func aLineIsSpokenAsPhrasesAndItsLinks() {
+        let link = Target.deviceName(device: "amp")
+        let parts = [
+            Said(words: "0 received · since ", opens: nil, atMs: nil), Said(words: "—", opens: link, atMs: 0),
+            Said(words: " in ", opens: nil, atMs: nil), Said(words: "2 s", opens: nil, atMs: nil),
+        ]
+        let spoken = TraceSheet.spoken(parts)
+        #expect(spoken.map(\.words) == ["0 received · since", TraceSheet.clockTime(ms: 0), "in 2 s"])
+        #expect(spoken.map { $0.link?.opens } == [nil, link, nil])
+        #expect(TraceSheet.spoken([Said(words: "level —", opens: nil, atMs: nil)]).map(\.words) == ["level —"])
+    }
+
+    @Test func aTraceThatIsGoneClosesTheSheet() async {
+        let f = Fixture()
+        f.model.tap(row: f.row(8), col: f.left)
+        await f.idle()
+        #expect(f.model.trace != nil)
+        f.core.screenData = TestData(noTraces: true)
+        await until { f.model.traced == nil }
+        #expect(f.model.traced == nil && f.model.trace == nil && f.model.tracedCell == nil)
+    }
+
+    @Test func aTraceLinesWordsBreakOnlyAtSpaces() {
+        let link = Target.deviceName(device: "amp")
+        let words = TraceSheet.words([
+            Said(words: "clock ", opens: nil, atMs: nil), Said(words: "Rack B", opens: link, atMs: nil),
+            Said(words: ", then", opens: nil, atMs: nil),
+        ])
+        // A link is one word, so that its underline is one line.
+        #expect(words.map { $0.map(\.words) } == [["clock"], ["Rack B", ","], ["then"]])
+        #expect(words[1][0].said.opens == link && words[1][1].said.opens == nil)
+    }
+
+    @Test func aTimeIsDrawnOnTheDayClock() throws {
+        let utc = try #require(TimeZone(identifier: "UTC"))
+        #expect(TraceSheet.clockTime(ms: 14 * 3_600_000 + 5 * 60_000 + 9_000, timeZone: utc) == "14:05:09")
+    }
+
+    @Test func aDeviceOpenedFromTheTraceClosesTheSheet() async {
+        let f = Fixture()
+        f.model.tap(row: f.row(8), col: f.left)
+        await f.idle()
+        f.model.open(Said(words: "Amp", opens: .deviceName(device: "amp"), atMs: nil))
+        await f.idle()
+        #expect(f.model.devicePath == ["amp"])
+        #expect(f.model.traced == nil && f.model.trace == nil)
+    }
+
+    @Test func theTracedCellIsTheOneThatOpenedTheTraceShown() async {
+        let f = Fixture()
+        let (row, left) = (f.row(8), f.left)
+        f.model.tap(row: row, col: left)
+        await f.idle()
+        #expect(f.model.tracedCell?.row == row && f.model.tracedCell?.col == left)
+        // Another trace, not opened from a cell: no cell is its own.
+        f.model.open(Said(words: "", opens: .value(of: .send(name: "Stage 1-8", destination: "239.0.0.1:5004", channel: 1)),
+                          atMs: nil))
+        await f.idle()
+        #expect(f.model.traced == .send(name: "Stage 1-8", destination: "239.0.0.1:5004", channel: 1))
+        #expect(f.model.tracedCell == nil)
+        f.model.tap(row: row, col: left)
+        await f.idle()
+        f.model.closeTrace()
+        #expect(f.model.tracedCell == nil)
+    }
+
+    private func roots(_ model: ScreenModel) -> [Root] {
+        model.tree?.locations.flatMap(\.roots) ?? []
+    }
+
+    @Test func problemsOnlyIsTheCoresFilter() {
+        let f = Fixture()
+        #expect(roots(f.model).count > 1)
+        f.model.treeOptions.problemsOnly = true
+        #expect(roots(f.model).map(\.name) == ["Console mix"])
+    }
+
+    @Test func aBranchOpensItsTrace() async throws {
+        let f = Fixture()
+        let branch = try #require(roots(f.model).flatMap(\.branches).first { $0.device == "amp" })
+        f.model.showTrace(branch.from)
+        #expect(f.model.traced == .receive(device: "amp", output: 1) && f.model.trace != nil)
+    }
+
+    @Test func aRootOpensTheTraceOfItsFirstChannel() async throws {
+        let f = Fixture()
+        let root = try #require(roots(f.model).first { $0.name == "Stage 1-8" })
+        f.model.showTrace(root.from)
+        #expect(f.model.traced == .send(name: "Stage 1-8", destination: "239.0.0.1:5004", channel: 1))
+    }
+
+    /// The core's "Sends" line names its own trace.
+    @Test func aSendsLineFromHereOpensItsSendsTrace() throws {
+        let f = Fixture()
+        f.model.treeOptions.fromHere = "c"
+        let line = try #require(f.model.tree?.here?.sends.first)
+        f.model.showTrace(try #require(line.from))
+        #expect(f.model.traced == .send(name: "Console mix", destination: "239.0.0.2:5004", channel: 1))
+    }
+
+    @Test func aTreeFoldIsTheCoresAndIsRemembered() throws {
+        let f = Fixture()
+        let location = try #require(f.model.tree?.locations.first)
+        f.model.toggleFold("t:\(location.key)")
+        #expect(f.model.tree?.locations.first?.folded == true)
+        #expect(f.model.tree?.locations.first?.roots.isEmpty == true)
+        #expect(f.again().tree == f.model.tree)
+    }
+
+    @Test func fromHereOffersTheMatrixsDevicesAndShowsThatOnesHead() {
+        let f = Fixture()
+        #expect(f.model.hereDevices.map(\.key).sorted() == ["amp", "c", "l", "lobby", "s"])
+        // A folded location would hide what feeds the device: "from here" takes no folds.
+        for location in f.model.tree?.locations ?? [] { f.model.toggleFold("t:\(location.key)") }
+        f.model.treeOptions.fromHere = "c"
+        #expect(f.model.tree?.here?.deviceName == "Console")
+        // What feeds it and what it feeds are the core's two lists.
+        #expect(f.model.tree?.here?.above.map(\.root.device) == ["s"])
+        #expect(f.model.tree?.here?.below.contains { $0.branch.device == "amp" } == true)
+        // A device that is not there: the whole tree, not an empty one.
+        f.model.treeOptions.fromHere = "gone"
+        #expect(f.model.tree?.here == nil && f.model.tree?.locations.isEmpty == false)
+    }
+
+    private func step(
+        _ kind: StepKind, _ words: String, _ mark: Mark, lost: UInt64? = nil, late: UInt64? = nil, clock: String = ""
+    ) -> Step {
+        Step(kind: kind, device: "amp", deviceName: "Amp rack", label: "", index: 1, row: "", channelKind: nil,
+             words: words, reason: "", heardMs: nil, mark: mark, lost: lost, late: late, clock: clock)
+    }
+
+    private func root(_ words: String, _ mark: Mark, problem: Bool) -> Root {
+        Root(key: "k", device: "c", deviceName: "Console", channels: "1-4", name: "Console mix", count: 4,
+             place: "", folded: false, step: step(.send, words, mark), square: nil, side: .all,
+             problem: problem, branches: [], from: .unknown)
+    }
+
+    @Test func theTreesRowsReadAsTheMockups() throws {
+        let f = Fixture()
+        let all = roots(f.model)
+        let stage = try #require(all.first { $0.name == "Stage 1-8" })
+        #expect(TreeText.name(stage).text == "Stagebox A · Stage 1-8 · 8 ch")
+        // The core's words as they are: "Sending", as a receive's "Playing" (the mockup words its
+        // clock "locked").
+        #expect(TreeText.state(stage.step).text == "Sending")
+        let console = try #require(stage.branches.first { $0.device == "c" })
+        #expect(TreeText.name(console).text == "FOH Booth / Rack B / Console · ch 1-6")
+        #expect(!console.step.clock.isEmpty)
+        #expect(TreeText.state(console.step).text == "Playing · — lost · — late · clock \(console.step.clock)")
+        #expect(console.runs.map(\.kind) == ["Jack"])
+        #expect(TreeText.run(console.runs[0]).text == "In 1 · In 2 · In 3 · In 4 · In 5 · In 6")
+        let amp = try #require(all.flatMap(\.branches).first { $0.device == "amp" && $0.problem })
+        #expect(TreeText.state(amp.step).problem)
+        #expect(TreeText.run(amp.runs[0]).text == "Main L · Main R · after a problem")
+        // After the problem: said, not red again.
+        #expect(!TreeText.run(amp.runs[0]).problem)
+    }
+
+    @Test func aReceivesCountsAreShownKnownOrNot() {
+        #expect(TreeText.state(step(.receive, "Playing", .ok)).text == "Playing · — lost · — late")
+        #expect(TreeText.state(step(.receive, "Playing", .ok, lost: 0, late: 3)).text == "Playing · 0 lost · 3 late")
+        #expect(TreeText.state(step(.send, "sending", .ok)).text == "sending")
+    }
+
+    @Test func aStepAfterAProblemSaysSoAndIsNotRed() {
+        let line = TreeText.state(step(.receive, "Playing", .afterProblem))
+        #expect(line.text == "after a problem · — lost · — late")
+        #expect(!line.problem)
+    }
+
+    @Test func aFailedOutputsRunIsRedWithTheCoresWords() {
+        let line = TreeText.run(LeafRun(kind: "Jack", labels: ["Out 1", "Out 3"],
+                                        words: "the card no longer has this output", mark: .problem))
+        #expect(line.text == "Out 1 · Out 3 · the card no longer has this output")
+        #expect(line.problem)
+    }
+
+    @Test func aSendThatListsNoReceivesShowsAndSpeaksItsProblem() {
+        let failed = root("not seen on the network", .problem, problem: true)
+        #expect(TreeText.hidesProblem(failed))
+        #expect(TreeText.spoken(failed) == ["Console · Console mix · 4 ch", "not seen on the network"])
+        let quiet = root("sending", .ok, problem: false)
+        #expect(!TreeText.hidesProblem(quiet))
+        #expect(TreeText.spoken(quiet) == ["Console · Console mix · 4 ch"])
+    }
+
+    @Test func unlockedTapTogglesListen() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        let (row, right) = (f.row(3), f.right)
+        f.model.tap(row: row, col: right)
+        await f.idle()
+        #expect(f.core.calls.contains("setListen L=— R=239.0.0.1:5004|Stage 1-8:3"))
+        #expect(f.listen.current?.patch.right?.channel == 3)
+        // Through the listen model's worker, not `act`.
+        #expect(f.acts.isEmpty)
+        f.model.tap(row: row, col: right)
+        await f.idle()
+        #expect(f.listen.current == nil && f.core.listenPatch().isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func quickListenTapsEndOnTheLast() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        let left = f.left
+        f.core.holdListens = true
+        f.model.tap(row: f.row(1), col: left)
+        await until { f.core.calls.contains { $0.hasPrefix("setListen") } }
+        f.model.tap(row: f.row(2), col: left)
+        f.model.tap(row: f.row(3), col: left)
+        #expect(f.listen.current?.patch.left?.channel == 3)
+        f.core.holdListens = false
+        await f.idle()
+        #expect(f.core.calls.contains("interrupt"))
+        #expect(f.core.listenPatch().left?.channel == 3)
+        #expect(f.listen.current?.patch.left?.channel == 3)
+        #expect(!f.core.calls.contains { $0.contains("Stage 1-8:2") })
+    }
+
+    @Test func anUnlockedTapOnAnEngineActsAndSaysWhatItDid() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        f.model.tap(row: f.row(8), col: f.lobby)
+        await f.idle()
+        #expect(f.acts.count == 1 && f.acts[0].hasPrefix("act unlocked"))
+        #expect(f.model.lastSaid.hasSuffix(" · done"))
+        #expect(f.model.lastProblem == nil && f.model.traced == nil)
+    }
+
+    @Test func aRefusalIsTheLastProblem() async {
+        let f = Fixture()
+        f.model.tap(row: "x", col: "y")
+        await f.idle()
+        #expect(f.model.lastProblem == "no such crossing")
+        #expect(f.model.lastSaid == "")
+    }
+
+    @Test func pressShowsTheCrossingAndLettingGoTapsIt() async {
+        let f = Fixture()
+        let (row, col) = (f.row(8), f.left)
+        f.model.press(row: row, col: col)
+        #expect(f.model.callout?.row == row && f.model.callout?.col == col)
+        #expect(f.model.callout?.crossing.then == "playing · let go to trace")
+        #expect(f.acts.isEmpty)
+        f.model.letGo()
+        #expect(f.model.callout == nil)
+        await f.idle()
+        #expect(f.model.traced == .listen(ear: .left))
+
+        f.model.press(row: row, col: col)
+        f.model.cancelPress()
+        f.model.letGo()
+        await f.idle()
+        #expect(f.model.callout == nil && f.acts.count == 1)
+    }
+
+    @Test func letGoAfterTheCrossingWentDoesNothing() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        let (row, col) = (f.row(8), f.lobby)
+        f.model.press(row: row, col: col)
+        #expect(f.model.callout != nil)
+        // Gone, and let go before the change has reached the model.
+        f.core.screenData = TestData(gone: [row])
+        f.model.letGo()
+        #expect(f.model.callout == nil)
+        await f.idle()
+        #expect(f.acts.isEmpty && f.model.lastProblem == nil)
+    }
+
+    @Test func aHeldCalloutIsReadAgainOnEveryChange() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        let (row, col) = (f.row(8), f.lobby)
+        f.model.press(row: row, col: col)
+        #expect(f.model.callout != nil && f.model.callout?.crossing.then != "Something else")
+        // What letting go will do changed while the finger is held: the callout says so.
+        f.core.screenData = TestData(then: "Something else")
+        await until { f.model.callout?.crossing.then == "Something else" }
+        #expect(f.model.callout?.crossing.then == "Something else")
+        #expect(f.model.callout?.row == row && f.model.callout?.col == col)
+        // The crossing went: the callout closes, and letting go does nothing.
+        f.core.screenData = TestData(gone: [row])
+        await until { f.model.callout == nil }
+        #expect(f.model.callout == nil)
+        f.model.letGo()
+        await f.idle()
+        #expect(f.acts.isEmpty)
+    }
+
+    /// Every engine read is a change: those that come together are one refresh.
+    @Test func manyChangesInARowAreOneRefresh() async {
+        let f = Fixture()
+        let data = TestData()
+        f.core.screenData = data
+        for _ in 0..<49 { f.changes.coreChanged() }
+        await until { data.alertReads.value > 0 }
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(data.alertReads.value == 1)
+    }
+
+    /// The whole matrix is decoded once a refresh, focused or not.
+    @Test func theMatrixIsReadOnceARefresh() async {
+        let f = Fixture()
+        f.model.setFocus("lobby")
+        #expect(f.model.focus == "lobby")
+        let data = TestData()
+        f.core.screenData = data
+        await until { data.alertReads.value > 0 }
+        #expect(data.matrices.value == 1)
+    }
+
+    @Test func aTraceIsDrawnAgainOnEveryChange() async {
+        let f = Fixture()
+        f.model.tap(row: f.row(8), col: f.left)
+        await f.idle()
+        let data = TestData()
+        f.core.screenData = data
+        await until { data.traces.value == 1 }
+        #expect(data.traces.value == 1)
+        f.core.screenData = data
+        await until { data.traces.value == 2 }
+        #expect(data.traces.value == 2 && f.model.trace != nil)
+    }
+
+    @Test func aDeviceNameAndAnAlertOpenTheirViews() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        f.model.open(Said(words: "Amp", opens: .deviceName(device: "amp"), atMs: nil))
+        await f.idle()
+        #expect(f.model.devicePath == ["amp"])
+        f.model.open(Said(words: "plain", opens: nil, atMs: nil))
+        await f.idle()
+        #expect(f.acts.count == 1)
+
+        f.model.devicePath = []
+        f.model.alertsShown = true
+        f.model.openAlert(f.model.alerts[0])
+        await f.idle()
+        #expect(f.acts.count == 2)
+        #expect(!f.model.alertsShown)
+        #expect(f.model.traced != nil || !f.model.devicePath.isEmpty)
+    }
+
+    // MARK: The device page
+
+    /// Laptop's page, unlocked.
+    private func laptop(_ f: Fixture) -> DevicePageState {
+        if f.model.mode == .locked { f.model.toggleLock() }
+        return DevicePageState(model: f.model, id: "l")
+    }
+
+    /// The page is read from the core once a change, however often the view asks.
+    @Test func theDevicePageIsReadOnceAChange() async {
+        let f = Fixture()
+        let data = TestData()
+        f.core.screenData = data
+        await until { data.alertReads.value > 0 }
+        let page = laptop(f)
+        for _ in 0..<5 {
+            _ = page.page
+            _ = page.editable
+            _ = page.text(.name)
+        }
+        #expect(page.page?.name == "Laptop")
+        #expect(data.pages.value == 1)
+        let next = TestData()
+        f.core.screenData = next
+        await until { next.alertReads.value > 0 }
+        _ = page.page
+        _ = page.text(.location)
+        #expect(next.pages.value == 1)
+    }
+
+    @Test func aNearDuplicateIsAskedBeforeSaving() async {
+        let f = Fixture()
+        let page = laptop(f)
+        page.type(.location, "FohBooth")
+        page.submit(.location)
+        await f.idle()
+        #expect(page.question?.ask == "Use FOH Booth?")
+        #expect(page.text(.location) == "FohBooth")
+        #expect(f.core.calls.isEmpty)
+        // Leaving the field asks nothing anew and saves nothing.
+        page.submit(.location)
+        page.leave()
+        await f.idle()
+        #expect(f.core.calls.isEmpty)
+        page.take()
+        await f.idle()
+        #expect(f.core.calls.last == "setLocation l FOH Booth")
+        #expect(page.question == nil)
+    }
+
+    @Test func keepSavesWhatWasTyped() async {
+        let f = Fixture()
+        let page = laptop(f)
+        page.type(.location, "FohBooth")
+        page.submit(.location)
+        page.keep()
+        await f.idle()
+        #expect(f.core.calls == ["setLocation l FohBooth"])
+        #expect(page.question == nil)
+    }
+
+    @Test func typingAgainDropsTheQuestion() async {
+        let f = Fixture()
+        let page = laptop(f)
+        page.type(.location, "FohBooth")
+        page.submit(.location)
+        page.type(.location, "Green room")
+        #expect(page.question == nil)
+        page.submit(.location)
+        await f.idle()
+        #expect(f.core.calls == ["setLocation l Green room"])
+    }
+
+    @Test func aSuggestionIsSavedAsItIs() async throws {
+        let f = Fixture()
+        let page = laptop(f)
+        #expect(page.suggestions.isEmpty)
+        page.type(.location, "Fo")
+        let offer = try #require(page.suggestions.first)
+        #expect(offer.last == "FOH Booth")
+        page.take(offer)
+        await f.idle()
+        // The laptop's own location already: nothing to save.
+        #expect(f.core.calls.isEmpty)
+        page.type(.location, "Ho")
+        page.take(try #require(page.suggestions.first))
+        await f.idle()
+        #expect(f.core.calls == ["setLocation l House"])
+    }
+
+    @Test func namesAndPortNamesAreSavedOnceWhenChanged() async {
+        let f = Fixture()
+        let page = laptop(f)
+        page.type(.name, "Laptop")
+        page.submit(.name)
+        page.type(.name, "Laptop 2")
+        page.submit(.name)
+        page.submit(.name)
+        await f.idle()
+        page.type(.port(output: true, index: 2), "Main")
+        page.leave()
+        await f.idle()
+        #expect(f.core.calls == ["setName l Laptop 2", "setPortName l out 2 Main"])
+    }
+
+    @Test func aRefusedSaveShowsWhyAndKeepsWhatWasTyped() async {
+        let f = Fixture()
+        let page = laptop(f)
+        f.core.refusal = .refused("the name is too long")
+        page.type(.name, "Laptop 2")
+        page.submit(.name)
+        await f.idle()
+        #expect(f.model.problem == "the name is too long")
+        #expect(page.text(.name) == "Laptop 2")
+        // Leaving the field again tries again.
+        f.core.refusal = nil
+        page.submit(.name)
+        await f.idle()
+        #expect(f.core.calls == ["setName l Laptop 2", "setName l Laptop 2"])
+        #expect(f.model.problem == nil)
+        // Saved: the field shows the device's value again.
+        #expect(page.text(.name) == "Laptop")
+    }
+
+    @Test func anotherFieldsSuccessLeavesTheRefusalShown() async {
+        let f = Fixture()
+        let page = laptop(f)
+        f.core.refusal = .refused("the name is too long")
+        page.type(.name, "Laptop 2")
+        page.submit(.name)
+        await f.idle()
+        f.core.refusal = nil
+        page.type(.port(output: true, index: 1), "Main")
+        page.submit(.port(output: true, index: 1))
+        await f.idle()
+        #expect(f.model.problem == "the name is too long")
+    }
+
+    @Test func savesLandInTheOrderMade() async {
+        let f = Fixture()
+        let page = laptop(f)
+        f.core.slowEdit = "setName l First"
+        page.type(.name, "First")
+        page.submit(.name)
+        // Asked again while under way: not sent twice.
+        page.submit(.name)
+        page.type(.name, "Second")
+        page.submit(.name)
+        // Back to the device's value while saves are under way: still to be saved.
+        page.type(.name, "Laptop")
+        page.submit(.name)
+        await f.idle()
+        #expect(f.core.calls == ["setName l First", "setName l Second", "setName l Laptop"])
+    }
+
+    @Test func lockedPagesAreReadOnlyAndLockingDropsAnEdit() async {
+        let f = Fixture()
+        let page = laptop(f)
+        #expect(page.editable)
+        page.type(.name, "Lapt")
+        #expect(page.text(.name) == "Lapt")
+        page.type(.location, "FohBooth")
+        page.submit(.location)
+        f.model.toggleLock()
+        #expect(!page.editable)
+        #expect(page.text(.name) == "Laptop")
+        #expect(page.text(.location) == "FOH Booth")
+        #expect(page.question == nil && page.suggestions.isEmpty)
+        page.submit(.name)
+        page.take()
+        page.keep()
+        page.type(.name, "Other")
+        page.submit(.name)
+        await f.idle()
+        #expect(f.core.calls.isEmpty)
+        // Unlocked again: the dropped edit does not come back.
+        f.model.toggleLock()
+        #expect(page.text(.name) == "Laptop")
+        #expect(page.question == nil)
+    }
+
+    /// A device's name in the grid opens its page; the phone's ears have none.
+    @Test func theGridsDeviceNamesNameTheirPages() {
+        let f = Fixture()
+        let content = GridContent(rows: f.model.rows, columns: f.model.columns, data: f.model.data)
+        let rows = f.model.rows.indices.compactMap { content.rowLabel($0).page }
+        #expect(rows.sorted() == ["amp", "c", "l", "lobby", "s"])
+        #expect(content.deviceRuns.compactMap(\.page).sorted() == ["amp", "c", "l", "lobby", "s"])
+        for page in rows { #expect(f.model.whole.devicePage(page) != nil) }
+    }
+}
+
+/// Notices that come before the main actor has handled the first are one; one after it is
+/// handled again.
+@Test @MainActor func coreChangesThatComeTogetherAreOne() async {
+    let changes = CoreChanges()
+    let told = Count()
+    changes.add { told.add() }
+    for _ in 0..<50 { changes.coreChanged() }
+    await until { told.value > 0 }
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(told.value == 1)
+    changes.coreChanged()
+    await until { told.value > 1 }
+    #expect(told.value == 2)
+}

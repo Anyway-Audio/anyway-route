@@ -9,10 +9,14 @@ import Testing
 final class RefusingCore: RouteCore, @unchecked Sendable {
     let error: CoreError
     init(_ error: CoreError) { self.error = error }
+    func screen() -> ScreenData { FakeCore().screen() }
+    func act(_ mode: Mode, _ target: Target) throws(CoreError) -> Acted { throw error }
+    func linkWord() -> String { "No devices" }
+    func listenNote() -> String { "" }
+    func setName(device: String, name: String) throws(CoreError) { throw error }
+    func setLocation(device: String, text: String) throws(CoreError) { throw error }
+    func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError) { throw error }
     func devices() -> [DeviceRow] { [] }
-    func device(id: String) -> DeviceDetail? { nil }
-    func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError) {}
-    func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws(CoreError) {}
     func addAddress(host: String, port: UInt16) {}
     func streams() -> [StreamRow] { [StreamRow(id: "s-x", name: "X", origin: "Y", format: "44.1 kHz L24", channels: 2)] }
     func setListen(_ patch: ListenPatch) throws(CoreError) { throw error }
@@ -31,7 +35,7 @@ final class RefusingCore: RouteCore, @unchecked Sendable {
 struct ListenModelTests {
     let core = FakeCore()
 
-    /// The Streams screen's tap patches the channel to both ears.
+    /// `listen` patches the channel to both ears.
     @Test func listenPatchesBothEars() async throws {
         let model = ListenModel(core: core)
         let stream = try #require(core.streams().first)
@@ -234,17 +238,6 @@ struct ListenModelTests {
         #expect(!core.calls.contains { $0.hasPrefix("setListen") })
         #expect(model.current == nil)
         #expect(model.lastProblem == "Desk is switched off on its device")
-    }
-
-    /// The line under a stream's name leaves out what is not known and says why one cannot be
-    /// listened to.
-    @Test func aStreamsLineSaysOffOrNotSentAndNoBlanks() async {
-        let on = StreamRow(id: "a", name: "A", origin: "192.0.2.1", format: "L24 48 kHz", channels: 2)
-        #expect(StreamsView.detail(on) == "192.0.2.1 · L24 48 kHz · 2 ch")
-        let off = StreamRow(id: "b", name: "B", origin: "", format: "", channels: 1, off: true)
-        #expect(StreamsView.detail(off) == "off · 1 ch")
-        let gone = StreamRow(id: "c", name: "C", origin: "192.0.2.2", format: "", channels: 2, stale: true)
-        #expect(StreamsView.detail(gone) == "not sent now · 192.0.2.2 · 2 ch")
     }
 
     /// A stream nothing arrives from is said plainly not to be heard, rather than shown as

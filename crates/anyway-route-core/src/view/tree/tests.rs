@@ -8,6 +8,11 @@ use crate::view::fixtures::*;
 use crate::view::status::StatusKind;
 use crate::view::to_output;
 use crate::view::trace::StepKind;
+#[cfg(feature = "phone")]
+use crate::view::{
+    matrix::{matrix, MatrixOptions},
+    sample::mockup_devices,
+};
 
 #[test]
 fn roots_are_sends_by_location_branches_are_receives_leaves_their_channels() {
@@ -390,6 +395,26 @@ fn a_speaker_output_is_a_jack_block() {
     assert_eq!(amp.blocks[0].kind, crate::view::matrix::BlockKind::Jack);
 }
 
+#[cfg(feature = "phone")]
+#[test]
+fn the_tree_is_of_the_engines_the_listen_columns_are_not_branches() {
+    let (ds, listen) = mockup_devices();
+    let with = |listen| {
+        matrix(
+            &ds,
+            &MatrixOptions {
+                by_location: true,
+                listen,
+                ..Default::default()
+            },
+        )
+    };
+    assert_eq!(
+        tree(&with(Some(listen)), &ds, &TreeOptions::default()),
+        tree(&with(None), &ds, &TreeOptions::default())
+    );
+}
+
 #[test]
 fn a_tap_traces_a_root_from_its_first_channel_and_a_branch_from_its_first_output() {
     let (m, ds) = located_stage_to_foh();
@@ -463,4 +488,41 @@ fn from_here_comes_split_into_what_feeds_it_and_what_it_feeds() {
     assert!(!h.below.is_empty());
     assert!(h.below.iter().all(|b| !b.root.is_empty()));
     assert!(h.receives.iter().all(|l| l.square.is_some()));
+}
+
+/// A line of the head is tapped like a root or a branch: it names its own trace (the phone's;
+/// the page draws the lines as text).
+#[cfg(feature = "phone")]
+#[test]
+fn from_here_head_lines_name_their_traces() {
+    let (m, ds) = mockup_system();
+    let h = tree(
+        &m,
+        &ds,
+        &TreeOptions {
+            from_here: Some("c".into()),
+            ..Default::default()
+        },
+    )
+    .here
+    .expect("here");
+    let r = &h.receives[0];
+    assert_eq!(
+        r.from,
+        TraceFrom::Receive {
+            device: "c".into(),
+            output: r.step.index
+        }
+    );
+    let s = &h.sends[0];
+    assert_eq!(
+        s.from,
+        TraceFrom::Send {
+            name: "Console mix".into(),
+            destination: "239.0.0.2:5004".into(),
+            channel: 1
+        }
+    );
+    let json = serde_json::to_value(s).expect("json");
+    assert_eq!(json["from"]["type"], "send");
 }

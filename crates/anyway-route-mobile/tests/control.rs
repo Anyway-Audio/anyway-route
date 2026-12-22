@@ -11,16 +11,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use anyway_control_client::model::OcaIODirection;
 use anyway_route::core::control::{self, Clock, Listen};
 use anyway_route::core::core::{lock, Core, NewPatch, NewSend, Shared};
 use anyway_route::core::network::{FoundEngine, SeenStream, CAP_DANTE_FOUND};
 use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
 use anyway_route::core::send_state::{LinkKind, PtpState, SendAction, SendReport, SendRules};
 use anyway_route::core::store::{Mode, Store};
+use anyway_route::core::view::matrix::{col_key, row_key, LISTEN_DEVICE};
+use anyway_route::core::view::streams::key_of;
+use anyway_route::core::view::Device;
+use anyway_route::discover;
 use anyway_route::sink::TestSink;
+use anyway_route_mobile::control::Control;
+use anyway_route_mobile::listen::Ear;
 use anyway_route_mobile::{
     CoreConfig, CoreError, DeviceKind, FeedOption, ListenPatch, ListenSource, MobileCore, Options,
 };
+use anyway_stream::clock::ClockModel;
+use anyway_stream::net;
+use anyway_stream::proto::sdp::StreamInfo;
+use anyway_stream::send_session::{SendConfig, SendSession, Tone};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -220,65 +231,6 @@ fn an_engine_is_mirrored_and_a_pick_is_what_it_then_holds() {
     assert_eq!(first.label, "Desk 1");
     assert_eq!(d.outputs[0].current, None);
 
-    // A pick: the engine then holds a subscription to it, on that output.
-    core.set_feed(id.clone(), 2, Some(first.clone())).unwrap();
-    let patch = lock(&face.core).patch().clone();
-    assert_eq!(patch.subscriptions.len(), 1);
-    assert_eq!(patch.subscriptions[0].name, "Desk");
-    assert_eq!(
-        (
-            patch.subscriptions[0].map[0].output,
-            patch.subscriptions[0].map[0].channel
-        ),
-        (2, 1)
-    );
-    // The mirror shows it at once (the write reads the endpoints again before it returns).
-    let d = core.device(id.clone()).unwrap();
-    assert_eq!(d.outputs[1].current.as_ref(), Some(&first));
-    // Again: nothing to do.
-    core.set_feed(id.clone(), 2, Some(first.clone())).unwrap();
-    assert_eq!(lock(&face.core).patch().subscriptions.len(), 1);
-
-    // Nothing on it: the lone subscription goes.
-    core.set_feed(id.clone(), 2, None).unwrap();
-    assert!(lock(&face.core).patch().subscriptions.is_empty());
-    assert_eq!(core.device(id.clone()).unwrap().outputs[1].current, None);
-
-    // What the core refuses before asking.
-    assert_eq!(
-        core.set_feed(id.clone(), 9, Some(first.clone())),
-        Err(CoreError::Refused {
-            reason: "this engine has no such output".into()
-        })
-    );
-    assert_eq!(
-        core.set_feed("192.0.2.9:65000".into(), 1, Some(first.clone())),
-        Err(CoreError::NotFound)
-    );
-
-    // A send's channel: the engine's send carries the input picked.
-    let d = core.device(id.clone()).unwrap();
-    let pick = d.sends.first().expect("the engine's send").clone();
-    assert_eq!(pick.inputs, vec![1, 2]);
-    let other = if pick.current == Some(1) { 2 } else { 1 };
-    core.set_send_input(id.clone(), pick.send, pick.channel, Some(other))
-        .unwrap();
-    let d = core.device(id.clone()).unwrap();
-    let now = d
-        .sends
-        .iter()
-        .find(|s| s.send == pick.send && s.channel == pick.channel)
-        .unwrap();
-    assert_eq!(now.current, Some(other));
-    assert!(matches!(
-        core.set_send_input(id.clone(), pick.send, pick.channel, None),
-        Err(CoreError::Refused { .. })
-    ));
-    assert!(matches!(
-        core.set_send_input(id.clone(), pick.send, pick.channel, Some(9)),
-        Err(CoreError::Refused { .. })
-    ));
-
     // A change made by another controller (here, in the engine itself) comes into the mirror
     // when the engine says it changed.
     lock(&face.core)
@@ -316,9 +268,17 @@ fn an_engine_is_mirrored_and_a_pick_is_what_it_then_holds() {
         core.devices().iter().any(|r| r.id == id && !r.reachable)
     });
     assert_eq!(
-        core.set_feed(id.clone(), 1, Some(first)),
+        core.set_name(id.clone(), "Gone".into()),
         Err(CoreError::Unreachable)
     );
+}
+
+/// The crossing of engine `id`'s first send channel ("Desk 1") and its output `output`, as
+/// `act` takes it.
+fn first_crossing(core: &MobileCore, id: &str, output: u16) -> String {
+    let m: serde_json::Value = serde_json::from_str(&core.route_view().matrix()).unwrap();
+    let row = m["sends"][0]["devices"][0]["groups"][0]["channels"][0]["key"].clone();
+    serde_json::json!({ "type": "cell", "row": row, "col": col_key(id, output) }).to_string()
 }
 
 #[test]
@@ -332,10 +292,9 @@ fn a_pinned_engine_refuses_and_the_refusal_is_said_as_the_page_says_it() {
         core.device(id.clone())
             .is_some_and(|d| !d.outputs.is_empty())
     });
-    let d = core.device(id.clone()).unwrap();
-    let option = d.outputs[0].groups[0].options[0].clone();
+    let cell = first_crossing(&core, &id, 1);
     assert_eq!(
-        core.set_feed(id.clone(), 1, Some(option)),
+        core.act("unlocked".into(), cell),
         Err(CoreError::Refused {
             reason: "the engine's patch is pinned, or another controller has locked it".into()
         })
@@ -377,11 +336,6 @@ fn the_devices_an_engine_found_are_listed_and_mirrored() {
     let dante = rows.iter().find(|r| r.name == "Stage box").unwrap();
     assert_eq!(dante.kind, DeviceKind::Dante);
     assert!(dante.reachable);
-    // A Dante device is patched in Dante Controller.
-    assert!(matches!(
-        core.set_feed(dante.id.clone(), 1, None),
-        Err(CoreError::Refused { .. })
-    ));
     // In name order.
     let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["Alpha", "Bravo", "Stage box"]);
@@ -403,7 +357,7 @@ fn an_address_where_nothing_answers_is_listed_unreachable() {
     assert!(!rows[0].reachable);
     let started = Instant::now();
     assert_eq!(
-        core.set_feed(rows[0].id.clone(), 1, None),
+        core.set_name(rows[0].id.clone(), "Nobody".into()),
         Err(CoreError::Unreachable)
     );
     assert!(started.elapsed() < Duration::from_secs(4));
@@ -426,7 +380,6 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
         core.device(id.clone())
             .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
     });
-    let option = core.device(id.clone()).unwrap().outputs[0].groups[0].options[0].clone();
     // The engine's face waits on its core, held here past WRITE_WAIT.
     let held = face.core.clone();
     let (taken_tx, taken_rx) = std::sync::mpsc::channel();
@@ -438,7 +391,7 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
     taken_rx.recv().unwrap();
     let started = Instant::now();
     assert_eq!(
-        core.set_feed(id.clone(), 2, Some(option.clone())),
+        core.act("unlocked".into(), first_crossing(&core, &id, 2)),
         Err(CoreError::Unreachable)
     );
     assert!(started.elapsed() < Duration::from_millis(3_500));
@@ -446,9 +399,13 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(core.devices().iter().any(|r| r.id == id && r.reachable));
     // Not "being read again": the pick is planned and made.
-    core.set_feed(id.clone(), 1, Some(option.clone())).unwrap();
+    core.act("unlocked".into(), first_crossing(&core, &id, 1))
+        .unwrap();
     let d = core.device(id.clone()).unwrap();
-    assert_eq!(d.outputs[0].current.as_ref(), Some(&option));
+    assert!(d.outputs[0]
+        .current
+        .as_ref()
+        .is_some_and(|c| c.label == "Slow 1"));
 }
 
 /// A device that answers every command "not implemented", subscriptions included, and answers
@@ -721,7 +678,7 @@ fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_
         core.device(id.clone())
             .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
     });
-    let option = core.device(id.clone()).unwrap().outputs[0].groups[0].options[0].clone();
+    let cell = first_crossing(&core, &id, 2);
     gate.arm();
     {
         let mut c = lock(&face.core);
@@ -767,8 +724,8 @@ fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_
     // The read on the notice has asked; its answers are held.
     gate.marked(1);
     let writer = {
-        let (core, id) = (core.clone(), id.clone());
-        std::thread::spawn(move || core.set_feed(id, 2, Some(option)))
+        let core = core.clone();
+        std::thread::spawn(move || core.act("unlocked".into(), cell))
     };
     // The write has begun: its first call is made, and its answer will be put aside.
     gate.marked(2);
@@ -1531,4 +1488,329 @@ fn an_interrupted_listen_gives_up_at_once_and_leaves_no_send() {
     until("no send to the phone is left", || {
         sends_to_phone(&core, &face) == 0
     });
+}
+
+/// A tap let go on an engine's crossing: the engine then holds the route; again, it does not.
+/// Locked, nothing changes.
+#[test]
+fn act_on_an_engine_crossing_patches_it_and_again_undoes_it() {
+    let dir = Folder::new("act");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        core.device(id.clone())
+            .is_some_and(|d| !d.outputs.is_empty() && !d.sends.is_empty())
+    });
+    let view = core.route_view();
+    let m: serde_json::Value = serde_json::from_str(&view.matrix()).unwrap();
+    let row = m["sends"][0]["devices"][0]["groups"][0]["channels"][0]["key"].clone();
+    // The engine's first output (the Listen columns are drawn before it).
+    let col = col_key(&id, 1);
+    let cell = serde_json::json!({ "type": "cell", "row": row, "col": col }).to_string();
+    assert_eq!(core.link_word(), "Live");
+    core.act("locked".into(), cell.clone()).unwrap();
+    assert!(lock(&face.core).patch().subscriptions.is_empty());
+
+    let said = core.act("unlocked".into(), cell.clone()).unwrap();
+    let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(said["said"], "Desk 1 → Desk Speakers L · done");
+    assert_eq!(said["open"], serde_json::Value::Null);
+    let patch = lock(&face.core).patch().clone();
+    assert_eq!(patch.subscriptions.len(), 1);
+    assert_eq!(
+        (
+            patch.subscriptions[0].map[0].output,
+            patch.subscriptions[0].map[0].channel
+        ),
+        (1, 1)
+    );
+
+    core.act("unlocked".into(), cell).unwrap();
+    assert!(lock(&face.core).patch().subscriptions.is_empty());
+}
+
+/// A stream on loopback announced by SAP that no engine knows of: its matrix row is there only
+/// while an ear plays it.
+struct Unknown {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    stream: StreamInfo,
+}
+
+impl Unknown {
+    fn start(interface: Ipv4Addr) -> Unknown {
+        let mut config = SendConfig::new("Ear only", 2);
+        config.destination = Some(Ipv4Addr::new(239, 69, 252, 91));
+        config.port = 5243;
+        let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let mut session =
+                SendSession::open(interface, config, None, model).expect("the sender opens");
+            tx.send(session.stream().clone()).unwrap();
+            let mut tone = Tone::new(1000.0, -20.0, 48_000, 2);
+            while !stopping.load(Ordering::Relaxed) {
+                session.send_next(&mut tone);
+            }
+        });
+        Unknown {
+            stop,
+            thread: Some(thread),
+            stream: rx.recv().expect("the sender started"),
+        }
+    }
+}
+
+impl Drop for Unknown {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// A crossing on screen only because an ear plays its stream patches an engine all the same.
+#[test]
+fn act_patches_an_engine_from_a_row_only_an_ear_provides() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("earonly");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let core = MobileCore::with_options(
+        CoreConfig {
+            state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
+            interface: None,
+        },
+        Options {
+            interface: Some(interface),
+            audio: Arc::new(|| Ok(Box::new(TestSink::new(2, 48_000)) as _)),
+            sap: true,
+            pair_loopback: true,
+        },
+    );
+    core.add_address("127.0.0.1".into(), face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        core.device(id.clone())
+            .is_some_and(|d| !d.outputs.is_empty())
+    });
+    let sender = Unknown::start(interface);
+    let stream = key_of(&sender.stream);
+    until("the stream is heard", || {
+        core.streams().iter().any(|s| s.id == stream)
+    });
+    core.set_listen(ListenPatch {
+        left: None,
+        right: Some(ListenSource {
+            stream: stream.clone(),
+            channel: 1,
+        }),
+    })
+    .expect("listening");
+
+    let destination = format!("{}:{}", sender.stream.destination, sender.stream.port);
+    let row = row_key("Ear only", &destination, 1);
+    let cell = serde_json::json!({ "type": "cell", "row": row, "col": col_key(&id, 1) });
+    core.act("unlocked".into(), cell.to_string()).unwrap();
+    let patch = lock(&face.core).patch().clone();
+    assert_eq!(patch.subscriptions.len(), 1);
+    assert_eq!(patch.subscriptions[0].name, "Ear only");
+    core.stop();
+}
+
+/// A second ear tapped while the first is still starting keeps the first.
+#[test]
+fn two_listen_taps_overlapping_leave_both_ears_set() {
+    let dir = Folder::new("twotaps");
+    let (face, stream) = stage_engine(&dir, vec![1, 2]);
+    let core = phone_seeing(&dir, &face, &stream);
+    let (destination, name) = stream.split_once('|').unwrap();
+    let tap = |ear: Ear, channel: u16| {
+        let cell = serde_json::json!({
+            "type": "cell",
+            "row": row_key(name, destination, channel),
+            "col": col_key(LISTEN_DEVICE, ear.output()),
+        })
+        .to_string();
+        let core = core.clone();
+        std::thread::spawn(move || core.act("unlocked".into(), cell))
+    };
+    // No send runner yet: the first tap stays starting.
+    let left = tap(Ear::Left, 1);
+    until("the first tap has asked for its send", || {
+        sends_to_phone(&core, &face) == 1
+    });
+    let right = tap(Ear::Right, 2);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!left.is_finished(), "the first tap is still starting");
+    let stop = Arc::new(AtomicBool::new(false));
+    let _opened = run_sends(face.core.clone(), stop.clone());
+    left.join().unwrap().expect("Listen L");
+    right.join().unwrap().expect("Listen R");
+    assert_eq!(core.listen_patch(), left_right(&stream));
+    core.stop();
+    stop.store(true, Ordering::Relaxed);
+}
+
+/// The routing page's edits over a bare control client (what the phone's device pages call).
+struct Editing {
+    control: Control,
+    id: String,
+    _runtime: tokio::runtime::Runtime,
+}
+
+impl Drop for Editing {
+    fn drop(&mut self) {
+        self.control.shutdown();
+    }
+}
+
+fn editing(face: &Face) -> Editing {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let control = Control::new(runtime.handle().clone(), Arc::new(|| {}));
+    control.add_address("127.0.0.1", face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        control
+            .snapshot()
+            .iter()
+            .any(|d| d.id == id && d.reachable && d.ports.is_some())
+    });
+    Editing {
+        control,
+        id,
+        _runtime: runtime,
+    }
+}
+
+impl Editing {
+    fn device(&self) -> Device {
+        let devices = self.control.snapshot();
+        devices.into_iter().find(|d| d.id == self.id).unwrap()
+    }
+
+    /// The names of the outputs (true) or inputs, as the mirror holds them.
+    fn ports(&self, output: bool) -> Vec<String> {
+        let direction = if output {
+            OcaIODirection::Output
+        } else {
+            OcaIODirection::Input
+        };
+        let ports = self.device().ports.unwrap();
+        ports
+            .into_iter()
+            .filter(|p| p.id.direction == direction)
+            .map(|p| p.role)
+            .collect()
+    }
+}
+
+#[test]
+fn a_location_is_set_and_read_back() {
+    let dir = Folder::new("location");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let e = editing(&face);
+    assert_eq!(e.control.set_location(&e.id, "FOH Booth / Rack B"), Ok(()));
+    assert_eq!(e.device().role.as_deref(), Some("FOH Booth / Rack B"));
+    assert_eq!(lock(&face.core).patch().location, "FOH Booth / Rack B");
+    // 255 bytes is not over.
+    let most = format!("{}a", "é".repeat(127));
+    assert_eq!(e.control.set_location(&e.id, &most), Ok(()));
+    assert_eq!(e.device().role.as_deref(), Some(most.as_str()));
+    assert_eq!(lock(&face.core).patch().location, most);
+}
+
+#[test]
+fn a_location_is_sent_as_the_core_reads_it() {
+    let dir = Folder::new("parsed");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let e = editing(&face);
+    for (typed, kept) in [
+        ("a/b", "a / b"),
+        ("FOH Booth ", "FOH Booth"),
+        ("/", ""),
+        ("Stage", "Stage"),
+        ("   ", ""),
+    ] {
+        assert_eq!(e.control.set_location(&e.id, typed), Ok(()), "{typed:?}");
+        assert_eq!(lock(&face.core).patch().location, kept, "{typed:?}");
+    }
+}
+
+#[test]
+fn the_255_bytes_are_the_parsed_location_s() {
+    let dir = Folder::new("parsed-long");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let e = editing(&face);
+    // 255 bytes once the spaces at its end are gone.
+    let most = "a".repeat(255);
+    assert_eq!(e.control.set_location(&e.id, &format!("{most}  ")), Ok(()));
+    assert_eq!(lock(&face.core).patch().location, most);
+    // 127 bytes typed, 253 once the levels are spaced out; one more level is over.
+    let fits = vec!["a"; 64].join("/");
+    assert_eq!(e.control.set_location(&e.id, &fits), Ok(()));
+    assert_eq!(
+        e.control.set_location(&e.id, &format!("{fits}/a")),
+        Err(CoreError::Refused {
+            reason: "at most 255 bytes".into(),
+        })
+    );
+}
+
+#[test]
+fn a_location_over_255_bytes_is_refused_before_asking() {
+    let dir = Folder::new("long");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let e = editing(&face);
+    // 128 characters, which the engine would take, but 256 bytes.
+    let long = "é".repeat(128);
+    let refused = Err(CoreError::Refused {
+        reason: "at most 255 bytes".into(),
+    });
+    assert_eq!(e.control.set_location(&e.id, &long), refused);
+    assert_eq!(e.control.rename(&e.id, &long), refused);
+    assert_eq!(e.control.name_port(&e.id, true, 1, &long), refused);
+    let patch = lock(&face.core).patch().clone();
+    assert_eq!(patch.name, "Desk");
+    assert_eq!(patch.outputs[0], "Speakers L");
+    // 255 bytes is not over.
+    let most = format!("{}a", "é".repeat(127));
+    assert_eq!(e.control.rename(&e.id, &most), Ok(()));
+    assert_eq!(e.device().name, most);
+}
+
+#[test]
+fn a_rename_and_a_channel_name_are_kept() {
+    let dir = Folder::new("names");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let e = editing(&face);
+    assert_eq!(e.control.rename(&e.id, "Stage"), Ok(()));
+    assert_eq!(e.device().name, "Stage");
+    assert_eq!(e.control.name_port(&e.id, true, 2, "Wedge"), Ok(()));
+    assert_eq!(e.ports(true), ["Speakers L", "Wedge"]);
+    assert_eq!(e.control.name_port(&e.id, false, 1, "Vocal"), Ok(()));
+    assert_eq!(e.ports(false), ["Vocal", "Line"]);
+    let patch = lock(&face.core).patch().clone();
+    assert_eq!(patch.name, "Stage");
+    assert_eq!(patch.outputs, ["Speakers L", "Wedge"]);
+    assert_eq!(patch.inputs, ["Vocal", "Line"]);
+    // The engine's refusals are said.
+    assert!(matches!(
+        e.control.name_port(&e.id, true, 9, "Nine"),
+        Err(CoreError::Refused { .. })
+    ));
+    assert_eq!(
+        e.control.rename("192.0.2.9:65000", "Nobody"),
+        Err(CoreError::NotFound)
+    );
 }

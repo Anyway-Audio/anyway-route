@@ -45,6 +45,11 @@ jobs:
       # The engine as a phone builds it: without the feature `ptp`, PtpPolicy::Never only.
       - name: Lints, PTP compiled out
         run: cargo clippy -p anyway-route --all-targets --no-default-features -- -D warnings
+      # The core as the routing page builds it: without its AES70 face (feature engine) and
+      # without the phone's own view code (feature phone, which anyway-route-mobile turns on
+      # for the whole workspace in the steps above and below).
+      - name: Lints, the core as the page builds it
+        run: cargo clippy -p anyway-route-core --all-targets --no-default-features -- -D warnings
       - name: Docs
         env:
           RUSTDOCFLAGS: -D warnings
@@ -63,6 +68,8 @@ jobs:
         env:
           ANYWAY_ROUTE_REQUIRE_MULTICAST: "1"
         run: cargo test -p anyway-route --no-default-features --no-fail-fast
+      - name: Tests, the core as the page builds it
+        run: cargo test -p anyway-route-core --no-default-features --no-fail-fast
       # The routing page's pure part (how it reads the engines' answers, what
       # it shows and the calls it makes), with Node's own test runner.
       # Node 22 by name (Fedora ships several; nodejs22 installs node-22), so the version does
@@ -162,7 +169,8 @@ jobs:
   # the pinned toolchain (the workspace's rust-version) and wasm-bindgen of the
   # version in Cargo.lock, in Fedora as on the laptop it was built on, and
   # compares every byte; it also fails if the module is heavier, gzip -9, than
-  # scripts/page.sh allows (wasm_gzip_max).
+  # scripts/page.sh allows (wasm_gzip_max), or if anyway-route-core's feature
+  # phone (the phone's own view code) would be built into it.
   page:
     name: The page built into the program
     runs-on: ubuntu-latest

@@ -8,12 +8,15 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::listen::{Ear, ListenSource};
 use super::matrix::{Matrix, RowKind};
 use super::status::StatusKind;
 use super::trace::{cols_of, input_step, rows_of, TraceFrom};
 use super::{
     display_name, ports_of, route_plan, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
 };
+#[cfg(feature = "phone")]
+use super::{matrix::LISTEN_DEVICE, stream_key};
 
 /// Locked (a tap only looks) or Unlocked (a tap may change).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -113,6 +116,11 @@ pub enum Tap {
     Open {
         open: Open,
     },
+    /// Toggle `source` on the phone's `ear` (`ListenPatch::toggle`): no engine is called.
+    Listen {
+        ear: Ear,
+        source: ListenSource,
+    },
     Nothing {
         why: String,
     },
@@ -128,8 +136,8 @@ fn nothing() -> Tap {
     }
 }
 
-/// A crossing: the row's stream channel and the column's engine output, and whether the route
-/// is on.
+/// A crossing: the row's stream channel and the column's engine output (or, on
+/// [`LISTEN_DEVICE`], ear), and whether the route is on.
 struct Cross {
     name: String,
     destination: String,
@@ -182,16 +190,31 @@ pub fn crossing(
     let r = rows_of(m).into_iter().find(|r| r.key == row)?;
     let (_, device, output) = cols_of(m, devices).into_iter().find(|(k, _, _)| k == col)?;
     let receiver = devices.iter().find(|d| d.id == device);
-    let receiver_name = receiver.map(|d| d.name.clone()).unwrap_or_default();
-    let out_name = receiver
-        .and_then(|d| {
+    let engine_names = || {
+        let out_name = receiver.and_then(|d| {
             ports_of(d)
                 .0
                 .into_iter()
                 .find(|p| p.index == output)
                 .map(|p| p.name)
-        })
-        .unwrap_or_else(|| format!("Out {output}"));
+        });
+        (
+            receiver.map(|d| d.name.clone()).unwrap_or_default(),
+            out_name.unwrap_or_else(|| format!("Out {output}")),
+        )
+    };
+    // One of the phone's ears is said by its side (feature `phone`).
+    #[cfg(feature = "phone")]
+    let (receiver_name, out_name) = if device == LISTEN_DEVICE {
+        (
+            "Listen".to_string(),
+            Ear::of_output(output).side().to_string(),
+        )
+    } else {
+        engine_names()
+    };
+    #[cfg(not(feature = "phone"))]
+    let (receiver_name, out_name) = engine_names();
     let route = m.route(row, col);
     let send = display_name(&r.name);
     let n = r.channel;
@@ -209,8 +232,10 @@ pub fn crossing(
             Some(s) => format!("{} · let go to trace", s.words.to_lowercase()),
             None => "let go to trace".to_string(),
         },
-        Tap::Plan { plan: Ok(_), .. } if route.is_some() => "let go to disconnect".to_string(),
-        Tap::Plan { plan: Ok(_), .. } => "let go to connect".to_string(),
+        Tap::Plan { plan: Ok(_), .. } | Tap::Listen { .. } if route.is_some() => {
+            "let go to disconnect".to_string()
+        }
+        Tap::Plan { plan: Ok(_), .. } | Tap::Listen { .. } => "let go to connect".to_string(),
         Tap::Plan { plan: Err(why), .. } | Tap::Nothing { why } => format!("cannot route: {why}"),
     };
     let to = format!("{receiver_name} {out_name}");
@@ -242,6 +267,14 @@ pub fn crossing(
 
 /// A crossing's locked tap: its receive's trace when on, else its send channel's.
 fn crossing_trace(c: Cross) -> Tap {
+    #[cfg(feature = "phone")]
+    if c.on && c.device == LISTEN_DEVICE {
+        return open(Open::Trace {
+            from: TraceFrom::Listen {
+                ear: Ear::of_output(c.output),
+            },
+        });
+    }
     open(Open::Trace {
         from: if c.on {
             TraceFrom::Receive {
@@ -268,11 +301,22 @@ pub fn tap(m: &Matrix, devices: &[Device], mode: Mode, t: &Target) -> Tap {
             if mode == Mode::Locked {
                 return crossing_trace(c);
             }
+            // The phone's own ears (feature `phone`): no engine is called. `Tap::Listen` stays
+            // in the page's build for its exhaustive match (tools/anyway-route-page), but
+            // nothing there makes one.
+            #[cfg(feature = "phone")]
+            if c.device == LISTEN_DEVICE {
+                return Tap::Listen {
+                    ear: Ear::of_output(c.output),
+                    source: ListenSource {
+                        stream: stream_key(&c.name, &c.destination),
+                        channel: c.channel,
+                    },
+                };
+            }
             let Some(d) = devices.iter().find(|d| d.id == c.device) else {
                 return nothing();
             };
-            // The phone's Listen L/R columns, when they join the matrix, answer here with the
-            // phone's own listen in place of an engine's plan.
             Tap::Plan {
                 plan: route_plan(d, &c.name, c.channel, c.output, !c.on),
                 device: c.device,

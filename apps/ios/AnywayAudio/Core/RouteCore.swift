@@ -36,45 +36,6 @@ struct DeviceRow: Identifiable, Sendable, Equatable {
     }
 }
 
-/// One channel of one stream that can feed a receive channel.
-struct FeedOption: Hashable, Sendable {
-    let stream: String
-    let channel: UInt16
-    let label: String
-}
-
-/// The channels of one stream, as a picker section.
-struct FeedGroup: Sendable, Equatable {
-    let stream: String
-    let options: [FeedOption]
-}
-
-/// One receive channel (an output) of an engine: what feeds it now and what could.
-struct OutputPick: Identifiable, Sendable, Equatable {
-    var id: UInt16 { output }
-    let output: UInt16
-    let label: String
-    let current: FeedOption?
-    let groups: [FeedGroup]
-}
-
-/// One channel of one of an engine's sends: which input it carries now and which it could.
-struct SendPick: Identifiable, Sendable, Equatable {
-    var id: String { "\(send).\(channel)" }
-    let send: UInt32
-    let sendName: String
-    let channel: UInt16
-    let current: UInt16?
-    let inputs: [UInt16]
-}
-
-struct DeviceDetail: Sendable, Equatable {
-    let row: DeviceRow
-    let outputs: [OutputPick]
-    let sends: [SendPick]
-    let alerts: [String]
-}
-
 struct StreamRow: Identifiable, Sendable, Equatable {
     let id: String
     let name: String
@@ -113,10 +74,10 @@ struct ListenStats: Sendable, Equatable {
 }
 
 /// One of the phone's two Listen columns: L plays in the left ear, R in the right.
-enum Ear: Sendable, Hashable { case left, right }
+enum Ear: String, Sendable, Hashable, Codable { case left, right }
 
 /// One send channel of one stream, as an ear plays it (`stream` is a `StreamRow.id`).
-struct ListenSource: Hashable, Sendable {
+struct ListenSource: Hashable, Sendable, Codable {
     let stream: String
     let channel: UInt16
 }
@@ -168,12 +129,47 @@ protocol CoreObserver: AnyObject, Sendable {
     func coreChanged()
 }
 
+/// The routing view of the devices as they stood when it was made: what the screens draw, as
+/// the core decides it.
+protocol ScreenData: Sendable {
+    /// The names, blocks and routes behind `rows` and `columns`.
+    func matrix() -> Matrix?
+    func rows(folds: Set<String>) -> [DrawnRow]
+    func columns(folds: Set<String>) -> [DrawnColumn]
+    /// Whether anything is on, and any problem, among the crossings of `rows` and `cols`.
+    func summary(rows: [String], cols: [String]) -> Summary
+    /// The view of one device.
+    func focus(_ device: String) -> ScreenData
+    func trace(_ from: TraceFrom) -> TraceView?
+    func tree(_ o: TreeOptions) -> Tree?
+    /// What a tap on `target` means in `mode`; nothing is done.
+    func tap(_ mode: Mode, _ target: Target) -> Tap
+    /// The crossing in words; nil when its row or column is no longer there.
+    func crossing(_ mode: Mode, row: String, col: String) -> Crossing?
+    func alerts() -> [AlertItem]
+    func devicePage(_ id: String) -> DevicePage?
+    /// What to offer while a location is typed for device `except`.
+    func suggest(except: String, typed: String) -> [Suggestion]
+    /// The near-duplicate question for what is typed; nil when there is none to ask.
+    func question(except: String, typed: String) -> Question?
+}
+
 protocol RouteCore: AnyObject, Sendable {
+    /// The view of the devices now.
+    func screen() -> ScreenData
+    /// Does what a tap on `target` means in `mode`. Waits for an engine: not on the main thread.
+    func act(_ mode: Mode, _ target: Target) throws(CoreError) -> Acted
+    /// The phone's link in a word.
+    func linkWord() -> String
+    /// How the two ears are timed, in a sentence; "" with fewer than two.
+    func listenNote() -> String
+    /// The three edits wait for the engine: not on the main thread.
+    func setName(device: String, name: String) throws(CoreError)
+    func setLocation(device: String, text: String) throws(CoreError)
+    /// Output (`output` true) or input `index`, from 1.
+    func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError)
     /// Every device, in the core's order (by the name shown).
     func devices() -> [DeviceRow]
-    func device(id: String) -> DeviceDetail?
-    func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError)
-    func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws(CoreError)
     func addAddress(host: String, port: UInt16)
     /// Looks for engines with no Bonjour (anyway.local, then the phone's subnet); nothing while
     /// a search is under way. The observer is told as engines are found and when it ends.

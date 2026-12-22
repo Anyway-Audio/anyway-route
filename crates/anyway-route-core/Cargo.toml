@@ -18,7 +18,32 @@ exclude = ["tests/amwa-schemas"]
 # The AES70 face (control) and what it serves on: tokio and anyway-control-net. Without it the
 # crate builds for wasm32-unknown-unknown (the routing page's module).
 default = ["engine"]
+# The phone's own view code: the Listen columns in the matrix (MatrixOptions::listen, the
+# streams only the phone hears, the lock's Listen taps, the trace from an ear and its Listen
+# steps) and the mockups' sample system (view::sample, the app's sample view, which draws
+# them). anyway-route-mobile turns it on; the routing page (tools/anyway-route-page) does not,
+# so none of it is in the page's WebAssembly module (scripts/page.sh checks that it is off).
+# It was `sample`, folded in here: the sample system draws the Listen columns.
+phone = []
 engine = ["dep:tokio", "dep:anyway-control-net"]
+
+# The tests that serve the face need it (feature engine): without it, as the page builds the
+# core, they are left out.
+[[test]]
+name = "numbers"
+required-features = ["engine"]
+
+[[test]]
+name = "real_controller"
+required-features = ["engine"]
+
+[[test]]
+name = "unicast_send"
+required-features = ["engine"]
+
+[[test]]
+name = "web_listener"
+required-features = ["engine"]
 
 [dependencies]
 anyway-stream-proto = "=0.1.0-beta.7"
