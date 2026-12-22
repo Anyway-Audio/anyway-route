@@ -41,7 +41,13 @@ final class ScreenModel {
     /// The device pages on the navigation stack.
     var devicePath: [String] = []
     private(set) var lastSaid = ""
-    private(set) var lastProblem: String?
+    private(set) var lastProblem: String? {
+        didSet { problemOf = nil }
+    }
+    /// The field whose refused save `lastProblem` tells of; nil: of something else.
+    private var problemOf: String?
+    /// The last save asked for: each waits for the one before it.
+    private var lastSave: Task<Void, Never>?
 
     /// The whole system: the trace, the tree, the alerts and the device pages.
     private(set) var whole: ScreenData
@@ -198,23 +204,30 @@ final class ScreenModel {
         act(target)
     }
 
-    /// Carries out an edit of a device off the main actor (it waits for the engine); a refusal
-    /// shows in `lastProblem`.
-    func save(_ change: @escaping @Sendable (RouteCore) throws(CoreError) -> Void) {
-        let core = self.core
+    /// Carries out an edit of a device off the main actor (it waits for the engine), after the
+    /// edits asked for before it; a refusal shows in `lastProblem`, and stays there when
+    /// another field (`field`) is saved. `done` is told whether it was carried out.
+    func save(_ field: String, _ change: @escaping @Sendable (RouteCore) throws(CoreError) -> Void,
+              done: @escaping @MainActor (Bool) -> Void) {
+        let (core, before) = (self.core, lastSave)
         listen.lastProblem = nil
         lastSaid = ""
         acting += 1
-        Task {
+        lastSave = Task {
+            await before?.value
             let result: Result<Void, CoreError> = await Task.detached {
                 do throws(CoreError) { try change(core); return .success(()) } catch { return .failure(error) }
             }.value
             acting -= 1
             switch result {
-            case .success: lastProblem = nil
-            case .failure(let error): lastProblem = Self.words(error)
+            case .success:
+                if problemOf == nil || problemOf == field { lastProblem = nil }
+            case .failure(let error):
+                lastProblem = Self.words(error)
+                problemOf = field
             }
             refresh()
+            if case .success = result { done(true) } else { done(false) }
         }
     }
 

@@ -12,8 +12,11 @@ struct DevicePageView: View {
     @ScaledMetric(relativeTo: .body) private var titleSize: CGFloat = 15
     @ScaledMetric(relativeTo: .caption2) private var noteSize: CGFloat = 11
     /// The quiet column of the facts' labels and the lines' names.
-    @ScaledMetric(relativeTo: .body) private var labelWidth: CGFloat = 135
+    @ScaledMetric(relativeTo: .body) private var scaledLabelWidth: CGFloat = 135
+    /// Grown with the text, but not past where the values keep their room.
+    private var labelWidth: CGFloat { min(scaledLabelWidth, 160) }
     @ScaledMetric(relativeTo: .body) private var indexWidth: CGFloat = 16
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(model: ScreenModel, id: String) {
         self.model = model
@@ -163,6 +166,8 @@ struct DevicePageView: View {
                 .focused($focus, equals: field)
                 .onSubmit { state.submit(field) }
                 .accessibilityLabel(label)
+                // Clear of the line at the largest text.
+                .padding(.vertical, Style.unit)
                 .frame(minHeight: Style.target)
                 .contentShape(Rectangle())
                 .onTapGesture { focus = field }
@@ -237,6 +242,11 @@ struct DevicePageView: View {
     private func ports(_ groups: [PortGroup], output: Bool) -> some View {
         if groups.isEmpty {
             none
+        } else if typeSize.isAccessibilitySize {
+            // Half the width would cut the names: one kind under another.
+            ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+                column(group, output: output)
+            }
         } else {
             HStack(alignment: .top, spacing: 0) {
                 column(groups[0], output: output).padding(.trailing, Style.unit)

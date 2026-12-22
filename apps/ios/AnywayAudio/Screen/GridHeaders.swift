@@ -106,21 +106,26 @@ struct GridHeaders: View {
                 .pageText(weight: .bold)
         }
         // The name opens the device's page; the chevron under it folds.
-        VStack(alignment: .leading, spacing: Style.unit / 2) {
-            if let page = run.page {
-                Button { open(page) } label: { name.contentShape(Rectangle()) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(spoken)
-                    .accessibilityHint("Opens the device")
-            } else {
-                name.accessibilityLabel(spoken)
+        // The chevron's 44 pt of height lie over the foot of the name.
+        ZStack(alignment: .bottomLeading) {
+            VStack(alignment: .leading, spacing: Style.unit / 2) {
+                if let page = run.page {
+                    Button { open(page) } label: { name.contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(spoken)
+                        .accessibilityHint("Opens the device")
+                } else {
+                    name.accessibilityLabel(spoken)
+                }
+                // The chevron's room.
+                if run.fold != nil { Chevron(folded: run.folded).hidden() }
             }
             if let key = run.fold {
                 Button { toggle(key) } label: {
                     Chevron(folded: run.folded)
                         .frame(width: GridGeometry.cell)
-                        .frame(width: width(run), alignment: .leading)
-                        .contentShape(Rectangle().inset(by: -Style.unit / 2))
+                        .frame(width: width(run), height: Style.target, alignment: .bottomLeading)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Fold \(spoken)")
@@ -260,38 +265,35 @@ struct GridRowLabel: View {
         if !label.note.isEmpty { Text(label.note).pageText().foregroundStyle(Style.mute) }
     }
 
-    /// A device whose name opens its page: the chevron, and the row past the name, fold it.
+    /// A device whose name opens its page. One that folds: the chevron's 44 pt lie over the
+    /// start of the name, and the name's button takes the rest of the row.
     private func device(opening page: String) -> some View {
         HStack(spacing: 0) {
+            Button { open(page) } label: {
+                deviceName
+                    .padding(.leading, label.fold == nil ? indent : Style.cell)
+                    .frame(maxWidth: label.fold == nil ? nil : .infinity, maxHeight: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityHint("Opens the device")
+            .layoutPriority(1)
+            if label.fold == nil {
+                note.padding(.leading, Style.unit / 2)
+                Spacer(minLength: 0)
+            }
+        }
+        .overlay(alignment: .leading) {
             if let key = label.fold {
                 Button { toggle(key) } label: {
                     Chevron(folded: label.folded)
                         .padding(.leading, indent)
-                        .padding(.trailing, Style.unit / 2)
-                        .frame(minWidth: Style.cell, maxHeight: .infinity, alignment: .leading)
+                        .frame(width: Style.target, alignment: .leading)
+                        .frame(maxHeight: .infinity)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Fold \(label.name)")
                 .accessibilityValue(label.folded ? "Folded" : "Open")
             }
-            Button { open(page) } label: {
-                deviceName
-                    .frame(maxHeight: .infinity)
-                    .contentShape(Rectangle())
-            }
-            .padding(.leading, label.fold == nil ? indent : 0)
-            .accessibilityHint("Opens the device")
-            .layoutPriority(1)
-            Button { if let key = label.fold { toggle(key) } } label: {
-                // The spacer keeps the row's width with no note.
-                HStack(spacing: 0) {
-                    note.padding(.leading, Style.unit / 2)
-                    Spacer(minLength: 0)
-                }
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-            }
-            .accessibilityHidden(label.note.isEmpty)
         }
         .buttonStyle(.plain)
         .lineLimit(1)

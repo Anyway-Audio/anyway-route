@@ -20,6 +20,9 @@ final class DevicePageState {
     let id: String
     private var drafts: [PageField: String] = [:]
     private var asked: Question?
+    /// The save under way of each field: what was typed when it was asked for, and its number.
+    private var sending: [PageField: (typed: String?, number: Int)] = [:]
+    private var saves = 0
     /// The model's count of lock turns when the drafts were typed: a turn since drops them.
     private var turn = 0
 
@@ -69,14 +72,18 @@ final class DevicePageState {
     func submit(_ field: PageField) {
         guard let typed = draft(field) else { return }
         if field == .location, asked != nil { return }
-        if typed != saved(field) {
-            if field == .location, let question = model.whole.question(except: id, typed: typed) {
-                asked = question
-                return
-            }
-            save(field, typed)
+        if let under = sending[field] {
+            // Already on its way.
+            if under.typed == typed { return }
+        } else if typed == saved(field) {
+            drafts[field] = nil
+            return
         }
-        drafts[field] = nil
+        if field == .location, let question = model.whole.question(except: id, typed: typed) {
+            asked = question
+            return
+        }
+        save(field, typed)
     }
 
     /// The page is left: every field is saved as when the focus leaves it.
@@ -111,24 +118,32 @@ final class DevicePageState {
     }
 
     private func answer(_ location: String) {
-        save(.location, location)
-        drafts[.location] = nil
         asked = nil
+        save(.location, location)
     }
 
+    /// Saves `text`. What is typed stays in the field until it is saved: refused, leaving the
+    /// field again tries again.
     private func save(_ field: PageField, _ text: String) {
         let id = id
-        switch field {
+        let change: @Sendable (RouteCore) throws(CoreError) -> Void = switch field {
         case .name:
-            model.save { core throws(CoreError) in try core.setName(device: id, name: text) }
+            { core throws(CoreError) in try core.setName(device: id, name: text) }
         case .location:
-            // A blank text is no location.
-            let location = text.allSatisfy(\.isWhitespace) ? "" : text
-            model.save { core throws(CoreError) in try core.setLocation(device: id, text: location) }
+            { core throws(CoreError) in try core.setLocation(device: id, text: text) }
         case .port(let output, let index):
-            model.save { core throws(CoreError) in
+            { core throws(CoreError) in
                 try core.setPortName(device: id, output: output, index: index, name: text)
             }
+        }
+        saves += 1
+        let number = saves
+        let typed = drafts[field]
+        sending[field] = (typed, number)
+        model.save("\(id) \(field)", change) { [weak self] saved in
+            guard let self, sending[field]?.number == number else { return }
+            sending[field] = nil
+            if saved, drafts[field] == typed { drafts[field] = nil }
         }
     }
 }

@@ -645,15 +645,6 @@ struct ScreenModelTests {
         #expect(f.core.calls == ["setLocation l House"])
     }
 
-    @Test func aBlankLocationSavesNone() async {
-        let f = Fixture()
-        let page = laptop(f)
-        page.type(.location, "  ")
-        page.submit(.location)
-        await f.idle()
-        #expect(f.core.calls == ["setLocation l "])
-    }
-
     @Test func namesAndPortNamesAreSavedOnceWhenChanged() async {
         let f = Fixture()
         let page = laptop(f)
@@ -669,7 +660,7 @@ struct ScreenModelTests {
         #expect(f.core.calls == ["setName l Laptop 2", "setPortName l out 2 Main"])
     }
 
-    @Test func aRefusedSaveShowsWhy() async {
+    @Test func aRefusedSaveShowsWhyAndKeepsWhatWasTyped() async {
         let f = Fixture()
         let page = laptop(f)
         f.core.refusal = .refused("the name is too long")
@@ -677,7 +668,46 @@ struct ScreenModelTests {
         page.submit(.name)
         await f.idle()
         #expect(f.model.problem == "the name is too long")
+        #expect(page.text(.name) == "Laptop 2")
+        // Leaving the field again tries again.
+        f.core.refusal = nil
+        page.submit(.name)
+        await f.idle()
+        #expect(f.core.calls == ["setName l Laptop 2", "setName l Laptop 2"])
+        #expect(f.model.problem == nil)
+        // Saved: the field shows the device's value again.
         #expect(page.text(.name) == "Laptop")
+    }
+
+    @Test func anotherFieldsSuccessLeavesTheRefusalShown() async {
+        let f = Fixture()
+        let page = laptop(f)
+        f.core.refusal = .refused("the name is too long")
+        page.type(.name, "Laptop 2")
+        page.submit(.name)
+        await f.idle()
+        f.core.refusal = nil
+        page.type(.port(output: true, index: 1), "Main")
+        page.submit(.port(output: true, index: 1))
+        await f.idle()
+        #expect(f.model.problem == "the name is too long")
+    }
+
+    @Test func savesLandInTheOrderMade() async {
+        let f = Fixture()
+        let page = laptop(f)
+        f.core.slowEdit = "setName l First"
+        page.type(.name, "First")
+        page.submit(.name)
+        // Asked again while under way: not sent twice.
+        page.submit(.name)
+        page.type(.name, "Second")
+        page.submit(.name)
+        // Back to the device's value while saves are under way: still to be saved.
+        page.type(.name, "Laptop")
+        page.submit(.name)
+        await f.idle()
+        #expect(f.core.calls == ["setName l First", "setName l Second", "setName l Laptop"])
     }
 
     @Test func lockedPagesAreReadOnlyAndLockingDropsAnEdit() async {

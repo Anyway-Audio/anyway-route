@@ -45,6 +45,14 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     }
     private var editRefusal: CoreError?
 
+    /// The edit recorded as this waits a moment before it is carried out, as a slow engine
+    /// would: for tests.
+    var slowEdit: String? {
+        get { lock.withLock { slow } }
+        set { lock.withLock { slow = newValue } }
+    }
+    private var slow: String?
+
     /// What the screens draw; setting it tells the observer, as a change on the network would.
     var screenData: ScreenData {
         get { lock.withLock { data } }
@@ -132,6 +140,7 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     }
 
     private func record(_ call: String) throws(CoreError) {
+        if call == slowEdit { Thread.sleep(forTimeInterval: 0.1) }
         let refusal = lock.withLock {
             calls.append(call)
             return editRefusal
