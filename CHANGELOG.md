@@ -9,6 +9,23 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: a press could make another route than the one aimed at
+
+- **A press on the matrix acts only on the crossing aimed at.** When another controller
+  added or removed a send, or an engine was still being read, the page drew its matrix anew
+  and rows moved under a pointer already aimed: the press then made another route, or
+  switched a playing one off, and said "done". In every release since 0.1.0-alpha.2. Now a
+  crossing whose row or column moved less than 800 ms before the press takes none, and the
+  page says "The matrix moved as you pressed. Nothing changed; press again."; a crossing is
+  fixed when the pointer goes down and acted on when it comes up, only if the pointer is
+  still on it (mouse, finger and pen alike); and the matrix is scrolled, where it can be, so
+  that the crossing under the pointer stays where it is. The page's other controls (an
+  alert's link, a switch on the device page, a clock's role) are held back the same way when
+  another control was at that point a moment before.
+- **Changed**: the status line says what a press did, not "done": "on", "off", or "on,
+  replaced Booth mic 1" when the output played another channel. The made route's row and
+  column are outlined for a moment.
+
 ### Changed: how the routing page is delivered (F40, docs/design/page-delivery.md)
 
 - **The page's first load is smaller, and the rest comes when it is needed.** The page's

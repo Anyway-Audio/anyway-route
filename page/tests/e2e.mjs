@@ -328,6 +328,9 @@ async function startChrome() {
       await page("Input.dispatchMouseEvent", { type: "mouseReleased", x: b.x, y: b.y, button: "left", clickCount: 1 });
     },
     move: ({ x, y }) => page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }),
+    // The button down and up apart, for what happens between them.
+    mouseDown: ({ x, y }) => page("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 }),
+    mouseUp: ({ x, y }) => page("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 }),
     async tap({ x, y }) {
       await page("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
       await page("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
@@ -479,6 +482,8 @@ async function startFirefox() {
         { type: "pointerUp", button: 0 },
       ]),
     move: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }]),
+    mouseDown: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }]),
+    mouseUp: () => pointer("mouse", [{ type: "pointerUp", button: 0 }]),
     tap: (p) => pointer("touch", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
     key: (k) =>
       send("input.performActions", {
@@ -545,7 +550,19 @@ const cellState = (browser, row, col) =>
     `(() => { ${HELPERS}; const b = __cell(${JSON.stringify(row)}, ${JSON.stringify(col)}); return b ? { pressed: b.getAttribute('aria-pressed'), kind: b.dataset.kind || '', label: b.getAttribute('aria-label'), disabled: b.getAttribute('aria-disabled') } : null; })()`,
   );
 
-const click = (b, p) => b.click(p);
+/**
+ * A press acts only on what has been where it is for the page's PRESS_SETTLE_MS: the page
+ * says so (`data-settling` on its root) while anything moved, and a person's press waits too.
+ */
+const settled = (b) => until("the page at rest", () => b.evaluate(`!document.documentElement.dataset.settling`));
+const click = async (b, p) => {
+  await settled(b);
+  await b.click(p);
+};
+const tap = async (b, p) => {
+  await settled(b);
+  await b.tap(p);
+};
 const key = (b, k, code = k, keyCode = 0) => b.key(k, code, keyCode);
 
 async function viewport(browser, phone, width = 1280) {
@@ -894,7 +911,7 @@ async function main() {
   const rowTrace = await traceText('#trace');
   ok(
     rowTrace && rowTrace.what.trim() !== '' && rowTrace.h3[0] === 'Starts' && /^1 · /.test(rowTrace.h3[1] ?? '') && (await litCount()) > 0 &&
-      (await browser.evaluate(`document.querySelectorAll('#matrix th.rh.hl').length === 1 && [...document.querySelectorAll('#matrix td.lit')].some((td) => td.closest('tr').querySelector('th.rh').dataset.row === ${JSON.stringify(deskRow)})`)),
+      (await browser.evaluate(`document.querySelectorAll('#matrix th.rh.hl[data-trace]').length === 1 && [...document.querySelectorAll('#matrix td.lit')].some((td) => td.closest('tr').querySelector('th.rh').dataset.row === ${JSON.stringify(deskRow)})`)),
     `a trace from a row name: the core's what, Starts then 1 · …, the row's cells lit (${JSON.stringify(rowTrace)})`,
   );
   await browser.evaluate(`document.getElementById('trace-close').click()`);
@@ -1353,7 +1370,8 @@ async function main() {
   const kitchenC2 = outputColKey(keyC, 2);
   if (browser.touchDown) {
     const at = await cellAt(browser, "Kitchen line 1", kitchenC2);
-    await browser.touchDown(at);
+    await settled(browser);
+  await browser.touchDown(at);
     await sleep(600);
     const said = await until("the callout", () => browser.evaluate(`(() => { const c = document.querySelector('.callout[role=tooltip]'); return c ? { from: c.querySelector('.from')?.textContent ?? '', lines: c.querySelectorAll('p').length, tapped: document.querySelectorAll('td.tapped').length } : null; })()`));
     // The core's words for this cell: its crossing, whose label is the cell's aria-label.
@@ -1377,10 +1395,11 @@ async function main() {
     );
     ok(await until("the callout gone", () => browser.evaluate(`!document.querySelector('.callout') && !document.querySelector('td.tapped')`)), "the callout goes when the finger does");
     // Off again, then a long press moved away from its cell does nothing.
-    await browser.tap(await cellAt(browser, "Kitchen line 1", kitchenC2));
+    await tap(browser, await cellAt(browser, "Kitchen line 1", kitchenC2));
     await until("off", () => !routesOf(cc).includes("Kitchen line: 1>2"));
     const from = await cellAt(browser, "Kitchen line 1", kitchenC2);
-    await browser.touchDown(from);
+    await settled(browser);
+  await browser.touchDown(from);
     await sleep(600);
     await browser.touchMove({ x: from.x, y: from.y + 120 });
     await browser.touchUp();
@@ -1398,14 +1417,16 @@ async function main() {
     })()`);
     const before = JSON.stringify([routesOf(ca), routesOf(cb), routesOf(cc)]);
     if (stuck.head) {
-      await browser.touchDown(stuck.head);
+      await settled(browser);
+  await browser.touchDown(stuck.head);
       await sleep(600);
       const shown = await browser.evaluate(`Boolean(document.querySelector('.callout'))`);
       await browser.touchUp();
       await sleep(400);
       ok(!shown && JSON.stringify([routesOf(ca), routesOf(cb), routesOf(cc)]) === before, "a press on a sticky header in a scrolled phone grid shows no callout and routes nothing");
     }
-    await browser.touchDown(stuck.name);
+    await settled(browser);
+  await browser.touchDown(stuck.name);
     await sleep(600);
     const shownName = await browser.evaluate(`Boolean(document.querySelector('.callout'))`);
     await browser.touchUp();
@@ -1416,7 +1437,7 @@ async function main() {
     console.log("skip: the long press needs Chrome's Input.dispatchTouchEvent (Firefox: WebDriver BiDi touch actions are the follow-up)");
   }
   // A tap on a cell acts, on the nearest of them.
-  await browser.tap(await cellAt(browser, "Kitchen line 1", kitchenC2));
+  await tap(browser, await cellAt(browser, "Kitchen line 1", kitchenC2));
   ok(
     await until("C plays Kitchen line 1 on output 2", () => routesOf(cc).includes("Kitchen line: 1>2")),
     "phone: a tap on Kitchen line 1 for Engine C output 2 routes it (AES70)",
@@ -1745,7 +1766,7 @@ async function bareEngines(browser) {
   const dLink = await browser.evaluate(
     `(() => { ${HELPERS}; const a = [...document.querySelectorAll('.phone-grid #matrix th.device a.dev')].find((x) => x.textContent === 'Engine D'); return a ? __center(a) : null; })()`,
   );
-  await browser.tap(dLink);
+  await tap(browser, dLink);
   ok(
     await until("D's device view on a phone", () =>
       browser.evaluate(`!document.getElementById('device').hidden && document.querySelector('#device .crumb').textContent.includes('Engine D')`),
@@ -2188,7 +2209,8 @@ async function mockupScene(browser) {
     // in name order, are below the fold): Console mix 1 to Laptop Rec 1, at the grid's right edge.
     const at = await browser.evaluate(`(() => { ${HELPERS}; const r = __cell("Console mix 1", ${JSON.stringify(outputColKey(keyLap, 1))}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
     ok(at.x > 0 && at.x < 390, `the pressed crosspoint is in the phone's width (x ${at.x})`);
-    await browser.touchDown(at);
+    await settled(browser);
+  await browser.touchDown(at);
     const then = await until("the callout", () => browser.evaluate(`document.querySelector('.callout[role=tooltip] .then')?.textContent ?? null`));
     ok(then === "playing · let go to trace", `a locked long press on a route says its state and what letting go does (${JSON.stringify(then)})`);
     const lit = await browser.evaluate(`(() => { ${HELPERS}; const c = __cell("Console mix 1", ${JSON.stringify(outputColKey(keyLap, 1))}).parentElement; const tr = c.parentElement; const col = c.dataset.col ?? c.querySelector('button.x').dataset.col; const tds = [...document.querySelectorAll('#matrix tbody td')]; return { row: [...tr.querySelectorAll('td')].every((t) => t.classList.contains('lit')), col: tds.filter((t) => t.dataset.col === col).every((t) => t.classList.contains('lit')), n: tds.filter((t) => t.classList.contains('lit')).length }; })()`);
@@ -2205,7 +2227,7 @@ async function mockupScene(browser) {
     await dark("phone-matrix-dark.png");
   }
   // phone-trace: a tap on the same crosspoint, Locked: the sheet.
-  await browser.tap(await vox());
+  await tap(browser, await vox());
   await until("the sheet", () => browser.evaluate(`!document.getElementById('sheet').hidden`));
   await browser.evaluate(`window.scrollTo(0, 0)`);
   await shot("phone-trace.png");
@@ -2219,13 +2241,13 @@ async function mockupScene(browser) {
   const rootLine = () => browser.evaluate(`(() => { const b = document.querySelector('#ptree li.root button.fold'); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, expanded: b.getAttribute('aria-expanded'), label: b.getAttribute('aria-label'), text: b.textContent, branches: document.querySelectorAll('#ptree li.branch').length }; })()`);
   const open0 = await rootLine();
   ok(open0 && open0.expanded === "true" && open0.label === "Fold Console · Console mix" && !open0.text.includes("▸"), `phone tree: an open root's line is its fold button, with no chevron (${JSON.stringify(open0)})`);
-  await browser.tap(open0);
+  await tap(browser, open0);
   const shut = await until("the root folded", async () => {
     const r = await rootLine();
     return r && r.expanded === "false" ? r : null;
   });
   ok(shut.label === "Unfold Console · Console mix" && shut.text.startsWith("▸") && shut.branches < open0.branches, `phone tree: a tap folds the root, "▸" before it (${JSON.stringify(shut)})`);
-  await browser.tap(shut);
+  await tap(browser, shut);
   const again = await until("the root open again", async () => {
     const r = await rootLine();
     return r && r.expanded === "true" ? r : null;
@@ -2266,17 +2288,179 @@ async function mockupScene(browser) {
   for (const p of [cc, cs, cl]) p.close();
 }
 
+/**
+ * A press never makes another route than the one aimed at. The page is drawn anew while the
+ * pointer is aimed (another controller makes the send "Aux", whose rows are drawn before the
+ * others, which move down): the press then lands where another crossing now is. It must do
+ * nothing and say so, or make the route aimed at (where the page could keep the crossing in
+ * its place); it must never make another. The same for a switch on the device page.
+ */
+async function movedUnderThePointer(browser) {
+  const aWeb = await freePort();
+  const A = await startEngine("MA", ["--page", PAGE], aWeb);
+  const B = await startEngine("MB", ["--allow-page", `http://127.0.0.1:${aWeb}`]);
+  const ca = await checker(A);
+  const cb = await checker(B);
+  const make = async (name) => {
+    for (const op of newSendPlan(ca, name, [1, 2]).ops) await ca.call(op.method, op.args);
+    return until(`the send ${name}`, () => sendsOf(ca.snapshot()).find((x) => x.name === name));
+  };
+  await make("Booth mic");
+  await make("Tree desk");
+  const keyA = normalUrl(`ws://127.0.0.1:${A.web}/`);
+  const MOVED = "The matrix moved as you pressed. Nothing changed; press again.";
+  const MOVED_PAGE = "The page moved as you pressed. Nothing changed; press again.";
+  const status = () => browser.evaluate(`document.getElementById('status').textContent`);
+  const groups = () => browser.evaluate(`[...document.querySelectorAll('#matrix tr.group .fold-name')].map((t) => t.textContent)`);
+  const aim = () => cellAt(browser, "Tree desk 1", outputColKey(keyA, 1));
+  const routes = () => [...routesOf(ca), ...routesOf(cb)];
+  // Where a crossing on Out 1 is, read without scrolling to it (cellAt scrolls, which moves the matrix under the pointer by the test's own doing).
+  const where = (row) => browser.evaluate(`(() => { ${HELPERS}; const r = __cell(${JSON.stringify(row)}, ${JSON.stringify(outputColKey(keyA, 1))}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const fresh = async (phone) => {
+    for (const p of [ca, cb]) for (const s of subscriptionsOf(p.snapshot())) await p.call("DeleteEndpoint", [s.id]);
+    for (const x of sendsOf(ca.snapshot())) if (x.name === "Aux") await ca.call("DeleteEndpoint", [x.id]);
+    await until("no routes and no Aux", () => routes().length === 0 && !sendsOf(ca.snapshot()).some((x) => x.name === "Aux"));
+    await viewport(browser, phone);
+    await browser.evaluate(`localStorage.clear()`).catch(() => {});
+    await browser.navigate(`http://127.0.0.1:${A.web}/?engine=${encodeURIComponent(B.ws)}`);
+    await until("both engines read", async () => {
+      const t = await browser.evaluate(`[...document.querySelectorAll('#matrix th.device')].map((t) => t.title)`);
+      return t.length === 2 && t.every((x) => x && !x.includes("being read"));
+    });
+    await until("the sends drawn, Aux not", async () => {
+      const g = await groups();
+      return g.includes("Tree desk") && !g.includes("Aux");
+    });
+    await browser.evaluate(`document.body.classList.contains('locked') && document.getElementById('lock').click()`);
+    await settled(browser);
+  };
+  // Another controller makes the send; the page has drawn it when its group is there.
+  const move = async () => {
+    await make("Aux");
+    await until("Aux drawn", async () => (await groups()).includes("Aux"));
+  };
+  // What the press did, once it had the time to do anything: only the route aimed at, or nothing and the words.
+  const judge = async (what, words = MOVED) => {
+    await sleep(1500);
+    const [r, said] = [routes(), await status()];
+    const aimed = same(r, ["Tree desk: 1>1"]);
+    ok(aimed || (r.length === 0 && said === words), `moved: ${what}: ${aimed ? "the route aimed at, kept in its place" : r.length === 0 ? "nothing, and the page says so" : `ANOTHER ROUTE ${JSON.stringify(r)}`} ("${said}")`);
+    return aimed;
+  };
+  const kinds = browser.touchDown ? [false, true] : [false];
+  for (const phone of kinds) {
+    const kind = phone ? "a tap on the phone" : "the mouse";
+    const down = (p) => (phone ? browser.touchDown(p) : browser.mouseDown(p));
+    const up = (p) => (phone ? browser.touchUp() : browser.mouseUp(p));
+
+    // Nothing moves: the press makes the route, and its row and column show it for a moment.
+    await fresh(phone);
+    let p = await aim();
+    if (!phone) await browser.move(p);
+    await down(p);
+    await up(p);
+    await until("the route", () => same(routes(), ["Tree desk: 1>1"]));
+    ok(true, `moved: ${kind}, nothing moving: the route aimed at`);
+    const marked = await until("the marks", () => browser.evaluate(`(() => { const m = [...document.querySelectorAll('#matrix th.made')]; return m.length === 2 ? m.map((t) => t.dataset.row ? 'row' : 'col').sort().join() : null; })()`));
+    ok(marked === "col,row", `moved: ${kind}: the made route's row and column are marked (${marked})`);
+
+    // The matrix moves between the aim and the press.
+    await fresh(phone);
+    p = await aim();
+    if (!phone) await browser.move(p);
+    await move();
+    await down(p);
+    await up(p);
+    const kept = await judge(`${kind}, the matrix moved before the press`);
+    if (!kept) {
+      // The second press, on the crossing where it is now, once the page is at rest.
+      await settled(browser);
+      p = await aim();
+      await down(p);
+      await up(p);
+      await until("the route at the second press", () => same(routes(), ["Tree desk: 1>1"]));
+      ok(true, `moved: ${kind}: the second press makes the route`);
+    }
+
+    // The matrix moves between the press and the release.
+    await fresh(phone);
+    p = await aim();
+    if (!phone) await browser.move(p);
+    await down(p);
+    await move();
+    await up(p);
+    await judge(`${kind}, the matrix moved between the press and the release`);
+
+    // A route that is on slides under the pointer: the press does not take it away.
+    await fresh(phone);
+    await ca.call("AddEndpoint", [subscription("Booth mic", [[1, { Direction: 2, Index: 1 }]]), "Running"]);
+    const on = await until("Booth mic on Out 1", () => same(routes(), ["Booth mic: 1>1"]));
+    if (on) {
+      // Aimed at the crossing under which Booth mic 1's will slide: Tree desk 1 is one group below it.
+      p = await aim();
+      const above = await where("Booth mic 1");
+      if (!phone) await browser.move(p);
+      await move();
+      const now = await where("Booth mic 1");
+      await down(p);
+      await up(p);
+      await sleep(1500);
+      const r = routes();
+      const slid = Math.abs(now.y - p.y) < 2;
+      ok(
+        same(r, ["Booth mic: 1>1"]) || same(r, ["Tree desk: 1>1"]),
+        `moved: ${kind}, a route that is on ${slid ? "slid under the pointer" : `moved (from ${above.y} to ${now.y}, the press at ${p.y})`}: it plays on (${JSON.stringify(r)}; "${await status()}")`,
+      );
+    }
+  }
+
+  // The device page: a send's switch slides under the pointer.
+  await fresh(false);
+  const sendId = (name) => sendsOf(ca.snapshot()).find((x) => x.name === name).id;
+  const sw = (id) => `#device input[data-edit="send-on"][data-id="${id}"]`;
+  const at = (sel) => browser.evaluate(`(() => { const n = document.querySelector(${JSON.stringify(sel)}); if (!n) return null; n.scrollIntoView({ block: 'center' }); const r = n.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, on: n.checked }; })()`);
+  await browser.evaluate(`document.querySelector('#matrix a.dev').click()`);
+  const tree = sendId("Tree desk");
+  const first = await until("the device page's switches", () => at(sw(tree)));
+  await settled(browser);
+  const before = sendsOf(ca.snapshot()).map((x) => JSON.stringify(x));
+  const aimed = await at(sw(tree));
+  await browser.move(aimed);
+  await make("Aux");
+  await until("Aux on the device page", () => at(sw(sendId("Aux"))));
+  const then = await browser.evaluate(`(() => { const n = document.querySelector(${JSON.stringify(sw(tree))}); const r = n.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  await browser.mouseDown(aimed);
+  await browser.mouseUp(aimed);
+  await sleep(1500);
+  const after = sendsOf(ca.snapshot()).filter((x) => x.name !== "Aux").map((x) => JSON.stringify(x));
+  const stayed = Math.abs(then.y - aimed.y) < 2 && Math.abs(then.x - aimed.x) < 2;
+  const said = await status();
+  if (stayed) ok(true, `moved: the device page's switch did not move when a send was added (${JSON.stringify(first)}): nothing to guard there`);
+  else ok(same(before, after) && said === MOVED_PAGE, `moved: a switch that slid under the pointer on the device page is not switched (${JSON.stringify(after)}; "${said}")`);
+  await browser.evaluate(`location.hash = ''`);
+  ok(browser.errors.length === 0, `no script errors while the page moved${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
+  for (const p of [ca, cb]) p.close();
+}
+
 try {
+  // E2E_SCENE=moved: that scene alone, in a browser of its own.
+  if (process.env.E2E_SCENE === "moved") {
+    current = FIREFOX ? await startFirefox() : await startChrome();
+    await movedUnderThePointer(current);
+    current.close();
+    throw null;
+  }
   const browser = await main();
   await bareEngines(browser);
   await signalTree(browser);
   await virtualCard(browser);
   await mockupScene(browser);
+  await movedUnderThePointer(browser);
   browser.close();
 } catch (e) {
-  failures += 1;
-  console.log(`FAIL ${e && e.message}`);
-  if (current) {
+  if (e !== null) failures += 1;
+  if (e !== null) console.log(`FAIL ${e && e.message}`);
+  if (e !== null && current) {
     try {
       console.log("--- the page as it was:");
       console.log(await current.evaluate("document.body.innerText"));
