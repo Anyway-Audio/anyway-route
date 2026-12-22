@@ -1168,6 +1168,21 @@ fn uid_session_and_group_survive_a_restart_and_every_edit_but_a_rename_leaves_th
 }
 
 #[test]
+fn a_location_is_kept_apart_from_the_name_and_the_same_one_says_nothing() {
+    let d = Dir::new("locationcore");
+    let mut c = open_sends(&d, 2);
+    c.set_location(1_000, "FOH Booth / Rack B".into()).unwrap();
+    assert_eq!(c.patch().location, "FOH Booth / Rack B");
+    assert_eq!(c.patch().name, "Anyway Route test");
+    assert_eq!(saved(&d).location, "FOH Booth / Rack B");
+    let said = c.history().newest(1000).len();
+    c.set_location(2_000, "FOH Booth / Rack B".into()).unwrap();
+    assert_eq!(c.history().newest(1000).len(), said);
+    assert!(c.set_location(3_000, "a\nb".into()).is_err());
+    assert_eq!(c.patch().location, "FOH Booth / Rack B");
+}
+
+#[test]
 fn renaming_the_engine_leaves_send_names_alone() {
     let d = Dir::new("renameengine");
     let mut c = open_sends(&d, 2);

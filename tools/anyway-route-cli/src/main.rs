@@ -1789,7 +1789,7 @@ enum Ended {
     Stopped,
     /// The named interface's address changed to this: the engine is started again on it. In
     /// read-only mode, with the patch it held, which no file keeps.
-    Readdressed(Ipv4Addr, Option<Patch>),
+    Readdressed(Ipv4Addr, Option<Box<Patch>>),
 }
 
 /// What carries from one engine's run to the next, within one program.
@@ -1917,7 +1917,7 @@ fn run(mut run: Run) -> Result<(), String> {
                     .notify
                     .send(&format!("STATUS=starting again on {to}"));
                 address = Some(to);
-                carried = patch;
+                carried = patch.map(|p| *p);
             }
         }
     }
@@ -2640,7 +2640,7 @@ fn session(
         // that could not be read) must be read again, never saved over.
         Some(to) => Ended::Readdressed(
             to,
-            (mode == Mode::ReadOnly).then(|| lock(&core).patch().clone()),
+            (mode == Mode::ReadOnly).then(|| Box::new(lock(&core).patch().clone())),
         ),
     })
 }

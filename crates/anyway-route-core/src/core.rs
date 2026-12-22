@@ -20,8 +20,8 @@ use crate::network::{
     ClockState, FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES, MAX_ENGINES_COUNTED,
 };
 use crate::patch::{
-    check_sdp, check_text, Card, CardKind, ClockPin, Format, MapEntry, Patch, PatchError,
-    SendStream, Subscription, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, MAX_TEXT, SEND_PORT,
+    check_location, check_sdp, check_text, Card, CardKind, ClockPin, Format, MapEntry, Patch,
+    PatchError, SendStream, Subscription, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, MAX_TEXT, SEND_PORT,
 };
 use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
 use crate::send_state::{
@@ -1366,6 +1366,31 @@ impl Core {
             0,
             format!("the engine is now named \"{name}\" (was \"{old}\"); saved"),
         );
+        Ok(())
+    }
+
+    /// Sets the engine's location (the patch's `location`, which is the AES70 device manager's
+    /// DeviceRole; empty clears it): saved, with a history line. Refused, changing nothing, when
+    /// the patch cannot hold it or the save fails. The location it already has changes nothing
+    /// and says nothing.
+    pub fn set_location(&mut self, unix_ms: u64, location: String) -> Result<(), Refused> {
+        if location == self.patch.location {
+            return Ok(());
+        }
+        check_location(&location)?;
+        let mut copy = self.patch.clone();
+        let old = std::mem::replace(&mut copy.location, location.clone());
+        self.commit(unix_ms, copy)?;
+        let line = match (old.is_empty(), location.is_empty()) {
+            (_, true) => format!("the engine's location was cleared (was \"{old}\"); saved"),
+            (true, false) => {
+                format!("the engine's location is now \"{location}\" (was none); saved")
+            }
+            (false, false) => {
+                format!("the engine's location is now \"{location}\" (was \"{old}\"); saved")
+            }
+        };
+        self.say(unix_ms, 0, line);
         Ok(())
     }
 

@@ -12,6 +12,7 @@ listed at its end.
 ### Added
 
 - The patch file is version 5 for an engine with a location (`location`, where the engine is, levels split by "/"); one without a location is written as version 3 or 4 as before, and the first save as version 5 keeps the older bytes as `patch.toml.v3` or `.v4`. See docs/patch-file.md.
+- The engine's location is the AES70 device manager's DeviceRole (3.6): a controller with Administer sets it with SetDeviceRole, any controller reads it, it is saved in the patch and served again after a restart. Docs: docs/aes70.md.
 
 ### Fixed
 

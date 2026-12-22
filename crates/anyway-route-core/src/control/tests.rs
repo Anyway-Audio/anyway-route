@@ -1670,6 +1670,8 @@ fn an_endpoint_whose_stream_has_too_many_channels_is_refused_and_not_stored() {
 
 const GET_DEVICE_NAME: MethodId = MethodId { level: 3, index: 4 };
 const SET_DEVICE_NAME: MethodId = MethodId { level: 3, index: 5 };
+const GET_DEVICE_ROLE: MethodId = MethodId { level: 3, index: 7 };
+const SET_DEVICE_ROLE: MethodId = MethodId { level: 3, index: 8 };
 
 #[test]
 fn a_device_name_set_over_aes70_is_saved_in_the_patch() {
@@ -1726,14 +1728,17 @@ fn a_device_name_the_patch_cannot_hold_is_refused_and_not_saved() {
         &("x".repeat(256),),
     );
     assert_eq!(long, Err(OcaStatus::ParameterOutOfRange));
-    // The manager's other settable items are not Anyway Route's.
-    let role: Result<(), _> = p.call(
+    // The manager's other settable items are not Anyway Route's (the user inventory code).
+    let code: Result<(), _> = p.call(
         &mut dev,
         DEVICE_MANAGER,
-        MethodId { level: 3, index: 8 },
-        &("Monitor".to_string(),),
+        MethodId {
+            level: 3,
+            index: 10,
+        },
+        &("INV-7".to_string(),),
     );
-    assert_eq!(role, Err(OcaStatus::NotImplemented));
+    assert_eq!(code, Err(OcaStatus::NotImplemented));
     let (name,): (String,) = p
         .call(&mut dev, DEVICE_MANAGER, GET_DEVICE_NAME, &())
         .unwrap();
@@ -1775,6 +1780,173 @@ fn setting_the_device_name_it_already_has_writes_no_history() {
     );
     assert_eq!(got, Ok(()));
     assert_eq!(lock(&core).history().newest(1), before);
+}
+
+fn set_role(p: &mut Peer, dev: &mut Device, role: &str) -> Result<(), OcaStatus> {
+    p.call(dev, DEVICE_MANAGER, SET_DEVICE_ROLE, &(role.to_string(),))
+}
+
+fn get_role(p: &mut Peer, dev: &mut Device) -> String {
+    let (role,): (String,) = p.call(dev, DEVICE_MANAGER, GET_DEVICE_ROLE, &()).unwrap();
+    role
+}
+
+fn newest_line(core: &Shared) -> String {
+    lock(core)
+        .history()
+        .newest(1)
+        .pop()
+        .expect("a history line")
+        .line
+}
+
+#[test]
+fn a_location_set_over_aes70_is_saved_in_the_patch() {
+    let d = Dir::new("location");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, _) = rig(&core);
+    assert_eq!(get_role(&mut p, &mut dev), "");
+    assert_eq!(set_role(&mut p, &mut dev, "FOH Booth / Rack B"), Ok(()));
+    assert_eq!(get_role(&mut p, &mut dev), "FOH Booth / Rack B");
+    assert_eq!(saved(&d).location, "FOH Booth / Rack B");
+    assert_eq!(
+        newest_line(&core),
+        "the engine's location is now \"FOH Booth / Rack B\" (was none); saved"
+    );
+    assert_eq!(set_role(&mut p, &mut dev, "Stage"), Ok(()));
+    assert_eq!(
+        newest_line(&core),
+        "the engine's location is now \"Stage\" (was \"FOH Booth / Rack B\"); saved"
+    );
+    assert_eq!(set_role(&mut p, &mut dev, ""), Ok(()));
+    assert_eq!(
+        newest_line(&core),
+        "the engine's location was cleared (was \"Stage\"); saved"
+    );
+    assert_eq!(saved(&d).location, "");
+    assert_eq!(get_role(&mut p, &mut dev), "");
+    // The name is not touched by any of it.
+    assert_eq!(saved(&d).name, "Anyway Route test");
+}
+
+#[test]
+fn a_location_the_patch_cannot_hold_is_refused_and_not_saved() {
+    let d = Dir::new("location-bad");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, _) = rig(&core);
+    assert_eq!(set_role(&mut p, &mut dev, "Stage"), Ok(()));
+    let lines = lock(&core).history().newest(1000).len();
+    for bad in ["two\nlines", "   "] {
+        assert_eq!(
+            set_role(&mut p, &mut dev, bad),
+            Err(OcaStatus::ParameterError),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(
+        set_role(&mut p, &mut dev, &"x".repeat(256)),
+        Err(OcaStatus::ParameterOutOfRange)
+    );
+    assert_eq!(saved(&d).location, "Stage");
+    assert_eq!(get_role(&mut p, &mut dev), "Stage");
+    assert_eq!(lock(&core).history().newest(1000).len(), lines);
+}
+
+#[test]
+fn a_location_of_254_bytes_is_kept_and_256_refused() {
+    let d = Dir::new("location-bytes");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, _) = rig(&core);
+    let ok = "\u{e9}".repeat(127);
+    assert_eq!(ok.len(), 254);
+    assert_eq!(set_role(&mut p, &mut dev, &ok), Ok(()));
+    assert_eq!(saved(&d).location, ok);
+    assert_eq!(
+        set_role(&mut p, &mut dev, &"\u{e9}".repeat(128)),
+        Err(OcaStatus::ParameterOutOfRange)
+    );
+    assert_eq!(saved(&d).location, ok);
+}
+
+#[test]
+fn the_same_location_again_writes_nothing_and_says_nothing() {
+    let d = Dir::new("location-same");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, _) = rig(&core);
+    let mut other = Peer::connect(&mut dev);
+    subscribe(&mut other, &mut dev, DEVICE_MANAGER, CHANGED);
+    notified(&mut other, &mut dev);
+    assert_eq!(set_role(&mut p, &mut dev, "Stage"), Ok(()));
+    let all = notified(&mut other, &mut dev);
+    assert_eq!(
+        changed(&all, DEVICE_MANAGER),
+        [anyway_control_device::model::oca_device_manager::PROP_DEVICE_ROLE]
+    );
+    let lines = lock(&core).history().newest(1000).len();
+    let bytes = fs::read(d.file()).unwrap();
+    assert_eq!(set_role(&mut p, &mut dev, "Stage"), Ok(()));
+    assert_eq!(lock(&core).history().newest(1000).len(), lines);
+    assert_eq!(fs::read(d.file()).unwrap(), bytes);
+    let all = notified(&mut other, &mut dev);
+    assert!(changed(&all, DEVICE_MANAGER).is_empty());
+}
+
+#[test]
+fn a_pinned_engine_refuses_a_location_as_locked() {
+    let d = Dir::new("location-pinned");
+    drop(open(&d));
+    let core = Arc::new(Mutex::new(Core::open(
+        Store::at(d.file()).with_mode(crate::store::Mode::Pinned),
+        None,
+        "Anyway Route test",
+        None,
+        (1..=4).map(|n| format!("Out {n}")).collect(),
+        true,
+        0,
+        1_000,
+    )));
+    let (mut dev, _, _, mut p, _) = rig(&core);
+    assert_eq!(set_role(&mut p, &mut dev, "Stage"), Err(OcaStatus::Locked));
+    assert_eq!(get_role(&mut p, &mut dev), "");
+    assert_eq!(saved(&d).location, "");
+}
+
+#[test]
+fn a_location_that_cannot_be_saved_answers_device_error_and_is_not_kept() {
+    let d = Dir::new("location-not-saved");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, _) = rig(&core);
+    d.break_it();
+    assert_eq!(
+        set_role(&mut p, &mut dev, "Stage"),
+        Err(OcaStatus::DeviceError)
+    );
+    assert_eq!(get_role(&mut p, &mut dev), "");
+    assert_eq!(lock(&core).patch().location, "");
+}
+
+#[test]
+fn the_location_is_served_after_a_restart() {
+    let d = Dir::new("location-restart");
+    {
+        let core = open(&d);
+        let (mut dev, _, _, mut p, _) = rig(&core);
+        assert_eq!(set_role(&mut p, &mut dev, "Stage"), Ok(()));
+    }
+    let bytes = fs::read(d.file()).unwrap();
+    let core = open(&d);
+    let (mut dev, _, _, mut p, _) = rig(&core);
+    assert_eq!(get_role(&mut p, &mut dev), "Stage");
+    assert_eq!(
+        fs::read(d.file()).unwrap(),
+        bytes,
+        "the start saved nothing"
+    );
+    let said = lock(&core).history().newest(1000);
+    assert!(
+        said.iter().all(|l| !l.line.contains("location")),
+        "the start said nothing of the location: {said:?}"
+    );
 }
 
 #[test]
