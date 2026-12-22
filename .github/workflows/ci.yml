@@ -181,6 +181,9 @@ jobs:
           # The CLI is a tool, not part of the page: built with stable.
           rustup toolchain install stable --profile minimal
           cargo +stable install --locked wasm-bindgen-cli --version "$want"
+      # The core builds for the browser without its AES70 face (feature engine).
+      - name: The core for wasm32
+        run: cargo check -p anyway-route-core --no-default-features --target wasm32-unknown-unknown --locked
       - name: Check
         run: scripts/page.sh --check
 
