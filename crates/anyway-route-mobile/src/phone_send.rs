@@ -250,11 +250,19 @@ impl<E: Engines> Keeper<E> {
         generation: u64,
     ) -> Result<(), CoreError> {
         let _turn = self.turn();
-        if !self.current(&stream, generation) {
-            if let Some((engine, _, asked)) = &asked {
-                self.let_go(&stream, engine, asked.endpoint);
+        {
+            // Looked at and taken out of the starts under way under one lock with
+            // `cancel`: a cancel either ends it before (and it is refused) or finds it no longer
+            // starting (and leaves it playing).
+            let mut starting = self.starting();
+            if !self.current(&stream, generation) {
+                drop(starting);
+                if let Some((engine, _, asked)) = &asked {
+                    self.let_go(&stream, engine, asked.endpoint);
+                }
+                return Err(CoreError::refused("the listening stopped"));
             }
-            return Err(CoreError::refused("the listening stopped"));
+            starting.remove(&stream);
         }
         let played = self.inner.listener.set(&stream, info, map);
         match (&played, asked) {
@@ -356,8 +364,9 @@ impl<E: Engines> Keeper<E> {
     /// stream already playing keeps its send, and its keeping. The sends of the streams cut
     /// short are let go of at the next end of their streams.
     pub fn cancel(&self) {
-        let starting = std::mem::take(&mut *self.starting());
-        for stream in starting {
+        // Under the lock `play` looks under (see there).
+        let mut starting = self.starting();
+        for stream in std::mem::take(&mut *starting) {
             self.end_one(&stream);
         }
     }
@@ -1048,6 +1057,32 @@ mod tests {
         until("Stage's send is asked for again", || {
             let calls = fake.calls.lock().unwrap();
             calls.iter().filter(|c| *c == "ask e").count() == 3
+        });
+        assert_eq!(k.inner.listener.streams(), ["Stage"]);
+        k.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Re-review: a cancel landing after a start has played, before it is marked started,
+    /// leaves it playing and kept: `play` takes it out of the starts under way in its turn.
+    #[test]
+    fn a_cancel_just_after_a_start_played_leaves_it_kept() {
+        let (k, fake, dir) = keeper_in(OcaMediaStreamCastMode::Unicast, true, "cancel-after");
+        let generation = k.restart_stream("Stage");
+        let asked = k.ask("e", "Stage", &[1]).unwrap().unwrap();
+        k.play(
+            "Stage".into(),
+            &asked.info,
+            vec![on(Ear::Left, 1)],
+            Some(("e".into(), vec![1], &asked)),
+            generation,
+        )
+        .expect("Stage plays");
+        k.cancel();
+        k.started("Stage");
+        until("Stage's send is asked for again", || {
+            let calls = fake.calls.lock().unwrap();
+            calls.iter().filter(|c| *c == "ask e").count() == 2
         });
         assert_eq!(k.inner.listener.streams(), ["Stage"]);
         k.stop();
