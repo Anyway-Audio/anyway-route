@@ -535,6 +535,19 @@ const SQUARES = `(() => {
   return { ok: sizes.size === 1 && bad.length === 0, sizes: [...sizes], bad: bad.slice(0, 5) };
 })()`;
 
+/**
+ * Waits until the page has read its `n` engines, after a page is opened and before a crosspoint
+ * is measured or an engine edited. Until then the matrix is built again as each answer comes (an
+ * engine's columns, a location, a row): a crosspoint may not be there yet though its row is, and
+ * one measured may have moved by the click. A column's title is the page's own word for it.
+ */
+const pageRead = (browser, n) =>
+  until(`the page has read ${n} engines`, async () => {
+    const said = await browser.evaluate(`[...document.querySelectorAll('#matrix th.device')].map((t) => t.title.split('\\n'))`);
+    if (said.length === n && said.every((f) => f[0] !== "" && !f.includes("being read") && !f.includes("not reachable"))) return true;
+    throw new Error(`its columns say ${JSON.stringify(said)}`);
+  });
+
 /** The middle of the crosspoint of row `row` (a stream's "name channel", or a row key) and column `col`. */
 async function cellAt(browser, row, col) {
   await browser.evaluate(HELPERS);
@@ -631,6 +644,7 @@ async function main() {
       return engines.length === 3 && ['Studio desk', 'Kitchen line', 'Lounge record', ${JSON.stringify(MARKUP)}].every((n) => rows.includes(n));
     })()`),
   );
+  await pageRead(browser, 3);
   ok(true, "the matrix shows three engines' columns and every stream's rows");
   // The first view is drawn from the module's first load alone: its second part (the device
   // page, the trace) is fetched after it, when one of those is opened or a few seconds on.
@@ -1299,7 +1313,7 @@ async function main() {
   // This browser forgets what it kept: the engines still say it, as to any other browser.
   await browser.evaluate(`localStorage.clear()`);
   await browser.navigate(url);
-  await until("the matrix again", () => browser.evaluate(`document.querySelectorAll('#matrix th.device').length === 3`));
+  await pageRead(browser, 3);
   ok(
     await until("still acknowledged after a reload", async () => {
       // Alerts raised since the clear stand; those the engines keep acknowledged are listed so.
@@ -1484,6 +1498,7 @@ async function signalTree(browser) {
   await browser.evaluate(`localStorage.clear()`).catch(() => {});
   await browser.navigate(`http://127.0.0.1:${A.web}/?engine=${encodeURIComponent(B.ws)}`);
   await until("the matrix with Tree desk", () => browser.evaluate(`[...document.querySelectorAll('#matrix tr.group .fold-name')].some((e) => e.textContent === 'Tree desk')`));
+  await pageRead(browser, 2);
   await click(browser, await cellAt(browser, "Tree desk 1", outputColKey(keyB, 1)));
   ok(await until("B plays Tree desk 1", () => same(routesOf(cb), ["Tree desk: 1>1"])), "tree: Engine TB plays Tree desk channel 1");
   const tree = (js) => browser.evaluate(`(() => { const t = document.getElementById('tree'); if (!t || document.getElementById('view-tree').hidden) return null; return ${js}; })()`);
@@ -1809,6 +1824,8 @@ async function virtualCard(browser) {
   };
   await viewport(browser, false);
   await browser.navigate(`http://127.0.0.1:${G.web}/?engine=${encodeURIComponent(H.ws)}${href(keyG)}`);
+  // The card's counts are drawn before its ports are read, and an edit made in between refused.
+  await pageRead(browser, 2);
   ok(await until("G starts 2 in, 2 out", () => counts(cg) === "2 in, 2 out"), `a virtual card starts with 2 inputs and 2 outputs (${counts(cg)})`);
 
   // The counts: a select each, in the device view; the hardware engine's are fixed.
@@ -1816,17 +1833,7 @@ async function virtualCard(browser) {
     browser.evaluate(`Boolean(document.querySelector('#device select[data-edit="port-count"][data-dir="out"]')) && Boolean(document.querySelector('#device select[data-edit="port-count"][data-dir="in"]'))`),
   );
   await setField('#device select[data-edit="port-count"][data-dir="out"]', "4");
-  ok(
-    await until("G has 4 outputs", async () => {
-      if (portsOf(cg.snapshot()).outputs.length === 4) return true;
-      // The select is drawn from the card's facts, which the page may have before it has read
-      // the engine's ports; an edit made in between is refused and said, and is made again.
-      const said = await browser.evaluate(`document.getElementById('status').textContent`);
-      if (said.includes("has not been read yet")) await setField('#device select[data-edit="port-count"][data-dir="out"]', "4");
-      return false;
-    }),
-    "4 outputs set in the device view (AddPort)",
-  );
+  ok(await until("G has 4 outputs", () => portsOf(cg.snapshot()).outputs.length === 4), "4 outputs set in the device view (AddPort)");
   await until("the outputs drawn", () => browser.evaluate(`document.querySelector('#device select[data-edit="port-count"][data-dir="out"]')?.value === '4'`));
   await setField('#device select[data-edit="port-count"][data-dir="in"]', "4");
   ok(await until("G has 4 in, 4 out", () => counts(cg) === "4 in, 4 out"), `4 inputs too (${counts(cg)})`);
@@ -2078,6 +2085,7 @@ async function mockupScene(browser) {
     })()`),
   60000);
   await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
+  await pageRead(browser, 3);
 
   // The routes, made on the page as the mockups draw them.
   const routes = [
@@ -2201,6 +2209,9 @@ async function mockupScene(browser) {
   await browser.evaluate(`localStorage.removeItem('anyway-route-lock-phone')`);
   await browser.navigate(url);
   await until("the phone grid, Locked", () => browser.evaluate(`Boolean(document.querySelector('.phone-grid table.matrix')) && document.body.classList.contains('locked')`));
+  // Stage is folded in the columns still: Stagebox A is read once its send's rows are drawn.
+  await pageRead(browser, 2);
+  await until("Stage 1-8's rows", async () => Boolean(await cellState(browser, "Stage 1-8 8", outputColKey(keyLap, 4))));
   // Stage 1-8 8 (Vox) to Laptop Rec 4, as the mockup's long press is on Vox.
   const vox = () => cellAt(browser, "Stage 1-8 8", outputColKey(keyLap, 4));
   await browser.evaluate(`(() => { const w = document.querySelector('.phone-grid'); w.scrollLeft = 0; w.scrollTop = 0; window.scrollTo(0, 0); })()`);
