@@ -152,22 +152,23 @@ struct ScreenView: View {
         }
     }
 
-    /// The page's status line: what the last act said, and why one failed (a Connect too).
-    @ViewBuilder
+    /// The page's status line: what the last act said, and why one failed (a Connect too). Its
+    /// height never changes with what it says (one line each, cut short), so a line said never
+    /// slides the grid under a finger aiming at it; the whole of it is read by VoiceOver.
     private var status: some View {
         let problems = [model.problem, devices.lastProblem].compactMap { $0 }
-        if !model.lastSaid.isEmpty || !problems.isEmpty {
-            VStack(alignment: .leading, spacing: 0) {
-                if !model.lastSaid.isEmpty {
-                    Text(model.lastSaid).foregroundStyle(Style.mute)
-                }
-                ForEach(Array(problems.enumerated()), id: \.offset) { _, problem in
-                    Text(problem).foregroundStyle(Style.attention)
-                }
-            }
-            .pageText()
-            .padding(.vertical, Style.unit)
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(model.lastSaid.isEmpty ? " " : model.lastSaid).foregroundStyle(Style.mute)
+                .lineLimit(1)
+            Text(problems.isEmpty ? " " : problems.joined(separator: " · ")).foregroundStyle(Style.attention)
+                .lineLimit(1)
         }
+        .pageText()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Style.unit)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(([model.lastSaid] + problems).filter { !$0.isEmpty }.joined(separator: ". "))
+        .accessibilityHidden(model.lastSaid.isEmpty && problems.isEmpty)
     }
 
     /// The grid, or the tree.

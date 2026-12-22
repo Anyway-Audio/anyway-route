@@ -27,10 +27,16 @@ private struct TestData: ScreenData {
     var alertReads = Count()
     var pages = Count()
     var crossings = Count()
+    /// Routes made elsewhere (another controller), on top of the sample's: row, then column.
+    var routed: [String: Set<String>] = [:]
 
     func matrix() -> Matrix? {
         matrices.add()
-        return base.matrix()
+        guard let m = base.matrix(), !routed.isEmpty else { return base.matrix() }
+        var routes = m.routes
+        let playing = Status(kind: .playing, words: "Playing", reason: "", heardMs: nil)
+        for (row, cols) in routed { for col in cols { routes[row, default: [:]][col] = playing } }
+        return Matrix(byLocation: m.byLocation, sends: m.sends, receives: m.receives, routes: routes)
     }
     func rows(folds: Set<String>) -> [DrawnRow] {
         base.rows(folds: folds).filter {
@@ -40,7 +46,7 @@ private struct TestData: ScreenData {
     func columns(folds: Set<String>) -> [DrawnColumn] { base.columns(folds: folds) }
     func summary(rows: [String], cols: [String]) -> Summary { base.summary(rows: rows, cols: cols) }
     func focus(_ device: String) -> ScreenData {
-        TestData(base: base.focus(device), gone: gone, traces: traces, then: then)
+        TestData(base: base.focus(device), gone: gone, traces: traces, then: then, routed: routed)
     }
     func trace(_ from: TraceFrom) -> TraceView? {
         traces.add()
@@ -558,6 +564,7 @@ struct ScreenModelTests {
         let f = Fixture()
         f.model.toggleLock()
         let (row, col) = (f.row(8), f.lobby)
+        f.model.touchDown(row: row, col: col)
         f.model.press(row: row, col: col)
         #expect(f.model.callout?.crossing.then == "let go to connect")
         f.model.letGo()
@@ -598,8 +605,8 @@ struct ScreenModelTests {
         let f = Fixture()
         let page = laptop(f)
         page.type(.location, "FohBooth")
-        page.submit(.location)
-        #expect(page.question != nil)
+        // As on the phone: the page is left (Matrix tapped) with the field still focused, so it
+        // was never submitted.
         page.leave()
         await f.idle()
         #expect(f.core.calls.isEmpty)
@@ -635,21 +642,21 @@ struct ScreenModelTests {
         let count = f.model.rows.count
         f.core.screenData = TestData(gone: [gone])
         await until { f.model.rows.count < count }
-        f.model.touchDown()
+        f.model.touchDown(row: below, col: col)
         f.model.press(tapped: below, col: col)
         await f.idle()
         #expect(f.acts.isEmpty)
         #expect(f.model.lastSaid == "The matrix moved as you pressed. Nothing changed; press again.")
         // Held: no callout either.
-        f.model.touchDown()
+        f.model.touchDown(row: below, col: col)
         f.model.press(row: below, col: col)
         #expect(f.model.callout == nil)
-        f.model.touchDown()
+        f.model.touchDown(row: above, col: col)
         f.model.press(tapped: above, col: col)
         await f.idle()
         #expect(f.acts.count == 1)
         t += .milliseconds(800)
-        f.model.touchDown()
+        f.model.touchDown(row: below, col: col)
         f.model.press(tapped: below, col: col)
         await f.idle()
         #expect(f.acts.count == 2)
@@ -681,6 +688,7 @@ struct ScreenModelTests {
         f.model.now = { t }
         let roots = try #require(f.model.tree).locations.flatMap(\.roots)
         try #require(roots.count >= 2)
+        f.model.noFinger = { false }
         f.model.toggleFold("t:\(roots[0].key)")
         var done = 0
         f.model.touchDown()
@@ -688,12 +696,156 @@ struct ScreenModelTests {
         #expect(done == 0)
         #expect(f.model.lastSaid == "The matrix moved as you pressed. Nothing changed; press again.")
         // With no finger (VoiceOver), never held back.
+        f.model.noFinger = { true }
         f.model.press(tree: TreeView.id(roots[roots.count - 1])) { done += 1 }
         #expect(done == 1)
         t += .milliseconds(800)
         f.model.touchDown()
         f.model.press(tree: TreeView.id(roots[roots.count - 1])) { done += 1 }
         #expect(done == 2)
+    }
+
+    // MARK: Review 3: the press guard
+
+    private static let moved = "The matrix moved as you pressed. Nothing changed; press again."
+
+    /// (b) Another controller makes the route aimed at between touch-down and lift: the press
+    /// is on what was drawn at touch-down, and it changed, so nothing is done.
+    @Test func aRouteMadeElsewhereWhileTheFingerIsDownIsNotSwitchedBack() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        f.model.noFinger = { false }
+        let (row, col) = (f.row(8), f.lobby)
+        f.model.touchDown(row: row, col: col)
+        f.core.screenData = TestData(routed: [row: [col]])
+        await until { f.model.matrix?.route(row: row, col: col) != nil }
+        f.model.press(tapped: row, col: col)
+        await f.idle()
+        #expect(f.acts.isEmpty)
+        #expect(f.model.lastSaid == Self.moved)
+    }
+
+    /// (b) A crossing switched elsewhere less than 800 ms before the touch-down does nothing;
+    /// after 800 ms it is pressed, toward the other state than the one drawn.
+    @Test func aCrossingSwitchedElsewhereJustBeforeThePressDoesNothing() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        var t = ContinuousClock.now
+        f.model.now = { t }
+        let (row, col) = (f.row(8), f.lobby)
+        f.core.screenData = TestData(routed: [row: [col]])
+        await until { f.model.matrix?.route(row: row, col: col) != nil }
+        f.model.touchDown(row: row, col: col)
+        f.model.press(tapped: row, col: col)
+        await f.idle()
+        #expect(f.acts.isEmpty)
+        #expect(f.model.lastSaid == Self.moved)
+        t += .milliseconds(800)
+        f.model.touchDown(row: row, col: col)
+        f.model.press(tapped: row, col: col)
+        await f.idle()
+        #expect(f.acts.count == 1 && f.acts[0].hasSuffix(" to off"))
+    }
+
+    /// (b) A callout said "connect" when the finger came down; switched elsewhere while held,
+    /// letting go does nothing rather than what the callout no longer says.
+    @Test func lettingGoOfACrossingSwitchedWhileHeldDoesNothing() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        let (row, col) = (f.row(8), f.lobby)
+        f.model.touchDown(row: row, col: col)
+        f.model.press(row: row, col: col)
+        #expect(f.model.callout?.crossing.then == "let go to connect")
+        f.core.screenData = TestData(routed: [row: [col]])
+        await until { f.model.matrix?.route(row: row, col: col) != nil }
+        f.model.letGo()
+        await f.idle()
+        #expect(f.acts.isEmpty)
+        #expect(f.model.lastSaid == Self.moved)
+    }
+
+    /// (c) Two rebuilds before the view applies the scroll: their shifts add up.
+    @Test func twoRebuildsBeforeAFrameShiftTheScrollByBoth() async throws {
+        let f = Fixture()
+        let (one, two) = (f.row(2), f.row(3))
+        let i = try #require(f.model.rows.firstIndex { if case .channel(one, _, _) = $0 { true } else { false } })
+        try #require(f.model.rows.count > i + 4)
+        let geometry = GridGeometry(rows: f.model.rows, columns: f.model.columns)
+        f.model.viewport = CGRect(x: 0, y: geometry.y(i + 4) - GridGeometry.headerHeight, width: 390, height: 600)
+        let count = f.model.rows.count
+        f.core.screenData = TestData(gone: [one])
+        await until { f.model.rows.count == count - 1 }
+        f.core.screenData = TestData(gone: [one, two])
+        await until { f.model.rows.count == count - 2 }
+        #expect(f.model.shift.count == 2)
+        #expect(f.model.shift.by.y == -(geometry.y(i + 2) - geometry.y(i)))
+        f.model.shiftApplied()
+        #expect(f.model.shift.by == .zero)
+    }
+
+    /// (f) No touch-down recorded, no press: a finger's tap with none fails closed, and so does
+    /// a tree button pressed with no finger seen while the phone is used with fingers.
+    @Test func aPressWithNoTouchDownDoesNothing() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        f.model.noFinger = { false }
+        f.model.press(tapped: f.row(8), col: f.lobby)
+        await f.idle()
+        #expect(f.acts.isEmpty)
+        #expect(f.model.lastSaid == Self.moved)
+        var done = false
+        f.model.press(tree: "r\u{1}x") { done = true }
+        #expect(!done)
+    }
+
+    /// (a) While a finger is down, rows that would move wait for it to lift; the scroll moving at
+    /// touch-down, or the screen around the grid moving, holds the press back.
+    @Test func rowsWaitForTheFingerAndAMovingScreenHoldsThePressBack() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        var t = ContinuousClock.now
+        f.model.now = { t }
+        let (gone, row, col) = (f.row(2), f.row(8), f.lobby)
+        let rows = f.model.rows
+        f.model.touchDown(row: row, col: col)
+        f.core.screenData = TestData(gone: [gone])
+        await until { f.model.generation > 1 }
+        #expect(f.model.rows == rows)
+        f.model.press(tapped: row, col: col)
+        await f.idle()
+        #expect(f.acts.count == 1)
+        #expect(f.model.rows.count == rows.count - 1)
+        t += .seconds(1)
+        f.model.touchDown(row: row, col: col, still: false)
+        f.model.press(tapped: row, col: col)
+        await f.idle()
+        #expect(f.acts.count == 1 && f.model.lastSaid == Self.moved)
+        f.model.screenMoved()
+        f.model.touchDown(row: row, col: col)
+        f.model.press(tapped: row, col: col)
+        await f.idle()
+        #expect(f.acts.count == 1 && f.model.lastSaid == Self.moved)
+    }
+
+    /// (e) VoiceOver acts on the state it read out: switched since, the activate does nothing,
+    /// and says so.
+    @Test func voiceOverActsOnTheStateItReadOut() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        var t = ContinuousClock.now
+        f.model.now = { t }
+        let (row, col) = (f.row(8), f.lobby)
+        f.core.screenData = TestData(routed: [row: [col]])
+        await until { f.model.matrix?.route(row: row, col: col) != nil }
+        t += .seconds(1)
+        // Read out as off before the change: on now.
+        f.model.activate(row: row, col: col, announcedOn: false)
+        await f.idle()
+        #expect(f.acts.isEmpty)
+        #expect(f.model.lastSaid == Self.moved)
+        f.model.activate(row: row, col: col, announcedOn: true)
+        await f.idle()
+        #expect(f.acts.count == 1 && f.acts[0].hasSuffix(" to off"))
     }
 
     /// I7: "From here" offers the core's list.
@@ -742,6 +894,7 @@ struct ScreenModelTests {
     @Test func pressShowsTheCrossingAndLettingGoTapsIt() async {
         let f = Fixture()
         let (row, col) = (f.row(8), f.left)
+        f.model.touchDown(row: row, col: col)
         f.model.press(row: row, col: col)
         #expect(f.model.callout?.row == row && f.model.callout?.col == col)
         #expect(f.model.callout?.crossing.then == "playing · let go to trace")
@@ -750,6 +903,8 @@ struct ScreenModelTests {
         #expect(f.model.callout == nil)
         await f.idle()
         #expect(f.model.traced == .listen(ear: .left))
+
+        f.model.touchDown(row: row, col: col)
 
         f.model.press(row: row, col: col)
         f.model.cancelPress()
@@ -762,6 +917,7 @@ struct ScreenModelTests {
         let f = Fixture()
         f.model.toggleLock()
         let (row, col) = (f.row(8), f.lobby)
+        f.model.touchDown(row: row, col: col)
         f.model.press(row: row, col: col)
         #expect(f.model.callout != nil)
         // Gone, and let go before the change has reached the model.
@@ -776,6 +932,7 @@ struct ScreenModelTests {
         let f = Fixture()
         f.model.toggleLock()
         let (row, col) = (f.row(8), f.lobby)
+        f.model.touchDown(row: row, col: col)
         f.model.press(row: row, col: col)
         #expect(f.model.callout != nil && f.model.callout?.crossing.then != "Something else")
         // What letting go will do changed while the finger is held: the callout says so.

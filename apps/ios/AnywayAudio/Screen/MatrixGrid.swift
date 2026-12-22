@@ -22,6 +22,8 @@ struct MatrixGrid: View {
         let row: String
         let col: String
         let label: String
+        /// Whether it was on when its label was read: what an activate acts on.
+        let on: Bool
         /// In the grid's coordinates.
         let rect: CGRect
         var id: [String] { [row, col] }
@@ -37,11 +39,14 @@ struct MatrixGrid: View {
             return range.cols.clamped(to: columns.indices).compactMap { c in
                 guard case .channel(let col, _, _) = columns[c],
                       let words = model.data.crossing(model.mode, row: row, col: col) else { return nil }
-                // A device's own send on its own receive says so: it is drawn dimmed.
-                var label = words.own ? "\(words.label), own device" : words.label
+                // A device's own send on its own receive says so: it is drawn dimmed (the owners
+                // read once a refresh, as the grid reads them).
+                var label = content.isOwn(row: r, col: c) ? "\(words.label), own device" : words.label
                 // Under way: said as the status line says it.
                 if model.pending.contains(ScreenModel.cellKey(row, col)) { label += " …" }
-                return AccessibilityCell(row: row, col: col, label: label, rect: geometry.cellRect(row: r, col: c))
+                return AccessibilityCell(row: row, col: col, label: label,
+                                         on: model.matrix?.route(row: row, col: col) != nil,
+                                         rect: geometry.cellRect(row: r, col: c))
             }
         }
     }
@@ -158,6 +163,9 @@ private struct GridScroller: View {
     @State private var calloutSize = CGSize(width: 224, height: 72)
     /// The scroll, moved by a rebuild's shift so that what is in view stays where it was.
     @State private var position = ScrollPosition()
+    /// The scroll view's frame in the window: where a finger's touch-down is read.
+    @State private var frame = CGRect.zero
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let geometry = content.geometry
@@ -174,11 +182,19 @@ private struct GridScroller: View {
                    height: max(geometry.size.height, port.size.height), alignment: .topLeading)
         }
         .scrollPosition($position)
-        .onChange(of: model.shift) { _, shift in
-            // Rows or columns came or went above or left of what is in view: it stays put.
-            position.scrollTo(point: CGPoint(x: max(0, port.offset.x + shift.by.x),
-                                             y: max(0, port.offset.y + shift.by.y)))
+        .onChange(of: model.shift.count) {
+            // Rows or columns came or went above or left of what is in view: it stays put. The
+            // shifts of every rebuild since the last frame, added up.
+            let by = model.shift.by
+            model.shiftApplied()
+            position.scrollTo(point: CGPoint(x: max(0, port.offset.x + by.x), y: max(0, port.offset.y + by.y)))
         }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { old, new in
+            frame = new
+            // Moved on screen (a line above grew, the keyboard): what is under a finger slid.
+            if old != new { model.screenMoved() }
+        }
+        .onChange(of: typeSize) { model.screenMoved() }
         .onScrollGeometryChange(for: ScrollPort.self) { scroll in
             ScrollPort(offset: CGPoint(x: scroll.contentOffset.x + scroll.contentInsets.leading,
                                  y: scroll.contentOffset.y + scroll.contentInsets.top),
@@ -206,7 +222,7 @@ private struct GridScroller: View {
                 .contentShape(Rectangle())
                 .gesture(tap)
                 .gesture(HoldGesture { state, start, now in hold(state, start: start, now: now) })
-                .gesture(TouchDown { model.touchDown() })
+                .gesture(TouchDown(down: { touchDown(at: $0) }, up: { model.touchUp() }))
                 .accessibilityHidden(true)
             Canvas { context, _ in
                 context.translateBy(x: -port.offset.x, y: -port.offset.y)
@@ -214,7 +230,7 @@ private struct GridScroller: View {
                                 litRows: lit.rows, litCols: lit.cols, tapped: outlined)
             }
             .allowsHitTesting(false)
-            .accessibilityChildren { AccessibilityCells(model: model, content: content, port: rested, tap: choose) }
+            .accessibilityChildren { AccessibilityCells(model: model, content: content, port: rested, tap: activate) }
             .frame(width: port.size.width, height: port.size.height)
             .offset(x: port.offset.x, y: port.offset.y)
         }
@@ -245,8 +261,16 @@ private struct GridScroller: View {
         return Crosspoint(row: row, col: col)
     }
 
-    private func choose(_ row: String, _ col: String) {
-        model.tap(row: row, col: col)
+    /// VoiceOver's or a keyboard's activate: on the state it read out.
+    private func activate(_ cell: MatrixGrid.AccessibilityCell) {
+        model.activate(row: cell.row, col: cell.col, announcedOn: cell.on)
+    }
+
+    /// The finger came down at `p` in the window: the crossing under it as drawn now.
+    private func touchDown(at p: CGPoint) {
+        let at = CGPoint(x: p.x - frame.minX + port.offset.x, y: p.y - frame.minY + port.offset.y)
+        let cross = crosspoint(at: at)
+        model.touchDown(row: cross?.row, col: cross?.col, still: !scrolling)
     }
 
     /// A finger's tap: on the crossing under it now, only if that crossing stood there when the
@@ -333,7 +357,7 @@ private struct AccessibilityCells: View {
     let model: ScreenModel
     let content: GridContent
     let port: ScrollPort
-    let tap: (String, String) -> Void
+    let tap: (MatrixGrid.AccessibilityCell) -> Void
 
     var body: some View {
         // One on another: in a stack that shares out the height, each would sit in its own share.
@@ -345,7 +369,7 @@ private struct AccessibilityCells: View {
                     .accessibilityElement()
                     .accessibilityLabel(cell.label)
                     .accessibilityAddTraits(.isButton)
-                    .accessibilityAction { tap(cell.row, cell.col) }
+                    .accessibilityAction { tap(cell) }
                     .position(x: cell.rect.midX - port.offset.x, y: cell.rect.midY - port.offset.y)
             }
         }
@@ -400,16 +424,28 @@ private struct HoldGesture: UIGestureRecognizerRepresentable {
     }
 }
 
-/// The moment a finger comes down, and nothing else: it never recognises, so the scroll, the
-/// tap and the hold go on as before. What a tap does is timed from here.
-private struct TouchDown: UIGestureRecognizerRepresentable {
-    let action: () -> Void
+/// The moment a finger comes down, where in the window, and the moment it lifts (or the
+/// scroll takes it), and nothing else: it never recognises, so the scroll, the tap and the hold
+/// go on as before. What a press does is judged from here.
+struct TouchDown: UIGestureRecognizerRepresentable {
+    let down: (CGPoint) -> Void
+    let up: () -> Void
 
     final class Recognizer: UIGestureRecognizer {
-        var began: (() -> Void)?
+        var down: ((CGPoint) -> Void)?
+        var up: (() -> Void)?
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-            began?()
+            if let touch = touches.first { down?(touch.location(in: nil)) }
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            up?()
+            state = .failed
+        }
+
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+            up?()
             state = .failed
         }
     }
@@ -419,11 +455,12 @@ private struct TouchDown: UIGestureRecognizerRepresentable {
         recognizer.cancelsTouchesInView = false
         recognizer.delaysTouchesBegan = false
         recognizer.delaysTouchesEnded = false
-        recognizer.began = action
+        updateUIGestureRecognizer(recognizer, context: context)
         return recognizer
     }
 
     func updateUIGestureRecognizer(_ recognizer: Recognizer, context: Context) {
-        recognizer.began = action
+        recognizer.down = down
+        recognizer.up = up
     }
 }

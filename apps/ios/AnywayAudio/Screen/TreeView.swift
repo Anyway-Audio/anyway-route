@@ -10,6 +10,9 @@ struct TreeView: View {
     @ScaledMetric(relativeTo: .caption2) private var leafSize: CGFloat = 11
     /// The block at the top of the scroll: kept where it is when blocks come or go above it.
     @State private var top: String?
+    /// The scroll is moving (a glide): a press then does nothing.
+    @State private var scrolling = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// A block's id: a location's heading, or a send with what it feeds.
     static func id(_ location: TreeLocation) -> String { "l\u{1}\(location.key)" }
@@ -44,10 +47,18 @@ struct TreeView: View {
                 }
                 .scrollPosition(id: $top, anchor: .top)
                 .onChange(of: top) { _, new in model.treeAnchor = new }
+                .onScrollPhaseChange { _, phase in scrolling = phase.isScrolling }
+                // A finger's touch-down and lift, read by UIKit: a button's isPressed can come
+                // late for a quick tap, or never.
+                .gesture(TouchDown(down: { _ in model.touchDown(still: !scrolling) }, up: { model.touchUp() }))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { old, new in
+                    if old != new { model.screenMoved() }
+                }
             }
             Spacer(minLength: 0)
         }
-        .buttonStyle(PressStyle(down: model.touchDown))
+        .buttonStyle(PressStyle())
+        .onChange(of: typeSize) { model.screenMoved() }
     }
 
     // MARK: Tools
@@ -309,13 +320,9 @@ struct TreeView: View {
     }
 }
 
-/// The plain style, and the moment a finger comes down on a button (what a press is timed from).
+/// The plain style, dimmed while pressed.
 struct PressStyle: ButtonStyle {
-    let down: () -> Void
-
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(configuration.isPressed ? 0.6 : 1)
-            .onChange(of: configuration.isPressed) { _, pressed in if pressed { down() } }
+        configuration.label.opacity(configuration.isPressed ? 0.6 : 1)
     }
 }

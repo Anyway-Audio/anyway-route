@@ -2,7 +2,10 @@
 // Copyright (C) 2026 Chase Fiore
 
 import Foundation
+import GameController
 import Observation
+import SwiftUI
+import UIKit
 
 /// Which of the screen's two drawings shows.
 enum Pane: Sendable { case matrix, tree }
@@ -118,6 +121,8 @@ final class ScreenModel {
 
     /// The matrix from `whole`, the focus and the folds.
     private func narrow() {
+        let before = matrix
+        defer { noteSwitches(from: before) }
         focus = wantedFocus.flatMap { Self.has(wholeMatrix, $0) ? $0 : nil }
         if let focus {
             data = whole.focus(focus)
@@ -132,10 +137,17 @@ final class ScreenModel {
 
     private func draw() {
         let (oldRows, oldColumns) = (rows, columns)
-        rows = data.rows(folds: folds)
-        columns = data.columns(folds: folds)
+        let (newRows, newColumns) = (data.rows(folds: folds), data.columns(folds: folds))
         // The first drawing slides nothing under a finger.
-        guard oldRows != rows || oldColumns != columns, !oldRows.isEmpty || !oldColumns.isEmpty else { return }
+        guard oldRows != newRows || oldColumns != newColumns else { return }
+        // A finger on the glass: nothing slides under it until it lifts.
+        if fingerOn, !oldRows.isEmpty || !oldColumns.isEmpty {
+            drawHeld = true
+            return
+        }
+        rows = newRows
+        columns = newColumns
+        guard !oldRows.isEmpty || !oldColumns.isEmpty else { return }
         // What slid on screen, and the scroll that keeps the first row and column in view
         // where they were (rows inserted above do not push what is aimed at away).
         let old = GridGeometry(rows: oldRows, columns: oldColumns)
@@ -151,7 +163,15 @@ final class ScreenModel {
         let at = now()
         for key in CoreRules.moved(r0, r1, anchor: anchorRow) { movedAt["r\u{1}" + key] = at }
         for key in CoreRules.moved(c0, c1, anchor: anchorCol) { movedAt["c\u{1}" + key] = at }
-        if dx != 0 || dy != 0 { shift = Shift(by: CGPoint(x: dx, y: dy), count: shift.count + 1) }
+        if dx != 0 || dy != 0 {
+            shift = Shift(by: CGPoint(x: shift.by.x + dx, y: shift.by.y + dy), count: shift.count + 1)
+            // Where the scroll cannot go so far (the grid's end), what is in view slides.
+            let content = CGSize(width: max(new.size.width, viewport.width), height: max(new.size.height, viewport.height))
+            let to = CGPoint(x: viewport.minX + shift.by.x, y: viewport.minY + shift.by.y)
+            if to.x < 0 || to.y < 0 || to.x > content.width - viewport.width || to.y > content.height - viewport.height {
+                movedAt["*"] = at
+            }
+        }
     }
 
     // MARK: Presses: nothing acts on a crossing that has just slid under the finger
@@ -178,13 +198,18 @@ final class ScreenModel {
         }
     }
 
-    /// The scroll to add to keep what is in view where it was, after a rebuild: `count` tells
-    /// one from the next.
+    /// The scroll to add to keep what is in view where it was, after rebuilds: `by` adds up
+    /// every rebuild's until the view applies it (`shiftApplied`); `count` tells one from the next.
     struct Shift: Equatable {
         var by = CGPoint.zero
         var count = 0
     }
     private(set) var shift = Shift()
+
+    /// The view has scrolled by `shift.by`.
+    func shiftApplied() {
+        shift.by = .zero
+    }
 
     /// The part of the grid on screen, as the scroll last left it (no view is drawn again for it).
     @ObservationIgnored var viewport = CGRect.zero
@@ -192,51 +217,128 @@ final class ScreenModel {
     @ObservationIgnored var treeAnchor: String?
     /// The clock the presses are timed by (a test's own).
     @ObservationIgnored var now: () -> ContinuousClock.Instant = { ContinuousClock.now }
-    /// When each row, column or tree line last slid on screen, by "r", "c" or "t" and its line.
+    /// Whether the phone is used with no finger: VoiceOver, Switch Control or a keyboard (a
+    /// tree button's press then comes with no touch-down, and is not held back). A test's own.
+    @ObservationIgnored var noFinger: () -> Bool = {
+        UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning || GCKeyboard.coalesced != nil
+    }
+    /// When each row, column or tree line last slid on screen, by "r", "c" or "t" and its line;
+    /// "*" when everything did (the screen around it moved, the text size changed).
     @ObservationIgnored private var movedAt: [String: ContinuousClock.Instant] = [:]
-    /// When the finger last came down.
-    @ObservationIgnored private var downAt: ContinuousClock.Instant?
+    /// When each crossing (`cellKey`) last turned on or off, whoever turned it.
+    @ObservationIgnored private var switchedAt: [String: ContinuousClock.Instant] = [:]
 
-    /// The finger came down (on the grid or the tree): a press is timed from here.
-    func touchDown() {
-        downAt = now()
-        let old = now() - CoreRules.pressSettle
+    /// The finger's touch-down: the crossing under it (none on the tree) and its state, as they
+    /// were drawn, and whether the scroll stood still.
+    struct Down {
+        let row: String?
+        let col: String?
+        let on: Bool
+        let at: ContinuousClock.Instant
+        let still: Bool
+    }
+    @ObservationIgnored private var down: Down?
+    /// A finger is on the glass: rows and columns that would move wait until it lifts.
+    @ObservationIgnored private var fingerOn = false
+    @ObservationIgnored private var drawHeld = false
+
+    /// The finger came down on the grid at crossing `row`, `col` (nil: on no crossing, or on
+    /// the tree); `still`: the scroll was not moving. A press is judged from here.
+    func touchDown(row: String? = nil, col: String? = nil, still: Bool = true) {
+        let at = now()
+        let on = row.flatMap { r in col.map { matrix?.route(row: r, col: $0) != nil } } ?? false
+        down = Down(row: row, col: col, on: on, at: at, still: still)
+        fingerOn = true
+        let old = at - CoreRules.pressSettle
         movedAt = movedAt.filter { $0.value > old }
+        switchedAt = switchedAt.filter { $0.value > old }
     }
 
-    /// Whether every one of `lines` had stood where it is for `CoreRules.pressSettle` when the
-    /// finger came down. If not, the status line says so and nothing is done.
-    private func settled(_ lines: [String]) -> Bool {
-        // No finger (VoiceOver's activate, a key): on what has the focus, never held back.
-        guard let down = downAt else { return true }
-        let stood = lines.allSatisfy { key in movedAt[key].map { down - $0 >= CoreRules.pressSettle } ?? true }
-        if !stood {
-            lastSaid = CoreRules.pressMoved
-            lastProblem = nil
-            listen.lastProblem = nil
+    /// The finger lifted (or the scroll took it): what was held back is drawn.
+    func touchUp() {
+        fingerOn = false
+        if drawHeld {
+            drawHeld = false
+            draw()
         }
-        return stood
     }
 
-    private func settled(row: String, col: String) -> Bool {
-        settled(["r\u{1}c\u{1}" + row, "c\u{1}c\u{1}" + col])
+    /// The screen around the grid and the tree moved, or the text size changed: everything
+    /// on it slid.
+    func screenMoved() {
+        movedAt["*"] = now()
     }
 
-    /// A finger's tap on a crossing of the grid: done only if the crossing had stood there for
-    /// `CoreRules.pressSettle` when the finger came down (VoiceOver's activate is `tap`, on what
-    /// has the focus, and is not held back).
+    /// Says a press was held back, on the status line and to VoiceOver.
+    private func refuse() -> Bool {
+        lastSaid = CoreRules.pressMoved
+        lastProblem = nil
+        listen.lastProblem = nil
+        AccessibilityNotification.Announcement(CoreRules.pressMoved).post()
+        return false
+    }
+
+    /// Whether `key` stood for `CoreRules.pressSettle` before `at`.
+    private func stood(_ key: String, in times: [String: ContinuousClock.Instant], before at: ContinuousClock.Instant) -> Bool {
+        times[key].map { at - $0 >= CoreRules.pressSettle } ?? true
+    }
+
+    /// Whether the finger's press on crossing `row`, `col` acts: the crossing is the one it came
+    /// down on, the scroll stood still, the crossing had neither slid nor been switched for
+    /// `CoreRules.pressSettle` before it, and it is still in the state it was drawn in then.
+    /// Refused, the status line says so. No touch-down, no press.
+    private func pressed(row: String, col: String) -> Down? {
+        guard let d = down, d.row == row, d.col == col, d.still,
+              ["*", "r\u{1}c\u{1}" + row, "c\u{1}c\u{1}" + col].allSatisfy({ stood($0, in: movedAt, before: d.at) }),
+              stood(Self.cellKey(row, col), in: switchedAt, before: d.at),
+              (matrix?.route(row: row, col: col) != nil) == d.on
+        else { _ = refuse(); return nil }
+        return d
+    }
+
+    /// A finger's tap on a crossing of the grid, where it lifted: done only as `pressed` allows,
+    /// toward the other state than the one drawn at touch-down.
     func press(tapped row: String, col: String) {
-        defer { downAt = nil }
-        guard settled(row: row, col: col) else { return }
-        tap(row: row, col: col)
+        defer { down = nil; touchUp() }
+        guard let d = pressed(row: row, col: col) else { return }
+        tap(row: row, col: col, on: !d.on)
     }
 
-    /// A finger's press on tree line `line` (`TreeView.line`): `action` only if the line had
-    /// stood there for `CoreRules.pressSettle` when the finger came down.
+    /// VoiceOver's (or a keyboard's) activate of a crossing it read out as `announcedOn`:
+    /// done only if it is still so and was not switched in the last `CoreRules.pressSettle`;
+    /// else refused, and said.
+    func activate(row: String, col: String, announcedOn: Bool) {
+        guard (matrix?.route(row: row, col: col) != nil) == announcedOn,
+              stood(Self.cellKey(row, col), in: switchedAt, before: now())
+        else { _ = refuse(); return }
+        tap(row: row, col: col, on: !announcedOn)
+    }
+
+    /// A press on tree line `line` (`TreeView.line`): `action` only if a finger came down on
+    /// a still scroll and the line had stood there for `CoreRules.pressSettle` before it. With no
+    /// touch-down: only when the phone is used with no finger (`noFinger`).
     func press(tree line: String, _ action: () -> Void) {
-        defer { downAt = nil }
-        guard settled(["t\u{1}" + line]) else { return }
+        defer { down = nil }
+        if let d = down {
+            guard d.still, ["*", "t\u{1}" + line].allSatisfy({ stood($0, in: movedAt, before: d.at) })
+            else { _ = refuse(); return }
+        } else if !noFinger() {
+            _ = refuse()
+            return
+        }
         action()
+    }
+
+    /// Notes the crossings that turned on or off, from `before` to `matrix`.
+    private func noteSwitches(from before: Matrix?) {
+        guard let before, let after = matrix else { return }
+        let at = now()
+        for row in Set(before.routes.keys).union(after.routes.keys) {
+            let (b, a) = (before.routes[row] ?? [:], after.routes[row] ?? [:])
+            for col in Set(b.keys).union(a.keys) where (b[col] == nil) != (a[col] == nil) {
+                switchedAt[Self.cellKey(row, col)] = at
+            }
+        }
     }
 
     /// The tree's lines as drawn: what `CoreRules.moved` compares, and what a press names.
@@ -342,10 +444,10 @@ final class ScreenModel {
 
     /// A finger held on a crossing: says what letting go will do.
     func press(row: String, col: String) {
-        // One that slid under the finger as it came down is not offered.
-        guard settled(row: row, col: col) else { callout = nil; return }
+        // One that slid under the finger as it came down, or changed, is not offered.
+        guard let d = pressed(row: row, col: col) else { callout = nil; return }
         callout = data.crossing(mode, row: row, col: col).map { (row, col, $0) }
-        heldOn = matrix?.route(row: row, col: col) != nil
+        heldOn = d.on
     }
 
     /// Whether the crossing held was drawn on when the finger came down.
@@ -356,15 +458,20 @@ final class ScreenModel {
     func letGo() {
         guard let held = callout else { return }
         callout = nil
+        defer { down = nil; touchUp() }
         let wanted = !heldOn
         // A change may be on its way and not yet here.
         refresh()
         guard data.crossing(mode, row: held.row, col: held.col) != nil else { return }
+        // Switched while held: the callout said otherwise when the finger came down.
+        guard (matrix?.route(row: held.row, col: held.col) != nil) == heldOn else { _ = refuse(); return }
         tap(row: held.row, col: held.col, on: wanted)
     }
 
     func cancelPress() {
         callout = nil
+        down = nil
+        touchUp()
     }
 
     /// A trace put up directly (a tree row's `from`, screenshots and hand checks); no cell is
