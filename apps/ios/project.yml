@@ -25,6 +25,9 @@ targets:
     sources:
       - path: AnywayAudio
         excludes: ["Core/Generated/**", "Core/*.xcframework"]
+      # Nothing tracked or collected, and the required reasons (App Store Connect checks).
+      - path: AnywayAudio/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - target: AnywayRouteMobile
     info:
@@ -60,7 +63,11 @@ targets:
   AnywayRouteMobile:
     type: framework
     platform: iOS
-    sources: [AnywayAudio/Core/Generated]
+    sources:
+      - path: AnywayAudio/Core/Generated
+      # The framework's binary is scanned too: its own manifest.
+      - path: AnywayRouteMobile/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - framework: AnywayAudio/Core/AnywayRouteMobile.xcframework
         embed: false
