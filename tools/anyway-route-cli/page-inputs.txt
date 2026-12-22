@@ -1,18 +1,18 @@
 # What tools/anyway-route-cli/page was built from (written by scripts/page.sh --embed;
 # checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).
 toolchain 1.95
-fnv64 18497a7f9c0c9f0c scripts/page.sh
+fnv64 bf9b39d1e2ea6b8e scripts/page.sh
 fnv64 a7f5d6ffe58fd72c tools/anyway-route-page/Cargo.toml
 fnv64 f6aadd3dd94106f5 crates/anyway-route-core/Cargo.toml
-fnv64 7c31a81ae15df23d crates/anyway-route-core/src/control/host.rs
-fnv64 6d61c8819f1de173 crates/anyway-route-core/src/control/mod.rs
-fnv64 de8f94582d60fb1c crates/anyway-route-core/src/control/tests.rs
-fnv64 068d780a73ef7339 crates/anyway-route-core/src/core.rs
+fnv64 e6e6cb9a578b2f45 crates/anyway-route-core/src/control/host.rs
+fnv64 a9bb4729c61d3315 crates/anyway-route-core/src/control/mod.rs
+fnv64 6c2579247749c73f crates/anyway-route-core/src/control/tests.rs
+fnv64 40875cadeb676c2e crates/anyway-route-core/src/core.rs
 fnv64 e595bf4d689e7d10 crates/anyway-route-core/src/core/tests.rs
 fnv64 626d42515aaaa7c4 crates/anyway-route-core/src/dropouts.rs
 fnv64 bab2f584b7a8cdba crates/anyway-route-core/src/dropouts/tests.rs
 fnv64 5290aacbfcb01d69 crates/anyway-route-core/src/event_log.rs
-fnv64 ea03d7888fa186c4 crates/anyway-route-core/src/guards.rs
+fnv64 c56b42b3268aa47d crates/anyway-route-core/src/guards.rs
 fnv64 d4dd8dcc259d71a3 crates/anyway-route-core/src/health.rs
 fnv64 06125538e86c01eb crates/anyway-route-core/src/health/tests.rs
 fnv64 4c0ef5e1642a2f0a crates/anyway-route-core/src/history.rs
@@ -26,7 +26,7 @@ fnv64 7c47a972c043834b crates/anyway-route-core/src/nmos.rs
 fnv64 63ed35245c468925 crates/anyway-route-core/src/nmos/connection.rs
 fnv64 44b5157919db59ba crates/anyway-route-core/src/nmos/tests.rs
 fnv64 efb6a7ceaac471ec crates/anyway-route-core/src/patch.rs
-fnv64 3a6afe1cf260b26c crates/anyway-route-core/src/reach.rs
+fnv64 7568f3d4eb355244 crates/anyway-route-core/src/reach.rs
 fnv64 1ccd622d00c56792 crates/anyway-route-core/src/resolve.rs
 fnv64 cc16cddd8a8785b5 crates/anyway-route-core/src/resolve/tests.rs
 fnv64 5d8430888f230151 crates/anyway-route-core/src/send_state.rs
