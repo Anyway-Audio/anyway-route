@@ -1212,3 +1212,29 @@ fn a_name_is_refused_as_the_page_refuses_one() {
         Some("a name holds at most 255 bytes")
     );
 }
+
+#[cfg(feature = "phone")]
+#[test]
+fn what_moved_is_what_the_anchor_does_not_reach_through_the_same_lines() {
+    let keys = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+    let before = keys("a b c d e");
+    // A line inserted above the anchor, the scroll kept on it: only what is above moved.
+    assert_eq!(moved(&before, &keys("a x b c d e"), Some("c")), ["a", "x"]);
+    // At the top (no anchor): everything under the new line moved, nothing above it.
+    assert_eq!(
+        moved(&before, &keys("a x b c d e"), None),
+        keys("x b c d e")
+    );
+    // One gone below the anchor: what was under it moved.
+    assert_eq!(moved(&before, &keys("a b c e"), Some("b")), ["e"]);
+    // Nothing changed, or added at the end: nothing moved but the new line.
+    assert!(moved(&before, &before, Some("c")).is_empty());
+    assert_eq!(moved(&before, &keys("a b c d e f"), None), ["f"]);
+    // The anchor gone: from the top.
+    assert_eq!(moved(&before, &keys("a b d e"), Some("c")), ["d", "e"]);
+    assert_eq!(PRESS_SETTLE_MS, 800);
+    assert_eq!(
+        PRESS_MOVED,
+        "The matrix moved as you pressed. Nothing changed; press again."
+    );
+}

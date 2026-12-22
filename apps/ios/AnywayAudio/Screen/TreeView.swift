@@ -8,6 +8,24 @@ import SwiftUI
 struct TreeView: View {
     @Bindable var model: ScreenModel
     @ScaledMetric(relativeTo: .caption2) private var leafSize: CGFloat = 11
+    /// The block at the top of the scroll: kept where it is when blocks come or go above it.
+    @State private var top: String?
+
+    /// A block's id: a location's heading, or a send with what it feeds.
+    static func id(_ location: TreeLocation) -> String { "l\u{1}\(location.key)" }
+    static func id(_ root: Root) -> String { "r\u{1}\(root.key)" }
+
+    /// A block as `CoreRules.moved` compares them: its id and what makes its height.
+    static func line(_ location: TreeLocation) -> String { "\(id(location))\u{1}\(location.folded)" }
+    static func line(_ root: Root) -> String {
+        let under = root.branches.map { "\($0.device):\($0.runs.count)" }.joined(separator: ",")
+        return "\(id(root))\u{1}\(root.folded)\u{1}\(under)"
+    }
+
+    /// A press on a line of block `block`: held back if the block slid under the finger.
+    private func press(_ block: String, _ action: @escaping () -> Void) -> () -> Void {
+        { model.press(tree: block, action) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -22,11 +40,14 @@ struct TreeView: View {
                         }
                     }
                     .padding(.bottom, Style.unit * 4)
+                    .scrollTargetLayout()
                 }
+                .scrollPosition(id: $top, anchor: .top)
+                .onChange(of: top) { _, new in model.treeAnchor = new }
             }
             Spacer(minLength: 0)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressStyle(down: model.touchDown))
     }
 
     // MARK: Tools
@@ -86,18 +107,19 @@ struct TreeView: View {
         }
         ForEach(tree.locations, id: \.key) { location in
             // Not grouped by location: the core's one location has no name.
-            if !location.name.isEmpty { locationRow(location) }
+            if !location.name.isEmpty { locationRow(location).id(Self.id(location)) }
             ForEach(location.roots, id: \.key) { root in
                 // A receiver is under several sends: its id is its own only inside its send's
                 // stack, not across the lazy one (which drew such rows blank).
                 VStack(alignment: .leading, spacing: 0) {
                     rootRow(root)
                     ForEach(root.branches, id: \.device) { branch in
-                        branchRow(branch)
+                        branchRow(branch, in: Self.id(root))
                         ForEach(branch.runs, id: \.kind) { leafRow($0) }
                         hairline
                     }
                 }
+                .id(Self.id(root))
             }
         }
     }
@@ -105,7 +127,7 @@ struct TreeView: View {
     private func locationRow(_ location: TreeLocation) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             rule
-            Button { model.toggleFold("t:\(location.key)") } label: {
+            Button(action: press(Self.id(location)) { model.toggleFold("t:\(location.key)") }) {
                 HStack(spacing: Style.unit / 2) {
                     Text(location.folded ? "▸" : "▾")
                     Text(location.name)
@@ -128,7 +150,7 @@ struct TreeView: View {
         let hidden = TreeText.hidesProblem(root)
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             if root.folded {
-                Button { model.toggleFold("t:\(root.key)") } label: {
+                Button(action: press(Self.id(root)) { model.toggleFold("t:\(root.key)") }) {
                     chevron(problem: hidden)
                         .frame(minWidth: Style.target, minHeight: Style.target, alignment: .leading)
                         .contentShape(Rectangle())
@@ -136,9 +158,7 @@ struct TreeView: View {
                 .accessibilityLabel(name.text)
                 .accessibilityValue("Folded")
             }
-            row(spoken: TreeText.spoken(root)) {
-                model.showTrace(root.from)
-            } content: {
+            row(spoken: TreeText.spoken(root), open: press(Self.id(root)) { model.showTrace(root.from) }) {
                 HStack(alignment: .firstTextBaseline, spacing: Style.unit / 2) {
                     if !listed, !root.folded { chevron(problem: hidden).accessibilityHidden(true) }
                     name.drawn(alarm: hidden).pageText()
@@ -153,11 +173,10 @@ struct TreeView: View {
         Text("▸").pageText().foregroundStyle(problem ? Style.attention : Style.mute)
     }
 
-    private func branchRow(_ branch: Branch) -> some View {
+    private func branchRow(_ branch: Branch, in block: String) -> some View {
         let name = TreeText.name(branch)
-        return row(spoken: [name.text, TreeText.state(branch.step).text]) {
-            model.showTrace(branch.from)
-        } content: {
+        return row(spoken: [name.text, TreeText.state(branch.step).text],
+                   open: press(block) { model.showTrace(branch.from) }) {
             name.drawn().pageText()
             stateLine(branch.step, branch.square)
         }
@@ -189,9 +208,8 @@ struct TreeView: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(here.above, id: \.root.key) { above in
                 let name = TreeText.above(above)
-                row(spoken: [name.text, TreeText.state(above.root.step).text]) {
-                    model.showTrace(above.root.from)
-                } content: {
+                row(spoken: [name.text, TreeText.state(above.root.step).text],
+                    open: press("ha\u{1}\(above.root.key)") { model.showTrace(above.root.from) }) {
                     name.drawn().pageText()
                     stateLine(above.root.step, above.root.square)
                 }
@@ -205,7 +223,7 @@ struct TreeView: View {
         VStack(alignment: .leading, spacing: 0) {
             // One receiver may be under several sends: its place in the list is its id.
             ForEach(Array(here.below.enumerated()), id: \.offset) { _, below in
-                branchRow(below.branch)
+                branchRow(below.branch, in: "hb\u{1}\(below.root)\u{1}\(below.branch.device)")
                 hairline
             }
         }
@@ -227,21 +245,22 @@ struct TreeView: View {
         rule
         // Each list in a stack of its own: both count from 0.
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(here.receives.enumerated()), id: \.offset) { _, line in
-                hereRow("Receives", line)
+            ForEach(Array(here.receives.enumerated()), id: \.offset) { i, line in
+                hereRow("Receives", line, block: "hr\u{1}\(i)\u{1}\(line.words)")
             }
         }
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(here.sends.enumerated()), id: \.offset) { _, line in
-                hereRow("Sends", line)
+            ForEach(Array(here.sends.enumerated()), id: \.offset) { i, line in
+                hereRow("Sends", line, block: "hs\u{1}\(i)\u{1}\(line.words)")
             }
         }
     }
 
     @ViewBuilder
-    private func hereRow(_ word: String, _ line: HereLine) -> some View {
+    private func hereRow(_ word: String, _ line: HereLine, block: String) -> some View {
         let name = TreeText.hereLine(word, line)
-        row(spoken: [name.text, TreeText.state(line.step).text], open: { if let from = line.from { model.showTrace(from) } }) {
+        row(spoken: [name.text, TreeText.state(line.step).text],
+            open: press(block) { if let from = line.from { model.showTrace(from) } }) {
             name.drawn().pageText()
             stateLine(line.step, line.square)
         }
@@ -287,5 +306,16 @@ struct TreeView: View {
 
     private var rule: some View {
         Rectangle().fill(Style.ruleColor).frame(height: Style.rule)
+    }
+}
+
+/// The plain style, and the moment a finger comes down on a button (what a press is timed from).
+struct PressStyle: ButtonStyle {
+    let down: () -> Void
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .onChange(of: configuration.isPressed) { _, pressed in if pressed { down() } }
     }
 }

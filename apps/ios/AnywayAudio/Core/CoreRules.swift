@@ -32,6 +32,17 @@ enum CoreRules {
         ListenPatch(AnywayRouteMobile.listenWant(patch: patch.rust, ear: ear.rust, source: source.rust, on: on))
     }
 
+    /// How long a crossing or a line must have stood where it is before a press on it acts.
+    static let pressSettle: Duration = .milliseconds(Int64(AnywayRouteMobile.pressSettleMs()))
+
+    /// What a press held back says.
+    static let pressMoved = AnywayRouteMobile.pressMoved()
+
+    /// What moved on screen from `before` to `after`, the scroll kept on `anchor`.
+    static func moved(_ before: [String], _ after: [String], anchor: String?) -> [String] {
+        AnywayRouteMobile.movedKeys(before: before, after: after, anchor: anchor)
+    }
+
     /// An engine's pairing code as the core reads it: its name and addresses; nil when it is
     /// not one.
     static func engineCode(_ text: String) -> (name: String, addresses: [String])? {

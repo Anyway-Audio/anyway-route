@@ -131,8 +131,150 @@ final class ScreenModel {
     }
 
     private func draw() {
+        let (oldRows, oldColumns) = (rows, columns)
         rows = data.rows(folds: folds)
         columns = data.columns(folds: folds)
+        // The first drawing slides nothing under a finger.
+        guard oldRows != rows || oldColumns != columns, !oldRows.isEmpty || !oldColumns.isEmpty else { return }
+        // What slid on screen, and the scroll that keeps the first row and column in view
+        // where they were (rows inserted above do not push what is aimed at away).
+        let old = GridGeometry(rows: oldRows, columns: oldColumns)
+        let new = GridGeometry(rows: rows, columns: columns)
+        let (r0, c0) = (oldRows.map(Self.line), oldColumns.map(Self.line))
+        let (r1, c1) = (rows.map(Self.line), columns.map(Self.line))
+        let shown = old.visible(viewport)
+        let anchorRow = shown.rows.isEmpty || viewport.minY <= 0 ? nil : r0[shown.rows.lowerBound]
+        let anchorCol = shown.cols.isEmpty || viewport.minX <= 0 ? nil : c0[shown.cols.lowerBound]
+        var dx: CGFloat = 0, dy: CGFloat = 0
+        if let a = anchorRow, let i = r0.firstIndex(of: a), let j = r1.firstIndex(of: a) { dy = new.y(j) - old.y(i) }
+        if let a = anchorCol, let i = c0.firstIndex(of: a), let j = c1.firstIndex(of: a) { dx = new.x(j) - old.x(i) }
+        let at = now()
+        for key in CoreRules.moved(r0, r1, anchor: anchorRow) { movedAt["r\u{1}" + key] = at }
+        for key in CoreRules.moved(c0, c1, anchor: anchorCol) { movedAt["c\u{1}" + key] = at }
+        if dx != 0 || dy != 0 { shift = Shift(by: CGPoint(x: dx, y: dy), count: shift.count + 1) }
+    }
+
+    // MARK: Presses: nothing acts on a crossing that has just slid under the finger
+
+    /// A row's or a column's line as `CoreRules.moved` compares them: its key and its kind (a
+    /// kind is a height).
+    private static func line(_ row: DrawnRow) -> String {
+        switch row {
+        case .location(let key, _, let fold): "l\(fold == nil ? "" : "f")\u{1}\(key)"
+        case .device(let key, _, _, _, _, let fold): "d\(fold == nil ? "" : "f")\u{1}\(key)"
+        case .group(let key, _, _, let fold): "g\(fold == nil ? "" : "f")\u{1}\(key)"
+        case .channel(let key, _, _): "c\u{1}\(key)"
+        case .unknown: "?"
+        }
+    }
+
+    private static func line(_ column: DrawnColumn) -> String {
+        switch column {
+        case .location(let key, _, _): "l\u{1}\(key)"
+        case .empty(let key, _): "e\u{1}\(key)"
+        case .folded(let key, _, _): "f\u{1}\(key)"
+        case .channel(let key, _, _): "c\u{1}\(key)"
+        case .unknown: "?"
+        }
+    }
+
+    /// The scroll to add to keep what is in view where it was, after a rebuild: `count` tells
+    /// one from the next.
+    struct Shift: Equatable {
+        var by = CGPoint.zero
+        var count = 0
+    }
+    private(set) var shift = Shift()
+
+    /// The part of the grid on screen, as the scroll last left it (no view is drawn again for it).
+    @ObservationIgnored var viewport = CGRect.zero
+    /// The tree's first line in view.
+    @ObservationIgnored var treeAnchor: String?
+    /// The clock the presses are timed by (a test's own).
+    @ObservationIgnored var now: () -> ContinuousClock.Instant = { ContinuousClock.now }
+    /// When each row, column or tree line last slid on screen, by "r", "c" or "t" and its line.
+    @ObservationIgnored private var movedAt: [String: ContinuousClock.Instant] = [:]
+    /// When the finger last came down.
+    @ObservationIgnored private var downAt: ContinuousClock.Instant?
+
+    /// The finger came down (on the grid or the tree): a press is timed from here.
+    func touchDown() {
+        downAt = now()
+        let old = now() - CoreRules.pressSettle
+        movedAt = movedAt.filter { $0.value > old }
+    }
+
+    /// Whether every one of `lines` had stood where it is for `CoreRules.pressSettle` when the
+    /// finger came down. If not, the status line says so and nothing is done.
+    private func settled(_ lines: [String]) -> Bool {
+        // No finger (VoiceOver's activate, a key): on what has the focus, never held back.
+        guard let down = downAt else { return true }
+        let stood = lines.allSatisfy { key in movedAt[key].map { down - $0 >= CoreRules.pressSettle } ?? true }
+        if !stood {
+            lastSaid = CoreRules.pressMoved
+            lastProblem = nil
+            listen.lastProblem = nil
+        }
+        return stood
+    }
+
+    private func settled(row: String, col: String) -> Bool {
+        settled(["r\u{1}c\u{1}" + row, "c\u{1}c\u{1}" + col])
+    }
+
+    /// A finger's tap on a crossing of the grid: done only if the crossing had stood there for
+    /// `CoreRules.pressSettle` when the finger came down (VoiceOver's activate is `tap`, on what
+    /// has the focus, and is not held back).
+    func press(tapped row: String, col: String) {
+        defer { downAt = nil }
+        guard settled(row: row, col: col) else { return }
+        tap(row: row, col: col)
+    }
+
+    /// A finger's press on tree line `line` (`TreeView.line`): `action` only if the line had
+    /// stood there for `CoreRules.pressSettle` when the finger came down.
+    func press(tree line: String, _ action: () -> Void) {
+        defer { downAt = nil }
+        guard settled(["t\u{1}" + line]) else { return }
+        action()
+    }
+
+    /// The tree's lines as drawn: what `CoreRules.moved` compares, and what a press names.
+    @ObservationIgnored private var treeLines: [String] = []
+
+    /// Notes what of the tree slid on screen.
+    private func noteTreeMoves() {
+        let lines = tree.map(Self.lines) ?? []
+        guard lines != treeLines else { return }
+        defer { treeLines = lines }
+        // The first drawing slides nothing under a finger.
+        guard !treeLines.isEmpty else { return }
+        let anchor = treeAnchor.flatMap { a in treeLines.first { Self.block($0) == a } }
+        let at = now()
+        for line in CoreRules.moved(treeLines, lines, anchor: anchor) { movedAt["t\u{1}" + Self.block(line)] = at }
+    }
+
+    /// The block a line of `lines` is (`TreeView.id`): a location's or a send's id leaves out
+    /// what makes its height; a line of "from here" is its own.
+    private static func block(_ line: String) -> String {
+        guard line.hasPrefix("l\u{1}") || line.hasPrefix("r\u{1}") else { return line }
+        return line.split(separator: "\u{1}", maxSplits: 2, omittingEmptySubsequences: false)
+            .prefix(2).joined(separator: "\u{1}")
+    }
+
+    /// One a block of the tree: a location's heading, a send with what it feeds (its branches
+    /// and their leaves make its height), and in "from here" each line.
+    static func lines(_ tree: Tree) -> [String] {
+        if let here = tree.here {
+            return ["h\u{1}\(here.device)"]
+                + here.receives.enumerated().map { "hr\u{1}\($0.offset)\u{1}\($0.element.words)" }
+                + here.sends.enumerated().map { "hs\u{1}\($0.offset)\u{1}\($0.element.words)" }
+                + here.above.map { "ha\u{1}\($0.root.key)" }
+                + here.below.map { "hb\u{1}\($0.root)\u{1}\($0.branch.device)" }
+        }
+        return tree.locations.flatMap { location in
+            [TreeView.line(location)] + location.roots.map(TreeView.line)
+        }
     }
 
     /// The core's tree. The folds are the grid's set (the core takes those that start "t:");
@@ -144,6 +286,7 @@ final class ScreenModel {
         options.fromHere = options.fromHere.flatMap { Self.has(wholeMatrix, $0) ? $0 : nil }
         options.folds = options.fromHere == nil ? folds : []
         tree = whole.tree(options)
+        noteTreeMoves()
     }
 
     private static func has(_ matrix: Matrix?, _ device: String) -> Bool {
@@ -199,6 +342,8 @@ final class ScreenModel {
 
     /// A finger held on a crossing: says what letting go will do.
     func press(row: String, col: String) {
+        // One that slid under the finger as it came down is not offered.
+        guard settled(row: row, col: col) else { callout = nil; return }
         callout = data.crossing(mode, row: row, col: col).map { (row, col, $0) }
         heldOn = matrix?.route(row: row, col: col) != nil
     }

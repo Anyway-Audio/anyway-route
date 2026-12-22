@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Chase Fiore
 
 import SwiftUI
+import UIKit.UIGestureRecognizerSubclass
 
 /// The matrix: a two-way scroll under pinned headers and labels. The cells are one Canvas of
 /// what is on screen; what a finger on one means is asked of the screen's model.
@@ -155,6 +156,8 @@ private struct GridScroller: View {
     /// The finger left the held crossing: nothing more until it lifts.
     @State private var gone = false
     @State private var calloutSize = CGSize(width: 224, height: 72)
+    /// The scroll, moved by a rebuild's shift so that what is in view stays where it was.
+    @State private var position = ScrollPosition()
 
     var body: some View {
         let geometry = content.geometry
@@ -170,12 +173,19 @@ private struct GridScroller: View {
             .frame(width: max(geometry.size.width, port.size.width),
                    height: max(geometry.size.height, port.size.height), alignment: .topLeading)
         }
+        .scrollPosition($position)
+        .onChange(of: model.shift) { _, shift in
+            // Rows or columns came or went above or left of what is in view: it stays put.
+            position.scrollTo(point: CGPoint(x: max(0, port.offset.x + shift.by.x),
+                                             y: max(0, port.offset.y + shift.by.y)))
+        }
         .onScrollGeometryChange(for: ScrollPort.self) { scroll in
             ScrollPort(offset: CGPoint(x: scroll.contentOffset.x + scroll.contentInsets.leading,
                                  y: scroll.contentOffset.y + scroll.contentInsets.top),
                  size: scroll.containerSize)
         } action: { _, new in
             port = new
+            model.viewport = new.rect
             if !scrolling { rested = new }
         }
         .onScrollPhaseChange { _, phase in
@@ -196,6 +206,7 @@ private struct GridScroller: View {
                 .contentShape(Rectangle())
                 .gesture(tap)
                 .gesture(HoldGesture { state, start, now in hold(state, start: start, now: now) })
+                .gesture(TouchDown { model.touchDown() })
                 .accessibilityHidden(true)
             Canvas { context, _ in
                 context.translateBy(x: -port.offset.x, y: -port.offset.y)
@@ -238,9 +249,11 @@ private struct GridScroller: View {
         model.tap(row: row, col: col)
     }
 
+    /// A finger's tap: on the crossing under it now, only if that crossing stood there when the
+    /// finger came down (`ScreenModel.press(tapped:col:)`).
     private var tap: some Gesture {
         SpatialTapGesture().onEnded { value in
-            if let at = crosspoint(at: value.location) { choose(at.row, at.col) }
+            if let at = crosspoint(at: value.location) { model.press(tapped: at.row, col: at.col) }
         }
     }
 
@@ -384,5 +397,33 @@ private struct HoldGesture: UIGestureRecognizerRepresentable {
         let at = context.converter.localLocation
         if recognizer.state == .began { context.coordinator.start = at }
         action(recognizer.state, context.coordinator.start, at)
+    }
+}
+
+/// The moment a finger comes down, and nothing else: it never recognises, so the scroll, the
+/// tap and the hold go on as before. What a tap does is timed from here.
+private struct TouchDown: UIGestureRecognizerRepresentable {
+    let action: () -> Void
+
+    final class Recognizer: UIGestureRecognizer {
+        var began: (() -> Void)?
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            began?()
+            state = .failed
+        }
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> Recognizer {
+        let recognizer = Recognizer()
+        recognizer.cancelsTouchesInView = false
+        recognizer.delaysTouchesBegan = false
+        recognizer.delaysTouchesEnded = false
+        recognizer.began = action
+        return recognizer
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: Recognizer, context: Context) {
+        recognizer.began = action
     }
 }

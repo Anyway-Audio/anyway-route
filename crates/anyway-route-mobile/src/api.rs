@@ -176,6 +176,25 @@ pub fn listen_toggle(patch: ListenPatch, ear: Ear, source: ListenSource) -> List
 
 /// A tap that wants `source` on `ear` (`on`) or not, as the person saw it: on, the ear plays
 /// it; off, the ear goes silent only while it plays exactly `source`.
+/// How long, in ms, a crossing or a line must have stood where it is before a press on it acts
+/// (`view::PRESS_SETTLE_MS`).
+#[uniffi::export]
+pub fn press_settle_ms() -> u64 {
+    anyway_route::core::view::PRESS_SETTLE_MS
+}
+
+/// What a press held back says (`view::PRESS_MOVED`).
+#[uniffi::export]
+pub fn press_moved() -> String {
+    anyway_route::core::view::PRESS_MOVED.to_string()
+}
+
+/// What moved on screen from `before` to `after`, the scroll kept on `anchor` (`view::moved`).
+#[uniffi::export]
+pub fn moved_keys(before: Vec<String>, after: Vec<String>, anchor: Option<String>) -> Vec<String> {
+    anyway_route::core::view::moved(&before, &after, anchor.as_deref())
+}
+
 #[uniffi::export]
 pub fn listen_want(patch: ListenPatch, ear: Ear, source: ListenSource, on: bool) -> ListenPatch {
     patch.want(ear, source, on)

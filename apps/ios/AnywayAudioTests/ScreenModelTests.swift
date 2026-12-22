@@ -621,6 +621,81 @@ struct ScreenModelTests {
         #expect(try #require(f.model.whole.devicePage("c")).clock.rows.isEmpty == false)
     }
 
+    // MARK: Presses: nothing acts on what slid under the finger
+
+    /// A row above went: the crossings under it slid up, and a tap on one within 800 ms of the
+    /// rebuild does nothing and says so; one above it, which stood, is pressed at once; after
+    /// 800 ms the one that slid is pressed too.
+    @Test func aTapOnACrossingThatSlidUnderTheFingerDoesNothing() async throws {
+        let f = Fixture()
+        f.model.toggleLock()
+        var t = ContinuousClock.now
+        f.model.now = { t }
+        let (above, gone, below, col) = (f.row(1), f.row(2), f.row(8), f.lobby)
+        let count = f.model.rows.count
+        f.core.screenData = TestData(gone: [gone])
+        await until { f.model.rows.count < count }
+        f.model.touchDown()
+        f.model.press(tapped: below, col: col)
+        await f.idle()
+        #expect(f.acts.isEmpty)
+        #expect(f.model.lastSaid == "The matrix moved as you pressed. Nothing changed; press again.")
+        // Held: no callout either.
+        f.model.touchDown()
+        f.model.press(row: below, col: col)
+        #expect(f.model.callout == nil)
+        f.model.touchDown()
+        f.model.press(tapped: above, col: col)
+        await f.idle()
+        #expect(f.acts.count == 1)
+        t += .milliseconds(800)
+        f.model.touchDown()
+        f.model.press(tapped: below, col: col)
+        await f.idle()
+        #expect(f.acts.count == 2)
+    }
+
+    /// Rows that come or go above what is in view move the scroll by as much, so that what is
+    /// in view stays where it was.
+    @Test func aRowGoneAboveWhatIsInViewMovesTheScrollByItsHeight() async throws {
+        let f = Fixture()
+        let gone = f.row(2)
+        let i = try #require(f.model.rows.firstIndex { if case .channel(gone, _, _) = $0 { true } else { false } })
+        try #require(f.model.rows.count > i + 3)
+        let geometry = GridGeometry(rows: f.model.rows, columns: f.model.columns)
+        // The first row in view is two below the one that goes (the pinned headers cover the
+        // viewport's top).
+        f.model.viewport = CGRect(x: 0, y: geometry.y(i + 3) - GridGeometry.headerHeight, width: 390, height: 600)
+        let count = f.model.rows.count
+        f.core.screenData = TestData(gone: [gone])
+        await until { f.model.rows.count < count }
+        #expect(f.model.shift.count == 1)
+        #expect(f.model.shift.by == CGPoint(x: 0, y: -(geometry.y(i + 1) - geometry.y(i))))
+    }
+
+    /// The tree: a press on a send that slid when one above it folded does nothing; after
+    /// 800 ms it is done.
+    @Test func aPressOnATreeLineThatSlidDoesNothing() throws {
+        let f = Fixture()
+        var t = ContinuousClock.now
+        f.model.now = { t }
+        let roots = try #require(f.model.tree).locations.flatMap(\.roots)
+        try #require(roots.count >= 2)
+        f.model.toggleFold("t:\(roots[0].key)")
+        var done = 0
+        f.model.touchDown()
+        f.model.press(tree: TreeView.id(roots[roots.count - 1])) { done += 1 }
+        #expect(done == 0)
+        #expect(f.model.lastSaid == "The matrix moved as you pressed. Nothing changed; press again.")
+        // With no finger (VoiceOver), never held back.
+        f.model.press(tree: TreeView.id(roots[roots.count - 1])) { done += 1 }
+        #expect(done == 1)
+        t += .milliseconds(800)
+        f.model.touchDown()
+        f.model.press(tree: TreeView.id(roots[roots.count - 1])) { done += 1 }
+        #expect(done == 2)
+    }
+
     /// I7: "From here" offers the core's list.
     @Test func fromHereIsTheCoresList() {
         let f = Fixture()

@@ -682,6 +682,46 @@ pub fn label_problem(text: &str) -> Option<&'static str> {
     None
 }
 
+/// How long a crossing or a line must have stood where it is on screen before a press on it
+/// acts (the page's `PRESS_SETTLE_MS`): a rebuild that slid it under the finger less than this
+/// before the press holds the press back, so that a tap never lands on what moved under it.
+pub const PRESS_SETTLE_MS: u64 = 800;
+
+/// What a press held back by [`PRESS_SETTLE_MS`] says (the page's `MOVED`).
+pub const PRESS_MOVED: &str = "The matrix moved as you pressed. Nothing changed; press again.";
+
+/// What moved on screen when a list drawn as `before` is drawn as `after` and the scroll keeps
+/// `anchor` where it was (the first in view; None: the top): each key of `after` not reached
+/// from the anchor, up and down, through the same keys in both. A key stands for a line and
+/// its height, so that what is below an inserted line moves and what is above it does not.
+#[cfg(feature = "phone")]
+pub fn moved(before: &[String], after: &[String], anchor: Option<&str>) -> Vec<String> {
+    let at = |list: &[String]| anchor.and_then(|a| list.iter().position(|k| k == a));
+    let (b, a) = match (at(before), at(after)) {
+        (Some(b), Some(a)) => (b, a),
+        _ => (0, 0),
+    };
+    let mut stood = vec![false; after.len()];
+    let (mut i, mut j) = (a, b);
+    while i < after.len() && j < before.len() && after[i] == before[j] {
+        stood[i] = true;
+        i += 1;
+        j += 1;
+    }
+    let (mut i, mut j) = (a, b);
+    while i > 0 && j > 0 && after[i - 1] == before[j - 1] {
+        stood[i - 1] = true;
+        i -= 1;
+        j -= 1;
+    }
+    after
+        .iter()
+        .zip(stood)
+        .filter(|(_, s)| !s)
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
 /// Why a stream name cannot be given to an engine (the page's `nameProblem`).
 pub fn name_problem(name: &str) -> Option<&'static str> {
     if is_blank(name) {
