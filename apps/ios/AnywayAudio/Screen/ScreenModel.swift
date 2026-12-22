@@ -224,11 +224,26 @@ final class ScreenModel {
     /// The finger's touch-down: the crossing under it (none on the tree) and its state, as they
     /// were drawn, and whether the scroll stood still.
     struct Down {
+        /// Each touch-down its own number: a press uses one up, once.
+        let number: Int
         let row: String?
         let col: String?
         let on: Bool
         let at: ContinuousClock.Instant
         let still: Bool
+        /// When UIKit said the touch ended (its reset); nil while it goes on.
+        var endedAt: ContinuousClock.Instant?
+    }
+    @ObservationIgnored private var touches = 0
+    /// How long after its touch ended a touch-down may still be used by its tap or its lift.
+    static let touchKeep: Duration = .milliseconds(500)
+
+    /// The touch-down still to be used: none once it is used, and none when its touch ended
+    /// more than `touchKeep` ago.
+    private var liveDown: Down? {
+        guard let d = down else { return nil }
+        if let ended = d.endedAt, now() - ended >= Self.touchKeep { return nil }
+        return d
     }
     @ObservationIgnored private var down: Down?
 
@@ -237,19 +252,18 @@ final class ScreenModel {
     func touchDown(row: String? = nil, col: String? = nil, still: Bool = true) {
         let at = now()
         let on = row.flatMap { r in col.map { matrix?.route(row: r, col: $0) != nil } } ?? false
-        down = Down(row: row, col: col, on: on, at: at, still: still)
+        touches += 1
+        down = Down(number: touches, row: row, col: col, on: on, at: at, still: still)
         let old = at - CoreRules.pressSettle
         movedAt = movedAt.filter { $0.value > old }
         switchedAt = switchedAt.filter { $0.value > old }
     }
 
-    /// The touch ended, or the scroll took it (UIKit's reset): the touch-down is forgotten
-    /// once what the touch itself recognised (its tap, in the same turn) has been judged.
+    /// The touch ended, or the scroll took it (UIKit's reset): its touch-down is stamped as
+    /// ended, to be used by its tap or lift within `touchKeep`, whatever comes first; a new
+    /// touch-down replaces it.
     func touchReset() {
-        let was = down?.at
-        Task { @MainActor [weak self] in
-            if let self, self.down?.at == was { self.down = nil }
-        }
+        if down?.endedAt == nil { down?.endedAt = now() }
     }
 
     /// The scene went inactive (a call, the notification centre): no finger press is under way.
@@ -283,7 +297,7 @@ final class ScreenModel {
     /// `CoreRules.pressSettle` before it, and it is still in the state it was drawn in then.
     /// Refused, the status line says so. No touch-down, no press.
     private func pressed(row: String, col: String) -> Down? {
-        guard let d = down, d.row == row, d.col == col, d.still,
+        guard let d = liveDown, d.row == row, d.col == col, d.still,
               ["*", "r\u{1}c\u{1}" + row, "c\u{1}c\u{1}" + col].allSatisfy({ stood($0, in: movedAt, before: d.at) }),
               stood(Self.cellKey(row, col), in: switchedAt, before: d.at),
               (matrix?.route(row: row, col: col) != nil) == d.on
@@ -320,7 +334,17 @@ final class ScreenModel {
         let now = matrix?.route(row: row, col: col) != nil
         let key = Self.cellKey(row, col)
         let announced = readOut.flatMap { $0.key == key ? $0.on : nil } ?? now
-        guard now == announced, stood(key, in: switchedAt, before: self.now()) else { _ = refuse(); return }
+        guard now == announced, stood(key, in: switchedAt, before: self.now()) else {
+            _ = refuse()
+            // What it is now is what is read out next: the next activate acts on it.
+            readOut = (key, now)
+            if let words = data.crossing(mode, row: row, col: col)?.label {
+                AccessibilityNotification.Announcement(words).post()
+            }
+            return
+        }
+        // Asked the other state: that is what the crossing is read as from now on.
+        readOut = (key, !announced)
         tap(row: row, col: col, on: !announced)
     }
 
@@ -331,7 +355,7 @@ final class ScreenModel {
     /// does `action` straight away (on what has the focus).
     func press(tree line: String, _ action: () -> Void) {
         defer { down = nil }
-        guard let d = down, now() - d.at < .seconds(2), d.still,
+        guard let d = liveDown, d.still,
               ["*", "t\u{1}" + line].allSatisfy({ stood($0, in: movedAt, before: d.at) })
         else { _ = refuse(); return }
         action()
@@ -341,10 +365,14 @@ final class ScreenModel {
     /// plays one channel), each with the state it asked for: turning so, it is not a switch from
     /// elsewhere.
     @ObservationIgnored private var ownSwitch: [String: Bool] = [:]
+    /// When this phone asked for `ownSwitch`: after `ownSwitchKeep` it is no longer its own.
+    @ObservationIgnored private var ownSwitchAt: ContinuousClock.Instant?
+    static let ownSwitchKeep: Duration = .seconds(3)
 
     /// This phone asks crossing `row`, `col` to be `on`.
     private func switching(row: String, col: String, on: Bool) {
         ownSwitch = [Self.cellKey(row, col): on]
+        ownSwitchAt = now()
         guard on, let routes = matrix?.routes else { return }
         for (other, cols) in routes where other != row && cols[col] != nil {
             ownSwitch[Self.cellKey(other, col)] = false
@@ -360,7 +388,8 @@ final class ScreenModel {
             for col in Set(b.keys).union(a.keys) where (b[col] == nil) != (a[col] == nil) {
                 let key = Self.cellKey(row, col)
                 // This phone's own last switch, as it asked it: no move to hold back.
-                if let wanted = ownSwitch[key], wanted == (a[col] != nil) {
+                if let wanted = ownSwitch[key], wanted == (a[col] != nil),
+                   let asked = ownSwitchAt, at - asked < Self.ownSwitchKeep {
                     ownSwitch[key] = nil
                     continue
                 }
@@ -630,6 +659,13 @@ final class ScreenModel {
                 lastProblem = Self.words(error)
             }
             refresh()
+            // The act ended: refused, failed or with nothing changed, its crossing is not left
+            // waiting to count a later change from elsewhere as this phone's.
+            if let key, let on, case .cell(let row, let col) = target {
+                let failed = if case .failure = result { true } else { false }
+                if failed || (matrix?.route(row: row, col: col) != nil) != on { ownSwitch = [:] }
+                _ = key
+            }
         }
     }
 

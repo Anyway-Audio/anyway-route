@@ -704,6 +704,7 @@ struct ScreenModelTests {
         #expect(done == 1)
         // A touch-down left over from long ago (a scroll that took it): refused.
         f.model.touchDown()
+        f.model.touchReset()
         t += .seconds(3)
         f.model.press(tree: TreeView.id(roots[roots.count - 1])) { done += 1 }
         #expect(done == 1)
@@ -866,9 +867,11 @@ struct ScreenModelTests {
         let f = Fixture()
         f.model.toggleLock()
         let (row, col) = (f.row(8), f.lobby)
+        var t = ContinuousClock.now
+        f.model.now = { t }
         f.model.touchDown(row: row, col: col)
         f.model.touchReset()
-        try? await Task.sleep(for: .milliseconds(50))
+        t += .milliseconds(600)
         f.model.press(tapped: row, col: col)
         // A hold whose callout never came: letting go still forgets it.
         f.model.touchDown(row: row, col: col)
@@ -917,10 +920,10 @@ struct ScreenModelTests {
         let (row, col) = (f.row(8), f.lobby)
         f.model.touchDown(row: row, col: col)
         f.model.press(tapped: row, col: col)
+        // The engine does it before its act ends: the route comes on.
+        f.core.screenData = TestData(routed: [row: [col]])
         await f.idle()
         #expect(f.acts.count == 1 && f.acts[0].hasSuffix(" to on"))
-        // The engine did it: the route comes back on.
-        f.core.screenData = TestData(routed: [row: [col]])
         await until { f.model.matrix?.route(row: row, col: col) != nil }
         f.model.touchDown(row: row, col: col)
         f.model.press(tapped: row, col: col)
@@ -941,6 +944,87 @@ struct ScreenModelTests {
         await f.idle()
         #expect(f.model.mode == .locked)
         #expect(f.model.lastSaid != Self.moved)
+    }
+
+    // MARK: Review 5
+
+    /// 1. Each touch-down is used once, by its tap or lift, until 500 ms after UIKit says the
+    /// touch ended: a tap judged after the reset still acts; used, or too old, it is refused.
+    @Test func aTouchDownIsUsedOnceUntilHalfASecondAfterItsEnd() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        var t = ContinuousClock.now
+        f.model.now = { t }
+        let (row, col) = (f.row(8), f.lobby)
+        f.model.touchDown(row: row, col: col)
+        f.model.touchReset()
+        try? await Task.sleep(for: .milliseconds(50))
+        t += .milliseconds(300)
+        f.model.press(tapped: row, col: col)
+        await f.idle()
+        #expect(f.acts.count == 1)
+        f.model.press(tapped: row, col: col)
+        await f.idle()
+        #expect(f.acts.count == 1 && f.model.lastSaid == Self.moved)
+        t += .seconds(1)
+        f.model.touchDown(row: row, col: col)
+        f.model.touchReset()
+        t += .milliseconds(600)
+        f.model.press(tapped: row, col: col)
+        await f.idle()
+        #expect(f.acts.count == 1)
+    }
+
+    /// 2. VoiceOver activating one crossing twice, focus never moving: the second acts on the
+    /// state its own act made; after another controller's change it is refused once, said, and
+    /// then acts.
+    @Test func voiceOverActivatingOneCrossingTwiceActsBothTimes() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        var t = ContinuousClock.now
+        f.model.now = { t }
+        let (row, col) = (f.row(8), f.lobby)
+        f.model.focused(row: row, col: col)
+        f.model.activate(row: row, col: col)
+        f.core.screenData = TestData(routed: [row: [col]])
+        await f.idle()
+        await until { f.model.matrix?.route(row: row, col: col) != nil }
+        #expect(f.acts.count == 1 && f.acts[0].hasSuffix(" to on"))
+        t += .seconds(1)
+        f.model.activate(row: row, col: col)
+        f.core.screenData = TestData()
+        await f.idle()
+        await until { f.model.matrix?.route(row: row, col: col) == nil }
+        #expect(f.acts.count == 2 && f.acts[1].hasSuffix(" to off"))
+        // Another controller connects it: refused once, then on what it is now.
+        t += .seconds(1)
+        f.core.screenData = TestData(routed: [row: [col]])
+        await until { f.model.matrix?.route(row: row, col: col) != nil }
+        t += .seconds(1)
+        f.model.activate(row: row, col: col)
+        await f.idle()
+        #expect(f.acts.count == 2 && f.model.lastSaid == Self.moved)
+        f.model.activate(row: row, col: col)
+        await f.idle()
+        #expect(f.acts.count == 3 && f.acts[2].hasSuffix(" to off"))
+    }
+
+    /// 3. An act that ends with nothing changed leaves no "own" switch behind: the same route
+    /// made elsewhere afterwards is a switch from elsewhere, and a press at once is refused.
+    @Test func anActThatChangedNothingLeavesNoOwnSwitch() async {
+        let f = Fixture()
+        f.model.toggleLock()
+        let (row, col) = (f.row(8), f.lobby)
+        f.model.touchDown(row: row, col: col)
+        f.model.press(tapped: row, col: col)
+        await f.idle()
+        #expect(f.acts.count == 1)
+        f.core.screenData = TestData(routed: [row: [col]])
+        await until { f.model.matrix?.route(row: row, col: col) != nil }
+        f.model.touchDown(row: row, col: col)
+        f.model.press(tapped: row, col: col)
+        await f.idle()
+        #expect(f.acts.count == 1 && f.model.lastSaid == Self.moved)
     }
 
     /// I7: "From here" offers the core's list.
