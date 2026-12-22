@@ -9,6 +9,17 @@ listed at its end.
 
 ## Unreleased
 
+### Added
+
+- **Arch Linux: pacman packages and a signed pacman repository** (`packaging/arch/`,
+  docs/packaging/pacman.md, docs/getting-started/arch.md). Each release has
+  `anyway-route-desktop` and `anyway-route` `.pkg.tar.zst` packages for x86_64 and aarch64,
+  made from the release's own programs, the same two as the `.deb` and `.rpm`:
+  `sudo pacman -S anyway-route-desktop` installs the engine with its sound card and the
+  routing page, gives it its capabilities, and starts it for the user who ran it. Anyway
+  Audio's pacman repository, `anyway`, serves them signed once the owner has made it; the AUR
+  package is kept for when the AUR is back.
+
 ## 0.1.0-beta.2 (2026-12-21)
 
 Fixes since 0.1.0-beta.1, the first of them for anyone who runs `--card virtual` on a Linux

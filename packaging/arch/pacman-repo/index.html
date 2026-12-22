@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!--
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  Copyright (C) 2026 Chase Fiore
+-->
+<html lang="en">
+<head><meta charset="utf-8"><title>Anyway Audio pacman repository</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="font-family: system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5">
+<h1>Anyway Audio pacman repository</h1>
+<p>Anyway Route for Arch Linux (x86_64, aarch64).</p>
+<pre>curl -fsSL -o /tmp/anyway-pacman-key.asc https://anyway-audio.github.io/pacman/anyway-pacman-key.asc
+gpg --show-keys /tmp/anyway-pacman-key.asc     # check the fingerprint (Getting started)
+sudo pacman-key --add /tmp/anyway-pacman-key.asc
+sudo pacman-key --lsign-key &lt;FINGERPRINT&gt;
+printf '\n[anyway]\nSigLevel = Required DatabaseRequired\nServer = https://anyway-audio.github.io/pacman/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu anyway-route-desktop</pre>
+<p>Then <a href="https://github.com/Anyway-Audio/anyway-route/blob/main/docs/getting-started/arch.md">Getting started on Arch Linux</a>, which has the key's fingerprint. The key: <a href="anyway-pacman-key.asc">anyway-pacman-key.asc</a>. Made by <a href="https://github.com/Anyway-Audio/pacman">Anyway-Audio/pacman</a>.</p>
+</body>
+</html>

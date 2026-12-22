@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# Anyway Audio's pacman repository, on GitHub Pages (Anyway-Audio/pacman, as
+# .github/workflows/publish.yml; its source is anyway-route's packaging/arch/pacman-repo/):
+# every hour (and by hand) it takes the pacman packages of the newest Anyway Route release that
+# has them (checked against its SHA256SUMS), makes the repository "anyway" with anyway-route's
+# packaging/arch/make-repo.sh (x86_64/ and aarch64/, unsigned), signs each package and database
+# with the key in the secret PACMAN_SIGNING_KEY in a step that runs only gpg, and publishes it,
+# when the set of packages changed (or by hand).
+#
+# Until the secret is set (anyway-route's docs/packaging/pacman.md, "The signing key") it stops
+# with a notice and publishes nothing. The secret's key must be the one in
+# anyway-pacman-key.asc here, which users are told to trust.
+name: Publish
+
+on:
+  schedule:
+    - cron: "47 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # repo-add and vercmp are pacman's.
+    container: archlinux:latest
+    outputs:
+      publish: ${{ steps.make.outputs.publish }}
+    steps:
+      - name: Tools
+        run: pacman -Syu --noconfirm --needed git github-cli gnupg >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: Anyway-Audio/anyway-route
+          ref: main
+          path: anyway-route
+          persist-credentials: false
+      - name: The packages of the newest release that has them
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p pkgs
+          # pacman holds one version of each package: the newest release's (pre-releases too,
+          # while Anyway Route is in alpha and beta; their versions sort before the release's).
+          for tag in $(gh release list -R Anyway-Audio/anyway-route --limit 200 --json tagName,isDraft \
+            --jq '.[] | select(.isDraft | not) | .tagName'); do
+            gh release view "$tag" -R Anyway-Audio/anyway-route --json assets --jq '.assets[].name' >assets.txt
+            grep -q '\.pkg\.tar\.zst$' assets.txt || continue
+            dir="rel/$tag"; mkdir -p "$dir"
+            # A failed download fails the run, so a repository missing a package is never published.
+            gh release download "$tag" -R Anyway-Audio/anyway-route -D "$dir" -p '*.pkg.tar.zst' -p SHA256SUMS
+            [ -f "$dir/SHA256SUMS" ] || { echo "::error::$tag has packages but no SHA256SUMS"; exit 1; }
+            (cd "$dir" && for f in *.pkg.tar.zst; do grep -E "  \*?$f\$" SHA256SUMS | sha256sum -c; done)
+            cp "$dir"/*.pkg.tar.zst pkgs/
+            echo "the packages of $tag"
+            break
+          done
+          ls -l pkgs
+          (cd pkgs && sha256sum -- *.pkg.tar.zst 2>/dev/null | LC_ALL=C sort -k2) >packages.txt || true
+          cat packages.txt
+      - name: Make the repository (no key in reach)
+        id: make
+        env:
+          # Whether the secret is set, not the secret: make-repo.sh comes from another repository.
+          HAS_KEY: ${{ secrets.PACMAN_SIGNING_KEY != '' }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$HAS_KEY" != true ]; then
+            echo "::notice::no PACMAN_SIGNING_KEY secret yet: nothing is published (anyway-route docs/packaging/pacman.md)"
+            echo "publish=false" >>"$GITHUB_OUTPUT"; exit 0
+          fi
+          if ! [ -f anyway-pacman-key.asc ]; then
+            echo "::notice::no anyway-pacman-key.asc committed yet: nothing is published (anyway-route docs/packaging/pacman.md)"
+            echo "publish=false" >>"$GITHUB_OUTPUT"; exit 0
+          fi
+          if ! [ -s packages.txt ]; then
+            echo "::notice::no release has pacman packages yet: nothing is published"
+            echo "publish=false" >>"$GITHUB_OUTPUT"; exit 0
+          fi
+          served=$(curl -fsSL "https://anyway-audio.github.io/pacman/packages.txt" 2>/dev/null || true)
+          if [ "$EVENT" = schedule ] && [ "$served" = "$(cat packages.txt)" ]; then
+            echo "the packages served are these: nothing to publish"
+            echo "publish=false" >>"$GITHUB_OUTPUT"; exit 0
+          fi
+          # Made unsigned: anyway-route's script runs with no key in reach.
+          sh anyway-route/packaging/arch/make-repo.sh pkgs site -
+          echo "publish=true" >>"$GITHUB_OUTPUT"
+      - name: Sign the repository (gpg only)
+        if: steps.make.outputs.publish == 'true'
+        env:
+          PACMAN_SIGNING_KEY: ${{ secrets.PACMAN_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME=$(mktemp -d)
+          printf '%s\n' "$PACMAN_SIGNING_KEY" | gpg --batch --import
+          key=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/ { print $10; exit }')
+          want=$(gpg --batch --with-colons --import-options show-only --import anyway-pacman-key.asc | awk -F: '/^fpr/ { print $10; exit }')
+          [ "$key" = "$want" ] || { echo "::error::the secret's key ($key) is not anyway-pacman-key.asc's ($want)"; exit 1; }
+          for f in site/*/*.pkg.tar.zst site/*/anyway.db site/*/anyway.db.tar.gz site/*/anyway.files site/*/anyway.files.tar.gz; do
+            [ -f "$f" ] || continue
+            gpg --batch --yes --local-user "$key" --no-armor --detach-sign -o "$f.sig" "$f"
+          done
+          rm -rf "$GNUPGHOME"
+          # The key users trust is the committed one, byte for byte.
+          cp anyway-pacman-key.asc site/anyway-pacman-key.asc
+          cp index.html packages.txt site/
+      - if: steps.make.outputs.publish == 'true'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

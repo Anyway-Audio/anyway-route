@@ -196,7 +196,9 @@ for `anyway-route-desktop`, [packaging/rpm.md](packaging/rpm.md)) in AlmaLinux 9
 and removes them in Fedora and AlmaLinux 9 containers; installs the desktop packages in Fedora,
 Debian 12 and Ubuntu 24.04 containers for a user whose PipeWire runs and checks that the card
 appears; builds the AUR package (`packaging/aur/`) from the run's archives in an
-Arch Linux container; builds the macOS package ([packaging/macos.md](packaging/macos.md)) and installs
+Arch Linux container; builds the pacman packages (`anyway-route-<pkgver>-1-<arch>.pkg.tar.zst`
+and `anyway-route-desktop-...`, [packaging/pacman.md](packaging/pacman.md)) from the run's
+archives and installs them from a signed pacman repository made in the job, in Arch Linux; builds the macOS package ([packaging/macos.md](packaging/macos.md)) and installs
 and removes it on a macOS runner; then creates the tag's GitHub release, a
 pre-release when the version has a pre-release part. A pull request that changes the
 workflow, an install script, the notices script, `dist/` or `packaging/` runs the same dry run,
@@ -209,7 +211,9 @@ so the scripts must be on `main` before a release is announced.
 
 After the release is out:
 
-- **AUR:** `sh packaging/aur/bump.sh <version>` (it reads the release's `SHA256SUMS`), a pull
+- **pacman repository:** nothing: Anyway-Audio/pacman's workflow takes the release's pacman
+  packages within the hour, once the owner has made it ([packaging/pacman.md](packaging/pacman.md)).
+- **AUR** (on hold while the AUR is down): `sh packaging/aur/bump.sh <version>` (it reads the release's `SHA256SUMS`), a pull
   request with the new `packaging/aur/PKGBUILD` and `.SRCINFO`, then the push to the AUR
   ([packaging/aur/PUBLISHING.md](../packaging/aur/PUBLISHING.md)), once the owner's AUR account
   exists.
