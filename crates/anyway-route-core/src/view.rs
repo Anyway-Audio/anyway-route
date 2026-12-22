@@ -322,7 +322,7 @@ pub fn ports_of(d: &Device) -> (Vec<Port>, Vec<Port>) {
                 },
             })
             .collect();
-        v.sort_by_key(|p| p.index);
+        sort_with(&mut v, |a, b| a.index.cmp(&b.index));
         v
     };
     (
@@ -545,7 +545,7 @@ pub fn subscriptions_of(d: &Device) -> Vec<Sub> {
             }
         })
         .collect();
-    out.sort_by_key(|s| s.id);
+    sort_with(&mut out, |a, b| a.id.cmp(&b.id));
     out
 }
 
@@ -578,7 +578,7 @@ pub fn sends_of(d: &Device) -> Vec<Send> {
         .filter(|e| e.direction == OcaIODirection::Output)
         .map(|e| {
             let mut map = e.channel_map.0.clone();
-            map.sort_by_key(|(k, _)| *k);
+            sort_with(&mut map, |a, b| a.0.cmp(&b.0));
             let st = d.send_states.iter().find(|s| s.endpoint == e.id_internal);
             let name = match st {
                 Some(s) if !is_blank(&s.name) => s.name.clone(),
@@ -594,7 +594,7 @@ pub fn sends_of(d: &Device) -> Vec<Send> {
             }
         })
         .collect();
-    out.sort_by_key(|s| s.id);
+    sort_with(&mut out, |a, b| a.id.cmp(&b.id));
     out
 }
 
@@ -800,7 +800,7 @@ pub fn map_key(map: &[(u16, OcaPortID)]) -> Vec<(u16, u8, u16)> {
         .iter()
         .map(|(ch, p)| (*ch, p.direction as u8, p.index))
         .collect();
-    v.sort();
+    sort_with(&mut v, Ord::cmp);
     v
 }
 
@@ -819,7 +819,7 @@ pub fn pick_plan(d: &Device, send: u32, k: u16, input: u16) -> Plan {
         return Err("this engine has no such input".into());
     }
     let mut map = e.channel_map.0.clone();
-    map.sort_by_key(|(ch, _)| *ch);
+    sort_with(&mut map, |a, b| a.0.cmp(&b.0));
     if k < 1 || usize::from(k) > map.len() + 1 {
         return Err("no such channel".into());
     }
@@ -834,7 +834,7 @@ pub fn pick_plan(d: &Device, send: u32, k: u16, input: u16) -> Plan {
     }
     let mut next: Vec<(u16, OcaPortID)> = map.iter().filter(|(ch, _)| *ch != k).cloned().collect();
     next.push(from_input(k, input));
-    next.sort_by_key(|(ch, _)| *ch);
+    sort_with(&mut next, |a, b| a.0.cmp(&b.0));
     if map_key(&next) == map_key(&map) {
         return Ok(Vec::new());
     }
@@ -935,6 +935,24 @@ pub fn display_name(name: &str) -> String {
     }
 }
 
+/// Sorts `v` by `cmp`, stably, as `sort_by` does. Every list the view sorts goes through this one
+/// sort of indices, built once, instead of a sort built for each kind of list: the page's
+/// WebAssembly module is that much smaller.
+pub(crate) fn sort_with<T>(v: &mut Vec<T>, cmp: impl Fn(&T, &T) -> std::cmp::Ordering) {
+    if v.len() < 2 {
+        return;
+    }
+    let order = sorted_indices(v.len(), &|a, b| cmp(&v[a], &v[b]));
+    let mut slots: Vec<Option<T>> = v.drain(..).map(Some).collect();
+    v.extend(order.into_iter().filter_map(|i| slots[i].take()));
+}
+
+fn sorted_indices(n: usize, cmp: &dyn Fn(usize, usize) -> std::cmp::Ordering) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|a, b| cmp(*a, *b));
+    order
+}
+
 /// The order names are listed in, for every controller: by the names' Unicode lowercase (Rust's
 /// `to_lowercase`), then exactly (by code point) where those are the same; callers break a
 /// tie of both by id. It is not the page's `localeCompare` (which follows the browser's
@@ -948,7 +966,7 @@ pub fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
 /// The engines, in the page's order (by name).
 pub fn engines(devices: &[Device]) -> Vec<&Device> {
     let mut v: Vec<&Device> = devices.iter().filter(|d| d.is_engine()).collect();
-    v.sort_by(|a, b| {
+    sort_with(&mut v, |a, b| {
         name_order(
             &display_name(&a.shown_name()),
             &display_name(&b.shown_name()),
@@ -1063,7 +1081,9 @@ pub fn routing(engines: &[&Device]) -> Routing {
                 let key = s.key.clone();
                 matched = vec![streams.iter().position(|s| s.key == key).expect("there")];
             }
-            matched.sort_by(|&a, &b| streams[a].destination.cmp(&streams[b].destination));
+            sort_with(&mut matched, |&a, &b| {
+                streams[a].destination.cmp(&streams[b].destination)
+            });
             let at = matched[0];
             matched_by.insert((i, sub.id), (streams[at].key.clone(), matched.len()));
             for (ch, port) in &sub.map {
@@ -1088,7 +1108,7 @@ pub fn routing(engines: &[&Device]) -> Routing {
             (engines.len(), s.hosts.first().cloned().unwrap_or_default())
         }
     };
-    streams.sort_by(|a, b| {
+    sort_with(&mut streams, |a, b| {
         let (oa, ha) = order(a);
         let (ob, hb) = order(b);
         oa.cmp(&ob)
@@ -1377,7 +1397,9 @@ pub fn rows(devices: &[Device]) -> Vec<DeviceRow> {
             out.push(dante_row(&x));
         }
     }
-    out.sort_by(|a, b| name_order(&a.display_name, &b.display_name).then_with(|| a.id.cmp(&b.id)));
+    sort_with(&mut out, |a, b| {
+        name_order(&a.display_name, &b.display_name).then_with(|| a.id.cmp(&b.id))
+    });
     out
 }
 

@@ -590,7 +590,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             d.note_title = DANTE_ONLY.to_string();
         }
     }
-    built.sort_by(|a, b| {
+    super::sort_with(&mut built, |a, b| {
         a.order
             .cmp(&b.order)
             .then_with(|| match a.order < n {
@@ -742,7 +742,7 @@ fn by_location<T>(
             None => groups.push((l, vec![d])),
         }
     }
-    groups.sort_by(|a, b| location_order(&a.0, &b.0));
+    super::sort_with(&mut groups, |a, b| location_order(&a.0, &b.0));
     groups
         .into_iter()
         .map(|(l, v)| (l.key(), l.clone(), l.shown(), v))

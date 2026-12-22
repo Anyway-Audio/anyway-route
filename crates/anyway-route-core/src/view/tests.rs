@@ -994,3 +994,14 @@ fn adaptation_data_after_a_byte_order_mark_is_read() {
     let a = read_adaptation("\u{feff}anyway-route-stream 1\nname: Stage\n".as_bytes()).unwrap();
     assert_eq!((a.kind, a.name.as_str()), (AdaptationKind::Stream, "Stage"));
 }
+
+/// One stable sort for every list the view sorts: equal ones keep their order.
+#[test]
+fn the_view_s_sort_is_stable() {
+    let mut v = vec![(2, 'a'), (1, 'b'), (2, 'c'), (1, 'd'), (0, 'e')];
+    sort_with(&mut v, |a, b| a.0.cmp(&b.0));
+    assert_eq!(v, [(0, 'e'), (1, 'b'), (1, 'd'), (2, 'a'), (2, 'c')]);
+    let mut e: Vec<u8> = Vec::new();
+    sort_with(&mut e, Ord::cmp);
+    assert!(e.is_empty());
+}

@@ -99,7 +99,7 @@ pub fn in_use(devices: &[Device]) -> Vec<Location> {
         .map(Location::of)
         .filter(|l| !l.is_none())
         .collect();
-    v.sort_by(location_order);
+    super::sort_with(&mut v, location_order);
     v.dedup();
     v
 }
@@ -112,7 +112,7 @@ fn levels_under<'a>(in_use: &'a [Location], parent: &[String]) -> Vec<&'a String
         .filter(|l| l.0.len() > depth && l.0[..depth] == *parent)
         .map(|l| &l.0[depth])
         .collect();
-    v.sort_by(|a, b| name_order(a, b));
+    super::sort_with(&mut v, |a, b| name_order(a, b));
     v.dedup();
     v
 }

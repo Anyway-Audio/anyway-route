@@ -96,7 +96,7 @@ pub struct Tree {
 /// Channels as ranges: sorted and distinct, runs as "a-b", joined by ", ".
 pub fn channel_ranges(chs: &[u16]) -> String {
     let mut v = chs.to_vec();
-    v.sort_unstable();
+    super::sort_with(&mut v, Ord::cmp);
     v.dedup();
     let mut out: Vec<String> = Vec::new();
     let mut i = 0;
@@ -146,7 +146,9 @@ fn root_of(
     let mut root_bad = false;
     let mut branches = Vec::new();
     for (device, mut routes) in by_device {
-        routes.sort_by_key(|(r, o)| (r.channel, *o));
+        super::sort_with(&mut routes, |a, b| {
+            (a.0.channel, a.1).cmp(&(b.0.channel, b.1))
+        });
         let severity = |(r, o): (&RowAt, u16)| {
             m.route(&r.key, &super::matrix::col_key(&device, o))
                 .map_or(0, |s| s.kind.severity())
@@ -266,7 +268,9 @@ pub fn tree(m: &Matrix, devices: &[Device], o: &TreeOptions) -> Tree {
             }
         }
         if o.from_here.is_some() {
-            roots.sort_by_key(|r| r.side != RootSide::Below);
+            super::sort_with(&mut roots, |a, b| {
+                (a.side != RootSide::Below).cmp(&(b.side != RootSide::Below))
+            });
         }
         // "Problems first" (spec 8.2) is problems only: no root without a problem is left to
         // sort below them (tests: problems_only_keeps_bad_paths_problems_first).
