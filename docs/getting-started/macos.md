@@ -62,7 +62,7 @@ The installer package also installs the **Anyway Card**, a sound device every pr
 
 ## About signing
 
-Since 0.1.0-alpha.4 the program in each release is signed with a Developer ID (Apple's hardened runtime), and the installer package (`anyway-route-<version>-aarch64-apple-darwin.pkg`) is signed, notarized by Apple and stapled. The install line and Homebrew download with `curl`, so macOS does not mark the program as downloaded and it runs without a warning. To install by hand from the [releases page](https://github.com/Anyway-Audio/anyway-route/releases), use the package, which also installs the Anyway Card: a bare program cannot carry a stapled ticket, so for the program from the `.tar.gz` downloaded with a browser macOS looks the ticket up online. (A person opening the package on a Mac has not been tried yet; the release workflow checks it with `spctl`.)
+Since 0.1.0-alpha.4 the program in each release is signed with a Developer ID (Apple's hardened runtime), and the installer package (`anyway-route-<version>-aarch64-apple-darwin.pkg`) is signed, notarized by Apple and stapled. The install line and Homebrew download with `curl`, so macOS does not mark the program as downloaded and it runs without a warning. To install by hand from the [releases page](https://github.com/Anyway-Audio/anyway-route/releases), use the package, which also installs the Anyway Card: a bare program cannot carry a stapled ticket, so for the program from the `.tar.gz` downloaded with a browser macOS looks the ticket up online. (The package from 0.1.0-beta.1 has been installed and run on a Mac by a person: macOS showed its Local Network permission prompt and a route was heard. The release workflow also checks it with `spctl`.)
 
 ## Update or remove
 

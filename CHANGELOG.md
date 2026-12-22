@@ -35,6 +35,32 @@ listed at its end.
   10 minutes by a 1.5 ms relock read "by 1.5 ms": it now says the largest step, how many and
   the last.
 
+## 0.1.0-beta.2 (2026-12-21)
+
+Fixes since 0.1.0-beta.1, the first of them for anyone who runs `--card virtual` on a Linux
+desktop: the speakers no longer play the card's outputs back into the card's own send. The
+card now also works on Debian 12 (PipeWire 0.3, WirePlumber 0.4), the phone's listening
+has two fixes, and an NMOS Sender's constraints name its multicast group. No change to the patch file or to the AES70 face. The hardware not yet run is
+as listed under 0.1.0-beta.1; this release has been run only in CI (Linux, macOS, and a
+private PipeWire and WirePlumber on Debian 12).
+
+### Fixed
+
+- **Linux: the card's outputs are never played back into the card.** On a desktop the virtual card could play its outputs back into its own network send; it now plays to one real sound output and never to itself. With `--card virtual`
+  the outputs are also played to the speakers (`anyway_route.speakers`), which followed the
+  default output: when a person made the card's own "Anyway Route (*name*): to network" sink
+  the default output, what the engine received was played into the card's inputs and sent
+  back to the network, and nothing played on the speakers. The speakers stream now plays to
+  a real sound output the engine picks: the default output when it is not the card's, else
+  the one before it, else the best ranked real sink; it follows sinks coming and going, plays
+  nowhere when there is no real sink (said once on standard error), and a move into the card
+  is undone. See `docs/virtual-card.md`. Checked by a new test on a private PipeWire and
+  WirePlumber in CI.
+- **Linux: the speakers' loopback no longer leaves freed memory on the engine's PipeWire
+  connection.** PipeWire's loopback module, loaded in the engine's context, used the
+  engine's connection and left two listeners on it when taken down (each time the speakers
+  moved to another output), which an error of that connection or its closing would have
+  read. It is now loaded in a context of its own, with its own connection, closed with it.
 - **Linux, on Debian 12's PipeWire 0.3.65 and WirePlumber 0.4.13** (found by a run there;
   now checked in CI there too, "Linux (pipewire, Debian 12)"):
   - The speakers stream no longer links into the card's own sink for a moment when the
@@ -57,21 +83,6 @@ listed at its end.
   - The test script's private WirePlumber 0.4 starts (it exited: it reads Lua
     configuration, and wanted D-Bus for the flatpak portal and logind), and its tests play
     a WAV file (0.3.65's pw-cat has no `--raw`).
-- **Linux: the speakers' loopback no longer leaves freed memory on the engine's PipeWire
-  connection.** PipeWire's loopback module, loaded in the engine's context, used the
-  engine's connection and left two listeners on it when taken down (each time the speakers
-  moved to another output), which an error of that connection or its closing would have
-  read. It is now loaded in a context of its own, with its own connection, closed with it.
-- **Linux: the card's outputs are never played back into the card.** With `--card virtual`
-  the outputs are also played to the speakers (`anyway_route.speakers`), which followed the
-  default output: when a person made the card's own "Anyway Route (*name*): to network" sink
-  the default output, what the engine received was played into the card's inputs and sent
-  back to the network, and nothing played on the speakers. The speakers stream now plays to
-  a real sound output the engine picks: the default output when it is not the card's, else
-  the one before it, else the best ranked real sink; it follows sinks coming and going, plays
-  nowhere when there is no real sink (said once on standard error), and a move into the card
-  is undone. See `docs/virtual-card.md`. Checked by a new test on a private PipeWire and
-  WirePlumber in CI.
 - The phone core: a send to the phone asked for again while listening, whose listen then
   failed to start, is now ended and the listening stopped (the send was held by the engine
   with nothing playing it until the next end). A stop (or an interrupt) landing between the ask for a send and the listen it is
@@ -99,6 +110,7 @@ listed at its end.
   its card 400 ms after its sink is made, as a slow runner did when it heard
   "output 3 at -inf dBFS" (B-2026-12-20-a, fixed at its cause by `TestSink::start_clock_at` in
   0.1.0-beta.1; the test fails without that).
+- **NMOS: a Sender's `/constraints` give `destination_ip` as a multicast group** (a `pattern`), the rule the face already applies, so a controller sees it before it patches (`docs/nmos.md`). A timing test on Windows was made steady, and the macOS getting-started guide's note on the `.pkg` was corrected.
 
 ## 0.1.0-beta.1 (2026-12-21)
 

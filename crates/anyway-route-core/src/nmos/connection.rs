@@ -139,15 +139,16 @@ pub fn sender_active(settings: &NodeSettings, send: &SendStream) -> SenderStaged
     }
 }
 
-/// A send's constraints: its interface; any destination and `source_port` (checked by the
-/// face); `rtp_enabled` true.
+/// A send's constraints: its interface; a multicast group a send may use as `destination_ip`;
+/// any `destination_port` and `source_port` (checked by the face); `rtp_enabled` true.
 pub fn sender_constraints(settings: &NodeSettings, _send: &SendStream) -> Constraints {
     let mut leg = BTreeMap::new();
     leg.insert(
         "source_ip".to_string(),
         Constraint::addresses(&[IpAddr::V4(settings.address)]),
     );
-    for k in ["destination_ip", "destination_port", "source_port"] {
+    leg.insert("destination_ip".to_string(), Constraint::multicast_group());
+    for k in ["destination_port", "source_port"] {
         leg.insert(k.to_string(), Constraint::any());
     }
     // A send is on or off by `master_enable`; its one leg is not turned off alone.
