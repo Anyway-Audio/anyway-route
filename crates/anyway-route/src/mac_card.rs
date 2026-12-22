@@ -58,6 +58,14 @@ use crate::runner::SinkOpener;
 use crate::sink::Sink;
 use crate::source::{SendFeed, SoundSource, SourceOpener};
 
+// Built for the card's private access (layout 3 on): a build against an older card crate (a
+// publish or install that took crates.io's layout 2 under the same version number) fails here.
+const _: () = assert!(anyway_card_layout::LAYOUT_VERSION >= 3);
+
+/// How long a stale card is unreachable, with /dev/console not saying this user left, before
+/// the card is asked for once to learn why.
+const UNREACHABLE_ASK: Duration = Duration::from_secs(2);
+
 /// The card's rate: the plug-in's only one.
 pub const RATE: u32 = 48_000;
 /// How often the card's thread makes a pass.
@@ -163,6 +171,12 @@ impl Away {
     pub fn due(&mut self, now: Instant, at_screen: Option<bool>) -> bool {
         let back = at_screen == Some(true) && self.seen != Some(true);
         self.seen = at_screen;
+        if back {
+            // Asked at once, and the back-off starts over: the plug-in may move the card over
+            // a little after the console changes (up to about 2 s), so a refusal now is asked
+            // again after AWAY_FIRST, not after the long wait reached while away.
+            self.wait = AWAY_FIRST / 2;
+        }
         back || now >= self.next
     }
 
@@ -553,7 +567,7 @@ fn layout_advice(words: &str) -> &'static str {
         (Some(found), Some(expected)) if found > expected => {
             "update Anyway Route (the card's driver is newer than this program)"
         }
-        _ => "reinstall the Anyway Route package, and if it says so again, restart the Mac",
+        _ => "restart the Mac, and if it says so again, reinstall Anyway Route",
     }
 }
 
@@ -721,7 +735,9 @@ fn card_thread<H: CardHost>(
                 }
             }
         }
-        std::thread::sleep(PASS);
+        // Without the card (another user's, or attached again): no pass to make, so the
+        // thread wakes at the control thread's pace, not 500 times a second.
+        std::thread::sleep(if io.is_some() { PASS } else { CONTROL });
     }
 }
 
@@ -756,6 +772,9 @@ fn control_thread<H: CardHost>(
     };
     let mut stale: Option<H::Io> = None;
     let mut retry_at: Option<Instant> = None;
+    // Since when the stale card has been unreachable while /dev/console did not say this user
+    // had left (the plug-in judges by the session's own record, which can differ for a time).
+    let mut unreachable_since: Option<Instant> = None;
     while !shared.stop.load(Ordering::Relaxed) {
         while let Ok(what) = handed.try_recv() {
             match what {
@@ -766,6 +785,7 @@ fn control_thread<H: CardHost>(
         if let Some(mut card) = stale.take() {
             match card.reattach() {
                 Reattached::Counts(..) => {
+                    unreachable_since = None;
                     if back.send(card).is_err() {
                         break;
                     }
@@ -785,8 +805,31 @@ fn control_thread<H: CardHost>(
                     control.away = Some(Away::new(Instant::now()));
                     *lock(&shared.notice) = Some(AWAY.to_string());
                 }
-                // Not reachable for now (Core Audio restarting): tried again next time.
-                _ => stale = Some(card),
+                // Not reachable for now (Core Audio restarting): tried again next time; after
+                // UNREACHABLE_ASK, the card is asked for once, and a refusal for another user
+                // is the plug-in's word that this user is not at the screen.
+                _ => {
+                    let now = Instant::now();
+                    let since = *unreachable_since.get_or_insert(now);
+                    if now.duration_since(since) >= UNREACHABLE_ASK {
+                        unreachable_since = Some(now);
+                        let asked = (lock(&control.owner))();
+                        if let Err(e) = &asked {
+                            if let Some(words) = away_words(e) {
+                                drop(card);
+                                control.host = None;
+                                control.away = Some(Away::new(now));
+                                unreachable_since = None;
+                                *lock(&shared.notice) = Some(words.to_string());
+                                continue;
+                            }
+                        }
+                        // Taken (the card is this user's: the reattach comes soon), or another
+                        // error: the stale card is kept and attached again as before.
+                        drop(asked);
+                    }
+                    stale = Some(card);
+                }
             }
         }
         let want = *lock(&shared.want);
@@ -1455,6 +1498,25 @@ mod tests {
     }
 
     #[test]
+    fn away_starts_its_back_off_over_when_this_user_comes_back() {
+        // Back at the screen before the plug-in has moved the card over: the ask at once is
+        // refused, and the next is 1 s later, not the 30 s reached while away.
+        let t0 = Instant::now();
+        let mut away = Away::new(t0);
+        for _ in 0..5 {
+            away.refused(t0);
+        }
+        assert_eq!(away.wait(), AWAY_MOST);
+        assert!(away.due(t0, Some(true)));
+        away.refused(t0);
+        assert_eq!(away.wait(), AWAY_FIRST);
+        assert!(!away.due(t0 + Duration::from_millis(999), Some(true)));
+        assert!(away.due(t0 + AWAY_FIRST, Some(true)));
+        away.refused(t0 + AWAY_FIRST);
+        assert_eq!(away.wait(), AWAY_FIRST * 2, "then doubling again");
+    }
+
+    #[test]
     fn away_asks_at_once_when_this_user_is_back_at_the_screen() {
         let t0 = Instant::now();
         let mut away = Away::new(t0);
@@ -1547,10 +1609,11 @@ mod tests {
 
     #[test]
     fn an_answer_meant_for_another_request_is_waited_out_and_said_plainly() {
-        let (_flag, at_screen) = screen(true);
+        // Whether this user is at the screen is not known: only the wait counts (no early ask
+        // that could race the notice read below).
         let asks = Arc::new(AtomicU64::new(0));
         let counted = asks.clone();
-        let card = Card::with_host_at_screen(count(2), count(2), at_screen, move || {
+        let card = Card::with_host(count(2), count(2), move || {
             if counted.fetch_add(1, Ordering::Relaxed) == 0 {
                 return Err(OwnError::Other(AttachError::AnswerNotForUs.to_string()));
             }
@@ -1622,6 +1685,30 @@ mod tests {
     }
 
     #[test]
+    fn a_withdrawn_card_is_let_go_even_when_the_console_still_names_this_user() {
+        // The plug-in judges by the session's own record, /dev/console a moment later (a fast
+        // user switch's login window, say): after a while unreachable, the card is asked for
+        // once, and its refusal is the plug-in's word.
+        let (_flag, at_screen) = screen(true);
+        let refused = Arc::new(AtomicBool::new(false));
+        let (card, _asks, handles) = shared_mac(at_screen, refused.clone());
+        let sink = card.open_sink(2).unwrap();
+        let first = handles.try_recv().expect("taken");
+        refused.store(true, Ordering::Relaxed);
+        first.reattach_answers(vec![Reattached::Unavailable]);
+        first.make_stale();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(first.dropped(), (false, false), "not at once");
+        let until = Instant::now() + Duration::from_secs(4);
+        while first.dropped() != (true, true) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(first.dropped(), (true, true), "let go after the refusal");
+        assert_eq!(sink.notice().as_deref(), Some(AWAY));
+        assert!(sink.failed().is_none());
+    }
+
+    #[test]
     fn a_stale_card_while_this_user_is_at_the_screen_is_kept_and_attached_again() {
         // Core Audio restarting, not another user: the card is kept, as before.
         let (_flag, at_screen) = screen(true);
@@ -1667,8 +1754,10 @@ mod tests {
             }
             .to_string(),
         ));
+        // In the order card-version says it: a restart first (an old helper still running is
+        // the usual cause after an upgrade), then the package again.
         assert!(
-            words.contains("reinstall the Anyway Route package"),
+            words.contains("restart the Mac, and if it says so again, reinstall Anyway Route"),
             "{words}"
         );
         assert!(!words.contains("update Anyway Route"), "{words}");
