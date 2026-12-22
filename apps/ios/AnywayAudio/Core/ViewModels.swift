@@ -476,6 +476,15 @@ struct Leaf: Decodable, Equatable, Sendable {
     let step: Step
 }
 
+/// The outputs of one kind (Jack or App) a branch plays on, in the core's order.
+struct LeafRun: Decodable, Equatable, Sendable {
+    /// "Jack" or "App".
+    let kind: String
+    let labels: [String]
+    let words: String
+    let mark: Mark
+}
+
 struct Branch: Decodable, Equatable, Sendable {
     let device: String
     let deviceName: String
@@ -483,8 +492,11 @@ struct Branch: Decodable, Equatable, Sendable {
     let place: String
     let channels: String
     let step: Step
+    let square: StatusKind?
     let problem: Bool
     let leaves: [Leaf]
+    let runs: [LeafRun]
+    let from: TraceFrom
 }
 
 struct Root: Decodable, Equatable, Sendable {
@@ -497,9 +509,11 @@ struct Root: Decodable, Equatable, Sendable {
     let place: String
     let folded: Bool
     let step: Step
+    let square: StatusKind?
     let side: RootSide
     let problem: Bool
     let branches: [Branch]
+    let from: TraceFrom
 }
 
 struct TreeLocation: Decodable, Equatable, Sendable {
@@ -512,6 +526,19 @@ struct TreeLocation: Decodable, Equatable, Sendable {
 struct HereLine: Decodable, Equatable, Sendable {
     let words: String
     let step: Step
+    let square: StatusKind?
+}
+
+/// A send that feeds the "from here" device, with its location's name.
+struct HereAbove: Decodable, Equatable, Sendable {
+    let location: String
+    let root: Root
+}
+
+/// A receive of what the "from here" device sends, with its root's key.
+struct HereBelow: Decodable, Equatable, Sendable {
+    let root: String
+    let branch: Branch
 }
 
 struct Here: Decodable, Equatable, Sendable {
@@ -521,6 +548,8 @@ struct Here: Decodable, Equatable, Sendable {
     let clock: String
     let receives: [HereLine]
     let sends: [HereLine]
+    let above: [HereAbove]
+    let below: [HereBelow]
 }
 
 struct Tree: Decodable, Equatable, Sendable {
@@ -592,7 +621,8 @@ struct AlertItem: Decodable, Equatable, Sendable {
     let acked: Bool
     let level: String
     let text: String
-    let sinceMs: UInt64
+    /// When it was raised, ms since 1970; 0 when not known.
+    let since: UInt64
     let about: String
     let subscription: UInt32?
     let opens: Target
@@ -686,6 +716,31 @@ struct DevicePage: Decodable, Equatable, Sendable {
     let sendLines: [PageLine]
     let receiveLines: [PageLine]
     let alerts: [AlertItem]
+    let history: [HistoryItem]
+    let clock: PageClock
+}
+
+/// One line of a device's history: its time in ms since 1970 (0 not known), what it is about,
+/// its text and who made it.
+struct HistoryItem: Decodable, Equatable, Sendable {
+    let seq: UInt64
+    let time: UInt64
+    let about: String
+    let text: String
+    let who: String
+}
+
+/// A label and its value, as a clock's rows are drawn.
+struct ClockRow: Decodable, Equatable, Sendable {
+    let label: String
+    let value: String
+}
+
+/// The device page's clock: whether a person may set it, the role kept, and its rows.
+struct PageClock: Decodable, Equatable, Sendable {
+    let settable: Bool
+    let role: String
+    let rows: [ClockRow]
 }
 
 struct Suggestion: Decodable, Equatable, Sendable {
