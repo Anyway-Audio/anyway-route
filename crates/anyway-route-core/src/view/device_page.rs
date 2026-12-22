@@ -556,6 +556,8 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
         }
         None => NONE.to_string(),
     };
+    // The card, right after the model (the approved mockup's facts).
+    facts.insert(1, fact("Card", card.clone()));
     let about = |id: u32| {
         receives
             .iter()

@@ -4952,10 +4952,13 @@ function start() {
     const editing = locEdit && locEdit.key === d.id ? locEdit : null;
     const i = field(editing ? editing.typed : d.location, "Location", "location", {}, why);
     i.dataset.was = d.location;
+    i.setAttribute("role", "combobox");
     i.setAttribute("aria-autocomplete", "list");
     i.setAttribute("aria-controls", "loc-suggest");
+    i.setAttribute("aria-expanded", "false");
     const list = el("ul", "suggest");
     list.id = "loc-suggest";
+    list.setAttribute("role", "listbox");
     list.setAttribute("aria-label", "Locations in use");
     list.hidden = true;
     wrap.append(i, list);
@@ -4984,6 +4987,8 @@ function start() {
     const items = (Array.isArray(all) ? all : []).map((x, n) => {
       const li = el("li");
       li.id = `loc-s${n}`;
+      li.setAttribute("role", "option");
+      li.setAttribute("aria-selected", "false");
       const b = el("button", "");
       b.type = "button";
       b.tabIndex = -1;
@@ -4996,6 +5001,7 @@ function start() {
     });
     list.replaceChildren(...items);
     list.hidden = items.length === 0;
+    t.setAttribute("aria-expanded", items.length ? "true" : "false");
     t.removeAttribute("aria-activedescendant");
   }
 
@@ -5005,6 +5011,7 @@ function start() {
       list.hidden = true;
       list.replaceChildren();
     }
+    t.setAttribute("aria-expanded", "false");
     t.removeAttribute("aria-activedescendant");
   }
 
@@ -5013,9 +5020,9 @@ function start() {
     const list = t.parentElement.querySelector("ul.suggest");
     const items = [...list.children];
     if (list.hidden || !items.length) return false;
-    const at = items.findIndex((li) => li.getAttribute("aria-current") === "true");
+    const at = items.findIndex((li) => li.getAttribute("aria-selected") === "true");
     const next = at < 0 ? (by > 0 ? 0 : items.length - 1) : (at + by + items.length) % items.length;
-    items.forEach((li, n) => (n === next ? li.setAttribute("aria-current", "true") : li.removeAttribute("aria-current")));
+    items.forEach((li, n) => li.setAttribute("aria-selected", n === next ? "true" : "false"));
     t.setAttribute("aria-activedescendant", items[next].id);
     return true;
   }
@@ -5336,7 +5343,12 @@ function start() {
           return;
         }
         locEdit = null;
-        act(`${d.name} location`, network.setLocation(key, text), done);
+        // Refused: leaving the field again tries again.
+        const write = network.setLocation(key, text).catch((err) => {
+          delete t.dataset.done;
+          throw err;
+        });
+        act(`${d.name} location`, write, done);
         return;
       }
       case "send-name": {
@@ -5485,8 +5497,22 @@ function start() {
     }
     suggestLocations(t);
   });
+  /** The device page drawn anew, the focus on its Location field (drawing first: a focused field is not drawn over). */
+  function focusLocation() {
+    draw();
+    ui.device.querySelector("input[data-edit='location']")?.focus();
+  }
+
   ui.device.addEventListener("keydown", (ev) => {
     const t = ev.target;
+    // Escape on the question: closed unanswered (Keep: nothing written), the page stays open.
+    if (ev.key === "Escape" && t instanceof Element && t.closest(".dup") && locEdit) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      locEdit = null;
+      focusLocation();
+      return;
+    }
     if (!(t instanceof HTMLInputElement) || t.type !== "text") return;
     if (t.dataset.edit === "location") {
       const list = t.parentElement.querySelector("ul.suggest");
@@ -5496,7 +5522,7 @@ function start() {
         return;
       }
       if (ev.key === "Enter") {
-        const at = open && list.querySelector("li[aria-current='true'] button");
+        const at = open && list.querySelector("li[aria-selected='true'] button");
         if (at) t.value = at.dataset.text;
         // Taken here, not left to the change its leaving raises (which a value set by a script may not).
         deviceEdit(t);
@@ -5543,7 +5569,8 @@ function start() {
       locEdit = null;
       const text = answer.dataset.edit === "loc-take" ? e.question.text : JSON.parse(core.locationParse(e.typed)).text;
       const d = view && JSON.parse(view.core.devicePage(key));
-      act(`${d && d.name ? d.name : "engine"} location`, network.setLocation(key, text), () => draw());
+      // Answered: the focus goes back to the field asked about, once it is drawn anew.
+      act(`${d && d.name ? d.name : "engine"} location`, network.setLocation(key, text), focusLocation);
       return;
     }
     const add = ev.target.closest("button[data-edit='new-send']");

@@ -932,7 +932,7 @@ async function main() {
   ok(true, "clicking an engine's name opens its device view");
   const facts = await browser.evaluate(`[...document.querySelectorAll('#device dl.facts dt')].map((x) => x.textContent)`);
   ok(["Version", "Address", "Uptime", "Access"].every((f) => facts.includes(f)), `the device view says its facts (${facts.join(", ")})`);
-  ok(facts[0] === "Name" && facts[1] === "Location", `Location is the fact after Name (${facts.slice(0, 2).join(", ")})`);
+  ok(same(facts.slice(0, 4), ["Name", "Location", "Model", "Card"]), `Location is the fact after Name, Card after Model (${facts.slice(0, 4).join(", ")})`);
   const splits = await browser.evaluate(`[...document.querySelectorAll('#device section.block')].filter((b) => ['Inputs', 'Outputs'].includes(b.querySelector('h2').textContent)).map((b) => [b.querySelector('h2').textContent, [...b.querySelectorAll('.split > div > h3')].map((h) => h.textContent)])`);
   ok(same(splits, [["Inputs", ["Jack"]], ["Outputs", ["Jack"]]]), `Inputs and Outputs are drawn by kind, one column for a device of one kind (${JSON.stringify(splits)})`);
   const setField = (sel, value) =>
@@ -950,8 +950,12 @@ async function main() {
   const LOC = '#device input[data-edit="location"]';
   const typeLoc = (value) =>
     browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(LOC)}); i.focus(); i.value = ${JSON.stringify(value)}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  // A key pressed where the focus is (the field, or a button of the question).
+  const keyAt = (k) =>
+    browser.evaluate(`(() => { (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true })); return true; })()`);
   const enterLoc = () =>
     browser.evaluate(`(() => { document.querySelector(${JSON.stringify(LOC)}).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+  const onDevice = () => browser.evaluate(`!document.getElementById('device').hidden`);
   await until("the Location field", () => browser.evaluate(`Boolean(document.querySelector(${JSON.stringify(LOC)}))`));
   const offered = await until("B's location suggested", async () => {
     await typeLoc("FO");
@@ -959,15 +963,47 @@ async function main() {
     return li.length ? li : null;
   });
   ok(same(offered, [["FOH Booth", "1 device"]]), `the Location field suggests what is in use (${JSON.stringify(offered)})`);
+  const combo = await browser.evaluate(`(() => { const i = document.querySelector(${JSON.stringify(LOC)}); const ul = document.querySelector('#device ul.suggest'); return [i.getAttribute('role'), i.getAttribute('aria-expanded'), ul.getAttribute('role'), [...ul.children].map((li) => li.getAttribute('role'))]; })()`);
+  ok(same(combo, ["combobox", "true", "listbox", ["option"]]), `the field is a combobox over a listbox of options (${JSON.stringify(combo)})`);
+  // Escape closes the list, and the page stays open.
+  await keyAt("Escape");
+  const closed = await browser.evaluate(`[document.querySelector('#device ul.suggest').hidden, document.querySelector(${JSON.stringify(LOC)}).getAttribute('aria-expanded'), !document.getElementById('device').hidden]`);
+  ok(same(closed, [true, "false", true]), `Escape closes the suggestions, the device page stays (${JSON.stringify(closed)})`);
+  // Down, then Enter: the suggestion is written.
+  await typeLoc("FO");
+  await keyAt("ArrowDown");
+  const marked = await browser.evaluate(`[...document.querySelectorAll('#device ul.suggest li')].map((li) => li.getAttribute('aria-selected'))`);
+  await enterLoc();
+  ok(
+    same(marked, ["true"]) && (await until("A at FOH Booth by the suggestion", () => ca.role === "FOH Booth")),
+    `Down marks the suggestion and Enter writes it (SetDeviceRole ${JSON.stringify(ca.role)}; marked ${JSON.stringify(marked)})`,
+  );
+  await ca.setRole("");
+  await until("A's field empty again", () => browser.evaluate(`document.querySelector(${JSON.stringify(LOC)})?.value === ''`));
+  // A near duplicate: asked first; Escape on the question closes it, nothing written, the page stays.
+  const question = () => browser.evaluate(`(() => { const p = document.querySelector('#device .dup p'); return p ? p.textContent : null; })()`);
   await typeLoc("fohbooth");
   await enterLoc();
-  const asked = await until("the near-duplicate question", () =>
-    browser.evaluate(`(() => { const p = document.querySelector('#device .dup p'); return p ? p.textContent : null; })()`),
-  );
+  const asked = await until("the near-duplicate question", question);
   await sleep(500);
-  ok(asked === "Use FOH Booth?" && !ca.role, `a near duplicate is asked about before saving (${asked}; A's DeviceRole ${JSON.stringify(ca.role)})`);
+  ok(asked === "Use FOH Booth?" && ca.role === "", `a near duplicate is asked about before saving (${asked}; A's DeviceRole ${JSON.stringify(ca.role)})`);
+  const onTake = await browser.evaluate(`document.activeElement?.dataset?.edit ?? ''`);
+  await keyAt("Escape");
+  await sleep(500);
+  const dropped = { question: await question(), device: await onDevice(), role: ca.role, focus: await browser.evaluate(`document.activeElement?.dataset?.edit ?? ''`) };
+  ok(
+    onTake === "loc-take" && dropped.question === null && dropped.device && dropped.role === "" && dropped.focus === "location",
+    `Escape on the question closes it as Keep: nothing written, the page stays, the focus on the field (${onTake}; ${JSON.stringify(dropped)})`,
+  );
+  await typeLoc("fohbooth");
+  await enterLoc();
+  await until("the question again", question);
   await browser.evaluate(`document.querySelector('#device button[data-edit="loc-take"]').click()`);
   ok(await until("A at FOH Booth", () => ca.role === "FOH Booth"), "taking the location in use writes it (SetDeviceRole)");
+  const answeredFocus = await until("the focus back on the field", () =>
+    browser.evaluate(`document.activeElement === document.querySelector(${JSON.stringify(LOC)})`),
+  );
+  ok(answeredFocus, "once answered, the focus is on the Location field, not the page's body");
   // Locked while it is typed: the engine's value is back, and nothing is written.
   await until("the field drawn anew", () => browser.evaluate(`document.querySelector(${JSON.stringify(LOC)})?.value === 'FOH Booth'`));
   await typeLoc("Stage");
@@ -988,6 +1024,17 @@ async function main() {
   await typeLoc("  ");
   await enterLoc();
   ok(await until("A's location cleared", () => ca.role === ""), "a blank Location clears it (SetDeviceRole \"\")");
+  // The matrix (drawn behind the device page) has A's columns under No location.
+  const locOfA = () =>
+    browser.evaluate(`(() => {
+      const spans = (tr, pick) => { let at = 0; const out = []; for (const th of tr.cells) { if (!th.classList.contains('corner')) out.push([at, at + th.colSpan, pick(th)]); if (!th.classList.contains('corner')) at += th.colSpan; } return out; };
+      const locs = spans(document.querySelector('#matrix tr.h-loc'), (th) => th.title);
+      const dev = spans(document.querySelector('#matrix tr.h-device'), (th) => th.dataset.engine || '').find((d) => d[2] === ${JSON.stringify(keyA)});
+      const loc = dev && locs.find((l) => l[0] <= dev[0] && dev[1] <= l[1]);
+      return loc ? loc[2] : null;
+    })()`);
+  const aUnder = await until("A under No location in the matrix", async () => ((await locOfA()) === "No location" ? "No location" : null));
+  ok(aUnder === "No location", `the matrix shows A under No location once cleared (${aUnder})`);
   await cb.setRole("");
   await until("B's location cleared", () => cb.role === "");
   // A send's name.

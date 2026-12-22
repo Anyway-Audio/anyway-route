@@ -1800,7 +1800,7 @@ ul.suggest li > button {
   cursor: pointer;
 }
 
-ul.suggest li[aria-current="true"] {
+ul.suggest li[aria-selected="true"] {
   background: var(--hl);
 }
 

@@ -109,6 +109,7 @@ fn an_engine_opened_shows_its_facts_channels_sends_and_receives() {
         labels,
         [
             "Model",
+            "Card",
             "Version",
             "Device ID",
             "Address",
@@ -458,6 +459,16 @@ fn a_device_page_says_its_card_ports_by_kind_and_its_streams_in_words() {
             }
         })
     );
+    // The card is a fact, right after the model (the approved mockup's).
+    assert_eq!(
+        p.facts
+            .iter()
+            .take(2)
+            .map(|f| (f.label.as_str(), f.value.as_str()))
+            .collect::<Vec<_>>()[1],
+        ("Card", "Virtual card, 2 in, 4 out")
+    );
+    assert_eq!(p.facts[0].label, "Model");
     let c = device_page(&m, &ds, "c").expect("Console");
     assert_eq!(c.located, "FOH Booth / Rack B");
     assert_eq!(c.location, "FOH Booth / Rack B");
