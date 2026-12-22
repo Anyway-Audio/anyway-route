@@ -38,6 +38,7 @@ fi
 EOF
   cat >"$w/bin/pgrep" <<EOF
 #!/bin/sh
+echo "pgrep \$*" >>"$w/state/calls"
 [ -s "$w/state/helpers" ] || exit 1
 cat "$w/state/helpers"
 EOF
@@ -53,6 +54,10 @@ EOF
   cat >"$w/bin/sudo" <<EOF
 #!/bin/sh
 echo "sudo \$*" >>"$w/state/calls"
+if [ "\$1" = -H ]; then
+  echo "with home" >>"$w/state/calls"
+  shift
+fi
 [ "\$1" = -u ] || exit 1
 echo "as \$2" >>"$w/state/calls"
 shift 2
@@ -64,8 +69,26 @@ EOF
 for a; do f=\$a; done
 case "\$f" in
   /dev/console) cat "$w/state/console" 2>/dev/null || echo 501 ;;
-  *) cat "$w/state/owner-mode" 2>/dev/null || echo "0 755" ;;
+  *)
+    if [ -f "$w/state/owner-mode" ]; then cat "$w/state/owner-mode"; exit 0; fi
+    line=\$(grep "^\$f " "$w/state/owners" 2>/dev/null | head -n 1)
+    if [ -n "\$line" ]; then echo "\${line#* }"; else echo "0 755"; fi
+    ;;
 esac
+EOF
+  cat >"$w/bin/ls" <<EOF
+#!/bin/sh
+# ls -lde PATH: a + after the mode when the path has an ACL.
+for a; do f=\$a; done
+if grep -q -x -F "\$f" "$w/state/acl" 2>/dev/null; then echo "drwxr-xr-x+ 2 root wheel 64 Jan 1 00:00 \$f"; else echo "drwxr-xr-x  2 root wheel 64 Jan 1 00:00 \$f"; fi
+EOF
+  echo 0 >"$w/state/clock"
+  cat >"$w/bin/date" <<EOF
+#!/bin/sh
+# date +%s: a clock that moves on 1 s at each look.
+t=\$(cat "$w/state/clock")
+echo \$((t + 1)) >"$w/state/clock"
+echo "\$t"
 EOF
   cat >"$w/bin/sleep" <<EOF
 #!/bin/sh
@@ -85,7 +108,7 @@ EOF
   # be one of them, or the case stops before it runs.
   sed -e "s|/bin/launchctl|$w/bin/launchctl|g" -e "s|/usr/bin/pgrep|$w/bin/pgrep|g" \
     -e "s|/bin/kill |$w/bin/kill |g" -e "s|/usr/bin/killall|$w/bin/killall|g" \
-    -e "s|/bin/sleep|$w/bin/sleep|g" -e "s|/usr/bin/sudo|$w/bin/sudo|g" -e "s|/usr/bin/stat|$w/bin/stat|g" -e "s|^program=/usr/local/bin/anyway-route$|program=$w/bin/anyway-route|" \
+    -e "s|/bin/sleep|$w/bin/sleep|g" -e "s|/usr/bin/sudo|$w/bin/sudo|g" -e "s|/usr/bin/stat|$w/bin/stat|g" -e "s|/bin/date|$w/bin/date|g" -e "s|/bin/ls|$w/bin/ls|g" -e "s|^program=/usr/local/bin/anyway-route$|program=$w/bin/anyway-route|" \
     "$here/restart-core-audio.sh" >"$w/script.sh"
   left=$(sed -e "s|$w/bin/||g" "$w/script.sh" | grep -n -E '(^|[^A-Za-z0-9_./-])/(usr/)?s?bin/' | grep -v -E '/bin/sh|^[0-9]+:#' || true)
   if [ -n "$left" ]; then
@@ -156,7 +179,8 @@ echo 501 >"$w/state/helpers"
 echo 777 >"$w/state/after-kickstart"
 run loaded
 check other-layout "asks for a restart of the Mac" has "restart the Mac to finish the install"
-check other-layout "bounded: 20 looks a try, two tries" is "$(grep -c '^anyway-route card-version' "$w/state/calls")" 40
+looks=$(grep -c '^anyway-route card-version' "$w/state/calls")
+check other-layout "bounded by a 10 s deadline a try, not by a count of looks" is "$([ "$looks" -ge 2 ] && [ "$looks" -le 22 ] && echo yes)" yes
 
 # 5. A first install: no helper before.
 world first
@@ -195,6 +219,8 @@ echo 777 >"$w/state/after-kickstart"
 run loaded
 check as-user "read through launchctl asuser" called "launchctl asuser 501"
 check as-user "as uid 501, not root" called "as #501"
+check as-user "with that user's home" called "with home"
+check as-user "only Core Audio's own helpers are looked for" called "pgrep -U _coreaudiod"
 check as-user "loaded" has "Core Audio restarted."
 
 # 10. Nobody at the screen: read as nobody.
@@ -220,10 +246,34 @@ check unsafe "exits 0" is "$status" 0
 check unsafe "says the version was not read" has "not read"
 check unsafe "the new helper is enough" has "Core Audio restarted"
 
-# 12. A word it does not know.
+# 12. A folder above the program that another user can write: not run.
+world ancestor
+echo 777 >"$w/state/after-kickstart"
+: >"$w/state/loads"
+echo "$w 501 755" >"$w/state/owners"
+run loaded
+check ancestor "the program is not run" not_called "anyway-route"
+check ancestor "says the version was not read" has "not read"
+
+# 13. A folder above the program with an ACL: not run.
+world acl
+echo 777 >"$w/state/after-kickstart"
+: >"$w/state/loads"
+echo "$w/bin" >"$w/state/acl"
+run loaded
+check acl "the program is not run" not_called "anyway-route"
+
+# 14. A word it does not know.
 world usage
 run sideways
 check usage "refused with status 2" is "$status" 2
+
+# 15. Every script run as root sets its own PATH (sudo keeps the caller's).
+for f in "$here/restart-core-audio.sh" "$here/uninstall.sh" "$here/scripts/preinstall" "$here/scripts/postinstall"; do
+  out=$(grep -c '^PATH=/usr/bin:/bin:/usr/sbin:/sbin$' "$f" || true)
+  w="$base/usage"
+  check path "$(basename "$f") sets PATH" is "$out" 1
+done
 
 if [ "$failures" -ne 0 ]; then
   echo "$failures failed"

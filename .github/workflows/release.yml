@@ -134,6 +134,10 @@ jobs:
     name: Anyway Card driver
     runs-on: macos-latest
     timeout-minutes: 30
+    outputs:
+      # "true" for a draft's pin (a commit of Anyway Stream): nothing of that run is signed
+      # with the Developer ID (the signing keychain step skips).
+      draft: ${{ steps.driver.outputs.draft }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -142,6 +146,7 @@ jobs:
         with:
           toolchain: stable
       - name: Build Anyway.driver at the pinned commit
+        id: driver
         env:
           EVENT: ${{ github.event_name }}
         run: |
@@ -165,7 +170,10 @@ jobs:
             [ "$layout" = "$want" ] || { echo "::error::packaging/macos/anyway-stream.pin names commit $commit, Cargo.lock's anyway-card-layout is $layout"; exit 1; }
             git -C "$src" fetch --quiet --depth 1 https://github.com/Anyway-Audio/anyway-stream "$commit"
             [ "$(git -C "$src" rev-parse FETCH_HEAD)" = "$commit" ] || { echo "::error::Anyway Stream has no commit $commit"; exit 1; }
+            echo "draft=true" >>"$GITHUB_OUTPUT"
+            echo "::notice::a draft's pin (Anyway Stream $commit): this run signs nothing with the Developer ID"
           else
+            echo "draft=false" >>"$GITHUB_OUTPUT"
             [ "$tag" = "v$bridge" ] || { echo "::error::packaging/macos/anyway-stream.pin names $tag, Cargo.lock's anyway-card-bridge is $bridge"; exit 1; }
             # With a release pinned, the card's crates are the releases the bridge names too.
             for s in "$card" "$layout"; do
@@ -288,7 +296,9 @@ jobs:
         # Whether the secrets are there is decided here, in the shell, by their lengths (never
         # their values): with any missing, it ends with a notice naming them and the signing
         # steps after it skip (they need its outputs).
-        if: runner.os == 'macOS' && github.event_name != 'pull_request'
+        # Nor for a draft's pin: an unreleased Anyway Stream commit is never signed with the
+        # Developer ID (a run by hand reads the secrets too).
+        if: runner.os == 'macOS' && github.event_name != 'pull_request' && needs.mac-driver.outputs.draft != 'true'
         env:
           P12: ${{ secrets.MACOS_CERTIFICATES_P12 }}
           P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATES_PASSWORD }}

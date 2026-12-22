@@ -23,6 +23,9 @@
 # 0 for those: the package's files are in place either way.
 
 set -eu
+# sudo keeps the caller's PATH: only the system's own commands.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 want=${1:-}
 case "$want" in
   loaded | gone) ;;
@@ -35,9 +38,10 @@ coreaudiod=system/com.apple.audio.coreaudiod
 program=/usr/local/bin/anyway-route
 helper='^Core Audio Driver \(Anyway\.driver\)$'
 
-# The card's driver helpers running now, one process ID a line.
+# The card's driver helpers running now, one process ID a line: Core Audio's own (user
+# _coreaudiod), never another user's process of the same name.
 helpers() {
-  /usr/bin/pgrep -f "$helper" || true
+  /usr/bin/pgrep -U _coreaudiod -f "$helper" || true
 }
 
 # Whether process $1 is one of them.
@@ -48,8 +52,12 @@ running() {
   return 1
 }
 
-# Whether $1 is root's and neither its group nor others can write it.
+# Whether $1 is root's, neither its group nor others can write it, and it has no ACL.
 roots() {
+  acl=$(/bin/ls -lde "$1" 2>/dev/null || echo "x")
+  case "${acl%% *}" in
+    *+ | x) return 1 ;;
+  esac
   set -- $(/usr/bin/stat -f '%u %Lp' "$1" 2>/dev/null || echo "x x")
   [ "$1" = 0 ] || return 1
   case "$2" in
@@ -58,15 +66,26 @@ roots() {
   [ $((0$2 & 022)) -eq 0 ]
 }
 
-# The program may be run (as someone other than root): it and its folder are root's alone.
-if roots "$program" && roots "${program%/*}"; then trusted=yes; else trusted=no; fi
+# Whether $1 and every folder above it, up to /, are root's alone.
+roots_up() {
+  p=$1
+  while [ -n "$p" ]; do
+    roots "$p" || return 1
+    p=${p%/*}
+  done
+  roots /
+}
+
+# The program may be run (as someone other than root): it and every folder above it are
+# root's alone.
+if roots_up "$program"; then trusted=yes; else trusted=no; fi
 
 # `anyway-route card-version`, as the user at the screen, else as nobody; never as root.
 version() {
   console=$(/usr/bin/stat -f %u /dev/console 2>/dev/null || echo 0)
   case "$console" in
     "" | *[!0-9]* | 0) /usr/bin/sudo -u nobody "$program" card-version ;;
-    *) /bin/launchctl asuser "$console" /usr/bin/sudo -u "#$console" "$program" card-version ;;
+    *) /bin/launchctl asuser "$console" /usr/bin/sudo -H -u "#$console" "$program" card-version ;;
   esac
 }
 
@@ -87,15 +106,14 @@ done_now() {
   esac
 }
 
-# Up to about 10 s for it.
+# Up to 10 s for it (a deadline: each look can itself take up to 3 s).
 wait_done() {
-  i=0
-  while [ "$i" -lt 20 ]; do
+  end=$(($(/bin/date +%s) + 10))
+  while :; do
     done_now "$1" && return 0
+    [ "$(/bin/date +%s)" -lt "$end" ] || return 1
     /bin/sleep 0.5
-    i=$((i + 1))
   done
-  return 1
 }
 
 say_done() {

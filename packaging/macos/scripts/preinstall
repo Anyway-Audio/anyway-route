@@ -12,6 +12,9 @@
 # driver checked, by the postinstall. docs/packaging/macos.md.
 
 set -eu
+# Only the system's own commands.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 here=$(cd "$(dirname "$0")" && pwd)
 [ -f "$here/with-driver" ] || exit 0
 hal=/Library/Audio/Plug-Ins/HAL
