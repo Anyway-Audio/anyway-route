@@ -3,7 +3,7 @@
 toolchain 1.95
 fnv64 e96649da214ee905 scripts/page.sh
 fnv64 a7f5d6ffe58fd72c tools/anyway-route-page/Cargo.toml
-fnv64 f6aadd3dd94106f5 crates/anyway-route-core/Cargo.toml
+fnv64 d800b0d99dce0994 crates/anyway-route-core/Cargo.toml
 fnv64 85841d6f61779a91 crates/anyway-route-core/src/control/host.rs
 fnv64 3052cc3949d4fe18 crates/anyway-route-core/src/control/mod.rs
 fnv64 af2eef597c41ef8d crates/anyway-route-core/src/control/tests.rs
