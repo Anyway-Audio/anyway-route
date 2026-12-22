@@ -231,65 +231,6 @@ fn an_engine_is_mirrored_and_a_pick_is_what_it_then_holds() {
     assert_eq!(first.label, "Desk 1");
     assert_eq!(d.outputs[0].current, None);
 
-    // A pick: the engine then holds a subscription to it, on that output.
-    core.set_feed(id.clone(), 2, Some(first.clone())).unwrap();
-    let patch = lock(&face.core).patch().clone();
-    assert_eq!(patch.subscriptions.len(), 1);
-    assert_eq!(patch.subscriptions[0].name, "Desk");
-    assert_eq!(
-        (
-            patch.subscriptions[0].map[0].output,
-            patch.subscriptions[0].map[0].channel
-        ),
-        (2, 1)
-    );
-    // The mirror shows it at once (the write reads the endpoints again before it returns).
-    let d = core.device(id.clone()).unwrap();
-    assert_eq!(d.outputs[1].current.as_ref(), Some(&first));
-    // Again: nothing to do.
-    core.set_feed(id.clone(), 2, Some(first.clone())).unwrap();
-    assert_eq!(lock(&face.core).patch().subscriptions.len(), 1);
-
-    // Nothing on it: the lone subscription goes.
-    core.set_feed(id.clone(), 2, None).unwrap();
-    assert!(lock(&face.core).patch().subscriptions.is_empty());
-    assert_eq!(core.device(id.clone()).unwrap().outputs[1].current, None);
-
-    // What the core refuses before asking.
-    assert_eq!(
-        core.set_feed(id.clone(), 9, Some(first.clone())),
-        Err(CoreError::Refused {
-            reason: "this engine has no such output".into()
-        })
-    );
-    assert_eq!(
-        core.set_feed("192.0.2.9:65000".into(), 1, Some(first.clone())),
-        Err(CoreError::NotFound)
-    );
-
-    // A send's channel: the engine's send carries the input picked.
-    let d = core.device(id.clone()).unwrap();
-    let pick = d.sends.first().expect("the engine's send").clone();
-    assert_eq!(pick.inputs, vec![1, 2]);
-    let other = if pick.current == Some(1) { 2 } else { 1 };
-    core.set_send_input(id.clone(), pick.send, pick.channel, Some(other))
-        .unwrap();
-    let d = core.device(id.clone()).unwrap();
-    let now = d
-        .sends
-        .iter()
-        .find(|s| s.send == pick.send && s.channel == pick.channel)
-        .unwrap();
-    assert_eq!(now.current, Some(other));
-    assert!(matches!(
-        core.set_send_input(id.clone(), pick.send, pick.channel, None),
-        Err(CoreError::Refused { .. })
-    ));
-    assert!(matches!(
-        core.set_send_input(id.clone(), pick.send, pick.channel, Some(9)),
-        Err(CoreError::Refused { .. })
-    ));
-
     // A change made by another controller (here, in the engine itself) comes into the mirror
     // when the engine says it changed.
     lock(&face.core)
@@ -321,15 +262,19 @@ fn an_engine_is_mirrored_and_a_pick_is_what_it_then_holds() {
             .is_some_and(|c| c.label == "Desk 2")
     });
 
-    // The engine goes: the device is unreachable, and a write says so.
+    // The engine goes: the device is unreachable.
     face.gone();
     until("the engine is seen gone", || {
         core.devices().iter().any(|r| r.id == id && !r.reachable)
     });
-    assert_eq!(
-        core.set_feed(id.clone(), 1, Some(first)),
-        Err(CoreError::Unreachable)
-    );
+}
+
+/// The crossing of engine `id`'s first send channel ("Desk 1") and its output `output`, as
+/// `act` takes it.
+fn first_crossing(core: &MobileCore, id: &str, output: u16) -> String {
+    let m: serde_json::Value = serde_json::from_str(&core.route_view().matrix()).unwrap();
+    let row = m["sends"][0]["devices"][0]["groups"][0]["channels"][0]["key"].clone();
+    serde_json::json!({ "type": "cell", "row": row, "col": col_key(id, output) }).to_string()
 }
 
 #[test]
@@ -343,10 +288,9 @@ fn a_pinned_engine_refuses_and_the_refusal_is_said_as_the_page_says_it() {
         core.device(id.clone())
             .is_some_and(|d| !d.outputs.is_empty())
     });
-    let d = core.device(id.clone()).unwrap();
-    let option = d.outputs[0].groups[0].options[0].clone();
+    let cell = first_crossing(&core, &id, 1);
     assert_eq!(
-        core.set_feed(id.clone(), 1, Some(option)),
+        core.act("unlocked".into(), cell),
         Err(CoreError::Refused {
             reason: "the engine's patch is pinned, or another controller has locked it".into()
         })
@@ -388,11 +332,6 @@ fn the_devices_an_engine_found_are_listed_and_mirrored() {
     let dante = rows.iter().find(|r| r.name == "Stage box").unwrap();
     assert_eq!(dante.kind, DeviceKind::Dante);
     assert!(dante.reachable);
-    // A Dante device is patched in Dante Controller.
-    assert!(matches!(
-        core.set_feed(dante.id.clone(), 1, None),
-        Err(CoreError::Refused { .. })
-    ));
     // In name order.
     let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["Alpha", "Bravo", "Stage box"]);
@@ -412,12 +351,6 @@ fn an_address_where_nothing_answers_is_listed_unreachable() {
     let rows = core.devices();
     assert_eq!(rows.len(), 1);
     assert!(!rows[0].reachable);
-    let started = Instant::now();
-    assert_eq!(
-        core.set_feed(rows[0].id.clone(), 1, None),
-        Err(CoreError::Unreachable)
-    );
-    assert!(started.elapsed() < Duration::from_secs(4));
     // Twice is once.
     core.add_address("127.0.0.1".into(), port);
     assert_eq!(core.devices().len(), 1);
@@ -437,7 +370,6 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
         core.device(id.clone())
             .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
     });
-    let option = core.device(id.clone()).unwrap().outputs[0].groups[0].options[0].clone();
     // The engine's face waits on its core, held here past WRITE_WAIT.
     let held = face.core.clone();
     let (taken_tx, taken_rx) = std::sync::mpsc::channel();
@@ -449,7 +381,7 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
     taken_rx.recv().unwrap();
     let started = Instant::now();
     assert_eq!(
-        core.set_feed(id.clone(), 2, Some(option.clone())),
+        core.act("unlocked".into(), first_crossing(&core, &id, 2)),
         Err(CoreError::Unreachable)
     );
     assert!(started.elapsed() < Duration::from_millis(3_500));
@@ -457,9 +389,13 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
     std::thread::sleep(Duration::from_millis(500));
     assert!(core.devices().iter().any(|r| r.id == id && r.reachable));
     // Not "being read again": the pick is planned and made.
-    core.set_feed(id.clone(), 1, Some(option.clone())).unwrap();
+    core.act("unlocked".into(), first_crossing(&core, &id, 1))
+        .unwrap();
     let d = core.device(id.clone()).unwrap();
-    assert_eq!(d.outputs[0].current.as_ref(), Some(&option));
+    assert!(d.outputs[0]
+        .current
+        .as_ref()
+        .is_some_and(|c| c.label == "Slow 1"));
 }
 
 /// A device that answers every command "not implemented", subscriptions included, and answers
@@ -732,7 +668,7 @@ fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_
         core.device(id.clone())
             .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
     });
-    let option = core.device(id.clone()).unwrap().outputs[0].groups[0].options[0].clone();
+    let cell = first_crossing(&core, &id, 2);
     gate.arm();
     {
         let mut c = lock(&face.core);
@@ -778,8 +714,8 @@ fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_
     // The read on the notice has asked; its answers are held.
     gate.marked(1);
     let writer = {
-        let (core, id) = (core.clone(), id.clone());
-        std::thread::spawn(move || core.set_feed(id, 2, Some(option)))
+        let core = core.clone();
+        std::thread::spawn(move || core.act("unlocked".into(), cell))
     };
     // The write has begun: its first call is made, and its answer will be put aside.
     gate.marked(2);

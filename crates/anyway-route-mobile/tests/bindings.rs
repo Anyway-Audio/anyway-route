@@ -61,9 +61,6 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "open class MobileCore",
         "public convenience init(config: CoreConfig)",
         "func devices() -> [DeviceRow]",
-        "func device(id: String) -> DeviceDetail?",
-        "func setFeed(device: String, output: UInt16, option: FeedOption?) throws",
-        "func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws",
         "func addAddress(host: String, port: UInt16)",
         "func setName(device: String, name: String) throws",
         "func setLocation(device: String, text: String) throws",
@@ -138,7 +135,16 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         assert!(swift.contains(item), "the Swift lacks `{item}`");
     }
     // The one-stream listen is retired (Listen L and R are two patches).
-    for gone in ["func listen(stream:", "func stats()", "ListenSelection"] {
+    // So are the old device-list writes: the screens patch through `act`, whose rules are the
+    // core's (and the device page reads through `RouteView.devicePage`).
+    for gone in [
+        "func listen(stream:",
+        "func stats()",
+        "ListenSelection",
+        "func device(id:",
+        "func setFeed(",
+        "func setSendInput(",
+    ] {
         assert!(!swift.contains(gone), "the Swift still has `{gone}`");
     }
     assert!(out.join("anyway_route_mobileFFI.h").exists());

@@ -325,36 +325,6 @@ impl Control {
             outcome
         })
     }
-    /// Engine `id`'s output `output` fed by `option` (None: nothing), as the routing page's
-    /// phone list does it: a stream's channel is routePlan on; "—" is routePlan off of what fed
-    /// it.
-    pub fn set_feed(
-        &self,
-        id: &str,
-        output: u16,
-        option: Option<model::FeedOption>,
-    ) -> Result<(), CoreError> {
-        self.write(id, move |devices, d| {
-            model::feed_plan(devices, d, output, option.as_ref()).ok_or(CoreError::NotFound)
-        })
-    }
-
-    /// Send `send`'s channel `channel` on engine `id` carrying input `input` (the page's
-    /// pickPlan). A send channel always carries an input: None is refused.
-    pub fn set_send_input(
-        &self,
-        id: &str,
-        send: u32,
-        channel: u16,
-        input: Option<u16>,
-    ) -> Result<(), CoreError> {
-        let Some(input) = input else {
-            return Err(CoreError::refused("a send channel always carries an input"));
-        };
-        self.write(id, move |_, d| {
-            Ok(model::pick_plan(d, send, channel, input))
-        })
-    }
 }
 
 /// The routing page's edits of an engine, by the calls it makes. Each waits its turn as a write

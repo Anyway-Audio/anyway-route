@@ -333,6 +333,13 @@ impl MobileCore {
         })
     }
 
+    /// One device as the mirror holds it (for tests: not in the bindings, where the device page
+    /// is `RouteView.devicePage` and a patch is `act`).
+    #[doc(hidden)]
+    pub fn device(&self, id: String) -> Option<DeviceDetail> {
+        view::detail(&self.control.snapshot(), &id)
+    }
+
     /// Tries each of `hosts` on `port` and mirrors what answers (a search's sweep, for tests).
     #[doc(hidden)]
     pub fn sweep_hosts(&self, hosts: Vec<Ipv4Addr>, port: u16) {
@@ -500,32 +507,6 @@ impl MobileCore {
     /// Every device known, by name.
     pub fn devices(&self) -> Vec<DeviceRow> {
         view::rows(&self.control.snapshot())
-    }
-
-    /// One device, opened.
-    pub fn device(&self, id: String) -> Option<DeviceDetail> {
-        view::detail(&self.control.snapshot(), &id)
-    }
-
-    /// Output `output` of engine `device` fed by `option`; None: by nothing.
-    pub fn set_feed(
-        &self,
-        device: String,
-        output: u16,
-        option: Option<FeedOption>,
-    ) -> Result<(), CoreError> {
-        self.control.set_feed(&device, output, option)
-    }
-
-    /// Channel `channel` of send `send` on engine `device` carrying input `input`.
-    pub fn set_send_input(
-        &self,
-        device: String,
-        send: u32,
-        channel: u16,
-        input: Option<u16>,
-    ) -> Result<(), CoreError> {
-        self.control.set_send_input(&device, send, channel, input)
     }
 
     /// Engine `device` named `name`. Waits for the engine: call it off the main thread.
