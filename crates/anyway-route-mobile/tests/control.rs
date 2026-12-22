@@ -1785,6 +1785,43 @@ fn a_location_is_set_and_read_back() {
 }
 
 #[test]
+fn a_location_is_sent_as_the_core_reads_it() {
+    let dir = Folder::new("parsed");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let e = editing(&face);
+    for (typed, kept) in [
+        ("a/b", "a / b"),
+        ("FOH Booth ", "FOH Booth"),
+        ("/", ""),
+        ("Stage", "Stage"),
+        ("   ", ""),
+    ] {
+        assert_eq!(e.control.set_location(&e.id, typed), Ok(()), "{typed:?}");
+        assert_eq!(lock(&face.core).patch().location, kept, "{typed:?}");
+    }
+}
+
+#[test]
+fn the_255_bytes_are_the_parsed_location_s() {
+    let dir = Folder::new("parsed-long");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let e = editing(&face);
+    // 255 bytes once the spaces at its end are gone.
+    let most = "a".repeat(255);
+    assert_eq!(e.control.set_location(&e.id, &format!("{most}  ")), Ok(()));
+    assert_eq!(lock(&face.core).patch().location, most);
+    // 127 bytes typed, 253 once the levels are spaced out; one more level is over.
+    let fits = vec!["a"; 64].join("/");
+    assert_eq!(e.control.set_location(&e.id, &fits), Ok(()));
+    assert_eq!(
+        e.control.set_location(&e.id, &format!("{fits}/a")),
+        Err(CoreError::Refused {
+            reason: "at most 255 bytes".into(),
+        })
+    );
+}
+
+#[test]
 fn a_location_over_255_bytes_is_refused_before_asking() {
     let dir = Folder::new("long");
     let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);

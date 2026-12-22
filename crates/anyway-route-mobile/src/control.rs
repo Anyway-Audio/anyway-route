@@ -44,6 +44,7 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
 use crate::api::CoreError;
+use anyway_route::core::view::location::Location;
 use anyway_route::core::view::{self as model, Device};
 
 /// The keep-alive interval: a device silent for three of them is lost.
@@ -369,10 +370,12 @@ impl Control {
         })
     }
 
-    /// Where the engine is (the device manager's SetDeviceRole).
+    /// Where the engine is (the device manager's SetDeviceRole): `text` as the core reads a
+    /// location (the page's `locationParse`), "" for none.
     pub fn set_location(&self, id: &str, text: &str) -> Result<(), CoreError> {
-        let role = text.to_string();
-        self.edit(id, text, Part::Manager, |client| async move {
+        let parsed = Location::parse(text).text();
+        let role = parsed.clone();
+        self.edit(id, &parsed, Part::Manager, |client| async move {
             client
                 .call(oca_device_manager::set_device_role(1, role))
                 .await
