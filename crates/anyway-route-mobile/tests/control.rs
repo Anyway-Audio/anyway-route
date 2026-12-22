@@ -17,11 +17,18 @@ use anyway_route::core::network::{FoundEngine, SeenStream, CAP_DANTE_FOUND};
 use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
 use anyway_route::core::send_state::{LinkKind, PtpState, SendAction, SendReport, SendRules};
 use anyway_route::core::store::{Mode, Store};
-use anyway_route::core::view::matrix::col_key;
+use anyway_route::core::view::matrix::{col_key, row_key, LISTEN_DEVICE};
+use anyway_route::core::view::streams::key_of;
+use anyway_route::discover;
 use anyway_route::sink::TestSink;
+use anyway_route_mobile::listen::Ear;
 use anyway_route_mobile::{
     CoreConfig, CoreError, DeviceKind, FeedOption, ListenPatch, ListenSource, MobileCore, Options,
 };
+use anyway_stream::clock::ClockModel;
+use anyway_stream::net;
+use anyway_stream::proto::sdp::StreamInfo;
+use anyway_stream::send_session::{SendConfig, SendSession, Tone};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -1573,4 +1580,131 @@ fn act_on_an_engine_crossing_patches_it_and_again_undoes_it() {
 
     core.act("unlocked".into(), cell).unwrap();
     assert!(lock(&face.core).patch().subscriptions.is_empty());
+}
+
+/// A stream on loopback announced by SAP that no engine knows of: its matrix row is there only
+/// while an ear plays it.
+struct Unknown {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    stream: StreamInfo,
+}
+
+impl Unknown {
+    fn start(interface: Ipv4Addr) -> Unknown {
+        let mut config = SendConfig::new("Ear only", 2);
+        config.destination = Some(Ipv4Addr::new(239, 69, 252, 91));
+        config.port = 5243;
+        let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let mut session =
+                SendSession::open(interface, config, None, model).expect("the sender opens");
+            tx.send(session.stream().clone()).unwrap();
+            let mut tone = Tone::new(1000.0, -20.0, 48_000, 2);
+            while !stopping.load(Ordering::Relaxed) {
+                session.send_next(&mut tone);
+            }
+        });
+        Unknown {
+            stop,
+            thread: Some(thread),
+            stream: rx.recv().expect("the sender started"),
+        }
+    }
+}
+
+impl Drop for Unknown {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// A crossing on screen only because an ear plays its stream patches an engine all the same.
+#[test]
+fn act_patches_an_engine_from_a_row_only_an_ear_provides() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("earonly");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let core = MobileCore::with_options(
+        CoreConfig {
+            state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
+            interface: None,
+        },
+        Options {
+            interface: Some(interface),
+            audio: Arc::new(|| Ok(Box::new(TestSink::new(2, 48_000)) as _)),
+            sap: true,
+            pair_loopback: true,
+        },
+    );
+    core.add_address("127.0.0.1".into(), face.port);
+    let id = face.id();
+    until("the engine is read", || {
+        core.device(id.clone())
+            .is_some_and(|d| !d.outputs.is_empty())
+    });
+    let sender = Unknown::start(interface);
+    let stream = key_of(&sender.stream);
+    until("the stream is heard", || {
+        core.streams().iter().any(|s| s.id == stream)
+    });
+    core.set_listen(ListenPatch {
+        left: None,
+        right: Some(ListenSource {
+            stream: stream.clone(),
+            channel: 1,
+        }),
+    })
+    .expect("listening");
+
+    let destination = format!("{}:{}", sender.stream.destination, sender.stream.port);
+    let row = row_key("Ear only", &destination, 1);
+    let cell = serde_json::json!({ "type": "cell", "row": row, "col": col_key(&id, 1) });
+    core.act("unlocked".into(), cell.to_string()).unwrap();
+    let patch = lock(&face.core).patch().clone();
+    assert_eq!(patch.subscriptions.len(), 1);
+    assert_eq!(patch.subscriptions[0].name, "Ear only");
+    core.stop();
+}
+
+/// A second ear tapped while the first is still starting keeps the first.
+#[test]
+fn two_listen_taps_overlapping_leave_both_ears_set() {
+    let dir = Folder::new("twotaps");
+    let (face, stream) = stage_engine(&dir, vec![1, 2]);
+    let core = phone_seeing(&dir, &face, &stream);
+    let (destination, name) = stream.split_once('|').unwrap();
+    let tap = |ear: Ear, channel: u16| {
+        let cell = serde_json::json!({
+            "type": "cell",
+            "row": row_key(name, destination, channel),
+            "col": col_key(LISTEN_DEVICE, ear.output()),
+        })
+        .to_string();
+        let core = core.clone();
+        std::thread::spawn(move || core.act("unlocked".into(), cell))
+    };
+    // No send runner yet: the first tap stays starting.
+    let left = tap(Ear::Left, 1);
+    until("the first tap has asked for its send", || {
+        sends_to_phone(&core, &face) == 1
+    });
+    let right = tap(Ear::Right, 2);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!left.is_finished(), "the first tap is still starting");
+    let stop = Arc::new(AtomicBool::new(false));
+    let _opened = run_sends(face.core.clone(), stop.clone());
+    left.join().unwrap().expect("Listen L");
+    right.join().unwrap().expect("Listen R");
+    assert_eq!(core.listen_patch(), left_right(&stream));
+    core.stop();
+    stop.store(true, Ordering::Relaxed);
 }

@@ -32,7 +32,7 @@ pub mod streams;
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -386,6 +386,97 @@ impl MobileCore {
         }
     }
 
+    /// The one turn at changing what the ears play.
+    fn listen_turn(&self) -> MutexGuard<'_, ()> {
+        self.listen_turn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// [`MobileCore::set_listen`] by a caller that holds the turn (`_turn`), so that what it
+    /// read of the patch to make `patch` is still so when `patch` is applied.
+    fn set_listen_locked(
+        &self,
+        _turn: &MutexGuard<'_, ()>,
+        patch: ListenPatch,
+    ) -> Result<(), CoreError> {
+        let devices = self.control.snapshot();
+        let heard = self.heard();
+        // A stream held whose description is gone (no longer announced) is known by the one
+        // it plays from; one with neither is refused by ear in the check.
+        let mut infos = std::collections::BTreeMap::new();
+        for s in [&patch.left, &patch.right].into_iter().flatten() {
+            let info = view::streams::description(&devices, &heard, &s.stream)
+                .or_else(|| self.listener.info_of(&s.stream));
+            if let Some(info) = info {
+                infos.insert(s.stream.clone(), info);
+            }
+        }
+        patch
+            .check(|id| infos.get(id).map(|i| i.channels))
+            .map_err(|(ear, why)| CoreError::refused(format!("Listen {}: {why}", ear.name())))?;
+        let receives = patch.receives();
+        for held in self.listener.streams() {
+            if !receives.iter().any(|r| r.stream == held) {
+                self.phone_send.end_stream(&held);
+            }
+        }
+        let mut kept = patch.clone();
+        let mut first = None;
+        for r in receives {
+            let info = &infos[&r.stream];
+            let ears = [Ear::Left, Ear::Right]
+                .into_iter()
+                .filter(|e| r.map.iter().any(|m| m.output == e.output()))
+                .collect::<Vec<_>>();
+            let held = self.listener.streams().contains(&r.stream);
+            let stream = r.stream.clone();
+            let said = if held {
+                self.phone_send.set_map(&r.stream, r.map)
+            } else {
+                self.receive(&devices, r.stream, info, r.map)
+            };
+            if let Err(e) = said {
+                // Its ears are cleared: what it played stops with them (a map that could not be
+                // changed plays on as it was), so the patch and the audio agree.
+                if held {
+                    self.phone_send.end_stream(&stream);
+                }
+                for &ear in &ears {
+                    kept = kept.set(ear, None);
+                }
+                if first.is_none() {
+                    let names: Vec<&str> = ears.iter().map(|e| e.name()).collect();
+                    let why = match e {
+                        CoreError::Refused { reason } => reason,
+                        other => other.to_string(),
+                    };
+                    first = Some(CoreError::refused(format!(
+                        "Listen {}: {why}",
+                        names.join(" and ")
+                    )));
+                }
+            }
+        }
+        *self
+            .listen_patch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = kept;
+        (self.changed)();
+        first.map_or(Ok(()), Err)
+    }
+
+    /// The phone's two ears as the matrix draws them: what each plays and its state.
+    fn listen_options(&self) -> ListenOptions {
+        let report = self.listen_report();
+        let status = |e: Option<&ListenEarReport>| e.map(route_view::listen_status);
+        ListenOptions {
+            columns: self.listen_columns(),
+            left: status(report.as_ref().and_then(|r| r.left.as_ref())),
+            right: status(report.as_ref().and_then(|r| r.right.as_ref())),
+        }
+    }
+
     fn heard(&self) -> std::collections::BTreeMap<String, anyway_stream::proto::sdp::StreamInfo> {
         self.sap.as_ref().map(|s| s.heard()).unwrap_or_default()
     }
@@ -471,74 +562,8 @@ impl MobileCore {
     /// fails to start, or whose stream could not be re-mapped, is cleared and silent (that
     /// stream ended), the other plays on, and the first failure is refused by ear.
     pub fn set_listen(&self, patch: ListenPatch) -> Result<(), CoreError> {
-        let _turn = self
-            .listen_turn
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let devices = self.control.snapshot();
-        let heard = self.heard();
-        // A stream held whose description is gone (no longer announced) is known by the one
-        // it plays from; one with neither is refused by ear in the check.
-        let mut infos = std::collections::BTreeMap::new();
-        for s in [&patch.left, &patch.right].into_iter().flatten() {
-            let info = view::streams::description(&devices, &heard, &s.stream)
-                .or_else(|| self.listener.info_of(&s.stream));
-            if let Some(info) = info {
-                infos.insert(s.stream.clone(), info);
-            }
-        }
-        patch
-            .check(|id| infos.get(id).map(|i| i.channels))
-            .map_err(|(ear, why)| CoreError::refused(format!("Listen {}: {why}", ear.name())))?;
-        let receives = patch.receives();
-        for held in self.listener.streams() {
-            if !receives.iter().any(|r| r.stream == held) {
-                self.phone_send.end_stream(&held);
-            }
-        }
-        let mut kept = patch.clone();
-        let mut first = None;
-        for r in receives {
-            let info = &infos[&r.stream];
-            let ears = [Ear::Left, Ear::Right]
-                .into_iter()
-                .filter(|e| r.map.iter().any(|m| m.output == e.output()))
-                .collect::<Vec<_>>();
-            let held = self.listener.streams().contains(&r.stream);
-            let stream = r.stream.clone();
-            let said = if held {
-                self.phone_send.set_map(&r.stream, r.map)
-            } else {
-                self.receive(&devices, r.stream, info, r.map)
-            };
-            if let Err(e) = said {
-                // Its ears are cleared: what it played stops with them (a map that could not be
-                // changed plays on as it was), so the patch and the audio agree.
-                if held {
-                    self.phone_send.end_stream(&stream);
-                }
-                for &ear in &ears {
-                    kept = kept.set(ear, None);
-                }
-                if first.is_none() {
-                    let names: Vec<&str> = ears.iter().map(|e| e.name()).collect();
-                    let why = match e {
-                        CoreError::Refused { reason } => reason,
-                        other => other.to_string(),
-                    };
-                    first = Some(CoreError::refused(format!(
-                        "Listen {}: {why}",
-                        names.join(" and ")
-                    )));
-                }
-            }
-        }
-        *self
-            .listen_patch
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = kept;
-        (self.changed)();
-        first.map_or(Ok(()), Err)
+        let turn = self.listen_turn();
+        self.set_listen_locked(&turn, patch)
     }
 
     /// What plays now: the patch last set, less any ear whose stream is no longer received
@@ -708,16 +733,7 @@ impl MobileCore {
 impl MobileCore {
     /// The view of the devices as they stand, with the phone's two ears as Listen columns.
     pub fn route_view(&self) -> Arc<RouteView> {
-        let report = self.listen_report();
-        let status = |e: Option<&ListenEarReport>| e.map(route_view::listen_status);
-        RouteView::of(
-            self.control.snapshot(),
-            ListenOptions {
-                columns: self.listen_columns(),
-                left: status(report.as_ref().and_then(|r| r.left.as_ref())),
-                right: status(report.as_ref().and_then(|r| r.right.as_ref())),
-            },
-        )
+        RouteView::of(self.control.snapshot(), self.listen_options())
     }
 
     /// Does what a tap on `target_json` (a `Target`) means in `mode`, as the core says it now:
@@ -727,7 +743,8 @@ impl MobileCore {
     pub fn act(&self, mode: String, target_json: String) -> Result<String, CoreError> {
         let mode = route_view::mode_of(&mode).map_err(CoreError::refused)?;
         let target = route_view::target_of(&target_json).map_err(CoreError::refused)?;
-        let v = self.route_view();
+        let listen = self.listen_options();
+        let v = RouteView::of(self.control.snapshot(), listen.clone());
         let done = || match &target {
             lock::Target::Cell { row, col } => {
                 lock::crossing(&v.matrix, &v.devices, mode, row, col)
@@ -741,7 +758,7 @@ impl MobileCore {
                 // Planned again from the mirror the write holds: a write that waited its turn
                 // behind another on this engine plans from what that one left.
                 self.control.write(&device, |devices, _| {
-                    let m = route_view::drawn(devices, None);
+                    let m = route_view::drawn(devices, Some(listen.clone()));
                     match lock::tap(&m, devices, mode, &target) {
                         lock::Tap::Plan { plan, .. } => Ok(plan),
                         _ => Err(CoreError::refused("no such crossing")),
@@ -750,7 +767,11 @@ impl MobileCore {
                 (done(), None)
             }
             lock::Tap::Listen { ear, source } => {
-                self.set_listen(self.listen_patch().toggle(ear, source))?;
+                // Read, toggled and applied in one turn: a tap on the other ear still
+                // starting is waited for, not written over.
+                let turn = self.listen_turn();
+                let patch = self.listen_patch().toggle(ear, source);
+                self.set_listen_locked(&turn, patch)?;
                 (done(), None)
             }
             lock::Tap::Open { open } => (String::new(), Some(open)),
