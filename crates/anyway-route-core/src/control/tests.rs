@@ -1506,10 +1506,18 @@ fn text_over_the_limits_is_refused_and_not_stored() {
     e.adaptation_data = data("Stream A", None, Some("v".repeat(MAX_SDP + 1)));
     cases.push(("sdp", e, OcaStatus::ParameterOutOfRange));
     let mut e = ok.clone();
-    e.adaptation_data = data("Stream\tA", None, None);
+    // Written by hand: the writer no longer writes a control character (it writes U+FFFD),
+    // so that what a controller is refused for is what another program could still send.
+    let raw = |name: &str| {
+        String::from_utf8(data("STREAM-NAME", None, None))
+            .unwrap()
+            .replace("STREAM-NAME", name)
+            .into_bytes()
+    };
+    e.adaptation_data = raw("Stream\tA");
     cases.push(("name with a tab", e, OcaStatus::ParameterError));
     let mut e = ok.clone();
-    e.adaptation_data = data("Stream\rA", None, None);
+    e.adaptation_data = raw("Stream\rA");
     cases.push(("name with a carriage return", e, OcaStatus::ParameterError));
     let mut e = ok.clone();
     e.user_label = "Two\nlines".into();
@@ -1528,7 +1536,10 @@ fn text_over_the_limits_is_refused_and_not_stored() {
 
     // At the limits it is taken; edits past them are refused and change nothing.
     let mut e = ok.clone();
-    let most = "\u{1F3B5}".repeat(MAX_TEXT);
+    // Over AES70 the limit is the device core's, in bytes (anyway-control-face's
+    // MAX_TEXT_LEN, 255, since 0.1.0-beta.8): 63 of these characters, not the 255
+    // characters (MAX_TEXT) the engine itself takes.
+    let most = "\u{1F3B5}".repeat(MAX_TEXT / 4);
     e.user_label = most.clone();
     e.adaptation_data = data(&most, Some(&most), Some("v".repeat(MAX_SDP)));
     add(&mut p, &mut dev, t, &e, EpState::Running).unwrap();
@@ -3360,7 +3371,17 @@ fn an_edit_over_aes70_records_the_sessions_source_in_the_history_and_the_event()
     let lines: Vec<HistoryEntry> = events_of(&all, x, dv::EVENT_HISTORY_ADDED);
     let added: Vec<&HistoryEntry> = lines.iter().filter(|l| l.endpoint == 1).collect();
     assert!(!added.is_empty(), "{lines:?}");
-    assert!(added.iter().all(|l| l.source == tester), "{added:?}");
+    // The event goes to every subscriber alike, a viewer too: it says the kind and the way
+    // in, not who. An operator reads the line again for that.
+    let unnamed = SourceEntry {
+        name: String::new(),
+        ..tester.clone()
+    };
+    assert!(added.iter().all(|l| l.source == unnamed), "{added:?}");
+    let (read,): (Vec<HistoryEntry>,) = p.call(&mut dev, x, dv::GET_HISTORY, &(8u16,)).unwrap();
+    let read: Vec<&HistoryEntry> = read.iter().filter(|l| l.endpoint == 1).collect();
+    assert!(!read.is_empty());
+    assert!(read.iter().all(|l| l.source == tester), "{read:?}");
     // The core's own ring says the same.
     let ring = lock(&core).history().newest(1);
     assert_eq!(ring[0].source.name, "tester");

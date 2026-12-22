@@ -194,7 +194,9 @@ pub async fn serve_on(face: Face, listen: Listen) -> io::Result<Served> {
         cell,
     } = face;
     let wake = std::sync::Arc::new(tokio::sync::Notify::new());
-    let mut builder = Server::builder(device).tcp(listen.tcp);
+    // Open to everyone the peer filter lets in: secure control (`Server::secured`) is not
+    // turned on yet, and the program's start line and docs/aes70.md say so.
+    let mut builder = Server::open_to_everyone(device).tcp(listen.tcp);
     if let Some((addr, options)) = listen.web {
         builder = builder.web(addr, options);
     }
