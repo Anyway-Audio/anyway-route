@@ -34,6 +34,11 @@ struct AnywayAudioApp: App {
            let ear = UserDefaults.standard.string(forKey: "open-trace").flatMap(Ear.init(rawValue:)) {
             screen.showTrace(.listen(ear: ear))
         }
+        // With -fake-core only, `-open-problems YES` and `-open-here <id>`: the tree's tools.
+        if UserDefaults.standard.bool(forKey: "fake-core") {
+            if UserDefaults.standard.bool(forKey: "open-problems") { screen.treeOptions.problemsOnly = true }
+            if let id = UserDefaults.standard.string(forKey: "open-here") { screen.treeOptions.fromHere = id }
+        }
         _screen = State(initialValue: screen)
         browser = Browser(core: core)
         browser.start()

@@ -166,7 +166,7 @@ struct ScreenView: View {
         }
     }
 
-    /// The grid; the tree is still to be drawn: for now, how much there is of it.
+    /// The grid, or the tree.
     @ViewBuilder
     private var pane: some View {
         switch model.pane {
@@ -174,11 +174,7 @@ struct ScreenView: View {
             // To the screen's right edge, as the mockup's.
             MatrixGrid(model: model).padding(.trailing, -Style.margin)
         case .tree:
-            Text("\(model.tree?.locations.count ?? 0) locations")
-                .pageText()
-                .foregroundStyle(Style.mute)
-                .padding(.top, Style.unit)
-            Spacer(minLength: 0)
+            TreeView(model: model).padding(.top, Style.unit)
         }
     }
 }

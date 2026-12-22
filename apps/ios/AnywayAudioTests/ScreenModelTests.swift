@@ -341,6 +341,77 @@ struct ScreenModelTests {
         #expect(f.model.tracedCell == nil)
     }
 
+    private func roots(_ model: ScreenModel) -> [Root] {
+        model.tree?.locations.flatMap(\.roots) ?? []
+    }
+
+    @Test func problemsOnlyIsTheCoresFilter() {
+        let f = Fixture()
+        #expect(roots(f.model).count > 1)
+        f.model.treeOptions.problemsOnly = true
+        #expect(roots(f.model).map(\.name) == ["Console mix"])
+    }
+
+    @Test func aBranchOpensItsTrace() async throws {
+        let f = Fixture()
+        let branch = try #require(roots(f.model).flatMap(\.branches).first { $0.device == "amp" })
+        f.model.openBranch(branch)
+        await f.idle()
+        #expect(f.model.traced == .receive(device: "amp", output: 1))
+    }
+
+    @Test func aRootOpensTheTraceOfItsFirstChannel() async throws {
+        let f = Fixture()
+        let root = try #require(roots(f.model).first { $0.name == "Stage 1-8" })
+        f.model.openRoot(root)
+        await f.idle()
+        #expect(f.model.traced == .send(name: "Stage 1-8", destination: "239.0.0.1:5004", channel: 1))
+    }
+
+    @Test func aTreeFoldIsTheCoresAndIsRemembered() throws {
+        let f = Fixture()
+        let location = try #require(f.model.tree?.locations.first)
+        f.model.toggleFold("t:\(location.key)")
+        #expect(f.model.tree?.locations.first?.folded == true)
+        #expect(f.model.tree?.locations.first?.roots.isEmpty == true)
+        #expect(f.again().tree == f.model.tree)
+    }
+
+    @Test func fromHereOffersTheMatrixsDevicesAndShowsThatOnesHead() {
+        let f = Fixture()
+        #expect(f.model.hereDevices.map(\.key).sorted() == ["amp", "c", "l", "lobby", "s"])
+        // A folded location would hide what feeds the device: "from here" takes no folds.
+        for location in f.model.tree?.locations ?? [] { f.model.toggleFold("t:\(location.key)") }
+        f.model.treeOptions.fromHere = "c"
+        #expect(f.model.tree?.here?.deviceName == "Console")
+        #expect(roots(f.model).contains { $0.side == .above })
+        #expect(roots(f.model).contains { $0.side == .below })
+        // A device that is not there: the whole tree, not an empty one.
+        f.model.treeOptions.fromHere = "gone"
+        #expect(f.model.tree?.here == nil && f.model.tree?.locations.isEmpty == false)
+    }
+
+    @Test func theTreesRowsReadAsTheMockups() throws {
+        let f = Fixture()
+        let all = roots(f.model)
+        let stage = try #require(all.first { $0.name == "Stage 1-8" })
+        #expect(TreeText.name(stage).text == "Stagebox A · Stage 1-8 · 8 ch")
+        // The core's words as they are (the mockup capitalises them, and words its clock "locked").
+        #expect(TreeText.state(stage.step).text == "sending")
+        let console = try #require(stage.branches.first { $0.device == "c" })
+        #expect(TreeText.name(console).text == "FOH Booth / Rack B / Console · ch 1-6")
+        #expect(TreeText.state(console.step).text.hasPrefix("Playing · "))
+        #expect(TreeText.state(console.step).text.hasSuffix("clock \(console.step.clock)"))
+        #expect(!console.step.clock.isEmpty)
+        #expect(TreeText.leaves(console.leaves).text == "In 1 · In 2 · In 3 · In 4 · In 5 · In 6")
+        #expect(TreeText.kind(console.leaves) == "Jack")
+        let amp = try #require(all.flatMap(\.branches).first { $0.device == "amp" && $0.problem })
+        #expect(TreeText.state(amp.step).problem)
+        #expect(TreeText.leaves(amp.leaves).text == "Main L · Main R · after a problem")
+        // After the problem: said, not red again.
+        #expect(!TreeText.leaves(amp.leaves).problem)
+    }
+
     @Test func unlockedTapTogglesListen() async {
         let f = Fixture()
         f.model.toggleLock()

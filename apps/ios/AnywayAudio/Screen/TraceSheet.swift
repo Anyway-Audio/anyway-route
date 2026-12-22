@@ -310,7 +310,7 @@ private struct ShareSheet: UIViewControllerRepresentable {
 }
 
 /// A state's square, in the company of its words.
-private struct TraceMark: View {
+struct TraceMark: View {
     let kind: StatusKind
 
     var body: some View {

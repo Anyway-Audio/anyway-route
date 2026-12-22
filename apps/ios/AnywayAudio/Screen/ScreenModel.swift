@@ -29,7 +29,7 @@ final class ScreenModel {
     /// The device asked for, kept while it is not there (not found yet, say).
     private var wantedFocus: String?
     var treeOptions = TreeOptions() {
-        didSet { tree = whole.tree(treeOptions) }
+        didSet { drawTree() }
     }
     private(set) var traced: TraceFrom?
     /// The crossing whose tap opened `traced`; nil when it was opened another way.
@@ -49,6 +49,8 @@ final class ScreenModel {
     private(set) var columns: [DrawnColumn] = []
     private(set) var trace: TraceView?
     private(set) var tree: Tree?
+    /// What "From here" offers: the matrix's devices, without the phone's ears.
+    private(set) var hereDevices: [(key: String, name: String)] = []
     private(set) var alerts: [AlertItem] = []
     private(set) var link = ""
     private(set) var listenNote = ""
@@ -77,7 +79,8 @@ final class ScreenModel {
         trace = traced.flatMap { whole.trace($0) }
         // What was traced is gone: no empty sheet.
         if traced != nil, trace == nil { closeTrace() }
-        tree = whole.tree(treeOptions)
+        drawTree()
+        hereDevices = Self.devices(whole)
         alerts = whole.alerts()
         link = core.linkWord()
         listenNote = core.listenNote()
@@ -93,6 +96,26 @@ final class ScreenModel {
     private func draw() {
         rows = data.rows(folds: folds)
         columns = data.columns(folds: folds)
+    }
+
+    /// The core's tree. The folds are the grid's set (the core takes those that start "t:");
+    /// "from here" takes none, as a folded location would hide what feeds the device. A device
+    /// that is not there is not asked for.
+    private func drawTree() {
+        var options = treeOptions
+        options.fromHere = options.fromHere.flatMap { Self.has(whole, $0) ? $0 : nil }
+        options.folds = options.fromHere == nil ? folds : []
+        tree = whole.tree(options)
+    }
+
+    private static func devices(_ data: ScreenData) -> [(key: String, name: String)] {
+        guard let m = data.matrix() else { return [] }
+        let sends = m.sends.flatMap(\.devices).map { (key: $0.key, name: $0.name) }
+        let receives = m.receives.flatMap(\.devices)
+            .filter { !$0.blocks.contains { $0.kind == .listen } }
+            .map { (key: $0.key, name: $0.name) }
+        var seen: Set<String> = []
+        return (sends + receives).filter { seen.insert($0.key).inserted }
     }
 
     private static func has(_ data: ScreenData, _ device: String) -> Bool {
@@ -111,6 +134,7 @@ final class ScreenModel {
         folds.formSymmetricDifference([key])
         defaults.set(folds.sorted(), forKey: Saved.folded)
         draw()
+        drawTree()
     }
 
     func setFocus(_ device: String?) {
@@ -162,6 +186,29 @@ final class ScreenModel {
     /// A link in a trace or the tree.
     func open(_ said: Said) {
         if let target = said.opens { act(target) }
+    }
+
+    /// A send in the tree: the trace of its first channel.
+    func openRoot(_ root: Root) {
+        openSend(row: root.step.row)
+    }
+
+    /// A receive in the tree: the trace of its first output.
+    func openBranch(_ branch: Branch) {
+        openReceive(branch.device, branch.leaves.first?.step.index ?? branch.step.index)
+    }
+
+    /// The trace of the send channel on matrix row `row`.
+    func openSend(row: String) {
+        let channel = whole.matrix()?.sends.lazy.flatMap(\.devices).flatMap(\.groups).flatMap(\.channels)
+            .first { $0.key == row }
+        if let channel {
+            act(.value(of: .send(name: channel.name, destination: channel.destination, channel: channel.n)))
+        }
+    }
+
+    func openReceive(_ device: String, _ output: UInt16) {
+        act(.value(of: .receive(device: device, output: output)))
     }
 
     func openAlert(_ alert: AlertItem) {
