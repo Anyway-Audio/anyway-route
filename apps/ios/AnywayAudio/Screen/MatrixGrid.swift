@@ -332,7 +332,9 @@ private struct Callout: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(crossing.from).pageText(weight: .bold)
             Text(crossing.to).pageText()
-            Text("\(crossing.state) · \(crossing.then)")
+            // The core's then says the route's state first where a tap opens its trace ("playing ·
+            // let go to trace"), as the page's callout has it.
+            Text(crossing.then)
                 .smallCaps()
                 .foregroundStyle(Style.mute)
                 .padding(.top, Style.unit / 2)

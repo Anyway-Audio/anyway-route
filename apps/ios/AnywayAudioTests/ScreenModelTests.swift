@@ -447,8 +447,9 @@ struct ScreenModelTests {
         let all = roots(f.model)
         let stage = try #require(all.first { $0.name == "Stage 1-8" })
         #expect(TreeText.name(stage).text == "Stagebox A · Stage 1-8 · 8 ch")
-        // The core's words as they are (the mockup capitalises them, and words its clock "locked").
-        #expect(TreeText.state(stage.step).text == "sending")
+        // The core's words as they are: "Sending", as a receive's "Playing" (the mockup words its
+        // clock "locked").
+        #expect(TreeText.state(stage.step).text == "Sending")
         let console = try #require(stage.branches.first { $0.device == "c" })
         #expect(TreeText.name(console).text == "FOH Booth / Rack B / Console · ch 1-6")
         #expect(!console.step.clock.isEmpty)
@@ -546,7 +547,7 @@ struct ScreenModelTests {
         let (row, col) = (f.row(8), f.left)
         f.model.press(row: row, col: col)
         #expect(f.model.callout?.row == row && f.model.callout?.col == col)
-        #expect(f.model.callout?.crossing.then == "let go to trace")
+        #expect(f.model.callout?.crossing.then == "playing · let go to trace")
         #expect(f.acts.isEmpty)
         f.model.letGo()
         #expect(f.model.callout == nil)

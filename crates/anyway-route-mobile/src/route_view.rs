@@ -333,7 +333,7 @@ mod tests {
                 .unwrap(),
         );
         assert_eq!(c["from"], "Stagebox A · Stage 1-8 · 8 Vox");
-        assert_eq!(c["then"], "let go to trace");
+        assert_eq!(c["then"], "playing · let go to trace");
     }
 
     #[test]

@@ -888,8 +888,8 @@ fn hear(streams: &mut Vec<KnownStream>, s: &StreamRow) {
     play(streams, &s.id, 0);
     let at = streams.len() - 1;
     streams[at].channels = (s.channels != 0).then_some(s.channels);
-    // The format whole ("L24 48 kHz"): the rate is left unsaid, so the row's detail reads as
-    // an engine's stream does.
+    // The format whole ("L24 48 kHz"): the rate is left unsaid, so the row's title reads as an
+    // engine's stream does.
     streams[at].encoding = s.format.clone();
 }
 

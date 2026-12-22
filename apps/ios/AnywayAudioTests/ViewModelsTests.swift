@@ -99,7 +99,7 @@ struct ViewModelsTests {
         let summary = s.data.summary(rows: [s.vox], cols: [s.left])
         #expect(summary.on && !summary.problem)
         let crossing = try #require(s.data.crossing(.locked, row: s.vox, col: s.left))
-        #expect(crossing.then == "let go to trace")
+        #expect(crossing.then == "playing · let go to trace")
         #expect(s.data.crossing(.locked, row: "x", col: "y") == nil)
         let tree = try #require(s.data.tree(TreeOptions()))
         #expect(!tree.locations.isEmpty && tree.here == nil)

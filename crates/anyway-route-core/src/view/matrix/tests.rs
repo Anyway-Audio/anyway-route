@@ -776,7 +776,9 @@ fn a_stream_only_the_phone_hears_is_a_row_under_not_seen() {
     };
     assert_eq!(g.name, "Lobby feed");
     assert_eq!(g.key, group_key("Lobby feed", "239.1.2.3:5004"));
-    assert_eq!(g.detail, "2 ch L24 48 kHz");
+    // The detail is the channel count; the format is in the title, as an engine's stream has it.
+    assert_eq!(g.detail, "2 ch");
+    assert!(g.title.contains("L24 48 kHz"), "{}", g.title);
     let rows: Vec<_> = g.channels.iter().map(|c| c.key.clone()).collect();
     assert_eq!(
         rows,
