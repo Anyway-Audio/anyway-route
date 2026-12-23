@@ -21,6 +21,7 @@ use anyway_stream::net::local_now_ns;
 use anyway_stream::send_session::PacketSource;
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
+use crate::levels::Levels;
 use crate::mixer_front::MixerFront;
 use crate::runner::SinkOpener;
 use crate::sink::{Sink, AHEAD_NS};
@@ -98,7 +99,7 @@ pub struct NullSink {
 
 impl NullSink {
     pub fn new(channels: usize) -> NullSink {
-        let (front, mut mixer) = MixerFront::unguarded(channels, NULL_RATE);
+        let (front, mut mixer, mut tap) = MixerFront::unguarded(channels, NULL_RATE);
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
         let thread = std::thread::Builder::new()
@@ -108,7 +109,9 @@ impl NullSink {
                 let mut due = Due::new(local_now_ns());
                 while !s.load(Ordering::Relaxed) {
                     let render = |at: i64, frames: usize| {
-                        mixer.render(&mut data[..frames * channels], at + AHEAD_NS, AHEAD_NS);
+                        let block = &mut data[..frames * channels];
+                        mixer.render(block, at + AHEAD_NS, AHEAD_NS);
+                        tap.measure(block);
                     };
                     if let Some(wait) = due.round(local_now_ns(), render) {
                         std::thread::sleep(wait);
@@ -160,6 +163,9 @@ impl Sink for NullSink {
     }
     fn feeds(&self) -> usize {
         self.front.feeds()
+    }
+    fn levels(&self) -> Option<Arc<Levels>> {
+        Some(self.front.levels())
     }
 }
 
@@ -462,7 +468,7 @@ mod tests {
             let clock = Arc::new(anyway_stream::stream_clock::SharedStreamClock::new());
             clock.publish(Some(ClockModel::fixed(0, PTP)));
             let (mut writer, reader) = anyway_stream::ring::ring(1, NULL_RATE as usize);
-            let (mut front, mut mixer) = MixerFront::unguarded(1, NULL_RATE);
+            let (mut front, mut mixer, _tap) = MixerFront::unguarded(1, NULL_RATE);
             let offset = anyway_stream::playout::LinkOffset::fixed(NULL_RATE, OFFSET);
             let config = FeedConfig::new(reader, clock, media, offset, 1, vec![Some(0)]);
             let (_, stats) = front.add(config).unwrap();

@@ -511,6 +511,7 @@ mod tests {
         // rebuild, but is cheap to record.
         let mut files: Vec<String> = [
             "scripts/page.sh",
+            "scripts/page-rustc.sh",
             "tools/anyway-route-page/Cargo.toml",
             "crates/anyway-route-core/Cargo.toml",
         ]

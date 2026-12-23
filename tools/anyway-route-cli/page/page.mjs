@@ -34,6 +34,100 @@ export const STREAMS_ROLE = "Streams";
 /** The device manager: AES70's fixed object 1 (the device's name, its operational state). */
 export const DEVICE_MANAGER = 1;
 
+/**
+ * The engine's lists of levels (OcaNumericObserverList objects), by role path: what each send's
+ * channels send, which the matrix shows; and what is received for each output, the card's inputs
+ * and what its outputs play, which an open trace shows.
+ */
+export const LEVEL_LISTS = Object.freeze({
+  sends: "Meters/Send Levels",
+  receives: "Meters/Receive Levels",
+  inputs: "Meters/Input Levels",
+  outputs: "Meters/Output Levels",
+});
+/** The most engines whose levels one page follows. */
+export const MAX_LEVEL_ENGINES = 16;
+/** The lists the matrix needs, and those an open trace does too. */
+export const MATRIX_LEVELS = Object.freeze(["sends"]);
+export const TRACE_LEVELS = Object.freeze(["sends", "receives", "inputs", "outputs"]);
+
+/**
+ * The time the page itself was running and reading, by a beat every BEAT_MS. A page that was
+ * stopped (its computer asleep, its tab frozen) or too busy to read its sockets did not listen in
+ * that time, and must not take its own silence for a device's:
+ * - a gap between two beats counts for BUSY_MS at most;
+ * - one of more than STOPPED_MS is a stop, not a busy page (`wokeAt`): Network.checking then holds
+ *   the sign while the page reads its links again;
+ * - `listened`, the time silence is counted by, moves only once what waited to be read when the
+ *   beat came has had its turn: each beat posts a message behind it (`post`), and the time is
+ *   the beat's when that message comes.
+ */
+export const BEAT_MS = 250;
+export const BUSY_MS = 2000;
+export const STOPPED_MS = 5000;
+/**
+ * After a stop the sign is held this long at least, and at most (Network.checking); and from when
+ * on a failed attempt to reach an engine tells anything: a computer's own network needs a few
+ * seconds after a sleep.
+ */
+export const CHECKING_MS = [5000, 20_000];
+export const FAILED_TELLS_MS = 10_000;
+export class Attention {
+  constructor(now, post = (f) => f()) {
+    this.now = now;
+    this.post = post;
+    this.ms = 0;
+    this.listened = 0;
+    this.last = now();
+    /** When the page last went on after a stop; null before the first. */
+    this.wokeAt = null;
+  }
+
+  /** Whether this beat ended a stop. */
+  beat() {
+    const at = this.now();
+    const gap = Math.max(0, at - this.last);
+    this.last = at;
+    const woke = gap > STOPPED_MS;
+    if (woke) this.wokeAt = at;
+    this.ms += Math.min(gap, BUSY_MS);
+    const ms = this.ms;
+    this.post(() => {
+      this.listened = Math.max(this.listened, ms);
+    });
+    return woke;
+  }
+
+  /** Stopped, and no beat has told of it yet. */
+  get stopped() {
+    return this.now() - this.last > STOPPED_MS;
+  }
+}
+
+/** Runs a function behind what waits in the browser's queue now (sockets' messages too). */
+function postBehind() {
+  if (typeof MessageChannel !== "function") return undefined;
+  const { port1, port2 } = new MessageChannel();
+  const waiting = [];
+  port1.onmessage = () => waiting.shift()?.();
+  // In Node (the tests) it holds nothing open.
+  port1.unref?.();
+  return (f) => {
+    waiting.push(f);
+    port2.postMessage(0);
+  };
+}
+
+/**
+ * A device that leaves the list of those found within this time of its last word has said
+ * goodbye (it was stopped as it should be). One that died is silent long before its entry in the
+ * list runs out.
+ */
+export const GOODBYE_MS = 10_000;
+/** The most devices kept that went without a goodbye, the newest. */
+export const GONE_KEPT = 64;
+/** How often in a row a device that could not be read whole is read again. */
+export const HALF_READS = 3;
 /** The AES70 keep-alive the page asks of each device (AES70-3 6.4): 10 s. */
 export const KEEP_ALIVE_MS = 10000;
 
@@ -847,6 +941,42 @@ export function counterRises(before, after, ms) {
   return new Map(JSON.parse(core.counterRises(list(before), list(after), ms)));
 }
 
+/**
+ * The link sign, from the core (view::link::link_summary): `{ state: "good" | "degraded" |
+ * "lost" | "searching" | "none", name, word, text, spoken, count, devices: [{ name, state,
+ * since_ms, connected, text }] }`. The page writes none of these words itself.
+ */
+export function linkSummary(devices, utcOffsetMin = -new Date().getTimezoneOffset()) {
+  return JSON.parse(core.linkSummary(JSON.stringify(devices), utcOffsetMin));
+}
+
+/**
+ * What the link sign is asked about: every Anyway engine the page talks to (`peers`, their
+ * snapshots), the one that served the page (`homeKey`) marked. A name is the matrix's
+ * (`names`, by key), else the device's own, else its address: never a guess. `seen` (a Map
+ * the caller keeps) holds what only the page knows: whether a device ever answered, since when
+ * it is asked (`listened`, the page's running time: Attention), and since when (`now`, Unix ms)
+ * one that answered no longer does. How long is too long is the core's to say (`waited_ms`:
+ * asked with no answer, or live and not heard).
+ */
+export function linkDevices(peers, homeKey, names, seen, now, listened = now) {
+  const list = peers.filter((p) => p.isAnyway !== false);
+  const keys = new Set(list.map((p) => p.key));
+  for (const k of seen.keys()) if (!keys.has(k)) seen.delete(k);
+  return list.map((p) => {
+    const live = p.link.state === "live";
+    const s = seen.get(p.key) ?? { live: false, since: null, asked: listened };
+    if (live) Object.assign(s, { live: true, since: null });
+    else if (s.live && s.since === null) s.since = now;
+    seen.set(p.key, s);
+    const own = (p.identity && p.identity.name) || p.foundName;
+    const name = names.get(p.key) ?? (isBlank(own) ? p.key.replace(/^wss?:\/\//, "").replace(/\/$/, "") : own);
+    const quiet = Math.max(0, Math.round(p.quietMs ?? 0));
+    const waited = live ? quiet : s.live ? 0 : Math.max(0, Math.round(listened - s.asked));
+    return { name, state: live ? "live" : s.live ? "lost" : "connecting", since_ms: live ? now - quiet : s.since, waited_ms: waited, connected: p.key === homeKey };
+  });
+}
+
 /** The rises of a run of reads (oldest first, each `{at, entries}`) added up, by receiver. */
 export function windowRises(reads) {
   return new Map(JSON.parse(core.windowRises(JSON.stringify(reads))));
@@ -868,6 +998,9 @@ export function sourceKey(name, destination) {
 }
 
 const SEP = "\u0001";
+
+/** The key of a stream's channel, a row of the matrix (the core's view::matrix::row_key). */
+export const streamRowKey = (name, destination, ch) => `s${SEP}${sourceKey(name, destination)}${SEP}${ch}`;
 /** A column's key: an engine's output. */
 export const outputColKey = (engine, index) => `o${SEP}${engine}${SEP}${index}`;
 
@@ -880,31 +1013,60 @@ export function shown(value) {
 }
 
 /**
- * The view, from the peers (each a device as the page knows it: `{key, url, served,
- * reachable, identity, isAnyway, hasEngine, ports, endpoints, statuses, states, sendStates,
- * streamsSeen, clock, pending, error}`; `isAnyway`: it has AnywayDevice; `hasEngine`: it has
- * AnywayEngine too). Every channel is routed on its own (mono), as on a matrix mixer:
- *
- * - `sends`: the rows, what can be sent, by device (`[{key, name, groups}]`): every engine, and
- *   every stream an engine sees announced or sends (a group of kind "stream"), under the engine that sends it or the address it comes from; a stream a
- *   receive is connected to that no engine sees is under "Not seen" (`missing`). Each group's
- *   `channels` are its rows (`{key, n, label, row}`; `row` says what the row is to a plan).
- * - `receives`: the columns, what can receive, by engine (`[{key, name, blocks, ...}]`): its
- *   outputs (a block of kind "outputs"). A send's pick of its engine's inputs is no column:
- *   it is made in the device view, beside the inputs.
- * - `routes`: `Map(rowKey → Map(colKey → {kind, words, reason}))`, every route on: a
- *   subscription's map entries, of its state's kind (playing, dropouts, nosound, off,
- *   unknown).
- * - `clocks`: the core's Clocks tab (view::clocks): each engine's clock in one row (`summary`)
- *   and its rows of detail, then each clock an engine follows that is no engine's;
- *   `leadersNow`, the leaders "Trust leaders" trusts; `followedBy`, identity → who follows it;
- * - `alerts`: the core's (view::alerts), the leader alarms first, each with what it `opens`;
- * - `events` (those after `eventCutoffs`, see clearEvents), `others` (AES70 devices
- *   found that are not Anyway devices).
+ * Each engine's long lists (the streams and the devices it sees), kept in the core from draw to
+ * draw: with hundreds of devices, reading them again at each draw was most of its work. An
+ * engine's list is a new array when it is read anew (Peer.took), never changed in place.
  */
+export class ListCache {
+  constructor() {
+    this.core = new core.Lists();
+    this.held = new Map();
+  }
+
+  /** Whether the core holds `p`'s lists as they are now. */
+  holds(p) {
+    const was = this.held.get(p.key);
+    return Boolean(was) && was[0] === p.streamsSeen && was[1] === p.devicesFound;
+  }
+
+  /** Gives the core `p`'s lists. */
+  give(p) {
+    this.held.set(p.key, [p.streamsSeen, p.devicesFound]);
+    this.core.set(JSON.stringify({ id: p.key, streamsSeen: p.streamsSeen ?? undefined, devicesFound: p.devicesFound ?? undefined }));
+  }
+
+  /**
+   * The snapshots of `peers` for the core, without the lists it holds. The lists of an engine
+   * new to it are given now. Newer ones of an engine it holds are given one engine at a time
+   * with `later` (the page: between the frames), else now: until then the last ones stand, whole,
+   * as that engine gave them a moment ago.
+   */
+  light(peers, later = null) {
+    const wait = [];
+    for (const p of peers) {
+      if (this.holds(p)) continue;
+      if (later && this.held.has(p.key) && p.reachable) wait.push(p);
+      else this.give(p);
+    }
+    if (wait.length) later(wait);
+    if (this.held.size > peers.length) {
+      const keys = peers.map((p) => p.key);
+      for (const k of [...this.held.keys()]) if (!keys.includes(k)) this.held.delete(k);
+      this.core.keep(JSON.stringify(keys));
+    }
+    return peers.map((p) => {
+      const s = peerSnapshot(p);
+      delete s.streamsSeen;
+      delete s.devicesFound;
+      return s;
+    });
+  }
+}
+
+/** The view, from the peers: its shape is in docs/design/page-code.md, "The view". */
 export function buildView(
   peers,
-  { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0, byLocation = true, splitKind = true } = {},
+  { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0, byLocation = true, splitKind = true, lists = null, later = null } = {},
 ) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
@@ -913,7 +1075,8 @@ export function buildView(
   // The matrix is the core's (view::matrix), built once a draw: its sends, receives and routes
   // as the draw code reads them, with what only the page's peers hold (served, pending, error,
   // links) attached by key. `core` is the view itself, for rows, columns, summary and tap.
-  const routeView = new core.RouteView(JSON.stringify(list.map(peerSnapshot)), JSON.stringify({ byLocation, splitKind }));
+  const options = JSON.stringify({ byLocation, splitKind });
+  const routeView = lists ? core.RouteView.withLists(JSON.stringify(lists.light(list, later)), options, lists.core) : new core.RouteView(JSON.stringify(list.map(peerSnapshot)), options);
   const m = JSON.parse(routeView.matrix());
   const peerOf = new Map(engines.map((p) => [p.key, p]));
   const sends = m.sends
@@ -993,6 +1156,8 @@ export function buildView(
     receiveLocations: locationsOf(m.receives),
     byLocation: m.byLocation,
     routes,
+    /** The routes as the core gave them, by row: the same text, the same routes and words. */
+    routesRead: m.routes,
     core: routeView,
     clocks: tab.items,
     leadersNow: tab.leadersNow,
@@ -1056,21 +1221,8 @@ const NOT_READ = "this engine has not been read yet; try again in a moment";
 const STALE = "this engine's state is being read again; try again in a moment";
 
 /**
- * The calls that turn one route on or off on an engine: stream `name`'s channel `channel`
- * played on output `output`. `{ops: [{method, args}]}` (empty when there is nothing to do) or
- * `{error}`.
- *
- * On: the engine's subscription to that stream (the one that has the output already, else one
- * turned on, else any) gets the entry in its map, in place of whatever that output played in
- * it, and is turned on; with none, one is added with that entry alone. The subscription that
- * held the output before (another stream's) loses it, after, so the output is never silent
- * longer than the engine takes; left with no output, it is removed: the page emptied it. Off:
- * the entry is taken out; a subscription left with no output is removed.
- *
- * A two-path subscription (ST 2022-7) is planned on its first path's ID, which is the
- * subscription's: the engine keeps one map for both paths (a second path's own map is ignored)
- * and DeleteEndpoint on that ID removes the subscription with both its paths (only a second
- * path's ID removes that path alone; patch.rs remove_path).
+ * The calls that turn one route on or off on an engine, `{ops}` or `{error}`: the output is never
+ * silent longer than the engine takes (docs/design/page-code.md, "A route on, a route off").
  */
 export function routePlan(peer, { name, channel, output }, on) {
   return JSON.parse(core.routePlan(asCore(peer), String(name ?? ""), u16(channel), u16(output), Boolean(on)));
@@ -1247,16 +1399,15 @@ export function planShown(endpoints, ops, before) {
 
 /**
  * Why `text` cannot be a name, or "": empty (only spaces), a control character, or longer than
- * 255 characters (`bytes`: 255 bytes of UTF-8, the device name's limit, SetDeviceName).
- * `empty`: an empty text is allowed (a subscription's label).
+ * 255 bytes of UTF-8 (the engine's limit for every name and label; `bytes` is no longer
+ * needed and is ignored). `empty`: an empty text is allowed (a subscription's label).
  */
-export function labelProblem(text, { bytes = false, empty = false } = {}) {
+export function labelProblem(text, { empty = false } = {}) {
   if (typeof text !== "string") return "a name must be text";
   if (!empty && isBlank(text)) return "a name cannot be empty";
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(text)) return "a name cannot hold a control character";
-  if (bytes && ENCODER.encode(text).length > 255) return "a name holds at most 255 bytes";
-  if (Array.from(text).length > 255) return "a name holds at most 255 characters";
+  if (ENCODER.encode(text).length > 255) return "a name holds at most 255 bytes";
   return "";
 }
 
@@ -1492,6 +1643,16 @@ export function enablePlan(peer, id, on) {
   const { error } = endpointOf(peer, id, 0);
   if (error) return { error: "that send or subscription is gone" };
   return { ops: [{ method: "ApplyEndpointCommand", args: [id, on ? "Start" : "Stop"] }] };
+}
+
+/**
+ * The call that settles subscription `id` as it was `read` (view::replaced::Settle): it is pointed
+ * at that stream by name alone. Nothing when the engine, asked again now, offers anything else.
+ */
+export function settlePlan(peer, id, read) {
+  const now = buildView([peer]).alerts.find((a) => a.subscription === id && a.settle)?.settle;
+  if (JSON.stringify(now) !== JSON.stringify(read)) return { error: "This has changed meanwhile. Nothing changed; look again." };
+  return { ops: [{ method: "SetEndpointAdaptationData", args: [id, streamAdaptation(read.name)] }] };
 }
 
 // ---------------------------------------------------------------------
@@ -1782,7 +1943,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "d47e7ca732818574";
+export const PAGE_ID = "a35e6ee3e80bb9ce";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -2014,6 +2175,115 @@ const MAX_DELAY = 2147483647;
 const MAX_MESSAGE = 64 * 1024;
 
 /** Each member the page reads, by key, with the object it is on ("device" or "engine"). */
+/** OcaNumericObserverList's Observation event. */
+const LEVEL_EVENT = "3.1";
+
+/** An Observation's readings: a peak then an RMS a channel, NaN where not measured. */
+export function readLevels(value) {
+  const list = value && Array.isArray(value.Reading) ? value.Reading : [];
+  return Float64Array.from(list, Number);
+}
+
+/**
+ * Whose the channels of an engine's lists of levels are, by the matrix's row and column keys.
+ * A list is by position: the sends in the order of the engine's output endpoints, each with its
+ * channels, and the outputs in port order.
+ */
+export function levelKeys(peer, kind) {
+  if (kind !== "sends") {
+    if (!Array.isArray(peer.ports)) return [];
+    const { inputs, outputs } = portsOf(peer);
+    // As the core names them (view::trace_view::input_key, output_key).
+    if (kind === "inputs") return inputs.map((i) => `i${SEP}${peer.key}${SEP}${i.index}`);
+    if (kind === "outputs") return outputs.map((o) => `p${SEP}${peer.key}${SEP}${o.index}`);
+    return outputs.map((o) => outputColKey(peer.key, o.index));
+  }
+  if (!Array.isArray(peer.endpoints)) return [];
+  const sends = new Map(sendsOf(peer).map((s) => [s.id, s]));
+  const keys = [];
+  for (const e of peer.endpoints) {
+    const s = e.Direction === 2 ? sends.get(e.IDInternal) : null;
+    if (!s) continue;
+    for (let ch = 1; ch <= s.inputs.length; ch++) keys.push(streamRowKey(s.name, s.destination, ch));
+  }
+  return keys;
+}
+
+/** How long levels stand with no word from the engine, and how long a clip is shown. */
+export const LEVELS_STALE_MS = 1000;
+export const CLIP_HOLD_MS = 2000;
+/** How often the channels' accessible names take the level. */
+const LEVEL_NAMES_MS = 10000;
+/** A meter's codes (the core's levels::Presence::code). */
+const NOT_MEASURED = 0;
+const CLIP = 255;
+
+/** The levels last heard, by row and column key, for the page's meters. */
+export class LevelBook {
+  constructor() {
+    this.held = new Map(); // key → {peak, rms, code, at, clipUntil}
+    this.lists = new Map(); // engine and kind → the keys last told
+  }
+
+  /**
+   * Takes one list from `engine`, whose channels are `keys`'; returns the keys whose meter
+   * changed. A list that does not fit its keys (the page and the engine a change apart) says
+   * nothing of any channel.
+   */
+  take(engine, kind, keys, readings, now) {
+    const list = `${kind}${SEP}${engine}`;
+    const fits = readings.length === 2 * keys.length;
+    const codes = fits ? core.levelCodes(readings) : null;
+    const changed = [];
+    for (const key of this.lists.get(list) ?? []) {
+      if (!fits || !keys.includes(key)) this.drop(key, changed);
+    }
+    this.lists.set(list, fits ? keys : []);
+    if (!fits) return changed;
+    keys.forEach((key, i) => {
+      const was = this.held.get(key);
+      const clipUntil = codes[i] === CLIP ? now + CLIP_HOLD_MS : (was?.clipUntil ?? 0);
+      const code = codes[i] !== NOT_MEASURED && now < clipUntil ? CLIP : codes[i];
+      this.held.set(key, { peak: readings[2 * i], rms: readings[2 * i + 1], code, at: now, clipUntil });
+      if (code !== (was?.code ?? NOT_MEASURED)) changed.push(key);
+    });
+    return changed;
+  }
+
+  drop(key, changed) {
+    const was = this.held.get(key);
+    this.held.delete(key);
+    if (was && was.code !== NOT_MEASURED) changed.push(key);
+  }
+
+  /** Forgets levels no longer told; returns the keys whose meter changed. */
+  expire(now) {
+    const changed = [];
+    for (const [key, l] of this.held) if (now - l.at > LEVELS_STALE_MS) this.drop(key, changed);
+    return changed;
+  }
+
+  code(key) {
+    return this.held.get(key)?.code ?? NOT_MEASURED;
+  }
+
+  words(key) {
+    const l = this.held.get(key);
+    return core.levelWords(l ? l.peak : NaN, l ? l.rms : NaN);
+  }
+}
+
+/**
+ * What may wait for the next draw, SLOW_DRAW_MS after the last at the latest: what is read on a
+ * timer and moves all the time on a healthy device, and the lists of what is found, of which a
+ * crew loading in changes dozens a second. Anything else (a route, a device lost, an alert) is
+ * drawn at once, and with it what waited.
+ */
+const SLOW = new Set(["clock", "health", "events", "clockHistory", "deviceInfo", "devicesFound", "streamsSeen"]);
+export const SLOW_DRAW_MS = 1000;
+/** What a change asks for: no draw, one soon (SLOW), one now. */
+const [NO_DRAW, SOON, NOW] = [0, 1, 2];
+
 const MEMBERS = Object.freeze({
   ...Object.fromEntries(Object.entries(DEVICE).map(([k, m]) => [k, { ...m, on: "device" }])),
   ...Object.fromEntries(Object.entries(ENGINE).map(([k, m]) => [k, { ...m, on: "engine" }])),
@@ -2025,13 +2295,18 @@ const MEMBERS = Object.freeze({
  * called after anything this peer knows changes.
  */
 export class Peer {
-  constructor({ url, glue, WebSocketImpl, now, onChange, served = false, foundName = "", roleMs = ROLE_MS }) {
+  constructor({ url, glue, WebSocketImpl, now, onChange, onLevels = null, served = false, foundName = "", roleMs = ROLE_MS, attention = new Attention(now) }) {
+    this.attention = attention;
     this.key = normalUrl(url);
     this.url = url;
     this.served = served;
     this.foundName = foundName;
     this.now = now;
     this.onChange = onChange;
+    // Told of levels, ten times a second: apart from onChange, which draws the page.
+    this.onLevels = onLevels;
+    this.levelsWanted = []; // the kinds of LEVEL_LISTS
+    this.levelLists = new Map(); // the subscribed list's object number → its kind
     this.WebSocketImpl = WebSocketImpl;
     this.engine = new glue.Engine(now(), { keepAliveMs: KEEP_ALIVE_MS });
     this.sock = null;
@@ -2039,9 +2314,15 @@ export class Peer {
     this.clockTimer = null;
     this.answers = new Map();
     this.link = { state: "connecting" };
+    /** When anything was last heard from it, in the page's own running time (Attention); null before. */
+    this.heardAt = null;
+    /** The same by the clock on the wall, a stopped page's time and all (Network.leave). */
+    this.lastWord = null;
     this.reachable = false;
     this.identity = null;
     this.isAnyway = null;
+    /** Connections in a row on which the device could not be read whole (halfRead). */
+    this.halfReads = 0;
     // Its DeviceRole (the device manager's, property 3.6): where it is; null until read (and
     // when it has none to give), "" when it says none. `roleRead`: it has answered (or refused).
     this.role = null;
@@ -2058,6 +2339,10 @@ export class Peer {
     this.endpoints = null;
     this.statuses = null;
     this.deviceInfo = null;
+    this.infoBefore = null;
+    /** Each member's bytes as last read: the same again are no change (readMember). */
+    this.readBytes = new Map();
+    this.changedSoon = false;
     this.states = null;
     this.sendStates = null;
     this.streamsSeen = null;
@@ -2141,12 +2426,12 @@ export class Peer {
     }
     if (want !== undefined && !this.sock) this.openSocket(want);
     this.send();
-    let changed = false;
+    let changed = NO_DRAW;
     // A read asked while the changes are applied (the next page of a list) is sent after
     // them, so that no change is applied out of its batch's order (see kick).
     this.driving = true;
     try {
-      for (const c of e.takeChanges()) changed = this.change(c) || changed;
+      for (const c of e.takeChanges()) changed = Math.max(changed, this.change(c) ? (this.changedSoon ? SOON : NOW) : NO_DRAW);
     } finally {
       this.driving = false;
     }
@@ -2165,7 +2450,7 @@ export class Peer {
         Math.min(Math.max(0, due - this.now()), MAX_DELAY),
       );
     }
-    if (changed) this.onChange(this);
+    if (changed) this.onChange(this, changed === SOON);
   }
 
   /** After a call is made: drive now, or, while the changes are applied, send it after them. */
@@ -2198,8 +2483,13 @@ export class Peer {
     };
     socket.onmessage = (ev) => {
       if (!(ev.data instanceof ArrayBuffer)) return;
+      // Heard again after a silence: drawn at once, for the sign, though it says nothing new.
+      const silent = this.heardAt !== null && this.attention.listened - this.heardAt > 3 * CLOCK_POLL_MS;
+      this.heardAt = this.attention.ms;
+      this.lastWord = this.now();
       this.engine.receive(id, ev.data, this.now());
       this.drive();
+      if (silent) this.onChange(this);
     };
     socket.onclose = () => {
       if (this.sock && this.sock.socket === socket) this.sock = null;
@@ -2211,6 +2501,8 @@ export class Peer {
 
   /** One change from the engine; true when what this peer shows changed. */
   change(c) {
+    // Set by a read of a member in SLOW (readMember).
+    this.changedSoon = false;
     switch (c.type) {
       case "state": {
         this.link = this.engine.state();
@@ -2246,6 +2538,11 @@ export class Peer {
           return false;
         }
         if (c.ono === DEVICE_MANAGER && c.event === "1.1") return this.managerChanged(c);
+        if (c.event === LEVEL_EVENT && this.levelLists.has(c.ono)) {
+          // Never a draw: the page paints its marks itself.
+          if (this.onLevels) this.onLevels(this, this.levelLists.get(c.ono), readLevels(c.value));
+          return false;
+        }
         if (c.event !== "1.1" || !Array.isArray(c.data)) return false;
         let table = null;
         if (this.device !== null && c.ono === this.device) table = DEVICE;
@@ -2260,6 +2557,7 @@ export class Peer {
             return false;
           }
           this[d.key] = d.value;
+          this.readBytes.delete(d.key);
           if (d.key === "deviceStates" && this.wantDetail) this.readOperational();
           return true;
         } catch {
@@ -2294,12 +2592,54 @@ export class Peer {
     }
   }
 
+  /**
+   * Live, and not whole: a list of the device's objects was asked for twice and not answered in
+   * time (`truncated`: a page or a network too busy), and an object this page needs is not among
+   * those read. Such a device is not judged by what is missing (called no Anyway device, say, and
+   * closed for good): it is read again, HALF_READS times at most.
+   */
+  halfRead() {
+    if (this.halfReads >= HALF_READS) return false;
+    const found = [DEVICE_ROLE, STREAMS_ROLE, ENGINE_ROLE].filter((r) => this.findRole(r) !== null);
+    if (found.length === 3) return false;
+    return Boolean(this.engine.state().truncated) || (this.isAnyway === true && !found.includes(DEVICE_ROLE));
+  }
+
+  /** Attempts to connect that failed since the connection last held. */
+  failedAttempts() {
+    return this.engine.state().failedAttempts ?? 0;
+  }
+
+  /** Drops the connection; the engine makes another after its wait. */
+  connectAgain() {
+    if (this.closedForGood) return;
+    if (this.sock) {
+      const { id, socket } = this.sock;
+      this.sock = null;
+      socket.onclose = null;
+      socket.close();
+      this.engine.closed(id, this.now());
+    }
+    this.drive();
+  }
+
   onLive() {
     const e = this.engine;
+    if (this.halfRead()) {
+      this.halfReads += 1;
+      this.reachable = false;
+      this.link = { state: "connecting" };
+      setTimeout(() => this.connectAgain(), 0);
+      return;
+    }
+    this.halfReads = 0;
     // A new connection may be to a newer device: each member is asked again.
     this.unsupported.clear();
     this.generations.clear();
     this.paging.clear();
+    this.readBytes.clear();
+    // Until it is read again, the device ID held is that of the connection before.
+    this.infoBefore = this.deviceInfo;
     this.identity = e.identity();
     this.device = this.findRole(DEVICE_ROLE);
     this.engineObject = this.device === null ? null : this.findRole(ENGINE_ROLE);
@@ -2330,11 +2670,55 @@ export class Peer {
       }
       this.subscribed.add(`${ono}/${event}`);
     }
+    this.followLevels();
     this.readAll();
     if (this.wantDetail) this.readOperational();
     clearInterval(this.clockTimer);
     this.clockTimer = setInterval(() => this.tick(), CLOCK_POLL_MS);
     queueMicrotask(() => this.drive());
+  }
+
+  /**
+   * The kinds of levels the page shows (LEVEL_LISTS; none while it is hidden): the engine tells
+   * only the lists a page is subscribed to, and measures nothing when there is none.
+   */
+  wantLevels(kinds) {
+    if (this.levelsWanted.join() === kinds.join() || this.closedForGood) return;
+    this.levelsWanted = [...kinds];
+    if (this.reachable && this.isAnyway) {
+      this.followLevels();
+      this.drive();
+    }
+  }
+
+  /** Subscribes to the engine's lists of levels, or leaves them. An older engine has none. */
+  followLevels() {
+    const wanted = new Map();
+    for (const kind of this.levelsWanted) {
+      const ono = this.findRole(LEVEL_LISTS[kind]);
+      if (ono !== null) wanted.set(ono, kind);
+    }
+    const t = this.now();
+    // A subscription is made again on every connection: one whose object is not the list any
+    // more is taken back.
+    for (const ono of this.levelLists.keys()) {
+      if (wanted.has(ono)) continue;
+      this.levelLists.delete(ono);
+      try {
+        this.engine.unsubscribe(ono, LEVEL_EVENT, t);
+      } catch {
+        // gone with its connection
+      }
+    }
+    for (const [ono, kind] of wanted) {
+      if (this.levelLists.has(ono)) continue;
+      try {
+        this.engine.subscribe(ono, LEVEL_EVENT, t);
+        this.levelLists.set(ono, kind);
+      } catch {
+        // tried again at the next connection
+      }
+    }
   }
 
   /** The transport object's watched values, as the mirror holds them. */
@@ -2481,7 +2865,7 @@ export class Peer {
         if (r.status === "fulfilled") entries.push(readCounterSet(ids[i], (r.value.outputs ?? [])[0]));
       });
       this.takeCounters(entries, at);
-      this.onChange(this);
+      this.onChange(this, true);
     });
   }
 
@@ -2517,10 +2901,7 @@ export class Peer {
       return;
     }
     const params = m.params ?? new Uint8Array(0);
-    this.ask(ono, m, m.params ? 1 : 0, params, key, (v) => {
-      this[key] = v;
-      return true;
-    });
+    this.ask(ono, m, m.params ? 1 : 0, params, key, (v, bytes) => this.took(key, v, [bytes]));
   }
 
   /**
@@ -2528,9 +2909,9 @@ export class Peer {
    * total is read, all from one generation; a page of another generation
    * starts it again; a newer read of the same list (`token`) drops this one.
    */
-  readPage(key, ono, m, token, items, generation, pages) {
+  readPage(key, ono, m, token, items, generation, pages, read = []) {
     const size = m.pageSize ?? PAGE_MAX;
-    this.ask(ono, { ...m, read: readPage(m.read) }, 2, pageParams(items.length, size), key, (page) => {
+    this.ask(ono, { ...m, read: readPage(m.read) }, 2, pageParams(items.length, size), key, (page, bytes) => {
       if (this.paging.get(key) !== token) return false;
       if (generation !== null && page.generation !== generation) {
         this.readPage(key, ono, m, token, [], null, 0);
@@ -2539,14 +2920,25 @@ export class Peer {
       const all = items.concat(page.items);
       const more = all.length < page.total && page.items.length > 0 && (m.pages === undefined || pages + 1 < m.pages);
       if (more) {
-        this.readPage(key, ono, m, token, all, page.generation, pages + 1);
+        this.readPage(key, ono, m, token, all, page.generation, pages + 1, [...read, bytes]);
         return false;
       }
       this.paging.delete(key);
       this.generations.set(key, page.generation);
-      this[key] = all;
-      return true;
+      return this.took(key, all, [...read, bytes]);
     });
+  }
+
+  /** Member `key` read as `value`, from `bytes` (each answer's): whether that changed anything. */
+  took(key, value, bytes) {
+    const was = this.readBytes.get(key);
+    const same = was && was.length === bytes.length && was.every((b, i) => b.length === bytes[i].length && b.every((x, n) => x === bytes[i][n]));
+    if (same) return false;
+    // The first value is waited for; the next ones may come with the next draw.
+    this.changedSoon = SLOW.has(key) && this[key] != null;
+    this.readBytes.set(key, bytes);
+    this[key] = value;
+    return true;
   }
 
   /** Asks method `m` of object `ono` with raw inputs; `take(value)` gets the answer read. */
@@ -2565,12 +2957,13 @@ export class Peer {
         } catch {
           return false; // a value this page cannot read: left as it was
         }
-        return take(v);
+        return take(v, c.bytes);
       },
       refused: (c) => {
         if (!memberMissing(c.error)) return false;
         this.unsupported.add(key);
         this.paging.delete(key);
+        this.readBytes.delete(key);
         this[key] = null;
         return true;
       },
@@ -2718,6 +3111,7 @@ export class Peer {
           // An engine that reads the member but has no call for it: the browser keeps it.
           if (memberMissing(err && err.message)) {
             this.unsupported.add(kept);
+            this.readBytes.delete(kept);
             this[kept] = null;
             this.onChange(this);
           }
@@ -2790,6 +3184,9 @@ export class Peer {
       foundName: this.foundName,
       reachable: this.reachable,
       link: this.link,
+      // How long nothing was heard from it while the page listened (its clock is read every
+      // CLOCK_POLL_MS).
+      quietMs: this.heardAt === null ? 0 : Math.max(0, this.attention.listened - this.heardAt),
       identity: this.identity,
       role: this.role,
       isAnyway: this.isAnyway,
@@ -2839,14 +3236,25 @@ const STILL_WAITING = "still waiting for the engine to say what it did; tap agai
  * hosts (localEngineUrl) are opened, besides the engine that served the page.
  */
 export class Network {
-  constructor({ homeUrl, extraUrls = [], ignoredUrls = [], glue, WebSocketImpl, now, onChange, settleMs = SETTLE_MS, roleMs = ROLE_MS }) {
+  constructor({ homeUrl, extraUrls = [], ignoredUrls = [], glue, WebSocketImpl, now, onChange, onLevels = null, settleMs = SETTLE_MS, roleMs = ROLE_MS }) {
     this.settleMs = settleMs;
     this.roleMs = roleMs;
     this.glue = glue;
     this.WebSocketImpl = WebSocketImpl;
     this.now = now;
     this.onChange = onChange;
+    this.onLevels = onLevels;
+    this.levelsWanted = [];
+    this.levelEngines = { followed: 0, of: 0 };
     this.peers = new Map();
+    this.attention = new Attention(now, postBehind());
+    /** Engines that were live and went without a goodbye, by their ID (engineId): `{ name, since }`. */
+    this.gone = new Map();
+    /** The check after a stop: since when, and the engines that were live then, each with its failed attempts. */
+    this.check = null;
+    const beating = setInterval(() => this.beat(), BEAT_MS);
+    // In Node (the tests) it holds nothing open.
+    beating.unref?.();
     this.homeKey = normalUrl(homeUrl);
     this.extras = extraUrls.map(normalUrl);
     this.ignoredExtras = [...ignoredUrls];
@@ -2854,6 +3262,68 @@ export class Network {
     this.notOpened = new Set();
     this.add(homeUrl, true, "");
     for (const u of extraUrls) this.add(u, false, "");
+  }
+
+  /**
+   * Follows the levels of the first MAX_LEVEL_ENGINES engines, the one that serves the page
+   * first, then in list order: each costs the page work ten times a second.
+   */
+  shareLevels() {
+    const engines = [...this.peers.values()].filter((p) => p.isAnyway && p.reachable);
+    this.levelEngines = { followed: Math.min(engines.length, MAX_LEVEL_ENGINES), of: engines.length };
+    engines.forEach((p, i) => p.wantLevels(i < MAX_LEVEL_ENGINES ? this.levelsWanted : []));
+  }
+
+  beat() {
+    if (this.attention.beat()) {
+      // Each stop begins the check anew, with those still looked for: nothing was tried while the
+      // page stood. `first` is the page's own time at the first of stops in a row.
+      const was = this.check;
+      const live = [...this.peers.values()].filter((p) => p.reachable || was?.live.has(p.key));
+      const { wokeAt: at, ms } = this.attention;
+      this.check = { at, ms, first: was?.first ?? ms, live: new Map(live.map((p) => [p.key, p.failedAttempts()])) };
+      this.onChange();
+    }
+    if (this.check && !this.stillChecking()) {
+      this.check = null;
+      this.onChange();
+    }
+  }
+
+  /**
+   * After a stop the page's own connections may have timed out, and it makes and reads them again.
+   * Until each engine that was live before was heard after the wake (that its connection still
+   * counts as live says nothing: it is left over from before), or a new attempt to reach it has
+   * failed, what the page knows of its links is not judged: CHECKING_MS, at least and at most.
+   */
+  stillChecking() {
+    const since = this.attention.now() - this.check.at;
+    // What fails before FAILED_TELLS_MS says nothing, neither then nor later.
+    if (since < FAILED_TELLS_MS) {
+      for (const key of this.check.live.keys()) this.check.live.set(key, this.peers.get(key)?.failedAttempts() ?? 0);
+    }
+    if (since < CHECKING_MS[0]) return true;
+    // Stops in a row cannot hold it for good: the page's own time from the first counts too.
+    if (Math.max(since, this.attention.ms - this.check.first) >= CHECKING_MS[1]) return false;
+    return [...this.check.live].some(([key, failed]) => {
+      const p = this.peers.get(key);
+      if (!p || p.closedForGood) return false;
+      // Not what was sent before the stop and read after it: its clock is asked every
+      // CLOCK_POLL_MS, so a living one has said something new by then.
+      if (p.reachable && p.heardAt >= this.check.ms + CLOCK_POLL_MS) return false;
+      return since < FAILED_TELLS_MS || p.failedAttempts() <= failed;
+    });
+  }
+
+  /** The page was stopped a moment ago and reads its links again: the sign says so. */
+  get checking() {
+    return this.check !== null || this.attention.stopped;
+  }
+
+  /** The kinds of levels the page shows (Peer.wantLevels), now and for engines to come. */
+  wantLevels(kinds) {
+    this.levelsWanted = kinds;
+    this.shareLevels();
   }
 
   /** Peers open, or opening: a device closed because it is not an engine does not count. */
@@ -2878,18 +3348,21 @@ export class Network {
       served,
       foundName,
       roleMs: this.roleMs,
-      onChange: (p) => this.changed(p),
+      attention: this.attention,
+      onChange: (p, soon) => this.changed(p, soon),
+      onLevels: this.onLevels,
     });
     this.peers.set(key, peer);
     if (this.detailKey && key === normalUrl(this.detailKey)) peer.wantDetail = true;
     peer.start();
   }
 
-  changed(peer) {
+  changed(peer, soon = false) {
     if (peer.key === this.homeKey) this.follow(peer.devicesFound, peer.deviceInfo ? peer.deviceInfo.aid : "");
     // A device that is no Anyway device is closed once it has said where it is (its role).
     if (peer.isAnyway === false && peer.roleRead && !peer.closedForGood) peer.close();
-    this.onChange();
+    this.shareLevels();
+    this.onChange(soon);
   }
 
   /**
@@ -2922,6 +3395,7 @@ export class Network {
     }
     for (const [key, p] of this.peers) {
       if (key === this.homeKey || this.extras.includes(key) || listed.has(key)) continue;
+      this.leave(p);
       p.close();
       this.peers.delete(key);
     }
@@ -2935,6 +3409,38 @@ export class Network {
   /** What the page says about devices it did not open: `{ignored: [url], notOpened: n}`. */
   notes() {
     return { ignored: [...new Set([...this.ignoredExtras, ...this.ignoredFound])], notOpened: this.notOpened.size };
+  }
+
+  /**
+   * A peer whose device is not in the list of those found any more. An engine that was
+   * live, went silent and left with no goodbye is kept, for the link sign to say, until it is
+   * back or a person takes it away.
+   */
+  leave(p) {
+    const id = engineId(p);
+    if (p.isAnyway !== true || p.lastWord === null) return;
+    const silent = this.now() - p.lastWord;
+    // Just after a stop of the page itself its last word may have waited to be read since before:
+    // whether it said goodbye is not known then, and it is kept.
+    const slept = this.attention.wokeAt !== null && this.now() - this.attention.wokeAt < CHECKING_MS[1];
+    // One found at another address is kept as well, until it is live there.
+    if (silent <= GOODBYE_MS && !slept) return;
+    this.gone.delete(id);
+    this.gone.set(id, { name: (p.identity && p.identity.name) || p.foundName || p.key, since: Math.round(Date.now() - silent) });
+    while (this.gone.size > GONE_KEPT) this.gone.delete(this.gone.keys().next().value);
+  }
+
+  /** Those gone, for the link sign (linkDevices), without any that is back: by its ID, whatever its name or address. */
+  goneDevices() {
+    for (const p of this.peers.values()) if (p.reachable) this.gone.delete(engineId(p));
+    return [...this.gone].map(([id, g]) => ({ name: g.name, state: "lost", since_ms: g.since, waited_ms: 0, connected: false, gone: id }));
+  }
+
+  /** Takes one gone device away, or all (`id` null). */
+  forget(id = null) {
+    if (id === null) this.gone.clear();
+    else this.gone.delete(id);
+    this.onChange();
   }
 
   snapshots() {
@@ -3078,7 +3584,7 @@ export class Network {
 
   /** Renames engine `key` (the device manager's SetDeviceName, kept in its patch). */
   async renameEngine(key, name) {
-    const problem = labelProblem(name, { bytes: true });
+    const problem = labelProblem(name);
     if (problem) throw new Error(problem);
     const peer = this.reach(key);
     try {
@@ -3090,7 +3596,7 @@ export class Network {
 
   /** Sets the location of device `key` (SetDeviceRole); "" clears it. At most 255 bytes, as a name. */
   async setLocation(key, text) {
-    const problem = labelProblem(text, { bytes: true, empty: true });
+    const problem = labelProblem(text, { empty: true });
     if (problem) throw new Error(problem);
     const peer = this.reach(key);
     try {
@@ -3213,10 +3719,15 @@ export const PRESS_SETTLE_MS = 800;
  * row's top by its key, each channel column's left by its key. `null` when the table is not
  * drawn at all (another tab is shown), which is no place to have moved from.
  */
-export function gridPlaces(table) {
+export function gridPlaces(table, of = null) {
   if (table.getClientRects().length === 0) return null;
   const rows = new Map();
   const cols = new Map();
+  if (of) {
+    for (const [key, tr] of of.rows) rows.set(key, Math.round(tr.getBoundingClientRect().top));
+    for (const [key, th] of of.cols) cols.set(key, Math.round(th.getBoundingClientRect().left));
+    return { rows, cols };
+  }
   for (const th of table.querySelectorAll("tbody th.rh[data-row]")) rows.set(th.dataset.row, Math.round(th.parentElement.getBoundingClientRect().top));
   for (const th of table.querySelectorAll("thead th.ch[data-col]")) cols.set(th.dataset.col, Math.round(th.getBoundingClientRect().left));
   return { rows, cols };
@@ -3225,14 +3736,48 @@ export function gridPlaces(table) {
 /**
  * The rows and columns of `after` that are not where `before` had them: moved, or new. None
  * when there was no `before` (the matrix first shown is where it is, and slid under nothing).
+ * `by` (`{ dx, dy }`): how far the user scrolled in between; a row or column that is where
+ * that scroll alone puts it (to a px, for the rounding) has not moved.
  */
-export function gridMoved(before, after) {
+export function gridMoved(before, after, by = null) {
   const out = { rows: new Set(), cols: new Set() };
   if (!before || !after) return out;
-  for (const [k, top] of after.rows) if (before.rows.get(k) !== top) out.rows.add(k);
-  for (const [k, left] of after.cols) if (before.cols.get(k) !== left) out.cols.add(k);
+  const same = (was, now, d) => was !== undefined && (by ? Math.abs(was - d - now) <= 1 : was === now);
+  for (const [k, top] of after.rows) if (!same(before.rows.get(k), top, by ? by.dy : 0)) out.rows.add(k);
+  for (const [k, left] of after.cols) if (!same(before.cols.get(k), left, by ? by.dx : 0)) out.cols.add(k);
   return out;
 }
+
+/** How often the page looks where its matrix and controls stand, in ms (and at every press). */
+export const PLACE_SAMPLE_MS = 100;
+/**
+ * How long after a wheel, a finger's drag, a key or a mouse button a scroll is the user's own,
+ * in ms; each scroll that is theirs extends it (a scroll that glides on).
+ */
+export const USER_SCROLL_MS = 250;
+/**
+ * Whether a scroll seen at a look is the user's own, and whether one taken for theirs before
+ * is taken back. `was` is `{ viewAt, theirsAt }`: when the window's size last changed and
+ * when a scroll was last taken for the user's. At this look, at `now`: `resized` (the size is
+ * another than at the look before), `scrolled`, `input` (the user did something that scrolls
+ * less than USER_SCROLL_MS ago, or holds a mouse button), `strict` (around a draw).
+ *
+ * A scroll is the user's when it follows their input, and not when the window's size changed
+ * with it: made full screen or tiled by a key, the browser scrolls by itself. The two may be
+ * seen in either order and a look apart: a scroll within USER_SCROLL_MS after a change of
+ * size is not theirs, and one taken for theirs within USER_SCROLL_MS before a change of size
+ * is taken back (`takenBack`: everything has moved). Returns `{ users, takenBack, viewAt,
+ * theirsAt }`, the last two for the next look.
+ */
+export function scrollJudge(was, { now, resized, scrolled, input, strict }) {
+  const viewAt = resized ? now : was.viewAt;
+  const users = !strict && now - viewAt >= USER_SCROLL_MS && scrolled && input;
+  const takenBack = resized && now - was.theirsAt < USER_SCROLL_MS;
+  return { users, takenBack, viewAt, theirsAt: takenBack ? -Infinity : users ? now : was.theirsAt };
+}
+
+/** How long after a pointer was last heard the page goes on looking every PLACE_SAMPLE_MS, in ms. */
+export const ATTENDED_MS = 5000;
 
 /** `moves` (each `{ at, ... }`, oldest first) without those older than PRESS_SETTLE_MS at `now`. */
 export function recentMoves(moves, now) {
@@ -3257,12 +3802,31 @@ export function controlKey(n) {
 
 /** The controls a press acts on, outside the matrix's crosspoints (theirs is cellUnsettled). */
 export const CONTROLS = "button, a, select, input, textarea, summary";
+/**
+ * Not measured at each draw: the matrix's own header controls (a fold, a channel's name, a
+ * device's link), which are most of a large page's controls and only open something. A press
+ * on one that slid under the pointer opens the wrong trace or fold, never changes a route.
+ * The crosspoints have their own rule (cellUnsettled); every other control is measured.
+ * The e2e lists what this leaves out and fails if any of it sends a change to an engine.
+ */
+export const UNMEASURED = "table.matrix";
+// A walk that never enters the matrix (thousands of crosspoints on a large page), where the
+// document can make one; else a query, with what stands in the matrix left out one by one.
+const PLACED = CONTROLS.replace("button", "button:not(.x)");
+function placed(root) {
+  const doc = root.ownerDocument;
+  if (!doc || !doc.createTreeWalker) return [...root.querySelectorAll(PLACED)].filter((n) => !n.classList.contains("x") && !n.closest(UNMEASURED));
+  const out = [];
+  // 1: elements. 1, 2, 3: accept, reject (with all below it), skip.
+  const walk = doc.createTreeWalker(root, 1, (n) => (n.matches(UNMEASURED) ? 2 : n.matches(PLACED) ? 1 : 3));
+  while (walk.nextNode()) out.push(walk.currentNode);
+  return out;
+}
 
 /** The controls drawn under `root` and where (client coordinates): `[{ key, left, top, right, bottom }]`. */
 export function controlPlaces(root) {
   const out = [];
-  for (const n of root.querySelectorAll(CONTROLS)) {
-    if (n.classList.contains("x")) continue;
+  for (const n of placed(root)) {
     const r = n.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) continue;
     out.push({ key: controlKey(n), left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), bottom: Math.round(r.bottom) });
@@ -3297,6 +3861,10 @@ function start() {
   const ui = {
     link: $("link"),
     linkText: $("link-text"),
+    linkWho: $("link-who"),
+    linkSign: $("link-sign"),
+    linkSpoken: $("link-spoken"),
+    linkPanel: $("link-panel"),
     status: $("status"),
     matrix: $("matrix"),
     emptyRouting: $("empty-routing"),
@@ -3368,7 +3936,6 @@ function start() {
   let shape = "";
   // Each cell's button with its row and column keys (never joined: a key holds a stream's name,
   // which may hold any character); each row and column by key.
-  let cells = new Map();
   let rows = new Map();
   let cols = new Map();
 
@@ -3458,8 +4025,11 @@ function start() {
     }
   })();
 
+  // The status line has one height whatever it says (page.css): it is above the matrix, and
+  // must never move it under a pointer. What does not fit is cut, and whole in its title.
   const say = (t) => {
     if (ui.status.textContent !== t) ui.status.textContent = t;
+    if (ui.status.title !== t) ui.status.title = t;
   };
   const text = (el, t) => {
     const v = t ?? "";
@@ -3476,7 +4046,16 @@ function start() {
     return e;
   };
 
+  /** A draw for what may wait (SLOW): with the next one, or SLOW_DRAW_MS after the last. */
+  let soonTimer = 0;
+  let drawnAt = -Infinity;
+  function queueSoon() {
+    if (drawQueued || soonTimer) return;
+    soonTimer = setTimeout(queueDraw, Math.max(0, drawnAt + SLOW_DRAW_MS - performance.now()));
+  }
   function queueDraw() {
+    clearTimeout(soonTimer);
+    soonTimer = 0;
     if (drawQueued) return;
     drawQueued = true;
     requestAnimationFrame(() => {
@@ -3556,8 +4135,8 @@ function start() {
         return { type: "device", key: r.key, device: r.device, name: r.name, ...at, fold: channels(r.fold) };
       }
       const group = ix.groups.get(`${r.device}${SEP}${r.group}`);
-      if (r.type === "group") return { type: "group", key: r.key, group, fold: channels(r.fold) };
-      return { type: "channel", key: r.key, group, ch: ix.rowChannels.get(r.key) };
+      if (r.type === "group") return { type: "group", key: r.key, device: r.device, group, fold: channels(r.fold) };
+      return { type: "channel", key: r.key, device: r.device, group, ch: ix.rowChannels.get(r.key) };
     });
   }
 
@@ -3565,13 +4144,6 @@ function start() {
     const m = view.routes.get(rowKey);
     return m ? (m.get(colKey) ?? null) : null;
   }
-
-  /** Whether any route is on from these rows to these columns, and whether any is a problem (view::fold::summary). */
-  function summaryOf(rowChannels, colChannels) {
-    const keys = (list) => JSON.stringify(list.map((c) => c.key));
-    return JSON.parse(view.core.summary(keys(rowChannels), keys(colChannels)));
-  }
-
 
   function foldButton(key, label, title) {
     const b = el("button", "fold");
@@ -3649,11 +4221,166 @@ function start() {
   /** Watches the matrix's header rows' heights, for the rows that stick under them. */
   let headSizes = null;
 
+  // --- levels: one mark in each send channel's header. A level sets an
+  // attribute on its mark and nothing else: the matrix is not drawn for it, and nothing moves.
+
+  const levels = new LevelBook();
+  /** The marks as last built, by row key. */
+  let meters = new Map();
+
+  function meter(key) {
+    const m = el("span", "lv");
+    m.setAttribute("aria-hidden", "true");
+    meters.set(key, m);
+    paintMeter(key);
+    return m;
+  }
+
+  function paintMeter(key) {
+    const m = meters.get(key);
+    if (!m) return;
+    const code = levels.code(key);
+    m.dataset.l = code === 0 ? "none" : code === 1 ? "silent" : code === 255 ? "clip" : "on";
+    m.style.backgroundSize = code > 1 && code < 255 ? `${((code - 1) * 100) / 12}% 100%` : "";
+  }
+
+  /** The open trace's levels, in words, each in its step. */
+  function paintTraceLevels() {
+    for (const n of document.querySelectorAll("[data-level-of]")) text(n, `level ${levels.words(n.dataset.levelOf)}`);
+  }
+
+  /** The levels the page shows now: none while hidden, all of them while a trace is open. */
+  function followLevels() {
+    if (network) network.wantLevels(document.hidden ? [] : traced !== null ? TRACE_LEVELS : MATRIX_LEVELS);
+  }
+
+  /**
+   * A channel's name in its header says its level too, for who does not see the mark: as the
+   * focus comes to it, and every LEVEL_NAMES_MS for a screen reader that reads past it. Never
+   * faster, and never of the one in focus: a name that changes there is read out again.
+   */
+  function nameLevel(b) {
+    attr(b, "aria-label", `${b.dataset.called}, sends: ${levels.words(b.dataset.levelName)}`);
+  }
+  ui.matrix.addEventListener("focusin", (ev) => {
+    const b = ev.target.closest("button[data-level-name]");
+    if (b) nameLevel(b);
+  });
+  setInterval(() => {
+    if (document.hidden) return;
+    for (const b of ui.matrix.querySelectorAll("button[data-level-name]")) if (b !== document.activeElement) nameLevel(b);
+  }, LEVEL_NAMES_MS);
+
+  function levelsChanged(keys) {
+    for (const k of keys) paintMeter(k);
+  }
+
+  /** An engine told a list of its levels. */
+  function levelsTold(peer, kind, readings) {
+    levelsChanged(levels.take(peer.key, kind, levelKeysOf(peer, kind), readings, performance.now()));
+    if (traced !== null) paintTraceLevels();
+  }
+
+  // The keys are made again only when what they are made of was: not ten times a second.
+  const levelKeysMade = new WeakMap();
+  function levelKeysOf(peer, kind) {
+    let made = levelKeysMade.get(peer);
+    if (!made) levelKeysMade.set(peer, (made = {}));
+    const of = kind === "sends" ? [peer.endpoints, peer.sendStates] : [peer.ports];
+    if (!made[kind] || made[kind].of.some((x, i) => x !== of[i])) made[kind] = { of, keys: levelKeys(peer, kind) };
+    return made[kind].keys;
+  }
+
+  setInterval(() => {
+    levelsChanged(levels.expire(performance.now()));
+    if (traced !== null) paintTraceLevels();
+  }, LEVELS_STALE_MS / 2);
+
+  // A send channel's title says its level in words, as it is when the pointer comes to it.
+  ui.matrix.addEventListener("pointerover", (ev) => {
+    const th = ev.target.closest("th.rh[data-row]");
+    const b = th?.querySelector("button[data-level-name]");
+    if (!b) return;
+    th.dataset.said ??= th.title;
+    th.title = `${th.dataset.said}\nSends: ${levels.words(b.dataset.levelName)}`;
+  });
+
+  /**
+   * What the table is built of: its head and columns (`head`, their text), and each row by its
+   * key, with its text, its element and its crosspoints. A row whose text and columns are the
+   * same is kept, element and all; only the others are built. On a large network a device
+   * coming or going is a few rows of thousands.
+   */
+  let table = { head: "", rows: new Map() };
+  /** The elements whose places the press guard reads (gridPlaces): each channel's row and each column's foot, by key. */
+  let placedRows = new Map();
+  let placedCols = new Map();
+  const gridOf = () => ({ rows: placedRows, cols: placedCols });
+
   function buildMatrix(v, columns, rowList) {
-    const table = ui.matrix;
-    cells = new Map();
+    const head = JSON.stringify([
+      v.byLocation,
+      columns.map((c) => [c.key, c.edge, c.location ? c.name : "", c.fold ? 1 : 0, c.empty ? 1 : 0, c.loc.key, c.loc.name, c.device ? [c.device.key, c.device.name, c.device.place, c.device.located, c.empty ? c.device.ready : 0] : 0, c.block ? [c.block.key, c.block.kind, c.block.name, c.block.words] : 0, c.ch ? c.ch.label : ""]),
+    ]);
     rows = new Map();
-    cols = new Map();
+    for (const r of rowList) if (r.type === "channel") rows.set(r.key, r);
+    // Two rows of one key (never seen): nothing is told apart by key then, and all is built.
+    const keyed = new Set(rowList.map((r) => r.key)).size === rowList.length;
+    const same = keyed && head === table.head && ui.matrix.tBodies.length === 1;
+    if (!same) {
+      meters = new Map();
+      buildHead(v, columns);
+    }
+    // The columns' own objects are this draw's.
+    cols = new Map(columns.map((c) => [c.key, c]));
+    const was = same ? table.rows : new Map();
+    const now = new Map();
+    for (const r of rowList) {
+      const text = rowText(v, r);
+      const old = was.get(r.key);
+      // `on`: each crossing, on or off, as last drawn, also through a row built anew.
+      now.set(r.key, old && old.text === text ? old : { text, shows: null, on: table.rows.get(r.key)?.on ?? new Map(), ...buildRow(v, r, columns) });
+    }
+    const tbody = same ? ui.matrix.tBodies[0] : ui.matrix.appendChild(el("tbody"));
+    for (const [key, old] of was) {
+      const kept = now.get(key);
+      if (kept === old) continue;
+      old.tr.remove();
+      // Built anew, its meter is the new one's.
+      if (!kept) meters.delete(key);
+    }
+    let at = tbody.firstChild;
+    for (const { tr } of now.values()) {
+      if (tr === at) at = at.nextSibling;
+      else tbody.insertBefore(tr, at);
+    }
+    table = { head, rows: now };
+    placedRows = new Map([...now].filter(([key]) => rows.has(key)).map(([key, row]) => [key, row.tr]));
+    if (!same) placedCols = new Map([...ui.matrix.querySelectorAll("thead th.ch[data-col]")].map((th) => [th.dataset.col, th]));
+    if (press) press.redrawn = true;
+  }
+
+  /** All that a row's element is built from, as text. */
+  function rowText(v, r) {
+    const g = r.group;
+    return JSON.stringify([
+      r.type,
+      r.fold ? 1 : 0,
+      folded.has(r.key),
+      r.name,
+      r.note,
+      r.noteTitle,
+      r.place,
+      r.located,
+      r.device,
+      r.type === "device" ? rowDeviceHref(v, r.device) : "",
+      g ? [g.key, g.kind, g.name, g.detail, g.title, g.missing, g.shared] : 0,
+      r.ch ? [r.ch.key, r.ch.n, r.ch.label, r.ch.input] : 0,
+    ]);
+  }
+
+  function buildHead(v, columns) {
+    const table = ui.matrix;
     const thead = el("thead");
     const h0 = el("tr", "h-loc");
     const h1 = el("tr", "h-device");
@@ -3778,106 +4505,104 @@ function start() {
       headSizes.observe(h1);
       headSizes.observe(h2);
     }
-    const tbody = el("tbody");
+    table.replaceChildren(thead);
+  }
+
+  /** A row's element and its crosspoints, `[button, column key]`. */
+  function buildRow(v, r, columns) {
     const width = columns.length;
-    for (const r of rowList) {
-      const kind = r.type === "location" ? "loc" : r.type;
-      const tr = el("tr", r.fold ? `${kind} folded` : kind);
-      const th = el("th", "rh");
-      th.scope = r.type === "location" ? "rowgroup" : "row";
-      if (r.type === "location") {
-        th.title = r.name;
-        th.append(foldButton(r.key, r.name, r.name));
-      } else if (r.type === "device") {
-        if (r.note) {
-          // Nothing to send (an engine with no inputs, a device with no stream): its name, and why.
-          th.append(deviceName(r.name, rowDeviceHref(v, r.device), r.place, r.located), noteOf(r.note, r.noteTitle, rowDeviceHref(v, r.device), "detail"));
-        } else th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device), r.place, r.located));
-      } else if (r.type === "group") {
-        const g = r.group;
-        const b = foldButton(r.key, g.name, g.title);
-        if (g.detail) b.append(el("span", "detail", g.detail));
-        if (g.missing) b.append(el("span", "flag", "not seen"));
-        if (g.shared) b.append(el("span", "flag", "≡"));
-        th.append(b);
-        tr.dataset.kind = g.kind;
-      } else {
-        const nm = el("button", "name label");
-        nm.append(el("span", "n", r.ch.label), r.ch.input);
-        nm.type = "button";
-        nm.dataset.send = r.key;
-        th.append(nm);
-        th.title = `${r.group.name} · channel ${r.ch.n}${r.ch.input ? ` · ${r.ch.input}` : ""}`;
-        th.dataset.row = r.key;
-        rows.set(r.key, r);
-      }
-      tr.append(th);
-      if (r.type !== "channel" && !r.fold) {
-        const td = el("td", "rule");
-        td.colSpan = Math.max(1, width);
-        tr.append(td);
-      } else {
-        for (const c of columns) {
-          const td = el("td");
-          td.dataset.col = c.key;
-          if (c.empty) td.className = "na";
-          else if (r.type !== "channel" || c.fold) {
-            td.className = "sum";
-            td.dataset.rows = r.key;
-          } else if (routable(r.ch.row, c.ch.col)) {
-            const b = el("button", "x");
-            b.type = "button";
-            b.dataset.row = r.key;
-            b.dataset.col = c.key;
-            td.append(b);
-            cells.set(b, { rk: r.key, ck: c.key });
-          } else td.className = "na";
-          if (c.edge) td.classList.add(c.edge);
-          tr.append(td);
-        }
-      }
-      tbody.append(tr);
+    const crossings = [];
+    const kind = r.type === "location" ? "loc" : r.type;
+    const tr = el("tr", r.fold ? `${kind} folded` : kind);
+    const th = el("th", "rh");
+    th.scope = r.type === "location" ? "rowgroup" : "row";
+    if (r.type === "location") {
+      th.title = r.name;
+      th.append(foldButton(r.key, r.name, r.name));
+    } else if (r.type === "device") {
+      if (r.note) {
+        // Nothing to send (an engine with no inputs, a device with no stream): its name, and why.
+        th.append(deviceName(r.name, rowDeviceHref(v, r.device), r.place, r.located), noteOf(r.note, r.noteTitle, rowDeviceHref(v, r.device), "detail"));
+      } else th.append(...deviceHead(r.key, r.name, rowDeviceHref(v, r.device), r.place, r.located));
+    } else if (r.type === "group") {
+      const g = r.group;
+      const b = foldButton(r.key, g.name, g.title);
+      if (g.detail) b.append(el("span", "detail", g.detail));
+      if (g.missing) b.append(el("span", "flag", "not seen"));
+      if (g.shared) b.append(el("span", "flag", "≡"));
+      th.append(b);
+      tr.dataset.kind = g.kind;
+    } else {
+      const nm = el("button", "name label");
+      nm.append(el("span", "n", r.ch.label), r.ch.input);
+      nm.type = "button";
+      nm.dataset.send = r.key;
+      nm.dataset.levelName = r.ch.key;
+      nm.dataset.called = [r.ch.label, r.ch.input].filter(Boolean).join(" ");
+      th.append(nm);
+      th.title = `${r.group.name} · channel ${r.ch.n}${r.ch.input ? ` · ${r.ch.input}` : ""}`;
+      th.dataset.row = r.key;
+      th.append(meter(r.ch.key));
     }
-    for (const c of columns) cols.set(c.key, c);
-    table.replaceChildren(thead, tbody);
-    if (press) press.redrawn = true;
+    tr.append(th);
+    if (r.type !== "channel" && !r.fold) {
+      const td = el("td", "rule");
+      td.colSpan = Math.max(1, width);
+      tr.append(td);
+    } else {
+      for (const c of columns) {
+        const td = el("td");
+        td.dataset.col = c.key;
+        if (c.empty) td.className = "na";
+        else if (r.type !== "channel" || c.fold) {
+          td.className = "sum";
+          td.dataset.rows = r.key;
+        } else if (routable(r.ch.row, c.ch.col)) {
+          const b = el("button", "x");
+          b.type = "button";
+          b.dataset.row = r.key;
+          b.dataset.col = c.key;
+          td.append(b);
+          crossings.push([b, c.key]);
+        } else td.className = "na";
+        if (c.edge) td.classList.add(c.edge);
+        tr.append(td);
+      }
+    }
+    return { tr, crossings };
   }
 
   function updateMatrix(columns, rowList) {
-    for (const [b, { rk, ck }] of cells) {
-      const c = cols.get(ck);
-      const route = routeAt(rk, ck);
-      const d = deviceOf(c);
-      attr(b, "data-kind", route ? route.kind : null);
-      attr(b, "aria-pressed", route ? "true" : "false");
-      const usable = d.ready && !d.pending;
-      attr(b, "aria-disabled", usable ? null : "true");
-      // The words are the core's (view::lock::crossing): v2's aria-label, and the cell's title.
-      const x = JSON.parse(view.core.crossing(mode, rk, ck) ?? "null");
-      if (x) {
-        attr(b, "aria-label", x.label);
-        b.title = x.label;
-        // A device's own send on its own receive: dimmed, still a button (the core's rule).
-        b.parentElement?.classList.toggle("own", x.own);
-      }
+    const at = performance.now();
+    for (const [k, m] of mine) if (m.until < at) mine.delete(k);
+    for (const [k, when] of flipped) if (at - when >= PRESS_SETTLE_MS) flipped.delete(k);
+    for (const [k, when] of ownSeen) if (at - when >= 60_000) ownSeen.delete(k);
+    const engines = new Map(columns.filter((c) => c.device).map((c) => [c.key, deviceOf(c)]));
+    // What a row's cells show is all in this: the columns, what stands under the folded ones and
+    // which engines take a press (`across`), what the row stands for, and its routes with their
+    // words. The same as at the last draw: nothing of them is touched, and no crossing of that
+    // row went on or off. (Its names are in the row's own text: buildMatrix.)
+    const usable = (d) => d.ready && !d.pending;
+    const across = JSON.stringify([table.head, columns.map((c) => (c.fold ? c.fold.map((x) => x.key) : 0)), [...engines.values()].map(usable)]);
+    const changed = [];
+    for (const r of rowList) {
+      if (!r.ch && !r.fold) continue;
+      const under = (r.ch ? [r.ch] : r.fold).map((c) => c.key);
+      const routed = under.filter((k) => view.routes.has(k)).map((k) => [k, view.routesRead[k]]);
+      const row = table.rows.get(r.key);
+      const shows = `${r.ch ? "" : under.join("\u0002")}\u0003${routed.length ? JSON.stringify(routed) : ""}`;
+      if (row.across === across && row.shows === shows) continue;
+      Object.assign(row, { across, shows });
+      changed.push([r, row]);
     }
+    if (changed.length) drawCells(columns, changed, engines, usable, at);
     // The route just made, on its row and its column.
-    for (const th of ui.matrix.querySelectorAll("th.made")) th.classList.remove("made");
+    if (madeShown) for (const th of ui.matrix.querySelectorAll("th.made")) th.classList.remove("made");
+    madeShown = madeAt !== null;
     if (madeAt) {
       for (const th of ui.matrix.querySelectorAll("th.rh[data-row], th.ch[data-col]")) {
         if (th.dataset.row === madeAt.row || th.dataset.col === madeAt.col) th.classList.add("made");
       }
-    }
-    // Folded blocks: a dot where any route inside is on.
-    for (const td of ui.matrix.querySelectorAll("td.sum")) {
-      const r = rowList.find((x) => x.key === td.dataset.rows);
-      const c = columns.find((x) => x.key === td.dataset.col);
-      if (!r || !c) continue;
-      const rch = r.type === "channel" ? [r.ch] : (r.fold ?? []);
-      const cch = c.fold ?? [c.ch];
-      const sum = summaryOf(rch, cch);
-      td.classList.toggle("on", sum.on);
-      td.classList.toggle("prob", sum.problem);
     }
     for (const th of ui.matrix.querySelectorAll("th.device")) {
       const d = view.receives.find((x) => x.key === th.dataset.engine);
@@ -3891,6 +4616,61 @@ function start() {
       if (d.error) facts.push(`not done: ${d.error}`);
       for (const l of d.links) facts.push(`${l.words} ${l.name}: ${l.detail}`);
       th.title = facts.join("\n");
+    }
+  }
+
+  /**
+   * The state and words of every crossing of `changed` rows (`[row as drawn, its place in the
+   * table]`), and their folded cells' dots (updateMatrix). All is asked of the core at once:
+   * asked cell by cell, a large matrix took seconds.
+   */
+  function drawCells(columns, changed, engines, usable, at) {
+    const colAt = new Map(columns.map((x, i) => [x.key, i]));
+    const channelKeys = (list) => JSON.stringify(list.map((x) => (x.ch ? x.key : "")));
+    const labels = JSON.parse(view.core.labels(channelKeys(changed.map(([r]) => r)), channelKeys(columns)));
+    changed.forEach(([{ key: rk }, row], i) => {
+      const on = new Map();
+      for (const [b, ck] of row.crossings) {
+        const route = routeAt(rk, ck);
+        // A route that went on or off since the last draw, by another's doing: a press aimed at
+        // it as it was would undo what it now is.
+        const was = row.on.get(ck);
+        on.set(ck, route !== null);
+        if (was !== undefined && was !== (route !== null)) {
+          const key = crossKey(rk, ck);
+          // This page's own press, come true: seen once, and when.
+          if (mine.get(key)?.on === (route !== null)) {
+            mine.delete(key);
+            ownSeen.set(key, at);
+          } else {
+            flipped.set(key, at);
+            settling();
+          }
+        }
+        attr(b, "data-kind", route ? route.kind : null);
+        attr(b, "aria-pressed", route ? "true" : "false");
+        attr(b, "aria-disabled", usable(engines.get(ck)) ? null : "true");
+        // The words are the core's (view::lock::labels): v2's aria-label, and the cell's title.
+        const x = labels[i]?.[colAt.get(ck)];
+        if (x) {
+          attr(b, "aria-label", x[0]);
+          attr(b, "title", x[0]);
+          // A device's own send on its own receive: dimmed, still a button (the core's rule).
+          b.parentElement?.classList.toggle("own", x[1]);
+        }
+      }
+      row.on = on;
+    });
+    // Folded blocks: a dot where any route inside is on.
+    const under = (list) => JSON.stringify(list.map((x) => (x.ch ? [x.ch] : (x.fold ?? [])).map((c) => c.key)));
+    const sums = new Map();
+    for (const [i, k, problem] of JSON.parse(view.core.summaries(under(changed.map(([r]) => r)), under(columns)))) sums.set(crossKey(changed[i][0].key, columns[k].key), problem);
+    for (const [r, { tr }] of changed) {
+      for (const td of tr.querySelectorAll("td.sum")) {
+        const problem = sums.get(crossKey(r.key, td.dataset.col));
+        td.classList.toggle("on", problem !== undefined);
+        td.classList.toggle("prob", problem === true);
+      }
     }
   }
 
@@ -3936,25 +4716,37 @@ function start() {
     // What the press does, said when it is done: "off", "on", or "on, replaced" and what the
     // output played until now (an output plays one channel).
     let word = "off";
+    const asked = [[crossKey(r.key, c.key), !on]];
     if (!on) {
       word = "on";
       for (const [rk, m] of view.routes) {
         if (rk === r.key || !m.get(c.key)) continue;
         const was = JSON.parse(view.core.crossing(mode, rk, c.key) ?? "null");
         word = `on, replaced ${was ? was.short.split(" → ")[0] : "another"}`;
+        asked.push([crossKey(rk, c.key), false]);
         break;
       }
     }
-    const made = network.route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on).then(() => {
-      showMade(r.key, c.key);
-      return word;
-    });
+    // This page's own change: these crosspoints taking these states are no surprise, until
+    // the engine has said it is done and the page has drawn it.
+    for (const [k, state] of asked) mine.set(k, { on: state, until: performance.now() + 10_000 });
+    const made = network
+      .route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on)
+      .then(() => {
+        showMade(r.key, c.key);
+        return word;
+      })
+      .finally(() => {
+        for (const [k, state] of asked) if (mine.get(k)?.on === state) mine.set(k, { on: state, until: performance.now() + 1000 });
+      });
     act(what, made);
   }
 
   /** How long a made route's row and column stay marked, so that a wrong one is noticed. */
   const MADE_MS = 2500;
   let madeAt = null;
+  /** Whether the last draw marked any (updateMatrix). */
+  let madeShown = false;
   function showMade(row, col) {
     if (madeAt) clearTimeout(madeAt.timer);
     madeAt = {
@@ -3970,6 +4762,99 @@ function start() {
   // --- presses: nothing acts on a control that has just slid under the pointer
 
   const MOVED = "The matrix moved as you pressed. Nothing changed; press again.";
+  const FLIPPED = "This route changed as you pressed. Nothing changed; press again.";
+  /** When a crosspoint went on or off other than by this page's own press. */
+  const flipped = new Map();
+  /**
+   * What this page's own press asked for, each until when: the crosspoint it switches, and the
+   * one it replaces, with the state each is to take. Only those are no surprise; anything
+   * else in the column is another's doing.
+   */
+  const mine = new Map();
+  /** When each crosspoint last took the state this page's own press asked for. */
+  const ownSeen = new Map();
+  const crossKey = (row, col) => `${row}\u0001${col}`;
+  /**
+   * The one question of the guard: did what is pressed stand at this place in the window for
+   * the last PRESS_SETTLE_MS, apart from the user's own scrolling? The page looks where its
+   * matrix's rows and columns and its other controls stand (client coordinates) every
+   * PLACE_SAMPLE_MS, before and after each draw, at a scroll, a resize and at every press, and
+   * keeps what was not where the look before had it, whatever moved it: a draw, a line that
+   * grew, a font, the window, the browser's own scroll when the page got shorter. A move is
+   * dated when it is seen, never earlier than it was.
+   */
+  let stood = null;
+  /** When the user last did what scrolls: a wheel, a finger's drag, a key, a mouse button. */
+  let userAt = -Infinity;
+  let held = false;
+  /** When the window's size last changed, and when a scroll was last taken for the user's. */
+  let scrolls = { viewAt: -Infinity, theirsAt: -Infinity };
+  /** How far the matrix is scrolled, by the window and by every box around it. */
+  const scrolledBy = () => {
+    let x = window.scrollX;
+    let y = window.scrollY;
+    for (let n = ui.matrix.parentElement; n && n !== document.documentElement; n = n.parentElement) {
+      x += n.scrollLeft;
+      y += n.scrollTop;
+    }
+    return { x, y };
+  };
+  /** A pointer was heard: somebody is there (set below, with the timer it keeps). */
+  let attend = () => {};
+  /** `strict`: around a draw, where no scroll is the user's. */
+  function look(strict = false) {
+    const now = performance.now();
+    const was = stood;
+    const root = document.documentElement;
+    // The window's size, without what a phone's address bar takes or gives while one scrolls.
+    stood = { grid: gridPlaces(ui.matrix, gridOf()), controls: controlPlaces(mainEl), at: scrolledBy(), view: `${root.clientWidth}x${root.clientHeight}` };
+    gridMoves = recentMoves(gridMoves, now);
+    pageMoves = recentMoves(pageMoves, now);
+    if (!was) return;
+    const dx = stood.at.x - was.at.x;
+    const dy = stood.at.y - was.at.y;
+    // Scrolled, and the user did something that scrolls a moment ago: theirs. Not when the
+    // window's size changed with it (made full screen or tiled by a key, the browser then
+    // scrolls by itself): that is no scroll of theirs, whatever key or wheel came before.
+    // The two may be seen in either order and a look apart, so a scroll within USER_SCROLL_MS
+    // after a change of size is not theirs either, and one taken for theirs within
+    // USER_SCROLL_MS before it is taken back: everything has moved.
+    const judged = scrollJudge(scrolls, { now, resized: stood.view !== was.view, scrolled: dx !== 0 || dy !== 0, input: held || now - userAt < USER_SCROLL_MS, strict });
+    scrolls = judged;
+    const users = judged.users;
+    let moved = false;
+    if (judged.takenBack) {
+      gridMoves.push({ at: now, all: true, rows: new Set(), cols: new Set() });
+      pageMoves.push({ at: now, was: was.controls });
+      if (down) down.moved = true;
+      moved = true;
+    }
+    const m = gridMoved(was.grid, stood.grid, users ? { dx, dy } : null);
+    if (m.rows.size || m.cols.size) {
+      gridMoves.push({ at: now, all: false, ...m });
+      moved = true;
+    }
+    if (!users && !samePlaces(was.controls, stood.controls)) {
+      pageMoves.push({ at: now, was: was.controls });
+      if (down) down.moved = true;
+      moved = true;
+    }
+    if (moved) settling();
+  }
+  /** Whether a press on this crosspoint must wait: it moved, or went on or off, a moment ago. Says so. */
+  function unsettled(b) {
+    const now = performance.now();
+    if (cellUnsettled(gridMoves, b.dataset.row, b.dataset.col, now)) {
+      say(MOVED);
+      return true;
+    }
+    const at = flipped.get(crossKey(b.dataset.row, b.dataset.col));
+    if (at !== undefined && now - at < PRESS_SETTLE_MS) {
+      say(FLIPPED);
+      return true;
+    }
+    return false;
+  }
   const MOVED_PAGE = "The page moved as you pressed. Nothing changed; press again.";
   const mainEl = document.querySelector("main");
   let gridMoves = [];
@@ -4004,10 +4889,17 @@ function start() {
   document.addEventListener(
     "pointerdown",
     (ev) => {
+      attend(ev);
       if (!ev.isPrimary) return;
+      // Where everything stands now, before this press counts as the user's doing.
+      look();
+      if (ev.pointerType === "mouse") held = true;
       pointerAt = { x: ev.clientX, y: ev.clientY };
       const c = controlOf(ev.target);
       down = { key: c ? controlKey(c) : null, at: ev.target, refused: false, moved: false };
+      // Beside the matrix, in its view, where a row that has just gone may have been.
+      const t = ev.target;
+      if (!c && t.closest && ui.views.matrix.contains(t) && !t.closest("tbody") && !t.closest(CONTROLS) && recentMoves(gridMoves, performance.now()).length) say(MOVED);
       if (c && otherWasThere(pageMoves, down.key, ev.clientX, ev.clientY, performance.now())) {
         down.refused = true;
         // Nothing takes the press: no focus, no list opened.
@@ -4020,14 +4912,23 @@ function start() {
   document.addEventListener(
     "pointermove",
     (ev) => {
+      attend(ev);
       if (ev.isPrimary) pointerAt = { x: ev.clientX, y: ev.clientY };
+      // A button let go where the page did not hear it.
+      if (held && ev.pointerType === "mouse" && ev.buttons === 0) held = false;
     },
     true,
   );
   document.addEventListener(
     "pointerup",
     (ev) => {
+      attend(ev);
       if (ev.pointerType === "touch") pointerAt = null;
+      if (held) {
+        look();
+        held = false;
+        userAt = performance.now();
+      }
       // Drawn anew under the press: the control pressed is gone, or another is there now.
       if (down && down.moved && !down.refused && down.key !== null) {
         const now = controlOf(document.elementFromPoint(ev.clientX, ev.clientY));
@@ -4060,30 +4961,68 @@ function start() {
     pageMoves = [];
   });
 
-  /** The controls outside the matrix, where they are drawn, for the draw that may move them. */
-  const placesNow = () => controlPlaces(mainEl);
-
-  /** After a draw: what it moved is kept for PRESS_SETTLE_MS, and a press under way is told. */
-  function noteMoves(controlsWas, tableWas, gridWas) {
-    const now = performance.now();
-    gridMoves = recentMoves(gridMoves, now);
-    pageMoves = recentMoves(pageMoves, now);
-    let moved = false;
-    if (!samePlaces(controlsWas, placesNow())) {
-      pageMoves.push({ at: now, was: controlsWas });
-      if (down) down.moved = true;
-      moved = true;
-    }
-    const t = ui.matrix.getClientRects().length ? ui.matrix.getBoundingClientRect() : null;
-    // Drawn anew, its rows and columns say what moved (it may have been scrolled to keep them).
-    const all = Boolean(!gridWas && tableWas && t && (Math.round(t.left) !== tableWas.left || Math.round(t.top) !== tableWas.top));
-    const m = gridWas ? gridMoved(gridWas, gridPlaces(ui.matrix)) : { rows: new Set(), cols: new Set() };
-    if (all || m.rows.size || m.cols.size) {
-      gridMoves.push({ at: now, all, ...m });
-      moved = true;
-    }
-    if (moved) settling();
+  // What scrolls by the user's own hand. A wheel and a finger's drag scroll in the browser
+  // before the page hears of them (Chrome: the scroll is already there when the wheel event
+  // comes), so the scroll found at that moment is theirs; a key is heard first, and what moved
+  // before it is not taken for theirs.
+  for (const type of ["wheel", "touchmove"]) {
+    document.addEventListener(
+      type,
+      () => {
+        userAt = performance.now();
+        look();
+      },
+      { capture: true, passive: true },
+    );
   }
+  document.addEventListener(
+    "keydown",
+    () => {
+      look();
+      userAt = performance.now();
+    },
+    true,
+  );
+  document.addEventListener("pointercancel", () => {
+    held = false;
+  });
+  document.addEventListener(
+    "scroll",
+    () => {
+      // A scroll that follows the user's own goes on being theirs while it glides.
+      const now = performance.now();
+      const theirs = held || now - userAt < USER_SCROLL_MS;
+      look();
+      if (theirs) userAt = now;
+    },
+    true,
+  );
+  window.addEventListener("resize", () => look());
+  document.addEventListener("visibilitychange", () => look());
+  // The look every PLACE_SAMPLE_MS runs only while somebody is there: the page is visible
+  // and a pointer is in the window or was used less than ATTENDED_MS ago. A page left open
+  // looks only when something happens (a draw, a scroll, a resize). When a pointer comes
+  // back the page looks at once, and so it does at every press: what moved with no event
+  // while nobody was there is dated then, and holds back only a press on what moved.
+  let pointerIn = false;
+  let pointerSeen = -Infinity;
+  let lookTimer = 0;
+  const attended = () => !document.hidden && (pointerIn || performance.now() - pointerSeen < ATTENDED_MS);
+  attend = (ev) => {
+    pointerSeen = performance.now();
+    if (ev.pointerType === "mouse") pointerIn = ev.type !== "pointerleave";
+    if (lookTimer || !attended()) return;
+    look();
+    document.documentElement.dataset.looking = "1";
+    lookTimer = setInterval(() => {
+      if (attended()) return look();
+      clearInterval(lookTimer);
+      lookTimer = 0;
+      delete document.documentElement.dataset.looking;
+    }, PLACE_SAMPLE_MS);
+  };
+  // The mouse left the window.
+  document.documentElement.addEventListener("pointerleave", (ev) => attend(ev));
 
   /**
    * Before the matrix is drawn anew: the crosspoint to keep where it is (the one under the
@@ -4115,14 +5054,15 @@ function start() {
 
   /** After the matrix is drawn anew: scrolled so that the anchor is where it was, as far as it scrolls. */
   function keepAnchor(anchor) {
-    const now = anchor && gridPlaces(ui.matrix);
-    if (!now) return;
-    const delta = (list, map) => {
-      const kept = list.find(([k]) => map.has(k));
-      return kept ? map.get(kept[0]) - kept[1] : 0;
+    if (!anchor || ui.matrix.getClientRects().length === 0) return;
+    const now = gridOf();
+    // The first of them still there: its place now, against the one it had.
+    const delta = (list, elements, edge) => {
+      const kept = list.find(([k]) => elements.has(k));
+      return kept ? Math.round(elements.get(kept[0]).getBoundingClientRect()[edge]) - kept[1] : 0;
     };
-    let dy = delta(anchor.rows, now.rows);
-    let dx = delta(anchor.cols, now.cols);
+    let dy = delta(anchor.rows, now.rows, "top");
+    let dx = delta(anchor.cols, now.cols, "left");
     if (!dx && !dy) return;
     const wrap = ui.matrix.parentElement;
     const [x0, y0] = [wrap.scrollLeft, wrap.scrollTop];
@@ -4209,6 +5149,12 @@ function start() {
     opens(t.open, opener);
   }
   function saidNode(x) {
+    // Not `level`: an alert, drawn here too, has a level of its own (how grave it is).
+    if (x.levelOf) {
+      const n = el("span", "", x.words);
+      n.dataset.levelOf = x.levelOf;
+      return n;
+    }
     const words = x.atMs != null ? traceTime(x.atMs) : x.words;
     if (!x.opens) return document.createTextNode(words);
     const a = el("a", "ctx", words);
@@ -4266,8 +5212,12 @@ function start() {
     return out;
   }
   let litOf = { rows: new Set(), cols: new Set() };
+  /** Whether anything in the matrix is lit (applyLit): with nothing to light or to take away, a table of thousands of cells is not searched. */
+  let litShown = false;
   /** The path in the matrix: its cells lit, its headers marked, the cell that opened it. */
   function applyLit() {
+    if (traced === null && !litShown) return outlinePress();
+    litShown = traced !== null;
     for (const n of ui.matrix.querySelectorAll("td.lit, td.tapped, th.hl[data-trace]")) {
       n.classList.remove("lit", "tapped");
       if (n.dataset.trace) {
@@ -4347,6 +5297,8 @@ function start() {
       }
     }
     litOf = { rows: new Set(tv ? tv.rows : []), cols: new Set(tv ? tv.cols : []) };
+    followLevels();
+    paintTraceLevels();
     traceEl.hidden = where !== "panel";
     if (where !== "sheet") setSheet(false);
     else if (tracedIn !== "sheet") {
@@ -4534,8 +5486,10 @@ function start() {
       if (bare && recentMoves(gridMoves, performance.now()).length) say(MOVED);
       return;
     }
-    if (cellUnsettled(gridMoves, b.dataset.row, b.dataset.col, performance.now())) return say(MOVED);
-    press = { id: ev.pointerId, b, phone, fired: false, redrawn: false, callout: null, timer: 0 };
+    if (unsettled(b)) return;
+    // Whether the route is on now: the press is to change that, and acts only if it still is so at the release.
+    const on = routeAt(b.dataset.row, b.dataset.col) !== null;
+    press = { id: ev.pointerId, b, phone, on, at: performance.now(), fired: false, redrawn: false, callout: null, timer: 0 };
     if (!phone) return;
     press.timer = setTimeout(() => {
       if (!press) return;
@@ -4559,9 +5513,16 @@ function start() {
   // The release is heard wherever it lands: the pressed element may be gone, drawn anew.
   document.addEventListener("pointerup", (ev) => {
     if (!press || ev.pointerId !== press.id) return;
-    const { phone, redrawn } = press;
+    const { phone, redrawn, on: wasOn, at: downAt } = press;
     const again = pressedCell();
     clearPress();
+    // Another made or took away this very route while the pointer was down: the press would
+    // undo it. Not so this page's own press before, drawn only now: a second press on it
+    // (a quick double tap) acts on what the first one made.
+    if (again && (routeAt(again.dataset.row, again.dataset.col) !== null) !== wasOn) {
+      const own = ownSeen.get(crossKey(again.dataset.row, again.dataset.col));
+      if (own === undefined || own < downAt) return say(FLIPPED);
+    }
     let on = false;
     if (again && phone) {
       // A finger: within its 44 px of the crossing, as when it went down.
@@ -4678,6 +5639,16 @@ function start() {
   // --- alerts and events
 
   /** An alert as listed: its text opens what the core says it opens (its trace, its clock, or itself). */
+  /** The press that settles what the engine asks about a subscription, and what it accepts (the core's words: view::replaced). */
+  function settleNodes(key, id, about, settle) {
+    const b = el("button", "text", settle.words);
+    b.type = "button";
+    b.dataset.accept = `${key} ${id} ${settle.name} ${settle.asked}`; // another offer is another button
+    b.setAttribute("aria-label", [`${settle.words}: ${about}`, settle.says].filter(Boolean).join(". "));
+    b.addEventListener("click", () => act(`${about}: ${settle.words}`, network.edit(key, (p) => settlePlan(p, id, settle), settle.words), () => queueDraw()));
+    return settle.says ? [" ", b, " ", el("span", "detail", settle.says)] : [" ", b];
+  }
+
   function alertItem(a, ended, list) {
     const li = el("li", "alert");
     li.dataset.level = a.level;
@@ -4694,6 +5665,8 @@ function start() {
       });
       what.append(link);
     } else what.textContent = a.text;
+    // It changes the engine: not in Locked.
+    if (a.settle && !ended && mode === "unlocked") what.append(...settleNodes(a.engineKey, a.subscription, a.about, a.settle));
     li.append(el("span", "level", a.level.toUpperCase()), el("span", "who", `${a.engine} · ${a.about}`), what, el("span", "when", when));
     if (ended) li.title = `ended ${formatHeard(a.ended)}`;
     return li;
@@ -4714,7 +5687,7 @@ function start() {
     const s = alertSections(book, v.alerts);
     // Redrawn only when what is listed changed, and a focused link keeps the focus (by its
     // alert's id and list) when it is.
-    const sig = JSON.stringify(s);
+    const sig = JSON.stringify([s, mode]);
     if (sig !== alertsSig) {
       alertsSig = sig;
       const active = document.activeElement;
@@ -5218,10 +6191,20 @@ function start() {
       checkbox(x.on, `${x.name} on`, "sub-on", { id: String(x.id), name: x.name }, op),
       { text: x.words, problem: x.problem },
     ]);
+    // A receive that plays another unit than it is known by: the engine's sentence and, where
+    // it can be changed, the button that accepts it.
+    const replaced = d.receives
+      .filter((x) => x.settle)
+      .map((x) => {
+        const p = el("p", "problem", x.replaced || x.name);
+        if (!op) p.append(...settleNodes(d.id, x.id, x.name, x.settle));
+        return p;
+      });
     parts.push(
       block(
         "Receives",
         d.receives.length ? grid("Receives", ["Stream", "Label", "Outputs", "Path 2", "#Delay", "On", "State"], recRows) : el("p", "empty", NONE),
+        ...replaced,
       ),
     );
 
@@ -6036,23 +7019,35 @@ function start() {
     });
   }
 
-  /** What the draw under way found before it drew the matrix anew (gridPlaces), if it did. */
-  let gridWas = null;
-
   function draw() {
     if (!network) return;
-    // What a press may be on, where it is before this draw.
-    const controlsWas = placesNow();
-    const t = ui.matrix.getClientRects().length ? ui.matrix.getBoundingClientRect() : null;
-    gridWas = null;
+    // Where everything stands before this draw, and after it: what it moved is the draw's.
+    look();
     drawAll();
-    noteMoves(controlsWas, t && { left: Math.round(t.left), top: Math.round(t.top) }, gridWas);
+    look(true);
+    drawnAt = performance.now();
   }
 
+  /** Kept from draw to draw (ListCache). */
+  let listCache = null;
+  /** The engines whose newer lists the core is given, one between two frames; then a draw. */
+  let toGive = [];
+  function giveLists(peers) {
+    const idle = toGive.length === 0;
+    toGive = peers.map((p) => p.key);
+    if (idle) setTimeout(giveNext, 0);
+  }
+  function giveNext() {
+    const key = toGive.shift();
+    const p = key === undefined ? null : network.peer(key);
+    if (p && listCache && !listCache.holds(p)) listCache.give(p);
+    if (toGive.length) setTimeout(giveNext, 0);
+    else queueSoon();
+  }
   function drawAll() {
     // The last draw's core view is freed: nothing holds it past its draw.
     const last = view;
-    view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000 });
+    view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000, lists: (listCache ??= new ListCache()), later: giveLists });
     if (last && last.core) last.core.free();
     if (lastFocused) lastFocused.free();
     lastFocused = null;
@@ -6064,6 +7059,9 @@ function start() {
     const empty = view.receives.length === 0;
     ui.emptyRouting.hidden = !empty;
     ui.matrix.hidden = empty;
+    $("levels-key").hidden = empty;
+    const { followed, of } = network.levelEngines;
+    text($("levels-of"), followed < of ? `Levels of ${followed} of ${of} devices` : "");
     ui.matrix.parentElement.classList.toggle("phone-grid", small);
     const sig = JSON.stringify([
       columns.map(
@@ -6086,14 +7084,14 @@ function start() {
         active && active.dataset
           ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold }
           : null;
-      gridWas = gridPlaces(ui.matrix);
-      const anchor = anchorNow(gridWas);
+      // Where it stood when this draw began (draw's first look).
+      const anchor = anchorNow(stood ? stood.grid : gridPlaces(ui.matrix, gridOf()));
       buildMatrix(view, columns, rowList);
       keepAnchor(anchor);
       shape = sig;
       if (at && (at.row || at.fold)) {
         const again = at.fold ? byData(document, "button.fold", { fold: at.fold }) : byData(document, "button.x", { row: at.row, col: at.col });
-        if (again) again.focus();
+        if (again && again !== document.activeElement) again.focus();
       }
     }
     updateMatrix(columns, rowList);
@@ -6119,9 +7117,132 @@ function start() {
     const live = link.state === "live";
     if (live && !homeWasLive) checkServed();
     homeWasLive = live;
-    text(ui.linkText, LINK_WORDS[link.state] ?? "Connecting");
-    ui.link.title = link.state === "live" ? `Connected to ${engineName(servedBy)}` : "";
+    drawLink(view, link);
   }
+
+  // --- the link sign: the connected device's name, a dot or a cross, and the details
+
+  /** What only the page knows of each device's link (linkDevices). */
+  const linkSeen = new Map();
+  /** The connected device's name and device ID, as last read while its link was live. */
+  let linkWas = { name: "", id: "" };
+  /** Whether they were read on this connection. */
+  let linkLive = false;
+
+  function drawLink(v, link) {
+    const names = new Map(v.receives.map((d) => [d.key, d.place ? `${d.place} / ${d.name}` : d.name]));
+    // Just stopped or asleep: the sign keeps what it last said, and says that it checks.
+    const checking = network.checking && linkSum !== null;
+    const sum = checking ? linkSum : linkSummary([...linkDevices(network.snapshots(), network.homeKey, names, linkSeen, Date.now(), network.attention.listened), ...network.goneDevices()]);
+    // A name is text, as the device chose it: never markup.
+    const name = sum.name || location.host;
+    ui.link.dataset.sign = sum.state;
+    text(ui.linkWho, name);
+    attr(ui.linkWho, "href", deviceHash("engine", network.homeKey));
+    attr(ui.linkWho, "title", sum.text);
+    text(ui.linkText, link.state === "closed" ? LINK_WORDS.closed : checking ? core.linkChecking() : sum.word || LINK_WORDS.connecting);
+    attr(ui.linkSign, "title", sum.count);
+    text(ui.linkSpoken, sum.spoken);
+    const title = sum.name ? `${sum.name} \u00b7 Anyway Route` : "Anyway Route";
+    if (document.title !== title) document.title = title;
+    // Another engine answers at the page's address (a name handed on), whatever it is called:
+    // said once, when this connection's device ID is read. An engine that has none is told by
+    // its name.
+    const home = network.peer(network.homeKey);
+    if (link.state === "live" && sum.name && home) {
+      const aid = home.deviceInfo && home.deviceInfo !== home.infoBefore ? home.deviceInfo.aid : "";
+      const none = home.unsupported.has("deviceInfo") || aid === NO_AID;
+      if (aid || none) {
+        const id = none ? "" : aid;
+        const other = id && linkWas.id ? id !== linkWas.id : !linkLive && linkWas.name !== "" && linkWas.name !== sum.name;
+        if (other) say(core.handedOnWords(sum.name, linkWas.name));
+        linkWas = { name: sum.name, id };
+        linkLive = true;
+      }
+    } else linkLive = false;
+    linkSum = sum;
+    if (!ui.linkPanel.hidden) drawLinkPanel(sum);
+  }
+
+  let linkSum = null;
+  /** The details as last built, and when: built again only when something in them changed. */
+  let linkSig = "";
+  let linkBuiltAt = -Infinity;
+  let linkKeys = "";
+  function drawLinkPanel(sum) {
+    const sig = JSON.stringify([sum.count, sum.devices]);
+    const keys = JSON.stringify(sum.devices.map((d) => [d.name, d.gone]));
+    if (sig === linkSig && ui.linkPanel.childElementCount) return;
+    // Another line, not only another word in one: what stood under the pointer may be another now.
+    if (keys !== linkKeys) linkBuiltAt = performance.now();
+    linkKeys = keys;
+    linkSig = sig;
+    const list = el("ul");
+    for (const d of sum.devices) {
+      const li = el("li");
+      li.dataset.state = d.state;
+      li.title = d.text;
+      // The name gives way, never its state.
+      li.append(el("bdi", "", d.name), el("span", "", ` \u00b7 ${d.said}${d.connected ? " \u00b7 connected" : ""}`));
+      if (d.gone) li.append(removeButton(sum.remove, `${sum.remove}: ${d.name}`, d.gone));
+      list.append(li);
+    }
+    const head = el("p", "", sum.count);
+    if (sum.removeAll) head.append(removeButton(sum.removeAll, sum.removeAll, null));
+    ui.linkPanel.replaceChildren(head, list);
+  }
+  /** Takes a device that is gone off the list, or all of them; the words are the core's. */
+  function removeButton(words, label, id) {
+    const b = el("button", "text", words);
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.addEventListener("click", (ev) => {
+      // A line that came or went a moment ago has moved the others under the pointer.
+      if (ev.detail !== 0 && performance.now() - linkBuiltAt < PRESS_SETTLE_MS) return say(MOVED_PAGE);
+      network.forget(id);
+      // The button goes with its line.
+      ui.linkSign.focus();
+    });
+    return b;
+  }
+  function openLinkPanel(open) {
+    ui.linkPanel.hidden = !open;
+    ui.linkSign.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open && linkSum) drawLinkPanel(linkSum);
+  }
+  ui.linkSign.addEventListener("click", () => openLinkPanel(ui.linkPanel.hidden));
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !ui.linkPanel.hidden) {
+      openLinkPanel(false);
+      ui.linkSign.focus();
+    }
+  });
+  // A press outside closes it and does nothing else: what lies under takes no press.
+  let linkSwallow = false;
+  document.addEventListener(
+    "pointerdown",
+    (ev) => {
+      linkSwallow = false;
+      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target)) return;
+      openLinkPanel(false);
+      linkSwallow = true;
+      ev.preventDefault();
+      ev.stopPropagation();
+    },
+    true,
+  );
+  document.addEventListener(
+    "click",
+    (ev) => {
+      // A press that became a drag has no click: a key's click after it is no part of it.
+      const swallow = linkSwallow && ev.detail !== 0;
+      linkSwallow = false;
+      if (!swallow) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+    },
+    true,
+  );
 
   // What the engine says it serves (/version.json: its version and the ID of its page): read
   // when the page loads, and again each time the engine that served it comes back. A page
@@ -6156,6 +7277,7 @@ function start() {
   $("stale-reload").addEventListener("click", () => location.reload());
 
   document.addEventListener("visibilitychange", () => {
+    followLevels();
     if (!document.hidden && network) {
       network.wake();
       queueDraw();
@@ -6212,8 +7334,10 @@ function start() {
         glue,
         WebSocketImpl: WebSocket,
         now,
-        onChange: queueDraw,
+        onChange: (soon) => (soon ? queueSoon() : queueDraw()),
+        onLevels: levelsTold,
       });
+      followLevels();
       queueDraw();
     })
     .catch((e) => {

@@ -111,7 +111,8 @@ export class Engine {
     /**
      * `new Engine(now, options?)`: options `{keepAliveMs, commandTimeoutMs,
      * firstRetryMs, maxRetryMs, connectTimeoutMs, reconnect, seed,
-     * maxObjects, maxTotalBytes, readLabels, maxEvents, maxChanges}`, all optional;
+     * maxObjects, maxTotalBytes, readLabels, recheckMs, maxEvents,
+     * maxChanges}`, all optional;
      * without `seed`, the jitter is seeded from `crypto.getRandomValues`.
      * @param {any} now
      * @param {any} options
@@ -350,6 +351,50 @@ export class Engine {
 if (Symbol.dispose) Engine.prototype[Symbol.dispose] = Engine.prototype.free;
 
 /**
+ * The long lists every engine gives (the streams and the devices it sees), read once and kept
+ * by engine until the page gives them anew: on a large network they are nearly all of what the
+ * engines say, and hardly ever change from one draw to the next.
+ */
+export class Lists {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        ListsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_lists_free(ptr, 0);
+    }
+    /**
+     * Drops those of engines not in `ids` (a JSON list).
+     * @param {string} ids
+     */
+    keep(ids) {
+        const ptr0 = passStringToWasm0(ids, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.lists_keep(this.__wbg_ptr, ptr0, len0);
+    }
+    constructor() {
+        const ret = wasm.lists_new();
+        this.__wbg_ptr = ret;
+        ListsFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Engine `peer`'s lists (a snapshot with its `id`, `streamsSeen` and `devicesFound`).
+     * What is not an engine's snapshot leaves them as they were.
+     * @param {string} peer
+     */
+    set(peer) {
+        const ptr0 = passStringToWasm0(peer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.lists_set(this.__wbg_ptr, ptr0, len0);
+    }
+}
+if (Symbol.dispose) Lists.prototype[Symbol.dispose] = Lists.prototype.free;
+
+/**
  * The routing view of a list of peers: their devices and their matrix, built once.
  */
 export class RouteView {
@@ -507,6 +552,36 @@ export class RouteView {
         return RouteView.__wrap(ret);
     }
     /**
+     * Every crossing of `rows` by `cols` (lists of keys), row by row: `[label, own]` as
+     * `crossing` says them, `null` where one is gone.
+     * @param {string} rows
+     * @param {string} cols
+     * @returns {string}
+     */
+    labels(rows, cols) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(rows, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(cols, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.routeview_labels(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            deferred3_0 = ret[0];
+            deferred3_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
      * @returns {string}
      */
     matrix() {
@@ -560,6 +635,37 @@ export class RouteView {
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
             wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * The cells on, of a whole draw: `rows` and `cols` are lists of the channel keys each drawn
+     * row and column stands for; `[[row, column, problem]]` by their places. As `summary` cell
+     * by cell.
+     * @param {string} rows
+     * @param {string} cols
+     * @returns {string}
+     */
+    summaries(rows, cols) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(rows, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(cols, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.routeview_summaries(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            deferred3_0 = ret[0];
+            deferred3_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
         }
     }
     /**
@@ -683,6 +789,29 @@ export class RouteView {
         } finally {
             wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
+    }
+    /**
+     * The same, each engine's long lists from `lists` where it holds them (left out of `peers`).
+     * @param {string} peers
+     * @param {string} options
+     * @param {Lists} lists
+     * @returns {RouteView}
+     */
+    static withLists(peers, options, lists) {
+        _assertClass(lists, Lists);
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(peers, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(options, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.routeview_withLists(ptr0, len0, ptr1, len1, lists.__wbg_ptr);
+        return RouteView.__wrap(ret);
     }
 }
 if (Symbol.dispose) RouteView.prototype[Symbol.dispose] = RouteView.prototype.free;
@@ -829,6 +958,37 @@ export function freeSetId(peer) {
 }
 
 /**
+ * What is said when another device answers at the page's address
+ * (view::link::handed_on_words).
+ * @param {string} now
+ * @param {string} was
+ * @returns {string}
+ */
+export function handedOnWords(now, was) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(now, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(was, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.handedOnWords(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * @param {string} name
  * @returns {boolean}
  */
@@ -837,6 +997,80 @@ export function isBlank(name) {
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.isBlank(ptr0, len0);
     return ret !== 0;
+}
+
+/**
+ * What each channel's meter shows, of a list of peak and RMS readings as an engine tells it
+ * (`levels::Presence::code`: 0 not measured, 1 silent, 2 to 13 signal, 255 clip).
+ * @param {Float64Array | number[]} readings
+ * @returns {Uint8Array}
+ */
+export function levelCodes(readings) {
+    const ptr0 = passArrayF64ToWasm0(readings, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.levelCodes(ptr0, len0);
+    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v2;
+}
+
+/**
+ * A channel's level in words ("-18 dBFS peak, -24 RMS", "silent", "not measured").
+ * @param {number} peak_db
+ * @param {number} rms_db
+ * @returns {string}
+ */
+export function levelWords(peak_db, rms_db) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.levelWords(peak_db, rms_db);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * The sign's word while the page reads what came while it was stopped (view::link::CHECKING).
+ * @returns {string}
+ */
+export function linkChecking() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.linkChecking();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
+ * The link sign: its state, words and list (view::link::link_summary). `devices` is a JSON
+ * list of `{ name, state: "live"|"connecting"|"lost", since_ms, waited_ms, connected }`.
+ * @param {string} devices
+ * @param {number} utc_offset_min
+ * @returns {string}
+ */
+export function linkSummary(devices, utc_offset_min) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const val2 = +utc_offset_min;
+        const ptr0 = passStringToWasm0(devices, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.linkSummary(ptr0, len0, val2);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
 }
 
 /**
@@ -1351,11 +1585,11 @@ function __wbg_get_imports() {
         __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
-        __wbg_getRandomValues_21359c761f2bfae5: function() { return handleError(function (arg0, arg1) {
+        __wbg_getRandomValues_dcf951c915bef878: function() { return handleError(function (arg0, arg1) {
             const ret = crypto.getRandomValues(getArrayU32FromWasm0(arg0, arg1));
             return ret;
         }, arguments); },
-        __wbg_instanceof_ArrayBuffer_4bebc11bedea515e: function(arg0) {
+        __wbg_instanceof_ArrayBuffer_a2fba26e74dd2524: function(arg0) {
             let result;
             try {
                 result = arg0 instanceof ArrayBuffer;
@@ -1365,7 +1599,7 @@ function __wbg_get_imports() {
             const ret = result;
             return ret;
         },
-        __wbg_instanceof_Uint8Array_ef2c220a82fd752d: function(arg0) {
+        __wbg_instanceof_Uint8Array_be2a18aed61d35f9: function(arg0) {
             let result;
             try {
                 result = arg0 instanceof Uint8Array;
@@ -1375,26 +1609,26 @@ function __wbg_get_imports() {
             const ret = result;
             return ret;
         },
-        __wbg_new_4c9e33a2888abb51: function(arg0) {
+        __wbg_new_e0abbd8ac5f3d5eb: function(arg0) {
             const ret = new Uint8Array(arg0);
             return ret;
         },
-        __wbg_parse_e5801f8462ca0f4d: function(arg0, arg1) {
+        __wbg_parse_9d0f2c1789466a9b: function(arg0, arg1) {
             const ret = JSON.parse(getStringFromWasm0(arg0, arg1));
             return ret;
         },
-        __wbg_random_cd627384246ffff6: function() {
+        __wbg_random_7692da988dccfde5: function() {
             const ret = Math.random();
             return ret;
         },
-        __wbg_slice_6ebe4f99810d2741: function(arg0, arg1) {
+        __wbg_slice_f09b721559f96955: function(arg0, arg1) {
             const ret = arg1.slice();
             const ptr1 = passArray8ToWasm0(ret, wasm.__wbindgen_malloc);
             const len1 = WASM_VECTOR_LEN;
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
         },
-        __wbg_stringify_f169d92e01e7e306: function() { return handleError(function (arg0) {
+        __wbg_stringify_ef6c4ddf461b142e: function() { return handleError(function (arg0) {
             const ret = JSON.stringify(arg0);
             return ret;
         }, arguments); },
@@ -1416,6 +1650,9 @@ function __wbg_get_imports() {
 const EngineFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_engine_free(ptr, 1));
+const ListsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_lists_free(ptr, 1));
 const RouteViewFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_routeview_free(ptr, 1));
@@ -1424,6 +1661,12 @@ function addToExternrefTable0(obj) {
     const idx = wasm.__externref_table_alloc();
     wasm.__wbindgen_externrefs.set(idx, obj);
     return idx;
+}
+
+function _assertClass(instance, klass) {
+    if (!(instance instanceof klass)) {
+        throw new Error(`expected instance of ${klass.name}`);
+    }
 }
 
 function getArrayU32FromWasm0(ptr, len) {
@@ -1442,6 +1685,14 @@ function getDataViewMemory0() {
         cachedDataViewMemory0 = new DataView(wasm.memory.buffer);
     }
     return cachedDataViewMemory0;
+}
+
+let cachedFloat64ArrayMemory0 = null;
+function getFloat64ArrayMemory0() {
+    if (cachedFloat64ArrayMemory0 === null || cachedFloat64ArrayMemory0.byteLength === 0) {
+        cachedFloat64ArrayMemory0 = new Float64Array(wasm.memory.buffer);
+    }
+    return cachedFloat64ArrayMemory0;
 }
 
 function getStringFromWasm0(ptr, len) {
@@ -1481,6 +1732,13 @@ function isLikeNone(x) {
 function passArray8ToWasm0(arg, malloc) {
     const ptr = malloc(arg.length * 1, 1) >>> 0;
     getUint8ArrayMemory0().set(arg, ptr / 1);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
+
+function passArrayF64ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 8, 8) >>> 0;
+    getFloat64ArrayMemory0().set(arg, ptr / 8);
     WASM_VECTOR_LEN = arg.length;
     return ptr;
 }
@@ -1563,6 +1821,7 @@ function __wbg_finalize_init(instance, module) {
     wasm = instance.exports;
     wasmModule = module;
     cachedDataViewMemory0 = null;
+    cachedFloat64ArrayMemory0 = null;
     cachedUint32ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
     wasm.__wbindgen_start();
@@ -1664,4 +1923,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "d47e7ca732818574";
+export const PAGE_ID = "a35e6ee3e80bb9ce";

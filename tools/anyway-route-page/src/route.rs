@@ -8,6 +8,8 @@
 //! Each export wraps a plain `…_json` function, which the native tests call.
 
 use anyway_control_device::model::{OcaMediaStreamEndpoint, OcaPortID, OcaStatus};
+use anyway_control_face::wire::{FoundDeviceEntry, StreamSeenEntry};
+use anyway_route_core::levels;
 use anyway_route_core::view::clocks::ClockOptions;
 use anyway_route_core::view::matrix::MatrixOptions;
 use anyway_route_core::view::trace_view::TraceViewOptions;
@@ -410,6 +412,80 @@ pub fn window_rises(reads: &str) -> String {
     window_rises_json(reads)
 }
 
+pub(crate) fn link_summary_json(devices: &str, utc_offset_min: f64) -> String {
+    use anyway_route_core::view::link::{link_summary, LinkDevice, LinkSign, LinkState};
+    // Read and written as plain JSON values, as the rest of this file does: the types' own
+    // (de)serialisers would be built into the page a second time, for some 8,000 bytes.
+    let Ok(Value::Array(list)) = serde_json::from_str::<Value>(devices) else {
+        return error("not a list of devices");
+    };
+    let state = |v: &Value| match v.as_str() {
+        Some("live") => Some(LinkState::Live),
+        Some("connecting") => Some(LinkState::Connecting),
+        Some("lost") => Some(LinkState::Lost),
+        _ => None,
+    };
+    let mut d = Vec::with_capacity(list.len());
+    for v in &list {
+        let (Some(name), Some(state)) = (v["name"].as_str(), state(&v["state"])) else {
+            return error("not a list of devices");
+        };
+        d.push(LinkDevice {
+            name: name.to_string(),
+            state,
+            since_ms: v["since_ms"].as_u64(),
+            waited_ms: v["waited_ms"].as_u64().unwrap_or(0),
+            connected: v["connected"].as_bool().unwrap_or(false),
+            gone: v["gone"].as_str().unwrap_or("").to_string(),
+        });
+    }
+    let words = |s: LinkState| match s {
+        LinkState::Live => "live",
+        LinkState::Connecting => "connecting",
+        LinkState::Lost => "lost",
+    };
+    let sum = link_summary(&d, utc_offset_min as i32);
+    let lines: Vec<Value> = sum
+        .devices
+        .iter()
+        .map(|l| {
+            json!({ "name": l.name, "state": words(l.state), "since_ms": l.since_ms,
+                "connected": l.connected, "gone": l.gone, "said": l.said, "text": l.text })
+        })
+        .collect();
+    let sign = match sum.state {
+        LinkSign::Good => "good",
+        LinkSign::Degraded => "degraded",
+        LinkSign::Lost => "lost",
+        LinkSign::Searching => "searching",
+        LinkSign::None => "none",
+    };
+    json!({ "state": sign, "name": sum.name, "word": sum.word, "text": sum.text,
+        "spoken": sum.spoken, "count": sum.count, "remove": view::link::REMOVE,
+        "removeAll": sum.remove_all, "devices": lines })
+    .to_string()
+}
+
+/// The sign's word while the page reads what came while it was stopped (view::link::CHECKING).
+#[wasm_bindgen(js_name = linkChecking)]
+pub fn link_checking() -> String {
+    anyway_route_core::view::link::CHECKING.to_string()
+}
+
+/// What is said when another device answers at the page's address
+/// (view::link::handed_on_words).
+#[wasm_bindgen(js_name = handedOnWords)]
+pub fn handed_on_words(now: &str, was: &str) -> String {
+    anyway_route_core::view::link::handed_on_words(now, was)
+}
+
+/// The link sign: its state, words and list (view::link::link_summary). `devices` is a JSON
+/// list of `{ name, state: "live"|"connecting"|"lost", since_ms, waited_ms, connected }`.
+#[wasm_bindgen(js_name = linkSummary)]
+pub fn link_summary(devices: &str, utc_offset_min: f64) -> String {
+    link_summary_json(devices, utc_offset_min)
+}
+
 #[wasm_bindgen(js_name = takeRead)]
 pub fn take_read(reads: &str, read: &str) -> String {
     take_read_json(reads, read)
@@ -469,6 +545,22 @@ pub fn dante_clock_identity(aid: &str) -> String {
         *b = u8::from_str_radix(&a[2 * i..2 * i + 2], 16).unwrap_or(0);
     }
     matrix::dante_clock_identity(&bytes)
+}
+
+// ---------------------------------------------------------------------
+// Levels.
+
+/// What each channel's meter shows, of a list of peak and RMS readings as an engine tells it
+/// (`levels::Presence::code`: 0 not measured, 1 silent, 2 to 13 signal, 255 clip).
+#[wasm_bindgen(js_name = levelCodes)]
+pub fn level_codes(readings: &[f64]) -> Vec<u8> {
+    levels::codes(readings)
+}
+
+/// A channel's level in words ("-18 dBFS peak, -24 RMS", "silent", "not measured").
+#[wasm_bindgen(js_name = levelWords)]
+pub fn level_words(peak_db: f64, rms_db: f64) -> String {
+    levels::words(peak_db, rms_db)
 }
 
 // ---------------------------------------------------------------------
@@ -535,6 +627,40 @@ pub struct RouteView {
     matrix: Result<matrix::Matrix, String>,
 }
 
+/// The long lists every engine gives (the streams and the devices it sees), read once and kept
+/// by engine until the page gives them anew: on a large network they are nearly all of what the
+/// engines say, and hardly ever change from one draw to the next.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct Lists {
+    of: Vec<(String, Vec<StreamSeenEntry>, Vec<FoundDeviceEntry>)>,
+}
+
+#[wasm_bindgen]
+impl Lists {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Lists {
+        Lists::default()
+    }
+
+    /// Engine `peer`'s lists (a snapshot with its `id`, `streamsSeen` and `devicesFound`).
+    /// What is not an engine's snapshot leaves them as they were.
+    pub fn set(&mut self, peer: &str) {
+        let Ok(d) = peer::device(peer) else {
+            return;
+        };
+        self.of.retain(|x| x.0 != d.id);
+        self.of.push((d.id, d.streams_seen, d.devices_found));
+    }
+
+    /// Drops those of engines not in `ids` (a JSON list).
+    pub fn keep(&mut self, ids: &str) {
+        if let Ok(ids) = keys(ids) {
+            self.of.retain(|x| ids.contains(&x.0));
+        }
+    }
+}
+
 // The options the page gives, read by hand as their serde form reads them (pinned by
 // `options_read_as_the_core_reads_them`).
 peer::members!(strict MatrixOptions {
@@ -583,7 +709,22 @@ fn keys(json: &str) -> Result<Vec<String>, String> {
 impl RouteView {
     /// The view of `peers` (snapshots) with `options` (MatrixOptions).
     pub(crate) fn build(peers: &str, options: &str) -> Result<RouteView, String> {
-        let devices = peer::devices(peers)?;
+        RouteView::build_with(peers, options, &Lists::default())
+    }
+
+    /// The same, each engine's long lists from `lists` where it holds them.
+    pub(crate) fn build_with(
+        peers: &str,
+        options: &str,
+        lists: &Lists,
+    ) -> Result<RouteView, String> {
+        let mut devices = peer::devices(peers)?;
+        for (id, seen, found) in &lists.of {
+            if let Some(d) = devices.iter_mut().find(|d| d.id == *id) {
+                d.streams_seen.clone_from(seen);
+                d.devices_found.clone_from(found);
+            }
+        }
         let o = peer::read_with(options, peer::record::<MatrixOptions>)?;
         let m = matrix::matrix(&devices, &o);
         Ok(RouteView {
@@ -623,6 +764,31 @@ impl RouteView {
         self.on(|m| {
             crate::out::value(fold::summary(m, &keys(rows)?, &keys(cols)?))
                 .map_err(|e| e.to_string())
+        })
+    }
+
+    pub(crate) fn summaries_json(&self, rows: &str, cols: &str) -> String {
+        self.on(|m| {
+            let lists =
+                |json| peer::read_with(json, |v| peer::seq(v, |x| peer::seq(x, peer::string)));
+            let on = fold::summaries(m, &lists(rows)?, &lists(cols)?);
+            Ok(on
+                .into_iter()
+                .map(|(r, c, problem)| json!([r, c, problem]))
+                .collect())
+        })
+    }
+
+    pub(crate) fn labels_json(&self, rows: &str, cols: &str) -> String {
+        self.on(|m| {
+            let all = lock::labels(m, &self.devices, &keys(rows)?, &keys(cols)?);
+            let cell = |c: Option<(String, bool)>| {
+                c.map_or(Value::Null, |(label, own)| json!([label, own]))
+            };
+            Ok(all
+                .into_iter()
+                .map(|r| r.into_iter().map(cell).collect::<Value>())
+                .collect())
         })
     }
 
@@ -706,6 +872,15 @@ impl RouteView {
         })
     }
 
+    /// The same, each engine's long lists from `lists` where it holds them (left out of `peers`).
+    #[wasm_bindgen(js_name = withLists)]
+    pub fn with_lists(peers: &str, options: &str, lists: &Lists) -> RouteView {
+        RouteView::build_with(peers, options, lists).unwrap_or_else(|e| RouteView {
+            devices: Rc::default(),
+            matrix: Err(e),
+        })
+    }
+
     pub fn matrix(&self) -> String {
         self.matrix_json()
     }
@@ -725,6 +900,19 @@ impl RouteView {
 
     pub fn summary(&self, rows: &str, cols: &str) -> String {
         self.summary_json(rows, cols)
+    }
+
+    /// The cells on, of a whole draw: `rows` and `cols` are lists of the channel keys each drawn
+    /// row and column stands for; `[[row, column, problem]]` by their places. As `summary` cell
+    /// by cell.
+    pub fn summaries(&self, rows: &str, cols: &str) -> String {
+        self.summaries_json(rows, cols)
+    }
+
+    /// Every crossing of `rows` by `cols` (lists of keys), row by row: `[label, own]` as
+    /// `crossing` says them, `null` where one is gone.
+    pub fn labels(&self, rows: &str, cols: &str) -> String {
+        self.labels_json(rows, cols)
     }
 
     /// The view focused on one device (a new view).

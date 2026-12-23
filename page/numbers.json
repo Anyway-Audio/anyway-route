@@ -81,7 +81,7 @@
       }
     }
   },
-  "roles": {"streams": "Streams", "device": "Anyway Device", "engine": "Anyway Engine"},
+  "roles": {"streams": "Streams", "device": "Anyway Device", "engine": "Anyway Engine", "meters": "Meters", "input_levels": "Input Levels", "output_levels": "Output Levels", "receive_levels": "Receive Levels", "send_levels": "Send Levels"},
   "txt": {"keys": ["anyway", "aid", "caps", "st", "fw"], "fw_max_len": 23, "key_max_len": 9},
   "adaptation": {"identifier": "Anyway1", "stream": "anyway-route-stream 1", "send": "anyway-route-send 1", "legacy_stream": "cielo-stream 1", "legacy_send": "cielo-send 1"},
   "max_settable_ports": 64,
@@ -92,6 +92,7 @@
     "AnywayEngine": 3,
     "reserved: card": 4,
     "reserved: hub": 5,
+    "AnywaySecurity": 6,
     "testing: first": 65280,
     "testing: last": 65534
   },
@@ -99,7 +100,8 @@
     "Streams": 4096,
     "Anyway Device": 4097,
     "Anyway Engine": 4098,
-    "Control Network": 4099
+    "Control Network": 4099,
+    "Anyway Security": 64000
   },
   "caps": {
     "sends": 0,
@@ -138,7 +140,8 @@
     "conflict": 4,
     "format_mismatch": 5,
     "no_output_device": 6,
-    "no_outputs": 7
+    "no_outputs": 7,
+    "held": 8
   },
   "flags": {
     "unit_replaced": 1,
@@ -164,7 +167,8 @@
     "failed": 8,
     "unsupported": 9,
     "conflict": 10,
-    "name_conflict": 11
+    "name_conflict": 11,
+    "held": 12
   },
   "send_flags": {
     "high_latency": 1,
@@ -178,7 +182,8 @@
     "format": 2,
     "send_format": 3,
     "send_conflict": 4,
-    "send_name": 5
+    "send_name": 5,
+    "held": 6
   },
   "device_state": {
     "needs_wired_network": 1,

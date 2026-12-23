@@ -199,3 +199,41 @@ fn the_matrix_lists_each_device_once_in_the_order_it_draws_them() {
         rows.iter().map(String::as_str).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn the_summaries_of_a_draw_are_each_cells_own() {
+    let (m, _) = mockup_system();
+    // The rows and columns by device and by channel, and one standing for nothing: a channel
+    // may stand under two of them.
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for d in m.sends.iter().flat_map(|l| &l.devices) {
+        rows.push(send_channels(d).collect());
+        rows.extend(send_channels(d).map(|k| vec![k]));
+    }
+    rows.push(Vec::new());
+    let mut cols: Vec<Vec<String>> = Vec::new();
+    for d in m.receives.iter().flat_map(|l| &l.devices) {
+        cols.push(receive_channels(d).collect());
+        cols.extend(receive_channels(d).map(|k| vec![k]));
+    }
+    cols.push(Vec::new());
+    let all = summaries(&m, &rows, &cols);
+    let mut problems = 0;
+    for (i, r) in rows.iter().enumerate() {
+        for (j, c) in cols.iter().enumerate() {
+            let said: Vec<bool> = all
+                .iter()
+                .filter(|x| (x.0, x.1) == (i, j))
+                .map(|x| x.2)
+                .collect();
+            let one = summary(&m, r, c);
+            assert_eq!(
+                said,
+                if one.on { vec![one.problem] } else { vec![] },
+                "{r:?} {c:?}"
+            );
+            problems += usize::from(one.problem);
+        }
+    }
+    assert!(problems > 0 && all.len() > problems);
+}

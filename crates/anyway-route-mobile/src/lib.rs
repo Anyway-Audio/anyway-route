@@ -316,13 +316,13 @@ impl MobileCore {
         // What the core keeps there is written as it goes: the directory must be there.
         let _ = std::fs::create_dir_all(&state_dir);
         let stream_cache = stream_cache::StreamCache::load(state_dir.join(stream_cache::FILE));
+        let pair_loopback = options.pair_loopback;
         let control = control::Control::remembering(
             runtime.handle().clone(),
             changed.clone(),
             known::Known::load(state_dir.join(known::FILE)),
+            Arc::new(move || reach_now(pair_loopback)),
         );
-        let pair_loopback = options.pair_loopback;
-        control.set_reach(Arc::new(move || reach_now(pair_loopback)));
         let sap = options
             .sap
             .then(|| streams::Sap::start(interface, changed.clone()));
@@ -351,14 +351,12 @@ impl MobileCore {
         })
     }
 
-    /// Tries each of `hosts` on `port` and mirrors what answers (a search's sweep, for tests).
+    /// Looks for engines at `hosts` on `port` (a search's sweep, for tests).
     #[doc(hidden)]
     pub fn sweep_hosts(&self, hosts: Vec<Ipv4Addr>, port: u16) {
         let control = self.control.clone();
         if let Some(rt) = &self.runtime {
-            rt.spawn(search::sweep(hosts, port, move |h| {
-                control.add_address(&h.to_string(), port);
-            }));
+            rt.spawn(search::find(control, hosts, port));
         }
     }
 
@@ -423,9 +421,10 @@ impl MobileCore {
         view::rows(&self.control.snapshot())
     }
 
-    /// The line for the foot of the device list when the engines found more devices than
-    /// this app follows (64): how many are shown and how many are not. None when every
-    /// device found that may be followed is.
+    /// The line for the foot of the device list when devices were found that are not in it: how
+    /// many, and why (they have not answered, or wait for their turn to be tried: at most 64
+    /// at once, four at one address). A found device is listed once it has answered. None when
+    /// there is none.
     pub fn devices_note(&self) -> Option<String> {
         self.control.found_note()
     }
@@ -456,10 +455,22 @@ impl MobileCore {
         self.control.set_send_input(&device, send, channel, input)
     }
 
-    /// Mirrors the AES70 device at `host`:`port` (from the app's Bonjour browse); nothing when
-    /// it is mirrored already.
+    /// Mirrors the AES70 device at `host`:`port`, which **the person chose** (typed it, say).
+    /// It is theirs from then on: saved once reached, and connected to on any network. Never
+    /// for a device the app only heard of or searched for: that is `found_nearby`.
     pub fn add_address(&self, host: String, port: u16) {
         self.control.add_address(&host, port);
+    }
+
+    /// The app's own browser (Bonjour) heard an AES70 device called `name` at `host`:`port`, an
+    /// address written out. Nobody chose it, so it is held to the rule for what an engine
+    /// lists: mirrored only on one of the phone's own subnets, at most 64 with those the
+    /// engines list (four at one address), never saved, and never the person's own. It is dropped a minute after it
+    /// was last heard, listed by an engine or answered: the app calls this again for
+    /// what it still hears, at least every 30 s. The app resolves the service to its address
+    /// by DNS-SD, not by connecting to it: a connection of its own would go round the rule.
+    pub fn found_nearby(&self, host: String, port: u16, name: String) {
+        self.control.found_nearby(&host, port, name);
     }
 
     /// Every stream: what the engines know, then what only SAP announces. Until an engine
@@ -650,8 +661,13 @@ impl MobileCore {
     }
 
     /// Looks for engines with no Bonjour: `anyway.local`, then every other address of the
-    /// phone's /24 on the AES70 port (see [`search`]). What answers is mirrored. Nothing when a
-    /// search is under way; the observer is told when it ends.
+    /// phone's /24 on the AES70 port (see [`search`]). What answers as an engine is mirrored
+    /// as `found_nearby` does it: on the phone's own subnets, **not saved**, and not the
+    /// person's until they add it (`add_address`) or pair with it. After a restart the same
+    /// engines are there once they are found anew on that network, by Bonjour, in an engine's
+    /// list or by another search: the app calls this at start, on coming to the front and on a
+    /// network change, while no engine answers.
+    /// Nothing when a search is under way; the observer is told when it ends.
     pub fn search(&self) {
         use std::sync::atomic::Ordering;
         let Some(rt) = &self.runtime else {
@@ -674,19 +690,18 @@ impl MobileCore {
         (self.changed)();
         rt.spawn(async move {
             let port = control::DEFAULT_PORT;
-            for h in search::well_known(port).await {
-                control.add_address(&h.to_string(), port);
-            }
-            let into = control.clone();
-            search::sweep(hosts, port, move |h| into.add_address(&h.to_string(), port)).await;
+            let named = search::well_known(port).await;
+            search::find(control.clone(), named, port).await;
+            search::find(control, hosts, port).await;
             searching.store(false, Ordering::SeqCst);
             changed();
         });
     }
 
     /// Pairs with an engine by the code its page shows (see [`pairing`]): tries the code's
-    /// addresses in order and mirrors the first that answers as an Anyway engine (which is
-    /// then remembered like any engine reached). Its id; refused for a code that is not an
+    /// addresses in order and mirrors the first that answers as an Anyway engine, which is
+    /// the person's from then on, saved before this returns (an IPv4 address).
+    /// Its id; refused for a code that is not an
     /// engine's or when no address answers. Blocks while it tries: call it off the main thread.
     pub fn pair(&self, code: String) -> Result<String, CoreError> {
         let c = pairing::parse_with(&code, &reach_now(self.pair_loopback))?;
@@ -713,7 +728,8 @@ impl MobileCore {
                 "{who} did not answer at any address in its code"
             )));
         };
-        self.control.add_address(&sa.ip().to_string(), sa.port());
+        // It answered, and the person said Connect: theirs, and saved now, not once it is read.
+        self.control.add_answered(&sa.ip().to_string(), sa.port());
         Ok(control::key(&sa.ip().to_string(), sa.port()))
     }
 

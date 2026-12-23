@@ -111,3 +111,31 @@ download.
 
 Renewal: a Developer ID certificate lasts five years; packages and programs signed with a
 timestamp stay valid after it expires. Replace the .p12 secret then.
+
+## Which Mac signs
+
+GitHub's Intel Mac, `macos-26-intel`: always on a tag push, and by default in a run by hand,
+where the input `mac_sign_runner` can pick the Apple silicon one, `macos-26`, instead. Both are
+GitHub's own machines, and `runs-on` names one of those two labels whatever the input holds.
+The reason is waiting: on 2026-12-22 GitHub had no Apple silicon Mac free, and the job, already
+approved, was cancelled after 15 minutes. The approval is spent then, and a new try needs
+another.
+
+The processor does not matter to this job. `codesign`, `pkgbuild`, `notarytool`, `stapler`,
+`security` and `spctl` are Apple's own, at the same macOS and Xcode versions on both images
+(26.7.3 and 26.6 on 2026-12-22), and the job runs nothing that it signs. The packages
+of 0.1.0-beta.3 made on each Mac have the same package description but for the payload's size,
+with no word of the processor in it. What
+only an Apple silicon Mac can show is checked after it, by the job "pkg on macOS", which a
+release waits for: the package installs, the signed program starts and says its version, and
+the driver's signature is valid. **Signing and notarizing on the Intel Mac have not been run
+yet** (2026-12-22); packing there has, unsigned, on pull request 143.
+
+Re-running a cancelled job keeps the run's input and its workflow file, so it asks for the same
+Mac again. To change the Mac, start a new run by hand. A tag's run always takes the Intel one;
+if GitHub has none, re-run the failed jobs later. So sign once by hand on `main` with the
+default (section 4) before the tag: a tag's run cannot be moved to the other Mac.
+
+GitHub's documentation lists `macos-26-intel` among the standard runners, free for public
+repositories, with no end date of its own. GitHub has said that it ends Intel Macs when the
+macOS 15 image is retired, in autumn 2027: move both jobs to `macos-26`'s successor before then.

@@ -1066,3 +1066,72 @@ fn the_clocks_options_are_read_and_a_leader_alarm_settles_from_json() {
     assert_eq!(tab["items"][2]["summary"]["alarm"], true);
     assert!(v.clocks_json("7").contains("error"));
 }
+
+#[test]
+fn the_levels_exports_say_what_the_core_does() {
+    assert_eq!(
+        crate::route::level_codes(&[f64::NAN, f64::NAN, -144.0, -144.0, 0.0, -3.0]),
+        [0, 1, 255]
+    );
+    assert_eq!(
+        crate::route::level_words(f64::NAN, f64::NAN),
+        "not measured"
+    );
+}
+
+#[test]
+fn the_link_summary_reads_the_pages_devices_and_gives_the_cores_words() {
+    let devices = r#"[{"name":"Laptop","state":"live","since_ms":null,"connected":true},
+        {"name":"Pi 2","state":"lost","since_ms":1797964930000,"connected":false,"key":"ignored"}]"#;
+    let v: serde_json::Value =
+        serde_json::from_str(&crate::route::link_summary_json(devices, 0.0)).unwrap();
+    assert_eq!(v["state"], "degraded");
+    assert_eq!(v["text"], "Laptop \u{b7} Live");
+    assert_eq!(v["count"], "1 of 2 live");
+    assert_eq!(
+        v["devices"][0]["text"],
+        "Pi 2 \u{b7} Not reachable since 18:42"
+    );
+    assert_eq!(v["devices"][1]["connected"], true);
+    // What is no list of devices is said, not guessed at.
+    let bad: serde_json::Value =
+        serde_json::from_str(&crate::route::link_summary_json("{}", 0.0)).unwrap();
+    assert!(bad["error"].is_string(), "{bad}");
+}
+
+#[test]
+fn a_view_with_the_long_lists_kept_is_the_view_of_the_whole_snapshots() {
+    let seen = r#"[{"name":"Mic","origin":"192.0.2.9","sessionId":"7","host":"192.0.2.9","destination":"239.0.0.1:5004","channels":2,"encoding":"L24","sampleRate":48000,"packetTime":1000,"own":false}]"#;
+    let found = r#"[{"name":"Box","wsUrl":"","address":"192.0.2.77","aid":"0123456789abcdef0123456789abcdef","caps":65536}]"#;
+    let peer = |lists: &str| {
+        format!(
+            r#"{{"id":"ws://192.0.2.1:8080/","reachable":true,"engine":true,"name":"Desk"{lists}}}"#
+        )
+    };
+    let whole = format!(
+        "[{}]",
+        peer(&format!(r#","streamsSeen":{seen},"devicesFound":{found}"#))
+    );
+    let mut lists = route::Lists::default();
+    lists.set(&format!(
+        r#"{{"id":"ws://192.0.2.1:8080/","streamsSeen":{seen},"devicesFound":{found}}}"#
+    ));
+    let light = format!("[{}]", peer(""));
+    let of = |v: route::RouteView| (v.matrix_json(), v.devices_json());
+    let old = of(route::RouteView::build(&whole, "{}").unwrap());
+    assert!(old.0.contains("Mic") && old.0.contains("Box"), "{}", old.0);
+    assert_eq!(
+        of(route::RouteView::build_with(&light, "{}", &lists).unwrap()),
+        old
+    );
+    // What is not a snapshot changes nothing; an engine that went takes its lists with it.
+    lists.set("[]");
+    lists.keep("not a list");
+    assert_eq!(
+        of(route::RouteView::build_with(&light, "{}", &lists).unwrap()),
+        old
+    );
+    lists.keep("[]");
+    let gone = of(route::RouteView::build_with(&light, "{}", &lists).unwrap());
+    assert!(!gone.0.contains("Mic") && !gone.0.contains("Box"));
+}

@@ -924,6 +924,7 @@ mod tests {
             label: "Desk".into(),
             name: "Example Stream".into(),
             identity: Some("abc".into()),
+            follow: None,
             enabled: true,
             last_ptp: true,
             redundant_set: 0,

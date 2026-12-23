@@ -348,10 +348,14 @@ fn a_device_that_is_no_engine_is_no_receive() {
 #[test]
 fn a_name_holding_the_key_characters_keeps_its_rows() {
     let odd = "a\u{1}b\u{3}c\u{0}d";
-    let p = with(
-        engine("ws://a/", "A"),
-        vec![sub(2, odd, vec![to_output(2, 1)])],
-    );
+    // The name written by hand: the writer of adaptation data writes a control character
+    // as U+FFFD, and an engine refuses one, but the page reads what any device serves.
+    let mut held = sub(2, "STREAM-NAME", vec![to_output(2, 1)]);
+    held.adaptation_data = String::from_utf8(held.adaptation_data)
+        .unwrap()
+        .replace("STREAM-NAME", odd)
+        .into_bytes();
+    let p = with(engine("ws://a/", "A"), vec![held]);
     let m = flat(&[p]);
     let g = &devices_of(&m)
         .into_iter()

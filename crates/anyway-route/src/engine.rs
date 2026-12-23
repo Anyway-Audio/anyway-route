@@ -258,6 +258,8 @@ fn action_id(action: &Action) -> u32 {
         | Action::Refeed { id }
         | Action::Remember { id, .. }
         | Action::RememberSecond { id, .. }
+        | Action::FollowName { id }
+        | Action::Watch { id, .. }
         | Action::Changed { id, .. }
         | Action::Say { id, .. } => *id,
     }
@@ -298,6 +300,10 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
         match event {
             StreamEvent::Found { stream, from, .. } => {
                 seen.push(seen_stream(&stream, from));
+                let at = (stream.destination, stream.port);
+                if let Some(s) = sighting.as_mut().filter(|s| !s.addresses.contains(&at)) {
+                    s.addresses.push(at);
+                }
                 streams.push(Announced {
                     key: key.clone(),
                     session_id: stream.session_id,
@@ -309,8 +315,12 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
                         sighting = Some(Sighting {
                             stream,
                             key,
-                            identity: None,
+                            heard_from: match from {
+                                IpAddr::V4(a) => Some(a),
+                                IpAddr::V6(_) => None,
+                            },
                             second: None,
+                            addresses: vec![at],
                         })
                     }
                     Some(first)
@@ -592,6 +602,9 @@ struct Pass {
     /// The input device was let go of because no enabled send took it (see `check_sends`).
     source_released: bool,
     browser: Option<Box<dyn Discover>>,
+    /// When the RAVENNA sessions held are next counted, and whether the browse was full then.
+    ravenna_look: u64,
+    ravenna_full: bool,
     /// When to try starting discovery again.
     browse_at_ms: u64,
     /// A test's pass that faults every time.
@@ -704,6 +717,13 @@ impl Pass {
             let (dropped, sessions) = (b.sap_dropped(), b.sap_sessions());
             let now = self.now_ms();
             lock(&self.core).sap_directory(now, unix_ms(), dropped, sessions);
+            if now >= self.ravenna_look {
+                self.ravenna_look = now + RAVENNA_LOOK_MS;
+                let ravenna = b.ravenna_sessions();
+                if let Some(line) = ravenna_line(&mut self.ravenna_full, ravenna) {
+                    lock(&self.core).say(unix_ms(), 0, line);
+                }
+            }
         }
     }
 
@@ -1379,6 +1399,14 @@ impl Pass {
             }
         }
 
+        // Where the levels are read now, while somebody watches them.
+        if let Some(hub) = self.runner.level_hub().filter(|h| h.watched()) {
+            let mut points = crate::levels::Points::default();
+            self.runner.level_points(&mut points);
+            self.sends.level_points(&mut points);
+            hub.set_points(points);
+        }
+
         self.at(Part::Notify);
         let waiting = lock(&self.core).has_notices();
         if waiting {
@@ -1487,6 +1515,8 @@ impl Pass {
             source_lost: false,
             source_released: false,
             browser: None,
+            ravenna_look: 0,
+            ravenna_full: false,
             browse_at_ms: 0,
             #[cfg(test)]
             fault_each_pass: false,
@@ -1621,6 +1651,31 @@ impl Drop for Engine {
     }
 }
 
+/// How often the RAVENNA sessions held are counted.
+const RAVENNA_LOOK_MS: u64 = 5_000;
+
+/// The most RAVENNA sessions Anyway Stream's browse of multicast DNS holds: it leaves
+/// anyway-dns's default, and tells of none past it.
+fn ravenna_room() -> usize {
+    anyway_dns::browser::BrowseLimits::default().max_instances
+}
+
+/// What is said when the RAVENNA browse, which holds `sessions` now, becomes full, or has room
+/// again (a tenth of it, so that one session that comes and goes at the edge is not a line each
+/// time); `full` is what was last said.
+fn ravenna_line(full: &mut bool, sessions: usize) -> Option<String> {
+    let room = ravenna_room();
+    let now = sessions >= if *full { room - room / 10 } else { room };
+    if now == std::mem::replace(full, now) {
+        return None;
+    }
+    Some(if now {
+        format!("RAVENNA: {sessions} sessions found, the most this engine holds: any more are not listed")
+    } else {
+        format!("RAVENNA: {sessions} sessions found, fewer than the {room} this engine holds again")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     // Without the feature `ptp` the tests that start PTP clocks are not built, nor is what
@@ -1642,6 +1697,20 @@ mod tests {
     use std::net::IpAddr;
 
     use super::*;
+
+    #[test]
+    fn a_full_ravenna_browse_is_said_once_and_so_is_room_again() {
+        let (mut full, room) = (false, ravenna_room());
+        assert_eq!(ravenna_line(&mut full, room - 1), None);
+        let line = ravenna_line(&mut full, room).unwrap();
+        assert!(line.contains("any more are not listed"), "{line}");
+        for edge in [room, room - 1, room, room - room / 10] {
+            assert_eq!(ravenna_line(&mut full, edge), None, "at the edge");
+        }
+        let line = ravenna_line(&mut full, room - room / 10 - 1).unwrap();
+        assert!(line.contains("again"), "{line}");
+        assert_eq!(ravenna_line(&mut full, 0), None);
+    }
 
     // F65, F66: what /metrics and the alerts read of a running clock, from its receive counts
     // and its status, field for field.
@@ -1765,6 +1834,7 @@ mod tests {
             label: "Desk".into(),
             name: name.into(),
             identity: None,
+            follow: None,
             enabled: true,
             last_ptp: false,
             redundant_set: 0,
@@ -1815,7 +1885,9 @@ mod tests {
             failed: None,
             delay_ms: Some(2.0),
             counters: [0; 4],
+            player: 1,
             second_path: anyway_route_core::resolve::SecondPath::None,
+            look: Default::default(),
         }
     }
 
