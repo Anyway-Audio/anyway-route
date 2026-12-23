@@ -123,6 +123,8 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     }
     private var holdingActs = false
     private var actsBegun = 0
+    /// How many acts have begun: each is numbered by when it began (`letAct`).
+    var begun: Int { lock.withLock { actsBegun } }
     private var actsLet: Set<Int> = []
 
     /// Lets act number `n` go on.

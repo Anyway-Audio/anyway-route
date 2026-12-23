@@ -1033,12 +1033,19 @@ struct ScreenModelTests {
     @Test func anActsEndClearsOnlyItsOwnSwitch() async {
         let f = Fixture()
         f.model.toggleLock()
+        // The model's clock, held: no run is slow enough to pass the 3 s an own switch is kept.
+        let t = ContinuousClock.now
+        f.model.now = { t }
         f.core.holdActs = true
         let (a, b, col) = (f.row(7), f.row(8), f.lobby)
         f.model.touchDown(row: a, col: col)
         f.model.press(tapped: a, col: col)
+        // The fake engine numbers its acts as they begin, each on a thread of its own: the
+        // second pressed only once the first has begun, so that act 0 is the first's.
+        await until { f.core.begun == 1 }
         f.model.touchDown(row: b, col: col)
         f.model.press(tapped: b, col: col)
+        await until { f.core.begun == 2 }
         // The first ends with nothing changed; then the engine makes the second.
         f.core.letAct(0)
         await until { f.acts.count == 1 }
