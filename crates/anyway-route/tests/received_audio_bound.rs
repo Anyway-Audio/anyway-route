@@ -8,15 +8,23 @@ use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use anyway_route::core::core::{lock, Core, NewPatch, Shared};
+use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
 use anyway_route::core::profile::{audio_bytes, Profile};
-use anyway_route::core::resolve::{Action, Report};
+use anyway_route::core::resolve::{Action, Fine, Report, Sighting};
+use anyway_route::core::send_state::SendRules;
+use anyway_route::core::store::Store;
+use anyway_route::discover::SapOnly;
+use anyway_route::engine::{Clock, Engine, EngineOptions};
 use anyway_route::runner::Runner;
+use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::{Sink, TestSink};
+use anyway_stream::browse::Lookup;
 use anyway_stream::clock::ClockModel;
 use anyway_stream::net::local_now_ns;
 use anyway_stream::proto::pcm::Encoding;
 use anyway_stream::proto::sdp::{RefClock, StreamInfo};
-use anyway_stream::ring::{buffer_bytes, set_buffer_limit};
+use anyway_stream::ring::{buffer_bytes, ring_of, set_buffer_limit, ChannelSet};
 use anyway_stream::send_session::{SendConfig, SendSession, Tone};
 
 const OUTPUTS: usize = 64;
@@ -316,11 +324,13 @@ fn a_change_never_silences_what_it_keeps() {
         m[..2].copy_from_slice(&[Some(4), Some(6)]);
         m
     });
-    rig.runner.apply(&change, others).unwrap_err();
+    rig.runner.apply(&change, others.clone()).unwrap_err();
     rig.hear(400);
     let heard = rig.hear(100);
     assert_eq!(heard.map(|o| silent_ms(&o)), [100; 4]);
     assert_eq!(rig.is(1), (true, Some(4)));
+    // Joined again meanwhile, as when its sender moves: there is no old map to go on with.
+    rig.runner.apply(&played, others.clone()).unwrap();
     // Back to the two there is room for.
     rig.runner
         .apply(&change, map([Some(0), Some(5), None, None]))
@@ -344,5 +354,223 @@ fn a_change_never_silences_what_it_keeps() {
     stop.store(true, Ordering::Relaxed);
     sender.join().unwrap();
     rig.runner.stop_all();
+    set_buffer_limit(usize::MAX);
+}
+
+/// A whole engine on the patch file in `dir`, a small device, and the card that hears it.
+struct Whole {
+    core: Shared,
+    engine: Option<Engine>,
+    clock: Clock,
+    sink: TestSink,
+    began_ns: i64,
+    rendered: i64,
+}
+
+impl Whole {
+    fn start(dir: &std::path::Path) -> Whole {
+        let core = Core::open_with(
+            Store::at(dir.join("patch.toml")).with_profile(Profile::Small),
+            None,
+            NewPatch {
+                card: None,
+                name: "Bound".into(),
+                device: None,
+                outputs: (1..=OUTPUTS).map(|n| format!("Out {n}")).collect(),
+                input_device: None,
+                inputs: Vec::new(),
+                send_name: String::new(),
+            },
+            SendRules::default(),
+            true,
+            0,
+            1_000,
+        );
+        let core: Shared = Arc::new(Mutex::new(core));
+        let sink = TestSink::new(OUTPUTS, 48_000);
+        let opened = sink.clone();
+        let open = Box::new(move || Ok(Box::new(opened.clone()) as Box<dyn Sink>));
+        let clock = Clock::new();
+        let engine = Engine::start(
+            core.clone(),
+            Runner::new(Ipv4Addr::LOCALHOST, open),
+            Box::new(SessionSends::new(
+                Ipv4Addr::LOCALHOST,
+                Box::new(|| Err("no input".to_string())),
+            )),
+            EngineOptions {
+                interface: Ipv4Addr::LOCALHOST,
+                lookup: Lookup::Multicast,
+                discovery: Some(SapOnly::starter()),
+                tick_ms: 20,
+                clock,
+                sends: SendRules::default(),
+            },
+            Box::new(|| {}),
+        );
+        Whole {
+            core,
+            engine: Some(engine.expect("the engine starts")),
+            clock,
+            began_ns: local_now_ns(),
+            sink,
+            rendered: 0,
+        }
+    }
+
+    /// The outputs (from 1) that sound in the last 100 ms of `ms`, in real time.
+    fn sounds(&mut self, ms: i64) -> Vec<usize> {
+        let mut last = Vec::new();
+        for n in 0..ms / 10 {
+            self.rendered += 1;
+            let block = self.sink.render(BLOCK);
+            if n >= ms / 10 - 10 {
+                last.extend(block);
+            }
+            let wait = self.began_ns + self.rendered * 10_000_000 - local_now_ns();
+            if wait > 0 {
+                std::thread::sleep(std::time::Duration::from_nanos(wait as u64));
+            }
+        }
+        let frames = last.as_chunks::<OUTPUTS>().0;
+        let sounds = |out: &usize| frames.iter().any(|f| f[*out].abs() > 0.01);
+        (0..OUTPUTS).filter(sounds).map(|out| out + 1).collect()
+    }
+
+    fn edit<T>(&self, edit: impl FnOnce(&mut Core, u64, u64) -> T) -> T {
+        let (now, unix) = self.clock.now();
+        edit(&mut lock(&self.core), now, unix)
+    }
+
+    fn fine(&self) -> Fine {
+        lock(&self.core).state(1).unwrap().fine
+    }
+}
+
+impl Drop for Whole {
+    fn drop(&mut self) {
+        drop(self.engine.take());
+    }
+}
+
+/// Channel n on the nth of `outputs`.
+fn entries(outputs: &[u16]) -> Vec<MapEntry> {
+    let entry = |(output, channel): (&u16, u16)| MapEntry {
+        output: *output,
+        channel,
+    };
+    outputs.iter().zip(1..).map(entry).collect()
+}
+
+/// In a whole engine: a change that waits, with none of the old outputs left, waits on through
+/// every new join (the sender moves, and back; the engine is started again), and is made by
+/// itself once there is room.
+#[test]
+fn a_change_that_waits_survives_a_sender_that_moves_and_a_restart() {
+    let _turn = turn();
+    let stop = Arc::new(AtomicBool::new(false));
+    // One stream, announced at either of two addresses, and sent to both.
+    let mut streams = Vec::new();
+    let mut senders = Vec::new();
+    for group in [101, 102] {
+        let mut config = SendConfig::new("anyway-route bound moves", 8);
+        config.destination = Some(Ipv4Addr::new(239, 69, 247, group));
+        let model = ClockModel::fixed(local_now_ns(), 1_797_000_000_000_000_000);
+        let Ok(mut send) = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model) else {
+            eprintln!("cannot send on loopback here: skipped");
+            return;
+        };
+        streams.push(send.stream().clone());
+        let stopping = stop.clone();
+        senders.push(std::thread::spawn(move || {
+            let mut source = Tone::new(1_000.0, -20.0, 48_000, 8);
+            while !stopping.load(Ordering::Relaxed) {
+                send.send_next(&mut source);
+            }
+        }));
+    }
+    let sighting = |at: usize, frames_per_packet: u32| Sighting {
+        stream: StreamInfo {
+            frames_per_packet,
+            ..streams[at].clone()
+        },
+        key: "sap 127.0.0.1 7".into(),
+        identity: None,
+        second: None,
+    };
+    // The sender moves, and back, which the engine leaves and joins; and it describes itself
+    // otherwise where it is, which is a join alone.
+    let joins = [(1, 48), (0, 48), (0, 6), (0, 48)];
+    let dir = std::env::temp_dir().join(format!("anyway-route-bound-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Takes all of a small device's 8 MB but what two channels need: not reckoned with by the
+    // engine's core, so its edits are accepted, and wait.
+    let fill = || ring_of(26, 65_536, ChannelSet::ALL).expect("room for it");
+
+    let mut whole = Whole::start(&dir);
+    whole.edit(|core, now, unix| {
+        core.found(now, unix, sighting(0, 48));
+        let sub = Subscription {
+            id: 1,
+            label: String::new(),
+            name: streams[0].name.clone(),
+            identity: None,
+            enabled: true,
+            last_ptp: false,
+            redundant_set: 0,
+            map: entries(&[5, 6]),
+            paths: vec![PathEntry {
+                endpoint: 1,
+                sdp: None,
+            }],
+        };
+        core.add(now, unix, sub).unwrap();
+    });
+    assert_eq!(whole.sounds(1_500), [5, 6]);
+    let filled = fill();
+    let set = |whole: &Whole, outputs: &[u16]| {
+        whole.edit(|core, now, unix| core.set_map(now, unix, 1, entries(outputs)).unwrap());
+    };
+    // One output stays: it sounds through every join, and the others wait.
+    set(&whole, &[5, 51, 52, 53]);
+    assert_eq!(whole.sounds(1_500), [5]);
+    for (at, frames) in joins {
+        whole.edit(|core, now, unix| core.found(now, unix, sighting(at, frames)));
+        assert_eq!(whole.sounds(2_000), [5], "{at}, {frames}");
+        assert_eq!(whole.fine(), Fine::Receiving, "{at}, {frames}");
+    }
+    // None stays: it is held through every join.
+    set(&whole, &[51, 52, 53, 54]);
+    assert_eq!(whole.sounds(1_500), [0usize; 0]);
+    assert_eq!(whole.fine(), Fine::Held);
+    for (at, frames) in joins {
+        whole.edit(|core, now, unix| core.found(now, unix, sighting(at, frames)));
+        assert_eq!(whole.sounds(2_000), [0usize; 0], "{at}, {frames}");
+        assert_eq!(whole.fine(), Fine::Held, "{at}, {frames}");
+    }
+    drop(filled);
+    assert_eq!(whole.sounds(2_500), [51, 52, 53, 54], "by itself");
+    assert_eq!(whole.fine(), Fine::Receiving);
+
+    // The same, and the engine is started again while the change waits.
+    set(&whole, &[5, 6]);
+    assert_eq!(whole.sounds(3_000), [5, 6]);
+    let filled = fill();
+    set(&whole, &[51, 52, 53, 54]);
+    assert_eq!(whole.sounds(1_500), [0usize; 0]);
+    drop(whole);
+    let mut whole = Whole::start(&dir);
+    whole.edit(|core, now, unix| core.found(now, unix, sighting(0, 48)));
+    assert_eq!(whole.sounds(2_000), [0usize; 0]);
+    assert_eq!(whole.fine(), Fine::Held);
+    drop(filled);
+    assert_eq!(whole.sounds(2_500), [51, 52, 53, 54], "after a restart");
+    drop(whole);
+    stop.store(true, Ordering::Relaxed);
+    for sender in senders {
+        sender.join().unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
     set_buffer_limit(usize::MAX);
 }

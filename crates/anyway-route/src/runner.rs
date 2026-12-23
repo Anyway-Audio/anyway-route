@@ -244,6 +244,9 @@ pub struct Runner {
     /// Why there is no sink.
     device_error: Option<String>,
     held: BTreeMap<u32, Held>,
+    /// The maps of joins just left whose change waited for room: what plays, and what waits. A
+    /// sender that moves is a Leave and a Join in one pass; kept no longer than that.
+    left: BTreeMap<u32, (Vec<Option<u16>>, Wanted)>,
     /// One per domain, started by the first join or send that names it, with the role it
     /// serves in (None: it follows only). Kept while the runner lives, except one started in a
     /// role that no longer matches `serve` and `pin` and that nothing else holds (see
@@ -427,6 +430,19 @@ struct Wanted {
     again_ns: i64,
     /// That it still waits has been said.
     said_long: bool,
+}
+
+impl Wanted {
+    /// To be tried at the next report, waiting on if it is the same map.
+    fn on(self, map: Vec<Option<u16>>) -> Wanted {
+        let same = self.map == map;
+        Wanted {
+            since_ns: if same { self.since_ns } else { local_now_ns() },
+            again_ns: 0,
+            said_long: same && self.said_long,
+            map,
+        }
+    }
 }
 
 /// How long a change waits for room before the history says that it still does. It is tried on.
@@ -1054,6 +1070,7 @@ impl Runner {
             remade_for: None,
             device_error: None,
             held: BTreeMap::new(),
+            left: BTreeMap::new(),
             ptp: BTreeMap::new(),
             serve: None,
             pin: ClockPin::Auto,
@@ -1448,6 +1465,17 @@ impl Runner {
         self.set_priority1 = set;
     }
 
+    /// [`Runner::leave`], minding what plays and what waits of a join whose change found no room,
+    /// for a Join that follows.
+    fn leave_waiting(&mut self, id: u32) {
+        if let Some(held) = self.held.get_mut(&id).filter(|h| plays(&h.map)) {
+            if let Some(waits) = held.wanted.take() {
+                self.left.insert(id, (held.map.clone(), waits));
+            }
+        }
+        self.leave(id);
+    }
+
     /// Stops a subscription's session, removing its feed, which fades.
     fn leave(&mut self, id: u32) {
         if let (Some(mut held), Some(sink)) = (self.held.remove(&id), self.sink.as_deref_mut()) {
@@ -1475,22 +1503,26 @@ impl Runner {
                 stream_clock,
             } => (*id, stream, second, *wait_for_ptp_ms, *stream_clock),
             Action::Leave { id } => {
-                self.leave(*id);
+                self.leave_waiting(*id);
                 return Ok(());
             }
             Action::Refeed { id } => return self.refeed(*id, feed_map),
             _ => return Ok(()),
         };
-        // One that plays as before, its new map having found no room, goes on so if need be.
-        let before = self.held.get(&id).filter(|h| h.wanted.is_some());
-        let before = before.map(|h| h.map.clone());
-        self.leave(id);
+        // One whose new map found no room goes on with what plays of the one before, if anything
+        // does, and the new one waits on; else the new one is all there is to start.
+        self.leave_waiting(id);
+        let before = self.left.remove(&id);
         let Some(map) = feed_map else {
             return Ok(());
         };
         let Some(channels) = self.outputs() else {
             let why = "no output device";
-            self.held.insert(id, Held::failed(stream, why));
+            let mut held = Held::failed(stream, why);
+            if let Some((before, waited)) = before {
+                (held.map, held.wanted) = (before, Some(waited.on(map)));
+            }
+            self.held.insert(id, held);
             return Err(why.to_string());
         };
         if let Err(why) = fit_map(&map, channels) {
@@ -1503,14 +1535,9 @@ impl Runner {
         let domain = ptp_domain(stream, self.domain).filter(|_| !never);
         let stream_clock = stream_clock || never;
         let mut held = match before {
-            Some(before) => {
+            Some((before, waited)) => {
                 let mut held = Held::new(stream, before, domain, stream_clock);
-                held.wanted = Some(Wanted {
-                    map,
-                    since_ns: local_now_ns(),
-                    again_ns: 0,
-                    said_long: false,
-                });
+                held.wanted = Some(waited.on(map));
                 held
             }
             None => Held::new(stream, map, domain, stream_clock),
@@ -1588,6 +1615,7 @@ impl Runner {
     /// feed the sink was too busy for is added again. `now_ns` is Paradiso's local clock
     /// (`net::local_now_ns`), the one the sessions stamp packets with.
     pub fn reports(&mut self, now_ns: i64) -> Vec<(u32, Report)> {
+        self.left.clear();
         let mut reports = Vec::with_capacity(self.held.len());
         self.samples.clear();
         let device_rate = self.sink.as_deref().map(|s| s.rate());
