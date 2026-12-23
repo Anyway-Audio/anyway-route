@@ -94,7 +94,7 @@ listed at its end.
 
 ### Changed: on Anyway Control 0.1.0-beta.11
 
-- Every Anyway Control pin is `=0.1.0-beta.9`, whose `anyway-control-face` has the level meters.
+- Every Anyway Control pin is `=0.1.0-beta.11`.
 
 ### Changed: on Anyway Stream 0.1.0-beta.9
 
