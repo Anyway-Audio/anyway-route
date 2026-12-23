@@ -133,6 +133,33 @@ final class ScreenModel {
     func askAddAsMine(_ row: LinkRow) async {
         guard !asking, let add = row.add, let shown = core.shownDevice(device: row.id) else { return }
         addAsk = AddAsk(shown: shown, add: add, line: row.addLine)
+        takeBackUnlessShown()
+    }
+
+    /// Whether an alert is on screen now (the app looks at its windows; tests set their own).
+    var alertOnScreen: () -> Bool = { OnScreen.alertShown() }
+    /// Runs `then` on the main actor after `delay` (tests run it themselves).
+    var later: (_ delay: Duration, _ then: @escaping @MainActor () -> Void) -> Void = { delay, then in
+        Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            then()
+        }
+    }
+    /// Said when a question about a device did not come on screen: taken back, nothing done.
+    static let notShown = "Not asked: the question could not be shown. Tap it again"
+
+    /// The question just raised (`addAsk` or `trustAsk`) is taken back, with a line, when it is
+    /// not on screen `DevicesModel.shownWithin` later (iOS may not show an alert): else its
+    /// buttons would stay dead.
+    private func takeBackUnlessShown() {
+        let (add, trust) = (addAsk, trustAsk)
+        later(DevicesModel.shownWithin) { [weak self] in
+            guard let self, addAsk == add, trustAsk == trust, add != nil || trust != nil, !alertOnScreen() else { return }
+            addAsk = nil
+            trustAsk = nil
+            lastSaid = ""
+            lastProblem = Self.notShown
+        }
     }
 
     /// A question about a device is up (or being raised): another tap asks nothing more.
@@ -195,7 +222,9 @@ final class ScreenModel {
             switch act {
             case .forget: "You can add it again.\nAddress: \(shown.address)"
             case .useThisOne: "It is kept in the place of the device that answered here before.\nAddress: \(shown.address)"
-            case .allowChanges: Self.allowLine + "\n" + CoreRules.shownLines(shown).joined(separator: "\n")
+            case .allowChanges:
+                (shown.deviceId.isEmpty ? Self.allowLine : Self.allowFoundLine) + "\n"
+                    + CoreRules.shownLines(shown).joined(separator: "\n")
             }
         }
         var button: String {
@@ -207,6 +236,8 @@ final class ScreenModel {
         }
         /// What "Allow changes" means for one that says no device ID.
         static let allowLine = "It says no device ID, so the app cannot tell it from another at this address. Changes are allowed while this connection lasts."
+        /// The same for one that says a device ID but is not the person's own.
+        static let allowFoundLine = "It is not one of yours. Changes are allowed while this connection lasts; add it as yours to keep it."
     }
     private(set) var trustAsk: TrustAsk?
 
@@ -221,12 +252,14 @@ final class ScreenModel {
     func askForget(_ id: String) {
         guard !asking, let shown = core.savedDevice(device: id) else { return }
         trustAsk = TrustAsk(act: .forget, shown: shown)
+        takeBackUnlessShown()
     }
 
     /// A tap on "Use this one": asks first, naming the device that answers there now.
     func askUseThisOne(_ id: String) async {
         guard !asking, core.otherDevice(device: id) != nil, let shown = core.shownDevice(device: id) else { return }
         trustAsk = TrustAsk(act: .useThisOne, shown: shown)
+        takeBackUnlessShown()
     }
 
     /// Whether changes to device `id` wait for the person's yes (the core's rule: it says no
@@ -237,6 +270,7 @@ final class ScreenModel {
     func askAllowChanges(_ id: String) {
         guard !asking, core.needsYes(device: id), let shown = core.shownDevice(device: id) else { return }
         trustAsk = TrustAsk(act: .allowChanges, shown: shown)
+        takeBackUnlessShown()
     }
 
     /// Confirmed, the question `ask` (its button holds it): done on the device asked about.

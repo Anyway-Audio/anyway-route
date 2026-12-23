@@ -1232,6 +1232,95 @@ fn the_last_streams_are_listed_stale_at_the_next_start() {
     assert_eq!(desk.channels, 2);
 }
 
+/// Review 10, item 1: "Use this one" works for a device that says no ID answering where one
+/// with an ID was saved: its connection is kept open while it is asked about, so what the
+/// person read is of the connection up; the yes holds on the connection that act opens.
+#[test]
+fn use_this_one_takes_a_device_without_an_id_where_one_with_an_id_was() {
+    let dir = Folder::new("use-bare");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let (id, port) = (a.id(), a.port);
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", port);
+    let reached = |name: &str| {
+        core.devices()
+            .iter()
+            .any(|r| r.id == id && r.reachable && r.name == name)
+    };
+    until("Alpha is reached", || reached("Alpha"));
+    a.gone();
+    until("Alpha is gone", || {
+        !core.devices().iter().any(|r| r.id == id && r.reachable)
+    });
+    let _b = Face::serve_with(&dir, "b.toml", "Bravo", Mode::Normal, port, false);
+    until("Bravo is asked about", || {
+        core.other_device(id.clone()).is_some()
+    });
+    let read = core.shown_device(id.clone()).unwrap();
+    assert_eq!((read.name.as_str(), read.device_id.as_str()), ("Bravo", ""));
+    assert_ne!(read.connection, 0, "read on the connection up");
+    assert_eq!(core.use_this_one(read), Ok(()));
+    until("Bravo is the one", || reached("Bravo"));
+    assert!(!core.needs_yes(id.clone()), "asked once");
+    assert_eq!(core.set_location(id.clone(), "Here".into()), Ok(()));
+}
+
+/// Review 10, item 2: "Allow changes" on an engine found that says a device ID (not added) is
+/// kept for this connection, and the refusal before it says what is true.
+#[test]
+fn allow_changes_holds_for_a_found_engine_with_an_id() {
+    let dir = Folder::new("allow-found");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let id = a.id();
+    let core = phone(&dir);
+    core.found_nearby("127.0.0.1".into(), a.port, "Alpha".into());
+    until("Alpha is read with its ID", || {
+        core.devices().iter().any(|r| r.id == id && r.reachable)
+            && core
+                .shown_device(id.clone())
+                .is_some_and(|s| !s.device_id.is_empty())
+    });
+    assert!(core.needs_yes(id.clone()));
+    assert_eq!(
+        core.set_location(id.clone(), "Here".into()),
+        Err(CoreError::Refused {
+            reason: anyway_route_mobile::control::YES_FIRST_NOT_YOURS.into()
+        })
+    );
+    core.allow_changes(core.shown_device(id.clone()).unwrap())
+        .unwrap();
+    assert!(!core.needs_yes(id.clone()));
+    assert_eq!(core.set_location(id.clone(), "Here".into()), Ok(()));
+}
+
+/// Review 10, item 3: pairing with a device that says no ID asks once (Connect): the yes holds
+/// on the connection pairing opens; and a rename from the app keeps it.
+#[test]
+fn pairing_a_device_without_an_id_asks_once_and_a_rename_keeps_the_yes() {
+    let dir = Folder::new("pair-bare");
+    let a = Face::serve_with(&dir, "a.toml", "Desk", Mode::Normal, 0, false);
+    let core = phone(&dir);
+    let code = format!("anyway://engine?v=1&name=Desk&a=127.0.0.1:{}", a.port);
+    let shown = core.ask_engine(code).unwrap();
+    assert_eq!(shown.device_id, "");
+    let id = core.pair(shown, None).unwrap();
+    let named = |name: &str| {
+        core.devices()
+            .iter()
+            .any(|r| r.id == id && r.reachable && r.name == name)
+    };
+    until("Desk is reached", || named("Desk"));
+    assert!(!core.needs_yes(id.clone()), "asked twice");
+    assert_eq!(core.set_location(id.clone(), "Here".into()), Ok(()));
+    assert_eq!(core.set_name(id.clone(), "Desk 2".into()), Ok(()));
+    until("renamed", || named("Desk 2"));
+    assert!(
+        !core.needs_yes(id.clone()),
+        "the app's own rename asked again"
+    );
+    assert_eq!(core.set_location(id.clone(), "There".into()), Ok(()));
+}
+
 /// The identity belongs to the connection: an engine found that said a device ID, then one that
 /// says none at that address, gets no write before the person's yes.
 #[test]

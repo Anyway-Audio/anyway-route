@@ -96,6 +96,8 @@ private struct Fixture {
         listen = ListenModel(core: core, changes: changes, session: FakeSession(),
                              notifications: NotificationCenter())
         model = ScreenModel(core: core, listen: listen, changes: changes, defaults: defaults)
+        // Each question raised comes on screen (no alert is shown in a test).
+        model.alertOnScreen = { true }
     }
 
     /// Another model on the same core and defaults, as after a restart.
@@ -1100,6 +1102,32 @@ struct ScreenModelTests {
         f.model.askForget("d-amp")
         #expect(f.model.trustAsk == nil, "a second question over the first")
         #expect(f.model.addAsk == ask)
+    }
+
+    /// A question about a device that iOS did not show is taken back 2 s later, with a line: its
+    /// buttons do not go dead, and the next tap asks again.
+    @Test func aDeviceQuestionNotOnScreenIsTakenBack() {
+        let f = Fixture()
+        var waits: [Duration] = []
+        f.model.later = { d, then in waits.append(d); then() }
+        f.model.alertOnScreen = { false }
+        f.model.askForget("d-amp")
+        #expect(waits == [DevicesModel.shownWithin])
+        #expect(f.model.trustAsk == nil)
+        #expect(f.model.problem == ScreenModel.notShown)
+        f.model.alertOnScreen = { true }
+        f.model.askForget("d-amp")
+        #expect(f.model.trustAsk?.act == .forget)
+    }
+
+    /// "Allow changes" on one that says a device ID (found, not added) says what is true.
+    @Test func allowChangesOnAFoundDeviceWithAnIdSaysSo() {
+        let f = Fixture()
+        f.core.bare = ["d-amp"]
+        f.model.askAllowChanges("d-amp")
+        let ask = f.model.trustAsk!
+        #expect(!ask.shown.deviceId.isEmpty)
+        #expect(ask.message.hasPrefix(ScreenModel.TrustAsk.allowFoundLine))
     }
 
     /// A device that says no device ID: changes there wait for "Allow changes", asked about with
