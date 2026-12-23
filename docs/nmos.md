@@ -82,6 +82,11 @@ is BCP-008's, in Anyway Control's `docs/design/nmos-is12.md`.
   partially healthy, with a message that starts "Not measured:". The one exception is
   BCP-008's own rule: for the reporting delay after an activation the connection and the stream
   read healthy, whatever is known.
+- **On macOS and Windows the link is not read yet.** A Receiver that packets come in on reads up. An
+  idle one reads "Not measured", with its overall status still inactive. A Sender that is on reads
+  partially healthy, link and overall, for as long as it is on, unless the engine is locked to a
+  PTP leader (its packets show that the interface hears). An interface whose address has gone
+  reads down everywhere.
 - Synchronisation is **not used** for a stream whose SDP names no PTP clock, for a send on the
   engine's own clock, and while this engine is the PTP leader.
 - **Silence is not looked for**: a Sender with an input that is silent is healthy.
