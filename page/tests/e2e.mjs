@@ -312,6 +312,11 @@ async function startChrome() {
     errors,
     close: () => ws.close(),
     navigate: (url) => page("Page.navigate", { url }),
+    /** Runs `source` in each page opened from now on, before its own scripts; answers how to stop. */
+    async before(source) {
+      const { identifier } = await page("Page.addScriptToEvaluateOnNewDocument", { source });
+      return () => page("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    },
     async click({ x, y }) {
       await page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
       await page("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
@@ -472,6 +477,10 @@ async function startFirefox() {
     evaluate,
     errors,
     close: () => ws.close(),
+    async before(source) {
+      const { script } = await send("script.addPreloadScript", { functionDeclaration: `() => { ${source} }`, contexts: [context] });
+      return () => send("script.removePreloadScript", { script });
+    },
     navigate: (url) => {
       errors.length = 0; // only the page's own count
       return send("browsingContext.navigate", { context, url, wait: "complete" });
@@ -927,7 +936,8 @@ async function main() {
   ok(fold.squares.ok, `folded, every cell is square and the same size (${JSON.stringify(fold.squares)})`);
 
   // 7b. Grouped by location: four header rows, the location's fold in the columns and in the rows
-  // (no engine here has a location: one group, "No location"), cells square when folded.
+  // (no engine here has a location: "This device", the engine that served the page, first and in
+  // that place only, then "No location"), cells square when folded.
   const place = await browser.evaluate(`(() => {
     const m = document.getElementById('matrix');
     const heads = [...m.tHead.rows].map((r) => r.className);
@@ -942,24 +952,29 @@ async function main() {
     row().click();
     const rowFolded = { rows: m.querySelectorAll('tbody tr').length, loc: m.querySelectorAll('tr.loc.folded').length, squares: ${SQUARES} };
     row().click();
-    return { heads, corners, kinds, open, colFolded, rowFolded, back: m.querySelectorAll('tr.group').length > 0 && m.querySelectorAll('th.device').length === 3 };
+    const first = { cols: [...m.querySelectorAll('tr.h-loc th:not(.corner)')].map((t) => t.title), rows: [...m.querySelectorAll('tr.loc th.rh')].map((t) => t.title), engines: [...m.querySelectorAll('tr.h-device th[data-engine]')].map((t) => t.dataset.engine), device: [...m.querySelectorAll('tbody tr')][1].querySelector('.fold-name')?.textContent };
+    return { heads, corners, kinds, open, colFolded, rowFolded, first, back: m.querySelectorAll('tr.group').length > 0 && m.querySelectorAll('th.device').length === 3 };
   })()`);
   ok(
     same(place.heads, ["h-loc", "h-device", "h-block", "h-channel"]) && same(place.corners, ["", "", "Receive →", "Send ↓"]) && place.kinds.length > 0 && place.kinds.every((k) => k === "JACK" || k === "APP" || k === "Out"),
     `four header rows, the corner's Receive → and Send ↓, a kind on each block (${JSON.stringify([place.heads, place.corners, place.kinds])})`,
   );
   ok(
-    place.open[0] === "true" && place.open[1].includes("▾") && place.open[2] === "true" && place.colFolded.loc === 1 && place.colFolded.name === 1 && place.colFolded.ch === place.colFolded.folded && place.colFolded.squares.ok,
+    place.open[0] === "true" && place.open[1].includes("▾") && place.open[2] === "true" && place.colFolded.loc === 1 && place.colFolded.name === 1 && place.colFolded.folded === 1 && place.colFolded.ch > 1 && place.colFolded.squares.ok,
     `a location folded in the columns is one column, named on end, its cells square (${JSON.stringify([place.open, place.colFolded])})`,
   );
-  ok(place.rowFolded.rows === 1 && place.rowFolded.loc === 1 && place.rowFolded.squares.ok && place.back, `a location folded in the rows is one row of summaries, and unfolds (${JSON.stringify(place.rowFolded)})`);
+  ok(place.rowFolded.rows > 1 && place.rowFolded.loc === 1 && place.rowFolded.squares.ok && place.back, `a location folded in the rows is one row of summaries, and unfolds (${JSON.stringify(place.rowFolded)})`);
+  ok(
+    same(place.first.cols, ["This device", "No location"]) && same(place.first.rows, place.first.cols) && place.first.engines[0] === keyA && place.first.engines.filter((k) => k === keyA).length === 1 && place.first.device === "Engine A",
+    `the device the page is connected to is the first column and the first rows, and is nowhere else (${JSON.stringify(place.first)})`,
+  );
 
   // 7c. A long location name (120 two-byte characters and a place) is cut, whole in its title,
-  // and widens nothing: the cells stay square. Engine A's, set over AES70 (SetDeviceRole).
+  // and widens nothing: the cells stay square. Engine B's, set over AES70 (SetDeviceRole).
   const LONG_7C = "\u00e9".repeat(120) + " / Rack B";
   const LONG_7C_TOP = "\u00e9".repeat(120);
-  await ca.setRole(LONG_7C);
-  const longName = await until("Engine A's long location in the matrix", () =>
+  await cb.setRole(LONG_7C);
+  const longName = await until("Engine B's long location in the matrix", () =>
     browser.evaluate(`(() => {
       const m = document.getElementById('matrix');
       const heads = [...m.querySelectorAll('tr.h-loc th:not(.corner), tr.loc th.rh')].filter((t) => t.title.startsWith(${JSON.stringify(LONG_7C_TOP)}));
@@ -993,8 +1008,8 @@ async function main() {
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-location-focus.png`));
   ok(locRing && locRing.visible && locRing.offset === "-2px", `a focused location fold button's ring is drawn inside its heading (${JSON.stringify(locRing)})`);
   await browser.evaluate(`document.activeElement && document.activeElement.blur()`);
-  await ca.setRole("");
-  await until("Engine A's location cleared", () =>
+  await cb.setRole("");
+  await until("Engine B's location cleared", () =>
     browser.evaluate(`![...document.querySelectorAll('#matrix tr.h-loc th, #matrix tr.loc th.rh')].some((x) => x.title.startsWith(${JSON.stringify(LONG_7C_TOP)}))`),
   );
   await browser.evaluate(`document.querySelector('#matrix tr.loc button.fold').click(); document.querySelector('#matrix tr.loc button.fold').click();`);
@@ -1292,7 +1307,7 @@ async function main() {
   await typeLoc("  ");
   await enterLoc();
   ok(await until("A's location cleared", () => ca.role === ""), "a blank Location clears it (SetDeviceRole \"\")");
-  // The matrix (drawn behind the device page) has A's columns under No location.
+  // The matrix (drawn behind the device page) has A's columns under "This device", as before.
   const locOfA = () =>
     browser.evaluate(`(() => {
       const spans = (tr, pick) => { let at = 0; const out = []; for (const th of tr.cells) { if (!th.classList.contains('corner')) out.push([at, at + th.colSpan, pick(th)]); if (!th.classList.contains('corner')) at += th.colSpan; } return out; };
@@ -1301,8 +1316,8 @@ async function main() {
       const loc = dev && locs.find((l) => l[0] <= dev[0] && dev[1] <= l[1]);
       return loc ? loc[2] : null;
     })()`);
-  const aUnder = await until("A under No location in the matrix", async () => ((await locOfA()) === "No location" ? "No location" : null));
-  ok(aUnder === "No location", `the matrix shows A under No location once cleared (${aUnder})`);
+  const aUnder = await until("A in the matrix", locOfA);
+  ok(aUnder === "This device", `the matrix keeps A under "This device", whatever its location (${aUnder})`);
   await cb.setRole("");
   await until("B's location cleared", () => cb.role === "");
   // A send's name.
@@ -2261,7 +2276,7 @@ async function mockupScene(browser) {
   }, 30000).catch(() => redsNow());
   ok(reds.length === 2 && reds.every((l) => l.startsWith("Laptop play ")), `the scene: red only on the receive with no sound (${JSON.stringify(reds)})`);
   const places = await browser.evaluate(`[...document.querySelectorAll('#matrix tr.h-loc th:not(.corner)')].map((t) => t.title)`);
-  ok(same(places, ["FOH Booth", "Stage"]), `the scene: the columns grouped by location, in name order (${JSON.stringify(places)})`);
+  ok(same(places, ["This device", "FOH Booth", "Stage"]), `the scene: the columns grouped by location, the page's own device first (${JSON.stringify(places)})`);
   await until("the alert counted in its tab", () => browser.evaluate(`Boolean(document.querySelector('nav.tabs .count'))`), 30000);
   // Stage folded in the columns, as the mockups have it.
   await browser.evaluate(`[...document.querySelectorAll('#matrix tr.h-loc th')].find((t) => t.title === 'Stage').querySelector('button.fold').click()`);
@@ -2787,6 +2802,87 @@ async function linkSign(browser) {
   D3.child.kill("SIGINT");
 }
 
+/**
+ * The page's own device is read after the others: its section comes in as the first column and the
+ * first rows, and everything moves. A press at that moment makes the route aimed at or none. And
+ * renamed or moved, it stands where it stood.
+ */
+async function homeComesLate(browser) {
+  const aWeb = await freePort();
+  const A = await startEngine("HA", ["--page", PAGE], aWeb);
+  const B = await startEngine("HB", ["--allow-page", `http://127.0.0.1:${aWeb}`]);
+  const ca = await checker(A);
+  const cb = await checker(B);
+  for (const name of ["Choir", "Organ"]) {
+    for (const op of newSendPlan(ca, name, [1, 2]).ops) await ca.call(op.method, op.args);
+    await until(`the send ${name}`, () => sendsOf(ca.snapshot()).find((x) => x.name === name));
+  }
+  await until("B sees both", () => ["Choir", "Organ"].every((n) => (cb.snapshot().streamsSeen ?? []).some((s) => s.Name === n || s.name === n)), 40000).catch(() => {});
+  const col = outputColKey(normalUrl(`ws://127.0.0.1:${B.web}/`), 1);
+  const at = () => browser.evaluate(`(() => { ${HELPERS}; const c = __cell("Organ 1", ${JSON.stringify(col)}); if (!c) return null; const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const sections = () => browser.evaluate(`[...document.querySelectorAll('#matrix tr.h-loc th:not(.corner)')].map((t) => t.title)`);
+  const status = () => browser.evaluate(`document.getElementById('status').textContent`);
+  const press = async (p) => {
+    await browser.mouseDown(p);
+    await browser.mouseUp(p);
+    await sleep(1500);
+  };
+  const clear = async () => {
+    for (const p of [ca, cb]) for (const s of subscriptionsOf(p.snapshot())) await p.call("DeleteEndpoint", [s.id]);
+    await until("no routes", () => routesOf(ca).length + routesOf(cb).length === 0);
+  };
+  // What the page asks its own engine is held back until __go(): it reads B first.
+  const stop = await browser.before(`
+    const real = WebSocket.prototype.send;
+    const held = [];
+    let hold = true;
+    WebSocket.prototype.send = function (d) { if (hold && this.url.includes(':${aWeb}/')) held.push([this, d]); else real.call(this, d); };
+    window.__go = () => { hold = false; for (const [w, d] of held) real.call(w, d); };
+  `);
+  const said = [];
+  for (const wait of [0, 40, 80, 150, 300, 700]) {
+    await clear();
+    await viewport(browser, false);
+    await browser.evaluate(`localStorage.clear()`).catch(() => {});
+    await browser.navigate(`http://127.0.0.1:${aWeb}/?engine=${encodeURIComponent(B.ws)}`);
+    await until("B alone, with A's sends", at, 40000);
+    await browser.evaluate(`document.body.classList.contains('locked') && document.getElementById('lock').click()`);
+    if ((await sections()).includes("This device")) throw new Error("the page's own device was read, and should not have been");
+    await sleep(1000);
+    const p = await at();
+    await browser.move(p);
+    await sleep(1000);
+    await browser.evaluate(`window.__go()`);
+    await sleep(wait);
+    await press(p);
+    const [a, b] = [routesOf(ca), routesOf(cb)];
+    said.push([wait, a, b, await status()]);
+    const right = a.length === 0 && (b.length === 0 || same(b, ["Organ: 1>1"]));
+    ok(right, `home: a press ${wait} ms after the page's own device began to answer makes the route aimed at or none (A ${JSON.stringify(a)}, B ${JSON.stringify(b)}; "${said.at(-1)[3]}")`);
+    await until("This device first", async () => (await sections())[0] === "This device", 20000);
+    const now = await at();
+    if (wait === 0) ok(now.x > p.x, `home: its columns came in before the others (the crossing went from ${Math.round(p.x)} to ${Math.round(now.x)})`);
+  }
+  await stop();
+
+  // Renamed, and told another location: the same section, and nothing moves under the pointer.
+  await clear();
+  await sleep(1500);
+  const p = await at();
+  await browser.move(p);
+  await sleep(1000);
+  await ca.rename("Zebra");
+  await until("the new name in the matrix", () => browser.evaluate(`[...document.querySelectorAll('#matrix th.device')].some((t) => t.title.includes('Zebra'))`));
+  await press(p);
+  const renamed = [await sections(), await at(), routesOf(ca), routesOf(cb), await status()];
+  ok(renamed[0][0] === "This device" && renamed[1].x === p.x && renamed[2].length === 0 && (renamed[3].length === 0 || same(renamed[3], ["Organ: 1>1"])), `home: renamed, it is first as before, and a press as the name changes makes the route aimed at or none (${JSON.stringify(renamed)}; aimed at ${JSON.stringify(p)})`);
+  await clear();
+  await ca.setRole("Zoo / Cage 1");
+  await sleep(2500);
+  const moved = [await sections(), await at()];
+  ok(moved[0][0] === "This device" && !moved[0].includes("Zoo") && moved[1].x === p.x && moved[1].y === renamed[1].y, `home: told another location it stays where it is, and that location is not listed (${JSON.stringify(moved)})`);
+}
+
 async function movedUnderThePointer(browser) {
   const aWeb = await freePort();
   const A = await startEngine("MA", ["--page", PAGE], aWeb);
@@ -3030,10 +3126,20 @@ async function movedUnderThePointer(browser) {
     ok(same(r0, ["Tree desk: 1>1"]), `moved: a press right after the user's own wheel (${wheeled} px, on a page ${added} px longer) acts at once (${JSON.stringify(r0)}; "${said0}")`);
     for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
     await until("no routes", () => routes().length === 0);
-    // To the page's end, as a user would.
-    await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, document.documentElement.scrollHeight); })()`);
-    await sleep(1200);
-    await settled(browser);
+    // To the page's end, as a user would. The row aimed at stands well inside the window there,
+    // whatever is above it: under the page's own head a press would be on no crossing.
+    const toTheEnd = async () => {
+      for (let tries = 0; ; tries += 1) {
+        await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, document.documentElement.scrollHeight); })()`);
+        await sleep(1200);
+        await settled(browser);
+        const { y } = await where("Tree desk 2");
+        if (y >= 140) return;
+        if (tries === 3) throw new Error(`the row aimed at stands at ${y} px at the page's end`);
+        await browser.evaluate(`(() => { const d = document.getElementById('e2e-below'); d.style.height = Math.max(48, parseFloat(d.style.height) - ${Math.ceil(160 - y)}) + 'px'; })()`);
+      }
+    };
+    await toTheEnd();
     q = await where("Tree desk 2");
     await browser.move(q);
     const slid = await browser.evaluate(`(() => { ${HELPERS}; const c = __cell("Tree desk 2", ${JSON.stringify(outputColKey(keyA, 1))}); const y0 = c.getBoundingClientRect().top; const d = document.getElementById('e2e-below'); d.style.height = (parseFloat(d.style.height) - 24) + 'px'; return Math.round(c.getBoundingClientRect().top - y0); })()`);
@@ -3059,9 +3165,7 @@ async function movedUnderThePointer(browser) {
     // A scroll that comes with a change of the window's size is not the user's.
     for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
     await until("no routes", () => routes().length === 0);
-    await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, document.documentElement.scrollHeight); })()`);
-    await sleep(1200);
-    await settled(browser);
+    await toTheEnd();
     q = await where("Tree desk 2");
     await browser.move(q);
     // A real wheel at the page's end (it scrolls nothing, and the page hears it), and the
@@ -3232,7 +3336,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit };
+    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate };
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3247,6 +3351,7 @@ try {
   await virtualCard(browser);
   await mockupScene(browser);
   await movedUnderThePointer(browser);
+  await homeComesLate(browser);
   await linkSign(browser);
   await asleep(browser);
   await replacedUnit(browser);

@@ -9,6 +9,12 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: the matrix begins with the device you are on
+
+- **The device the page is connected to is the first column and the first rows**, in a section "This
+  device", before every location; in the tree it is first too. It stays there when it is renamed or
+  moved, and is not listed under its location as well. Everything else keeps its order.
+
 ### Added: the engine says when an audio thread stands still
 
 - The sound card's, for 2 s: said in the history while it lasts, and when it ends. Only said:

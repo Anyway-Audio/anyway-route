@@ -674,6 +674,7 @@ pub(crate) fn mockup_system() -> (crate::view::matrix::Matrix, Vec<Device>) {
         &crate::view::matrix::MatrixOptions {
             by_location: true,
             split_kind: true,
+            home: None,
         },
     );
     (m, ds)

@@ -1543,6 +1543,12 @@ test("rows and columns are grouped by location, the first level, with No locatio
   // The options pass through: not grouped, no location rows; kinds not split.
   const flat = buildView([a, b], { byLocation: false, splitKind: false });
   assert.equal(JSON.parse(flat.core.rows("[]")).filter((r) => r.type === "location").length, 0);
+  // The device the page is connected to is first, in a section of its own, whatever its location;
+  // a fold of that section is one column.
+  const here = buildView([a, b], { home: b.key });
+  assert.deepEqual(here.receiveLocations.map((l) => [l.key, l.name, l.devices]), [["home", "This device", [b.key]], ["l:FOH Booth", "FOH Booth", [a.key]]]);
+  assert.deepEqual(JSON.parse(here.core.rows("[]")).filter((r) => r.type === "location").map((r) => r.name), ["This device", "FOH Booth"]);
+  assert.deepEqual(JSON.parse(here.core.columns(JSON.stringify(["c:home"]))).filter((c) => c.type === "location").map((c) => c.name), ["This device"]);
   // The view keeps each device's location, for the headers.
   assert.deepEqual(v.receiveLocations.map((l) => [l.key, l.name, l.devices]), [["l:FOH Booth", "FOH Booth", [a.key]], ["l:", "No location", [b.key]]]);
 });
