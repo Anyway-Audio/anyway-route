@@ -43,6 +43,7 @@ mod dnssd;
 mod firewall;
 mod heads;
 mod interface;
+mod memory_lock;
 mod metrics;
 mod nmos;
 mod page;
@@ -2243,6 +2244,8 @@ fn run(mut run: Run) -> Result<(), String> {
             "pinned (--pinned): the patch file decides; changes from controllers are refused, and nothing is written beside it".to_string(),
         ),
     }
+    // Before any thread starts, the watchdog's among them.
+    first_lines.extend(memory_lock::in_place());
     let clock = Clock::new();
     let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
     let notify = supervise::Notify::from_env();

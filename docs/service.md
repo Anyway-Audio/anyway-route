@@ -95,6 +95,7 @@ Put every other option for this machine in `ANYWAY_ROUTE_ARGS` (`--device`, `--n
 | `RuntimeDirectory=anyway-route`, `RuntimeDirectoryPreserve=restart`, `--log-dir /run/anyway-route` | The history log in RAM, so the flash is not written for it (the journal keeps the same lines); kept across restarts (the watchdog's among them), cleared at a reboot; at most 2 MiB, as it is rotated at 1 MiB. To keep it on disk, a drop-in can set `ExecStart=` again with `--log-dir /var/log/anyway-route`, and `LogsDirectory=anyway-route`. |
 | `Environment="ANYWAY_ROUTE_ARGS=--interface eth0"` | A default for a machine with no `/etc/default/anyway-route`. Quoted whole: unquoted, systemd would end the value at the space and the program would be started with no interface. |
 | `AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_SYS_NICE`, `LimitRTPRIO=95` | PTP's ports 319 and 320, and real-time priority for the send and receive threads. This replaces `setcap` on the binary, which had to be done again after every build; a sender without real-time priority under load runs late. |
+| `LimitMEMLOCK=infinity` | The engine locks the memory it uses, so that no audio thread waits for the disk when the machine runs short of memory. It takes no more memory for that. |
 | `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, `ProtectKernelTunables=`, `ProtectKernelModules=`, `ProtectKernelLogs=`, `ProtectControlGroups=`, `RestrictNamespaces=`, `LockPersonality=`, `SystemCallArchitectures=native`, `RestrictAddressFamilies=...` | Nothing else on the machine is written or reachable. Not `RestrictRealtime=` (the engine uses real-time priority), and not `ProtectClock=` (it blocks `ntp_adjtime`, which the engine reads the clock's state with, and implies a `DeviceAllow=` that shuts out the sound devices). |
 | `MemoryMax=256M` | A backstop well above the engine's bounded worst case. On a board with 256 MB or less, lower it, with a `MemoryHigh=` under it, in a drop-in. |
 
@@ -151,6 +152,12 @@ A user service cannot be given capabilities. Two things then need the system's h
 - **Real-time priority.** The unit's `LimitRTPRIO=95` is held to the hard limit the system
   gives the user: for example `@audio - rtprio 95` in `/etc/security/limits.d/audio.conf`, with
   the user in the `audio` group.
+- **Locked memory.** On a machine short of memory the kernel takes back parts of a program that
+  it can read again from the disk, and an audio thread then waits for the disk. The engine locks
+  the memory it uses against that, but only where the user has no limit for it: most systems
+  allow 8 MB, and the engine then says once at the start that its memory is not locked, and goes
+  on. To allow it, `@audio - memlock unlimited` in the same file. A number is not enough: the
+  system counts what a program reserves, which is far more than it uses.
 
 ## launchd (macOS)
 

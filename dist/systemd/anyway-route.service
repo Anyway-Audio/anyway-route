@@ -50,6 +50,9 @@ RuntimeDirectoryPreserve=restart
 AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_SYS_NICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SYS_NICE
 LimitRTPRIO=95
+# The memory it uses is locked, so that no audio thread waits for the disk when the machine runs
+# short of it. That takes no more memory, and works only without a limit (docs/service.md).
+LimitMEMLOCK=infinity
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

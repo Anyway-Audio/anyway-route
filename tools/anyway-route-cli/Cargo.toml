@@ -63,7 +63,8 @@ if-addrs = "0.13"
 serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]
-# Already in the lock file; here to give SIGPIPE back its default in `anyway-route devices`.
+# Already in the lock file; here to give SIGPIPE back its default in `anyway-route devices`, and
+# to lock the program's memory (Linux).
 libc = "=0.2.191"
 
 [target.'cfg(windows)'.dependencies]
