@@ -64,7 +64,7 @@ serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]
 # Already in the lock file; here to give SIGPIPE back its default in `anyway-route devices`.
-libc = "=0.2.191"
+libc = "=0.2.192"
 
 [target.'cfg(windows)'.dependencies]
 # Here for GetComputerNameExW (the DNS host name the page's link is printed with).
