@@ -9,6 +9,14 @@ listed at its end.
 
 ## Unreleased
 
+### Take `MemoryHigh=` out of your service, if you set it
+
+- The service's documentation advised a `MemoryHigh=` for a board with 256 MB or less. **Whoever
+  followed it should take that line out of the drop-in** (`systemctl edit anyway-route`): an
+  engine that needs a little more than that is not ended but held up, and can fall silent for
+  good. `MemoryMax=` stays: past it the engine is ended and started again. On such a board it can
+  be lowered, not under `128M` (docs/service.md).
+
 ### Added: a statement for AMWA NMOS
 
 - docs/conformance/nmos.md answers IS-04 v1.3, IS-05 v1.1 and v1.2 and BCP-002 requirement by
