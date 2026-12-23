@@ -76,6 +76,11 @@ Known limits:
   good. `MemoryMax=` stays: past it the engine is ended and started again. On such a board it can
   be lowered, not under `160M` (docs/service.md).
 
+### Fixed: a node left without a registry though one was there
+
+With two NMOS registries, the node went to the second when the first failed; when the second went
+away, the first was never asked again, however long it had been back, and nothing said so.
+
 ### Fixed: a registry that holds the node at another version
 
 - A registry that answered 409 (it holds the node at another API version, from another build, say)

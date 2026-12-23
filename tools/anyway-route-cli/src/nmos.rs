@@ -345,7 +345,7 @@ impl Node {
     /// (priority 0), then those found. The registrar's sort by priority is stable, so a found
     /// registry that also announces priority 0 still comes after the given ones.
     pub fn set_registries(&mut self, registries: Vec<(String, (SocketAddr, u32))>) {
-        let list = registries
+        let list: Vec<Registry> = registries
             .iter()
             .map(|(name, (_, pri))| Registry {
                 name: name.clone(),
@@ -353,6 +353,18 @@ impl Node {
             })
             .collect();
         self.registries = registries.into_iter().collect();
+        // The one in use is gone while others are listed: those that failed before it are to be
+        // asked again, and the registrar (Anyway Control 0.1.0-beta.11) would ask none of them.
+        // Given no list for a moment, it forgets which failed; its word about that is dropped.
+        let gone = self.registrar.registry().is_some_and(|r| {
+            let listed = |x: &Registry| x.name == r.name;
+            !list.is_empty() && !list.iter().any(listed)
+        });
+        if gone {
+            self.said = self.take_lines();
+            self.registrar.set_registries(Vec::new());
+            self.registrar.take_events();
+        }
         self.registrar.set_registries(list);
         self.update_query_apis();
     }

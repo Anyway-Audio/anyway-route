@@ -751,6 +751,82 @@ async fn the_node_registers_in_order_heartbeats_and_registers_changes() {
     reg_task.abort();
 }
 
+/// Two registries: the first fails, the node goes to the second, and the second goes away. The
+/// first is asked again, though it had failed: it may have been back for long.
+#[tokio::test]
+async fn a_node_whose_registry_goes_away_asks_the_one_that_failed_before() {
+    let d = Dir::new("back-again");
+    let core = core(&d);
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let is_up = up.clone();
+    // A registry knows a node (its heartbeat: 200) once it was given one, and says 404 before.
+    let registry = || {
+        let known = AtomicU64::new(0);
+        move |method: &str, path: &str| match (method, path.contains("/health/")) {
+            ("DELETE", _) => 204,
+            (_, true) if known.load(Ordering::Relaxed) == 0 => 404,
+            (_, true) => 200,
+            _ => {
+                known.fetch_add(1, Ordering::Relaxed);
+                201
+            }
+        }
+    };
+    let real = registry();
+    let (one, seen_one, task_one) = fake_registry(move |method, path| {
+        if is_up.load(Ordering::Relaxed) {
+            real(method, path)
+        } else {
+            500
+        }
+    })
+    .await;
+    let (two, _, task_two) = fake_registry(registry()).await;
+    let node = Arc::new(Mutex::new(Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        tai_now(),
+        Default::default(),
+    )));
+    let list = |names: &[(&str, SocketAddr)]| -> Vec<(String, (SocketAddr, u32))> {
+        let all = names.iter().enumerate();
+        all.map(|(i, (n, at))| (n.to_string(), (*at, i as u32)))
+            .collect()
+    };
+    lock_node(&node).set_registries(list(&[("one", one), ("two", two)]));
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let said = lines.clone();
+    let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |l| said.lock().unwrap().push(l));
+    let task = tokio::spawn(register(
+        node.clone(),
+        Instant::now(),
+        say,
+        watch::channel(false).1,
+    ));
+    let on = |name: &str| {
+        let n = lock_node(&node);
+        n.registrar.is_registered() && n.registrar.registry().is_some_and(|r| r.name == name)
+    };
+    until("registered with the second", || on("two")).await;
+    assert!(!seen_one.lock().unwrap().is_empty(), "the first was asked");
+    up.store(true, Ordering::Relaxed);
+    lock_node(&node).set_registries(list(&[("one", one)]));
+    until("registered with the first", || on("one")).await;
+    let lines = lines.lock().unwrap().clone();
+    assert!(
+        !lines.iter().any(|l| l.contains("no registry")),
+        "one is listed: {lines:?}"
+    );
+    lock_node(&node).registrar.shutdown();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap();
+    task_one.abort();
+    task_two.abort();
+}
+
 /// IS-04: a request a registry answers with 400 is not repeated as it was. The sender is refused
 /// once; heartbeats, and a refresh in which nothing changed, do not send it again; a change does.
 #[tokio::test]
