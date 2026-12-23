@@ -477,8 +477,8 @@ struct Source {
     seen: u64,
     /// Rule 17: when its key was first sighted; a new version does not change it.
     first_seen: u64,
-    /// Rule 20: another name the same announcer gave the same address before, while that
-    /// announcement has not gone: which of the two sends there cannot be told after a silence.
+    /// Rule 20: another name the same announcer gave the same address before (the newest of
+    /// `behind`): which of the two sends there cannot be told after a silence.
     over: Option<String>,
     /// Rule 20: those it replaced (rules 17 and 20) that have not timed out: discovery does not
     /// tell when one of their units sends again, so their names still count at their addresses.
@@ -2361,21 +2361,6 @@ impl Resolver {
         if self.sources.len() + self.retired.len() == before {
             return Vec::new();
         }
-        // Rule 20: what a source stands over is told apart from it once that has gone.
-        let gone_over: Vec<String> = self
-            .sources
-            .iter()
-            .filter(|s| s.over.is_some())
-            .filter(|s| !self.retired.iter().any(|(_, by)| *by == s.key))
-            .map(|s| s.key.clone())
-            .collect();
-        for s in self
-            .sources
-            .iter_mut()
-            .filter(|s| gone_over.contains(&s.key))
-        {
-            s.over = None;
-        }
         let (back, still): (Vec<_>, Vec<_>) = std::mem::take(&mut self.retired)
             .into_iter()
             .partition(|(_, by)| by == key);
@@ -2421,19 +2406,13 @@ impl Resolver {
                         && s.first_seen < first_seen
                 });
             self.sources = kept;
-            if let Some(other) = old.iter().map(|s| &s.stream.name).next_back().cloned() {
-                if let Some(s) = self.sources.iter_mut().find(|s| s.key == key) {
-                    if s.stream.name != other {
-                        s.over = Some(other);
-                    }
-                }
-            }
             self.retired
                 .extend(old.into_iter().map(|s| (s, key.clone())));
         }
     }
 
-    /// Gives each source those it stands in front of, through any replaced in between.
+    /// Gives each source those it stands in front of, through any replaced in between, and the
+    /// other name among them at its address.
     fn link_replaced(&mut self) {
         let front = |key: &str| {
             let mut key = key;
@@ -2458,6 +2437,14 @@ impl Resolver {
                     ..old.clone()
                 })
                 .collect();
+            let another = |old: &&Source| {
+                old.stream.name != s.stream.name && address(&old.stream) == address(&s.stream)
+            };
+            s.over = s
+                .behind
+                .iter()
+                .rfind(another)
+                .map(|old| old.stream.name.clone());
         }
     }
 

@@ -203,6 +203,23 @@ fn a_unit_renamed_and_silent_since_is_played_when_a_person_routes_it_again() {
 }
 
 #[test]
+fn a_unit_renamed_and_started_again_since_is_still_not_told_from_its_old_name() {
+    let mut sim = sim(&[sub(1, "Pulpit", None)]);
+    sim.found(&from("Vox", 1, 11, GROUP), 1);
+    sim.now = 1_000;
+    sim.found(&from("Pulpit", 1, 12, GROUP), 1);
+    // Another session under the new name replaces the one that replaced "Vox".
+    sim.now = 2_000;
+    sim.found(&from("Pulpit", 1, 13, GROUP), 1);
+    sim.report(1, heard(1, &[1]));
+    falls_silent(&mut sim);
+    let state = sim.r.state(1).unwrap();
+    assert_eq!((state.taken.as_deref(), state.untold), (Some("Vox"), true));
+    // "Vox" has timed out: its own sender is waited for again.
+    assert_eq!(joins(&sim.lost_as(&key(1, 11))).len(), 1);
+}
+
+#[test]
 fn routing_again_does_not_play_another_name() {
     let mut sim = pulpit();
     sim.lost_as(&key(1, 11));
@@ -609,6 +626,8 @@ struct World {
     now: u64,
     units: Vec<Box_>,
     dir: Directory,
+    /// When each address was last given up.
+    freed: BTreeMap<u8, u64>,
     patch: Subscription,
     r: Resolver,
     s: Session,
@@ -652,6 +671,7 @@ impl World {
             now: 0,
             units,
             dir: Directory::default(),
+            freed: BTreeMap::new(),
             patch,
             r,
             s: Session::default(),
@@ -777,10 +797,12 @@ impl World {
                 1 | 2 => {
                     self.units[i].on = false; // its power is pulled
                     self.units[i].changed = self.now;
+                    self.freed.insert(was.host, self.now);
                 }
                 3 | 4 => {
                     self.units[i].on = false;
                     self.units[i].changed = self.now;
+                    self.freed.insert(was.host, self.now);
                     let key = key(was.host, was.session);
                     if was.announces && self.dir.held.remove(&key).is_some() {
                         let acts = self.r.lost(self.now, &key);
@@ -796,9 +818,8 @@ impl World {
             // A unit takes longer than the 2 s that make a stream missing to start with the
             // address of one just gone.
             let host_free = |h: u8, w: &World| {
-                !w.units
-                    .iter()
-                    .any(|u| u.host == h && (u.on || w.now - u.changed < 3_000))
+                !w.units.iter().any(|u| u.host == h && u.on)
+                    && w.freed.get(&h).is_none_or(|t| w.now - t >= 3_000)
             };
             let host = match self.rng.below(3) {
                 // Another's old address, when that is off.
@@ -1029,12 +1050,13 @@ impl World {
 
 #[test]
 fn audio_announced_under_another_name_is_never_played_whatever_happens() {
-    // By hand, more of them: WHOSE_SEEDS=1000 cargo test --release -p anyway-route-core whose
-    let seeds = std::env::var("WHOSE_SEEDS")
-        .ok()
-        .and_then(|n| n.parse().ok());
+    // By hand, more of them, from another start for several runs side by side:
+    // WHOSE_FROM=1001 WHOSE_SEEDS=1000 cargo test --release -p anyway-route-core whose
+    let given = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
+    let first = given("WHOSE_FROM").unwrap_or(1);
+    let seeds = given("WHOSE_SEEDS").unwrap_or(40);
     let (mut own, mut both) = (0, 0);
-    for seed in 1..=seeds.unwrap_or(40) {
+    for seed in first..first + seeds {
         let mut w = World::new(seed);
         for _ in 0..12_000 {
             w.step();
