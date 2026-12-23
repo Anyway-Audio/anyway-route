@@ -1987,3 +1987,94 @@ fn a_stream_moved_to_where_another_was_is_played_whatever_a_person_does() {
         w.tell("after");
     }
 }
+
+/// A controller offers a button where the alert's text ends with [`ROUTE_AGAIN`]: the press (the
+/// entry's own name, no description) plays it then, with its ID, label and outputs kept. Here the
+/// two endings that need a history: an address set over NMOS while the name is announced
+/// elsewhere, and a unit that gave the address another name before.
+#[test]
+fn where_the_text_says_route_it_again_the_press_plays_it() {
+    use anyway_route_core::health::ROUTE_AGAIN;
+    let mut reached = BTreeMap::new();
+    for what in ["set, elsewhere", "given, elsewhere", "renamed"] {
+        for again in [false, true] {
+            let mut w = W::new(&format!("press-{}-{again}", what.len()));
+            let plays = if what == "renamed" {
+                // "Dressing" and then "Pulpit", one device at one address, no withdrawal heard.
+                let old = w.unit(1, 0, 11, 11, true);
+                w.run(1_000);
+                w.units[old].on = false;
+                let new = w.unit(0, 0, 11, 11, true);
+                w.run(1_000);
+                let u = w.units[new].clone();
+                w.enter(Click, &u, false);
+                w.run(5_000);
+                assert_eq!(w.plays, Some(new), "{}", w.log.join("\n"));
+                w.units[new].on = false;
+                new
+            } else if what.starts_with("set") {
+                // Announced at one address; a controller's description gives another, where nobody
+                // sends.
+                let there = w.unit(0, 1, 13, 13, true);
+                w.run(1_000);
+                let mut u = w.units[there].clone();
+                (u.group, u.origin, u.session) = (0, 11, 777);
+                w.enter(NmosSdp, &u, false);
+                there
+            } else {
+                let a = w.unit(0, 0, 11, 11, true);
+                w.units[a].told = false;
+                let u = w.units[a].clone();
+                w.enter(NmosSdp, &u, false);
+                w.run(5_000);
+                w.units[a].on = false;
+                let b = w.unit(0, 1, 13, 13, true);
+                w.units[b].session = 555;
+                b
+            };
+            w.run(5_000);
+            if again {
+                w.restart();
+                w.run(5_000);
+            }
+            let text = {
+                let c = lock(&w.core);
+                let alerts = c.health().alerts();
+                let mut own = alerts.iter().filter(|a| a.endpoint == w.id);
+                own.find(|a| a.text.ends_with(ROUTE_AGAIN))
+                    .map(|a| a.text.clone())
+            };
+            println!(
+                "{what} / engine again {again}: {text:?}, plays {:?}",
+                w.plays
+            );
+            let Some(text) = text else { continue };
+            assert_eq!(w.plays, None, "{text}");
+            *reached.entry(what).or_insert(0) += 1;
+            let entry = |w: &W| lock(&w.core).patch().get(w.id).unwrap().clone();
+            let was = entry(&w);
+            w.units[plays].on = true;
+            w.change(Change::SetSource {
+                id: EndpointId(w.id),
+                stream: StreamRef {
+                    name: was.name.clone(),
+                    identity: None,
+                    sdp: None,
+                },
+            });
+            let ran = w.run(10_000);
+            assert!(
+                ran[plays].0 >= 7_000,
+                "{what} / {again}: \"{text}\", and the press played {ran:?}\n{}",
+                w.log.join("\n")
+            );
+            let is = entry(&w);
+            assert_eq!(
+                (is.id, is.label, is.map, is.paths.len()),
+                (was.id, was.label, was.map, was.paths.len())
+            );
+        }
+    }
+    println!("reached: {reached:?}");
+    assert_eq!(reached.len(), 3, "{reached:?}");
+}
