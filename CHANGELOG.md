@@ -21,7 +21,7 @@ listed at its end.
 - **A sender that is new in the place of the known one waits 35 s**, with an alert that says who
   sends, unless an announcement gives it: a unit whose power was pulled stays announced for up to
   5 minutes, and another device in its place announces itself within 30 s. Routing the stream
-  again plays it at once.
+  again plays it at once. While it plays unconfirmed the alert "unit replaced" is up.
 - **What plays is not cut by another device's announcement.** Audio confirmed as the stream's own
   plays on, with the alert "two devices share an address", unless that announcement gives its
   very address, or it is the same device renamed.

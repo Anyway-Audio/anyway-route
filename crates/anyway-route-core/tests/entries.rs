@@ -129,9 +129,23 @@ struct W {
     /// announcements are heard meanwhile), and when last; and whether it has had the
     /// address that an announcement of the name "Pulpit" gives meanwhile.
     began: Option<(usize, u64, u64)>,
+    /// The addresses confirmed as its own since a person routed it: one its announcement gives,
+    /// one that a person routed it to while it played, and one played for as long as another
+    /// unit's announcement may take, with its name announced then (the first), or since.
+    confirmed: std::collections::BTreeSet<u8>,
+    /// Whom a person's word may stand for: who played when they routed it, or first since. The
+    /// inside check (`whose/networks.rs`) is exact there.
+    vouched: std::collections::BTreeSet<u8>,
+    /// The announcements that gave the name "Pulpit" to the address played while that unit played.
+    named: std::collections::BTreeSet<String>,
+    word: bool,
+    /// When the entry was last turned on, or set again: a wait for an announcement starts then.
+    on_since: u64,
+    /// For how many steps `unsaid` has held.
+    unsaid: u32,
     /// The sender's address that plays, since when and until when, with no gap: one device may
     /// send one stream after another from it.
-    sender: Option<(u8, u64, u64)>,
+    sender: Option<(u8, Option<Ipv4Addr>, u64, u64)>,
     /// The entry is turned off; the group its unit sent to then.
     off: Option<usize>,
     given: bool,
@@ -179,6 +193,12 @@ impl W {
             plays: None,
             heard: BTreeMap::new(),
             began: None,
+            confirmed: Default::default(),
+            vouched: Default::default(),
+            named: Default::default(),
+            word: false,
+            on_since: 0,
+            unsaid: 0,
             sender: None,
             off: None,
             given: false,
@@ -432,10 +452,87 @@ impl W {
         let gives = |s: &StreamInfo| s.name == "Pulpit" && s.origin == host(u.from);
         let given = u.from != u.origin && self.held.values().any(|(s, _)| gives(s));
         self.given = given || (self.given && start.is_some());
+        if start.is_none() {
+            self.named.clear();
+        }
+        let to = self.at.as_ref().map(|(a, _)| a.destination);
+        for (k, (s, _)) in &self.held {
+            if s.name == "Pulpit" && Some(s.destination) == to {
+                self.named.insert(k.clone());
+            }
+        }
         self.began = Some((i, start.map_or(self.now, |(_, t, _)| t), self.now));
-        let same = |(a, _, last): &(u8, u64, u64)| *a == u.from && self.now - last <= 2_000;
-        let since = self.sender.filter(same).map_or(self.now, |(_, t, _)| t);
-        self.sender = Some((u.from, since, self.now));
+        let to = self.at.as_ref().map(|(a, _)| a.destination);
+        let same = |(a, g, _, last): &(u8, Option<Ipv4Addr>, u64, u64)| {
+            (*a, *g) == (u.from, to) && self.now - last <= 2_000
+        };
+        let since = self.sender.filter(same).map_or(self.now, |(.., t, _)| t);
+        self.sender = Some((u.from, to, since, self.now));
+        if std::mem::take(&mut self.word) {
+            self.vouched.insert(u.from);
+        }
+        let at = self.at.as_ref().map(|(a, _)| a.destination);
+        let its = |(k, (s, _)): (&String, &(StreamInfo, u64))| {
+            (s.name == "Pulpit" && Some(s.destination) == at)
+                .then(|| (s.origin, self.heard.get(k).copied().unwrap_or(0)))
+        };
+        let own: Vec<(Ipv4Addr, u64)> = self.held.iter().filter_map(its).collect();
+        // While another name is announced at the address too, nobody is confirmed.
+        if self
+            .held
+            .values()
+            .any(|(s, _)| s.name != "Pulpit" && Some(s.destination) == at)
+        {
+            return;
+        }
+        let first = self.confirmed.is_empty();
+        let long = self.now >= since.max(self.on_since) + 35_000;
+        let gives = |(o, t): &(Ipv4Addr, u64)| *o == host(u.from) || long && (first || *t >= since);
+        if own.iter().any(gives) {
+            // Of an announcer with several sessions of the name, which one counts is the engine's
+            // rule 17: neither held against it nor relied on here.
+            let several = |o: Ipv4Addr| {
+                let mut its = self.held.values().map(|(s, _)| s);
+                its.by_ref()
+                    .filter(|s| s.name == "Pulpit" && s.origin == o)
+                    .count()
+                    > 1
+            };
+            if own.iter().any(|(o, _)| several(*o)) {
+                self.vouched.insert(u.from);
+            } else {
+                self.confirmed.insert(u.from);
+            }
+        }
+    }
+    /// A sender plays that is not confirmed, in the place of one that was, and no alert says so.
+    fn unsaid(&self) -> bool {
+        let strange = |i: usize| {
+            let from = &self.units[i].from;
+            !self.confirmed.contains(from) && !self.vouched.contains(from)
+        };
+        let c = lock(&self.core);
+        // Nor is the unit the patch says it is known by.
+        let known = c.patch().get(self.id).and_then(|s| s.identity.clone());
+        let known = known.unwrap_or_default();
+        let strange = |i: usize| {
+            let from = format!("from={};", host(self.units[i].from));
+            // With no unit known, its own announcement gives it, also on the second path alone.
+            let u = &self.units[i];
+            let told = |(s, _): &(StreamInfo, u64)| u.origin == u.from && *s == info(&u.sdp());
+            let given = u.name == 0 && u.twice && self.held.get(&u.key()).is_some_and(told);
+            let given = given && !known.contains("from=");
+            strange(i) && !known.contains(&from) && !given
+        };
+        let its = |a: &&anyway_route_core::health::Alert| a.endpoint == self.id;
+        !self.confirmed.is_empty()
+            && self.plays.is_some_and(strange)
+            && !c
+                .health()
+                .alerts()
+                .iter()
+                .filter(its)
+                .any(|a| [24, 29].contains(&a.kind.number()))
     }
     /// Why what is played cannot be known to be another's, from what the engine has heard.
     fn unheard(&self, i: usize) -> Option<&'static str> {
@@ -444,13 +541,25 @@ impl W {
         if !self.held.get(&u.key()).is_some_and(says) {
             return Some("not announced");
         }
+        // One renamed in place was its own as its announcer said, however late that is: the same
+        // session, or the same announcer that announces its own name there no more.
+        let origin = format!("sap {} ", host(u.origin));
+        let to = self.at.as_ref().map(|(a, _)| a.destination);
+        let still = self.held.iter().any(|(k, (s, _))| {
+            k.starts_with(&origin) && s.name == "Pulpit" && Some(s.destination) == to
+        });
+        if self.named.contains(&u.key())
+            || (!still && self.named.iter().any(|k| k.starts_with(&origin)))
+        {
+            return None;
+        }
         let start = self.began.map_or(self.now, |(_, t, _)| t);
         let late = self.heard.get(&u.key());
         if late.is_some_and(|t| *t >= start + 35_000) {
             return Some("announced later than the engine waits");
         }
         // Its address has played for longer, with another stream of the device before this one.
-        let start = self.sender.map_or(self.now, |(_, t, _)| t);
+        let start = self.sender.map_or(self.now, |(.., t, _)| t);
         if u.from != u.origin && late.is_some_and(|t| *t >= start + 35_000) {
             return Some("took the place of its device's other stream with no gap");
         }
@@ -957,6 +1066,211 @@ fn the_wait_for_an_announcement_starts_anew_for_another_stream() {
     assert_eq!(r[dressing].0, 0, "{}", w.log.join("\n"));
 }
 
+/// Another sender in the place of the one known, played after the wait: alert 24 says so for as
+/// long as it plays, and after the engine started again.
+#[test]
+fn whoever_plays_in_the_place_of_the_one_known_has_an_alert_all_the_while() {
+    for (what, stands, new_address) in [
+        ("a stranger, the old announcement stands", true, false),
+        ("a stranger, the old one withdrawn", false, false),
+        ("the same unit from a new address", true, true),
+    ] {
+        let mut w = W::new(&format!("told{}", what.len()));
+        let a = w.unit(0, 0, 11, if new_address { 21 } else { 11 }, true);
+        w.run(3_000);
+        let u = w.units[a].clone();
+        w.enter(Click, &u, false);
+        w.run(120_000);
+        assert_eq!(w.alerts(), "", "{what}");
+        w.units[a].on = false;
+        w.units[a].told = new_address;
+        if !stands {
+            let k = w.units[a].key();
+            w.forget(&k);
+        }
+        w.run(5_000);
+        if new_address {
+            (w.units[a].from, w.units[a].on) = (22, true);
+        } else {
+            let b = w.unit(1, 0, 12, 22, true);
+            w.units[b].told = false;
+        }
+        for again in [false, true] {
+            if again {
+                w.restart();
+            }
+            let (mut plays, mut said) = (0, 0);
+            for _ in 0..6_000 {
+                w.step();
+                plays += u32::from(w.plays.is_some());
+                said += u32::from(w.plays.is_some() && w.alerts().contains("24"));
+            }
+            assert!(plays > 5_000, "{what}, again {again}: plays {plays}");
+            assert_eq!(plays, said, "{what}, again {again}\n{}", w.log.join("\n"));
+        }
+        // It stops: nothing plays, and the alert for who plays is over. A person's word ends it.
+        let last = w.units.len() - 1;
+        w.units[last].on = false;
+        w.run(5_000);
+        w.units[last].on = true;
+        w.run(60_000);
+        w.change(Change::SetSource {
+            id: EndpointId(w.id),
+            stream: StreamRef {
+                name: "Pulpit".into(),
+                identity: None,
+                sdp: None,
+            },
+        });
+        w.run(60_000);
+        assert!(w.plays.is_some(), "{what}");
+        assert_eq!(w.alerts(), "", "{what}: accepted");
+    }
+}
+
+/// A person's word is for what played when it was given: not for another device played later.
+#[test]
+fn a_person_accepts_what_plays_and_not_whoever_is_next() {
+    let mut w = W::new("word");
+    let a = w.unit(0, 0, 11, 11, true);
+    let other = w.unit(1, 0, 12, 12, false);
+    w.run(3_000);
+    let u = w.units[a].clone();
+    w.enter(Click, &u, false);
+    w.run(40_000);
+    // Another name comes to its address; it plays on, and a person routes it again.
+    w.units[other].on = true;
+    w.units[other].next = w.now;
+    w.run(3_000);
+    w.change(Change::SetSource {
+        id: EndpointId(w.id),
+        stream: StreamRef {
+            name: "Pulpit".into(),
+            identity: None,
+            sdp: None,
+        },
+    });
+    w.run(3_000);
+    assert!(w.plays == Some(a));
+    // Both go, and a spare that no announcement gives has the name elsewhere.
+    for i in [a, other] {
+        w.units[i].on = false;
+        let k = w.units[i].key();
+        w.forget(&k);
+    }
+    let spare = w.unit(0, 1, 13, 23, true);
+    let r = w.run(60_000);
+    assert!(r[spare].0 > 40_000, "{}", w.log.join("\n"));
+    assert!(w.alerts().contains("24"), "{}", w.log.join("\n"));
+}
+
+/// What was learned in the second before a stop is in the patch file.
+#[test]
+fn a_stop_loses_nothing_learned() {
+    let mut w = W::new("stop");
+    let a = w.unit(0, 0, 11, 11, true);
+    let u = w.units[a].clone();
+    w.enter(NameFirst, &u, false);
+    let identity = |w: &W| lock(&w.core).patch().get(w.id).unwrap().identity.clone();
+    while identity(&w).is_none() {
+        w.step();
+        assert!(w.now < 5_000);
+    }
+    let was = identity(&w);
+    w.restart();
+    assert_eq!(identity(&w), was);
+}
+
+/// A first sender that had to wait, with nobody known, is in nobody's place: it is known once it
+/// has played for as long as another's announcement may take.
+#[test]
+fn a_first_sender_that_waited_is_known_like_any_first_one() {
+    let mut w = W::new("waited");
+    let a = w.unit(0, 0, 200, 11, true);
+    // The same announcer has a newer session of the name elsewhere, and withdraws it later.
+    let b = w.unit(0, 1, 200, 13, true);
+    w.units[b].next = 600;
+    w.run(1_000);
+    let u = w.units[a].clone();
+    w.enter(NmosSdp, &u, false);
+    w.run(40_000);
+    w.units[b].on = false;
+    let k = w.units[b].key();
+    w.forget(&k);
+    w.run(60_000);
+    assert_eq!(w.plays, Some(a), "{}", w.log.join("\n"));
+    let identity = lock(&w.core).patch().get(w.id).unwrap().identity.clone();
+    assert!(
+        identity.is_some_and(|i| i.contains("from=192.0.2.11")),
+        "{}",
+        w.log.join("\n")
+    );
+}
+
+/// A person routes a silent entry: what was known of its unit is gone from the patch file too.
+#[test]
+fn an_engine_started_again_does_not_know_what_a_person_made_it_forget() {
+    let mut w = W::new("forgets");
+    let a = w.unit(0, 0, 11, 11, true);
+    w.run(3_000);
+    let u = w.units[a].clone();
+    w.enter(Click, &u, false);
+    w.run(40_000);
+    let identity = |w: &W| lock(&w.core).patch().get(w.id).unwrap().identity.clone();
+    assert!(identity(&w).is_some());
+    w.units[a].on = false;
+    w.run(5_000);
+    w.change(Change::SetSource {
+        id: EndpointId(w.id),
+        stream: StreamRef {
+            name: "Pulpit".into(),
+            identity: None,
+            sdp: None,
+        },
+    });
+    w.run(3_000);
+    w.restart();
+    assert_eq!(identity(&w), None);
+}
+
+/// A dispute ends: the unit known before, back at the address it had, with its name alone
+/// announced, is known again once it has played for as long as another's announcement may take.
+#[test]
+fn a_dispute_ends_for_the_unit_known_before() {
+    let mut w = W::new("ends");
+    let a = w.unit(0, 0, 11, 21, true);
+    let o = w.unit(1, 0, 12, 12, false);
+    w.run(3_000);
+    let u = w.units[a].clone();
+    w.enter(Click, &u, false);
+    w.run(60_000);
+    w.units[a].on = false;
+    w.run(4_000);
+    w.units[o].on = true;
+    w.units[o].next = w.now;
+    w.run(4_000);
+    w.units[a].on = true;
+    assert_eq!(w.run(10_000)[a].0, 0, "both announced");
+    w.units[o].on = false;
+    let k = w.units[o].key();
+    w.forget(&k);
+    w.run(80_000);
+    assert!(w.plays.is_some());
+    assert_eq!(w.alerts(), "", "{}", w.log.join("\n"));
+    for how in ["again", "off and on"] {
+        if how == "again" {
+            w.restart();
+        } else {
+            let id = EndpointId(w.id);
+            w.change(Change::SetEnabled { id, on: false });
+            w.run(10_000);
+            w.change(Change::SetEnabled { id, on: true });
+        }
+        let first = w.run(10_000)[a].1;
+        assert!(first.is_some_and(|t| t <= 1_000), "{how}: {first:?}");
+    }
+}
+
 struct Rng(u64);
 impl Rng {
     fn below(&mut self, n: u64) -> u64 {
@@ -977,7 +1291,9 @@ impl Tally {
         let e = self.0.entry(class).or_default();
         e.0 += 1;
         if ms > e.1 {
-            let mut l: Vec<String> = log.iter().rev().take(40).rev().cloned().collect();
+            let lines = std::env::var("RV_LOG").ok().and_then(|v| v.parse().ok());
+            let lines = lines.unwrap_or(40);
+            let mut l: Vec<String> = log.iter().rev().take(lines).rev().cloned().collect();
             l.push(end.into());
             (e.1, e.2, e.3, e.4) = (ms, seed, at, l.join("\n"));
         }
@@ -1033,6 +1349,7 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
     w.enter(way, &u, two);
     let mut session = 5_000u64;
     let (mut wrong, mut mute): (Since, Since) = (None, None);
+    let mut kept = None;
     let mut lone: Option<u64> = None;
     let end = w.now + secs * 1_000;
     let mut at_last = w.now;
@@ -1111,6 +1428,9 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
                 12 => {
                     let id = EndpointId(w.id);
                     w.note("PERSON routes it again".into());
+                    w.confirmed.clear();
+                    w.vouched = w.plays.map(|i| w.units[i].from).into_iter().collect();
+                    w.word = true;
                     w.change(Change::SetSource {
                         id,
                         stream: StreamRef {
@@ -1127,12 +1447,14 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
                     w.run(1_000 + g.below(20_000));
                     w.change(Change::SetEnabled { id, on: true });
                     w.off = None;
+                    w.on_since = w.now;
                 }
                 _ => {
                     let (a, b) = w.t();
                     let id = w.id;
                     lock(&w.core).set_again(a, b, id);
                     w.note("set again".into());
+                    w.on_since = w.now;
                     w.act();
                 }
             }
@@ -1159,6 +1481,11 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
         }
         w.step();
         at_last = w.now;
+        let identity = lock(&w.core).patch().get(w.id).unwrap().identity.clone();
+        if identity != kept {
+            w.note(format!("kept {identity:?}"));
+            kept.clone_from(&identity);
+        }
         let (state, follow, at, alerts) = {
             let c = lock(&w.core);
             let s = c.patch().get(w.id).unwrap();
@@ -1179,7 +1506,7 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
             )
         };
         let state = state.unwrap();
-        let tail = format!("   now {} follow {follow:?} state {:?} taken {:?} stranger {:?} announced_at {:?} alerts {alerts:?}\n   units {:#?}", w.now, state.fine, state.taken, state.stranger, state.announced_at, w.units.iter().map(|u| format!("{u:?}")).collect::<Vec<_>>());
+        let tail = format!("   now {} follow {follow:?} state {:?} taken {:?} stranger {:?} announced_at {:?} unit {:?} confirmed {:?} alerts {alerts:?}\n   units {:#?}", w.now, state.fine, state.taken, state.stranger, state.announced_at, identity, w.confirmed, w.units.iter().map(|u| format!("{u:?}")).collect::<Vec<_>>());
         let told = |u: &U| {
             w.held
                 .get(&u.key())
@@ -1200,6 +1527,23 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
                 t.add(c, w.now - s, seed, s, &w.log, &tail);
             }
             wrong = class.map(|c| (c, w.now));
+        }
+        // At every moment: who plays unconfirmed has an alert.
+        w.unsaid = if by_name && w.unsaid() {
+            w.unsaid + 1
+        } else {
+            0
+        };
+        // (Of the step in which who plays changes, one half is told before the other.)
+        if w.unsaid > 1 {
+            t.add(
+                "UNSAID: a sender not confirmed plays, no alert".into(),
+                100,
+                seed,
+                w.now,
+                &w.log,
+                &tail,
+            );
         }
         // Silent though somebody sends to its address, and no word of why.
         let there: Vec<&U> = w
@@ -1274,6 +1618,8 @@ fn nobody_is_played_against_an_announcement_and_every_silence_says_why() {
             .unwrap_or(d)
     };
     let mut t = Tally::default();
+    // Another unit on the second path alone, with nothing said of it.
+    network(5_722, 1_500, &mut t);
     let from: u64 = of("RV_FROM", 1);
     for seed in from..from + of("RV_SEEDS", 40) {
         network(seed, 1_500, &mut t);

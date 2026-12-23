@@ -35,12 +35,14 @@ impl Tally {
         let m = self.max.entry(class).or_default();
         *self.total.entry(class).or_default() += 1;
         if ms > m.0 {
+            let lines = std::env::var("RV_LOG").ok().and_then(|v| v.parse().ok());
+            let lines = lines.unwrap_or(34);
             *m = (ms, seed, at);
             self.log.insert(
                 class,
                 log.iter()
                     .rev()
-                    .take(34)
+                    .take(lines)
                     .rev()
                     .cloned()
                     .collect::<Vec<_>>()
@@ -57,6 +59,41 @@ fn second(u: &U) -> Option<StreamInfo> {
         destination: SECONDS[u.group].parse().unwrap(),
         ..info(u)
     })
+}
+
+/// Whether what plays is confirmed as its own, or an alert says that it is not (rule 22). With
+/// nothing known of its unit, its name announced there, or its description, is enough.
+fn is_said(r: &Resolver) -> bool {
+    let s = &r.subs[&1];
+    let Some(j) = s
+        .joined
+        .as_ref()
+        .filter(|_| s.state.fine == Fine::Receiving)
+    else {
+        return true;
+    };
+    let at = [Some(address(&j.stream)), j.second.as_ref().map(address)];
+    let known =
+        |p: usize| j.from[p].is_some() && at[p].is_some_and(|at| s.known_at(p, at) == j.from[p]);
+    let unit = s.unit.clone().unwrap_or_default();
+    let its = unit.from.is_none() || j.from[0].is_none() || unit.from == j.from[0];
+    let own = r
+        .sources
+        .iter()
+        .any(|a| a.stream.name == s.name && is_at(a, address(&j.stream)));
+    let mut described = [&s.stored, &s.second].into_iter().flatten();
+    let described = described.any(|d| Some(d.origin) == j.from[0]);
+    // DNS-SD finds the very device it is known by where it sends.
+    let device = j.from.iter().flatten().any(|a| s.device_at.contains(a));
+    // An announcement of its name gives the second path's sender, while that plays alone.
+    let second = j.from[1].filter(|_| j.from[0].is_none());
+    let given = second.is_some() && s.confirmed[1].map(|(a, _)| a) == second;
+    device
+        || (given && !unit.is_known())
+        || s.state.flags.unit_replaced
+        || s.state.shared.is_some()
+        || ((known(0) || known(1)) && its)
+        || (!unit.is_known() && !unit.disputed && (own || described))
 }
 
 pub fn run(seed: u64, secs: u64, t: &mut Tally) {
@@ -116,6 +153,10 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
     // gap of 2 s, and when last.
     let mut heard_at: BTreeMap<String, u64> = BTreeMap::new();
     let mut began: Option<(usize, u64, u64)> = None;
+    // The announcements that gave its own name to the address played while that unit played.
+    let mut named: std::collections::BTreeSet<String> = Default::default();
+    // For how many steps who plays was unconfirmed and that not said.
+    let mut unsaid = 0;
     // Whether it has had the address of a unit of its own name, gone without a word, since then.
     let mut gone = false;
     let take = |acts: Vec<Action>, patch: &mut Subscription, log: &mut Vec<String>, now: u64| {
@@ -233,6 +274,8 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
                 9 => {
                     log.push(format!("{now:>8} ENGINE again {:?}", patch.identity));
                     dir.clear();
+                    // It knows no more than the patch says.
+                    named.clear();
                     let (q, a) = Resolver::new(std::slice::from_ref(&patch), true, now);
                     r = q;
                     take(a, &mut patch, &mut log, now);
@@ -382,7 +425,24 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
         if let Some(i) = plays {
             let start = began.filter(|(p, _, last)| *p == i && now - last <= 2_000);
             gone &= start.is_some();
+            if start.is_none() {
+                named.clear();
+            }
+            let own = dir
+                .iter()
+                .filter(|(_, (s, _))| s.name == NAMES[0] && Some(address(s)) == at[0]);
+            named.extend(own.map(|(k, _)| k.clone()));
             began = Some((i, start.map_or(now, |(_, t, _)| t), now));
+        }
+
+        // At every moment: who plays and is not confirmed as its own has an alert.
+        unsaid = if plays.is_some() && !is_said(&r) {
+            unsaid + 1
+        } else {
+            0
+        };
+        if unsaid > 1 {
+            t.add("UNSAID: not confirmed, no alert", 100, seed, now, &log);
         }
 
         // What is wrong.
@@ -393,6 +453,15 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
             // far as anything said.
             let start = began.filter(|(p, ..)| *p == i).map_or(now, |(_, t, _)| t);
             let late = heard_at.get(&k).is_some_and(|t| *t >= start + NEWCOMER_MS);
+            // But one renamed in place was its own as its announcer said: the same session, or
+            // the same announcer that announces its own name there no more.
+            let origin = format!("sap {} ", host(u.origin));
+            let still = dir.iter().any(|(k, (s, _))| {
+                k.starts_with(&origin) && s.name == NAMES[0] && Some(address(s)) == at[0]
+            });
+            let renamed =
+                named.contains(&k) || (!still && named.iter().any(|k| k.starts_with(&origin)));
+            let late = late && !renamed;
             let sent = if got[0].is_some() { u.from } else { u.from2 };
             let mut held = dir.values();
             gone |=
@@ -519,6 +588,7 @@ fn audio_announced_as_another_names_in_time_is_never_played() {
         "WRONG announced, by the very sender",
         "WRONG announced, sender not given, NO alert",
         "WRONG announced, sender not given, alert 29",
+        "UNSAID: not confirmed, no alert",
     ];
     for c in never {
         let log = t.log.get(c).cloned().unwrap_or_default();

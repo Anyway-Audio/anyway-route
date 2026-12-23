@@ -865,7 +865,8 @@ impl Core {
                             p.sdp = Some(sdp);
                         }
                         if let Some(i) = identity.filter(|i| check_text("identity", i).is_ok()) {
-                            s.identity = Some(i);
+                            // Empty: nothing is known of its unit any more.
+                            s.identity = Some(i).filter(|i| !i.is_empty());
                         }
                         if let Some(n) =
                             name.filter(|n| !n.is_empty() && check_text("name", n).is_ok())
@@ -2231,8 +2232,12 @@ impl Core {
         self.dropouts.counters(id)
     }
 
-    /// The engine is stopping: each subscription's final counts are said.
+    /// The engine is stopping: what was learned and waits to be saved is, and each subscription's
+    /// final counts are said.
     pub fn stopping(&mut self, now_ms: u64, unix_ms: u64) {
+        if !self.remember_waiting.is_empty() {
+            self.save_remembered(now_ms, unix_ms);
+        }
         for (id, line) in self.dropouts.stop(now_ms, unix_ms) {
             self.say(unix_ms, id, line);
         }
@@ -3115,7 +3120,7 @@ fn not_played(name: &str, state: &State) -> Option<String> {
         return Some(format!("{name} is announced at {group}:{port} now, and nothing is received at the address it was set to. Route it again to play it"));
     }
     Some(match state.stranger.as_ref()? {
-        Stranger::NotYet(a) => format!("{a} sends to {name}'s address, and nothing says yet that it is {name}: not played yet. Route it again to play it"),
+        Stranger::NotYet(a) => format!("{a} sends to {name}'s address, and nothing says yet that it is {name}: not played yet. It plays by itself once it has sent for {} s, unless another name is announced there. Route it again to play it", crate::resolve::NEWCOMER_MS / 1000),
         Stranger::Elsewhere(a) => format!("{a} sends to {name}'s address, and nothing says that it is {name}: not played"),
         Stranger::Several(a) => format!("{a} and others send to {name}'s address, and nothing tells which of them is {name}: none is played"),
         Stranger::Before(other) => format!("{name}'s address was {other}'s before: which of them sends there now cannot be told: not played"),
