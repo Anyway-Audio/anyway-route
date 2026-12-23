@@ -112,12 +112,15 @@ words come from the core (`view::link::link_summary`), for the phone too.
 
 - Every Anyway Control pin is `=0.1.0-beta.9`, whose `anyway-control-face` has the level meters.
 
-### Changed: on Anyway Stream 0.1.0-beta.9
+### Changed: on Anyway Stream 0.1.0-beta.10
 
-- Every Anyway Stream pin is `=0.1.0-beta.9` (`anyway-stream`, `anyway-stream-audio`,
-  `anyway-card-bridge`); `anyway-stream-proto`, `anyway-ptp-servo` and `anyway-dns` come
-  from Anyway Base at 0.1.0-beta.10. The macOS package's Anyway Card driver is built from
-  Anyway Stream's `v0.1.0-beta.9` (`packaging/macos/anyway-stream.pin`).
+- A stream timed by PTP no longer stalls while a sleep of the computer is being recorded.
+- A PTP clock that serves wakes when it has something to send, not every 2 ms.
+- On a Mac the Anyway Card, its plug-in (0.1.1) and the engine must all come from this release;
+  the package brings all three. The card's memory goes to the console user's engine only.
+- Every Anyway Stream pin is `=0.1.0-beta.10`; the crates of Anyway Base come at 0.1.0-beta.11
+  or later. The macOS package's Anyway Card driver is built from Anyway Stream's
+  `v0.1.0-beta.10` (`packaging/macos/anyway-stream.pin`).
 
 ### Changed: a name or label holds at most 255 bytes
 
