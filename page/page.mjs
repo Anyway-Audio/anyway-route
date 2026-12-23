@@ -3224,14 +3224,27 @@ export function gridPlaces(table) {
 /**
  * The rows and columns of `after` that are not where `before` had them: moved, or new. None
  * when there was no `before` (the matrix first shown is where it is, and slid under nothing).
+ * `by` (`{ dx, dy }`): how far the user scrolled in between; a row or column that is where
+ * that scroll alone puts it (to a px, for the rounding) has not moved.
  */
-export function gridMoved(before, after) {
+export function gridMoved(before, after, by = null) {
   const out = { rows: new Set(), cols: new Set() };
   if (!before || !after) return out;
-  for (const [k, top] of after.rows) if (before.rows.get(k) !== top) out.rows.add(k);
-  for (const [k, left] of after.cols) if (before.cols.get(k) !== left) out.cols.add(k);
+  const same = (was, now, d) => was !== undefined && (by ? Math.abs(was - d - now) <= 1 : was === now);
+  for (const [k, top] of after.rows) if (!same(before.rows.get(k), top, by ? by.dy : 0)) out.rows.add(k);
+  for (const [k, left] of after.cols) if (!same(before.cols.get(k), left, by ? by.dx : 0)) out.cols.add(k);
   return out;
 }
+
+/** How often the page looks where its matrix and controls stand, in ms (and at every press). */
+export const PLACE_SAMPLE_MS = 100;
+/**
+ * How long after a wheel, a finger's drag, a key or a mouse button a scroll is the user's own,
+ * in ms; each scroll that is theirs extends it (a scroll that glides on).
+ */
+export const USER_SCROLL_MS = 250;
+/** How long after a pointer was last heard the page goes on looking every PLACE_SAMPLE_MS, in ms. */
+export const ATTENDED_MS = 5000;
 
 /** `moves` (each `{ at, ... }`, oldest first) without those older than PRESS_SETTLE_MS at `now`. */
 export function recentMoves(moves, now) {
@@ -3256,12 +3269,31 @@ export function controlKey(n) {
 
 /** The controls a press acts on, outside the matrix's crosspoints (theirs is cellUnsettled). */
 export const CONTROLS = "button, a, select, input, textarea, summary";
+/**
+ * Not measured at each draw: the matrix's own header controls (a fold, a channel's name, a
+ * device's link), which are most of a large page's controls and only open something. A press
+ * on one that slid under the pointer opens the wrong trace or fold, never changes a route.
+ * The crosspoints have their own rule (cellUnsettled); every other control is measured.
+ * The e2e lists what this leaves out and fails if any of it sends a change to an engine.
+ */
+export const UNMEASURED = "table.matrix";
+// A walk that never enters the matrix (thousands of crosspoints on a large page), where the
+// document can make one; else a query, with what stands in the matrix left out one by one.
+const PLACED = CONTROLS.replace("button", "button:not(.x)");
+function placed(root) {
+  const doc = root.ownerDocument;
+  if (!doc || !doc.createTreeWalker) return [...root.querySelectorAll(PLACED)].filter((n) => !n.classList.contains("x") && !n.closest(UNMEASURED));
+  const out = [];
+  // 1: elements. 1, 2, 3: accept, reject (with all below it), skip.
+  const walk = doc.createTreeWalker(root, 1, (n) => (n.matches(UNMEASURED) ? 2 : n.matches(PLACED) ? 1 : 3));
+  while (walk.nextNode()) out.push(walk.currentNode);
+  return out;
+}
 
 /** The controls drawn under `root` and where (client coordinates): `[{ key, left, top, right, bottom }]`. */
 export function controlPlaces(root) {
   const out = [];
-  for (const n of root.querySelectorAll(CONTROLS)) {
-    if (n.classList.contains("x")) continue;
+  for (const n of placed(root)) {
     const r = n.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) continue;
     out.push({ key: controlKey(n), left: Math.round(r.left), top: Math.round(r.top), right: Math.round(r.right), bottom: Math.round(r.bottom) });
@@ -3457,8 +3489,11 @@ function start() {
     }
   })();
 
+  // The status line has one height whatever it says (page.css): it is above the matrix, and
+  // must never move it under a pointer. What does not fit is cut, and whole in its title.
   const say = (t) => {
     if (ui.status.textContent !== t) ui.status.textContent = t;
+    if (ui.status.title !== t) ui.status.title = t;
   };
   const text = (el, t) => {
     const v = t ?? "";
@@ -3843,9 +3878,29 @@ function start() {
   }
 
   function updateMatrix(columns, rowList) {
+    const nowOn = new Map();
+    const at = performance.now();
+    for (const [k, m] of mine) if (m.until < at) mine.delete(k);
+    for (const [k, when] of flipped) if (at - when >= PRESS_SETTLE_MS) flipped.delete(k);
+    for (const [k, when] of ownSeen) if (at - when >= 60_000) ownSeen.delete(k);
     for (const [b, { rk, ck }] of cells) {
       const c = cols.get(ck);
       const route = routeAt(rk, ck);
+      // A route that went on or off since the last draw, by another's doing: a press aimed at
+      // it as it was would undo what it now is.
+      const key = crossKey(rk, ck);
+      const was = cellOn.get(key);
+      nowOn.set(key, route !== null);
+      if (was !== undefined && was !== (route !== null)) {
+        // This page's own press, come true: seen once, and when.
+        if (mine.get(key)?.on === (route !== null)) {
+          mine.delete(key);
+          ownSeen.set(key, at);
+        } else {
+          flipped.set(key, at);
+          settling();
+        }
+      }
       const d = deviceOf(c);
       attr(b, "data-kind", route ? route.kind : null);
       attr(b, "aria-pressed", route ? "true" : "false");
@@ -3860,6 +3915,7 @@ function start() {
         b.parentElement?.classList.toggle("own", x.own);
       }
     }
+    cellOn = nowOn;
     // The route just made, on its row and its column.
     for (const th of ui.matrix.querySelectorAll("th.made")) th.classList.remove("made");
     if (madeAt) {
@@ -3935,19 +3991,29 @@ function start() {
     // What the press does, said when it is done: "off", "on", or "on, replaced" and what the
     // output played until now (an output plays one channel).
     let word = "off";
+    const asked = [[crossKey(r.key, c.key), !on]];
     if (!on) {
       word = "on";
       for (const [rk, m] of view.routes) {
         if (rk === r.key || !m.get(c.key)) continue;
         const was = JSON.parse(view.core.crossing(mode, rk, c.key) ?? "null");
         word = `on, replaced ${was ? was.short.split(" → ")[0] : "another"}`;
+        asked.push([crossKey(rk, c.key), false]);
         break;
       }
     }
-    const made = network.route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on).then(() => {
-      showMade(r.key, c.key);
-      return word;
-    });
+    // This page's own change: these crosspoints taking these states are no surprise, until
+    // the engine has said it is done and the page has drawn it.
+    for (const [k, state] of asked) mine.set(k, { on: state, until: performance.now() + 10_000 });
+    const made = network
+      .route(t.device, { name: r.ch.row.name, channel: r.ch.row.channel, output: c.ch.col.index }, !on)
+      .then(() => {
+        showMade(r.key, c.key);
+        return word;
+      })
+      .finally(() => {
+        for (const [k, state] of asked) if (mine.get(k)?.on === state) mine.set(k, { on: state, until: performance.now() + 1000 });
+      });
     act(what, made);
   }
 
@@ -3969,6 +4035,104 @@ function start() {
   // --- presses: nothing acts on a control that has just slid under the pointer
 
   const MOVED = "The matrix moved as you pressed. Nothing changed; press again.";
+  const FLIPPED = "This route changed as you pressed. Nothing changed; press again.";
+  /** Each crosspoint drawn, on or off (by its row and column), as the last draw had it. */
+  let cellOn = new Map();
+  /** When a crosspoint went on or off other than by this page's own press. */
+  const flipped = new Map();
+  /**
+   * What this page's own press asked for, each until when: the crosspoint it switches, and the
+   * one it replaces, with the state each is to take. Only those are no surprise; anything
+   * else in the column is another's doing.
+   */
+  const mine = new Map();
+  /** When each crosspoint last took the state this page's own press asked for. */
+  const ownSeen = new Map();
+  const crossKey = (row, col) => `${row}\u0001${col}`;
+  /**
+   * The one question of the guard: did what is pressed stand at this place in the window for
+   * the last PRESS_SETTLE_MS, apart from the user's own scrolling? The page looks where its
+   * matrix's rows and columns and its other controls stand (client coordinates) every
+   * PLACE_SAMPLE_MS, before and after each draw, at a scroll, a resize and at every press, and
+   * keeps what was not where the look before had it, whatever moved it: a draw, a line that
+   * grew, a font, the window, the browser's own scroll when the page got shorter. A move is
+   * dated when it is seen, never earlier than it was.
+   */
+  let stood = null;
+  /** When the user last did what scrolls: a wheel, a finger's drag, a key, a mouse button. */
+  let userAt = -Infinity;
+  let held = false;
+  /** When the window's size last changed, and when a scroll was last taken for the user's. */
+  let viewAt = -Infinity;
+  let theirsAt = -Infinity;
+  /** How far the matrix is scrolled, by the window and by every box around it. */
+  const scrolledBy = () => {
+    let x = window.scrollX;
+    let y = window.scrollY;
+    for (let n = ui.matrix.parentElement; n && n !== document.documentElement; n = n.parentElement) {
+      x += n.scrollLeft;
+      y += n.scrollTop;
+    }
+    return { x, y };
+  };
+  /** A pointer was heard: somebody is there (set below, with the timer it keeps). */
+  let attend = () => {};
+  /** `strict`: around a draw, where no scroll is the user's. */
+  function look(strict = false) {
+    const now = performance.now();
+    const was = stood;
+    const root = document.documentElement;
+    // The window's size, without what a phone's address bar takes or gives while one scrolls.
+    stood = { grid: gridPlaces(ui.matrix), controls: controlPlaces(mainEl), at: scrolledBy(), view: `${root.clientWidth}x${root.clientHeight}` };
+    gridMoves = recentMoves(gridMoves, now);
+    pageMoves = recentMoves(pageMoves, now);
+    if (!was) return;
+    const dx = stood.at.x - was.at.x;
+    const dy = stood.at.y - was.at.y;
+    // Scrolled, and the user did something that scrolls a moment ago: theirs. Not when the
+    // window's size changed with it (made full screen or tiled by a key, the browser then
+    // scrolls by itself): that is no scroll of theirs, whatever key or wheel came before.
+    // The two may be seen in either order and a look apart, so a scroll within USER_SCROLL_MS
+    // after a change of size is not theirs either, and one taken for theirs within
+    // USER_SCROLL_MS before it is taken back: everything has moved.
+    const resized = stood.view !== was.view;
+    if (resized) viewAt = now;
+    const users = !strict && now - viewAt >= USER_SCROLL_MS && (dx !== 0 || dy !== 0) && (held || now - userAt < USER_SCROLL_MS);
+    let moved = false;
+    if (users) theirsAt = now;
+    if (resized && now - theirsAt < USER_SCROLL_MS) {
+      theirsAt = -Infinity;
+      gridMoves.push({ at: now, all: true, rows: new Set(), cols: new Set() });
+      pageMoves.push({ at: now, was: was.controls });
+      if (down) down.moved = true;
+      moved = true;
+    }
+    const m = gridMoved(was.grid, stood.grid, users ? { dx, dy } : null);
+    if (m.rows.size || m.cols.size) {
+      gridMoves.push({ at: now, all: false, ...m });
+      moved = true;
+    }
+    if (!users && !samePlaces(was.controls, stood.controls)) {
+      pageMoves.push({ at: now, was: was.controls });
+      if (down) down.moved = true;
+      moved = true;
+    }
+    if (moved) settling();
+  }
+  /** Whether a press on this crosspoint must wait: it moved, or went on or off, a moment ago. Says so. */
+  function unsettled(b) {
+    const now = performance.now();
+    if (cellUnsettled(gridMoves, b.dataset.row, b.dataset.col, now)) {
+      say(MOVED);
+      return true;
+    }
+    const at = flipped.get(crossKey(b.dataset.row, b.dataset.col));
+    if (at !== undefined && now - at < PRESS_SETTLE_MS) {
+      say(FLIPPED);
+      return true;
+    }
+    return false;
+  }
   const MOVED_PAGE = "The page moved as you pressed. Nothing changed; press again.";
   const mainEl = document.querySelector("main");
   let gridMoves = [];
@@ -4003,10 +4167,17 @@ function start() {
   document.addEventListener(
     "pointerdown",
     (ev) => {
+      attend(ev);
       if (!ev.isPrimary) return;
+      // Where everything stands now, before this press counts as the user's doing.
+      look();
+      if (ev.pointerType === "mouse") held = true;
       pointerAt = { x: ev.clientX, y: ev.clientY };
       const c = controlOf(ev.target);
       down = { key: c ? controlKey(c) : null, at: ev.target, refused: false, moved: false };
+      // Beside the matrix, in its view, where a row that has just gone may have been.
+      const t = ev.target;
+      if (!c && t.closest && ui.views.matrix.contains(t) && !t.closest("tbody") && !t.closest(CONTROLS) && recentMoves(gridMoves, performance.now()).length) say(MOVED);
       if (c && otherWasThere(pageMoves, down.key, ev.clientX, ev.clientY, performance.now())) {
         down.refused = true;
         // Nothing takes the press: no focus, no list opened.
@@ -4019,14 +4190,23 @@ function start() {
   document.addEventListener(
     "pointermove",
     (ev) => {
+      attend(ev);
       if (ev.isPrimary) pointerAt = { x: ev.clientX, y: ev.clientY };
+      // A button let go where the page did not hear it.
+      if (held && ev.pointerType === "mouse" && ev.buttons === 0) held = false;
     },
     true,
   );
   document.addEventListener(
     "pointerup",
     (ev) => {
+      attend(ev);
       if (ev.pointerType === "touch") pointerAt = null;
+      if (held) {
+        look();
+        held = false;
+        userAt = performance.now();
+      }
       // Drawn anew under the press: the control pressed is gone, or another is there now.
       if (down && down.moved && !down.refused && down.key !== null) {
         const now = controlOf(document.elementFromPoint(ev.clientX, ev.clientY));
@@ -4059,30 +4239,68 @@ function start() {
     pageMoves = [];
   });
 
-  /** The controls outside the matrix, where they are drawn, for the draw that may move them. */
-  const placesNow = () => controlPlaces(mainEl);
-
-  /** After a draw: what it moved is kept for PRESS_SETTLE_MS, and a press under way is told. */
-  function noteMoves(controlsWas, tableWas, gridWas) {
-    const now = performance.now();
-    gridMoves = recentMoves(gridMoves, now);
-    pageMoves = recentMoves(pageMoves, now);
-    let moved = false;
-    if (!samePlaces(controlsWas, placesNow())) {
-      pageMoves.push({ at: now, was: controlsWas });
-      if (down) down.moved = true;
-      moved = true;
-    }
-    const t = ui.matrix.getClientRects().length ? ui.matrix.getBoundingClientRect() : null;
-    // Drawn anew, its rows and columns say what moved (it may have been scrolled to keep them).
-    const all = Boolean(!gridWas && tableWas && t && (Math.round(t.left) !== tableWas.left || Math.round(t.top) !== tableWas.top));
-    const m = gridWas ? gridMoved(gridWas, gridPlaces(ui.matrix)) : { rows: new Set(), cols: new Set() };
-    if (all || m.rows.size || m.cols.size) {
-      gridMoves.push({ at: now, all, ...m });
-      moved = true;
-    }
-    if (moved) settling();
+  // What scrolls by the user's own hand. A wheel and a finger's drag scroll in the browser
+  // before the page hears of them (Chrome: the scroll is already there when the wheel event
+  // comes), so the scroll found at that moment is theirs; a key is heard first, and what moved
+  // before it is not taken for theirs.
+  for (const type of ["wheel", "touchmove"]) {
+    document.addEventListener(
+      type,
+      () => {
+        userAt = performance.now();
+        look();
+      },
+      { capture: true, passive: true },
+    );
   }
+  document.addEventListener(
+    "keydown",
+    () => {
+      look();
+      userAt = performance.now();
+    },
+    true,
+  );
+  document.addEventListener("pointercancel", () => {
+    held = false;
+  });
+  document.addEventListener(
+    "scroll",
+    () => {
+      // A scroll that follows the user's own goes on being theirs while it glides.
+      const now = performance.now();
+      const theirs = held || now - userAt < USER_SCROLL_MS;
+      look();
+      if (theirs) userAt = now;
+    },
+    true,
+  );
+  window.addEventListener("resize", () => look());
+  document.addEventListener("visibilitychange", () => look());
+  // The look every PLACE_SAMPLE_MS runs only while somebody is there: the page is visible
+  // and a pointer is in the window or was used less than ATTENDED_MS ago. A page left open
+  // looks only when something happens (a draw, a scroll, a resize). When a pointer comes
+  // back the page looks at once, and so it does at every press: what moved with no event
+  // while nobody was there is dated then, and holds back only a press on what moved.
+  let pointerIn = false;
+  let pointerSeen = -Infinity;
+  let lookTimer = 0;
+  const attended = () => !document.hidden && (pointerIn || performance.now() - pointerSeen < ATTENDED_MS);
+  attend = (ev) => {
+    pointerSeen = performance.now();
+    if (ev.pointerType === "mouse") pointerIn = ev.type !== "pointerleave";
+    if (lookTimer || !attended()) return;
+    look();
+    document.documentElement.dataset.looking = "1";
+    lookTimer = setInterval(() => {
+      if (attended()) return look();
+      clearInterval(lookTimer);
+      lookTimer = 0;
+      delete document.documentElement.dataset.looking;
+    }, PLACE_SAMPLE_MS);
+  };
+  // The mouse left the window.
+  document.documentElement.addEventListener("pointerleave", (ev) => attend(ev));
 
   /**
    * Before the matrix is drawn anew: the crosspoint to keep where it is (the one under the
@@ -4533,8 +4751,10 @@ function start() {
       if (bare && recentMoves(gridMoves, performance.now()).length) say(MOVED);
       return;
     }
-    if (cellUnsettled(gridMoves, b.dataset.row, b.dataset.col, performance.now())) return say(MOVED);
-    press = { id: ev.pointerId, b, phone, fired: false, redrawn: false, callout: null, timer: 0 };
+    if (unsettled(b)) return;
+    // Whether the route is on now: the press is to change that, and acts only if it still is so at the release.
+    const on = routeAt(b.dataset.row, b.dataset.col) !== null;
+    press = { id: ev.pointerId, b, phone, on, at: performance.now(), fired: false, redrawn: false, callout: null, timer: 0 };
     if (!phone) return;
     press.timer = setTimeout(() => {
       if (!press) return;
@@ -4558,9 +4778,16 @@ function start() {
   // The release is heard wherever it lands: the pressed element may be gone, drawn anew.
   document.addEventListener("pointerup", (ev) => {
     if (!press || ev.pointerId !== press.id) return;
-    const { phone, redrawn } = press;
+    const { phone, redrawn, on: wasOn, at: downAt } = press;
     const again = pressedCell();
     clearPress();
+    // Another made or took away this very route while the pointer was down: the press would
+    // undo it. Not so this page's own press before, drawn only now: a second press on it
+    // (a quick double tap) acts on what the first one made.
+    if (again && (routeAt(again.dataset.row, again.dataset.col) !== null) !== wasOn) {
+      const own = ownSeen.get(crossKey(again.dataset.row, again.dataset.col));
+      if (own === undefined || own < downAt) return say(FLIPPED);
+    }
     let on = false;
     if (again && phone) {
       // A finger: within its 44 px of the crossing, as when it went down.
@@ -6035,17 +6262,12 @@ function start() {
     });
   }
 
-  /** What the draw under way found before it drew the matrix anew (gridPlaces), if it did. */
-  let gridWas = null;
-
   function draw() {
     if (!network) return;
-    // What a press may be on, where it is before this draw.
-    const controlsWas = placesNow();
-    const t = ui.matrix.getClientRects().length ? ui.matrix.getBoundingClientRect() : null;
-    gridWas = null;
+    // Where everything stands before this draw, and after it: what it moved is the draw's.
+    look();
     drawAll();
-    noteMoves(controlsWas, t && { left: Math.round(t.left), top: Math.round(t.top) }, gridWas);
+    look(true);
   }
 
   function drawAll() {
@@ -6085,8 +6307,7 @@ function start() {
         active && active.dataset
           ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold }
           : null;
-      gridWas = gridPlaces(ui.matrix);
-      const anchor = anchorNow(gridWas);
+      const anchor = anchorNow(gridPlaces(ui.matrix));
       buildMatrix(view, columns, rowList);
       keepAnchor(anchor);
       shape = sig;

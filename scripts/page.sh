@@ -29,7 +29,8 @@
 #                            exits 1 if any differs, or if the first load's
 #                            module built in is heavier than wasm_gzip_max
 #                            below, or both parts together than
-#                            wasm_total_gzip_max (CI runs this)
+#                            wasm_total_gzip_max, or page.mjs than
+#                            page_mjs_gzip_max (CI runs this)
 #   scripts/page.sh --compare BUILT COPY
 #                            that comparison alone, of a page already built
 #                            with a copy of it (scripts/test-page-check.sh)
@@ -80,6 +81,11 @@ wasm_gzip_max=350000
 # anyway_control_web_rest.wasm.gz): what an engine's binary carries and a browser that opens
 # every screen fetches. Splitting must not hide growth in the part loaded later.
 wasm_total_gzip_max=400000
+# The most page.mjs may weigh, gzip -9 (page.mjs.gz as built into the program): it is in the
+# first load beside the module, and had no limit. 66,933 bytes when this was set (2026-12-22),
+# so about 13,000 to grow by; past that, a screen's drawing moves to a module imported when
+# the screen is opened. Proposed by the builder; moving it is the owner's decision.
+page_mjs_gzip_max=80000
 
 mode=build
 case "${1:-}" in
@@ -169,6 +175,12 @@ if [ "$mode" = check ]; then
         exit 1
     fi
     echo "anyway_control_web_rest.wasm (on demand): $rest bytes gzip -9; both $total, at most $wasm_total_gzip_max"
+    mjs="$(wc -c <"$embedded/page.mjs.gz" | tr -d ' ')"
+    if [ "$mjs" -gt "$page_mjs_gzip_max" ]; then
+        echo "error: page.mjs is $mjs bytes gzip -9 as built into the program, over the $page_mjs_gzip_max this allows (scripts/page.sh, page_mjs_gzip_max)" >&2
+        exit 1
+    fi
+    echo "page.mjs: $mjs bytes gzip -9, at most $page_mjs_gzip_max"
     exit 0
 fi
 
