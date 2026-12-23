@@ -62,6 +62,7 @@ since it was last opened, so a send that reopens looks like a counter reset, whi
 | `anyway_route_subscription_resyncs_total` | counter | Times the playout jumped its position to the stream's |
 | `anyway_route_subscription_dropouts_total` | counter | Dropouts: audio not played for 20 ms or more while receiving |
 | `anyway_route_subscription_dropout_seconds_total` | counter | Their total length |
+| `anyway_route_subscription_unplayed_longest_seconds` | gauge | The longest time in which packets arrived all along and nothing of them was played, since the engine started, one that goes on included, as its passes see it (about 0.1 s apart). From 2 s on the history says it while it lasts. The first moments of a stream, until something of it is played, are in it only from 5 s on |
 | `anyway_route_subscription_missing_total` | counter | Times it went missing (no packet for 2 s) |
 | `anyway_route_subscription_headroom_seconds` | gauge | The tightest margin over the last 10 s: how much later packets could have come before silence was played. Negative or near 0 means late packets. Left out until a block has played |
 | `anyway_route_subscription_silent` | gauge | 1 while the silence alert stands (enabled, no packet for 2 s, held 5 s) |

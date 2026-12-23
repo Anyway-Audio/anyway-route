@@ -40,6 +40,12 @@
 //!   started, if it counted anything) and, for each subscription, when the engine stops (since
 //!   the engine started).
 //!
+//! - **Arriving and not played** (see `unplayed.rs`): while a subscription receives, packets of it
+//!   arrive, and nothing of them is played for a while (no block was finished, or each was silence
+//!   read before its audio came), a line says so while it lasts, and another when it ends. It
+//!   goes by packets and blocks, never by how loud they are: a sender of silence is played. From
+//!   [`UNCOUNTED_MS`] on it is a dropout, also where the player, held up itself, counted nothing.
+//!
 //! Counts outlive the sessions and feeds they come from: a sample from a new session (or feed)
 //! counts from zero, and what the old one had counted is kept.
 
@@ -48,10 +54,17 @@ use std::collections::BTreeMap;
 use crate::history::rfc3339;
 use crate::resolve::Fine;
 
+mod unplayed;
+use unplayed::{Period, Unplayed};
+pub use unplayed::{FIRST_MS, UNPLAYED_MS};
+
 /// Audio not played for this long, while receiving, is a dropout.
 pub const DROPOUT_MS: u64 = 20;
 /// At most one dropout line per subscription this often.
 pub const LINE_EVERY_MS: u64 = 10_000;
+/// A time in which no block was finished, and so nothing was counted by the player, is a dropout
+/// from this long on: shorter, it may be the time between two blocks of a card.
+pub const UNCOUNTED_MS: u64 = 500;
 /// Loss beyond what the gap could hold by this much more is a jump of the sequence numbers,
 /// not loss: calling a real outage a restart is the worse error, so the margin is wide.
 pub const JUMP_MARGIN_MS: f64 = 1_000.0;
@@ -86,6 +99,9 @@ pub struct Sample {
     /// The tightest margin since the last sample, in ms, between the newest frame received and
     /// the furthest one a block needed; negative = late. None = no block played.
     pub margin_ms: Option<f64>,
+    /// How long the audio is, in ms, that was played of the subscription by now, by whichever feed:
+    /// one that a new map replaced plays on until the new one sounds. Counts up only.
+    pub played_ms: f64,
     /// How far past the frame it plays the player reads (its resampler's reach), in frames:
     /// a margin within it is not silence played.
     pub reach_frames: u32,
@@ -136,6 +152,11 @@ pub struct Counters {
     pub since_start: Counts,
     /// When it last began receiving, in unix milliseconds; None if it never has.
     pub receiving_since_unix_ms: Option<u64>,
+    /// The longest time in which packets arrived all along and nothing of them was played, said
+    /// or too short for that, since the engine started, one that goes on included; as the
+    /// engine's passes see it. The first moments of a stream, until something of it is played,
+    /// are in it only from [`FIRST_MS`] on.
+    pub longest_unplayed_ms: u64,
 }
 
 /// One count across sessions (or feeds): what the ended ones counted, and the current one.
@@ -195,6 +216,8 @@ struct Gap {
     /// most how long packets stopped, in all.
     stall_least_ms: u64,
     stall_most_ms: u64,
+    /// Nothing at all was played for this long in it.
+    least_ms: u64,
 }
 
 /// What a gap's packet counts say.
@@ -282,7 +305,7 @@ impl Gap {
             Counted::Loss => self.not_kept() as f64 * self.packet_ms,
             Counted::Unsure | Counted::Jump => self.stall_least_ms as f64,
         };
-        self.read_past().max(packets).round() as u64
+        (self.read_past().max(packets).round() as u64).max(self.least_ms)
     }
 }
 
@@ -313,6 +336,8 @@ struct Watch {
     began_ms: u64,
     began_unix_ms: Option<u64>,
     gap: Option<Gap>,
+    /// Of the gaps ended since anything was last played: their length, counted already.
+    ended_ms: u64,
     /// When the last dropout line was said.
     line_ms: Option<u64>,
     /// Dropouts not said since, their length, and when the latest began.
@@ -372,6 +397,7 @@ impl Watch {
             },
             since_start: self.total(),
             receiving_since_unix_ms: self.began_unix_ms,
+            longest_unplayed_ms: 0,
         }
     }
 
@@ -416,23 +442,11 @@ impl Watch {
     fn end_gap(&mut self, now_ms: u64, end: End) -> Option<String> {
         let gap = self.gap.take()?;
         let ms = gap.length_ms(now_ms);
+        self.ended_ms += ms;
         if ms < DROPOUT_MS {
             return None;
         }
-        self.dropouts += 1;
-        self.dropout_ms += ms;
-        if !due(self.line_ms, now_ms) {
-            self.folded += 1;
-            self.folded_ms += ms;
-            self.folded_latest_unix_ms = gap.began_unix_ms;
-            return None;
-        }
-        self.line_ms = Some(now_ms);
-        let mut line = format!(
-            "dropout: {} without audio from {}",
-            length(ms),
-            rfc3339(gap.began_unix_ms)
-        );
+        let mut line = String::new();
         let lost = gap.lost();
         let late = gap.not_kept() - lost;
         let counted = gap.counted(now_ms);
@@ -458,6 +472,26 @@ impl Watch {
         if gap.resynced() {
             line.push_str(", and the playout resynced");
         }
+        self.dropout(now_ms, ms, gap.began_unix_ms, &line)
+    }
+
+    /// Counts a dropout; its line, with `more` after its length and its start, unless one was
+    /// said lately.
+    fn dropout(&mut self, now_ms: u64, ms: u64, began_unix_ms: u64, more: &str) -> Option<String> {
+        self.dropouts += 1;
+        self.dropout_ms += ms;
+        if !due(self.line_ms, now_ms) {
+            self.folded += 1;
+            self.folded_ms += ms;
+            self.folded_latest_unix_ms = began_unix_ms;
+            return None;
+        }
+        self.line_ms = Some(now_ms);
+        let mut line = format!(
+            "dropout: {} without audio from {}{more}",
+            length(ms),
+            rfc3339(began_unix_ms)
+        );
         if self.folded > 0 {
             line.push_str(&format!(
                 "; {} since the last such line, {} without audio in all, the latest from {}",
@@ -469,6 +503,63 @@ impl Watch {
             self.folded_ms = 0;
         }
         Some(line)
+    }
+
+    /// Nothing of it was played for this time, now over. Where blocks were played, the gap being
+    /// watched counts it, by how far the player was behind: it was at least as long. Else the
+    /// player counted nothing. The line, if it is in none for what arrives and is not played.
+    fn unplayed(&mut self, now_ms: u64, unix_ms: u64, p: Period) -> Option<String> {
+        if let Some(gap) = self.gap.as_mut() {
+            // Where packets stopped, the gap has its length from them, and knows it better, unless
+            // the silence went on well beyond it.
+            let beyond = p.ms >= gap.length_ms(now_ms) + UNCOUNTED_MS;
+            if beyond || p.arriving && p.ms >= UNCOUNTED_MS {
+                gap.least_ms = gap.least_ms.max(p.ms);
+            }
+            return None;
+        }
+        // The player had what was due next, and so ended its gap, before anything of it was
+        // heard: that much is counted, and the rest belongs to it.
+        let ended_ms = std::mem::take(&mut self.ended_ms);
+        if ended_ms >= DROPOUT_MS {
+            let rest_ms = p.ms.saturating_sub(ended_ms);
+            if rest_ms >= UNCOUNTED_MS {
+                self.dropout_ms += rest_ms;
+            }
+            return None;
+        }
+        // A stream just begun has its time to be heard first.
+        if p.ms < if p.first { FIRST_MS } else { UNCOUNTED_MS } {
+            return None;
+        }
+        if p.said {
+            self.dropouts += 1;
+            self.dropout_ms += p.ms;
+            return None;
+        }
+        let began = unix_ms.saturating_sub(now_ms.saturating_sub(p.since_ms));
+        let more = match p.arriving {
+            true => ", while its packets arrived",
+            false => "",
+        };
+        self.dropout(now_ms, p.ms, began, more)
+    }
+
+    /// Of a new sample: when the last was, whether packets came since, and whether anything was
+    /// played: audio for a tenth of the time at least, by whichever feed. The rest is the
+    /// player's to count, block by block.
+    fn since_last(&self, now_ms: u64, s: &Sample) -> Option<(u64, bool, bool)> {
+        let last = self.last.as_ref()?;
+        let before = match s.session == last.sample.session {
+            true => last.sample.packets,
+            false => 0,
+        };
+        let elapsed_ms = now_ms.saturating_sub(last.now_ms) as f64;
+        let played_ms = s.played_ms - last.sample.played_ms;
+        let played = played_ms > 0.0 && played_ms >= elapsed_ms / 10.0;
+        // Nothing is silent from before it received.
+        let since_ms = last.now_ms.max(self.began_ms);
+        Some((since_ms, s.packets > before, played))
     }
 }
 
@@ -590,6 +681,7 @@ impl Watch {
             offset_ms: s.offset_ms.unwrap_or(0.0),
             stall_least_ms: stall.map_or(0, |(least, _)| least),
             stall_most_ms: stall.map_or(0, |(_, most)| most),
+            least_ms: 0,
         });
         gap.silent_ms += silent_ms;
         if silent_ms > 0.0 {
@@ -603,6 +695,7 @@ impl Watch {
     fn begin(&mut self, now_ms: u64, unix_ms: u64) {
         self.receiving = true;
         self.gap = None;
+        self.ended_ms = 0;
         self.run_began = self.total();
         self.run_ended = None;
         self.began_ms = now_ms;
@@ -669,6 +762,8 @@ impl Watch {
 #[derive(Default)]
 pub struct Dropouts {
     watches: BTreeMap<u32, Watch>,
+    /// What arrives and is not played.
+    unplayed: Unplayed,
 }
 
 impl Dropouts {
@@ -676,10 +771,23 @@ impl Dropouts {
         Dropouts::default()
     }
 
-    /// What a subscription's session and player count now; a dropout line when a gap ends.
+    /// What a subscription's session and player count now; a dropout line when a gap ends, and
+    /// one when what arrived and was not played is played again.
     pub fn sample(&mut self, now_ms: u64, unix_ms: u64, id: u32, s: &Sample) -> Vec<String> {
         let watch = self.watches.entry(id).or_default();
-        watch.sample(now_ms, unix_ms, s).into_iter().collect()
+        let mut lines = Vec::new();
+        if let Some((last_ms, came, played)) = watch.since_last(now_ms, s) {
+            let (period, again) = self.unplayed.pass(id, (last_ms, now_ms), came, played);
+            lines.extend(period.and_then(|p| watch.unplayed(now_ms, unix_ms, p)));
+            lines.extend(watch.sample(now_ms, unix_ms, s));
+            if played {
+                watch.ended_ms = 0;
+            }
+            lines.extend(again);
+        } else {
+            lines.extend(watch.sample(now_ms, unix_ms, s));
+        }
+        lines
     }
 
     /// The state the resolver shows for a subscription: beginning to receive starts the counts
@@ -689,38 +797,58 @@ impl Dropouts {
         match (watch.receiving, fine == Fine::Receiving) {
             (false, true) => {
                 watch.begin(now_ms, unix_ms);
+                self.unplayed.begin(id);
                 Vec::new()
             }
-            (true, false) => watch.stop_receiving(now_ms, false),
+            (true, false) => {
+                let (period, stopped) = self.unplayed.stop(id, now_ms);
+                let period = period.and_then(|p| watch.unplayed(now_ms, unix_ms, p));
+                let mut lines: Vec<String> = period.into_iter().chain(stopped).collect();
+                lines.extend(watch.stop_receiving(now_ms, false));
+                lines
+            }
             _ => Vec::new(),
         }
     }
 
     /// The subscription is gone from the patch: its counts are said if it was receiving, and
     /// forgotten.
-    pub fn remove(&mut self, now_ms: u64, _unix_ms: u64, id: u32) -> Vec<String> {
-        match self.watches.remove(&id) {
-            Some(mut watch) if watch.receiving => watch.stop_receiving(now_ms, true),
-            Some(mut watch) if watch.any_counted() => {
-                let total = watch.total();
-                let counts = watch.counts_line(&total);
-                let stops = watch.stops_said(true);
-                vec![format!(
-                    "removed: since the engine started, {counts}{stops}"
-                )]
-            }
-            _ => Vec::new(),
+    pub fn remove(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Vec<String> {
+        let (period, stopped) = self.unplayed.stop(id, now_ms);
+        self.unplayed.remove(id);
+        let Some(mut watch) = self.watches.remove(&id) else {
+            return Vec::new();
+        };
+        let period = period.and_then(|p| watch.unplayed(now_ms, unix_ms, p));
+        let mut lines: Vec<String> = period.into_iter().chain(stopped).collect();
+        if watch.receiving {
+            lines.extend(watch.stop_receiving(now_ms, true));
+        } else if watch.any_counted() {
+            let total = watch.total();
+            let counts = watch.counts_line(&total);
+            let stops = watch.stops_said(true);
+            lines.push(format!(
+                "removed: since the engine started, {counts}{stops}"
+            ));
         }
+        lines
     }
 
     /// The engine stops: for each subscription, the gap being watched, then one line of its
     /// counts since the engine started. The counts stay readable.
-    pub fn stop(&mut self, now_ms: u64, _unix_ms: u64) -> Vec<(u32, String)> {
+    pub fn stop(&mut self, now_ms: u64, unix_ms: u64) -> Vec<(u32, String)> {
         let mut lines = Vec::new();
         for (id, watch) in self.watches.iter_mut() {
-            if let Some(line) = watch.end_gap(now_ms, End::Stopped) {
-                lines.push((*id, line));
-            }
+            let (period, stopped) = self.unplayed.stop(*id, now_ms);
+            let period = period.and_then(|p| watch.unplayed(now_ms, unix_ms, p));
+            let gap = watch.end_gap(now_ms, End::Stopped);
+            lines.extend(
+                period
+                    .into_iter()
+                    .chain(gap)
+                    .chain(stopped)
+                    .map(|l| (*id, l)),
+            );
             if watch.receiving {
                 watch.receiving = false;
                 watch.run_ended = Some(watch.total());
@@ -737,16 +865,30 @@ impl Dropouts {
     }
 
     /// Time passing: a stop not said is said once its 10 s are up, if the subscription has not
-    /// received since.
-    pub fn tick(&mut self, now_ms: u64, _unix_ms: u64) -> Vec<(u32, String)> {
-        self.watches
+    /// received since; and what arrives and is not played is said. Give it after the pass's
+    /// samples. Line 0 is the engine's; `name` gives a stream's.
+    pub fn tick(
+        &mut self,
+        now_ms: u64,
+        _unix_ms: u64,
+        name: &dyn Fn(u32) -> String,
+    ) -> Vec<(u32, String)> {
+        let mut lines: Vec<(u32, String)> = self
+            .watches
             .iter_mut()
             .filter_map(|(id, watch)| watch.tick(now_ms).map(|line| (*id, line)))
-            .collect()
+            .collect();
+        lines.extend(self.unplayed.tick(now_ms, name));
+        lines
     }
 
     pub fn counters(&self, id: u32) -> Option<Counters> {
-        self.watches.get(&id).map(Watch::counters)
+        let watch = self.watches.get(&id)?;
+        let last_ms = watch.last.as_ref().map_or(0, |l| l.now_ms);
+        Some(Counters {
+            longest_unplayed_ms: self.unplayed.longest_ms(id, last_ms),
+            ..watch.counters()
+        })
     }
 }
 

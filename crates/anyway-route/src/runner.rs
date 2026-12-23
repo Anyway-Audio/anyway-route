@@ -237,6 +237,10 @@ struct Held {
     /// Feeds the mixer had no room for since the last report, each counted once however often
     /// it was tried (see `Runner::say_waits`).
     no_room: u32,
+    /// Every feed that plays or played since the last sample, and the audio frames counted of it;
+    /// and how long the audio is that all of them have played, in ms.
+    counted: Vec<(Arc<PlayerStats>, u64)>,
+    played_ms: f64,
     /// The feed's number; 0 before the first.
     feed_number: u64,
     /// The sink was busy, or was replaced: the feed is added on the next report.
@@ -920,6 +924,7 @@ fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
     config.running_late = session.running_late();
     match sink.add(config) {
         Ok(feed) => {
+            held.counted.push((feed.1.clone(), 0));
             held.feed = Some(feed);
             held.sounded = Sounded::default();
             held.feed_number = next_number();
@@ -959,6 +964,23 @@ fn reach_frames(stream_rate: u32, device_rate: Option<u32>) -> u32 {
     })
 }
 
+/// Adds what each feed has played since the last look, also one removed since, which is then
+/// forgotten.
+fn count_played(held: &mut Held, device_rate: Option<u32>) {
+    let mut frames = 0;
+    for (stats, seen) in &mut held.counted {
+        let now = stats.delivery().audio_frames;
+        frames += now.saturating_sub(std::mem::replace(seen, now));
+    }
+    if let Some(rate) = device_rate {
+        held.played_ms += frames as f64 * 1_000.0 / f64::from(rate.max(1));
+    }
+    let feed = held.feed.iter().map(|(_, stats)| stats);
+    let playing: Vec<_> = feed.chain(held.outgoing.iter().map(|o| &o.stats)).collect();
+    held.counted
+        .retain(|(stats, _)| playing.iter().any(|p| Arc::ptr_eq(p, stats)));
+}
+
 fn report(
     held: &mut Held,
     ptp: Option<&PtpService>,
@@ -966,6 +988,7 @@ fn report(
     device_rate: Option<u32>,
 ) -> (Report, Sample) {
     let reach_frames = held.reach_frames(device_rate);
+    count_played(held, device_rate);
     let session = held.session.as_ref();
     let player = held.feed.as_ref().map(|(_, stats)| stats);
     // Until a session that replaces one has packets, those of the one that plays on count.
@@ -1065,6 +1088,7 @@ fn report(
         resyncs: player.map_or(0, |p| p.read().2),
         underrun_frames: player.map_or(0, |p| p.underrun_frames()),
         margin_ms: player.and_then(|p| p.take_margin_ms()),
+        played_ms: held.played_ms,
         reach_frames,
         rate: held.stream.sample_rate,
         packet_frames: held.stream.frames_per_packet,
@@ -1166,6 +1190,8 @@ impl Held {
             failed: None,
             grandmaster: None,
             session_number: 0,
+            counted: Vec::new(),
+            played_ms: 0.0,
             feed_number: 0,
             reach: None,
         }

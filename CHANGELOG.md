@@ -19,6 +19,19 @@ listed at its end.
   `anyway_route_input_device_stopped_seconds_total` and `anyway_route_output_device_errors_total`.
 - For a device opened directly (`--card device`), not a virtual card.
 
+### Fixed: silence while packets arrive was not counted, nor said
+
+- **"no dropouts" after seconds of silence:** when the sound card stopped taking sound, or stayed
+  in one block for seconds, the engine counted nothing, and its counts said "no dropouts". Time in
+  which a stream's packets arrive and nothing of them is played counts as a dropout now, from half
+  a second on.
+- **It is said while it lasts:** a line in the history after 2 s, and another when it ends. Streams
+  that fall silent at once share a line, which then says which are played again and which are not.
+  It goes by packets, never by how loud they are, and leaves alone what is silent for a reason the
+  engine knows.
+- `/metrics` has the longest such time (`anyway_route_subscription_unplayed_longest_seconds`), also
+  when it was too short to be said.
+
 ## 0.1.0-beta.4 (2026-12-23)
 
 What a user notices first:
