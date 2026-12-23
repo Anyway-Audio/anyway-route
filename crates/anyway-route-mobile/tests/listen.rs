@@ -1739,3 +1739,64 @@ fn a_map_change_leaves_no_gap_in_the_ear_it_keeps() {
     assert!(l.is_empty() && r.is_empty(), "L {l:?} R {r:?}");
     listener.stop();
 }
+
+/// A Route engine's captured input (a sound device or the system's card), as the phone hears it:
+/// played, at the delay it started with. (The phone times a stream by its arrivals, so this held
+/// before the engine stamped its packets as sent, too: what is checked is that it still does.)
+#[test]
+fn a_captured_send_of_an_engine_plays_at_the_delay_it_started_with() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let (mut writer, reader) = anyway_stream::capture::buffer(2, RATE, 65_536);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = stop.clone();
+    let began = net::local_now_ns();
+    let capturing = std::thread::spawn(move || {
+        for block in 0i64.. {
+            net::sleep_until(began + (block + 1) * 10_000_000);
+            if stopping.load(Ordering::Relaxed) {
+                return;
+            }
+            let samples: Vec<f32> = (0..480)
+                .flat_map(|n| {
+                    let t = (block * 480 + n) as f64 / f64::from(RATE);
+                    [0.1 * (std::f64::consts::TAU * 1000.0 * t).sin() as f32; 2]
+                })
+                .collect();
+            writer.write(&samples, began + block * 10_000_000);
+        }
+    });
+    let feed = anyway_route::source::captured(reader, 2, RATE, &[0, 1]).unwrap();
+    let dir = Folder::new("captured");
+    let sink = TestSink::new(2, RATE);
+    let listener = listener_on(&dir, interface, &sink);
+    let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+    let sender = Sender::start_with(
+        interface,
+        "Stage in",
+        Ipv4Addr::new(239, 69, 252, 90),
+        5229,
+        model,
+        feed,
+    );
+    listener
+        .set(&key_of(&sender.stream), &sender.stream, both(1))
+        .unwrap();
+    let mut card = Card::new(&sink);
+    card.until("playing", || all_playing(&listener, 1));
+    let levels = heard_at(&mut card, [LEVEL_DB; 2]);
+    let started = first(&listener).unwrap();
+    render_for(&mut card, Duration::from_secs(3));
+    let after = first(&listener).unwrap();
+    eprintln!(
+        "{levels:?}; delay {} ms, then {}",
+        started.delay_ms, after.delay_ms
+    );
+    assert!((after.delay_ms - started.delay_ms).abs() < 5.0);
+    assert_eq!(after.dropouts, started.dropouts);
+    listener.stop();
+    drop(sender);
+    stop.store(true, Ordering::Relaxed);
+    capturing.join().unwrap();
+}

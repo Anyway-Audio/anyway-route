@@ -9,6 +9,24 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: sound is stamped when it is sent, so that a short fixed delay can play it
+
+- **Changed: a send of a sound device's or the card's inputs gives each packet the time it is
+  sent, not the time its audio was captured** (`anyway_route::source::captured`; a sound device,
+  the PipeWire card and the Mac card alike). The engine holds captured audio for 25 ms before
+  it is sent, and a packet used to arrive 26 ms after its timestamp: a receiver with a fixed
+  delay shorter than that, such as a Dante device in AES67 mode with its 2 ms, had nowhere to
+  play it. It arrives 1 ms after its timestamp now (measured on loopback). **Not yet tried
+  with a Dante device.** The audio in the packets is the same, bit for bit.
+- What it costs: a stream says when a sound was sent, no longer when it was captured. Inputs of
+  several engines stay in step with each other, as all are late by the same 25 ms, once all of
+  them run this release; an engine of an earlier one is 25 ms out of step with them.
+- An engine that receives such a send, timed by PTP, plays it at the delay it starts with (26 ms
+  in our test). It used to raise its delay twice in the first seconds, with a gap each time, to
+  36 ms after the capture. **From capture to output is therefore longer now: 51 ms in the
+  same test, not 36.** The phone and any receiver without PTP time a stream by its arrivals:
+  nothing changes for them.
+
 ### Added: live levels over AES70 (docs/design/live-levels.md)
 
 - The engine measures a sample peak and an RMS (over 100 ms, in dBFS) of each input of the card,
