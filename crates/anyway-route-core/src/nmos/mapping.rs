@@ -71,6 +71,8 @@ pub fn stream_id(ids: &IdScheme, key: &StreamKey) -> String {
 pub struct Stream {
     /// Which it is, and its last description, if one is known.
     pub stream: MapStream,
+    /// The subscriptions to it.
+    subs: Vec<u32>,
     /// Its channels: by its description, and at least those the patch routes.
     pub channels: u16,
 }
@@ -88,8 +90,15 @@ fn streams(patch: &Patch) -> Vec<Stream> {
             .max(routed)
             .clamp(1, MAX_CHANNELS);
         match all.iter_mut().find(|k| k.stream.key == stream.key) {
-            Some(k) => k.channels = k.channels.max(channels),
-            None => all.push(Stream { stream, channels }),
+            Some(k) => {
+                k.channels = k.channels.max(channels);
+                k.subs.push(s.id);
+            }
+            None => all.push(Stream {
+                stream,
+                subs: vec![s.id],
+                channels,
+            }),
         }
     }
     all
@@ -182,10 +191,17 @@ impl Mapped {
 
 /// The streams the engine receives or has received since it started, for the Inputs. At most
 /// [`MAX_KNOWN`] that the patch does not hold; the one gone longest is let go first.
+///
+/// A subscription that follows its stream may find it to be another ([`StreamKey`]): its device
+/// numbered its session anew, or it had no description yet. Then the key it had stands for the
+/// new one ([`Known::now`]), so that a map read before still means what plays. When another
+/// device took the name over, it does not: that map is refused.
 #[derive(Debug, Default)]
 pub struct Known {
     held: Vec<Stream>,
     gone: VecDeque<Stream>,
+    /// Keys streams had, and the key each has now. At most [`MAX_KNOWN`], the oldest let go first.
+    was: VecDeque<(StreamKey, StreamKey)>,
     /// Who changed the map in the last [`TOLD_MS`]: from when, and how often.
     tellers: BTreeMap<String, (u64, u32)>,
 }
@@ -197,13 +213,58 @@ impl Known {
             return;
         }
         let was = std::mem::replace(&mut self.held, mapped.streams.clone());
-        let held = &self.held;
-        let is_held = |s: &Stream| held.iter().any(|h| h.stream.key == s.stream.key);
-        self.gone.retain(|s| !is_held(s));
-        self.gone.extend(was.into_iter().filter(|s| !is_held(s)));
+        let new: Vec<bool> = {
+            let known = |k: &StreamKey| was.iter().chain(&self.gone).any(|s| s.stream.key == *k);
+            self.held.iter().map(|h| !known(&h.stream.key)).collect()
+        };
+        for s in std::mem::take(&mut self.gone).into_iter().chain(was) {
+            let key = &s.stream.key;
+            if self.held.iter().any(|h| h.stream.key == *key) {
+                continue;
+            }
+            let shares = |h: &Stream| h.subs.iter().any(|id| s.subs.contains(id));
+            let mut held = self.held.iter().zip(&new);
+            let now = held.find(|(h, new)| {
+                h.stream.key.name == key.name
+                    && match (key.origin, h.stream.key.origin) {
+                        (Some((was, _)), Some((is, _))) => was == is && (**new || shares(h)),
+                        (None, Some(_)) => shares(h),
+                        _ => false,
+                    }
+            });
+            if let Some((h, _)) = now {
+                let now = h.stream.key.clone();
+                self.became(s.stream.key, now);
+                continue;
+            }
+            // Another device took the name over: it is not there to be routed again.
+            let taken = |h: &&Stream| h.stream.key.name == key.name && shares(h);
+            if self.held.iter().find(taken).is_none() {
+                self.gone.push_back(s);
+            }
+        }
         while self.gone.len() > MAX_KNOWN {
             self.gone.pop_front();
         }
+    }
+
+    /// `old` is `now` from here on.
+    fn became(&mut self, old: StreamKey, now: StreamKey) {
+        self.was.retain(|(k, _)| *k != old && *k != now);
+        for (_, to) in self.was.iter_mut().filter(|(_, to)| *to == old) {
+            *to = now.clone();
+        }
+        self.was.push_back((old, now));
+        while self.was.len() > MAX_KNOWN {
+            self.was.pop_front();
+        }
+    }
+
+    /// The Input an old identifier stands for now, if it is one and that is still known.
+    fn now(&self, ids: &IdScheme, old: &str) -> Option<String> {
+        let (_, now) = self.was.iter().find(|(k, _)| stream_id(ids, k) == old)?;
+        let known = self.all().any(|s| s.stream.key == *now);
+        known.then(|| stream_id(ids, now))
     }
 
     fn all(&self) -> impl Iterator<Item = &Stream> {
@@ -443,6 +504,14 @@ impl MapFace for CoreMap {
         let mut known = known_of(&self.known);
         known.see(&Mapped::of(&c));
         io(&c, &known)
+    }
+
+    fn renamed(&mut self, action: Action) -> Action {
+        let c = lock(&self.core);
+        let mut known = known_of(&self.known);
+        known.see(&Mapped::of(&c));
+        let ids = ids(&c);
+        action.with_inputs(|id| known.now(&ids, id))
     }
 
     fn apply(&mut self, action: &Action, _due: TaiTime) -> Result<TaiTime, NmosError> {

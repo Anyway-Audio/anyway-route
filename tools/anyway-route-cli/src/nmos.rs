@@ -74,7 +74,7 @@ pub const MAX_PER_PEER: usize = 4;
 /// change of what is heard: a break, a save of the patch, and work for the audio side. One more
 /// is refused (503, with `Retry-After`) and not joined with the next: a controller is never told
 /// that a map took effect when another took its place.
-pub const MAX_MAPS_PER_S: usize = 5;
+pub const MAX_MAPS_PER_S: usize = 20;
 /// The addresses counted so at once.
 const MAX_MAPPERS: usize = 64;
 /// How often the resources are computed again from the patch.

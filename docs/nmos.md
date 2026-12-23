@@ -225,7 +225,7 @@ a pair. It is the same patch: nothing is kept beside it.
 - **What it does not name stays as it is.** A click on the page turns a subscription on with all
   its routes; a map does not, since that would start outputs it does not name. A stream whose
   subscription is off gets a subscription of its own for the outputs named.
-- **At most 5 a second from one address**; one more is answered 503 with `Retry-After: 1`, and
+- **At most 20 a second from one address**; one more is answered 503 with `Retry-After: 1`, and
   nothing is changed. They are not joined into one, since a controller would then be told that a
   map took effect when another took its place. In the history, 5 a minute from one address have
   their lines and the rest are counted in one.
@@ -238,8 +238,11 @@ a pair. It is the same patch: nothing is kept beside it.
   the same ID, so a map a controller saved still fits. An Input with no route left is forgotten:
   connect a Receiver to its stream over IS-05 and it is back, with the same ID. The ID is made from
   the engine's device ID and what makes the stream that device's. A stream that is renamed, or
-  whose device gives it a new session number or has a new address, is another Input: a map saved
-  before is then refused (400), and never plays another device.
+  whose device has a new address, is another Input, and so is another device that takes its name
+  over: a map saved before is then refused (400), and never plays another device. When only the
+  session number is new (its device was started again, say), or a route made by name got its first
+  description, the ID is new too and `/io` lists that one, but the old one still stands for the
+  stream, until the engine stops.
 - A subscription turned off plays nothing and is shown so.
 - A scheduled activation locks its Outputs (423) until it is made or deleted; at most 64 wait. It
   is checked again when it is due: if it no longer fits (a stream gone, an output removed),

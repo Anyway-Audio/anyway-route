@@ -1416,17 +1416,36 @@ async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once()
     )
     .await;
     assert_eq!((status, body.len()), (204, 0));
-    // One address asks for more than its share in a second: refused, and nothing changed.
-    let now = post(serde_json::json!({"mode": "activate_immediate"}));
-    let mut refused = None;
-    for _ in 0..=MAX_MAPS_PER_S {
-        let (status, body) = http(at, &now).await;
-        if status == 503 {
-            refused = Some(String::from_utf8_lossy(&body).into_owned());
-            break;
-        }
+    // A salvo of 20, each of one output, as a controller makes that posts them one by one: all
+    // of them are taken.
+    lock_node(&node).map_rate = MapRate::default();
+    let one = |n: u32| {
+        let action = serde_json::json!({&send: {(n % 2).to_string(): {"input": CARD, "channel_index": n % 3}}});
+        let body =
+            serde_json::json!({"activation": {"mode": "activate_immediate"}, "action": action});
+        let body = body.to_string();
+        format!(
+            "POST /x-nmos/channelmapping/v1.0/map/activations HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    for n in 0..20 {
+        let (status, body) = http(at, &one(n)).await;
+        assert_eq!(status, 200, "{n}: {}", String::from_utf8_lossy(&body));
     }
-    assert!(refused.unwrap().contains("nothing was changed, try again"));
+    assert_eq!(lock(&core).patch().sends[0].sources, [1, 2]);
+    // One address asks for more than its share in a second: refused, and nothing changed.
+    {
+        let mut n = lock_node(&node);
+        while !n
+            .map_rate
+            .over(IpAddr::V4(Ipv4Addr::LOCALHOST), Instant::now())
+        {}
+    }
+    let (status, body) = http(at, &one(20)).await;
+    assert_eq!(status, 503);
+    assert!(String::from_utf8_lossy(&body).contains("nothing was changed, try again"));
+    assert_eq!(lock(&core).patch().sends[0].sources, [1, 2]);
     // Reading is not limited.
     let (status, _) = http(at, &get("channelmapping/v1.0/map/active")).await;
     assert_eq!(status, 200);
@@ -1434,7 +1453,7 @@ async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once()
 }
 
 #[test]
-fn channel_maps_are_five_a_second_for_each_address() {
+fn channel_maps_are_twenty_a_second_for_each_address() {
     let mut rate = MapRate::default();
     let (a, b): (IpAddr, IpAddr) = ("192.0.2.1".parse().unwrap(), "192.0.2.2".parse().unwrap());
     let start = Instant::now();
@@ -1444,7 +1463,7 @@ fn channel_maps_are_five_a_second_for_each_address() {
     }
     assert!(rate.over(a, at(500)));
     assert!(!rate.over(b, at(500)), "another address has its own");
-    // One refused is not counted: the first of the five is a second old.
+    // One refused is not counted: the first of the twenty is a second old.
     assert!(!rate.over(a, at(1_000)));
     assert!(rate.over(a, at(1_000)));
     // Ever new addresses are not kept without end.
