@@ -19,6 +19,13 @@ listed at its end.
 - AMWA's `nmos-testing` run again: IS-05-01 now passes 61 of 61
   (docs/hardware-test-results.md).
 
+### Fixed: an NMOS Sender names no Receiver
+
+- A controller that gives a Sender a `receiver_id` over IS-05 finds it in `/active`, as before,
+  but IS-04 now shows null: only a unicast Sender may name its Receiver there, and the engine's
+  NMOS Senders are multicast. Registries and controllers were shown one Receiver as subscribed
+  where any number may listen.
+
 ### Fixed: many map changes in a row no longer cut an output that plays
 
 - Changes of a subscription's map in quick succession (from the page or by NMOS, 150 ms apart or
@@ -30,8 +37,17 @@ listed at its end.
   for one of them (2 s at most), then the map as it is by then is played. So when many come
   at once, the page and an NMOS controller may be told "done" up to about 2 s before a change
   is heard.
-- A mixer with no room left never stops a subscription that plays. It plays on by its old map,
-  the engine says that the change waits for room, and the change is made once there is some.
+- A mixer with no room left never stops or refuses a subscription. One that plays goes on by its
+  old map until there is room; a new one waits, and has the room that comes before any change.
+  The history says "waits for room" once for each subscription, and how often it waited in one
+  line more when it has not for 10 s.
+
+### Fixed: a busy page could close an engine for good
+
+When the lists of an engine's objects were not answered in time, twice (a page or a network too
+busy, several hundred devices in Firefox, say), the page took the half-read engine for a device
+that is no Anyway device and closed it for good, also the engine that served the page; only
+loading the page again brought it back. A device that could not be read whole is now read again.
 
 ### Fixed: the matrix's lines stand over its grey cells
 
@@ -88,7 +104,8 @@ To the left of the link sign the routing page writes the name of the engine it i
 connected to, as the matrix writes it; the name opens that engine's page and starts
 the browser tab's title. The sign is a dot with "Live" when every device the page
 knows answers, a cross with "Live" when one does not, and a cross with "Lost" when
-the page's own link is gone. Pressing the sign slides out the count ("3 of 4 live")
+the page's own link is gone. A device asked for 10 s with no answer, or not heard for 20 s,
+counts as one that does not answer. Pressing the sign slides out the count ("3 of 4 live")
 and each device with its state, the missing ones first and since when. If another
 engine answers at the page's address after a break, the page says so once. The
 words come from the core (`view::link::link_summary`), for the phone too.

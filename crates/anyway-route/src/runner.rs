@@ -209,6 +209,9 @@ struct Held {
     /// `map` is newer than the feed that plays: MOST_OUTGOING feeds wait to go, or the mixer
     /// had no room. The change is made at a later report, by the map as it is then.
     change_pending: bool,
+    /// Feeds the mixer had no room for since the last report, each counted once however often
+    /// it was tried (see `Runner::say_waits`).
+    no_room: u32,
     /// The feed's number; 0 before the first.
     feed_number: u64,
     /// The sink was busy, or was replaced: the feed is added on the next report.
@@ -264,6 +267,8 @@ pub struct Runner {
     set_priority1: Option<SetPriority1>,
     /// Lines from `reports` for the engine to say; see take_notes.
     notes: Vec<(u32, String)>,
+    /// Subscriptions said to wait for room: how often since, and when last (see `say_waits`).
+    waits: BTreeMap<u32, (u32, i64)>,
     /// What the last `reports` counted; see take_samples.
     samples: Vec<(u32, Sample)>,
     /// Where the levels are said, when they are read (see set_level_hub).
@@ -463,6 +468,9 @@ fn combine(results: impl IntoIterator<Item = Result<(), String>>) -> Result<(), 
 /// How long a feed a map change replaced plays on at most while nothing after it has sounded.
 const OUTGOING_NS: i64 = 2_000_000_000;
 
+/// How long a subscription has not waited for room before its waits are over and counted.
+const WAITS_OVER_NS: i64 = 10_000_000_000;
+
 /// How many replaced feeds of one session wait to go at most. At that many a map change waits
 /// for one of them: the oldest may be the one that is heard, so it is not cut short for a
 /// change, and changes made faster than a feed comes to sound come down to the newest.
@@ -576,14 +584,21 @@ fn settle_outgoing(sink: &mut dyn Sink, held: &mut Held, now_ns: i64) {
 }
 
 /// Puts a feed on the current map in place of the one that plays, or keeps the change for a
-/// later report (`change_pending`): when MOST_OUTGOING feeds wait to go, or when the mixer has
-/// no room, and then the feed that plays stays the session's. A full mixer is said once.
-fn change_feed(sink: &mut dyn Sink, held: &mut Held, now_ns: i64) -> Result<(), String> {
-    if held.outgoing.len() >= MOST_OUTGOING {
+/// later report (`change_pending`): when MOST_OUTGOING feeds wait to go, when a session that
+/// plays nothing waits for the room (`others_first`), or when the mixer has none, and then the
+/// feed that plays stays the session's.
+fn change_feed(
+    sink: &mut dyn Sink,
+    held: &mut Held,
+    others_first: bool,
+    now_ns: i64,
+) -> Result<(), String> {
+    if held.outgoing.len() >= MOST_OUTGOING || (others_first && held.feed.is_some()) {
         held.change_pending = true;
         return Ok(());
     }
     let waited = std::mem::take(&mut held.change_pending);
+    let no_room = held.no_room;
     outgo(held, now_ns);
     let added = add_feed(sink, held);
     if held.feed.is_none() && held.add_pending {
@@ -593,7 +608,10 @@ fn change_feed(sink: &mut dyn Sink, held: &mut Held, now_ns: i64) -> Result<(), 
             held.sounded = old.sounded;
             held.add_pending = false;
             held.change_pending = true;
-            return if waited { Ok(()) } else { added };
+            if waited {
+                held.no_room = no_room;
+                return Ok(());
+            }
         }
     }
     added
@@ -605,8 +623,8 @@ const SOUNDED_MS: u32 = 40;
 
 /// Adds the feed of a held session, as `paradiso receive --play` builds it, on the outputs the
 /// device has (an Err with nothing failed says which it lacks). A busy sink is tried again on
-/// the next report, and so is a full one by a session that has played; any other refusal, or a
-/// map with no output on the device, stops the session.
+/// the next report, and so is a full one; any other refusal, or a map with no output on the
+/// device, stops the session.
 fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
     let Some(session) = held.session.as_ref() else {
         return Ok(());
@@ -659,14 +677,12 @@ fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
             held.add_pending = true;
             note.map_or(Ok(()), Err)
         }
-        // A session that has played is never stopped for want of room: its feed waits.
-        Err(e @ AddError::Full) if held.feed_number != 0 => {
-            let waited = std::mem::replace(&mut held.add_pending, true);
-            if waited {
-                Ok(())
-            } else {
-                Err(format!("the change waits for room: {e}"))
+        // Replaced feeds fill it, which go in 2 s at most: no session is stopped for it.
+        Err(AddError::Full) => {
+            if !std::mem::replace(&mut held.add_pending, true) {
+                held.no_room += 1;
             }
+            note.map_or(Ok(()), Err)
         }
         Err(e) => {
             held.add_pending = false;
@@ -876,6 +892,7 @@ impl Held {
             outgoing: Vec::new(),
             sounded: Sounded::default(),
             change_pending: false,
+            no_room: 0,
             add_pending: false,
             failed: None,
             grandmaster: None,
@@ -941,6 +958,7 @@ impl Runner {
                 None
             },
             notes: Vec::new(),
+            waits: BTreeMap::new(),
             samples: Vec::new(),
             level_hub: None,
         };
@@ -1401,6 +1419,7 @@ impl Runner {
             self.leave(id);
             return Ok(());
         };
+        let others_first = self.silent_waits();
         let Some(held) = self.held.get_mut(&id) else {
             return Ok(());
         };
@@ -1411,7 +1430,7 @@ impl Runner {
         };
         let now_ns = local_now_ns();
         settle_outgoing(sink, held, now_ns);
-        let changed = change_feed(sink, held, now_ns);
+        let changed = change_feed(sink, held, others_first, now_ns);
         if held.feed.is_none() {
             settle_outgoing(sink, held, now_ns);
         }
@@ -1452,6 +1471,7 @@ impl Runner {
         let device_rate = self.sink.as_deref().map(|s| s.rate());
         let interfaces = self.interfaces();
         let retry = self.second_retry_ns;
+        let others_first = self.silent_waits();
         for (id, held) in self.held.iter_mut() {
             let ptp = held
                 .domain
@@ -1475,7 +1495,7 @@ impl Runner {
             if let Some(sink) = self.sink.as_deref_mut() {
                 settle_outgoing(sink, held, now_ns);
                 if held.change_pending {
-                    let changed = change_feed(sink, held, now_ns);
+                    let changed = change_feed(sink, held, others_first, now_ns);
                     note(&mut self.notes, *id, held, changed);
                 }
             }
@@ -1483,7 +1503,45 @@ impl Runner {
             reports.push((*id, report));
             self.samples.push((*id, sample));
         }
+        self.say_waits(now_ns);
         reports
+    }
+
+    /// Whether a session with nothing playing waits for the mixer: the room that comes is its
+    /// before any change's, or changes that go on would keep it silent.
+    fn silent_waits(&self) -> bool {
+        self.held
+            .values()
+            .any(|h| h.add_pending && h.feed.is_none() && h.outgoing.is_empty())
+    }
+
+    /// Says that a subscription waits for room in the mixer: the first time in a line, and how
+    /// often after that in one more, once it has not waited for WAITS_OVER_NS.
+    fn say_waits(&mut self, now_ns: i64) {
+        for (id, held) in self.held.iter_mut() {
+            let new = std::mem::take(&mut held.no_room);
+            if new > 0 && !self.waits.contains_key(id) {
+                let why = AddError::Full;
+                self.notes.push((*id, format!("waits for room: {why}")));
+                self.waits.insert(*id, (new - 1, now_ns));
+            } else if let Some((more, last_ns)) = self.waits.get_mut(id) {
+                *more = more.saturating_add(new);
+                if new > 0 || held.add_pending || held.change_pending {
+                    *last_ns = now_ns;
+                }
+            }
+        }
+        let (held, notes) = (&self.held, &mut self.notes);
+        self.waits.retain(|id, (more, last_ns)| {
+            let goes_on = now_ns.saturating_sub(*last_ns) < WAITS_OVER_NS;
+            if !goes_on && *more > 0 && held.contains_key(id) {
+                notes.push((
+                    *id,
+                    format!("waited for room {more} times more; it has room now"),
+                ));
+            }
+            goes_on
+        });
     }
 
     /// What each session and its player have counted now, starting nothing (a join held for a
@@ -2260,7 +2318,7 @@ pub(crate) mod tests {
 
     /// A map change the mixer has no room for (`why`) waits: what plays goes on, on the old map,
     /// longer than a replaced feed is ever kept, and the newest map is taken once there is room.
-    fn a_change_the_mixer_refuses_waits(last: u8, port: u16, why: AddError, said: bool) {
+    fn a_change_the_mixer_refuses_waits(last: u8, port: u16, why: AddError, said: usize) {
         let Some(interface) = interface() else { return };
         let mut sender = Sender::start(
             interface,
@@ -2291,14 +2349,15 @@ pub(crate) mod tests {
         *refuse.lock().unwrap() = Some(why);
         let refeed = Action::Refeed { id: 1 };
         let first = runner.apply(&refeed, Some(vec![Some(1), None]));
-        assert_eq!(first.is_err(), said, "{first:?}");
+        assert_eq!(first, Ok(()));
         for _ in 0..250 {
             card.run_blocks(1);
             let now = report(&mut runner);
             assert!(now.joined && now.playing, "{now:?}");
             assert_eq!(now.failed, None);
         }
-        assert!(runner.take_notes().is_empty(), "said again at each report");
+        let notes = runner.take_notes();
+        assert_eq!(notes.len(), said, "{notes:?}");
         // A newer change replaces the one that waits.
         let _ = runner.apply(&refeed, Some(vec![Some(0), Some(0)]));
         card.run_blocks(5);
@@ -2324,12 +2383,162 @@ pub(crate) mod tests {
 
     #[test]
     fn a_full_mixer_never_stops_a_session_that_plays() {
-        a_change_the_mixer_refuses_waits(144, 5244, AddError::Full, true);
+        a_change_the_mixer_refuses_waits(144, 5244, AddError::Full, 1);
+    }
+
+    /// A sink with room for `most` feeds.
+    struct SmallSink {
+        sink: TestSink,
+        most: usize,
+    }
+
+    impl Sink for SmallSink {
+        fn channels(&self) -> usize {
+            self.sink.channels()
+        }
+        fn rate(&self) -> u32 {
+            self.sink.rate()
+        }
+        fn add(&mut self, config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError> {
+            self.sink.collect();
+            if self.sink.feeds() >= self.most {
+                return Err(AddError::Full);
+            }
+            self.sink.add(config)
+        }
+        fn remove(&mut self, id: FeedId) {
+            self.sink.remove(id)
+        }
+        fn collect(&mut self) {
+            self.sink.collect()
+        }
+        fn failed(&self) -> Option<String> {
+            self.sink.failed()
+        }
+        fn feeds(&self) -> usize {
+            self.sink.feeds()
+        }
+    }
+
+    /// Two subscriptions whose maps change at every pass fill the mixer; a third joined then is
+    /// not refused, plays while the changes go on, and each says that it waits in one line, and
+    /// how often in one more when it is over.
+    #[test]
+    fn a_new_subscription_waits_for_room_and_plays_under_changes_that_go_on() {
+        let Some(interface) = interface() else { return };
+        let mut sender = Sender::start(
+            interface,
+            "anyway-route runner no room",
+            Ipv4Addr::new(239, 69, 251, 146),
+            5246,
+        );
+        let sink = TestSink::new(4, RATE);
+        let opener: SinkOpener = {
+            let sink = sink.clone();
+            Box::new(move || {
+                let sink = sink.clone();
+                Ok(Box::new(SmallSink { sink, most: 5 }) as Box<dyn Sink>)
+            })
+        };
+        let mut runner = Runner::new(interface, opener);
+        let joined = |id: u32| {
+            let mut action = join(&sender.stream);
+            if let Action::Join { id: to, .. } = &mut action {
+                *to = id;
+            }
+            action
+        };
+        // Subscription n plays on output n; output 4 is what changes.
+        let map = |id: u32, n: usize| {
+            let mut map = vec![None; 4];
+            map[id as usize - 1] = Some(0);
+            map[3] = (n % 2 == 1).then_some(0);
+            Some(map)
+        };
+        let mut card = Card::new(&sink, 4);
+        for id in 1..=2 {
+            runner.apply(&joined(id), map(id, 0)).unwrap();
+        }
+        let plays = |runner: &mut Runner, id: u32| {
+            let reports = runner.reports(net::local_now_ns());
+            for (id, report) in &reports {
+                assert_eq!(report.failed, None, "subscription {id}");
+                assert!(report.joined, "subscription {id} was stopped");
+            }
+            reports.iter().any(|(of, r)| *of == id && r.playing)
+        };
+        let began = Instant::now();
+        while !(plays(&mut runner, 1) && plays(&mut runner, 2)) {
+            assert!(began.elapsed() < DEADLINE, "never played");
+            card.run();
+        }
+        card.run_blocks(20);
+        let from = card.out.len();
+        let change = |runner: &mut Runner, card: &mut Card, n: usize| {
+            for id in 1..=2 {
+                runner.apply(&Action::Refeed { id }, map(id, n)).unwrap();
+            }
+            let third = plays(runner, 3);
+            runner.collect();
+            card.run_blocks(1);
+            third
+        };
+        for n in 1..=100 {
+            change(&mut runner, &mut card, n);
+        }
+        while sink.feeds() < 5 {
+            change(&mut runner, &mut card, 1);
+        }
+        runner.apply(&joined(3), map(3, 0)).unwrap();
+        let began = Instant::now();
+        let mut n = 0;
+        while !change(&mut runner, &mut card, n) {
+            n += 1;
+            assert!(began.elapsed() < DEADLINE, "the third never played");
+        }
+        for n in 1..=200 {
+            change(&mut runner, &mut card, n);
+        }
+        let out = &card.out[from..];
+        whole(&Card::channel(out, 0, 4), "output 1");
+        whole(&Card::channel(out, 1, 4), "output 2");
+        whole(
+            &Card::channel(&out[out.len() - 100 * BLOCK * 4..], 2, 4),
+            "output 3",
+        );
+        let waits = |notes: &[(u32, String)], id: u32, what: &str| {
+            let lines = notes.iter().filter(|(of, l)| *of == id && l.contains(what));
+            lines.count()
+        };
+        let notes = runner.take_notes();
+        for id in 1..=3 {
+            assert!(waits(&notes, id, "") <= 1, "{notes:?}");
+        }
+        assert!(!notes.is_empty(), "nobody was said to wait");
+        // Over: the changes that waited are made, and later the count is said, once.
+        for _ in 0..250 {
+            runner.reports(net::local_now_ns());
+            runner.collect();
+            card.run_blocks(1);
+        }
+        assert!(runner.take_notes().is_empty());
+        runner.reports(net::local_now_ns() + WAITS_OVER_NS);
+        runner.reports(net::local_now_ns() + WAITS_OVER_NS);
+        let counted = runner.take_notes();
+        println!("{notes:?}, then {counted:?}");
+        assert!(!counted.is_empty(), "the waits were not counted");
+        for id in 1..=3 {
+            let lines = waits(&counted, id, "times more");
+            assert!(lines <= waits(&notes, id, "waits for room"), "{counted:?}");
+        }
+        assert!(runner.waits.is_empty());
+        runner.stop_all();
+        sender.stop();
     }
 
     #[test]
     fn a_busy_mixer_never_silences_a_session_that_plays() {
-        a_change_the_mixer_refuses_waits(145, 5245, AddError::Busy, false);
+        a_change_the_mixer_refuses_waits(145, 5245, AddError::Busy, 0);
     }
 
     #[test]
