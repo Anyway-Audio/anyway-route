@@ -317,3 +317,27 @@ fn a_devices_own_send_on_its_own_receive_is_own_and_still_patches() {
             .own
     );
 }
+
+#[test]
+fn the_labels_of_a_draw_are_each_crossings_own() {
+    for (m, ds) in [mockup_system(), stagebox_to_console_and_amp()] {
+        let mut rows: Vec<String> = rows_of(&m).into_iter().map(|r| r.key).collect();
+        let mut cols: Vec<String> = cols_of(&m, &ds).into_iter().map(|c| c.0).collect();
+        // Any order, and keys no longer there.
+        rows.reverse();
+        rows.insert(1, "nope".into());
+        cols.push("nope".into());
+        let all = labels(&m, &ds, &rows, &cols);
+        assert_eq!(all.len(), rows.len());
+        let mut on = 0;
+        for (row, said) in rows.iter().zip(&all) {
+            assert_eq!(said.len(), cols.len());
+            for (col, said) in cols.iter().zip(said) {
+                let one = crossing(&m, &ds, Mode::Unlocked, row, col).map(|c| (c.label, c.own));
+                assert_eq!(*said, one, "{row} {col}");
+                on += usize::from(one.is_some_and(|(l, _)| l.contains(": on")));
+            }
+        }
+        assert!(on > 0, "a route among them");
+    }
+}

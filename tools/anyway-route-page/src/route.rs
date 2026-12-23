@@ -643,6 +643,31 @@ impl RouteView {
         })
     }
 
+    pub(crate) fn summaries_json(&self, rows: &str, cols: &str) -> String {
+        self.on(|m| {
+            let lists =
+                |json| peer::read_with(json, |v| peer::seq(v, |x| peer::seq(x, peer::string)));
+            let on = fold::summaries(m, &lists(rows)?, &lists(cols)?);
+            Ok(on
+                .into_iter()
+                .map(|(r, c, problem)| json!([r, c, problem]))
+                .collect())
+        })
+    }
+
+    pub(crate) fn labels_json(&self, rows: &str, cols: &str) -> String {
+        self.on(|m| {
+            let all = lock::labels(m, &self.devices, &keys(rows)?, &keys(cols)?);
+            let cell = |c: Option<(String, bool)>| {
+                c.map_or(Value::Null, |(label, own)| json!([label, own]))
+            };
+            Ok(all
+                .into_iter()
+                .map(|r| r.into_iter().map(cell).collect::<Value>())
+                .collect())
+        })
+    }
+
     pub(crate) fn trace_json(&self, from: &str) -> String {
         self.on(|m| {
             let from = crate::input::trace_from(from)?;
@@ -742,6 +767,19 @@ impl RouteView {
 
     pub fn summary(&self, rows: &str, cols: &str) -> String {
         self.summary_json(rows, cols)
+    }
+
+    /// The cells on, of a whole draw: `rows` and `cols` are lists of the channel keys each drawn
+    /// row and column stands for; `[[row, column, problem]]` by their places. As `summary` cell
+    /// by cell.
+    pub fn summaries(&self, rows: &str, cols: &str) -> String {
+        self.summaries_json(rows, cols)
+    }
+
+    /// Every crossing of `rows` by `cols` (lists of keys), row by row: `[label, own]` as
+    /// `crossing` says them, `null` where one is gone.
+    pub fn labels(&self, rows: &str, cols: &str) -> String {
+        self.labels_json(rows, cols)
     }
 
     /// The view focused on one device (a new view).
