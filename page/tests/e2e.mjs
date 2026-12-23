@@ -2616,6 +2616,42 @@ async function linkSign(browser) {
   D3.child.kill("SIGINT");
 }
 
+// Two engines made from one disk image state one device ID. Both answer, so both are shown
+// as devices of their own, a line says that they state the same ID, and a route is made on
+// the one whose column was pressed.
+async function sameId(browser) {
+  const ID = "00112233445566778899aabbccddeeff";
+  for (const l of ["SA", "SB"]) {
+    mkdirSync(join(temp, l), { recursive: true });
+    writeFileSync(join(temp, l, "device-id"), `${ID}\n`);
+  }
+  const aWeb = await freePort();
+  const A = await startEngine("SA", ["--page", PAGE], aWeb);
+  const B = await startEngine("SB", ["--allow-page", `http://127.0.0.1:${aWeb}`]);
+  const ca = await checker(A);
+  const cb = await checker(B);
+  ok(ca.snapshot().deviceInfo.aid === ID && cb.snapshot().deviceInfo.aid === ID, `same ID: both engines state ${ID}`);
+  for (const op of newSendPlan(ca, "Desk", [1, 2]).ops) await ca.call(op.method, op.args);
+  await until("the send", () => sendsOf(ca.snapshot()).some((x) => x.name === "Desk"));
+  await viewport(browser, false);
+  await browser.navigate(`http://127.0.0.1:${A.web}/?engine=${encodeURIComponent(B.ws)}`);
+  const keyB = normalUrl(B.ws);
+  const seen = await until("both shown", async () => {
+    const v = JSON.parse(await browser.evaluate(`JSON.stringify({ heads: [...document.querySelectorAll('#matrix [data-fold^="c:ws"]')].map((b) => b.getAttribute('aria-label')), line: document.getElementById('skipped').textContent })`));
+    return v.heads.length === 2 && v.line ? v : null;
+  }, 30000);
+  ok(same(seen.heads.sort(), ["Fold Engine SA", "Fold Engine SB"]), `same ID: both are shown, each with its own columns (${JSON.stringify(seen.heads)})`);
+  ok(seen.line === "Engine SA and Engine SB state the same ID: the same device at two addresses, or two copies of one system", `same ID: a line says so ("${seen.line}")`);
+  await click(browser, await cellAt(browser, "Desk 1", outputColKey(keyB, 2)));
+  await until("the route on B", () => routesOf(cb).length === 1, 20000);
+  await sleep(1000);
+  ok(same(routesOf(cb), ["Desk: 1>2"]) && routesOf(ca).length === 0, `same ID: a press in the second one's column makes the route on it and not on the first (${JSON.stringify([routesOf(ca), routesOf(cb)])})`);
+  for (const e of [A, B]) {
+    e.child.stoppedByTest = true;
+    e.child.kill("SIGINT");
+  }
+}
+
 async function movedUnderThePointer(browser) {
   const aWeb = await freePort();
   const A = await startEngine("MA", ["--page", PAGE], aWeb);
@@ -3049,7 +3085,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, unit: replacedUnit };
+    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, unit: replacedUnit, "same-id": sameId };
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3066,6 +3102,7 @@ try {
   await movedUnderThePointer(browser);
   await linkSign(browser);
   await replacedUnit(browser);
+  await sameId(browser);
   browser.close();
 } catch (e) {
   if (e !== null) failures += 1;

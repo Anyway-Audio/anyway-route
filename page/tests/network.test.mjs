@@ -18,8 +18,7 @@ import {
   Peer,
   ROUTE_MODEL,
   STREAMS_ROLE,
-  peerSnapshot,
-} from "../page.mjs";
+  peerSnapshot, sameIdGroups, sameIdWords, withoutSilentTwins } from "../page.mjs";
 
 // The objects' usual numbers; the page finds them by role (numbers are not contract), so the
 // stand-in gives other ones when asked to.
@@ -632,7 +631,7 @@ test("engines found are opened and closed as the served engine's list changes, l
   assert.equal(peer.closedForGood, true);
 });
 
-test("the served device's devices found are followed, each opened once by its device ID, never itself", () => {
+test("the served device's devices found are all opened; one that never answers is not shown while another with its ID is", () => {
   const { net, peer, fake } = liveNetwork();
   const own = "11".repeat(16);
   const other = "22".repeat(16);
@@ -654,8 +653,34 @@ test("the served device's devices found are followed, each opened once by its de
     ]),
   });
   peer.drive();
-  assert.deepEqual([...net.peers.keys()].sort(), ["ws://127.0.0.1:1/", "ws://127.0.0.2:65001/", "ws://127.0.0.4:65001/"]);
+  // Two that answer are two devices, whatever ID they state: so every entry is opened.
+  assert.deepEqual([...net.peers.keys()].sort(), ["ws://127.0.0.1:1/", "ws://127.0.0.1:65001/", "ws://127.0.0.2:65001/", "ws://127.0.0.3:65001/", "ws://127.0.0.4:65001/"]);
+  // Shown: not the entry with the serving engine's own ID (it has not answered, the engine
+  // has), and of two unanswered entries with one ID the first.
+  assert.deepEqual(net.snapshots().map((p) => p.key).sort(), ["ws://127.0.0.1:1/", "ws://127.0.0.2:65001/", "ws://127.0.0.4:65001/"]);
   for (const p of net.peers.values()) p.close();
+});
+
+test("two devices that answer and state one ID are both shown, and named in one line", () => {
+  const id = "22".repeat(16);
+  const p = (key, name, more = {}) => ({ key, identity: { name }, foundName: name, foundAid: id, deviceInfo: { aid: id }, link: { state: "live" }, ...more });
+  const a = p("ws://192.0.2.1:65001/", "Laptop");
+  const b = p("ws://192.0.2.2:65001/", "Laptop (2)");
+  const old = p("ws://192.0.2.3:65001/", "Laptop old", { deviceInfo: null, link: { state: "connecting" } });
+  const none = p("ws://192.0.2.4:65001/", "No ID", { foundAid: "", deviceInfo: null, link: { state: "connecting" } });
+  const shown = withoutSilentTwins([a, old, b, none]);
+  assert.deepEqual(shown.map((x) => x.key), [a.key, b.key, none.key]);
+  // One opened by address is never left out, answered or not.
+  assert.equal(withoutSilentTwins([a, old], new Set([old.key])).length, 2);
+  const names = sameIdGroups(shown, (x) => x.identity.name);
+  assert.deepEqual(names, [["Laptop", "Laptop (2)"]]);
+  assert.equal(sameIdWords(names[0]), "Laptop and Laptop (2) state the same ID: the same device at two addresses, or two copies of one system");
+  // One of them gone: no line (it is one device that answers), and it stays shown, as lost.
+  const gone = { ...b, link: { state: "waiting" } };
+  assert.deepEqual(sameIdGroups([a, gone], (x) => x.identity.name), []);
+  assert.equal(withoutSilentTwins([a, gone]).length, 2);
+  // Devices with no ID, or each its own, are never grouped.
+  assert.deepEqual(sameIdGroups([a, { ...b, deviceInfo: { aid: "33".repeat(16) } }, none], (x) => x.identity.name), []);
 });
 
 test("past the limit, devices are counted as not opened; closed devices that are not engines do not count", () => {
