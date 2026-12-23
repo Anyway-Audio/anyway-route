@@ -292,6 +292,9 @@ impl StoreLock {
             use std::os::windows::fs::OpenOptionsExt;
             // ERROR_SHARING_VIOLATION: another handle has the file open with no sharing.
             const SHARING_VIOLATION: i32 = 32;
+            // FILE_SHARE_READ: others may read who holds it ([`running_on`]). A second lock is
+            // refused all the same: it asks to write, or to share with nobody who writes.
+            const SHARE_READ: u32 = 1;
             let mut name = patch.as_os_str().to_owned();
             name.push(".lock");
             let lock = PathBuf::from(name);
@@ -300,7 +303,7 @@ impl StoreLock {
                 .truncate(false)
                 .read(!create)
                 .write(create)
-                .share_mode(0)
+                .share_mode(if create { SHARE_READ } else { 0 })
                 .open(&lock)
                 .map_err(|e| {
                     if e.raw_os_error() == Some(SHARING_VIOLATION) {
@@ -321,6 +324,49 @@ impl StoreLock {
             let _ = (patch, create);
             Ok(StoreLock {})
         }
+    }
+}
+
+impl StoreLock {
+    /// Says in the lock file which version holds it, for [`running_on`]. Left out where the
+    /// file cannot be written (a store that writes nothing).
+    #[cfg_attr(not(any(unix, windows)), allow(unused_variables))]
+    pub fn note(&self, version: &str) {
+        #[cfg(any(unix, windows))]
+        {
+            use std::io::{Seek, Write};
+            let mut file = &self._file;
+            let line = format!("{version} {}\n", std::process::id());
+            if file.rewind().and_then(|()| file.set_len(0)).is_ok() {
+                let _ = file.write_all(line.as_bytes());
+            }
+        }
+    }
+}
+
+/// Whether an engine runs on a store, as [`running_on`] finds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Running {
+    No,
+    /// One of this version.
+    Version(String),
+    /// One that does not say its version (from before it did).
+    Unknown,
+}
+
+/// Whether an engine holds the store at `patch`, and its version. The lock says whether one
+/// does, and only then does the word in its file count: after a crash or a power cut the word
+/// stays, and its process number may be another program's.
+pub fn running_on(patch: &Path) -> Running {
+    if !matches!(StoreLock::take_with(patch, false), Err(LockError::Held(_))) {
+        return Running::No;
+    }
+    let mut name = patch.as_os_str().to_owned();
+    name.push(".lock");
+    let text = std::fs::read_to_string(PathBuf::from(name)).unwrap_or_default();
+    match text.trim().split_once(' ') {
+        Some((version, _process)) => Running::Version(version.to_string()),
+        None => Running::Unknown,
     }
 }
 
@@ -2279,6 +2325,33 @@ endpoint = 3
             Err(LockError::Held(_))
         ));
         drop(held);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_store_says_which_version_runs_on_it() {
+        let d = Dir::new("running");
+        assert_eq!(running_on(&d.file()), Running::No, "no lock file");
+        let held = StoreLock::take(&d.file()).unwrap();
+        assert_eq!(running_on(&d.file()), Running::Unknown, "no word left");
+        held.note("0.9.10-beta.11");
+        held.note("0.9.1");
+        assert_eq!(running_on(&d.file()), Running::Version("0.9.1".into()));
+        // Asked, it is still held.
+        assert!(matches!(
+            StoreLock::take(&d.file()),
+            Err(LockError::Held(_))
+        ));
+        // It ended (a power cut) and its word is still there, with the number of a process that
+        // runs: this one.
+        drop(held);
+        let word = fs::read_to_string(d.0.join("patch.toml.lock")).unwrap();
+        assert_eq!(word, format!("0.9.1 {}\n", std::process::id()));
+        assert_eq!(running_on(&d.file()), Running::No);
+        // The next one takes the same file, whatever is in it.
+        let held = StoreLock::take(&d.file()).unwrap();
+        held.note("0.9.2");
+        assert_eq!(running_on(&d.file()), Running::Version("0.9.2".into()));
     }
 
     #[test]

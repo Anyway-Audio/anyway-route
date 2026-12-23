@@ -60,6 +60,12 @@ contents:
     dst: /usr/lib/anyway-route/package.@NAME@
     file_info:
       mode: 0644
+  # Ubuntu's needrestart would start the engine again after each library update.
+  - src: @REPO@/packaging/linux/needrestart.conf
+    dst: /etc/needrestart/conf.d/anyway-route.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
 scripts:
   postinstall: @REPO@/packaging/debian/postinst
   preremove: @REPO@/packaging/debian/prerm

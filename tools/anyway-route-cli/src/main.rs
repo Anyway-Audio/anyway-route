@@ -46,6 +46,7 @@ mod heads;
 mod interface;
 mod memory_lock;
 mod metrics;
+mod newer;
 mod nmos;
 mod page;
 mod pair;
@@ -96,6 +97,9 @@ enum Command {
     /// engine's name and the addresses its AES70 listener is reached at (the routing page shows
     /// the same code)
     Pair(Pair),
+    /// Says which version runs, and, when a newer one is installed and ready, the command that
+    /// changes over to it
+    Status,
 }
 
 #[derive(Args)]
@@ -235,9 +239,9 @@ struct Run {
     #[arg(long, value_enum)]
     card: Option<CardArg>,
     /// With `--card virtual` on Linux, the card's outputs are not also played to the default
-    /// sound output (by default they are, as the sound device played them; a person can move
-    /// that stream, "Anyway Route (...): network to speakers", to another output). Not saved: only for
-    /// this run
+    /// sound output (by default they are, as the sound device played them: that
+    /// stream, "Anyway Route (...): network to speakers", follows the default output you choose).
+    /// Not saved: only for this run
     #[arg(long)]
     no_speakers: bool,
     /// Send on a network that is not wired (Wi-Fi, or a link whose kind is not known), on the
@@ -2194,6 +2198,8 @@ struct Program {
     stop: Arc<AtomicBool>,
     watchdog: supervise::Watchdog,
     notify: supervise::Notify,
+    /// A newer program put in this one's place.
+    newer: newer::Newer,
     /// The start lines said once, for the first engine only (bringing the old file forward).
     first_lines: Vec<String>,
     /// The store's lock, held by the program from before anything of the store is read,
@@ -2238,6 +2244,9 @@ fn run(mut run: Run) -> Result<(), String> {
     // sound device probed or anything saved: a second copy on a store another engine holds
     // stops here, having changed nothing of it. Held until the program ends.
     let store_held = hold_store(&storage.patch, storage.mode)?;
+    if let Some(held) = store_held.as_ref().filter(|_| storage.mode == Mode::Normal) {
+        held.note(newer::VERSION);
+    }
     // Without --patch or --state-dir, a patch file kept where Cielo kept it (this program's old
     // name) is copied to the new place once, and the old file is left alone. Said in the start
     // lines. Not in a mode that writes nothing.
@@ -2300,6 +2309,7 @@ fn run(mut run: Run) -> Result<(), String> {
         stop,
         watchdog,
         notify,
+        newer: newer::Newer::watch(),
         first_lines,
         store_held,
         interfaces_from: run.interfaces_from.clone(),
@@ -2332,9 +2342,7 @@ fn run(mut run: Run) -> Result<(), String> {
                     "interface {}: its address changed from {at} to {to}; starting the engine again on it",
                     run.interface
                 );
-                program
-                    .notify
-                    .send(&format!("STATUS=starting again on {to}"));
+                program.notify.status(&format!("starting again on {to}"));
                 address = Some(to);
                 carried = patch.map(|p| *p);
             }
@@ -2384,7 +2392,7 @@ fn choose_interface(wait_s: Option<u64>, program: &Program) -> Result<Option<Str
     }
     program
         .notify
-        .send("STATUS=waiting for a network interface with an address");
+        .status("waiting for a network interface with an address");
     let began = program.clock.now_ms();
     let mut backoff = interface::Backoff::new();
     loop {
@@ -2439,7 +2447,7 @@ fn wait_for_address(
     }
     program
         .notify
-        .send(&format!("STATUS=waiting for an address on {arg}"));
+        .status(&format!("waiting for an address on {arg}"));
     let began = program.clock.now_ms();
     let mut backoff = interface::Backoff::new();
     loop {
@@ -2824,6 +2832,7 @@ fn session(
         .map_err(|e| e.to_string())?;
     let watchdog = program.watchdog.clone();
     let sd = program.notify.clone();
+    let newer = program.newer.clone();
     let from = program.interfaces_from.clone();
     let interfaces = move || interfaces_listed(from.as_deref());
     let auto = program.auto;
@@ -3051,7 +3060,8 @@ fn session(
         )
         .map_err(|e| format!("cannot start the engine: {e}"))?;
         watchdog.arm(engine.heartbeat(), core.clone(), level_hub);
-        sd.send(&format!("READY=1\nSTATUS=running on {address}"));
+        sd.status(&format!("running on {address}"));
+        sd.send("READY=1");
         // A named interface is followed; an address given is not.
         let mut follow = match &run.interface {
             InterfaceArg::Name(n) => Some((n.clone(), interface::Follow::new(address))),
@@ -3068,6 +3078,10 @@ fn session(
         while !stop.load(Ordering::SeqCst) {
             seen = print_new(&core, seen);
             watchdog.beat();
+            if let Some((line, ready)) = newer.take() {
+                lock(&core).say(clock.now().1, 0, line);
+                sd.ready(ready);
+            }
             // The control network object's interface, as it is now (its link, its speed).
             if clock.now_ms() >= control_at {
                 control_at = clock.now_ms() + CONTROL_INTERFACE_MS;
@@ -3169,6 +3183,10 @@ fn main() -> ExitCode {
     let command = Cli::parse().command.unwrap_or_else(default_command);
     match command {
         Command::Devices => devices(),
+        Command::Status => {
+            newer::status(&default_path());
+            ExitCode::SUCCESS
+        }
         Command::Pair(p) => pair_command(&p),
         Command::Run(r) => match run(*r) {
             Ok(()) => ExitCode::SUCCESS,

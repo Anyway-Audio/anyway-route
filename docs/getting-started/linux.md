@@ -90,7 +90,7 @@ Next: [Your first route](first-route.md).
 
 ## Update or remove
 
-- **Update:** run the install line of step 1 again (dnf: `sudo dnf upgrade`; apt: `sudo apt update && sudo apt upgrade`).
+- **Update:** run the install line of step 1 again (dnf: `sudo dnf upgrade`; apt: `sudo apt update && sudo apt upgrade`). It stops nothing: an engine that runs goes on, and the update says what to type to change over; its sound stops for a few seconds then. `anyway-route status` says it again.
 - **See what it is doing:** `journalctl --user -u anyway-route -e`
 - **Stop it / start it:** `systemctl --user stop anyway-route` / `systemctl --user start anyway-route`
 - **Remove it (dnf, apt):** `sudo dnf remove anyway-route-desktop` or `sudo apt remove anyway-route-desktop` (or `anyway-route`, whichever you installed)
@@ -113,7 +113,7 @@ Neither becomes your computer's default output or input by itself while there is
 
 How many channels each has is set in the routing page, in this computer's device view. With no outputs, there is no input in the sound settings (and the other way round).
 
-**You also hear it on your speakers.** What the engine plays is also played to your default output, as it was before the card: its first two outputs as left and right (a card with one output plays it to both). In the sound settings this is a playing stream, **Anyway Route (studio): network to speakers**; move it to another output there as you would any program's sound, and it stays there. Programs recording the "from network" input get the same audio, unaffected. If you send the outputs elsewhere and do not want them on the speakers too (or you had set up `pw-loopback` for this before, which would now play them twice), add `--no-speakers` to the `ANYWAY_ROUTE_ARGS` line of `~/.config/anyway-route/service.env`, for example `ANYWAY_ROUTE_ARGS=--card virtual --no-speakers`, then restart the service (`systemctl --user restart anyway-route`). Do the same if you choose the "to network" output as your computer's default output: otherwise what the network sends you would be sent back to it.
+**You also hear it on your speakers.** What the engine plays is also played to your default output, as it was before the card: its first two outputs as left and right (a card with one output plays it to both). In the sound settings this is a playing stream, **Anyway Route (studio): network to speakers** at a volume of its own. **To hear it elsewhere, choose another default output there: it follows.** It cannot be moved by itself in the sound settings: PipeWire refuses that for this stream, as it must never play into the card. Programs recording the "from network" input get the same audio, unaffected. If you send the outputs elsewhere and do not want them on the speakers too (or you had set up `pw-loopback` for this before, which would now play them twice), add `--no-speakers` to the `ANYWAY_ROUTE_ARGS` line of `~/.config/anyway-route/service.env`, for example `ANYWAY_ROUTE_ARGS=--card virtual --no-speakers`, then restart the service (`systemctl --user restart anyway-route`). Do the same if you choose the "to network" output as your computer's default output: otherwise what the network sends you would be sent back to it.
 
 **Use the sound device instead** (as before this version: the engine plays straight to your speakers and sends from your microphone input):
 
@@ -123,7 +123,7 @@ curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scri
 
 `--card virtual` and `--card null` choose the others the same way. The choice is kept in `~/.config/anyway-route/service.env` (as `--card ...` in `ANYWAY_ROUTE_ARGS`) and in your patch; an update keeps it.
 
-**What an update changes.** Updating an install made before the sound card (one whose `service.env` names no `--card`) on a PipeWire desktop moves the engine to the Anyway Route card: it says so, keeps the old `service.env` as `service.env.bak`, and keeps your patch (its routes and sends, and the names of its outputs and inputs: the card starts with as many as the sound device had, or two of each). To stay on the sound device, update with `--card device` at the end of the line as above. Without PipeWire an update changes no card. More: [the virtual card](../virtual-card.md).
+**What an update changes.** Updating an install made before the sound card (one whose `service.env` names no `--card`) on a PipeWire desktop moves the engine to the Anyway Route card once you change over to the new version: it says so, keeps the old `service.env` as `service.env.bak`, and keeps your patch (its routes and sends, and the names of its outputs and inputs: the card starts with as many as the sound device had, or two of each). To stay on the sound device, update with `--card device` at the end of the line as above. Without PipeWire an update changes no card. More: [the virtual card](../virtual-card.md).
 
 ## If you have more than one network
 

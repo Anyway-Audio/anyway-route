@@ -82,7 +82,8 @@ since it was last opened, so a send that reopens looks like a counter reset, whi
 
 ### Sound devices
 
-A device opened directly (`--card device`); a virtual card counts none.
+A device opened directly (`--card device`), from 15 s after it was opened; a virtual card counts
+none.
 
 | Metric | Type | Meaning |
 |---|---|---|

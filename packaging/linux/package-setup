@@ -12,8 +12,10 @@
 #     first: for the person who installed through sudo (SUDO_USER), unless the system service
 #     is enabled: with -desktop, the sound card written to their service.env (below); then
 #     lingering, and the user service enabled and started. Every other running user service
-#     is started again (another package of Anyway Route may have been replaced). upgrade: the
-#     system service and every running user service started again; nothing new enabled.
+#     is started again (another package of Anyway Route may have been replaced). upgrade:
+#     nothing is stopped or started: an engine that runs goes on with the program it has, and
+#     the line that changes it over to the new one is printed for each. Their systemd managers
+#     read the unit files again, so that the new program is started with its own.
 #     Both: a warning for each install made by scripts/install.sh still in a home folder,
 #     where the page is, and the firewall. DOC is the package's README.Fedora or
 #     README.Debian.
@@ -141,6 +143,16 @@ user_card() {
 
 # --- configure
 
+# Adds to `runs` an engine that an upgrade left running, if `systemctl show`'s answer $1 says
+# it is up: its version (its status begins with it, since 0.1.0-beta.5) and the command $2 that
+# changes it over.
+still_runs() {
+  case "$1" in *ActiveState=active* | *ActiveState=activating*) ;; *) return 0 ;; esac
+  old=$(printf '%s\n' "$1" | sed -n 's/^StatusText=\([0-9][0-9A-Za-z.+-]*\.[0-9A-Za-z.+-]*\), .*/\1/p')
+  runs="$runs
+  ${old:-the version before} still runs. To change over (its sound stops for a few seconds), $2"
+}
+
 configure() {
   mode=$1 pkg=$2 doc=$3
   user="${SUDO_USER:-}"
@@ -158,9 +170,15 @@ configure() {
     fi
   done
 
+  runs=""
   if have_systemd; then
     systemctl daemon-reload 2>/dev/null || true
-    systemctl try-restart anyway-route.service 2>/dev/null || true
+    if [ "$mode" = upgrade ]; then
+      still_runs "$(systemctl show -p ActiveState -p StatusText anyway-route.service 2>/dev/null)" \
+        "sudo systemctl restart anyway-route"
+    else
+      systemctl try-restart anyway-route.service 2>/dev/null || true
+    fi
   fi
   first_setup=no
   if [ "$mode" = first ] && [ "$uid" -ge 1000 ]; then
@@ -192,13 +210,21 @@ configure() {
   if have_systemd; then
     for u in $(running_users); do
       [ "$started" = yes ] && [ "$u" = "$user" ] && continue
-      user_cmd "$u" daemon-reload && user_cmd "$u" try-restart anyway-route.service || true
+      user_cmd "$u" daemon-reload || continue
+      if [ "$mode" = upgrade ]; then
+        still_runs "$(user_cmd "$u" show -p ActiveState -p StatusText anyway-route.service)" \
+          "as $u: systemctl --user restart anyway-route"
+      else
+        user_cmd "$u" try-restart anyway-route.service || true
+      fi
     done
   fi
 
   echo ""
-  if [ "$mode" = upgrade ]; then
-    echo "Anyway Route is upgraded; a running service of it was started again."
+  if [ "$mode" = upgrade ] && [ -n "$runs" ]; then
+    echo "Anyway Route: the new version is ready. Nothing was stopped: $runs"
+  elif [ "$mode" = upgrade ]; then
+    echo "Anyway Route is upgraded. No engine runs as a service now."
   elif [ "$started" = yes ]; then
     echo "Anyway Route runs as a service of $user (systemd --user), from boot (lingering)."
     echo "Its routing page's address:  journalctl --user -u anyway-route -o cat | grep 'web:'   (as $user)"

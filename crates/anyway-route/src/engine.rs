@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::backoff::Backoff;
 use crate::deaf::{deaf_line, heard_line, Deaf, Heard, Hearing, TimedBy, Verdict};
+use crate::input_gaps::OutputErrors;
 use anyway_route_core::core::{lock, Core, Shared};
 use anyway_route_core::metrics::CardCounts;
 use anyway_route_core::network::{
@@ -600,10 +601,7 @@ struct Pass {
     grandmaster: Option<ClockIdentity>,
     /// The last line said about the input device, and about the send domain's clock service.
     source_said: Option<String>,
-    /// The output device's errors: in all, as it last counted them, and how many are said; when
-    /// they may be said again.
-    output_errors: (u64, u64, u64),
-    output_errors_at_ms: u64,
+    output_errors: OutputErrors,
     /// What the core was last told of the sound devices.
     card_counts: CardCounts,
     send_ptp_said: Option<String>,
@@ -1269,32 +1267,15 @@ impl Pass {
     /// Says that the output device ran empty (or got over another error), at most once in
     /// 10 s, and gives the core what both devices count.
     fn say_output_errors(&mut self) {
-        let seen = self.runner.output_errors();
-        let now = seen.unwrap_or(0);
-        // A device opened again counts from 0.
-        self.output_errors.0 += match now >= self.output_errors.1 {
-            true => now - self.output_errors.1,
-            false => now,
-        };
-        self.output_errors.1 = now;
-        let (total, said) = (self.output_errors.0, self.output_errors.2);
-        let at = self.now_ms();
-        if total > said && at >= self.output_errors_at_ms {
-            self.output_errors_at_ms = at + 10_000;
-            self.output_errors.2 = total;
-            let times = match total - said {
-                1 => "once".to_string(),
-                n => format!("{n} times"),
-            };
-            self.say(format!(
-                "the output device ran out of sound, or got over another error, {times}: the outputs may have clicked"
-            ));
+        let (now, count) = (self.now_ms(), self.runner.output_errors());
+        if let Some(line) = self.output_errors.look(now, count) {
+            self.say(line);
         }
         let (stops, ms) = self.sends.input_gaps();
         let counts = CardCounts {
             input_stops: stops,
             input_stopped_ms: ms,
-            output_errors: total,
+            output_errors: self.output_errors.total(),
         };
         if counts != self.card_counts {
             self.card_counts = counts;
@@ -1573,8 +1554,7 @@ impl Pass {
             send_ptp: None,
             grandmaster: None,
             source_said: None,
-            output_errors: (0, 0, 0),
-            output_errors_at_ms: 0,
+            output_errors: OutputErrors::default(),
             card_counts: CardCounts::default(),
             send_ptp_said: None,
             source_lost: false,

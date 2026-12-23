@@ -31,6 +31,7 @@ The Debian version of 0.1.0-alpha.3 is `0.1.0~alpha.3`, so that it sorts before 
 | The program | `/usr/bin/anyway-route` |
 | The user service (the default) | `/usr/lib/systemd/user/anyway-route.service` |
 | The system service (not enabled) | `/usr/lib/systemd/system/anyway-route.service` |
+| Against Ubuntu's needrestart starting the engine again after a library's update ([service.md](../service.md)) | `/etc/needrestart/conf.d/anyway-route.conf` |
 | The scripts' setup ([`packaging/linux/package-setup`](../../packaging/linux/package-setup)), and the package's marker | `/usr/lib/anyway-route/package-setup`, `/usr/lib/anyway-route/package.<name>` |
 | `README.Debian`, `copyright` (AGPL-3.0-or-later), the notices, README, CHANGELOG | `/usr/share/doc/<name>/` |
 
@@ -51,8 +52,9 @@ The postinst:
    with the first-run defaults (the interface chosen by the program, the patch in
    `~/.config/anyway-route`, named after the computer). Run as root with no `sudo` (or
    unattended), it enables and writes nothing and prints the lines to run. On an upgrade it
-   enables nothing, writes no card, and starts again the system service and every running
-   user service, so they run the new program.
+   enables nothing, writes no card and stops nothing: an engine that runs goes on, and the
+   command that changes it over is printed for each ([service.md](../service.md), "An update
+   stops nothing").
 3. **A warning for an install of the install line** still in a home folder
    (`~/.local/bin/anyway-route`, or `~/.config/systemd/user/anyway-route.service`, which hides
    the package's unit): two engines would fight over the ports. It names the files and the
