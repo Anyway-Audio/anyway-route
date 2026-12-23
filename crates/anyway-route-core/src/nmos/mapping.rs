@@ -293,6 +293,13 @@ impl Known {
         }
     }
 
+    /// Whether a map `who` schedules has its lines in the history; it counts as a change.
+    pub fn tell_scheduled(&mut self, now_ms: u64, who: &FaceSource) -> bool {
+        let tells = self.tells(who);
+        self.changed(now_ms, who);
+        tells
+    }
+
     /// Whether the next change by `who` has its lines in the history.
     fn tells(&self, who: &FaceSource) -> bool {
         let made = self.tellers.get(&self.teller(who));
@@ -480,7 +487,7 @@ pub fn apply(
 /// [`Known`], shared by the node's passes and its listener.
 pub type SharedKnown = Arc<Mutex<Known>>;
 
-fn known_of(known: &Mutex<Known>) -> MutexGuard<'_, Known> {
+pub fn known_of(known: &Mutex<Known>) -> MutexGuard<'_, Known> {
     known.lock().unwrap_or_else(|p| p.into_inner())
 }
 

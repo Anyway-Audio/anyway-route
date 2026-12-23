@@ -40,6 +40,7 @@ import {
   nameProblem,
   parseAdaptation,
   formatHeard,
+  localTimes,
   refusalText,
   portsOf,
   subscriptionsOf,
@@ -1152,9 +1153,22 @@ test("a time is read as ms since 1970 by its source, and a source as its name or
   assert.equal(t(false, 1_700_000_000, 0, 0), 0);
   assert.equal(t(true, 5, 0, 2), 0);
   assert.equal(sourceText({ kind: 3, principal: "ab", name: "Studio iPad", via: 2, peer: "" }), "Studio iPad");
-  assert.equal(sourceText({ kind: 2, principal: "", name: "", via: 2, peer: "192.0.2.7:1" }), "anonymous");
+  assert.equal(sourceText({ kind: 2, principal: "", name: "", via: 2, peer: "192.0.2.7:1" }), "anonymous 192.0.2.7");
+  assert.equal(sourceText({ kind: 2, principal: "", name: "", via: 1, peer: "[2001:db8::9]:4000" }), "anonymous 2001:db8::9");
+  assert.equal(sourceText({ kind: 2, principal: "", name: "", via: 5, peer: "192.0.2.99:4000" }), "NMOS 192.0.2.99");
+  assert.equal(sourceText({ kind: 2, principal: "", name: "", via: 5, peer: "" }), "NMOS, scheduled");
   assert.equal(sourceText({ kind: 0, principal: "", name: "", via: 0, peer: "" }), "the device");
   assert.equal(sourceText({ kind: 99, principal: "", name: "", via: 0, peer: "" }), "source 99");
+});
+
+test("a time in a history line is the reader's own, with its date when that is not today", () => {
+  const at = Date.UTC(2026, 11, 23, 19, 15, 0);
+  const line = "NMOS: a channel map for outputs 3-4 is scheduled for 2026-12-23T19:15:00Z";
+  const words = "NMOS: a channel map for outputs 3-4 is scheduled for ";
+  assert.equal(localTimes(line, at), words + formatHeard(at));
+  const later = at + 3 * 86_400_000;
+  assert.equal(localTimes(line, later), `${words}${new Date(at).toLocaleDateString()} ${formatHeard(at)}`);
+  assert.equal(localTimes("renamed 2026-13-45T99:00:00Z", at), "renamed 2026-13-45T99:00:00Z");
 });
 
 test("a device found and the device's facts are read, the device ID as 32 hex digits", () => {

@@ -1741,7 +1741,17 @@ async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once()
     lock_node(&node).refresh(&lock(&core), t(4));
     assert_eq!(version(&lock_node(&node)), settled);
     assert!(settled >= after);
-    // Scheduled, then cancelled.
+    // Scheduled, then cancelled: each is said, by whom.
+    let nmos = |c: &Core| -> Vec<(String, bool)> {
+        let all = c.history().since(0);
+        let of = |e: &anyway_route::core::history::Event| {
+            (e.line.clone(), e.source.peer.starts_with("127.0.0.1:"))
+        };
+        let all = all.iter().filter(|e| {
+            e.line.contains("a channel map for") || e.line.contains("the channel map for")
+        });
+        all.map(of).collect()
+    };
     let later =
         serde_json::json!({"mode": "activate_scheduled_relative", "requested_time": "60:0"});
     let (status, body) = http(at, &post(later)).await;
@@ -1754,6 +1764,43 @@ async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once()
     )
     .await;
     assert_eq!((status, body.len()), (204, 0));
+    let name = lock(&core).patch().sends[0].name.clone();
+    let due = "1970-01-01T00:01:05Z";
+    let of = format!("channel map for send {name}");
+    let mut said = vec![
+        (format!("NMOS: a {of} is scheduled for {due}"), true),
+        (
+            format!("NMOS: the {of} scheduled for {due} is deleted"),
+            true,
+        ),
+    ];
+    assert_eq!(nmos(&lock(&core)), said);
+    // Scheduled, and due when a request comes (nothing polls here): made by the schedule, not
+    // by the one who asks, and who scheduled it is said.
+    let seen = lock(&core).history().since(0).last().unwrap().seq;
+    let soon =
+        serde_json::json!({"mode": "activate_scheduled_relative", "requested_time": "0:1000000"});
+    let (status, _) = http(at, &post(soon)).await;
+    assert_eq!(status, 202);
+    lock(&core)
+        .set_send_sources(0, 5_000, 1, vec![1, 2])
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let (status, _) = http(at, &get("channelmapping/v1.0/map/active")).await;
+    assert_eq!(status, 200);
+    assert_eq!(lock(&core).patch().sends[0].sources, [2, 1]);
+    said.push((
+        format!("NMOS: a {of} is scheduled for 1970-01-01T00:00:05Z"),
+        true,
+    ));
+    said.push((
+        format!("NMOS: the {of}, scheduled at 1970-01-01T00:00:05Z by 127.0.0.1, is made"),
+        false,
+    ));
+    assert_eq!(nmos(&lock(&core)), said);
+    let made = lock(&core).history().since(seen);
+    let of_schedule = CoreFace::source(None);
+    assert!(made.iter().filter(|e| e.source == of_schedule).count() >= 2);
     // A salvo of 20, each of one output, as a controller makes that posts them one by one: all
     // of them are taken.
     lock_node(&node).map_rate = MapRate::default();

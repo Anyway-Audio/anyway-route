@@ -301,12 +301,22 @@ const SOURCE_KINDS = Object.freeze({
   255: "other",
 });
 
-/** A source as the page says it: its name, else its kind in words. */
+/** The register's via "nmos". */
+const VIA_NMOS = 5;
+
+/**
+ * A source as the page says it: its name; else "NMOS" or its kind in words, and its address
+ * without the port. A change over NMOS from no address was scheduled before.
+ */
 export function sourceText(source) {
   if (!source) return "";
   if (typeof source === "string") return source;
   if (source.name) return source.name;
-  return SOURCE_KINDS[source.kind] ?? `source ${source.kind}`;
+  const peer = source.peer || "";
+  if (source.via === VIA_NMOS && !peer) return "NMOS, scheduled";
+  const what = source.via === VIA_NMOS ? "NMOS" : (SOURCE_KINDS[source.kind] ?? `source ${source.kind}`);
+  const host = peer.replace(/:[^:]*$/, "").replace(/^\[|\]$/g, "");
+  return host ? `${what} ${host}` : what;
 }
 
 /**
@@ -674,6 +684,16 @@ export function parseAdaptation(bytes) {
 export function formatHeard(ms) {
   if (typeof ms !== "number" || ms <= 0) return "never";
   return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+/** A history line with each time in it (`2026-12-23T19:15:00Z`) as the reader's own; with its date when that is not today. */
+export function localTimes(line, now = Date.now()) {
+  return line.replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/g, (iso) => {
+    const at = new Date(iso);
+    if (Number.isNaN(at.getTime())) return iso;
+    const today = at.toDateString() === new Date(now).toDateString();
+    return today ? formatHeard(at.getTime()) : `${at.toLocaleDateString()} ${formatHeard(at.getTime())}`;
+  });
 }
 
 /**
@@ -5341,7 +5361,7 @@ function start() {
   function drawEvents(v) {
     const parts = v.events.map((e) => {
       const li = el("li", "event");
-      li.append(el("span", "when", formatHeard(e.time)), el("span", "what", `${e.engine}: ${e.text}`), el("span", "who", e.source || ""));
+      li.append(el("span", "when", formatHeard(e.time)), el("span", "what", `${e.engine}: ${localTimes(e.text)}`), el("span", "who", e.source || ""));
       return li;
     });
     ui.events.replaceChildren(...parts);
@@ -5815,7 +5835,7 @@ function start() {
     hist.setAttribute("aria-label", "History, newest first");
     for (const h of d.history) {
       const li = el("li", "event");
-      li.append(el("span", "when", formatHeard(h.time)), el("span", "what", `${h.about}: ${h.text}`), el("span", "who", h.who));
+      li.append(el("span", "when", formatHeard(h.time)), el("span", "what", `${h.about}: ${localTimes(h.text)}`), el("span", "who", h.who));
       hist.append(li);
     }
     parts.push(block("History", d.history.length ? hist : el("p", "empty", NONE)));

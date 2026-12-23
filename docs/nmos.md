@@ -257,6 +257,10 @@ a pair. It is the same patch: nothing is kept beside it.
   is checked again when it is due: if it no longer fits (a stream gone, an output removed),
   nothing of it is made, and the history says so. Waiting activations are lost when the engine
   stops. The time is the system clock's, and the change is made at that time, not at that sample.
+- The history says when a channel map is scheduled, for which outputs and when, when it is
+  deleted, and when it is made or fails, with who scheduled it and when. Times in these lines are
+  UTC; the page shows them as the reader's own. A scheduled map past the 5 a minute from one
+  address has only its changes in the history, and a line if it fails.
 - A changed map, whoever changed it, gives the Device a new `version`, and the Source of each send
   whose inputs changed.
 
