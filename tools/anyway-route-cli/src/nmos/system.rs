@@ -79,7 +79,7 @@ pub async fn read(
         while let Some(e) = browse.next_event() {
             take(&mut found, e, development);
         }
-        reader.set_systems(found.values().map(|(s, _)| *s).collect());
+        reader.set_systems(found.values().map(|(s, _)| s.clone()).collect());
         if let Some(name) = reader.poll(start.elapsed()) {
             let at = found.get(&name).map(|(_, at)| *at);
             let got = match at {
