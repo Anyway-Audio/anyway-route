@@ -7217,7 +7217,9 @@ function start() {
     if (open && linkSum) drawLinkPanel(linkSum);
   }
   ui.linkSign.addEventListener("click", () => openLinkPanel(ui.linkPanel.hidden));
+  let shownAt = -Infinity;
   ui.behindShow.addEventListener("click", () => {
+    shownAt = performance.now();
     openLinkPanel(true);
     ui.linkSign.focus();
   });
@@ -7233,8 +7235,9 @@ function start() {
     "pointerdown",
     (ev) => {
       linkSwallow = false;
-      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target)) return;
-      openLinkPanel(false);
+      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target) || ui.behindShow.contains(ev.target)) return;
+      // The second press of a double one on Show, which has scrolled away, closes nothing.
+      if (performance.now() - shownAt >= PRESS_SETTLE_MS) openLinkPanel(false);
       linkSwallow = true;
       ev.preventDefault();
       ev.stopPropagation();

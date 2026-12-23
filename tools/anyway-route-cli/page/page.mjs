@@ -1943,7 +1943,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "404f648e5f41ecdd";
+export const PAGE_ID = "9e2f1d1d4075da9a";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -7217,7 +7217,9 @@ function start() {
     if (open && linkSum) drawLinkPanel(linkSum);
   }
   ui.linkSign.addEventListener("click", () => openLinkPanel(ui.linkPanel.hidden));
+  let shownAt = -Infinity;
   ui.behindShow.addEventListener("click", () => {
+    shownAt = performance.now();
     openLinkPanel(true);
     ui.linkSign.focus();
   });
@@ -7233,8 +7235,9 @@ function start() {
     "pointerdown",
     (ev) => {
       linkSwallow = false;
-      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target)) return;
-      openLinkPanel(false);
+      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target) || ui.behindShow.contains(ev.target)) return;
+      // The second press of a double one on Show, which has scrolled away, closes nothing.
+      if (performance.now() - shownAt >= PRESS_SETTLE_MS) openLinkPanel(false);
       linkSwallow = true;
       ev.preventDefault();
       ev.stopPropagation();

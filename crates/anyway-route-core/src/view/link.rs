@@ -57,6 +57,10 @@ pub struct LinkDevice {
 /// The button beside [`LinkSummary::behind`]: opens the list, which has each version.
 pub const SHOW: &str = "Show";
 
+/// The most characters of a version the list shows: it is the device's own text, and the name
+/// beside it has to keep its room.
+const VERSION_SHOWN: usize = 32;
+
 /// The button that takes one gone device away, and the one for all of them.
 pub const REMOVE: &str = "Remove";
 pub const REMOVE_ALL: &str = "Remove all";
@@ -239,8 +243,11 @@ pub fn link_summary(devices: &[LinkDevice], utc_offset_min: i32) -> LinkSummary 
                 said.push_str(&format!(" since {}", time_of_day(at, utc_offset_min)));
             }
             // The versions stand there only when they differ.
-            if !behind.is_empty() && state == LinkState::Live && !d.version.is_empty() {
-                said.push_str(&format!(" \u{b7} {}", d.version));
+            let version = &d.version;
+            if !behind.is_empty() && state == LinkState::Live && compare(version, version).is_some()
+            {
+                said.push_str(" \u{b7} ");
+                said.extend(version.chars().take(VERSION_SHOWN));
                 if old {
                     said.push_str(", older");
                 }
@@ -421,6 +428,25 @@ mod tests {
         ];
         let s = link_summary(&two, 0);
         assert_eq!(s.behind, "2 of 3 computers run an older version");
+    }
+
+    #[test]
+    fn a_version_in_the_list_is_one_and_not_longer_than_its_room() {
+        let long = format!("0.1.0-beta.{}", "x".repeat(200));
+        let s = link_summary(
+            &[
+                on("0.1.0", dev("Laptop", Live, true)),
+                on(&long, dev("Pi 1", Live, false)),
+                on("no version of ours", dev("Pi 2", Live, false)),
+            ],
+            0,
+        );
+        assert_eq!(s.behind, "1 of 3 computers runs an older version");
+        assert_eq!(
+            s.devices[1].said,
+            format!("Live \u{b7} 0.1.0-beta.{}, older", "x".repeat(21))
+        );
+        assert_eq!(s.devices[2].said, "Live");
     }
 
     #[test]
