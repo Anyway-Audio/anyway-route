@@ -128,6 +128,142 @@ header.top .right {
   display: flex;
   align-items: center;
   gap: calc(2 * var(--u));
+  /* The name gives way, never the sign or the lock; the panel hangs from here. */
+  min-width: 0;
+  position: relative;
+}
+
+header.top h1 {
+  flex: none;
+  margin-right: calc(2 * var(--u));
+}
+
+header.top .right > button {
+  flex: none;
+}
+
+.link {
+  min-width: 0;
+}
+
+/* The connected device's name: one line, cut with an ellipsis (whole in its title). */
+.link .who {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+  text-decoration: none;
+  /* One fixed line: a name's signs from another font (emoji) must not make the header taller. */
+  height: 1.25em;
+  line-height: 1.25em;
+}
+
+/* Under 480 px the logo, the sign and the lock fill the line: the name is then the tab's
+   title, the spoken text and the details' line marked "connected". */
+@media (max-width: 479px) {
+  .link .who {
+    display: none;
+  }
+}
+
+.link .who:hover,
+.link .who:focus-visible {
+  text-decoration: underline;
+}
+
+.link .sign {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--u);
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* The sign is a shape, not a colour: a dot when all is well, a cross when not. */
+.lamp {
+  flex: none;
+}
+
+.link[data-sign="degraded"] .lamp,
+.link[data-sign="lost"] .lamp {
+  border-radius: 0;
+  background:
+    linear-gradient(45deg, transparent 42%, currentColor 42% 58%, transparent 58%),
+    linear-gradient(-45deg, transparent 42%, currentColor 42% 58%, transparent 58%);
+}
+
+.link[data-sign="lost"] .lamp {
+  color: var(--red);
+}
+
+/* The details: over what is below, moving nothing. */
+.link-panel {
+  position: absolute;
+  top: calc(100% + var(--u));
+  right: 0;
+  z-index: 30;
+  min-width: calc(30 * var(--u));
+  max-width: min(calc(60 * var(--u)), 90vw);
+  max-height: 60vh;
+  overflow: auto;
+  border: 1px solid var(--fg);
+  background: var(--bg);
+  padding: var(--u) calc(2 * var(--u));
+  font-size: 12px;
+  line-height: calc(3 * var(--u));
+}
+
+.link-panel p,
+.link-panel ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.link-panel p {
+  font-weight: 700;
+}
+
+.link-panel li {
+  display: flex;
+  white-space: pre;
+}
+
+/* A long name is cut with an ellipsis, never its state (the title says both whole). */
+.link-panel li bdi {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.link-panel li span {
+  flex: none;
+}
+
+.link-panel button {
+  flex: none;
+  margin-left: calc(2 * var(--u));
+}
+
+/* A device's own text reads in its own direction, and turns none of ours. */
+.link .who,
+.fold-name,
+.matrix button.name,
+.matrix .locname .vb {
+  unicode-bidi: plaintext;
+}
+
+.link-panel li[data-state="lost"] {
+  font-weight: 700;
 }
 
 button.lock {
@@ -589,6 +725,17 @@ table {
   border-collapse: collapse;
 }
 
+/* The matrix's own hairlines, darker than the page's: they are followed across a wide grid. */
+.matrix {
+  --line: rgba(0, 0, 0, 0.25);
+}
+
+@media (prefers-color-scheme: dark) {
+  .matrix {
+    --line: rgba(255, 255, 255, 0.3);
+  }
+}
+
 .matrix th,
 .matrix td {
   padding: 0;
@@ -601,6 +748,57 @@ table {
   position: sticky;
   background: var(--bg);
   z-index: 1;
+}
+
+/* A header cell draws its own edges: a strip at each side, and the line that begins there. The
+   table's collapsed borders do not go with a header that sticks: the lines of the rows passing
+   below showed through at its cells' edges, in pieces, and its own were gone (Safari at its
+   worst). No press lands on it. */
+.matrix thead th::before {
+  content: "";
+  position: absolute;
+  inset: 0 -2px 0 -1px;
+  pointer-events: none;
+  background:
+    linear-gradient(var(--edge, transparent) 0 0) 0 0 / var(--edge-width, 1px) 100% no-repeat,
+    linear-gradient(var(--bg) 0 0) 0 0 / 2px 100% no-repeat,
+    linear-gradient(var(--bg) 0 0) 100% 0 / 2px 100% no-repeat;
+}
+
+.matrix thead th.bl-dev,
+.matrix thead th.bl-grp {
+  --edge: var(--rule);
+}
+
+.matrix thead th.bl-loc,
+.matrix thead th.locname,
+.matrix .h-loc th:not(.corner) {
+  --edge: var(--rule);
+  --edge-width: 2px;
+}
+
+.matrix thead th.bl-loc::before,
+.matrix thead th.locname::before,
+.matrix .h-loc th:not(.corner)::before {
+  left: -2px;
+}
+
+/* The corner lies over its neighbour, a location's first cell: that line is the corner's to draw. */
+.matrix thead th.corner::before {
+  background:
+    linear-gradient(var(--rule) 0 0) 100% 0 / 2px 100% no-repeat,
+    linear-gradient(var(--bg) 0 0) 100% 0 / 2px 100% no-repeat;
+}
+
+.matrix .h-channel th::after {
+  content: "";
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  bottom: -2px;
+  height: 2px;
+  pointer-events: none;
+  background: linear-gradient(var(--rule) 0 0), var(--bg);
 }
 
 /* The location row: its name and fold over its devices. */
@@ -794,7 +992,7 @@ table {
   border-left: 1px solid var(--rule);
 }
 
-/* A channel's level, in its header: one size whatever it shows, over what is there, so that a
+/* What a send channel sends, in its row's header: one size whatever it shows, over what is there, so that a
    level never moves the matrix. Its states differ by shape: dots, not measured; an empty
    outline, silent; a bar by its length, signal; a full bar with a block at its end, clip. */
 .lv {
@@ -804,11 +1002,6 @@ table {
   pointer-events: none;
   background: linear-gradient(var(--fg) 0 0) left / 0 100% no-repeat;
   contain: size layout style;
-}
-
-.matrix th.ch .lv {
-  left: 1px;
-  right: 1px;
 }
 
 .matrix tr.channel th.rh .lv {
@@ -914,9 +1107,10 @@ table {
   border-left: 1px solid var(--rule) !important;
 }
 
+/* The mark lies on the page's own colour: what passes below must not show through a cell that sticks. */
 .matrix th.hl,
 .matrix tr:hover > th.rh {
-  background: var(--hl);
+  background: linear-gradient(var(--hl) 0 0), var(--bg);
 }
 
 .matrix th.ch.hl .v,
@@ -926,7 +1120,7 @@ table {
 
 /* The route just made or taken away: its row and its column, for a moment. */
 .matrix th.made {
-  background: var(--hl);
+  background: linear-gradient(var(--hl) 0 0), var(--bg);
   box-shadow: inset 0 0 0 2px var(--fg);
 }
 
@@ -1079,10 +1273,10 @@ table {
   border-top: 1px solid var(--rule);
 }
 
+/* A fill only: the grid's lines are drawn over it as over a white cell (the same --line). */
 .matrix td.na,
 .matrix td.own {
   background: var(--hl);
-  border-color: transparent;
 }
 
 .matrix td.sum.on::after {
@@ -1126,7 +1320,6 @@ table {
 .matrix tr.device > td.na::before,
 .matrix tr.loc > td.na::before {
   background: var(--hl);
-  border-color: transparent;
 }
 
 /* A problem inside a folded group: a red dot, nothing else. */

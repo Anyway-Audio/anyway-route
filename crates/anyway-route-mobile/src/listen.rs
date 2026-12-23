@@ -23,6 +23,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
+use anyway_route::core::patch::Follow as GoesBy;
 use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
 use anyway_route::core::resolve::Fine;
 use anyway_route::core::send_state::{SendClock, SendRules};
@@ -411,13 +412,15 @@ impl Receive {
     }
 }
 
-/// The listen engine's subscription for `info`, playing `map`.
+/// The listen engine's subscription for `info`, playing `map`: by its description, until it is
+/// announced so.
 fn subscription(id: u32, info: &StreamInfo, map: Vec<MapEntry>) -> Subscription {
     Subscription {
         id,
         label: info.name.clone(),
         name: info.name.clone(),
         identity: None,
+        follow: Some(GoesBy::Sdp),
         enabled: true,
         last_ptp: false,
         redundant_set: 0,

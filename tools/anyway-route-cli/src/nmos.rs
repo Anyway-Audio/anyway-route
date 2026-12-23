@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use anyway_control_net::device::IpPrefix;
 use anyway_route::core::core::{lock, Core, Refused, Shared};
 use anyway_route::core::nmos::connection::{
-    settle, snapshot, sync, Activated, Served, Snapshot, Synced,
+    settle, snapshot, sync, take_changed, Activated, Served, Snapshot, Synced,
 };
 use anyway_route::core::nmos::mapping::{known_of, CoreMap, Mapped, SharedKnown};
 use anyway_route::core::nmos::model::api::{
@@ -260,7 +260,7 @@ impl Node {
         let mut served = Served::default();
         // The same resources again: their versions stay; the Connection API is filled.
         let _ = sync(&mut api, &mut served, &cors, snap, now);
-        let _ = api.take_changed();
+        let _ = take_changed(&mut api);
         Node {
             api,
             registrar,
@@ -353,7 +353,7 @@ impl Node {
                 *v = v.wrapping_add(1);
             }
         }
-        let from_is05 = queued.into_iter().chain(self.api.take_changed());
+        let from_is05 = queued.into_iter().chain(take_changed(&mut self.api));
         // After the others: a resource changed twice is registered as it is last.
         for r in changes.changed.into_iter().chain(from_is05).chain(remapped) {
             changed = true;
@@ -577,7 +577,7 @@ impl Node {
     /// the next pass.
     pub fn take_activated(&mut self) {
         settle(&mut self.api, &self.activated);
-        for r in self.api.take_changed() {
+        for r in take_changed(&mut self.api) {
             let k = kind_index(&r);
             self.ver[k] = self.ver[k].wrapping_add(1);
             self.registrar.set(r);
@@ -602,7 +602,7 @@ impl Node {
     /// (priority 0), then those found. The registrar's sort by priority is stable, so a found
     /// registry that also announces priority 0 still comes after the given ones.
     pub fn set_registries(&mut self, registries: Vec<(String, (SocketAddr, u32))>) {
-        let list = registries
+        let list: Vec<Registry> = registries
             .iter()
             .map(|(name, (_, pri))| Registry {
                 name: name.clone(),
@@ -610,6 +610,18 @@ impl Node {
             })
             .collect();
         self.registries = registries.into_iter().collect();
+        // The one in use is gone while others are listed: those that failed before it are to be
+        // asked again, and the registrar (Anyway Control 0.1.0-beta.11) would ask none of them.
+        // Given no list for a moment, it forgets which failed; its word about that is dropped.
+        let gone = self.registrar.registry().is_some_and(|r| {
+            let listed = |x: &Registry| x.name == r.name;
+            !list.is_empty() && !list.iter().any(listed)
+        });
+        if gone {
+            self.said = self.take_lines();
+            self.registrar.set_registries(Vec::new());
+            self.registrar.take_events();
+        }
         self.registrar.set_registries(list);
         self.update_query_apis();
     }
@@ -1129,8 +1141,16 @@ fn status_of(line: &str) -> Option<u16> {
     parts.next()?.parse::<u16>().ok()
 }
 
-/// Makes one registration call to the registry at `to`: its status, or `Failed`.
-pub async fn call_registry(to: SocketAddr, call: &Call) -> Answer {
+/// The first `Location` of an answer's head.
+fn location_of(head: &str) -> Option<String> {
+    let mut fields = head.lines().skip(1).map_while(|l| l.split_once(':'));
+    let (_, value) = fields.find(|(name, _)| name.eq_ignore_ascii_case("location"))?;
+    Some(value.trim().to_string())
+}
+
+/// Makes one registration call to the registry at `to`: its status, or `Failed`; and, of a 409,
+/// the `Location` that says where the registry holds the resource (another API version).
+pub async fn call_registry(to: SocketAddr, call: &Call) -> (Answer, Option<String>) {
     let work = async {
         let mut s = TcpStream::connect(to).await.ok()?;
         let body = call.body.as_deref().unwrap_or(b"");
@@ -1144,19 +1164,33 @@ pub async fn call_registry(to: SocketAddr, call: &Call) -> Answer {
         s.write_all(body).await.ok()?;
         let mut buf = Vec::with_capacity(256);
         let mut chunk = [0u8; 1024];
-        // The status line is all that is used.
-        while !buf.windows(2).any(|w| w == b"\r\n") {
+        // The status line is all that is used; of a 409, the head.
+        let mut end: &[u8] = b"\r\n";
+        loop {
+            if buf.windows(end.len()).any(|w| w == end) {
+                let text = std::str::from_utf8(&buf).ok()?;
+                let status = status_of(text.lines().next()?)?;
+                if status != 409 {
+                    return Some((status, None));
+                }
+                if end.len() == 4 {
+                    return Some((status, location_of(text)));
+                }
+                end = b"\r\n\r\n";
+                continue;
+            }
             let n = s.read(&mut chunk).await.ok()?;
             if n == 0 || buf.len() > MAX_ANSWER_BYTES {
-                break;
+                // No whole head: a 409 all the same, if it said so.
+                let line = std::str::from_utf8(&buf).ok()?.lines().next()?;
+                return Some((status_of(line)?, None));
             }
             buf.extend_from_slice(&chunk[..n]);
         }
-        status_of(std::str::from_utf8(&buf).ok()?.lines().next()?)
     };
     match tokio::time::timeout(call.timeout, work).await {
-        Ok(Some(status)) => Answer::Status(status),
-        _ => Answer::Failed,
+        Ok(Some((status, location))) => (Answer::Status(status), location),
+        _ => (Answer::Failed, None),
     }
 }
 
@@ -1186,13 +1220,14 @@ pub async fn register(
         match call {
             Some((to, call)) => {
                 let entry = entry_of(&call);
-                let answer = match to {
+                let (answer, location) = match to {
                     Some(to) => call_stopping(to, call, stop.clone()).await,
-                    None => Answer::Failed,
+                    None => (Answer::Failed, None),
                 };
                 let lines = {
                     let mut n = lock_node(&node);
-                    n.registrar.answer(start.elapsed(), answer);
+                    let now = start.elapsed();
+                    n.registrar.answer_at(now, answer, location.as_deref());
                     if let (Some(id), Answer::Status(200 | 201)) = (entry, answer) {
                         n.refused.took(id);
                     }
@@ -1230,7 +1265,11 @@ pub async fn register(
 pub const STOPPING_CALL: Duration = Duration::from_millis(400);
 
 /// Makes a call, cut to [`STOPPING_CALL`] once `stop` is set (also while it is in flight).
-async fn call_stopping(to: SocketAddr, mut call: Call, mut stop: watch::Receiver<bool>) -> Answer {
+async fn call_stopping(
+    to: SocketAddr,
+    mut call: Call,
+    mut stop: watch::Receiver<bool>,
+) -> (Answer, Option<String>) {
     if *stop.borrow() {
         call.timeout = call.timeout.min(STOPPING_CALL);
         return call_registry(to, &call).await;
@@ -1241,7 +1280,7 @@ async fn call_stopping(to: SocketAddr, mut call: Call, mut stop: watch::Receiver
     };
     tokio::select! {
         a = call_registry(to, &call) => a,
-        _ = cut => Answer::Failed,
+        _ = cut => (Answer::Failed, None),
     }
 }
 

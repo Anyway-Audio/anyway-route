@@ -366,6 +366,42 @@ fn a_refresh_registers_only_what_changed_and_moves_the_peer_to_peer_counters() {
     assert!(txt.contains(&("api_auth", "false".into())));
 }
 
+/// IS-04 v1.3, "Discovery: Peer to Peer Operation": a counter is an unsigned 8-bit number and goes
+/// back to 0 after 255. A send switched on and off 256 times: its Sender's counter alone moves,
+/// through 255 to 0, and to 1 after that.
+#[test]
+fn a_peer_to_peer_counter_goes_from_255_to_0() {
+    let d = Dir::new("wrap");
+    let core = core(&d);
+    let mut node = Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        t(100),
+        Default::default(),
+    );
+    let (send, mut enabled) = {
+        let c = lock(&core);
+        (c.patch().sends[0].id, c.patch().sends[0].enabled)
+    };
+    let said = |node: &Node| {
+        node.p2p_txt()
+            .into_iter()
+            .find(|(k, _)| *k == "ver_snd")
+            .map(|(_, v)| v)
+            .unwrap()
+    };
+    for n in 1..=257u64 {
+        enabled = !enabled;
+        lock(&core)
+            .set_send_enabled(n, 1_000 + n, send, enabled)
+            .unwrap();
+        assert!(node.refresh(&lock(&core), t(100 + n)));
+        assert_eq!(said(&node), (n % 256).to_string(), "change {n}");
+    }
+    assert_eq!(node.ver, [0, 0, 0, 0, 1, 0]);
+}
+
 /// One HTTP exchange with `to`: the status and the body.
 async fn http(to: SocketAddr, request: &str) -> (u16, Vec<u8>) {
     let mut s = TcpStream::connect(to).await.unwrap();
@@ -502,14 +538,16 @@ async fn fake_registry_that(
             let json = serde_json::from_slice(&body).unwrap_or(Value::Null);
             let status = answer(&method, &path, &json);
             log.lock().unwrap().push((method, path, json));
-            let _ = s
-                .write_all(
-                    format!(
-                        "HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    )
-                    .as_bytes(),
-                )
-                .await;
+            // What it holds at another version, it holds at v1.2.
+            let place = match status {
+                409 => "location:  /x-nmos/registration/v1.2/resource/nodes/x\r\n",
+                _ => "",
+            };
+            let head = format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\n{place}");
+            // In two parts, so that the head is not there at once.
+            let _ = s.write_all(head.as_bytes()).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let _ = s.write_all(b"Connection: close\r\n\r\n").await;
         }
     });
     (at, seen, task)
@@ -847,6 +885,51 @@ fn the_entries_of_sends_that_are_gone_are_not_kept() {
     }
 }
 
+/// A registry that holds the node at another API version: it is unregistered there, then
+/// registered again, all of it (IS-04 "Node Encounters HTTP 409").
+#[tokio::test]
+async fn a_node_held_at_another_version_is_unregistered_there_first() {
+    let d = Dir::new("conflict");
+    let core = core(&d);
+    let held = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let old = held.clone();
+    let (at, seen, reg_task) = fake_registry(move |method, path| match (method, path) {
+        ("DELETE", p) if p.starts_with("/x-nmos/registration/v1.2/resource/nodes/") => {
+            old.store(false, Ordering::SeqCst);
+            204
+        }
+        _ if old.load(Ordering::SeqCst) => 409,
+        ("POST", p) if p.contains("/health/nodes/") => 200,
+        ("POST", _) => 201,
+        _ => 400,
+    })
+    .await;
+    let node = Arc::new(Mutex::new(Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        tai_now(),
+        Default::default(),
+    )));
+    let id = lock_node(&node).api.resources().node.core.id;
+    lock_node(&node).set_registries(vec![("given".to_string(), (at, 0))]);
+    let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
+    let start = Instant::now();
+    let task = tokio::spawn(register(node.clone(), start, say, watch::channel(false).1));
+    until("registered", || seen.lock().unwrap().len() >= 9).await;
+    let calls: Vec<String> = {
+        let seen = seen.lock().unwrap();
+        seen.iter().map(|(m, p, _)| format!("{m} {p}")).collect()
+    };
+    let post = "POST /x-nmos/registration/v1.3/resource";
+    let delete = format!("DELETE /x-nmos/registration/v1.2/resource/nodes/{id}");
+    assert_eq!(calls[..3], [post, delete.as_str(), post]);
+    assert!(calls[3..].iter().all(|c| c == post), "{calls:?}");
+    assert!(lock_node(&node).registrar.is_registered());
+    task.abort();
+    reg_task.abort();
+}
+
 async fn until(what: &str, f: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !f() {
@@ -1003,6 +1086,188 @@ async fn the_node_registers_in_order_heartbeats_and_registers_changes() {
         Some("nodes"),
         "{deletes:?}"
     );
+    reg_task.abort();
+}
+
+/// Two registries: the first fails, the node goes to the second, and the second goes away. The
+/// first is asked again, though it had failed: it may have been back for long.
+#[tokio::test]
+async fn a_node_whose_registry_goes_away_asks_the_one_that_failed_before() {
+    let d = Dir::new("back-again");
+    let core = core(&d);
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let is_up = up.clone();
+    // A registry knows a node (its heartbeat: 200) once it was given one, and says 404 before.
+    let registry = || {
+        let known = AtomicU64::new(0);
+        move |method: &str, path: &str| match (method, path.contains("/health/")) {
+            ("DELETE", _) => 204,
+            (_, true) if known.load(Ordering::Relaxed) == 0 => 404,
+            (_, true) => 200,
+            _ => {
+                known.fetch_add(1, Ordering::Relaxed);
+                201
+            }
+        }
+    };
+    let real = registry();
+    let (one, seen_one, task_one) = fake_registry(move |method, path| {
+        if is_up.load(Ordering::Relaxed) {
+            real(method, path)
+        } else {
+            500
+        }
+    })
+    .await;
+    let (two, _, task_two) = fake_registry(registry()).await;
+    let node = Arc::new(Mutex::new(Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        tai_now(),
+        Default::default(),
+    )));
+    let list = |names: &[(&str, SocketAddr)]| -> Vec<(String, (SocketAddr, u32))> {
+        let all = names.iter().enumerate();
+        all.map(|(i, (n, at))| (n.to_string(), (*at, i as u32)))
+            .collect()
+    };
+    lock_node(&node).set_registries(list(&[("one", one), ("two", two)]));
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let said = lines.clone();
+    let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |l| said.lock().unwrap().push(l));
+    let task = tokio::spawn(register(
+        node.clone(),
+        Instant::now(),
+        say,
+        watch::channel(false).1,
+    ));
+    let on = |name: &str| {
+        let n = lock_node(&node);
+        n.registrar.is_registered() && n.registrar.registry().is_some_and(|r| r.name == name)
+    };
+    until("registered with the second", || on("two")).await;
+    assert!(!seen_one.lock().unwrap().is_empty(), "the first was asked");
+    up.store(true, Ordering::Relaxed);
+    lock_node(&node).set_registries(list(&[("one", one)]));
+    until("registered with the first", || on("one")).await;
+    let lines = lines.lock().unwrap().clone();
+    assert!(
+        !lines.iter().any(|l| l.contains("no registry")),
+        "one is listed: {lines:?}"
+    );
+    lock_node(&node).registrar.shutdown();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap();
+    task_one.abort();
+    task_two.abort();
+}
+
+/// IS-04: a request a registry answers with 400 is not repeated as it was. The sender is refused
+/// once; heartbeats, and a refresh in which nothing changed, do not send it again; a change does.
+#[tokio::test]
+async fn a_resource_the_registry_answers_400_is_not_sent_again_until_it_changes() {
+    let d = Dir::new("refused-400");
+    let core = core(&d);
+    let resources = AtomicU64::new(0);
+    let (at, seen, reg_task) = fake_registry(move |method, path| {
+        if method == "POST" && path.ends_with("/resource") {
+            // node, device, source, flow, then the sender.
+            return if resources.fetch_add(1, Ordering::Relaxed) == 4 {
+                400
+            } else {
+                201
+            };
+        }
+        if method == "DELETE" {
+            204
+        } else {
+            200
+        }
+    })
+    .await;
+    let node = Arc::new(Mutex::new(Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        tai_now(),
+        Default::default(),
+    )));
+    {
+        let mut n = lock_node(&node);
+        n.registrar.set_heartbeat_interval(Duration::from_secs(1));
+        n.set_registries(vec![("given".to_string(), (at, 0))]);
+    }
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let said = lines.clone();
+    let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |l| said.lock().unwrap().push(l));
+    let task = tokio::spawn(register(
+        node.clone(),
+        Instant::now(),
+        say,
+        watch::channel(false).1,
+    ));
+    let kinds = || -> Vec<String> {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, p, _)| m == "POST" && p.ends_with("/resource"))
+            .map(|(_, _, j)| j["type"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let beats = || {
+        let seen = seen.lock().unwrap();
+        seen.iter()
+            .filter(|(_, p, _)| p.contains("/health/nodes/"))
+            .count()
+    };
+    let all = [
+        "node", "device", "source", "flow", "sender", "receiver", "receiver",
+    ];
+    until("all tried", || kinds().len() >= all.len()).await;
+    until("the refusal is said", || {
+        let lines = lines.lock().unwrap();
+        lines
+            .iter()
+            .any(|l| l.contains("refused resource") && l.contains("(400)"))
+    })
+    .await;
+    // The order the listener needs: the core's lock alone, then the node's.
+    let node_settings = lock_node(&node).settings.clone();
+    let same = snapshot(&lock(&core), &node_settings);
+    lock_node(&node).apply_now(same, tai_now());
+    let before = beats();
+    until("three heartbeats more", || beats() >= before + 3).await;
+    assert_eq!(kinds(), all, "the refused sender was sent again unchanged");
+
+    let changed = {
+        let mut c = lock(&core);
+        let send = c.patch().sends[0].id;
+        c.set_send_enabled(0, 1_000, send, false).unwrap();
+        snapshot(&c, &node_settings)
+    };
+    lock_node(&node).apply_now(changed, tai_now());
+    until("the changed sender", || kinds().len() > all.len()).await;
+    let before = beats();
+    until("two heartbeats more", || beats() >= before + 2).await;
+    assert_eq!(kinds()[all.len()..], ["sender"], "once");
+    let versions: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, _, j)| j["type"] == "sender")
+        .map(|(_, _, j)| j["data"]["version"].clone())
+        .collect();
+    assert_eq!(versions.len(), 2);
+    assert_ne!(versions[0], versions[1], "not the same one again");
+
+    lock_node(&node).registrar.shutdown();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap();
     reg_task.abort();
 }
 

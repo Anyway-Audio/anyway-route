@@ -115,9 +115,9 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "anyway-card"
-version = "0.1.0-alpha.6"
+version = "0.1.0-alpha.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad62b58a2ff2ccb8794749774d878bd8a21e901fee91988d173f0c087b59a84e"
+checksum = "0dd353638a9a8a56734cb2855400ab3ebee203e29f01c1fc8e8876b1aaa8b493"
 dependencies = [
  "anyway-card-layout",
  "libc",
@@ -125,9 +125,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-card-bridge"
-version = "0.1.0-beta.9"
+version = "0.1.0-beta.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67ee964fa7a384524776052ca8e0d8156eb9986356cb276f89e653bbd5bb5d5e"
+checksum = "b97eda853ceb4b3b507cb06ca5eafb42c8f857b364abe1ab85a42e15a863078a"
 dependencies = [
  "anyway-card",
  "anyway-stream",
@@ -136,15 +136,18 @@ dependencies = [
 
 [[package]]
 name = "anyway-card-layout"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "610361c75683d112634894df0dd9b1f9aaadf9908f6eead8dd1d64fd656060c9"
+checksum = "294c388ba22cb0bce0b232a5059b62f792a9a326084b4f668ab38ae29843eb4b"
 
 [[package]]
 name = "anyway-conformance"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6128fd2f3d50818ffae877ebd9ac5d0ab03d18afa5fa2f79e37faf0127de934"
+checksum = "05bbff2b8e6ef93fa738b14cb77b6e1b776087a22922ab7943009c5e2df42e4d"
+dependencies = [
+ "toml",
+]
 
 [[package]]
 name = "anyway-control-client"
@@ -250,25 +253,25 @@ checksum = "b206299af158d0ef0dae3240eda8c84afd69dabaffa7ece6e6ec71cedc82eb3b"
 dependencies = [
  "if-addrs 0.16.0",
  "libc",
- "socket2 0.6.7",
+ "socket2",
  "windows-sys 0.101.0",
 ]
 
 [[package]]
 name = "anyway-link-core"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff530672764b131c79bea1466b377eceb44c0ebd243b032f0b6089489abd2bc4"
+checksum = "17223fb58f25c565909f4686ff820cf2d0539d7528035a34ca0881b9204772e4"
 
 [[package]]
 name = "anyway-ptp-servo"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7dc789a8144e594c204144ef944a9c49536fa9f26f241b4a09c2fe0a9cc6e268"
+checksum = "956bbd6fc4e1e5f1a8b0d1ea0e3e6d9133fce4ac60f74eca59d30226e7c282c9"
 
 [[package]]
 name = "anyway-route"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "alsa-sys",
  "anyway-card-bridge",
@@ -283,8 +286,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-cli"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
+ "anyway-conformance",
  "anyway-control-discovery",
  "anyway-control-net",
  "anyway-dns",
@@ -305,7 +309,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-core"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "anyway-control-client",
  "anyway-control-device",
@@ -323,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-mobile"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "anyway-control-client",
  "anyway-control-face",
@@ -338,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-page"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "anyway-control-device",
  "anyway-control-face",
@@ -351,9 +355,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-stream"
-version = "0.1.0-beta.9"
+version = "0.1.0-beta.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "68d6c5684ce8d38a0d5d99ddeea31446c325b3b2ca68bcbf441a4732abf65de2"
+checksum = "22befcdb9341b2887627b155eb658d1209a0852644d958fee394ba30d930068a"
 dependencies = [
  "anyway-conformance",
  "anyway-dns",
@@ -363,15 +367,15 @@ dependencies = [
  "getrandom",
  "if-addrs 0.16.0",
  "libc",
- "socket2 0.5.10",
+ "socket2",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "anyway-stream-audio"
-version = "0.1.0-beta.9"
+version = "0.1.0-beta.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d307efcc03f5121ec4c0c3f30890504879785408c5957c35c371fcf6d5abdbe"
+checksum = "886956bf03c0de8e81a293a1954c8c8471c8984df0e50b91808e00e051fcd4d9"
 dependencies = [
  "anyway-stream",
  "cpal",
@@ -379,9 +383,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-stream-proto"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89030850909b18199e83d6c22b382bccb35ac4487418a6bed954746040f17f1a"
+checksum = "99fd154b195ca2cf4ae70f5c1a4908224211a6a03a1467aabbe65f4d6d3d77be"
 dependencies = [
  "anyway-dns",
 ]
@@ -876,7 +880,7 @@ dependencies = [
 
 [[package]]
 name = "face-on-loopback"
-version = "0.1.0-beta.3"
+version = "0.1.0-beta.4"
 dependencies = [
  "anyway-route-core",
  "tokio",
@@ -1949,16 +1953,6 @@ checksum = "e8e2fb0f499abb4d162f2bedad68f5ef91a1682b5a03596ddb67efd37768d100"
 
 [[package]]
 name = "socket2"
-version = "0.5.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e22376abed350d73dd1cd119b57ffccad95b4e585a7cda43e286245ce23c0678"
-dependencies = [
- "libc",
- "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "socket2"
 version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
@@ -2129,7 +2123,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
- "socket2 0.6.7",
+ "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
 ]
@@ -2622,15 +2616,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091"
 dependencies = [
  "windows-link 0.2.1",
-]
-
-[[package]]
-name = "windows-sys"
-version = "0.52.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
-dependencies = [
- "windows-targets",
 ]
 
 [[package]]

@@ -73,8 +73,6 @@ pub struct Stream {
     pub stream: MapStream,
     /// The subscriptions to it.
     subs: Vec<u32>,
-    /// One of them followed its sender to this name (the resolver's rule 5).
-    renamed: bool,
     /// Its channels: by its description, and at least those the patch routes.
     pub channels: u16,
 }
@@ -85,7 +83,6 @@ fn streams(core: &Core) -> Vec<Stream> {
     let mut all: Vec<Stream> = Vec::new();
     for s in &patch.subscriptions {
         let stream = MapStream::of(s);
-        let renamed = core.state(s.id).is_some_and(|s| s.flags.renamed);
         let sdp = stream.sdps.first().and_then(Option::as_deref);
         let described = sdp.and_then(first_stream);
         let routed = s.map.iter().map(|m| m.channel).max().unwrap_or(0);
@@ -97,12 +94,10 @@ fn streams(core: &Core) -> Vec<Stream> {
             Some(k) => {
                 k.channels = k.channels.max(channels);
                 k.subs.push(s.id);
-                k.renamed |= renamed;
             }
             None => all.push(Stream {
                 stream,
                 subs: vec![s.id],
-                renamed,
                 channels,
             }),
         }
@@ -249,7 +244,7 @@ impl Known {
             let instead = |h: &Stream| {
                 let same_name = h.stream.key.name == key.name;
                 let same_session = key.origin.is_some() && h.stream.key.origin == key.origin;
-                shares(h) && (same_name || same_session || h.renamed)
+                shares(h) && (same_name || same_session)
             };
             if !self.held.iter().any(instead) {
                 self.gone.push_back(s);

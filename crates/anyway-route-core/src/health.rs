@@ -238,18 +238,44 @@ pub enum AlertKind {
     /// The trusted-leader list (off by default) refused a grandmaster heard: it is not followed
     /// (ER 1009 5.2).
     LeaderRefused,
+    /// A subscription's stream is gone and another name is announced at its address: it is
+    /// silent rather than playing that device (the resolver's rule 20).
+    AddressTaken,
+    /// A subscription plays another unit than the one it is known by, or one that cannot be told
+    /// to be the same (rule 22): until a person accepts it.
+    UnitReplaced,
+    /// Another device states this device's ID: two systems made from one image. Controllers
+    /// that go by the ID may take one for the other.
+    SameDeviceId,
     /// The NMOS System API (IS-09) read at start is of another system than the last time.
     OtherSystem,
     /// The NMOS system's PTP domain is not the engine's.
     SystemDomain,
     /// The NMOS system asks for heartbeats so far apart that a registry may drop the engine.
     SlowHeartbeat,
+    /// Another name is announced at the address a subscription plays from: it plays on, since its
+    /// sender was confirmed and has not stopped (rule 20).
+    AddressShared,
     /// The NMOS registry refuses the engine, or some of its entries.
     RegistryRefuses,
 }
 
+/// How alert 23 ends when pointing the subscription at its stream again would play it: a screen
+/// offers a button for that then.
+pub const ROUTE_AGAIN: &str = "Route it again to play it";
+
+/// Ends alert 23 when pointing the subscription at the other name helps, if that is its own
+/// device's new one: exactly one other name is announced at its address (its first path's group
+/// and port), and the device IDs do not say that it is another device.
+pub const SAME_DEVICE: &str = "If it is the same device, take its new name to play it";
+
+/// How alert 23 says why the other name may be the same device's, between the name and
+/// [`SAME_DEVICE`]; nothing when nothing tells.
+pub const SAME_BY_ID: &str = ", the same device by its ID";
+pub const SAME_BY_SESSION: &str = ", announced as the same session";
+
 impl AlertKind {
-    pub const ALL: [AlertKind; 26] = [
+    pub const ALL: [AlertKind; 30] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -272,9 +298,13 @@ impl AlertKind {
         AlertKind::PtpExcessTraffic,
         AlertKind::StepHeld,
         AlertKind::LeaderRefused,
+        AlertKind::AddressTaken,
+        AlertKind::UnitReplaced,
+        AlertKind::SameDeviceId,
         AlertKind::OtherSystem,
         AlertKind::SystemDomain,
         AlertKind::SlowHeartbeat,
+        AlertKind::AddressShared,
         AlertKind::RegistryRefuses,
     ];
 
@@ -302,11 +332,13 @@ impl AlertKind {
             AlertKind::PtpExcessTraffic => 20,
             AlertKind::StepHeld => 21,
             AlertKind::LeaderRefused => 22,
-            // 23 and 24 are fix/wrong-device's, 25 another device with this one's ID.
+            AlertKind::AddressTaken => 23,
+            AlertKind::UnitReplaced => 24,
+            AlertKind::SameDeviceId => 25,
             AlertKind::OtherSystem => 26,
             AlertKind::SystemDomain => 27,
             AlertKind::SlowHeartbeat => 28,
-            // 29 and 30 are other branches'.
+            AlertKind::AddressShared => 29,
             AlertKind::RegistryRefuses => 31,
         }
     }
@@ -336,9 +368,13 @@ impl AlertKind {
             AlertKind::PtpExcessTraffic => "ptp_excess_traffic",
             AlertKind::StepHeld => "step_held",
             AlertKind::LeaderRefused => "leader_refused",
+            AlertKind::AddressTaken => "address_taken",
+            AlertKind::UnitReplaced => "unit_replaced",
+            AlertKind::SameDeviceId => "same_device_id",
             AlertKind::OtherSystem => "nmos_other_system",
             AlertKind::SystemDomain => "nmos_system_ptp_domain",
             AlertKind::SlowHeartbeat => "nmos_slow_heartbeat",
+            AlertKind::AddressShared => "address_shared",
             AlertKind::RegistryRefuses => "nmos_registry_refuses",
         }
     }
@@ -350,7 +386,8 @@ impl AlertKind {
             | AlertKind::PatchUnreadable
             | AlertKind::LeaderThrashing
             | AlertKind::MasterContested
-            | AlertKind::StepHeld => Level::Fail,
+            | AlertKind::StepHeld
+            | AlertKind::AddressTaken => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned => Level::Info,
             _ => Level::Warn,
@@ -400,9 +437,13 @@ impl AlertKind {
             AlertKind::LeaderRefused => {
                 "PTP leader refused: not in the trusted-leader list, so it is not followed"
             }
+            AlertKind::AddressTaken => "silent, not playing another device",
+            AlertKind::UnitReplaced => "unit replaced: check that it is the right one",
+            AlertKind::SameDeviceId => "Another device has this device's ID",
             AlertKind::OtherSystem => "another NMOS system than the last time",
             AlertKind::SystemDomain => "the NMOS system uses another PTP domain",
             AlertKind::SlowHeartbeat => "NMOS controllers may lose sight of this engine",
+            AlertKind::AddressShared => "two devices share an address",
             AlertKind::RegistryRefuses => "NMOS",
         }
     }
@@ -1037,19 +1078,31 @@ impl Health {
         unix_ms: u64,
         detail: String,
     ) -> (Vec<Change>, bool) {
+        self.hold_at(kind, 0, on, unix_ms, detail)
+    }
+
+    /// [`Health::hold`], about subscription `endpoint` (0: the engine).
+    pub fn hold_at(
+        &mut self,
+        kind: AlertKind,
+        endpoint: u32,
+        on: bool,
+        unix_ms: u64,
+        detail: String,
+    ) -> (Vec<Change>, bool) {
         let mut out = Vec::new();
         let text = format!("{}: {detail}", kind.words());
         let standing = self
             .alerts
             .iter_mut()
-            .find(|a| a.kind == kind && a.endpoint == 0);
+            .find(|a| a.kind == kind && a.endpoint == endpoint);
         match (on, standing) {
-            (true, None) => self.raise(kind, 0, unix_ms, detail, &mut out),
+            (true, None) => self.raise(kind, endpoint, unix_ms, detail, &mut out),
             (true, Some(a)) if a.text != text => {
                 a.text = text;
                 return (out, true);
             }
-            (false, Some(_)) => self.clear(kind, 0, &mut out),
+            (false, Some(_)) => self.clear(kind, endpoint, &mut out),
             _ => {}
         }
         (out, false)

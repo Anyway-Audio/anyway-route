@@ -43,6 +43,314 @@ listed at its end.
   name and with what it means: controllers there do not see it. Before, only a line in the history
   said it, with an ID nobody could place.
 
+## 0.1.0-beta.4 (2026-12-23)
+
+What a user notices first:
+
+- **If you set `MemoryHigh=` for the service** (the documentation advised it for boards with
+  256 MB or less), **take it out**: the engine can fall silent for good. `MemoryMax=` stays.
+- **A press can no longer make another route than the one shown under the pointer.** When the
+  matrix moves just before a press, nothing changes and the page says so; press again.
+- **A subscription made by name never plays another device's stream.** When its device is gone
+  and the address is used by another, it is silent and says so; when its unit was replaced, it
+  says so until you accept the new one. **One press settles it**, beside the engine's own words.
+  Two devices with one name: the one that plays goes on; give each its own name. Its limits: a
+  device that nothing has announced yet and that is the only sender at the address may be heard
+  until its announcement comes; a stream
+  sent to one computer's own address (unicast) is not told apart; and a stream set by an
+  NMOS controller with an address alone plays whatever that address brings.
+- **Live levels** beside each send channel, and in words at each step of a trace.
+- **The header names the device the page is connected to**, with one sign: a dot when every
+  device answers, a cross when one does not. Press it for the list.
+- **Security**, only with `--dns-server` and `--dns-domain` (off unless given): somebody on the
+  network could forge the DNS server's answers and slip in a stream. They are checked now.
+- **Large sites**: more than 128 devices are all listed, and the page draws two to five times
+  faster (from 200 to 1,000 devices). It no longer stands still while devices come and go: with 200
+  of them the longest stop was 5 s in Firefox 150, and is under 1 s.
+- **The matrix's lines** are drawn over grey cells too, are darker, and run through in the header
+  when the matrix is scrolled, on a phone too.
+- **Playing takes about half the processor time**, and a change of a map much less than a
+  millisecond (3 ms before; measured on one x86-64 machine, not on ARM).
+- **Sound is stamped when it is sent**, so that a receiver with a short fixed delay, such as a
+  Dante device in AES67 mode, can play it. **Not yet tried with a Dante device.**
+- **Many route changes in quick succession** no longer cut another output that plays.
+- **NMOS**: a second path is the same stream's or none, and setting a playing Receiver again
+  does not cut its sound for longer than one short break.
+
+Known limits:
+
+- **Two computers made from one disk image** state one device ID, and the page still shows
+  them as one. Alert 25 names the other. Give one of them its own ID: stop its engine, delete
+  the file `device-id` beside its patch file (`patch.toml`), and start it again.
+- **A unit that gets another name without withdrawing the old one** can stay silent for up to 5
+  minutes after a break, until its old name has timed out; the alert says so. Another sender in the
+  place of a known one waits 35 s, and so does a device whose announcement does not give the address
+  it sends from, at each engine start after another was announced at its address. Routing the
+  stream again plays it at once.
+- **Live levels are shown for at most 16 engines at a time**; the page says for how many.
+- **On sites of several hundred devices the page can still stand still for a moment**: with 500
+  devices, 100 of them coming and going, for up to 1.3 s in Firefox 150, and 0.2 s in Chrome
+  (simulated network, 10 engines).
+- **From input to output takes 4 to 7 ms longer** between two Route computers on PTP than in
+  beta.3 (47 to 51 ms, and 39 to 46 ms; one run each, on loopback). An engine of an older
+  release is 25 ms out of step with one of this release: update them together.
+- When many changes of one subscription come at once, the page and an NMOS controller may say
+  that they are done up to about 2 s before the last one is heard.
+- **On an overloaded computer** an output can click or go silent for a moment; keep heavy work off
+  a computer that plays. When some 30 streams all change ten times a second, the outputs that
+  change can go silent together for up to 0.3 s (seen on a loaded machine; the cause is open).
+- **NMOS with more than one registry:** with one registry dead, and the one in use gone and back,
+  it can take up to 64 seconds until Route is registered again. Anyway Control 0.1.0-beta.12
+  shortens that.
+- When a device is found above the first row on the screen, the page scrolls to keep the
+  crossings in their place, and at the top of the page the header slides out of the window.
+- A device's name written right to left can put the words of a whole sentence (the status
+  line, an alert, a tooltip) in another order.
+
+### Take `MemoryHigh=` out of your service, if you set it
+
+- The service's documentation advised a `MemoryHigh=` for a board with 256 MB or less. **Whoever
+  followed it should take that line out of the drop-in** (`systemctl edit anyway-route`): an
+  engine that needs a little more than that is not ended but held up, and can fall silent for
+  good. `MemoryMax=` stays: past it the engine is ended and started again. On such a board it can
+  be lowered, not under `160M` (docs/service.md).
+
+### Fixed: a node left without a registry though one was there
+
+With two NMOS registries, the node went to the second when the first failed; when the second went
+away, the first was never asked again, however long it had been back, and nothing said so.
+
+### Fixed: a registry that holds the node at another version
+
+- A registry that answered 409 (it holds the node at another API version, from another build, say)
+  was asked again about every second and never took the node. The node is now unregistered at the
+  version the registry names, then registered again, as IS-04 requires; and a registry that goes
+  on refusing is asked ever less often, once in 64 s at most.
+
+### Changed: the page rests when nothing changes, and is faster again on a large network
+
+The page drew everything again at each read of an engine's clock, health and events, every 2 s
+for each engine. It now draws at once what matters (a route, a device lost, an alert), at most
+once a second what moves all the time, and nothing when nothing changed; long lists are read
+once, and crossings are touched only when one of them changed. With 1,000 devices and 10
+engines (simulated, Chrome) the page is whole in about 3 s and uses 6 % of a processor core
+when left alone, where it used a whole one.
+
+### Fixed: a subscription never plays another device's stream
+
+- **A device that got the multicast address of one that is gone was played under the old name**,
+  with no word of it. Now the announcements for an address say first whose audio it is. While only
+  another name is announced there the subscription is silent, with an alert that names both:
+  "Pulpit is gone; its address is now used by Dressing room".
+- **Each session takes the packets of one sender**, by source address, from the first packet on:
+  what another sends to the same address is not heard. A device is known by an announcement that
+  gives the address it sends from, or by a person who routes the stream while it plays; that is
+  kept in the patch file, and a person is not asked twice. How long a device has played says
+  nothing: the one that is announced as the stream plays as soon as it sends.
+- **A sender that is new in the place of the known one waits 35 s**, with an alert that says who
+  sends, unless an announcement gives it: a unit whose power was pulled stays announced for up to
+  5 minutes, and another device in its place announces itself within 30 s. Routing the stream
+  again plays it at once. While it plays unconfirmed the alert "unit replaced" is up.
+- **What plays is not cut by another device's announcement.** Audio confirmed as the stream's own
+  plays on, with the alert "two devices share an address", unless that announcement gives its
+  very address, or it is the same device renamed.
+- **Two devices are never joined as one stream**: a second path (SMPTE ST 2022-7) is taken only
+  from a sender whose packets are the first path's. One that starts late, by seconds or hours, or
+  from an address its description does not give, is found and joined with no break of the other.
+- When two or more use a stream's address and nothing tells which is its own, none is played, and
+  an alert says so. Give the stream an address of its own, or a source filter in its description;
+  routing it again does not help.
+- **Two devices with one name:** the one that plays goes on. Give each its own name.
+- **"Unit replaced" is shown**: when a spare, or a unit that cannot be told to be the same, takes
+  over a stream's name, it is played, with a flag and an alert that stay until a person accepts it.
+- A unit that is renamed is no longer kept under its new name by itself; it needs a person. The
+  alert says when the other name may be the same device's: taking that name keeps the outputs.
+- **The price:** a unit given another name without withdrawing the old one is played, but after a
+  break of more than 2 s it stays silent until the old name has timed out, 5 minutes at most. The
+  alert says so, and routing it again plays it at once. A device whose announcement does not give
+  the address it sends from is known only once a person has routed the stream while it plays; until
+  then, after another device was announced at its address, it waits 35 s at each engine start. And
+  the device announced under the name plays as soon as it sends, also in the place of one that a
+  person accepted.
+- An address an NMOS controller sets with neither an SDP nor a `sender_id` is played by its
+  address, whoever sends there, and stays there. A stream given with an SDP is played by its
+  address until its name is announced there or by the same session, and from then on by its name;
+  when the name is announced elsewhere, a silent entry says where, and routing it again takes it
+  there. The patch file keeps which it is (`follow`, an optional field of version 3, which an
+  older Anyway Route drops).
+- **A device that moves or swaps its streams' addresses is followed**, each stream by its own name,
+  in whatever order the announcements come.
+- **An engine started again is as silent as it was**: who sent while that was in doubt is not
+  written to the patch, and an entry silent for that reason stays so until its stream is announced
+  and heard, or a person routes it. Every silence says why.
+- When a second path cannot be opened beside the first, what plays goes on, and the change waits
+  and is tried again.
+
+### Added: a statement for AMWA NMOS
+
+- docs/conformance/nmos.md answers IS-04 v1.3, IS-05 v1.1 and v1.2 and BCP-002 requirement by
+  requirement, with the evidence for each. It is our own assessment: no outside body has tested
+  or certified it. It says what is not kept, among it: an activation repeated within 30 s is not
+  always applied again, CORS headers go only to the pages listed, and there is no TLS and no
+  authorization.
+- AMWA's `nmos-testing` run again: IS-05-01 now passes 61 of 61
+  (docs/hardware-test-results.md).
+
+### Fixed: an NMOS Sender names no Receiver
+
+- A controller that gives a Sender a `receiver_id` over IS-05 finds it in `/active`, as before,
+  but IS-04 now shows null: only a unicast Sender may name its Receiver there, and the engine's
+  NMOS Senders are multicast. Registries and controllers were shown one Receiver as subscribed
+  where any number may listen.
+
+### Fixed: many map changes in a row no longer cut an output that plays
+
+- Changes of a subscription's map in quick succession (from the page or by NMOS, 150 ms apart or
+  less) could stop a subscription that played, with "the output already holds 64 feeds". What a
+  change replaces now goes as soon as something after it is heard, and at most 2 s after it was
+  replaced, each by its own time.
+- **Changed**: changes made faster than they can be heard come down to the newest: a
+  subscription has at most three replaced feeds waiting to go, and a change beyond that waits
+  for one of them (2 s at most), then the map as it is by then is played. So when many come
+  at once, the page and an NMOS controller may be told "done" up to about 2 s before a change
+  is heard.
+- A mixer with no room left never stops or refuses a subscription. One that plays goes on by its
+  old map until there is room; a new one waits, and has the room that comes before any change.
+  The history says "waits for room" once for each subscription, and how often it waited in one
+  line more when it has not for 10 s.
+
+### Fixed: a busy page could close an engine for good
+
+When the lists of an engine's objects were not answered in time, twice (a page or a network too
+busy, several hundred devices in Firefox, say), the page took the half-read engine for a device
+that is no Anyway device and closed it for good, also the engine that served the page; only
+loading the page again brought it back. A device that could not be read whole is now read again.
+
+### Added: what the engine asks about a stream is settled by one press
+
+- When a subscription plays another unit than the one it is known by, or is silent because the
+  engine cannot tell whose sound it would play, the page says so with the engine's sentence in
+  Alerts, on the engine's page and in the trace, and offers one press (Unlocked, or on the
+  engine's page): **Accept this unit**, **Play it**, or, for a device whose stream has a new name,
+  **It's the same device: play it**, with the new name beside it. The subscription keeps its
+  outputs: no route is lost.
+- Alert 25: "Another device has this device's ID: Laptop (2) at 192.0.2.7:65001", for two
+  computers made from one disk image. To give the copy its own ID, stop its engine, delete
+  the `device-id` file beside its patch file and start it.
+
+
+### Fixed: the matrix's header keeps its lines when it is scrolled
+
+With the matrix scrolled, the lines between devices and channels in its header stood in pieces
+and at the wrong heights, on an iPhone above all. They run through now, wherever it is scrolled.
+
+### Fixed: the matrix's lines stand over its grey cells
+
+The grid's lines stopped at a grey cell (a device's own sends on its own receives, a cell
+that cannot be routed, folded or not). They are now drawn over every cell alike, light and
+dark, on the desktop and the phone. They are darker, too: black at 25 % (12 % before), in dark
+mode white at 30 % (16 %). No cell moves.
+
+### Changed: sound is stamped when it is sent, so that a short fixed delay can play it
+
+- **Changed: a send of a sound device's or the card's inputs gives each packet the time it is
+  sent, not the time its audio was captured** (`anyway_route::source::captured`; a sound device,
+  the PipeWire card and the Mac card alike). The engine holds captured audio for 25 ms before
+  it is sent, and a packet used to arrive 26 ms after its timestamp: a receiver with a fixed
+  delay shorter than that, such as a Dante device in AES67 mode with its 2 ms, had nowhere to
+  play it. It arrives 1 ms after its timestamp now (measured on loopback). **Not yet tried
+  with a Dante device.** The audio in the packets is the same, bit for bit.
+- What it costs: a stream says when a sound was sent, no longer when it was captured. Inputs of
+  several engines stay in step with each other, as all are late by the same 25 ms, once all of
+  them run this release; an engine of an earlier one is 25 ms out of step with them.
+- An engine that receives such a send, timed by PTP, plays it at the delay it starts with. It
+  used to raise its delay once or twice in the first seconds, with a gap each time. **From
+  capture to output it takes a little longer now**: 51 ms where it was 47 with an output that
+  takes 10 ms at a time, 46 where it was 39 with one that takes 5.3 ms (one short run of each,
+  on loopback). The phone and any receiver without PTP time a stream by its arrivals: nothing
+  changes for them.
+
+### Changed: the routing page is several times faster on a large network
+
+Each draw asked for the words of every crosspoint one at a time, and each asking went over
+every row and column. A draw now asks once. With 500 devices found and 10 engines, unfolding
+everything takes about 0.5 s where it took 2 s, and a scroll no longer stalls. A site of
+many hundred devices is still slow to open.
+
+### Added: live levels over AES70 (docs/design/live-levels.md)
+
+- The engine measures a sample peak and an RMS (over 100 ms, in dBFS) of each input of the card,
+  each channel it sends, what it receives for each output, and what a virtual card's outputs
+  play, and tells them by the standard's classes: a new block `Meters` with
+  OcaAudioLevelSensor objects and four OcaNumericObserverList objects, one a group, each told in
+  one notification ten times a second whatever the number of channels.
+- It measures only while a controller is subscribed (or has read a meter in the last 5 s). On the
+  audio threads that costs no allocation, no lock and no system call.
+- A channel that is not measured says so (state Unknown, NaN in a list), never silence: nothing
+  received, a send that is off, inputs no send takes. **The outputs of a sound device opened
+  directly (not a virtual card) are not measured yet**; what is received for them is.
+- The page shows them: a mark by each send channel (what it sends), with a line under the matrix
+  that says what the marks mean; and in words at each step of an open trace, what is received for
+  the output too, where the card's input and output said "level —" before. An output's own column
+  has no mark.
+
+### Added: the header names the device the page is connected to
+
+To the left of the link sign the routing page writes the name of the engine it is
+connected to, as the matrix writes it; the name opens that engine's page and starts
+the browser tab's title. The sign is a dot with "Live" when every device the page
+knows answers, a cross with "Live" when one does not, and a cross with "Lost" when
+the page's own link is gone. A device asked for 10 s with no answer, or not heard for 20 s,
+counts as one that does not answer. One that vanished without a goodbye stays listed, and
+keeps the cross, until it is back or you remove it there. Pressing the sign slides out the count ("3 of 4 live")
+and each device with its state, the missing ones first and since when. If another
+engine answers at the page's address after a break, the page says so once. The
+words come from the core (`view::link::link_summary`), for the phone too.
+
+### Changed: the Mac files are signed on an Intel Mac
+
+- The release workflow signs, packs and notarizes the Mac files on GitHub's Intel Mac
+  (`macos-26-intel`), since on some days no Apple silicon one starts; a run by hand can pick
+  either (`mac_sign_runner`). The program is still for Apple silicon, and the package is still
+  installed and run on an Apple silicon Mac before a release
+  (`docs/packaging/macos-signing.md`, "Which Mac signs").
+
+### Changed: on Anyway Control 0.1.0-beta.11
+
+- Every Anyway Control pin is `=0.1.0-beta.11`, whose `anyway-control-face` has the level meters.
+- An NMOS controller's request that would take more than 8 MiB of memory to read is refused (413).
+- What changed while a registry was away is registered again when it is back.
+
+### Changed: on Anyway Stream 0.1.0-beta.12 and Anyway Base 0.1.0-beta.13
+
+- **Security**: with `--dns-server` and `--dns-domain` (off unless given) somebody on the network
+  could forge the DNS server's answers and slip in a stream, which a route by name could play.
+  Answers are now checked by a random number, the port and the question.
+- With `--dns-domain`, streams that dnsmasq serves are found.
+- A virtual card's send at a high rate goes silent less easily on a busy machine, and the silence
+  sent for what the card itself had lost is counted.
+- Playing a stream takes a quarter to a half of the processor time it took, with the same bits
+  (measured in Anyway Stream on x86-64; not on ARM).
+- A stream timed by PTP no longer stalls while a sleep of the computer is being recorded.
+- A PTP clock that serves wakes when it has something to send, not every 2 ms.
+- On a busy network, devices that lost their power no longer keep new ones from being found: an
+  entry that has not resolved for 10 s gives way when the table of found devices is full.
+- On a Mac the Anyway Card, its plug-in (0.1.1) and the engine must all come from this release;
+  the package brings all three. The card's memory goes to the console user's engine only.
+- Every Anyway Stream pin is `=0.1.0-beta.12`; the crates of Anyway Base come at 0.1.0-beta.13
+  (one version of each, by `Cargo.lock`). The macOS package's Anyway Card driver is built from Anyway Stream's
+  `v0.1.0-beta.12` (`packaging/macos/anyway-stream.pin`).
+
+### Changed: a name or label holds at most 255 bytes
+
+- **Changed: the limit for a stream's name, a label, an identity and an output's or input's
+  name is 255 bytes of UTF-8, not 255 characters.** One limit everywhere, the AES70 face's:
+  the engine, the page and the device name now agree. Only text outside ASCII is affected (a
+  name of 100 Thai or 70 emoji characters is too long now); 256 bytes are refused with
+  ParameterOutOfRange and nothing is stored, and a character is never cut in two. A longer
+  name saved by an earlier release still loads, is shown as it was and stays through changes
+  of anything else; it has to fit when it is itself next changed.
+
 ### Fixed: two faults of the NMOS connection API (IS-05)
 
 - **A Receiver's second leg is received.** With `--second-interface` a Receiver showed two legs
@@ -67,51 +375,6 @@ listed at its end.
 - **Said at start**: when the interfaces changed since the last start (`--interface` and
   `--second-interface` swapped, say) and a subscription has two paths, since each path is then
   received on the other network.
-
-### Added: live levels over AES70 (docs/design/live-levels.md)
-
-- The engine measures a sample peak and an RMS (over 100 ms, in dBFS) of each input of the card,
-  each channel it sends, what it receives for each output, and what a virtual card's outputs
-  play, and tells them by the standard's classes: a new block `Meters` with
-  OcaAudioLevelSensor objects and four OcaNumericObserverList objects, one a group, each told in
-  one notification ten times a second whatever the number of channels.
-- It measures only while a controller is subscribed (or has read a meter in the last 5 s). On the
-  audio threads that costs no allocation, no lock and no system call.
-- A channel that is not measured says so (state Unknown, NaN in a list), never silence: nothing
-  received, a send that is off, inputs no send takes. **The outputs of a sound device opened
-  directly (not a virtual card) are not measured yet**; what is received for them is.
-- The page shows them: a mark by each send channel and each output (what is received for it,
-  before the card), with a line under the matrix that says what the marks mean; and in words at
-  each step of an open trace, where the card's input and output said "level —" before.
-
-### Changed: the Mac files are signed on an Intel Mac
-
-- The release workflow signs, packs and notarizes the Mac files on GitHub's Intel Mac
-  (`macos-26-intel`), since on some days no Apple silicon one starts; a run by hand can pick
-  either (`mac_sign_runner`). The program is still for Apple silicon, and the package is still
-  installed and run on an Apple silicon Mac before a release
-  (`docs/packaging/macos-signing.md`, "Which Mac signs").
-
-### Changed: on Anyway Control 0.1.0-beta.11
-
-- Every Anyway Control pin is `=0.1.0-beta.11`.
-
-### Changed: on Anyway Stream 0.1.0-beta.9
-
-- Every Anyway Stream pin is `=0.1.0-beta.9` (`anyway-stream`, `anyway-stream-audio`,
-  `anyway-card-bridge`); `anyway-stream-proto`, `anyway-ptp-servo` and `anyway-dns` come
-  from Anyway Base at 0.1.0-beta.10. The macOS package's Anyway Card driver is built from
-  Anyway Stream's `v0.1.0-beta.9` (`packaging/macos/anyway-stream.pin`).
-
-### Changed: a name or label holds at most 255 bytes
-
-- **Changed: the limit for a stream's name, a label, an identity and an output's or input's
-  name is 255 bytes of UTF-8, not 255 characters.** One limit everywhere, the AES70 face's:
-  the engine, the page and the device name now agree. Only text outside ASCII is affected (a
-  name of 100 Thai or 70 emoji characters is too long now); 256 bytes are refused with
-  ParameterOutOfRange and nothing is stored, and a character is never cut in two. A longer
-  name saved by an earlier release still loads, is shown as it was and stays through changes
-  of anything else; it has to fit when it is itself next changed.
 
 ### Fixed: a press could make another route than the one aimed at
 

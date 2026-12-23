@@ -4,8 +4,9 @@ An engine started with `--nmos` is an AMWA NMOS node: it serves the IS-04 v1.3 N
 the IS-05 Connection API (v1.1 and v1.2) and the IS-08 Channel Mapping API (v1.0), registers with an NMOS registry, and advertises
 itself peer-to-peer while no registry is found. NMOS is **off unless `--nmos` is given**.
 
-What this version does and does not do, and the rules it follows. The design is the
-coordination note "Anyway and NMOS: IS-04 and IS-05 design" (approved 2026-12-19).
+What is claimed, requirement by requirement, is in [conformance/nmos.md](conformance/nmos.md): our
+own assessment, not a certificate. This page says what this version does and does not do, and the
+rules it follows. The design is the coordination note "Anyway and NMOS: IS-04 and IS-05 design" (approved 2026-12-19).
 
 ## Running it
 
@@ -74,7 +75,9 @@ A change made from the routing page or over AES70 shows within 250 ms.
 - **Registration** follows IS-04 "Behaviour: Registration" (Anyway Control's
   `registration::Registrar`): the Node, then Devices, Sources, Flows, Senders, Receivers; a
   heartbeat every 5 s; failover to the next registry with a heartbeat first; a backoff of 1 s
-  doubling to 64 s (with jitter) once every registry has failed. Each call is given up after the
+  doubling to 64 s (with jitter) once every registry has failed, until one has taken everything.
+  A registry that still holds the node at another API version (409) has it unregistered there
+  first, at the version it names, and then registered again. Each call is given up after the
   heartbeat interval. On stop, the node unregisters, children first, within 2 s: once stopping,
   each call is given up after 0.4 s (a call in flight too), and what is not deleted in time the
   registry's garbage collection removes when the heartbeats stop.
@@ -130,9 +133,19 @@ Times are TAI read from the system clock.
 - **A source filter that changes in an announcement does not break a playing stream**, on any
   subscription: the filter joined is kept. Once the stream has been silent for 2 s it is joined
   with the filter announced, at most once in 2 s. With two legs, so is one that has been down for
-  2 s while the other plays, as when its sender got a new address; the whole stream is joined
-  again for it, so the leg that plays has a short break too, at most once in 30 s. A filter a
+  2 s while the other plays, as when its sender got a new address, at most once in 30 s, with no
+  break of the leg that plays. A filter a
   controller changes is joined at once.
+- **A second leg is opened for its own stream only.** It is joined once its sender is heard and
+  sends the first leg's packets (SMPTE ST 2022-7: the same RTP packets); until then it is closed
+  and the first plays alone. `/active` shows the leg as on in both cases, since that is what was
+  asked for; whether it plays is in the subscription's state (flag 256, second path down) and in
+  the history ("path 2 down", "path 2 back").
+- **What is played there.** With a transport file or a `sender_id`, the stream it names: when
+  another name is announced at its address, the Receiver is silent and an alert says so. An
+  address given alone is played whoever sends there, one sender until that one falls silent;
+  which device it is cannot be checked. The patch file keeps which of the two it is, over
+  restarts of the engine.
 - A group the engine does not join (the control blocks 224.0.0.0/24 and 224.0.1.0/24, SAP's)
   or port 0, 319, 320 or 9875 is refused when staged (400).
 - With no transport file, the subscription's own SDP is used. With no
@@ -247,8 +260,8 @@ a pair. It is the same patch: nothing is kept beside it.
 - **After a restart** every stream that has a route, also one turned off, is the Input it was, with
   the same ID, so a map a controller saved still fits. An Input with no route left is forgotten:
   connect a Receiver to its stream over IS-05 and it is back, with the same ID. The ID is made from
-  the engine's device ID and what makes the stream that device's. A stream that is renamed, or
-  whose device has a new address, is another Input, and so is another device that takes its name
+  the engine's device ID and what makes the stream that device's. A stream whose new name a person
+  took, or whose device has a new address, is another Input, and so is another device that takes its name
   over: a map saved before is then refused (400), and never plays another device. When only the
   session number is new (its device was started again, say), or a route made by name got its first
   description, the ID is new too and `/io` lists that one, but the old one still stands for the
