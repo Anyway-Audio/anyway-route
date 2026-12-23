@@ -7,8 +7,8 @@
 //!
 //! A device counts the frames it gives. After a stop it goes on counting where it was, so its
 //! count falls behind the time by what is lost. That is looked for at each pass, and believed
-//! once it has lasted for [`LOOKS`] more: a block that came late, or was stamped a little off,
-//! makes up for it with the next.
+//! once it has lasted for [`LOOKS`] more: a block that came late, or was stamped a little off, to
+//! either side, makes up for it with the next.
 
 /// Less than this is not told from a block that came late.
 const LEAST_MS: f64 = 5.0;
@@ -28,8 +28,10 @@ struct Point {
 
 #[derive(Debug, Default)]
 pub struct InputGaps {
-    /// At the last look, or at the last before it fell behind, with the looks since.
+    /// At the last look, or at the last before it was off, with the looks since.
     from: Option<(Point, u32)>,
+    /// A later look agreed with that point: the first of a device stands for nothing until then.
+    agreed: bool,
     count: u64,
     total_ms: u64,
     line_ms: Option<u64>,
@@ -65,14 +67,14 @@ impl InputGaps {
             part,
         };
         let Some((from, looks)) = self.from.filter(|(p, _)| p.source == source) else {
-            self.from = Some((now, 0));
+            (self.from, self.agreed) = (Some((now, 0)), false);
             return self.folded_line(now_ms);
         };
         let frames = f64::from(now.frame.wrapping_sub(from.frame) as i32) + now.part - from.part;
         let given_ms = frames * 1_000.0 / f64::from(rate.max(1));
         let lost_ms = (at_ns - from.at_ns) as f64 / 1e6 - given_ms;
-        if lost_ms < LEAST_MS {
-            self.from = Some((now, 0));
+        if lost_ms.abs() < LEAST_MS {
+            (self.from, self.agreed) = (Some((now, 0)), true);
             return self.folded_line(now_ms);
         }
         if looks < LOOKS {
@@ -80,6 +82,10 @@ impl InputGaps {
             return None;
         }
         self.from = Some((now, 0));
+        if lost_ms < 0.0 || !std::mem::replace(&mut self.agreed, true) {
+            // Ahead for good: its blocks were stamped late before. Or only the first was early.
+            return self.folded_line(now_ms);
+        }
         let ms = lost_ms.round() as u64;
         self.count += 1;
         self.total_ms += ms;
@@ -147,6 +153,24 @@ mod tests {
         let late = |now: u64| f64::from(now.is_multiple_of(350)) * 20.0 + now as f64 * 0.000_2;
         let (g, said) = passes(late, 600_000);
         assert_eq!((g.totals(), said.len()), ((0, 0), 0), "{said:?}");
+    }
+
+    #[test]
+    fn a_block_stamped_too_early_is_no_stop_either() {
+        // One look 20 ms ahead; and one 8 ms ahead every 1.4 s.
+        let (g, said) = passes(|now| f64::from(now == 3_000) * -20.0, 20_000);
+        assert_eq!((g.totals(), said.len()), ((0, 0), 0), "{said:?}");
+        let often = |now: u64| f64::from(now.is_multiple_of(1_400)) * -8.0;
+        let (g, said) = passes(often, 60_000);
+        assert_eq!((g.totals(), said.len()), ((0, 0), 0), "{said:?}");
+        // Ahead for good (its first blocks were stamped late), and then a stop.
+        let then = |now: u64| match now {
+            0..3_000 => 0.0,
+            3_000..9_000 => -30.0,
+            _ => 70.0,
+        };
+        let (g, _) = passes(then, 20_000);
+        assert_eq!(g.totals(), (1, 100));
     }
 
     #[test]
