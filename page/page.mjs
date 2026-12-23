@@ -2253,6 +2253,16 @@ export class LevelBook {
   }
 }
 
+/**
+ * Read on a timer, and moving all the time on a healthy device: a new value of one of these is
+ * drawn with the next draw, SLOW_DRAW_MS after the last at the latest. Anything else (a route, a
+ * device lost, an alert) is drawn at once.
+ */
+const SLOW = new Set(["clock", "health", "events", "clockHistory", "deviceInfo"]);
+export const SLOW_DRAW_MS = 1000;
+/** What a change asks for: no draw, one soon (SLOW), one now. */
+const [NO_DRAW, SOON, NOW] = [0, 1, 2];
+
 const MEMBERS = Object.freeze({
   ...Object.fromEntries(Object.entries(DEVICE).map(([k, m]) => [k, { ...m, on: "device" }])),
   ...Object.fromEntries(Object.entries(ENGINE).map(([k, m]) => [k, { ...m, on: "engine" }])),
@@ -2309,6 +2319,9 @@ export class Peer {
     this.statuses = null;
     this.deviceInfo = null;
     this.infoBefore = null;
+    /** Each member's bytes as last read: the same again are no change (readMember). */
+    this.readBytes = new Map();
+    this.changedSoon = false;
     this.states = null;
     this.sendStates = null;
     this.streamsSeen = null;
@@ -2392,12 +2405,12 @@ export class Peer {
     }
     if (want !== undefined && !this.sock) this.openSocket(want);
     this.send();
-    let changed = false;
+    let changed = NO_DRAW;
     // A read asked while the changes are applied (the next page of a list) is sent after
     // them, so that no change is applied out of its batch's order (see kick).
     this.driving = true;
     try {
-      for (const c of e.takeChanges()) changed = this.change(c) || changed;
+      for (const c of e.takeChanges()) changed = Math.max(changed, this.change(c) ? (this.changedSoon ? SOON : NOW) : NO_DRAW);
     } finally {
       this.driving = false;
     }
@@ -2416,7 +2429,7 @@ export class Peer {
         Math.min(Math.max(0, due - this.now()), MAX_DELAY),
       );
     }
-    if (changed) this.onChange(this);
+    if (changed) this.onChange(this, changed === SOON);
   }
 
   /** After a call is made: drive now, or, while the changes are applied, send it after them. */
@@ -2464,6 +2477,8 @@ export class Peer {
 
   /** One change from the engine; true when what this peer shows changed. */
   change(c) {
+    // Set by a read of a member in SLOW (readMember).
+    this.changedSoon = false;
     switch (c.type) {
       case "state": {
         this.link = this.engine.state();
@@ -2518,6 +2533,7 @@ export class Peer {
             return false;
           }
           this[d.key] = d.value;
+          this.readBytes.delete(d.key);
           if (d.key === "deviceStates" && this.wantDetail) this.readOperational();
           return true;
         } catch {
@@ -2597,6 +2613,7 @@ export class Peer {
     this.unsupported.clear();
     this.generations.clear();
     this.paging.clear();
+    this.readBytes.clear();
     // Until it is read again, the device ID held is that of the connection before.
     this.infoBefore = this.deviceInfo;
     this.identity = e.identity();
@@ -2824,7 +2841,7 @@ export class Peer {
         if (r.status === "fulfilled") entries.push(readCounterSet(ids[i], (r.value.outputs ?? [])[0]));
       });
       this.takeCounters(entries, at);
-      this.onChange(this);
+      this.onChange(this, true);
     });
   }
 
@@ -2860,10 +2877,7 @@ export class Peer {
       return;
     }
     const params = m.params ?? new Uint8Array(0);
-    this.ask(ono, m, m.params ? 1 : 0, params, key, (v) => {
-      this[key] = v;
-      return true;
-    });
+    this.ask(ono, m, m.params ? 1 : 0, params, key, (v, bytes) => this.took(key, v, [bytes]));
   }
 
   /**
@@ -2871,9 +2885,9 @@ export class Peer {
    * total is read, all from one generation; a page of another generation
    * starts it again; a newer read of the same list (`token`) drops this one.
    */
-  readPage(key, ono, m, token, items, generation, pages) {
+  readPage(key, ono, m, token, items, generation, pages, read = []) {
     const size = m.pageSize ?? PAGE_MAX;
-    this.ask(ono, { ...m, read: readPage(m.read) }, 2, pageParams(items.length, size), key, (page) => {
+    this.ask(ono, { ...m, read: readPage(m.read) }, 2, pageParams(items.length, size), key, (page, bytes) => {
       if (this.paging.get(key) !== token) return false;
       if (generation !== null && page.generation !== generation) {
         this.readPage(key, ono, m, token, [], null, 0);
@@ -2882,14 +2896,25 @@ export class Peer {
       const all = items.concat(page.items);
       const more = all.length < page.total && page.items.length > 0 && (m.pages === undefined || pages + 1 < m.pages);
       if (more) {
-        this.readPage(key, ono, m, token, all, page.generation, pages + 1);
+        this.readPage(key, ono, m, token, all, page.generation, pages + 1, [...read, bytes]);
         return false;
       }
       this.paging.delete(key);
       this.generations.set(key, page.generation);
-      this[key] = all;
-      return true;
+      return this.took(key, all, [...read, bytes]);
     });
+  }
+
+  /** Member `key` read as `value`, from `bytes` (each answer's): whether that changed anything. */
+  took(key, value, bytes) {
+    const was = this.readBytes.get(key);
+    const same = was && was.length === bytes.length && was.every((b, i) => b.length === bytes[i].length && b.every((x, n) => x === bytes[i][n]));
+    if (same) return false;
+    // The first value is waited for; the next ones may come with the next draw.
+    this.changedSoon = SLOW.has(key) && this[key] != null;
+    this.readBytes.set(key, bytes);
+    this[key] = value;
+    return true;
   }
 
   /** Asks method `m` of object `ono` with raw inputs; `take(value)` gets the answer read. */
@@ -2908,12 +2933,13 @@ export class Peer {
         } catch {
           return false; // a value this page cannot read: left as it was
         }
-        return take(v);
+        return take(v, c.bytes);
       },
       refused: (c) => {
         if (!memberMissing(c.error)) return false;
         this.unsupported.add(key);
         this.paging.delete(key);
+        this.readBytes.delete(key);
         this[key] = null;
         return true;
       },
@@ -3061,6 +3087,7 @@ export class Peer {
           // An engine that reads the member but has no call for it: the browser keeps it.
           if (memberMissing(err && err.message)) {
             this.unsupported.add(kept);
+            this.readBytes.delete(kept);
             this[kept] = null;
             this.onChange(this);
           }
@@ -3298,7 +3325,7 @@ export class Network {
       foundName,
       roleMs: this.roleMs,
       attention: this.attention,
-      onChange: (p) => this.changed(p),
+      onChange: (p, soon) => this.changed(p, soon),
       onLevels: this.onLevels,
     });
     this.peers.set(key, peer);
@@ -3306,12 +3333,12 @@ export class Network {
     peer.start();
   }
 
-  changed(peer) {
+  changed(peer, soon = false) {
     if (peer.key === this.homeKey) this.follow(peer.devicesFound, peer.deviceInfo ? peer.deviceInfo.aid : "");
     // A device that is no Anyway device is closed once it has said where it is (its role).
     if (peer.isAnyway === false && peer.roleRead && !peer.closedForGood) peer.close();
     this.shareLevels();
-    this.onChange();
+    this.onChange(soon);
   }
 
   /**
@@ -3991,7 +4018,16 @@ function start() {
     return e;
   };
 
+  /** A draw for what may wait (SLOW): with the next one, or SLOW_DRAW_MS after the last. */
+  let soonTimer = 0;
+  let drawnAt = -Infinity;
+  function queueSoon() {
+    if (drawQueued || soonTimer) return;
+    soonTimer = setTimeout(queueDraw, Math.max(0, drawnAt + SLOW_DRAW_MS - performance.now()));
+  }
   function queueDraw() {
+    clearTimeout(soonTimer);
+    soonTimer = 0;
     if (drawQueued) return;
     drawQueued = true;
     requestAnimationFrame(() => {
@@ -6861,6 +6897,7 @@ function start() {
     look();
     drawAll();
     look(true);
+    drawnAt = performance.now();
   }
 
   function drawAll() {
@@ -7152,7 +7189,7 @@ function start() {
         glue,
         WebSocketImpl: WebSocket,
         now,
-        onChange: queueDraw,
+        onChange: (soon) => (soon ? queueSoon() : queueDraw()),
         onLevels: levelsTold,
       });
       followLevels();
