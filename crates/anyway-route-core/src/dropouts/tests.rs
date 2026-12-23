@@ -1008,7 +1008,7 @@ fn what_arrives_and_is_not_played_is_said_after_2_s_and_when_it_ends() {
         sim.play(1_000);
         how(&mut sim, 1_900);
         assert!(sim.unplayed().is_empty(), "{:?}", sim.said);
-        assert_eq!(sim.counters().longest_unplayed_ms, 0, "not over yet");
+        assert_eq!(sim.counters().longest_unplayed_ms, 1_900, "it goes on");
         how(&mut sim, 1_400);
         let line = "nothing of it is played, though its packets arrive";
         assert_eq!(sim.unplayed(), [(1, line)]);
@@ -1162,6 +1162,26 @@ fn the_longest_time_unplayed_is_kept_also_when_it_is_too_short_to_be_said() {
     sim.play(1_000);
     assert_eq!(sim.counters().longest_unplayed_ms, 700);
     assert!(sim.unplayed().is_empty(), "{:?}", sim.said);
+}
+
+#[test]
+fn the_longest_time_unplayed_goes_on_and_is_kept_however_it_ends() {
+    // A stream of which nothing is ever played: its first 5 s are not in it.
+    let mut a = sim();
+    a.stuck(4_900);
+    assert_eq!(a.counters().longest_unplayed_ms, 0);
+    a.stuck(1_100);
+    assert_eq!(a.counters().longest_unplayed_ms, 6_000);
+    // It stops receiving while its packets still come (a disputed address, say).
+    a.state(Fine::Conflict);
+    assert_eq!(a.counters().longest_unplayed_ms, 6_000);
+    // And one in which packets stopped is the network's.
+    let mut b = sim();
+    b.play(1_000);
+    b.stuck(1_000);
+    b.pass(|s| s.margin_ms = None);
+    b.stuck(3_000);
+    assert_eq!(b.counters().longest_unplayed_ms, 0);
 }
 
 // ---- Several streams, each stuck at times of its own (found in review, 2026-12-23). ----

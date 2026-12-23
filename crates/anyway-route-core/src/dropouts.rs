@@ -153,8 +153,9 @@ pub struct Counters {
     /// When it last began receiving, in unix milliseconds; None if it never has.
     pub receiving_since_unix_ms: Option<u64>,
     /// The longest time in which packets arrived all along and nothing of them was played, said
-    /// or too short for that, since the engine started; as the engine's passes see it. The first
-    /// moments of a stream, before anything of it is played, are not in it.
+    /// or too short for that, since the engine started, one that goes on included; as the
+    /// engine's passes see it. The first moments of a stream, until something of it is played,
+    /// are in it only from [`FIRST_MS`] on.
     pub longest_unplayed_ms: u64,
 }
 
@@ -321,10 +322,26 @@ enum End {
 #[derive(Clone, Copy, Debug)]
 struct Unplayed {
     since_ms: u64,
-    /// Packets came at each pass of it, and something was played before it.
+    /// Packets came at each pass of it.
     arriving: bool,
+    /// Nothing was played before it since the subscription began receiving.
+    first: bool,
     /// It was said, in a line of its own or in one for several.
     said: Option<Said>,
+}
+
+impl Unplayed {
+    /// Its length by `now_ms`, for the longest one kept: 0 if packets stopped in it, or if it is
+    /// a stream's first moments.
+    fn arriving_ms(&self, now_ms: u64) -> u64 {
+        let ms = now_ms.saturating_sub(self.since_ms);
+        let counts = self.arriving && (!self.first || ms >= FIRST_MS);
+        if counts {
+            ms
+        } else {
+            0
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -437,7 +454,12 @@ impl Watch {
             },
             since_start: self.total(),
             receiving_since_unix_ms: self.began_unix_ms,
-            longest_unplayed_ms: self.longest_unplayed_ms,
+            longest_unplayed_ms: self
+                .unplayed
+                .zip(self.last.as_ref())
+                .map_or(self.longest_unplayed_ms, |(u, last)| {
+                    self.longest_unplayed_ms.max(u.arriving_ms(last.now_ms))
+                }),
         }
     }
 
@@ -698,7 +720,8 @@ impl Watch {
         } else if self.unplayed.is_none() {
             self.unplayed = Some(Unplayed {
                 since_ms: last_ms,
-                arriving: came && self.played,
+                arriving: came,
+                first: !self.played,
                 said: None,
             });
         } else if let Some(u) = self.unplayed.as_mut() {
@@ -712,9 +735,7 @@ impl Watch {
             // A dropout as any other. Where blocks were played, their gap counts it, by how far
             // the player was behind: it was at least as long as nothing was played.
             let ms = end_ms.saturating_sub(u.since_ms);
-            if u.arriving && again {
-                self.longest_unplayed_ms = self.longest_unplayed_ms.max(ms);
-            }
+            self.longest_unplayed_ms = self.longest_unplayed_ms.max(u.arriving_ms(end_ms));
             match (u.said, self.gap.as_mut()) {
                 (Some(_), Some(gap)) => gap.least_ms = gap.least_ms.max(ms),
                 (Some(_), None) => {
