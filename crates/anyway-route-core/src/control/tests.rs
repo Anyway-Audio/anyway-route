@@ -98,6 +98,7 @@ fn rig(core: &Shared) -> (Device, u32, u32, Peer, Handles) {
         mut device,
         objects,
         cell,
+        levels: _,
     } = build(core.clone(), Arc::new(|| (5, 5_000)));
     let peer = Peer::connect(&mut device);
     (

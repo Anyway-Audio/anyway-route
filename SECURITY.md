@@ -29,6 +29,11 @@ engine is to be run only on a network you trust. Reports that the engine
 bounds such a case badly (a table that grows without limit, a stream
 taken over against the rules in docs/status.md) are in scope.
 
+Not a fault, but good to know: names found by multicast DNS are whatever hosts on the local
+network say. The web listener lets in the pages of the engines found that way (local addresses
+and `.local` names only, up to 6,147 of them), so any host on that network can have its page let
+in. Keep the engine on a network whose hosts you trust.
+
 ## Supported versions
 
 Anyway Route is beta (`0.1.0-beta.3`, the newest release, with programs and on

@@ -269,6 +269,7 @@ fn a_restart_joins_the_stored_description_at_once() {
             wait_for_ptp_ms: PTP_WAIT_MS,
             stream_clock: false,
             from: Default::default(),
+            over_running: false,
         }
     );
     assert_eq!(sim.fine(1), Fine::Found);
@@ -1531,6 +1532,7 @@ fn a_lock_arriving_on_the_stream_clock_rejoins_on_ptp() {
         wait_for_ptp_ms: 0,
         stream_clock: false,
         from: Default::default(),
+        over_running: false,
     }));
     // Not stored on hope: only once a session runs on PTP.
     assert!(remembers(&acts).is_empty(), "{acts:?}");
@@ -1611,6 +1613,7 @@ fn a_lost_lock_is_holdover_and_after_a_minute_the_stream_clock() {
         wait_for_ptp_ms: 0,
         stream_clock: true,
         from: Default::default(),
+        over_running: false,
     }));
     assert!(acts.contains(&Action::Remember {
         id: 1,
@@ -2222,6 +2225,7 @@ fn a_new_session_whose_first_report_has_the_lock_rejoins_on_ptp() {
                 },
                 TakeFrom::default(),
             ],
+            over_running: false,
         }),
         "{acts:?}"
     );

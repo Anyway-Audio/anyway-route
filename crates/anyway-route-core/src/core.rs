@@ -1379,9 +1379,14 @@ impl Core {
     /// Subscription `id` was set again over NMOS with nothing changed, while it is on: it is
     /// joined again as it is, which is a short break (IS-05: an activation of the same
     /// parameters is applied again), within the bound of [`SET_AGAIN_MS`]. The history says so.
-    pub fn set_again(&mut self, now_ms: u64, unix_ms: u64, id: u32) {
+    /// Joined elsewhere than the patch says (its sender moved, and was followed), it is not the
+    /// same again: it is set to its address, at once (`by_address`: see [`Core::add_set`]).
+    pub fn set_again(&mut self, now_ms: u64, unix_ms: u64, id: u32, by_address: bool) {
         if self.patch.get(id).is_none_or(|s| !s.enabled) {
             return;
+        }
+        if !self.joined_as_saved(id) {
+            return self.upsert_set(now_ms, unix_ms, id, by_address);
         }
         let plays = self
             .state(id)
@@ -1390,6 +1395,28 @@ impl Core {
             let acts = self.resolver.join_again(now_ms, id);
             self.apply(now_ms, unix_ms, acts);
         }
+    }
+
+    /// Whether each path subscription `id` is joined on is at the group, port and source filter
+    /// the patch holds for it. With no session there is nothing to differ.
+    fn joined_as_saved(&self, id: u32) -> bool {
+        let (Some(sub), Some((one, two))) = (self.patch.get(id), self.resolver.joined(id)) else {
+            return true;
+        };
+        let at = |s: &anyway_stream_proto::sdp::StreamInfo| (s.destination, s.port, s.source);
+        sub.paths
+            .iter()
+            .zip([Some(one), two])
+            .all(|(path, joined)| {
+                let saved = path
+                    .sdp
+                    .as_deref()
+                    .and_then(|s| anyway_stream_proto::sdp::Sdp::parse(s).ok());
+                match (saved.and_then(|s| s.streams().into_iter().next()), joined) {
+                    (Some(s), Some(j)) => at(&s) == at(j),
+                    _ => true,
+                }
+            })
     }
 
     /// The same for a send: opened again on the same session and group.

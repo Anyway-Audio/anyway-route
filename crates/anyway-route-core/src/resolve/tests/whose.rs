@@ -246,7 +246,11 @@ fn the_sender_is_chosen_from_its_announcements_else_the_only_one_nobody_claims()
         Some(host(4)),
         "not its origin"
     );
-    assert_eq!(choose(&[4, 3], &[1], &[3], true), Some(host(4)));
+    assert_eq!(
+        choose(&[4], &[1], &[3], true),
+        None,
+        "it may be the other's"
+    );
     assert_eq!(choose(&[3], &[1], &[3], true), None, "another name's");
     assert_eq!(choose(&[4, 5], &[1], &[], true), None, "not told");
     assert_eq!(
@@ -551,6 +555,7 @@ impl Rng {
 
 const NAMES: [&str; 3] = ["Pulpit", "Vox", "Drums"];
 const GROUPS: [&str; 3] = ["239.10.0.1", "239.10.0.2", "239.10.0.3"];
+const SECONDS: [&str; 3] = ["239.20.0.1", "239.20.0.2", "239.20.0.3"];
 
 /// A unit on the network, sending one stream while it is on.
 #[derive(Clone, Debug)]
@@ -560,6 +565,9 @@ struct Box_ {
     group: usize,
     session: u64,
     device: String,
+    /// It sends its stream twice (SMPTE ST 2022-7), the second leg from an address that its
+    /// description does not give.
+    twice: bool,
     on: bool,
     /// Since when it is on or off.
     changed: u64,
@@ -574,21 +582,26 @@ struct Directory {
     held: BTreeMap<String, (StreamInfo, u64, u64)>, // description, heard first, heard last
 }
 
-/// The runner's session: it listens for its sender ([`choose_sender`]), then takes that one's
-/// packets only.
+/// The runner's session: on each path it listens for its sender ([`choose_sender`]), then takes
+/// that one's packets only.
 #[derive(Default)]
 struct Session {
+    paths: [Path; 2],
+    look: u64,
+    looked: u64,
+}
+
+#[derive(Default)]
+struct Path {
     at: Option<(Address, TakeFrom)>,
     from: Option<Ipv4Addr>,
     /// Whom the listening heard, and when first.
     listened: Vec<Ipv4Addr>,
     first: Option<u64>,
-    /// The unit whose packets it had last.
+    /// The unit whose packets it had last, and when.
     sender: Option<usize>,
     last_packet: Option<u64>,
-    look: u64,
     seen: Vec<Ipv4Addr>,
-    looked: u64,
 }
 
 struct World {
@@ -602,6 +615,8 @@ struct World {
     log: Vec<String>,
     /// Seconds of audio of its own played, and joins made while its own played on.
     own_ms: u64,
+    /// And both paths of one.
+    both_ms: u64,
     /// Nothing more happens to the units, and no announcement is lost.
     quiet: bool,
 }
@@ -616,12 +631,21 @@ impl World {
                 group: rng.below(3) as usize,
                 session: 100 + i,
                 device: format!("d{i}"),
+                twice: rng.one_in(2),
                 on: i == 0 || rng.one_in(2),
                 changed: 0,
                 announces: true,
             })
             .collect();
-        let patch = sub(1, NAMES[0], None);
+        let mut patch = sub(1, NAMES[0], None);
+        let two = seed.is_multiple_of(2);
+        if two {
+            patch.redundant_set = 7;
+            patch.paths.push(PathEntry {
+                endpoint: 2,
+                sdp: None,
+            });
+        }
         let (r, _) = Resolver::new(std::slice::from_ref(&patch), true, 0);
         World {
             rng,
@@ -633,12 +657,29 @@ impl World {
             s: Session::default(),
             log: Vec::new(),
             own_ms: 0,
+            both_ms: 0,
             quiet: false,
         }
     }
 
     fn info(u: &Box_) -> StreamInfo {
         from(NAMES[u.name], u.host, u.session, GROUPS[u.group])
+    }
+
+    fn second(u: &Box_) -> Option<StreamInfo> {
+        u.twice.then(|| StreamInfo {
+            destination: SECONDS[u.group].parse().unwrap(),
+            ..Self::info(u)
+        })
+    }
+
+    /// Where a unit sends on a path, and from which address.
+    fn sends(u: &Box_, path: usize) -> Option<(Address, Ipv4Addr)> {
+        match path {
+            _ if !u.on => None,
+            0 => Some((address(&Self::info(u)), host(u.host))),
+            _ => Self::second(u).map(|s| (address(&s), Ipv4Addr::new(198, 51, 100, u.host))),
+        }
     }
 
     fn note(&mut self, what: String) {
@@ -648,11 +689,22 @@ impl World {
     fn apply(&mut self, acts: Vec<Action>) {
         for a in acts {
             match a {
-                Action::Join { stream, from, .. } => {
-                    self.note(format!("join {} {:?}", stream.destination, from[0]));
+                Action::Join {
+                    stream,
+                    second,
+                    from,
+                    ..
+                } => {
+                    self.note(format!(
+                        "join {} {:?}, {:?}",
+                        stream.destination,
+                        from[0],
+                        second.as_ref().map(|s| (s.destination, &from[1]))
+                    ));
                     // Its own audio playing on, whatever else sends there, is never touched.
-                    if let Some(u) = self.s.sender.map(|i| &self.units[i]) {
-                        let on = u.on && u.name == 0 && self.s.last_packet == Some(self.now);
+                    if let Some(u) = self.s.paths[0].sender.map(|i| &self.units[i]) {
+                        let on =
+                            u.on && u.name == 0 && self.s.paths[0].last_packet == Some(self.now);
                         let strange = self.dir.held.values().any(|(i, ..)| {
                             i.origin == host(u.host)
                                 && i.name != NAMES[0]
@@ -664,16 +716,26 @@ impl World {
                             self.log.join("\n")
                         );
                     }
-                    let [from, _] = from;
+                    let mut at = [Some(address(&stream)), second.as_ref().map(address)];
+                    let mut from = from.into_iter();
                     self.s = Session {
-                        from: match &from {
-                            TakeFrom::Only(a) => Some(*a),
-                            TakeFrom::Find { .. } => None,
-                        },
-                        at: Some((address(&stream), from)),
                         looked: self.now,
+                        paths: std::array::from_fn(|p| {
+                            let from = from.next().unwrap();
+                            Path {
+                                from: match &from {
+                                    TakeFrom::Only(a) => Some(*a),
+                                    TakeFrom::Find { .. } | TakeFrom::Paired => None,
+                                },
+                                at: at[p].take().map(|at| (at, from)),
+                                ..Path::default()
+                            }
+                        }),
                         ..Session::default()
                     };
+                }
+                Action::RememberSecond { sdp, .. } => {
+                    self.patch.paths[1].sdp = Some(sdp);
                 }
                 Action::Leave { .. } => {
                     self.note("leave".into());
@@ -750,7 +812,7 @@ impl World {
             }
             let session = 1_000 + self.now / 100;
             let keep = self.rng.one_in(2);
-            let now = self.now;
+            let (now, legs) = (self.now, self.rng.one_in(2));
             let u = &mut self.units[i];
             u.on = true;
             u.changed = now;
@@ -758,6 +820,7 @@ impl World {
             u.host = host;
             if !keep {
                 (u.name, u.group, u.session) = (names, other.group, session);
+                u.twice = legs;
             }
             // One address and name of the network, one unit: a unit does not keep a session id
             // another unit had at that address.
@@ -782,7 +845,8 @@ impl World {
             if !(u.on && u.announces && (due || fresh) && (self.quiet || !self.rng.one_in(4))) {
                 continue;
             }
-            let (info, k) = (Self::info(&u), key(u.host, u.session));
+            let (info, second) = (Self::info(&u), Self::second(&u));
+            let k = key(u.host, u.session);
             let now = self.now;
             match self.dir.held.get_mut(&k) {
                 Some((held, _, last)) if *held == info => *last = now,
@@ -798,7 +862,7 @@ impl World {
                             stream: info,
                             key: k,
                             heard_from: Some(host(u.host)),
-                            second: None,
+                            second,
                             addresses: Vec::new(),
                         },
                     );
@@ -836,74 +900,130 @@ impl World {
     }
 
     fn receive(&mut self) {
-        let Some((at, from)) = self.s.at.clone() else {
+        if self.s.paths[0].at.is_none() {
             return;
-        };
-        let may = |u: &Box_| u.on && address(&Self::info(u)) == at;
-        if let (None, TakeFrom::Find { own, others }) = (self.s.from, &from) {
-            for u in self.units.iter().filter(|u| may(u)) {
-                if !self.s.listened.contains(&host(u.host)) {
-                    self.s.listened.push(host(u.host));
-                    self.s.first.get_or_insert(self.now);
-                }
-            }
-            let listened = self.s.first.is_some_and(|t| self.now - t >= LISTEN_MS);
-            self.s.from = choose_sender(&self.s.listened, own, others, listened);
         }
-        let from = self.s.from;
-        let takes = |u: &Box_| may(u) && from == Some(host(u.host));
-        if let Some(i) = (0..self.units.len()).find(|&i| takes(&self.units[i])) {
-            if self.s.sender != Some(i) {
-                self.note(format!(
-                    "packets of unit {i} ({})",
-                    NAMES[self.units[i].name]
-                ));
-            }
-            self.s.sender = Some(i);
-            self.s.last_packet = Some(self.now);
-        }
-        if self.now >= self.s.looked + 1_000 || self.s.look == 0 {
-            self.s.look += 1;
-            self.s.looked = self.now;
-            self.s.seen = self
+        let looks = self.now >= self.s.looked + 1_000 || self.s.look == 0;
+        for p in 0..2 {
+            // Units heard on the first path, none of them taken: the second is not opened for one
+            // of them, nor for one that no announcement gives.
+            let first_at = self.s.paths[0].at.as_ref().map(|(at, _)| *at);
+            let on_first: Vec<usize> = (0..self.units.len())
+                .filter(|i| {
+                    Self::sends(&self.units[*i], 0).is_some_and(|(to, _)| Some(to) == first_at)
+                })
+                .collect();
+            // Once a session runs, a path it does not receive opens for its stream alone.
+            let started = self.s.paths.iter().any(|p| p.from.is_some());
+            // The unit that the other path plays now.
+            let one = &self.s.paths[1 - p];
+            let twin = one.sender.filter(|_| one.last_packet == Some(self.now));
+            let path = &mut self.s.paths[p];
+            let Some((at, from)) = path.at.clone() else {
+                continue;
+            };
+            let sending: Vec<(usize, Ipv4Addr)> = self
                 .units
                 .iter()
-                .filter(|u| may(u))
-                .map(|u| host(u.host))
+                .enumerate()
+                .filter_map(|(i, u)| Some((i, Self::sends(u, p).filter(|(to, _)| *to == at)?.1)))
                 .collect();
+            // While the other path plays, this one carries the same stream (the same RTP
+            // packets) or is closed.
+            if let Some(twin) = twin.filter(|_| path.last_packet != Some(self.now - 100)) {
+                let others: &[Ipv4Addr] = match &from {
+                    TakeFrom::Find { others, .. } => others,
+                    TakeFrom::Only(_) | TakeFrom::Paired => &[],
+                };
+                let its = sending.iter().find(|(i, _)| *i == twin).map(|(_, a)| *a);
+                path.from = its.filter(|a| !others.contains(a));
+            } else if let (None, false, TakeFrom::Find { own, others }) =
+                (path.from, started, &from)
+            {
+                for (_, a) in &sending {
+                    if !path.listened.contains(a) {
+                        path.listened.push(*a);
+                        path.first.get_or_insert(self.now);
+                    }
+                }
+                let listened = path.first.is_some_and(|t| self.now - t >= LISTEN_MS);
+                path.from = choose_sender(&path.listened, own, others, listened).filter(|a| {
+                    let its = sending.iter().find(|(_, b)| a == b).map(|(i, _)| *i);
+                    let theirs = its.is_some_and(|i| on_first.contains(&i));
+                    p == 0 || on_first.is_empty() || (own.contains(a) && !theirs)
+                });
+            }
+            let taken = sending.iter().find(|(_, a)| path.from == Some(*a));
+            if let Some((i, _)) = taken {
+                if path.sender != Some(*i) {
+                    self.log.push(format!(
+                        "{:>7} path {}: packets of unit {i} ({})",
+                        self.now,
+                        p + 1,
+                        NAMES[self.units[*i].name]
+                    ));
+                }
+                path.sender = Some(*i);
+                path.last_packet = Some(self.now);
+            }
+            if looks {
+                path.seen = sending.iter().map(|(_, a)| *a).collect();
+            }
         }
-        let age = self.s.last_packet.map(|t| self.now - t);
+        if looks {
+            self.s.look += 1;
+            self.s.looked = self.now;
+        }
+        let paths = &self.s.paths;
+        let age = paths.iter().filter_map(|p| p.last_packet).max();
         let mut report = playing();
-        report.packet_age_ms = age;
+        report.packet_age_ms = age.map(|t| self.now - t);
         report.playing = age.is_some();
         report.senders = Senders {
             look: self.s.look,
-            paths: [self.s.seen.clone(), Vec::new()],
+            paths: [0, 1].map(|p| paths[p].seen.clone()),
         };
-        report.from = [from, None];
+        report.from = [0, 1].map(|p| paths[p].from);
+        if paths[1].at.is_some() {
+            report.second_path = SecondPath::Played {
+                paths: [0, 1].map(|p| match paths[p].last_packet {
+                    Some(t) if t == self.now => PathState::Active,
+                    _ => PathState::Silent,
+                }),
+            };
+        }
         let acts = self.r.report(self.now, 1, report);
         self.apply(acts);
     }
 
     fn check(&mut self) {
-        let Some(i) = self.s.sender else { return };
-        if self.s.last_packet != Some(self.now) {
-            return;
+        let heard = [0, 1].map(|p| {
+            let path = &self.s.paths[p];
+            path.sender.filter(|_| path.last_packet == Some(self.now))
+        });
+        if let [Some(a), Some(b)] = heard {
+            self.both_ms += 100;
+            assert!(
+                a == b,
+                "units {a} and {b} are played as one stream:\n{}",
+                self.log.join("\n")
+            );
         }
-        let u = &self.units[i];
-        if u.name == 0 {
-            self.own_ms += 100;
-            return;
+        for u in heard.into_iter().flatten().map(|i| &self.units[i]) {
+            if u.name == 0 {
+                self.own_ms += 100;
+                return;
+            }
+            let Some((_, told, _)) = self.dir.held.get(&key(u.host, u.session)) else {
+                continue; // nothing announced says whose it is
+            };
+            panic!(
+                "{} is played as {} though announced since {told}:\n{}",
+                NAMES[u.name],
+                NAMES[0],
+                self.log.join("\n")
+            );
         }
-        let Some((_, told, _)) = self.dir.held.get(&key(u.host, u.session)) else {
-            return; // nothing announced says whose it is
-        };
-        panic!(
-            "{} is played as {} though announced since {told}:\n{}",
-            NAMES[u.name],
-            NAMES[0],
-            self.log.join("\n")
-        );
     }
 }
 
@@ -913,13 +1033,15 @@ fn audio_announced_under_another_name_is_never_played_whatever_happens() {
     let seeds = std::env::var("WHOSE_SEEDS")
         .ok()
         .and_then(|n| n.parse().ok());
-    let mut own = 0;
+    let (mut own, mut both) = (0, 0);
     for seed in 1..=seeds.unwrap_or(40) {
         let mut w = World::new(seed);
         for _ in 0..12_000 {
             w.step();
         }
-        // The network settles with one unit of the name, announced: it is played.
+        // The network settles with one unit of the name, announced: it is played, at the latest
+        // once the announcements of those gone without a word have timed out (with three
+        // addresses under one name, rule 6 stays with the stored one until then).
         for u in &mut w.units {
             u.on = false;
         }
@@ -929,7 +1051,7 @@ fn audio_announced_under_another_name_is_never_played_whatever_happens() {
         let from = w.now;
         w.quiet = true;
         let before = w.own_ms;
-        while w.now < from + 90_000 {
+        while w.now < from + 380_000 {
             w.step();
         }
         assert!(
@@ -938,6 +1060,7 @@ fn audio_announced_under_another_name_is_never_played_whatever_happens() {
             w.log.join("\n")
         );
         own += w.own_ms;
+        both += w.both_ms;
     }
-    assert!(own > 0);
+    assert!(own > 0 && both > 0, "{own} {both}");
 }

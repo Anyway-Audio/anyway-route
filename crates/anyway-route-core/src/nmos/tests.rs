@@ -1605,6 +1605,10 @@ mod is05 {
         }
         /// The runner says subscription 1 plays.
         fn plays(&self, ms: u64) {
+            self.plays_on(ms, crate::resolve::SecondPath::None);
+        }
+        /// The same, with what each path brings.
+        fn plays_on(&self, ms: u64, second_path: crate::resolve::SecondPath) {
             let report = crate::resolve::Report {
                 joined: true,
                 packet_age_ms: Some(0),
@@ -1617,8 +1621,8 @@ mod is05 {
                 failed: None,
                 delay_ms: None,
                 counters: [0; 4],
-                second_path: crate::resolve::SecondPath::None,
-                player: 0,
+                second_path,
+                player: 1,
                 senders: Default::default(),
                 from: [None; 2],
             };
@@ -1717,6 +1721,22 @@ mod is05 {
         assert_eq!(first, 1);
         assert_eq!(again(&mut n, 6_000), 0);
         assert_eq!(again(&mut n, 40_000), 1);
+        // Sent to A, B, then A at once: it ends at A, while repeats are held back.
+        for (i, port) in [5010, 5010, 5012, 5010, 5010].into_iter().enumerate() {
+            n.at_ms(41_000 + i as u64 * 100);
+            let body = json!({"master_enable": true, "activation": immediate(),
+                "transport_params": [{"destination_port": port}]});
+            assert_eq!(n.call("PATCH", &target, Some(body)).0, 200);
+            let c = lock(&n.core);
+            let send = &c.patch().sends[0];
+            assert_eq!(send.port, port);
+        }
+        let last = lock(&n.core).take_send_actions();
+        let last = last.iter().rev().find_map(|a| match a {
+            SendAction::Open { spec } => Some(spec.port),
+            _ => None,
+        });
+        assert_eq!(last, Some(5010));
     }
 
     /// One of a few streams: `twice` sends it to a second group, on `n`'s own addresses, all
@@ -1845,8 +1865,9 @@ mod is05 {
     type LegAt = (std::net::Ipv4Addr, u16, Option<std::net::Ipv4Addr>);
 
     /// The runner's side: what each subscription was last told to join.
+    /// (and how many joins were over the session that ran).
     #[derive(Default)]
-    struct Told(HashMap<u32, (LegAt, Option<LegAt>)>);
+    struct Told(HashMap<u32, (LegAt, Option<LegAt>)>, usize);
 
     impl Told {
         /// Takes the actions since the last call; how many joins there were.
@@ -1857,9 +1878,14 @@ mod is05 {
             for a in lock(&n.core).take_actions() {
                 match a {
                     Action::Join {
-                        id, stream, second, ..
+                        id,
+                        stream,
+                        second,
+                        over_running,
+                        ..
                     } => {
                         joins += 1;
+                        self.1 += usize::from(over_running);
                         self.0.insert(id, (at(&stream), second.as_ref().map(at)));
                     }
                     Action::Leave { id } => {
@@ -2095,6 +2121,171 @@ mod is05 {
     }
 
     #[test]
+    fn a_leg_that_is_down_is_joined_with_the_new_filter_while_the_other_plays() {
+        use crate::resolve::{PathState, SecondPath};
+        for leg in [0, 1] {
+            let mut n = two_legs(&format!("leg-filter{leg}"));
+            let mut told = Told::default();
+            let file = sdp_file(&any_stream(3, true, true));
+            assert_eq!(n.activate(json!({"transport_file": file})).0, 200);
+            let mut seen = any_sighting(3, true, true, false);
+            let old = seen.stream.source;
+            let new = Some(std::net::Ipv4Addr::new(192, 0, 2, 82));
+            // Joined with the filters announced, both paths playing.
+            lock(&n.core).tick(3_000, 5_000);
+            lock(&n.core).found(3_100, 5_100, seen.clone());
+            let mut both = [PathState::Active; 2];
+            let mut joins = 0;
+            // The sender's interface is replaced: a new address, on this leg alone. Then what
+            // announces it goes between the two addresses.
+            for s in 0..100u64 {
+                let ms = 4_000 + s * 500;
+                if s == 4 {
+                    told.take(&n);
+                    let (one, two) = told.receiver(&n).unwrap();
+                    assert_eq!([one.2, two.unwrap().2], [old, old], "joined as announced");
+                    both[leg] = PathState::Silent;
+                }
+                if s == 5 || s > 40 {
+                    let to = if s % 2 == 1 { new } else { old };
+                    if leg == 0 {
+                        seen.stream.source = to;
+                    } else {
+                        seen.second.as_mut().unwrap().source = to;
+                    }
+                    lock(&n.core).found(ms, ms + 2_000, seen.clone());
+                }
+                n.plays_on(ms, SecondPath::Played { paths: both });
+                lock(&n.core).tick(ms, ms + 2_000);
+                let now = told.take(&n);
+                joins += if s > 4 { now } else { 0 };
+                // Down from step 4: not joined before 2 s of it, and no later than the next tick.
+                if (5..=40).contains(&s) {
+                    let (one, two) = told.receiver(&n).unwrap();
+                    let is = [one.2, two.unwrap().2];
+                    let mut want = [old; 2];
+                    want[leg] = if s >= 9 { new } else { old };
+                    if s != 8 {
+                        assert_eq!(is, want, "leg {leg}, step {s}");
+                    }
+                    assert_eq!(joins, usize::from(is[leg] == new), "leg {leg}, step {s}");
+                }
+            }
+            // Every 30 s at most while the other leg plays, whatever is announced.
+            assert_eq!(joins, 2, "leg {leg}");
+            assert_eq!(told.1, 2, "each over the session that runs: no break");
+        }
+    }
+
+    #[test]
+    fn set_to_a_then_b_then_a_at_once_ends_at_a() {
+        let mut n = two_legs("aba");
+        let mut told = Told::default();
+        let (a, b) = (stream_sdp(0, true), stream_sdp(2, true));
+        let mut ms = 1_000;
+        // Each also twice, so that the bound on repeats is in force all the while.
+        for (i, sdp) in [&a, &a, &b, &a, &b, &b, &a, &a, &a].into_iter().enumerate() {
+            ms += 200;
+            n.at_ms(ms);
+            assert_eq!(n.activate(json!({"transport_file": sdp_file(sdp)})).0, 200);
+            told.take(&n);
+            n.sync(20 + i as u64);
+            let want = if sdp == &a { 0 } else { 2 };
+            let (one, two) = told.receiver(&n).unwrap();
+            assert_eq!(one.0.octets(), [239, 69, 10, want], "step {i}");
+            assert_eq!(two.unwrap().0.octets(), [239, 70, 10, want], "step {i}");
+            assert_eq!(shown(&mut n), [Some(one), two], "step {i}");
+        }
+    }
+
+    #[test]
+    fn set_to_what_is_saved_but_no_longer_joined_is_not_a_repeat() {
+        // Joined at A as its sender announced it; the sender then moved a leg, and the
+        // Receiver with it. A controller that sets A again wants A, at once and each time.
+        for leg in [0, 1] {
+            let mut n = two_legs(&format!("moved-since{leg}"));
+            let mut told = Told::default();
+            // With no file given, or none that differs from the description saved, the patch
+            // stays as it is: only what is joined says that something changed.
+            let file = json!({"transport_file": sdp_file(&stream_sdp(0, true))});
+            assert_eq!(n.activate(file).0, 200);
+            let saved = |n: &Node| {
+                let c = lock(&n.core);
+                let paths = &c.patch().subscriptions[0].paths;
+                [0, 1].map(|i| paths[i].sdp.clone().unwrap())
+            };
+            let legs = json!([{"multicast_ip": "239.69.10.0", "destination_port": 5004},
+                {"multicast_ip": "239.70.10.0", "destination_port": 5006, "rtp_enabled": true}]);
+            let file = json!({"transport_file": {"data": null, "type": null},
+                "transport_params": legs});
+            for i in 0..3u64 {
+                let ms = 1_000 + i * 1_000;
+                n.at_ms(ms);
+                let mut seen = sighting(0, true, false);
+                lock(&n.core).found(ms, ms + 2_000, seen.clone());
+                n.plays(ms);
+                let to = std::net::Ipv4Addr::new(239, 69, 50, 1 + i as u8);
+                if leg == 0 {
+                    seen.stream.destination = to;
+                } else {
+                    seen.second.as_mut().unwrap().destination = to;
+                }
+                lock(&n.core).found(ms + 100, ms + 2_100, seen);
+                told.take(&n);
+                let at = |r: (LegAt, Option<LegAt>)| [r.0 .0, r.1.unwrap().0];
+                assert_eq!(
+                    at(told.receiver(&n).unwrap())[leg],
+                    to,
+                    "followed, leg {leg}"
+                );
+                n.at_ms(ms + 200);
+                let before = saved(&n);
+                assert_eq!(n.activate(file.clone()).0, 200);
+                assert_eq!(saved(&n), before, "leg {leg}, {i}");
+                told.take(&n);
+                n.sync(20 + i);
+                let is = told.receiver(&n).unwrap();
+                assert_eq!(
+                    at(is).map(|g| g.to_string()),
+                    ["239.69.10.0", "239.70.10.0"],
+                    "leg {leg}, {i}"
+                );
+                assert_eq!(shown(&mut n), [Some(is.0), is.1]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_tells_two_streams_apart_and_a_file_is_the_whole_description() {
+        let a = sdp_file(&stream_sdp(0, true));
+        let one_leg = stream_sdp(0, false);
+        // The same stream, and one that differs in its name alone: a file with one leg does not
+        // say where the second is, and the one held is not taken for it.
+        for file in [one_leg.clone(), one_leg.replace("s=Desk A", "s=Desk Z")] {
+            let mut n = two_legs(&format!("whole{}", file.contains("Desk Z")));
+            assert_eq!(n.activate(json!({"transport_file": a})).0, 200);
+            let (s, body) = n.activate(json!({"transport_file": sdp_file(&file),
+                "transport_params": [{}, {"rtp_enabled": true}]}));
+            assert_eq!(s, 400, "{body}");
+            assert_eq!(n.paths().len(), 2, "as it was");
+        }
+        // On one network, a second path saved stays with its stream, and only with that.
+        for (file, paths) in [
+            (one_leg.clone(), 2),
+            (one_leg.replace("s=Desk A", "s=Desk Z"), 1),
+        ] {
+            let mut n = two_legs(&format!("stays{paths}"));
+            assert_eq!(n.activate(json!({"transport_file": a})).0, 200);
+            n.restarted(None);
+            assert_eq!(
+                n.activate(json!({"transport_file": sdp_file(&file)})).0,
+                200
+            );
+            assert_eq!(n.paths().len(), paths);
+        }
+    }
+
+    #[test]
     fn a_changed_source_filter_joins_again() {
         let mut n = Node::new("filter", 2);
         let mut told = Told::default();
@@ -2293,6 +2484,8 @@ mod is05 {
             let mut current: Option<u8> = None;
             let mut given: Vec<std::net::Ipv4Addr> = Vec::new();
             let mut activated = [Value::Null, Value::Null];
+            // What is announced: name and groups, by key.
+            let mut announced: HashMap<String, (String, Vec<std::net::Ipv4Addr>)> = HashMap::new();
             let mut log: Vec<String> = Vec::new();
             for step in 1..=30u64 {
                 let ms = step * 700;
@@ -2357,10 +2550,14 @@ mod is05 {
                             random(3) == 0,
                             random(3) == 0,
                         );
+                        let groups = [Some(&s.stream), s.second.as_ref()];
+                        let groups = groups.into_iter().flatten().map(|s| s.destination);
+                        announced.insert(s.key.clone(), (s.stream.name.clone(), groups.collect()));
                         lock(&n.core).found(ms, ms + 2_000, s);
                     }
                     9 => {
                         let i = random(ANY);
+                        announced.remove(&format!("sap {i}"));
                         lock(&n.core).lost(ms, ms + 2_000, &format!("sap {i}"));
                     }
                     10 => {
@@ -2443,7 +2640,29 @@ mod is05 {
                         if i == 0 && before == Some(g) && body["sender_id"].is_string() {
                             continue;
                         }
-                        // Joined where the controller said, if the leg is on.
+                        // Joined where the controller said, if the leg is on. An address given
+                        // alone is, whatever is announced there; with an SDP or a sender_id, a
+                        // device is named, and where another name is announced its stream is not
+                        // (the resolver's rule 20).
+                        let names_one = staged["transport_file"]["data"].is_string()
+                            || staged["sender_id"].is_string();
+                        let name = held_by(lock(&n.core).patch(), 1).map(|s| s.name.clone());
+                        let asked_at: Vec<std::net::Ipv4Addr> = [0, 1]
+                            .iter()
+                            .filter_map(|i| {
+                                staged["transport_params"][i]["multicast_ip"]
+                                    .as_str()?
+                                    .parse()
+                                    .ok()
+                            })
+                            .collect();
+                        let anothers = announced.values().any(|(other, groups)| {
+                            Some(other) != name.as_ref()
+                                && groups.iter().any(|g| asked_at.contains(g))
+                        });
+                        if anothers && names_one {
+                            continue;
+                        }
                         if let (Some((one, two)), true) = (
                             told.receiver(&n),
                             *s == 200 && body["master_enable"].is_null(),

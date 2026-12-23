@@ -177,6 +177,7 @@ As v2, with these changes:
 - **Focus (proposal):** picking a device narrows the matrix to its rows and columns and to the
   sends and receives it is connected to, one step away. This is the "from here" idea in matrix
   form; the full "from here" view is the tree with a device picked (8.2).
+- Grid lines are drawn over every cell fill, grey blocks included.
 - Locked: a cell opens its trace. Unlocked: a cell toggles, as v2.
 - Checking the patch is the matrix locked: every cell's state mark is live (playing, dropouts,
   no sound arriving, off, unknown), so a glance across it is the check.

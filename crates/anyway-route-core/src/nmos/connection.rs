@@ -1272,7 +1272,7 @@ impl Face for CoreFace {
                 // As for a Sender.
                 if params.master_enable && c.patch().subscriptions == before {
                     if let Some(id) = held_by(c.patch(), first).map(|s| s.id) {
-                        c.set_again(now.0, now.1, id);
+                        c.set_again(now.0, now.1, id, by_address);
                     }
                 }
                 Ok::<_, NmosError>(())

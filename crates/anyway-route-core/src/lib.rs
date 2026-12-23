@@ -19,6 +19,7 @@ pub mod health;
 pub mod history;
 pub mod ident;
 pub mod labels;
+pub mod levels;
 pub mod metrics;
 pub mod network;
 pub mod nmos;

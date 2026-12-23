@@ -56,9 +56,12 @@ impl Unit {
 
     /// This unit as last seen: `now`, with what `now` lacks kept.
     pub fn updated(&self, now: &Unit) -> Unit {
+        // From another address, its second path's sender is another too.
+        let moved = now.from[0].is_some() && now.from[0] != self.from[0];
+        let second = self.from[1].filter(|_| !moved);
         Unit {
             device: now.device.clone().or_else(|| self.device.clone()),
-            from: [now.from[0].or(self.from[0]), now.from[1].or(self.from[1])],
+            from: [now.from[0].or(self.from[0]), now.from[1].or(second)],
             session: now.session.or(self.session),
         }
     }
@@ -155,6 +158,10 @@ mod tests {
         let kept = a.updated(&unit(None, 3, 5));
         assert_eq!(kept.device, a.device);
         assert_eq!(kept.session, Some((Ipv4Addr::new(192, 0, 2, 3), 5)));
-        assert_eq!(kept.from[1], a.from[1]);
+        assert_eq!(
+            kept.from[1], None,
+            "it moved, and its second path's sender with it"
+        );
+        assert_eq!(a.updated(&unit(None, 1, 5)).from[1], a.from[1]);
     }
 }

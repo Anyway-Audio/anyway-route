@@ -33,6 +33,7 @@ pub mod alerts;
 pub mod clocks;
 pub mod device_page;
 pub mod fold;
+pub mod link;
 pub mod listen;
 pub mod location;
 pub mod lock;

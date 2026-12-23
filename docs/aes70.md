@@ -175,11 +175,12 @@ announce a stream and send one (see the README).
 |---|---|---|---|
 | 1 | DeviceManager | OcaDeviceManager | The engine's name (the patch's `name`), model "Anyway Route engine", manufacturer "Anyway Audio", version; the operational state (below) |
 | 4 | SubscriptionManager | OcaSubscriptionManager | Subscriptions to change notifications |
-| 100 | (empty) | OcaBlock | The four objects below |
+| 100 | (empty) | OcaBlock | The five objects below |
 | 4096 | Streams | OcaMediaTransportApplication | The subscriptions, as input endpoints; the sends, as output endpoints; the outputs and inputs, as ports; a counter set per endpoint |
 | 4097 | Anyway Device | AnywayDevice (class index 2, below) | The device's identity and limits, fine states of subscriptions and sends, device states, the re-pick of a send's address, the PTP clock, the history, the session's access |
 | 4098 | Anyway Engine | AnywayEngine (class index 3, below) | What the engine sees on the network (streams seen, devices found), its page's address, alerts, health, the clock's history, the event log |
 | 4099 | Control Network | OcaControlNetwork (class ID 1.4.1, deprecated in AES70-2-2024) | How the engine is controlled: the OCP.1 protocol, the DNS-SD name it is announced under, the control port and the interface it is on; read-only (below) |
+| 4100 | Meters | OcaBlock | The live levels: OcaAudioLevelSensor objects, and the OcaNumericObserverList objects that tell them ([Levels](#levels)) |
 
 The objects, roles and numbers are the device core's register: anyway-control's
 `crates/anyway-control-face/NUMBERS.md`, with its constants in `src/numbers.rs` and
@@ -752,7 +753,7 @@ and the next label set replaces it.
 | Method 3.7 | SetClockSettings(domain: u8, priority1: u8, priority2: u8, neverLead: boolean) | Sets the engine's clock role by the priority1 it announces: 1 pinned primary, 2 pinned backup, 250 automatic (by quality); saved in the patch (`clock_role`), with a history line and an event (kind 7). The domain must be the engine's (`--domain`), priority2 128 and neverLead false; any other value is ParameterOutOfRange. A domain over 127 is ParameterOutOfRange (the face's check). Refused as locked when the patch is pinned; a pinned role is NotImplemented on an engine started with `--no-serve` or `--send-own-clock`, which serves no clock (its settings then say automatic, whatever the file keeps) |
 | Method 3.8 | GetHistory(count: u16) or GetHistory(count: u16, before: u64) | A list of up to count history lines, newest first; with before, only lines whose sequence number is below it. At most 16 KiB of lines per answer, encoded (the newest that fit): to read further back, call again with before = the oldest sequence number answered. |
 | Method 3.9 | GetMyAccess() | The session's access: Role (u8: 1 viewer, 2 operator, 3 admin), PrincipalKind (u8, as a Source's kind), PrincipalName (string), Locked (boolean, the device lock: always false on the engine) |
-| Method 3.10 | GetLatencies() | A list of latencies (EndpointID u32, Kind u8: 1 a receiver's link offset, 2 a send's fixed input latency, Microseconds u32); the engine answers none |
+| Method 3.10 | GetLatencies() | A list of latencies (EndpointID u32, Kind u8: 1 a receiver's link offset, 2 a send's fixed input latency, Microseconds u32); the engine answers none. A send of a sound input holds its audio for 25 ms and stamps each packet as it is sent (since the release after 0.1.0-beta.3), so its timestamps do not show those 25 ms |
 | Method 3.11 | SetLinkOffset(endpoint: u32, microseconds: u32) | ParameterOutOfRange for an endpoint that is not a subscription; on the engine NotImplemented otherwise (it keeps no link offset) |
 | Method 3.12 | GetPowerLossRestore() | A list of phantom switches (ONo u32, Restore boolean); the engine has none |
 | Method 3.13 | SetPowerLossRestore(ono: u32, restore: boolean) | ParameterOutOfRange for an object that is not a phantom switch: on the engine, every call |
@@ -987,10 +988,13 @@ A device found (one entry of GetDevicesFound):
   its own TXT does not keep it: the bit is the engine's. The TXT's `mf=`, `model=` and arc's `router_vers=` have no field: the engine says
   them in its history line when it finds the device (`found by DNS-SD: Dante device "Name"
   (Audinate DIOUSBC, version 4.0.2) at a.b.c.d`). A controller that does not know bit 16 sees a
-  device with no way to open it, as the register's rule (unknown bits ignored) has it. A limit:
-  the browse holds 256 instances (anyway-dns's default) over both services and every
-  interface, about 128 Dante devices on one interface; past it new ones are not listed, and
-  nothing says so yet. Dante devices count toward the 1024 listed and alert 13.
+  device with no way to open it, as the register's rule (unknown bits ignored) has it. The
+  browse holds both services of 2048 such devices, and the AES70 one all four services of 1024
+  devices (two of 2048), on one interface, so that neither runs out before the list does. A
+  device that loses its power holds its place there for up to 75 minutes; the history says when
+  those and the ones found may fill it. A service whose TXT is over 1300 bytes, or that has no
+  address, is never listed, and nothing says so. A hostile host on the network can make the two
+  browses hold about 51 MB between them; 1,000 real devices take about 7 MB. Dante devices count toward the 1024 listed and alert 13.
 - A limit: the engine browses on every IPv4 multicast interface of its computer, not only the
   `--interface` one, so a device's address may be on another network of that computer (a
   second interface, a VPN) that the page's browser cannot reach.
@@ -1052,6 +1056,14 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 22 leader refused | warn | the trusted-leader list is on (off by default) and a clock of this engine heard Announces naming a grandmaster the list does not hold: it is not followed, and does not hold the engine's clock back from serving (ER 1009 5.2). One alert; its text names the grandmasters refused in the last minute (at most 8 a clock), and follows them | none was heard for a minute, the list now holds them, or the list is turned off |
 | 23 address taken | fail | a subscription's stream is gone and another name is announced at its address: it is silent, not playing that device. The text names both: "Pulpit is gone; its address is now used by Dressing room". About the subscription; cleared when its own name is announced again, or the other goes. When its unit gave the address another name before (renamed, with no withdrawal heard) and it fell silent since, which name sends cannot be told: the text says so, and a person who points the subscription at its stream again plays it; else it waits until the old name times out, 300 s at most |
 | 24 unit replaced | warn | a subscription plays another unit than the one it is known by, or one that cannot be told to be the same (flag 1 of its state). The text names both, by device ID, address and session. Cleared when a person points the subscription at its stream again (below), or when the unit turns out to be the known one |
+
+**Whose audio is played.** Each path of a subscription takes the packets of one sender, by source
+address: one its announcement gives (origin, source filter, announcer), else the only one that
+sends there while no other name is announced there; a second path only one whose RTP packets are
+the first's. When two or more send and no announcement says which is right, none is played and the
+history names one of them ("not played: ... sends to its address"). Pointing the subscription at
+its stream again does not help then: the stream needs an address of its own, or its description
+a source filter (`a=source-filter`). A unicast stream takes any sender.
 
 Kind 21 needs the operator: the held step is followed once it is accepted, with AnywayEngine's
 AcceptHeldStep (see "The PTP guards", below). Starting the engine again follows it too (a
@@ -1272,6 +1284,34 @@ holds at most 32 and 16, so the start stays in the log behind them. The metrics 
 
 With `--metrics <port>` the engine serves Prometheus metrics at `/metrics`, on a port of its own. What it serves, its
 rules and example alert rules are in [metrics.md](metrics.md).
+
+### Levels
+
+The block `Meters` holds, by role:
+
+| Role | Class | What it tells |
+|---|---|---|
+| `Input Levels` | OcaNumericObserverList | The card's inputs, by input |
+| `Output Levels` | OcaNumericObserverList | What the card's outputs play, by output (a virtual card's; a sound device's own are not measured) |
+| `Receive Levels` | OcaNumericObserverList | The received channel routed to each output, by output, before the card |
+| `Send Levels` | OcaNumericObserverList | What each send's channels send: the sends in the order of GetEndpoints' output endpoints, each with its channels in order |
+| `Input 1 Peak`, `Input 1 RMS`, `Send 2 Channel 1 Peak`, ... | OcaAudioLevelSensor | One value each: law Peak or law RMS, range -144 to 0 dBFS |
+
+Each list's Observation (event 3.1) holds two values a channel, the peak and then the RMS of the
+last 100 ms, in dBFS; GetObservedProperties names the sensor of each. The peak is of the samples
+(not a true peak); the RMS is unweighted, a full-scale sine reading -3.01. An Observation comes ten
+times a second for each list subscribed to, whatever the number of channels.
+
+- **Not measured is NaN** in a list, and state Unknown on a sensor: an output nothing is routed to,
+  a stream with no packets, a send that is off, the inputs while no send takes them. Silence is a
+  reading: -144 in a list, and Underrange on a sensor. A peak that reached full scale is Overrange.
+- **Only while somebody watches.** The engine measures while a session is subscribed to a list or
+  a sensor, and for 5 s after one was read. The first read after a pause finds Unknown.
+- **The order holds.** A list's channels are by position; when the sends change, the endpoints
+  are raised before the first levels in the new order, and a period in between is told as not
+  measured or left out.
+- Nothing of the lists or the sensors can be set. A controller that subscribes to every sensor is
+  told at most about 100 readings a second in all, each the highest peak since its last.
 
 ### Resyncing
 

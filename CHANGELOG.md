@@ -19,11 +19,101 @@ listed at its end.
   what another sends to the same address is not heard. A unit back with a new address is played
   again once its name is announced; a device that sends from another address than its description
   says is recognised at the join.
+- **Two devices are never joined as one stream**: a second path (SMPTE ST 2022-7) is taken only
+  from a sender whose packets are the first path's. One that starts late, by seconds or hours, or
+  from an address its description does not give, is found and joined with no break of the other.
+- When two or more senders use a stream's address and no announcement says which is its own, none
+  is played, and the history says so. Give the stream an address of its own, or a source filter
+  in its description; routing it again does not help.
 - **"Unit replaced" is shown**: when a spare, or a unit that cannot be told to be the same, takes
   over a stream's name, it is played, with a flag and an alert that stay until a person accepts it.
 - A unit that is renamed is no longer kept under its new name by itself; it needs a person.
+- **The price:** a unit given another name without withdrawing the old one is played, but after a
+  break of more than 2 s it stays silent until the old name has timed out, 5 minutes at most. The
+  alert says so, and routing it again plays it at once.
 - An address an NMOS controller sets with neither an SDP nor a `sender_id` is played by its
   address, whoever sends there.
+
+### Fixed: the matrix's lines stand over its grey cells
+
+The grid's lines stopped at a grey cell (a device's own sends on its own receives, a cell
+that cannot be routed, folded or not). They are now drawn over every cell alike, light and
+dark, on the desktop and the phone. No cell moves.
+
+### Changed: sound is stamped when it is sent, so that a short fixed delay can play it
+
+- **Changed: a send of a sound device's or the card's inputs gives each packet the time it is
+  sent, not the time its audio was captured** (`anyway_route::source::captured`; a sound device,
+  the PipeWire card and the Mac card alike). The engine holds captured audio for 25 ms before
+  it is sent, and a packet used to arrive 26 ms after its timestamp: a receiver with a fixed
+  delay shorter than that, such as a Dante device in AES67 mode with its 2 ms, had nowhere to
+  play it. It arrives 1 ms after its timestamp now (measured on loopback). **Not yet tried
+  with a Dante device.** The audio in the packets is the same, bit for bit.
+- What it costs: a stream says when a sound was sent, no longer when it was captured. Inputs of
+  several engines stay in step with each other, as all are late by the same 25 ms, once all of
+  them run this release; an engine of an earlier one is 25 ms out of step with them.
+- An engine that receives such a send, timed by PTP, plays it at the delay it starts with. It
+  used to raise its delay once or twice in the first seconds, with a gap each time. **From
+  capture to output it takes a little longer now**: 51 ms where it was 47 with an output that
+  takes 10 ms at a time, 46 where it was 39 with one that takes 5.3 ms (one short run of each,
+  on loopback). The phone and any receiver without PTP time a stream by its arrivals: nothing
+  changes for them.
+
+### Added: live levels over AES70 (docs/design/live-levels.md)
+
+- The engine measures a sample peak and an RMS (over 100 ms, in dBFS) of each input of the card,
+  each channel it sends, what it receives for each output, and what a virtual card's outputs
+  play, and tells them by the standard's classes: a new block `Meters` with
+  OcaAudioLevelSensor objects and four OcaNumericObserverList objects, one a group, each told in
+  one notification ten times a second whatever the number of channels.
+- It measures only while a controller is subscribed (or has read a meter in the last 5 s). On the
+  audio threads that costs no allocation, no lock and no system call.
+- A channel that is not measured says so (state Unknown, NaN in a list), never silence: nothing
+  received, a send that is off, inputs no send takes. **The outputs of a sound device opened
+  directly (not a virtual card) are not measured yet**; what is received for them is.
+- The page shows them: a mark by each send channel and each output (what is received for it,
+  before the card), with a line under the matrix that says what the marks mean; and in words at
+  each step of an open trace, where the card's input and output said "level —" before.
+
+### Added: the header names the device the page is connected to
+
+To the left of the link sign the routing page writes the name of the engine it is
+connected to, as the matrix writes it; the name opens that engine's page and starts
+the browser tab's title. The sign is a dot with "Live" when every device the page
+knows answers, a cross with "Live" when one does not, and a cross with "Lost" when
+the page's own link is gone. Pressing the sign slides out the count ("3 of 4 live")
+and each device with its state, the missing ones first and since when. If another
+engine answers at the page's address after a break, the page says so once. The
+words come from the core (`view::link::link_summary`), for the phone too.
+
+### Changed: the Mac files are signed on an Intel Mac
+
+- The release workflow signs, packs and notarizes the Mac files on GitHub's Intel Mac
+  (`macos-26-intel`), since on some days no Apple silicon one starts; a run by hand can pick
+  either (`mac_sign_runner`). The program is still for Apple silicon, and the package is still
+  installed and run on an Apple silicon Mac before a release
+  (`docs/packaging/macos-signing.md`, "Which Mac signs").
+
+### Changed: on Anyway Control 0.1.0-beta.9
+
+- Every Anyway Control pin is `=0.1.0-beta.9`, whose `anyway-control-face` has the level meters.
+
+### Changed: on Anyway Stream 0.1.0-beta.9
+
+- Every Anyway Stream pin is `=0.1.0-beta.9` (`anyway-stream`, `anyway-stream-audio`,
+  `anyway-card-bridge`); `anyway-stream-proto`, `anyway-ptp-servo` and `anyway-dns` come
+  from Anyway Base at 0.1.0-beta.10. The macOS package's Anyway Card driver is built from
+  Anyway Stream's `v0.1.0-beta.9` (`packaging/macos/anyway-stream.pin`).
+
+### Changed: a name or label holds at most 255 bytes
+
+- **Changed: the limit for a stream's name, a label, an identity and an output's or input's
+  name is 255 bytes of UTF-8, not 255 characters.** One limit everywhere, the AES70 face's:
+  the engine, the page and the device name now agree. Only text outside ASCII is affected (a
+  name of 100 Thai or 70 emoji characters is too long now); 256 bytes are refused with
+  ParameterOutOfRange and nothing is stored, and a character is never cut in two. A longer
+  name saved by an earlier release still loads, is shown as it was and stays through changes
+  of anything else; it has to fit when it is itself next changed.
 
 ### Fixed: two faults of the NMOS connection API (IS-05)
 
@@ -43,35 +133,12 @@ listed at its end.
   address of the stream before.
 - **A stream whose announcements change only its source filter plays on.** Each change joined it
   again, a short break each time, on every subscription; the new filter is now used once the
-  stream is silent, or when it is next joined.
+  stream, or one path of two, has been silent for 2 s.
+- A Receiver that had followed its sender to another address, and was set to the one before with
+  no other change, stayed where it was, with a 200. It now goes there at once.
 - **Said at start**: when the interfaces changed since the last start (`--interface` and
   `--second-interface` swapped, say) and a subscription has two paths, since each path is then
   received on the other network.
-
-### Changed: the Mac files are signed on an Intel Mac
-
-- The release workflow signs, packs and notarizes the Mac files on GitHub's Intel Mac
-  (`macos-26-intel`), since on some days no Apple silicon one starts; a run by hand can pick
-  either (`mac_sign_runner`). The program is still for Apple silicon, and the package is still
-  installed and run on an Apple silicon Mac before a release
-  (`docs/packaging/macos-signing.md`, "Which Mac signs").
-
-### Changed: on Anyway Stream 0.1.0-beta.9
-
-- Every Anyway Stream pin is `=0.1.0-beta.9` (`anyway-stream`, `anyway-stream-audio`,
-  `anyway-card-bridge`); `anyway-stream-proto`, `anyway-ptp-servo` and `anyway-dns` come
-  from Anyway Base at 0.1.0-beta.10. The macOS package's Anyway Card driver is built from
-  Anyway Stream's `v0.1.0-beta.9` (`packaging/macos/anyway-stream.pin`).
-
-### Changed: a name or label holds at most 255 bytes
-
-- **Changed: the limit for a stream's name, a label, an identity and an output's or input's
-  name is 255 bytes of UTF-8, not 255 characters.** One limit everywhere, the AES70 face's:
-  the engine, the page and the device name now agree. Only text outside ASCII is affected (a
-  name of 100 Thai or 70 emoji characters is too long now); 256 bytes are refused with
-  ParameterOutOfRange and nothing is stored, and a character is never cut in two. A longer
-  name saved by an earlier release still loads, is shown as it was and stays through changes
-  of anything else; it has to fit when it is itself next changed.
 
 ### Fixed: a press could make another route than the one aimed at
 
@@ -100,6 +167,21 @@ listed at its end.
 - **Changed**: the status line says what a press did, not "done": "on", "off", or "on,
   replaced Booth mic 1" when the output played another channel. The made route's row and
   column are outlined for a moment.
+
+### Fixed: a large site's devices were left out of the list, and nothing said so
+
+- **The engine lists 1,024 devices, as it says it does.** Its browse of multicast DNS held 256
+  services, and an AES70 or a Dante device announces two: past about 128 devices of a kind new
+  ones were not listed, with no alert. It now holds every service of 1,024 devices of each
+  kind, and is told of as many that go at once (past 1,024 services some stayed listed that were
+  gone). A test ties the two limits together.
+- Devices that lose their power without a goodbye hold their places in the browse for up to 75
+  minutes. When they and those found may fill it, the history says so.
+- The list is told once for a burst of changes (100 ms of quiet, 1 s at most), not once for each
+  service, and the history names the first 20 devices that come or go at once and counts the
+  rest.
+- The web listener lets in the pages of every engine counted, not of the first 85 or so.
+- The history says when 256 RAVENNA sessions are found, the most Anyway Stream's browse holds.
 
 ### Fixed: small faults
 

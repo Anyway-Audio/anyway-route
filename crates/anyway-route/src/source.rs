@@ -10,6 +10,8 @@ use anyway_stream::clock::{ClockModel, MediaClock};
 use anyway_stream::send_session::{PacketSource, SAMPLE_RATE};
 use anyway_stream_audio::{Input, InputProbe};
 
+use crate::levels::InputPoint;
+
 /// One send's audio: the packets, and how many of them had to be sent without the audio they
 /// should have carried (a source gap).
 pub trait SendFeed: PacketSource + Send {
@@ -27,6 +29,10 @@ pub trait SoundSource: Send {
     fn failed(&self) -> Option<String>;
     /// A feed of the inputs in `pick` (numbered from 0), in that order, one stream channel each.
     fn packet_source(&mut self, pick: &[u16]) -> Result<Box<dyn SendFeed>, String>;
+    /// Its captured inputs, to read their levels from; None for one that captures nothing.
+    fn input_point(&self) -> Option<InputPoint> {
+        None
+    }
 }
 
 /// Opens the input device; called at start and again while it is missing.
@@ -63,6 +69,14 @@ impl DeviceSource {
 
 /// A capture source, with its gaps counted: packets that needed audio not yet captured, or
 /// that were asked for at a length other than the pick's.
+///
+/// Its packets are stamped as sent, not as captured. [`CaptureSource`] gives the frame its audio
+/// was captured at, [`DEFAULT_CAPTURE_DELAY_MS`] before the packet leaves, and a packet stamped
+/// so arrives 26 ms after its timestamp: a receiver with a short fixed delay (Dante's in AES67
+/// mode has 2 ms) has nowhere to play it, and one of ours raises its own delay to reach it. So
+/// the frame asked for is given back: the stream says when a sound was sent, not when it was
+/// captured. Every feed made here is late by the same delay, so sounds captured together, on one
+/// engine or several, keep one timestamp.
 struct Captured {
     source: CaptureSource,
     gaps: u64,
@@ -77,12 +91,13 @@ impl PacketSource for Captured {
         samples: &mut [f32],
     ) -> i64 {
         let mismatched = self.source.mismatched_packets();
-        let first = self.source.fill(frame, model, media, samples);
+        // The audio is the capture source's; the frame it was captured at is left aside.
+        let _captured_at = self.source.fill(frame, model, media, samples);
         let short = self.source.take_margin_ms().is_some_and(|m| m < 0.0);
         if short || self.source.mismatched_packets() != mismatched {
             self.gaps += 1;
         }
-        first
+        frame
     }
 }
 
@@ -104,11 +119,20 @@ impl SoundSource for DeviceSource {
     fn packet_source(&mut self, pick: &[u16]) -> Result<Box<dyn SendFeed>, String> {
         captured(self.0.reader(), self.0.channels(), self.0.rate(), pick)
     }
+
+    fn input_point(&self) -> Option<InputPoint> {
+        Some(InputPoint {
+            reader: self.0.reader(),
+            channels: self.0.channels(),
+            rate: self.0.rate(),
+        })
+    }
 }
 
 /// A feed from a capture buffer at the default capture delay, its gaps counted: what a sound
-/// device's input gives, and the system card's inputs too.
-pub(crate) fn captured(
+/// device's input gives, and the system card's inputs too. Its packets are stamped as sent
+/// (see `Captured`).
+pub fn captured(
     reader: CaptureReader,
     channels: usize,
     rate: u32,
@@ -216,11 +240,197 @@ impl SoundSource for ToneSource {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use anyway_stream::send_session::{check_channels, FRAMES_PER_PACKET};
+    use std::net::Ipv4Addr;
+
+    use anyway_stream::capture;
+    use anyway_stream::net;
+    use anyway_stream::proto::rtp::RtpPacket;
+    use anyway_stream::send_session::{
+        check_channels, SecondaryLeg, SendConfig, SendSession, FRAMES_PER_PACKET,
+    };
 
     use crate::core::patch::MAX_SEND_CHANNELS;
+
+    /// The number a captured frame holds in each of the card's two channels: a ramp, so that a
+    /// frame read twice, dropped or moved shows.
+    fn ramp(frame: i64) -> [f32; 2] {
+        let v = frame.rem_euclid(4_800) as f32 / 4_800.0 - 0.5;
+        [v, -v / 2.0]
+    }
+
+    /// A sound device's input captured now, on a thread of its own: 10 ms blocks of a
+    /// 1 kHz tone at -20 dBFS on both channels, each with the time its first frame was taken.
+    pub(crate) struct Mic {
+        pub(crate) reader: CaptureReader,
+        stop: Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Mic {
+        pub(crate) fn start() -> Mic {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let (mut writer, reader) = capture::buffer(2, SAMPLE_RATE, 65_536);
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopping = stop.clone();
+            let began = net::local_now_ns();
+            let thread = std::thread::spawn(move || {
+                for block in 0i64.. {
+                    // A card hands a block over once its last frame is taken.
+                    net::sleep_until(began + (block + 1) * 10_000_000);
+                    if stopping.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let samples: Vec<f32> = (0..480)
+                        .flat_map(|n| {
+                            let t = (block * 480 + n) as f64 / f64::from(SAMPLE_RATE);
+                            [0.1 * (std::f64::consts::TAU * 1000.0 * t).sin() as f32; 2]
+                        })
+                        .collect();
+                    writer.write(&samples, began + block * 10_000_000);
+                }
+            });
+            Mic {
+                reader,
+                stop,
+                thread: Some(thread),
+            }
+        }
+    }
+
+    impl Drop for Mic {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    /// A captured feed says each packet's audio was taken when the packet is sent, not the
+    /// capture delay before; the audio itself is what the capture source reads, bit for bit.
+    #[test]
+    fn a_captured_feed_is_stamped_as_sent_and_its_audio_is_untouched() {
+        let (mut writer, reader) = capture::buffer(2, SAMPLE_RATE, 65_536);
+        for block in 0..100i64 {
+            let samples: Vec<f32> = (0..480).flat_map(|n| ramp(block * 480 + n)).collect();
+            writer.write(&samples, block * 10_000_000);
+        }
+        let model = ClockModel::fixed(0, 0);
+        let media = MediaClock {
+            sample_rate: SAMPLE_RATE,
+            offset: 0,
+        };
+        let pick = [1u16, 0, 1];
+        let mut feed = captured(reader.clone(), 2, SAMPLE_RATE, &pick).unwrap();
+        let mut plain =
+            CaptureSource::new(reader, 2, SAMPLE_RATE, &pick, DEFAULT_CAPTURE_DELAY_MS).unwrap();
+        let mut heard = 0.0f32;
+        for packet in 0..500 {
+            let frame = 24_000 + packet * i64::from(FRAMES_PER_PACKET);
+            let (mut ours, mut theirs) = ([0f32; 48 * 3], [0f32; 48 * 3]);
+            assert_eq!(feed.fill(frame, &model, &media, &mut ours), frame);
+            assert_eq!(
+                plain.fill(frame, &model, &media, &mut theirs),
+                frame - 1_200
+            );
+            let bits = |s: &[f32]| s.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&ours), bits(&theirs), "packet {packet}");
+            heard = ours.iter().fold(heard, |p, s| p.max(s.abs()));
+        }
+        assert!(heard > 0.4, "{heard}");
+        assert_eq!(feed.source_gaps(), 0);
+    }
+
+    /// On the network: a packet of captured audio arrives with a timestamp within 2 ms of the
+    /// media clock then (1 ms of it is the packet itself), as one of a tone does, so that a
+    /// receiver with a short fixed delay can play it. On both paths of a stream sent twice the
+    /// same packet, bit for bit.
+    #[test]
+    fn a_captured_packet_arrives_within_2_ms_of_its_timestamp_on_both_paths() {
+        let Some(interface) = crate::discover::loopback() else {
+            return;
+        };
+        let groups = [251, 252].map(|last| Ipv4Addr::new(239, 69, 251, last));
+        let sockets = groups.map(|group| {
+            let socket = net::open_receiver(group, 5251, interface, true).expect("a member");
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            socket
+        });
+        let mic = Mic::start();
+        let mut feed = captured(mic.reader.clone(), 2, SAMPLE_RATE, &[0, 1]).unwrap();
+        let mut config = SendConfig::new("anyway-route stamped as sent", 2);
+        config.destination = Some(groups[0]);
+        config.port = 5251;
+        let mut second = SecondaryLeg::new(interface);
+        second.destination = Some(groups[1]);
+        config.secondary = Some(second);
+        let model = ClockModel::fixed(net::local_now_ns(), net::system_tai_ns());
+        let mut session = SendSession::open(interface, config, None, model).unwrap();
+        let media = MediaClock {
+            sample_rate: SAMPLE_RATE,
+            offset: session.stream().media_clock_offset.unwrap_or(0),
+        };
+        let mut behind = Vec::new();
+        for _ in 0..300 {
+            if session.send_next(&mut *feed).resynced {
+                continue;
+            }
+            let mut packets = [[0u8; 2048]; 2];
+            let mut lengths = [0; 2];
+            for leg in 0..2 {
+                lengths[leg] = sockets[leg].recv(&mut packets[leg]).expect("the packet");
+                if leg == 0 {
+                    let now = media.timestamp_at(model.ptp_ns(net::local_now_ns()));
+                    let packet = RtpPacket::parse(&packets[0][..lengths[0]]).unwrap();
+                    let frames = now.wrapping_sub(packet.header.timestamp) as i32;
+                    behind.push(f64::from(frames) / 48.0);
+                }
+            }
+            assert_eq!(packets[0][..lengths[0]], packets[1][..lengths[1]]);
+        }
+        // The median: a machine that holds the test off makes single packets late.
+        behind.sort_by(f64::total_cmp);
+        let median = behind[behind.len() / 2];
+        eprintln!(
+            "behind the media clock: median {median:.2} ms of {}",
+            behind.len()
+        );
+        assert!((1.0..=2.0).contains(&median), "{median} ms behind");
+    }
+
+    /// All three sound sources (a device, the PipeWire card, the Mac card) make their feeds
+    /// here: none makes a capture source of its own, which would be stamped otherwise. Read
+    /// from the source, as each is built on its own system only.
+    #[test]
+    fn every_sound_source_makes_its_feeds_through_captured() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let (mut dirs, mut through) = (vec![src], Vec::new());
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                if text.contains("captured(self.0.reader()") || text.contains("::captured(reader") {
+                    through.push(name.clone());
+                }
+                let own = ["new(", "for_stream("].map(|f| format!("CaptureSource::{f}"));
+                assert!(
+                    name == "source.rs" || !own.iter().any(|f| text.contains(f)),
+                    "{name} makes a capture source of its own"
+                );
+            }
+        }
+        through.sort();
+        assert_eq!(through, ["mac_card.rs", "pipewire_card.rs", "source.rs"]);
+    }
 
     #[test]
     fn max_send_channels_is_paradisos_cap() {

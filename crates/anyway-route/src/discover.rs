@@ -40,6 +40,11 @@ pub trait Discover: Send {
     fn sap_sessions(&self) -> usize {
         0
     }
+
+    /// How many RAVENNA sessions are held.
+    fn ravenna_sessions(&self) -> usize {
+        0
+    }
 }
 
 impl Discover for Browser {
@@ -57,6 +62,12 @@ impl Discover for Browser {
 
     fn sap_sessions(&self) -> usize {
         Browser::sap_sessions(self)
+    }
+
+    fn ravenna_sessions(&self) -> usize {
+        self.heard()
+            .len()
+            .saturating_sub(Browser::sap_sessions(self))
     }
 }
 

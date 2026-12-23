@@ -43,6 +43,7 @@ use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
 use crate::card::{Count, NO_OUTPUTS};
 use crate::declick::Guard;
+use crate::levels::{InputPoint, Levels};
 use crate::mixer_front::MixerFront;
 use crate::runner::SinkOpener;
 use crate::sink::Sink;
@@ -791,6 +792,9 @@ impl Sink for MacSink {
     fn feeds(&self) -> usize {
         self.front.feeds()
     }
+    fn levels(&self) -> Option<Arc<Levels>> {
+        Some(self.front.levels())
+    }
 }
 
 impl Drop for MacSink {
@@ -820,6 +824,13 @@ impl SoundSource for MacSource {
             return Err("the card has no inputs".into());
         };
         crate::source::captured(reader.clone(), self.channels, RATE, pick)
+    }
+    fn input_point(&self) -> Option<InputPoint> {
+        Some(InputPoint {
+            reader: self.reader.clone()?,
+            channels: self.channels,
+            rate: RATE,
+        })
     }
 }
 

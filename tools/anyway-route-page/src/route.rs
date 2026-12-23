@@ -8,6 +8,7 @@
 //! Each export wraps a plain `…_json` function, which the native tests call.
 
 use anyway_control_device::model::{OcaMediaStreamEndpoint, OcaPortID, OcaStatus};
+use anyway_route_core::levels;
 use anyway_route_core::view::clocks::ClockOptions;
 use anyway_route_core::view::matrix::MatrixOptions;
 use anyway_route_core::view::trace_view::TraceViewOptions;
@@ -410,6 +411,64 @@ pub fn window_rises(reads: &str) -> String {
     window_rises_json(reads)
 }
 
+pub(crate) fn link_summary_json(devices: &str, utc_offset_min: f64) -> String {
+    use anyway_route_core::view::link::{link_summary, LinkDevice, LinkSign, LinkState};
+    // Read and written as plain JSON values, as the rest of this file does: the types' own
+    // (de)serialisers would be built into the page a second time, for some 8,000 bytes.
+    let Ok(Value::Array(list)) = serde_json::from_str::<Value>(devices) else {
+        return error("not a list of devices");
+    };
+    let state = |v: &Value| match v.as_str() {
+        Some("live") => Some(LinkState::Live),
+        Some("connecting") => Some(LinkState::Connecting),
+        Some("lost") => Some(LinkState::Lost),
+        _ => None,
+    };
+    let mut d = Vec::with_capacity(list.len());
+    for v in &list {
+        let (Some(name), Some(state)) = (v["name"].as_str(), state(&v["state"])) else {
+            return error("not a list of devices");
+        };
+        d.push(LinkDevice {
+            name: name.to_string(),
+            state,
+            since_ms: v["since_ms"].as_u64(),
+            connected: v["connected"].as_bool().unwrap_or(false),
+        });
+    }
+    let words = |s: LinkState| match s {
+        LinkState::Live => "live",
+        LinkState::Connecting => "connecting",
+        LinkState::Lost => "lost",
+    };
+    let sum = link_summary(&d, utc_offset_min as i32);
+    let lines: Vec<Value> = sum
+        .devices
+        .iter()
+        .map(|l| {
+            json!({ "name": l.name, "state": words(l.state), "since_ms": l.since_ms,
+                "connected": l.connected, "text": l.text })
+        })
+        .collect();
+    let sign = match sum.state {
+        LinkSign::Good => "good",
+        LinkSign::Degraded => "degraded",
+        LinkSign::Lost => "lost",
+        LinkSign::Searching => "searching",
+        LinkSign::None => "none",
+    };
+    json!({ "state": sign, "name": sum.name, "word": sum.word, "text": sum.text,
+        "spoken": sum.spoken, "count": sum.count, "devices": lines })
+    .to_string()
+}
+
+/// The link sign: its state, words and list (view::link::link_summary). `devices` is a JSON
+/// list of `{ name, state: "live"|"connecting"|"lost", since_ms, connected }`.
+#[wasm_bindgen(js_name = linkSummary)]
+pub fn link_summary(devices: &str, utc_offset_min: f64) -> String {
+    link_summary_json(devices, utc_offset_min)
+}
+
 #[wasm_bindgen(js_name = takeRead)]
 pub fn take_read(reads: &str, read: &str) -> String {
     take_read_json(reads, read)
@@ -469,6 +528,22 @@ pub fn dante_clock_identity(aid: &str) -> String {
         *b = u8::from_str_radix(&a[2 * i..2 * i + 2], 16).unwrap_or(0);
     }
     matrix::dante_clock_identity(&bytes)
+}
+
+// ---------------------------------------------------------------------
+// Levels.
+
+/// What each channel's meter shows, of a list of peak and RMS readings as an engine tells it
+/// (`levels::Presence::code`: 0 not measured, 1 silent, 2 to 13 signal, 255 clip).
+#[wasm_bindgen(js_name = levelCodes)]
+pub fn level_codes(readings: &[f64]) -> Vec<u8> {
+    levels::codes(readings)
+}
+
+/// A channel's level in words ("-18 dBFS peak, -24 RMS", "silent", "not measured").
+#[wasm_bindgen(js_name = levelWords)]
+pub fn level_words(peak_db: f64, rms_db: f64) -> String {
+    levels::words(peak_db, rms_db)
 }
 
 // ---------------------------------------------------------------------

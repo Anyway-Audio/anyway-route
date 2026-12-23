@@ -203,7 +203,7 @@ impl Node {
         let api = self.api.clone();
         std::thread::spawn(move || {
             let req = Request::new("PATCH", &target)
-                .with_host("127.0.0.1:3212")
+                .with_host("192.0.2.10:3212")
                 .with_json(body.as_bytes());
             let at = TaiTime::new(2, 0).unwrap();
             let r = api.lock().unwrap().handle(&req, at, &mut face);
