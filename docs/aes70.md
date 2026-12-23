@@ -1528,16 +1528,21 @@ played; and those per-feed counts readable without taking a lock the receive thr
 every packet (the player's; the session's `counts` are already read without one).
 
 **While it lasts.** When packets of a stream arrive and nothing of them is played for 2 s (5 s for
-one that has just begun), a line says so at once, and another says when it ends; what befalls
-several streams at once has one line, the engine's. At most one such line for a subscription every
-10 s. It counts as a dropout. It goes by packets and blocks played, never by how loud they are, and
-a subscription that is not receiving by its own state has none.
+one that has just begun), a line says so at once, and another says when it ends. Each stream has
+its own beginning and end: while nothing of it is played, it is in a line that has not ended. Those
+that fall silent at once share the engine's line, which also says which are played again and which
+are not. One that falls silent again within 10 s is said once more, and that ends once it has been
+played for 10 s without a break. It goes by packets and blocks played, never by how loud they are,
+and a subscription that is not receiving by its own state has none. From 0.5 s on it counts as a
+dropout; one too short to be said while it lasts has a dropout line when it ends.
 
 ```
 nothing of it is played, though its packets arrive
 played again, after 3.30 s
-nothing of 8 streams is played, though their packets arrive
-all 8 streams are played again, after 4.97 s
+nothing of 5 streams is played, though their packets arrive: Stage 1, Stage 2, Stage 3 and 2 more
+3 of 5 streams are played again; 2 are not: Stage 4, Stage 5
+the last 2 of 5 streams are played again, after 45.00 s: Stage 4, Stage 5
+dropout: 1.30 s without audio from 2026-12-13T14:47:00.000Z, while its packets arrived
 ```
 
 ## Provisional

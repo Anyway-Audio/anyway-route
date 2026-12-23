@@ -2167,7 +2167,13 @@ impl Core {
         let acts = self.resolver.tick(now_ms);
         self.apply(now_ms, unix_ms, acts);
         // A stop the rate limit held back is said once its time is up.
-        for (id, line) in self.dropouts.tick(now_ms, unix_ms) {
+        let patch = &self.patch;
+        let name = |id: u32| {
+            patch
+                .get(id)
+                .map_or_else(|| format!("stream {id}"), |s| s.name.clone())
+        };
+        for (id, line) in self.dropouts.tick(now_ms, unix_ms, &name) {
             self.say(unix_ms, id, line);
         }
         let acts = self.sends.tick(now_ms);

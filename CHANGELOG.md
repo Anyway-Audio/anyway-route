@@ -13,10 +13,12 @@ listed at its end.
 
 - **"no dropouts" after seconds of silence:** when the sound card stopped taking sound, or stayed
   in one block for seconds, the engine counted nothing, and its counts said "no dropouts". Time in
-  which a stream's packets arrive and nothing of them is played counts as a dropout now.
-- **It is said while it lasts:** a line in the history after 2 s, and another when it ends; several
-  streams at once share theirs. It goes by packets, never by how loud they are, and leaves alone
-  what is silent for a reason the engine knows.
+  which a stream's packets arrive and nothing of them is played counts as a dropout now, from half
+  a second on.
+- **It is said while it lasts:** a line in the history after 2 s, and another when it ends. Streams
+  that fall silent at once share a line, which then says which are played again and which are not.
+  It goes by packets, never by how loud they are, and leaves alone what is silent for a reason the
+  engine knows.
 - `/metrics` has the longest such time (`anyway_route_subscription_unplayed_longest_seconds`), also
   when it was too short to be said.
 
