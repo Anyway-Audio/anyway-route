@@ -244,7 +244,7 @@ person has set**:
 
 | It says | The engine |
 |---|---|
-| `is04.heartbeat_interval` | uses it for its heartbeats to the registry |
+| `is04.heartbeat_interval` | uses it for its heartbeats to the registry, as given (1 to 1000 s). Above 60 s an alert says that a registry may drop the engine in between; once one has, the engine sends a heartbeat every 5 s again. No call to a registry is waited for longer than 5 s |
 | `ptp.domain_number` | shows an alert when it is not the engine's (`--ptp-domain`), naming both, and stays where it is |
 | another system `id` than last time (kept in `nmos-system` beside the patch file) | shows an alert that names the new and the old system, until the engine is started again; routes and sends stay as they are |
 | `ptp.announce_receipt_timeout`, `syslog`, `syslogv2` | nothing |

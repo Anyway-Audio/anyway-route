@@ -15,8 +15,9 @@ listed at its end.
   Channel Mapping API v1.0, a view of the same patch the page shows. A change is one edit of the
   patch, all of it or none, with its lines in the history; scheduled changes wait for their time.
 - The engine reads an NMOS System API once at start, if one is found. It takes the heartbeat
-  interval from it; a PTP domain that differs, and another system than last time, are only said.
-  Nothing a person has set is changed by it. See docs/nmos.md.
+  interval from it. A PTP domain that differs, another system than last time (named, new and old)
+  and a heartbeat interval above 60 s are alerts on the page. Nothing a person has set is changed
+  by it. See docs/nmos.md.
 
 ### Fixed: two faults of the NMOS connection API (IS-05)
 

@@ -505,6 +505,7 @@ fn another_nmos_system_or_ptp_domain_is_an_alert_and_changes_nothing() {
         3_000,
         Some("now B, before A".into()),
         Some("127, not 0".into()),
+        Some("every 600 s".into()),
     );
     let alerts: Vec<_> = c
         .health()
@@ -522,6 +523,10 @@ fn another_nmos_system_or_ptp_domain_is_an_alert_and_changes_nothing() {
             (
                 AlertKind::SystemDomain,
                 "the NMOS system uses another PTP domain: 127, not 0"
+            ),
+            (
+                AlertKind::SlowHeartbeat,
+                "NMOS controllers may lose sight of this engine: every 600 s"
             ),
         ]
     );

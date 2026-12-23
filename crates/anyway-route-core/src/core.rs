@@ -2884,13 +2884,20 @@ impl Core {
         self.identity
     }
 
-    /// What the NMOS System API read at start (IS-09) says that is not as the engine is: another
-    /// system than the last time, another PTP domain. Told by an alert each, which stands until
-    /// the engine stops; nothing is changed for it.
-    pub fn nmos_system(&mut self, unix_ms: u64, other: Option<String>, domain: Option<String>) {
+    /// What the NMOS System API read at start (IS-09) says that a person should know: another
+    /// system than the last time, another PTP domain, heartbeats very far apart. Told by an
+    /// alert each, which stands until the engine stops; nothing a person set is changed for it.
+    pub fn nmos_system(
+        &mut self,
+        unix_ms: u64,
+        other: Option<String>,
+        domain: Option<String>,
+        slow: Option<String>,
+    ) {
         for (kind, detail) in [
             (AlertKind::OtherSystem, other),
             (AlertKind::SystemDomain, domain),
+            (AlertKind::SlowHeartbeat, slow),
         ] {
             let on = detail.is_some();
             let (changes, moved) = self

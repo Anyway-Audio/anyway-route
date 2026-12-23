@@ -28,6 +28,8 @@ use super::{http_get, lock_node, Shared_, MAX_FOUND};
 pub const SYSTEM_FILE: &str = "nmos-system";
 /// The longest one System API is waited for.
 pub const SYSTEM_WAIT: Duration = Duration::from_secs(2);
+/// A heartbeat interval above this is an alert: registries commonly drop a node after 12 s.
+pub const SLOW_HEARTBEAT: Duration = Duration::from_secs(60);
 const PASS: Duration = Duration::from_millis(250);
 
 /// What the engine compares the system's parameters with.
@@ -48,6 +50,8 @@ pub struct Told {
     pub other: Option<String>,
     /// Its PTP domain is not the engine's.
     pub domain: Option<String>,
+    /// It asks for heartbeats further apart than [`SLOW_HEARTBEAT`].
+    pub slow: Option<String>,
 }
 
 /// Finds a System API, reads its global resource and uses it; ends when that is done, or when
@@ -176,6 +180,13 @@ fn told(name: &str, global: &Global, ours: &Ours) -> Told {
             m.ours
         ));
     }
+    if global.heartbeat_interval() > SLOW_HEARTBEAT {
+        out.slow = Some(format!(
+            "{} asks for a heartbeat only every {} s, and a registry may drop the engine in between. Once one has, the engine sends one every 5 s",
+            named(&label, system.id),
+            global.is04.heartbeat_interval
+        ));
+    }
     let Some(file) = &ours.file else { return out };
     let last = stored(file);
     let change = SystemChange::compare(last.as_ref().map(|(s, _)| s.clone()), system);
@@ -247,6 +258,12 @@ mod tests {
         assert!(first.lines[0].contains("\"Plant\"") && first.lines[0].contains("every 8 s"));
         let domain = first.domain.unwrap();
         assert!(domain.contains("says domain 127; this engine stays on 110"));
+        assert_eq!(first.slow, None);
+        let mut slow = global(a, "10:0", 110);
+        slow.is04.heartbeat_interval = 60;
+        assert_eq!(said(&slow).slow, None);
+        slow.is04.heartbeat_interval = 61;
+        assert!(said(&slow).slow.unwrap().contains("only every 61 s"));
         let quiet = |t: Told| (t.lines.len(), t.other, t.domain) == (1, None, None);
         assert!(quiet(said(&global(a, "10:0", 110))), "the same system");
         assert!(said(&global(a, "11:0", 110)).lines[1].contains("changed since"));

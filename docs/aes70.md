@@ -1048,6 +1048,7 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 22 leader refused | warn | the trusted-leader list is on (off by default) and a clock of this engine heard Announces naming a grandmaster the list does not hold: it is not followed, and does not hold the engine's clock back from serving (ER 1009 5.2). One alert; its text names the grandmasters refused in the last minute (at most 8 a clock), and follows them | none was heard for a minute, the list now holds them, or the list is turned off |
 | 25 another NMOS system | warn | at start, the NMOS System API read (IS-09) is of another system than the last time: the engine may have been moved. The text names the new and the old one; nothing is changed for it | not while the engine runs; the new one is the known one at the next start |
 | 26 the NMOS system's PTP domain | warn | at start, the NMOS System API read says another PTP domain than the engine's; the text names both, and the engine stays on its own | not while the engine runs |
+| 27 slow NMOS heartbeat | warn | at start, the NMOS System API read asks for heartbeats more than 60 s apart: a registry may drop the engine in between (many do after 12 s), and controllers then do not see it. The text names the system and the interval | not while the engine runs |
 
 Kind 21 needs the operator: the held step is followed once it is accepted, with AnywayEngine's
 AcceptHeldStep (see "The PTP guards", below). Starting the engine again follows it too (a
