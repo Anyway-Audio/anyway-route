@@ -34,6 +34,23 @@ export const STREAMS_ROLE = "Streams";
 /** The device manager: AES70's fixed object 1 (the device's name, its operational state). */
 export const DEVICE_MANAGER = 1;
 
+/**
+ * The engine's lists of levels (OcaNumericObserverList objects), by role path: what each send's
+ * channels send and what is received for each output, which the matrix shows; and the card's
+ * inputs and what its outputs play, which an open trace shows.
+ */
+export const LEVEL_LISTS = Object.freeze({
+  sends: "Meters/Send Levels",
+  receives: "Meters/Receive Levels",
+  inputs: "Meters/Input Levels",
+  outputs: "Meters/Output Levels",
+});
+/** The most engines whose levels one page follows. */
+export const MAX_LEVEL_ENGINES = 16;
+/** The lists the matrix needs, and those an open trace does too. */
+export const MATRIX_LEVELS = Object.freeze(["sends", "receives"]);
+export const TRACE_LEVELS = Object.freeze(["sends", "receives", "inputs", "outputs"]);
+
 /** The AES70 keep-alive the page asks of each device (AES70-3 6.4): 10 s. */
 export const KEEP_ALIVE_MS = 10000;
 
@@ -868,6 +885,9 @@ export function sourceKey(name, destination) {
 }
 
 const SEP = "\u0001";
+
+/** The key of a stream's channel, a row of the matrix (the core's view::matrix::row_key). */
+export const streamRowKey = (name, destination, ch) => `s${SEP}${sourceKey(name, destination)}${SEP}${ch}`;
 /** A column's key: an engine's output. */
 export const outputColKey = (engine, index) => `o${SEP}${engine}${SEP}${index}`;
 
@@ -1781,7 +1801,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "8d37b4dcab4828f2";
+export const PAGE_ID = "07e999dfd8ad00bd";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -2013,6 +2033,104 @@ const MAX_DELAY = 2147483647;
 const MAX_MESSAGE = 64 * 1024;
 
 /** Each member the page reads, by key, with the object it is on ("device" or "engine"). */
+/** OcaNumericObserverList's Observation event. */
+const LEVEL_EVENT = "3.1";
+
+/** An Observation's readings: a peak then an RMS a channel, NaN where not measured. */
+export function readLevels(value) {
+  const list = value && Array.isArray(value.Reading) ? value.Reading : [];
+  return Float64Array.from(list, Number);
+}
+
+/**
+ * Whose the channels of an engine's lists of levels are, by the matrix's row and column keys.
+ * A list is by position: the sends in the order of the engine's output endpoints, each with its
+ * channels, and the outputs in port order.
+ */
+export function levelKeys(peer, kind) {
+  if (kind !== "sends") {
+    if (!Array.isArray(peer.ports)) return [];
+    const { inputs, outputs } = portsOf(peer);
+    // As the core names them (view::trace_view::input_key, output_key).
+    if (kind === "inputs") return inputs.map((i) => `i${SEP}${peer.key}${SEP}${i.index}`);
+    if (kind === "outputs") return outputs.map((o) => `p${SEP}${peer.key}${SEP}${o.index}`);
+    return outputs.map((o) => outputColKey(peer.key, o.index));
+  }
+  if (!Array.isArray(peer.endpoints)) return [];
+  const sends = new Map(sendsOf(peer).map((s) => [s.id, s]));
+  const keys = [];
+  for (const e of peer.endpoints) {
+    const s = e.Direction === 2 ? sends.get(e.IDInternal) : null;
+    if (!s) continue;
+    for (let ch = 1; ch <= s.inputs.length; ch++) keys.push(streamRowKey(s.name, s.destination, ch));
+  }
+  return keys;
+}
+
+/** How long levels stand with no word from the engine, and how long a clip is shown. */
+export const LEVELS_STALE_MS = 1000;
+export const CLIP_HOLD_MS = 2000;
+/** How often the channels' accessible names take the level. */
+const LEVEL_NAMES_MS = 10000;
+/** A meter's codes (the core's levels::Presence::code). */
+const NOT_MEASURED = 0;
+const CLIP = 255;
+
+/** The levels last heard, by row and column key, for the page's meters. */
+export class LevelBook {
+  constructor() {
+    this.held = new Map(); // key → {peak, rms, code, at, clipUntil}
+    this.lists = new Map(); // engine and kind → the keys last told
+  }
+
+  /**
+   * Takes one list from `engine`, whose channels are `keys`'; returns the keys whose meter
+   * changed. A list that does not fit its keys (the page and the engine a change apart) says
+   * nothing of any channel.
+   */
+  take(engine, kind, keys, readings, now) {
+    const list = `${kind}${SEP}${engine}`;
+    const fits = readings.length === 2 * keys.length;
+    const codes = fits ? core.levelCodes(readings) : null;
+    const changed = [];
+    for (const key of this.lists.get(list) ?? []) {
+      if (!fits || !keys.includes(key)) this.drop(key, changed);
+    }
+    this.lists.set(list, fits ? keys : []);
+    if (!fits) return changed;
+    keys.forEach((key, i) => {
+      const was = this.held.get(key);
+      const clipUntil = codes[i] === CLIP ? now + CLIP_HOLD_MS : (was?.clipUntil ?? 0);
+      const code = codes[i] !== NOT_MEASURED && now < clipUntil ? CLIP : codes[i];
+      this.held.set(key, { peak: readings[2 * i], rms: readings[2 * i + 1], code, at: now, clipUntil });
+      if (code !== (was?.code ?? NOT_MEASURED)) changed.push(key);
+    });
+    return changed;
+  }
+
+  drop(key, changed) {
+    const was = this.held.get(key);
+    this.held.delete(key);
+    if (was && was.code !== NOT_MEASURED) changed.push(key);
+  }
+
+  /** Forgets levels no longer told; returns the keys whose meter changed. */
+  expire(now) {
+    const changed = [];
+    for (const [key, l] of this.held) if (now - l.at > LEVELS_STALE_MS) this.drop(key, changed);
+    return changed;
+  }
+
+  code(key) {
+    return this.held.get(key)?.code ?? NOT_MEASURED;
+  }
+
+  words(key) {
+    const l = this.held.get(key);
+    return core.levelWords(l ? l.peak : NaN, l ? l.rms : NaN);
+  }
+}
+
 const MEMBERS = Object.freeze({
   ...Object.fromEntries(Object.entries(DEVICE).map(([k, m]) => [k, { ...m, on: "device" }])),
   ...Object.fromEntries(Object.entries(ENGINE).map(([k, m]) => [k, { ...m, on: "engine" }])),
@@ -2024,13 +2142,17 @@ const MEMBERS = Object.freeze({
  * called after anything this peer knows changes.
  */
 export class Peer {
-  constructor({ url, glue, WebSocketImpl, now, onChange, served = false, foundName = "", roleMs = ROLE_MS }) {
+  constructor({ url, glue, WebSocketImpl, now, onChange, onLevels = null, served = false, foundName = "", roleMs = ROLE_MS }) {
     this.key = normalUrl(url);
     this.url = url;
     this.served = served;
     this.foundName = foundName;
     this.now = now;
     this.onChange = onChange;
+    // Told of levels, ten times a second: apart from onChange, which draws the page.
+    this.onLevels = onLevels;
+    this.levelsWanted = []; // the kinds of LEVEL_LISTS
+    this.levelLists = new Map(); // the subscribed list's object number → its kind
     this.WebSocketImpl = WebSocketImpl;
     this.engine = new glue.Engine(now(), { keepAliveMs: KEEP_ALIVE_MS });
     this.sock = null;
@@ -2245,6 +2367,11 @@ export class Peer {
           return false;
         }
         if (c.ono === DEVICE_MANAGER && c.event === "1.1") return this.managerChanged(c);
+        if (c.event === LEVEL_EVENT && this.levelLists.has(c.ono)) {
+          // Never a draw: the page paints its marks itself.
+          if (this.onLevels) this.onLevels(this, this.levelLists.get(c.ono), readLevels(c.value));
+          return false;
+        }
         if (c.event !== "1.1" || !Array.isArray(c.data)) return false;
         let table = null;
         if (this.device !== null && c.ono === this.device) table = DEVICE;
@@ -2329,11 +2456,55 @@ export class Peer {
       }
       this.subscribed.add(`${ono}/${event}`);
     }
+    this.followLevels();
     this.readAll();
     if (this.wantDetail) this.readOperational();
     clearInterval(this.clockTimer);
     this.clockTimer = setInterval(() => this.tick(), CLOCK_POLL_MS);
     queueMicrotask(() => this.drive());
+  }
+
+  /**
+   * The kinds of levels the page shows (LEVEL_LISTS; none while it is hidden): the engine tells
+   * only the lists a page is subscribed to, and measures nothing when there is none.
+   */
+  wantLevels(kinds) {
+    if (this.levelsWanted.join() === kinds.join() || this.closedForGood) return;
+    this.levelsWanted = [...kinds];
+    if (this.reachable && this.isAnyway) {
+      this.followLevels();
+      this.drive();
+    }
+  }
+
+  /** Subscribes to the engine's lists of levels, or leaves them. An older engine has none. */
+  followLevels() {
+    const wanted = new Map();
+    for (const kind of this.levelsWanted) {
+      const ono = this.findRole(LEVEL_LISTS[kind]);
+      if (ono !== null) wanted.set(ono, kind);
+    }
+    const t = this.now();
+    // A subscription is made again on every connection: one whose object is not the list any
+    // more is taken back.
+    for (const ono of this.levelLists.keys()) {
+      if (wanted.has(ono)) continue;
+      this.levelLists.delete(ono);
+      try {
+        this.engine.unsubscribe(ono, LEVEL_EVENT, t);
+      } catch {
+        // gone with its connection
+      }
+    }
+    for (const [ono, kind] of wanted) {
+      if (this.levelLists.has(ono)) continue;
+      try {
+        this.engine.subscribe(ono, LEVEL_EVENT, t);
+        this.levelLists.set(ono, kind);
+      } catch {
+        // tried again at the next connection
+      }
+    }
   }
 
   /** The transport object's watched values, as the mirror holds them. */
@@ -2838,13 +3009,16 @@ const STILL_WAITING = "still waiting for the engine to say what it did; tap agai
  * hosts (localEngineUrl) are opened, besides the engine that served the page.
  */
 export class Network {
-  constructor({ homeUrl, extraUrls = [], ignoredUrls = [], glue, WebSocketImpl, now, onChange, settleMs = SETTLE_MS, roleMs = ROLE_MS }) {
+  constructor({ homeUrl, extraUrls = [], ignoredUrls = [], glue, WebSocketImpl, now, onChange, onLevels = null, settleMs = SETTLE_MS, roleMs = ROLE_MS }) {
     this.settleMs = settleMs;
     this.roleMs = roleMs;
     this.glue = glue;
     this.WebSocketImpl = WebSocketImpl;
     this.now = now;
     this.onChange = onChange;
+    this.onLevels = onLevels;
+    this.levelsWanted = [];
+    this.levelEngines = { followed: 0, of: 0 };
     this.peers = new Map();
     this.homeKey = normalUrl(homeUrl);
     this.extras = extraUrls.map(normalUrl);
@@ -2853,6 +3027,22 @@ export class Network {
     this.notOpened = new Set();
     this.add(homeUrl, true, "");
     for (const u of extraUrls) this.add(u, false, "");
+  }
+
+  /**
+   * Follows the levels of the first MAX_LEVEL_ENGINES engines, the one that serves the page
+   * first, then in list order: each costs the page work ten times a second.
+   */
+  shareLevels() {
+    const engines = [...this.peers.values()].filter((p) => p.isAnyway && p.reachable);
+    this.levelEngines = { followed: Math.min(engines.length, MAX_LEVEL_ENGINES), of: engines.length };
+    engines.forEach((p, i) => p.wantLevels(i < MAX_LEVEL_ENGINES ? this.levelsWanted : []));
+  }
+
+  /** The kinds of levels the page shows (Peer.wantLevels), now and for engines to come. */
+  wantLevels(kinds) {
+    this.levelsWanted = kinds;
+    this.shareLevels();
   }
 
   /** Peers open, or opening: a device closed because it is not an engine does not count. */
@@ -2878,6 +3068,7 @@ export class Network {
       foundName,
       roleMs: this.roleMs,
       onChange: (p) => this.changed(p),
+      onLevels: this.onLevels,
     });
     this.peers.set(key, peer);
     if (this.detailKey && key === normalUrl(this.detailKey)) peer.wantDetail = true;
@@ -2888,6 +3079,7 @@ export class Network {
     if (peer.key === this.homeKey) this.follow(peer.devicesFound, peer.deviceInfo ? peer.deviceInfo.aid : "");
     // A device that is no Anyway device is closed once it has said where it is (its role).
     if (peer.isAnyway === false && peer.roleRead && !peer.closedForGood) peer.close();
+    this.shareLevels();
     this.onChange();
   }
 
@@ -3704,7 +3896,92 @@ function start() {
   /** Watches the matrix's header rows' heights, for the rows that stick under them. */
   let headSizes = null;
 
+  // --- levels: one mark in each send channel's header and each output's. A level sets an
+  // attribute on its mark and nothing else: the matrix is not drawn for it, and nothing moves.
+
+  const levels = new LevelBook();
+  /** The marks as last built, by row or column key. */
+  let meters = new Map();
+
+  function meter(key) {
+    const m = el("span", "lv");
+    m.setAttribute("aria-hidden", "true");
+    meters.set(key, m);
+    paintMeter(key);
+    return m;
+  }
+
+  function paintMeter(key) {
+    const m = meters.get(key);
+    if (!m) return;
+    const code = levels.code(key);
+    m.dataset.l = code === 0 ? "none" : code === 1 ? "silent" : code === 255 ? "clip" : "on";
+    m.style.backgroundSize = code > 1 && code < 255 ? `${((code - 1) * 100) / 12}% 100%` : "";
+  }
+
+  /** The open trace's levels, in words, each in its step. */
+  function paintTraceLevels() {
+    for (const n of document.querySelectorAll("[data-level-of]")) text(n, `level ${levels.words(n.dataset.levelOf)}`);
+  }
+
+  /** The levels the page shows now: none while hidden, the card's too while a trace is open. */
+  function followLevels() {
+    if (network) network.wantLevels(document.hidden ? [] : traced !== null ? TRACE_LEVELS : MATRIX_LEVELS);
+  }
+
+  /**
+   * A channel's name in its header says its level too, for who does not see the mark: as the
+   * focus comes to it, and every LEVEL_NAMES_MS for a screen reader that reads past it. Never
+   * faster, and never of the one in focus: a name that changes there is read out again.
+   */
+  function nameLevel(b) {
+    attr(b, "aria-label", `${b.dataset.called}, ${b.dataset.send ? "sends" : "receives, before the card"}: ${levels.words(b.dataset.levelName)}`);
+  }
+  ui.matrix.addEventListener("focusin", (ev) => {
+    const b = ev.target.closest("button[data-level-name]");
+    if (b) nameLevel(b);
+  });
+  setInterval(() => {
+    if (document.hidden) return;
+    for (const b of ui.matrix.querySelectorAll("button[data-level-name]")) if (b !== document.activeElement) nameLevel(b);
+  }, LEVEL_NAMES_MS);
+
+  function levelsChanged(keys) {
+    for (const k of keys) paintMeter(k);
+  }
+
+  /** An engine told a list of its levels. */
+  function levelsTold(peer, kind, readings) {
+    levelsChanged(levels.take(peer.key, kind, levelKeysOf(peer, kind), readings, performance.now()));
+    if (traced !== null) paintTraceLevels();
+  }
+
+  // The keys are made again only when what they are made of was: not ten times a second.
+  const levelKeysMade = new WeakMap();
+  function levelKeysOf(peer, kind) {
+    let made = levelKeysMade.get(peer);
+    if (!made) levelKeysMade.set(peer, (made = {}));
+    const of = kind === "sends" ? [peer.endpoints, peer.sendStates] : [peer.ports];
+    if (!made[kind] || made[kind].of.some((x, i) => x !== of[i])) made[kind] = { of, keys: levelKeys(peer, kind) };
+    return made[kind].keys;
+  }
+
+  setInterval(() => {
+    levelsChanged(levels.expire(performance.now()));
+    if (traced !== null) paintTraceLevels();
+  }, LEVELS_STALE_MS / 2);
+
+  // A header's title says its level in words, as it is when the pointer comes to it.
+  ui.matrix.addEventListener("pointerover", (ev) => {
+    const th = ev.target.closest("th.rh[data-row], th.ch[data-col]");
+    const b = th?.querySelector("button[data-level-name]");
+    if (!b) return;
+    th.dataset.said ??= th.title;
+    th.title = `${th.dataset.said}\n${b.dataset.send ? "Sends" : "Receives, before the card"}: ${levels.words(b.dataset.levelName)}`;
+  });
+
   function buildMatrix(v, columns, rowList) {
+    meters = new Map();
     const table = ui.matrix;
     cells = new Map();
     rows = new Map();
@@ -3813,7 +4090,9 @@ function start() {
             const nm = el("button", "name v", c.ch.label);
             nm.type = "button";
             nm.dataset.receive = c.key;
-            th3.append(nm);
+            nm.dataset.levelName = c.ch.key;
+            nm.dataset.called = c.ch.label;
+            th3.append(nm, meter(c.ch.key));
             h3.append(th3);
           }
         }
@@ -3861,9 +4140,12 @@ function start() {
         nm.append(el("span", "n", r.ch.label), r.ch.input);
         nm.type = "button";
         nm.dataset.send = r.key;
+        nm.dataset.levelName = r.ch.key;
+        nm.dataset.called = [r.ch.label, r.ch.input].filter(Boolean).join(" ");
         th.append(nm);
         th.title = `${r.group.name} · channel ${r.ch.n}${r.ch.input ? ` · ${r.ch.input}` : ""}`;
         th.dataset.row = r.key;
+        th.append(meter(r.ch.key));
         rows.set(r.key, r);
       }
       tr.append(th);
@@ -4444,6 +4726,12 @@ function start() {
     opens(t.open, opener);
   }
   function saidNode(x) {
+    // Not `level`: an alert, drawn here too, has a level of its own (how grave it is).
+    if (x.levelOf) {
+      const n = el("span", "", x.words);
+      n.dataset.levelOf = x.levelOf;
+      return n;
+    }
     const words = x.atMs != null ? traceTime(x.atMs) : x.words;
     if (!x.opens) return document.createTextNode(words);
     const a = el("a", "ctx", words);
@@ -4582,6 +4870,8 @@ function start() {
       }
     }
     litOf = { rows: new Set(tv ? tv.rows : []), cols: new Set(tv ? tv.cols : []) };
+    followLevels();
+    paintTraceLevels();
     traceEl.hidden = where !== "panel";
     if (where !== "sheet") setSheet(false);
     else if (tracedIn !== "sheet") {
@@ -6303,6 +6593,9 @@ function start() {
     const empty = view.receives.length === 0;
     ui.emptyRouting.hidden = !empty;
     ui.matrix.hidden = empty;
+    $("levels-key").hidden = empty;
+    const { followed, of } = network.levelEngines;
+    text($("levels-of"), followed < of ? `Levels of ${followed} of ${of} devices` : "");
     ui.matrix.parentElement.classList.toggle("phone-grid", small);
     const sig = JSON.stringify([
       columns.map(
@@ -6394,6 +6687,7 @@ function start() {
   $("stale-reload").addEventListener("click", () => location.reload());
 
   document.addEventListener("visibilitychange", () => {
+    followLevels();
     if (!document.hidden && network) {
       network.wake();
       queueDraw();
@@ -6451,7 +6745,9 @@ function start() {
         WebSocketImpl: WebSocket,
         now,
         onChange: queueDraw,
+        onLevels: levelsTold,
       });
+      followLevels();
       queueDraw();
     })
     .catch((e) => {
