@@ -27,7 +27,7 @@ listed at its end.
   address of the stream before.
 - **A stream whose announcements change only its source filter plays on.** Each change joined it
   again, a short break each time, on every subscription; the new filter is now used once the
-  stream is silent, or when it is next joined.
+  stream, or one path of two, has been silent for 2 s.
 - **Said at start**: when the interfaces changed since the last start (`--interface` and
   `--second-interface` swapped, say) and a subscription has two paths, since each path is then
   received on the other network.

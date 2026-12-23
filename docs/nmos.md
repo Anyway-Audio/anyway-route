@@ -119,7 +119,10 @@ Times are TAI read from the system clock.
   `/active` shows it. `/active` shows the addresses that are joined.
 - **A source filter that changes in an announcement does not break a playing stream**, on any
   subscription: the filter joined is kept. Once the stream has been silent for 2 s it is joined
-  with the filter announced, at most once in 2 s. A filter a controller changes is joined at once.
+  with the filter announced, at most once in 2 s. With two legs, so is one that has been down for
+  2 s while the other plays, as when its sender got a new address; the whole stream is joined
+  again for it, so the leg that plays has a short break too, at most once in 30 s. A filter a
+  controller changes is joined at once.
 - A group the engine does not join (the control blocks 224.0.0.0/24 and 224.0.1.0/24, SAP's)
   or port 0, 319, 320 or 9875 is refused when staged (400).
 - With no transport file, the subscription's own SDP is used. With no
