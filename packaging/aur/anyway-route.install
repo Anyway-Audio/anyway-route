@@ -24,7 +24,9 @@ post_install() {
 
 post_upgrade() {
   _caps
-  echo "Anyway Route is upgraded: systemctl --user restart anyway-route  (each user running it)"
+  echo "Anyway Route: the new version is ready. Nothing was stopped: an engine that runs goes on."
+  echo "  To change over (its sound stops for a few seconds), each user running it:"
+  echo "    systemctl --user daemon-reload && systemctl --user restart anyway-route"
 }
 
 pre_remove() {

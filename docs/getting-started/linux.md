@@ -90,7 +90,7 @@ Next: [Your first route](first-route.md).
 
 ## Update or remove
 
-- **Update:** run the install line of step 1 again (dnf: `sudo dnf upgrade`; apt: `sudo apt update && sudo apt upgrade`).
+- **Update:** run the install line of step 1 again (dnf: `sudo dnf upgrade`; apt: `sudo apt update && sudo apt upgrade`). It stops nothing: an engine that runs goes on, and the update says what to type to change over; its sound stops for a few seconds then. `anyway-route status` says it again.
 - **See what it is doing:** `journalctl --user -u anyway-route -e`
 - **Stop it / start it:** `systemctl --user stop anyway-route` / `systemctl --user start anyway-route`
 - **Remove it (dnf, apt):** `sudo dnf remove anyway-route-desktop` or `sudo apt remove anyway-route-desktop` (or `anyway-route`, whichever you installed)
@@ -123,7 +123,7 @@ curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scri
 
 `--card virtual` and `--card null` choose the others the same way. The choice is kept in `~/.config/anyway-route/service.env` (as `--card ...` in `ANYWAY_ROUTE_ARGS`) and in your patch; an update keeps it.
 
-**What an update changes.** Updating an install made before the sound card (one whose `service.env` names no `--card`) on a PipeWire desktop moves the engine to the Anyway Route card: it says so, keeps the old `service.env` as `service.env.bak`, and keeps your patch (its routes and sends, and the names of its outputs and inputs: the card starts with as many as the sound device had, or two of each). To stay on the sound device, update with `--card device` at the end of the line as above. Without PipeWire an update changes no card. More: [the virtual card](../virtual-card.md).
+**What an update changes.** Updating an install made before the sound card (one whose `service.env` names no `--card`) on a PipeWire desktop moves the engine to the Anyway Route card once you change over to the new version: it says so, keeps the old `service.env` as `service.env.bak`, and keeps your patch (its routes and sends, and the names of its outputs and inputs: the card starts with as many as the sound device had, or two of each). To stay on the sound device, update with `--card device` at the end of the line as above. Without PipeWire an update changes no card. More: [the virtual card](../virtual-card.md).
 
 ## If you have more than one network
 

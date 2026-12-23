@@ -847,7 +847,14 @@ fi
 
 # --- The service ---------------------------------------------------------------
 
+# yes: started here; left: an engine ran already, and goes on.
 started=no
+card_waits=no
+say_ready() {
+  say "Anyway Route $version is ready. Nothing was stopped: the engine that runs goes on as it is."
+  if [ "$card_waits" = yes ]; then say "  The sound card chosen above is taken up with it."; fi
+  say "  To change over (its sound stops for a few seconds): $1"
+}
 if [ "$service" = yes ] && [ "$(id -u)" = 0 ]; then
   say ""
   say "Running as root: no service set up. Run this script as your own user to have one."
@@ -897,6 +904,19 @@ if [ "$service" = yes ] && [ "$os" = Linux ]; then
     # interface, which may wait (no network yet); this script does not wait with it.
     # The journal from here on only: an earlier run's address is not this one's.
     log_since=$(date '+%Y-%m-%d %H:%M:%S')
+    # An engine that runs is left alone: it goes on with the program it has, and a person
+    # changes it over when its sound may stop.
+    case "$(systemctl --user is-active anyway-route.service 2>/dev/null || true)" in
+      active | activating)
+        if [ -n "$card" ] && [ "$card" != "$had_card" ]; then card_waits=yes; fi
+        # Its page's address is in the journal from when it started.
+        log_since="1 month ago"
+        started=left ;;
+    esac
+  fi
+  if [ "$started" = left ]; then
+    say_ready "systemctl --user restart anyway-route"
+  elif [ -f "${unit_dir:-}/anyway-route.service" ] && [ -n "${log_since:-}" ]; then
     systemctl --user restart --no-block anyway-route.service || die "the service did not start: journalctl --user -u anyway-route"
     i=0
     state=$(systemctl --user is-active anyway-route.service 2>/dev/null || true)
@@ -937,6 +957,15 @@ if [ "$service" = yes ] && [ "$os" = Darwin ]; then
     bin_escaped=$(printf '%s' "$bin" | sed 's/[&|\\]/\\&/g')
     sed -e "s|HOME_FOLDER|$home_escaped|g" -e "s|PROGRAM_PATH|$bin_escaped|g" "$plist_src" >"$plist.new"
     mv -f "$plist.new" "$plist"
+    # An engine that runs is left alone, as on Linux. launchd reads the agent's file again only
+    # when it is loaded anew.
+    if launchctl print "gui/$(id -u)/$label" 2>/dev/null | grep -q 'state = running'; then
+      started=left
+    fi
+  fi
+  if [ "$started" = left ]; then
+    say_ready "launchctl bootout gui/$(id -u)/$label; sleep 3; launchctl bootstrap gui/$(id -u) $(shell_quote "$plist")"
+  elif [ -f "$plist_src" ]; then
     launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
     # The log is appended to: only the lines after these are this run's.
     log_lines=$(wc -l 2>/dev/null <"$HOME/Library/Logs/anyway-route/output.log" || echo 0)
@@ -967,7 +996,7 @@ case ":${PATH:-}:" in
 esac
 
 say ""
-if [ "$started" = yes ]; then
+if [ "$started" != no ]; then
   name=$(local_name || true)
   url=$(page_url || true)
   say "The routing page, in a browser on a phone or computer on this network:"

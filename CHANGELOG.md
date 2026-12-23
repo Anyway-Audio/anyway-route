@@ -7,6 +7,21 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+### Changed: an update never stops a running engine (Linux; the install line on macOS too)
+
+- **Changed: the packages (apt, dnf, pacman) and the install line put the new version in place and
+  leave an engine that runs alone.** It was started again at once, also by an `apt upgrade` typed
+  for something else, and its sound stopped for a few seconds. Now each update names the engines
+  that still run the version before, and the command that changes them over. The macOS installer
+  package and the Windows installer still stop the engine.
+- **`anyway-route status`**, new, says in one line which version runs, whether a newer one is
+  ready, and what to type. The engine says it as well, in its history and in `systemctl status`.
+- **Fixed: Ubuntu's own security updates no longer start the engine again.** On Ubuntu 24.04 and
+  later `needrestart` did so after an update of a library, by itself, each morning, when the engine
+  ran as a system service. The Debian and RPM packages tell it not to.
+
 ## 0.1.0-beta.4 (2026-12-23)
 
 What a user notices first:

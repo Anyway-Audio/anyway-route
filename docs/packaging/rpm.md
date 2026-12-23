@@ -92,8 +92,9 @@ capabilities) hold here too:
      longer applied once the service has started again.
    - `loginctl enable-linger`, and `systemctl --user enable` and start of `anyway-route`.
    As root with no sudo (or unattended), it enables and writes nothing and prints the lines to
-   run. On an upgrade it enables nothing, writes no card, and starts again the system service
-   and every running user service.
+   run. On an upgrade it enables nothing, writes no card and stops nothing: an engine that runs
+   goes on, and the command that changes it over is printed for each ([service.md](../service.md),
+   "An update stops nothing").
 3. **A warning for an install of the install line** still in a home folder (the installer's
    and every running user's): `~/.local/bin/anyway-route`, or
    `~/.config/systemd/user/anyway-route.service`, which hides the package's user unit (systemd

@@ -321,6 +321,55 @@ impl StoreLock {
     }
 }
 
+impl StoreLock {
+    /// Says in the lock file which version holds it, for [`running_on`]. Left out where the
+    /// file cannot be written (a store that writes nothing).
+    #[cfg_attr(not(any(unix, windows)), allow(unused_variables))]
+    pub fn note(&self, version: &str) {
+        #[cfg(any(unix, windows))]
+        {
+            use std::io::{Seek, Write};
+            let mut file = &self._file;
+            let line = format!("{version} {}\n", std::process::id());
+            if file.rewind().and_then(|()| file.set_len(0)).is_ok() {
+                let _ = file.write_all(line.as_bytes());
+            }
+        }
+    }
+}
+
+/// Whether an engine runs on a store, as [`running_on`] finds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Running {
+    No,
+    /// One of this version.
+    Version(String),
+    /// One that does not say its version (from before it did).
+    Unknown,
+}
+
+/// Whether an engine holds the store at `patch`, and its version. Takes nothing an engine that
+/// is just starting would want, but for one that left no word: then its lock is tried.
+pub fn running_on(patch: &Path) -> Running {
+    let mut name = patch.as_os_str().to_owned();
+    name.push(".lock");
+    let text = std::fs::read_to_string(PathBuf::from(name)).unwrap_or_default();
+    #[cfg(unix)]
+    if let Some((version, pid)) = text.trim().split_once(' ') {
+        // SAFETY: signal 0 to one process: nothing is sent, only whether it is there.
+        let there = |pid: i32| pid > 0 && unsafe { libc::kill(pid, 0) } == 0;
+        return match pid.parse().is_ok_and(there) {
+            true => Running::Version(version.to_string()),
+            false => Running::No,
+        };
+    }
+    let _ = text;
+    match StoreLock::take_with(patch, false) {
+        Err(LockError::Held(_)) => Running::Unknown,
+        _ => Running::No,
+    }
+}
+
 impl Store {
     pub fn at(path: PathBuf) -> Store {
         Store {
@@ -2265,6 +2314,26 @@ endpoint = 3
             Err(LockError::Held(_))
         ));
         drop(held);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_store_says_which_version_runs_on_it() {
+        let d = Dir::new("running");
+        assert_eq!(running_on(&d.file()), Running::No, "no lock file");
+        let held = StoreLock::take(&d.file()).unwrap();
+        assert_eq!(running_on(&d.file()), Running::Unknown, "no word left");
+        held.note("0.9.10-beta.11");
+        held.note("0.9.1");
+        assert_eq!(running_on(&d.file()), Running::Version("0.9.1".into()));
+        // It ended, and its word is still there: no such process (past the highest there is).
+        drop(held);
+        fs::write(d.0.join("patch.toml.lock"), b"0.9.1 2000000000\n").unwrap();
+        assert_eq!(running_on(&d.file()), Running::No);
+        // The next one takes the same file, whatever is in it.
+        let held = StoreLock::take(&d.file()).unwrap();
+        held.note("0.9.2");
+        assert_eq!(running_on(&d.file()), Running::Version("0.9.2".into()));
     }
 
     #[test]
