@@ -917,9 +917,10 @@ answer = "partial"
 evidence = [
   "test:a_connection_is_healthy_only_while_packets_come_whole_and_in_time",
   "test:an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted",
+  "test:a_card_that_stands_still_while_packets_come_is_unhealthy_until_it_plays",
 ]
 departures = ["nmos.monitor-not-measured"]
-note = "Not measured with no packets to look at. A sound card that stands still while packets come is not seen: it reads healthy"
+note = "Not measured with no packets to look at. Unhealthy too when packets come and nothing of them is played for 2 s (5 s for one that has just begun), as when the sound card stands still"
 
 [[section.statement]]
 id = "8-01-h"

@@ -138,9 +138,10 @@ listed at its end.
   IS-12, with the monitors of BCP-008-01 and BCP-008-02: the link, the packets, the
   synchronisation, the stream or the input, and one overall status, told as it changes, with
   the cause in words and counts of lost and late packets. What the engine cannot measure is
-  never shown as healthy: it reads partially healthy, "Not measured: ...". A take shows healthy
-  for 3 s, then what is true; the same take again within 30 s does not. See `docs/nmos.md`,
-  "Status monitoring".
+  never shown as healthy: it reads partially healthy, "Not measured: ...". A sound card that
+  stands still while packets come reads unhealthy after 2 s, and one held over the device's limit
+  reads inactive. A take shows healthy for 3 s, then what is true; the same take again within
+  30 s does not. See `docs/nmos.md`, "Status monitoring".
 
 ## 0.1.0-beta.5 (2026-12-23)
 

@@ -197,6 +197,13 @@ impl Unplayed {
         })
     }
 
+    /// Whether nothing of it is played now though its packets arrive, for as long as is said.
+    pub fn is_silent(&self, id: u32, now_ms: u64) -> bool {
+        self.streams
+            .get(&id)
+            .is_some_and(|s| s.is_silent(now_ms, 0))
+    }
+
     /// The streams that are in a line that has not ended.
     #[cfg(test)]
     pub fn open(&self) -> BTreeSet<u32> {
@@ -308,10 +315,13 @@ impl Stream {
 
     /// It is time to say it, or will be in `early_ms`.
     fn is_due(&self, now_ms: u64, early_ms: u64) -> bool {
-        let Some(silent) = self
-            .silent
-            .filter(|_| self.receiving && self.said.is_none())
-        else {
+        self.said.is_none() && self.is_silent(now_ms, early_ms)
+    }
+
+    /// Nothing of it is played though its packets arrive, for long enough to be said, or will
+    /// have been in `early_ms`.
+    fn is_silent(&self, now_ms: u64, early_ms: u64) -> bool {
+        let Some(silent) = self.silent.filter(|_| self.receiving) else {
             return false;
         };
         let least = if silent.first { FIRST_MS } else { UNPLAYED_MS };

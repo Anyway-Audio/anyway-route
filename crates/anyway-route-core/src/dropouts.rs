@@ -882,6 +882,13 @@ impl Dropouts {
         lines
     }
 
+    /// Whether nothing of a subscription is played now though its packets arrive: for
+    /// [`UNPLAYED_MS`], or [`FIRST_MS`] if nothing of it was played yet.
+    pub fn is_unplayed(&self, id: u32) -> bool {
+        let last = self.watches.get(&id).and_then(|w| w.last.as_ref());
+        last.is_some_and(|l| self.unplayed.is_silent(id, l.now_ms))
+    }
+
     pub fn counters(&self, id: u32) -> Option<Counters> {
         let watch = self.watches.get(&id)?;
         let last_ms = watch.last.as_ref().map_or(0, |l| l.now_ms);

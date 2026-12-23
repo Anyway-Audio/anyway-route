@@ -601,7 +601,7 @@ mod is05 {
     use crate::core::{lock, Shared};
     use crate::patch::MAX_SDP;
 
-    const DESK: &str = "v=0\r\no=- 1 1 IN IP4 192.0.2.20\r\ns=Desk A\r\nc=IN IP4 239.69.1.2/32\r\nt=0 0\r\na=source-filter: incl IN IP4 239.69.1.2 192.0.2.20\r\nm=audio 5004 RTP/AVP 98\r\na=rtpmap:98 L24/48000/2\r\na=ptime:1\r\na=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:0\r\na=mediaclk:direct=0\r\n";
+    pub(super) const DESK: &str = "v=0\r\no=- 1 1 IN IP4 192.0.2.20\r\ns=Desk A\r\nc=IN IP4 239.69.1.2/32\r\nt=0 0\r\na=source-filter: incl IN IP4 239.69.1.2 192.0.2.20\r\nm=audio 5004 RTP/AVP 98\r\na=rtpmap:98 L24/48000/2\r\na=ptime:1\r\na=ts-refclk:ptp=IEEE1588-2008:00-1D-C1-FF-FE-12-34-56:0\r\na=mediaclk:direct=0\r\n";
 
     struct Node {
         core: Shared,
@@ -4376,7 +4376,10 @@ mod monitors {
     use anyway_control_nmos::ncp::Direction;
 
     use super::*;
+    use crate::dropouts::{Sample, FIRST_MS, UNPLAYED_MS};
+    use crate::nmos::connection::{receiver_active, sender_active};
     use crate::nmos::monitor::{Link, Reader};
+    use crate::resolve::{Report, SecondPath};
     use crate::send_state::{LinkKind, PtpState, SendAction, SendReport};
 
     struct Bench {
@@ -4605,5 +4608,203 @@ mod monitors {
         assert_eq!(o.alive, before.alive, "nothing left");
         b.pass(250);
         assert_eq!(b.look().alive, before.alive + 1);
+    }
+
+    /// What the monitors of `core` read, by direction, in the patch's order.
+    fn read(core: &Core, reader: &mut Reader, ms: u64, want: Direction) -> Vec<Observation> {
+        let up = [Link {
+            name: "en0".into(),
+            up: Some(true),
+        }];
+        let now = Duration::from_millis(ms);
+        let all = reader.read(core, &settings(), &up, now, &|_, _| (1, Some(1)));
+        let of = all.into_iter().filter(|(d, _, _)| *d == want);
+        of.map(|(_, _, o)| o).collect()
+    }
+
+    /// A subscription on outputs 1 and 2, whose card plays or stands still.
+    struct Card {
+        _dir: Dir,
+        core: Core,
+        reader: Reader,
+        id: u32,
+        ms: u64,
+        packets: u64,
+        played_ms: f64,
+    }
+
+    impl Card {
+        fn new(tag: &str) -> Card {
+            let dir = Dir::new(tag);
+            let mut core = open(&dir, 2);
+            let map = |n| MapEntry {
+                output: n,
+                channel: n,
+            };
+            let id = core.patch().next_id();
+            let desk = Subscription {
+                id,
+                label: "Desk A".into(),
+                name: "Desk A".into(),
+                identity: None,
+                follow: None,
+                enabled: true,
+                last_ptp: true,
+                redundant_set: 0,
+                map: vec![map(1), map(2)],
+                paths: vec![PathEntry {
+                    endpoint: id,
+                    sdp: Some(is05::DESK.into()),
+                }],
+            };
+            core.add(0, 1_000, desk).unwrap();
+            Card {
+                _dir: dir,
+                core,
+                reader: Reader::default(),
+                id,
+                ms: 0,
+                packets: 0,
+                played_ms: 0.0,
+            }
+        }
+
+        /// One pass, 250 ms on, in which packets come or not and the card plays them or not;
+        /// what the Receiver's monitor reads then.
+        fn pass(&mut self, comes: bool, plays: bool, no_room: Option<u16>) -> Observation {
+            self.ms += 250;
+            self.packets += if comes { 250 } else { 0 };
+            self.played_ms += if plays { 250.0 } else { 0.0 };
+            let sample = Sample {
+                session: 1,
+                packets: self.packets,
+                feed: 1,
+                played_ms: self.played_ms,
+                rate: 48_000,
+                packet_frames: 48,
+                ..Sample::default()
+            };
+            let joined = no_room.is_none();
+            let report = Report {
+                joined,
+                packet_age_ms: comes.then_some(1),
+                playing: joined,
+                no_room,
+                player: 1,
+                ptp: None,
+                ptp_locked: false,
+                ptp_usable: false,
+                stream_clock_why: None,
+                grandmaster_changed: false,
+                failed: None,
+                change_waits: false,
+                audio_bytes: 0,
+                delay_ms: Some(2.0),
+                counters: [0; 4],
+                second_path: SecondPath::None,
+                look: Default::default(),
+            };
+            let (ms, unix_ms) = (self.ms, 1_000 + self.ms);
+            self.core.sample(ms, unix_ms, self.id, &sample);
+            self.core.report(ms, unix_ms, self.id, report);
+            self.core.tick(ms, unix_ms);
+            read(&self.core, &mut self.reader, ms, Direction::Receiver).remove(0)
+        }
+
+        /// How long it is until the stream reads unhealthy, the card taking nothing.
+        fn seen_after(&mut self) -> u64 {
+            let began = self.ms;
+            loop {
+                let o = self.pass(true, false, None);
+                assert!(self.ms < began + 10_000, "never seen: {:?}", o.stream);
+                assert_eq!(o.connection, Reading::Healthy, "its packets come");
+                if let Reading::Unhealthy(why) = o.stream {
+                    assert!(why.contains("nothing of it is played"), "{why}");
+                    return self.ms - began;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_that_stands_still_while_packets_come_is_unhealthy_until_it_plays() {
+        let mut c = Card::new("card-stands");
+        for _ in 0..12 {
+            c.pass(true, true, None);
+        }
+        assert_eq!(c.pass(true, true, None).stream, Reading::Healthy);
+        // It stops: said as soon as the history does. It goes on for as long as it lasts.
+        assert_eq!(c.seen_after(), UNPLAYED_MS);
+        for _ in 0..20 {
+            let o = c.pass(true, false, None);
+            assert!(matches!(o.stream, Reading::Unhealthy(_)), "{:?}", o.stream);
+        }
+        assert_eq!(c.pass(true, true, None).stream, Reading::Healthy);
+        // With no packets either, it is not the card.
+        let mut last = c.pass(false, false, None);
+        for _ in 0..12 {
+            last = c.pass(false, false, None);
+            assert!(!matches!(last.stream, Reading::Unhealthy(_)), "{last:?}");
+        }
+        assert!(matches!(last.connection, Reading::Unhealthy(_)));
+        // One that never played has a little longer to begin.
+        let mut c = Card::new("card-never");
+        c.pass(true, false, None);
+        assert_eq!(c.seen_after(), FIRST_MS);
+    }
+
+    /// What IS-05 calls off is inactive here, though the patch has it on: over the number of
+    /// sends that run, or with no memory for its audio.
+    #[test]
+    fn one_held_over_the_limit_is_inactive_as_in_is05() {
+        let mut c = Card::new("held-memory");
+        for _ in 0..4 {
+            assert!(c.pass(true, true, None).active);
+        }
+        for _ in 0..4 {
+            c.pass(false, false, Some(2));
+        }
+        assert!(c.core.patch().get(c.id).unwrap().enabled && c.core.is_held(c.id));
+        assert!(!c.pass(false, false, Some(2)).active);
+        let receiver = receiver_active(&c.core, &settings(), 1);
+        assert!(!receiver.master_enable);
+        for _ in 0..4 {
+            c.pass(true, true, None);
+        }
+        assert!(c.pass(true, true, None).active, "there is room again");
+
+        // Six sends made on an ordinary engine; a small one runs four.
+        let d = Dir::new("held-number");
+        let mut core = open(&d, 2);
+        for n in 2..=6 {
+            let new = NewSend {
+                name: format!("Send {n}"),
+                sources: vec![1],
+                enabled: true,
+            };
+            core.add_send(1, 1_000, new).unwrap();
+        }
+        drop(core);
+        let small = Store::at(d.file()).with_profile(crate::profile::Profile::Small);
+        let new = NewPatch {
+            card: Some(crate::patch::CardKind::Virtual),
+            name: "Studio A".into(),
+            device: None,
+            outputs: Vec::new(),
+            input_device: None,
+            inputs: Vec::new(),
+            send_name: "studio-a".into(),
+        };
+        let core = Core::open_with(small, None, new, SendRules::default(), true, 0, 1_000);
+        let seen = read(&core, &mut Reader::default(), 250, Direction::Sender);
+        let active: Vec<bool> = seen.iter().map(|o| o.active).collect();
+        assert_eq!(active, [true, true, true, true, false, false]);
+        for (send, active) in core.patch().sends.iter().zip(active) {
+            assert!(send.enabled);
+            assert_eq!(
+                sender_active(&core, &settings(), send).master_enable,
+                active
+            );
+        }
     }
 }

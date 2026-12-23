@@ -75,7 +75,7 @@ is BCP-008's, in Anyway Control's `docs/design/nmos-is12.md`.
 |---|---|---|---|
 | Link | Every interface used is up: Linux says so, or packets come in on it | One of two is down; **or it cannot be told** (macOS and Windows, until packets come in) | Down, or its address has gone |
 | Connection (Receiver) | Packets come, none lost or late in the last second, and the sound has not dropped out | One of the two paths brings nothing | No packets for half a second; packets lost or too late to play; not received at all, and why (another device is at its address, say) |
-| Stream (Receiver) | It is a format the engine plays, and packets come | The playout jumps again and again; it plays from another device than the one it is known by; **or no packets, so it cannot be told** | A format the engine cannot play |
+| Stream (Receiver) | It is a format the engine plays, and packets come | The playout jumps again and again; it plays from another device than the one it is known by; **or no packets, so it cannot be told** | A format the engine cannot play; its packets come, and nothing of them is played |
 | Transmission (Sender) | Packets leave | | None leave, or the network refused some in the last second, and why |
 | Essence (Sender) | The input gives audio | It gave too little in time; **or nothing is sent, so it cannot be told** | No input device, or too few inputs |
 | Synchronisation | Locked to a PTP leader | The leader changed a moment ago; PTP is locked, but the stream is timed by its own packets; **or it cannot be told** | No lock, or it was lost |
@@ -104,9 +104,11 @@ is BCP-008's, in Anyway Control's `docs/design/nmos-is12.md`.
   reads down everywhere.
 - Synchronisation is **not used** for a stream whose SDP names no PTP clock, for a send on the
   engine's own clock, and while this engine is the PTP leader.
-- **A sound card that stands still is not seen yet.** If packets keep coming and the card takes
-  none of the sound, a Receiver reads healthy although nothing is heard (measured: 8 s, healthy
-  throughout).
+- **A sound card that stands still is seen after 2 s.** If packets keep coming and nothing of them
+  is played for that long (5 s for a stream that has just begun), the stream reads unhealthy until
+  it is played again; the connection stays healthy, since the packets come.
+- **One held over the engine's limit reads inactive**, as IS-05 says of it (below): it is on in the
+  patch and does not run.
 - **Silence is not looked for**: a Sender with an input that is silent is healthy.
 - Lost and late packets, and packets the network refused, are counted from the last activation or
   reset.

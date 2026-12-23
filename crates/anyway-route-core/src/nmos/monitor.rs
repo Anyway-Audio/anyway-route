@@ -151,8 +151,13 @@ pub fn connection_reading(
 }
 
 /// The `streamStatus` of an enabled subscription: can what comes be played as it is described.
-pub fn stream_reading(fine: Fine, flags: Flags) -> Reading {
+/// `unplayed`: packets come and nothing of them is played ([`Core::is_unplayed`]).
+pub fn stream_reading(fine: Fine, flags: Flags, unplayed: bool) -> Reading {
     match fine {
+        Fine::Receiving if unplayed => Reading::Unhealthy(
+            "nothing of it is played, though its packets arrive: the sound card may stand still"
+                .into(),
+        ),
         Fine::FormatMismatch => Reading::Unhealthy("a format the engine cannot play".into()),
         Fine::Receiving if flags.resyncing => Reading::PartiallyHealthy(
             "the playout jumps again and again: the stream's timing is not steady".into(),
@@ -432,13 +437,16 @@ impl Reader {
                     self.sender(
                         core,
                         id,
-                        (send.id, send.enabled),
+                        (send.id, send.enabled && !core.is_held(send.id)),
                         &st,
                         links,
                         (now_ms, number),
                     )
                 }
-                None => unread(send.enabled, number, settings, links),
+                None => {
+                    let active = send.enabled && !core.is_held(send.id);
+                    unread(active, number, settings, links)
+                }
             };
             out.push((Direction::Sender, id, o));
         }
@@ -510,6 +518,7 @@ impl Reader {
         });
         let alive = self.alive(resource, came);
         let receiving = receiving && trouble != Trouble::NoPackets;
+        let unplayed = held.is_some_and(|s| core.is_unplayed(s.id));
         let two = held.is_some_and(|s| s.paths.len() > 1);
         let heard = state.map_or([false; 2], |(_, _, f)| {
             [
@@ -525,7 +534,8 @@ impl Reader {
             .and_then(|s| core.state(s.id))
             .is_some_and(|st| st.taken.is_some() || st.stranger.is_some());
         Observation {
-            active: held.is_some_and(|s| s.enabled),
+            // As in IS-05: one held over the device's limit does not run.
+            active: held.is_some_and(|s| s.enabled && !core.is_held(s.id)),
             activation,
             taken: 0,
             alive,
@@ -537,8 +547,10 @@ impl Reader {
             synchronization,
             source,
             stream: state.map_or_else(unknown, |(_, f, g)| match trouble {
-                Trouble::NoPackets if f == Fine::Receiving => stream_reading(Fine::Missing, g),
-                _ => stream_reading(f, g),
+                Trouble::NoPackets if f == Fine::Receiving => {
+                    stream_reading(Fine::Missing, g, false)
+                }
+                _ => stream_reading(f, g, unplayed),
             }),
             lost: count("Lost packets", "Packets that never came", counts.lost, run),
             late: count(
@@ -554,7 +566,7 @@ impl Reader {
         &mut self,
         core: &Core,
         resource: Uuid,
-        (id, enabled): (u32, bool),
+        (id, active): (u32, bool),
         st: &SendState,
         links: &[Link],
         (now_ms, activation): (u64, u64),
@@ -609,7 +621,7 @@ impl Reader {
             st.generation,
         ));
         Observation {
-            active: enabled,
+            active,
             activation,
             taken: 0,
             alive,

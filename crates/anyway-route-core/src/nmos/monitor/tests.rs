@@ -99,7 +99,7 @@ fn a_connection_is_healthy_only_while_packets_come_whole_and_in_time() {
             3,
             "{fine:?}"
         );
-        assert_ne!(level(&stream_reading(fine, none)), 1, "{fine:?}");
+        assert_ne!(level(&stream_reading(fine, none, false)), 1, "{fine:?}");
     }
     // One of two paths: what BCP-008-01 calls a loss recovered.
     for flags in [
@@ -126,20 +126,27 @@ fn a_connection_is_healthy_only_while_packets_come_whole_and_in_time() {
             2
         );
     }
-    assert_eq!(stream_reading(Fine::Receiving, none), Reading::Healthy);
+    assert_eq!(
+        stream_reading(Fine::Receiving, none, false),
+        Reading::Healthy
+    );
     let resyncing = Flags {
         resyncing: true,
         ..none
     };
-    assert_eq!(level(&stream_reading(Fine::Receiving, resyncing)), 2);
+    assert_eq!(level(&stream_reading(Fine::Receiving, resyncing, false)), 2);
     // Another unit's audio is not what was asked for, however well it comes.
     let replaced = Flags {
         unit_replaced: true,
         ..none
     };
-    assert_eq!(level(&stream_reading(Fine::Receiving, replaced)), 2);
-    assert_eq!(level(&stream_reading(Fine::FormatMismatch, none)), 3);
-    assert_eq!(level(&stream_reading(Fine::Missing, none)), 9);
+    assert_eq!(level(&stream_reading(Fine::Receiving, replaced, false)), 2);
+    assert_eq!(level(&stream_reading(Fine::FormatMismatch, none, false)), 3);
+    assert_eq!(level(&stream_reading(Fine::Missing, none, false)), 9);
+    // Not played is worse than what else there is to say; with no packets there is none of it.
+    assert_eq!(level(&stream_reading(Fine::Receiving, none, true)), 3);
+    assert_eq!(level(&stream_reading(Fine::Receiving, replaced, true)), 3);
+    assert_eq!(level(&stream_reading(Fine::Missing, none, true)), 9);
 }
 
 #[test]
