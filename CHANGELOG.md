@@ -36,7 +36,9 @@ What a user notices first:
 - **Playing takes about half the processor time**, and a change of a map much less than a
   millisecond (3 ms before; measured on one x86-64 machine, not on ARM).
 - **Sound is stamped when it is sent**, so that a receiver with a short fixed delay, such as a
-  Dante device in AES67 mode, can play it. **Not yet tried with a Dante device.**
+  Dante device in AES67 mode, can play it. **Tried with two Dante AVIO adapters** in AES67 mode:
+  four mono streams from a Raspberry Pi 5, 60 s without a break, with a development version of
+  22 December.
 - **Many route changes in quick succession** no longer cut another output that plays.
 - **NMOS**: a second path is the same stream's or none, and setting a playing Receiver again
   does not cut its sound for longer than one short break.
@@ -222,8 +224,11 @@ mode white at 30 % (16 %). No cell moves.
   the PipeWire card and the Mac card alike). The engine holds captured audio for 25 ms before
   it is sent, and a packet used to arrive 26 ms after its timestamp: a receiver with a fixed
   delay shorter than that, such as a Dante device in AES67 mode with its 2 ms, had nowhere to
-  play it. It arrives 1 ms after its timestamp now (measured on loopback). **Not yet tried
-  with a Dante device.** The audio in the packets is the same, bit for bit.
+  play it. It arrives 1 ms after its timestamp now (measured on loopback). Two Dante
+  AVIO adapters in AES67 mode played four mono streams from a Raspberry Pi 5 for 60 s without a
+  break, with a development version of 22 December: what stamps the sound is the same in this
+  release, while Anyway Stream, which sends it, is newer (0.1.0-beta.12, where it was beta.9).
+  The audio in the packets is the same, bit for bit.
 - What it costs: a stream says when a sound was sent, no longer when it was captured. Inputs of
   several engines stay in step with each other, as all are late by the same 25 ms, once all of
   them run this release; an engine of an earlier one is 25 ms out of step with them.
