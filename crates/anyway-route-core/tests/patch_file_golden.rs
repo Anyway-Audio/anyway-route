@@ -384,8 +384,9 @@ fn every_fixture_of_every_version_loads() {
                 .unwrap_or_else(|e| panic!("{} no longer loads: {e:?}", file.display()));
             assert_eq!(p.version, version.max(PATCH_VERSION), "{}", file.display());
             // Version 4 holds a card; version 5 holds a location, and a card when it says so.
-            let card = version == CARD_VERSION
-                || (version == LOCATION_VERSION && file.to_string_lossy().contains("card"));
+            let name = file.file_name().unwrap().to_string_lossy();
+            let card =
+                version == CARD_VERSION || (version == LOCATION_VERSION && name.contains("card"));
             assert_eq!(p.card.is_some(), card, "{}", file.display());
             assert_eq!(
                 !p.location.is_empty(),
