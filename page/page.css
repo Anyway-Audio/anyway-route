@@ -128,6 +128,108 @@ header.top .right {
   display: flex;
   align-items: center;
   gap: calc(2 * var(--u));
+  /* The name gives way, never the sign or the lock; the panel hangs from here. */
+  min-width: 0;
+  position: relative;
+}
+
+header.top h1 {
+  flex: none;
+  margin-right: calc(2 * var(--u));
+}
+
+header.top .right > button {
+  flex: none;
+}
+
+.link {
+  min-width: 0;
+}
+
+/* The connected device's name: one line, cut with an ellipsis (whole in its title). */
+.link .who {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+  text-decoration: none;
+}
+
+.link .who:hover,
+.link .who:focus-visible {
+  text-decoration: underline;
+}
+
+.link .sign {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--u);
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* The sign is a shape, not a colour: a dot when all is well, a cross when not. */
+.lamp {
+  flex: none;
+}
+
+.link[data-sign="degraded"] .lamp,
+.link[data-sign="lost"] .lamp {
+  border-radius: 0;
+  background:
+    linear-gradient(45deg, transparent 42%, currentColor 42% 58%, transparent 58%),
+    linear-gradient(-45deg, transparent 42%, currentColor 42% 58%, transparent 58%);
+}
+
+.link[data-sign="lost"] .lamp {
+  color: var(--red);
+}
+
+/* The details: over what is below, moving nothing. */
+.link-panel {
+  position: absolute;
+  top: calc(100% + var(--u));
+  right: 0;
+  z-index: 30;
+  min-width: calc(30 * var(--u));
+  max-width: min(calc(60 * var(--u)), 90vw);
+  max-height: 60vh;
+  overflow: auto;
+  border: 1px solid var(--fg);
+  background: var(--bg);
+  padding: var(--u) calc(2 * var(--u));
+  font-size: 12px;
+  line-height: calc(3 * var(--u));
+}
+
+.link-panel p,
+.link-panel ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.link-panel p {
+  font-weight: 700;
+}
+
+.link-panel li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.link-panel li[data-state="lost"] {
+  font-weight: 700;
 }
 
 button.lock {

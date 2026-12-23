@@ -1066,3 +1066,23 @@ fn the_clocks_options_are_read_and_a_leader_alarm_settles_from_json() {
     assert_eq!(tab["items"][2]["summary"]["alarm"], true);
     assert!(v.clocks_json("7").contains("error"));
 }
+
+#[test]
+fn the_link_summary_reads_the_pages_devices_and_gives_the_cores_words() {
+    let devices = r#"[{"name":"Laptop","state":"live","since_ms":null,"connected":true},
+        {"name":"Pi 2","state":"lost","since_ms":1797964930000,"connected":false,"key":"ignored"}]"#;
+    let v: serde_json::Value =
+        serde_json::from_str(&crate::route::link_summary_json(devices, 0.0)).unwrap();
+    assert_eq!(v["state"], "degraded");
+    assert_eq!(v["text"], "Laptop \u{b7} Live");
+    assert_eq!(v["count"], "1 of 2 live");
+    assert_eq!(
+        v["devices"][0]["text"],
+        "Pi 2 \u{b7} Not reachable since 18:42"
+    );
+    assert_eq!(v["devices"][1]["connected"], true);
+    // What is no list of devices is said, not guessed at.
+    let bad: serde_json::Value =
+        serde_json::from_str(&crate::route::link_summary_json("{}", 0.0)).unwrap();
+    assert!(bad["error"].is_string(), "{bad}");
+}

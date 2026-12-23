@@ -9,6 +9,17 @@ listed at its end.
 
 ## Unreleased
 
+### Added: the header names the device the page is connected to
+
+To the left of the link sign the routing page writes the name of the engine it is
+connected to, as the matrix writes it; the name opens that engine's page and starts
+the browser tab's title. The sign is a dot with "Live" when every device the page
+knows answers, a cross with "Live" when one does not, and a cross with "Lost" when
+the page's own link is gone. Pressing the sign slides out the count ("3 of 4 live")
+and each device with its state, the missing ones first and since when. If another
+engine answers at the page's address after a break, the page says so once. The
+words come from the core (`view::link::link_summary`), for the phone too.
+
 ### Changed: the Mac files are signed on an Intel Mac
 
 - The release workflow signs, packs and notarizes the Mac files on GitHub's Intel Mac
