@@ -4621,62 +4621,69 @@ pub(crate) mod tests {
         let Some(interface) = interface() else { return };
         let group = Ipv4Addr::new(239, 69, 251, 149);
         let sender = Sender::start(interface, "anyway-route runner over full", group, 5249);
-        let sink = TestSink::new(2, RATE);
-        let refuse = Arc::new(std::sync::Mutex::new(None));
-        let opener: SinkOpener = {
-            let (sink, refuse) = (sink.clone(), refuse.clone());
-            Box::new(move || {
+        for back in [false, true] {
+            let sink = TestSink::new(2, RATE);
+            let refuse = Arc::new(std::sync::Mutex::new(None));
+            let opener: SinkOpener = {
                 let (sink, refuse) = (sink.clone(), refuse.clone());
-                Ok(Box::new(RefusingSink { sink, refuse }) as Box<dyn Sink>)
-            })
-        };
-        let mut runner = Runner::new(interface, opener);
-        let map = Some(vec![Some(0), None]);
-        let mut again = join(&sender.stream);
-        runner.apply(&again, map.clone()).unwrap();
-        let mut card = Card::new(&sink, 2);
-        until_playing(&mut runner, &mut card);
-        card.run_blocks(20);
-        let from = card.out.len();
-        if let Action::Join { over_running, .. } = &mut again {
-            *over_running = true;
-        }
-        *refuse.lock().unwrap() = Some(AddError::Full);
-        // What plays meanwhile is counted as played, or it would be said to be silent.
-        let played = |r: &mut Runner| r.samples().first().map(|(_, s)| s.played_ms);
-        let before = played(&mut runner).unwrap();
-        for _ in 0..2 {
-            assert_eq!(runner.apply(&again, map.clone()), Ok(()));
-            for _ in 0..250 {
+                Box::new(move || {
+                    let (sink, refuse) = (sink.clone(), refuse.clone());
+                    Ok(Box::new(RefusingSink { sink, refuse }) as Box<dyn Sink>)
+                })
+            };
+            let mut runner = Runner::new(interface, opener);
+            let map = Some(vec![Some(0), None]);
+            let mut again = join(&sender.stream);
+            runner.apply(&again, map.clone()).unwrap();
+            let mut card = Card::new(&sink, 2);
+            until_playing(&mut runner, &mut card);
+            card.run_blocks(20);
+            let from = card.out.len();
+            if let Action::Join { over_running, .. } = &mut again {
+                *over_running = true;
+            }
+            *refuse.lock().unwrap() = Some(AddError::Full);
+            // What plays meanwhile is counted as played, or it would be said to be silent.
+            let played = |r: &mut Runner| r.samples().first().map(|(_, s)| s.played_ms);
+            let before = played(&mut runner).unwrap();
+            for _ in 0..2 {
+                assert_eq!(runner.apply(&again, map.clone()), Ok(()));
+                for _ in 0..250 {
+                    card.run_blocks(1);
+                    assert_eq!(report(&mut runner).failed, None);
+                    runner.collect();
+                }
+            }
+            let counted = played(&mut runner).unwrap() - before;
+            assert!((4_900.0..5_100.0).contains(&counted), "{counted} ms of 5 s");
+            whole(&Card::channel(&card.out[from..], 0, 2), "while it is full");
+            // A map change while the new session's feed waits.
+            let refeed = Action::Refeed { id: 1 };
+            runner.apply(&refeed, Some(vec![Some(1), None])).unwrap();
+            for _ in 0..50 {
                 card.run_blocks(1);
                 assert_eq!(report(&mut runner).failed, None);
                 runner.collect();
             }
+            // And back: what plays is the old session's still, and the new one takes its place.
+            if back {
+                runner.apply(&refeed, map.clone()).unwrap();
+                report(&mut runner);
+            }
+            *refuse.lock().unwrap() = None;
+            for _ in 0..100 {
+                card.run_blocks(1);
+                report(&mut runner);
+                runner.collect();
+            }
+            assert_eq!(sink.feeds(), 1, "a feed was left behind");
+            assert!(runner.held[&1].replaced.is_empty() && runner.held[&1].outgoing.is_empty());
+            let out = Card::channel(&card.out[from..], 0, 2);
+            for (n, block) in out.as_chunks::<BLOCK>().0.iter().enumerate() {
+                assert!(peak(block) > 0.05, "block {n} is silent");
+            }
+            runner.stop_all();
         }
-        let counted = played(&mut runner).unwrap() - before;
-        assert!((4_900.0..5_100.0).contains(&counted), "{counted} ms of 5 s");
-        whole(&Card::channel(&card.out[from..], 0, 2), "while it is full");
-        // A map change while the new session's feed waits.
-        let refeed = Action::Refeed { id: 1 };
-        runner.apply(&refeed, Some(vec![Some(1), None])).unwrap();
-        for _ in 0..50 {
-            card.run_blocks(1);
-            assert_eq!(report(&mut runner).failed, None);
-            runner.collect();
-        }
-        *refuse.lock().unwrap() = None;
-        for _ in 0..100 {
-            card.run_blocks(1);
-            report(&mut runner);
-            runner.collect();
-        }
-        assert_eq!(sink.feeds(), 1, "a feed was left behind");
-        assert!(runner.held[&1].replaced.is_empty() && runner.held[&1].outgoing.is_empty());
-        let out = Card::channel(&card.out[from..], 0, 2);
-        for (n, block) in out.as_chunks::<BLOCK>().0.iter().enumerate() {
-            assert!(peak(block) > 0.05, "block {n} is silent");
-        }
-        runner.stop_all();
     }
 
     /// A session that cannot be opened in the place of one that plays: that one plays on, the

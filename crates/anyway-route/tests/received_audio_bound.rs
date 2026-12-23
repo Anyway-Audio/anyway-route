@@ -510,6 +510,19 @@ fn a_session_with_no_memory_beside_the_one_that_plays_waits_for_it() {
     assert!(late < 1_000, "{late}");
     assert_eq!(rig.sink.feeds(), 1);
     assert_eq!(buffer_bytes() as u64, audio_bytes(48_000, 3));
+    // Changed and changed back right after another new session: it never falls back on the old
+    // one, which goes.
+    let now = map([Some(0), Some(5), Some(2), None]);
+    rig.runner.apply(&join(true), now.clone()).unwrap();
+    rig.hear(30);
+    let _ = rig
+        .runner
+        .apply(&change, map([Some(0), Some(1), Some(2), None]));
+    rig.hear(30);
+    let _ = rig.runner.apply(&change, now);
+    let heard = rig.hear(1_500);
+    assert_eq!(heard.map(|o| silent_ms(&o)), [0, 0, 0, 1_500]);
+    assert_eq!(rig.sink.feeds(), 1);
     stop.store(true, Ordering::Relaxed);
     sender.join().unwrap();
     rig.runner.stop_all();
