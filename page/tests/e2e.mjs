@@ -2398,15 +2398,24 @@ async function linkSign(browser) {
         panel: p.hidden ? [] : [...p.querySelectorAll('p, li')].map((x) => x.textContent),
         kids: w.children.length + p.querySelectorAll('img, b, script').length, ran: window.__x === 1,
         head: Math.round(document.querySelector('header.top').getBoundingClientRect().height), matrixTop: Math.round(m.top),
-        below: document.querySelector('nav').getBoundingClientRect().top - document.querySelector('header.top').getBoundingClientRect().top, toMatrix: m.top - document.querySelector('header.top').getBoundingClientRect().top, over: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        below: document.querySelector('nav').getBoundingClientRect().top - document.querySelector('header.top').getBoundingClientRect().top, toMatrix: m.top - document.querySelector('header.top').getBoundingClientRect().top + document.getElementById('matrix').parentElement.scrollTop, grid: document.getElementById('matrix').parentElement.scrollTop, over: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         whoBox: box(w), signBox: box(b), lockBox: k.hidden ? null : box(k), cut: w.scrollWidth > w.clientWidth, wide: window.innerWidth,
         lamp: getComputedStyle(l.querySelector('.lamp')).borderRadius,
       };
     })()`);
   const state = (what, test) => until(what, async () => { const s = await sign(); return test(s) ? s : null; }, 40000);
+  // The header scrolls with the page, and the page scrolls by itself when rows arrive above the
+  // matrix's first one (another scene's sends, announced still): the crossings keep their place
+  // and the header goes. A person scrolls up again; so does this, until the page is at rest.
+  const atTop = () =>
+    until("the page's top at rest", async () => {
+      await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 0); })()`);
+      await settled(browser);
+      const s = await sign();
+      return s.signBox.y > 0 ? s : null;
+    });
   const open = async () => {
-    const s = await sign();
-    await click(browser, s.signBox);
+    await browser.click((await atTop()).signBox);
     return state("the details open", (x) => x.open);
   };
   const shot = async (name) => { if (SHOTS) await screenshot(browser, join(SHOTS, `live-sign-${name}.png`)); };
@@ -2425,6 +2434,7 @@ async function linkSign(browser) {
     let s = await state("all live", (x) => x.sign === "good" && x.who === "Laptop" && x.spoken.includes("2 of 2"));
     ok(s.word === "Live" && s.tab === "Laptop \u00b7 Anyway Route" && s.spoken === "Connected to Laptop, Live, 2 of 2 devices live", `link, ${at}: the connected engine's name left of the sign, "Live", the tab's title and the spoken text (${JSON.stringify([s.who, s.word, s.tab, s.spoken])})`);
     ok(s.whoBox.right <= s.signBox.left && s.lamp.startsWith("50%"), `link, ${at}: the name stands left of a round dot (${s.whoBox.right} <= ${s.signBox.left}, radius ${s.lamp})`);
+    s = await atTop();
     const head = s.head;
     const top = s.matrixTop;
     const below = s.below;
@@ -2435,8 +2445,8 @@ async function linkSign(browser) {
     ok(same(s.panel, ["2 of 2 live", "Laptop \u00b7 Live \u00b7 connected", "Stage box \u00b7 Live"]) && s.matrixTop === top && s.head === head, `link, ${at}: the details say the count and each device, the connected one marked, and move nothing (${JSON.stringify(s.panel)}; matrix ${top} then ${s.matrixTop})`);
     await key(browser, "Escape", "Escape", 27);
     s = await state("closed by Escape", (x) => !x.open);
-    s = await open();
-    await click(browser, s.signBox);
+    await open();
+    await browser.click((await atTop()).signBox);
     await state("closed by the sign", (x) => !x.open);
     ok(true, `link, ${at}: Escape closes the details, and so does the sign`);
     // A press outside, on a crosspoint that would make a route: by the mouse, and by a finger.
@@ -2476,8 +2486,9 @@ async function linkSign(browser) {
     // 255 bytes of name: cut with an ellipsis, whole in the title; the sign and the lock keep their place, the header its height.
     await ca.rename(LONG);
     s = await state("the long name", (x) => x.title === LONG);
-    // Measured from the header's own top: a scroll of the page is no move of the layout.
-    ok((phone || s.cut) && s.head === head && s.below === below && s.toMatrix === toMatrix && s.over <= 0, `link, ${at}: a 255-byte name is cut; the header keeps its height, the tabs and the matrix their place below it, and the page its width (${head} then ${s.head} px; tabs ${below} then ${s.below}; matrix ${toMatrix} then ${s.toMatrix}; ${s.over} px too wide)`);
+    // Measured from the header's own top and without the grid's own scroll (the phone's; a tap
+    // may scroll it): a scroll is no move of the layout.
+    ok((phone || s.cut) && s.head === head && s.below === below && s.toMatrix === toMatrix && s.over <= 0, `link, ${at}: a 255-byte name is cut; the header keeps its height, the tabs and the matrix their place below it, and the page its width (${head} then ${s.head} px; tabs ${below} then ${s.below}; matrix ${toMatrix} then ${s.toMatrix}, its grid scrolled by ${s.grid}; ${s.over} px too wide)`);
     ok(s.signBox.w > 0 && s.signBox.right <= s.wide && (!s.lockBox || (s.lockBox.right <= s.wide && s.lockBox.left - s.signBox.right >= 8)) && s.word === "Live" && (phone ? s.whoBox.w === 0 : s.whoBox.w > 40), `link, ${at}: the word Live and the lock never give way to it, 8 px or more between them, and ${phone ? "under 480 px the name is not drawn" : "the name is drawn"} (name ${s.whoBox.w} px, sign ${s.signBox.left}..${s.signBox.right}, lock ${s.lockBox ? `${s.lockBox.left}..${s.lockBox.right}` : "hidden"}, window ${s.wide})`);
   }
 
@@ -2485,7 +2496,8 @@ async function linkSign(browser) {
   await ca.rename("Laptop");
   await viewport(browser, false);
   let s = await state("named again", (x) => x.who === "Laptop");
-  await click(browser, s.whoBox);
+  s = await atTop();
+  await browser.click(s.whoBox);
   const hash = await until("the device page", () => browser.evaluate(`location.hash.startsWith('#device=') ? location.hash : null`));
   ok(hash === s.href, `link: the name opens the connected engine's page (${hash})`);
   await browser.evaluate(`location.hash = ''`);
@@ -2956,11 +2968,15 @@ async function movedUnderThePointer(browser) {
 }
 
 try {
-  // E2E_SCENE=<name>: one scene alone, in a browser of its own (mockup with SCREENSHOTS: its shots).
-  const alone = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign }[process.env.E2E_SCENE];
-  if (alone) {
+  // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
+  // with SCREENSHOTS: its shots).
+  if (process.env.E2E_SCENE) {
+    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign };
     current = FIREFOX ? await startFirefox() : await startChrome();
-    await alone(current);
+    for (const name of process.env.E2E_SCENE.split(",")) {
+      if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
+      await scenes[name](current);
+    }
     current.close();
     throw null;
   }

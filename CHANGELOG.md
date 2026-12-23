@@ -41,11 +41,26 @@ listed at its end.
   neither an SDP nor a `sender_id`, are played by their address, whoever sends there. The patch
   file keeps it (`follow`, an optional field of version 3, which an older Anyway Route drops).
 
+### Fixed: many map changes in a row no longer cut an output that plays
+
+- Changes of a subscription's map in quick succession (from the page or by NMOS, 150 ms apart or
+  less) could stop a subscription that played, with "the output already holds 64 feeds". What a
+  change replaces now goes as soon as something after it is heard, and at most 2 s after it was
+  replaced, each by its own time.
+- **Changed**: changes made faster than they can be heard come down to the newest: a
+  subscription has at most three replaced feeds waiting to go, and a change beyond that waits
+  for one of them (2 s at most), then the map as it is by then is played. So when many come
+  at once, the page and an NMOS controller may be told "done" up to about 2 s before a change
+  is heard.
+- A mixer with no room left never stops a subscription that plays. It plays on by its old map,
+  the engine says that the change waits for room, and the change is made once there is some.
+
 ### Fixed: the matrix's lines stand over its grey cells
 
 The grid's lines stopped at a grey cell (a device's own sends on its own receives, a cell
 that cannot be routed, folded or not). They are now drawn over every cell alike, light and
-dark, on the desktop and the phone. No cell moves.
+dark, on the desktop and the phone. They are darker, too: black at 25 % (12 % before), in dark
+mode white at 30 % (16 %). No cell moves.
 
 ### Changed: sound is stamped when it is sent, so that a short fixed delay can play it
 
@@ -65,6 +80,13 @@ dark, on the desktop and the phone. No cell moves.
   takes 10 ms at a time, 46 where it was 39 with one that takes 5.3 ms (one short run of each,
   on loopback). The phone and any receiver without PTP time a stream by its arrivals: nothing
   changes for them.
+
+### Changed: the routing page is several times faster on a large network
+
+Each draw asked for the words of every crosspoint one at a time, and each asking went over
+every row and column. A draw now asks once. With 500 devices found and 10 engines, unfolding
+everything takes about 0.5 s where it took 2 s, and a scroll no longer stalls. A site of
+many hundred devices is still slow to open.
 
 ### Added: live levels over AES70 (docs/design/live-levels.md)
 
