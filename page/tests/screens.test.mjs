@@ -12,6 +12,7 @@ import {
   controlKey,
   controlPlaces,
   gridMoved,
+  scrollJudge,
   gridPlaces,
   lockAfterResize,
   lockKey,
@@ -149,6 +150,35 @@ test("the user's own scroll moves nothing; what is not where that scroll puts it
   // A px of rounding is the scroll's; a row drawn anew 24 px lower during the scroll is not.
   m = gridMoved(before, places([["a", 71], ["b", 118]], [["x", 190], ["y", 214], ["z", 238]]), { dx: 10, dy: 30 });
   assert.deepEqual([[...m.rows], [...m.cols]], [["b"], ["z"]]);
+});
+
+test("a scroll that comes with a change of the window's size is never the user's, in either order", () => {
+  const none = { viewAt: -Infinity, theirsAt: -Infinity };
+  const at = (now, o = {}) => ({ now, resized: false, scrolled: false, input: false, strict: false, ...o });
+  // The user's wheel, then its scroll: theirs.
+  let j = scrollJudge(none, at(1000, { scrolled: true, input: true }));
+  assert.deepEqual([j.users, j.takenBack, j.theirsAt], [true, false, 1000]);
+  // A scroll nobody asked for, and one around a draw: not theirs.
+  assert.equal(scrollJudge(none, at(1000, { scrolled: true })).users, false);
+  assert.equal(scrollJudge(none, at(1000, { scrolled: true, input: true, strict: true })).users, false);
+  // The size and the scroll in one look, right after a key: not theirs.
+  j = scrollJudge(none, at(1000, { resized: true, scrolled: true, input: true }));
+  assert.deepEqual([j.users, j.takenBack, j.viewAt], [false, false, 1000]);
+  // The size first, the scroll a look later (100 ms), the key still fresh: not theirs.
+  j = scrollJudge(j, at(1100, { scrolled: true, input: true }));
+  assert.deepEqual([j.users, j.takenBack], [false, false]);
+  // 250 ms after the size changed a scroll is the user's again.
+  assert.equal(scrollJudge(j, at(1250, { scrolled: true, input: true })).users, true);
+  assert.equal(scrollJudge(j, at(1249, { scrolled: true, input: true })).users, false);
+  // The other order: the scroll first, taken for theirs, and the size a look later: taken back, once.
+  j = scrollJudge(none, at(2000, { scrolled: true, input: true }));
+  assert.equal(j.users, true);
+  j = scrollJudge(j, at(2100, { resized: true }));
+  assert.deepEqual([j.users, j.takenBack, j.theirsAt], [false, true, -Infinity]);
+  assert.equal(scrollJudge(j, at(2200, { resized: true })).takenBack, false);
+  // A size that changes 250 ms or more after the user's scroll takes nothing back.
+  j = scrollJudge(scrollJudge(none, at(3000, { scrolled: true, input: true })), at(3250, { resized: true }));
+  assert.deepEqual([j.takenBack, j.theirsAt], [false, 3000]);
 });
 
 test("a matrix not drawn before has moved under nothing", () => {
