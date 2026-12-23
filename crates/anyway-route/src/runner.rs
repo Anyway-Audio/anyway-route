@@ -200,13 +200,15 @@ struct Held {
     /// The session's number (see STARTED); 0 before the first.
     session_number: u64,
     feed: Option<(FeedId, Arc<PlayerStats>)>,
-    /// Feeds a map change replaced, playing on until `feed` sounds (the mixer hands their
-    /// outputs over with a crossfade) or OUTGOING_NS after `outgoing_since`, then removed: so
-    /// an output the change keeps plays on without a gap.
-    outgoing: Vec<FeedId>,
-    outgoing_since: i64,
-    /// Whether the feed that replaced them has sounded yet.
+    /// Feeds a map change replaced, oldest first, each playing on until one after it sounds
+    /// (the mixer hands their outputs over with a crossfade) or its own OUTGOING_NS is over,
+    /// then removed: so an output the change keeps plays on without a gap.
+    outgoing: Vec<Replaced>,
+    /// Whether `feed` has sounded yet.
     sounded: Sounded,
+    /// `map` is newer than the feed that plays: MOST_OUTGOING feeds wait to go, or the mixer
+    /// had no room. The change is made at a later report, by the map as it is then.
+    change_pending: bool,
     /// The feed's number; 0 before the first.
     feed_number: u64,
     /// The sink was busy, or was replaced: the feed is added on the next report.
@@ -458,21 +460,33 @@ fn combine(results: impl IntoIterator<Item = Result<(), String>>) -> Result<(), 
     }
 }
 
-/// Adds the feed of a held session, as `paradiso receive --play` builds it, on the outputs the
-/// device has (an Err with nothing failed says which it lacks). A busy sink is tried again on
-/// the next report; a refusal, or a map with no output on the device, stops the session.
-/// How long a feed a map change replaced plays on at most while its replacement has not
-/// sounded.
+/// How long a feed a map change replaced plays on at most while nothing after it has sounded.
 const OUTGOING_NS: i64 = 2_000_000_000;
+
+/// How many replaced feeds of one session wait to go at most. At that many a map change waits
+/// for one of them: the oldest may be the one that is heard, so it is not cut short for a
+/// change, and changes made faster than a feed comes to sound come down to the newest.
+const MOST_OUTGOING: usize = 3;
+
+/// A feed another has replaced, still playing.
+struct Replaced {
+    feed: FeedId,
+    stats: Arc<PlayerStats>,
+    number: u64,
+    sounded: Sounded,
+    /// When it was replaced (local time).
+    since_ns: i64,
+}
 
 /// Removes a held join's feed and any it replaced.
 fn remove_feeds(sink: &mut dyn Sink, held: &mut Held) {
+    held.change_pending = false;
     for feed in held
         .feed
         .take()
         .map(|(f, _)| f)
         .into_iter()
-        .chain(held.outgoing.drain(..))
+        .chain(held.outgoing.drain(..).map(|o| o.feed))
     {
         sink.remove(feed);
     }
@@ -510,30 +524,89 @@ impl Sounded {
     }
 }
 
-/// Removes the feeds a map change replaced once the new one has sounded (and so taken their
-/// outputs; see [`Sounded`]), it is gone, or OUTGOING_NS is over.
-fn settle_outgoing(sink: &mut dyn Sink, held: &mut Held, now_ns: i64) {
-    if held.outgoing.is_empty() {
-        return;
+/// The feed that plays is to be replaced: it plays on as an outgoing one.
+fn outgo(held: &mut Held, now_ns: i64) {
+    if let Some((feed, stats)) = held.feed.take() {
+        held.outgoing.push(Replaced {
+            feed,
+            stats,
+            number: held.feed_number,
+            sounded: std::mem::take(&mut held.sounded),
+            since_ns: now_ns,
+        });
     }
+}
+
+/// Removes the replaced feeds that are done: those before one that has sounded (and so taken
+/// their outputs; see [`Sounded`]), all of them once the feed itself has or is gone, and each
+/// whose own OUTGOING_NS is over. While a feed still waits for room in the mixer the last of
+/// them stays, and its time starts when that feed is in.
+fn settle_outgoing(sink: &mut dyn Sink, held: &mut Held, now_ns: i64) {
     let rate = sink.rate();
-    let sounded = match held.feed.as_ref() {
-        None => true,
-        Some((_, stats)) => held
-            .sounded
-            .check(stats.offset(), stats.delivery().audio_frames, rate),
+    let check = |sounded: &mut Sounded, stats: &PlayerStats| {
+        sounded.check(stats.offset(), stats.delivery().audio_frames, rate)
     };
-    if sounded || now_ns.saturating_sub(held.outgoing_since) >= OUTGOING_NS {
-        for feed in held.outgoing.drain(..) {
-            sink.remove(feed);
+    let waiting = held.feed.is_none() && held.add_pending;
+    let sounded = match held.feed.as_ref() {
+        None => !waiting,
+        Some((_, stats)) => check(&mut held.sounded, stats),
+    };
+    let count = held.outgoing.len();
+    let mut done = 0;
+    for (n, old) in held.outgoing.iter_mut().enumerate() {
+        if check(&mut old.sounded, &old.stats) {
+            done = n;
+        }
+        if waiting && n + 1 == count {
+            old.since_ns = now_ns;
         }
     }
+    if sounded {
+        done = count;
+    }
+    let mut n = 0;
+    held.outgoing.retain(|old| {
+        let keep = n >= done && now_ns.saturating_sub(old.since_ns) < OUTGOING_NS;
+        n += 1;
+        if !keep {
+            sink.remove(old.feed);
+        }
+        keep
+    });
+}
+
+/// Puts a feed on the current map in place of the one that plays, or keeps the change for a
+/// later report (`change_pending`): when MOST_OUTGOING feeds wait to go, or when the mixer has
+/// no room, and then the feed that plays stays the session's. A full mixer is said once.
+fn change_feed(sink: &mut dyn Sink, held: &mut Held, now_ns: i64) -> Result<(), String> {
+    if held.outgoing.len() >= MOST_OUTGOING {
+        held.change_pending = true;
+        return Ok(());
+    }
+    let waited = std::mem::take(&mut held.change_pending);
+    outgo(held, now_ns);
+    let added = add_feed(sink, held);
+    if held.feed.is_none() && held.add_pending {
+        if let Some(old) = held.outgoing.pop() {
+            held.feed = Some((old.feed, old.stats));
+            held.feed_number = old.number;
+            held.sounded = old.sounded;
+            held.add_pending = false;
+            held.change_pending = true;
+            return if waited { Ok(()) } else { added };
+        }
+    }
+    added
 }
 
 /// How long past its link offset a new feed plays before the feeds it replaced go: the
 /// resampler's reach and two blocks of 10 ms.
 const SOUNDED_MS: u32 = 40;
 
+/// Adds the feed of a held session, as `paradiso receive --play` builds it, on the outputs the
+/// device has (an Err with nothing failed says which it lacks). A busy sink is tried again on
+/// the next report, and so is a full one by a session that has played; any other refusal, or a
+/// map with no output on the device, stops the session.
 fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
     let Some(session) = held.session.as_ref() else {
         return Ok(());
@@ -577,6 +650,7 @@ fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
     match sink.add(config) {
         Ok(feed) => {
             held.feed = Some(feed);
+            held.sounded = Sounded::default();
             held.feed_number = next_number();
             held.add_pending = false;
             note.map_or(Ok(()), Err)
@@ -584,6 +658,15 @@ fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
         Err(AddError::Busy) => {
             held.add_pending = true;
             note.map_or(Ok(()), Err)
+        }
+        // A session that has played is never stopped for want of room: its feed waits.
+        Err(e @ AddError::Full) if held.feed_number != 0 => {
+            let waited = std::mem::replace(&mut held.add_pending, true);
+            if waited {
+                Ok(())
+            } else {
+                Err(format!("the change waits for room: {e}"))
+            }
         }
         Err(e) => {
             held.add_pending = false;
@@ -791,8 +874,8 @@ impl Held {
             session: None,
             feed: None,
             outgoing: Vec::new(),
-            outgoing_since: 0,
             sounded: Sounded::default(),
+            change_pending: false,
             add_pending: false,
             failed: None,
             grandmaster: None,
@@ -1312,6 +1395,7 @@ impl Runner {
 
     /// A new feed from the same running session on the current map. The feed it replaces plays
     /// on until the new one sounds (see `settle_outgoing`): an output on both keeps its audio.
+    /// The change may wait for a later report (see `change_feed`).
     fn refeed(&mut self, id: u32, feed_map: Option<Vec<Option<u16>>>) -> Result<(), String> {
         let Some(map) = feed_map else {
             self.leave(id);
@@ -1325,16 +1409,13 @@ impl Runner {
         let (Some(sink), true) = (self.sink.as_deref_mut(), held.session.is_some()) else {
             return Ok(());
         };
-        if let Some((feed, _)) = held.feed.take() {
-            held.outgoing.push(feed);
-            held.outgoing_since = local_now_ns();
-            held.sounded = Sounded::default();
-        }
-        let added = add_feed(sink, held);
+        let now_ns = local_now_ns();
+        settle_outgoing(sink, held, now_ns);
+        let changed = change_feed(sink, held, now_ns);
         if held.feed.is_none() {
-            settle_outgoing(sink, held, local_now_ns());
+            settle_outgoing(sink, held, now_ns);
         }
-        added
+        changed
     }
 
     /// After `apply` panicked on this action: leaves nothing the resolver cannot mend. A Join or
@@ -1393,6 +1474,10 @@ impl Runner {
             }
             if let Some(sink) = self.sink.as_deref_mut() {
                 settle_outgoing(sink, held, now_ns);
+                if held.change_pending {
+                    let changed = change_feed(sink, held, now_ns);
+                    note(&mut self.notes, *id, held, changed);
+                }
             }
             let (report, sample) = report(held, ptp.as_deref(), now_ns, device_rate);
             reports.push((*id, report));
@@ -1440,6 +1525,7 @@ impl Runner {
         for held in self.held.values_mut() {
             held.feed = None;
             held.outgoing.clear();
+            held.change_pending = false;
             held.add_pending = held.session.is_some();
         }
         self.device_error = Some(failure.clone());
@@ -1466,6 +1552,7 @@ impl Runner {
         for held in self.held.values_mut() {
             held.feed = None;
             held.outgoing.clear();
+            held.change_pending = false;
             held.add_pending = held.session.is_some();
         }
         self.open();
@@ -1640,6 +1727,8 @@ pub(crate) mod tests {
         channels: usize,
         /// Everything rendered, interleaved.
         out: Vec<f32>,
+        /// How long each block took to render (us).
+        took_us: Vec<u64>,
     }
 
     impl Card {
@@ -1652,6 +1741,7 @@ pub(crate) mod tests {
                 blocks: 0,
                 channels,
                 out: Vec::new(),
+                took_us: Vec::new(),
             }
         }
 
@@ -1664,7 +1754,9 @@ pub(crate) mod tests {
             }
             let before = self.out.len();
             while self.blocks < due {
+                let began = Instant::now();
                 let block = self.sink.render(BLOCK);
+                self.took_us.push(began.elapsed().as_micros() as u64);
                 self.out.extend(block);
                 self.blocks += 1;
             }
@@ -2010,10 +2102,241 @@ pub(crate) mod tests {
         sender.stop();
     }
 
+    /// Nothing missing and no click in a 1 kHz tone at LEVEL_DB: each millisecond (one period)
+    /// reaches near its peak, and no sample is further from the last than the tone goes.
+    fn whole(samples: &[f32], what: &str) {
+        let peak_level = 10f32.powf(LEVEL_DB as f32 / 20.0);
+        let step = peak_level * std::f32::consts::TAU * 1000.0 / RATE as f32;
+        for (n, period) in samples.as_chunks::<48>().0.iter().enumerate() {
+            let p = peak(period);
+            assert!(
+                p > 0.9 * peak_level,
+                "{what}: {n} ms in, the tone is at {p} of {peak_level}"
+            );
+        }
+        for (n, pair) in samples.windows(2).enumerate() {
+            let moved = (pair[1] - pair[0]).abs();
+            assert!(
+                moved < 1.2 * step,
+                "{what}: a click of {moved} at frame {n}"
+            );
+        }
+    }
+
+    /// Changes the map of a playing subscription `changes` times, `every_ms` apart, as the engine
+    /// does (a pass each 10 ms). Output 1 is on every map; the change is on output 2, or on
+    /// output 1 itself (its other channel, which carries the same tone). Output 1 never misses a
+    /// frame, the session stays, and the feeds held stay few.
+    fn changes_under_a_playing_output(last: u8, port: u16, changes: u64, every_ms: u64, own: bool) {
+        let Some(interface) = interface() else { return };
+        let mut sender = Sender::start(
+            interface,
+            &format!("anyway-route runner changes {last}"),
+            Ipv4Addr::new(239, 69, 251, last),
+            port,
+        );
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let map = |n: u64| match (own, n % 2) {
+            (false, 0) => vec![Some(0), None],
+            (false, _) => vec![Some(0), Some(1)],
+            (true, 0) => vec![Some(0), None],
+            (true, _) => vec![Some(1), None],
+        };
+        runner.apply(&join(&sender.stream), Some(map(0))).unwrap();
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        card.run_blocks(20);
+        let before = packets(&runner, 1);
+
+        let from = card.out.len();
+        let from_block = card.took_us.len();
+        let began = Instant::now();
+        let (mut made, mut most) = (0, 0);
+        // An odd count of changes ends on the other map.
+        while made < changes {
+            if began.elapsed() >= Duration::from_millis(made * every_ms) {
+                made += 1;
+                runner
+                    .apply(&Action::Refeed { id: 1 }, Some(map(made)))
+                    .unwrap_or_else(|e| panic!("change {made}: {e}"));
+            }
+            card.run_blocks(1);
+            let now = report(&mut runner);
+            assert_eq!(now.failed, None, "after change {made}");
+            assert!(now.joined, "the session was stopped by change {made}");
+            runner.collect();
+            most = most.max(sink.feeds());
+        }
+        // For a person to read: a shared machine is no place to assert a time.
+        let took = &card.took_us[from_block..];
+        for (part, of) in took.chunks(took.len().div_ceil(4)).enumerate() {
+            let mut of = of.to_vec();
+            of.sort_unstable();
+            let (median, worst) = (of[of.len() / 2], of[of.len() - 1]);
+            println!("quarter {part}: a block of 10 ms took {median} us, {worst} at most");
+        }
+        println!("{made} changes, {most} feeds held at most");
+        // The last map is played once the changes stop, by one feed.
+        let ended = Instant::now();
+        while sink.feeds() > 1 {
+            assert!(
+                ended.elapsed() < DEADLINE,
+                "{} feeds are still held",
+                sink.feeds()
+            );
+            card.run_blocks(1);
+            report(&mut runner);
+            runner.collect();
+        }
+        card.run_blocks(20);
+        let out = &card.out[from..];
+        whole(&Card::channel(out, 0, 2), "output 1");
+        let second = Card::channel(&out[out.len() - 10 * BLOCK * 2..], 1, 2);
+        if !own && changes % 2 == 1 {
+            whole(&second, "output 2");
+        } else {
+            assert!(second.iter().all(|s| *s == 0.0), "output 2 sounds");
+        }
+        // The feed that plays, those that wait, and those fading out.
+        assert!(most <= 2 * (MOST_OUTGOING + 1), "{most} feeds were held");
+        assert!(packets(&runner, 1) > before, "the session was restarted");
+        runner.stop_all();
+        sender.stop();
+    }
+
+    #[test]
+    fn ten_changes_a_second_on_another_output_leave_a_playing_one_whole() {
+        changes_under_a_playing_output(140, 5240, 201, 100, false);
+    }
+
+    #[test]
+    fn ten_changes_a_second_on_a_playing_output_leave_it_whole() {
+        changes_under_a_playing_output(141, 5241, 201, 100, true);
+    }
+
+    #[test]
+    fn a_burst_of_changes_on_another_output_leaves_a_playing_one_whole() {
+        changes_under_a_playing_output(142, 5242, 71, 10, false);
+    }
+
+    #[test]
+    fn a_burst_of_changes_on_a_playing_output_leaves_it_whole() {
+        changes_under_a_playing_output(143, 5243, 71, 10, true);
+    }
+
+    /// A sink that refuses every add while `refuse` holds an error.
+    struct RefusingSink {
+        sink: TestSink,
+        refuse: Arc<std::sync::Mutex<Option<AddError>>>,
+    }
+
+    impl Sink for RefusingSink {
+        fn channels(&self) -> usize {
+            self.sink.channels()
+        }
+        fn rate(&self) -> u32 {
+            self.sink.rate()
+        }
+        fn add(&mut self, config: FeedConfig) -> Result<(FeedId, Arc<PlayerStats>), AddError> {
+            match self.refuse.lock().unwrap().clone() {
+                Some(e) => Err(e),
+                None => self.sink.add(config),
+            }
+        }
+        fn remove(&mut self, id: FeedId) {
+            self.sink.remove(id)
+        }
+        fn collect(&mut self) {
+            self.sink.collect()
+        }
+        fn failed(&self) -> Option<String> {
+            self.sink.failed()
+        }
+        fn feeds(&self) -> usize {
+            self.sink.feeds()
+        }
+    }
+
+    /// A map change the mixer has no room for (`why`) waits: what plays goes on, on the old map,
+    /// longer than a replaced feed is ever kept, and the newest map is taken once there is room.
+    fn a_change_the_mixer_refuses_waits(last: u8, port: u16, why: AddError, said: bool) {
+        let Some(interface) = interface() else { return };
+        let mut sender = Sender::start(
+            interface,
+            &format!("anyway-route runner refused {last}"),
+            Ipv4Addr::new(239, 69, 251, last),
+            port,
+        );
+        let sink = TestSink::new(2, RATE);
+        let refuse = Arc::new(std::sync::Mutex::new(None));
+        let opener: SinkOpener = {
+            let (sink, refuse) = (sink.clone(), refuse.clone());
+            Box::new(move || {
+                Ok(Box::new(RefusingSink {
+                    sink: sink.clone(),
+                    refuse: refuse.clone(),
+                }) as Box<dyn Sink>)
+            })
+        };
+        let mut runner = Runner::new(interface, opener);
+        runner
+            .apply(&join(&sender.stream), Some(vec![Some(0), None]))
+            .unwrap();
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        card.run_blocks(20);
+        let from = card.out.len();
+
+        *refuse.lock().unwrap() = Some(why);
+        let refeed = Action::Refeed { id: 1 };
+        let first = runner.apply(&refeed, Some(vec![Some(1), None]));
+        assert_eq!(first.is_err(), said, "{first:?}");
+        for _ in 0..250 {
+            card.run_blocks(1);
+            let now = report(&mut runner);
+            assert!(now.joined && now.playing, "{now:?}");
+            assert_eq!(now.failed, None);
+        }
+        assert!(runner.take_notes().is_empty(), "said again at each report");
+        // A newer change replaces the one that waits.
+        let _ = runner.apply(&refeed, Some(vec![Some(0), Some(0)]));
+        card.run_blocks(5);
+        assert!(Card::channel(&card.out[from..], 1, 2)
+            .iter()
+            .all(|s| *s == 0.0));
+
+        *refuse.lock().unwrap() = None;
+        let began = Instant::now();
+        loop {
+            assert!(began.elapsed() < DEADLINE, "the change was never made");
+            report(&mut runner);
+            runner.collect();
+            let block = card.run_blocks(1).to_vec();
+            if sink.feeds() == 1 && peak(&Card::channel(&block, 1, 2)) > 0.05 {
+                break;
+            }
+        }
+        whole(&Card::channel(&card.out[from..], 0, 2), "output 1");
+        runner.stop_all();
+        sender.stop();
+    }
+
+    #[test]
+    fn a_full_mixer_never_stops_a_session_that_plays() {
+        a_change_the_mixer_refuses_waits(144, 5244, AddError::Full, true);
+    }
+
+    #[test]
+    fn a_busy_mixer_never_silences_a_session_that_plays() {
+        a_change_the_mixer_refuses_waits(145, 5245, AddError::Busy, false);
+    }
+
     #[test]
     #[cfg(feature = "ptp")]
     fn a_join_waits_for_a_ptp_lock_then_takes_the_streams_clock() {
         let Some(interface) = interface() else { return };
+        let _real = REAL_CLOCKS.read().unwrap_or_else(|e| e.into_inner());
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(interface, opener(&sink));
         let stream = StreamInfo {
@@ -2655,6 +2978,7 @@ pub(crate) mod tests {
     #[test]
     fn a_held_join_says_the_outputs_the_device_lacks_when_it_starts() {
         let Some(interface) = interface() else { return };
+        let _real = REAL_CLOCKS.read().unwrap_or_else(|e| e.into_inner());
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(interface, opener(&sink));
         let wait = Action::Join {
@@ -2906,6 +3230,7 @@ pub(crate) mod tests {
     #[cfg(feature = "ptp")]
     fn the_last_counts_on_the_way_down_start_no_held_join() {
         let Some(interface) = interface() else { return };
+        let _real = REAL_CLOCKS.read().unwrap_or_else(|e| e.into_inner());
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(interface, opener(&sink));
         let wait = Action::Join {
@@ -3412,6 +3737,90 @@ pub(crate) mod tests {
         );
     }
 
+    /// A captured input sent by a Route engine and received by another, both timed by PTP: the
+    /// receiver plays it at the offset it starts with. Stamped with its capture time it came
+    /// 26 ms after its timestamp, past the 10 ms allowed for the network, and every receiver
+    /// raised its offset with a gap.
+    #[test]
+    #[cfg(feature = "ptp")]
+    fn a_captured_send_is_received_on_ptp_without_raising_the_offset() {
+        const AT: u16 = 42_204;
+        let Some(interface) = interface() else { return };
+        let network = anyway_stream::ptp_service::TestNetwork {
+            group: Ipv4Addr::new(239, 255, 80, 77),
+            event_port: AT,
+            general_port: AT + 1,
+            link: Some(anyway_stream::net::LinkKind::Wired),
+        };
+        let gm = Arc::new(
+            PtpService::start_for_test(interface, PtpConfig::prefer(115, 1), network)
+                .expect("the grandmaster starts"),
+        );
+        let serving = Instant::now();
+        while gm.clock().is_none() || gm.status().role != Role::Master {
+            assert!(
+                serving.elapsed() < Duration::from_secs(30),
+                "it never served"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mic = crate::source::tests::Mic::start();
+        let mut feed = crate::source::captured(mic.reader.clone(), 2, RATE, &[0, 1]).unwrap();
+        let mut config = SendConfig::new("anyway-route captured on ptp", 2);
+        config.destination = Some(Ipv4Addr::new(239, 69, 251, 253));
+        config.port = 5253;
+        config.domain = 115;
+        let model = gm.clock().unwrap();
+        let mut session = SendSession::open(interface, config, Some(gm.clone()), model).unwrap();
+        let stream = session.stream().clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let sending = std::thread::spawn(move || {
+            while !stopping.load(Ordering::Relaxed) {
+                session.send_next(&mut *feed);
+            }
+        });
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(loopback_ptp_on(asked, AT));
+        runner.set_domain(115);
+        runner.set_may_serve(false);
+        let follower = runner.ptp_service(115).expect("a loopback clock starts");
+        let locking = Instant::now();
+        while !follower.status().locked() {
+            assert!(
+                locking.elapsed() < Duration::from_secs(60),
+                "it never locked"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let join = Action::Join {
+            id: 1,
+            stream,
+            second: None,
+            wait_for_ptp_ms: 5_000,
+            stream_clock: false,
+        };
+        runner.apply(&join, Some(vec![Some(0), Some(1)])).unwrap();
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        // Raises are asked for within the first second (the late window) when packets are late.
+        let last = card.run_blocks(300)[290 * BLOCK * 2..].to_vec();
+        assert_eq!(report(&mut runner).ptp, Some(true), "timed by PTP");
+        let offset = {
+            let held = runner.held.get(&1).unwrap();
+            held.feed.as_ref().unwrap().1.offset().unwrap()
+        };
+        let level = 20.0 * f64::from(peak(&last)).log10();
+        stop.store(true, Ordering::Relaxed);
+        sending.join().unwrap();
+        eprintln!("offset {:.1} ms, raised {} times", offset.0, offset.1);
+        assert!((level - LEVEL_DB).abs() < 1.0, "{level:.2} dBFS");
+        assert_eq!(offset.1, 0, "raised to {} ms", offset.0);
+        runner.stop_all();
+    }
+
     /// Where a running clock's role can be changed: a pinned clock starts automatic, alone on
     /// the loopback it listens and then serves, and only then is it pinned; unpinned, or moved
     /// down to backup, it is changed at once; it is never started again for a role.
@@ -3732,6 +4141,11 @@ pub(crate) mod tests {
         ports
     }
 
+    /// Held for reading by each test whose runner starts a real clock (`PtpService::start_with`,
+    /// on UDP 319 and 320 where the process may bind them, as root of a network namespace), and
+    /// for writing by the one that finds no such socket in the whole process.
+    static REAL_CLOCKS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
     /// The PTP ports (IEEE 1588 annex C: event 319, general 320) among this process's UDP
     /// sockets; where the system does not list them, none. A second guard only: it can see a
     /// clock started by mistake only where the process may bind 319 (root, as in the Linux CI
@@ -3775,6 +4189,13 @@ pub(crate) mod tests {
     #[test]
     fn under_never_streams_that_name_ptp_play_on_their_own_packets_and_no_ptp_socket_opens() {
         let Some(interface) = interface() else { return };
+        let _alone = REAL_CLOCKS.write().unwrap_or_else(|e| e.into_inner());
+        // A clock another test stopped closes its sockets a moment later.
+        let began = Instant::now();
+        while !ptp_ports_held().is_empty() {
+            assert!(began.elapsed() < DEADLINE, "another test's clock is open");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let mut named = Sender::start(
             interface,
             "anyway-route runner never named",

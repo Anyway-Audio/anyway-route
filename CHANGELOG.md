@@ -13,11 +13,58 @@ listed at its end.
 
 - docs/conformance/nmos.md answers IS-04 v1.3, IS-05 v1.1 and v1.2 and BCP-002 requirement by
   requirement, with the evidence for each. It is our own assessment: no outside body has tested
-  or certified it. It says what is not kept, among it: an activation that changes nothing is
-  not applied again, a Receiver's second leg is accepted and not used, and there is no TLS and
-  no authorization.
+  or certified it. It says what is not kept, among it: an activation repeated within 30 s is not
+  always applied again, CORS headers go only to the pages listed, and there is no TLS and no
+  authorization.
 - AMWA's `nmos-testing` run again: IS-05-01 now passes 61 of 61
   (docs/hardware-test-results.md).
+
+### Fixed: many map changes in a row no longer cut an output that plays
+
+- Changes of a subscription's map in quick succession (from the page or by NMOS, 150 ms apart or
+  less) could stop a subscription that played, with "the output already holds 64 feeds". What a
+  change replaces now goes as soon as something after it is heard, and at most 2 s after it was
+  replaced, each by its own time.
+- **Changed**: changes made faster than they can be heard come down to the newest: a
+  subscription has at most three replaced feeds waiting to go, and a change beyond that waits
+  for one of them (2 s at most), then the map as it is by then is played. So when many come
+  at once, the page and an NMOS controller may be told "done" up to about 2 s before a change
+  is heard.
+- A mixer with no room left never stops a subscription that plays. It plays on by its old map,
+  the engine says that the change waits for room, and the change is made once there is some.
+
+### Fixed: the matrix's lines stand over its grey cells
+
+The grid's lines stopped at a grey cell (a device's own sends on its own receives, a cell
+that cannot be routed, folded or not). They are now drawn over every cell alike, light and
+dark, on the desktop and the phone. They are darker, too: black at 25 % (12 % before), in dark
+mode white at 30 % (16 %). No cell moves.
+
+### Changed: sound is stamped when it is sent, so that a short fixed delay can play it
+
+- **Changed: a send of a sound device's or the card's inputs gives each packet the time it is
+  sent, not the time its audio was captured** (`anyway_route::source::captured`; a sound device,
+  the PipeWire card and the Mac card alike). The engine holds captured audio for 25 ms before
+  it is sent, and a packet used to arrive 26 ms after its timestamp: a receiver with a fixed
+  delay shorter than that, such as a Dante device in AES67 mode with its 2 ms, had nowhere to
+  play it. It arrives 1 ms after its timestamp now (measured on loopback). **Not yet tried
+  with a Dante device.** The audio in the packets is the same, bit for bit.
+- What it costs: a stream says when a sound was sent, no longer when it was captured. Inputs of
+  several engines stay in step with each other, as all are late by the same 25 ms, once all of
+  them run this release; an engine of an earlier one is 25 ms out of step with them.
+- An engine that receives such a send, timed by PTP, plays it at the delay it starts with. It
+  used to raise its delay once or twice in the first seconds, with a gap each time. **From
+  capture to output it takes a little longer now**: 51 ms where it was 47 with an output that
+  takes 10 ms at a time, 46 where it was 39 with one that takes 5.3 ms (one short run of each,
+  on loopback). The phone and any receiver without PTP time a stream by its arrivals: nothing
+  changes for them.
+
+### Changed: the routing page is several times faster on a large network
+
+Each draw asked for the words of every crosspoint one at a time, and each asking went over
+every row and column. A draw now asks once. With 500 devices found and 10 engines, unfolding
+everything takes about 0.5 s where it took 2 s, and a scroll no longer stalls. A site of
+many hundred devices is still slow to open.
 
 ### Added: live levels over AES70 (docs/design/live-levels.md)
 
@@ -34,6 +81,17 @@ listed at its end.
 - The page shows them: a mark by each send channel and each output (what is received for it,
   before the card), with a line under the matrix that says what the marks mean; and in words at
   each step of an open trace, where the card's input and output said "level —" before.
+
+### Added: the header names the device the page is connected to
+
+To the left of the link sign the routing page writes the name of the engine it is
+connected to, as the matrix writes it; the name opens that engine's page and starts
+the browser tab's title. The sign is a dot with "Live" when every device the page
+knows answers, a cross with "Live" when one does not, and a cross with "Lost" when
+the page's own link is gone. Pressing the sign slides out the count ("3 of 4 live")
+and each device with its state, the missing ones first and since when. If another
+engine answers at the page's address after a break, the page says so once. The
+words come from the core (`view::link::link_summary`), for the phone too.
 
 ### Changed: the Mac files are signed on an Intel Mac
 
@@ -63,6 +121,31 @@ listed at its end.
   ParameterOutOfRange and nothing is stored, and a character is never cut in two. A longer
   name saved by an earlier release still loads, is shown as it was and stays through changes
   of anything else; it has to fit when it is itself next changed.
+
+### Fixed: two faults of the NMOS connection API (IS-05)
+
+- **A Receiver's second leg is received.** With `--second-interface` a Receiver showed two legs
+  and answered 200 to a controller that turned the second on, and the stream came in on the
+  first alone: there was no protection. Now the second leg is the subscription's second path
+  (SMPTE ST 2022-7), taken from a transport file with `a=group:DUP` or from the leg's own
+  parameters; one that says nowhere to receive from is refused.
+- **The same activation again acts**: the stream is joined again (a Sender's send opened again), a
+  short break, and the history says so. Before, it was answered 200 and nothing happened, so a
+  controller could not restart a stuck stream. A controller that repeats itself breaks a playing
+  stream once, not each time (docs/nmos.md).
+- **An address a controller gives is joined**, also when the stream is announced at another one,
+  and `/active` shows what is joined. Before, the announced address was joined, with a 200. A
+  changed source filter alone now joins the stream again; it was shown and not used.
+- A Receiver moved to another stream by `sender_id` alone, then set again, no longer goes to the
+  address of the stream before.
+- **A stream whose announcements change only its source filter plays on.** Each change joined it
+  again, a short break each time, on every subscription; the new filter is now used once the
+  stream, or one path of two, has been silent for 2 s.
+- A Receiver that had followed its sender to another address, and was set to the one before with
+  no other change, stayed where it was, with a 200. It now goes there at once.
+- **Said at start**: when the interfaces changed since the last start (`--interface` and
+  `--second-interface` swapped, say) and a subscription has two paths, since each path is then
+  received on the other network.
 
 ### Fixed: a press could make another route than the one aimed at
 

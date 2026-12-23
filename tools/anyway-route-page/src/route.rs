@@ -411,6 +411,64 @@ pub fn window_rises(reads: &str) -> String {
     window_rises_json(reads)
 }
 
+pub(crate) fn link_summary_json(devices: &str, utc_offset_min: f64) -> String {
+    use anyway_route_core::view::link::{link_summary, LinkDevice, LinkSign, LinkState};
+    // Read and written as plain JSON values, as the rest of this file does: the types' own
+    // (de)serialisers would be built into the page a second time, for some 8,000 bytes.
+    let Ok(Value::Array(list)) = serde_json::from_str::<Value>(devices) else {
+        return error("not a list of devices");
+    };
+    let state = |v: &Value| match v.as_str() {
+        Some("live") => Some(LinkState::Live),
+        Some("connecting") => Some(LinkState::Connecting),
+        Some("lost") => Some(LinkState::Lost),
+        _ => None,
+    };
+    let mut d = Vec::with_capacity(list.len());
+    for v in &list {
+        let (Some(name), Some(state)) = (v["name"].as_str(), state(&v["state"])) else {
+            return error("not a list of devices");
+        };
+        d.push(LinkDevice {
+            name: name.to_string(),
+            state,
+            since_ms: v["since_ms"].as_u64(),
+            connected: v["connected"].as_bool().unwrap_or(false),
+        });
+    }
+    let words = |s: LinkState| match s {
+        LinkState::Live => "live",
+        LinkState::Connecting => "connecting",
+        LinkState::Lost => "lost",
+    };
+    let sum = link_summary(&d, utc_offset_min as i32);
+    let lines: Vec<Value> = sum
+        .devices
+        .iter()
+        .map(|l| {
+            json!({ "name": l.name, "state": words(l.state), "since_ms": l.since_ms,
+                "connected": l.connected, "text": l.text })
+        })
+        .collect();
+    let sign = match sum.state {
+        LinkSign::Good => "good",
+        LinkSign::Degraded => "degraded",
+        LinkSign::Lost => "lost",
+        LinkSign::Searching => "searching",
+        LinkSign::None => "none",
+    };
+    json!({ "state": sign, "name": sum.name, "word": sum.word, "text": sum.text,
+        "spoken": sum.spoken, "count": sum.count, "devices": lines })
+    .to_string()
+}
+
+/// The link sign: its state, words and list (view::link::link_summary). `devices` is a JSON
+/// list of `{ name, state: "live"|"connecting"|"lost", since_ms, connected }`.
+#[wasm_bindgen(js_name = linkSummary)]
+pub fn link_summary(devices: &str, utc_offset_min: f64) -> String {
+    link_summary_json(devices, utc_offset_min)
+}
+
 #[wasm_bindgen(js_name = takeRead)]
 pub fn take_read(reads: &str, read: &str) -> String {
     take_read_json(reads, read)
@@ -643,6 +701,31 @@ impl RouteView {
         })
     }
 
+    pub(crate) fn summaries_json(&self, rows: &str, cols: &str) -> String {
+        self.on(|m| {
+            let lists =
+                |json| peer::read_with(json, |v| peer::seq(v, |x| peer::seq(x, peer::string)));
+            let on = fold::summaries(m, &lists(rows)?, &lists(cols)?);
+            Ok(on
+                .into_iter()
+                .map(|(r, c, problem)| json!([r, c, problem]))
+                .collect())
+        })
+    }
+
+    pub(crate) fn labels_json(&self, rows: &str, cols: &str) -> String {
+        self.on(|m| {
+            let all = lock::labels(m, &self.devices, &keys(rows)?, &keys(cols)?);
+            let cell = |c: Option<(String, bool)>| {
+                c.map_or(Value::Null, |(label, own)| json!([label, own]))
+            };
+            Ok(all
+                .into_iter()
+                .map(|r| r.into_iter().map(cell).collect::<Value>())
+                .collect())
+        })
+    }
+
     pub(crate) fn trace_json(&self, from: &str) -> String {
         self.on(|m| {
             let from = crate::input::trace_from(from)?;
@@ -742,6 +825,19 @@ impl RouteView {
 
     pub fn summary(&self, rows: &str, cols: &str) -> String {
         self.summary_json(rows, cols)
+    }
+
+    /// The cells on, of a whole draw: `rows` and `cols` are lists of the channel keys each drawn
+    /// row and column stands for; `[[row, column, problem]]` by their places. As `summary` cell
+    /// by cell.
+    pub fn summaries(&self, rows: &str, cols: &str) -> String {
+        self.summaries_json(rows, cols)
+    }
+
+    /// Every crossing of `rows` by `cols` (lists of keys), row by row: `[label, own]` as
+    /// `crossing` says them, `null` where one is gone.
+    pub fn labels(&self, rows: &str, cols: &str) -> String {
+        self.labels_json(rows, cols)
     }
 
     /// The view focused on one device (a new view).

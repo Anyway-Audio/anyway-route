@@ -2196,6 +2196,13 @@ async function mockupScene(browser) {
   await browser.evaluate(`[...document.querySelectorAll('#matrix tr.h-loc th')].find((t) => t.title === 'Stage').querySelector('button.fold').click()`);
   await until("Stage folded", () => browser.evaluate(`Boolean(document.querySelector('#matrix th.locname'))`));
 
+  // The grid's lines stand over every fill: a grey cell's are those of the white one.
+  const lines = await browser.evaluate(`JSON.stringify((() => {
+    const of = (q) => [...new Set([...document.querySelectorAll('#matrix tbody ' + q)].map((td) => { const s = getComputedStyle(td); return [s.borderRightWidth, s.borderRightColor, s.borderBottomWidth, s.borderBottomColor].join(' '); }))];
+    return { white: of('tr.channel td:not(.own):not(.na)'), own: of('tr.channel td.own'), na: of('tr.channel td.na') };
+  })())`).then(JSON.parse);
+  ok(lines.white.length === 1 && same(lines.own, lines.white) && (lines.na.length === 0 || same(lines.na, lines.white)), `the grid's lines are the same over grey cells as over white ones (${JSON.stringify(lines)})`);
+
   const dir = SHOTS ? join(SHOTS, "ux") : "";
   if (dir) mkdirSync(dir, { recursive: true });
   // A shot of the page from its top, its matrix scrolled to its start and no pointer over it
@@ -2370,6 +2377,167 @@ async function mockupScene(browser) {
  * nothing and say so, or make the route aimed at (where the page could keep the crossing in
  * its place); it must never make another. The same for a switch on the device page.
  */
+// The link sign in the header: the connected device's name, a dot or a cross with the word,
+// and the details that slide out. The words are the core's (view::link::link_summary).
+async function linkSign(browser) {
+  const aWeb = await freePort();
+  const A = await startEngine("LA", ["--page", PAGE], aWeb);
+  const B = await startEngine("LB", ["--allow-page", `http://127.0.0.1:${aWeb}`]);
+  const ca = await checker(A);
+  const cb = await checker(B);
+  const routes = () => [...routesOf(ca), ...routesOf(cb)];
+  const status = () => browser.evaluate(`document.getElementById('status').textContent`);
+  const sign = () =>
+    browser.evaluate(`(() => {
+      const l = document.getElementById('link'), w = document.getElementById('link-who'), p = document.getElementById('link-panel'), b = document.getElementById('link-sign'), k = document.getElementById('lock');
+      const box = (n) => { const r = n.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: Math.round(r.left), right: Math.round(r.right), w: Math.round(r.width) }; };
+      const m = document.getElementById('matrix').getBoundingClientRect();
+      return {
+        sign: l.dataset.sign, who: w.textContent, title: w.title, href: w.getAttribute('href') || '', word: document.getElementById('link-text').textContent,
+        spoken: document.getElementById('link-spoken').textContent, tab: document.title, open: !p.hidden,
+        panel: p.hidden ? [] : [...p.querySelectorAll('p, li')].map((x) => x.textContent),
+        kids: w.children.length + p.querySelectorAll('img, b, script').length, ran: window.__x === 1,
+        head: Math.round(document.querySelector('header.top').getBoundingClientRect().height), matrixTop: Math.round(m.top),
+        below: document.querySelector('nav').getBoundingClientRect().top - document.querySelector('header.top').getBoundingClientRect().top, toMatrix: m.top - document.querySelector('header.top').getBoundingClientRect().top + document.getElementById('matrix').parentElement.scrollTop, grid: document.getElementById('matrix').parentElement.scrollTop, over: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        whoBox: box(w), signBox: box(b), lockBox: k.hidden ? null : box(k), cut: w.scrollWidth > w.clientWidth, wide: window.innerWidth,
+        lamp: getComputedStyle(l.querySelector('.lamp')).borderRadius,
+      };
+    })()`);
+  const state = (what, test) => until(what, async () => { const s = await sign(); return test(s) ? s : null; }, 40000);
+  // The header scrolls with the page, and the page scrolls by itself when rows arrive above the
+  // matrix's first one (another scene's sends, announced still): the crossings keep their place
+  // and the header goes. A person scrolls up again; so does this, until the page is at rest.
+  const atTop = () =>
+    until("the page's top at rest", async () => {
+      await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 0); })()`);
+      await settled(browser);
+      const s = await sign();
+      return s.signBox.y > 0 ? s : null;
+    });
+  const open = async () => {
+    await browser.click((await atTop()).signBox);
+    return state("the details open", (x) => x.open);
+  };
+  const shot = async (name) => { if (SHOTS) await screenshot(browser, join(SHOTS, `live-sign-${name}.png`)); };
+  await cb.rename("Stage box");
+  // Something to route, so that a press outside the details has a crosspoint to land on.
+  for (const op of newSendPlan(ca, "Desk", [1, 2]).ops) await ca.call(op.method, op.args);
+  await until("the send", () => sendsOf(ca.snapshot()).some((x) => x.name === "Desk"));
+  const MARKUP = `<img src=x onerror="window.__x=1"> <b>Desk</b>`;
+  const LONG = `${"\u{1F3B5}".repeat(63)}abc`;
+
+  for (const phone of [false, true]) {
+    const at = phone ? "phone" : "desktop";
+    await ca.rename("Laptop");
+    await viewport(browser, phone);
+    await browser.navigate(`http://127.0.0.1:${A.web}/?engine=${encodeURIComponent(B.ws)}`);
+    let s = await state("all live", (x) => x.sign === "good" && x.who === "Laptop" && x.spoken.includes("2 of 2"));
+    ok(s.word === "Live" && s.tab === "Laptop \u00b7 Anyway Route" && s.spoken === "Connected to Laptop, Live, 2 of 2 devices live", `link, ${at}: the connected engine's name left of the sign, "Live", the tab's title and the spoken text (${JSON.stringify([s.who, s.word, s.tab, s.spoken])})`);
+    ok(s.whoBox.right <= s.signBox.left && s.lamp.startsWith("50%"), `link, ${at}: the name stands left of a round dot (${s.whoBox.right} <= ${s.signBox.left}, radius ${s.lamp})`);
+    s = await atTop();
+    const head = s.head;
+    const top = s.matrixTop;
+    const below = s.below;
+    const toMatrix = s.toMatrix;
+
+    // The details: over the matrix, moving nothing; closed by Escape, by the sign, by a press outside.
+    s = await open();
+    ok(same(s.panel, ["2 of 2 live", "Laptop \u00b7 Live \u00b7 connected", "Stage box \u00b7 Live"]) && s.matrixTop === top && s.head === head, `link, ${at}: the details say the count and each device, the connected one marked, and move nothing (${JSON.stringify(s.panel)}; matrix ${top} then ${s.matrixTop})`);
+    await key(browser, "Escape", "Escape", 27);
+    s = await state("closed by Escape", (x) => !x.open);
+    await open();
+    await browser.click((await atTop()).signBox);
+    await state("closed by the sign", (x) => !x.open);
+    ok(true, `link, ${at}: Escape closes the details, and so does the sign`);
+    // A press outside, on a crosspoint that would make a route: by the mouse, and by a finger.
+    s = await open();
+    if (phone) await shot("good-phone-open");
+    else {
+      await key(browser, "Escape", "Escape", 27);
+      await state("closed", (x) => !x.open);
+      await browser.evaluate(`document.activeElement.blur()`);
+      await shot("good-desktop");
+      s = await open();
+    }
+    const p = await browser.evaluate(`(() => { const b = [...document.querySelectorAll('#matrix button.x')].find((x) => { const r = x.getBoundingClientRect(); const pr = document.getElementById('link-panel').getBoundingClientRect(); return !x.disabled && r.width > 0 && r.top > pr.bottom + 4 && r.bottom < innerHeight && r.left > 0 && r.right < innerWidth && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === x; }); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    if (!p) throw new Error(`link, ${at}: no crosspoint to press outside the details`);
+    if (phone && browser.tap) await browser.tap(p);
+    else await browser.click(p);
+    s = await state("closed by a press outside", (x) => !x.open);
+    await sleep(800);
+    ok(routes().length === 0, `link, ${at}: a ${phone && browser.tap ? "tap" : "press"} outside, on a crosspoint, closes the details and does nothing else (${JSON.stringify(routes())})`);
+    // And the same crosspoint takes the next press: nothing was left swallowing.
+    if (phone && browser.tap) await tap(browser, p);
+    else await click(browser, p);
+    await until("the route by the next press", () => routes().length === 1);
+    for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
+    await until("no routes", () => routes().length === 0);
+    ok(true, `link, ${at}: the press after it makes its route`);
+
+    // A name with markup in it is text.
+    await ca.rename(MARKUP);
+    s = await state("the renamed engine", (x) => x.who === MARKUP);
+    ok(s.kids === 0 && !s.ran && s.title === MARKUP && s.tab.startsWith(MARKUP), `link, ${at}: a rename is followed live, and a name with markup is text in the header, its title and the tab (${JSON.stringify(s.who)})`);
+    s = await open();
+    ok(s.panel[1] === `${MARKUP} \u00b7 Live \u00b7 connected` && s.kids === 0 && !s.ran, `link, ${at}: and text in the details (${JSON.stringify(s.panel[1])})`);
+    await key(browser, "Escape", "Escape", 27);
+    await state("closed", (x) => !x.open);
+
+    // 255 bytes of name: cut with an ellipsis, whole in the title; the sign and the lock keep their place, the header its height.
+    await ca.rename(LONG);
+    s = await state("the long name", (x) => x.title === LONG);
+    // Measured from the header's own top and without the grid's own scroll (the phone's; a tap
+    // may scroll it): a scroll is no move of the layout.
+    ok((phone || s.cut) && s.head === head && s.below === below && s.toMatrix === toMatrix && s.over <= 0, `link, ${at}: a 255-byte name is cut; the header keeps its height, the tabs and the matrix their place below it, and the page its width (${head} then ${s.head} px; tabs ${below} then ${s.below}; matrix ${toMatrix} then ${s.toMatrix}, its grid scrolled by ${s.grid}; ${s.over} px too wide)`);
+    ok(s.signBox.w > 0 && s.signBox.right <= s.wide && (!s.lockBox || (s.lockBox.right <= s.wide && s.lockBox.left - s.signBox.right >= 8)) && s.word === "Live" && (phone ? s.whoBox.w === 0 : s.whoBox.w > 40), `link, ${at}: the word Live and the lock never give way to it, 8 px or more between them, and ${phone ? "under 480 px the name is not drawn" : "the name is drawn"} (name ${s.whoBox.w} px, sign ${s.signBox.left}..${s.signBox.right}, lock ${s.lockBox ? `${s.lockBox.left}..${s.lockBox.right}` : "hidden"}, window ${s.wide})`);
+  }
+
+  // The name opens that engine's page, as its name in the matrix does.
+  await ca.rename("Laptop");
+  await viewport(browser, false);
+  let s = await state("named again", (x) => x.who === "Laptop");
+  s = await atTop();
+  await browser.click(s.whoBox);
+  const hash = await until("the device page", () => browser.evaluate(`location.hash.startsWith('#device=') ? location.hash : null`));
+  ok(hash === s.href, `link: the name opens the connected engine's page (${hash})`);
+  await browser.evaluate(`location.hash = ''`);
+
+  // A device that no longer answers: a cross, the word still Live, the missing one first with since when.
+  cb.close();
+  B.child.stoppedByTest = true;
+  B.child.kill("SIGINT");
+  s = await state("degraded", (x) => x.sign === "degraded");
+  ok(s.word === "Live" && !s.lamp.startsWith("50%") && s.who === "Laptop", `link: a device gone makes the sign a cross, the word stays Live (${s.sign}, radius ${s.lamp})`);
+  s = await open();
+  ok(s.panel[0] === "1 of 2 live" && /^Stage box \u00b7 Not reachable since \d\d:\d\d$/.test(s.panel[1]) && s.panel[2] === "Laptop \u00b7 Live \u00b7 connected", `link: the details put the missing device first, with since when (${JSON.stringify(s.panel)})`);
+  await shot("degraded-desktop-open");
+  await key(browser, "Escape", "Escape", 27);
+  await state("closed", (x) => !x.open);
+  if (SHOTS) {
+    await viewport(browser, true);
+    await state("degraded at phone width", (x) => x.sign === "degraded" && x.wide < 700);
+    await browser.evaluate(`document.activeElement.blur()`);
+    await shot("degraded-phone");
+    await viewport(browser, false);
+  }
+
+  // The page's own link gone: Lost, and the name stays so that one sees what was lost.
+  ca.close();
+  A.child.stoppedByTest = true;
+  A.child.kill("SIGINT");
+  s = await state("lost", (x) => x.sign === "lost");
+  ok(s.word === "Lost" && s.who === "Laptop" && s.spoken === "Connection to Laptop lost", `link: the page's own link gone says Lost and keeps the name (${JSON.stringify([s.who, s.word, s.spoken])})`);
+
+  // Another engine answers at the page's address: the name changes, and the status line says so once.
+  await until("A gone", () => A.child.exitCode !== null, 20000);
+  const C = await startEngine("LC", ["--page", PAGE], aWeb);
+  s = await state("handed on", (x) => x.who === "Engine LC" && x.word === "Live");
+  const said = await until("the handover said", async () => { const t = await status(); return t.includes("Engine LC") ? t : null; });
+  ok(said === "Connected to Engine LC now (was Laptop)." && s.tab === "Engine LC \u00b7 Anyway Route", `link: another engine at the page's address: the name follows and the page says so ("${said}"; tab "${s.tab}")`);
+  C.child.stoppedByTest = true;
+  C.child.kill("SIGINT");
+}
+
 async function movedUnderThePointer(browser) {
   const aWeb = await freePort();
   const A = await startEngine("MA", ["--page", PAGE], aWeb);
@@ -2800,10 +2968,15 @@ async function movedUnderThePointer(browser) {
 }
 
 try {
-  // E2E_SCENE=moved: that scene alone, in a browser of its own.
-  if (process.env.E2E_SCENE === "moved") {
+  // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
+  // with SCREENSHOTS: its shots).
+  if (process.env.E2E_SCENE) {
+    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign };
     current = FIREFOX ? await startFirefox() : await startChrome();
-    await movedUnderThePointer(current);
+    for (const name of process.env.E2E_SCENE.split(",")) {
+      if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
+      await scenes[name](current);
+    }
     current.close();
     throw null;
   }
@@ -2813,6 +2986,7 @@ try {
   await virtualCard(browser);
   await mockupScene(browser);
   await movedUnderThePointer(browser);
+  await linkSign(browser);
   browser.close();
 } catch (e) {
   if (e !== null) failures += 1;

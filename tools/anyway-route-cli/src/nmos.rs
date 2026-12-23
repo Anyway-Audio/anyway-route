@@ -37,7 +37,9 @@ use std::time::{Duration, Instant};
 
 use anyway_control_net::device::IpPrefix;
 use anyway_route::core::core::{lock, Core, Shared};
-use anyway_route::core::nmos::connection::{snapshot, sync, Served, Snapshot, Synced};
+use anyway_route::core::nmos::connection::{
+    settle, snapshot, sync, Activated, Served, Snapshot, Synced,
+};
 use anyway_route::core::nmos::model::api::{
     Api, Applied, HttpResponse, Request, TransportFileAnswer,
 };
@@ -167,6 +169,8 @@ pub struct Node {
     pub cors: Cors,
     /// Moves with each change the Connection API's face applies.
     pub edits: Arc<AtomicU64>,
+    /// The Receivers the face activated, whose staged legs are brought in line.
+    pub activated: Activated,
     /// Wakes the refresh (after a request: an activation may be scheduled sooner).
     pub wake: Arc<tokio::sync::Notify>,
     /// The Query APIs found by DNS-SD (`_nmos-query._tcp`), by name.
@@ -232,6 +236,7 @@ impl Node {
             served,
             cors,
             edits,
+            activated: Activated::default(),
             wake: Default::default(),
             query_found: BTreeMap::new(),
             query_apis: Default::default(),
@@ -314,6 +319,7 @@ impl Node {
     /// Registers again what the Connection API changed (an activation), without waiting for
     /// the next pass.
     pub fn take_activated(&mut self) {
+        settle(&mut self.api, &self.activated);
         for r in self.api.take_changed() {
             let k = kind_index(&r);
             self.ver[k] = self.ver[k].wrapping_add(1);
@@ -1539,6 +1545,8 @@ pub struct Start {
     pub settings: NodeSettings,
     /// Shared with the Connection API's face: moves with each change it applies.
     pub edits: Arc<AtomicU64>,
+    /// Shared with it too: the Receivers it activated.
+    pub activated: Activated,
     pub options: Options,
     pub registries: Vec<SocketAddr>,
     pub development: bool,
@@ -1598,6 +1606,7 @@ pub async fn start(
         start.edits.clone(),
     );
     n.query_apis = start.query_apis.clone();
+    n.activated = start.activated.clone();
     let node = Arc::new(Mutex::new(n));
     let discovery = Discovery::new(&start.registries, start.development, &name);
     let (stop, stopping) = watch::channel(false);
