@@ -131,7 +131,7 @@ impl SoundSource for DeviceSource {
 
 /// A feed from a capture buffer at the default capture delay, its gaps counted: what a sound
 /// device's input gives, and the system card's inputs too. Its packets are stamped as sent
-/// (see [`Captured`]).
+/// (see `Captured`).
 pub fn captured(
     reader: CaptureReader,
     channels: usize,
