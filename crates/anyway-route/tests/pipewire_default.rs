@@ -525,7 +525,7 @@ fn ids(name: &str) -> (String, String) {
 }
 
 /// A loopback with the engine's own arguments, and no engine beside it to undo a move: moved into
-/// the card, it plays on where it was. WirePlumber 0.5 (to 0.5.19 at least) links a moved stream
+/// the card, it is not linked there. WirePlumber 0.5 (to 0.5.19 at least) links a moved stream
 /// that says `node.dont-reconnect` to the new target beside the old one, and takes neither link
 /// away when the move is undone: what the engine received ran back into the card.
 #[test]
@@ -550,7 +550,11 @@ fn the_speakers_stream_is_not_moved_by_the_session_manager() {
         "pw-metadata",
         &["-n", "default", &stream, "target.object", &card, "Spa:Id"],
     );
-    speakers_stay_on(&[SPEAKERS]);
+    // WirePlumber 0.4 ends a moved stream instead, which the engine then loads again.
+    std::thread::sleep(Duration::from_secs(2));
+    let to = speakers_play_to();
+    assert!(to.is_empty() || to == [SPEAKERS], "it plays to {to:?}");
+    no_loop();
     drop(loopback);
     gone(SPEAKERS);
     gone(CARDS);
