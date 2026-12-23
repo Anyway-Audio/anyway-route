@@ -61,6 +61,22 @@ impl Running {
         subs.chain(sends).copied().collect()
     }
 
+    /// How many that run must be switched off for held `id` to run: those held before it in the
+    /// patch's order have the first places that come free.
+    pub(crate) fn off_for(&self, patch: &Patch, id: u32) -> usize {
+        let subs = patch.subscriptions.iter().map(|s| s.id);
+        let sends = patch.sends.iter().map(|s| s.id);
+        let count = |ids: &mut dyn Iterator<Item = u32>, held: &BTreeSet<u32>| {
+            let before = ids.take_while(|i| *i != id);
+            before.filter(|i| held.contains(i)).count() + 1
+        };
+        if self.subs_held.contains(&id) {
+            count(&mut subs.into_iter(), &self.subs_held)
+        } else {
+            count(&mut sends.into_iter(), &self.sends_held)
+        }
+    }
+
     pub(crate) fn holds(&self, id: u32) -> bool {
         self.subs_held.contains(&id) || self.sends_held.contains(&id)
     }

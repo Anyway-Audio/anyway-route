@@ -1302,8 +1302,10 @@ fn a_patch_with_more_than_the_profile_starts_with_the_first_and_names_the_others
     let refused = c.set_enabled(1, 1_000, 9, true).unwrap_err();
     assert!(refused
         .to_string()
-        .contains("\"Stream 9\" is held: over this device's limit, it plays 8"));
+        .contains("\"Stream 9\" is over this device's limit. This device runs 8 streams and 8 are on: switch 1 off first"));
     assert_eq!(*c.patch(), before);
+    let last = history_lines(&c).pop().unwrap();
+    assert!(last.contains("not switched on: \"Stream 9\""), "{last}");
     // One removed, and two sends: all of it runs, and the alert goes.
     c.remove(1, 1_000, 7).unwrap();
     c.set_enabled(1, 1_000, 9, true).unwrap();
@@ -1400,6 +1402,29 @@ fn after_any_edit_a_power_cut_starts_what_ran() {
     assert!(some_held > 100, "{some_held}");
 }
 
+/// The refusal says how many to switch off, and that many are enough, no fewer.
+#[test]
+fn a_refusal_says_how_many_to_switch_off() {
+    let d = Dir::new("how-many");
+    over_the_small_profile(&d);
+    let mut c = open_small(&d);
+    assert_eq!(held(&c), [14, 15, 5]);
+    let says = |c: &mut Core, id| c.set_enabled(1, 1_000, id, true).unwrap_err().to_string();
+    assert!(says(&mut c, 14).contains("switch 1 off first"));
+    assert!(says(&mut c, 15).contains("runs 8 streams and 10 are on: switch 2 off first"));
+    c.set_enabled(1, 1_000, 7, false).unwrap();
+    assert_eq!(held(&c), [15, 5]);
+    assert!(says(&mut c, 15).contains("switch 1 off first"));
+    // 7 stands before 15, so one more switched off is its place.
+    assert!(says(&mut c, 7).contains("switch 1 off first"));
+    c.set_enabled(1, 1_000, 6, false).unwrap();
+    assert_eq!(held(&c), [5]);
+    let send = c.set_send_enabled(1, 1_000, 5, true).unwrap_err();
+    assert!(send
+        .to_string()
+        .contains("runs 4 sends and 5 are on: switch 1 off first"));
+}
+
 /// One that is held, set again as it is: refused, said once in ten seconds or so, and never
 /// "joined again"; it still takes edits that do not ask it to run.
 #[test]
@@ -1424,8 +1449,8 @@ fn one_that_is_held_set_again_changes_nothing_and_says_so() {
     assert_eq!(*c.patch(), before);
     let lines = history_lines(&c)[at..].to_vec();
     assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(lines[0].contains("set again, nothing changed: \"Stream 15\" is held"));
-    assert!(lines[1].contains("it sends 4 at once"));
+    assert!(lines[0].contains("not switched on: \"Stream 15\" is over this device's limit"));
+    assert!(lines[1].contains("runs 4 sends and 5 are on"));
     c.set_label(1, 1_000, 15, "Balcony".into()).unwrap();
     c.set_enabled(1, 1_000, 15, false).unwrap();
     assert_eq!(held(&c), [14, 5]);

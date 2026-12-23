@@ -47,11 +47,14 @@ pub enum Refused {
     /// identity, or more clocks than the list holds; nothing was changed.
     BadLeaders(String),
     /// The stream (`played`) or send of this name is on, or would be, and cannot run: the
-    /// engine already runs the `most` it takes. Nothing was changed.
+    /// engine already runs the `most` it takes, of `on` that are on. `off` of those that run
+    /// must be switched off first. Nothing was changed.
     Held {
         name: String,
         played: bool,
         most: usize,
+        on: usize,
+        off: usize,
     },
 }
 
@@ -65,10 +68,16 @@ impl std::fmt::Display for Refused {
                 "this engine serves no PTP clock (--no-serve or --send-own-clock), so its clock cannot be pinned"
             ),
             Refused::BadLeaders(why) => write!(f, "the trusted-leader list is refused: {why}"),
-            Refused::Held { name, played, most } => write!(
+            Refused::Held {
+                name,
+                played,
+                most,
+                on,
+                off,
+            } => write!(
                 f,
-                "\"{name}\" is held: over this device's limit, it {} {most} at once (switch one off first)",
-                if *played { "plays" } else { "sends" }
+                "\"{name}\" is over this device's limit. This device runs {most} {} and {on} are on: switch {off} off first",
+                if *played { "streams" } else { "sends" }
             ),
             Refused::Pinned => write!(
                 f,
@@ -184,6 +193,8 @@ pub struct Core {
     seen: StreamsSeen,
     /// What of the patch runs, where it holds more than the engine takes.
     running: Running,
+    /// When the history last said of one why it does not run.
+    held_said: BTreeMap<u32, u64>,
 
     /// The other AES70 devices found by DNS-SD, as the browser last said.
     engines: Vec<FoundEngine>,
@@ -688,7 +699,7 @@ impl Core {
             dropouts: Dropouts::new(),
             seen,
             running,
-
+            held_said: BTreeMap::new(),
             engines: Vec::new(),
             web_url: String::new(),
             metrics_url: String::new(),
@@ -830,48 +841,56 @@ impl Core {
     }
 
     /// Refused where `copy` switches on, or adds, one that would not run.
-    fn check_runs(&self, copy: &Patch) -> Result<(), Refused> {
+    fn check_runs(&mut self, unix_ms: u64, copy: &Patch) -> Result<(), Refused> {
         let next = Running::of(copy, &self.running);
-        match next.newly_held(copy, &self.patch) {
-            Some(NewlyHeld::Subscription(s)) => Err(self.held(&s.name, true)),
-            Some(NewlyHeld::Send(s)) => Err(self.held(&s.name, false)),
-            None => Ok(()),
+        let (id, refused) = match next.newly_held(copy, &self.patch) {
+            None => return Ok(()),
+            Some(NewlyHeld::Subscription(s)) => {
+                (s.id, self.held(&s.name, true, next.off_for(copy, s.id)))
+            }
+            Some(NewlyHeld::Send(s)) => (s.id, self.held(&s.name, false, next.off_for(copy, s.id))),
+        };
+        self.say_held(unix_ms, id, &refused);
+        Err(refused)
+    }
+
+    /// Says in the history why `id` does not run, at most once in [`SET_AGAIN_MS`] however often
+    /// a controller asks (a refusal over AES70 carries no text).
+    fn say_held(&mut self, unix_ms: u64, id: u32, refused: &Refused) {
+        let last = self.held_said.get(&id);
+        if last.is_none_or(|said| unix_ms.abs_diff(*said) >= SET_AGAIN_MS) {
+            self.held_said.insert(id, unix_ms);
+            self.say(unix_ms, id, format!("not switched on: {refused}"));
         }
     }
 
-    fn held(&self, name: &str, played: bool) -> Refused {
+    fn held(&self, name: &str, played: bool, off: usize) -> Refused {
+        let (patch, profile) = (&self.patch, self.patch.profile);
+        let (most, on) = if played {
+            let on = patch.subscriptions.iter().filter(|s| s.enabled).count();
+            (profile.subscriptions(), on)
+        } else {
+            let on = patch.sends.iter().filter(|s| s.enabled).count();
+            (profile.sends(), on)
+        };
         Refused::Held {
             name: name.to_string(),
             played,
-            most: if played {
-                self.patch.profile.subscriptions()
-            } else {
-                self.patch.profile.sends()
-            },
+            most,
+            on,
+            off,
         }
     }
 
     /// Refuses to set one that is held as it already is: nothing changes, and the history says
-    /// why, at most once in [`SET_AGAIN_MS`] however often it is asked.
-    fn still_held(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Refused {
+    /// why.
+    fn still_held(&mut self, unix_ms: u64, id: u32) -> Refused {
+        let off = self.running.off_for(&self.patch, id);
         let refused = match (self.patch.get(id), self.patch.send(id)) {
-            (Some(s), _) => self.held(&s.name, true),
-            (None, s) => self.held(s.map_or("", |s| s.name.as_str()), false),
+            (Some(s), _) => self.held(&s.name, true, off),
+            (None, s) => self.held(s.map_or("", |s| s.name.as_str()), false, off),
         };
-        let last = self.set_again.get(&id).copied();
-        if last.is_none_or(|l| now_ms.saturating_sub(l.acted_ms) >= SET_AGAIN_MS) {
-            let said = SetAgain {
-                acted_ms: now_ms,
-                asked_ms: now_ms,
-                held: true,
-            };
-            self.set_again.insert(id, said);
-            self.say(
-                unix_ms,
-                id,
-                format!("set again, nothing changed: {refused}"),
-            );
-        }
+        self.say_held(unix_ms, id, &refused);
         refused
     }
 
@@ -879,7 +898,7 @@ impl Core {
     /// run.
     fn run_others(&mut self, now_ms: u64, unix_ms: u64, ids: Vec<u32>) {
         for id in ids {
-            self.set_again.remove(&id);
+            self.held_said.remove(&id);
             if let Some(sub) = self.patch.get(id).cloned() {
                 let acts = self.resolver.upsert(now_ms, &sub);
                 self.apply(now_ms, unix_ms, acts);
@@ -945,7 +964,7 @@ impl Core {
         if self.store.store_mode() == Mode::Pinned {
             return Err(Refused::Pinned);
         }
-        self.check_runs(&copy)?;
+        self.check_runs(unix_ms, &copy)?;
         // A person's change: once saved, the previous copy an empty start left alone is replaced.
         self.store
             .save_change(&copy)
@@ -1156,6 +1175,7 @@ impl Core {
         self.heard.remove(&id);
         self.remember_saved.remove(&id);
         self.set_again.remove(&id);
+        self.held_said.remove(&id);
         self.apply(now_ms, unix_ms, acts);
         let waiting = self.make_room();
         self.run_others(now_ms, unix_ms, waiting);
@@ -1353,6 +1373,7 @@ impl Core {
         }
         self.unicast_for.remove(&id);
         self.set_again.remove(&id);
+        self.held_said.remove(&id);
         self.route(unix_ms, id, source, RouteChange::Removed, what);
         let acts = self.sends.remove(now_ms, id);
         self.apply_sends(unix_ms, acts);
@@ -1387,7 +1408,7 @@ impl Core {
             if self.store.store_mode() == Mode::Pinned {
                 return Err(Refused::Pinned);
             }
-            self.check_runs(&copy)?;
+            self.check_runs(unix_ms, &copy)?;
             self.patch = copy;
         } else {
             self.commit(unix_ms, copy)?;
@@ -1406,7 +1427,7 @@ impl Core {
         on: bool,
     ) -> Result<(), Refused> {
         if on && self.is_held(id) {
-            return Err(self.still_held(now_ms, unix_ms, id));
+            return Err(self.still_held(unix_ms, id));
         }
         let what = if on {
             RouteChange::Enabled
@@ -1475,7 +1496,7 @@ impl Core {
             return Err(PatchError::UnknownId(id).into());
         }
         if enabled && self.is_held(id) {
-            return Err(self.still_held(now_ms, unix_ms, id));
+            return Err(self.still_held(unix_ms, id));
         }
         if (current.group, current.port, current.enabled) == (group, port, enabled) {
             return Ok(());
@@ -1514,7 +1535,7 @@ impl Core {
             return;
         }
         if self.is_held(id) {
-            self.still_held(now_ms, unix_ms, id);
+            self.still_held(unix_ms, id);
             return;
         }
         let plays = self
@@ -1532,7 +1553,7 @@ impl Core {
             return;
         }
         if self.is_held(id) {
-            self.still_held(now_ms, unix_ms, id);
+            self.still_held(unix_ms, id);
             return;
         }
         let plays = self.send_state(id).is_some_and(|s| {
@@ -1590,7 +1611,7 @@ impl Core {
         let id = sub.id;
         let old = self.patch.get(id).ok_or(PatchError::UnknownId(id))?.clone();
         if sub.enabled && self.is_held(id) {
-            return Err(self.still_held(now_ms, unix_ms, id));
+            return Err(self.still_held(unix_ms, id));
         }
         if old == sub {
             return Ok(());
@@ -1684,7 +1705,7 @@ impl Core {
         enabled: bool,
     ) -> Result<(), Refused> {
         if enabled && self.is_held(id) {
-            return Err(self.still_held(now_ms, unix_ms, id));
+            return Err(self.still_held(unix_ms, id));
         }
         let what = if enabled {
             RouteChange::Enabled
