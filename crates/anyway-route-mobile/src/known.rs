@@ -98,11 +98,21 @@ const ANSWERED_STEP_S: u64 = 3_600;
 /// is not set.
 pub const NOTED_FROM_S: u64 = 1_797_897_600;
 
-/// A time as written in the list; None for one that cannot be. One later than `now` was noted
-/// by a clock that was ahead: it is no later than now.
-fn time(text: &str, now: u64) -> Option<u64> {
+/// A time as written in the list; None for one that cannot be.
+fn time(text: &str) -> Option<u64> {
     let at: u64 = text.trim().parse().ok()?;
-    (at >= NOTED_FROM_S).then_some(at.min(now.max(NOTED_FROM_S)))
+    (at >= NOTED_FROM_S).then_some(at)
+}
+
+/// A noted time as it is given out at `now`: no later than now, for it was noted by a clock
+/// that was ahead. What is kept is not changed: it may be this clock that is behind. One that
+/// is not set changes nothing.
+pub fn given(at: u64, now: u64) -> u64 {
+    if now < NOTED_FROM_S {
+        at
+    } else {
+        at.min(now)
+    }
 }
 
 /// Now, in seconds since 1970.
@@ -187,7 +197,7 @@ impl Known {
         let mut since = None;
         for line in text.lines().map(str::trim) {
             if let Some(at) = line.strip_prefix(NOTED_SINCE) {
-                since = since.or(time(at, now));
+                since = since.or(time(at));
                 continue;
             }
             let one = entries.last_mut().filter(|_| after_one);
@@ -201,7 +211,7 @@ impl Known {
             }
             if let Some(at) = line.strip_prefix(ANSWERED) {
                 if let Some(e) = one.filter(|e| e.answered.is_none()) {
-                    e.answered = time(at, now);
+                    e.answered = time(at);
                     e.written = e.answered;
                 }
                 after_one = false;
@@ -238,13 +248,6 @@ impl Known {
 
     pub fn entries(&self) -> &[Entry] {
         &self.entries
-    }
-
-    /// No time noted is later than `now`: one that is was noted by a clock that was ahead.
-    pub fn none_after(&mut self, now: u64) {
-        for e in &mut self.entries {
-            e.answered = e.answered.map(|at| at.min(now));
-        }
     }
 
     /// Since when the last answers are noted, in seconds since 1970: one without has not
@@ -619,13 +622,18 @@ mod tests {
         let of = of.map(|e| (e.who.as_ref().map(|w| w.aid[0]), e.answered));
         let want = [
             (Some(1), None),
-            (None, Some(day + 10)),
+            (None, Some(day + 1_000_000)),
             (Some(3), Some(day)),
             (None, None),
             (Some(5), None),
         ];
         assert_eq!(of.collect::<Vec<_>>(), want);
         assert_eq!(k.noted_since(), day + 10, "from now on");
+        // One noted by a clock that was ahead is given as now, and kept as it is: this one
+        // may be behind, or not set.
+        let at = day + 1_000_000;
+        assert_eq!(given(at, day), day);
+        assert_eq!((given(at, at + 5), given(at, 7)), (at, at));
     }
 
     #[test]
