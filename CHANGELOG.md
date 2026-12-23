@@ -198,7 +198,9 @@ listed at its end.
   device ID and name) as it first answers. When another answers there one day, it is not shown
   as the saved one: the row stays, off, and says "Another device answers here now (NAME); was
   OLDNAME". Nothing is sent to the other until the person says that it is the one they mean
-  (`use_this_one`; the app has no button for it yet). A device saved by an earlier version is the
+  (`use_this_one`; the app has no button for it yet).
+  Every act a person is asked about (Add as mine, Use this one, Forget, pair) takes the device as
+  they read about it, and does nothing but say so when another is there by then. A device saved by an earlier version is the
   first that answers, said once. A device that is no Anyway device says no ID, so another of
   that kind in its place is not told.
 - **No device takes another's place on the phone for what it says of itself.** One found that

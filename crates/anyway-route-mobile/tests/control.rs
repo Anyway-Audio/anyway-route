@@ -1137,7 +1137,8 @@ fn another_engine_at_a_saved_address_is_asked_about() {
     until("asked again after a restart", || {
         core.other_device(id.clone()).is_some()
     });
-    core.use_this_one(id.clone()).unwrap();
+    core.use_this_one(core.shown_device(id.clone()).unwrap())
+        .unwrap();
     until("Bravo is the one", || {
         row(&core).reachable && row(&core).name == "Bravo"
     });
@@ -1145,6 +1146,81 @@ fn another_engine_at_a_saved_address_is_asked_about() {
         (core.other_device(id.clone()), core.device_note(id)),
         (None, None)
     );
+}
+
+/// An engine added while the phone is connected to it already is saved with which device it is:
+/// another at that address later is asked about. And one paired with likewise, at once.
+#[test]
+fn an_engine_added_while_connected_is_known_again() {
+    use anyway_route::core::core::Identity;
+    let dir = Folder::new("added-connected");
+    let named = |face: &Face, id: u8| {
+        lock(&face.core).set_identity(Identity {
+            aid: [id; 16],
+            caps: 0,
+        })
+    };
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    named(&a, 1);
+    let (id, port) = (a.id(), a.port);
+    let core = phone(&dir);
+    core.found_nearby("127.0.0.1".into(), port, "Alpha".into());
+    until("Alpha is read", || {
+        core.shown_device(id.clone())
+            .is_some_and(|s| s.device_id == "01".repeat(16))
+    });
+    let alpha = core.shown_device(id.clone()).unwrap();
+    assert_eq!(
+        (alpha.name.as_str(), alpha.address.as_str()),
+        ("Alpha", id.as_str())
+    );
+    core.add_as_mine(alpha.clone()).unwrap();
+    let kept = std::fs::read_to_string(dir.0.join("phone/known-devices.txt")).unwrap();
+    assert!(
+        kept.contains(&format!("{id}\n# id {} Alpha\n", "01".repeat(16))),
+        "{kept}"
+    );
+    a.gone();
+    until("Alpha is gone", || !core.devices()[0].reachable);
+    let b = Face::serve_at(&dir, "b.toml", "Bravo", Mode::Normal, port);
+    named(&b, 2);
+    until("Bravo is asked about", || {
+        core.other_device(id.clone()).is_some()
+    });
+    // What was read about Alpha does nothing to Bravo.
+    assert!(matches!(
+        core.use_this_one(alpha.clone()),
+        Err(CoreError::Refused { .. })
+    ));
+    assert!(matches!(
+        core.pair(alpha.clone()),
+        Err(CoreError::Refused { .. })
+    ));
+    assert!(matches!(core.forget(alpha), Err(CoreError::Refused { .. })));
+    // Bravo goes: nobody else answers there any more.
+    b.gone();
+    until("no other device answers", || {
+        core.other_device(id.clone()).is_none()
+    });
+    let c = Face::serve_at(&dir, "c.toml", "Charlie", Mode::Normal, port);
+    named(&c, 3);
+    until("Charlie is asked about", || {
+        core.other_device(id.clone()).is_some()
+    });
+    core.forget(core.shown_device(id.clone()).unwrap()).unwrap();
+    let code = format!("anyway://engine?v=1&name=Charlie&a=127.0.0.1:{port}");
+    let shown = core.ask_engine(code).unwrap();
+    assert_eq!(
+        (shown.name.as_str(), shown.device_id),
+        ("Charlie", "03".repeat(16))
+    );
+    core.pair(
+        core.ask_engine(format!("anyway://engine?v=1&a=127.0.0.1:{port}"))
+            .unwrap(),
+    )
+    .unwrap();
+    let kept = std::fs::read_to_string(dir.0.join("phone/known-devices.txt")).unwrap();
+    assert!(kept.contains(&"03".repeat(16)), "saved at once: {kept}");
 }
 
 /// Listening goes on when the person adds, by its name, the very engine it plays from by the
@@ -1229,8 +1305,10 @@ fn a_device_added_comes_back_by_its_name_or_never_reached_until_it_is_forgotten(
     let core = phone_elsewhere(&dir);
     assert_eq!(ids(&core), want, "all three, before any answers");
     until("reached by its name again", || reached(&core));
-    core.forget("192.0.2.1:65000".into()).unwrap();
-    core.forget("[2001:db8::1]:65000".into()).unwrap();
+    core.forget(core.shown_device("192.0.2.1:65000".into()).unwrap())
+        .unwrap();
+    core.forget(core.shown_device("[2001:db8::1]:65000".into()).unwrap())
+        .unwrap();
     assert_eq!(ids(&core), [by_name.as_str()]);
     drop(core);
     assert_eq!(ids(&phone_elsewhere(&dir)), [by_name.as_str()]);
@@ -1258,7 +1336,7 @@ fn what_a_search_finds_is_saved_only_once_the_person_picks_it() {
     });
     core.add_address("127.0.0.1".into(), b.port);
     let code = format!("anyway://engine?v=1&name=Charlie&a=127.0.0.1:{}", c.port);
-    assert_eq!(core.pair(code).unwrap(), c.id());
+    assert_eq!(core.pair(core.ask_engine(code).unwrap()).unwrap(), c.id());
     drop(core);
 
     let core = phone_elsewhere(&dir);
@@ -1319,7 +1397,10 @@ fn pairing_connects_to_the_first_address_in_the_code_that_answers() {
         "anyway://engine?v=1&name=Desk&a=192.0.2.1:65000&a=127.0.0.1:{}",
         face.port
     );
-    assert_eq!(core.pair(code).unwrap(), face.id());
+    assert_eq!(
+        core.pair(core.ask_engine(code).unwrap()).unwrap(),
+        face.id()
+    );
     // Saved by the time it says so: an app ended now has it at the next start.
     let kept = std::fs::read_to_string(dir.0.join("phone/known-devices.txt")).unwrap();
     assert!(kept.lines().any(|l| l == face.id()), "{kept}");
@@ -1339,7 +1420,7 @@ fn pairing_with_a_code_nothing_answers_on_says_so() {
     let dir = Folder::new("pair-none");
     let core = phone(&dir);
     assert_eq!(
-        core.pair("anyway://engine?v=1&name=Gone&a=192.0.2.1:65000".into()),
+        core.ask_engine("anyway://engine?v=1&name=Gone&a=192.0.2.1:65000".into()),
         Err(CoreError::Refused {
             reason: "Gone did not answer at any address in its code".into()
         })
@@ -1356,7 +1437,7 @@ fn pairing_with_something_that_is_not_an_engine_is_refused() {
     let port = other.local_addr().unwrap().port();
     let core = phone(&dir);
     assert_eq!(
-        core.pair(format!(
+        core.ask_engine(format!(
             "anyway://engine?v=1&name=Printer&a=127.0.0.1:{port}"
         )),
         Err(CoreError::Refused {

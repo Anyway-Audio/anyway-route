@@ -71,21 +71,29 @@ pub struct Who {
     pub name: String,
 }
 
+/// The most bytes of a name kept, so that no name crowds the devices out of the file.
+const NAME_BYTES: usize = 255;
+
 /// What the line begins with that says which device the one on the line before is.
 const WHO: &str = "# id ";
 
 impl Who {
-    /// None for a device that says no ID.
+    /// None for a device that says no ID. A name is kept to 255 bytes.
     pub fn new(aid: [u8; 16], name: &str) -> Option<Who> {
         let name: String = name.chars().filter(|c| !c.is_control()).collect();
-        (aid != [0; 16]).then(|| Who {
-            aid,
-            name: name.trim().to_string(),
-        })
+        let mut name = name.trim().to_string();
+        let cut = (0..=NAME_BYTES).rev().find(|&i| name.is_char_boundary(i));
+        name.truncate(cut.unwrap_or(0));
+        (aid != [0; 16]).then_some(Who { aid, name })
+    }
+
+    /// Its device ID as text: 32 hex digits.
+    pub fn hex(aid: &[u8; 16]) -> String {
+        aid.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     fn line(&self) -> String {
-        let hex: String = self.aid.iter().map(|b| format!("{b:02x}")).collect();
+        let hex = Who::hex(&self.aid);
         format!("{WHO}{hex} {}\n", self.name)
     }
 
@@ -399,6 +407,8 @@ mod tests {
         );
         assert!(k.is("192.0.2.9:65000", who(1, "x")).is_none(), "not kept");
         assert_eq!(Who::new([0; 16], "says none"), None);
+        let long = Who::new([1; 16], &"\u{20ac}".repeat(200)).unwrap().name;
+        assert_eq!((long.len(), long.chars().count()), (255, 85));
         // Reached again it moves to the end, and is who it was.
         note(&mut k, "192.0.2.1:65000");
         let of =
