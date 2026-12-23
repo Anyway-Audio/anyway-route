@@ -187,8 +187,10 @@ impl Newer {
 /// An engine that `anyway-route status` found.
 #[derive(Clone, Debug, PartialEq)]
 struct Runs {
-    /// None: an engine from before it said its version.
+    /// None: an engine from before it said its version, or one that is `starting`.
     version: Option<String>,
+    /// A supervisor starts it, and it has said nothing yet.
+    starting: bool,
     /// What it says of itself, when a supervisor has it.
     says: String,
     /// The command that starts it again; None when it was started by hand.
@@ -199,12 +201,15 @@ struct Runs {
 fn lines(engines: &[Runs]) -> Vec<String> {
     if engines.is_empty() {
         return vec![format!(
-            "Anyway Route {VERSION} is installed. No engine runs."
+            "Anyway Route {VERSION} is installed. No engine runs as a service or on this user's own patch."
         )];
     }
     engines
         .iter()
         .map(|e| {
+            if e.starting {
+                return "The engine is starting; its version is not known yet.".into();
+            }
             if e.version.as_deref() == Some(VERSION) {
                 let says = match e.says.as_str() {
                     "" => String::new(),
@@ -256,6 +261,7 @@ fn from_systemd(answer: &str, again: &str) -> Option<Runs> {
     let (version, says) = from_status(&of("StatusText="));
     Some(Runs {
         version,
+        starting: of("ActiveState=") == "activating" && says.is_empty(),
         says,
         again: Some(again.into()),
     })
@@ -314,6 +320,7 @@ pub fn status(patch: &Path) {
         };
         engines.extend(version.map(|version| Runs {
             version,
+            starting: false,
             says: String::new(),
             again: again_here(),
         }));
@@ -400,6 +407,12 @@ mod tests {
             earlier[0].contains("an earlier version still runs"),
             "{earlier:?}"
         );
+        // Just started: whether it is an old one is not known.
+        let starting = from_systemd("ActiveState=activating\nStatusText=\n", again).unwrap();
+        assert_eq!(
+            lines(&[starting]),
+            ["The engine is starting; its version is not known yet."]
+        );
         assert_eq!(
             from_systemd("ActiveState=inactive\nStatusText=\n", again),
             None
@@ -407,7 +420,7 @@ mod tests {
         assert_eq!(
             lines(&[]),
             [format!(
-                "Anyway Route {VERSION} is installed. No engine runs."
+                "Anyway Route {VERSION} is installed. No engine runs as a service or on this user's own patch."
             )]
         );
     }

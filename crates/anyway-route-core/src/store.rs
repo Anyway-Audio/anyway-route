@@ -289,6 +289,9 @@ impl StoreLock {
             use std::os::windows::fs::OpenOptionsExt;
             // ERROR_SHARING_VIOLATION: another handle has the file open with no sharing.
             const SHARING_VIOLATION: i32 = 32;
+            // FILE_SHARE_READ: others may read who holds it ([`running_on`]). A second lock is
+            // refused all the same: it asks to write, or to share with nobody who writes.
+            const SHARE_READ: u32 = 1;
             let mut name = patch.as_os_str().to_owned();
             name.push(".lock");
             let lock = PathBuf::from(name);
@@ -297,7 +300,7 @@ impl StoreLock {
                 .truncate(false)
                 .read(!create)
                 .write(create)
-                .share_mode(0)
+                .share_mode(if create { SHARE_READ } else { 0 })
                 .open(&lock)
                 .map_err(|e| {
                     if e.raw_os_error() == Some(SHARING_VIOLATION) {
@@ -348,25 +351,19 @@ pub enum Running {
     Unknown,
 }
 
-/// Whether an engine holds the store at `patch`, and its version. Takes nothing an engine that
-/// is just starting would want, but for one that left no word: then its lock is tried.
+/// Whether an engine holds the store at `patch`, and its version. The lock says whether one
+/// does, and only then does the word in its file count: after a crash or a power cut the word
+/// stays, and its process number may be another program's.
 pub fn running_on(patch: &Path) -> Running {
+    if !matches!(StoreLock::take_with(patch, false), Err(LockError::Held(_))) {
+        return Running::No;
+    }
     let mut name = patch.as_os_str().to_owned();
     name.push(".lock");
     let text = std::fs::read_to_string(PathBuf::from(name)).unwrap_or_default();
-    #[cfg(unix)]
-    if let Some((version, pid)) = text.trim().split_once(' ') {
-        // SAFETY: signal 0 to one process: nothing is sent, only whether it is there.
-        let there = |pid: i32| pid > 0 && unsafe { libc::kill(pid, 0) } == 0;
-        return match pid.parse().is_ok_and(there) {
-            true => Running::Version(version.to_string()),
-            false => Running::No,
-        };
-    }
-    let _ = text;
-    match StoreLock::take_with(patch, false) {
-        Err(LockError::Held(_)) => Running::Unknown,
-        _ => Running::No,
+    match text.trim().split_once(' ') {
+        Some((version, _process)) => Running::Version(version.to_string()),
+        None => Running::Unknown,
     }
 }
 
@@ -2316,7 +2313,7 @@ endpoint = 3
         drop(held);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn a_store_says_which_version_runs_on_it() {
         let d = Dir::new("running");
@@ -2326,9 +2323,16 @@ endpoint = 3
         held.note("0.9.10-beta.11");
         held.note("0.9.1");
         assert_eq!(running_on(&d.file()), Running::Version("0.9.1".into()));
-        // It ended, and its word is still there: no such process (past the highest there is).
+        // Asked, it is still held.
+        assert!(matches!(
+            StoreLock::take(&d.file()),
+            Err(LockError::Held(_))
+        ));
+        // It ended (a power cut) and its word is still there, with the number of a process that
+        // runs: this one.
         drop(held);
-        fs::write(d.0.join("patch.toml.lock"), b"0.9.1 2000000000\n").unwrap();
+        let word = fs::read_to_string(d.0.join("patch.toml.lock")).unwrap();
+        assert_eq!(word, format!("0.9.1 {}\n", std::process::id()));
         assert_eq!(running_on(&d.file()), Running::No);
         // The next one takes the same file, whatever is in it.
         let held = StoreLock::take(&d.file()).unwrap();
