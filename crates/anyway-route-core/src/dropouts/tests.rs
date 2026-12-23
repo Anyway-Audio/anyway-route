@@ -61,7 +61,12 @@ impl Sim {
     /// One pass later, with the sample changed by `f`.
     fn pass(&mut self, f: impl FnOnce(&mut Sample)) {
         self.now += PASS;
+        let before = self.s.underrun_frames;
         f(&mut self.s);
+        let missed_ms = self.s.underrun_frames.saturating_sub(before) / 48;
+        if self.s.margin_ms.is_some() {
+            self.s.played_ms += PASS.saturating_sub(missed_ms) as f64;
+        }
         let lines = self.d.sample(self.now, BASE + self.now, 1, &self.s);
         self.keep(lines);
     }
@@ -665,6 +670,7 @@ fn card(
             let played = t - offset;
             let first = played.saturating_sub(block + 31);
             s.underrun_frames += (first..played + 33).filter(|f| *f >= newest).count() as u64;
+            s.played_ms += newest.min(played).saturating_sub(played - block) as f64 / 48.0;
             let m = (newest as f64 - (played + 32) as f64) / 48.0;
             margin = Some(margin.map_or(m, |x: f64| x.min(m)));
             t += block;
@@ -1110,10 +1116,12 @@ fn one_that_comes_and_goes_does_not_turn_the_history_over() {
 fn many_at_once_are_one_line_of_the_engine() {
     let mut d = Dropouts::new();
     let mut said = Vec::new();
-    let sample = |k: u64, played: bool| Sample {
+    let mut heard = [0; 33];
+    let sample = |k: u64, played: bool, heard: u64| Sample {
         session: 1,
         feed: 1,
         packets: k * PASS,
+        played_ms: heard as f64,
         margin_ms: played.then_some(2.0),
         reach_frames: REACH,
         rate: RATE,
@@ -1121,7 +1129,7 @@ fn many_at_once_are_one_line_of_the_engine() {
         ..Sample::default()
     };
     for id in 1..=32 {
-        d.sample(0, BASE, id, &sample(0, true));
+        d.sample(0, BASE, id, &sample(0, true, 0));
         d.state(0, BASE, id, Fine::Receiving);
     }
     // The card stands still from 1 s to 4 s; one stream comes back a second later than the rest,
@@ -1132,8 +1140,10 @@ fn many_at_once_are_one_line_of_the_engine() {
             let until = if id == 7 { 5_000 } else { 4_000 };
             let last = if id == 3 { 900 } else { 1_000 };
             let played = now <= last || now > until;
+            let heard = &mut heard[id as usize];
+            *heard += if played { PASS } else { 0 };
             said.extend(
-                d.sample(now, BASE + now, id, &sample(k, played))
+                d.sample(now, BASE + now, id, &sample(k, played, *heard))
                     .into_iter()
                     .map(|l| (id, l)),
             );
@@ -1186,7 +1196,7 @@ fn the_longest_time_unplayed_goes_on_and_is_kept_however_it_ends() {
     let mut b = sim();
     b.play(1_000);
     b.stuck(1_000);
-    b.pass(|s| s.margin_ms = None);
+    (0..20).for_each(|_| b.pass(|s| s.margin_ms = None));
     b.stuck(3_000);
     assert_eq!(b.counters().longest_unplayed_ms, 0);
 }
@@ -1202,10 +1212,12 @@ fn many(
 ) -> (Dropouts, Vec<(u64, u32, String)>) {
     let mut d = Dropouts::new();
     let mut said = Vec::new();
-    let sample = |now: u64, played: bool| Sample {
+    let mut heard = vec![0; n as usize + 1];
+    let sample = |now: u64, played: bool, heard: u64| Sample {
         session: 1,
         feed: 1,
         packets: now,
+        played_ms: heard as f64,
         margin_ms: played.then_some(2.0),
         reach_frames: REACH,
         rate: RATE,
@@ -1213,12 +1225,15 @@ fn many(
         ..Sample::default()
     };
     for id in 1..=n {
-        d.sample(0, BASE, id, &sample(0, true));
+        d.sample(0, BASE, id, &sample(0, true, 0));
         d.state(0, BASE, id, Fine::Receiving);
     }
     for now in (PASS..=until_ms).step_by(PASS as usize) {
         for id in 1..=n {
-            let s = sample(now, !stuck(id, now));
+            let played = !stuck(id, now);
+            let heard = &mut heard[id as usize];
+            *heard += if played { PASS } else { 0 };
+            let s = sample(now, played, *heard);
             said.extend(
                 d.sample(now, BASE + now, id, &s)
                     .into_iter()
@@ -1332,4 +1347,232 @@ fn one_too_short_to_be_said_while_it_lasts_has_a_dropout_line() {
     sim.stuck(400);
     sim.play(1_000);
     assert_eq!(sim.counters().since_start.dropouts, 1);
+}
+
+#[test]
+fn a_pass_without_packets_does_not_take_a_standstill_back() {
+    // What holds up the card may hold up the receiving too, for a moment.
+    let mut sim = sim();
+    sim.play(1_000);
+    sim.stuck(2_500);
+    sim.pass(|s| s.margin_ms = None);
+    sim.tick();
+    sim.stuck(2_450);
+    sim.play(1_000);
+    let c = sim.counters();
+    assert_eq!(
+        (c.since_start.dropouts, c.since_start.dropout_ms),
+        (1, 5_000)
+    );
+    assert_eq!(c.longest_unplayed_ms, 5_000);
+    // Packets that stay away for longer are the network's; the silence is counted all the same.
+    sim.stuck(1_000);
+    (0..30).for_each(|_| sim.pass(|s| s.margin_ms = None));
+    sim.play(1_000);
+    let c = sim.counters();
+    assert_eq!(
+        (c.since_start.dropouts, c.since_start.dropout_ms),
+        (2, 7_500)
+    );
+    assert_eq!(c.longest_unplayed_ms, 5_000);
+}
+
+#[test]
+fn a_new_map_is_no_silence_while_the_replaced_feed_plays_on() {
+    // A new feed at each pass, and none of them gets to finish a block.
+    let mut sim = sim();
+    sim.play(1_000);
+    for _ in 0..200 {
+        sim.pass(|s| {
+            s.packets += PASS;
+            s.feed += 1;
+            s.margin_ms = None;
+            s.played_ms += PASS as f64;
+        });
+        sim.tick();
+    }
+    // One pass that took long, all of it played.
+    sim.now += 600;
+    sim.pass(|s| {
+        s.packets += 650;
+        s.feed += 1;
+        s.played_ms += 650.0;
+    });
+    sim.tick();
+    sim.play(1_000);
+    let c = sim.counters();
+    assert_eq!((c.since_start.dropouts, c.longest_unplayed_ms), (0, 0));
+    assert!(sim.said.is_empty(), "{:?}", sim.said);
+}
+
+#[test]
+fn what_is_counted_is_what_was_silent_whatever_else_happens() {
+    for seed in 1..=300u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut dice = |below: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % below
+        };
+        let n = 1 + dice(8) as usize;
+        let mut d = Dropouts::new();
+        let mut streams: Vec<Sample> = Vec::new();
+        for id in 1..=n as u32 {
+            let s = Sample {
+                session: 1,
+                feed: 1,
+                reach_frames: REACH,
+                rate: RATE,
+                packet_frames: 48,
+                ..Sample::default()
+            };
+            d.sample(0, BASE, id, &s);
+            d.state(0, BASE, id, Fine::Receiving);
+            streams.push(s);
+        }
+        // Of each stream: whether it plays; since when its present feed is there; since when it is
+        // silent, and whether it was ever heard; how often and how long it was silent.
+        let mut plays = vec![true; n];
+        let mut feed_since = vec![0; n];
+        let mut silent = vec![Some(0u64); n];
+        let mut heard = vec![false; n];
+        let mut counted = vec![(0u64, 0u64); n];
+        let (mut now, mut card_until) = (0, 0);
+        let mut end = |i: usize, since: Option<u64>, now: u64, heard: bool| {
+            let ms = since.map_or(0, |t| now - t);
+            if ms >= if heard { UNCOUNTED_MS } else { FIRST_MS } {
+                counted[i].0 += 1;
+                counted[i].1 += ms;
+            }
+        };
+        while now < 120_000 {
+            // Passes come late now and then, on a busy machine.
+            let last = now;
+            now += if dice(100) == 0 {
+                50 * (1 + dice(12))
+            } else {
+                PASS
+            };
+            if dice(400) == 0 {
+                card_until = now + dice(7_000);
+            }
+            let all_new = dice(60) == 0;
+            for (i, s) in streams.iter_mut().enumerate() {
+                if dice(100) == 0 {
+                    plays[i] = dice(3) != 0;
+                }
+                // A new map: its feed has nothing to say for a while, the old one plays on.
+                if all_new || dice(40) == 0 {
+                    s.feed += 1;
+                    feed_since[i] = now;
+                }
+                // A pass without packets, now and then.
+                s.packets += if dice(30) == 0 { 0 } else { now - last };
+                let played = plays[i] && now > card_until;
+                let told = played && now - feed_since[i] >= 100;
+                s.margin_ms = told.then_some(2.0);
+                if played {
+                    s.played_ms += (now - last) as f64;
+                    end(i, silent[i].take(), last, heard[i]);
+                    heard[i] = true;
+                } else {
+                    silent[i].get_or_insert(last);
+                }
+                d.sample(now, BASE + now, i as u32 + 1, s);
+            }
+            d.tick(now, BASE + now, &stage);
+        }
+        d.stop(now, BASE + now);
+        for i in 0..n {
+            end(i, silent[i].take(), now, heard[i]);
+        }
+        for (i, counted) in counted.iter().enumerate() {
+            let c = d.counters(i as u32 + 1).unwrap().since_start;
+            assert_eq!(
+                (c.dropouts, c.dropout_ms),
+                *counted,
+                "seed {seed}, stream {i}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_gap_the_player_ends_a_pass_before_audio_is_heard_is_one_dropout() {
+    // The packets are back, and what is due next is there; of this pass nearly nothing played.
+    let back = |s: &mut Sample| {
+        s.packets += PASS;
+        s.lost += 1_300;
+        s.margin_ms = Some(2.0);
+        s.played_ms -= PASS as f64 - 2.0;
+    };
+    let mut sim = sim();
+    sim.play(1_000);
+    sim.outage(1_300);
+    sim.pass(back);
+    sim.play(1_000);
+    let c = sim.counters().since_start;
+    assert_eq!((c.dropouts, c.dropout_ms), (1, 1_300), "{:?}", sim.said);
+    // The card stands still from there: the rest of the time is added to it.
+    sim.outage(1_300);
+    sim.pass(back);
+    sim.stuck(2_950);
+    sim.play(1_000);
+    let c = sim.counters().since_start;
+    assert_eq!(
+        (c.dropouts, c.dropout_ms),
+        (2, 1_300 + 4_300),
+        "{:?}",
+        sim.said
+    );
+}
+
+#[test]
+fn a_silence_of_several_causes_is_one_dropout_of_its_length() {
+    // The network, the card and the player's lateness, one after the other in any order.
+    for seed in 1..=2_000u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut dice = |below: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % below
+        };
+        let mut sim = sim();
+        sim.play(1_000);
+        let (mut times, mut silent_ms, mut what) = (0, 0, Vec::new());
+        for _ in 0..4 {
+            times += 1;
+            for _ in 0..1 + dice(3) {
+                let ms = PASS * (10 + dice(30));
+                silent_ms += ms;
+                match dice(3) {
+                    0 => {
+                        sim.outage(ms);
+                        // What did not come is known with the next packet, soon or later.
+                        sim.s.lost += ms;
+                        what.push(("outage", ms));
+                    }
+                    1 => {
+                        sim.stuck(ms);
+                        what.push(("stuck", ms));
+                    }
+                    _ => {
+                        sim.behind(ms);
+                        what.push(("behind", ms));
+                    }
+                }
+            }
+            sim.play(2_000);
+            what.push(("play", 2_000));
+        }
+        let c = sim.counters().since_start;
+        let wrong = c.dropout_ms.abs_diff(silent_ms);
+        assert!(
+            c.dropouts == times && wrong <= silent_ms / 10,
+            "seed {seed}: {times} silences of {silent_ms} ms, counted {c:?}: {what:?}\n{:#?}",
+            sim.said
+        );
+    }
 }

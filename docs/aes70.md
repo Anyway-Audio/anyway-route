@@ -1533,7 +1533,8 @@ its own beginning and end: while nothing of it is played, it is in a line that h
 that fall silent at once share the engine's line, which also says which are played again and which
 are not. One that falls silent again within 10 s is said once more, and that ends once it has been
 played for 10 s without a break. It goes by packets and blocks played, never by how loud they are,
-and a subscription that is not receiving by its own state has none. From 0.5 s on it counts as a
+and a subscription that is not receiving by its own state has none. After a map change the replaced
+feed plays on until the new one sounds: that is played. From 0.5 s on it counts as a
 dropout; one too short to be said while it lasts has a dropout line when it ends.
 
 ```

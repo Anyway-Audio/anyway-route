@@ -99,6 +99,9 @@ pub struct Sample {
     /// The tightest margin since the last sample, in ms, between the newest frame received and
     /// the furthest one a block needed; negative = late. None = no block played.
     pub margin_ms: Option<f64>,
+    /// How long the audio is, in ms, that was played of the subscription by now, by whichever feed:
+    /// one that a new map replaced plays on until the new one sounds. Counts up only.
+    pub played_ms: f64,
     /// How far past the frame it plays the player reads (its resampler's reach), in frames:
     /// a margin within it is not silence played.
     pub reach_frames: u32,
@@ -333,6 +336,8 @@ struct Watch {
     began_ms: u64,
     began_unix_ms: Option<u64>,
     gap: Option<Gap>,
+    /// Of the gaps ended since anything was last played: their length, counted already.
+    ended_ms: u64,
     /// When the last dropout line was said.
     line_ms: Option<u64>,
     /// Dropouts not said since, their length, and when the latest began.
@@ -437,6 +442,7 @@ impl Watch {
     fn end_gap(&mut self, now_ms: u64, end: End) -> Option<String> {
         let gap = self.gap.take()?;
         let ms = gap.length_ms(now_ms);
+        self.ended_ms += ms;
         if ms < DROPOUT_MS {
             return None;
         }
@@ -503,11 +509,27 @@ impl Watch {
     /// watched counts it, by how far the player was behind: it was at least as long. Else the
     /// player counted nothing. The line, if it is in none for what arrives and is not played.
     fn unplayed(&mut self, now_ms: u64, unix_ms: u64, p: Period) -> Option<String> {
-        if !p.arriving || p.ms < UNCOUNTED_MS {
+        if let Some(gap) = self.gap.as_mut() {
+            // Where packets stopped, the gap has its length from them, and knows it better, unless
+            // the silence went on well beyond it.
+            let beyond = p.ms >= gap.length_ms(now_ms) + UNCOUNTED_MS;
+            if beyond || p.arriving && p.ms >= UNCOUNTED_MS {
+                gap.least_ms = gap.least_ms.max(p.ms);
+            }
             return None;
         }
-        if let Some(gap) = self.gap.as_mut() {
-            gap.least_ms = gap.least_ms.max(p.ms);
+        // The player had what was due next, and so ended its gap, before anything of it was
+        // heard: that much is counted, and the rest belongs to it.
+        let ended_ms = std::mem::take(&mut self.ended_ms);
+        if ended_ms >= DROPOUT_MS {
+            let rest_ms = p.ms.saturating_sub(ended_ms);
+            if rest_ms >= UNCOUNTED_MS {
+                self.dropout_ms += rest_ms;
+            }
+            return None;
+        }
+        // A stream just begun has its time to be heard first.
+        if p.ms < if p.first { FIRST_MS } else { UNCOUNTED_MS } {
             return None;
         }
         if p.said {
@@ -516,25 +538,25 @@ impl Watch {
             return None;
         }
         let began = unix_ms.saturating_sub(now_ms.saturating_sub(p.since_ms));
-        self.dropout(now_ms, p.ms, began, ", while its packets arrived")
+        let more = match p.arriving {
+            true => ", while its packets arrived",
+            false => "",
+        };
+        self.dropout(now_ms, p.ms, began, more)
     }
 
     /// Of a new sample: when the last was, whether packets came since, and whether anything was
-    /// played: a block was finished, and not nearly all of the time was read before its audio
-    /// came.
+    /// played: audio for a tenth of the time at least, by whichever feed. The rest is the
+    /// player's to count, block by block.
     fn since_last(&self, now_ms: u64, s: &Sample) -> Option<(u64, bool, bool)> {
         let last = self.last.as_ref()?;
         let before = match s.session == last.sample.session {
             true => last.sample.packets,
             false => 0,
         };
-        let same_feed = s.feed == last.sample.feed && s.feed != 0;
         let elapsed_ms = now_ms.saturating_sub(last.now_ms) as f64;
-        let missed = s
-            .underrun_frames
-            .saturating_sub(last.sample.underrun_frames);
-        let missed_ms = missed as f64 * 1_000.0 / f64::from(s.rate.max(1));
-        let played = same_feed && s.margin_ms.is_some() && missed_ms < 0.9 * elapsed_ms;
+        let played_ms = s.played_ms - last.sample.played_ms;
+        let played = played_ms > 0.0 && played_ms >= elapsed_ms / 10.0;
         Some((last.now_ms, s.packets > before, played))
     }
 }
@@ -755,6 +777,9 @@ impl Dropouts {
             let (period, again) = self.unplayed.pass(id, (last_ms, now_ms), came, played);
             lines.extend(period.and_then(|p| watch.unplayed(now_ms, unix_ms, p)));
             lines.extend(watch.sample(now_ms, unix_ms, s));
+            if played {
+                watch.ended_ms = 0;
+            }
             lines.extend(again);
         } else {
             lines.extend(watch.sample(now_ms, unix_ms, s));
