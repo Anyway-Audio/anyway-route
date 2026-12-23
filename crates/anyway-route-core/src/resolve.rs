@@ -80,6 +80,13 @@
 //!   reason when what it brings disagrees with the other path), and back as soon as it brings
 //!   it again; when neither brings it the stream is missing (rule 9), and the paths' flags are
 //!   left as they were.
+//! - **Rule 19, an address a controller set.** NMOS IS-05 connects to an address, where the rules
+//!   above follow a name. So an address given that way (`upsert_set`: the first path's group,
+//!   port and source filter, the second path's) stands against an announcement of the name that
+//!   says another: only a source at that address is followed, with the filter given, and an
+//!   announced second path elsewhere is not taken. It stands until the announcement agrees with
+//!   it (from then on the sender is followed as ever), or until the address is changed another
+//!   way. It is not kept in the patch file: after a restart the name is followed again.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -378,6 +385,8 @@ struct Sub {
     /// paths[0].sdp, and what it parses to; both None if it does not parse.
     stored_sdp: Option<String>,
     stored: Option<StreamInfo>,
+    /// Rule 19: the address of the first path, and of the second, is one a controller set.
+    set: [bool; 2],
     joined: Option<Joined>,
     /// Rule 12: ptp_locked and ptp_usable in the last report, to see them become true.
     ptp_locked: bool,
@@ -434,6 +443,7 @@ impl Sub {
             path_down: None,
             stored_sdp: None,
             stored: None,
+            set: [false; 2],
             joined: None,
             ptp_locked: false,
             ptp_usable: false,
@@ -476,6 +486,7 @@ impl Sub {
             self.misfit_seen = None;
             self.streak = None;
             (self.stored_sdp, self.stored) = parse_stored(given, &s.name);
+            self.set = [false; 2];
             self.state.flags.unit_replaced = false;
             self.state.flags.renamed = false;
             self.say(format!("now subscribed to {} (was {old})", s.name));
@@ -484,6 +495,9 @@ impl Sub {
             self.identity = s.identity.clone();
             let (sdp, stream) = parse_stored(given, &s.name);
             if sdp != self.stored_sdp {
+                if !same_leg_opt(stream.as_ref(), self.stored.as_ref()) {
+                    self.set[0] = false;
+                }
                 (self.stored_sdp, self.stored) = (sdp, stream);
                 self.misfit_seen = None;
             }
@@ -500,6 +514,7 @@ impl Sub {
             None
         };
         self.second_changed = !same_leg_opt(second.as_ref(), self.second.as_ref());
+        self.set[1] &= !self.second_changed;
         self.second = second;
         if !self.two_paths {
             let f = &mut self.state.flags;
@@ -720,7 +735,8 @@ impl Sub {
         if !self.two_paths {
             return None;
         }
-        if let Some(a) = announced {
+        // Rule 19.
+        if let Some(a) = announced.filter(|_| !self.stands(1)) {
             return Some(a.clone());
         }
         let stored = self.second.as_ref()?;
@@ -731,6 +747,22 @@ impl Sub {
             source: stored.source,
             ..first.clone()
         })
+    }
+
+    /// Rule 19: whether the first path's address (0), or the second's (1), is one a controller
+    /// set, which no announcement has agreed with yet.
+    fn stands(&self, path: usize) -> bool {
+        self.set[path] && [&self.stored, &self.second][path].is_some()
+    }
+
+    /// Rule 19: whether a source may be followed: any, unless the first path's address was set;
+    /// then one at that address.
+    fn may_follow(&self, s: &Source) -> bool {
+        !self.stands(0)
+            || self
+                .stored
+                .as_ref()
+                .is_some_and(|st| same_address(st, &s.stream))
     }
 
     fn join_action(
@@ -1030,7 +1062,16 @@ fn best<'a>(sub: &Sub, group: &[&'a Source]) -> &'a Source {
         .iter()
         .copied()
         .find(|s| {
-            stored.is_some_and(|st| same_address(st, &s.stream) && same_format(st, &s.stream))
+            stored.is_some_and(|st| {
+                same_address(st, &s.stream)
+                    && same_format(st, &s.stream)
+                    && st.source == s.stream.source
+            })
+        })
+        .or_else(|| {
+            group.iter().copied().find(|s| {
+                stored.is_some_and(|st| same_address(st, &s.stream) && same_format(st, &s.stream))
+            })
         })
         .or_else(|| {
             group
@@ -1044,17 +1085,20 @@ fn best<'a>(sub: &Sub, group: &[&'a Source]) -> &'a Source {
 
 /// Rules 2 to 7: which sighted source a subscription follows.
 fn choose<'a>(sub: &Sub, sources: &'a [Source]) -> Target<'a> {
-    let named: Vec<&Source> = sources
+    // Rule 19.
+    let sources: Vec<&'a Source> = sources.iter().filter(|s| sub.may_follow(s)).collect();
+    let named: Vec<&'a Source> = sources
         .iter()
+        .copied()
         .filter(|s| s.stream.name == sub.name)
         .collect();
     let mut renamed = false;
     if let Some(mine) = &sub.identity {
         let is_mine = |s: &Source| s.identity.as_ref() == Some(mine);
-        if let Some(s) = named.iter().find(|s| is_mine(s)) {
+        if let Some(s) = named.iter().copied().find(|s| is_mine(s)) {
             return Target::Follow(s, Why::Same);
         }
-        if let Some(s) = sources.iter().find(|s| is_mine(s)) {
+        if let Some(s) = sources.iter().copied().find(|s| is_mine(s)) {
             if named.is_empty() {
                 return Target::Follow(s, Why::RenamedStay); // Rule 4
             }
@@ -1150,6 +1194,10 @@ fn holds_against(sub: &Sub, source: &Source, why: Why) -> bool {
     if why == Why::RenamedFollow {
         return false;
     }
+    // Rule 19: it is at the address a controller set.
+    if sub.stands(0) {
+        return false;
+    }
     if sub.state.fine != Fine::Receiving {
         return false;
     }
@@ -1160,8 +1208,9 @@ fn holds_against(sub: &Sub, source: &Source, why: Why) -> bool {
         None => same_address(&j.stream, &source.stream),
     };
     let same_unit = sub.identity.is_some() && source.identity == sub.identity;
-    let changes =
-        !same_address(&j.stream, &source.stream) || !same_format(&j.stream, &source.stream);
+    let changes = !same_address(&j.stream, &source.stream)
+        || !same_format(&j.stream, &source.stream)
+        || j.stream.source != source.stream.source;
     changes && !followed && !same_unit
 }
 
@@ -1237,11 +1286,16 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
                         sub.drop_out(acts);
                         return sub.set_fine(Fine::FormatMismatch, why);
                     }
-                    if sub
+                    if let Some(j) = sub
                         .joined
-                        .as_ref()
-                        .is_some_and(|j| same_address(&j.stream, &stored))
+                        .as_mut()
+                        .filter(|j| same_address(&j.stream, &stored))
                     {
+                        // The same address, another source filter or format: joined again.
+                        if j.stream.source != stored.source || !same_format(&j.stream, &stored) {
+                            j.stream = stored;
+                            sub.restart(acts, now, false);
+                        }
                         return;
                     }
                     if !sub.may_move_to(&stored, now) {
@@ -1260,7 +1314,15 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
 
 /// Rules 2 to 8 for a sighted source.
 fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Action>) {
-    let stream = source.stream.clone();
+    let mut stream = source.stream.clone();
+    // Rule 19: the filter given stands too; an announcement that agrees is followed from now.
+    if let (true, Some(set)) = (sub.stands(0), &sub.stored) {
+        sub.set[0] = set.source != stream.source;
+        stream.source = set.source;
+    }
+    if let (true, Some(set), Some(a)) = (sub.stands(1), &sub.second, &source.second) {
+        sub.set[1] = !same_address(set, a) || set.source != a.source;
+    }
     // Rule 8: a stream that does not fit is not played, and not remembered.
     if let Some(line) = misfit(&sub.map, &stream) {
         sub.misfit_seen = Some(line.clone());
@@ -1407,10 +1469,11 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
                 }
             }
         }
-        // Rule 3 and 5: another unit at the same address; or a new format there.
+        // Rule 3 and 5: another unit at the same address; or a new format or source filter there.
         Some(j)
             if (other_unit && j.identity != source.identity)
-                || !same_format(&j.stream, &stream) =>
+                || !same_format(&j.stream, &stream)
+                || j.stream.source != stream.source =>
         {
             j.stream = stream;
             j.announced_second = source.second.clone();
@@ -1427,7 +1490,7 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
             // or reference clock alone is kept without a restart.
             let leg_changed = !same_leg_opt(j.announced_second.as_ref(), source.second.as_ref());
             j.announced_second = source.second.clone();
-            if leg_changed && sub.two_paths {
+            if leg_changed && sub.two_paths && !sub.stands(1) {
                 sub.restart(acts, now, false);
             }
         }
@@ -1824,15 +1887,21 @@ impl Resolver {
     /// Added, re-enabled, disabled, remapped, lost some or every output. A map that changed while
     /// the subscription stays joined is a Refeed: the patch says who owns an output at once.
     pub fn upsert(&mut self, now_ms: u64, sub: &Subscription) -> Vec<Action> {
+        self.upsert_as(now_ms, sub, false)
+    }
+
+    /// The same, with the addresses in it set by a controller (rule 19).
+    pub fn upsert_set(&mut self, now_ms: u64, sub: &Subscription) -> Vec<Action> {
+        self.upsert_as(now_ms, sub, true)
+    }
+
+    fn upsert_as(&mut self, now_ms: u64, sub: &Subscription, set: bool) -> Vec<Action> {
         let mut acts = Vec::new();
         let before = self.subs.get(&sub.id).map(|s| s.map.clone());
         match self.subs.get_mut(&sub.id) {
             Some(s) => {
                 if s.update(sub) {
                     s.leave(&mut acts);
-                } else if s.second_changed && s.joined.is_some() {
-                    // Rule 14: a second path added, changed or removed is taken by joining again.
-                    s.restart(&mut acts, now_ms, false);
                 }
             }
             None => {
@@ -1840,10 +1909,22 @@ impl Resolver {
             }
         }
         if let Some(s) = self.subs.get_mut(&sub.id) {
+            if set {
+                // Asked for now: no wait of rule 7.
+                s.set = [true; 2];
+                s.streak = None;
+            }
             evaluate(s, &self.sources, self.device_present, now_ms, &mut acts);
-            let joined_or_left = acts.iter().any(
-                |a| matches!(a, Action::Join { id, .. } | Action::Leave { id } if *id == sub.id),
-            );
+            let moved = |acts: &[Action]| {
+                acts.iter().any(
+                    |a| matches!(a, Action::Join { id, .. } | Action::Leave { id } if *id == sub.id),
+                )
+            };
+            if s.second_changed && s.joined.is_some() && !moved(&acts) {
+                // Rule 14: a second path added, changed or removed is taken by joining again.
+                s.restart(&mut acts, now_ms, false);
+            }
+            let joined_or_left = moved(&acts);
             if before.is_some_and(|m| m != s.map) && !joined_or_left && s.joined.is_some() {
                 acts.push(Action::Refeed { id: sub.id });
             }
@@ -1877,6 +1958,13 @@ impl Resolver {
 
     pub fn state(&self, id: u32) -> Option<&State> {
         self.subs.get(&id).map(|s| &s.state)
+    }
+
+    /// The streams a subscription is joined on now: its first path's, and its second's if it
+    /// is joined on one. None: it has no session.
+    pub fn joined(&self, id: u32) -> Option<(&StreamInfo, Option<&StreamInfo>)> {
+        let j = self.subs.get(&id)?.joined.as_ref()?;
+        Some((&j.stream, j.second.as_ref()))
     }
 
     fn evaluate_all(&mut self, now_ms: u64, mut acts: Vec<Action>) -> Vec<Action> {

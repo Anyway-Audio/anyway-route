@@ -979,6 +979,7 @@ async fn a_stop_ends_within_its_budget_when_the_registry_does_not_answer_deletes
     let query_apis = QueryApis::default();
     let start = Start {
         edits: Default::default(),
+        activated: Default::default(),
         settings: settings(0),
         options: Options::default(),
         registries: vec![registry],
@@ -1016,6 +1017,7 @@ async fn a_running_node_dropped_without_stop_lets_its_port_go() {
     let core = core(&d);
     let mut start = Start {
         edits: Default::default(),
+        activated: Default::default(),
         settings: settings(0),
         options: Options::default(),
         registries: Vec::new(),
@@ -1049,6 +1051,7 @@ fn core_face(core: &Shared, settings: &NodeSettings, edits: Arc<AtomicU64>) -> F
             now: Arc::new(|| (0, 5_000)),
             tai: Arc::new(tai_now),
             edits: edits.clone(),
+            activated: Default::default(),
             who: anyway_route::core::nmos::connection::CoreFace::source(peer),
             find: None,
         })

@@ -103,7 +103,17 @@ Times are TAI read from the system clock.
   twice (`a=group:DUP`) turns it on; a controller can turn it on itself with `rtp_enabled` and
   `multicast_ip`. Turned on with nothing that says where it is, it is refused (400); so is the
   first leg turned off alone, which the engine does not do. An engine on one interface has one
-  leg, and takes the first of such a file.
+  leg, and takes the first of such a file. The leg's address belongs to its stream: when a
+  Receiver goes to another stream, by a file with one leg or by a `sender_id`, the second leg is
+  that stream's own or off, never the one before's. Measured (2026-12-22, a stream sent twice over
+  two pairs of virtual interfaces): with either network down for 5 s nothing is lost or heard in
+  the captured audio, while on one leg the same cut is silence. Turning the leg on or off or moving it joins
+  the whole stream again: a short break, as below.
+- **An address given stands.** The groups, ports and source filters a controller gives are what
+  is joined, on both legs, also when the stream is announced (SAP, RAVENNA) at others, until the
+  announcement says the same or the subscription is changed another way. This is not kept over a
+  restart: the engine then follows the stream by its name again, as any subscription, and
+  `/active` shows it. `/active` shows the addresses that are joined.
 - A group the engine does not join (the control blocks 224.0.0.0/24 and 224.0.1.0/24, SAP's)
   or port 0, 319, 320 or 9875 is refused when staged (400).
 - With no transport file, the subscription's own SDP is used. With no
@@ -149,8 +159,14 @@ Times are TAI read from the system clock.
   a stream down, so there is a bound: while the stream plays, only the first of a run of repeats
   less than 30 s apart does it; while it does not play, one in 30 s at most, so that it has time
   to come up. One held back is answered 200 all the same (the parameters are the active ones),
-  and the first of a run is said in the history. A Sender's is the same: its send is opened again
-  on the same session and group.
+  and the first of a run is said in the history. It is an activation all the same: IS-04's
+  `version` rises and `activation_time` is its time, whether or not the stream was joined again.
+  How long the break is, measured between two engines on loopback, on the stream's own clock, ten
+  times each: 180 to 190 ms of silence for a Receiver, 71 to 81 ms for a Sender.
+  A Sender's is the same: its send is opened again on the same session and group. **The bound is
+  for repeats only.** A request that changes something is always carried out, so a peer that may
+  use the API and changes the port every second breaks the stream every second; it could as well
+  turn it off.
 - IS-04's `subscription.sender_id` is the `sender_id` IS-05 set, while it is active and nothing
   else has changed the subscription since.
 
