@@ -3606,6 +3606,58 @@ mod is08 {
     }
 
     #[test]
+    fn a_map_read_before_a_stream_was_renamed_is_refused() {
+        use crate::resolve::Sighting;
+        let stream = |sdp: &str| {
+            let sdp = anyway_stream_proto::sdp::Sdp::parse(sdp).unwrap();
+            sdp.streams().remove(0)
+        };
+        let named = SDP.replace("s=Stage", "s=Stage left");
+        let anew = named.replace("o=- 7 7", "o=- 8 1");
+        for (tag, sdp, by_sender) in [
+            ("core", &named, false),
+            // By the sender itself: in the same session, or with a new one.
+            ("sender", &named, true),
+            ("sender-anew", &anew, true),
+        ] {
+            let mut b = bench(&format!("renamed-{tag}"));
+            let id = b.patch().subscriptions[0].id;
+            let found = |b: &Bench, sdp: &str, ms: u64| {
+                let seen = Sighting {
+                    stream: stream(sdp),
+                    key: "sap 1".into(),
+                    identity: Some("unit-a".into()),
+                    second: None,
+                };
+                lock(&b.core).found(ms, ms + 1_000, seen);
+            };
+            found(&b, SDP, 10);
+            let saved = whole(&b.map.io());
+            let old = b.stream("Stage");
+            if by_sender {
+                found(&b, sdp, 20);
+            } else {
+                lock(&b.core)
+                    .set_source(20, 1_020, id, "Stage left".into(), Some(sdp.clone()))
+                    .unwrap();
+            }
+            let before = b.patch();
+            assert_eq!(
+                before.get(id).unwrap().name,
+                "Stage left",
+                "{tag}: followed"
+            );
+            let io = b.map.io();
+            assert!(!io.inputs.contains_key(&old), "{tag}: not there any more");
+            assert_eq!(io.inputs.len(), 3, "{tag}");
+            assert_eq!(b.make(&saved), Err(400), "{tag}");
+            assert_eq!(b.patch(), before, "{tag}: what plays is let be");
+            assert_eq!(b.make(&whole(&io)), Ok(()), "{tag}: as it reads now");
+            assert_eq!(b.patch(), before);
+        }
+    }
+
+    #[test]
     fn many_changes_a_minute_are_counted_in_the_history() {
         let mut b = bench("many");
         let stage = b.stream("Stage");

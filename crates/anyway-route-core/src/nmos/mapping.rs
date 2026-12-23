@@ -73,15 +73,19 @@ pub struct Stream {
     pub stream: MapStream,
     /// The subscriptions to it.
     subs: Vec<u32>,
+    /// One of them followed its sender to this name (the resolver's rule 5).
+    renamed: bool,
     /// Its channels: by its description, and at least those the patch routes.
     pub channels: u16,
 }
 
 /// The streams the patch receives, each once, in its order.
-fn streams(patch: &Patch) -> Vec<Stream> {
+fn streams(core: &Core) -> Vec<Stream> {
+    let patch = core.patch();
     let mut all: Vec<Stream> = Vec::new();
     for s in &patch.subscriptions {
         let stream = MapStream::of(s);
+        let renamed = core.state(s.id).is_some_and(|s| s.flags.renamed);
         let sdp = stream.sdps.first().and_then(Option::as_deref);
         let described = sdp.and_then(first_stream);
         let routed = s.map.iter().map(|m| m.channel).max().unwrap_or(0);
@@ -93,10 +97,12 @@ fn streams(patch: &Patch) -> Vec<Stream> {
             Some(k) => {
                 k.channels = k.channels.max(channels);
                 k.subs.push(s.id);
+                k.renamed |= renamed;
             }
             None => all.push(Stream {
                 stream,
                 subs: vec![s.id],
+                renamed,
                 channels,
             }),
         }
@@ -153,7 +159,7 @@ impl Mapped {
     pub fn of(core: &Core) -> Mapped {
         Mapped {
             map: active_map(core.patch(), &ids(core)),
-            streams: streams(core.patch()),
+            streams: streams(core),
         }
     }
 
@@ -195,7 +201,7 @@ impl Mapped {
 /// A subscription that follows its stream may find it to be another ([`StreamKey`]): its device
 /// numbered its session anew, or it had no description yet. Then the key it had stands for the
 /// new one, so that a map read before still means what plays. When another
-/// device took the name over, it does not: that map is refused.
+/// device took the name over, or the stream was renamed, it does not: that map is refused.
 #[derive(Debug, Default)]
 pub struct Known {
     held: Vec<Stream>,
@@ -237,9 +243,15 @@ impl Known {
                 self.became(s.stream.key, now);
                 continue;
             }
-            // Another device took the name over: it is not there to be routed again.
-            let taken = |h: &&Stream| h.stream.key.name == key.name && shares(h);
-            if self.held.iter().find(taken).is_none() {
+            // Another device took the name over, or its sender gave it another name: it is not
+            // there to be routed again. (A subscription a person pointed at another stream
+            // leaves the one it had.)
+            let instead = |h: &Stream| {
+                let same_name = h.stream.key.name == key.name;
+                let same_session = key.origin.is_some() && h.stream.key.origin == key.origin;
+                shares(h) && (same_name || same_session || h.renamed)
+            };
+            if !self.held.iter().any(instead) {
                 self.gone.push_back(s);
             }
         }
