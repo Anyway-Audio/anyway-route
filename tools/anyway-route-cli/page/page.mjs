@@ -1972,7 +1972,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "5394707c48c8283c";
+export const PAGE_ID = "3d6781466531df31";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";

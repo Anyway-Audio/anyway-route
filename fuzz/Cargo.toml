@@ -66,14 +66,3 @@ path = "fuzz_targets/pairing.rs"
 test = false
 doc = false
 bench = false
-
-# TEMPORARY, as in the repository's own Cargo.toml.
-[patch.crates-io]
-anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
-anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
-anyway-control-net = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
-anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
-anyway-control-client = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
-anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
-anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
-anyway-control-web = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
