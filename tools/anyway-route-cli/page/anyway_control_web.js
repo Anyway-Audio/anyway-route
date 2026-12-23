@@ -1665,4 +1665,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "aa41516db6eb29d0";
+export const PAGE_ID = "8d37b4dcab4828f2";
