@@ -47,6 +47,42 @@ once. The laptop's engine said the stream missing, then "receiving again after 3
 again 3.4 s after the restart command, with no command sent to it. One run; the Pi itself was
 not rebooted, and the laptop's engine was not restarted.
 
+## 2026-12-22: AMWA nmos-testing, IS-05 after two fixes (software only, no hardware)
+
+**Setup.** As on 2026-12-19 and 20: a network namespace holding only loopback, the engine headless
+(`--card null --send-own-clock --no-serve --nmos 3299 --nmos-allow-origin '*'`), `nmos-testing` at
+commit `017b7d8`; the engine with a Receiver's second leg received, and with an activation that
+changes nothing acted on.
+
+| Suite | Pass | Fail | Other |
+|---|---|---|---|
+| IS-05-01, v1.1 and v1.2 each | 61 | 0 | Test Disabled 8, Not Applicable 12 |
+| IS-05-01 v1.1, the engine with `--second-interface` (two legs) | 61 | 0 | Test Disabled 8, Not Applicable 12 |
+| IS-05-02, v1.1 and v1.2 each | 51 | 4 | Could Not Test 1, Test Disabled 14, Not Applicable 3 |
+
+- IS-05-02 test_07 and test_08: a Receiver given an address and no transport file, for a stream
+  that nothing on the network announces: 500, since only an SDP gives a stream's format.
+- IS-05-02 test_10 and test_11: a Sender told to send to a unicast address: refused (400), as its
+  transport is `rtp.mcast`. They leave the Sender off, so test_13 finds no transport file.
+
+**The break of an activation repeated**, looked at millisecond by millisecond in the audio an
+engine renders (`crates/anyway-route/tests/nmos_connections.rs`, `ANYWAY_TEST_REPEATS=10`), two
+engines in one process on loopback, a 1 kHz tone, each send on its own clock (no PTP):
+
+| Set again | Silent | Not at the tone's level (the fades too) |
+|---|---|---|
+| The Receiver | 180 ms five times, 190 ms five times | 198 and 208 ms |
+| The Sender | 71 to 81 ms | 71 to 82 ms |
+
+**A stream sent twice, over two networks** (`scripts/test-two-networks.sh`): two pairs of virtual
+interfaces between two network namespaces, the Receiver's legs turned on by the sender's own
+description (`a=group:DUP`), and the sender's interface of each network taken down for 5 s in
+turn. Three runs: no millisecond off its level and no sample out of place in the 12 s captured. On
+one leg, its network down for 2 s: 2.0 s of silence, so the check hears a cut.
+
+**Not done here.** Two real networks, with switches; two sound devices' clocks (the audio is
+rendered by the test, at the machine's time); streams timed by PTP.
+
 ## 2026-12-20: NMOS against a real registry (software only, no hardware)
 
 **Setup.** One Linux machine. A rootless network namespace holding loopback and one dummy
