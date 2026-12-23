@@ -972,6 +972,7 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
     r.hear(1_500);
     r.sounded = r.listen(100).expect("what is asked for, or nothing");
     let mut filler = None;
+    let mut filler_bytes = 0;
     // Memory was taken while the device was away, and so what played may find none.
     let mut taken_away = false;
     let mut done: Vec<String> = Vec::new();
@@ -1096,9 +1097,14 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
             }
             8 | 9 => {
                 let wide = 1 + dice.roll(3);
+                let before = buffer_bytes();
                 filler = match filler.take() {
                     Some(_) => None,
                     None => ring_of(wide, 65_536, ChannelSet::ALL).ok(),
+                };
+                filler_bytes = match filler {
+                    Some(_) => buffer_bytes() - before,
+                    None => 0,
                 };
                 taken_away |= filler.is_some() && !r.device;
                 match filler {
@@ -1248,6 +1254,20 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
                         .then(|| format!("outputs {wait:?} wait, with {free} bytes free"))
                 })
             };
+            // Memory for what is asked for, and for no more.
+            let most: u64 = (0..STREAMS)
+                .filter_map(|sub| r.asked.map(sub))
+                .map(|map| {
+                    let used = ChannelSet::of(map.into_iter().flatten());
+                    audio_bytes(48_000, (0..64).filter(|c| used.has(*c)).count() as u16)
+                })
+                .sum();
+            let taken = buffer_bytes() - filler_bytes;
+            if taken as u64 > most && waited_ms(&before_it) < WAITED_MS {
+                tell(format!(
+                    "{taken} bytes taken, where all that is asked for needs {most}"
+                ));
+            }
             let busy = waited_ms(&before_it) >= WAITED_MS;
             let played = r.settles(busy, waits_with_room);
             r.sounded = played.unwrap_or_else(|e| tell(e));

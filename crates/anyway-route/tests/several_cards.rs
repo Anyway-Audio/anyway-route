@@ -6,15 +6,17 @@
 
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use anyway_route::core::profile::audio_bytes;
 use anyway_route::core::resolve::{Action, Report};
 use anyway_route::runner::{Runner, BLOCK_OUTPUTS};
 use anyway_route::sink::{Sink, TestSink};
 use anyway_stream::clock::ClockModel;
 use anyway_stream::net::{local_now_ns, system_tai_ns};
 use anyway_stream::proto::sdp::StreamInfo;
+use anyway_stream::ring::buffer_bytes;
 use anyway_stream::send_session::{SendConfig, SendSession, Tone};
 
 mod common;
@@ -22,6 +24,12 @@ use common::{waited_ms, waits, WAITED_MS};
 
 /// Each device has two outputs.
 const OUTPUTS: usize = 2;
+
+/// The tests one after another: the memory of received audio is counted for the whole program.
+fn turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 struct Sender {
     stream: StreamInfo,
@@ -197,6 +205,7 @@ fn map(card: [Option<u16>; 2], second: [Option<u16>; 2]) -> Option<Vec<Option<u1
 
 #[test]
 fn a_stream_plays_on_two_devices_and_a_change_on_one_is_none_on_the_other() {
+    let _turn = turn();
     let Some(sender) = Sender::start(1) else {
         return;
     };
@@ -273,6 +282,7 @@ fn a_stream_plays_on_two_devices_and_a_change_on_one_is_none_on_the_other() {
 /// Pulled out: that device is silent, and nothing else changes. Back, it plays by itself.
 #[test]
 fn a_device_pulled_out_and_back_costs_the_other_nothing() {
+    let _turn = turn();
     let Some(sender) = Sender::start(2) else {
         return;
     };
@@ -319,6 +329,7 @@ fn a_device_pulled_out_and_back_costs_the_other_nothing() {
 /// another, however long it stands.
 #[test]
 fn a_device_that_stands_still_holds_up_no_other() {
+    let _turn = turn();
     let Some(sender) = Sender::start(3) else {
         return;
     };
@@ -356,6 +367,7 @@ fn a_device_that_stands_still_holds_up_no_other() {
 /// Routed to a device that isn't there: it is received, and heard as soon as the device is.
 #[test]
 fn a_stream_for_a_missing_device_waits_joined() {
+    let _turn = turn();
     let Some(sender) = Sender::start(4) else {
         return;
     };
@@ -376,4 +388,151 @@ fn a_stream_for_a_missing_device_waits_joined() {
         "the other, output 0, from from",
     );
     rig.runner.stop_all();
+}
+
+/// The engine's card is made again (its count of outputs changed): the other device plays on.
+#[test]
+fn the_card_made_again_costs_the_other_nothing() {
+    let _turn = turn();
+    let Some(sender) = Sender::start(5) else {
+        return;
+    };
+    let mut rig = Rig::new(Some(Card::new(48_000)));
+    let both = map([Some(0), Some(1)], [Some(2), Some(3)]);
+    rig.runner.apply(&join(&sender.stream), both).unwrap();
+    rig.run(1_000);
+    let there = rig.second().now();
+    assert!(rig.runner.reopen_device());
+    rig.run(1_000);
+    for output in 0..2 {
+        let silent = rig.second().silent_ms(output, there);
+        rig.silent(silent, 0, "the other device, as the card is made again");
+        let last = rig.first.now() - 9_600;
+        let silent = rig.first.silent_ms(output, last);
+        rig.silent(silent, 0, "the card, made again");
+    }
+    rig.runner.stop_all();
+}
+
+/// Received audio takes memory for what is played, on whichever device, and for no more: also
+/// once nothing is asked for on a device, there or pulled out.
+#[test]
+fn a_device_no_longer_routed_to_gives_its_memory_back() {
+    let _turn = turn();
+    let Some(sender) = Sender::start(6) else {
+        return;
+    };
+    let mut rig = Rig::new(Some(Card::new(48_000)));
+    let card = [Some(0), None];
+    let mut first = Some(join(&sender.stream));
+    let mut to = |rig: &mut Rig, second, channels: u16| {
+        let action = first.take().unwrap_or(CHANGE);
+        rig.runner.apply(&action, map(card, second)).unwrap();
+        rig.run(1_200);
+        let taken = buffer_bytes() as u64;
+        assert_eq!(taken, audio_bytes(48_000, channels), "{second:?}");
+    };
+    to(&mut rig, [None; 2], 1);
+    to(&mut rig, [Some(1), Some(2)], 3);
+    to(&mut rig, [Some(1), None], 2);
+    // The same channel on both is kept once.
+    to(&mut rig, [Some(1), Some(0)], 2);
+    to(&mut rig, [None; 2], 1);
+    to(&mut rig, [Some(1), Some(2)], 3);
+    rig.second().sink.fail("unplugged");
+    assert_eq!(rig.runner.cards_failed().len(), 1);
+    rig.others.clear();
+    // Kept for when it is back; and gone with the routes.
+    to(&mut rig, [Some(1), Some(2)], 3);
+    to(&mut rig, [None; 2], 1);
+    rig.runner.stop_all();
+}
+
+/// Both devices change, and a moment later the card is corrected: the change on the other is
+/// heard as if there had been none.
+#[test]
+fn a_quick_correction_on_one_device_leaves_a_change_on_the_other_alone() {
+    let _turn = turn();
+    let Some(sender) = Sender::start(7) else {
+        return;
+    };
+    let mut rig = Rig::new(Some(Card::new(48_000)));
+    let start = map([Some(0), None], [Some(1), Some(2)]);
+    rig.runner.apply(&join(&sender.stream), start).unwrap();
+    rig.run(1_000);
+    for (there, card) in [(Some(4), Some(5)), (Some(2), Some(6)), (Some(5), None)] {
+        let (from, other) = (rig.first.now(), rig.second().now());
+        let to = |second| map([Some(0), second], [Some(1), there]);
+        rig.runner.apply(&CHANGE, to(Some(3))).unwrap();
+        rig.run(60);
+        rig.runner.apply(&CHANGE, to(card)).unwrap();
+        rig.run(900);
+        rig.silent(rig.first.silent_ms(0, from), 0, "what the card keeps");
+        let kept = rig.second().silent_ms(0, other);
+        rig.silent(kept, 0, "what the other keeps");
+        let changed = rig.second().silent_ms(1, other);
+        rig.silent(changed, 0, "what changes on the other");
+    }
+    rig.runner.stop_all();
+}
+
+/// A device that takes no feed.
+struct Refuses(TestSink);
+
+impl Sink for Refuses {
+    fn channels(&self) -> usize {
+        self.0.channels()
+    }
+    fn rate(&self) -> u32 {
+        self.0.rate()
+    }
+    fn add(
+        &mut self,
+        _: anyway_stream_audio::FeedConfig,
+    ) -> Result<
+        (
+            anyway_stream_audio::FeedId,
+            Arc<anyway_stream_audio::PlayerStats>,
+        ),
+        anyway_stream_audio::AddError,
+    > {
+        Err(anyway_stream_audio::AddError::Map("no".into()))
+    }
+    fn remove(&mut self, _: anyway_stream_audio::FeedId) {}
+    fn collect(&mut self) {}
+    fn failed(&self) -> Option<String> {
+        None
+    }
+    fn feeds(&self) -> usize {
+        0
+    }
+}
+
+/// Refused by one device, a stream plays on the other; refused by all, it has failed, and says
+/// so.
+#[test]
+fn a_stream_every_device_refuses_has_failed() {
+    let _turn = turn();
+    let Some(sender) = Sender::start(8) else {
+        return;
+    };
+    for all in [false, true] {
+        let sink = TestSink::new(OUTPUTS, 48_000);
+        let open = move || -> Result<Box<dyn Sink>, String> {
+            Ok(match all {
+                true => Box::new(Refuses(sink.clone())),
+                false => Box::new(sink.clone()),
+            })
+        };
+        let mut runner = Runner::new(Ipv4Addr::LOCALHOST, Box::new(open));
+        runner.open_if_missing();
+        let refuses = Refuses(TestSink::new(OUTPUTS, 48_000));
+        runner.set_card(1, Some(Box::new(refuses)));
+        let both = map([Some(0), None], [Some(1), None]);
+        let said = runner.apply(&join(&sender.stream), both).unwrap_err();
+        assert!(said.contains("could not be played"), "{said}");
+        let (_, report) = runner.reports(local_now_ns()).remove(0);
+        assert_eq!((report.joined, report.failed.is_some()), (!all, all));
+        runner.stop_all();
+    }
 }

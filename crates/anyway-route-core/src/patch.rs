@@ -887,12 +887,11 @@ impl Patch {
     }
 
     /// The device's outputs: every name in `outputs`, or with a virtual card the first as many
-    /// as it has.
+    /// as it has; the first [`BLOCK_OUTPUTS`] at most, as the numbers after those are other sound
+    /// outputs'.
     pub fn active_outputs(&self) -> &[String] {
-        match self.card {
-            Some(c) => &self.outputs[..usize::from(c.outputs).min(self.outputs.len())],
-            None => &self.outputs,
-        }
+        let most = usize::from(self.card.map_or(BLOCK_OUTPUTS, |c| c.outputs));
+        &self.outputs[..most.min(self.outputs.len())]
     }
 
     /// The sound output beside the card that output number `output` is of, and which of its

@@ -1074,6 +1074,7 @@ fn put_on(
     let Some(sink) = cards.get_mut(block) else {
         // Its feed is added when there is a device.
         held.play(block).add_pending = plays(map);
+        keep_memory(held);
         return Ok(());
     };
     let play = held.play(block);
@@ -1081,6 +1082,7 @@ fn put_on(
         play.remove_feeds(sink);
         play.add_pending = false;
         settle_outgoing(cards, held, now_ns);
+        keep_memory(held);
         return Ok(());
     }
     let waited = std::mem::take(&mut play.refused);
@@ -1089,6 +1091,7 @@ fn put_on(
     let had_feed = play.feed.is_some();
     play.outgo(before, number, now_ns);
     let added = add_feed(cards, held, block);
+    let added = held.none_plays(added);
     let play = held.play(block);
     if had_feed && play.feed.is_none() && play.add_pending {
         if let Some(old) = play.outgoing.pop() {
@@ -1115,13 +1118,13 @@ fn goes_on(held: &mut Held, block: usize, old: Replaced) {
     play.feed = Some((old.feed, old.stats));
     play.feed_number = old.number;
     play.sounded = old.sounded;
-    if let (Some(session), false) = (held.session.as_ref(), held.idle) {
-        let used = used_channels(&held.map, ChannelSet::NONE);
-        if session.use_channels(used).is_err() {
-            let has = session.used_channels();
-            for channel in &mut held.map {
-                *channel = channel.filter(|c| has.has(*c));
-            }
+    if keep_memory(held) {
+        return;
+    }
+    if let Some(session) = held.session.as_ref() {
+        let has = session.used_channels();
+        for channel in &mut held.map {
+            *channel = channel.filter(|c| has.has(*c));
         }
     }
 }
@@ -1553,21 +1556,29 @@ fn settle_outgoing(cards: &mut Cards, held: &mut Held, now_ns: i64) {
             gone |= play.settle_outgoing(sink, now_ns);
         }
     }
-    let outgoing = || held.plays.values().flat_map(|p| &p.outgoing);
-    if outgoing().next().is_none() {
+    if held.plays.values().all(|p| p.outgoing.is_empty()) {
         held.replaced.clear();
     }
     if gone {
-        // Their channels go with them, and give their memory back; not those another device still
-        // plays on.
-        if let (Some(session), false) = (held.session.as_ref(), held.idle) {
-            let mut keep = ChannelSet::NONE;
-            for old in outgoing().filter(|o| o.session == held.session_number) {
-                keep = used_channels(&old.map, keep);
-            }
-            let _ = session.use_channels(used_channels(&held.map, keep));
-        }
+        // Their channels go with them, and give their memory back.
+        keep_memory(held);
     }
+}
+
+/// Has the session keep the channels that are played, by the maps and by the feeds they replaced
+/// (as far as it still has those), and no more. False: there is no room for the maps' own.
+fn keep_memory(held: &Held) -> bool {
+    let (Some(session), false) = (held.session.as_ref(), held.idle) else {
+        return true;
+    };
+    let has = session.used_channels();
+    let outgoing = held.plays.values().flat_map(|p| &p.outgoing);
+    let own = outgoing.filter(|o| o.session == held.session_number);
+    let fading = own.flat_map(|o| o.map.iter().flatten().copied());
+    let fading = ChannelSet::of(fading.filter(|c| has.has(*c)));
+    session
+        .use_channels(used_channels(&held.map, fading))
+        .is_ok()
 }
 
 /// How long past its link offset a new feed plays before the feeds it replaced go: the
@@ -1648,7 +1659,8 @@ fn add_feed(cards: &mut Cards, held: &mut Held, block: usize) -> Result<(), Stri
 /// [`add_feed`] on every device.
 fn add_feeds(cards: &mut Cards, held: &mut Held) -> Result<(), String> {
     let blocks = held.blocks();
-    combine(blocks.into_iter().map(|b| add_feed(cards, held, b)))
+    let added = combine(blocks.into_iter().map(|b| add_feed(cards, held, b)));
+    held.none_plays(added)
 }
 
 /// What a held join shows, at `now_ns` on Paradiso's local clock, and what its session and
@@ -1936,19 +1948,21 @@ impl Held {
         self.plays.entry(block).or_default()
     }
 
-    /// It can't be played on the device of `block`: said, and where it plays nowhere else the
-    /// session is stopped.
+    /// It can't be played on the device of `block`: said ([`Held::none_plays`] is asked next).
     fn cannot_play(&mut self, block: usize, why: String) -> Result<(), String> {
         self.play(block).add_pending = false;
-        if !self
-            .blocks()
-            .iter()
-            .any(|b| *b != block && plays(part(&self.map, *b)))
-        {
+        Err(why)
+    }
+
+    /// After feeds were added, with what was `said`: where no device took one, nor is to, the
+    /// session is stopped, as failed.
+    fn none_plays(&mut self, said: Result<(), String>) -> Result<(), String> {
+        let plays = |p: &Play| p.feed.is_some() || p.add_pending;
+        if let (Err(why), false) = (&said, self.plays.values().any(plays)) {
             self.session = None;
             self.failed = Some(why.clone());
         }
-        Err(why)
+        said
     }
 
     /// Goes on, once it starts, with what `left` played, as far as it is still asked for.
@@ -2725,6 +2739,7 @@ impl Runner {
             for block in held.blocks() {
                 if held.play(block).add_pending && cards.get(block).is_some() {
                     let added = add_feed(cards, held, block);
+                    let added = held.none_plays(added);
                     note(&mut self.notes, *id, held, added);
                 }
             }
@@ -2839,22 +2854,25 @@ impl Runner {
     }
 
     pub fn reopen_device(&mut self) -> bool {
-        self.stop_feeds();
+        self.stop_card();
         self.lose(0);
         self.open();
         self.device_present()
     }
 
-    /// Removes every feed from the sink, waiting for their fades (at most FADE_WAIT).
-    fn stop_feeds(&mut self) {
+    /// Removes every feed from the engine's card, waiting for their fades (at most FADE_WAIT).
+    /// Those on other devices play on.
+    fn stop_card(&mut self) {
+        let Some(sink) = self.cards.get_mut(0) else {
+            return;
+        };
         for held in self.held.values_mut() {
-            remove_feeds(&mut self.cards, held);
+            held.play(0).remove_feeds(sink);
         }
         let began = std::time::Instant::now();
         loop {
-            self.collect();
-            let done = self.cards.0.values().all(|s| s.feeds() == 0);
-            if done || began.elapsed() >= FADE_WAIT {
+            sink.collect();
+            if sink.feeds() == 0 || began.elapsed() >= FADE_WAIT {
                 break;
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -2923,6 +2941,7 @@ impl Runner {
         for held in self.held.values_mut() {
             if held.plays.contains_key(&block) {
                 held.play_anew(block);
+                keep_memory(held);
             }
         }
     }
