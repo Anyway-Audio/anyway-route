@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
 //! How many changes over NMOS one address may make, over IS-05 and IS-08 together. Each is a
 //! break in what is heard, a save of the patch and work for the audio side, so there is a bound;
 //! but a controller switches a salvo at once, a request for each Receiver, and half a salvo is

@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
 //! What a controller has scheduled, channel maps (IS-08) and changes of sends and receivers
-//! (IS-05), in the history's words: when it is taken, deleted, made or fails. Else an output changes at some hour by itself, and nothing
-//! says who asked for it.
+//! (IS-05), in the history's words: when it is taken, deleted, made or fails. Else an output
+//! changes at some hour by itself, and nothing says who asked for it.
 
 use anyway_route::core::core::Core;
 use anyway_route::core::nmos::mapping::send_id;
