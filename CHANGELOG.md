@@ -194,6 +194,9 @@ listed at its end.
   it, where one bad byte lost it all. None is ever dropped for another: past 256 the app says
   that a new one is not saved. `forget` lets go of a device; the app has no button for
   it yet.
+- **No device takes another's place on the phone for what it says of itself.** One found that
+  claims the device ID of one the person added is listed beside it, and a line says so; so are
+  two of the person's own that answer at once with one ID (cards cloned from one image).
 - A patch file over 8 MiB is not read (it is left alone, and said).
 
 ### Fixed

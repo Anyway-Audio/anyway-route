@@ -424,8 +424,9 @@ impl MobileCore {
     /// The line for the foot of the device list when devices were found that are not in it: how
     /// many, and why (they have not answered, or wait for their turn to be tried: at most 64
     /// at once, four at one address). A found device is listed once it has answered.
-    /// And, on a line of its own, how many devices the person added are not saved, 256 being
-    /// kept. None when there is neither.
+    /// Then, a line each: devices that say they are the same as one listed, how many the person
+    /// added are not saved (256 are kept), and that the list could not be written. None when
+    /// there is nothing to say.
     pub fn devices_note(&self) -> Option<String> {
         self.control.found_note()
     }
@@ -465,12 +466,20 @@ impl MobileCore {
         self.control.add_address(&host, port);
     }
 
+    /// What is to be said on a device's own row (`device`: its id), one a line: that it is not
+    /// saved and why, or that another says it is the same device. None when there is nothing.
+    pub fn device_note(&self, device: String) -> Option<String> {
+        self.control.note_of(&device)
+    }
+
     /// Lets go of a device the person added or paired with (`device`: its row's id), or of one
     /// kept from an earlier version: not saved, and not listed unless it is found on the
-    /// network again. Nothing for a device only found. What a person mistyped stays listed,
-    /// unreachable, until this.
-    pub fn forget(&self, device: String) {
-        self.control.forget(&device);
+    /// network again. What a person mistyped stays listed, unreachable, until this. A paired
+    /// device is forgotten whole: this version keeps no keys, and one that does forgets them
+    /// here too. NotFound when there is no such device; refused, with the reason, for one only
+    /// found.
+    pub fn forget(&self, device: String) -> Result<(), CoreError> {
+        self.control.forget(&device)
     }
 
     /// The app's own browser (Bonjour) heard an AES70 device called `name` at `host`:`port`, an
@@ -522,7 +531,7 @@ impl MobileCore {
             .listen_turn
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let devices = self.control.snapshot();
+        let devices = self.control.mirrors();
         let heard = self.heard();
         // A stream held whose description is gone (no longer announced) is known by the one
         // it plays from; one with neither is refused by ear in the check.

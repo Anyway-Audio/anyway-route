@@ -1085,6 +1085,56 @@ fn the_last_streams_are_listed_stale_at_the_next_start() {
     assert_eq!(desk.channels, 2);
 }
 
+/// Listening goes on when the person adds, by its name, the very engine it plays from by the
+/// address it was found at: the send to the phone and its session stay, and the send is asked
+/// for again when the engine ends it.
+#[test]
+fn adding_the_engine_one_listens_to_by_its_name_does_not_end_the_listening() {
+    let dir = Folder::new("listen-name");
+    let (face, stream) = stage_engine(&dir, vec![1, 2]);
+    let stop = Arc::new(AtomicBool::new(false));
+    let opened = run_sends(face.core.clone(), stop.clone());
+    let core = phone(&dir);
+    core.found_nearby("127.0.0.1".into(), face.port, "Desk".into());
+    until("the found engine and its stream are mirrored", || {
+        core.streams().iter().any(|s| s.id == stream)
+            && core.device(face.id()).is_some_and(|d| !d.sends.is_empty())
+    });
+    core.set_listen(left_right(&stream)).expect("listening");
+    let to_phone = |o: &Opened| -> Vec<u32> {
+        let mine = o
+            .opens
+            .iter()
+            .filter(|(_, g, _, _)| *g == Ipv4Addr::LOCALHOST);
+        mine.map(|(id, _, _, _)| *id).collect()
+    };
+    let by_name = format!("localhost:{}", face.port);
+    core.add_address("localhost".into(), face.port);
+    until("one row, the person's", || {
+        let rows = core.devices();
+        rows.len() == 1 && rows[0].id == by_name && rows[0].reachable
+    });
+    // Longer than the keeping's look and the found devices'.
+    std::thread::sleep(Duration::from_secs(3));
+    {
+        let o = opened.lock().unwrap();
+        assert_eq!(
+            (to_phone(&o).len(), o.closes.len()),
+            (1, 0),
+            "its send stays"
+        );
+    }
+    assert!(core.listen_report().is_some());
+    // The keeping goes on: ended by the engine, it is asked for again.
+    let first = to_phone(&opened.lock().unwrap())[0];
+    lock(&face.core).remove_send(5_000, 6_000, first).unwrap();
+    until("asked for again", || {
+        to_phone(&opened.lock().unwrap()).len() == 2
+    });
+    core.stop();
+    stop.store(true, Ordering::Relaxed);
+}
+
 /// What the person added comes back after a restart: by the name they typed, which is looked up
 /// anew, and also if it never answered. Once forgotten it does not.
 #[test]
@@ -1117,8 +1167,8 @@ fn a_device_added_comes_back_by_its_name_or_never_reached_until_it_is_forgotten(
     let core = phone_elsewhere(&dir);
     assert_eq!(ids(&core), want, "all three, before any answers");
     until("reached by its name again", || reached(&core));
-    core.forget("192.0.2.1:65000".into());
-    core.forget("[2001:db8::1]:65000".into());
+    core.forget("192.0.2.1:65000".into()).unwrap();
+    core.forget("[2001:db8::1]:65000".into()).unwrap();
     assert_eq!(ids(&core), [by_name.as_str()]);
     drop(core);
     assert_eq!(ids(&phone_elsewhere(&dir)), [by_name.as_str()]);

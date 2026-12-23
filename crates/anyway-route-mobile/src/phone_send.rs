@@ -25,7 +25,7 @@ use anyway_route::core::view::{self as model, Device};
 use anyway_stream::proto::sdp::{Sdp, StreamInfo};
 
 use crate::api::CoreError;
-use crate::control::Control;
+use crate::control::{Control, Hold};
 use crate::listen::Listener;
 
 /// How long a listen waits for an engine's send to the phone to open.
@@ -40,8 +40,12 @@ pub const ASK_AGAIN_MOST: Duration = Duration::from_secs(30);
 /// What a [`Keeper`] asks of the engines: the phone's mirrors ([`Control`]), or a stand-in in
 /// a test.
 pub trait Engines: Send + Sync + 'static {
-    /// Every device's mirror, as it stands.
-    fn snapshot(&self) -> Vec<Device>;
+    /// Every device's mirror, as it stands: all of them, not only those shown.
+    fn mirrors(&self) -> Vec<Device>;
+    /// Holds on to `engine`'s mirror and its session while what is given back is kept.
+    fn hold(&self, _engine: &str) -> Hold {
+        Hold::default()
+    }
     /// Asks engine `engine` for `endpoint`; the endpoint as the engine made it.
     fn ask_send(
         &self,
@@ -55,8 +59,12 @@ pub trait Engines: Send + Sync + 'static {
 }
 
 impl Engines for Control {
-    fn snapshot(&self) -> Vec<Device> {
-        Control::snapshot(self)
+    fn mirrors(&self) -> Vec<Device> {
+        Control::mirrors(self)
+    }
+
+    fn hold(&self, engine: &str) -> Hold {
+        Control::hold(self, engine)
     }
 
     fn ask_send(
@@ -300,6 +308,7 @@ impl<E: Engines> Keeper<E> {
         inputs: &[u16],
     ) -> Result<Option<Asked>, CoreError> {
         let generation = self.token();
+        let hold = self.inner.control.hold(engine);
         let (control, phone) = (&self.inner.control, (self.inner.here)());
         let port = free_port(phone)
             .map_err(|e| CoreError::refused(format!("no port to receive on: {e}")))?;
@@ -339,6 +348,7 @@ impl<E: Engines> Keeper<E> {
                 info,
                 generation,
                 endpoint,
+                hold,
             })),
             Ok(Waited::Stopped) => {
                 self.let_go(stream, engine, endpoint);
@@ -398,9 +408,13 @@ impl<E: Engines> Keeper<E> {
             return false;
         }
         let this = self.clone();
+        let hold = self.inner.control.hold(&engine);
         std::thread::Builder::new()
             .name("phone-send".into())
-            .spawn(move || this.keeping(generation, &engine, &stream, &inputs))
+            .spawn(move || {
+                this.keeping(generation, &engine, &stream, &inputs);
+                drop(hold);
+            })
             .is_ok()
     }
 
@@ -420,7 +434,7 @@ impl<E: Engines> Keeper<E> {
         let mut again = ASK_AGAIN_FIRST;
         while self.wait(stream, generation, LOOK_EVERY) {
             let held = self.held().get(stream).cloned();
-            let devices = self.inner.control.snapshot();
+            let devices = self.inner.control.mirrors();
             let Some(d) = devices.iter().find(|d| d.id == engine) else {
                 return;
             };
@@ -524,6 +538,8 @@ pub struct Asked {
     pub info: StreamInfo,
     pub generation: u64,
     pub endpoint: u32,
+    /// Its engine's mirror stays while this is kept; the keeping has a hold of its own.
+    pub hold: Hold,
 }
 
 /// Whether `made`, the engine's answer to a send to the phone, is not one (an engine that does
@@ -835,7 +851,7 @@ mod tests {
     const BOOTH: &str = "239.69.1.3:5004|Booth";
 
     impl Engines for Arc<Fake> {
-        fn snapshot(&self) -> Vec<Device> {
+        fn mirrors(&self) -> Vec<Device> {
             vec![engine("e", &[])]
         }
 

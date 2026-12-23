@@ -192,6 +192,8 @@ struct Found {
     /// The addresses where one of the person's own answers, as of the last look: what is found
     /// there is that device, and is not mirrored a second time.
     owned: BTreeSet<String>,
+    /// The engines a send to the phone is held on ([`Control::hold`]): their mirrors stay.
+    held: BTreeSet<String>,
     /// The devices named now that wait for a place, and since when: the order they take turns in.
     waits: BTreeMap<String, Instant>,
     /// The devices named now that had a place and did not answer.
@@ -261,7 +263,8 @@ impl Found {
                 self.places.remove(id);
             }
         }
-        let theirs = self.places.keys().filter(|id| self.owned.contains(*id));
+        let owned = |id: &&String| self.owned.contains(*id) && !self.held.contains(*id);
+        let theirs = self.places.keys().filter(owned);
         let theirs: Vec<String> = theirs.cloned().collect();
         for id in theirs {
             self.places.remove(&id);
@@ -428,17 +431,31 @@ fn not_shown_line(n: usize, more: bool) -> Option<String> {
     ))
 }
 
-/// The line for `n` devices the person added past [`crate::known::OWN_MOST`].
+/// The line for `n` devices the person added that are not saved ([`Control::note_of`]).
 fn unsaved_line(n: usize) -> Option<String> {
     let what = match n {
         0 => return None,
-        1 => "1 device you added is not saved".to_string(),
-        n => format!("{n} devices you added are not saved"),
+        1 => "1 device you added is not saved: it says why",
+        _ => {
+            return Some(format!(
+                "{n} devices you added are not saved: each says why"
+            ))
+        }
     };
-    let most = crate::known::OWN_MOST;
-    Some(format!(
-        "{what}: this app keeps {most}. Forget one you no longer use"
-    ))
+    Some(what.to_string())
+}
+
+/// The most lines about devices that say they are another.
+const SAME_SAID: usize = 3;
+
+/// The line for `b`, which says it is the same device as `a`.
+fn same_line(a: &Device, b: &Device) -> String {
+    let name = |d: &Device| match d.shown_name() {
+        name if name == d.id => name,
+        name => format!("{} ({})", model::display_name(&name), d.id),
+    };
+    let (a, b) = (name(a), name(b));
+    format!("{b} says it is the same device as {a}: one may be a copy of the other")
 }
 
 /// Judges the found devices again when the phone's network changes, and when a look is due
@@ -492,6 +509,33 @@ fn takes_found(rule: &Reach, id: &str) -> bool {
     anyway_route::core::reach::literal(id).is_some_and(|at| rule.takes_found(at))
 }
 
+/// A hold on an engine's mirror ([`Control::hold`]), let go of when dropped.
+#[derive(Default)]
+pub struct Hold(Option<(Control, String)>);
+
+impl std::fmt::Debug for Hold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Hold")
+            .field(&self.0.as_ref().map(|(_, id)| id))
+            .finish()
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let Some((control, id)) = self.0.take() else {
+            return;
+        };
+        let mut inner = lock(&control.inner);
+        if let Some(n) = inner.holds.get_mut(&id) {
+            *n -= 1;
+            if *n == 0 {
+                inner.holds.remove(&id);
+            }
+        }
+    }
+}
+
 /// What the mirrors hold, shared with the tasks.
 #[derive(Default)]
 struct Inner {
@@ -502,6 +546,8 @@ struct Inner {
     writing: BTreeMap<String, Arc<tokio::sync::Mutex<()>>>,
     /// By device: the tickets of its endpoint reads (see the module).
     reads: BTreeMap<String, Reads>,
+    /// By engine: how many hold on to its mirror now ([`Control::hold`]).
+    holds: BTreeMap<String, usize>,
     /// By device: the address it was last connected to at, looked up anew for a host name at
     /// each connection.
     at: BTreeMap<String, SocketAddr>,
@@ -530,35 +576,85 @@ impl Inner {
 
     /// [`Control::found_note`].
     fn note(&self, now: Instant) -> Option<String> {
-        let kept = |id: &&String| self.known.as_ref().is_none_or(|k| k.keeps(id) || !k.full());
-        let unsaved = self.found.own.iter().filter(|id| !kept(id)).count();
-        let lines = [self.found.note(now), unsaved_line(unsaved)];
-        let lines: Vec<String> = lines.into_iter().flatten().collect();
+        let unsaved = self
+            .found
+            .own
+            .iter()
+            .filter(|id| self.unsaved(id).is_some());
+        let same = self.same_said();
+        let known = self.known.as_ref();
+        let mut lines: Vec<String> = self.found.note(now).into_iter().collect();
+        lines.extend(same.iter().take(SAME_SAID).map(|(a, b)| same_line(a, b)));
+        if same.len() > SAME_SAID {
+            let more = same.len() - SAME_SAID;
+            lines.push(format!(
+                "and {more} more say they are a device already listed"
+            ));
+        }
+        lines.extend(unsaved_line(unsaved.count()));
+        lines.extend(known.and_then(crate::known::Known::trouble).map(|why| {
+            format!("The list of your devices could not be saved ({why}): it is tried again at the next change")
+        }));
         (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
-    /// The devices shown ([`Control::snapshot`]). Of two mirrors of one device (a name the
-    /// person typed, and the address it was found at) one: that which answers, then the
-    /// person's own, then the one there first.
+    /// The devices shown ([`Control::snapshot`]): the person's own, then those found that have
+    /// answered. **What a device says of itself never puts it in another's place**: one found
+    /// is left out only where one of the person's own answers at the very same address. Two of
+    /// the person's own entries for one device (a name and an address) are one row, that which
+    /// answers: told by the address, or by the device ID unless both answer from different
+    /// addresses at once; then they are two machines, whatever they say.
     fn shown(&self) -> Vec<&Device> {
-        let places = &self.found.places;
-        let answered = |d: &&Device| d.engine.is_some() || !places.contains_key(&d.id);
-        let all: Vec<(&Device, Option<SocketAddr>)> = self
-            .devices
-            .iter()
-            .filter(answered)
-            .map(|d| (d, self.address_of(&d.id)))
-            .collect();
-        let rank = |i: usize| (!all[i].0.reachable, !self.found.is_own(&all[i].0.id), i);
-        let twins = |i: usize, j: usize| {
-            let (a, b) = (&all[i], &all[j]);
-            i != j && ((a.1.is_some() && a.1 == b.1) || same_id(a.0, b.0))
+        let own = |d: &Device| self.found.is_own(&d.id);
+        let found =
+            |d: &&Device| !own(d) && (d.engine.is_some() || !self.found.places.contains_key(&d.id));
+        let mine = self.devices.iter().filter(|d| own(d));
+        let all = mine.chain(self.devices.iter().filter(found));
+        let all: Vec<(&Device, Option<SocketAddr>)> =
+            all.map(|d| (d, self.address_of(&d.id))).collect();
+        let one_row = |i: usize, j: usize| {
+            let ((a, at_a), (b, at_b)) = (&all[i], &all[j]);
+            let same_place = at_a.is_some() && at_a == at_b;
+            match (own(a), own(b)) {
+                (true, true) => same_place || (same_id(a, b) && !(a.reachable && b.reachable)),
+                (false, true) => same_place && b.reachable,
+                _ => false,
+            }
         };
-        let best = |i: usize| !(0..all.len()).any(|j| twins(i, j) && rank(j) < rank(i));
+        let better = |j: usize, i: usize| {
+            let rank = |i: usize| (!own(all[i].0), !all[i].0.reachable, i);
+            rank(j) < rank(i)
+        };
+        let left_out = |i: usize| (0..all.len()).any(|j| j != i && one_row(i, j) && better(j, i));
         (0..all.len())
-            .filter(|&i| best(i))
+            .filter(|&i| !left_out(i))
             .map(|i| all[i].0)
             .collect()
+    }
+
+    /// The pairs of devices shown that say one device ID, the one shown first named first.
+    fn same_said(&self) -> Vec<(&Device, &Device)> {
+        let shown = self.shown();
+        let pairs = |(i, b): (usize, &&'_ Device)| {
+            let first = shown[..i].iter().find(|a| same_id(a, b))?;
+            Some((*first, shown[i]))
+        };
+        shown.iter().enumerate().filter_map(pairs).collect()
+    }
+
+    /// Why `id`, one of the person's own, is not saved; None when it is (or nothing is).
+    fn unsaved(&self, id: &str) -> Option<String> {
+        let known = self.known.as_ref()?;
+        if !self.found.is_own(id) || known.keeps(id) {
+            return None;
+        }
+        Some(match crate::known::kept_as(id) {
+            None => "not saved: it is no address or name this app can keep".to_string(),
+            Some(_) => format!(
+                "not saved: this app keeps {}. Forget one you no longer use",
+                crate::known::OWN_MOST
+            ),
+        })
     }
 
     /// Where device `id` is: its address written out, or where its name last led.
@@ -652,11 +748,47 @@ impl Control {
         control
     }
 
+    /// Every mirror there is, as it stands: what the core itself plans and plays from. The
+    /// screens have [`Control::snapshot`].
+    pub fn mirrors(&self) -> Vec<Device> {
+        lock(&self.inner).devices.clone()
+    }
+
+    /// Holds on to engine `id`'s mirror, and so to the session a send to the phone lives in,
+    /// for as long as what is given back is kept.
+    pub fn hold(&self, id: &str) -> Hold {
+        *lock(&self.inner).holds.entry(id.to_string()).or_default() += 1;
+        Hold(Some((self.clone(), id.to_string())))
+    }
+
+    /// What is to be said on device `id`'s own row, one a line: why it is not saved, and which
+    /// device it says it is the same as. None when there is nothing.
+    pub fn note_of(&self, id: &str) -> Option<String> {
+        let inner = lock(&self.inner);
+        let mut lines: Vec<String> = inner.unsaved(id).into_iter().collect();
+        let same = inner.same_said();
+        let same = same.iter().filter(|(a, b)| a.id == id || b.id == id);
+        lines.extend(same.map(|(a, b)| same_line(a, b)));
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
     /// The mirror of every device shown, as it stands: a found one only once it has answered,
     /// so that those that take turns ([`FOUND_AT_ONE`]) move no row; they are only counted
     /// ([`Control::found_note`]). One that answered stays until it is dropped.
     pub fn snapshot(&self) -> Vec<Device> {
-        lock(&self.inner).shown().into_iter().cloned().collect()
+        let inner = lock(&self.inner);
+        let mut shown: Vec<Device> = inner.shown().into_iter().cloned().collect();
+        // A device ID that two of them say tells neither from the other: only the first keeps
+        // it, or the screens would take them for one ([`model::rows`]).
+        for i in 1..shown.len() {
+            let (before, rest) = shown.split_at_mut(i);
+            if before.iter().any(|a| same_id(a, &rest[0])) {
+                if let Some(info) = &mut rest[0].info {
+                    info.aid = [0; 16];
+                }
+            }
+        }
+        shown
     }
 
     /// The lines to show under the devices, one a line: how many were found that are not shown
@@ -711,6 +843,7 @@ impl Control {
         for (id, place) in &mut inner.found.places {
             place.connected = inner.clients.contains_key(id);
         }
+        inner.found.held = inner.holds.keys().cloned().collect();
         let answers = inner.devices.iter().filter(|d| d.reachable);
         let own = answers.filter(|d| inner.found.is_own(&d.id));
         let owned = own.filter_map(|d| inner.address_of(&d.id));
@@ -774,13 +907,20 @@ impl Control {
     }
 
     /// Device `id` is the person's no more: not saved and not mirrored, unless it is found
-    /// again ([`Control::found_nearby`], or an engine's list). Nothing for one only found, or not there.
-    pub fn forget(&self, id: &str) {
+    /// again ([`Control::found_nearby`], or an engine's list). NotFound when there is no such
+    /// device; refused for one only found, which is not the person's to forget. This version
+    /// keeps no keys for a device; one that does forgets them here.
+    pub fn forget(&self, id: &str) -> Result<(), CoreError> {
         let note = {
             let mut guard = lock(&self.inner);
             let inner = &mut *guard;
             if inner.found.places.contains_key(id) {
-                return;
+                return Err(CoreError::refused(
+                    "it was found on the network and is not saved: it leaves the list by itself",
+                ));
+            }
+            if !inner.devices.iter().any(|d| d.id == id) {
+                return Err(CoreError::NotFound);
             }
             inner.found.own.remove(id);
             inner.drop_mirror(id);
@@ -796,6 +936,7 @@ impl Control {
             note.write();
         }
         (self.changed)();
+        Ok(())
     }
 
     /// Starts mirroring device `id`, in the caller's hold of the lock; nothing when it is.
@@ -923,7 +1064,7 @@ impl Control {
         id: &str,
         plan: impl FnOnce(&[Device], &Device) -> Result<model::Plan, CoreError>,
     ) -> Result<(), CoreError> {
-        if model::dante_found(&self.snapshot())
+        if model::dante_found(&self.mirrors())
             .iter()
             .any(|x| x.id == id)
         {
@@ -936,7 +1077,7 @@ impl Control {
         let id = id.to_string();
         self.block(async move {
             let _turn = writing.lock().await;
-            let devices = this.snapshot();
+            let devices = this.mirrors();
             let d = devices
                 .iter()
                 .find(|d| d.id == id)
@@ -1122,16 +1263,48 @@ fn limits() -> Limits {
     l
 }
 
-/// The most addresses of one name tried at each connection.
+/// The most addresses of one name tried at each connection; the next ones at the next.
 const NAME_ADDRESSES: usize = 4;
+
+/// The addresses of `id` (`host:port`): the one written out, or those its name (or an IPv6
+/// address with an interface's name) is looked up to now.
+async fn addresses(id: &str) -> Vec<SocketAddr> {
+    if let Some(at) = anyway_route::core::reach::literal(id) {
+        return vec![at];
+    }
+    let Some((host, port)) = id.rsplit_once(':') else {
+        return Vec::new();
+    };
+    let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    let (host, Ok(port)) = (bare.unwrap_or(host), port.parse::<u16>()) else {
+        return Vec::new();
+    };
+    let found = tokio::net::lookup_host((host, port)).await;
+    found.map(Iterator::collect).unwrap_or_default()
+}
+
+/// Which of `all` to try at attempt `round` (from 0): IPv4 and IPv6 in turns, since a system
+/// gives all of one kind first, [`NAME_ADDRESSES`] at a time, so that all are tried over time.
+fn turn_of(all: Vec<SocketAddr>, round: usize) -> Vec<SocketAddr> {
+    let (v4, v6): (Vec<_>, Vec<_>) = all.into_iter().partition(SocketAddr::is_ipv4);
+    let mut turns = Vec::new();
+    for i in 0..v4.len().max(v6.len()) {
+        turns.extend(v4.get(i).into_iter().chain(v6.get(i)));
+    }
+    let n = turns.len();
+    if n > NAME_ADDRESSES {
+        turns.rotate_left(round * NAME_ADDRESSES % n);
+        turns.truncate(NAME_ADDRESSES);
+    }
+    turns
+}
 
 /// A connection to `id` (`host:port`; a name is looked up now) and the address it is at. Each
 /// address of a name has its share of [`CONNECT_WAIT`], so that one that does not answer (an
 /// IPv6 address with no way there) leaves time for the next.
-async fn dial(id: &str) -> Option<(SocketAddr, Client)> {
-    let found = tokio::time::timeout(CONNECT_WAIT, tokio::net::lookup_host(id)).await;
-    let mut all: Vec<SocketAddr> = found.ok()?.ok()?.collect();
-    all.truncate(NAME_ADDRESSES);
+async fn dial(id: &str, round: usize) -> Option<(SocketAddr, Client)> {
+    let found = tokio::time::timeout(CONNECT_WAIT, addresses(id)).await;
+    let all = turn_of(found.ok()?, round);
     let share = CONNECT_WAIT / u32::try_from(all.len().max(1)).unwrap_or(1);
     for at in all {
         if let Ok(Ok(client)) = tokio::time::timeout(share, connect_tcp(at, limits())).await {
@@ -1144,13 +1317,15 @@ async fn dial(id: &str) -> Option<(SocketAddr, Client)> {
 /// Connects to device `id` again and again for as long as the task (`number`) is the device's.
 async fn run(control: Control, id: String, number: u64) {
     let mut wait = RETRY_FIRST;
+    let mut round = 0;
     loop {
         // Asked before each connection: the phone may be on another network by now.
         let attempt = if control.may_connect(&id) {
-            dial(&id).await
+            dial(&id, round).await
         } else {
             None
         };
+        round = if attempt.is_some() { 0 } else { round + 1 };
         if let Some((at, client)) = attempt {
             {
                 let mut inner = lock(&control.inner);
@@ -1971,6 +2146,7 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let reach: ReachNow = Arc::new(|| on("192.0.2.77"));
         let dir = std::env::temp_dir().join(format!("anyway-shown-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
         let known = crate::known::Known::load(dir.join("none"));
         let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, reach);
         let (own, id) = ("192.0.2.9:65000", "192.0.2.41:65000");
@@ -2022,45 +2198,172 @@ mod tests {
         control.shutdown();
     }
 
-    /// One device under a name the person typed and at the address it is found at: mirrored and
-    /// shown once while the name's answers; when only the address does, that one is shown.
-    #[test]
-    fn a_device_known_by_a_name_and_found_at_its_address_is_shown_once() {
+    /// A control with no network of its own, whose tests say what answers.
+    fn told() -> (tokio::runtime::Runtime, Control, std::path::PathBuf) {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let reach: ReachNow = Arc::new(|| on("192.0.2.77"));
-        let dir = std::env::temp_dir().join(format!("anyway-twin-{}", std::process::id()));
-        let known = crate::known::Known::load(dir.join("none"));
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("anyway-told-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let known = crate::known::Known::load(dir.join(crate::known::FILE));
         let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, reach);
+        (rt, control, dir)
+    }
+
+    fn says(control: &Control, id: &str, reachable: bool, aid: [u8; 16]) {
+        control.update(id, |d| {
+            (d.engine, d.reachable) = (Some(true), reachable);
+            d.info = Some(DeviceInfoEntry {
+                aid,
+                ..DeviceInfoEntry::default()
+            });
+        });
+    }
+
+    fn ids(devices: &[Device]) -> Vec<&str> {
+        devices.iter().map(|d| d.id.as_str()).collect()
+    }
+
+    /// One device under a name the person typed and at the address it is found at: mirrored and
+    /// shown once while the name's answers. While it does not, both are shown: the person's own
+    /// as off, the other as found.
+    #[test]
+    fn a_device_known_by_a_name_and_found_at_its_address_is_shown_once() {
+        let (_rt, control, dir) = told();
         let (name, address) = ("amp.invalid:65000", "192.0.2.41:65000");
-        let shown = || -> Vec<String> { control.snapshot().into_iter().map(|d| d.id).collect() };
-        let answers =
-            |id: &str, yes| control.update(id, |d| (d.engine, d.reachable) = (Some(true), yes));
-        // Found first, then added by name: two mirrors, until the name leads there.
         control.found_nearby("192.0.2.41", 65000, "Amp".into());
-        answers(address, true);
+        says(&control, address, true, [7; 16]);
         assert_eq!(control.add(name), name);
         assert_eq!(control.add("AMP.invalid:65000"), name, "a name has no case");
-        assert_eq!(shown(), [address, name]);
-        let at = address.parse().unwrap();
-        lock(&control.inner).at.insert(name.into(), at);
-        assert_eq!(shown(), [address], "the one that answers");
-        answers(name, true);
-        assert_eq!(shown(), [name], "both do: the person's own");
-        let ids = || -> Vec<String> {
-            lock(&control.inner)
-                .devices
-                .iter()
-                .map(|d| d.id.clone())
-                .collect()
-        };
-        assert_eq!(ids(), [name], "and the other is not mirrored any more");
+        lock(&control.inner)
+            .at
+            .insert(name.into(), address.parse().unwrap());
+        assert_eq!(ids(&control.snapshot()), [name, address]);
+        // The listening plays from the found one: it stays while that is held.
+        let hold = control.hold(address);
+        says(&control, name, true, [7; 16]);
+        assert_eq!(ids(&control.snapshot()), [name]);
+        assert_eq!(ids(&control.mirrors()), [address, name]);
+        drop(hold);
+        control.look(&mut lock(&control.inner), Instant::now());
+        assert_eq!(
+            ids(&control.mirrors()),
+            [name],
+            "held no more: mirrored once"
+        );
         control.found_nearby("192.0.2.41", 65000, "Amp".into());
-        assert_eq!(ids(), [name], "nor again");
-        // Forgotten, it is the network's again.
-        control.forget(name);
-        assert!(shown().is_empty());
+        assert_eq!(ids(&control.mirrors()), [name], "nor again");
+        // Forgotten, it is the network's again, and not the person's to forget.
+        control.forget(name).unwrap();
+        assert_eq!(control.forget(name), Err(CoreError::NotFound));
         control.found_nearby("192.0.2.41", 65000, "Amp".into());
-        assert_eq!(ids(), [address]);
+        assert_eq!(ids(&control.mirrors()), [address]);
+        assert!(matches!(
+            control.forget(address),
+            Err(CoreError::Refused { .. })
+        ));
+        control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The reviewer's case, and the owner's: crews change every week, and a new device must
+    /// never be taken for an old one, whatever it says of itself.
+    #[test]
+    fn a_found_device_never_takes_the_place_of_one_of_the_persons_own() {
+        let (_rt, control, dir) = told();
+        let (own, stranger) = ("192.0.2.41:65000", "192.0.2.66:65000");
+        control.add(own);
+        says(&control, own, true, [7; 16]);
+        says(&control, own, false, [7; 16]);
+        control.found_nearby("192.0.2.66", 65000, "Stranger".into());
+        says(&control, stranger, true, [7; 16]);
+        for answers in [false, true] {
+            says(&control, own, answers, [7; 16]);
+            let shown = control.snapshot();
+            assert_eq!(ids(&shown), [own, stranger]);
+            assert_eq!(shown[0].reachable, answers, "as it is");
+            // As the app lists them, which would fold two that say one ID.
+            assert_eq!(model::rows(&shown).len(), 2);
+            let line = "Stranger (192.0.2.66:65000) says it is the same device as \
+                        192.0.2.41:65000: one may be a copy of the other";
+            assert_eq!(control.found_note().as_deref(), Some(line));
+            assert_eq!(control.note_of(own).as_deref(), Some(line));
+            assert_eq!(control.note_of(stranger).as_deref(), Some(line));
+        }
+        says(&control, stranger, true, [8; 16]);
+        assert_eq!((control.found_note(), control.note_of(own)), (None, None));
+        control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two of the person's own entries: one device at an IPv4 and an IPv6 address is one row
+    /// while one of them answers; two that answer at once are two machines, though a card
+    /// cloned from one image gave them one ID.
+    #[test]
+    fn two_own_entries_with_one_id_are_one_row_unless_both_answer() {
+        let (_rt, control, dir) = told();
+        let (v4, v6) = ("192.0.2.41:65000", "[2001:db8::41]:65000");
+        control.add(v4);
+        control.add(v6);
+        says(&control, v4, false, [7; 16]);
+        says(&control, v6, true, [7; 16]);
+        assert_eq!(ids(&control.snapshot()), [v6]);
+        assert_eq!(control.found_note(), None);
+        says(&control, v4, true, [7; 16]);
+        assert_eq!(ids(&control.snapshot()), [v4, v6]);
+        assert!(control
+            .found_note()
+            .unwrap()
+            .contains("says it is the same device as"));
+        // No ID said: two devices.
+        says(&control, v4, false, [0; 16]);
+        says(&control, v6, true, [0; 16]);
+        assert_eq!(control.snapshot().len(), 2);
+        control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_names_addresses_are_tried_in_turns_of_both_kinds_and_all_of_them_over_time() {
+        let v6 = |i: u16| SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, i], 65000));
+        let v4 = |i: u8| SocketAddr::from(([192, 0, 2, i], 65000));
+        // As a system gives them: IPv6 first.
+        let all: Vec<SocketAddr> = (1..=6).map(v6).chain([v4(1)]).collect();
+        assert_eq!(turn_of(all.clone(), 0), [v4(1), v6(1), v6(2), v6(3)]);
+        let tried: BTreeSet<SocketAddr> = (0..7).flat_map(|n| turn_of(all.clone(), n)).collect();
+        assert_eq!(tried.len(), 7);
+        assert_eq!(turn_of(all, 1).len(), NAME_ADDRESSES);
+        assert_eq!(
+            turn_of(vec![v6(1), v4(1)], 5),
+            [v4(1), v6(1)],
+            "few: always all"
+        );
+        assert!(turn_of(Vec::new(), 3).is_empty());
+    }
+
+    /// What cannot be saved is said, on the device's own row and in the line under the list;
+    /// and so is a list that could not be written.
+    #[test]
+    fn what_is_not_saved_is_said() {
+        let (_rt, control, dir) = told();
+        control.add("192.0.2.41:65000");
+        assert_eq!(control.found_note(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        control.add("192.0.2.42:65000");
+        let line = control.found_note().unwrap();
+        assert!(
+            line.starts_with("The list of your devices could not be saved ("),
+            "{line}"
+        );
+        assert_eq!(control.note_of("192.0.2.41:65000"), None);
+        control.add("two words:65000");
+        let why = control.note_of("two words:65000").unwrap();
+        assert_eq!(why, "not saved: it is no address or name this app can keep");
+        assert!(control
+            .found_note()
+            .unwrap()
+            .contains("1 device you added is not saved"));
         control.shutdown();
     }
 
@@ -2087,41 +2390,16 @@ mod tests {
         control.add("new.invalid:65000");
         assert_eq!(control.snapshot().len(), most + 1);
         assert_eq!(control.found_note(), unsaved_line(1));
-        control.forget("amp7.invalid:65000");
+        assert!(control
+            .note_of("new.invalid:65000")
+            .unwrap()
+            .starts_with("not saved: this app keeps 256"));
+        control.forget("amp7.invalid:65000").unwrap();
         assert_eq!(control.found_note(), None, "there is room");
         let kept = std::fs::read_to_string(dir.join(crate::known::FILE)).unwrap();
         assert!(kept.ends_with("\nnew.invalid:65000\n") && !kept.contains("amp7."));
         control.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The same device at two addresses (IPv4 and IPv6), told by its ID.
-    #[test]
-    fn two_mirrors_with_one_device_id_are_shown_once() {
-        let info = |aid| DeviceInfoEntry {
-            aid,
-            ..DeviceInfoEntry::default()
-        };
-        let device = |id: &str, aid| Device {
-            info: Some(info(aid)),
-            engine: Some(true),
-            ..mirror(id, true)
-        };
-        let shown = |a: Device, b: Device| -> usize {
-            let inner = Inner {
-                devices: vec![a, b],
-                ..Inner::default()
-            };
-            inner.shown().len()
-        };
-        let (v4, v6) = ("192.0.2.41:65000", "[2001:db8::41]:65000");
-        assert_eq!(shown(device(v4, [7; 16]), device(v6, [7; 16])), 1);
-        assert_eq!(shown(device(v4, [7; 16]), device(v6, [8; 16])), 2);
-        assert_eq!(
-            shown(device(v4, [0; 16]), device(v6, [0; 16])),
-            2,
-            "none said"
-        );
     }
 
     /// A search asks the rule for each address right before it connects to it: a change of

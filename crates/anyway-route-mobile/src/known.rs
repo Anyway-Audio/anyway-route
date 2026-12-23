@@ -149,6 +149,11 @@ impl Known {
         self.entries.iter().filter(|e| e.own).count() >= OWN_MOST
     }
 
+    /// Why the list as it is now is not in the file ([`Kept::trouble`]).
+    pub fn trouble(&self) -> Option<String> {
+        self.file.trouble()
+    }
+
     fn list(&self) -> Note {
         let mut text = format!("{HEAD}\n");
         for e in &self.entries {
@@ -168,15 +173,23 @@ impl Known {
 }
 
 /// How `id` is written in the list: an address and port in their usual form, a host name and
-/// port as given. None for anything else: a line of the list must read back as itself.
-fn kept_as(id: &str) -> Option<String> {
+/// port as given, and an IPv6 address with an interface's name (`[<address>%en0]:65000`) too.
+/// None for anything else: a line of the list must read back as itself.
+pub fn kept_as(id: &str) -> Option<String> {
     if let Some(at) = anyway_route::core::reach::literal(id) {
         return Some(at.to_string());
     }
     let (host, port) = id.rsplit_once(':')?;
     let name = |c: char| c.is_alphanumeric() || matches!(c, '-' | '.' | '_');
     // With no letter it is a broken address, not a name.
-    let ok = host.len() <= 253 && host.chars().all(name) && host.chars().any(char::is_alphabetic);
+    let zoned = |host: &str| {
+        let inner = host.strip_prefix('[')?.strip_suffix(']')?;
+        let (ip, zone) = inner.split_once('%')?;
+        let ok = !zone.is_empty() && zone.len() <= 64 && zone.chars().all(name);
+        (ok && ip.parse::<std::net::Ipv6Addr>().is_ok()).then_some(())
+    };
+    let ok = zoned(host).is_some()
+        || host.len() <= 253 && host.chars().all(name) && host.chars().any(char::is_alphabetic);
     (ok && port.parse::<u16>().is_ok_and(|p| p != 0)).then(|| id.to_string())
 }
 
@@ -237,6 +250,7 @@ mod tests {
             "Stage-Left.example:65000",
             "b\u{fc}hne.example:65000",
             "localhost:1",
+            "[2001:db8::3%en0]:65000",
         ];
         for id in all {
             assert!(note(&mut k, id), "{id}");
@@ -251,6 +265,9 @@ mod tests {
             "amp.example:65536",
             "192.0.2.300:65000",
             "two words:65000",
+            "[2001:db8::3%]:65000",
+            "[2001:db8::3%a b]:65000",
+            "[amp%en0]:65000",
             "a\nb:65000",
             "?amp.example:65000",
             "# amp:65000",
@@ -262,7 +279,7 @@ mod tests {
         assert!(note(&mut k, "[2001:DB8:0::1]:65000"));
         let k = Known::load(path);
         assert_eq!(k.entries().len(), all.len());
-        assert_eq!(k.entries()[5].id, "[2001:db8::1]:65000");
+        assert_eq!(k.entries()[6].id, "[2001:db8::1]:65000");
     }
 
     #[test]
