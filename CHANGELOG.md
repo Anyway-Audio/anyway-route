@@ -166,21 +166,25 @@ listed at its end.
 - **The phone mirrors a device an engine found only at an address written out on one of the
   phone's own subnets** (never a name, which it would have resolved through DNS; never
   another subnet's address, a router's or a VPN host's, whatever its range; a link-local
-  IPv6 address only with no zone or its own interface's), at most 64 of them, and drops one a minute after no engine lists it, unless it answers.
+  IPv6 address only with no zone or its own interface's), at most 64 of them and four at
+  one address, and drops one that no engine lists a minute after it last answered.
   The rule holds after a restart and a change of network too: a device only found is not saved
   as the person's own, and is judged again at every look at the engines' lists and before every
   connection; one the rule refuses is dropped, though an engine still lists it. A list held of
-  an engine the phone does not reach no longer keeps its devices. A device the person added,
-  paired or searched for still comes back on any network. **A list saved by an earlier version**
+  an engine the phone does not reach no longer keeps its devices. A device the person added
+  or paired with still comes back on any network. **A list saved by an earlier version**
   did not say which devices were only found: all of them stay listed, and each is connected to
   only on a network the phone is on, until it is added again.
   What the phone's own Bonjour browser hears is held to the same rule and the same limit of 64
   through a call of its own in the phone's core (`found_nearby`), where it was taken as the
   person's. The iPhone app now calls it, by the service's name, and tells it again of what it
   still hears every 20 s; it learns each address by DNS-SD and no longer opens a connection to
-  every device that announces itself before the rule is asked. The device list says, at its
-  foot, how many devices saved by an earlier version are not connected and why ("… connects
-  only on a network the phone is on, until it is added again").
+  every device that announces itself before the rule is asked.
+- **A search on the phone finds engines, it does not choose them.** What it finds is held to the
+  same rule and is not saved, where it was taken as the person's own; the name an engine
+  claims is followed only to an address the rule takes, and only what answers as an engine is mirrored.
+  After a restart the same engines are there once they are found anew on that network; to have
+  one on any network, add it by its address or pair with it.
 - A patch file over 8 MiB is not read (it is left alone, and said).
 
 ### Fixed

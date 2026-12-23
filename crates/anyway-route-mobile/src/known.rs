@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The devices the person added, paired or searched for and the phone has reached, kept in its
+//! The devices the person added or paired with and the phone has reached, kept in its
 //! state so that the next start mirrors them again with no address typed: one `address:port`
 //! a line (IPv4 only, as the phone connects), the most recently reached last, at most
-//! [`MOST`]. A device the phone has only because an engine lists it is not kept: an engine
-//! lists it again, and it is judged again ([`crate::control`]).
+//! [`MOST`]. A device the phone has only because an engine lists it, Bonjour announced
+//! it or a search found it is not kept: it is found again there, and judged again ([`crate::control`]).
 //!
 //! **Lists saved by an earlier version** kept every device reached and did not say which were
 //! only found. They have no [`HEAD`] line. None of theirs is lost: each is kept, marked with a
@@ -36,7 +36,7 @@ pub const MOST: usize = 64;
 pub struct Entry {
     /// `address:port`.
     pub id: String,
-    /// The person added, paired or searched for it; false: from a list that did not say.
+    /// The person added it or paired with it; false: from a list that did not say.
     pub own: bool,
 }
 

@@ -951,9 +951,6 @@ fn a_list_saved_before_it_said_whose_keeps_every_device_and_judges_it() {
     let core = phone_elsewhere(&dir);
     std::thread::sleep(Duration::from_millis(700));
     assert!(!row(&core).expect("still listed").reachable, "refused here");
-    // The foot of the list says why, and how to make it the person's again.
-    let unsure = "1 device saved by an earlier version connects only on a network the phone is on, until it is added again (Add by address)";
-    assert_eq!(core.devices_note().as_deref(), Some(unsure));
     drop(core);
     // On a network it is on: connected with nothing asked of the person.
     let core = phone(&dir);
@@ -967,7 +964,6 @@ fn a_list_saved_before_it_said_whose_keeps_every_device_and_judges_it() {
     until("reached at once", || {
         row(&core).is_some_and(|r| r.reachable)
     });
-    assert_eq!(core.devices_note(), None, "added: nothing to say");
     drop(core);
     let core = phone_elsewhere(&dir);
     until("reached again", || row(&core).is_some_and(|r| r.reachable));
@@ -1051,6 +1047,78 @@ fn the_last_streams_are_listed_stale_at_the_next_start() {
         .expect("kept from before");
     assert!(desk.stale);
     assert_eq!(desk.channels, 2);
+}
+
+/// A search finds, it does not choose: what it finds is not saved, so on another network it is
+/// not there after a restart; what the person then adds or pairs with is, on any network.
+#[test]
+fn what_a_search_finds_is_saved_only_once_the_person_picks_it() {
+    let dir = Folder::new("search-restart");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let b = Face::serve(&dir, "b.toml", "Bravo", Mode::Normal);
+    let c = Face::serve(&dir, "c.toml", "Charlie", Mode::Normal);
+    let there = |core: &MobileCore, id: &str| core.devices().iter().any(|r| r.id == id);
+    let reached = |core: &MobileCore, id: &str| {
+        let rows = core.devices();
+        rows.iter().any(|r| r.id == id && r.reachable)
+    };
+    let core = phone(&dir);
+    for f in [&a, &b, &c] {
+        core.sweep_hosts(vec![Ipv4Addr::LOCALHOST], f.port);
+    }
+    until("all three are found and read", || {
+        [&a, &b, &c].iter().all(|f| reached(&core, &f.id()))
+    });
+    core.add_address("127.0.0.1".into(), b.port);
+    let code = format!("anyway://engine?v=1&name=Charlie&a=127.0.0.1:{}", c.port);
+    assert_eq!(core.pair(code).unwrap(), c.id());
+    drop(core);
+
+    let core = phone_elsewhere(&dir);
+    until("the one added and the one paired with come back", || {
+        reached(&core, &b.id()) && reached(&core, &c.id())
+    });
+    assert!(!there(&core, &a.id()), "only found by a search");
+    drop(core);
+    // On its own network again it is found anew.
+    let core = phone(&dir);
+    assert!(!there(&core, &a.id()));
+    core.sweep_hosts(vec![Ipv4Addr::LOCALHOST], a.port);
+    until("found anew", || reached(&core, &a.id()));
+}
+
+/// A search mirrors only what answers as an engine, and connects to nothing the rule for found
+/// devices refuses (the name it asks for may resolve to anywhere).
+#[test]
+fn a_search_mirrors_engines_only_and_leaves_alone_what_the_rule_refuses() {
+    let dir = Folder::new("search-rule");
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    std::thread::spawn(move || {
+        for c in listener.incoming() {
+            count.fetch_add(1, Ordering::Relaxed);
+            drop(c);
+        }
+    });
+    let core = phone_elsewhere(&dir);
+    core.sweep_hosts(vec![Ipv4Addr::LOCALHOST], port);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(calls.load(Ordering::Relaxed), 0, "refused: not even tried");
+    assert!(core.devices().is_empty());
+    drop(core);
+    let core = phone(&dir);
+    core.sweep_hosts(vec![Ipv4Addr::LOCALHOST], port);
+    until("tried, and asked whether it is an engine", || {
+        calls.load(Ordering::Relaxed) >= 2
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        core.devices().is_empty(),
+        "not an engine: {:?}",
+        core.devices()
+    );
 }
 
 /// Pairing by an engine's code: its addresses are tried in order, the first that answers is

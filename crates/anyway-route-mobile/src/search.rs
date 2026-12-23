@@ -4,11 +4,20 @@
 //! Finding engines with no Bonjour (a network that does not carry multicast to the phone, as
 //! many Wi-Fi networks do not): the name `anyway.local` by the system's resolver (the engine
 //! that claims it, where mDNS works), then each address of the phone's own /24 tried on the
-//! AES70 port, [`AT_ONCE`] at a time. What answers is mirrored, and from it the devices it
-//! found.
+//! AES70 port, [`AT_ONCE`] at a time. What answers as an engine is mirrored, and from it the
+//! devices it found.
+//!
+//! **A search finds, it does not choose.** What it finds is held to the rule for what an
+//! engine lists ([`crate::control`]): only on one of the phone's own subnets, and never saved.
+//! After a restart the same engines are there again when they are found anew on that network
+//! (by a search, by Bonjour, or in another engine's list); one the person wants kept, on any
+//! network, they add by its address or pair with.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
+
+use crate::control::{answers_as_engine, key, Control};
 
 /// The name an engine claims on the network (Route docs/aes70.md, "anyway.local").
 pub const WELL_KNOWN: &str = "anyway.local";
@@ -18,6 +27,9 @@ pub const NAME_WAIT: Duration = Duration::from_secs(2);
 
 /// How long one address may take to answer.
 pub const TRY_WAIT: Duration = Duration::from_millis(600);
+
+/// How long what takes a connection may take to connect again, and then to say it is an engine.
+pub const ENGINE_WAIT: Duration = Duration::from_secs(2);
 
 /// The most addresses tried at once.
 pub const AT_ONCE: usize = 32;
@@ -99,12 +111,12 @@ pub fn own_zones(interfaces: &[(String, Option<u32>)]) -> Vec<u32> {
     zones
 }
 
-/// Each of `hosts` that answers on `port` within [`TRY_WAIT`], [`AT_ONCE`] at a time,
-/// handed to `found` as it answers.
-pub async fn sweep(
+/// Each of `hosts` that takes a connection on `port` within [`TRY_WAIT`], [`AT_ONCE`] at a
+/// time, handed to `found` as it does; ends when all that `found` started has.
+pub async fn sweep<F: Future<Output = ()> + Send>(
     hosts: Vec<Ipv4Addr>,
     port: u16,
-    found: impl Fn(Ipv4Addr) + Send + Sync + 'static,
+    found: impl Fn(Ipv4Addr) -> F + Send + Sync + 'static,
 ) {
     let found = std::sync::Arc::new(found);
     let room = std::sync::Arc::new(tokio::sync::Semaphore::new(AT_ONCE));
@@ -117,14 +129,32 @@ pub async fn sweep(
         tries.spawn(async move {
             let open =
                 tokio::time::timeout(TRY_WAIT, tokio::net::TcpStream::connect((host, port))).await;
-            drop(permit);
             if let Ok(Ok(stream)) = open {
                 drop(stream);
-                found(host);
+                found(host).await;
             }
+            drop(permit);
         });
     }
     while tries.join_next().await.is_some() {}
+}
+
+/// Tries `hosts` on `port` and mirrors each that answers as an Anyway engine, as a device
+/// found ([`Control::found_nearby`]). A host the rule for found devices refuses is not
+/// connected to at all: [`WELL_KNOWN`] is a name, and DNS may answer it with anything.
+pub async fn find(control: Control, mut hosts: Vec<Ipv4Addr>, port: u16) {
+    let rule = control.reach();
+    hosts.retain(|h| rule.takes_found(SocketAddr::from((*h, port))));
+    sweep(hosts, port, move |h| {
+        let control = control.clone();
+        async move {
+            let host = h.to_string();
+            if answers_as_engine(&key(&host, port), ENGINE_WAIT).await {
+                control.found_nearby(&host, port, String::new());
+            }
+        }
+    })
+    .await;
 }
 
 /// The IPv4 addresses `anyway.local` resolves to by the system's resolver, within
@@ -290,7 +320,10 @@ mod tests {
             sweep(
                 vec![Ipv4Addr::new(127, 0, 0, 1), Ipv4Addr::new(192, 0, 2, 1)],
                 port,
-                move |h| into.lock().unwrap().push(h),
+                move |h| {
+                    into.lock().unwrap().push(h);
+                    std::future::ready(())
+                },
             )
             .await;
             assert_eq!(*got.lock().unwrap(), [Ipv4Addr::LOCALHOST]);
