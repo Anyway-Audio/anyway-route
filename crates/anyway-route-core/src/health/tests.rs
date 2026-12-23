@@ -304,8 +304,7 @@ fn alerts_are_counted_by_kind_and_numbered() {
     let seqs: Vec<u64> = h.alerts().iter().map(|a| a.seq).collect();
     assert_eq!(seqs, [1, 2]);
     let numbers: Vec<u8> = AlertKind::ALL.iter().map(|k| k.number()).collect();
-    // 30 is kept for an alert of other work.
-    assert_eq!(numbers, (1..=29).chain(31..=32).collect::<Vec<u8>>());
+    assert_eq!(numbers, (1..=32).collect::<Vec<u8>>());
 }
 
 #[test]

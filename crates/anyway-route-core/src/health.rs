@@ -256,6 +256,9 @@ pub enum AlertKind {
     /// Another name is announced at the address a subscription plays from: it plays on, since its
     /// sender was confirmed and has not stopped (rule 20).
     AddressShared,
+    /// The patch holds more streams or sends that are on than this engine's profile takes:
+    /// some do not run.
+    PatchOverProfile,
     /// The NMOS registry refuses the engine, or some of its entries.
     RegistryRefuses,
     /// The engine was ended for a sound that stands still so often (`--watchdog-sound`) that it
@@ -278,7 +281,7 @@ pub const SAME_BY_ID: &str = ", the same device by its ID";
 pub const SAME_BY_SESSION: &str = ", announced as the same session";
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 31] = [
+    pub const ALL: [AlertKind; 32] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -308,6 +311,7 @@ impl AlertKind {
         AlertKind::SystemDomain,
         AlertKind::SlowHeartbeat,
         AlertKind::AddressShared,
+        AlertKind::PatchOverProfile,
         AlertKind::RegistryRefuses,
         AlertKind::SoundGivenUp,
     ];
@@ -343,6 +347,7 @@ impl AlertKind {
             AlertKind::SystemDomain => 27,
             AlertKind::SlowHeartbeat => 28,
             AlertKind::AddressShared => 29,
+            AlertKind::PatchOverProfile => 30,
             AlertKind::RegistryRefuses => 31,
             AlertKind::SoundGivenUp => 32,
         }
@@ -380,6 +385,7 @@ impl AlertKind {
             AlertKind::SystemDomain => "nmos_system_ptp_domain",
             AlertKind::SlowHeartbeat => "nmos_slow_heartbeat",
             AlertKind::AddressShared => "address_shared",
+            AlertKind::PatchOverProfile => "patch_over_profile",
             AlertKind::RegistryRefuses => "nmos_registry_refuses",
             AlertKind::SoundGivenUp => "sound_given_up",
         }
@@ -394,6 +400,7 @@ impl AlertKind {
             | AlertKind::MasterContested
             | AlertKind::StepHeld
             | AlertKind::AddressTaken
+            | AlertKind::PatchOverProfile
             | AlertKind::SoundGivenUp => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned => Level::Info,
@@ -451,6 +458,9 @@ impl AlertKind {
             AlertKind::SystemDomain => "the NMOS system uses another PTP domain",
             AlertKind::SlowHeartbeat => "NMOS controllers may lose sight of this engine",
             AlertKind::AddressShared => "two devices share an address",
+            AlertKind::PatchOverProfile => {
+                "the patch holds more than this device runs: some of it is not running"
+            }
             AlertKind::RegistryRefuses => "NMOS",
             AlertKind::SoundGivenUp => "the sound keeps standing still",
         }
@@ -1613,7 +1623,8 @@ impl Health {
                 | Fine::Conflict
                 | Fine::FormatMismatch
                 | Fine::NoOutputDevice
-                | Fine::NoOutputs,
+                | Fine::NoOutputs
+                | Fine::Held,
             ) => Grade::Fail,
             (Some(Level::Warn), _) | (_, Fine::Found) => Grade::Warn,
             _ if recent_counts > 0 => Grade::Warn,

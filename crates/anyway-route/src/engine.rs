@@ -31,6 +31,7 @@ use anyway_route_core::send_state::{
 };
 use anyway_route_core::store::{LockError, StoreLock};
 use anyway_stream::browse::{Browser, Lookup, StreamEvent};
+use anyway_stream::discovery::DirectoryLimits;
 use anyway_stream::net::{self, local_now_ns};
 use anyway_stream::ordinary_clock::Role;
 use anyway_stream::proto::ptp::{Announce, ClockIdentity};
@@ -692,8 +693,18 @@ impl Pass {
         if self.browser.is_none() && self.now_ms() >= self.browse_at_ms {
             let started = match &self.options.discovery {
                 Some(start) => start(self.options.interface),
-                None => Browser::start(self.options.interface, &self.options.lookup)
-                    .map(|b| Box::new(b) as Box<dyn Discover>),
+                None => {
+                    let most = lock(&self.core).patch().profile.announced();
+                    Browser::start(self.options.interface, &self.options.lookup).map(|mut b| {
+                        // `DirectoryLimits` is `#[non_exhaustive]`. Descriptions are under 2 KB:
+                        // 4 KB for each leaves room for long ones, 4 MB for 1,024 as before.
+                        let mut limits = DirectoryLimits::default();
+                        limits.max_sessions = most;
+                        limits.max_bytes = most * 4096;
+                        b.limit_announcements(limits);
+                        Box::new(b) as Box<dyn Discover>
+                    })
+                }
             };
             match started {
                 Ok(browser) => {
@@ -1436,6 +1447,7 @@ impl Pass {
             core.set_clock(clock);
             let unix = unix_ms();
             core.set_ptp_counts(now, unix, counts);
+            core.set_audio_held(anyway_stream::ring::buffer_bytes() as u64);
             // Every running clock's held step, not only the engine's domain's.
             core.set_steps_held(unix, &self.runner.steps_held());
             // And the leaders the trusted-leader list refused on any of them.
@@ -1656,6 +1668,9 @@ impl Engine {
         if let Some(said) = claim_said {
             lock(&core).say(unix_ms(), 0, said);
         }
+        // What the received audio of the whole program may take.
+        let most = lock(&core).patch().profile.audio_bytes();
+        anyway_stream::ring::set_buffer_limit(usize::try_from(most).unwrap_or(usize::MAX));
         let stop = Arc::new(AtomicBool::new(false));
         let pass = Pass::new(core, runner, sends, options, notify);
         let stopping = stop.clone();
@@ -1936,6 +1951,9 @@ mod tests {
             stream_clock_why: Some(anyway_route_core::resolve::StreamClockWhy::Other),
             grandmaster_changed: false,
             failed: None,
+            no_room: None,
+            change_waits: false,
+            audio_bytes: 0,
             delay_ms: Some(2.0),
             counters: [0; 4],
             player: 1,

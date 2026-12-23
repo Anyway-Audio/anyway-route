@@ -860,13 +860,13 @@ fn a_device_pages_clock_is_its_rows_its_settings_its_health_and_its_last_seconds
 /// problem, never as fine nor as switched off.
 #[test]
 fn a_state_with_no_words_here_is_shown_by_its_number_and_as_a_problem() {
-    for n in [8, 12, 40, 255] {
+    for n in [13, 40, 255] {
         let mut e = desk();
         for s in &mut e.states {
             s.fine = n;
         }
         for s in &mut e.send_states {
-            s.fine = n.max(12);
+            s.fine = n;
         }
         let d = page(e.clone());
         let r = &d.receives[0];
@@ -878,6 +878,6 @@ fn a_state_with_no_words_here_is_shown_by_its_number_and_as_a_problem() {
         assert_eq!(st.kind, StatusKind::NoSound);
         let s = &d.sends[0];
         assert!(s.problem && s.on, "{n}: {s:?}");
-        assert_eq!(s.words, format!("State {}", n.max(12)));
+        assert_eq!(s.words, format!("State {}", n));
     }
 }

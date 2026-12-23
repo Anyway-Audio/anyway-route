@@ -283,6 +283,8 @@ fn a_turned_off_subscription_is_off_or_unknown() {
 fn a_send_s_state_is_said_as_the_page_says_it() {
     assert_eq!(send_text(1), "sending");
     assert_eq!(send_text(11), "another device announces its name");
+    assert_eq!(send_text(12), "held: over this device's limit");
+    assert_eq!(fine_words(8), Some("held: over this device's limit"));
     assert_eq!(send_text(42), "state 42");
 }
 
