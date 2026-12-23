@@ -2618,7 +2618,7 @@ impl Core {
     }
 
     /// The other AES70 devices found by DNS-SD, as the browser says them now (in name order).
-    /// The first [`Profile::engines`] are listed; while more are found, an alert says how
+    /// The first [`crate::profile::Profile::engines`] are listed; while more are found, an alert says how
     /// many (at least, when the browser's table is full too).
     pub fn set_engines(&mut self, unix_ms: u64, mut engines: Vec<FoundEngine>) {
         let profile = self.patch.profile;
