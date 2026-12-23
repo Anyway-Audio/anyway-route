@@ -8,6 +8,7 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  GONE_KEPT,
   BEAT_MS,
   HALF_READS,
   DEVICE_ROLE,
@@ -750,6 +751,51 @@ test("after a stop the sign is held until each link that was live is back or has
   assert.equal(net.checking, true);
   run(BEAT_MS);
   assert.equal(net.checking, false);
+  for (const p of net.peers.values()) p.close();
+});
+
+test("an engine that goes with no goodbye is kept until it is back, by its ID, or taken away; one that says goodbye is not", () => {
+  let now = 1_000_000;
+  let draws = 0;
+  const { net } = liveNetwork({ now: () => now, onChange: () => (draws += 1) });
+  const id = (n) => String(n).padStart(32, "0");
+  const at = (n, host = n) => ({ name: `Pi ${n}`, wsUrl: `ws://127.0.5.${host}:8080/`, address: "", aid: id(n) });
+  const live = (n, host = n) => Object.assign(net.peer(`ws://127.0.5.${host}:8080/`), { isAnyway: true, reachable: true, identity: { name: `Pi ${n}` }, deviceInfo: { aid: id(n) }, lastWord: now });
+  const gone = () => net.goneDevices().map((g) => [g.name, g.state, g.gone]);
+  net.follow([at(1), at(2), at(3), at(4)]);
+  for (const n of [1, 2, 3]) live(n);
+  // 2 was stopped as it should be: heard a moment before it left. 4 was never live.
+  now += 1500;
+  net.follow([at(1), at(3)]);
+  assert.deepEqual(gone(), []);
+  // 1 and 3 died: silent for a minute, then their entries ran out.
+  now += 60_000;
+  for (const n of [1, 3]) net.peer(`ws://127.0.5.${n}:8080/`).reachable = false;
+  net.follow([at(3)]);
+  assert.deepEqual(gone(), [["Pi 1", "lost", id(1)]]);
+  assert.ok(Math.abs(Date.now() - 61_500 - net.goneDevices()[0].since_ms) < 1000, "since its last word");
+  net.follow([]);
+  assert.deepEqual(gone().map((g) => g[0]), ["Pi 1", "Pi 3"]);
+  // 1 is back under another name and address: found is not enough, live is.
+  net.follow([at(1, 9)]);
+  assert.equal(gone().length, 2);
+  Object.assign(live(1, 9), { identity: { name: "Stage" } });
+  assert.deepEqual(gone().map((g) => g[0]), ["Pi 3"]);
+  // Taken away by a person.
+  draws = 0;
+  net.forget(id(3));
+  assert.deepEqual([gone(), draws], [[], 1]);
+  // Moved, not gone: its old address leaves the list as its new one comes.
+  now += 60_000;
+  net.peer("ws://127.0.5.9:8080/").reachable = false;
+  net.follow([at(1, 10)]);
+  assert.deepEqual(gone(), []);
+  // Bounded, the newest kept; all at once by one press.
+  for (let i = 0; i < GONE_KEPT + 5; i++) net.leave({ key: `k${i}`, isAnyway: true, lastWord: 0, identity: { name: `Old ${i}` }, deviceInfo: { aid: id(1000 + i) } }, []);
+  assert.equal(gone().length, GONE_KEPT);
+  assert.equal(gone().at(-1)[0], `Old ${GONE_KEPT + 4}`);
+  net.forget();
+  assert.deepEqual(gone(), []);
   for (const p of net.peers.values()) p.close();
 });
 

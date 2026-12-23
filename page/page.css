@@ -249,6 +249,11 @@ header.top .right > button {
   flex: none;
 }
 
+.link-panel button {
+  flex: none;
+  margin-left: calc(2 * var(--u));
+}
+
 /* A device's own text reads in its own direction, and turns none of ours. */
 .link .who,
 .fold-name,

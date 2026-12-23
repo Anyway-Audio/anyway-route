@@ -88,7 +88,8 @@ connected to, as the matrix writes it; the name opens that engine's page and sta
 the browser tab's title. The sign is a dot with "Live" when every device the page
 knows answers, a cross with "Live" when one does not, and a cross with "Lost" when
 the page's own link is gone. A device asked for 10 s with no answer, or not heard for 20 s,
-counts as one that does not answer. Pressing the sign slides out the count ("3 of 4 live")
+counts as one that does not answer. One that vanished without a goodbye stays listed, and
+keeps the cross, until it is back or you remove it there. Pressing the sign slides out the count ("3 of 4 live")
 and each device with its state, the missing ones first and since when. If another
 engine answers at the page's address after a break, the page says so once. The
 words come from the core (`view::link::link_summary`), for the phone too.

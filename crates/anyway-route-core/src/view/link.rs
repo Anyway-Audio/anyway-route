@@ -39,7 +39,15 @@ pub struct LinkDevice {
     /// with none (the phone, which holds every device alike) marks none.
     #[serde(default)]
     pub connected: bool,
+    /// Not on the network any more: it was live, went silent and then left the list of devices
+    /// found, with no goodbye. What the controller takes it away by; "" for any other.
+    #[serde(default)]
+    pub gone: String,
 }
+
+/// The button that takes one gone device away, and the one for all of them.
+pub const REMOVE: &str = "Remove";
+pub const REMOVE_ALL: &str = "Remove all";
 
 /// A device asked this long with no answer counts as not live.
 pub const ANSWER_LIMIT_MS: u64 = 10_000;
@@ -82,6 +90,8 @@ pub struct LinkLine {
     pub state: LinkState,
     pub since_ms: Option<u64>,
     pub connected: bool,
+    /// [`LinkDevice::gone`]: with it the line has a button, [`REMOVE`].
+    pub gone: String,
     /// Its state in words: "Not reachable since 18:42"; no "since" where none is known.
     pub said: String,
     /// "Pi 2 · Not reachable since 18:42".
@@ -102,6 +112,8 @@ pub struct LinkSummary {
     pub spoken: String,
     /// "3 of 4 live": the panel's first line.
     pub count: String,
+    /// The words of the button for all gone devices, "" with fewer than two.
+    pub remove_all: &'static str,
     /// Those that do not answer first, then those being asked, then the live ones; by name.
     pub devices: Vec<LinkLine>,
 }
@@ -198,6 +210,7 @@ pub fn link_summary(devices: &[LinkDevice], utc_offset_min: i32) -> LinkSummary 
                 state,
                 since_ms,
                 connected: d.connected,
+                gone: d.gone.clone(),
                 text: format!("{} \u{b7} {said}", d.name),
                 said,
             }
@@ -217,6 +230,11 @@ pub fn link_summary(devices: &[LinkDevice], utc_offset_min: i32) -> LinkSummary 
         text,
         spoken,
         count,
+        remove_all: if devices.iter().filter(|d| !d.gone.is_empty()).count() > 1 {
+            REMOVE_ALL
+        } else {
+            ""
+        },
         devices: lines,
     }
 }
@@ -242,6 +260,7 @@ mod tests {
             since_ms: None,
             waited_ms: 0,
             connected,
+            gone: String::new(),
         }
     }
     use LinkState::{Connecting, Live, Lost};
@@ -303,6 +322,25 @@ mod tests {
             (s.state, s.word, s.count.as_str()),
             (LinkSign::Good, "Live", "1 of 2 live")
         );
+    }
+
+    #[test]
+    fn a_gone_device_keeps_the_cross_and_several_can_go_at_once() {
+        let gone = |name: &str| LinkDevice {
+            gone: format!("id of {name}"),
+            since_ms: Some(1_797_964_930_000),
+            ..dev(name, Lost, false)
+        };
+        let s = link_summary(&[dev("Laptop", Live, true), gone("Pi 1")], 0);
+        assert_eq!(
+            (s.state, s.count.as_str()),
+            (LinkSign::Degraded, "1 of 2 live")
+        );
+        assert_eq!(s.devices[0].gone, "id of Pi 1");
+        assert_eq!(s.devices[0].said, "Not reachable since 18:42");
+        assert_eq!((s.devices[1].gone.as_str(), s.remove_all), ("", ""));
+        let s = link_summary(&[dev("Laptop", Live, true), gone("Pi 1"), gone("Pi 2")], 0);
+        assert_eq!(s.remove_all, "Remove all");
     }
 
     #[test]

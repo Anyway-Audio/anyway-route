@@ -113,6 +113,14 @@ function postBehind() {
   };
 }
 
+/**
+ * A device that leaves the list of those found within this time of its last word has said
+ * goodbye (it was stopped as it should be). One that died is silent long before its entry in the
+ * list runs out.
+ */
+export const GOODBYE_MS = 10_000;
+/** The most devices kept that went without a goodbye, the newest. */
+export const GONE_KEPT = 64;
 /** How often in a row a device that could not be read whole is read again. */
 export const HALF_READS = 3;
 /** The AES70 keep-alive the page asks of each device (AES70-3 6.4): 10 s. */
@@ -2263,6 +2271,8 @@ export class Peer {
     this.link = { state: "connecting" };
     /** When anything was last heard from it, in the page's own running time (Attention); null before. */
     this.heardAt = null;
+    /** The same by the clock on the wall, a stopped page's time and all (Network.leave). */
+    this.lastWord = null;
     this.reachable = false;
     this.identity = null;
     this.isAnyway = null;
@@ -2426,6 +2436,7 @@ export class Peer {
     socket.onmessage = (ev) => {
       if (!(ev.data instanceof ArrayBuffer)) return;
       this.heardAt = this.attention.ms;
+      this.lastWord = this.now();
       this.engine.receive(id, ev.data, this.now());
       this.drive();
     };
@@ -3172,6 +3183,8 @@ export class Network {
     this.levelEngines = { followed: 0, of: 0 };
     this.peers = new Map();
     this.attention = new Attention(now, postBehind());
+    /** Engines that were live and went without a goodbye, by their ID (engineId): `{ name, since }`. */
+    this.gone = new Map();
     /** The check after a stop: since when, and the engines that were live then, each with its failed attempts. */
     this.check = null;
     const beating = setInterval(() => this.beat(), BEAT_MS);
@@ -3305,6 +3318,7 @@ export class Network {
     }
     for (const [key, p] of this.peers) {
       if (key === this.homeKey || this.extras.includes(key) || listed.has(key)) continue;
+      this.leave(p, found);
       p.close();
       this.peers.delete(key);
     }
@@ -3318,6 +3332,35 @@ export class Network {
   /** What the page says about devices it did not open: `{ignored: [url], notOpened: n}`. */
   notes() {
     return { ignored: [...new Set([...this.ignoredExtras, ...this.ignoredFound])], notOpened: this.notOpened.size };
+  }
+
+  /**
+   * A peer whose device is not in the list of those found (`found`) any more. An engine that was
+   * live, went silent and left with no goodbye is kept, for the link sign to say, until it is
+   * back or a person takes it away.
+   */
+  leave(p, found) {
+    const id = engineId(p);
+    if (p.isAnyway !== true || p.lastWord === null) return;
+    const silent = this.now() - p.lastWord;
+    // Found at another address: it moved.
+    if (silent <= GOODBYE_MS || found.some((f) => f.aid && f.aid === id)) return;
+    this.gone.delete(id);
+    this.gone.set(id, { name: (p.identity && p.identity.name) || p.foundName || p.key, since: Date.now() - silent });
+    while (this.gone.size > GONE_KEPT) this.gone.delete(this.gone.keys().next().value);
+  }
+
+  /** Those gone, for the link sign (linkDevices), without any that is back: by its ID, whatever its name or address. */
+  goneDevices() {
+    for (const p of this.peers.values()) if (p.reachable) this.gone.delete(engineId(p));
+    return [...this.gone].map(([id, g]) => ({ name: g.name, state: "lost", since_ms: g.since, waited_ms: 0, connected: false, gone: id }));
+  }
+
+  /** Takes one gone device away, or all (`id` null). */
+  forget(id = null) {
+    if (id === null) this.gone.clear();
+    else this.gone.delete(id);
+    this.onChange();
   }
 
   snapshots() {
@@ -6859,7 +6902,7 @@ function start() {
     const names = new Map(v.receives.map((d) => [d.key, d.place ? `${d.place} / ${d.name}` : d.name]));
     // Just stopped or asleep: the sign keeps what it last said, and says that it checks.
     const checking = network.checking && linkSum !== null;
-    const sum = checking ? linkSum : linkSummary(linkDevices(network.snapshots(), network.homeKey, names, linkSeen, Date.now(), network.attention.listened));
+    const sum = checking ? linkSum : linkSummary([...linkDevices(network.snapshots(), network.homeKey, names, linkSeen, Date.now(), network.attention.listened), ...network.goneDevices()]);
     // A name is text, as the device chose it: never markup.
     const name = sum.name || location.host;
     ui.link.dataset.sign = sum.state;
@@ -6904,9 +6947,24 @@ function start() {
       li.title = d.text;
       // The name gives way, never its state.
       li.append(el("bdi", "", d.name), el("span", "", ` \u00b7 ${d.said}${d.connected ? " \u00b7 connected" : ""}`));
+      if (d.gone) li.append(removeButton(sum.remove, `${sum.remove}: ${d.name}`, d.gone));
       list.append(li);
     }
-    ui.linkPanel.replaceChildren(el("p", "", sum.count), list);
+    const head = el("p", "", sum.count);
+    if (sum.removeAll) head.append(removeButton(sum.removeAll, sum.removeAll, null));
+    ui.linkPanel.replaceChildren(head, list);
+  }
+  /** Takes a device that is gone off the list, or all of them; the words are the core's. */
+  function removeButton(words, label, id) {
+    const b = el("button", "text", words);
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.addEventListener("click", () => {
+      network.forget(id);
+      // The button goes with its line.
+      ui.linkSign.focus();
+    });
+    return b;
   }
   function openLinkPanel(open) {
     ui.linkPanel.hidden = !open;
