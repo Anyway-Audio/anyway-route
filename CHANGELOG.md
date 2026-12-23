@@ -9,6 +9,21 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: minutes of silence on the other engines after the engine that led the clock was gone
+
+- On a network whose only PTP clocks are Route engines, the leader's cable out or its program
+  ended: the engines left took the leader's name in old announcements for a grandmaster hidden by
+  a firewall, gave up the lead one after the other, and their streams fell silent. Now one of them
+  takes the lead and keeps it, and the streams between them go on. The same when a grandmaster of
+  another make dies.
+- An engine that has never heard another clock, while a stream names one, still follows only. The
+  history line now says both causes: a firewall, or a grandmaster that is gone.
+- **Known limit:** where PTP stops reaching a running engine but its own messages still come back
+  (a switch that drops the PTP group, on any system; firewalls on Windows and macOS), it can take
+  the lead beside a living grandmaster, until a stream is announced anew. Until then its own
+  streams are on another time, and it plays the grandmaster's streams by a clock that drifts from
+  it.
+
 ### Fixed: garbled sound for good after a send got more or fewer channels
 
 - An engine that played a send went on reading its packets in the old format when the number of
@@ -17,8 +32,9 @@ listed at its end.
   0.04 s of broken sound, 0.17 s of silence, and right within 0.3 s.
 - If a map plays a channel the stream no longer has, the whole subscription is silent and shows
   "format mismatch" with the channel, as before.
-- **Known limit:** a device that announces only in its RAVENNA listing, and doesn't list a changed
-  stream anew, is still read in the old format.
+- **Known limits:** a device that announces only in its RAVENNA listing, and doesn't list a changed
+  stream anew, is still read in the old format. So is a stream changed before the receiving engine
+  has heard its SAP announcement for the first time (up to 30 s after that engine starts).
 
 ### Changed: the matrix begins with the device you are on
 
