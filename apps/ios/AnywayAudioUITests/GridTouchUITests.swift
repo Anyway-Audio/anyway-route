@@ -21,7 +21,9 @@ final class GridTouchUITests: XCTestCase {
         return app
     }
 
-    /// The crossing whose spoken label starts with `prefix` ("Stage 1-8 8 → Listen Right").
+    /// The crossing whose spoken label starts with `prefix` ("Laptop play 1 → Console In 2"). The
+    /// crossings named are in view at launch (FOH Booth comes first): one scrolled out of view is
+    /// not in the accessibility tree until it is scrolled to.
     private func crossing(_ app: XCUIApplication, _ prefix: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
     }
@@ -30,6 +32,13 @@ final class GridTouchUITests: XCTestCase {
     private func waitFor(_ element: XCUIElement, holding words: String, timeout: TimeInterval = 5) -> Bool {
         let holds = NSPredicate(format: "label CONTAINS %@", words)
         return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: holds, object: element)], timeout: timeout) == .completed
+    }
+
+    /// The status line says an act was done ("… · done"): the touch reached the core. (The fake
+    /// engine changes no route, so a crossing's own state does not tell.)
+    private func acted(_ app: XCUIApplication) -> Bool {
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "· done")).firstMatch
+            .waitForExistence(timeout: 5)
     }
 
     private func refused(_ app: XCUIApplication) -> Bool {
@@ -44,22 +53,22 @@ final class GridTouchUITests: XCTestCase {
     /// A plain tap routes: its touch-down, ended by UIKit's reset, is still its tap's.
     func testAPlainTapOnACrossingRoutes() {
         let app = launch()
-        let cell = crossing(app, "Stage 1-8 8 → Listen Right")
+        let cell = crossing(app, "Laptop play 1 → Console In 2")
         XCTAssertTrue(cell.waitForExistence(timeout: 10))
         settle()
         cell.tap()
-        XCTAssertTrue(waitFor(cell, holding: ": on"), "the tap was refused or lost: \(cell.label)")
+        XCTAssertTrue(acted(app), "the tap was refused or lost: \(cell.label)")
         XCTAssertFalse(refused(app))
     }
 
     /// A hold shows the callout and letting go routes.
     func testAHoldAndLetGoRoutes() {
         let app = launch()
-        let cell = crossing(app, "Stage 1-8 3 → Listen Right")
+        let cell = crossing(app, "Laptop play 1 → Console In 3")
         XCTAssertTrue(cell.waitForExistence(timeout: 10))
         settle()
         cell.press(forDuration: 1.0)
-        XCTAssertTrue(waitFor(cell, holding: ": on"), "letting go did nothing: \(cell.label)")
+        XCTAssertTrue(acted(app), "letting go did nothing: \(cell.label)")
         XCTAssertFalse(refused(app))
     }
 
@@ -73,10 +82,10 @@ final class GridTouchUITests: XCTestCase {
         grid.swipeDown()
         // At rest, then a tap at once (no 800 ms wait: a scroll moves no crossing).
         Thread.sleep(forTimeInterval: 1.5)
-        let cell = crossing(app, "Stage 1-8 8 → Listen Right")
+        let cell = crossing(app, "Laptop play 1 → Console In 4")
         XCTAssertTrue(cell.waitForExistence(timeout: 5))
         cell.tap()
-        XCTAssertTrue(waitFor(cell, holding: ": on"), "the tap after a scroll was refused: \(cell.label)")
+        XCTAssertTrue(acted(app), "the tap after a scroll was refused: \(cell.label)")
         XCTAssertFalse(refused(app))
     }
 
@@ -85,7 +94,7 @@ final class GridTouchUITests: XCTestCase {
         let app = launch()
         app.buttons["Tree"].tap()
         settle()
-        let line = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Stage 1-8")).firstMatch
+        let line = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Stagebox A · Stage 1-8")).firstMatch
         XCTAssertTrue(line.waitForExistence(timeout: 10))
         line.tap()
         XCTAssertTrue(app.staticTexts["Trace"].waitForExistence(timeout: 5), "the tree's tap was refused")
@@ -98,7 +107,7 @@ final class GridTouchUITests: XCTestCase {
     /// second controller; the model test anActThatChangedNothingLeavesNoOwnSwitch covers it.
     func testARefusedActThenATapActs() {
         let app = launch(["-fake-refuse-acts", "1"])
-        let cell = crossing(app, "Stage 1-8 8 → Lobby")
+        let cell = crossing(app, "Laptop play 1 → Console In 1")
         XCTAssertTrue(cell.waitForExistence(timeout: 10))
         settle()
         cell.tap()

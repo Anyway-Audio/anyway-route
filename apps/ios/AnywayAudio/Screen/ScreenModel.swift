@@ -400,8 +400,8 @@ final class ScreenModel {
     }
 
     /// The crossing VoiceOver (or another assistive way) put its focus on, and the state it read
-    /// out then: what an activate acts on, however long after.
-    @ObservationIgnored private var readOut: (key: String, on: Bool)?
+    /// out then: what an activate acts on, however long after. (Read by the assistive tests.)
+    @ObservationIgnored private(set) var readOut: (key: String, on: Bool)?
 
     /// VoiceOver's focus came to crossing `row`, `col`: its state now is what was read out.
     func focused(row: String, col: String) {
