@@ -59,6 +59,13 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      mac_sign_runner:
+        description: "The Mac that signs and packs: GitHub's Intel one, or its Apple silicon one when no Intel Mac starts"
+        required: true
+        type: choice
+        options: ["macos-26-intel", "macos-26"]
+        default: "macos-26-intel"
   # A pull request that changes the release machinery runs the same dry
   # run, so it is tried before it is merged (workflow_dispatch works only
   # once the file is on the default branch).
@@ -86,13 +93,15 @@ env:
   # The Rust toolchain every released program is built with (docs/RELEASING.md, "Pinned build
   # inputs"). The RPMs are built with the distribution's own Rust, as COPR builds them.
   RUST_TOOLCHAIN: "1.100.1"
-  # The Macs, named here and nowhere else (the job "version" hands the names on, since
-  # `runs-on` cannot read `env`).
-  # MAC_BUILD_RUNNER builds, packs and signs the Mac files: one of GitHub's own machines,
-  # named by its version. THE SWITCH is this one line: `macos-26` is an Apple silicon Mac,
+  # The Macs that build and test, named here and nowhere else (the job "version" hands the
+  # names on, since `runs-on` cannot read `env`).
+  # MAC_BUILD_RUNNER builds the Mac files (the driver and the program): one of GitHub's own
+  # machines, named by its version. THE SWITCH is this one line: `macos-26` is an Apple silicon Mac,
   # `macos-26-intel` an Intel one that builds for Apple silicon (aarch64-apple-darwin)
   # across, for when GitHub starts no Apple silicon Mac for this repository (2026-12-22).
   # Every step that depends on the machine asks `uname -m`.
+  # The Mac that signs and packs (the jobs "mac-sign" and "mac-unsigned") is not named here:
+  # it is GitHub's Intel one, or in a run by hand the one the input `mac_sign_runner` picks.
   # The Mac that only tests what was built (it installs it and runs it) is MAC_TEST_RUNNER.
   # An Intel Mac cannot run an Apple silicon program, so with an Intel MAC_BUILD_RUNNER the
   # tests go to MAC_TEST_RUNNER_FOR_INTEL_BUILD instead: an Apple silicon Mac that is not
@@ -562,6 +571,17 @@ jobs:
   # fails, saying which, so nothing is released (a fork with no Developer ID sets the
   # repository variable MACOS_UNSIGNED_RELEASE to `true`, and it then packs unsigned).
   #
+  # The Mac: GitHub's Intel one (`macos-26-intel`), on a tag push, which has no inputs, and by
+  # default by hand. The job builds nothing and runs nothing it signs, so the processor does
+  # not matter to it, and GitHub's Apple silicon Macs are the ones that run out: on 2026-12-22
+  # this job, already approved, waited 15 minutes for one and was cancelled ("The job was not
+  # acquired by Runner of type hosted"), and each new try needs a new approval. By hand,
+  # `mac_sign_runner` can pick `macos-26` (Apple silicon) instead. `runs-on` does not take the
+  # input's text: it names one of the two labels written in the line, both GitHub's own
+  # machines, so no value of the input can send the keys to another. Re-running a job keeps the
+  # run's input. What only an Apple silicon Mac can show, that the signed program runs and
+  # the package installs, is the job "pkg on macOS"'s, which a release waits for.
+  #
   # One of the two is always skipped, so every job after them says for itself when it runs
   # (`!cancelled() && !failure()`: none before it failed), since a job is otherwise skipped
   # when any job before it was.
@@ -576,7 +596,8 @@ jobs:
     name: macOS signing and package
     needs: [version, build]
     if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
-    runs-on: ${{ needs.version.outputs.mac_build_runner }}
+    # One of the two labels written here, whatever the input holds; the Intel Mac without one.
+    runs-on: ${{ inputs.mac_sign_runner == 'macos-26' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 60
     environment: signing
     permissions: {}
@@ -773,7 +794,8 @@ jobs:
     name: macOS package, unsigned
     needs: [version, build]
     if: ${{ !((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
-    runs-on: ${{ needs.version.outputs.mac_build_runner }}
+    # The machine "mac-sign" would have: the two lines are the same.
+    runs-on: ${{ inputs.mac_sign_runner == 'macos-26' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 30
     permissions: {}
     env:
