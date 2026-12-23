@@ -1620,6 +1620,8 @@ mod is05 {
                 grandmaster_changed: false,
                 failed: None,
                 no_room: None,
+                change_waits: false,
+                audio_bytes: 0,
                 delay_ms: None,
                 counters: [0; 4],
                 second_path,

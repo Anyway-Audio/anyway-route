@@ -13,10 +13,9 @@
 
 use std::collections::BTreeSet;
 
-use anyway_stream_proto::sdp::Sdp;
-
 use crate::patch::{Patch, SendStream, Subscription};
 use crate::profile::{audio_bytes, that_run};
+use crate::resolve::ENGINE_RATE;
 
 /// What of the patch runs, and what is on and held.
 #[derive(Clone, Debug, Default)]
@@ -63,14 +62,6 @@ impl Running {
         subs.chain(sends).copied().collect()
     }
 
-    /// What the received audio of those that run takes, in bytes.
-    pub(crate) fn audio(&self, patch: &Patch) -> u64 {
-        let run = patch.subscriptions.iter();
-        run.filter(|s| self.subs.contains(&s.id))
-            .map(audio_of)
-            .sum()
-    }
-
     /// How many that run must be switched off for held `id` to run: those held before it in the
     /// patch's order have the first places that come free.
     pub(crate) fn off_for(&self, patch: &Patch, id: u32) -> usize {
@@ -85,6 +76,11 @@ impl Running {
         } else {
             count(&mut sends.into_iter(), &self.sends_held)
         }
+    }
+
+    /// Whether subscription `id` is on and runs.
+    pub(crate) fn runs(&self, id: u32) -> bool {
+        self.subs.contains(&id)
     }
 
     pub(crate) fn holds(&self, id: u32) -> bool {
@@ -110,16 +106,12 @@ pub(crate) fn channels_used(sub: &Subscription) -> u16 {
     used.len() as u16
 }
 
-/// What its received audio takes: at the sample rate of the description it holds, or 48 kHz
-/// while it has none.
+/// What its received audio takes, in bytes. At the one rate the engine receives, whatever a
+/// description says: a stream of another is not received.
 pub(crate) fn audio_of(sub: &Subscription) -> u64 {
-    let sdp = sub.paths.first().and_then(|p| p.sdp.as_deref());
-    let rate = sdp
-        .and_then(|text| Sdp::parse(text).ok())
-        .and_then(|sdp| sdp.streams().first().map(|s| s.sample_rate));
     match channels_used(sub) {
         0 => 0,
-        used => audio_bytes(rate.unwrap_or(48_000), used),
+        used => audio_bytes(ENGINE_RATE, used),
     }
 }
 

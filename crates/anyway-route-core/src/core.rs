@@ -220,6 +220,11 @@ pub struct Core {
     running: Running,
     /// Those that would run and find no room for their audio, as the runner says.
     no_room: BTreeSet<u32>,
+    /// Those whose change of map waits for room, playing as before; and as last said.
+    change_waits: BTreeSet<u32>,
+    waits_said: BTreeSet<u32>,
+    /// What the received audio of each takes, in bytes, as last reported.
+    audio: BTreeMap<u32, u64>,
     /// When the history last said of one why it does not run.
     held_said: BTreeMap<u32, u64>,
 
@@ -739,6 +744,9 @@ impl Core {
             seen,
             running,
             no_room: BTreeSet::new(),
+            change_waits: BTreeSet::new(),
+            waits_said: BTreeSet::new(),
+            audio: BTreeMap::new(),
             held_said: BTreeMap::new(),
             engines: Vec::new(),
             web_url: String::new(),
@@ -904,21 +912,35 @@ impl Core {
     /// switched on, added, given more channels, or set to a stream of a higher rate. What takes
     /// less, or the same, never is.
     fn no_room_in(&self, copy: &Patch, next: &Running) -> Option<(u32, Refused)> {
-        let (most, now) = (copy.profile.audio_bytes(), self.running.audio(&self.patch));
-        let then = next.audio(copy);
+        let most = copy.profile.audio_bytes();
+        let now: u64 = self.patch.subscriptions.iter().map(|s| self.takes(s)).sum();
+        let running = copy.subscriptions.iter().filter(|s| next.runs(s.id));
+        let then: u64 = running
+            .map(|s| match self.patch.get(s.id) {
+                Some(was) if was.enabled && audio_of(was) == audio_of(s) => self.takes(was),
+                _ => audio_of(s),
+            })
+            .sum();
         if then <= most || then <= now {
             return None;
         }
-        let was = |id| {
-            let on = self.patch.get(id).filter(|s| s.enabled);
-            on.map_or(0, audio_of)
-        };
+        let was = |id| self.patch.get(id).filter(|s| s.enabled).map_or(0, audio_of);
         let more = |s: &&Subscription| s.enabled && !next.holds(s.id) && audio_of(s) > was(s.id);
         let sub = copy.subscriptions.iter().rfind(more)?;
-        Some((
-            sub.id,
-            no_room_for(sub, now.saturating_sub(was(sub.id)), most),
-        ))
+        Some((sub.id, no_room_for(sub, then - audio_of(sub), most)))
+    }
+
+    /// What the received audio of `sub`, a subscription of the patch, takes of the memory there
+    /// is for all: what the engine says it holds, or what it will hold if that is more. Nothing
+    /// while no packet of it comes, since the engine gives it to another that needs it.
+    fn takes(&self, sub: &Subscription) -> u64 {
+        let fine = self.states.get(&sub.id).map(|s| s.fine);
+        let comes = matches!(fine, Some(Fine::Found | Fine::Receiving));
+        if !self.running.runs(sub.id) || !comes {
+            return 0;
+        }
+        let held = self.audio.get(&sub.id).copied().unwrap_or(0);
+        held.max(audio_of(sub))
     }
 
     /// Says in the history why `id` does not run, at most once in [`SET_AGAIN_MS`] however often
@@ -953,7 +975,8 @@ impl Core {
     /// why.
     fn still_held(&mut self, unix_ms: u64, id: u32) -> Refused {
         if let Some(sub) = self.patch.get(id).filter(|_| !self.running.holds(id)) {
-            let others = self.running.audio(&self.patch) - audio_of(sub);
+            let others = self.patch.subscriptions.iter().filter(|s| s.id != id);
+            let others = others.map(|s| self.takes(s)).sum();
             let refused = no_room_for(sub, others, self.patch.profile.audio_bytes());
             self.say_held(unix_ms, id, &refused);
             return refused;
@@ -1014,6 +1037,12 @@ impl Core {
                 "not played, with no room for their audio: {} (it holds {} MB of received audio: use fewer of their channels here, or switch off others)",
                 named(&of(&self.no_room)),
                 in_mb(profile.audio_bytes())
+            ));
+        }
+        if !self.change_waits.is_empty() {
+            parts.push(format!(
+                "playing as before, with no room for the audio of the channels chosen since: {}",
+                named(&of(&self.change_waits))
             ));
         }
         if !played.is_empty() {
@@ -1155,7 +1184,13 @@ impl Core {
                     self.notices.push(Notice::Status(id));
                 }
                 Action::Say { id, line } => self.say(unix_ms, id, line),
-                for_runner => self.actions.push(for_runner),
+                for_runner => {
+                    if let Action::Leave { id } = &for_runner {
+                        self.audio.remove(id);
+                        self.change_waits.remove(id);
+                    }
+                    self.actions.push(for_runner)
+                }
             }
         }
         // The in-memory patch has the values whether or not the file does: audio does not wait
@@ -1182,8 +1217,9 @@ impl Core {
         let no_room: BTreeSet<u32> = ids
             .filter(|id| held(id) && !self.running.holds(*id))
             .collect();
-        if no_room != self.no_room {
+        if no_room != self.no_room || self.change_waits != self.waits_said {
             self.no_room = no_room;
+            self.waits_said = self.change_waits.clone();
             self.say_not_running(unix_ms);
         }
     }
@@ -2412,6 +2448,12 @@ impl Core {
             if self.patch.get(id).is_some() {
                 self.heard.insert(id, unix_ms.saturating_sub(age));
             }
+        }
+        self.audio.insert(id, report.audio_bytes);
+        if report.change_waits {
+            self.change_waits.insert(id);
+        } else {
+            self.change_waits.remove(&id);
         }
         let acts = self.resolver.report(now_ms, id, report);
         self.apply(now_ms, unix_ms, acts);

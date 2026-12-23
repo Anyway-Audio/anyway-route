@@ -27,11 +27,19 @@ listed at its end.
   device, also where each has 64 channels. What would take more is refused, with the numbers; a
   stream that finds no room when it is joined is held ("no room for its audio: 64 channels are
   used here"), and plays by itself once there is some.
+- A change never takes away sound that plays. Where a stream's new channels find no room, it
+  plays on as it was, an alert says so, and the change is made once there is room. With all the
+  memory taken, a change that fits in what the stream has is made there: the outputs that keep
+  their channel play on without a break; one given another channel stops at once, without a
+  fade, and is silent for about 0.2 s.
+- A stream whose packets have stopped for 5 s keeps its memory only until another needs it.
+  When its packets come back it takes it again, or is held if there is none left.
 - **Changed**: a stream's channels that no output plays take no memory and no time any more. A
   stream of 64 channels of which one is played took 21 MB and takes 1.
 - With everything it holds at its limit (every stream and send, more streams and devices
-  announced than are held, controllers that never read) the program took 29 MB on a PC with
-  `--profile small`, its budget is 32, and 200 of 256 MB ordinarily. `scripts/test-memory.sh`
+  announced than are held, long names and texts, controllers that never read) the program took
+  30 to 31 MB on a PC with `--profile small`, its budget is 32, and 213 to 221 of 256 MB
+  ordinarily. `scripts/test-memory.sh`
   measures it.
 - `/metrics`: the memory of received audio, the streams announced and the devices found, each
   with its limit.

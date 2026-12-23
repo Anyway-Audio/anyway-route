@@ -861,6 +861,8 @@ fn report(counters: [u64; 4]) -> Report {
         grandmaster_changed: false,
         failed: None,
         no_room: None,
+        change_waits: false,
+        audio_bytes: 0,
         delay_ms: None,
         counters,
         player: 1,

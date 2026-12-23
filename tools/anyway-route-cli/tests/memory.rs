@@ -154,54 +154,55 @@ fn record(name: Name, ttl: u32, data: RecordData) -> Record {
 }
 
 /// Device `n` tells of itself by multicast DNS, as an AES70 device, a Dante one and a RAVENNA
-/// sender at once.
-fn device(n: u32) -> Vec<u8> {
+/// sender at once: a packet for each service. With a name nearly as long as one may be, and
+/// 1 KB of text for each, near the most that is read (1,300 bytes): what takes the most.
+fn device(n: u32) -> Vec<Vec<u8>> {
     let host = name(&format!("flood-{n}.local"));
-    let mut answers = Vec::new();
-    for (service, port, txt) in [
-        ("_oca._tcp", 65_000, vec!["txtvers=1", "protovers=1"]),
-        (
-            "_ocaws._tcp",
-            8_080,
-            vec!["txtvers=1", "protovers=1", "path=/"],
-        ),
-        (
-            "_netaudio-arc._udp",
-            4_440,
-            vec!["mf=Example", "model=Flood"],
-        ),
-        ("_ravenna_session._sub._rtsp._tcp", 1, vec![]),
-    ] {
-        let of = service.trim_start_matches("_ravenna_session._sub.");
-        let mut instance = name(&format!("{of}.local"));
-        instance.0.insert(0, format!("Flood device {n}"));
-        answers.push(record(
-            name(&format!("{service}.local")),
-            4_500,
-            RecordData::Ptr(instance.clone()),
-        ));
-        answers.push(record(
-            instance.clone(),
-            120,
-            RecordData::Srv {
-                priority: 0,
-                weight: 0,
-                port,
-                target: host.clone(),
-            },
-        ));
-        let txt = txt.into_iter().map(|t| t.to_string()).collect();
-        answers.push(record(instance, 4_500, RecordData::Txt(txt)));
-    }
+    let packet = |records| {
+        let message = Message {
+            response: true,
+            records,
+            ..Message::default()
+        };
+        message.write().expect("it fits a packet")
+    };
+    let services = [
+        ("_oca._tcp", 65_000, "txtvers=1", "protovers=1"),
+        ("_ocaws._tcp", 8_080, "txtvers=1", "path=/"),
+        ("_netaudio-arc._udp", 4_440, "mf=Example", "model=Flood"),
+        ("_ravenna_session._sub._rtsp._tcp", 1, "a=1", "b=2"),
+    ];
+    let mut packets: Vec<Vec<u8>> = services
+        .into_iter()
+        .map(|(service, port, one, two)| {
+            let of = service.trim_start_matches("_ravenna_session._sub.");
+            let mut instance = name(&format!("{of}.local"));
+            instance.0.insert(0, format!("Flood device {n:-<44}"));
+            let mut txt = vec![one.to_string(), two.to_string()];
+            txt.extend((0..4).map(|i| format!("x{i}={}", "t".repeat(240))));
+            packet(vec![
+                record(
+                    name(&format!("{service}.local")),
+                    4_500,
+                    RecordData::Ptr(instance.clone()),
+                ),
+                record(
+                    instance.clone(),
+                    120,
+                    RecordData::Srv {
+                        priority: 0,
+                        weight: 0,
+                        port,
+                        target: host.clone(),
+                    },
+                ),
+                record(instance, 4_500, RecordData::Txt(txt)),
+            ])
+        })
+        .collect();
     let at = Ipv4Addr::new(127, 1 + (n >> 8) as u8, 1, n as u8);
-    answers.push(record(host, 120, RecordData::A(at)));
-    Message {
-        response: true,
-        records: answers,
-        ..Message::default()
-    }
-    .write()
-    .expect("it fits a packet")
+    packets.push(packet(vec![record(host.clone(), 120, RecordData::A(at))]));
+    packets
 }
 
 /// The process, ended whatever happens.
@@ -212,6 +213,29 @@ impl Drop for Engine {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// What waits in the sockets of `pid`, in MB, as ss(8) says; 0 where it does not.
+fn in_sockets(pid: u32) -> f64 {
+    let out = Command::new("ss")
+        .args(["-H", "-t", "-u", "-a", "-n", "-m", "-p", "-O"])
+        .output();
+    let text = out
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let its_own = format!("pid={pid},");
+    let mut bytes = 0.0;
+    for l in text.lines().filter(|l| l.contains(&its_own)) {
+        let memory = l.split("skmem:(").nth(1).and_then(|m| m.split(')').next());
+        // Received and not read, queued to be sent, and set aside for either.
+        for field in memory.unwrap_or_default().split(',') {
+            let number = field
+                .strip_prefix(['r', 'w', 'f'])
+                .and_then(|n| n.parse::<f64>().ok());
+            bytes += number.unwrap_or(0.0);
+        }
+    }
+    bytes / MB
 }
 
 /// What the system says of the process, in MB.
@@ -225,8 +249,11 @@ struct Memory {
     program: f64,
     /// Parts of the system's libraries, which other programs share.
     libraries: f64,
-    /// The kernel's page tables for it.
+    /// What the kernel keeps for it, which is not the process's: page tables, a stack of 16 KB for
+    /// each thread, and what waits in its sockets.
     tables: f64,
+    stacks: f64,
+    sockets: f64,
     threads: f64,
 }
 
@@ -243,6 +270,8 @@ impl Memory {
             resident: line("VmRSS:") / 1024.0,
             tables: line("VmPTE:") / 1024.0,
             threads: line("Threads:"),
+            stacks: line("Threads:") * 16.0 / 1024.0,
+            sockets: in_sockets(pid),
             ..Memory::default()
         };
         let mut file = String::new();
@@ -372,16 +401,20 @@ fn check(case: &Case) {
     let log = std::fs::File::create(dir.join("log")).unwrap();
     let (port, web, asked, nmos) = (49_300, 49_301, 49_302, 49_303);
     let engine = Engine(
-        Command::new(env!("CARGO_BIN_EXE_anyway-route"))
-            .args(["run", "--interface", "127.0.0.1", "--card", "null"])
-            .args(["--ptp", "never", "--send-own-clock", "--send-on-wifi"])
-            .args(["--profile", case.name, "--patch", file.to_str().unwrap()])
-            .args(["--port", &port.to_string(), "--web", &web.to_string()])
-            .args(["--metrics", &asked.to_string(), "--nmos", &nmos.to_string()])
-            .stdout(Stdio::from(log.try_clone().unwrap()))
-            .stderr(Stdio::from(log))
-            .spawn()
-            .unwrap(),
+        // Beside this test on another machine, where cargo did not put it.
+        Command::new(
+            std::env::var("ANYWAY_ROUTE_BIN")
+                .unwrap_or_else(|_| env!("CARGO_BIN_EXE_anyway-route").to_string()),
+        )
+        .args(["run", "--interface", "127.0.0.1", "--card", "null"])
+        .args(["--ptp", "never", "--send-own-clock", "--send-on-wifi"])
+        .args(["--profile", case.name, "--patch", file.to_str().unwrap()])
+        .args(["--port", &port.to_string(), "--web", &web.to_string()])
+        .args(["--metrics", &asked.to_string(), "--nmos", &nmos.to_string()])
+        .stdout(Stdio::from(log.try_clone().unwrap()))
+        .stderr(Stdio::from(log))
+        .spawn()
+        .unwrap(),
     );
     let pid = engine.0.id();
     let said = || std::fs::read_to_string(dir.join("log")).unwrap_or_default();
@@ -416,7 +449,9 @@ fn check(case: &Case) {
                 .send_to(&packet, ("239.255.255.255", 9875))
                 .unwrap();
             if n < case.devices * 3 / 2 {
-                dns.send_to(&device(n), ("224.0.0.251", 5353)).unwrap();
+                for packet in device(n) {
+                    dns.send_to(&packet, ("224.0.0.251", 5353)).unwrap();
+                }
             }
             if n % 4 == 3 {
                 std::thread::sleep(Duration::from_millis(5));
@@ -425,13 +460,20 @@ fn check(case: &Case) {
         std::thread::sleep(Duration::from_secs(2));
     }
     let known = Memory::of(pid);
-    let ended = ask_and_never_read(
-        port,
-        case.sessions,
-        &stop,
-        Instant::now() + Duration::from_secs(20),
-    );
-    let full = Memory::of(pid);
+    let until = Instant::now() + Duration::from_secs(20);
+    let (ended, most_waiting) = std::thread::scope(|s| {
+        let asking = s.spawn(|| ask_and_never_read(port, case.sessions, &stop, until));
+        let mut most = 0.0f64;
+        while !asking.is_finished() {
+            most = most.max(in_sockets(pid));
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        (asking.join().unwrap(), most)
+    });
+    let full = Memory {
+        sockets: most_waiting,
+        ..Memory::of(pid)
+    };
     let told = metrics(asked);
     stop.store(true, Ordering::Relaxed);
     sender.join().unwrap();
@@ -467,6 +509,22 @@ fn check(case: &Case) {
         told("subscription_state/receiving"),
         told("send_sending"),
     );
+    println!("  whose it is, in MB, with everything full:");
+    let kernel = full.tables + full.stacks + full.sockets;
+    for (what, mb) in [
+        ("ours: data (heaps, stacks)", full.data),
+        ("  of it received audio", told("received_audio_bytes") / MB),
+        ("ours: the program's file", full.program),
+        ("the system's libraries", full.libraries),
+        ("the kernel, for it", kernel),
+        ("  of it waiting in sockets", full.sockets),
+        (
+            "all together",
+            full.data + full.program + full.libraries + kernel,
+        ),
+    ] {
+        println!("    {what:28} {mb:6.1}");
+    }
     // Every table is full, or the figure says nothing.
     assert_eq!(
         told("subscription_state/receiving"),
@@ -498,6 +556,9 @@ fn with_everything_full_the_program_keeps_to_its_budget() {
         Ok("1"),
         "run scripts/test-memory.sh"
     );
+    let machine = Command::new("uname").arg("-srm").output();
+    let machine = machine.map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+    println!("\nmachine: {}", machine.unwrap_or_default().trim());
     let only = std::env::var("ANYWAY_ROUTE_MEMORY_PROFILE").ok();
     for case in [SMALL, ORDINARY] {
         if only.as_deref().is_none_or(|o| o == case.name) {

@@ -119,6 +119,8 @@ fn heard(age: u64) -> Report {
         grandmaster_changed: false,
         failed: None,
         no_room: None,
+        change_waits: false,
+        audio_bytes: 0,
         delay_ms: Some(2.0),
         counters: [0; 4],
         player: 1,
@@ -1487,6 +1489,39 @@ fn what_would_take_too_much_memory_is_refused_and_changes_nothing() {
     use crate::profile::Profile;
     let d = Dir::new("audio");
     let mut c = with_audio(&d, Profile::Small, [12, 8, 6]);
+    // Until packets of them come they take nothing, and a map as large as any is taken.
+    let entries = |n: u16| -> Vec<MapEntry> {
+        (1..=n)
+            .map(|n| MapEntry {
+                output: 24 + n,
+                channel: n,
+            })
+            .collect()
+    };
+    c.set_map(1, 1_000, 3, entries(16)).unwrap();
+    c.set_map(1, 1_000, 3, entries(6)).unwrap();
+    let plays = |c: &mut Core, id: u32, audio: u64| {
+        let mut seen = sighting(&format!("Stream {id}"));
+        seen.key = format!("sap 192.0.2.{id} 1");
+        seen.stream.destination = Ipv4Addr::new(239, 69, 9, id as u8);
+        seen.stream.channels = 64;
+        c.found(1, 1_000, seen);
+        let audio_bytes = audio << 18;
+        c.report(
+            2,
+            1_000,
+            id,
+            Report {
+                audio_bytes,
+                ..heard(0)
+            },
+        );
+        assert_eq!(c.state(id).unwrap().fine, Fine::Receiving);
+    };
+    // In quarters of a MB: 14, 10 and 8 of 32.
+    for (id, audio) in [(1, 14), (2, 10), (3, 8)] {
+        plays(&mut c, id, audio);
+    }
     let before = c.patch().clone();
     let id = c.patch().next_id();
     let fourth = sub(id, "Stream 4", &[(40, 1)], None);
@@ -1496,39 +1531,51 @@ fn what_would_take_too_much_memory_is_refused_and_changes_nothing() {
         "\"Stream 4\" is over this device's limit: no room for its audio: 1 channel is used \
          here, which take 0.8 MB, and 0 of its 8 MB for received audio are free"
     );
-    let entries = |n: u16| -> Vec<MapEntry> {
-        (1..=n)
-            .map(|n| MapEntry {
-                output: 24 + n,
-                channel: n,
-            })
-            .collect()
-    };
     c.set_map(1, 1_000, 3, entries(7)).unwrap_err();
     assert_eq!(*c.patch(), before);
     assert!(history_lines(&c).pop().unwrap().contains("not switched on"));
-    // The same channel on two outputs is one channel. Less is always taken; what it frees is
-    // room for another.
+    // Less is always taken; what it frees is room for another once the engine has given it
+    // back, and not before.
     c.set_map(1, 1_000, 3, entries(3)).unwrap();
+    let small = |audio: u64| Report {
+        audio_bytes: audio << 18,
+        ..heard(0)
+    };
+    c.report(3, 1_000, 3, small(8));
+    c.add(1, 1_000, fourth.clone()).unwrap_err();
+    c.report(4, 1_000, 3, small(5));
     c.add(1, 1_000, fourth).unwrap();
-    // A larger engine has room for it all, and for more.
-    let mut c = Core::open(
-        Store::at(d.file()),
-        None,
-        "name",
-        None,
-        Vec::new(),
-        true,
-        0,
-        1_000,
-    );
-    c.set_map(1, 1_000, 3, entries(16)).unwrap();
-    drop(c);
-    // Back on the small one: more than it has room for, taken as it is. What takes less is
-    // taken, though it is still too much, and what takes more is not.
-    let mut c = open_small(&d);
-    c.set_map(1, 1_000, 3, entries(17)).unwrap_err();
-    c.set_map(1, 1_000, 3, entries(15)).unwrap();
+    // What is held for a change that waits counts by what it asks for.
+    plays(&mut c, 4, 3);
+    c.set_map(1, 1_000, 4, vec![]).unwrap();
+    // A stream whose packets stopped takes nothing from one that is there.
+    c.set_map(1, 1_000, 3, entries(9)).unwrap_err();
+    c.tick(2_500, 3_500);
+    assert_eq!(c.state(1).unwrap().fine, Fine::Missing);
+    c.set_map(2_500, 3_500, 3, entries(9)).unwrap();
+}
+
+/// A change of map that found no room: the stream plays as before, and the alert says so
+/// until the change is done.
+#[test]
+fn a_change_that_waits_for_room_is_said() {
+    let d = Dir::new("change-waits");
+    let mut c = with_audio(&d, crate::profile::Profile::Small, [2, 4, 6]);
+    let mut seen = sighting("Stream 2");
+    seen.stream.channels = 4;
+    c.found(1, 1_000, seen);
+    let waits = |change_waits| Report {
+        change_waits,
+        ..heard(0)
+    };
+    c.report(2, 1_000, 2, waits(true));
+    assert_eq!(c.state(2).unwrap().fine, Fine::Receiving);
+    let alert = not_running(&c).unwrap();
+    let said =
+        "playing as before, with no room for the audio of the channels chosen since: \"Stream 2\"";
+    assert!(alert.contains(said), "{alert}");
+    c.report(3, 1_000, 2, waits(false));
+    assert_eq!(not_running(&c), None);
 }
 
 /// The runner found no room for a stream's audio: it is held, with that reason, in the history,
