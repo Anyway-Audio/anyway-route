@@ -257,7 +257,7 @@ only test (the containers the packages are installed in, the Mac of the install 
 |---|---|---|---|
 | Rust toolchain | version | `RUST_TOOLCHAIN` in `release.yml` (all archives, `.deb`, MSI, the Mac program and driver, musl) | set the new version; the pull request's dry run builds everything with it |
 | GitHub Actions | commit | each `uses:` | Dependabot, monthly |
-| macOS runner | image version (`macos-26`), one of GitHub's own | `MAC_BUILD_RUNNER` in `release.yml`, for `mac-driver` and the macOS build | name the new image in that one line |
+| macOS runner | image version (`macos-26-intel` since 2026-12-23; `macos-26` before), one of GitHub's own | `MAC_BUILD_RUNNER` in `release.yml`, for `mac-driver` and the macOS build | name the new image in that one line |
 | macOS runner that signs and packs | image version (`macos-26-intel`, or `macos-26` by hand), GitHub's own | `runs-on` of `mac-sign` and `mac-unsigned` in `release.yml`, and the input `mac_sign_runner` | the same labels in all three places |
 | Linux runners | image version (`ubuntu-22.04`, for glibc 2.35) | `release.yml` | not moved without a decision on the oldest glibc |
 | Build containers: `debian:12` (the `-pipewire` programs), `almalinux:9` (RPMs), `alpine:3.23` (musl), `archlinux` (pacman packages) | digest of the multi-architecture image (`@sha256:...`) | `release.yml` | `skopeo inspect --raw docker://docker.io/library/<image>:<tag> \| sha256sum`, in a pull request |
@@ -267,7 +267,7 @@ only test (the containers the packages are installed in, the Mac of the install 
 | Crates | `Cargo.lock` checksums, `--locked`, crates.io only | `Cargo.lock`, `deny.toml` | Dependabot, weekly |
 
 The Mac files are for Apple silicon. If GitHub starts no Apple silicon Mac for this
-repository (it did not on 2026-12-22: the jobs waited and were cancelled), write
+repository (it did not on 2026-12-22 and 23: the jobs waited and were cancelled), write
 `macos-26-intel` in `MAC_BUILD_RUNNER`. That one line is the switch, and each step asks the
 machine what it is. An Intel Mac of GitHub's then builds the driver and the program across
 (`--target aarch64-apple-darwin`); a release is still built and signed only on GitHub's own

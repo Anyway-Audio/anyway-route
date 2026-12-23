@@ -107,7 +107,7 @@ env:
   # tests go to MAC_TEST_RUNNER_FOR_INTEL_BUILD instead: an Apple silicon Mac that is not
   # GitHub's, thrown away after the job. It builds nothing that is released and reads no
   # secret.
-  MAC_BUILD_RUNNER: macos-26
+  MAC_BUILD_RUNNER: macos-26-intel
   MAC_TEST_RUNNER: macos-latest
   MAC_TEST_RUNNER_FOR_INTEL_BUILD: warp-macos-26-arm64-6x
 
