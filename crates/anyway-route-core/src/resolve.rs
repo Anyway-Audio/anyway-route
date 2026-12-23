@@ -89,10 +89,12 @@
 //!   changed another way. The filter given stands apart from it, in the same way, until one like
 //!   it is announced. Neither is kept in the patch file: after a restart the name is followed
 //!   again.
-//! - **A changed source filter in an announcement** joins nothing again while the stream plays or
+//! - **A changed source filter in an announcement** joins nothing again while its path plays or
 //!   waits for its first packets: the session keeps the filter it has. A stream that is missing
 //!   is joined with the new one, once in [`MISSING_AFTER_MS`] at most, so that it has the time to
-//!   come up whatever is announced.
+//!   come up whatever is announced. So is a path that has been down that long while the other
+//!   plays (its sender may have a new address); since that breaks the other for a moment, once
+//!   in [`FILTER_AGAIN_MS`] at most.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -108,6 +110,9 @@ pub const NOT_ANNOUNCED: &str = "missing: not announced yet; still looking";
 
 /// Rule 9: this long without a packet is "missing".
 pub const MISSING_AFTER_MS: u64 = 2_000;
+/// A path that is down is joined with the source filter announced now, while the other path plays,
+/// this often at most.
+pub const FILTER_AGAIN_MS: u64 = 30_000;
 /// Rule 1: how long a session last timed by PTP waits for a lock at start.
 pub const PTP_WAIT_MS: u64 = 5_000;
 /// Rule 11: how often a failed session is joined again.
@@ -395,6 +400,10 @@ struct Sub {
     set: [bool; 2],
     /// Rule 19: the same for their source filters.
     filter_set: [bool; 2],
+    /// The path's session keeps another source filter than the one announced.
+    filter_waits: [bool; 2],
+    /// When a path that was down was last joined with a new filter while the other played.
+    filter_joined_ms: Option<u64>,
     joined: Option<Joined>,
     /// Rule 12: ptp_locked and ptp_usable in the last report, to see them become true.
     ptp_locked: bool,
@@ -453,6 +462,8 @@ impl Sub {
             stored: None,
             set: [false; 2],
             filter_set: [false; 2],
+            filter_waits: [false; 2],
+            filter_joined_ms: None,
             joined: None,
             ptp_locked: false,
             ptp_usable: false,
@@ -770,14 +781,45 @@ impl Sub {
         self.set[path] && [&self.stored, &self.second][path].is_some()
     }
 
-    /// Whether the session keeps the source filter it has when another is announced: while it
-    /// plays, and until it has been missing long enough to have come up with the one it has.
-    fn keeps_filter(&self, now: u64) -> bool {
-        self.state.fine != Fine::Missing
-            || self
+    /// Whether a path's session keeps the source filter it has when another is announced: while
+    /// the path plays, and until it has been silent long enough to have come up with the one it
+    /// has.
+    fn keeps_filter(&self, path: usize, now: u64) -> bool {
+        let within = |since: u64, ms: u64| now.saturating_sub(since) < ms;
+        if self.state.fine == Fine::Missing {
+            return self
                 .joined
                 .as_ref()
-                .is_some_and(|j| now.saturating_sub(j.at_ms) < MISSING_AFTER_MS)
+                .is_some_and(|j| within(j.at_ms, MISSING_AFTER_MS));
+        }
+        match self.path_down {
+            Some((p, since)) if p == path => {
+                within(since, MISSING_AFTER_MS)
+                    || self
+                        .filter_joined_ms
+                        .is_some_and(|t| within(t, FILTER_AGAIN_MS))
+            }
+            _ => true,
+        }
+    }
+
+    /// The source filter a path is joined with: `announced`, unless the session keeps `has`.
+    fn filter_for(
+        &mut self,
+        path: usize,
+        has: Option<std::net::Ipv4Addr>,
+        announced: Option<std::net::Ipv4Addr>,
+        now: u64,
+    ) -> Option<std::net::Ipv4Addr> {
+        let keeps = self.keeps_filter(path, now);
+        self.filter_waits[path] = keeps && has != announced;
+        if keeps {
+            return has;
+        }
+        if has != announced && self.state.fine != Fine::Missing {
+            self.filter_joined_ms = Some(now);
+        }
+        announced
     }
 
     /// Rule 19: whether a source may be followed: any, unless the first path's address was set;
@@ -1350,11 +1392,13 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
         sub.set[1] &= !same_address(set, a);
         sub.filter_set[1] &= set.source != a.source;
     }
+    sub.filter_waits = [false; 2];
     match (&sub.stored, &sub.joined) {
         (Some(set), _) if sub.filter_set[0] => stream.source = set.source,
-        // An announcement's new filter waits until the stream is silent.
-        (_, Some(j)) if same_address(&j.stream, &stream) && sub.keeps_filter(now) => {
-            stream.source = j.stream.source;
+        // An announcement's new filter waits until the path is silent.
+        (_, Some(j)) if same_address(&j.stream, &stream) => {
+            let has = j.stream.source;
+            stream.source = sub.filter_for(0, has, stream.source, now);
         }
         _ => {}
     }
@@ -1531,8 +1575,8 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
                 .as_ref()
                 .and_then(|j| sub.leg_two(&j.stream, j.announced_second.as_ref()));
             if let (Some(had), Some(next)) = (&had, &mut next) {
-                if same_address(had, next) && !sub.filter_set[1] && sub.keeps_filter(now) {
-                    next.source = had.source;
+                if same_address(had, next) && !sub.filter_set[1] {
+                    next.source = sub.filter_for(1, had.source, next.source, now);
                 }
             }
             if !same_leg_opt(had.as_ref(), next.as_ref()) {
@@ -1918,7 +1962,12 @@ impl Resolver {
             }
             // Rule 7: while missing, a move held back for 30 s may be due.
             let moves_due = was_missing && sub.joined.is_some() && sub.streak.is_some();
-            if sub.state.fine == Fine::Missing && (!was_missing || moves_due) {
+            // A new filter waited for its path to be silent.
+            let filter_due = sub.joined.is_some()
+                && [0, 1]
+                    .into_iter()
+                    .any(|p| sub.filter_waits[p] && !sub.keeps_filter(p, now_ms));
+            if filter_due || (sub.state.fine == Fine::Missing && (!was_missing || moves_due)) {
                 evaluate(sub, &self.sources, self.device_present, now_ms, &mut acts);
             }
             sub.check_timers(&mut acts, now_ms);

@@ -1605,6 +1605,10 @@ mod is05 {
         }
         /// The runner says subscription 1 plays.
         fn plays(&self, ms: u64) {
+            self.plays_on(ms, crate::resolve::SecondPath::None);
+        }
+        /// The same, with what each path brings.
+        fn plays_on(&self, ms: u64, second_path: crate::resolve::SecondPath) {
             let report = crate::resolve::Report {
                 joined: true,
                 packet_age_ms: Some(0),
@@ -1617,7 +1621,7 @@ mod is05 {
                 failed: None,
                 delay_ms: None,
                 counters: [0; 4],
-                second_path: crate::resolve::SecondPath::None,
+                second_path,
             };
             let mut c = lock(&self.core);
             let id = c.patch().subscriptions[0].id;
@@ -2012,6 +2016,92 @@ mod is05 {
             joins += told.take(&n);
         }
         assert_eq!(joins, 0);
+    }
+
+    #[test]
+    fn a_leg_that_is_down_is_joined_with_the_new_filter_while_the_other_plays() {
+        use crate::resolve::{PathState, SecondPath};
+        for leg in [0, 1] {
+            let mut n = two_legs(&format!("leg-filter{leg}"));
+            let mut told = Told::default();
+            let file = sdp_file(&any_stream(3, true, true));
+            assert_eq!(n.activate(json!({"transport_file": file})).0, 200);
+            let mut seen = any_sighting(3, true, true, false);
+            let old = seen.stream.source;
+            let new = Some(std::net::Ipv4Addr::new(192, 0, 2, 82));
+            // Joined with the filters announced, both paths playing.
+            lock(&n.core).tick(3_000, 5_000);
+            lock(&n.core).found(3_100, 5_100, seen.clone());
+            let mut both = [PathState::Active; 2];
+            let mut joins = 0;
+            // The sender's interface is replaced: a new address, on this leg alone. Then what
+            // announces it goes between the two addresses.
+            for s in 0..100u64 {
+                let ms = 4_000 + s * 500;
+                if s == 4 {
+                    told.take(&n);
+                    let (one, two) = told.receiver(&n).unwrap();
+                    assert_eq!([one.2, two.unwrap().2], [old, old], "joined as announced");
+                    both[leg] = PathState::Silent;
+                }
+                if s == 5 || s > 40 {
+                    let to = if s % 2 == 1 { new } else { old };
+                    if leg == 0 {
+                        seen.stream.source = to;
+                    } else {
+                        seen.second.as_mut().unwrap().source = to;
+                    }
+                    lock(&n.core).found(ms, ms + 2_000, seen.clone());
+                }
+                n.plays_on(ms, SecondPath::Played { paths: both });
+                lock(&n.core).tick(ms, ms + 2_000);
+                let now = told.take(&n);
+                joins += if s > 4 { now } else { 0 };
+                // Down from step 4: not joined before 2 s of it, and no later than the next tick.
+                if (5..=40).contains(&s) {
+                    let (one, two) = told.receiver(&n).unwrap();
+                    let is = [one.2, two.unwrap().2];
+                    let mut want = [old; 2];
+                    want[leg] = if s >= 9 { new } else { old };
+                    if s != 8 {
+                        assert_eq!(is, want, "leg {leg}, step {s}");
+                    }
+                    assert_eq!(joins, usize::from(is[leg] == new), "leg {leg}, step {s}");
+                }
+            }
+            // Every 30 s at most while the other leg plays, whatever is announced.
+            assert_eq!(joins, 2, "leg {leg}");
+        }
+    }
+
+    #[test]
+    fn a_name_tells_two_streams_apart_and_a_file_is_the_whole_description() {
+        let a = sdp_file(&stream_sdp(0, true));
+        let one_leg = stream_sdp(0, false);
+        // The same stream, and one that differs in its name alone: a file with one leg does not
+        // say where the second is, and the one held is not taken for it.
+        for file in [one_leg.clone(), one_leg.replace("s=Desk A", "s=Desk Z")] {
+            let mut n = two_legs(&format!("whole{}", file.contains("Desk Z")));
+            assert_eq!(n.activate(json!({"transport_file": a})).0, 200);
+            let (s, body) = n.activate(json!({"transport_file": sdp_file(&file),
+                "transport_params": [{}, {"rtp_enabled": true}]}));
+            assert_eq!(s, 400, "{body}");
+            assert_eq!(n.paths().len(), 2, "as it was");
+        }
+        // On one network, a second path saved stays with its stream, and only with that.
+        for (file, paths) in [
+            (one_leg.clone(), 2),
+            (one_leg.replace("s=Desk A", "s=Desk Z"), 1),
+        ] {
+            let mut n = two_legs(&format!("stays{paths}"));
+            assert_eq!(n.activate(json!({"transport_file": a})).0, 200);
+            n.restarted(None);
+            assert_eq!(
+                n.activate(json!({"transport_file": sdp_file(&file)})).0,
+                200
+            );
+            assert_eq!(n.paths().len(), paths);
+        }
     }
 
     #[test]
