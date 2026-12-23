@@ -2065,7 +2065,9 @@ pub(crate) mod tests {
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
+    #[cfg(target_os = "linux")]
     use anyway_route_core::patch::{MapEntry, PathEntry, Subscription};
+    #[cfg(target_os = "linux")]
     use anyway_route_core::resolve::{Resolver, Sighting};
     use anyway_stream::clock::ClockModel;
     use anyway_stream::net;
