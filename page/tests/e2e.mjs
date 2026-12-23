@@ -136,7 +136,7 @@ const BARE_PATCH = (label) =>
 
 /** The engines that ended without the test ending them, for the failure's report. */
 const gone = [];
-async function startEngine(label, extra = [], web = null, { sound = true } = {}) {
+async function startEngine(label, extra = [], web = null, { sound = true, name = `Engine ${label}` } = {}) {
   const port = await freeDynamicPort();
   mkdirSync(join(temp, label), { recursive: true });
   // No sound device: a device no computer has, and a patch that has none either.
@@ -155,7 +155,7 @@ async function startEngine(label, extra = [], web = null, { sound = true } = {})
     "--patch",
     join(temp, label, "patch.toml"),
     "--name",
-    `Engine ${label}`,
+    name,
     "--device",
     device,
     "--input-device",
@@ -2477,7 +2477,7 @@ async function linkSign(browser) {
     // A name with markup in it is text.
     await ca.rename(MARKUP);
     s = await state("the renamed engine", (x) => x.who === MARKUP);
-    ok(s.kids === 0 && !s.ran && s.title === MARKUP && s.tab.startsWith(MARKUP), `link, ${at}: a rename is followed live, and a name with markup is text in the header, its title and the tab (${JSON.stringify(s.who)})`);
+    ok(s.kids === 0 && !s.ran && s.title === `${MARKUP} \u00b7 Live` && s.tab.startsWith(MARKUP), `link, ${at}: a rename is followed live, and a name with markup is text in the header, its title and the tab (${JSON.stringify(s.who)})`);
     s = await open();
     ok(s.panel[1] === `${MARKUP} \u00b7 Live \u00b7 connected` && s.kids === 0 && !s.ran, `link, ${at}: and text in the details (${JSON.stringify(s.panel[1])})`);
     await key(browser, "Escape", "Escape", 27);
@@ -2485,7 +2485,7 @@ async function linkSign(browser) {
 
     // 255 bytes of name: cut with an ellipsis, whole in the title; the sign and the lock keep their place, the header its height.
     await ca.rename(LONG);
-    s = await state("the long name", (x) => x.title === LONG);
+    s = await state("the long name", (x) => x.title === `${LONG} \u00b7 Live`);
     // Measured from the header's own top and without the grid's own scroll (the phone's; a tap
     // may scroll it): a scroll is no move of the layout.
     ok((phone || s.cut) && s.head === head && s.below === below && s.toMatrix === toMatrix && s.over <= 0, `link, ${at}: a 255-byte name is cut; the header keeps its height, the tabs and the matrix their place below it, and the page its width (${head} then ${s.head} px; tabs ${below} then ${s.below}; matrix ${toMatrix} then ${s.toMatrix}, its grid scrolled by ${s.grid}; ${s.over} px too wide)`);
@@ -2534,8 +2534,36 @@ async function linkSign(browser) {
   s = await state("handed on", (x) => x.who === "Engine LC" && x.word === "Live");
   const said = await until("the handover said", async () => { const t = await status(); return t.includes("Engine LC") ? t : null; });
   ok(said === "Connected to Engine LC now (was Laptop)." && s.tab === "Engine LC \u00b7 Anyway Route", `link: another engine at the page's address: the name follows and the page says so ("${said}"; tab "${s.tab}")`);
+  // The same address and the same NAME, another device: said by its ID.
   C.child.stoppedByTest = true;
   C.child.kill("SIGINT");
+  await until("C gone", () => C.child.exitCode !== null, 20000);
+  const D2 = await startEngine("LD", ["--page", PAGE], aWeb, { name: "Engine LC" });
+  const again = await until("the other of the same name said", async () => { const t = await status(); return t.includes("also named") ? t : null; }, 40000);
+  ok(again === "Another device answers here now, also named Engine LC.", `link: another engine of the same name at the page's address is said too ("${again}")`);
+  // The same device after a restart is no other.
+  await browser.evaluate(`document.getElementById('status').textContent = ''`);
+  D2.child.stoppedByTest = true;
+  D2.child.kill("SIGINT");
+  await until("D gone", () => D2.child.exitCode !== null, 20000);
+  await state("lost again", (x) => x.sign === "lost");
+  const D3 = await startEngine("LD", ["--page", PAGE], aWeb, { name: "Engine LC" });
+  await state("back", (x) => x.word === "Live" && x.sign === "degraded");
+  await sleep(3000);
+  ok((await status()) === "", `link: the same engine started again is not said to be another`);
+  // Its process stopped (frozen), the connection standing: not good for longer than 25 s.
+  D3.child.kill("SIGSTOP");
+  const t0 = Date.now();
+  try {
+    await state("the frozen engine lost", (x) => x.sign === "lost");
+    const took = Date.now() - t0;
+    // Over 10 s: by its silence, not by a connection that closed.
+    ok(took > 10_000 && took < 26_000, `link: a frozen engine is no longer said to be live after ${(took / 1000).toFixed(1)} s (its connection stands; at most 25 s)`);
+  } finally {
+    D3.child.kill("SIGCONT");
+  }
+  D3.child.stoppedByTest = true;
+  D3.child.kill("SIGINT");
 }
 
 async function movedUnderThePointer(browser) {
