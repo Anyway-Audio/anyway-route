@@ -1878,7 +1878,7 @@ async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once()
     );
     // A salvo of 20, each of one output, as a controller makes that posts them one by one: all
     // of them are taken.
-    lock_node(&node).map_rate = MapRate::default();
+    lock_node(&node).change_rate = Default::default();
     let one = |n: u32| {
         let action = serde_json::json!({&send: {(n % 2).to_string(): {"input": CARD, "channel_index": n / 2 % 2}}});
         let body =
@@ -1897,10 +1897,9 @@ async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once()
     // One address asks for more than its share in a second: refused, and nothing changed.
     {
         let mut n = lock_node(&node);
-        while !n
-            .map_rate
-            .over(IpAddr::V4(Ipv4Addr::LOCALHOST), Instant::now())
-        {}
+        let may = n.limits();
+        let peer = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        while n.change_rate.take(peer, 1, may, Instant::now()).is_ok() {}
     }
     let (status, body) = http(at, &one(20)).await;
     assert_eq!(status, 503);
@@ -2002,7 +2001,7 @@ fn play(rx: Uuid, n: usize) -> String {
 }
 
 #[tokio::test]
-async fn a_salvo_over_every_receiver_twice_passes_whole() {
+async fn a_salvo_over_every_receiver_and_output_twice_passes_whole() {
     let e = served("salvo", 64).await;
     let rx: Vec<Uuid> = {
         let n = lock_node(&e.node);
@@ -2026,6 +2025,24 @@ async fn a_salvo_over_every_receiver_twice_passes_whole() {
         }
     }
     assert_eq!(e.edits.load(Ordering::SeqCst), 64);
+    // And a map for each output pair in the same go, twice: its two channels off, one by one.
+    for channel in 0..2 {
+        for first in (1..=64).step_by(2) {
+            if first == 1 || first == 63 {
+                continue;
+            }
+            let body = serde_json::json!({"activation": {"mode": "activate_immediate"}, "action":
+                {format!("out-{first}"): {channel.to_string(): {"input": null, "channel_index": null}}}})
+            .to_string();
+            let ask = format!(
+                "POST /x-nmos/channelmapping/v1.0/map/activations HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let (status, body) = http(e.at, &ask).await;
+            assert_eq!(status, 200, "{first}: {}", String::from_utf8_lossy(&body));
+        }
+    }
+    assert_eq!(e.edits.load(Ordering::SeqCst), 124);
     let playing = |o| lock(&e.core).patch().plays(o).map(|(n, _)| n.to_string());
     assert_eq!(playing(1).as_deref(), Some("Desk 1"));
     assert_eq!(playing(63).as_deref(), Some("Desk 0"));
@@ -2192,28 +2209,4 @@ async fn a_pinned_engine_refuses_what_is_scheduled_at_once() {
     assert!(lock_node(&node).waiting().is_empty());
     assert!(lock(&shared).history().since(seen).is_empty());
     task.abort();
-}
-
-#[test]
-fn channel_maps_are_twenty_a_second_for_each_address() {
-    let mut rate = MapRate::default();
-    let (a, b): (IpAddr, IpAddr) = ("192.0.2.1".parse().unwrap(), "192.0.2.2".parse().unwrap());
-    let start = Instant::now();
-    let at = |ms: u64| start + Duration::from_millis(ms);
-    for n in 0..MAX_MAPS_PER_S as u64 {
-        assert!(!rate.over(a, at(n)));
-    }
-    assert!(rate.over(a, at(500)));
-    assert!(!rate.over(b, at(500)), "another address has its own");
-    // One refused is not counted: the first of the twenty is a second old.
-    assert!(!rate.over(a, at(1_000)));
-    assert!(rate.over(a, at(1_000)));
-    // Ever new addresses are not kept without end.
-    for n in 0..1_000u32 {
-        rate.over(IpAddr::V4(n.into()), at(1_500));
-    }
-    assert!(rate.0.len() <= MAX_MAPPERS);
-    let r = too_many_maps();
-    assert_eq!(r.status, 503);
-    assert!(r.headers.contains(&("Retry-After", "1".to_string())));
 }

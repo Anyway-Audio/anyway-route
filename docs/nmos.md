@@ -234,10 +234,9 @@ a pair. It is the same patch: nothing is kept beside it.
 - **What it does not name stays as it is.** A click on the page turns a subscription on with all
   its routes; a map does not, since that would start outputs it does not name. A stream whose
   subscription is off gets a subscription of its own for the outputs named.
-- **At most 20 a second from one address**; one more is answered 503 with `Retry-After: 1`, and
-  nothing is changed. They are not joined into one, since a controller would then be told that a
-  map took effect when another took its place. In the history, 5 a minute from one address have
-  their lines and the rest are counted in one.
+- **A bound for each address**, shared with IS-05: see "How many changes one address may make".
+  A map over it is refused whole, and not joined with the next, since a controller would then be
+  told that a map took effect when another took its place.
 - On a pinned engine (`--pinned`) every change over NMOS is answered 423, over IS-05 too. That
   holds for a scheduled one, and for one that is only staged: the pin lasts as long as the engine
   runs, and nothing that waits outlives that.
@@ -272,16 +271,28 @@ a pair. It is the same patch: nothing is kept beside it.
 
 ## How many changes one address may make
 
-- **Over IS-05 a salvo passes whole**: from one address, as many changes at once as twice the
-  engine's Senders and Receivers, and never fewer than 64; after that 20 a second. Each entry of a
-  bulk request counts, and a scheduled change counts when it is asked for. Staging alone does not.
-- One more is answered 503 with `Retry-After`, the whole request, before anything is changed. A
-  bulk request that asks for more than fits at once is answered 400. The history says once a
-  minute that an address is refused.
-- **In the history** 5 changes a minute from one address have their lines, IS-05 and channel maps
-  together; the rest are counted in one line.
-- Each change is saved before it is answered (200), as before: a change that cannot be saved is
-  not made (500). So changes do not share a save, and the bound above is that of the saves too.
+For IS-05 and IS-08 together, with N the engine's Senders and Receivers:
+
+| | From one address |
+|---|---|
+| At once | 4 x N changes, at least 64: every Sender and Receiver connected and mapped, twice |
+| After that | 20 a second |
+| Within 10 minutes | 10 x N changes, at least 600; then it is held to 2 a second, until it made fewer than half of that in 10 minutes |
+
+- **What counts**: each activation, immediate or scheduled (when it is asked for): one for a
+  `PATCH` of `/staged`, one for each entry of a bulk request, one for a channel map, whatever it
+  holds. Staging alone, cancelling and reading do not count.
+- **One too many is answered 503** with `Retry-After` in seconds; the whole request, before
+  anything is changed. A bulk request with more entries than fit at once is answered 400: waiting
+  does not help, ask in parts.
+- **In the history**: once a minute that an address is refused, once that it is held, and once
+  that it is no more. Of the changes themselves 5 a minute from one address have their lines, and
+  the rest are counted in one line.
+- **Each change is one save.** A 200 says that the change is on the disk; one that cannot be saved
+  is not made, and is answered 500. So changes do not share a save, and the bounds above are those
+  of the saves too. The entries of a bulk request are saved one by one as well: were they saved
+  together and that save failed, all of them would be heard already, and none could be answered
+  truly.
 
 ## System parameters (IS-09)
 

@@ -27,11 +27,13 @@ listed at its end.
 - The history says when an NMOS controller schedules a change (IS-05 or IS-08), of what and for
   when, when it is deleted, and, when it is made, who had scheduled it. A change of a Receiver
   names what its outputs played before, and a channel map the inputs a send had.
-- **Changed:** one address may make as many IS-05 changes at once as the engine has Senders and
-  Receivers, twice over (at least 64), then 20 a second; one more is answered 503 with
-  `Retry-After`. Of a minute's changes from one address 5 have their lines in the history, the
-  rest are counted. Before, one controller could empty the history in a second, and write the
-  patch file over a thousand times a second.
+- **Changed:** the changes one address may make over NMOS (IS-05 and IS-08) are bounded: enough at
+  once to connect and map every Sender and Receiver twice (at least 64), then 20 a second; one
+  more is answered 503 with `Retry-After`. After 600 in ten minutes, or ten for each Sender and
+  Receiver if that is more, 2 a second. Of a minute's changes from one address 5 have their lines
+  in the history, the rest are counted. Before, one controller could empty the history in a
+  second, and write the patch file over a thousand times a second. The numbers are in
+  docs/nmos.md.
 - **Changed:** an engine started with `--pinned` answers 423 to an NMOS change that is scheduled or
   staged. Before, it took it, and it failed when it was due.
 

@@ -71,13 +71,6 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_CONNECTIONS: usize = 8;
 /// At most this many of them from one address, so one host cannot hold every place.
 pub const MAX_PER_PEER: usize = 4;
-/// The most `POST`s to the channel map (IS-08) taken from one address in a second. Each may be a
-/// change of what is heard: a break, a save of the patch, and work for the audio side. One more
-/// is refused (503, with `Retry-After`) and not joined with the next: a controller is never told
-/// that a map took effect when another took its place.
-pub const MAX_MAPS_PER_S: usize = 20;
-/// The addresses counted so at once.
-const MAX_MAPPERS: usize = 64;
 /// How often the resources are computed again from the patch.
 pub const REFRESH: Duration = Duration::from_millis(250);
 /// The longest answer read from a registry (its status line is all that is used).
@@ -205,7 +198,6 @@ pub struct Node {
     scheduled: scheduled::Scheduled,
     /// Those of the Connection API's.
     changes: scheduled::Changes,
-    map_rate: MapRate,
     change_rate: rate::ChangeRate,
     /// The channel map as the last pass read it, for the versions it bumps.
     pub mapped: Mapped,
@@ -287,7 +279,6 @@ impl Node {
             map: None,
             scheduled: Default::default(),
             changes: Default::default(),
-            map_rate: MapRate::default(),
             change_rate: Default::default(),
             refused: Default::default(),
             rounds: Default::default(),
@@ -481,32 +472,25 @@ impl Node {
         say_as(map, line);
     }
 
-    /// The answer to a request for more changes than its address may make now (see [`rate`]):
-    /// refused whole, before any is made. 503 with `Retry-After`, which IS-05 does not list
-    /// for a change, but a controller has to handle any 5xx (its "Controllers").
-    fn too_many_changes(&mut self, req: &Request<'_>, peer: SocketAddr) -> Option<HttpResponse> {
+    fn limits(&self) -> rate::Limits {
         let all = self.api.resources();
-        let burst = rate::burst(all.senders.len() + all.receivers.len());
-        let n = rate::changes(req.method, req.body);
-        let over = self
-            .change_rate
-            .take(peer.ip(), n, burst, Instant::now())
-            .err()?;
-        let bound = format!(
-            "more than {burst} changes at once, or {} a second after that",
-            rate::PER_SECOND
-        );
-        if let Some(map) = self.map.clone().filter(|_| over.say) {
-            let line = format!(
-                "NMOS: changes by {} are refused for now: {bound}",
-                peer.ip()
-            );
-            say_as(&map(Some(peer)), [line]);
-        }
+        rate::Limits::of(all.senders.len() + all.receivers.len())
+    }
+
+    /// The answer to a request for more changes than its address may make now (see [`rate`]):
+    /// refused whole, before any is made. 503 with `Retry-After`, which neither API lists for a
+    /// change, but a controller has to handle any 5xx.
+    fn too_many_changes(&mut self, req: &Request<'_>, peer: SocketAddr) -> Option<HttpResponse> {
+        let (may, now) = (self.limits(), Instant::now());
+        let n = rate::changes(is_channel_mapping(req.target), req.method, req.body);
+        let over = self.change_rate.take(peer.ip(), n, may, now).err();
+        self.tell_rate(may, now);
+        let over = over?;
         let (status, then) = match over.retry {
             Some(s) => (503, format!("try again in {s} s")),
             None => (400, "ask for fewer in one request".to_string()),
         };
+        let bound = over.bound;
         let error = format!("{bound}, from this address: nothing was changed, {then}");
         let mut r = refusal(status);
         if let Some(s) = over.retry {
@@ -515,6 +499,19 @@ impl Node {
         let body = serde_json::json!({"code": status, "error": error, "debug": null});
         r.body = serde_json::to_vec(&body).unwrap_or_default();
         Some(r)
+    }
+
+    /// Says which addresses are refused or held, and which no more.
+    fn tell_rate(&mut self, may: rate::Limits, now: Instant) {
+        let lines = self.change_rate.take_lines(may, now);
+        if let Some(map) = self.map.as_ref().filter(|_| !lines.is_empty()) {
+            let map = map(None);
+            let at = (map.now)().1;
+            let mut c = lock(&map.core);
+            for line in lines {
+                c.say(at, 0, line);
+            }
+        }
     }
 
     /// The sends and receivers with a scheduled change, and when it is due.
@@ -861,39 +858,6 @@ fn say_as(map: &CoreMap, lines: impl IntoIterator<Item = String>) {
     });
 }
 
-/// The changes of the channel map each address asked for in the last second.
-#[derive(Default)]
-struct MapRate(BTreeMap<IpAddr, Vec<Instant>>);
-
-impl MapRate {
-    /// Counts one by `peer`; whether it is one too many (which is not counted).
-    fn over(&mut self, peer: IpAddr, now: Instant) -> bool {
-        self.0.retain(|_, made| {
-            made.retain(|t| now.saturating_duration_since(*t) < Duration::from_secs(1));
-            !made.is_empty()
-        });
-        if self.0.len() >= MAX_MAPPERS && !self.0.contains_key(&peer) {
-            return true;
-        }
-        let made = self.0.entry(peer).or_default();
-        if made.len() >= MAX_MAPS_PER_S {
-            return true;
-        }
-        made.push(now);
-        false
-    }
-}
-
-/// The answer to one channel map too many in a second.
-fn too_many_maps() -> HttpResponse {
-    let error = format!("more than {MAX_MAPS_PER_S} channel maps in a second from this address: nothing was changed, try again in 1 s");
-    let body = serde_json::json!({"code": 503, "error": error, "debug": null});
-    let mut r = refusal(503);
-    r.headers.push(("Retry-After", "1".into()));
-    r.body = serde_json::to_vec(&body).unwrap_or_default();
-    r
-}
-
 async fn read_request(
     stream: &mut TcpStream,
     options: &Options,
@@ -966,9 +930,9 @@ async fn serve_one(
                     if let Some(map) = n.map.clone().filter(|_| is_channel_mapping(req.target)) {
                         n.channels
                             .set_host_names(crate::heads::host_name_of(&head.host));
-                        if req.method == "POST" && n.map_rate.over(peer.ip(), Instant::now()) {
+                        if let Some(answer) = n.too_many_changes(&req, peer) {
                             REFUSED.fetch_add(1, Ordering::Relaxed);
-                            return too_many_maps();
+                            return answer;
                         }
                         let now = tai_now();
                         n.make_scheduled(&map, now);
@@ -1873,6 +1837,8 @@ pub async fn refresh(
                 n.take_activated();
                 if let Some(map) = n.map.clone() {
                     map(None).tell_rest();
+                    let may = n.limits();
+                    n.tell_rate(may, Instant::now());
                     n.make_scheduled(&map, now);
                 }
                 lines
