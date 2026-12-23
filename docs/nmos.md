@@ -84,7 +84,8 @@ is BCP-008's, in Anyway Control's `docs/design/nmos-is12.md`.
   stream read healthy, whatever is known. Until a packet comes, the message beside it says
   "Just switched on: no packets yet".
 - **A dead stream cannot be kept healthy by activating it again.** An activation that changes
-  nothing gives no new delay and resets nothing; one that changes something gives a new delay
+  nothing of what is received (groups, ports, sources, format) gives no new delay and resets
+  nothing; one that does gives a new delay
   only if a packet has come since the last. Turned off for a second or more and on again, it is a
   new start, as BCP-008 asks: it reads inactive, which everybody watching sees, then healthy for
   the delay. Each turn is a line in the history, with the address it came from.
@@ -105,7 +106,7 @@ is BCP-008's, in Anyway Control's `docs/design/nmos-is12.md`.
   `autoResetCountersAndMessages`, `ResetCountersAndMessages`), as it may make a connection: an NMOS
   peer has an operator's rights. The change holds until the engine stops, and the delay is at most 10 s. What a
   controller changes or resets is a line in the history, with its address and what the monitor
-  said (at most one line in 10 s from one session). It may **not** set a user
+  said (at most one line in 10 s from one address, and six from all). It may **not** set a user
   label (401): over AES70 that needs an administrator too.
   **Accepted for now**: the AMWA testing tool's suite IS-12-01 sets user labels, so against the
   engine it gives 26 Fail (98 Pass, 13 Could Not Test, 11 Test Disabled, 3 Not Applicable, of
@@ -113,7 +114,9 @@ is BCP-008's, in Anyway Control's `docs/design/nmos-is12.md`.
   to take labels, for one run, gave 118 Pass and 0 Fail. The suites of the monitors themselves have
   no Fail (BCP-008-01-01: 98 Pass, 4 Manual; BCP-008-02-01: 94 Pass, 7 Manual).
 - At most 16 sessions, 4 from one address (when all are taken, a new address gets the place of the
-  oldest session of the address with the most); they do not take the places of the other APIs' requests.
+  oldest session of the address with the most). The last 2 are for this computer. So 14 addresses
+  with one session each do keep every other address out. Sessions do not take the places of the
+  other APIs' requests.
 
 ## Registration and discovery
 

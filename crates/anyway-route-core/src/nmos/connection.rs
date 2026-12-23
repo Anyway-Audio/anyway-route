@@ -764,6 +764,53 @@ pub fn activate_sender(
         .map_err(refused)
 }
 
+// ---- What an activation changed. ----
+
+/// A number for what a Receiver receives: the groups, ports and sources of its legs, and the
+/// format of its stream. The same for an activation that changes none of these (another
+/// `sender_id`, another text of the same description), however often it is made: the status
+/// monitors take another number for a new start, which holds faults back for a while.
+pub fn receives(p: &ReceiverStaged) -> u64 {
+    let streams = (p.transport_file.data.as_deref())
+        .and_then(|t| Sdp::parse(t).ok())
+        .map(|s| s.streams())
+        .unwrap_or_default();
+    let streams: Vec<_> = streams
+        .iter()
+        .map(|s| {
+            let format = (s.sample_rate, s.channels, s.frames_per_packet);
+            let to = (s.destination, s.port, s.source);
+            (to, s.payload_type, s.encoding, format)
+        })
+        .collect();
+    let legs: Vec<_> = (p.transport_params.iter())
+        .map(|l| {
+            (
+                l.multicast_ip,
+                l.source_ip,
+                l.destination_port,
+                l.rtp_enabled,
+            )
+        })
+        .collect();
+    number(&(streams, legs))
+}
+
+/// The same for what a Sender sends to: where.
+pub fn sends(p: &SenderStaged) -> u64 {
+    let legs: Vec<_> = (p.transport_params.iter())
+        .map(|l| (l.destination_ip, l.destination_port))
+        .collect();
+    number(&legs)
+}
+
+fn number(what: &impl std::fmt::Debug) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    format!("{what:?}").hash(&mut h);
+    h.finish()
+}
+
 // ---- The face. ----
 
 /// Clocks: the engine's (`now_ms`, `unix_ms`), and TAI.

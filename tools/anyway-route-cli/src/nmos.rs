@@ -37,7 +37,9 @@ use std::time::{Duration, Instant};
 
 use anyway_control_net::device::IpPrefix;
 use anyway_route::core::core::{lock, Core, Shared};
-use anyway_route::core::nmos::connection::{snapshot, sync, Served, Snapshot, Synced};
+use anyway_route::core::nmos::connection::{
+    receives, sends, snapshot, sync, Served, Snapshot, Synced,
+};
 use anyway_route::core::nmos::model::api::{
     Api, Applied, HttpResponse, Request, TransportFileAnswer,
 };
@@ -282,25 +284,6 @@ fn carrier(name: &str) -> Option<bool> {
     Some(std::fs::read_to_string(file).is_ok_and(|t| t.trim() == "1"))
 }
 
-/// A number for what a Sender or Receiver was last activated with: the same for an activation
-/// that changes nothing, however often it is made. `about` is its parameters.
-fn activation_of(about: Option<impl std::fmt::Debug>) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let Some(about) = about else { return 0 };
-    let mut h = DefaultHasher::new();
-    format!("{about:?}").hash(&mut h);
-    h.finish()
-}
-
-/// What of a Receiver's parameters makes another connection: all but the origin line of its
-/// transport file, which its sender moves on each time it announces.
-fn receiver_about(p: &ReceiverStaged) -> impl std::fmt::Debug + '_ {
-    let file: Vec<&str> = (p.transport_file.data.as_deref().unwrap_or("").lines())
-        .filter(|l| !l.starts_with("o="))
-        .collect();
-    (p.sender_id, p.master_enable, &p.transport_params, file)
-}
-
 /// How many snapshots in a row a refresh pass lets go as stale before it applies one anyway.
 pub const STALE_TRIES: usize = 3;
 
@@ -372,10 +355,8 @@ impl Node {
         };
         let api = &self.api;
         let activation = |direction, id| match direction {
-            Direction::Receiver => {
-                activation_of(api.receiver_active(id).map(|a| receiver_about(&a.params)))
-            }
-            Direction::Sender => activation_of(api.sender_active(id).map(|a| &a.params)),
+            Direction::Receiver => api.receiver_active(id).map_or(0, |a| receives(&a.params)),
+            Direction::Sender => api.sender_active(id).map_or(0, |a| sends(&a.params)),
         };
         let (name, (works, details), seen) = {
             let c = lock(&m.core);

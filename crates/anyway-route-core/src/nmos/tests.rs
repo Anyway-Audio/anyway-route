@@ -1100,6 +1100,47 @@ mod is05 {
     }
 
     #[test]
+    fn only_a_change_of_what_is_received_is_another_activation() {
+        let mut n = Node::new("receives", 2);
+        let rx = n.receiver(0);
+        let mut activate =
+            |sender: Option<&str>, sdp: &str| {
+                let (s, body) = n.call(
+                "PATCH",
+                &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged"),
+                Some(json!({"master_enable": true, "sender_id": sender, "activation": immediate(),
+                            "transport_file": {"data": sdp, "type": "application/sdp"}})),
+            );
+                assert_eq!(s, 200, "{body}");
+                receives(&n.api.receiver_active(rx).unwrap().params)
+            };
+        let first = activate(None, DESK);
+        let id = "8d1d7b7c-0b3c-4d63-9f2c-6f9d5a0e1b11";
+        let origin = DESK.lines().find(|l| l.starts_with("o=")).unwrap();
+        let moved_on = DESK.replace(origin, "o=- 1 99 IN IP4 192.0.2.20");
+        let more_text = format!("{DESK}a=x-anything:1\r\n");
+        assert_ne!(moved_on, DESK);
+        for (sender, sdp) in [
+            (None, DESK),
+            (Some(id), DESK),
+            (None, moved_on.as_str()),
+            (None, more_text.as_str()),
+        ] {
+            assert_eq!(activate(sender, sdp), first, "{sender:?} {sdp}");
+        }
+        for (from, to) in [
+            ("239.69.1.2", "239.69.1.3"),
+            ("audio 5004", "audio 5006"),
+            ("L24/48000/2", "L24/48000/1"),
+            ("L24/48000/2", "L16/48000/2"),
+        ] {
+            let sdp = DESK.replace(from, to);
+            assert_ne!(sdp, DESK, "{from}");
+            assert_ne!(activate(None, &sdp), first, "{to}");
+        }
+    }
+
+    #[test]
     fn an_activation_is_one_edit_and_one_history_line() {
         let mut n = Node::new("one", 2);
         let rx = n.receiver(0);
