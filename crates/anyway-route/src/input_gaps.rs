@@ -14,6 +14,8 @@
 /// the engine opens its sends and streams meanwhile: on a quiet Raspberry Pi 5 with a virtual sound
 /// card, 5 stops of the input and 26 errors of the output, all in the first 11 s, and none after.
 pub const START_MS: u64 = 15_000;
+/// What is lost in that time is said in one plain line when it was this much in all.
+const START_LEAST_MS: u64 = 100;
 /// Less than this is not told from a block that came late.
 const LEAST_MS: f64 = 5.0;
 /// So many looks later it still has to be behind.
@@ -41,6 +43,8 @@ pub struct InputGaps {
     line_ms: Option<u64>,
     /// The device looked at, and since when it is.
     since: Option<(u64, u64)>,
+    /// Stops while it started: how long in all, and when the last was found, after it opened.
+    start: Option<(u64, u64)>,
     /// Not said yet: how many and how long.
     folded: (u64, u64),
 }
@@ -69,13 +73,19 @@ impl InputGaps {
         let since_ms = match self.since {
             Some((of, since_ms)) if of == source => since_ms,
             _ => {
-                self.since = Some((source, now_ms));
+                (self.since, self.start) = (Some((source, now_ms)), None);
                 now_ms
             }
         };
-        if now_ms.saturating_sub(since_ms) < START_MS {
-            self.from = None;
-            return self.folded_line(now_ms);
+        let open_ms = now_ms.saturating_sub(since_ms);
+        if open_ms >= START_MS {
+            let start = self.start.take();
+            if let Some((lost_ms, after_ms)) = start.filter(|(ms, _)| *ms >= START_LEAST_MS) {
+                let after = after_ms.div_ceil(1_000);
+                return Some(format!(
+                    "the input device settled after {after} s; about {lost_ms} ms of its sound are missing from then"
+                ));
+            }
         }
         let now = Point {
             source,
@@ -104,6 +114,11 @@ impl InputGaps {
             return self.folded_line(now_ms);
         }
         let ms = lost_ms.round() as u64;
+        if open_ms < START_MS {
+            let before = self.start.map_or(0, |(ms, _)| ms);
+            self.start = Some((before + ms, open_ms));
+            return self.folded_line(now_ms);
+        }
         self.count += 1;
         self.total_ms += ms;
         self.folded.0 += 1;
@@ -228,7 +243,8 @@ mod tests {
         // One look 20 ms ahead; and one 8 ms ahead every 1.4 s.
         let (g, said) = passes(|now| f64::from(now == 3_000) * -20.0, 20_000);
         assert_eq!((g.totals(), said.len()), ((0, 0), 0), "{said:?}");
-        let often = |now: u64| f64::from(now.is_multiple_of(1_400)) * -8.0;
+        // (Before 0 the device is where it is at 0.)
+        let often = |now: u64| f64::from(now > 0 && now.is_multiple_of(1_400)) * -8.0;
         let (g, said) = passes(often, 60_000);
         assert_eq!((g.totals(), said.len()), ((0, 0), 0), "{said:?}");
         // Ahead for good (its first blocks were stamped late), and then a stop.
@@ -260,17 +276,17 @@ mod tests {
     #[test]
     fn what_happens_while_a_device_starts_is_not_counted() {
         // As a quiet Raspberry Pi 5 had it: five stops in the first ten seconds, none after.
-        let starts = |now: u64| (now.min(8_000) / 1_600) as f64 * 30.0;
+        let starts = |now: u64| (now.min(10_500) / 2_100) as f64 * 30.0;
         let mut g = InputGaps::default();
         for source in [1, 2] {
             for now in (0..60_000).step_by(50) {
                 let frames = (now as f64 - starts(now)) * 48.0 + 1_000_000.0;
                 let at = (frames.floor() as u32, frames.fract());
                 let at_ms = source * 100_000 + now;
-                assert_eq!(
-                    g.look(at_ms, source, at_ms as i64 * 1_000_000, at, RATE),
-                    None
-                );
+                let said = g.look(at_ms, source, at_ms as i64 * 1_000_000, at, RATE);
+                let settled = "the input device settled after 11 s; about 150 ms of its sound are missing from then";
+                let due = (now == START_MS).then_some(settled);
+                assert_eq!(said.as_deref(), due, "{now}");
             }
         }
         assert_eq!(g.totals(), (0, 0));

@@ -45,7 +45,8 @@ A small release, to take soon after beta.4 if a Linux computer sends from a soun
   again, and the sends have silence for that time. Nothing said so before. The history has it from
   5 ms on, at most one line in 10 s, with the rest counted in the next; for the output device it says
   how often it ran out of sound.
-  A device just opened is not counted for 15 s: its start is no alarm.
+  A device just opened is not counted for 15 s: its start is no alarm. If 100 ms or more of the
+  input were lost by then, one plain line says so ("settled after 11 s").
 - `/metrics` counts them: `anyway_route_input_device_stops_total`,
   `anyway_route_input_device_stopped_seconds_total` and `anyway_route_output_device_errors_total`.
 - For a device opened directly (`--card device`), not a virtual card.
