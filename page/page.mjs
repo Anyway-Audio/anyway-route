@@ -51,6 +51,64 @@ export const MAX_LEVEL_ENGINES = 16;
 export const MATRIX_LEVELS = Object.freeze(["sends", "receives"]);
 export const TRACE_LEVELS = Object.freeze(["sends", "receives", "inputs", "outputs"]);
 
+/**
+ * The time the page itself was running and reading, by a beat every BEAT_MS. A page that was
+ * stopped (its computer asleep, its tab frozen) or too busy to read its sockets did not listen in
+ * that time, and must not take its own silence for a device's:
+ * - a gap of more than STOPPED_MS between two beats counts for nothing, and starts CHECKING_MS
+ *   in which nothing is judged (`checking`);
+ * - `listened`, the time silence is counted by, moves only once what waited to be read when the
+ *   beat came has had its turn: each beat posts a message behind it (`post`), and the time is
+ *   the beat's when that message comes.
+ */
+export const BEAT_MS = 250;
+export const STOPPED_MS = 2000;
+export const CHECKING_MS = 5000;
+export class Attention {
+  constructor(now, post = (f) => f()) {
+    this.now = now;
+    this.post = post;
+    this.ms = 0;
+    this.listened = 0;
+    this.last = now();
+    this.checkingUntil = 0;
+  }
+
+  beat() {
+    const at = this.now();
+    const gap = Math.max(0, at - this.last);
+    this.last = at;
+    if (gap > STOPPED_MS) this.checkingUntil = this.ms + CHECKING_MS;
+    else this.ms += gap;
+    const ms = this.ms;
+    this.post(() => {
+      this.listened = Math.max(this.listened, ms);
+    });
+  }
+
+  /** The page was stopped a moment ago: what it knows of its links is not judged yet. */
+  get checking() {
+    // A stop that no beat has told of yet counts as well.
+    return this.ms < this.checkingUntil || this.now() - this.last > STOPPED_MS;
+  }
+}
+
+/** Runs a function behind what waits in the browser's queue now (sockets' messages too). */
+function postBehind() {
+  if (typeof MessageChannel !== "function") return undefined;
+  const { port1, port2 } = new MessageChannel();
+  const waiting = [];
+  port1.onmessage = () => waiting.shift()?.();
+  // In Node (the tests) it holds nothing open.
+  port1.unref?.();
+  return (f) => {
+    waiting.push(f);
+    port2.postMessage(0);
+  };
+}
+
+/** How often in a row a device that could not be read whole is read again. */
+export const HALF_READS = 3;
 /** The AES70 keep-alive the page asks of each device (AES70-3 6.4): 10 s. */
 export const KEEP_ALIVE_MS = 10000;
 
@@ -878,23 +936,24 @@ export function linkSummary(devices, utcOffsetMin = -new Date().getTimezoneOffse
  * snapshots), the one that served the page (`homeKey`) marked. A name is the matrix's
  * (`names`, by key), else the device's own, else its address: never a guess. `seen` (a Map
  * the caller keeps) holds what only the page knows: whether a device ever answered, since when
- * (`now`, Unix ms) it is asked, and since when one that answered no longer does. How long is
- * too long is the core's to say (`waited_ms`: asked with no answer, or live and not heard).
+ * it is asked (`listened`, the page's running time: Attention), and since when (`now`, Unix ms)
+ * one that answered no longer does. How long is too long is the core's to say (`waited_ms`:
+ * asked with no answer, or live and not heard).
  */
-export function linkDevices(peers, homeKey, names, seen, now) {
+export function linkDevices(peers, homeKey, names, seen, now, listened = now) {
   const list = peers.filter((p) => p.isAnyway !== false);
   const keys = new Set(list.map((p) => p.key));
   for (const k of seen.keys()) if (!keys.has(k)) seen.delete(k);
   return list.map((p) => {
     const live = p.link.state === "live";
-    const s = seen.get(p.key) ?? { live: false, since: null, asked: now };
+    const s = seen.get(p.key) ?? { live: false, since: null, asked: listened };
     if (live) Object.assign(s, { live: true, since: null });
     else if (s.live && s.since === null) s.since = now;
     seen.set(p.key, s);
     const own = (p.identity && p.identity.name) || p.foundName;
     const name = names.get(p.key) ?? (isBlank(own) ? p.key.replace(/^wss?:\/\//, "").replace(/\/$/, "") : own);
     const quiet = Math.max(0, Math.round(p.quietMs ?? 0));
-    const waited = live ? quiet : s.live ? 0 : Math.max(0, now - s.asked);
+    const waited = live ? quiet : s.live ? 0 : Math.max(0, Math.round(listened - s.asked));
     return { name, state: live ? "live" : s.live ? "lost" : "connecting", since_ms: live ? now - quiet : s.since, waited_ms: waited, connected: p.key === homeKey };
   });
 }
@@ -2177,7 +2236,8 @@ const MEMBERS = Object.freeze({
  * called after anything this peer knows changes.
  */
 export class Peer {
-  constructor({ url, glue, WebSocketImpl, now, onChange, onLevels = null, served = false, foundName = "", roleMs = ROLE_MS }) {
+  constructor({ url, glue, WebSocketImpl, now, onChange, onLevels = null, served = false, foundName = "", roleMs = ROLE_MS, attention = new Attention(now) }) {
+    this.attention = attention;
     this.key = normalUrl(url);
     this.url = url;
     this.served = served;
@@ -2195,11 +2255,13 @@ export class Peer {
     this.clockTimer = null;
     this.answers = new Map();
     this.link = { state: "connecting" };
-    /** When anything was last heard from it (this page's clock); null before. */
+    /** When anything was last heard from it, in the page's own running time (Attention); null before. */
     this.heardAt = null;
     this.reachable = false;
     this.identity = null;
     this.isAnyway = null;
+    /** Connections in a row on which the device could not be read whole (halfRead). */
+    this.halfReads = 0;
     // Its DeviceRole (the device manager's, property 3.6): where it is; null until read (and
     // when it has none to give), "" when it says none. `roleRead`: it has answered (or refused).
     this.role = null;
@@ -2357,7 +2419,7 @@ export class Peer {
     };
     socket.onmessage = (ev) => {
       if (!(ev.data instanceof ArrayBuffer)) return;
-      this.heardAt = this.now();
+      this.heardAt = this.attention.ms;
       this.engine.receive(id, ev.data, this.now());
       this.drive();
     };
@@ -2459,8 +2521,42 @@ export class Peer {
     }
   }
 
+  /**
+   * Live, and not whole: a list of the device's objects was asked for twice and not answered in
+   * time (`truncated`: a page or a network too busy), and an object this page needs is not among
+   * those read. Such a device is not judged by what is missing (called no Anyway device, say, and
+   * closed for good): it is read again, HALF_READS times at most.
+   */
+  halfRead() {
+    if (this.halfReads >= HALF_READS) return false;
+    const found = [DEVICE_ROLE, STREAMS_ROLE, ENGINE_ROLE].filter((r) => this.findRole(r) !== null);
+    if (found.length === 3) return false;
+    return Boolean(this.engine.state().truncated) || (this.isAnyway === true && !found.includes(DEVICE_ROLE));
+  }
+
+  /** Drops the connection; the engine makes another after its wait. */
+  connectAgain() {
+    if (this.closedForGood) return;
+    if (this.sock) {
+      const { id, socket } = this.sock;
+      this.sock = null;
+      socket.onclose = null;
+      socket.close();
+      this.engine.closed(id, this.now());
+    }
+    this.drive();
+  }
+
   onLive() {
     const e = this.engine;
+    if (this.halfRead()) {
+      this.halfReads += 1;
+      this.reachable = false;
+      this.link = { state: "connecting" };
+      setTimeout(() => this.connectAgain(), 0);
+      return;
+    }
+    this.halfReads = 0;
     // A new connection may be to a newer device: each member is asked again.
     this.unsupported.clear();
     this.generations.clear();
@@ -3001,8 +3097,9 @@ export class Peer {
       foundName: this.foundName,
       reachable: this.reachable,
       link: this.link,
-      // How long nothing was heard from it (the clock is read every CLOCK_POLL_MS).
-      quietMs: this.heardAt === null ? 0 : this.now() - this.heardAt,
+      // How long nothing was heard from it while the page listened (its clock is read every
+      // CLOCK_POLL_MS).
+      quietMs: this.heardAt === null ? 0 : Math.max(0, this.attention.listened - this.heardAt),
       identity: this.identity,
       role: this.role,
       isAnyway: this.isAnyway,
@@ -3063,6 +3160,10 @@ export class Network {
     this.levelsWanted = [];
     this.levelEngines = { followed: 0, of: 0 };
     this.peers = new Map();
+    this.attention = new Attention(now, postBehind());
+    const beating = setInterval(() => this.attention.beat(), BEAT_MS);
+    // In Node (the tests) it holds nothing open.
+    beating.unref?.();
     this.homeKey = normalUrl(homeUrl);
     this.extras = extraUrls.map(normalUrl);
     this.ignoredExtras = [...ignoredUrls];
@@ -3110,6 +3211,7 @@ export class Network {
       served,
       foundName,
       roleMs: this.roleMs,
+      attention: this.attention,
       onChange: (p) => this.changed(p),
       onLevels: this.onLevels,
     });
@@ -6711,14 +6813,16 @@ function start() {
 
   function drawLink(v, link) {
     const names = new Map(v.receives.map((d) => [d.key, d.place ? `${d.place} / ${d.name}` : d.name]));
-    const sum = linkSummary(linkDevices(network.snapshots(), network.homeKey, names, linkSeen, Date.now()));
+    // Just stopped or asleep: the sign keeps what it last said, and says that it checks.
+    const checking = network.attention.checking && linkSum !== null;
+    const sum = checking ? linkSum : linkSummary(linkDevices(network.snapshots(), network.homeKey, names, linkSeen, Date.now(), network.attention.listened));
     // A name is text, as the device chose it: never markup.
     const name = sum.name || location.host;
     ui.link.dataset.sign = sum.state;
     text(ui.linkWho, name);
     attr(ui.linkWho, "href", deviceHash("engine", network.homeKey));
     attr(ui.linkWho, "title", sum.text);
-    text(ui.linkText, link.state === "closed" ? LINK_WORDS.closed : sum.word || LINK_WORDS.connecting);
+    text(ui.linkText, link.state === "closed" ? LINK_WORDS.closed : checking ? core.linkChecking() : sum.word || LINK_WORDS.connecting);
     attr(ui.linkSign, "title", sum.count);
     text(ui.linkSpoken, sum.spoken);
     const title = sum.name ? `${sum.name} \u00b7 Anyway Route` : "Anyway Route";

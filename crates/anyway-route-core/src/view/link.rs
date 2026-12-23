@@ -106,6 +106,10 @@ pub struct LinkSummary {
     pub devices: Vec<LinkLine>,
 }
 
+/// The word beside the sign while a controller that was itself stopped (asleep, frozen) reads
+/// what came meanwhile: the sign keeps its last state so long.
+pub const CHECKING: &str = "Checking";
+
 /// The words for a state.
 pub fn state_words(state: LinkState) -> &'static str {
     match state {

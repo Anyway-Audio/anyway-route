@@ -463,6 +463,12 @@ pub(crate) fn link_summary_json(devices: &str, utc_offset_min: f64) -> String {
     .to_string()
 }
 
+/// The sign's word while the page reads what came while it was stopped (view::link::CHECKING).
+#[wasm_bindgen(js_name = linkChecking)]
+pub fn link_checking() -> String {
+    anyway_route_core::view::link::CHECKING.to_string()
+}
+
 /// What is said when another device answers at the page's address
 /// (view::link::handed_on_words).
 #[wasm_bindgen(js_name = handedOnWords)]

@@ -21,7 +21,7 @@
 // the serving engine's page (which no DNS-SD finds for them either). Stops
 // only what it started.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import net from "node:net";
@@ -2377,6 +2377,70 @@ async function mockupScene(browser) {
  * nothing and say so, or make the route aimed at (where the page could keep the crossing in
  * its place); it must never make another. The same for a switch on the device page.
  */
+/** A process and all it started, by process ID (Linux). */
+function processTree(pid) {
+  const parents = new Map();
+  for (const d of readdirSync("/proc")) {
+    if (!/^\d+$/.test(d)) continue;
+    try {
+      parents.set(Number(d), Number(readFileSync(`/proc/${d}/stat`, "utf8").split(") ").pop().split(" ")[1]));
+    } catch {
+      // it went
+    }
+  }
+  const out = [pid];
+  for (let k = 0; k < out.length; k += 1) for (const [p, parent] of parents) if (parent === out[k]) out.push(p);
+  return out;
+}
+
+// The page asleep (its computer, or the tab): what it says of its links when it wakes. The
+// browser, every process of it, is stopped, and goes on after a while.
+async function asleep(browser) {
+  if (process.platform !== "linux") return console.log("skip: stopping a browser's processes needs Linux's /proc");
+  const aWeb = await freePort();
+  const A = await startEngine("ZA", ["--page", PAGE], aWeb);
+  const B = await startEngine("ZB", ["--allow-page", `http://127.0.0.1:${aWeb}`]);
+  await viewport(browser, false);
+  await browser.navigate(`http://127.0.0.1:${A.web}/?engine=${encodeURIComponent(B.ws)}`);
+  const sign = () => browser.evaluate(`document.getElementById('link').dataset.sign`);
+  await until("both live", async () => (await sign()) === "good" && (await browser.evaluate(`document.getElementById('link-spoken').textContent`)).includes("2 of 2"), 40000);
+  // Every change of the sign and its word, as it comes.
+  const watch = () => browser.evaluate(`(() => { const l = document.getElementById('link'), w = document.getElementById('link-text'); const log = (window.__signs = []); const note = () => { const x = l.dataset.sign + ' ' + w.textContent; if (log.at(-1)?.[0] !== x) log.push([x, Math.round(performance.now())]); }; note(); window.__signsWatch?.disconnect(); window.__signsWatch = new MutationObserver(note); window.__signsWatch.observe(l, { attributes: true, childList: true, characterData: true, subtree: true }); })()`);
+  const seen = async () => JSON.parse(await browser.evaluate(`JSON.stringify(window.__signs.map((x) => x[0]))`));
+  const stop = async (ms) => {
+    const tree = processTree(browser.child.pid);
+    for (const p of tree) process.kill(p, "SIGSTOP");
+    await sleep(ms);
+    for (const p of tree.reverse()) process.kill(p, "SIGCONT");
+  };
+  // All three when the scene is asked for by name; one of them in a whole run.
+  for (const s of (process.env.E2E_SCENE ?? "").includes("asleep") ? [12, 22, 50] : [22]) {
+    await watch();
+    await stop(s * 1000);
+    await until("the page checks", async () => (await seen()).some((x) => x === "good Checking"), 15000);
+    await until("and says Live again", async () => (await seen()).at(-1) === "good Live", 15000);
+    await sleep(8000);
+    const all = await seen();
+    ok(all.every((x) => x === "good Live" || x === "good Checking") && all.at(-1) === "good Live", `asleep: stopped for ${s} s and woken, the page keeps the dot, says "Checking", then "Live" (${all.join(", ")})`);
+  }
+  // One that died meanwhile is told within 25 s of the page's running.
+  await watch();
+  B.child.kill("SIGSTOP");
+  try {
+    await stop(12_000);
+    const t0 = Date.now();
+    await until("the dead engine told", async () => (await sign()) === "degraded", 40000);
+    const took = Date.now() - t0;
+    ok(took < 25_500, `asleep: an engine that died beside it is told ${(took / 1000).toFixed(1)} s after the page woke (at most 25; ${(await seen()).join(", ")})`);
+  } finally {
+    B.child.kill("SIGCONT");
+  }
+  for (const e of [A, B]) {
+    e.child.stoppedByTest = true;
+    e.child.kill("SIGINT");
+  }
+}
+
 // The link sign in the header: the connected device's name, a dot or a cross with the word,
 // and the details that slide out. The words are the core's (view::link::link_summary).
 async function linkSign(browser) {
@@ -2999,7 +3063,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign };
+    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep };
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3015,6 +3079,7 @@ try {
   await mockupScene(browser);
   await movedUnderThePointer(browser);
   await linkSign(browser);
+  await asleep(browser);
   browser.close();
 } catch (e) {
   if (e !== null) failures += 1;
