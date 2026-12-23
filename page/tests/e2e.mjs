@@ -21,7 +21,7 @@
 // the serving engine's page (which no DNS-SD finds for them either). Stops
 // only what it started.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import net from "node:net";
@@ -136,7 +136,7 @@ const BARE_PATCH = (label) =>
 
 /** The engines that ended without the test ending them, for the failure's report. */
 const gone = [];
-async function startEngine(label, extra = [], web = null, { sound = true } = {}) {
+async function startEngine(label, extra = [], web = null, { sound = true, name = `Engine ${label}` } = {}) {
   const port = await freeDynamicPort();
   mkdirSync(join(temp, label), { recursive: true });
   // No sound device: a device no computer has, and a patch that has none either.
@@ -155,7 +155,7 @@ async function startEngine(label, extra = [], web = null, { sound = true } = {})
     "--patch",
     join(temp, label, "patch.toml"),
     "--name",
-    `Engine ${label}`,
+    name,
     "--device",
     device,
     "--input-device",
@@ -747,40 +747,35 @@ async function main() {
   });
   ok(shown, `the page shows the route on: ${shown.label}`);
 
-  // Levels: the devices here give silence, so what is sent and received is silent, and an
-  // output with no route is not measured. A mark moves nothing and draws nothing.
-  const marks = () =>
-    browser.evaluate(`(() => {
-      const l = (th) => th.querySelector('.lv')?.dataset.l;
-      const cols = Object.fromEntries([...document.querySelectorAll('#matrix th.ch[data-col]')].map((t) => [t.dataset.col, l(t)]));
-      const rows = [...document.querySelectorAll('#matrix th.rh[data-row]')].map(l);
-      const sizes = new Set([...document.querySelectorAll('#matrix th.ch .lv')].map((m) => m.getBoundingClientRect().width + 'x' + m.getBoundingClientRect().height));
-      return { cols, rows, sizes: [...sizes] };
-    })()`);
+  // Levels: the devices here give silence, so what is sent is silent, in its row's header; a
+  // column has no mark and no level. A mark moves nothing and draws nothing.
   const lit = await until("levels on the page", async () => {
-    const m = await marks();
-    return m.cols[outA(1)] === "silent" && m.rows.includes("silent") && m;
+    const m = await browser.evaluate(`(() => {
+      const all = (q) => [...document.querySelectorAll(q)];
+      return {
+        rows: all('#matrix th.rh[data-row]').map((th) => th.querySelector('.lv')?.dataset.l),
+        cols: all('#matrix th.ch .lv').length,
+        sizes: [...new Set(all('#matrix th.rh .lv').map((m) => m.getBoundingClientRect().width + 'x' + m.getBoundingClientRect().height))],
+        key: document.getElementById('levels-key').textContent.replace(/\\s+/g, ' ').trim(),
+      };
+    })()`);
+    return m.rows.includes("silent") && m;
   });
-  ok(lit.cols[outA(2)] === "none", `an output with no route is not measured, not silent (${JSON.stringify(lit)})`);
-  // A column that begins a location, a device or a block has its rule in its width.
-  const wide = lit.sizes.map((x) => x.split("x").map(Number));
-  ok(wide.every(([w, h]) => h === 4 && w >= 21 && w <= 22), `every output's mark has its column's size, measured or not (${lit.sizes})`);
-  // Who does not see the marks hears them: a channel's name says its level as the focus comes
-  // to it (and every 10 s), and a header's title as the pointer does.
+  ok(lit.cols === 0 && lit.rows.every(Boolean) && lit.sizes.length === 1 && lit.key.startsWith("Level sent:") && !/received/.test(lit.key), `each send channel's row has a mark of one size, no column has one, and the line under the matrix says "Level sent" (${JSON.stringify(lit)})`);
+  // Who does not see the marks hears them: a send channel's name says its level as the focus
+  // comes to it (and every 10 s), and its header's title as the pointer does. A column says none.
   const named = await browser.evaluate(`(() => {
-    const th = [...document.querySelectorAll('#matrix th.ch[data-col]')].find((t) => t.dataset.col === ${JSON.stringify(outA(1))});
-    const b = th.querySelector('button.name');
+    const over = (b) => b.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+    const say = (x) => { x.focus(); const l = x.getAttribute('aria-label') ?? x.textContent; x.blur(); over(x); return [l, x.closest('th').title]; };
     const was = document.activeElement;
-    b.focus();
-    const label = b.getAttribute('aria-label');
-    was && was.focus ? was.focus() : b.blur();
-    b.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
-    const row = [...document.querySelectorAll('#matrix th.rh[data-row] button.name')].map((x) => { x.focus(); const l = x.getAttribute('aria-label'); x.blur(); return l; });
-    return { label, title: th.title, row };
+    const out = { row: [...document.querySelectorAll('#matrix th.rh[data-row] button.name')].map(say), col: [...document.querySelectorAll('#matrix th.ch[data-col] button.name')].map(say) };
+    was && was.focus && was.focus();
+    return out;
   })()`);
   ok(
-    named.label.endsWith(", receives, before the card: silent") && named.title.endsWith("\nReceives, before the card: silent") && named.row.some((l) => /^1 .*, sends: silent$/.test(l ?? "")) && named.row.every((l) => /, sends: /.test(l ?? "")),
-    `a channel's accessible name and its title say its level (${JSON.stringify(named)})`,
+    named.row.some(([l, t]) => /^1 .*, sends: silent$/.test(l) && t.endsWith("\nSends: silent")) && named.row.every(([l]) => /, sends: /.test(l)) &&
+      named.col.length > 0 && named.col.every(([l, t]) => l !== "" && !/receives|silent|measured|dBFS/.test(l + t)),
+    `a send channel's accessible name and its title say its level, an output's say none (${JSON.stringify(named)})`,
   );
   const still = await browser.evaluate(`(async () => {
     const m = document.getElementById('matrix');
@@ -2377,6 +2372,92 @@ async function mockupScene(browser) {
  * nothing and say so, or make the route aimed at (where the page could keep the crossing in
  * its place); it must never make another. The same for a switch on the device page.
  */
+/** A process and all it started, by process ID (Linux). */
+function processTree(pid) {
+  const parents = new Map();
+  for (const d of readdirSync("/proc")) {
+    if (!/^\d+$/.test(d)) continue;
+    try {
+      parents.set(Number(d), Number(readFileSync(`/proc/${d}/stat`, "utf8").split(") ").pop().split(" ")[1]));
+    } catch {
+      // it went
+    }
+  }
+  const out = [pid];
+  for (let k = 0; k < out.length; k += 1) for (const [p, parent] of parents) if (parent === out[k]) out.push(p);
+  return out;
+}
+
+// The page asleep (its computer, or the tab): what it says of its links when it wakes. The
+// browser, every process of it, is stopped, and goes on after a while.
+async function asleep(browser) {
+  if (process.platform !== "linux") return console.log("skip: stopping a browser's processes needs Linux's /proc");
+  const aWeb = await freePort();
+  const A = await startEngine("ZA", ["--page", PAGE], aWeb);
+  const B = await startEngine("ZB", ["--allow-page", `http://127.0.0.1:${aWeb}`]);
+  await viewport(browser, false);
+  await browser.navigate(`http://127.0.0.1:${A.web}/?engine=${encodeURIComponent(B.ws)}`);
+  const sign = () => browser.evaluate(`document.getElementById('link').dataset.sign`);
+  await until("both live", async () => (await sign()) === "good" && (await browser.evaluate(`document.getElementById('link-spoken').textContent`)).includes("2 of 2"), 40000);
+  // Every change of the sign and its word, as it comes.
+  const watch = () => browser.evaluate(`(() => { const l = document.getElementById('link'), w = document.getElementById('link-text'); const log = (window.__signs = []); const note = () => { const x = l.dataset.sign + ' ' + w.textContent; if (log.at(-1)?.[0] !== x) log.push([x, Math.round(performance.now())]); }; note(); window.__signsWatch?.disconnect(); window.__signsWatch = new MutationObserver(note); window.__signsWatch.observe(l, { attributes: true, childList: true, characterData: true, subtree: true }); })()`);
+  const seen = async () => JSON.parse(await browser.evaluate(`JSON.stringify(window.__signs.map((x) => x[0]))`));
+  const stop = async (ms) => {
+    const tree = processTree(browser.child.pid);
+    for (const p of tree) process.kill(p, "SIGSTOP");
+    await sleep(ms);
+    for (const p of tree.reverse()) process.kill(p, "SIGCONT");
+  };
+  // All three when the scene is asked for by name; one of them in a whole run.
+  for (const s of (process.env.E2E_SCENE ?? "").includes("asleep") ? [12, 22, 50] : [22]) {
+    await watch();
+    await stop(s * 1000);
+    await until("the page checks", async () => (await seen()).some((x) => x === "good Checking"), 15000).catch(async (e) => {
+      throw new Error(`${e.message} after a stop of ${s} s (${await browser.evaluate("JSON.stringify([window.__signs, Math.round(performance.now())])")})`);
+    });
+    await until("and says Live again", async () => (await seen()).at(-1) === "good Live", 15000);
+    await sleep(8000);
+    const all = await seen();
+    ok(all.every((x) => x === "good Live" || x === "good Checking") && all.at(-1) === "good Live", `asleep: stopped for ${s} s and woken, the page keeps the dot, says "Checking", then "Live" (${all.join(", ")})`);
+  }
+  // The network comes back 8 s after the page: the engines are held from just after the stop
+  // began until then. What they said in between the two is read after the wake and is no sign of
+  // life: the sign keeps checking until they are heard. Held for 20 s in all: an engine's own
+  // watchdog ends it after 30.
+  {
+    await watch();
+    const tree = processTree(browser.child.pid);
+    for (const p of tree) process.kill(p, "SIGSTOP");
+    await sleep(300);
+    for (const e of [A, B]) e.child.kill("SIGSTOP");
+    await sleep(12_000);
+    for (const p of tree.reverse()) process.kill(p, "SIGCONT");
+    await sleep(8000);
+    const held = await seen();
+    for (const e of [A, B]) e.child.kill("SIGCONT");
+    await until("Live once they are heard", async () => (await seen()).at(-1) === "good Live", 20000);
+    await sleep(5000);
+    const all = await seen();
+    ok(held.at(-1) === "good Checking" && all.every((x) => x === "good Live" || x === "good Checking") && all.at(-1) === "good Live", `asleep: with the network back only 8 s after the wake the page checks until then, and says no cross (${all.join(", ")})`);
+  }
+  // One that died meanwhile is told within 25 s of the page's running.
+  await watch();
+  B.child.kill("SIGSTOP");
+  try {
+    await stop(12_000);
+    const t0 = Date.now();
+    await until("the dead engine told", async () => (await sign()) === "degraded", 40000);
+    const took = Date.now() - t0;
+    ok(took < 25_500, `asleep: an engine that died beside it is told ${(took / 1000).toFixed(1)} s after the page woke (at most 25; ${(await seen()).join(", ")})`);
+  } finally {
+    B.child.kill("SIGCONT");
+  }
+  for (const e of [A, B]) {
+    e.child.stoppedByTest = true;
+    e.child.kill("SIGINT");
+  }
+}
+
 // The link sign in the header: the connected device's name, a dot or a cross with the word,
 // and the details that slide out. The words are the core's (view::link::link_summary).
 async function linkSign(browser) {
@@ -2477,7 +2558,7 @@ async function linkSign(browser) {
     // A name with markup in it is text.
     await ca.rename(MARKUP);
     s = await state("the renamed engine", (x) => x.who === MARKUP);
-    ok(s.kids === 0 && !s.ran && s.title === MARKUP && s.tab.startsWith(MARKUP), `link, ${at}: a rename is followed live, and a name with markup is text in the header, its title and the tab (${JSON.stringify(s.who)})`);
+    ok(s.kids === 0 && !s.ran && s.title === `${MARKUP} \u00b7 Live` && s.tab.startsWith(MARKUP), `link, ${at}: a rename is followed live, and a name with markup is text in the header, its title and the tab (${JSON.stringify(s.who)})`);
     s = await open();
     ok(s.panel[1] === `${MARKUP} \u00b7 Live \u00b7 connected` && s.kids === 0 && !s.ran, `link, ${at}: and text in the details (${JSON.stringify(s.panel[1])})`);
     await key(browser, "Escape", "Escape", 27);
@@ -2485,7 +2566,7 @@ async function linkSign(browser) {
 
     // 255 bytes of name: cut with an ellipsis, whole in the title; the sign and the lock keep their place, the header its height.
     await ca.rename(LONG);
-    s = await state("the long name", (x) => x.title === LONG);
+    s = await state("the long name", (x) => x.title === `${LONG} \u00b7 Live`);
     // Measured from the header's own top and without the grid's own scroll (the phone's; a tap
     // may scroll it): a scroll is no move of the layout.
     ok((phone || s.cut) && s.head === head && s.below === below && s.toMatrix === toMatrix && s.over <= 0, `link, ${at}: a 255-byte name is cut; the header keeps its height, the tabs and the matrix their place below it, and the page its width (${head} then ${s.head} px; tabs ${below} then ${s.below}; matrix ${toMatrix} then ${s.toMatrix}, its grid scrolled by ${s.grid}; ${s.over} px too wide)`);
@@ -2534,8 +2615,36 @@ async function linkSign(browser) {
   s = await state("handed on", (x) => x.who === "Engine LC" && x.word === "Live");
   const said = await until("the handover said", async () => { const t = await status(); return t.includes("Engine LC") ? t : null; });
   ok(said === "Connected to Engine LC now (was Laptop)." && s.tab === "Engine LC \u00b7 Anyway Route", `link: another engine at the page's address: the name follows and the page says so ("${said}"; tab "${s.tab}")`);
+  // The same address and the same NAME, another device: said by its ID.
   C.child.stoppedByTest = true;
   C.child.kill("SIGINT");
+  await until("C gone", () => C.child.exitCode !== null, 20000);
+  const D2 = await startEngine("LD", ["--page", PAGE], aWeb, { name: "Engine LC" });
+  const again = await until("the other of the same name said", async () => { const t = await status(); return t.includes("also named") ? t : null; }, 40000);
+  ok(again === "Another device answers here now, also named Engine LC.", `link: another engine of the same name at the page's address is said too ("${again}")`);
+  // The same device after a restart is no other.
+  await browser.evaluate(`document.getElementById('status').textContent = ''`);
+  D2.child.stoppedByTest = true;
+  D2.child.kill("SIGINT");
+  await until("D gone", () => D2.child.exitCode !== null, 20000);
+  await state("lost again", (x) => x.sign === "lost");
+  const D3 = await startEngine("LD", ["--page", PAGE], aWeb, { name: "Engine LC" });
+  await state("back", (x) => x.word === "Live" && x.sign === "degraded");
+  await sleep(3000);
+  ok((await status()) === "", `link: the same engine started again is not said to be another`);
+  // Its process stopped (frozen), the connection standing: not good for longer than 25 s.
+  D3.child.kill("SIGSTOP");
+  const t0 = Date.now();
+  try {
+    await state("the frozen engine lost", (x) => x.sign === "lost");
+    const took = Date.now() - t0;
+    // Over 10 s: by its silence, not by a connection that closed.
+    ok(took > 10_000 && took < 26_000, `link: a frozen engine is no longer said to be live after ${(took / 1000).toFixed(1)} s (its connection stands; at most 25 s)`);
+  } finally {
+    D3.child.kill("SIGCONT");
+  }
+  D3.child.stoppedByTest = true;
+  D3.child.kill("SIGINT");
 }
 
 async function movedUnderThePointer(browser) {
@@ -2971,7 +3080,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign };
+    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep };
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -2987,6 +3096,7 @@ try {
   await mockupScene(browser);
   await movedUnderThePointer(browser);
   await linkSign(browser);
+  await asleep(browser);
   browser.close();
 } catch (e) {
   if (e !== null) failures += 1;

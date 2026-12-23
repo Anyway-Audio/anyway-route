@@ -28,20 +28,50 @@ pub struct LinkDevice {
     /// Its name as the matrix writes it; the address it was asked at while it has none.
     pub name: String,
     pub state: LinkState,
-    /// Since when it is in this state (Unix ms), where the controller or its engine knows.
+    /// Since when it is lost (Unix ms), where the controller or its engine knows; for one held
+    /// live, when it was last heard.
     #[serde(default)]
     pub since_ms: Option<u64>,
+    /// Connecting: how long it has been asked. Live: how long nothing was heard from it.
+    #[serde(default)]
+    pub waited_ms: u64,
     /// The one the controller is connected to: the engine that served the page. A controller
     /// with none (the phone, which holds every device alike) marks none.
     #[serde(default)]
     pub connected: bool,
+    /// Not on the network any more: it was live, went silent and then left the list of devices
+    /// found, with no goodbye. What the controller takes it away by; "" for any other.
+    #[serde(default)]
+    pub gone: String,
+}
+
+/// The button that takes one gone device away, and the one for all of them.
+pub const REMOVE: &str = "Remove";
+pub const REMOVE_ALL: &str = "Remove all";
+
+/// A device asked this long with no answer counts as not live.
+pub const ANSWER_LIMIT_MS: u64 = 10_000;
+/// A device nothing was heard from this long counts as not live, though its connection stands:
+/// twice the controllers' keep-alive (AES70-3 6.4) of 10 s. The connection itself is given up
+/// after three.
+pub const HEARD_LIMIT_MS: u64 = 20_000;
+
+impl LinkDevice {
+    /// Its state as the sign counts it, and whether it ever answered.
+    fn counted(&self) -> (LinkState, bool) {
+        match self.state {
+            LinkState::Connecting if self.waited_ms >= ANSWER_LIMIT_MS => (LinkState::Lost, false),
+            LinkState::Live if self.waited_ms >= HEARD_LIMIT_MS => (LinkState::Lost, true),
+            s => (s, s != LinkState::Connecting),
+        }
+    }
 }
 
 /// What the sign says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LinkSign {
-    /// Every device answers (one still being asked for the first time takes nothing away).
+    /// Every device answers (one asked for less than [`ANSWER_LIMIT_MS`] takes nothing away).
     Good,
     /// The controller's own link is live and a device it knows does not answer.
     Degraded,
@@ -60,7 +90,11 @@ pub struct LinkLine {
     pub state: LinkState,
     pub since_ms: Option<u64>,
     pub connected: bool,
-    /// "Pi 2 · Not reachable since 18:42"; no "since" where none is known.
+    /// [`LinkDevice::gone`]: with it the line has a button, [`REMOVE`].
+    pub gone: String,
+    /// Its state in words: "Not reachable since 18:42"; no "since" where none is known.
+    pub said: String,
+    /// "Pi 2 · Not reachable since 18:42".
     pub text: String,
 }
 
@@ -70,7 +104,7 @@ pub struct LinkSummary {
     pub state: LinkSign,
     /// The connected device's name; empty with none.
     pub name: String,
-    /// The word beside the sign: "Live", "Lost", "Connecting"; empty with no device.
+    /// The word beside the sign: "Live", "Lost", "No answer", "Connecting"; empty with no device.
     pub word: &'static str,
     /// In one line: "Laptop · Live"; with no connected device "3 of 4 live".
     pub text: String,
@@ -78,9 +112,15 @@ pub struct LinkSummary {
     pub spoken: String,
     /// "3 of 4 live": the panel's first line.
     pub count: String,
+    /// The words of the button for all gone devices, "" with fewer than two.
+    pub remove_all: &'static str,
     /// Those that do not answer first, then those being asked, then the live ones; by name.
     pub devices: Vec<LinkLine>,
 }
+
+/// The word beside the sign while a controller that was itself stopped (asleep, frozen) reads
+/// what came meanwhile: the sign keeps its last state so long.
+pub const CHECKING: &str = "Checking";
 
 /// The words for a state.
 pub fn state_words(state: LinkState) -> &'static str {
@@ -101,26 +141,24 @@ pub fn time_of_day(unix_ms: u64, utc_offset_min: i32) -> String {
 /// The link sign for `devices`, with times of day said at `utc_offset_min` east of UTC.
 pub fn link_summary(devices: &[LinkDevice], utc_offset_min: i32) -> LinkSummary {
     let total = devices.len();
-    let live = devices
-        .iter()
-        .filter(|d| d.state == LinkState::Live)
-        .count();
-    let lost = devices
-        .iter()
-        .filter(|d| d.state == LinkState::Lost)
-        .count();
+    let count_of = |s: LinkState| devices.iter().filter(|d| d.counted().0 == s).count();
+    let live = count_of(LinkState::Live);
+    let lost = count_of(LinkState::Lost);
     let count = format!("{live} of {total} live");
     let connected = devices.iter().find(|d| d.connected);
     let state = match connected {
         _ if total == 0 => LinkSign::None,
-        Some(c) if c.state == LinkState::Lost => LinkSign::Lost,
-        Some(c) if c.state == LinkState::Connecting => LinkSign::Searching,
+        Some(c) if c.counted().0 == LinkState::Lost => LinkSign::Lost,
+        Some(c) if c.counted().0 == LinkState::Connecting => LinkSign::Searching,
         None if live == 0 && lost > 0 => LinkSign::Lost,
         None if live == 0 => LinkSign::Searching,
         _ if lost > 0 => LinkSign::Degraded,
         _ => LinkSign::Good,
     };
+    // The connected device never answered: nothing was lost.
+    let unanswered = connected.is_some_and(|c| c.counted() == (LinkState::Lost, false));
     let word = match state {
+        LinkSign::Lost if unanswered => "No answer",
         LinkSign::Good | LinkSign::Degraded => "Live",
         LinkSign::Lost => "Lost",
         LinkSign::Searching => "Connecting",
@@ -133,18 +171,23 @@ pub fn link_summary(devices: &[LinkDevice], utc_offset_min: i32) -> LinkSummary 
         (None, _) if total == 1 => format!(
             "{} \u{b7} {}",
             devices[0].name,
-            state_words(devices[0].state)
+            state_words(devices[0].counted().0)
         ),
         (None, _) => count.clone(),
     };
     let spoken = match (connected, state) {
         (_, LinkSign::None) => "No device".to_string(),
+        (Some(_), LinkSign::Lost) if unanswered => format!("No answer from {name}"),
         (Some(_), LinkSign::Lost) => format!("Connection to {name} lost"),
         (Some(_), LinkSign::Searching) => format!("Connecting to {name}"),
         (Some(_), _) if total == 1 => format!("Connected to {name}, Live"),
         (Some(_), _) => format!("Connected to {name}, Live, {live} of {total} devices live"),
         (None, _) if total == 1 => {
-            format!("{}, {}", devices[0].name, state_words(devices[0].state))
+            format!(
+                "{}, {}",
+                devices[0].name,
+                state_words(devices[0].counted().0)
+            )
         }
         (None, _) => format!("{live} of {total} devices live"),
     };
@@ -156,16 +199,20 @@ pub fn link_summary(devices: &[LinkDevice], utc_offset_min: i32) -> LinkSummary 
     let mut lines: Vec<LinkLine> = devices
         .iter()
         .map(|d| {
-            let mut text = format!("{} \u{b7} {}", d.name, state_words(d.state));
-            if let (LinkState::Lost, Some(at)) = (d.state, d.since_ms) {
-                text.push_str(&format!(" since {}", time_of_day(at, utc_offset_min)));
+            let (state, answered) = d.counted();
+            let since_ms = d.since_ms.filter(|_| state == LinkState::Lost && answered);
+            let mut said = state_words(state).to_string();
+            if let Some(at) = since_ms {
+                said.push_str(&format!(" since {}", time_of_day(at, utc_offset_min)));
             }
             LinkLine {
                 name: d.name.clone(),
-                state: d.state,
-                since_ms: d.since_ms,
+                state,
+                since_ms,
                 connected: d.connected,
-                text,
+                gone: d.gone.clone(),
+                text: format!("{} \u{b7} {said}", d.name),
+                said,
             }
         })
         .collect();
@@ -183,7 +230,22 @@ pub fn link_summary(devices: &[LinkDevice], utc_offset_min: i32) -> LinkSummary 
         text,
         spoken,
         count,
+        remove_all: if devices.iter().filter(|d| !d.gone.is_empty()).count() > 1 {
+            REMOVE_ALL
+        } else {
+            ""
+        },
         devices: lines,
+    }
+}
+
+/// What a controller says once when another device answers at its address (a name handed on to
+/// another machine): `now` and `was` are their names, which may be the same.
+pub fn handed_on_words(now: &str, was: &str) -> String {
+    if now == was {
+        format!("Another device answers here now, also named {now}.")
+    } else {
+        format!("Connected to {now} now (was {was}).")
     }
 }
 
@@ -196,7 +258,9 @@ mod tests {
             name: name.into(),
             state,
             since_ms: None,
+            waited_ms: 0,
             connected,
+            gone: String::new(),
         }
     }
     use LinkState::{Connecting, Live, Lost};
@@ -257,6 +321,83 @@ mod tests {
         assert_eq!(
             (s.state, s.word, s.count.as_str()),
             (LinkSign::Good, "Live", "1 of 2 live")
+        );
+    }
+
+    #[test]
+    fn a_gone_device_keeps_the_cross_and_several_can_go_at_once() {
+        let gone = |name: &str| LinkDevice {
+            gone: format!("id of {name}"),
+            since_ms: Some(1_797_964_930_000),
+            ..dev(name, Lost, false)
+        };
+        let s = link_summary(&[dev("Laptop", Live, true), gone("Pi 1")], 0);
+        assert_eq!(
+            (s.state, s.count.as_str()),
+            (LinkSign::Degraded, "1 of 2 live")
+        );
+        assert_eq!(s.devices[0].gone, "id of Pi 1");
+        assert_eq!(s.devices[0].said, "Not reachable since 18:42");
+        assert_eq!((s.devices[1].gone.as_str(), s.remove_all), ("", ""));
+        let s = link_summary(&[dev("Laptop", Live, true), gone("Pi 1"), gone("Pi 2")], 0);
+        assert_eq!(s.remove_all, "Remove all");
+    }
+
+    #[test]
+    fn a_device_asked_too_long_counts_as_not_live() {
+        let asked = |ms, connected| LinkDevice {
+            waited_ms: ms,
+            ..dev("Pi 1", Connecting, connected)
+        };
+        let list = |ms| [dev("Laptop", Live, true), asked(ms, false)];
+        assert_eq!(
+            link_summary(&list(ANSWER_LIMIT_MS - 1), 0).state,
+            LinkSign::Good
+        );
+        let s = link_summary(&list(ANSWER_LIMIT_MS), 0);
+        assert_eq!((s.state, s.word), (LinkSign::Degraded, "Live"));
+        // It never answered: no time since.
+        assert_eq!(s.devices[0].text, "Pi 1 \u{b7} Not reachable");
+        assert_eq!(s.devices[0].state, Lost);
+        // The connected one: nothing was lost, there was no answer.
+        let s = link_summary(&[asked(ANSWER_LIMIT_MS, true)], 0);
+        assert_eq!(
+            (s.state, s.word, s.spoken.as_str()),
+            (LinkSign::Lost, "No answer", "No answer from Pi 1")
+        );
+    }
+
+    #[test]
+    fn a_device_not_heard_for_twice_the_keep_alive_counts_as_not_live() {
+        let quiet = |ms| LinkDevice {
+            waited_ms: ms,
+            // Last heard 2026-12-22 18:42:10 UTC.
+            since_ms: Some(1_797_964_930_000),
+            ..dev("Pi 1", Live, false)
+        };
+        let list = |ms| [dev("Laptop", Live, true), quiet(ms)];
+        let s = link_summary(&list(HEARD_LIMIT_MS - 1), 0);
+        assert_eq!(
+            (s.state, s.devices[1].text.as_str(), s.devices[1].since_ms),
+            (LinkSign::Good, "Pi 1 \u{b7} Live", None)
+        );
+        let s = link_summary(&list(HEARD_LIMIT_MS), 0);
+        assert_eq!(
+            (s.state, s.count.as_str()),
+            (LinkSign::Degraded, "1 of 2 live")
+        );
+        assert_eq!(s.devices[0].said, "Not reachable since 18:42");
+    }
+
+    #[test]
+    fn another_device_at_the_address_is_said_also_under_the_same_name() {
+        assert_eq!(
+            handed_on_words("Pi 2", "Pi 1"),
+            "Connected to Pi 2 now (was Pi 1)."
+        );
+        assert_eq!(
+            handed_on_words("Pi 1", "Pi 1"),
+            "Another device answers here now, also named Pi 1."
         );
     }
 

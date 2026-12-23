@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use anyway_control_net::device::IpPrefix;
 use anyway_route::core::core::{lock, Core, Shared};
 use anyway_route::core::nmos::connection::{
-    settle, snapshot, sync, Activated, Served, Snapshot, Synced,
+    settle, snapshot, sync, take_changed, Activated, Served, Snapshot, Synced,
 };
 use anyway_route::core::nmos::model::api::{
     Api, Applied, HttpResponse, Request, TransportFileAnswer,
@@ -225,7 +225,7 @@ impl Node {
         let mut served = Served::default();
         // The same resources again: their versions stay; the Connection API is filled.
         let _ = sync(&mut api, &mut served, &cors, snap, now);
-        let _ = api.take_changed();
+        let _ = take_changed(&mut api);
         Node {
             api,
             registrar,
@@ -306,7 +306,7 @@ impl Node {
                 *v = v.wrapping_add(1);
             }
         }
-        let from_is05 = queued.into_iter().chain(self.api.take_changed());
+        let from_is05 = queued.into_iter().chain(take_changed(&mut self.api));
         for r in changes.changed.into_iter().chain(from_is05) {
             changed = true;
             let k = kind_index(&r);
@@ -320,7 +320,7 @@ impl Node {
     /// the next pass.
     pub fn take_activated(&mut self) {
         settle(&mut self.api, &self.activated);
-        for r in self.api.take_changed() {
+        for r in take_changed(&mut self.api) {
             let k = kind_index(&r);
             self.ver[k] = self.ver[k].wrapping_add(1);
             self.registrar.set(r);

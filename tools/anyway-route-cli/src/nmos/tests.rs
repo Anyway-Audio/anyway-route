@@ -366,6 +366,42 @@ fn a_refresh_registers_only_what_changed_and_moves_the_peer_to_peer_counters() {
     assert!(txt.contains(&("api_auth", "false".into())));
 }
 
+/// IS-04 v1.3, "Discovery: Peer to Peer Operation": a counter is an unsigned 8-bit number and goes
+/// back to 0 after 255. A send switched on and off 256 times: its Sender's counter alone moves,
+/// through 255 to 0, and to 1 after that.
+#[test]
+fn a_peer_to_peer_counter_goes_from_255_to_0() {
+    let d = Dir::new("wrap");
+    let core = core(&d);
+    let mut node = Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        t(100),
+        Default::default(),
+    );
+    let (send, mut enabled) = {
+        let c = lock(&core);
+        (c.patch().sends[0].id, c.patch().sends[0].enabled)
+    };
+    let said = |node: &Node| {
+        node.p2p_txt()
+            .into_iter()
+            .find(|(k, _)| *k == "ver_snd")
+            .map(|(_, v)| v)
+            .unwrap()
+    };
+    for n in 1..=257u64 {
+        enabled = !enabled;
+        lock(&core)
+            .set_send_enabled(n, 1_000 + n, send, enabled)
+            .unwrap();
+        assert!(node.refresh(&lock(&core), t(100 + n)));
+        assert_eq!(said(&node), (n % 256).to_string(), "change {n}");
+    }
+    assert_eq!(node.ver, [0, 0, 0, 0, 1, 0]);
+}
+
 /// One HTTP exchange with `to`: the status and the body.
 async fn http(to: SocketAddr, request: &str) -> (u16, Vec<u8>) {
     let mut s = TcpStream::connect(to).await.unwrap();
@@ -665,6 +701,112 @@ async fn the_node_registers_in_order_heartbeats_and_registers_changes() {
         Some("nodes"),
         "{deletes:?}"
     );
+    reg_task.abort();
+}
+
+/// IS-04: a request a registry answers with 400 is not repeated as it was. The sender is refused
+/// once; heartbeats, and a refresh in which nothing changed, do not send it again; a change does.
+#[tokio::test]
+async fn a_resource_the_registry_answers_400_is_not_sent_again_until_it_changes() {
+    let d = Dir::new("refused-400");
+    let core = core(&d);
+    let resources = AtomicU64::new(0);
+    let (at, seen, reg_task) = fake_registry(move |method, path| {
+        if method == "POST" && path.ends_with("/resource") {
+            // node, device, source, flow, then the sender.
+            return if resources.fetch_add(1, Ordering::Relaxed) == 4 {
+                400
+            } else {
+                201
+            };
+        }
+        if method == "DELETE" {
+            204
+        } else {
+            200
+        }
+    })
+    .await;
+    let node = Arc::new(Mutex::new(Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        tai_now(),
+        Default::default(),
+    )));
+    {
+        let mut n = lock_node(&node);
+        n.registrar.set_heartbeat_interval(Duration::from_secs(1));
+        n.set_registries(vec![("given".to_string(), (at, 0))]);
+    }
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let said = lines.clone();
+    let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |l| said.lock().unwrap().push(l));
+    let task = tokio::spawn(register(
+        node.clone(),
+        Instant::now(),
+        say,
+        watch::channel(false).1,
+    ));
+    let kinds = || -> Vec<String> {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, p, _)| m == "POST" && p.ends_with("/resource"))
+            .map(|(_, _, j)| j["type"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let beats = || {
+        let seen = seen.lock().unwrap();
+        seen.iter()
+            .filter(|(_, p, _)| p.contains("/health/nodes/"))
+            .count()
+    };
+    let all = [
+        "node", "device", "source", "flow", "sender", "receiver", "receiver",
+    ];
+    until("all tried", || kinds().len() >= all.len()).await;
+    until("the refusal is said", || {
+        let lines = lines.lock().unwrap();
+        lines
+            .iter()
+            .any(|l| l.contains("refused resource") && l.contains("(400)"))
+    })
+    .await;
+    // The order the listener needs: the core's lock alone, then the node's.
+    let node_settings = lock_node(&node).settings.clone();
+    let same = snapshot(&lock(&core), &node_settings);
+    lock_node(&node).apply_now(same, tai_now());
+    let before = beats();
+    until("three heartbeats more", || beats() >= before + 3).await;
+    assert_eq!(kinds(), all, "the refused sender was sent again unchanged");
+
+    let changed = {
+        let mut c = lock(&core);
+        let send = c.patch().sends[0].id;
+        c.set_send_enabled(0, 1_000, send, false).unwrap();
+        snapshot(&c, &node_settings)
+    };
+    lock_node(&node).apply_now(changed, tai_now());
+    until("the changed sender", || kinds().len() > all.len()).await;
+    let before = beats();
+    until("two heartbeats more", || beats() >= before + 2).await;
+    assert_eq!(kinds()[all.len()..], ["sender"], "once");
+    let versions: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, _, j)| j["type"] == "sender")
+        .map(|(_, _, j)| j["data"]["version"].clone())
+        .collect();
+    assert_eq!(versions.len(), 2);
+    assert_ne!(versions[0], versions[1], "not the same one again");
+
+    lock_node(&node).registrar.shutdown();
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .unwrap()
+        .unwrap();
     reg_task.abort();
 }
 
