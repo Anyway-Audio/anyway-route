@@ -33,7 +33,9 @@ signature.
 `patch.toml.lock`, beside the file) and keeps the lock until it stops; the system lets it go if
 the engine crashes. A second engine on the same patch file refuses to start and says which file.
 The lock file is left behind and may be deleted when no engine runs. On Windows the lock is the
-file held open with no sharing. With `--read-only` or `--pinned` no lock file is made: one
+file held open, shared with those who only read it. In it stands the version of the engine that
+holds it, and its process number, for `anyway-route status`; without the lock held they mean
+nothing. With `--read-only` or `--pinned` no lock file is made: one
 already there is used, and without one the engine says it is not locked.
 
 **Where it is.** `anyway-route run --state-dir DIR` keeps the patch file, its previous copy and

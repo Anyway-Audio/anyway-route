@@ -37,9 +37,10 @@
 //! default output (which may be the card's sink: what the engine received would be sent back
 //! to the network). When the pick changes (the default output changes, a sink comes or goes)
 //! the loopback is loaded again for the new one; with no real sink it is not loaded, and the
-//! log says so once. A person can move the stream to another output, as any program's sound
-//! (the engine sees the move and loads the loopback again for that output), but not into the
-//! card: such a move is undone. The loopback is loaded in a context of its own (see
+//! log says so once. The stream follows the default output a person chooses; the sound settings cannot
+//! move it by itself (PipeWire's PulseAudio server refuses that for a stream that says
+//! `node.dont-reconnect`). Moved in PipeWire's own metadata (`pw-metadata`) it goes to that output
+//! (the engine sees the move and loads the loopback again for it), but not into the card: such a move is undone, and the loopback loaded afresh. The loopback is loaded in a context of its own (see
 //! `Module`). It goes with the outputs' node (it is taken
 //! down first, so it never falls back to another source). Its capture side is at unity gain
 //! as the card's nodes are; its playing side's volume is a person's, which WirePlumber
@@ -273,12 +274,15 @@ struct Speakers {
 /// `node.dont-reconnect` (WirePlumber 0.4 has no `node.dont-fallback`: without it, once
 /// `target` went, it linked the stream to the default output until the engine took it down;
 /// with it, it destroys the stream instead, and the engine loads the loopback again for its
-/// next pick). WirePlumber neither moves it nor restores a target for it
+/// next pick) and `node.dont-move` (WirePlumber 0.5 links a moved stream that says
+/// `node.dont-reconnect` to the new target beside the old one, and leaves both when the move is
+/// undone). WirePlumber neither moves it nor restores a target for it
 /// (`state.restore-target`): a person's move is followed by the engine (see
 /// [`crate::speakers_target`]). Its volume is a person's, as any program's sound is:
 /// WirePlumber gives it its default (100 %) at first and remembers what a person sets. Both
 /// sides linger.
-fn speakers_args(name: &str, channels: usize, target: &str) -> String {
+#[doc(hidden)]
+pub fn speakers_args(name: &str, channels: usize, target: &str) -> String {
     let (capture, playback) = match channels {
         1 => ("[ MONO ]", "[ MONO ]"),
         2 => ("[ FL FR ]", "[ FL FR ]"),
@@ -296,7 +300,7 @@ fn speakers_args(name: &str, channels: usize, target: &str) -> String {
              stream.dont-remix = true audio.channels = {wide} audio.position = {capture} }} \
            playback.props = {{ node.name = \"{SPEAKERS_NODE}\" media.role = \"Music\" \
              target.object = {target} node.dont-fallback = true node.linger = true \
-             node.dont-reconnect = true state.restore-target = false \
+             node.dont-reconnect = true node.dont-move = true state.restore-target = false \
              audio.channels = {wide} audio.position = {playback} }} }}"
     )
 }
@@ -711,6 +715,9 @@ impl Watch {
                     "the card's outputs are not played into the card itself: the move is undone"
                 );
                 metadata.set_property(subject, key, None, None);
+                // Loaded afresh: a link a session manager made into the card meanwhile goes
+                // with the stream, whatever it would have done with it.
+                self.playing_to = None;
             }
         }
         if !self.in_graph || self.waiting.is_some() || self.broken {
@@ -1276,6 +1283,7 @@ mod tests {
         );
         assert!(playback.contains("node.dont-fallback = true"), "{two}");
         assert!(playback.contains("node.dont-reconnect = true"), "{two}");
+        assert!(playback.contains("node.dont-move = true"), "{two}");
         assert!(playback.contains("node.linger = true"), "{two}");
         assert!(playback.contains("state.restore-target = false"), "{two}");
         let capture = two.split("playback.props").next().unwrap();

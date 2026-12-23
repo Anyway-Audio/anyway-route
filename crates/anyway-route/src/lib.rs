@@ -14,6 +14,7 @@ pub mod deaf;
 pub mod declick;
 pub mod discover;
 pub mod engine;
+mod input_gaps;
 pub mod levels;
 pub mod listing;
 #[cfg(target_os = "macos")]

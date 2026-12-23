@@ -237,6 +237,10 @@ struct Held {
     /// Feeds the mixer had no room for since the last report, each counted once however often
     /// it was tried (see `Runner::say_waits`).
     no_room: u32,
+    /// Every feed that plays or played since the last sample, and the audio frames counted of it;
+    /// and how long the audio is that all of them have played, in ms.
+    counted: Vec<(Arc<PlayerStats>, u64)>,
+    played_ms: f64,
     /// The feed's number; 0 before the first.
     feed_number: u64,
     /// The sink was busy, or was replaced: the feed is added on the next report.
@@ -920,6 +924,7 @@ fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
     config.running_late = session.running_late();
     match sink.add(config) {
         Ok(feed) => {
+            held.counted.push((feed.1.clone(), 0));
             held.feed = Some(feed);
             held.sounded = Sounded::default();
             held.feed_number = next_number();
@@ -959,6 +964,23 @@ fn reach_frames(stream_rate: u32, device_rate: Option<u32>) -> u32 {
     })
 }
 
+/// Adds what each feed has played since the last look, also one removed since, which is then
+/// forgotten.
+fn count_played(held: &mut Held, device_rate: Option<u32>) {
+    let mut frames = 0;
+    for (stats, seen) in &mut held.counted {
+        let now = stats.delivery().audio_frames;
+        frames += now.saturating_sub(std::mem::replace(seen, now));
+    }
+    if let Some(rate) = device_rate {
+        held.played_ms += frames as f64 * 1_000.0 / f64::from(rate.max(1));
+    }
+    let feed = held.feed.iter().map(|(_, stats)| stats);
+    let playing: Vec<_> = feed.chain(held.outgoing.iter().map(|o| &o.stats)).collect();
+    held.counted
+        .retain(|(stats, _)| playing.iter().any(|p| Arc::ptr_eq(p, stats)));
+}
+
 fn report(
     held: &mut Held,
     ptp: Option<&PtpService>,
@@ -966,6 +988,7 @@ fn report(
     device_rate: Option<u32>,
 ) -> (Report, Sample) {
     let reach_frames = held.reach_frames(device_rate);
+    count_played(held, device_rate);
     let session = held.session.as_ref();
     let player = held.feed.as_ref().map(|(_, stats)| stats);
     // Until a session that replaces one has packets, those of the one that plays on count.
@@ -1065,6 +1088,7 @@ fn report(
         resyncs: player.map_or(0, |p| p.read().2),
         underrun_frames: player.map_or(0, |p| p.underrun_frames()),
         margin_ms: player.and_then(|p| p.take_margin_ms()),
+        played_ms: held.played_ms,
         reach_frames,
         rate: held.stream.sample_rate,
         packet_frames: held.stream.frames_per_packet,
@@ -1166,6 +1190,8 @@ impl Held {
             failed: None,
             grandmaster: None,
             session_number: 0,
+            counted: Vec::new(),
+            played_ms: 0.0,
             feed_number: 0,
             reach: None,
         }
@@ -1695,6 +1721,9 @@ impl Runner {
         if let Some(old) = old.as_mut() {
             outgo(old, local_now_ns());
             held.outgoing = std::mem::take(&mut old.outgoing);
+            // What it has played goes on counting: it plays on.
+            held.counted = std::mem::take(&mut old.counted);
+            held.played_ms = old.played_ms;
             held.replaced = std::mem::take(&mut old.replaced);
             held.replaced.extend(old.session.take());
         }
@@ -1723,6 +1752,7 @@ impl Runner {
             old.session = held.replaced.pop();
             old.replaced = held.replaced;
             old.outgoing = held.outgoing;
+            old.counted = held.counted;
             if let Some(o) = old.outgoing.pop_if(|_| had_feed) {
                 old.feed = Some((o.feed, o.stats));
                 (old.feed_number, old.sounded) = (o.number, o.sounded);
@@ -1924,6 +1954,11 @@ impl Runner {
     /// for the core, before it is given the reports.
     pub fn take_samples(&mut self) -> Vec<(u32, Sample)> {
         std::mem::take(&mut self.samples)
+    }
+
+    /// How many errors the sink got over ([`Sink::passing_errors`]); None without one.
+    pub fn output_errors(&self) -> Option<u64> {
+        self.sink.as_ref().map(|s| s.passing_errors())
     }
 
     /// The sink's notice ([`Sink::notice`]): not fatal, the sink is kept.
@@ -3904,6 +3939,9 @@ pub(crate) mod tests {
             *over_running = true;
         }
         *refuse.lock().unwrap() = Some(AddError::Full);
+        // What plays meanwhile is counted as played, or it would be said to be silent.
+        let played = |r: &mut Runner| r.samples().first().map(|(_, s)| s.played_ms);
+        let before = played(&mut runner).unwrap();
         for _ in 0..2 {
             assert_eq!(runner.apply(&again, map.clone()), Ok(()));
             for _ in 0..250 {
@@ -3912,6 +3950,8 @@ pub(crate) mod tests {
                 runner.collect();
             }
         }
+        let counted = played(&mut runner).unwrap() - before;
+        assert!((4_900.0..5_100.0).contains(&counted), "{counted} ms of 5 s");
         whole(&Card::channel(&card.out[from..], 0, 2), "while it is full");
         // A map change while the new session's feed waits.
         let refeed = Action::Refeed { id: 1 };
@@ -3977,12 +4017,15 @@ pub(crate) mod tests {
                 SecondPath::NotPlayed(why) => why.contains("waits"),
                 _ => false,
             };
+            let before = runner.samples()[0].1.played_ms;
             for _ in 0..100 {
                 card.run_blocks(1);
                 let r = report(&mut runner);
                 assert!(waits(&r) && r.playing && r.failed.is_none(), "{r:?}");
                 assert_eq!(runner.held[&1].alone, Some(0));
             }
+            let counted = runner.samples()[0].1.played_ms - before;
+            assert!((900.0..1_100.0).contains(&counted), "{counted} ms of 1 s");
             assert_never_silent(&card);
             if wrong {
                 // What plays is another's: it stops, and nothing waits any more.

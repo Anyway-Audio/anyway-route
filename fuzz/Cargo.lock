@@ -51,11 +51,12 @@ dependencies = [
 
 [[package]]
 name = "anyway-card-bridge"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b97eda853ceb4b3b507cb06ca5eafb42c8f857b364abe1ab85a42e15a863078a"
+checksum = "9a29b3ce6c3f865173476d91584a9a83202fb95f2534a30af74ca79970a3690c"
 dependencies = [
  "anyway-card",
+ "anyway-card-layout",
  "anyway-stream",
  "libc",
 ]
@@ -180,7 +181,7 @@ checksum = "956bbd6fc4e1e5f1a8b0d1ea0e3e6d9133fce4ac60f74eca59d30226e7c282c9"
 
 [[package]]
 name = "anyway-route"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "alsa-sys",
  "anyway-card-bridge",
@@ -192,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-core"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "anyway-control-device",
  "anyway-control-face",
@@ -218,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "anyway-route-mobile"
-version = "0.1.0-beta.4"
+version = "0.1.0-beta.5"
 dependencies = [
  "anyway-control-client",
  "anyway-control-face",
@@ -233,9 +234,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-stream"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22befcdb9341b2887627b155eb658d1209a0852644d958fee394ba30d930068a"
+checksum = "b07299359495af17b6bfd31b30ec9aae1628acc94c2870e657920d98287c23c1"
 dependencies = [
  "anyway-conformance",
  "anyway-dns",
@@ -251,9 +252,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-stream-audio"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "886956bf03c0de8e81a293a1954c8c8471c8984df0e50b91808e00e051fcd4d9"
+checksum = "ec0ed78bf6301d3aad0159830ded7797f2d86819330f268f133912f23cb6fa75"
 dependencies = [
  "anyway-stream",
  "cpal",

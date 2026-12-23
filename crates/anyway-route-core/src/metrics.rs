@@ -105,6 +105,7 @@ pub struct SubscriptionSnapshot {
     /// The grade's number: 0 off (or no point yet), 1 OK, 2 warn, 3 fail.
     pub grade: u8,
     pub counts: Counts,
+    pub longest_unplayed_ms: u64,
     pub missing_total: u64,
     pub headroom_ms: Option<f64>,
 }
@@ -121,6 +122,16 @@ pub struct SendSnapshot {
     pub resyncs: u64,
     /// Packets the source had too little audio for: the send was late with them.
     pub source_gaps: u64,
+}
+
+/// Interruptions of the sound devices opened directly, since the engine started.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CardCounts {
+    /// Times the input stopped for a moment, and for how long in all.
+    pub input_stops: u64,
+    pub input_stopped_ms: u64,
+    /// Errors the output got over: its buffer ran empty, most often.
+    pub output_errors: u64,
 }
 
 /// What the metrics say, read from the core in one go (under its lock) so that the text can be
@@ -150,6 +161,8 @@ pub struct Snapshot {
     pub steps_held: Vec<(u8, i64)>,
     pub subscriptions: Vec<SubscriptionSnapshot>,
     pub sends: Vec<SendSnapshot>,
+    /// What the sound devices count.
+    pub card: CardCounts,
     /// Alerts raised now and since the start, in the order of [`AlertKind::ALL`].
     pub alerts_now: [u64; AlertKind::ALL.len()],
     pub alerts_raised: [u64; AlertKind::ALL.len()],
@@ -181,6 +194,7 @@ pub fn snapshot(core: &Core, options: Options) -> Snapshot {
                     .and_then(|l| l.grade)
                     .map_or(0, |g| g.number()),
                 counts: core.counters(s.id).unwrap_or_default().since_start,
+                longest_unplayed_ms: core.counters(s.id).map_or(0, |c| c.longest_unplayed_ms),
                 missing_total: summary.as_ref().map_or(0, |l| l.missing_total),
                 headroom_ms: summary.and_then(|l| l.headroom_ms),
             }
@@ -234,6 +248,7 @@ pub fn snapshot(core: &Core, options: Options) -> Snapshot {
         steps_held: core.steps_held().to_vec(),
         subscriptions,
         sends,
+        card: core.card(),
         healthy: !health.alerts().iter().any(|a| a.level() == Level::Fail),
         ..Snapshot::default()
     };
@@ -602,6 +617,18 @@ pub fn format(snap: &Snapshot) -> String {
                 o.sample(name, &label(s.id), value(s));
             }
         }
+        o.family(
+            "anyway_route_subscription_unplayed_longest_seconds",
+            "gauge",
+            "The longest time in which packets arrived all along and nothing of them was played since the engine started, one that goes on included, as its passes see it (about 0.1 s apart).",
+        );
+        for s in subs {
+            o.sample(
+                "anyway_route_subscription_unplayed_longest_seconds",
+                &label(s.id),
+                s.longest_unplayed_ms as f64 / 1000.0,
+            );
+        }
         if subs.iter().any(|s| s.headroom_ms.is_some()) {
             o.family(
                 "anyway_route_subscription_headroom_seconds",
@@ -675,6 +702,37 @@ pub fn format(snap: &Snapshot) -> String {
             }
         }
     }
+
+    o.family(
+        "anyway_route_input_device_stops_total",
+        "counter",
+        "Times the sound device's input stopped for a moment (its buffer ran over) since the engine started: the sends have silence there. Not for a virtual card.",
+    );
+    o.sample(
+        "anyway_route_input_device_stops_total",
+        "",
+        snap.card.input_stops,
+    );
+    o.family(
+        "anyway_route_input_device_stopped_seconds_total",
+        "counter",
+        "How long those stops were in all, about.",
+    );
+    o.sample(
+        "anyway_route_input_device_stopped_seconds_total",
+        "",
+        snap.card.input_stopped_ms as f64 / 1_000.0,
+    );
+    o.family(
+        "anyway_route_output_device_errors_total",
+        "counter",
+        "Errors the sound device's output got over (its buffer ran empty, most often) since the engine started. Not for a virtual card.",
+    );
+    o.sample(
+        "anyway_route_output_device_errors_total",
+        "",
+        snap.card.output_errors,
+    );
 
     // Set by whoever serves the text; left out while they are not.
     if snap.start_time_seconds != 0 {

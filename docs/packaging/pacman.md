@@ -52,7 +52,7 @@ the Debian postinst and prerm do:
    is their sound server, else `--card null`; a `--card` already there is kept), then
    lingering and the user service enabled and started. Run as root with no `sudo`, it enables
    nothing and prints the lines to run. A warning for an install of the install line still in
-   a home folder. `post_upgrade`: the running services started again, nothing new enabled.
+   a home folder. `post_upgrade`: nothing is stopped or enabled; the line that changes a running engine over is printed.
 3. `pre_remove`: the user service of every user whose systemd manager runs, and the system
    service, stopped and disabled.
 4. A swap (`pacman -S` of the other package): pacman removes the old package before it

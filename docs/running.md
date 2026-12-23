@@ -9,6 +9,7 @@ cargo build --release -p anyway-route-cli        # makes target/release/anyway-r
 
 anyway-route devices                             # the output and input devices
 anyway-route pair [--interface <...>] [--port <port>] [--name <name>] [--invert] [--link-only]   # the phone's pairing code
+anyway-route status                              # which version runs, and whether a newer one is ready
 anyway-route                                     # with no command: `run`, every option at its default
 anyway-route run [--interface <interface address or name>] [--device <part of its name>] [--input-device <part of its name>] [--send-on-wifi] [--send-own-clock] [--ptp auto|never] [--second-interface <interface address>] [--patch <file>]
 ```
