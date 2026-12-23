@@ -2093,6 +2093,127 @@ async fn a_flood_over_is05_leaves_the_history_and_the_disk_alone() {
     e.task.abort();
 }
 
+/// Every form of a request the APIs take as a change is counted as one, by asking them: each is
+/// sent to both, and what is made or waits must have been counted. The forms are the schema's and
+/// those serde reads beyond it: a list for an object, an object for a name, a key twice or
+/// escaped, at each level.
+#[tokio::test]
+async fn whatever_the_apis_take_as_a_change_is_counted() {
+    let e = served("forms", 4).await;
+    let mut n = lock_node(&e.node);
+    let map = n.map.clone().unwrap();
+    let tx = n.api.resources().senders[0].core.id;
+    let (send, uid) = {
+        let c = lock(&e.core);
+        (c.patch().sends[0].id, c.patch().sends[0].uid.clone())
+    };
+    let mode = "activate_immediate";
+    let mut activations = vec!["null".to_string(), "{}".into(), "[]".into(), "7".into()];
+    for m in [
+        format!("\"{mode}\""),
+        format!("{{\"{mode}\":null}}"),
+        format!("{{\"{mode}\":[]}}"),
+        format!("[\"{mode}\"]"),
+        "\"activ\\u0061te_immediate\"".into(),
+        "null".into(),
+        "0".into(),
+        "true".into(),
+    ] {
+        for a in [
+            format!("{{\"mode\":{m}}}"),
+            format!("{{\"m\\u006fde\":{m},\"requested_time\":null}}"),
+            format!("{{\"mode\":null,\"mode\":{m}}}"),
+            format!("{{\"mode\":{m},\"mode\":null}}"),
+            format!("[{m}]"),
+            format!("[{m},null]"),
+        ] {
+            activations.push(a);
+        }
+    }
+    let (mut made, mut kinds) = (0, [0usize; 3]);
+    let mut on = false;
+    for a in &activations {
+        // Each says something else than is there, so that it is a change when it is taken.
+        let bodies = |on: bool| {
+            let action = format!(
+                "{{\"send-{uid}\":{{\"0\":{{\"input\":\"card\",\"channel_index\":{}}}}}}}",
+                usize::from(on)
+            );
+            let params = [
+                format!("{{\"master_enable\":{on},\"activation\":{a}}}"),
+                format!("{{\"activation\":null,\"master_enable\":{on},\"\\u0061ctivation\":{a}}}"),
+                format!("[null,{on},{a},null]"),
+                format!("[null,{on},{a}]"),
+            ];
+            let mut all = Vec::new();
+            for p in params {
+                all.push((
+                    0,
+                    "PATCH",
+                    format!("connection/v1.1/single/senders/{tx}/staged"),
+                    p.clone(),
+                ));
+                for item in [
+                    format!("[{{\"id\":\"{tx}\",\"params\":{p}}}]"),
+                    format!("[{{\"id\":\"{tx}\",\"params\":null,\"params\":{p}}}]"),
+                    format!("[[\"{tx}\",{p}]]"),
+                    format!("{{\"id\":\"{tx}\",\"params\":{p}}}"),
+                ] {
+                    all.push((1, "POST", "connection/v1.1/bulk/senders".to_string(), item));
+                }
+            }
+            for m in [
+                format!("{{\"activation\":{a},\"action\":{action}}}"),
+                format!("{{\"activation\":null,\"activation\":{a},\"action\":{action}}}"),
+                format!("[{a},{action}]"),
+            ] {
+                all.push((
+                    2,
+                    "POST",
+                    "channelmapping/v1.0/map/activations".to_string(),
+                    m,
+                ));
+            }
+            all
+        };
+        for i in 0..bodies(on).len() {
+            let (kind, how, path, body) = bodies(!on).swap_remove(i);
+            on = !on;
+            // The other way about first, so that this one is a change.
+            {
+                let mut c = lock(&e.core);
+                let _ = c.set_send_enabled(0, 1, send, !on);
+                let _ = c.set_send_sources(0, 1, send, vec![if on { 1 } else { 2 }, 1]);
+            }
+            let target = format!("/x-nmos/{path}");
+            let req = Request::new(how, &target)
+                .with_host("127.0.0.1")
+                .with_content_type("application/json")
+                .with_body(body.as_bytes());
+            let before = e.edits.load(Ordering::SeqCst);
+            if kind == 2 {
+                n.channels.handle(&req, tai_now(), &mut map(None));
+            } else {
+                let s = n.settings.clone();
+                let mut face = DynFace(core_face(&e.core, &s, e.edits.clone())(None));
+                n.api.handle(&req, tai_now(), &mut face);
+            }
+            if e.edits.load(Ordering::SeqCst) != before {
+                made += 1;
+                kinds[kind] += 1;
+                assert!(
+                    rate::changes(kind == 2, how, body.as_bytes()) >= 1,
+                    "{body}"
+                );
+            }
+        }
+    }
+    println!("{made} forms taken {kinds:?}");
+    assert!(kinds.iter().all(|k| *k >= 4), "{kinds:?}");
+    drop(n);
+    e.task.abort();
+}
+
 #[tokio::test]
 async fn one_change_too_many_is_told_when_to_come_back() {
     let e = served("too-many", 4).await;

@@ -285,6 +285,8 @@ For IS-05 and IS-08 together, with N the engine's Senders and Receivers:
 - **One too many is answered 503** with `Retry-After` in seconds; the whole request, before
   anything is changed. A bulk request with more entries than fit at once is answered 400: waiting
   does not help, ask in parts.
+- **64 addresses** have a bound of their own; while all of them go on, the others share one more
+  of the same size. An address that has been quiet long enough gives its place to a new one.
 - **In the history**: once a minute that an address is refused, once that it is held, and once
   that it is no more. Of the changes themselves 5 a minute from one address have their lines, and
   the rest are counted in one line.

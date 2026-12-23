@@ -22,7 +22,7 @@ pub const LONG: Duration = Duration::from_secs(600);
 const MIN_LONG: usize = 600;
 /// [`LONG`] is counted in slots of this many seconds.
 const SLOT_S: u64 = 10;
-/// The addresses counted at once.
+/// The addresses with a bucket of their own.
 const MAX_PEERS: usize = 64;
 /// How often the history says that an address is refused.
 const SAID_EVERY: Duration = Duration::from_secs(60);
@@ -88,9 +88,25 @@ impl Peer {
     }
 }
 
+/// Whose a bucket is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Who {
+    One(IpAddr),
+    Others,
+}
+
+impl std::fmt::Display for Who {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Who::One(a) => a.fmt(f),
+            Who::Others => write!(f, "all but {MAX_PEERS} addresses, together,"),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ChangeRate {
-    peers: BTreeMap<IpAddr, Peer>,
+    peers: BTreeMap<Who, Peer>,
     /// What the slots are counted from.
     start: Option<Instant>,
     lines: Vec<String>,
@@ -105,11 +121,17 @@ pub struct Over {
     pub bound: String,
 }
 
+fn let_go(who: Who) -> String {
+    format!("NMOS: changes by {who} are no longer held to {HELD_PER_SECOND} a second")
+}
+
 /// The changes a request asks for: the activations it names, now or scheduled (one for a channel
-/// map). Staging alone changes nothing, and what does not read is refused by the API.
+/// map). Staging alone changes nothing.
 ///
-/// The body is read past, not into a tree: this comes before the API weighs it, and a small body
-/// can be a large tree. A key given twice counts if either would, whichever the API takes.
+/// Everything counts that does not plainly ask for none (no `activation`, or one whose `mode` is
+/// missing or null): the API may read more forms than its schema has, a list for an object say,
+/// and what it refuses costs the sender nothing but this count. The body is read past, not into
+/// a tree: this comes before the API weighs it, and a small body can be a large tree.
 pub fn changes(map: bool, method: &str, body: &[u8]) -> usize {
     let one = &["activation", "mode"][..];
     let path = match method {
@@ -119,11 +141,11 @@ pub fn changes(map: bool, method: &str, body: &[u8]) -> usize {
         _ => return 0,
     };
     let mut body = serde_json::Deserializer::from_slice(body);
-    path.deserialize(&mut body).unwrap_or(0)
+    path.deserialize(&mut body).unwrap_or(1)
 }
 
 /// Where a mode is: under these keys, or under them in each item of a list. Read, it is how many
-/// are given (as text).
+/// may be given.
 #[derive(Clone, Copy)]
 enum Path {
     Keys(&'static [&'static str]),
@@ -146,9 +168,11 @@ impl<'de> Visitor<'de> for Path {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<usize, A::Error> {
-        let mut found = 0;
+        // An object where the mode should be, or a list: may be read as one.
+        let mut found = usize::from(!matches!(self, Path::Keys([_, ..])));
         while let Some(key) = map.next_key::<Cow<'de, str>>()? {
             match self {
+                // Given twice, it counts if either does, whichever the API takes.
                 Path::Keys([first, rest @ ..]) if key == *first => {
                     found = map.next_value_seed(Path::Keys(rest))?.max(found);
                 }
@@ -161,38 +185,39 @@ impl<'de> Visitor<'de> for Path {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
-        let mut found = 0;
         if let Path::Each(keys) = self {
+            let mut found = 0;
             while let Some(n) = seq.next_element_seed(Path::Keys(keys))? {
                 found += n;
             }
+            return Ok(found);
         }
         while seq.next_element::<IgnoredAny>()?.is_some() {}
-        Ok(found)
-    }
-
-    fn visit_str<E>(self, _: &str) -> Result<usize, E> {
-        Ok(usize::from(matches!(self, Path::Keys([]))))
-    }
-
-    fn visit_bool<E>(self, _: bool) -> Result<usize, E> {
-        Ok(0)
-    }
-
-    fn visit_i64<E>(self, _: i64) -> Result<usize, E> {
-        Ok(0)
-    }
-
-    fn visit_u64<E>(self, _: u64) -> Result<usize, E> {
-        Ok(0)
-    }
-
-    fn visit_f64<E>(self, _: f64) -> Result<usize, E> {
-        Ok(0)
+        Ok(1)
     }
 
     fn visit_unit<E>(self) -> Result<usize, E> {
         Ok(0)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<usize, E> {
+        Ok(1)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<usize, E> {
+        Ok(1)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<usize, E> {
+        Ok(1)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<usize, E> {
+        Ok(1)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<usize, E> {
+        Ok(1)
     }
 }
 
@@ -202,26 +227,36 @@ impl ChangeRate {
         now.saturating_duration_since(start).as_secs() / SLOT_S
     }
 
+    /// Whose bucket `who` takes from: its own; past [`MAX_PEERS`] of them the one all others
+    /// share, so that a new controller is slowed at worst, and never kept out by those that go
+    /// on. An address that could make a whole burst again gives its place, the longest silent
+    /// first.
+    fn place(&mut self, who: IpAddr, now: Instant, slot: u64) -> Who {
+        let one = Who::One(who);
+        let own = self.peers.keys().filter(|w| **w != Who::Others).count();
+        if self.peers.contains_key(&one) || own < MAX_PEERS {
+            return one;
+        }
+        self.peers.values_mut().for_each(|p| p.refill(now, slot));
+        let last = |p: &Peer| p.made.back().map(|(s, _)| *s);
+        let free = self.peers.iter();
+        let free = free.filter(|(w, p)| **w != Who::Others && p.used == 0.0 && !p.held);
+        match free.min_by_key(|(_, p)| last(p)).map(|(w, _)| *w) {
+            Some(gone) => {
+                self.peers.remove(&gone);
+                one
+            }
+            None => Who::Others,
+        }
+    }
+
     /// Takes `n` changes by `who`, all or none (none: nothing is counted).
     pub fn take(&mut self, who: IpAddr, n: usize, may: Limits, now: Instant) -> Result<(), Over> {
         if n == 0 {
             return Ok(());
         }
         let slot = self.slot(now);
-        if !self.peers.contains_key(&who) && self.peers.len() >= MAX_PEERS {
-            // One that could make a whole burst again gives its place, the longest silent first.
-            self.peers.values_mut().for_each(|p| p.refill(now, slot));
-            let last = |p: &Peer| p.made.back().map(|(s, _)| *s);
-            let free = self.peers.iter().filter(|(_, p)| p.used == 0.0 && !p.held);
-            let Some(gone) = free.min_by_key(|(_, p)| last(p)).map(|(a, _)| *a) else {
-                let bound = format!("more than {MAX_PEERS} addresses make changes");
-                return Err(Over {
-                    retry: Some(1),
-                    bound,
-                });
-            };
-            self.peers.remove(&gone);
-        }
+        let who = self.place(who, now, slot);
         let p = self.peers.entry(who).or_insert(Peer {
             used: 0.0,
             at: now,
@@ -271,9 +306,7 @@ impl ChangeRate {
             p.refill(now, slot);
             if p.long() < may.long / 2 {
                 p.held = false;
-                self.lines.push(format!(
-                    "NMOS: changes by {who} are no longer held to {HELD_PER_SECOND} a second"
-                ));
+                self.lines.push(let_go(*who));
             }
         }
         std::mem::take(&mut self.lines)
@@ -398,20 +431,36 @@ mod tests {
     }
 
     #[test]
-    fn the_sixty_fifth_address_takes_the_place_of_a_silent_one() {
+    fn past_sixty_four_addresses_the_rest_share_a_bucket() {
         let may = Limits::of(7);
         let start = Instant::now();
         let mut r = ChangeRate::default();
-        for n in 0..64 {
-            assert_eq!(r.take(ip(&format!("192.0.2.{n}")), 1, may, start), Ok(()));
+        let go_on = |r: &mut ChangeRate, now| {
+            for n in 0..64 {
+                while r.take(ip(&format!("192.0.2.{n}")), 1, may, now).is_ok() {}
+            }
+        };
+        go_on(&mut r, start);
+        // However long the 64 go on, held or not, a new controller has its salvo, and a second
+        // one shares what is left.
+        let (a, b) = (ip("198.51.100.1"), ip("198.51.100.2"));
+        for s in [0, 60, 300, 900] {
+            let now = start + Duration::from_secs(s);
+            go_on(&mut r, now);
+            assert_eq!(r.take(a, 44, may, now), Ok(()), "{s}");
+            assert_eq!(r.take(b, 20, may, now), Ok(()), "{s}");
+            assert_eq!(r.take(b, 1, may, now).unwrap_err().retry, Some(1), "{s}");
+            assert_eq!(r.peers.len(), 65);
         }
-        let other = ip("198.51.100.1");
-        assert_eq!(r.take(other, 1, may, start).unwrap_err().retry, Some(1));
-        assert_eq!(
-            r.take(other, 1, may, start + Duration::from_secs(1)),
-            Ok(())
-        );
-        assert_eq!(r.peers.len(), 64);
+        let said = r.take_lines(may, start + Duration::from_secs(900));
+        let of = "NMOS: changes by all but 64 addresses, together, are refused for now";
+        assert!(said.iter().any(|l| l.starts_with(of)));
+        // Once they are quiet, one gives its place.
+        let later = start + Duration::from_secs(1_800);
+        r.take_lines(may, later);
+        assert_eq!(r.take(a, 64, may, later), Ok(()));
+        assert_eq!(r.take(b, 64, may, later), Ok(()));
+        assert!(r.peers.contains_key(&Who::One(a)) && r.peers.contains_key(&Who::One(b)));
     }
 
     #[test]
@@ -421,7 +470,16 @@ mod tests {
         assert_eq!(changes(false, "PATCH", now), 1);
         assert_eq!(changes(false, "PATCH", off), 0);
         assert_eq!(changes(false, "PATCH", br#"{"master_enable":true}"#), 0);
-        assert_eq!(changes(false, "PATCH", b"no"), 0);
+        assert_eq!(changes(false, "PATCH", br#"{"activation":null}"#), 0);
+        assert_eq!(
+            changes(
+                false,
+                "PATCH",
+                br#"{"activation":{"requested_time":"1:0"}}"#
+            ),
+            0
+        );
+        assert_eq!(changes(false, "PATCH", b"no"), 1);
         assert_eq!(changes(false, "GET", now), 0);
         let item = |p: &[u8]| format!(r#"{{"id":"x","params":{}}}"#, String::from_utf8_lossy(p));
         let bulk = format!("[{},{},{}]", item(now), item(off), item(now));
@@ -434,18 +492,25 @@ mod tests {
             r#"{"activation":{"mode":null},"activation":{"mode":"activate_immediate"}}"#,
             r#"{"activation":{"mode":null,"mode":"x"},"n":[1,-1,1.5,true,null,{"mode":[]}]}"#,
             r#"{"\u0061ctivation":{"m\u006fde":"x"}}"#,
+            // What serde reads as a mode though the schema has text there.
+            r#"{"activation":{"mode":{"activate_immediate":null}}}"#,
+            r#"{"activation":["activate_immediate",null]}"#,
+            r#"[null,true,{"mode":"activate_immediate"}]"#,
+            r#"{"activation":"mode"}"#,
+            r#"{"activation":{"mode":7}}"#,
+            "7",
         ] {
             assert_eq!(changes(true, "POST", body.as_bytes()), 1, "{body}");
         }
         for body in [
-            "[]",
-            "7",
-            "\"mode\"",
-            r#"{"activation":"mode"}"#,
+            "{}",
+            "null",
             r#"{"mode":"x"}"#,
-            r#"{"activation":{"mode":{"mode":"x"}}}"#,
+            r#"{"action":{"activation":{"mode":"x"}}}"#,
         ] {
             assert_eq!(changes(true, "POST", body.as_bytes()), 0, "{body}");
         }
+        let lists = br#"[["x",{"activation":{"mode":"x"}}],{"id":"x","params":[1]},{"id":"x"}]"#;
+        assert_eq!(changes(false, "POST", lists), 2);
     }
 }
