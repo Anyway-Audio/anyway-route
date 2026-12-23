@@ -8,3 +8,6 @@
 product = "route"
 name = "Anyway Route"
 version = "0.1.0-beta.4"
+# The registry names switches of Anyway Stream's command, which this one does
+# not have, for the standards without a statement here.
+without_statement = "left out"

@@ -7,14 +7,13 @@
 #
 # NMOS has no form for this and numbers no requirement, so the numbers are
 # ours: the document, the page and a letter. "shall" stands for its MUST.
-# Evidence is `kind:text`: test (runs with cargo test), hardware (a heading
-# of a record; for NMOS a run of software alone, as each says), doc and
-# code. A requirement that only the code shows is answered "unverified".
+# Evidence is `kind:text`: test (runs with cargo test), run (a heading of
+# a record: a run of software alone), doc and code. A requirement that only the code shows is answered "unverified".
 standard = "nmos"
 form = "the pages of IS-04 v1.3, IS-05 v1.1 and v1.2 and BCP-002 that bind a node, as NMOS has no form of its own: the numbers are ours, and \"shall\" stands for its MUST"
 scope = [
   "**Covers:** `anyway-route run --nmos`, the engine as an NMOS node. NMOS is off without that flag.",
-  "**Not built:** TLS (BCP-003-01) and authorization (IS-10). The registry groups them with the rest, so the line above names them; nothing of either is here.",
+  "**Not built:** TLS (BCP-003-01) and authorization (IS-10): the rows at the end say no to both.",
   "**Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22 (the last time on `5d47a414`), with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01 (in two runs of four one warned: 4-PP-c), IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). That is not JT-NM testing, and not a certificate.",
   "**Tried against:** the open-source `nmos-cpp` registry and a script acting as the controller. No commercial controller or registry has been tried, no second machine, and no send timed by PTP while NMOS ran.",
 ]
@@ -51,7 +50,7 @@ answer = "yes"
 value = "v1.3 only"
 evidence = [
   "test:the_node_api_is_served_on_loopback_under_the_listeners_rules",
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-04-01",
 ]
 
 [[section.statement]]
@@ -61,7 +60,7 @@ feature = "What is served fits that version's schemas"
 answer = "yes"
 evidence = [
   "test:every_resource_meets_the_is04_v1_3_schemas_in_every_shape",
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-04-01",
 ]
 
 [[section.statement]]
@@ -70,7 +69,7 @@ level = "shall"
 feature = "Paths with and without a trailing slash; errors as JSON"
 answer = "yes"
 evidence = [
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-04-01",
   "test:the_node_api_is_served_on_loopback_under_the_listeners_rules",
 ]
 
@@ -92,7 +91,7 @@ answer = "no"
 strict = "no"
 evidence = [
   "test:a_head_is_read_under_the_host_origin_and_size_rules",
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-04-01",
 ]
 departures = ["nmos.cors-listed"]
 note = "As 4-API-d: answered, but not to a page that is not listed, which gets 403. The tool's run, which had every page listed, passes"
@@ -132,11 +131,12 @@ note = "Not for a send to a unicast address, nor for one that is neither L16 nor
 id = "4-DM-c"
 level = "shall"
 feature = "A Receiver's and a Sender's subscription follows what is really set, however it was changed"
-answer = "yes"
+answer = "partial"
 evidence = [
   "test:master_enable_false_disables_and_a_change_from_elsewhere_clears_the_sender_id",
   "test:a_sender_is_enabled_disabled_and_sent_to_another_group_that_can_be_sent_to",
 ]
+note = "A Sender's subscription shows the receiver_id a controller gave it, where IS-04 wants none for one that sends by multicast, as all of these do"
 
 [[section.statement]]
 id = "4-DM-d"
@@ -145,7 +145,7 @@ feature = "A resource's version goes up when it changes, and not otherwise"
 answer = "yes"
 evidence = [
   "test:versions_stay_while_unchanged_and_rise_when_a_resource_changes",
-  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+  "run:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware two engines and the nmos-cpp registry in one network namespace",
 ]
 note = "Within 250 ms of a change made on the page or over AES70"
 
@@ -155,8 +155,8 @@ level = "shall"
 feature = "`manifest_href` leads to the Sender's description over HTTP"
 answer = "partial"
 evidence = [
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
-  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-04-01",
+  "run:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware two engines and the nmos-cpp registry in one network namespace",
 ]
 note = "While it is sending. Otherwise 404, which v1.3 allows for a Sender that is not active; but one that is active and still waits for its clock or its network answers 404 too"
 
@@ -184,8 +184,8 @@ feature = "It looks for a registry, and uses only one of its own version and pro
 answer = "yes"
 evidence = [
   "test:with_no_registry_the_node_advertises_itself_and_withdraws_once_registered",
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
-  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-04-01",
+  "run:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware two engines and the nmos-cpp registry in one network namespace",
 ]
 note = "By multicast DNS, or as given with `--nmos-registry`"
 
@@ -204,8 +204,8 @@ feature = "Parents are registered before children"
 answer = "yes"
 evidence = [
   "test:the_node_registers_in_order_heartbeats_and_registers_changes",
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
-  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-04-01",
+  "run:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware two engines and the nmos-cpp registry in one network namespace",
 ]
 
 [[section.statement]]
@@ -214,8 +214,8 @@ level = "should"
 feature = "A heartbeat every 5 s"
 answer = "yes"
 evidence = [
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
-  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-04-01",
+  "run:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware two engines and the nmos-cpp registry in one network namespace",
 ]
 note = "The interval cannot be set, which the standard recommends"
 
@@ -224,7 +224,7 @@ id = "4-RO-e"
 level = "shall"
 feature = "After a 404 to a heartbeat, everything is registered again"
 answer = "yes"
-evidence = ["hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace"]
+evidence = ["run:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware two engines and the nmos-cpp registry in one network namespace"]
 
 [[section.statement]]
 id = "4-RO-f"
@@ -232,8 +232,8 @@ level = "should"
 feature = "On a failure the next registry is tried, with a heartbeat first, then a growing wait"
 answer = "yes"
 evidence = [
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
-  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-04-01",
+  "run:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware two engines and the nmos-cpp registry in one network namespace",
 ]
 
 [[section.statement]]
@@ -242,7 +242,7 @@ level = "should"
 feature = "It unregisters when it stops, children first"
 answer = "yes"
 evidence = [
-  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+  "run:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware two engines and the nmos-cpp registry in one network namespace",
   "test:a_stop_ends_within_its_budget_when_the_registry_does_not_answer_deletes",
 ]
 note = "Within 2 s"
@@ -251,8 +251,8 @@ note = "Within 2 s"
 id = "4-RO-h"
 level = "shall"
 feature = "After a 409 it unregisters and registers again; after a 400 it does not repeat itself"
-answer = "unverified"
-note = "Neither is exercised by a test here"
+answer = "no"
+note = "After a 400 it does not. After a 409 it does not unregister: it goes to the next registry, and with only one it registers there again and again, with no growing wait"
 
 [[section]]
 clause = "IS-04 Peer to peer"
@@ -265,7 +265,7 @@ feature = "It advertises itself by multicast DNS, with its protocol, version and
 answer = "yes"
 evidence = [
   "test:with_no_registry_the_node_advertises_itself_and_withdraws_once_registered",
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-03",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-04-03",
 ]
 
 [[section.statement]]
@@ -289,9 +289,9 @@ feature = "The counters are withdrawn once it is registered"
 answer = "yes"
 evidence = [
   "test:with_no_registry_the_node_advertises_itself_and_withdraws_once_registered",
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-04-01",
 ]
-note = "In two of four runs AMWA's tool still saw the advertisement at the moment of registering, and warned"
+note = "Within about 250 ms of registering. AMWA's tool looks at that moment: in two of four runs it still saw the advertisement, and warned"
 
 [[section]]
 clause = "IS-05 APIs"
@@ -305,7 +305,7 @@ answer = "yes"
 value = "v1.1 and v1.2"
 evidence = [
   "test:every_connection_answer_meets_the_is05_schemas_in_both_versions",
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-01",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-05-01",
 ]
 
 [[section.statement]]
@@ -314,7 +314,7 @@ level = "shall"
 feature = "Its Senders and Receivers have the IDs of IS-04, and the Device names it as a control"
 answer = "yes"
 evidence = [
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-02",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-05-02",
   "test:an_engine_is_one_node_one_device_a_sender_per_send_and_a_receiver_per_output_pair",
 ]
 
@@ -324,7 +324,7 @@ level = "should"
 feature = "A request outside the schemas or the constraints is answered 400"
 answer = "yes"
 evidence = [
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-01",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-05-01",
   "test:a_receiver_is_refused_a_group_or_port_the_engine_does_not_join_when_staged",
 ]
 
@@ -343,7 +343,7 @@ id = "5-API-e"
 level = "may"
 feature = "Many connections in one request"
 answer = "yes"
-evidence = ["hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-01"]
+evidence = ["run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-05-01"]
 
 [[section]]
 clause = "IS-05 Behaviour"
@@ -357,7 +357,7 @@ answer = "yes"
 evidence = [
   "test:a_scheduled_activation_is_applied_when_it_comes_due",
   "test:an_activation_is_one_edit_and_one_history_line",
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-01",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-05-01",
 ]
 note = "Times are the system clock's, in TAI, and not the engine's PTP time"
 
@@ -379,7 +379,7 @@ id = "5-BE-c"
 level = "shall"
 feature = "An activation raises the version in IS-04"
 answer = "yes"
-evidence = ["hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-02"]
+evidence = ["run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-05-02"]
 
 [[section.statement]]
 id = "5-BE-d"
@@ -419,10 +419,10 @@ answer = "partial"
 evidence = [
   "test:a_receivers_transport_params_are_written_into_its_sdp_and_read_back",
   "test:a_sender_is_enabled_disabled_and_sent_to_another_group_that_can_be_sent_to",
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-01",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-05-01",
 ]
 departures = ["nmos.source-port"]
-note = "A Sender's `source_port` is taken and not used: the system picks the port. Its `rtp_enabled` can only be true"
+note = "A Sender's `source_port` is taken and not used: the system picks the port. Its `rtp_enabled` can only be true, and a Receiver's first leg cannot be turned off alone"
 
 [[section.statement]]
 id = "5-RTP-b"
@@ -442,7 +442,7 @@ feature = "The media format comes from the file"
 answer = "yes"
 evidence = [
   "test:a_receiver_activated_with_an_sdp_is_a_subscription_to_that_stream_on_its_outputs",
-  "hardware:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware no hardware: two engines and the nmos-cpp registry in one network namespace",
+  "run:docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware two engines and the nmos-cpp registry in one network namespace",
 ]
 
 [[section.statement]]
@@ -468,20 +468,20 @@ note = "Refused (400), as its transport is `rtp.mcast` and its constraints say s
 id = "5-RTP-f"
 level = "shall"
 feature = "A Receiver with two legs (ST 2022-7) uses both"
-answer = "yes"
+answer = "partial"
 evidence = [
   "test:a_second_leg_is_received_as_the_subscriptions_second_path",
   "test:a_second_leg_is_given_by_its_parameters_or_refused",
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-05-after-two-fixes-software-only-no-hardware no hardware: a stream sent twice over two pairs of virtual interfaces",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-05-after-two-fixes-software-only-no-hardware a stream sent twice over two pairs of virtual interfaces",
 ]
-note = "With `--second-interface`. Either network could go for 5 s and nothing was lost; those networks were virtual, on one machine, and not timed by PTP. The first leg cannot be off while the second is on: refused (400)"
+note = "With `--second-interface`, from a description with two media sections (`a=group:DUP`) or from the leg's parameters: either network could go for 5 s and nothing was lost, on virtual networks of one machine, not timed by PTP. RFC 7104's form with one section and two sources (`a=ssrc-group:DUP`) is accepted, and one of the two sources is dropped without a word. The first leg cannot be off while the second is on: refused (400)"
 
 [[section.statement]]
 id = "5-RTP-g"
 level = "should"
 feature = "The description is sent as `application/sdp`"
 answer = "yes"
-evidence = ["hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-01"]
+evidence = ["run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-05-01"]
 
 [[section.statement]]
 id = "5-RTP-h"
@@ -501,7 +501,7 @@ feature = "Natural groups by the `grouphint` tag"
 answer = "yes"
 evidence = [
   "test:bcp_002_tags_name_the_product_and_group_each_resource",
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-04-01",
 ]
 
 [[section.statement]]
@@ -511,7 +511,7 @@ feature = "One manufacturer, product and instance on the Node and on the Device,
 answer = "yes"
 evidence = [
   "test:bcp_002_tags_name_the_product_and_group_each_resource",
-  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware AMWA nmos-testing, IS-04-01",
 ]
 
 [[section.statement]]
