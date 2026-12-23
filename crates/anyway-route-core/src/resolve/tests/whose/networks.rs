@@ -87,7 +87,12 @@ fn is_said(r: &Resolver) -> bool {
     let device = j.from.iter().flatten().any(|a| s.device_at.contains(a));
     // An announcement of its name gives the second path's sender, while that plays alone.
     let second = j.from[1].filter(|_| j.from[0].is_none());
-    let given = second.is_some() && s.confirmed[1].map(|(a, _)| a) == second;
+    let given = second.zip(at[1]).is_some_and(|(b, at)| {
+        let its = |a: &Source| a.stream.name == s.name && is_at(a, at);
+        r.sources
+            .iter()
+            .any(|a| its(a) && claims(a).any(|c| c == b))
+    });
     device
         || (given && !unit.is_known())
         // Or it is the address the unit known sends from.
