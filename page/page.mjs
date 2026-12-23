@@ -1066,16 +1066,16 @@ export class ListCache {
 /** The view, from the peers: its shape is in docs/design/page-code.md, "The view". */
 export function buildView(
   peers,
-  { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0, byLocation = true, splitKind = true, lists = null, later = null } = {},
+  { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0, byLocation = true, splitKind = true, home = null, lists = null, later = null } = {},
 ) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
-  // D2, D3: the core's order of names, the served engine among the others.
+  // D2: the core's order of names; the matrix puts the one the page is connected to first (`home`).
   engines.sort((a, b) => nameOrder(engineName(a), engineName(b)) || nameOrder(a.key, b.key));
   // The matrix is the core's (view::matrix), built once a draw: its sends, receives and routes
   // as the draw code reads them, with what only the page's peers hold (served, pending, error,
   // links) attached by key. `core` is the view itself, for rows, columns, summary and tap.
-  const options = JSON.stringify({ byLocation, splitKind });
+  const options = JSON.stringify({ byLocation, splitKind, home });
   const routeView = lists ? core.RouteView.withLists(JSON.stringify(lists.light(list, later)), options, lists.core) : new core.RouteView(JSON.stringify(list.map(peerSnapshot)), options);
   const m = JSON.parse(routeView.matrix());
   const peerOf = new Map(engines.map((p) => [p.key, p]));
@@ -7047,7 +7047,7 @@ function start() {
   function drawAll() {
     // The last draw's core view is freed: nothing holds it past its draw.
     const last = view;
-    view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000, lists: (listCache ??= new ListCache()), later: giveLists });
+    view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000, home: network.homeKey, lists: (listCache ??= new ListCache()), later: giveLists });
     if (last && last.core) last.core.free();
     if (lastFocused) lastFocused.free();
     lastFocused = null;

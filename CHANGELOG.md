@@ -7,6 +7,14 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+### Changed: the matrix begins with the device you are on
+
+- **The device the page is connected to is the first column and the first rows**, in a section "This
+  device", before every location; in the tree it is first too. It stays there when it is renamed or
+  moved, and is not listed under its location as well. Everything else keeps its order.
+
 ## 0.1.0-beta.5 (2026-12-23)
 
 A small release, to take soon after beta.4 if a Linux computer sends from a sound card.

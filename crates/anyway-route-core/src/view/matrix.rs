@@ -54,6 +54,20 @@ pub fn channel_kind(d: &Device) -> Option<ChannelKind> {
     })
 }
 
+/// The name of the section of the device the controller is connected to.
+pub const THIS_DEVICE: &str = "This device";
+/// Its key: the same whatever the device is called and wherever it is, so that a fold of it holds.
+const THIS_DEVICE_KEY: &str = "home";
+
+/// The location a section stands for, as shown: its name, but for the section of the device
+/// connected to, which is that device's own location.
+pub(super) fn section_location(key: &str, name: &str, location: &Location) -> String {
+    match key {
+        THIS_DEVICE_KEY => location.shown(),
+        _ => name.to_string(),
+    }
+}
+
 /// What the matrix groups by. Each is off by default.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -62,6 +76,9 @@ pub struct MatrixOptions {
     pub by_location: bool,
     /// An engine's outputs named by their kind, JACK or APP, in place of "Out".
     pub split_kind: bool,
+    /// The key of the device the controller is connected to: listed first, in a section of its
+    /// own ([`THIS_DEVICE`]), and not under its location.
+    pub home: Option<String>,
     // The phone's Listen L/R columns join here, as a field of their own, once the phone
     // listen plan's `ListenPatch::columns` (view/listen.rs) has merged.
 }
@@ -735,7 +752,8 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
 
     let sends = by_location(
         built.into_iter().map(|b| (b.location, b.device)).collect(),
-        o.by_location,
+        o,
+        |d| &d.key,
     )
     .into_iter()
     .map(|(key, location, name, devices)| SendLocation {
@@ -745,7 +763,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         devices,
     })
     .collect();
-    let receives = by_location(receives, o.by_location)
+    let receives = by_location(receives, o, |d| &d.key)
         .into_iter()
         .map(|(key, location, name, devices)| ReceiveLocation {
             key,
@@ -763,12 +781,21 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
 }
 
 /// Devices (in their order) under the first level of their locations, in [`location_order`]; one unnamed group
-/// when not grouped. Each group: its key, its location, its name, its devices.
+/// when not grouped. The device connected to is first: in a section of its own, or the first of
+/// the one group. Each group: its key, its location, its name, its devices.
 fn by_location<T>(
-    items: Vec<(Location, T)>,
-    grouped: bool,
+    mut items: Vec<(Location, T)>,
+    o: &MatrixOptions,
+    key: impl Fn(&T) -> &String,
 ) -> Vec<(String, Location, String, Vec<T>)> {
-    if !grouped {
+    let at = items
+        .iter()
+        .position(|(_, d)| Some(key(d)) == o.home.as_ref());
+    let mut home = at.map(|i| items.remove(i));
+    if !o.by_location {
+        if let Some(h) = home.take() {
+            items.insert(0, h);
+        }
         return vec![(
             Location::default().key(),
             Location::default(),
@@ -785,10 +812,17 @@ fn by_location<T>(
         }
     }
     super::sort_with(&mut groups, |a, b| location_order(&a.0, &b.0));
-    groups
-        .into_iter()
-        .map(|(l, v)| (l.key(), l.clone(), l.shown(), v))
-        .collect()
+    let mut out = Vec::new();
+    if let Some((l, d)) = home {
+        let l = l.first();
+        out.push((THIS_DEVICE_KEY.into(), l, THIS_DEVICE.into(), vec![d]));
+    }
+    out.extend(
+        groups
+            .into_iter()
+            .map(|(l, v)| (l.key(), l.clone(), l.shown(), v)),
+    );
+    out
 }
 
 #[cfg(test)]

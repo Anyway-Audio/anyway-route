@@ -411,6 +411,9 @@ fn options_read_as_the_core_reads_them() {
         "[true,null,[\"a\"],1]",
         "7",
         r#"{"byLocation":true,"splitKind":true,"x":1}"#,
+        r#"{"byLocation":true,"home":"ws://a/"}"#,
+        r#"{"home":null}"#,
+        r#"{"home":3}"#,
         r#"{"byLocation":1}"#,
         r#"{"splitKind":null}"#,
         r#"{"problemsOnly":true,"fromHere":"ws://a/","folds":["t:b","t:a","t:b"]}"#,
@@ -857,6 +860,7 @@ fn answers_serialise_as_serde_json_serialises_them() {
         matrix::MatrixOptions {
             by_location: true,
             split_kind: true,
+            home: None,
         },
     ] {
         let m = matrix::matrix(&devices, &o);

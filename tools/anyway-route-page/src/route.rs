@@ -666,6 +666,7 @@ impl Lists {
 peer::members!(strict MatrixOptions {
     "byLocation" => by_location: peer::boolean,
     "splitKind" => split_kind: peer::boolean,
+    "home" => home: |v| peer::option(v, peer::string),
 });
 peer::members!(strict TreeOptions {
     "problemsOnly" => problems_only: peer::boolean,

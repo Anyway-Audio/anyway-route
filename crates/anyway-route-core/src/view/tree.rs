@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::matrix::Matrix;
+use super::matrix::{section_location, Matrix};
 use super::status::StatusKind;
 use super::trace::{
     cols_of, mark_line, output_step, receive_step, rows_of, send_step, Mark, RowAt, Step, TraceFrom,
@@ -404,10 +404,10 @@ pub fn tree(m: &Matrix, devices: &[Device], o: &TreeOptions) -> Tree {
         m.receives
             .iter()
             .find_map(|l| {
-                l.devices
-                    .iter()
-                    .find(|d| d.key == device)
-                    .map(|d| (l.name.clone(), d.located.clone()))
+                l.devices.iter().find(|d| d.key == device).map(|d| {
+                    let at = section_location(&l.key, &l.name, &l.location);
+                    (at, d.located.clone())
+                })
             })
             .unwrap_or_default()
     };
@@ -479,10 +479,13 @@ pub fn tree(m: &Matrix, devices: &[Device], o: &TreeOptions) -> Tree {
         .and_then(|id| here_of(m, devices, &all_rows, id));
     if let Some(h) = &mut here {
         for l in &locations {
+            let at = m.sends.iter().find(|s| s.key == l.key);
             for r in &l.roots {
                 if r.side == RootSide::Above {
                     h.above.push(HereAbove {
-                        location: l.name.clone(),
+                        location: at.map_or_else(String::new, |s| {
+                            section_location(&s.key, &s.name, &s.location)
+                        }),
                         root: r.clone(),
                     });
                 } else {
