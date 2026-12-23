@@ -305,6 +305,23 @@ fn groups(kind: Option<ChannelKind>, ports: &[Port]) -> Vec<PortGroup> {
     }]
 }
 
+/// Why nothing of `d` can be changed from here now, in one word; "" when it can.
+pub(super) fn why_not(d: &Device) -> &'static str {
+    if !d.reachable {
+        "not reachable"
+    } else if d.endpoints.is_none() || d.endpoints_stale {
+        "being read"
+    } else if pinned(d) {
+        "pinned"
+    } else if d.access.is_some_and(|a| a.locked) {
+        "locked"
+    } else if d.access.is_some_and(|a| a.role < 2) {
+        "viewer"
+    } else {
+        ""
+    }
+}
+
 /// Engine `id` opened (page.mjs `engineDetail`), or `None` for a device that is no engine.
 /// What it can be asked to change follows its access (a viewer changes nothing, an operator
 /// routes, an admin also renames and sets the clock) and its patch (pinned: nothing).
@@ -313,19 +330,7 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
     let locked = pinned(d);
     let ready = d.reachable && d.endpoints.is_some() && !d.endpoints_stale;
     let role = d.access.map_or(3, |a| a.role);
-    let why = if !d.reachable {
-        "not reachable"
-    } else if !ready {
-        "being read"
-    } else if locked {
-        "pinned"
-    } else if d.access.is_some_and(|a| a.locked) {
-        "locked"
-    } else if role < 2 {
-        "viewer"
-    } else {
-        ""
-    };
+    let why = why_not(d);
     let can_operate = why.is_empty();
     let can_administer = can_operate && role >= 3;
     let admin_why = if !why.is_empty() {

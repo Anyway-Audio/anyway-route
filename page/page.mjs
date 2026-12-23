@@ -1627,12 +1627,13 @@ export function enablePlan(peer, id, on) {
 }
 
 /**
- * The call that settles subscription `id` (view::replaced::settle): it is pointed at the stream
- * named `name`, its own again or the new name of its device, by name alone. No route changes.
+ * The call that settles subscription `id` as it was `read` (view::replaced::Settle): it is pointed
+ * at that stream by name alone. Nothing when the engine, asked again now, offers anything else.
  */
-export function settlePlan(peer, id, name) {
-  if (!subscriptionsOf(peer).some((x) => x.id === id)) return { error: "that subscription is gone" };
-  return { ops: [{ method: "SetEndpointAdaptationData", args: [id, streamAdaptation(name)] }] };
+export function settlePlan(peer, id, read) {
+  const now = buildView([peer]).alerts.find((a) => a.subscription === id && a.settle)?.settle;
+  if (JSON.stringify(now) !== JSON.stringify(read)) return { error: "This has changed meanwhile. Nothing changed; look again." };
+  return { ops: [{ method: "SetEndpointAdaptationData", args: [id, streamAdaptation(read.name)] }] };
 }
 
 // ---------------------------------------------------------------------
@@ -5479,9 +5480,9 @@ function start() {
   function settleNodes(key, id, about, settle) {
     const b = el("button", "text", settle.words);
     b.type = "button";
-    b.dataset.accept = `${key} ${id}`;
+    b.dataset.accept = `${key} ${id} ${settle.name} ${settle.asked}`; // another offer is another button
     b.setAttribute("aria-label", [`${settle.words}: ${about}`, settle.says].filter(Boolean).join(". "));
-    b.addEventListener("click", () => act(`${about}: ${settle.words}`, network.edit(key, (p) => settlePlan(p, id, settle.name), settle.words), () => queueDraw()));
+    b.addEventListener("click", () => act(`${about}: ${settle.words}`, network.edit(key, (p) => settlePlan(p, id, settle), settle.words), () => queueDraw()));
     return settle.says ? [" ", b, " ", el("span", "detail", settle.says)] : [" ", b];
   }
 

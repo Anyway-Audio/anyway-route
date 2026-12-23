@@ -3110,7 +3110,7 @@ fn make_send(
 /// Why a subscription is silent though somebody sends to its address, or has it (the resolver's
 /// rules 20 and 21). What a person can do about it ends the text.
 fn not_played(name: &str, state: &State) -> Option<String> {
-    use crate::health::SAME_DEVICE;
+    use crate::health::{SAME_BY_ID, SAME_BY_SESSION, SAME_DEVICE};
     use crate::resolve::{Renamed, Stranger};
     if let Some(other) = &state.taken {
         return Some(match state.untold {
@@ -3126,10 +3126,10 @@ fn not_played(name: &str, state: &State) -> Option<String> {
                 match state.renamed {
                     None => gone,
                     Some(Renamed::SameDevice) => {
-                        format!("{gone}, the same device by its ID. {SAME_DEVICE}")
+                        format!("{gone}{SAME_BY_ID}. {SAME_DEVICE}")
                     }
                     Some(Renamed::SameSession) => {
-                        format!("{gone}, announced as the same session. {SAME_DEVICE}")
+                        format!("{gone}{SAME_BY_SESSION}. {SAME_DEVICE}")
                     }
                     Some(Renamed::Unknown) => format!("{gone}. {SAME_DEVICE}"),
                 }

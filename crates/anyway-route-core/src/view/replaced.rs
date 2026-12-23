@@ -16,77 +16,99 @@
 use serde::Serialize;
 
 use super::{display_name, subscriptions_of, AlertEntry, Device};
-use crate::health::{AlertKind, ROUTE_AGAIN, SAME_DEVICE};
+use crate::health::{AlertKind, ROUTE_AGAIN, SAME_BY_ID, SAME_BY_SESSION, SAME_DEVICE};
 
 /// Flag 1 of a subscription's state: unit replaced.
 const UNIT_REPLACED: u16 = 1;
 
-/// A press that settles it.
+/// A press that settles it. It settles what the person read or nothing: a controller asks
+/// [`settle`] again when the press takes its turn, and goes on only with the same answer, whole.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Settle {
     /// The button.
     pub words: &'static str,
-    /// The stream name the subscription is pointed at: the one the person saw, also when another
-    /// has come to the address since.
+    /// The stream name the subscription is pointed at.
     pub name: String,
     /// What stands beside the button, so that a person sees what they accept; "" for nothing.
     pub says: String,
+    /// The stream and address its endpoint names now ("" when it names none): read apart from its
+    /// state and from the alert, so that one of the three changing is enough to stop the press.
+    pub entry: String,
+    /// The engine's sentence this answers: it names the unit, its address and its session.
+    pub asked: String,
 }
 
 /// The engine's alert that asks for a person's word about subscription `id` of `d`.
 fn asks(d: &Device, id: u32) -> Option<&AlertEntry> {
-    let taken = AlertKind::AddressTaken.number();
-    d.alerts.iter().find(|a| {
-        a.endpoint == id
-            && (a.kind == AlertKind::UnitReplaced.number()
-                || a.kind == taken
-                    && (a.text.ends_with(ROUTE_AGAIN) || a.text.ends_with(SAME_DEVICE)))
+    let replaced = d
+        .states
+        .iter()
+        .any(|s| s.endpoint == id && s.flags & UNIT_REPLACED != 0);
+    let of = |kind: AlertKind| {
+        d.alerts
+            .iter()
+            .find(move |a| a.endpoint == id && a.kind == kind.number())
+    };
+    // What plays another unit goes by that alert alone, whatever else is said of it.
+    of(AlertKind::UnitReplaced).or_else(|| {
+        of(AlertKind::AddressTaken).filter(|a| {
+            !replaced && (a.text.ends_with(ROUTE_AGAIN) || a.text.ends_with(SAME_DEVICE))
+        })
     })
 }
 
-/// What settles subscription `id` of `d`; none when the engine asks for nothing, or is out of
-/// reach.
+/// What settles subscription `id` of `d`; none when the engine asks for nothing, has not said
+/// what it asks, or is out of reach.
 pub fn settle(d: &Device, id: u32) -> Option<Settle> {
     if !d.reachable {
         return None;
     }
     let sub = subscriptions_of(d).into_iter().find(|s| s.id == id)?;
-    let own = |words| Settle {
+    let a = asks(d, id)?;
+    let entry = super::parse_adaptation(&sub.adaptation)
+        .map(|x| format!("{} at {}", x.name, x.destination))
+        .unwrap_or_default();
+    let press = |words, name: &str, says| Settle {
         words,
-        name: sub.name.clone(),
-        says: String::new(),
+        name: name.to_string(),
+        says,
+        entry: entry.clone(),
+        asked: a.text.clone(),
     };
-    let replaced = |s: &super::StateEntry| s.endpoint == id && s.flags & UNIT_REPLACED != 0;
-    if d.states.iter().any(replaced) {
-        return Some(own("Accept this unit"));
+    if a.kind == AlertKind::UnitReplaced.number() {
+        let replaced = |s: &super::StateEntry| s.endpoint == id && s.flags & UNIT_REPLACED != 0;
+        let up = d.states.iter().any(replaced);
+        return up.then(|| press("Accept this unit", &sub.name, String::new()));
     }
-    let a = asks(d, id).filter(|a| a.kind == AlertKind::AddressTaken.number())?;
     if a.text.ends_with(ROUTE_AGAIN) {
-        return Some(own("Play it"));
+        return Some(press("Play it", &sub.name, String::new()));
     }
     // The other name, from the engine's own list of the streams it sees at the subscription's
-    // address, never cut out of the sentence; and the sentence must name it, or the list and
-    // the alert are of two moments.
-    let mut others = d.streams_seen.iter().filter(|s| {
-        s.name != sub.name && (sub.destination.is_empty() || s.destination == sub.destination)
+    // address, never cut out of the sentence; and the sentence must end with it, whole, or the
+    // list and the alert are of two moments. An address that is not known tells nothing.
+    if sub.destination.is_empty() {
+        return None;
+    }
+    let mut others = d
+        .streams_seen
+        .iter()
+        .filter(|s| s.name != sub.name && s.destination == sub.destination);
+    let name = &others.next()?.name;
+    if others.any(|s| s.name != *name) {
+        return None;
+    }
+    let told = ["", SAME_BY_ID, SAME_BY_SESSION].iter().any(|how| {
+        a.text.ends_with(&format!(
+            "{} is gone; its address is now used by {name}{how}. {SAME_DEVICE}",
+            sub.name
+        ))
     });
-    let named = |name: &str| {
-        let said = format!("its address is now used by {name}");
-        a.text.contains(&format!("{said}.")) || a.text.contains(&format!("{said},"))
-    };
-    let name = if sub.destination.is_empty() {
-        &others.find(|s| named(&s.name))?.name
-    } else {
-        let one = &others.next()?.name;
-        if others.any(|s| s.name != *one) || !named(one) {
-            return None;
-        }
-        one
-    };
-    Some(Settle {
-        words: "It's the same device: play it",
-        name: name.clone(),
-        says: format!("{} now uses this address.", display_name(name)),
+    told.then(|| {
+        press(
+            "It's the same device: play it",
+            name,
+            format!("{} now uses this address.", display_name(name)),
+        )
     })
 }
 
@@ -98,7 +120,8 @@ pub fn asked_text(d: &Device, id: u32) -> &str {
 /// [`settle`] on the alert that asks, none on any other.
 pub fn settle_alert(d: &Device, a: &AlertEntry) -> Option<Settle> {
     let asked = asks(d, a.endpoint)?;
-    if asked.seq != a.seq {
+    // The alert stands beside no reason, as the device page's line does: no button then.
+    if asked.seq != a.seq || !super::device_page::why_not(d).is_empty() {
         return None;
     }
     settle(d, a.endpoint)
