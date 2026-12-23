@@ -107,6 +107,8 @@ function postBehind() {
   };
 }
 
+/** How often in a row a device that could not be read whole is read again. */
+export const HALF_READS = 3;
 /** The AES70 keep-alive the page asks of each device (AES70-3 6.4): 10 s. */
 export const KEEP_ALIVE_MS = 10000;
 
@@ -1893,7 +1895,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "ee0f7f56d8f39e48";
+export const PAGE_ID = "51df643e7acef78a";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -2258,6 +2260,8 @@ export class Peer {
     this.reachable = false;
     this.identity = null;
     this.isAnyway = null;
+    /** Connections in a row on which the device could not be read whole (halfRead). */
+    this.halfReads = 0;
     // Its DeviceRole (the device manager's, property 3.6): where it is; null until read (and
     // when it has none to give), "" when it says none. `roleRead`: it has answered (or refused).
     this.role = null;
@@ -2517,8 +2521,42 @@ export class Peer {
     }
   }
 
+  /**
+   * Live, and not whole: a list of the device's objects was asked for twice and not answered in
+   * time (`truncated`: a page or a network too busy), and an object this page needs is not among
+   * those read. Such a device is not judged by what is missing (called no Anyway device, say, and
+   * closed for good): it is read again, HALF_READS times at most.
+   */
+  halfRead() {
+    if (this.halfReads >= HALF_READS) return false;
+    const found = [DEVICE_ROLE, STREAMS_ROLE, ENGINE_ROLE].filter((r) => this.findRole(r) !== null);
+    if (found.length === 3) return false;
+    return Boolean(this.engine.state().truncated) || (this.isAnyway === true && !found.includes(DEVICE_ROLE));
+  }
+
+  /** Drops the connection; the engine makes another after its wait. */
+  connectAgain() {
+    if (this.closedForGood) return;
+    if (this.sock) {
+      const { id, socket } = this.sock;
+      this.sock = null;
+      socket.onclose = null;
+      socket.close();
+      this.engine.closed(id, this.now());
+    }
+    this.drive();
+  }
+
   onLive() {
     const e = this.engine;
+    if (this.halfRead()) {
+      this.halfReads += 1;
+      this.reachable = false;
+      this.link = { state: "connecting" };
+      setTimeout(() => this.connectAgain(), 0);
+      return;
+    }
+    this.halfReads = 0;
     // A new connection may be to a newer device: each member is asked again.
     this.unsupported.clear();
     this.generations.clear();
@@ -3924,13 +3962,6 @@ function start() {
     return m ? (m.get(colKey) ?? null) : null;
   }
 
-  /** Whether any route is on from these rows to these columns, and whether any is a problem (view::fold::summary). */
-  function summaryOf(rowChannels, colChannels) {
-    const keys = (list) => JSON.stringify(list.map((c) => c.key));
-    return JSON.parse(view.core.summary(keys(rowChannels), keys(colChannels)));
-  }
-
-
   function foldButton(key, label, title) {
     const b = el("button", "fold");
     b.type = "button";
@@ -4297,8 +4328,14 @@ function start() {
     for (const [k, m] of mine) if (m.until < at) mine.delete(k);
     for (const [k, when] of flipped) if (at - when >= PRESS_SETTLE_MS) flipped.delete(k);
     for (const [k, when] of ownSeen) if (at - when >= 60_000) ownSeen.delete(k);
+    // The words of every crossing drawn and the cells of what is folded, each asked of the core
+    // once a draw: asked cell by cell, a large matrix took seconds.
+    const places = (list) => new Map(list.map((x, i) => [x.key, i]));
+    const [rowAt, colAt] = [places(rowList), places(columns)];
+    const channelKeys = (list) => JSON.stringify(list.map((x) => (x.ch ? x.key : "")));
+    const labels = JSON.parse(view.core.labels(channelKeys(rowList), channelKeys(columns)));
+    const engines = new Map(columns.filter((c) => c.device).map((c) => [c.key, deviceOf(c)]));
     for (const [b, { rk, ck }] of cells) {
-      const c = cols.get(ck);
       const route = routeAt(rk, ck);
       // A route that went on or off since the last draw, by another's doing: a press aimed at
       // it as it was would undo what it now is.
@@ -4315,18 +4352,18 @@ function start() {
           settling();
         }
       }
-      const d = deviceOf(c);
+      const d = engines.get(ck);
       attr(b, "data-kind", route ? route.kind : null);
       attr(b, "aria-pressed", route ? "true" : "false");
       const usable = d.ready && !d.pending;
       attr(b, "aria-disabled", usable ? null : "true");
-      // The words are the core's (view::lock::crossing): v2's aria-label, and the cell's title.
-      const x = JSON.parse(view.core.crossing(mode, rk, ck) ?? "null");
+      // The words are the core's (view::lock::labels): v2's aria-label, and the cell's title.
+      const x = labels[rowAt.get(rk)]?.[colAt.get(ck)];
       if (x) {
-        attr(b, "aria-label", x.label);
-        b.title = x.label;
+        attr(b, "aria-label", x[0]);
+        attr(b, "title", x[0]);
         // A device's own send on its own receive: dimmed, still a button (the core's rule).
-        b.parentElement?.classList.toggle("own", x.own);
+        b.parentElement?.classList.toggle("own", x[1]);
       }
     }
     cellOn = nowOn;
@@ -4338,15 +4375,13 @@ function start() {
       }
     }
     // Folded blocks: a dot where any route inside is on.
+    const under = (list) => JSON.stringify(list.map((x) => (x.ch ? [x.ch] : (x.fold ?? [])).map((c) => c.key)));
+    const sums = new Map();
+    for (const [i, k, problem] of JSON.parse(view.core.summaries(under(rowList), under(columns)))) sums.set(crossKey(rowList[i].key, columns[k].key), problem);
     for (const td of ui.matrix.querySelectorAll("td.sum")) {
-      const r = rowList.find((x) => x.key === td.dataset.rows);
-      const c = columns.find((x) => x.key === td.dataset.col);
-      if (!r || !c) continue;
-      const rch = r.type === "channel" ? [r.ch] : (r.fold ?? []);
-      const cch = c.fold ?? [c.ch];
-      const sum = summaryOf(rch, cch);
-      td.classList.toggle("on", sum.on);
-      td.classList.toggle("prob", sum.problem);
+      const problem = sums.get(crossKey(td.dataset.rows, td.dataset.col));
+      td.classList.toggle("on", problem !== undefined);
+      td.classList.toggle("prob", problem === true);
     }
     for (const th of ui.matrix.querySelectorAll("th.device")) {
       const d = view.receives.find((x) => x.key === th.dataset.engine);

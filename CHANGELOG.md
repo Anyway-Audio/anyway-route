@@ -13,7 +13,8 @@ listed at its end.
 
 The grid's lines stopped at a grey cell (a device's own sends on its own receives, a cell
 that cannot be routed, folded or not). They are now drawn over every cell alike, light and
-dark, on the desktop and the phone. No cell moves.
+dark, on the desktop and the phone. They are darker, too: black at 25 % (12 % before), in dark
+mode white at 30 % (16 %). No cell moves.
 
 ### Changed: sound is stamped when it is sent, so that a short fixed delay can play it
 
@@ -27,11 +28,19 @@ dark, on the desktop and the phone. No cell moves.
 - What it costs: a stream says when a sound was sent, no longer when it was captured. Inputs of
   several engines stay in step with each other, as all are late by the same 25 ms, once all of
   them run this release; an engine of an earlier one is 25 ms out of step with them.
-- An engine that receives such a send, timed by PTP, plays it at the delay it starts with (26 ms
-  in our test). It used to raise its delay twice in the first seconds, with a gap each time, to
-  36 ms after the capture. **From capture to output is therefore longer now: 51 ms in the
-  same test, not 36.** The phone and any receiver without PTP time a stream by its arrivals:
-  nothing changes for them.
+- An engine that receives such a send, timed by PTP, plays it at the delay it starts with. It
+  used to raise its delay once or twice in the first seconds, with a gap each time. **From
+  capture to output it takes a little longer now**: 51 ms where it was 47 with an output that
+  takes 10 ms at a time, 46 where it was 39 with one that takes 5.3 ms (one short run of each,
+  on loopback). The phone and any receiver without PTP time a stream by its arrivals: nothing
+  changes for them.
+
+### Changed: the routing page is several times faster on a large network
+
+Each draw asked for the words of every crosspoint one at a time, and each asking went over
+every row and column. A draw now asks once. With 500 devices found and 10 engines, unfolding
+everything takes about 0.5 s where it took 2 s, and a scroll no longer stalls. A site of
+many hundred devices is still slow to open.
 
 ### Added: live levels over AES70 (docs/design/live-levels.md)
 
@@ -109,6 +118,8 @@ words come from the core (`view::link::link_summary`), for the phone too.
 - **A stream whose announcements change only its source filter plays on.** Each change joined it
   again, a short break each time, on every subscription; the new filter is now used once the
   stream, or one path of two, has been silent for 2 s.
+- A Receiver that had followed its sender to another address, and was set to the one before with
+  no other change, stayed where it was, with a 200. It now goes there at once.
 - **Said at start**: when the interfaces changed since the last start (`--interface` and
   `--second-interface` swapped, say) and a subscription has two paths, since each path is then
   received on the other network.

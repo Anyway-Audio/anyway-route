@@ -720,6 +720,17 @@ table {
   border-collapse: collapse;
 }
 
+/* The matrix's own hairlines, darker than the page's: they are followed across a wide grid. */
+.matrix {
+  --line: rgba(0, 0, 0, 0.25);
+}
+
+@media (prefers-color-scheme: dark) {
+  .matrix {
+    --line: rgba(255, 255, 255, 0.3);
+  }
+}
+
 .matrix th,
 .matrix td {
   padding: 0;
