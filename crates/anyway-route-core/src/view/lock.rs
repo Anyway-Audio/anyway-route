@@ -245,11 +245,7 @@ pub fn crossing(
     let said = format!("{send} {n} → {receiver_name} {out_name}");
     // What is drawn: each name isolated, so that two right-to-left names cannot read as the
     // sender and the receiver swapped.
-    let to = format!(
-        "{} {}",
-        isolated(&display_name(&receiver_name)),
-        isolated(&display_name(&out_name))
-    );
+    let to = format!("{} {}", isolated(&receiver_name), isolated(&out_name));
     let short = format!("{} {n} → {to}", isolated(&send));
     // v2's cell aria-label: the short words, then on with the route's words (and its reason
     // when it is not playing), or off.

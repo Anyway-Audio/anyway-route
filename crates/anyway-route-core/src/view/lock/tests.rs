@@ -294,6 +294,18 @@ fn each_name_in_a_crossings_words_is_isolated() {
     );
 }
 
+/// A port name with a bidi control that would close its isolate early, or turn the line
+/// round, cannot: the crossing's words still read send first.
+#[test]
+fn a_port_name_cannot_break_out_of_a_crossings_isolates() {
+    let (m, ds) = hostile_port_route();
+    let row = row_key("שידור", &dest_of(&ds, "tx"), 1);
+    let c = crossing(&m, &ds, Mode::Locked, &row, &col_key("rx", 1)).expect("crossing");
+    assert!(reads_send_first(&c.short), "{:?}", c.short);
+    assert!(isolates_hold(&c.from), "{:?}", c.from);
+    assert!(isolates_hold(&c.to), "{:?}", c.to);
+}
+
 #[test]
 fn a_crossings_words_are_v2s_verbatim() {
     let (m, ds) = mockup_system();

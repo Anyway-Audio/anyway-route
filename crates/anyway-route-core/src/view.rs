@@ -1100,12 +1100,13 @@ pub fn short_name(name: &str) -> String {
     isolated(&short)
 }
 
-/// Words `shown` (a name as [`display_name`] gives it) isolated, U+2068 … U+2069: drawn in a
-/// line of other words, "A 1 → B 2", a right-to-left name cannot reorder them (with two, the
-/// sender and the receiver would read swapped). For words drawn: what VoiceOver says is in
-/// order already.
-pub fn isolated(shown: &str) -> String {
-    format!("\u{2068}{shown}\u{2069}")
+/// Name `name` as shown ([`display_name`]: so none of its own bidi controls can close the
+/// isolate early or turn it round) and isolated, U+2068 … U+2069: drawn in a line of other
+/// words, "A 1 → B 2", a right-to-left name cannot reorder them (with two, the sender and the
+/// receiver would read swapped). **For words drawn only**: what VoiceOver says is in order
+/// already, and nothing it gives is matched, kept or sent.
+pub fn isolated(name: &str) -> String {
+    format!("\u{2068}{}\u{2069}", display_name(name))
 }
 
 /// Sorts `v` by `cmp`, stably, as `sort_by` does. Every list the view sorts goes through this one

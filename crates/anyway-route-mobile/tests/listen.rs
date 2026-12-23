@@ -1817,7 +1817,7 @@ fn act_on_a_listen_cell_toggles_the_ear() {
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&said).unwrap(),
         serde_json::json!({
-            "said": format!("\u{2068}Act test\u{2069} 1 → \u{2068}Listen\u{2069} \u{2068}Left\u{2069} · done"),
+            "said": "\u{2068}Act test\u{2069} 1 → \u{2068}Listen\u{2069} \u{2068}Left\u{2069} · done",
             "open": null
         })
     );

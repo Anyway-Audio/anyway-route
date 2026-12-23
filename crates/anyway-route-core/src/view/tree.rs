@@ -568,7 +568,7 @@ fn here_of(m: &Matrix, devices: &[Device], rows: &[RowAt], id: &str) -> Option<H
             // Each name isolated: the send reads first, whatever the names' direction.
             words: format!(
                 "{} → {}",
-                super::isolated(&super::display_name(&r.name)),
+                super::isolated(&r.name),
                 names_run_isolated(&names)
             ),
             square: square(step.mark),

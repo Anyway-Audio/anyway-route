@@ -195,6 +195,38 @@ pub(crate) fn right_to_left_route() -> (crate::view::matrix::Matrix, Vec<Device>
     drawn(vec![tx, playing_on(rx, 2, "שידור", stereo(), 3)])
 }
 
+/// As [`right_to_left_route`], its ports named with bidi controls that would break out of an
+/// isolate: an input "קלט" with U+202E, outputs with U+2069 and U+202E.
+pub(crate) fn hostile_port_route() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    use crate::view::sample::{named_ports, playing_on, sending};
+    let tx = named_ports("tx", "מקור", &["קלט\u{202e}", "ב"], &[]);
+    let tx = sending(tx, "שידור", 2, "239.0.0.9:5004");
+    let rx = named_ports("rx", "מגבר", &[], &["ראשי\u{2069}\u{202e}", "צד\u{2069}"]);
+    drawn(vec![tx, playing_on(rx, 2, "שידור", stereo(), 3)])
+}
+
+/// Words `s` hold no bidi control but whole isolates (U+2068 … U+2069, each closed, none closed
+/// twice): nothing in them can break out and reorder the words around it.
+pub(crate) fn isolates_hold(s: &str) -> bool {
+    let mut depth = 0i32;
+    for c in s.chars() {
+        match c {
+            '\u{2068}' => depth += 1,
+            '\u{2069}' if depth == 0 => return false,
+            '\u{2069}' => depth -= 1,
+            '\u{202a}'..='\u{202e}' | '\u{2066}' | '\u{2067}' => return false,
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// `s` names the send ("שידור") before the receive's output ("ראשי"), in its isolates whole.
+pub(crate) fn reads_send_first(s: &str) -> bool {
+    let at = |w: &str| s.find(w);
+    isolates_hold(s) && matches!((at("שידור"), at("ראשי")), (Some(a), Some(b)) if a < b)
+}
+
 /// `s` isolated (U+2068 … U+2069), as a route's words hold each name.
 pub(crate) fn iso(s: &str) -> String {
     format!("\u{2068}{s}\u{2069}")

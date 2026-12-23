@@ -303,6 +303,22 @@ fn from_here_isolates_each_name_of_a_line() {
     assert_eq!(words, [format!("{} → {outputs}", iso("שידור"))]);
 }
 
+/// A port name with a bidi control cannot break out of a "from here" line's isolates.
+#[test]
+fn a_port_name_cannot_break_out_of_a_from_here_line() {
+    let (m, ds) = hostile_port_route();
+    let options = TreeOptions {
+        from_here: Some("rx".into()),
+        ..Default::default()
+    };
+    let h = tree(&m, &ds, &options).here.expect("here");
+    assert!(
+        h.receives.iter().all(|l| reads_send_first(&l.words)),
+        "{:?}",
+        h.receives[0].words
+    );
+}
+
 #[test]
 fn from_here_has_a_head_with_what_the_device_receives_and_sends() {
     let (m, ds) = mockup_system();

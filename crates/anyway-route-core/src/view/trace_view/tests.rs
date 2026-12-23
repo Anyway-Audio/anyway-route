@@ -42,6 +42,18 @@ fn a_traces_heading_isolates_each_name() {
     );
 }
 
+/// A port name with a bidi control cannot break out of the trace heading's isolates.
+#[test]
+fn a_port_name_cannot_break_out_of_a_traces_heading() {
+    let (m, ds) = hostile_port_route();
+    let from = TraceFrom::Receive {
+        device: "rx".into(),
+        output: 1,
+    };
+    let v = trace_view(&m, &ds, &from, &TraceViewOptions::default());
+    assert!(reads_send_first(&v.what), "{:?}", v.what);
+}
+
 #[test]
 fn from_a_receive_it_starts_ends_and_says_what_else_the_send_feeds() {
     let v = from_amp();
