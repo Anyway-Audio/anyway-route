@@ -5,7 +5,7 @@
 //!
 //! It is found by multicast DNS, so nothing proves who runs it. What it says is therefore never
 //! put over what a person has set: the heartbeat interval is used (nobody sets one here); the
-//! PTP domain, when it differs, and another system than last time are only said.
+//! PTP domain, when it differs, and another system than last time are only said, by an alert each.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
@@ -39,14 +39,26 @@ pub struct Ours {
     pub file: Option<PathBuf>,
 }
 
+/// What a System API read says: a line for the history, and what is not as the engine is.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Told {
+    /// For the history.
+    pub lines: Vec<String>,
+    /// It is another system than the last time: which, and which that was.
+    pub other: Option<String>,
+    /// Its PTP domain is not the engine's.
+    pub domain: Option<String>,
+}
+
 /// Finds a System API, reads its global resource and uses it; ends when that is done, or when
-/// the node stops. Lines for the history go to `say`.
+/// the node stops. Lines for the history go to `say`; what was read, to `tell`.
 pub async fn read(
     node: Shared_,
     mdns: Mdns,
     development: bool,
     ours: Ours,
     say: Arc<dyn Fn(String) + Send + Sync>,
+    tell: impl FnOnce(Told) + Send,
     mut stop: watch::Receiver<bool>,
 ) {
     let browse = match ServiceType::new(SERVICE_TYPE, "local")
@@ -78,10 +90,7 @@ pub async fn read(
                     lock_node(&node)
                         .registrar
                         .set_heartbeat_interval(global.heartbeat_interval());
-                    for l in lines(&name, &global, &ours) {
-                        say(l);
-                    }
-                    return;
+                    return tell(told(&name, &global, &ours));
                 }
                 Err(e) => say(format!("NMOS: System API {name:?} not read: {e}")),
             }
@@ -135,39 +144,59 @@ fn fetch(at: SocketAddr) -> Result<Global, String> {
     }
 }
 
-/// What the history says of the system read, and the system kept for the next start.
-fn lines(name: &str, global: &Global, ours: &Ours) -> Vec<String> {
+/// A system's label as a line or a file can hold it.
+fn plain(label: &str) -> String {
+    let kept = label.chars().filter(|c| !c.is_control());
+    kept.take(64).collect::<String>().trim().to_string()
+}
+
+/// A system for people: its label, if it has one, and its ID.
+fn named(label: &str, id: impl std::fmt::Display) -> String {
+    match label {
+        "" => id.to_string(),
+        l => format!("{l:?} ({id})"),
+    }
+}
+
+/// What the system read says beside what the engine is, and the system kept for the next start.
+fn told(name: &str, global: &Global, ours: &Ours) -> Told {
     let system = global.system();
-    let label: String = global
-        .core
-        .label
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(64)
-        .collect();
-    let mut out = vec![format!(
-        "NMOS: system {label:?} ({}) read from {name:?}: a heartbeat every {} s",
-        system.id, global.is04.heartbeat_interval
-    )];
+    let label = plain(&global.core.label);
+    let mut out = Told::default();
+    out.lines.push(format!(
+        "NMOS: system {} read from {name:?}: a heartbeat every {} s",
+        named(&label, system.id),
+        global.is04.heartbeat_interval
+    ));
     if let Some(m) = ours.domain.and_then(|d| global.domain_mismatch(d)) {
-        out.push(format!(
-            "NMOS: the system's PTP domain is {}; this engine stays on {} (--ptp-domain)",
-            m.system, m.ours
+        out.domain = Some(format!(
+            "{} says domain {}; this engine stays on {} (--ptp-domain)",
+            named(&label, system.id),
+            m.system,
+            m.ours
         ));
     }
     let Some(file) = &ours.file else { return out };
-    let change = SystemChange::compare(stored(file), system);
-    match change {
-        SystemChange::Other => out.push(
-            "NMOS: this is another system than the last time: the engine may have been moved. Its routes and sends are as they were".into(),
-        ),
-        SystemChange::Updated => out.push("NMOS: the system's parameters changed since the last time".into()),
+    let last = stored(file);
+    let change = SystemChange::compare(last.as_ref().map(|(s, _)| s.clone()), system);
+    match (change, &last) {
+        (SystemChange::Other, Some((was, its_label))) => {
+            out.other = Some(format!(
+                "now {}, before {}. The engine may have been moved; its routes and sends are as they were",
+                named(&label, system.id),
+                named(its_label, was.id)
+            ));
+        }
+        (SystemChange::Updated, _) => {
+            let line = "NMOS: the system's parameters changed since the last time";
+            out.lines.push(line.into());
+        }
         _ => {}
     }
     if change != SystemChange::Same {
-        let text = format!("{} {}\n", system.id, system.version);
+        let text = format!("{} {} {label}\n", system.id, system.version);
         if let Err(e) = ident::write_whole(file, text.as_bytes()) {
-            out.push(format!(
+            out.lines.push(format!(
                 "NMOS: the system cannot be kept in {}: {e}",
                 file.display()
             ));
@@ -176,13 +205,16 @@ fn lines(name: &str, global: &Global, ours: &Ours) -> Vec<String> {
     out
 }
 
-fn stored(file: &Path) -> Option<SystemIdentity> {
+/// The system kept, and its label.
+fn stored(file: &Path) -> Option<(SystemIdentity, String)> {
     let text = std::fs::read_to_string(file).ok()?;
-    let (id, version) = text.trim().split_once(' ')?;
-    Some(SystemIdentity {
-        id: id.parse().ok()?,
-        version: version.parse().ok()?,
-    })
+    let mut parts = text.trim().splitn(3, ' ');
+    let id = parts.next()?.parse().ok()?;
+    let version = parts.next()?.parse().ok()?;
+    Some((
+        SystemIdentity { id, version },
+        plain(parts.next().unwrap_or_default()),
+    ))
 }
 
 #[cfg(test)]
@@ -209,21 +241,29 @@ mod tests {
             "3b8be755-08ff-452b-b217-c9151eb21193",
             "4b8be755-08ff-452b-b217-c9151eb21193",
         );
-        let said = |g: &Global| lines("sys", g, &ours);
+        let said = |g: &Global| told("sys", g, &ours);
         let first = said(&global(a, "10:0", 127));
-        assert_eq!(first.len(), 2, "{first:?}");
-        assert!(first[0].contains("\"Plant\"") && first[0].contains("every 8 s"));
-        assert!(first[1].contains("PTP domain is 127; this engine stays on 110"));
-        assert_eq!(said(&global(a, "10:0", 110)).len(), 1, "the same system");
-        assert!(said(&global(a, "11:0", 110))[1].contains("changed since"));
-        assert!(said(&global(b, "1:0", 110))[1].contains("another system"));
-        assert_eq!(said(&global(b, "1:0", 110)).len(), 1, "said once");
-        std::fs::write(dir.join(SYSTEM_FILE), "x").unwrap();
-        assert_eq!(
-            said(&global(b, "1:0", 110)).len(),
-            1,
-            "unreadable: the first"
+        assert_eq!((first.lines.len(), &first.other), (1, &None), "{first:?}");
+        assert!(first.lines[0].contains("\"Plant\"") && first.lines[0].contains("every 8 s"));
+        let domain = first.domain.unwrap();
+        assert!(domain.contains("says domain 127; this engine stays on 110"));
+        let quiet = |t: Told| (t.lines.len(), t.other, t.domain) == (1, None, None);
+        assert!(quiet(said(&global(a, "10:0", 110))), "the same system");
+        assert!(said(&global(a, "11:0", 110)).lines[1].contains("changed since"));
+        // Another: named, new and old.
+        let other = said(&global(b, "1:0", 110)).other.unwrap();
+        let names = format!("now \"Plant\" ({b}), before \"Plant\" ({a})");
+        assert!(other.contains(&names), "{other}");
+        assert!(
+            quiet(said(&global(b, "1:0", 110))),
+            "the next start: no more"
         );
+        // Kept without a label, as by a build before labels were kept.
+        std::fs::write(dir.join(SYSTEM_FILE), format!("{a} 1:0\n")).unwrap();
+        let other = said(&global(b, "1:0", 110)).other.unwrap();
+        assert!(other.contains(&format!("before {a}.")), "{other}");
+        std::fs::write(dir.join(SYSTEM_FILE), "x").unwrap();
+        assert!(quiet(said(&global(b, "1:0", 110))), "unreadable: the first");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

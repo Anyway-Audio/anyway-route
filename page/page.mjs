@@ -357,7 +357,8 @@ export function readClock(r) {
  * changed, 3 silence, 4 sync lost, 5 resyncing, 6 margin low, 7 patch recovered, 8 patch
  * unreadable, 9 changes not kept, 10 pinned, 11 patch edited, 12 streams seen full, 13 devices
  * found full, 14 keys not announced, 15 leader thrashing, 16 master contested, 17 leader stepped,
- * 18 path delay jumped, 19 clock role set from another host; level 0 info, 1 warn, 2 fail;
+ * 18 path delay jumped, 19 clock role set from another host, 25 another NMOS system, 26 the NMOS
+ * system's PTP domain; level 0 info, 1 warn, 2 fail;
  * `since` in milliseconds since 1970 (0 not known).
  */
 export function readAlert(r) {

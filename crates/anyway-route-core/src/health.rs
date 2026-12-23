@@ -238,10 +238,14 @@ pub enum AlertKind {
     /// The trusted-leader list (off by default) refused a grandmaster heard: it is not followed
     /// (ER 1009 5.2).
     LeaderRefused,
+    /// The NMOS System API (IS-09) read at start is of another system than the last time.
+    OtherSystem,
+    /// The NMOS system's PTP domain is not the engine's.
+    SystemDomain,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 22] = [
+    pub const ALL: [AlertKind; 24] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -264,6 +268,8 @@ impl AlertKind {
         AlertKind::PtpExcessTraffic,
         AlertKind::StepHeld,
         AlertKind::LeaderRefused,
+        AlertKind::OtherSystem,
+        AlertKind::SystemDomain,
     ];
 
     pub fn number(self) -> u8 {
@@ -290,6 +296,9 @@ impl AlertKind {
             AlertKind::PtpExcessTraffic => 20,
             AlertKind::StepHeld => 21,
             AlertKind::LeaderRefused => 22,
+            // 23 and 24 are fix/wrong-device's.
+            AlertKind::OtherSystem => 25,
+            AlertKind::SystemDomain => 26,
         }
     }
 
@@ -318,6 +327,8 @@ impl AlertKind {
             AlertKind::PtpExcessTraffic => "ptp_excess_traffic",
             AlertKind::StepHeld => "step_held",
             AlertKind::LeaderRefused => "leader_refused",
+            AlertKind::OtherSystem => "nmos_other_system",
+            AlertKind::SystemDomain => "nmos_system_ptp_domain",
         }
     }
 
@@ -378,6 +389,8 @@ impl AlertKind {
             AlertKind::LeaderRefused => {
                 "PTP leader refused: not in the trusted-leader list, so it is not followed"
             }
+            AlertKind::OtherSystem => "another NMOS system than the last time",
+            AlertKind::SystemDomain => "the NMOS system uses another PTP domain",
         }
     }
 }

@@ -493,6 +493,42 @@ fn a_read_only_patch_takes_changes_in_memory_only() {
 }
 
 #[test]
+fn another_nmos_system_or_ptp_domain_is_an_alert_and_changes_nothing() {
+    let d = Dir::new("nmos-system");
+    let mut c = open(&d);
+    c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    let before = c.patch().clone();
+    c.nmos_system(2_000, None, None);
+    assert!(c.health().alerts().is_empty());
+    c.nmos_system(
+        3_000,
+        Some("now B, before A".into()),
+        Some("127, not 0".into()),
+    );
+    let alerts: Vec<_> = c
+        .health()
+        .alerts()
+        .iter()
+        .map(|a| (a.kind, a.text.as_str()))
+        .collect();
+    assert_eq!(
+        alerts,
+        [
+            (
+                AlertKind::OtherSystem,
+                "another NMOS system than the last time: now B, before A"
+            ),
+            (
+                AlertKind::SystemDomain,
+                "the NMOS system uses another PTP domain: 127, not 0"
+            ),
+        ]
+    );
+    assert_eq!(c.patch(), &before);
+}
+
+#[test]
 fn a_pinned_engine_with_only_the_previous_copy_runs_on_it() {
     let d = Dir::new("pinned-prev");
     {

@@ -3059,6 +3059,64 @@ mod is08 {
         }));
     }
 
+    /// The engine stopped and started again: the patch file and the device ID are kept, what is
+    /// in memory is not.
+    fn restarted(b: Bench) -> Bench {
+        let Bench {
+            _d,
+            core,
+            map,
+            edits,
+        } = b;
+        let path = lock(&core).store_path().parent().unwrap().to_path_buf();
+        assert!(path.starts_with(&_d.0));
+        drop((core, map));
+        let core: Shared = Arc::new(Mutex::new(open(&_d, 6)));
+        let map = CoreMap {
+            core: core.clone(),
+            known: Default::default(),
+            now: Arc::new(|| (0, 2_000)),
+            tai: Arc::new(|| t(50)),
+            edits: edits.clone(),
+            who: CoreFace::source(None),
+        };
+        Bench {
+            _d,
+            core,
+            map,
+            edits,
+        }
+    }
+
+    #[test]
+    fn a_map_a_controller_saved_fits_after_a_restart() {
+        let mut b = bench("restart");
+        let stage = b.stream("Stage");
+        // A third stream, off: its route is in the patch too.
+        let off = subscribe(&mut lock(&b.core), "Spare", &[6]);
+        lock(&b.core).set_enabled(0, 1_000, off, false).unwrap();
+        let before = b.map.io();
+        let saved = whole(&before);
+        let mut b = restarted(b);
+        let after = b.map.io();
+        assert_eq!(
+            after.inputs, before.inputs,
+            "each with its ID, name and channels"
+        );
+        assert_eq!(after.outputs, before.outputs);
+        // Something else is routed over one of the outputs, then the saved map is made again.
+        let other = Action::new().with("out-1", 0, Some(Route::new(&stage, 5)));
+        assert_eq!(b.make(&other), Ok(()));
+        assert_eq!(b.make(&saved), Ok(()));
+        assert_eq!(b.map.io().outputs, before.outputs);
+        // One whose last route went is listed until the engine stops, and no longer.
+        let talk = b.stream("Talk");
+        assert_eq!(b.make(&Action::new().with("out-5", 0, None)), Ok(()));
+        assert!(b.map.io().inputs.contains_key(&talk));
+        let mut b = restarted(b);
+        assert!(!b.map.io().inputs.contains_key(&talk));
+    }
+
     #[test]
     fn a_change_is_one_edit_with_the_history_of_a_take() {
         let mut b = bench("edit");

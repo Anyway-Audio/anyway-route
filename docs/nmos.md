@@ -222,6 +222,10 @@ a pair. It is the same patch: nothing is kept beside it.
   output can take any of them.
 - A stream no output plays any more leaves the patch, as on the page. It stays listed as an Input,
   so that a controller can route it again: the last 32, until the engine stops.
+- **After a restart** every stream that has a route, also one turned off, is the Input it was, with
+  the same ID, so a map a controller saved still fits. An Input with no route left is forgotten:
+  connect a Receiver to its stream over IS-05 and it is back, with the same ID. The ID is made from
+  the engine's device ID and the stream's session name: a stream that is renamed is another Input.
 - A subscription turned off plays nothing and is shown so; routing a channel of its stream turns
   it on.
 - A scheduled activation locks its Outputs (423) until it is made or deleted; at most 64 wait. It
@@ -241,8 +245,8 @@ person has set**:
 | It says | The engine |
 |---|---|
 | `is04.heartbeat_interval` | uses it for its heartbeats to the registry |
-| `ptp.domain_number` | says so in the history when it is not the engine's (`--ptp-domain`), and stays where it is |
-| another system `id` than last time (kept in `nmos-system` beside the patch file) | says so; routes and sends stay as they are |
+| `ptp.domain_number` | shows an alert when it is not the engine's (`--ptp-domain`), naming both, and stays where it is |
+| another system `id` than last time (kept in `nmos-system` beside the patch file) | shows an alert that names the new and the old system, until the engine is started again; routes and sends stay as they are |
 | `ptp.announce_receipt_timeout`, `syslog`, `syslogv2` | nothing |
 
 With `--no-announce` or `--discovery sap` none is looked for.

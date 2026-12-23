@@ -1707,12 +1707,22 @@ pub async fn start(
     let (stop, stopping) = watch::channel(false);
     let system = mdns.clone().zip(start.ours).map(|(mdns, ours)| {
         let (node, say, stopping) = (node.clone(), say.clone(), stopping.clone());
+        let (core, said) = (core.clone(), say.clone());
+        let tell = move |told: system::Told| {
+            for line in told.lines {
+                said(line);
+            }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+            let unix_ms = now.map_or(0, |d| d.as_millis() as u64);
+            lock(&core).nmos_system(unix_ms, told.other, told.domain);
+        };
         tokio::spawn(system::read(
             node,
             mdns,
             start.development,
             ours,
             say,
+            tell,
             stopping,
         ))
     });

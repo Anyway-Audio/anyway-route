@@ -2884,6 +2884,22 @@ impl Core {
         self.identity
     }
 
+    /// What the NMOS System API read at start (IS-09) says that is not as the engine is: another
+    /// system than the last time, another PTP domain. Told by an alert each, which stands until
+    /// the engine stops; nothing is changed for it.
+    pub fn nmos_system(&mut self, unix_ms: u64, other: Option<String>, domain: Option<String>) {
+        for (kind, detail) in [
+            (AlertKind::OtherSystem, other),
+            (AlertKind::SystemDomain, domain),
+        ] {
+            let on = detail.is_some();
+            let (changes, moved) = self
+                .health
+                .hold(kind, on, unix_ms, detail.unwrap_or_default());
+            self.take_held(unix_ms, changes, moved);
+        }
+    }
+
     /// Why the device core's TXT keys announced are not this engine's (refused, or a record
     /// the announcer could not write), or None when they are: alert 14 stands while they are not.
     pub fn keys_refused(&mut self, unix_ms: u64, why: Option<String>) {
