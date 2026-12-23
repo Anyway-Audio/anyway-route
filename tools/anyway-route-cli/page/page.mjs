@@ -1801,7 +1801,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "07e999dfd8ad00bd";
+export const PAGE_ID = "a4e161c9a6c08051";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3813,13 +3813,6 @@ function start() {
     return m ? (m.get(colKey) ?? null) : null;
   }
 
-  /** Whether any route is on from these rows to these columns, and whether any is a problem (view::fold::summary). */
-  function summaryOf(rowChannels, colChannels) {
-    const keys = (list) => JSON.stringify(list.map((c) => c.key));
-    return JSON.parse(view.core.summary(keys(rowChannels), keys(colChannels)));
-  }
-
-
   function foldButton(key, label, title) {
     const b = el("button", "fold");
     b.type = "button";
@@ -4186,8 +4179,14 @@ function start() {
     for (const [k, m] of mine) if (m.until < at) mine.delete(k);
     for (const [k, when] of flipped) if (at - when >= PRESS_SETTLE_MS) flipped.delete(k);
     for (const [k, when] of ownSeen) if (at - when >= 60_000) ownSeen.delete(k);
+    // The words of every crossing drawn and the cells of what is folded, each asked of the core
+    // once a draw: asked cell by cell, a large matrix took seconds.
+    const places = (list) => new Map(list.map((x, i) => [x.key, i]));
+    const [rowAt, colAt] = [places(rowList), places(columns)];
+    const channelKeys = (list) => JSON.stringify(list.map((x) => (x.ch ? x.key : "")));
+    const labels = JSON.parse(view.core.labels(channelKeys(rowList), channelKeys(columns)));
+    const engines = new Map(columns.filter((c) => c.device).map((c) => [c.key, deviceOf(c)]));
     for (const [b, { rk, ck }] of cells) {
-      const c = cols.get(ck);
       const route = routeAt(rk, ck);
       // A route that went on or off since the last draw, by another's doing: a press aimed at
       // it as it was would undo what it now is.
@@ -4204,18 +4203,18 @@ function start() {
           settling();
         }
       }
-      const d = deviceOf(c);
+      const d = engines.get(ck);
       attr(b, "data-kind", route ? route.kind : null);
       attr(b, "aria-pressed", route ? "true" : "false");
       const usable = d.ready && !d.pending;
       attr(b, "aria-disabled", usable ? null : "true");
-      // The words are the core's (view::lock::crossing): v2's aria-label, and the cell's title.
-      const x = JSON.parse(view.core.crossing(mode, rk, ck) ?? "null");
+      // The words are the core's (view::lock::labels): v2's aria-label, and the cell's title.
+      const x = labels[rowAt.get(rk)]?.[colAt.get(ck)];
       if (x) {
-        attr(b, "aria-label", x.label);
-        b.title = x.label;
+        attr(b, "aria-label", x[0]);
+        attr(b, "title", x[0]);
         // A device's own send on its own receive: dimmed, still a button (the core's rule).
-        b.parentElement?.classList.toggle("own", x.own);
+        b.parentElement?.classList.toggle("own", x[1]);
       }
     }
     cellOn = nowOn;
@@ -4227,15 +4226,13 @@ function start() {
       }
     }
     // Folded blocks: a dot where any route inside is on.
+    const under = (list) => JSON.stringify(list.map((x) => (x.ch ? [x.ch] : (x.fold ?? [])).map((c) => c.key)));
+    const sums = new Map();
+    for (const [i, k, problem] of JSON.parse(view.core.summaries(under(rowList), under(columns)))) sums.set(crossKey(rowList[i].key, columns[k].key), problem);
     for (const td of ui.matrix.querySelectorAll("td.sum")) {
-      const r = rowList.find((x) => x.key === td.dataset.rows);
-      const c = columns.find((x) => x.key === td.dataset.col);
-      if (!r || !c) continue;
-      const rch = r.type === "channel" ? [r.ch] : (r.fold ?? []);
-      const cch = c.fold ?? [c.ch];
-      const sum = summaryOf(rch, cch);
-      td.classList.toggle("on", sum.on);
-      td.classList.toggle("prob", sum.problem);
+      const problem = sums.get(crossKey(td.dataset.rows, td.dataset.col));
+      td.classList.toggle("on", problem !== undefined);
+      td.classList.toggle("prob", problem === true);
     }
     for (const th of ui.matrix.querySelectorAll("th.device")) {
       const d = view.receives.find((x) => x.key === th.dataset.engine);
