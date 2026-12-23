@@ -392,7 +392,7 @@ fn is_send(core: &Core, id: u32) -> bool {
 
 /// Applies one change to the core, at `now`, for the session whose peer is `peer` (None: the
 /// engine's own code, or a session inside this process).
-fn edit(
+pub(crate) fn edit(
     core: &mut Core,
     now: &FaceTime,
     change: Change,
@@ -406,8 +406,10 @@ fn edit(
             Change::SetDeviceRole(l) => done(core.set_location(unix_ms, l)),
             Change::AddReceiver(r) => {
                 let id = core.patch().next_id();
+                let follow = core.follow_of(&r.stream.name, r.stream.sdp.as_deref());
                 let sub = Subscription {
                     id,
+                    follow: Some(follow),
                     label: r.label,
                     name: r.stream.name,
                     identity: r.stream.identity,

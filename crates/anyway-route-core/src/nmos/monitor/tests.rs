@@ -200,6 +200,7 @@ fn subscription(refclk: Option<&str>) -> Subscription {
         label: "x".into(),
         name: "x".into(),
         identity: None,
+        follow: None,
         enabled: true,
         last_ptp: true,
         redundant_set: 0,

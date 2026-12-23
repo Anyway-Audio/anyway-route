@@ -107,6 +107,7 @@ fn sub(name: &str, sdp: Option<String>) -> Subscription {
         label: "Desk".to_string(),
         name: name.to_string(),
         identity: None,
+        follow: None,
         enabled: true,
         last_ptp: false,
         redundant_set: 0,

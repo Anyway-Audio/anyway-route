@@ -51,7 +51,7 @@ use super::{
     Versions,
 };
 use crate::core::{lock, Core, Refused, Shared};
-use crate::patch::{MapEntry, PathEntry, Played, SendStream, Subscription, MAX_SDP};
+use crate::patch::{Follow, MapEntry, PathEntry, Played, SendStream, Subscription, MAX_SDP};
 use crate::send_state::SendFine;
 use crate::store::Mode;
 
@@ -694,16 +694,29 @@ fn paths_with(
 }
 
 /// Applies a Receiver's parameters to the patch in one edit (see the module's notes): all of
-/// it, or (refused) none of it.
+/// it, or (refused) none of it. `by_address`: the controller gave neither an SDP nor a Sender, so
+/// no device is named and it is played by its address (the resolver's rule 21).
 pub fn activate_receiver(
     core: &mut Core,
     (now_ms, unix_ms): (u64, u64),
     first: u16,
     params: &ReceiverStaged,
+    by_address: bool,
 ) -> Result<(), NmosError> {
     let outputs = core.patch().outputs.len();
     let pair = pair(first, outputs);
     let held = held_by(core.patch(), first).cloned();
+    // What a Receiver held by its address shows as its file is what the engine made of it.
+    let shown = held.as_ref().is_some_and(|s| {
+        let file = s.paths.first().and_then(|p| p.sdp.as_ref());
+        s.follow == Some(Follow::Address)
+            && params.sender_id.is_none()
+            && params.transport_file.data.as_ref() == file
+    });
+    let follow = Some(match by_address || shown {
+        true => Follow::Address,
+        false => Follow::Name,
+    });
     let only_this = |s: &Subscription| s.map.iter().all(|m| pair.contains(&m.output));
     if !params.master_enable {
         // Off: nothing is received here. The map is kept, no output is taken from anyone, and
@@ -734,6 +747,7 @@ pub fn activate_receiver(
                         .name;
                     let second = second_path(core, first, params, &sdp)?;
                     let next = core.patch().next_id();
+                    sub.follow = follow;
                     sub.paths = paths_with(sub.paths, Some(sdp), second, next);
                 } else if params.transport_params.get(1).and_then(|l| l.rtp_enabled) == Some(false)
                 {
@@ -758,6 +772,7 @@ pub fn activate_receiver(
                         name,
                         identity: None,
                         enabled: false,
+                        follow,
                         last_ptp: false,
                         redundant_set: 0,
                         map: Vec::new(),
@@ -804,6 +819,7 @@ pub fn activate_receiver(
                 Subscription {
                     name: stream.name.clone(),
                     enabled: true,
+                    follow,
                     map,
                     paths,
                     ..s
@@ -822,6 +838,7 @@ pub fn activate_receiver(
                     name: stream.name.clone(),
                     identity: None,
                     enabled: true,
+                    follow,
                     last_ptp: false,
                     redundant_set: 0,
                     map,
@@ -1335,6 +1352,9 @@ impl Face for CoreFace {
         params: &ReceiverStaged,
         _due: TaiTime,
     ) -> Result<Applied<ReceiverStaged>, NmosError> {
+        // As staged, before a file found by discovery is filled in: a file or a Sender names a
+        // device; an address alone is played by its address (the resolver's rule 21).
+        let by_address = params.transport_file.data.is_none() && params.sender_id.is_none();
         let found = self.find_file(id, params)?;
         let params = found.as_ref().unwrap_or(params);
         let now = (self.now)();
@@ -1347,7 +1367,7 @@ impl Face for CoreFace {
             let outputs = pair(first, c.patch().outputs.len());
             let played: Vec<_> = outputs.iter().map(|o| plays(&c, *o)).collect();
             let r = self.made(&mut c, now.0, |c| {
-                activate_receiver(c, now, first, params)?;
+                activate_receiver(c, now, first, params, by_address)?;
                 // As a channel map's: what was written over is named.
                 for (output, was) in outputs.iter().zip(&played) {
                     let now_plays = plays(c, *output);
@@ -1457,8 +1477,31 @@ pub struct Synced {
     pub queued: Vec<Registration>,
 }
 
+/// The resources the Connection API changed since the last call, to register again. The handler
+/// writes the `receiver_id` a controller gave over IS-05 into the Sender's IS-04 subscription;
+/// that is taken out here, from the resource served as well.
+pub fn take_changed(api: &mut Api) -> Vec<Registration> {
+    names_no_receiver(api);
+    let mut changed = api.take_changed();
+    for r in &mut changed {
+        if let Registration::Sender(s) = r {
+            s.subscription.receiver_id = None;
+        }
+    }
+    changed
+}
+
+/// IS-04 "Behaviour: Nodes": a Sender's `subscription.receiver_id` is null, except for a unicast
+/// one that sends to an NMOS Receiver. Every NMOS Sender of the engine is multicast
+/// (`describe`), so it is always null; `/active` shows what a controller gave.
+fn names_no_receiver(api: &mut Api) {
+    for s in &mut api.resources_mut().senders {
+        s.subscription.receiver_id = None;
+    }
+}
+
 /// Brings `api` in line with a snapshot at TAI time `now`: the IS-04 resources (versions
-/// carried; `receiver_id` and `sender_id` kept while what IS-05 set is still what is active),
+/// carried; a Receiver's `sender_id` kept while what IS-05 set is still what is active),
 /// and the Connection API (a Sender or Receiver added; its `/active` set again when it was
 /// changed from elsewhere, its staging left alone). One that is gone is dropped; the registrations
 /// queued by then are returned, without its own.
@@ -1469,19 +1512,6 @@ pub fn sync(api: &mut Api, served: &mut Served, snap: Snapshot, now: TaiTime) ->
         receivers,
         mapped: _,
     } = snap;
-    for (id, active, _) in &senders {
-        if let Some(a) = api
-            .sender_active(*id)
-            .filter(|a| same_sender(active, &a.params))
-        {
-            if let Some(s) = resources.senders.iter_mut().find(|s| s.core.id == *id) {
-                // Parked (not enabled): subscribed to nothing (IS-04's subscription names only
-                // what is active; the handler names what was staged).
-                s.subscription.receiver_id =
-                    a.params.receiver_id.filter(|_| a.params.master_enable);
-            }
-        }
-    }
     for (id, active, _) in &receivers {
         if let Some(a) = api
             .receiver_active(*id)
@@ -1510,7 +1540,7 @@ pub fn sync(api: &mut Api, served: &mut Served, snap: Snapshot, now: TaiTime) ->
             api.remove_receiver(*id);
         }
         // What was waiting to be registered, but for what is gone.
-        queued = api.take_changed();
+        queued = take_changed(api);
         queued.retain(|r| !gone.contains(&r.core().id));
         served.senders.retain(|id| next.senders.contains(id));
         served.receivers.retain(|id| next.receivers.contains(id));
@@ -1558,5 +1588,6 @@ pub fn sync(api: &mut Api, served: &mut Served, snap: Snapshot, now: TaiTime) ->
             api.set_receiver_active(id, active, now);
         }
     }
+    names_no_receiver(api);
     Synced { changes, queued }
 }

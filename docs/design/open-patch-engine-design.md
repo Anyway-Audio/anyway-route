@@ -94,14 +94,49 @@ A receiver stores, per subscription, in permanent storage:
 | Found on the network | Receiver does |
 |---|---|
 | Same name, same unit | Connects. |
-| Same name, different unit (a spare) | Connects at once; flags "unit replaced"; stores the new identity. |
-| Same unit, new name | Stays connected; updates the stored name. |
-| Old unit renamed and a new unit has the name | Follows the name; flags it. |
+| Same name, different unit (a spare), or one that cannot be told | Connects at once; flags "unit replaced" until a person accepts it. |
+| Same unit, new name | Leaves it: silent, with an alert that names both (decided 2026-12-22: never a device that announces another name). |
+| Another name at the stream's address, its own not announced | Silent, with the same alert. |
+| Another sender at the stream's address, nothing announced | Not played for 35 s, with an alert: each session takes one sender's packets, by source address. |
 | Two units claim the name | Stays with the unit it knew; flags the conflict. |
 | Nothing | "Missing"; keeps looking for ever; tries the last address directly. |
 
 A replacement whose format does not fit (channel count, sample rate, encoding) is reported as
 "format mismatch" and not played.
+
+### What is remembered about whose audio plays, on what it rests, and when it ends (2026-12-23)
+Who is played is decided anew at every change by one table (`resolve/who.rs`), from what is
+announced now and who is heard now. Everything else it uses is remembered, and each such fact has
+an end. A new one comes with its line here.
+
+| Fact | Rests on | Ends |
+|---|---|---|
+| This announcement replaced that one (one announcer: a newer session of a name, or a newer name at an address) | both, as they are announced now | drawn again from all that is announced at every announcement, withdrawal and time-out: nothing is kept |
+| An announcement under another name is its own stream's too | both live at once, one origin and session, found two ways | with that announcement, or a new version of it that says something else |
+| The unit known, in the patch, with `by` | never time: an announcement of its name (or the description's source filter) that gives the sending address, or a person who routed the stream while, or just before, that sender played; no other name at the address. It is known by its sending address wherever its stream moves | another name comes to the address; a person routes the entry; the entry is made for another stream |
+| Who played last, in memory only | it played with its name announced there for 35 s, and no other name | as above; a restart. A new sender waits 35 s in its place, and a restart does not make it known |
+| In dispute, in the patch: the entry fell silent because it could not be told who sends | the table's answer | it plays with no doubt: its announcement gives the sender, or the unit known before is back at the address it had, its session is announced there, and it has played for 35 s; a person routes it. Until then no sender is known, and a lone one waits, also after a restart, and has alert 24 while it plays |
+| The announcements the sender may be of (origin and session) | each that gave its name to the address since it plays, where none gives the sender | a gap of 2 s; another sender; one gives the sender. A session joined anew does not end it |
+| What plays is not cut for another name's announcement | it is the unit known, or its name was announced there for 35 s while it played | its first gap of 2 s; another sender; its announcement or device under another name |
+| What plays is in doubt: alert 24 while it plays, where a unit is known, was in dispute, or another played before; with nothing known, until its name is announced there | no announcement gives the sender | one does; a person's word; it goes silent; it is left |
+| Who has played, and since when (the 35 s) | its packets at one address | a gap of 2 s; another sender or address; a person routes the entry. Turning the entry off and on does not end it: announcements are heard meanwhile |
+| A newcomer has been heard since | its packets, alone | 2 s without them; another beside or instead of it; it plays |
+| A person's word (routed again) | the call | what played then stops playing, or, given in a silence, the first to play is taken by it; a later announcement at the address. It clears everything above, in the patch file too; it does not outweigh two names that are there now |
+| The address a controller set stands | the call | its stream is announced there; another name has it; a person routes the entry; a restart |
+| An entry goes by its SDP (`follow`) | how it was made | its name announced at that address, or by that session; the entry is made for another stream |
+
+Nothing in doubt is written to the patch, and an engine started again is as silent as it was: it
+knows less than before, never more.
+
+The device that an announcement of the name gives comes first: while another plays under that
+announcement, it is looked for once a second, and played as soon as it sends, also in the place of
+one a person accepted. So a stranger that was first there never keeps the right one out.
+
+Another device can still be heard in the name's place, because nothing on the network tells it
+apart, when its own name is not announced; when its name is announced more than 35 s after it
+began, and the announcement does not give the address it sends from; when it sends from the address
+that a live announcement of the name gives; or when a device that is not announced by its own
+address sends another of its streams there with no gap after the one that played.
 
 ### Redundancy
 One subscription, up to two paths carrying identical packets (SMPTE ST 2022-7 style: the
@@ -181,8 +216,10 @@ here because it is the sender's side); own sound card drivers.
 - **One machine, one engine.** The controller uses the machine's service when one is
   running and starts its own engine only when none is. Click-to-listen is a temporary
   subscription: not stored unless the person says keep.
-- **Sources that are not engines (Dante devices)** have no identity we can trust, so they are
-  followed by name alone and "unit replaced" is not reported for them.
+- **What a unit is told by:** the device ID in its DNS-SD announcement (AES70 `aid=`, Dante's cmc
+  `id=`), else its description's origin and session id. Not the PTP clock in the description: that
+  names the grandmaster, which every unit shares. A box with neither ID that starts again with a
+  new session id cannot be told, and is flagged.
 - **Known unit gone and two new units claim its name:** silence and "conflict". Wrong audio
   in a show is worse than none.
 - **Channels:** one engine drives one sound device in the first version. A receive channel

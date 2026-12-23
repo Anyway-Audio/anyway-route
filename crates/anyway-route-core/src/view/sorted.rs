@@ -75,6 +75,10 @@ impl<K: Ord, V> SortedMap<K, V> {
         self.or_insert_with(k, || v)
     }
 
+    pub(crate) fn into_iter(self) -> impl Iterator<Item = (K, V)> {
+        self.0.into_iter()
+    }
+
     pub(crate) fn into_values(self) -> impl Iterator<Item = V> {
         self.0.into_iter().map(|(_, v)| v)
     }

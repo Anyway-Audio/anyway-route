@@ -385,6 +385,13 @@ impl View<'_> {
             )
         });
         let mut lines = Vec::new();
+        // The engine is not sure of its device: said first, playing or not.
+        if let Some((d, x)) = d.zip(sub.as_ref()) {
+            let text = super::replaced::asked_text(d, x.id);
+            if let (false, Some((opens, _))) = (text.is_empty(), alert_about(d, x.id)) {
+                lines.push(line(vec![link(text, opens)], None, true));
+            }
+        }
         if kind == StatusKind::Playing {
             lines.push(line(
                 vec![plain(format!(

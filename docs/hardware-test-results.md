@@ -75,6 +75,34 @@ Every test the tool ran passed. The last column is what it did not run: none of 
 **Not done here.** Another maker's controller; a sending or playing sound device; a sample-exact
 look at when a scheduled map is made.
 
+## 2026-12-22: AMWA nmos-testing on the code of main (software only, no hardware)
+
+**Setup.** One Linux machine, a network namespace holding only loopback, so nothing reached any
+network. The engine built from main at `ae62d26` (Anyway Stream and Anyway Control
+0.1.0-beta.7), a debug build: `anyway-route run --interface 127.0.0.1 --card null --no-web
+--ptp-domain 110 --send-own-clock --send-on-wifi --nmos 3299 --nmos-allow-origin '*'`, a fresh
+one for each suite, its one send sending on the engine's own clock. AMWA `nmos-testing` at
+commit `017b7d8`, multicast DNS-SD on loopback, its own mock registries; no HTTPS and no
+authorization.
+
+| Suite | Pass | Fail | Other |
+|---|---|---|---|
+| IS-04-01 Node API | 49 | 0 | Not Implemented 11 (test_13, 14: the deprecated `/target`; test_19_01: no LLDP; test_27_1 to 27_8: BCP-004-01). Test Disabled 10 (authorization, unicast DNS-SD, test_12). Manual 1: test_22 |
+| IS-04-03 Node API (Peer to Peer) | 17 | 0 | Test Disabled 7 (authorization). Manual 1: test_02 |
+| IS-05-01 Connection API, v1.1 and v1.2 | 61 | 0 | Test Disabled 8 (authorization; test_41, SDPoker). The four failures of 2026-12-20 are gone: a description now has `c=` in its media section, where the tool looks |
+| IS-05-02 Connection API and Node API, v1.1 / v1.2 | 51 / 51 | 4 / 4 | Could Not Test 1 / 1 (from test_13: test_10 and 11 leave the Sender off, so its transport file is 404). test_07, 08: a Receiver given a `sender_id` the registry does not know and a group nothing is announced on, no SDP: 500. test_10, 11: unicast on the multicast Sender: 400 |
+
+**Run again the same day** on `a5c7b763` and on `5d47a414` (Anyway Stream 0.1.0-beta.9, Anyway Control
+0.1.0-beta.9; the second with a Receiver's second leg received), all six suites in the same way: the same
+figures, and the same tests failed. On `5d47a414` also IS-05-01, v1.1 and v1.2, on an engine with
+`--second-interface`: 61 pass, 0 fail each. IS-04-01 was run four times on it: twice 49 pass, and twice 48
+pass and one warning, test_12_01, that the node still advertised itself peer-to-peer after registering. The
+tool starts to look at the moment of the registration, and the node's advertisement goes just after it, so we
+think the two cross; that was not looked into further.
+
+**Not done here.** A send timed by PTP, a second machine, a controller program, SDPoker through
+the tool.
+
 ## 2026-12-22: AMWA nmos-testing, IS-05 after two fixes (software only, no hardware)
 
 **Setup.** As on 2026-12-19 and 20: a network namespace holding only loopback, the engine headless
@@ -278,9 +306,10 @@ interface, with a test tone and a second engine on the same machine. Not yet run
 
 No test at all, on hardware or off it, covers:
 
-- the real input device and its gap counter: every test sends a tone, so `DeviceSource`, the
-  capture delay and the count of source gaps (a packet the capture margin fell below zero for, or
-  of the wrong size) have never run;
+- the real input device and its gap counter: `DeviceSource` and the count of source gaps (a
+  packet the capture margin fell below zero for, or of the wrong size) have never run. The
+  capture delay and the timestamps have, on loopback, from a capture buffer a test fills in real
+  time (`a_captured_packet_arrives_within_2_ms_of_its_timestamp_on_both_paths`);
 - the grandmaster-change path: a new grandmaster updating the description the engine reports
   (`StreamInfo::follow_grandmaster`) and the send machine's Slewed and Stepped handling in the
   engine (the machine's rules are tested alone, the engine's call of them is not);

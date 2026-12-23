@@ -21,14 +21,14 @@
 // the serving engine's page (which no DNS-SD finds for them either). Stops
 // only what it started.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import net from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, normalUrl, outputColKey, portCountPlan, portsOf, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
+import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, newSubscription, normalUrl, outputColKey, portCountPlan, portsOf, sendNamePlan, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
 // namespace, loopback only), so that nothing on this computer's networks, an engine running here
@@ -136,7 +136,7 @@ const BARE_PATCH = (label) =>
 
 /** The engines that ended without the test ending them, for the failure's report. */
 const gone = [];
-async function startEngine(label, extra = [], web = null, { sound = true } = {}) {
+async function startEngine(label, extra = [], web = null, { sound = true, name = `Engine ${label}` } = {}) {
   const port = await freeDynamicPort();
   mkdirSync(join(temp, label), { recursive: true });
   // No sound device: a device no computer has, and a patch that has none either.
@@ -155,7 +155,7 @@ async function startEngine(label, extra = [], web = null, { sound = true } = {})
     "--patch",
     join(temp, label, "patch.toml"),
     "--name",
-    `Engine ${label}`,
+    name,
     "--device",
     device,
     "--input-device",
@@ -361,6 +361,12 @@ async function startChrome() {
         await page("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
       }
     },
+    /** A part of the window as it is painted now: equal text, equal picture. */
+    async clip(r) {
+      // Its clip counts from the document's corner, not the window's.
+      const { cssVisualViewport: v } = await page("Page.getLayoutMetrics");
+      return (await page("Page.captureScreenshot", { format: "png", clip: { ...r, x: r.x + v.pageX, y: r.y + v.pageY, scale: 1 } })).data;
+    },
     async screenshot() {
       const { data } = await page("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
       return data;
@@ -498,6 +504,9 @@ async function startFirefox() {
         viewport: phone ? { width: 390, height: 844 } : { width, height },
         devicePixelRatio: phone ? 2 : 1,
       }),
+    async clip(r) {
+      return (await send("browsingContext.captureScreenshot", { context, origin: "viewport", clip: { type: "box", ...r } })).data;
+    },
     async screenshot() {
       const { data } = await send("browsingContext.captureScreenshot", { context, origin: "document" });
       return data;
@@ -578,11 +587,77 @@ const tap = async (b, p) => {
   await settled(b);
   await b.tap(p);
 };
+/** A press on what `selector` finds, where it stands once the page is at rest (a place taken before may be another's then). */
+const pressOn = async (b, selector) => {
+  await settled(b);
+  const p = await b.evaluate(`(() => { const n = document.querySelector(${JSON.stringify(selector)}); if (!n) return null; const r = n.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  if (!p) throw new Error(`nothing to press: ${selector}`);
+  await b.click(p);
+};
 const key = (b, k, code = k, keyCode = 0) => b.key(k, code, keyCode);
 
 async function viewport(browser, phone, width = 1280) {
   await browser.viewport(phone, width);
   await sleep(400);
+}
+
+/**
+ * What sticks in the phone's grid looks the same wherever the grid is scrolled to, lines and all:
+ * the header over the rows. (Lines of the rows passing below showed at the header's edges, in
+ * pieces, and its own were gone.)
+ */
+async function headerStands(browser) {
+  const at = (top, left) =>
+    browser.evaluate(`(async () => {
+      document.activeElement?.blur();
+      const g = document.querySelector('.phone-grid'); document.dispatchEvent(new WheelEvent('wheel'));
+      g.scrollIntoView({ block: 'start' }); g.scrollTop = ${top}; g.scrollLeft = ${left};
+      await new Promise((r) => setTimeout(r, 1200));
+      const box = g.getBoundingClientRect(), foot = g.querySelector('.h-channel th').getBoundingClientRect();
+      const up = Math.ceil(foot.bottom) + 1, right = Math.min(box.right, innerWidth) - 14;
+      return JSON.stringify({ top: g.scrollTop, left: g.scrollLeft, farTop: g.scrollHeight - g.clientHeight, farLeft: g.scrollWidth - g.clientWidth,
+        head: { x: Math.ceil(box.left), y: Math.ceil(box.top), width: Math.floor(right - box.left), height: up - Math.ceil(box.top) } });
+    })()`).then(JSON.parse);
+  // A narrower grid, so that it scrolls sideways too.
+  await browser.evaluate(`(() => { const g = document.querySelector('.phone-grid'); g.style.width = Math.round(g.querySelector('th.corner').getBoundingClientRect().width + 90) + 'px'; })()`);
+  const { farTop, farLeft } = await at(0, 0);
+  const seen = [];
+  for (const left of [0, Math.min(farLeft, 40)]) {
+    const rest = await at(0, left);
+    const was = await browser.clip(rest.head);
+    for (const top of [13, 60, Math.round(farTop / 2)]) {
+      const now = await at(top, left);
+      seen.push([now.top, now.left, (await browser.clip(now.head)) === was]);
+    }
+  }
+  ok(farTop > 60 && seen.every(([top, , same]) => top > 0 && same), `phone: the header's lines stand still while the rows pass below, at each place scrolled to (${JSON.stringify(seen)})`);
+  // Not yet: the rows' own lines under the names. They are the table's collapsed borders too, and
+  // are cut short when the columns pass beside them (scrolled sideways), in Chrome and Safari.
+  await at(0, 0);
+  await browser.evaluate(`document.querySelector('.phone-grid').style.width = ''`);
+  // With a location folded to one column, and a column marked: a trace is open on it, or it was
+  // just routed. The marks are set by hand, so that nothing else on the page changes with them.
+  const folds = await browser.evaluate(`(() => {
+    const f = [...document.querySelectorAll('.phone-grid .h-loc button.fold')].at(-1); f?.click();
+    return new Promise((r) => setTimeout(() => r(document.querySelectorAll('.phone-grid th.locname').length), 700));
+  })()`);
+  const marked = [];
+  for (const mark of ["hl", "made"]) {
+    const put = (on) => browser.evaluate(`document.querySelectorAll('.phone-grid thead th.device, .phone-grid thead th.ch').forEach((t, i) => { if (i % 2 === 0) t.classList.toggle('${mark}', ${on}); })`);
+    const rest = await at(0, 0);
+    await put(true);
+    const was = await browser.clip(rest.head);
+    for (const top of [37, 61]) {
+      const now = await at(top, 0);
+      await put(true);
+      marked.push([mark, now.top, (await browser.clip(now.head)) === was]);
+    }
+    await put(false);
+  }
+  ok(folds > 0 && marked.every(([, top, same]) => top > 0 && same), `phone: so do they beside a folded location and in a marked column (${folds} folded; ${JSON.stringify(marked)})`);
+  await browser.evaluate(`(() => { document.querySelector('.phone-grid th.locname button.fold, .phone-grid .h-loc button.fold[aria-expanded="false"]')?.click(); })()`);
+  await until("unfolded again", () => browser.evaluate(`!document.querySelector('.phone-grid th.locname')`));
+  await at(0, 0);
 }
 
 async function screenshot(browser, file) {
@@ -747,40 +822,35 @@ async function main() {
   });
   ok(shown, `the page shows the route on: ${shown.label}`);
 
-  // Levels: the devices here give silence, so what is sent and received is silent, and an
-  // output with no route is not measured. A mark moves nothing and draws nothing.
-  const marks = () =>
-    browser.evaluate(`(() => {
-      const l = (th) => th.querySelector('.lv')?.dataset.l;
-      const cols = Object.fromEntries([...document.querySelectorAll('#matrix th.ch[data-col]')].map((t) => [t.dataset.col, l(t)]));
-      const rows = [...document.querySelectorAll('#matrix th.rh[data-row]')].map(l);
-      const sizes = new Set([...document.querySelectorAll('#matrix th.ch .lv')].map((m) => m.getBoundingClientRect().width + 'x' + m.getBoundingClientRect().height));
-      return { cols, rows, sizes: [...sizes] };
-    })()`);
+  // Levels: the devices here give silence, so what is sent is silent, in its row's header; a
+  // column has no mark and no level. A mark moves nothing and draws nothing.
   const lit = await until("levels on the page", async () => {
-    const m = await marks();
-    return m.cols[outA(1)] === "silent" && m.rows.includes("silent") && m;
+    const m = await browser.evaluate(`(() => {
+      const all = (q) => [...document.querySelectorAll(q)];
+      return {
+        rows: all('#matrix th.rh[data-row]').map((th) => th.querySelector('.lv')?.dataset.l),
+        cols: all('#matrix th.ch .lv').length,
+        sizes: [...new Set(all('#matrix th.rh .lv').map((m) => m.getBoundingClientRect().width + 'x' + m.getBoundingClientRect().height))],
+        key: document.getElementById('levels-key').textContent.replace(/\\s+/g, ' ').trim(),
+      };
+    })()`);
+    return m.rows.includes("silent") && m;
   });
-  ok(lit.cols[outA(2)] === "none", `an output with no route is not measured, not silent (${JSON.stringify(lit)})`);
-  // A column that begins a location, a device or a block has its rule in its width.
-  const wide = lit.sizes.map((x) => x.split("x").map(Number));
-  ok(wide.every(([w, h]) => h === 4 && w >= 21 && w <= 22), `every output's mark has its column's size, measured or not (${lit.sizes})`);
-  // Who does not see the marks hears them: a channel's name says its level as the focus comes
-  // to it (and every 10 s), and a header's title as the pointer does.
+  ok(lit.cols === 0 && lit.rows.every(Boolean) && lit.sizes.length === 1 && lit.key.startsWith("Level sent:") && !/received/.test(lit.key), `each send channel's row has a mark of one size, no column has one, and the line under the matrix says "Level sent" (${JSON.stringify(lit)})`);
+  // Who does not see the marks hears them: a send channel's name says its level as the focus
+  // comes to it (and every 10 s), and its header's title as the pointer does. A column says none.
   const named = await browser.evaluate(`(() => {
-    const th = [...document.querySelectorAll('#matrix th.ch[data-col]')].find((t) => t.dataset.col === ${JSON.stringify(outA(1))});
-    const b = th.querySelector('button.name');
+    const over = (b) => b.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+    const say = (x) => { x.focus(); const l = x.getAttribute('aria-label') ?? x.textContent; x.blur(); over(x); return [l, x.closest('th').title]; };
     const was = document.activeElement;
-    b.focus();
-    const label = b.getAttribute('aria-label');
-    was && was.focus ? was.focus() : b.blur();
-    b.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
-    const row = [...document.querySelectorAll('#matrix th.rh[data-row] button.name')].map((x) => { x.focus(); const l = x.getAttribute('aria-label'); x.blur(); return l; });
-    return { label, title: th.title, row };
+    const out = { row: [...document.querySelectorAll('#matrix th.rh[data-row] button.name')].map(say), col: [...document.querySelectorAll('#matrix th.ch[data-col] button.name')].map(say) };
+    was && was.focus && was.focus();
+    return out;
   })()`);
   ok(
-    named.label.endsWith(", receives, before the card: silent") && named.title.endsWith("\nReceives, before the card: silent") && named.row.some((l) => /^1 .*, sends: silent$/.test(l ?? "")) && named.row.every((l) => /, sends: /.test(l ?? "")),
-    `a channel's accessible name and its title say its level (${JSON.stringify(named)})`,
+    named.row.some(([l, t]) => /^1 .*, sends: silent$/.test(l) && t.endsWith("\nSends: silent")) && named.row.every(([l]) => /, sends: /.test(l)) &&
+      named.col.length > 0 && named.col.every(([l, t]) => l !== "" && !/receives|silent|measured|dBFS/.test(l + t)),
+    `a send channel's accessible name and its title say its level, an output's say none (${JSON.stringify(named)})`,
   );
   const still = await browser.evaluate(`(async () => {
     const m = document.getElementById('matrix');
@@ -1443,6 +1513,7 @@ async function main() {
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-device-phone.png`));
   await browser.evaluate(`location.hash = ''`);
   await until("the phone grid again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
+  await headerStands(browser);
   await browser.evaluate(`(() => { const b = document.getElementById('lock'); if (b.getAttribute('aria-pressed') === 'true') b.click(); })()`);
   await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
   const kitchenC2 = outputColKey(keyC, 2);
@@ -2196,6 +2267,13 @@ async function mockupScene(browser) {
   await browser.evaluate(`[...document.querySelectorAll('#matrix tr.h-loc th')].find((t) => t.title === 'Stage').querySelector('button.fold').click()`);
   await until("Stage folded", () => browser.evaluate(`Boolean(document.querySelector('#matrix th.locname'))`));
 
+  // The grid's lines stand over every fill: a grey cell's are those of the white one.
+  const lines = await browser.evaluate(`JSON.stringify((() => {
+    const of = (q) => [...new Set([...document.querySelectorAll('#matrix tbody ' + q)].map((td) => { const s = getComputedStyle(td); return [s.borderRightWidth, s.borderRightColor, s.borderBottomWidth, s.borderBottomColor].join(' '); }))];
+    return { white: of('tr.channel td:not(.own):not(.na)'), own: of('tr.channel td.own'), na: of('tr.channel td.na') };
+  })())`).then(JSON.parse);
+  ok(lines.white.length === 1 && same(lines.own, lines.white) && (lines.na.length === 0 || same(lines.na, lines.white)), `the grid's lines are the same over grey cells as over white ones (${JSON.stringify(lines)})`);
+
   const dir = SHOTS ? join(SHOTS, "ux") : "";
   if (dir) mkdirSync(dir, { recursive: true });
   // A shot of the page from its top, its matrix scrolled to its start and no pointer over it
@@ -2363,6 +2441,67 @@ async function mockupScene(browser) {
   for (const p of [cc, cs, cl]) p.close();
 }
 
+// A sender is replaced by another unit that sends a stream of the same name: the receiver plays
+// it and asks. The page says so in Alerts, on the engine's page and in the trace; the button
+// makes the new unit the known one, and no route changes.
+async function replacedUnit(browser) {
+  const aWeb = await freePort();
+  const A = await startEngine("UA", ["--page", PAGE], aWeb);
+  const ca = await checker(A);
+  const sender = async (label) => {
+    const e = await startEngine(label);
+    const p = await checker(e);
+    for (const op of newSendPlan(p, "Pulpit", [1, 2]).ops) await p.call(op.method, op.args);
+    await until(`${label} sends`, () => sendsOf(p.snapshot()).some((x) => x.name === "Pulpit" && x.fine === 1));
+    return { e, p };
+  };
+  const stop = async ({ e, p }) => {
+    p.close();
+    e.child.stoppedByTest = true;
+    e.child.kill("SIGINT");
+    await until("it stopped", () => e.child.exitCode !== null, 20000);
+  };
+  const one = await sender("UB");
+  await ca.call("AddEndpoint", [newSubscription("Pulpit", [[1, { Direction: 2, Index: 1 }]]), "Running"]);
+  const state = () => (ca.states ?? []).find((x) => x.name === "Pulpit") ?? { fine: -1, flags: 0 };
+  await until("Pulpit plays", () => state().fine === 3, 30000);
+  ok((state().flags & 1) === 0, "unit: the first unit is the known one");
+  await stop(one);
+  const two = await sender("UC");
+  await until("the new unit plays and the engine asks", () => state().fine === 3 && (state().flags & 1) === 1, 90000);
+  await viewport(browser, false);
+  await browser.navigate(`http://127.0.0.1:${A.web}/#alerts`);
+  const seen = await until("the button in Alerts", () => browser.evaluate(`(() => { const b = document.querySelector('#view-alerts button[data-accept]'); return b ? { words: b.textContent, line: b.parentElement.textContent } : null; })()`), 30000);
+  ok(seen.words === "Accept this unit" && seen.line.includes("unit replaced"), `unit: Alerts gives the engine's sentence and the button (${JSON.stringify(seen)})`);
+  // Locked: said, not changed.
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("no button while Locked", () => browser.evaluate(`!document.querySelector('#view-alerts button[data-accept]') && document.querySelector('#view-alerts').textContent.includes('unit replaced')`));
+  ok(true, "unit: Locked, the sentence stays and the button goes");
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  const before = routesOf(ca);
+  await until("the button again", () => browser.evaluate(`Boolean(document.querySelector('#view-alerts button[data-accept]'))`));
+  await pressOn(browser, "#view-alerts button[data-accept]");
+  await until("accepted", () => (state().flags & 1) === 0, 20000);
+  await until("the button gone", () => browser.evaluate(`!document.querySelector('#view-alerts button[data-accept]')`), 20000);
+  await sleep(1500);
+  ok(same(routesOf(ca), before) && state().fine === 3, `unit: accepted by one press; it plays on and no route changed (${JSON.stringify([before, routesOf(ca)])})`);
+  // The device's stream gets another name, at the same address: silent, and one press takes the
+  // new name. The subscription stays, with its outputs.
+  const subs = () => subscriptionsOf(ca.snapshot()).map((x) => [x.id, x.name, JSON.stringify(x.map)]);
+  const [[id, , map]] = subs();
+  const at = sendsOf(two.p.snapshot()).find((x) => x.name === "Pulpit");
+  for (const op of sendNamePlan(two.p, at.id, "Vox 3").ops) await two.p.call(op.method, op.args);
+  const press = await until("the offer", () => browser.evaluate(`(() => { const b = document.querySelector('#view-alerts button[data-accept]'); return b ? { words: b.textContent, says: b.nextElementSibling?.textContent ?? '', line: b.parentElement.textContent } : null; })()`), 90000);
+  ok(press.words === "It's the same device: play it" && press.says === "Vox 3 now uses this address." && state().fine !== 3, `unit: a stream renamed at its address is silent, with the button and the new name beside it (${JSON.stringify(press)})`);
+  await pressOn(browser, "#view-alerts button[data-accept]");
+  await until("Vox 3 plays", () => (ca.states ?? []).some((x) => x.name === "Vox 3" && x.fine === 3), 30000);
+  ok(same(subs(), [[id, "Vox 3", map]]), `unit: one press takes the new name: the same subscription on the same outputs plays (${JSON.stringify(subs())})`);
+  await stop(two);
+  ca.close();
+  A.child.stoppedByTest = true;
+  A.child.kill("SIGINT");
+}
+
 /**
  * A press never makes another route than the one aimed at. The page is drawn anew while the
  * pointer is aimed (another controller makes the send "Aux", whose rows are drawn before the
@@ -2370,6 +2509,284 @@ async function mockupScene(browser) {
  * nothing and say so, or make the route aimed at (where the page could keep the crossing in
  * its place); it must never make another. The same for a switch on the device page.
  */
+/** A process and all it started, by process ID (Linux). */
+function processTree(pid) {
+  const parents = new Map();
+  for (const d of readdirSync("/proc")) {
+    if (!/^\d+$/.test(d)) continue;
+    try {
+      parents.set(Number(d), Number(readFileSync(`/proc/${d}/stat`, "utf8").split(") ").pop().split(" ")[1]));
+    } catch {
+      // it went
+    }
+  }
+  const out = [pid];
+  for (let k = 0; k < out.length; k += 1) for (const [p, parent] of parents) if (parent === out[k]) out.push(p);
+  return out;
+}
+
+// The page asleep (its computer, or the tab): what it says of its links when it wakes. The
+// browser, every process of it, is stopped, and goes on after a while.
+async function asleep(browser) {
+  if (process.platform !== "linux") return console.log("skip: stopping a browser's processes needs Linux's /proc");
+  const aWeb = await freePort();
+  const A = await startEngine("ZA", ["--page", PAGE], aWeb);
+  const B = await startEngine("ZB", ["--allow-page", `http://127.0.0.1:${aWeb}`]);
+  await viewport(browser, false);
+  await browser.navigate(`http://127.0.0.1:${A.web}/?engine=${encodeURIComponent(B.ws)}`);
+  const sign = () => browser.evaluate(`document.getElementById('link').dataset.sign`);
+  await until("both live", async () => (await sign()) === "good" && (await browser.evaluate(`document.getElementById('link-spoken').textContent`)).includes("2 of 2"), 40000);
+  // Every change of the sign and its word, as it comes.
+  const watch = () => browser.evaluate(`(() => { const l = document.getElementById('link'), w = document.getElementById('link-text'); const log = (window.__signs = []); const note = () => { const x = l.dataset.sign + ' ' + w.textContent; if (log.at(-1)?.[0] !== x) log.push([x, Math.round(performance.now())]); }; note(); window.__signsWatch?.disconnect(); window.__signsWatch = new MutationObserver(note); window.__signsWatch.observe(l, { attributes: true, childList: true, characterData: true, subtree: true }); })()`);
+  const seen = async () => JSON.parse(await browser.evaluate(`JSON.stringify(window.__signs.map((x) => x[0]))`));
+  const stop = async (ms) => {
+    const tree = processTree(browser.child.pid);
+    for (const p of tree) process.kill(p, "SIGSTOP");
+    await sleep(ms);
+    for (const p of tree.reverse()) process.kill(p, "SIGCONT");
+  };
+  // All three when the scene is asked for by name; one of them in a whole run.
+  for (const s of (process.env.E2E_SCENE ?? "").includes("asleep") ? [12, 22, 50] : [22]) {
+    await watch();
+    await stop(s * 1000);
+    await until("the page checks", async () => (await seen()).some((x) => x === "good Checking"), 15000).catch(async (e) => {
+      throw new Error(`${e.message} after a stop of ${s} s (${await browser.evaluate("JSON.stringify([window.__signs, Math.round(performance.now())])")})`);
+    });
+    await until("and says Live again", async () => (await seen()).at(-1) === "good Live", 15000);
+    await sleep(8000);
+    const all = await seen();
+    ok(all.every((x) => x === "good Live" || x === "good Checking") && all.at(-1) === "good Live", `asleep: stopped for ${s} s and woken, the page keeps the dot, says "Checking", then "Live" (${all.join(", ")})`);
+  }
+  // The network comes back 8 s after the page: the engines are held from just after the stop
+  // began until then. What they said in between the two is read after the wake and is no sign of
+  // life: the sign keeps checking until they are heard. Held for 20 s in all: an engine's own
+  // watchdog ends it after 30.
+  {
+    await watch();
+    const tree = processTree(browser.child.pid);
+    for (const p of tree) process.kill(p, "SIGSTOP");
+    await sleep(300);
+    for (const e of [A, B]) e.child.kill("SIGSTOP");
+    await sleep(12_000);
+    for (const p of tree.reverse()) process.kill(p, "SIGCONT");
+    await sleep(8000);
+    const held = await seen();
+    for (const e of [A, B]) e.child.kill("SIGCONT");
+    await until("Live once they are heard", async () => (await seen()).at(-1) === "good Live", 20000);
+    await sleep(5000);
+    const all = await seen();
+    ok(held.at(-1) === "good Checking" && all.every((x) => x === "good Live" || x === "good Checking") && all.at(-1) === "good Live", `asleep: with the network back only 8 s after the wake the page checks until then, and says no cross (${all.join(", ")})`);
+  }
+  // One that died meanwhile is told within 25 s of the page's running.
+  await watch();
+  B.child.kill("SIGSTOP");
+  try {
+    await stop(12_000);
+    const t0 = Date.now();
+    await until("the dead engine told", async () => (await sign()) === "degraded", 40000);
+    const took = Date.now() - t0;
+    ok(took < 25_500, `asleep: an engine that died beside it is told ${(took / 1000).toFixed(1)} s after the page woke (at most 25; ${(await seen()).join(", ")})`);
+  } finally {
+    B.child.kill("SIGCONT");
+  }
+  for (const e of [A, B]) {
+    e.child.stoppedByTest = true;
+    e.child.kill("SIGINT");
+  }
+}
+
+// The link sign in the header: the connected device's name, a dot or a cross with the word,
+// and the details that slide out. The words are the core's (view::link::link_summary).
+async function linkSign(browser) {
+  const aWeb = await freePort();
+  const A = await startEngine("LA", ["--page", PAGE], aWeb);
+  const B = await startEngine("LB", ["--allow-page", `http://127.0.0.1:${aWeb}`]);
+  const ca = await checker(A);
+  const cb = await checker(B);
+  const routes = () => [...routesOf(ca), ...routesOf(cb)];
+  const status = () => browser.evaluate(`document.getElementById('status').textContent`);
+  const sign = () =>
+    browser.evaluate(`(() => {
+      const l = document.getElementById('link'), w = document.getElementById('link-who'), p = document.getElementById('link-panel'), b = document.getElementById('link-sign'), k = document.getElementById('lock');
+      const box = (n) => { const r = n.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: Math.round(r.left), right: Math.round(r.right), w: Math.round(r.width) }; };
+      const m = document.getElementById('matrix').getBoundingClientRect();
+      return {
+        sign: l.dataset.sign, who: w.textContent, title: w.title, href: w.getAttribute('href') || '', word: document.getElementById('link-text').textContent,
+        spoken: document.getElementById('link-spoken').textContent, tab: document.title, open: !p.hidden,
+        panel: p.hidden ? [] : [...p.querySelectorAll('p, li')].map((x) => x.textContent),
+        kids: w.children.length + p.querySelectorAll('img, b, script').length, ran: window.__x === 1,
+        head: Math.round(document.querySelector('header.top').getBoundingClientRect().height), matrixTop: Math.round(m.top),
+        below: document.querySelector('nav').getBoundingClientRect().top - document.querySelector('header.top').getBoundingClientRect().top, toMatrix: m.top - document.querySelector('header.top').getBoundingClientRect().top + document.getElementById('matrix').parentElement.scrollTop, grid: document.getElementById('matrix').parentElement.scrollTop, over: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        whoBox: box(w), signBox: box(b), lockBox: k.hidden ? null : box(k), cut: w.scrollWidth > w.clientWidth, wide: window.innerWidth,
+        lamp: getComputedStyle(l.querySelector('.lamp')).borderRadius,
+      };
+    })()`);
+  const state = (what, test) => until(what, async () => { const s = await sign(); return test(s) ? s : null; }, 40000);
+  // The header scrolls with the page, and the page scrolls by itself when rows arrive above the
+  // matrix's first one (another scene's sends, announced still): the crossings keep their place
+  // and the header goes. A person scrolls up again; so does this, until the page is at rest.
+  const atTop = () =>
+    until("the page's top at rest", async () => {
+      await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 0); })()`);
+      await settled(browser);
+      const s = await sign();
+      return s.signBox.y > 0 ? s : null;
+    });
+  const open = async () => {
+    await browser.click((await atTop()).signBox);
+    return state("the details open", (x) => x.open);
+  };
+  const shot = async (name) => { if (SHOTS) await screenshot(browser, join(SHOTS, `live-sign-${name}.png`)); };
+  await cb.rename("Stage box");
+  // Something to route, so that a press outside the details has a crosspoint to land on.
+  for (const op of newSendPlan(ca, "Desk", [1, 2]).ops) await ca.call(op.method, op.args);
+  await until("the send", () => sendsOf(ca.snapshot()).some((x) => x.name === "Desk"));
+  const MARKUP = `<img src=x onerror="window.__x=1"> <b>Desk</b>`;
+  const LONG = `${"\u{1F3B5}".repeat(63)}abc`;
+
+  for (const phone of [false, true]) {
+    const at = phone ? "phone" : "desktop";
+    await ca.rename("Laptop");
+    await viewport(browser, phone);
+    await browser.navigate(`http://127.0.0.1:${A.web}/?engine=${encodeURIComponent(B.ws)}`);
+    let s = await state("all live", (x) => x.sign === "good" && x.who === "Laptop" && x.spoken.includes("2 of 2"));
+    ok(s.word === "Live" && s.tab === "Laptop \u00b7 Anyway Route" && s.spoken === "Connected to Laptop, Live, 2 of 2 devices live", `link, ${at}: the connected engine's name left of the sign, "Live", the tab's title and the spoken text (${JSON.stringify([s.who, s.word, s.tab, s.spoken])})`);
+    ok(s.whoBox.right <= s.signBox.left && s.lamp.startsWith("50%"), `link, ${at}: the name stands left of a round dot (${s.whoBox.right} <= ${s.signBox.left}, radius ${s.lamp})`);
+    s = await atTop();
+    const head = s.head;
+    const top = s.matrixTop;
+    const below = s.below;
+    const toMatrix = s.toMatrix;
+
+    // The details: over the matrix, moving nothing; closed by Escape, by the sign, by a press outside.
+    s = await open();
+    ok(same(s.panel, ["2 of 2 live", "Laptop \u00b7 Live \u00b7 connected", "Stage box \u00b7 Live"]) && s.matrixTop === top && s.head === head, `link, ${at}: the details say the count and each device, the connected one marked, and move nothing (${JSON.stringify(s.panel)}; matrix ${top} then ${s.matrixTop})`);
+    await key(browser, "Escape", "Escape", 27);
+    s = await state("closed by Escape", (x) => !x.open);
+    await open();
+    await browser.click((await atTop()).signBox);
+    await state("closed by the sign", (x) => !x.open);
+    ok(true, `link, ${at}: Escape closes the details, and so does the sign`);
+    // A press outside, on a crosspoint that would make a route: by the mouse, and by a finger.
+    s = await open();
+    if (phone) await shot("good-phone-open");
+    else {
+      await key(browser, "Escape", "Escape", 27);
+      await state("closed", (x) => !x.open);
+      await browser.evaluate(`document.activeElement.blur()`);
+      await shot("good-desktop");
+      s = await open();
+    }
+    const p = await browser.evaluate(`(() => { const b = [...document.querySelectorAll('#matrix button.x')].find((x) => { const r = x.getBoundingClientRect(); const pr = document.getElementById('link-panel').getBoundingClientRect(); return !x.disabled && r.width > 0 && r.top > pr.bottom + 4 && r.bottom < innerHeight && r.left > 0 && r.right < innerWidth && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === x; }); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    if (!p) throw new Error(`link, ${at}: no crosspoint to press outside the details`);
+    if (phone && browser.tap) await browser.tap(p);
+    else await browser.click(p);
+    s = await state("closed by a press outside", (x) => !x.open);
+    await sleep(800);
+    ok(routes().length === 0, `link, ${at}: a ${phone && browser.tap ? "tap" : "press"} outside, on a crosspoint, closes the details and does nothing else (${JSON.stringify(routes())})`);
+    // And the same crosspoint takes the next press: nothing was left swallowing.
+    if (phone && browser.tap) await tap(browser, p);
+    else await click(browser, p);
+    await until("the route by the next press", () => routes().length === 1);
+    for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
+    await until("no routes", () => routes().length === 0);
+    ok(true, `link, ${at}: the press after it makes its route`);
+
+    // A name with markup in it is text.
+    await ca.rename(MARKUP);
+    s = await state("the renamed engine", (x) => x.who === MARKUP);
+    ok(s.kids === 0 && !s.ran && s.title === `${MARKUP} \u00b7 Live` && s.tab.startsWith(MARKUP), `link, ${at}: a rename is followed live, and a name with markup is text in the header, its title and the tab (${JSON.stringify(s.who)})`);
+    s = await open();
+    ok(s.panel[1] === `${MARKUP} \u00b7 Live \u00b7 connected` && s.kids === 0 && !s.ran, `link, ${at}: and text in the details (${JSON.stringify(s.panel[1])})`);
+    await key(browser, "Escape", "Escape", 27);
+    await state("closed", (x) => !x.open);
+
+    // 255 bytes of name: cut with an ellipsis, whole in the title; the sign and the lock keep their place, the header its height.
+    await ca.rename(LONG);
+    s = await state("the long name", (x) => x.title === `${LONG} \u00b7 Live`);
+    // Measured from the header's own top and without the grid's own scroll (the phone's; a tap
+    // may scroll it): a scroll is no move of the layout.
+    ok((phone || s.cut) && s.head === head && s.below === below && s.toMatrix === toMatrix && s.over <= 0, `link, ${at}: a 255-byte name is cut; the header keeps its height, the tabs and the matrix their place below it, and the page its width (${head} then ${s.head} px; tabs ${below} then ${s.below}; matrix ${toMatrix} then ${s.toMatrix}, its grid scrolled by ${s.grid}; ${s.over} px too wide)`);
+    ok(s.signBox.w > 0 && s.signBox.right <= s.wide && (!s.lockBox || (s.lockBox.right <= s.wide && s.lockBox.left - s.signBox.right >= 8)) && s.word === "Live" && (phone ? s.whoBox.w === 0 : s.whoBox.w > 40), `link, ${at}: the word Live and the lock never give way to it, 8 px or more between them, and ${phone ? "under 480 px the name is not drawn" : "the name is drawn"} (name ${s.whoBox.w} px, sign ${s.signBox.left}..${s.signBox.right}, lock ${s.lockBox ? `${s.lockBox.left}..${s.lockBox.right}` : "hidden"}, window ${s.wide})`);
+  }
+
+  // The name opens that engine's page, as its name in the matrix does.
+  await ca.rename("Laptop");
+  await viewport(browser, false);
+  let s = await state("named again", (x) => x.who === "Laptop");
+  s = await atTop();
+  await browser.click(s.whoBox);
+  const hash = await until("the device page", () => browser.evaluate(`location.hash.startsWith('#device=') ? location.hash : null`));
+  ok(hash === s.href, `link: the name opens the connected engine's page (${hash})`);
+  await browser.evaluate(`location.hash = ''`);
+
+  // A device that no longer answers: a cross, the word still Live, the missing one first with since when.
+  cb.close();
+  B.child.stoppedByTest = true;
+  B.child.kill("SIGINT");
+  s = await state("degraded", (x) => x.sign === "degraded");
+  ok(s.word === "Live" && !s.lamp.startsWith("50%") && s.who === "Laptop", `link: a device gone makes the sign a cross, the word stays Live (${s.sign}, radius ${s.lamp})`);
+  s = await open();
+  ok(s.panel[0] === "1 of 2 live" && /^Stage box \u00b7 Not reachable since \d\d:\d\d$/.test(s.panel[1]) && s.panel[2] === "Laptop \u00b7 Live \u00b7 connected", `link: the details put the missing device first, with since when (${JSON.stringify(s.panel)})`);
+  await shot("degraded-desktop-open");
+  await key(browser, "Escape", "Escape", 27);
+  await state("closed", (x) => !x.open);
+  if (SHOTS) {
+    await viewport(browser, true);
+    await state("degraded at phone width", (x) => x.sign === "degraded" && x.wide < 700);
+    await browser.evaluate(`document.activeElement.blur()`);
+    await shot("degraded-phone");
+    await viewport(browser, false);
+  }
+
+  // The page's own link gone: Lost, and the name stays so that one sees what was lost.
+  ca.close();
+  A.child.stoppedByTest = true;
+  A.child.kill("SIGINT");
+  s = await state("lost", (x) => x.sign === "lost");
+  ok(s.word === "Lost" && s.who === "Laptop" && s.spoken === "Connection to Laptop lost", `link: the page's own link gone says Lost and keeps the name (${JSON.stringify([s.who, s.word, s.spoken])})`);
+
+  // Another engine answers at the page's address: the name changes, and the status line says so once.
+  await until("A gone", () => A.child.exitCode !== null, 20000);
+  const C = await startEngine("LC", ["--page", PAGE], aWeb);
+  s = await state("handed on", (x) => x.who === "Engine LC" && x.word === "Live");
+  const said = await until("the handover said", async () => { const t = await status(); return t.includes("Engine LC") ? t : null; });
+  ok(said === "Connected to Engine LC now (was Laptop)." && s.tab === "Engine LC \u00b7 Anyway Route", `link: another engine at the page's address: the name follows and the page says so ("${said}"; tab "${s.tab}")`);
+  // The same address and the same NAME, another device: said by its ID.
+  C.child.stoppedByTest = true;
+  C.child.kill("SIGINT");
+  await until("C gone", () => C.child.exitCode !== null, 20000);
+  const D2 = await startEngine("LD", ["--page", PAGE], aWeb, { name: "Engine LC" });
+  const again = await until("the other of the same name said", async () => { const t = await status(); return t.includes("also named") ? t : null; }, 40000);
+  ok(again === "Another device answers here now, also named Engine LC.", `link: another engine of the same name at the page's address is said too ("${again}")`);
+  // The same device after a restart is no other.
+  await browser.evaluate(`document.getElementById('status').textContent = ''`);
+  D2.child.stoppedByTest = true;
+  D2.child.kill("SIGINT");
+  await until("D gone", () => D2.child.exitCode !== null, 20000);
+  await state("lost again", (x) => x.sign === "lost");
+  const D3 = await startEngine("LD", ["--page", PAGE], aWeb, { name: "Engine LC" });
+  await state("back", (x) => x.word === "Live" && x.sign === "degraded");
+  await sleep(3000);
+  ok((await status()) === "", `link: the same engine started again is not said to be another`);
+  // Its process stopped (frozen), the connection standing: not good for longer than 25 s.
+  D3.child.kill("SIGSTOP");
+  const t0 = Date.now();
+  try {
+    await state("the frozen engine lost", (x) => x.sign === "lost");
+    const took = Date.now() - t0;
+    // Over 10 s: by its silence, not by a connection that closed.
+    ok(took > 10_000 && took < 26_000, `link: a frozen engine is no longer said to be live after ${(took / 1000).toFixed(1)} s (its connection stands; at most 25 s)`);
+  } finally {
+    D3.child.kill("SIGCONT");
+  }
+  const t1 = Date.now();
+  await state("the frozen engine heard again", (x) => x.sign !== "lost" && x.word === "Live");
+  ok(Date.now() - t1 < 2000, `link: it goes on, and is said to be live again after ${Date.now() - t1} ms`);
+  D3.child.stoppedByTest = true;
+  D3.child.kill("SIGINT");
+}
+
 async function movedUnderThePointer(browser) {
   const aWeb = await freePort();
   const A = await startEngine("MA", ["--page", PAGE], aWeb);
@@ -2570,6 +2987,18 @@ async function movedUnderThePointer(browser) {
   {
     await fresh(false);
     await aim();
+    // What stands on the page comes in more than one draw: its height is measured once it has
+    // been the same for 2 s.
+    const tall = () => browser.evaluate(`document.documentElement.scrollHeight + ' ' + [...document.querySelectorAll('#view-matrix > *, body > *, main > *')].filter((x) => x.offsetHeight).map((x) => (x.id || x.tagName) + ':' + x.offsetHeight).join(' ')`);
+    const heights = [await tall()];
+    for (let same = 0; same < 10; ) {
+      if (heights.length > 60) throw new Error(`the page's height never came to rest: ${heights.slice(-4).join(" | ")}`);
+      await sleep(200);
+      const now = await tall();
+      if (now === heights.at(-1)) same += 1;
+      else (heights.push(now), (same = 0));
+    }
+    if (heights.length > 1) console.log(`     the page's height came to rest: ${heights.join(" | ")}`);
     const added = await browser.evaluate(`(() => { ${HELPERS}; const r = __cell("Tree desk 1", ${JSON.stringify(outputColKey(keyA, 1))}).getBoundingClientRect(); const d = document.createElement('div'); d.id = 'e2e-below'; const h = Math.max(48, Math.round(r.top + window.scrollY - 100 + window.innerHeight - document.documentElement.scrollHeight)); d.style.height = h + 'px'; document.body.append(d); return h; })()`);
     // The page scrolls now and a scroll bar may have taken from its width: that is a change
     // of size, seen at the next look. No pointer has been heard since the page was opened,
@@ -2800,10 +3229,15 @@ async function movedUnderThePointer(browser) {
 }
 
 try {
-  // E2E_SCENE=moved: that scene alone, in a browser of its own.
-  if (process.env.E2E_SCENE === "moved") {
+  // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
+  // with SCREENSHOTS: its shots).
+  if (process.env.E2E_SCENE) {
+    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit };
     current = FIREFOX ? await startFirefox() : await startChrome();
-    await movedUnderThePointer(current);
+    for (const name of process.env.E2E_SCENE.split(",")) {
+      if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
+      await scenes[name](current);
+    }
     current.close();
     throw null;
   }
@@ -2813,6 +3247,9 @@ try {
   await virtualCard(browser);
   await mockupScene(browser);
   await movedUnderThePointer(browser);
+  await linkSign(browser);
+  await asleep(browser);
+  await replacedUnit(browser);
   browser.close();
 } catch (e) {
   if (e !== null) failures += 1;

@@ -88,7 +88,7 @@ A release version is `MAJOR.MINOR.PATCH`, or that with `-alpha.N`, `-beta.N` or 
 refuses any other shape before it builds.
 
 One annotated tag per release, on the commit released, pushed to the
-remote: `v<version>`, e.g. `v0.1.0-beta.3`. A pushed tag never moves and
+remote: `v<version>`, e.g. `v0.1.0-beta.4`. A pushed tag never moves and
 is never deleted; a mistake is fixed by a new version and a new tag. The
 tag ruleset "release tags: no move, no deletion" is active for
 `refs/tags/v*` and has no bypass actors.

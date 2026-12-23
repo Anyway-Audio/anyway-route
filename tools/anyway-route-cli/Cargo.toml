@@ -42,9 +42,9 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-anyway-route = { path = "../../crates/anyway-route", version = "=0.1.0-beta.3" }
-anyway-stream = "=0.1.0-beta.9"
-anyway-stream-audio = "=0.1.0-beta.9"
+anyway-route = { path = "../../crates/anyway-route", version = "=0.1.0-beta.4" }
+anyway-stream = "=0.1.0-beta.12"
+anyway-stream-audio = "=0.1.0-beta.12"
 # The web listener's options (--web, --page); the same version anyway-route-core serves with.
 anyway-control-net = { version = "=0.1.0-beta.11", features = ["web"] }
 # DNS-SD: the engine announces its listeners and browses for the other AES70 devices
@@ -75,6 +75,10 @@ libc = "=0.2.191"
 windows-sys = { version = "=0.101.0", features = ["Win32_System_SystemInformation"] }
 
 [dev-dependencies]
+# The conformance statements in docs/conformance are made from conformance/ and the departure
+# registry (tests/conformance_statement.rs). Here and not in anyway-route-core, whose manifest
+# is an input of the embedded page.
+anyway-conformance = { version = "0.1.0-beta.12", features = ["statement"] }
 # Reads the pairing QR code back in its tests (no image crate: default features off).
 rqrr = { version = "0.11", default-features = false }
 # Its test-hooks (Mdns::start_for_test: multicast DNS on loopback, on a group and port of the
