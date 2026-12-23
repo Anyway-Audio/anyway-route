@@ -9,6 +9,15 @@ listed at its end.
 
 ## Unreleased
 
+### Added: a profile for devices with little memory
+
+- `anyway-route run --profile small`: one switch for how much the engine holds. Up to 8
+  streams played and 4 sent (32 and 16 ordinarily), 256 announcements (1,024), 128 devices
+  listed (1,024), and 6 controllers at once with 256 KiB waiting for each (16, 1 MiB). What
+  is past a limit is refused with the number, and controllers are told the limits. A patch
+  that has more is not started and not changed: it says what to remove. Without the switch
+  nothing changes. The memory of the received audio itself is not bounded yet.
+
 ### Fixed: the matrix's lines stand over its grey cells
 
 The grid's lines stopped at a grey cell (a device's own sends on its own receives, a cell
