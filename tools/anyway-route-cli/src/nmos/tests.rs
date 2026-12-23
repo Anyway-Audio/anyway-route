@@ -455,14 +455,20 @@ async fn the_node_api_is_served_on_loopback_under_the_listeners_rules() {
     task.abort();
 }
 
+/// What a [`fake_registry`] was sent: the method, the path and the body.
+type Seen = Arc<Mutex<Vec<(String, String, Value)>>>;
+
 /// A registry on loopback that answers every call as `answer` says and records it.
 async fn fake_registry(
     answer: impl Fn(&str, &str) -> u16 + Send + Sync + 'static,
-) -> (
-    SocketAddr,
-    Arc<Mutex<Vec<(String, String, Value)>>>,
-    tokio::task::JoinHandle<()>,
-) {
+) -> (SocketAddr, Seen, tokio::task::JoinHandle<()>) {
+    fake_registry_that(move |method, path, _| answer(method, path)).await
+}
+
+/// The same, by the body too.
+async fn fake_registry_that(
+    answer: impl Fn(&str, &str, &Value) -> u16 + Send + Sync + 'static,
+) -> (SocketAddr, Seen, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let at = listener.local_addr().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -493,8 +499,8 @@ async fn fake_registry(
                 first.next().unwrap().to_string(),
                 first.next().unwrap().to_string(),
             );
-            let status = answer(&method, &path);
             let json = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let status = answer(&method, &path, &json);
             log.lock().unwrap().push((method, path, json));
             let _ = s
                 .write_all(
@@ -507,6 +513,153 @@ async fn fake_registry(
         }
     });
     (at, seen, task)
+}
+
+/// What the registry refuses stands as an alert, in words, until it is taken; the history names
+/// it the same way.
+#[tokio::test]
+async fn what_the_registry_refuses_is_an_alert_until_it_is_taken() {
+    let d = Dir::new("refuses");
+    let core = core(&d);
+    let refuses = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let no = refuses.clone();
+    let (at, _seen, reg_task) =
+        fake_registry_that(move |method, path, body| match (method, path) {
+            ("POST", p) if p.contains("/health/nodes/") => 200,
+            ("POST", _) if body["type"] == "sender" && no.load(Ordering::SeqCst) => 400,
+            ("POST", _) => 201,
+            _ => 204,
+        })
+        .await;
+    let node = Arc::new(Mutex::new(Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        tai_now(),
+        Default::default(),
+    )));
+    lock_node(&node).set_registries(vec![("given".to_string(), (at, 0))]);
+    let say: Arc<dyn Fn(String) + Send + Sync> = {
+        let core = core.clone();
+        Arc::new(move |l| lock(&core).say(1_000, 0, l))
+    };
+    let (stop, stopping) = watch::channel(false);
+    let start = Instant::now();
+    let task = tokio::spawn(register(node.clone(), start, say.clone(), stopping.clone()));
+    let face = core_face(&core, &settings(DEFAULT_PORT), Default::default());
+    let found = Discovery::new(&[at], false, "Studio A");
+    let passes = tokio::spawn(refresh(
+        node.clone(),
+        core.clone(),
+        found,
+        None,
+        say,
+        stopping,
+        face,
+    ));
+    let alerts = || -> Vec<(u8, String)> {
+        let c = lock(&core);
+        let all = c.health().alerts().iter();
+        all.map(|a| (a.kind.number(), a.text.clone())).collect()
+    };
+    let why = "The registry's own log says why.";
+    let want = format!(
+        "NMOS: the registry {at} refuses 1 of 7 entries: send studio-a (400). Controllers there do not see it. {why}"
+    );
+    until("the alert", || !alerts().is_empty()).await;
+    assert_eq!(alerts(), [(31, want)]);
+    let line = format!("NMOS: the registry {at} refuses send studio-a (400). Controllers there do not see it. {why} It is sent again when it changes");
+    let said = |line: &str| {
+        let c = lock(&core);
+        let all = c.history().since(0);
+        all.iter().filter(|e| e.line == line).count()
+    };
+    assert_eq!(said(&line), 1);
+    // It has changed, and is taken: the alert goes.
+    refuses.store(false, Ordering::SeqCst);
+    let rename = |to: &str| {
+        let mut c = lock(&core);
+        let id = c.patch().sends[0].id;
+        c.rename_send(0, 1_000, id, to.into()).unwrap();
+    };
+    rename("Stage left");
+    until("no alert", || alerts().is_empty()).await;
+    // A change of what the registry holds is refused: it is seen, but not as it is.
+    refuses.store(true, Ordering::SeqCst);
+    rename("Stage right");
+    until("the alert again", || !alerts().is_empty()).await;
+    let want = format!(
+        "NMOS: the registry {at} refuses 1 of 7 entries: send Stage right (400). Controllers there see it as it was before. {why}"
+    );
+    assert_eq!(alerts(), [(31, want)]);
+    let _ = stop.send(true);
+    task.abort();
+    passes.abort();
+    reg_task.abort();
+}
+
+#[test]
+fn what_is_refused_is_named_three_at_most_and_the_engine_as_itself() {
+    use super::refused::Refused;
+    let d = Dir::new("refused-words");
+    let core = core(&d);
+    let n = Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        t(1),
+        Default::default(),
+    );
+    let all = n.api.resources();
+    let (reg, why) = ("192.0.2.5:8010", "The registry's own log says why.");
+    let alert = |r: &Refused| r.alert(all);
+    let mut r = Refused::default();
+    assert_eq!(alert(&r), None);
+    let (send, source, flow) = (
+        all.senders[0].core.id,
+        all.sources[0].core.id,
+        all.flows[0].core.id,
+    );
+    // As they come: sends and receivers are named first.
+    for id in [source, flow] {
+        assert!(r.refuse(all, reg, id, 400).is_some());
+    }
+    let two = "the registry 192.0.2.5:8010 refuses 2 of 7 entries: source studio-a, flow studio-a (400). Controllers there do not see them.";
+    assert_eq!(alert(&r), Some(format!("{two} {why}")));
+    r.refuse(all, reg, send, 403);
+    for x in &all.receivers {
+        r.refuse(all, reg, x.core.id, 400);
+    }
+    let five = "the registry 192.0.2.5:8010 refuses 5 of 7 entries: send studio-a, receiver Out 1-2, receiver Out 3-4 and 2 more (400, 403). Controllers there do not see them.";
+    assert_eq!(alert(&r), Some(format!("{five} {why}")));
+    // One of them it holds as it was.
+    r.took(send);
+    r.refuse(all, reg, send, 400);
+    assert!(alert(&r)
+        .unwrap()
+        .contains("do not see them, or see them as they were before."));
+    // The device refused: the engine as a whole, and nothing below it by itself.
+    let mut r = Refused::default();
+    let device = all.devices[0].core.id;
+    let line = r.refuse(all, reg, device, 400).unwrap();
+    let engine = format!(
+        "the registry {reg} refuses this engine (400). Controllers there do not see it. {why}"
+    );
+    assert_eq!(
+        line,
+        format!("NMOS: {engine} It is sent again when it changes")
+    );
+    assert_eq!(r.refuse(all, reg, send, 400), None);
+    assert_eq!(alert(&r), Some(engine));
+    r.took(device);
+    assert!(alert(&r)
+        .unwrap()
+        .contains("refuses 1 of 7 entries: send studio-a"));
+    // Everything is sent afresh; and one that is no entry any more says nothing.
+    r.afresh();
+    assert_eq!(alert(&r), None);
+    assert_eq!(r.refuse(all, reg, Uuid::new_v4([7; 16]), 400), None);
+    assert_eq!(alert(&r), None);
 }
 
 async fn until(what: &str, f: impl Fn() -> bool) {

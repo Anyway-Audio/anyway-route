@@ -88,6 +88,12 @@ pub fn tai_now() -> TaiTime {
     TaiTime::from_duration(Duration::from_nanos(ns))
 }
 
+/// The wall clock, in milliseconds since 1970, as the history has it.
+fn unix_now_ms() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_millis() as u64)
+}
+
 /// `--nmos-allow`: an address prefix, `a.b.c.d/len` (or one address).
 pub fn parse_prefix(text: &str) -> Result<IpPrefix, String> {
     let (addr, len) = match text.split_once('/') {
@@ -169,6 +175,8 @@ pub struct Node {
     pub settings: NodeSettings,
     /// The peer-to-peer `ver_` counters: self, sources, flows, devices, senders, receivers.
     pub ver: [u8; 6],
+    /// What the registry refuses.
+    refused: refused::Refused,
     /// The registries known: those given and those found, by name.
     pub registries: BTreeMap<String, (SocketAddr, u32)>,
     /// What [`Node::apply_now`] last told: lines for the history.
@@ -271,6 +279,7 @@ impl Node {
             channels: ChannelMapping::new(seed, cors_of_channels),
             map: None,
             map_rate: MapRate::default(),
+            refused: Default::default(),
             mapped,
             known: Default::default(),
         }
@@ -419,12 +428,27 @@ impl Node {
     /// The registration's events as history lines.
     pub fn take_lines(&mut self) -> Vec<String> {
         let mut lines = std::mem::take(&mut self.said);
+        let at = self
+            .registrar
+            .registry()
+            .and_then(|r| self.registries.get(&r.name))
+            .map_or(String::new(), |(at, _)| at.to_string());
         for e in self.registrar.take_events() {
+            match &e {
+                Event::StaleRecord(_) | Event::Forgotten(_) | Event::NoRegistry => {
+                    self.refused.afresh()
+                }
+                Event::Rejected { id, status } => {
+                    let all = self.api.resources();
+                    lines.extend(self.refused.refuse(all, &at, *id, *status));
+                    continue;
+                }
+                _ => {}
+            }
             lines.push(match e {
                 Event::Registered(r) => format!("NMOS: registered with the registry {r}"),
-                Event::Rejected { id, status } => {
-                    format!("NMOS: the registry refused resource {id} ({status}); it is tried again when it changes")
-                }
+                // Said above.
+                Event::Rejected { .. } => continue,
                 Event::StaleRecord(r) => format!(
                     "NMOS: the registry {r} still held this node from before: registering it again"
                 ),
@@ -924,6 +948,12 @@ pub async fn call_registry(to: SocketAddr, call: &Call) -> Answer {
     }
 }
 
+/// The entry a call registers, if it is one that does.
+fn entry_of(call: &Call) -> Option<Uuid> {
+    let v: serde_json::Value = serde_json::from_slice(call.body.as_deref()?).ok()?;
+    v["data"]["id"].as_str()?.parse().ok()
+}
+
 /// Drives the registration: makes each call the registrar asks for, and waits until its next
 /// wake or a short while. Lines for the history go to `say`. Runs until the task is dropped,
 /// or, once the registrar is shut down, until it has unregistered.
@@ -943,6 +973,7 @@ pub async fn register(
         };
         match call {
             Some((to, call)) => {
+                let entry = entry_of(&call);
                 let answer = match to {
                     Some(to) => call_stopping(to, call, stop.clone()).await,
                     None => Answer::Failed,
@@ -950,6 +981,9 @@ pub async fn register(
                 let lines = {
                     let mut n = lock_node(&node);
                     n.registrar.answer(start.elapsed(), answer);
+                    if let (Some(id), Answer::Status(200 | 201)) = (entry, answer) {
+                        n.refused.took(id);
+                    }
                     n.update_query_apis();
                     n.take_lines()
                 };
@@ -1575,6 +1609,8 @@ pub async fn refresh(
         let n = lock_node(&node);
         (n.settings.clone(), n.edits.clone(), n.wake.clone())
     };
+    // What the registry refuses, as last told.
+    let mut refused: Option<String> = None;
     while !*stop.borrow() {
         // Scheduled activations that are due (the face takes the core's lock: node, then
         // core, as the listener does). Off the runtime's thread, as the listener's are: the
@@ -1643,6 +1679,15 @@ pub async fn refresh(
         }
         for l in lines {
             say(l);
+        }
+        // The node's lock, then the core's, each alone.
+        let now_refused = {
+            let n = lock_node(&node);
+            n.refused.alert(n.api.resources())
+        };
+        if now_refused != refused {
+            lock(&core).nmos_refused(unix_now_ms(), now_refused.clone());
+            refused = now_refused;
         }
         // Until the next pass, or a scheduled activation due sooner.
         let wait = {
@@ -1759,9 +1804,7 @@ pub async fn start(
             for line in told.lines {
                 said(line);
             }
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-            let unix_ms = now.map_or(0, |d| d.as_millis() as u64);
-            lock(&core).nmos_system(unix_ms, told.other, told.domain, told.slow);
+            lock(&core).nmos_system(unix_now_ms(), told.other, told.domain, told.slow);
         };
         tokio::spawn(system::read(
             node,
@@ -1838,6 +1881,7 @@ pub fn mac_of(name: &str) -> Option<[u8; 6]> {
     (out != [0; 6]).then_some(out)
 }
 
+pub mod refused;
 pub mod system;
 #[cfg(test)]
 mod tests;

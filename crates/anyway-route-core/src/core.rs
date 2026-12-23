@@ -2952,6 +2952,17 @@ impl Core {
         }
     }
 
+    /// What the NMOS registry refuses of the engine now, in words; None when it refuses nothing.
+    /// The alert stands while it does.
+    pub fn nmos_refused(&mut self, unix_ms: u64, what: Option<String>) {
+        let on = what.is_some();
+        let what = what.unwrap_or_default();
+        let (changes, moved) = self
+            .health
+            .hold(AlertKind::RegistryRefuses, on, unix_ms, what);
+        self.take_held(unix_ms, changes, moved);
+    }
+
     /// Why the device core's TXT keys announced are not this engine's (refused, or a record
     /// the announcer could not write), or None when they are: alert 14 stands while they are not.
     pub fn keys_refused(&mut self, unix_ms: u64, why: Option<String>) {

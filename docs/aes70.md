@@ -1057,6 +1057,7 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 26 another NMOS system | warn | at start, the NMOS System API read (IS-09) is of another system than the last time: the engine may have been moved. The text names the new and the old one; nothing is changed for it | not while the engine runs; the new one is the known one at the next start |
 | 27 the NMOS system's PTP domain | warn | at start, the NMOS System API read says another PTP domain than the engine's; the text names both, and the engine stays on its own | not while the engine runs |
 | 28 slow NMOS heartbeat | warn | at start, the NMOS System API read asks for heartbeats more than 60 s apart: a registry may drop the engine in between (many do after 12 s), and controllers then do not see it. The text names the system and the interval | not while the engine runs |
+| 31 NMOS registry refuses | warn | the NMOS registry refused the engine, or some of its entries (a 4xx to a registration). The text names the registry, at most three entries, how many more, and the status; whether controllers there do not see them or see them as they were before; and that the registry's own log says why. It follows what is refused | the registry has taken them, or everything is sent afresh |
 
 Kind 21 needs the operator: the held step is followed once it is accepted, with AnywayEngine's
 AcceptHeldStep (see "The PTP guards", below). Starting the engine again follows it too (a

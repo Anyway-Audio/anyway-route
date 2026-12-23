@@ -19,6 +19,12 @@ listed at its end.
   and a heartbeat interval above 60 s are alerts on the page. Nothing a person has set is changed
   by it. See docs/nmos.md.
 
+### Added: what an NMOS registry refuses is an alert
+
+- When a registry refuses the engine or one of its entries, the page says so while it lasts, by
+  name and with what it means: controllers there do not see it. Before, only a line in the history
+  said it, with an ID nobody could place.
+
 ### Fixed: two faults of the NMOS connection API (IS-05)
 
 - **A Receiver's second leg is received.** With `--second-interface` a Receiver showed two legs

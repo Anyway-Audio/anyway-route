@@ -244,10 +244,12 @@ pub enum AlertKind {
     SystemDomain,
     /// The NMOS system asks for heartbeats so far apart that a registry may drop the engine.
     SlowHeartbeat,
+    /// The NMOS registry refuses the engine, or some of its entries.
+    RegistryRefuses,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 25] = [
+    pub const ALL: [AlertKind; 26] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -273,6 +275,7 @@ impl AlertKind {
         AlertKind::OtherSystem,
         AlertKind::SystemDomain,
         AlertKind::SlowHeartbeat,
+        AlertKind::RegistryRefuses,
     ];
 
     pub fn number(self) -> u8 {
@@ -303,6 +306,8 @@ impl AlertKind {
             AlertKind::OtherSystem => 26,
             AlertKind::SystemDomain => 27,
             AlertKind::SlowHeartbeat => 28,
+            // 29 and 30 are other branches'.
+            AlertKind::RegistryRefuses => 31,
         }
     }
 
@@ -334,6 +339,7 @@ impl AlertKind {
             AlertKind::OtherSystem => "nmos_other_system",
             AlertKind::SystemDomain => "nmos_system_ptp_domain",
             AlertKind::SlowHeartbeat => "nmos_slow_heartbeat",
+            AlertKind::RegistryRefuses => "nmos_registry_refuses",
         }
     }
 
@@ -397,6 +403,7 @@ impl AlertKind {
             AlertKind::OtherSystem => "another NMOS system than the last time",
             AlertKind::SystemDomain => "the NMOS system uses another PTP domain",
             AlertKind::SlowHeartbeat => "NMOS controllers may lose sight of this engine",
+            AlertKind::RegistryRefuses => "NMOS",
         }
     }
 }

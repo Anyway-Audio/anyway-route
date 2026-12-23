@@ -78,6 +78,12 @@ A change made from the routing page or over AES70 shows within 250 ms.
   heartbeat interval. On stop, the node unregisters, children first, within 2 s: once stopping,
   each call is given up after 0.4 s (a call in flight too), and what is not deleted in time the
   registry's garbage collection removes when the heartbeats stop.
+- **Refused by the registry**: an entry it answers with a 4xx is not sent again until it changes.
+  Controllers of that registry do not see it (or see it as it was before the change), so it is an
+  alert on the page, under the network, while it lasts: "NMOS: the registry 192.0.2.5:8010 refuses
+  2 of 9 entries: send Stage left, receiver Out 1-2 (400). Controllers there do not see them. The
+  registry's own log says why." The history names each entry once in the same way. When the node or
+  the device is refused, it says "refuses this engine", and nothing of what is below it.
 - **Peer-to-peer**: while no registry holds the node, it advertises `_nmos-node._tcp` (on the
   same responder) with `api_proto`, `api_ver`, `api_auth` and the six `ver_` records; withdrawn
   once registered, and at stop.
