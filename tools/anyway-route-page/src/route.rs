@@ -433,7 +433,9 @@ pub(crate) fn link_summary_json(devices: &str, utc_offset_min: f64) -> String {
             name: name.to_string(),
             state,
             since_ms: v["since_ms"].as_u64(),
+            waited_ms: v["waited_ms"].as_u64().unwrap_or(0),
             connected: v["connected"].as_bool().unwrap_or(false),
+            gone: v["gone"].as_str().unwrap_or("").to_string(),
         });
     }
     let words = |s: LinkState| match s {
@@ -447,7 +449,7 @@ pub(crate) fn link_summary_json(devices: &str, utc_offset_min: f64) -> String {
         .iter()
         .map(|l| {
             json!({ "name": l.name, "state": words(l.state), "since_ms": l.since_ms,
-                "connected": l.connected, "text": l.text })
+                "connected": l.connected, "gone": l.gone, "said": l.said, "text": l.text })
         })
         .collect();
     let sign = match sum.state {
@@ -458,12 +460,26 @@ pub(crate) fn link_summary_json(devices: &str, utc_offset_min: f64) -> String {
         LinkSign::None => "none",
     };
     json!({ "state": sign, "name": sum.name, "word": sum.word, "text": sum.text,
-        "spoken": sum.spoken, "count": sum.count, "devices": lines })
+        "spoken": sum.spoken, "count": sum.count, "remove": view::link::REMOVE,
+        "removeAll": sum.remove_all, "devices": lines })
     .to_string()
 }
 
+/// The sign's word while the page reads what came while it was stopped (view::link::CHECKING).
+#[wasm_bindgen(js_name = linkChecking)]
+pub fn link_checking() -> String {
+    anyway_route_core::view::link::CHECKING.to_string()
+}
+
+/// What is said when another device answers at the page's address
+/// (view::link::handed_on_words).
+#[wasm_bindgen(js_name = handedOnWords)]
+pub fn handed_on_words(now: &str, was: &str) -> String {
+    anyway_route_core::view::link::handed_on_words(now, was)
+}
+
 /// The link sign: its state, words and list (view::link::link_summary). `devices` is a JSON
-/// list of `{ name, state: "live"|"connecting"|"lost", since_ms, connected }`.
+/// list of `{ name, state: "live"|"connecting"|"lost", since_ms, waited_ms, connected }`.
 #[wasm_bindgen(js_name = linkSummary)]
 pub fn link_summary(devices: &str, utc_offset_min: f64) -> String {
     link_summary_json(devices, utc_offset_min)
@@ -701,6 +717,31 @@ impl RouteView {
         })
     }
 
+    pub(crate) fn summaries_json(&self, rows: &str, cols: &str) -> String {
+        self.on(|m| {
+            let lists =
+                |json| peer::read_with(json, |v| peer::seq(v, |x| peer::seq(x, peer::string)));
+            let on = fold::summaries(m, &lists(rows)?, &lists(cols)?);
+            Ok(on
+                .into_iter()
+                .map(|(r, c, problem)| json!([r, c, problem]))
+                .collect())
+        })
+    }
+
+    pub(crate) fn labels_json(&self, rows: &str, cols: &str) -> String {
+        self.on(|m| {
+            let all = lock::labels(m, &self.devices, &keys(rows)?, &keys(cols)?);
+            let cell = |c: Option<(String, bool)>| {
+                c.map_or(Value::Null, |(label, own)| json!([label, own]))
+            };
+            Ok(all
+                .into_iter()
+                .map(|r| r.into_iter().map(cell).collect::<Value>())
+                .collect())
+        })
+    }
+
     pub(crate) fn trace_json(&self, from: &str) -> String {
         self.on(|m| {
             let from = crate::input::trace_from(from)?;
@@ -800,6 +841,19 @@ impl RouteView {
 
     pub fn summary(&self, rows: &str, cols: &str) -> String {
         self.summary_json(rows, cols)
+    }
+
+    /// The cells on, of a whole draw: `rows` and `cols` are lists of the channel keys each drawn
+    /// row and column stands for; `[[row, column, problem]]` by their places. As `summary` cell
+    /// by cell.
+    pub fn summaries(&self, rows: &str, cols: &str) -> String {
+        self.summaries_json(rows, cols)
+    }
+
+    /// Every crossing of `rows` by `cols` (lists of keys), row by row: `[label, own]` as
+    /// `crossing` says them, `null` where one is gone.
+    pub fn labels(&self, rows: &str, cols: &str) -> String {
+        self.labels_json(rows, cols)
     }
 
     /// The view focused on one device (a new view).

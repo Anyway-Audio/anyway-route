@@ -26,19 +26,17 @@ opt-level = 2
 opt-level = 2
 
 # TEMPORARY, gone before any Route release, with deny.toml's allow-git:
-# 1. Anyway Control: its state "held" alone on 0.1.0-beta.9, until Route moves to 0.1.0-beta.11.
-# 2. Anyway Stream: feat/channels-give-back (on `next`), for the bound on received audio,
-#    until 0.1.0-beta.11.
+# Anyway Control and Anyway Stream 0.1.0-beta.11 by their tags' commits, until crates.io has them.
 [patch.crates-io]
-anyway-control-client = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
-anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
-anyway-control-discovery = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
-anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
-anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
-anyway-control-net = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
-anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
-anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
-anyway-control-web = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
-anyway-stream = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "998b131c8a3205e254f74b2e5dc53835685f6e3c" }
-anyway-stream-audio = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "998b131c8a3205e254f74b2e5dc53835685f6e3c" }
-anyway-card-bridge = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "998b131c8a3205e254f74b2e5dc53835685f6e3c" }
+anyway-control-client = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "6ee9d6182df88d3a79016e5f0126c9ef25c13178" }
+anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "6ee9d6182df88d3a79016e5f0126c9ef25c13178" }
+anyway-control-discovery = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "6ee9d6182df88d3a79016e5f0126c9ef25c13178" }
+anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "6ee9d6182df88d3a79016e5f0126c9ef25c13178" }
+anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "6ee9d6182df88d3a79016e5f0126c9ef25c13178" }
+anyway-control-net = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "6ee9d6182df88d3a79016e5f0126c9ef25c13178" }
+anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "6ee9d6182df88d3a79016e5f0126c9ef25c13178" }
+anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "6ee9d6182df88d3a79016e5f0126c9ef25c13178" }
+anyway-control-web = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "6ee9d6182df88d3a79016e5f0126c9ef25c13178" }
+anyway-stream = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "77702ba4e67233d192075377ddc935466ca7e52d" }
+anyway-stream-audio = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "77702ba4e67233d192075377ddc935466ca7e52d" }
+anyway-card-bridge = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "77702ba4e67233d192075377ddc935466ca7e52d" }

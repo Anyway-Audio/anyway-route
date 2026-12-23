@@ -508,6 +508,36 @@ export class RouteView {
         return RouteView.__wrap(ret);
     }
     /**
+     * Every crossing of `rows` by `cols` (lists of keys), row by row: `[label, own]` as
+     * `crossing` says them, `null` where one is gone.
+     * @param {string} rows
+     * @param {string} cols
+     * @returns {string}
+     */
+    labels(rows, cols) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(rows, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(cols, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.routeview_labels(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            deferred3_0 = ret[0];
+            deferred3_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
      * @returns {string}
      */
     matrix() {
@@ -561,6 +591,37 @@ export class RouteView {
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
             wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * The cells on, of a whole draw: `rows` and `cols` are lists of the channel keys each drawn
+     * row and column stands for; `[[row, column, problem]]` by their places. As `summary` cell
+     * by cell.
+     * @param {string} rows
+     * @param {string} cols
+     * @returns {string}
+     */
+    summaries(rows, cols) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(rows, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(cols, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.routeview_summaries(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            deferred3_0 = ret[0];
+            deferred3_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
         }
     }
     /**
@@ -830,6 +891,37 @@ export function freeSetId(peer) {
 }
 
 /**
+ * What is said when another device answers at the page's address
+ * (view::link::handed_on_words).
+ * @param {string} now
+ * @param {string} was
+ * @returns {string}
+ */
+export function handedOnWords(now, was) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(now, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(was, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.handedOnWords(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * @param {string} name
  * @returns {boolean}
  */
@@ -875,8 +967,25 @@ export function levelWords(peak_db, rms_db) {
 }
 
 /**
+ * The sign's word while the page reads what came while it was stopped (view::link::CHECKING).
+ * @returns {string}
+ */
+export function linkChecking() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.linkChecking();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * The link sign: its state, words and list (view::link::link_summary). `devices` is a JSON
- * list of `{ name, state: "live"|"connecting"|"lost", since_ms, connected }`.
+ * list of `{ name, state: "live"|"connecting"|"lost", since_ms, waited_ms, connected }`.
  * @param {string} devices
  * @param {number} utc_offset_min
  * @returns {string}
@@ -1409,11 +1518,11 @@ function __wbg_get_imports() {
         __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
-        __wbg_getRandomValues_8bbec8f77ff621bc: function() { return handleError(function (arg0, arg1) {
+        __wbg_getRandomValues_dcf951c915bef878: function() { return handleError(function (arg0, arg1) {
             const ret = crypto.getRandomValues(getArrayU32FromWasm0(arg0, arg1));
             return ret;
         }, arguments); },
-        __wbg_instanceof_ArrayBuffer_9dc5c1cf11e37b15: function(arg0) {
+        __wbg_instanceof_ArrayBuffer_a2fba26e74dd2524: function(arg0) {
             let result;
             try {
                 result = arg0 instanceof ArrayBuffer;
@@ -1423,7 +1532,7 @@ function __wbg_get_imports() {
             const ret = result;
             return ret;
         },
-        __wbg_instanceof_Uint8Array_f1a9d5f109e0ee08: function(arg0) {
+        __wbg_instanceof_Uint8Array_be2a18aed61d35f9: function(arg0) {
             let result;
             try {
                 result = arg0 instanceof Uint8Array;
@@ -1433,26 +1542,26 @@ function __wbg_get_imports() {
             const ret = result;
             return ret;
         },
-        __wbg_new_89766dd9d6b3ebac: function(arg0) {
+        __wbg_new_e0abbd8ac5f3d5eb: function(arg0) {
             const ret = new Uint8Array(arg0);
             return ret;
         },
-        __wbg_parse_58a6aebe945d7ed1: function(arg0, arg1) {
+        __wbg_parse_9d0f2c1789466a9b: function(arg0, arg1) {
             const ret = JSON.parse(getStringFromWasm0(arg0, arg1));
             return ret;
         },
-        __wbg_random_26975b780587ec5f: function() {
+        __wbg_random_7692da988dccfde5: function() {
             const ret = Math.random();
             return ret;
         },
-        __wbg_slice_0ce5dbea8b1c8d6c: function(arg0, arg1) {
+        __wbg_slice_f09b721559f96955: function(arg0, arg1) {
             const ret = arg1.slice();
             const ptr1 = passArray8ToWasm0(ret, wasm.__wbindgen_malloc);
             const len1 = WASM_VECTOR_LEN;
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
         },
-        __wbg_stringify_648366c426e9f42b: function() { return handleError(function (arg0) {
+        __wbg_stringify_ef6c4ddf461b142e: function() { return handleError(function (arg0) {
             const ret = JSON.stringify(arg0);
             return ret;
         }, arguments); },
@@ -1738,4 +1847,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "af4d7a5e5f235a08";
+export const PAGE_ID = "cfae17e73d8638f2";

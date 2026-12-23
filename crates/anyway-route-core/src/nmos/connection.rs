@@ -1363,8 +1363,31 @@ pub struct Synced {
     pub queued: Vec<Registration>,
 }
 
+/// The resources the Connection API changed since the last call, to register again. The handler
+/// writes the `receiver_id` a controller gave over IS-05 into the Sender's IS-04 subscription;
+/// that is taken out here, from the resource served as well.
+pub fn take_changed(api: &mut Api) -> Vec<Registration> {
+    names_no_receiver(api);
+    let mut changed = api.take_changed();
+    for r in &mut changed {
+        if let Registration::Sender(s) = r {
+            s.subscription.receiver_id = None;
+        }
+    }
+    changed
+}
+
+/// IS-04 "Behaviour: Nodes": a Sender's `subscription.receiver_id` is null, except for a unicast
+/// one that sends to an NMOS Receiver. Every NMOS Sender of the engine is multicast
+/// (`describe`), so it is always null; `/active` shows what a controller gave.
+fn names_no_receiver(api: &mut Api) {
+    for s in &mut api.resources_mut().senders {
+        s.subscription.receiver_id = None;
+    }
+}
+
 /// Brings `api` in line with a snapshot at TAI time `now`: the IS-04 resources (versions
-/// carried; `receiver_id` and `sender_id` kept while what IS-05 set is still what is active),
+/// carried; a Receiver's `sender_id` kept while what IS-05 set is still what is active),
 /// and the Connection API (a Sender or Receiver added; its `/active` set again when it was
 /// changed from elsewhere, its staging left alone). When a Sender or Receiver is gone, the
 /// handler is made anew (it has no way to drop one), keeping the others' staging; the
@@ -1381,19 +1404,6 @@ pub fn sync(
         senders,
         receivers,
     } = snap;
-    for (id, active, _) in &senders {
-        if let Some(a) = api
-            .sender_active(*id)
-            .filter(|a| same_sender(active, &a.params))
-        {
-            if let Some(s) = resources.senders.iter_mut().find(|s| s.core.id == *id) {
-                // Parked (not enabled): subscribed to nothing (IS-04's subscription names only
-                // what is active; the handler names what was staged).
-                s.subscription.receiver_id =
-                    a.params.receiver_id.filter(|_| a.params.master_enable);
-            }
-        }
-    }
     for (id, active, _) in &receivers {
         if let Some(a) = api
             .receiver_active(*id)
@@ -1411,7 +1421,7 @@ pub fn sync(
     };
     let mut queued = Vec::new();
     if !(served.senders.is_subset(&next.senders) && served.receivers.is_subset(&next.receivers)) {
-        queued = api.take_changed();
+        queued = take_changed(api);
         let mut fresh = Api::new(resources.clone(), cors.clone());
         for (id, _, _) in &senders {
             if let (Some(c), Some(a)) = (api.sender(*id), api.sender_active(*id)) {
@@ -1471,5 +1481,6 @@ pub fn sync(
             api.set_receiver_active(id, active, now);
         }
     }
+    names_no_receiver(api);
     Synced { changes, queued }
 }

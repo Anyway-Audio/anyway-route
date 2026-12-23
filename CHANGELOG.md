@@ -45,6 +45,46 @@ listed at its end.
 - `/metrics`: the memory of received audio, the streams announced and the devices found, each
   with its limit.
 
+### Added: a statement for AMWA NMOS
+
+- docs/conformance/nmos.md answers IS-04 v1.3, IS-05 v1.1 and v1.2 and BCP-002 requirement by
+  requirement, with the evidence for each. It is our own assessment: no outside body has tested
+  or certified it. It says what is not kept, among it: an activation repeated within 30 s is not
+  always applied again, CORS headers go only to the pages listed, and there is no TLS and no
+  authorization.
+- AMWA's `nmos-testing` run again: IS-05-01 now passes 61 of 61
+  (docs/hardware-test-results.md).
+
+### Fixed: an NMOS Sender names no Receiver
+
+- A controller that gives a Sender a `receiver_id` over IS-05 finds it in `/active`, as before,
+  but IS-04 now shows null: only a unicast Sender may name its Receiver there, and the engine's
+  NMOS Senders are multicast. Registries and controllers were shown one Receiver as subscribed
+  where any number may listen.
+
+### Fixed: many map changes in a row no longer cut an output that plays
+
+- Changes of a subscription's map in quick succession (from the page or by NMOS, 150 ms apart or
+  less) could stop a subscription that played, with "the output already holds 64 feeds". What a
+  change replaces now goes as soon as something after it is heard, and at most 2 s after it was
+  replaced, each by its own time.
+- **Changed**: changes made faster than they can be heard come down to the newest: a
+  subscription has at most three replaced feeds waiting to go, and a change beyond that waits
+  for one of them (2 s at most), then the map as it is by then is played. So when many come
+  at once, the page and an NMOS controller may be told "done" up to about 2 s before a change
+  is heard.
+- A mixer with no room left never stops or refuses a subscription. One that plays goes on by its
+  old map until there is room; a new one waits, and has the room that comes before any change.
+  The history says "waits for room" once for each subscription, and how often it waited in one
+  line more when it has not for 10 s.
+
+### Fixed: a busy page could close an engine for good
+
+When the lists of an engine's objects were not answered in time, twice (a page or a network too
+busy, several hundred devices in Firefox, say), the page took the half-read engine for a device
+that is no Anyway device and closed it for good, also the engine that served the page; only
+loading the page again brought it back. A device that could not be read whole is now read again.
+
 ### Fixed: the matrix's lines stand over its grey cells
 
 The grid's lines stopped at a grey cell (a device's own sends on its own receives, a cell
@@ -71,6 +111,13 @@ mode white at 30 % (16 %). No cell moves.
   on loopback). The phone and any receiver without PTP time a stream by its arrivals: nothing
   changes for them.
 
+### Changed: the routing page is several times faster on a large network
+
+Each draw asked for the words of every crosspoint one at a time, and each asking went over
+every row and column. A draw now asks once. With 500 devices found and 10 engines, unfolding
+everything takes about 0.5 s where it took 2 s, and a scroll no longer stalls. A site of
+many hundred devices is still slow to open.
+
 ### Added: live levels over AES70 (docs/design/live-levels.md)
 
 - The engine measures a sample peak and an RMS (over 100 ms, in dBFS) of each input of the card,
@@ -83,9 +130,10 @@ mode white at 30 % (16 %). No cell moves.
 - A channel that is not measured says so (state Unknown, NaN in a list), never silence: nothing
   received, a send that is off, inputs no send takes. **The outputs of a sound device opened
   directly (not a virtual card) are not measured yet**; what is received for them is.
-- The page shows them: a mark by each send channel and each output (what is received for it,
-  before the card), with a line under the matrix that says what the marks mean; and in words at
-  each step of an open trace, where the card's input and output said "level —" before.
+- The page shows them: a mark by each send channel (what it sends), with a line under the matrix
+  that says what the marks mean; and in words at each step of an open trace, what is received for
+  the output too, where the card's input and output said "level —" before. An output's own column
+  has no mark.
 
 ### Added: the header names the device the page is connected to
 
@@ -93,7 +141,9 @@ To the left of the link sign the routing page writes the name of the engine it i
 connected to, as the matrix writes it; the name opens that engine's page and starts
 the browser tab's title. The sign is a dot with "Live" when every device the page
 knows answers, a cross with "Live" when one does not, and a cross with "Lost" when
-the page's own link is gone. Pressing the sign slides out the count ("3 of 4 live")
+the page's own link is gone. A device asked for 10 s with no answer, or not heard for 20 s,
+counts as one that does not answer. One that vanished without a goodbye stays listed, and
+keeps the cross, until it is back or you remove it there. Pressing the sign slides out the count ("3 of 4 live")
 and each device with its state, the missing ones first and since when. If another
 engine answers at the page's address after a break, the page says so once. The
 words come from the core (`view::link::link_summary`), for the phone too.
@@ -106,16 +156,22 @@ words come from the core (`view::link::link_summary`), for the phone too.
   installed and run on an Apple silicon Mac before a release
   (`docs/packaging/macos-signing.md`, "Which Mac signs").
 
-### Changed: on Anyway Control 0.1.0-beta.9
+### Changed: on Anyway Control 0.1.0-beta.10
 
 - Every Anyway Control pin is `=0.1.0-beta.9`, whose `anyway-control-face` has the level meters.
+- An NMOS controller's request that would take more than 8 MiB of memory to read is refused (413).
 
-### Changed: on Anyway Stream 0.1.0-beta.9
+### Changed: on Anyway Stream 0.1.0-beta.10 and Anyway Base 0.1.0-beta.12
 
-- Every Anyway Stream pin is `=0.1.0-beta.9` (`anyway-stream`, `anyway-stream-audio`,
-  `anyway-card-bridge`); `anyway-stream-proto`, `anyway-ptp-servo` and `anyway-dns` come
-  from Anyway Base at 0.1.0-beta.10. The macOS package's Anyway Card driver is built from
-  Anyway Stream's `v0.1.0-beta.9` (`packaging/macos/anyway-stream.pin`).
+- A stream timed by PTP no longer stalls while a sleep of the computer is being recorded.
+- A PTP clock that serves wakes when it has something to send, not every 2 ms.
+- On a busy network, devices that lost their power no longer keep new ones from being found: an
+  entry that has not resolved for 10 s gives way when the table of found devices is full.
+- On a Mac the Anyway Card, its plug-in (0.1.1) and the engine must all come from this release;
+  the package brings all three. The card's memory goes to the console user's engine only.
+- Every Anyway Stream pin is `=0.1.0-beta.10`; the crates of Anyway Base come at 0.1.0-beta.12
+  (one version of each, by `Cargo.lock`). The macOS package's Anyway Card driver is built from Anyway Stream's
+  `v0.1.0-beta.10` (`packaging/macos/anyway-stream.pin`).
 
 ### Changed: a name or label holds at most 255 bytes
 
@@ -146,6 +202,8 @@ words come from the core (`view::link::link_summary`), for the phone too.
 - **A stream whose announcements change only its source filter plays on.** Each change joined it
   again, a short break each time, on every subscription; the new filter is now used once the
   stream, or one path of two, has been silent for 2 s.
+- A Receiver that had followed its sender to another address, and was set to the one before with
+  no other change, stayed where it was, with a 200. It now goes there at once.
 - **Said at start**: when the interfaces changed since the last start (`--interface` and
   `--second-interface` swapped, say) and a subscription has two paths, since each path is then
   received on the other network.

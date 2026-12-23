@@ -234,9 +234,32 @@ header.top .right > button {
 }
 
 .link-panel li {
+  display: flex;
+  white-space: pre;
+}
+
+/* A long name is cut with an ellipsis, never its state (the title says both whole). */
+.link-panel li bdi {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.link-panel li span {
+  flex: none;
+}
+
+.link-panel button {
+  flex: none;
+  margin-left: calc(2 * var(--u));
+}
+
+/* A device's own text reads in its own direction, and turns none of ours. */
+.link .who,
+.fold-name,
+.matrix button.name,
+.matrix .locname .vb {
+  unicode-bidi: plaintext;
 }
 
 .link-panel li[data-state="lost"] {
@@ -918,7 +941,7 @@ table {
   border-left: 1px solid var(--rule);
 }
 
-/* A channel's level, in its header: one size whatever it shows, over what is there, so that a
+/* What a send channel sends, in its row's header: one size whatever it shows, over what is there, so that a
    level never moves the matrix. Its states differ by shape: dots, not measured; an empty
    outline, silent; a bar by its length, signal; a full bar with a block at its end, clip. */
 .lv {
@@ -928,11 +951,6 @@ table {
   pointer-events: none;
   background: linear-gradient(var(--fg) 0 0) left / 0 100% no-repeat;
   contain: size layout style;
-}
-
-.matrix th.ch .lv {
-  left: 1px;
-  right: 1px;
 }
 
 .matrix tr.channel th.rh .lv {
