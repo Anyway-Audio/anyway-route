@@ -1714,6 +1714,22 @@ mod is05 {
         assert_eq!(first, 1);
         assert_eq!(again(&mut n, 6_000), 0);
         assert_eq!(again(&mut n, 40_000), 1);
+        // Sent to A, B, then A at once: it ends at A, while repeats are held back.
+        for (i, port) in [5010, 5010, 5012, 5010, 5010].into_iter().enumerate() {
+            n.at_ms(41_000 + i as u64 * 100);
+            let body = json!({"master_enable": true, "activation": immediate(),
+                "transport_params": [{"destination_port": port}]});
+            assert_eq!(n.call("PATCH", &target, Some(body)).0, 200);
+            let c = lock(&n.core);
+            let send = &c.patch().sends[0];
+            assert_eq!(send.port, port);
+        }
+        let last = lock(&n.core).take_send_actions();
+        let last = last.iter().rev().find_map(|a| match a {
+            SendAction::Open { spec } => Some(spec.port),
+            _ => None,
+        });
+        assert_eq!(last, Some(5010));
     }
 
     /// One of a few streams: `twice` sends it to a second group, on `n`'s own addresses, all
@@ -2067,6 +2083,84 @@ mod is05 {
             }
             // Every 30 s at most while the other leg plays, whatever is announced.
             assert_eq!(joins, 2, "leg {leg}");
+        }
+    }
+
+    #[test]
+    fn set_to_a_then_b_then_a_at_once_ends_at_a() {
+        let mut n = two_legs("aba");
+        let mut told = Told::default();
+        let (a, b) = (stream_sdp(0, true), stream_sdp(2, true));
+        let mut ms = 1_000;
+        // Each also twice, so that the bound on repeats is in force all the while.
+        for (i, sdp) in [&a, &a, &b, &a, &b, &b, &a, &a, &a].into_iter().enumerate() {
+            ms += 200;
+            n.at_ms(ms);
+            assert_eq!(n.activate(json!({"transport_file": sdp_file(sdp)})).0, 200);
+            told.take(&n);
+            n.sync(20 + i as u64);
+            let want = if sdp == &a { 0 } else { 2 };
+            let (one, two) = told.receiver(&n).unwrap();
+            assert_eq!(one.0.octets(), [239, 69, 10, want], "step {i}");
+            assert_eq!(two.unwrap().0.octets(), [239, 70, 10, want], "step {i}");
+            assert_eq!(shown(&mut n), [Some(one), two], "step {i}");
+        }
+    }
+
+    #[test]
+    fn set_to_what_is_saved_but_no_longer_joined_is_not_a_repeat() {
+        // Joined at A as its sender announced it; the sender then moved a leg, and the
+        // Receiver with it. A controller that sets A again wants A, at once and each time.
+        for leg in [0, 1] {
+            let mut n = two_legs(&format!("moved-since{leg}"));
+            let mut told = Told::default();
+            // With no file given, or none that differs from the description saved, the patch
+            // stays as it is: only what is joined says that something changed.
+            let file = json!({"transport_file": sdp_file(&stream_sdp(0, true))});
+            assert_eq!(n.activate(file).0, 200);
+            let saved = |n: &Node| {
+                let c = lock(&n.core);
+                let paths = &c.patch().subscriptions[0].paths;
+                [0, 1].map(|i| paths[i].sdp.clone().unwrap())
+            };
+            let legs = json!([{"multicast_ip": "239.69.10.0", "destination_port": 5004},
+                {"multicast_ip": "239.70.10.0", "destination_port": 5006, "rtp_enabled": true}]);
+            let file = json!({"transport_file": {"data": null, "type": null},
+                "transport_params": legs});
+            for i in 0..3u64 {
+                let ms = 1_000 + i * 1_000;
+                n.at_ms(ms);
+                let mut seen = sighting(0, true, false);
+                lock(&n.core).found(ms, ms + 2_000, seen.clone());
+                n.plays(ms);
+                let to = std::net::Ipv4Addr::new(239, 69, 50, 1 + i as u8);
+                if leg == 0 {
+                    seen.stream.destination = to;
+                } else {
+                    seen.second.as_mut().unwrap().destination = to;
+                }
+                lock(&n.core).found(ms + 100, ms + 2_100, seen);
+                told.take(&n);
+                let at = |r: (LegAt, Option<LegAt>)| [r.0 .0, r.1.unwrap().0];
+                assert_eq!(
+                    at(told.receiver(&n).unwrap())[leg],
+                    to,
+                    "followed, leg {leg}"
+                );
+                n.at_ms(ms + 200);
+                let before = saved(&n);
+                assert_eq!(n.activate(file.clone()).0, 200);
+                assert_eq!(saved(&n), before, "leg {leg}, {i}");
+                told.take(&n);
+                n.sync(20 + i);
+                let is = told.receiver(&n).unwrap();
+                assert_eq!(
+                    at(is).map(|g| g.to_string()),
+                    ["239.69.10.0", "239.70.10.0"],
+                    "leg {leg}, {i}"
+                );
+                assert_eq!(shown(&mut n), [Some(is.0), is.1]);
+            }
         }
     }
 

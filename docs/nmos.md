@@ -167,7 +167,9 @@ Times are TAI read from the system clock.
   Receivers"): a short break, said in the history. A controller that repeats itself must not keep
   a stream down, so there is a bound: while the stream plays, only the first of a run of repeats
   less than 30 s apart does it; while it does not play, one in 30 s at most, so that it has time
-  to come up. One held back is answered 200 all the same (the parameters are the active ones),
+  to come up. Only a repeat of what is received or sent now is held back: set to A, B and A again
+  at once, it ends at A, and a Receiver that followed its sender elsewhere goes back to the
+  address given. One held back is answered 200 all the same (the parameters are the active ones),
   and the first of a run is said in the history. It is an activation all the same: IS-04's
   `version` rises and `activation_time` is its time, whether or not the stream was joined again.
   How long the break is, measured between two engines on loopback, on the stream's own clock, ten
