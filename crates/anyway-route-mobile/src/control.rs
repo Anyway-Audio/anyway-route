@@ -2264,16 +2264,26 @@ impl Control {
         &self,
         id: &str,
         endpoint: anyway_control_client::model::OcaMediaStreamEndpoint,
-    ) -> Result<anyway_control_client::model::OcaMediaStreamEndpoint, CoreError> {
+    ) -> Result<(anyway_control_client::model::OcaMediaStreamEndpoint, u64), CoreError> {
         // Listening, which any device may be used for: no yes (only the phone's own send).
-        let (client, writing) = self.engine_for(id, false)?;
-        self.block(async move {
+        let (client, writing, conn) = {
+            let (client, writing) = self.engine_for(id, false)?;
+            let conn = self.conn_of(id).ok_or(CoreError::Unreachable)?;
+            (client, writing, conn)
+        };
+        let made = self.block(async move {
             let _turn = writing.lock().await;
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
             app.add_endpoint(endpoint, OcaMediaStreamEndpointState::Running)
                 .await
                 .map_err(refusal)
-        })
+        })?;
+        Ok((made, conn))
+    }
+
+    /// The connection up now to device `id` ([`Shown::conn`]); None: none.
+    pub fn conn_of(&self, id: &str) -> Option<u64> {
+        lock(&self.inner).conns.get(id).copied()
     }
 
     /// Engine `id`'s endpoint `endpoint`'s adaptation data, read now.
@@ -2289,9 +2299,18 @@ impl Control {
     }
 
     /// Deletes engine `id`'s endpoint `endpoint` (a send to the phone ending).
-    pub fn delete_endpoint(&self, id: &str, endpoint: u32) -> Result<(), CoreError> {
-        // The end of the phone's own send: no yes, as for asking for it.
-        let (client, writing) = self.engine_for(id, false)?;
+    /// Made on connection `conn` ([`Control::ask_send`]): once that is gone, nothing is sent
+    /// (the send lived as long as its session, and another device may answer there now).
+    pub fn delete_endpoint(&self, id: &str, endpoint: u32, conn: u64) -> Result<(), CoreError> {
+        // The end of the phone's own send, on its own connection: no yes, as for asking for it.
+        let (client, writing) = {
+            let inner = lock(&self.inner);
+            if inner.conns.get(id) != Some(&conn) {
+                return Ok(());
+            }
+            drop(inner);
+            self.engine_for(id, false)?
+        };
         self.block(async move {
             let _turn = writing.lock().await;
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
@@ -5057,6 +5076,28 @@ mod tests {
         let elsewhere: ReachNow = Arc::new(|| on("198.51.100.77"));
         lock(&control.inner).reach = Some(elsewhere);
         assert!(control.needs_yes(id), "the yes was on the network before");
+        control.shutdown();
+    }
+    /// The phone's send is deleted only on the connection it was made on: on the next one
+    /// nothing is sent (here none could be: no client is up, so any try is Unreachable).
+    #[test]
+    fn a_send_is_deleted_only_on_its_own_connection() {
+        let (_rt, control, _dir) = told();
+        let id = "192.0.2.41:65000";
+        control.mirror(&mut lock(&control.inner), id.into(), "Alpha".into());
+        connects(&control, id, "Alpha", None);
+        let first = control.conn_of(id).unwrap();
+        assert_eq!(
+            control.delete_endpoint(id, 5, first),
+            Err(CoreError::Unreachable),
+            "tried"
+        );
+        connects(&control, id, "Bravo", None);
+        assert_eq!(
+            control.delete_endpoint(id, 5, first),
+            Ok(()),
+            "nothing sent"
+        );
         control.shutdown();
     }
 }

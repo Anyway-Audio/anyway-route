@@ -46,16 +46,21 @@ pub trait Engines: Send + Sync + 'static {
     fn hold(&self, _engine: &str) -> Hold {
         Hold::default()
     }
-    /// Asks engine `engine` for `endpoint`; the endpoint as the engine made it.
+    /// Asks engine `engine` for `endpoint`; the endpoint as the engine made it, and the
+    /// connection it was made on.
     fn ask_send(
         &self,
         engine: &str,
         endpoint: OcaMediaStreamEndpoint,
-    ) -> Result<OcaMediaStreamEndpoint, CoreError>;
+    ) -> Result<(OcaMediaStreamEndpoint, u64), CoreError>;
     /// Engine `engine`'s endpoint `endpoint`'s adaptation data, read now.
     fn adaptation_of(&self, engine: &str, endpoint: u32) -> Result<Vec<u8>, CoreError>;
-    /// Deletes engine `engine`'s endpoint `endpoint`.
-    fn delete_endpoint(&self, engine: &str, endpoint: u32) -> Result<(), CoreError>;
+    /// Deletes engine `engine`'s endpoint `endpoint`, made on connection `conn`: nothing is
+    /// sent once that connection has gone (the send lived as long as its session, and another
+    /// device may answer there now).
+    fn delete_endpoint(&self, engine: &str, endpoint: u32, conn: u64) -> Result<(), CoreError>;
+    /// The connection up now to `engine`; None: none.
+    fn conn_of(&self, engine: &str) -> Option<u64>;
 }
 
 impl Engines for Control {
@@ -71,7 +76,7 @@ impl Engines for Control {
         &self,
         engine: &str,
         endpoint: OcaMediaStreamEndpoint,
-    ) -> Result<OcaMediaStreamEndpoint, CoreError> {
+    ) -> Result<(OcaMediaStreamEndpoint, u64), CoreError> {
         Control::ask_send(self, engine, endpoint)
     }
 
@@ -79,8 +84,12 @@ impl Engines for Control {
         Control::adaptation_of(self, engine, endpoint)
     }
 
-    fn delete_endpoint(&self, engine: &str, endpoint: u32) -> Result<(), CoreError> {
-        Control::delete_endpoint(self, engine, endpoint)
+    fn delete_endpoint(&self, engine: &str, endpoint: u32, conn: u64) -> Result<(), CoreError> {
+        Control::delete_endpoint(self, engine, endpoint, conn)
+    }
+
+    fn conn_of(&self, engine: &str) -> Option<u64> {
+        Control::conn_of(self, engine)
     }
 }
 
@@ -105,8 +114,8 @@ struct Inner<E> {
     listener: Arc<Listener>,
     /// Where the phone is: read at each ask.
     here: crate::Here,
-    /// The sends held, by stream: (engine, endpoint).
-    held: Mutex<BTreeMap<String, (String, u32)>>,
+    /// The sends held, by stream: (engine, endpoint, the connection it was made on).
+    held: Mutex<BTreeMap<String, Held>>,
     /// The generations. Every end raises `seq`, and stores the new value as the last end of
     /// every stream (`all`: a stop or a cancel) or of one (`ended`). An ask, a listen or a
     /// keeping is of the value of `seq` when it began, and is over once its stream, or every
@@ -183,7 +192,7 @@ impl<E: Engines> Keeper<E> {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (String, u32)>> {
+    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Held>> {
         self.inner
             .held
             .lock()
@@ -223,8 +232,8 @@ impl<E: Engines> Keeper<E> {
     fn end_stream_now(&self, stream: &str) -> u64 {
         let generation = self.end_one(stream);
         let held = self.held().remove(stream);
-        if let Some((engine, endpoint)) = held {
-            let _ = self.inner.control.delete_endpoint(&engine, endpoint);
+        if let Some(held) = held {
+            self.delete(&held);
         }
         self.inner.listener.remove(stream);
         generation
@@ -237,8 +246,8 @@ impl<E: Engines> Keeper<E> {
         let _turn = self.turn();
         self.end_all();
         let held = std::mem::take(&mut *self.held());
-        for (_, (engine, endpoint)) in held {
-            let _ = self.inner.control.delete_endpoint(&engine, endpoint);
+        for (_, held) in held {
+            self.delete(&held);
         }
         self.inner.listener.stop();
     }
@@ -313,24 +322,27 @@ impl<E: Engines> Keeper<E> {
         let port = free_port(phone)
             .map_err(|e| CoreError::refused(format!("no port to receive on: {e}")))?;
         let name = send_name(&model::stream_name(stream).unwrap_or_default(), port);
-        let made = control.ask_send(
+        let (made, conn) = control.ask_send(
             engine,
             request(&name, inputs, SocketAddrV4::new(phone, port)),
         )?;
         let endpoint = made.id_internal;
         if deleted_unless_to_phone(&made, |ep| {
-            let _ = control.delete_endpoint(engine, ep);
+            let _ = control.delete_endpoint(engine, ep, conn);
         }) {
             return Ok(None);
         }
         // Held before the wait looks at the generation: an end while it was asked for (which
         // found nothing held) is seen there, and this send let go of. A send of the stream
         // held before is let go of: a stream has one.
-        let before = self
-            .held()
-            .insert(stream.to_string(), (engine.to_string(), endpoint));
-        if let Some((e, ep)) = before.filter(|b| *b != (engine.to_string(), endpoint)) {
-            let _ = control.delete_endpoint(&e, ep);
+        let now = Held {
+            engine: engine.to_string(),
+            endpoint,
+            conn,
+        };
+        let before = self.held().insert(stream.to_string(), now.clone());
+        if let Some(before) = before.filter(|b| *b != now) {
+            self.delete(&before);
         }
         let looked = wait_open_while(
             || self.current(stream, generation),
@@ -348,6 +360,7 @@ impl<E: Engines> Keeper<E> {
                 info,
                 generation,
                 endpoint,
+                conn,
                 hold,
             })),
             Ok(Waited::Stopped) => {
@@ -387,14 +400,26 @@ impl<E: Engines> Keeper<E> {
             let mut held = self.held();
             let mine = held
                 .get(stream)
-                .is_some_and(|(e, ep)| e == engine && *ep == endpoint);
+                .is_some_and(|h| h.engine == engine && h.endpoint == endpoint);
             if mine {
-                held.remove(stream);
+                held.remove(stream)
+            } else {
+                None
             }
-            mine
         };
-        if mine {
-            let _ = self.inner.control.delete_endpoint(engine, endpoint);
+        if let Some(held) = mine {
+            self.delete(&held);
+        }
+    }
+
+    /// Deletes send `held`, if the connection it was made on is still up: else there is nothing
+    /// to delete (the send lived as long as its session), and nothing is sent.
+    fn delete(&self, held: &Held) {
+        if self.inner.control.conn_of(&held.engine) == Some(held.conn) {
+            let _ = self
+                .inner
+                .control
+                .delete_endpoint(&held.engine, held.endpoint, held.conn);
         }
     }
 
@@ -438,10 +463,13 @@ impl<E: Engines> Keeper<E> {
             let Some(d) = devices.iter().find(|d| d.id == engine) else {
                 return;
             };
+            let conn = self.inner.control.conn_of(engine);
             let gone = match (&held, &d.endpoints) {
+                // Made on a connection that is gone: the send went with its session.
+                (Some(h), _) if conn.is_some() && conn != Some(h.conn) => true,
                 _ if !d.reachable || d.endpoints_stale => false,
                 (None, _) => true,
-                (Some((_, ep)), Some(eps)) => !eps.iter().any(|e| e.id_internal == *ep),
+                (Some(h), Some(eps)) => !eps.iter().any(|e| e.id_internal == h.endpoint),
                 (Some(_), None) => false,
             };
             if !gone {
@@ -531,13 +559,23 @@ pub fn request(name: &str, inputs: &[u16], to: SocketAddrV4) -> OcaMediaStreamEn
     }
 }
 
-/// A send to the phone that opened: its description, the generation it was asked in, and its
-/// endpoint on the engine.
+/// A send to the phone held for a stream: its engine, its endpoint there, and the connection it
+/// was made on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Held {
+    engine: String,
+    endpoint: u32,
+    conn: u64,
+}
+
+/// A send to the phone that opened: its description, the generation it was asked in, its
+/// endpoint on the engine and the connection it was made on.
 #[derive(Debug)]
 pub struct Asked {
     pub info: StreamInfo,
     pub generation: u64,
     pub endpoint: u32,
+    pub conn: u64,
     /// Its engine's mirror stays while this is kept; the keeping has a hold of its own.
     pub hold: Hold,
 }
@@ -845,6 +883,8 @@ mod tests {
         /// The address each send was asked to, by endpoint.
         to: Mutex<std::collections::BTreeMap<u32, SocketAddrV4>>,
         calls: Mutex<Vec<String>>,
+        /// The connection up now (the tests reconnect it).
+        conn: AtomicU64,
     }
 
     /// Stream "Booth"'s key (its sends are endpoint 8).
@@ -859,7 +899,7 @@ mod tests {
             &self,
             engine: &str,
             mut endpoint: OcaMediaStreamEndpoint,
-        ) -> Result<OcaMediaStreamEndpoint, CoreError> {
+        ) -> Result<(OcaMediaStreamEndpoint, u64), CoreError> {
             self.calls.lock().unwrap().push(format!("ask {engine}"));
             let text = String::from_utf8_lossy(&endpoint.adaptation_data).into_owned();
             endpoint.id_internal = if endpoint.user_label.starts_with("Booth") {
@@ -875,7 +915,7 @@ mod tests {
                 self.to.lock().unwrap().insert(endpoint.id_internal, to);
             }
             endpoint.stream_cast_mode = self.cast;
-            Ok(endpoint)
+            Ok((endpoint, self.conn.load(Ordering::SeqCst)))
         }
 
         fn adaptation_of(&self, _: &str, endpoint: u32) -> Result<Vec<u8>, CoreError> {
@@ -898,12 +938,16 @@ mod tests {
             .into_bytes())
         }
 
-        fn delete_endpoint(&self, engine: &str, endpoint: u32) -> Result<(), CoreError> {
+        fn delete_endpoint(&self, engine: &str, endpoint: u32, _: u64) -> Result<(), CoreError> {
             self.calls
                 .lock()
                 .unwrap()
                 .push(format!("delete {engine} {endpoint}"));
             Ok(())
+        }
+
+        fn conn_of(&self, _: &str) -> Option<u64> {
+            Some(self.conn.load(Ordering::SeqCst))
         }
     }
 
@@ -925,6 +969,7 @@ mod tests {
             narrow: std::sync::atomic::AtomicBool::new(false),
             to: Mutex::new(std::collections::BTreeMap::new()),
             calls: Mutex::new(Vec::new()),
+            conn: AtomicU64::new(1),
         });
         let dir = std::env::temp_dir().join(format!(
             "anyway-route-mobile-keeper-{}-{tag}",
@@ -988,6 +1033,28 @@ mod tests {
 
     fn playing(k: &Keeper<Arc<Fake>>) -> bool {
         !k.inner.listener.report().is_empty()
+    }
+
+    /// A send lives only as long as the connection it was made on: ended after a reconnect
+    /// (another device may answer there now), no delete goes out, and nothing is held.
+    #[test]
+    fn a_send_of_a_connection_gone_is_not_deleted_on_the_next() {
+        let (k, fake, dir) = keeper_in(OcaMediaStreamCastMode::Unicast, true, "reconnected");
+        listen_to(&k, "Stage", vec![on(Ear::Left, 1)]).expect("Stage plays");
+        assert_eq!(k.held().get("Stage").map(|h| h.conn), Some(1));
+        fake.conn.store(2, Ordering::SeqCst);
+        k.end_stream("Stage");
+        assert_eq!(
+            *fake.calls.lock().unwrap(),
+            ["ask e"],
+            "a delete on the next connection"
+        );
+        assert!(k.held().is_empty());
+        listen_to(&k, "Stage", vec![on(Ear::Left, 1)]).expect("Stage plays");
+        fake.conn.store(3, Ordering::SeqCst);
+        k.stop();
+        assert_eq!(*fake.calls.lock().unwrap(), ["ask e", "ask e"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
