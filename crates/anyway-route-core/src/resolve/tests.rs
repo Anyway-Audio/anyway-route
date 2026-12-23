@@ -2139,7 +2139,7 @@ fn a_call_that_changes_nothing_returns_nothing() {
             ..playing()
         },
     );
-    assert!(acts.is_empty());
+    assert!(acts.is_empty(), "{acts:?}");
     let state = sim.r.state(1).unwrap();
     assert_eq!(state.delay_ms, Some(3.5));
     assert_eq!(state.counters, [1, 2, 3, 2]);

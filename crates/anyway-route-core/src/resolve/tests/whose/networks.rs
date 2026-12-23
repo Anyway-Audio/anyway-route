@@ -1,0 +1,502 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! Random networks once more, written by the reviewer of rules 20 to 22 on a model of their own:
+//! every silence, cut and wrong unit is measured and put in a class, and nothing is excused but
+//! by the assertions at the end. One computer may announce for all units.
+
+use super::*;
+
+#[derive(Clone, Debug)]
+struct U {
+    name: usize,
+    group: usize,
+    origin: u8,
+    from: u8,
+    session: u64,
+    on: bool,
+    twice: bool,
+    from2: u8,
+    period: u64,
+    next: u64,
+    deaf_until: u64,
+    since: u64,
+    dev: Option<String>,
+}
+#[derive(Default)]
+pub struct Tally {
+    max: BTreeMap<&'static str, (u64, u64, u64)>,
+    log: BTreeMap<&'static str, String>,
+    total: BTreeMap<&'static str, u64>,
+    own_ms: u64,
+}
+impl Tally {
+    fn add(&mut self, class: &'static str, ms: u64, seed: u64, at: u64, log: &[String]) {
+        let m = self.max.entry(class).or_default();
+        *self.total.entry(class).or_default() += 1;
+        if ms > m.0 {
+            *m = (ms, seed, at);
+            self.log.insert(
+                class,
+                log.iter()
+                    .rev()
+                    .take(34)
+                    .rev()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        }
+    }
+}
+fn info(u: &U) -> StreamInfo {
+    from(NAMES[u.name], u.origin, u.session, GROUPS[u.group])
+}
+fn second(u: &U) -> Option<StreamInfo> {
+    u.twice.then(|| StreamInfo {
+        destination: SECONDS[u.group].parse().unwrap(),
+        ..info(u)
+    })
+}
+
+pub fn run(seed: u64, secs: u64, t: &mut Tally) {
+    let mut rng = Rng(seed.wrapping_mul(0xd134_2543_de82_ef95) | 1);
+    let proxy = rng.one_in(3); // one computer announces for all the units
+    let mut n = 10u8;
+    let mut fresh = || {
+        n = if n >= 180 { 10 } else { n + 1 };
+        n
+    };
+    let mut units: Vec<U> = (0..4 + rng.below(3) as usize)
+        .map(|i| {
+            let from = fresh();
+            let away = proxy || rng.one_in(3);
+            U {
+                name: if i == 0 { 0 } else { rng.below(3) as usize },
+                group: if i == 0 { 0 } else { rng.below(3) as usize },
+                origin: if proxy {
+                    200
+                } else if away {
+                    fresh()
+                } else {
+                    from
+                },
+                from,
+                session: 50 + i as u64,
+                on: i == 0 || rng.one_in(2),
+                twice: rng.one_in(2),
+                from2: if rng.one_in(2) { from } else { fresh() },
+                period: [5_000, 30_000, 60_000][rng.below(3) as usize],
+                next: rng.below(20_000),
+                deaf_until: 0,
+                since: 0,
+                dev: rng.one_in(2).then(|| format!("d{i}")),
+            }
+        })
+        .collect();
+    let mut patch = sub(1, NAMES[0], None);
+    patch.follow = Some(Follow::Name);
+    if rng.one_in(2) {
+        patch.redundant_set = 7;
+        patch.paths.push(PathEntry {
+            endpoint: 2,
+            sdp: None,
+        });
+    }
+    let (mut r, _) = Resolver::new(std::slice::from_ref(&patch), true, 0);
+    let mut dir: BTreeMap<String, (StreamInfo, u64)> = BTreeMap::new();
+    let mut log: Vec<String> = Vec::new();
+    let (mut now, mut session) = (0u64, 1_000u64);
+    let mut look = 0u64;
+    // class -> since when
+    let mut wrong: Option<(&'static str, u64)> = None;
+    let mut silent: Option<u64> = None;
+    let mut had: Option<(usize, u64)> = None;
+    let take = |acts: Vec<Action>, patch: &mut Subscription, log: &mut Vec<String>, now: u64| {
+        for a in acts {
+            match a {
+                Action::Remember {
+                    sdp,
+                    identity,
+                    last_ptp,
+                    ..
+                } => {
+                    patch.paths[0].sdp = Some(sdp);
+                    if identity.is_some() {
+                        patch.identity = identity;
+                    }
+                    if let Some(l) = last_ptp {
+                        patch.last_ptp = l;
+                    }
+                }
+                Action::RememberSecond { sdp, .. } => patch.paths[1].sdp = Some(sdp),
+                Action::Watch { .. } => {}
+                Action::FollowName { .. } => patch.follow = Some(Follow::Name),
+                Action::Join {
+                    stream,
+                    from,
+                    listen,
+                    ..
+                } => log.push(format!(
+                    "{now:>8} join {} {from:?} listen {listen}",
+                    stream.destination
+                )),
+                Action::Say { line, .. } => log.push(format!("{now:>8} says {line}")),
+                _ => {}
+            }
+        }
+    };
+    while now < secs * 1_000 {
+        now += 100;
+        if now < (secs - 420) * 1_000 && rng.one_in(120) {
+            let i = rng.below(units.len() as u64) as usize;
+            let host_new = fresh();
+            let u = &mut units[i];
+            match rng.below(12) {
+                0 | 1 => {
+                    u.on = false;
+                    u.since = now;
+                    log.push(format!("{now:>8} unit {i} power pulled"));
+                }
+                2 => {
+                    if u.on {
+                        u.on = false;
+                        u.since = now;
+                        let k = key(u.origin, u.session);
+                        log.push(format!("{now:>8} unit {i} off, withdrawn"));
+                        if dir.remove(&k).is_some() {
+                            let a = r.lost(now, &k);
+                            take(a, &mut patch, &mut log, now);
+                        }
+                    }
+                }
+                3..=5 => {
+                    if !u.on && now - u.since > 3_000 {
+                        u.on = true;
+                        u.since = now;
+                        u.next = now + [0, 500, 8_000, 40_000][rng.below(4) as usize];
+                        if rng.one_in(2) {
+                            session += 1;
+                            u.session = session;
+                        }
+                        if rng.one_in(3) {
+                            u.name = rng.below(3) as usize;
+                            u.group = rng.below(3) as usize;
+                            session += 1;
+                            u.session = session;
+                        }
+                        if rng.one_in(3) {
+                            let away = u.origin != u.from;
+                            u.from = host_new;
+                            if !away {
+                                u.origin = u.from;
+                            }
+                        }
+                        log.push(format!("{now:>8} unit {i} on {u:?}"));
+                    }
+                }
+                6 => {
+                    u.deaf_until = now + 20_000 + rng.below(400_000);
+                    log.push(format!(
+                        "{now:>8} unit {i} announcements lost until {}",
+                        u.deaf_until
+                    ));
+                }
+                7 => {
+                    if u.on {
+                        u.name = rng.below(3) as usize;
+                        if rng.one_in(2) {
+                            let k = key(u.origin, u.session);
+                            if rng.one_in(2) && dir.remove(&k).is_some() {
+                                let a = r.lost(now, &k);
+                                take(a, &mut patch, &mut log, now);
+                            }
+                            session += 1;
+                            u.session = session;
+                        }
+                        u.next = now;
+                        log.push(format!("{now:>8} unit {i} renamed in place {u:?}"));
+                    }
+                }
+                8 => {
+                    if u.origin != u.from && u.on {
+                        u.from = host_new;
+                        log.push(format!("{now:>8} unit {i} new sending address {}", u.from));
+                    }
+                }
+                9 => {
+                    log.push(format!("{now:>8} ENGINE again {:?}", patch.identity));
+                    dir.clear();
+                    let (q, a) = Resolver::new(std::slice::from_ref(&patch), true, now);
+                    r = q;
+                    take(a, &mut patch, &mut log, now);
+                    had = None;
+                    for u in &mut units {
+                        u.next = now + rng.below(u.period);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for u in units.iter_mut() {
+            if !u.on || now < u.next {
+                continue;
+            }
+            u.next = now + u.period;
+            if now < u.deaf_until {
+                continue;
+            }
+            let (k, s) = (key(u.origin, u.session), info(u));
+            match dir.get_mut(&k) {
+                Some((h, l)) if *h == s => *l = now,
+                _ => {
+                    dir.insert(k.clone(), (s.clone(), now));
+                    log.push(format!(
+                        "{now:>8} heard {} at {} origin {} session {}",
+                        s.name, s.destination, u.origin, u.session
+                    ));
+                    let a = r.found(
+                        now,
+                        Sighting {
+                            stream: s,
+                            key: k,
+                            heard_from: Some(host(u.origin)),
+                            second: second(u),
+                            addresses: Vec::new(),
+                        },
+                    );
+                    take(a, &mut patch, &mut log, now);
+                }
+            }
+        }
+        let old: Vec<String> = dir
+            .iter()
+            .filter(|(_, (_, l))| now - l > 300_000)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in old {
+            dir.remove(&k);
+            log.push(format!("{now:>8} timed out {k}"));
+            let a = r.lost(now, &k);
+            take(a, &mut patch, &mut log, now);
+        }
+        if now % 1_000 == 0 {
+            r.set_devices(
+                units
+                    .iter()
+                    .filter(|u| u.on && u.dev.is_some())
+                    .map(|u| (host(u.from), u.dev.clone()))
+                    .collect(),
+            );
+        }
+        // The air, and what the session takes of it.
+        let (at, from, listening, last, watch) = match r.subs[&1].joined.as_ref() {
+            Some(j) => (
+                [Some(address(&j.stream)), j.second.as_ref().map(address)],
+                j.from,
+                j.listening,
+                j.last_packet_ms,
+                r.subs[&1].doubt.is_some(),
+            ),
+            None => ([None, None], [None; 2], false, None, false),
+        };
+        let air = [0, 1].map(|p| {
+            units
+                .iter()
+                .enumerate()
+                .filter_map(|(i, u)| {
+                    let (to, a) = if p == 0 {
+                        (Some(address(&info(u))), u.from)
+                    } else {
+                        (second(u).as_ref().map(address), u.from2)
+                    };
+                    (u.on && to.is_some() && to == at[p]).then_some((i, host(a)))
+                })
+                .collect::<Vec<_>>()
+        });
+        let mut got = [0, 1].map(|p| {
+            air[p]
+                .iter()
+                .find(|(_, a)| !listening && from[p] == Some(*a))
+                .map(|(i, _)| *i)
+        });
+        let mut disagrees = None;
+        if let [Some(a), Some(b)] = got {
+            if a != b {
+                let back = usize::from(!matches!(had, Some((h, _)) if h == b));
+                got[back] = None;
+                disagrees = Some(back);
+            }
+        }
+        let plays = got[0].or(got[1]);
+        if at[0].is_some() {
+            let mut rep = playing();
+            rep.playing = plays.is_some();
+            rep.packet_age_ms = if plays.is_some() {
+                Some(0)
+            } else {
+                last.map(|t| now - t)
+            };
+            if at[1].is_some() {
+                rep.second_path = SecondPath::Played {
+                    paths: [0, 1].map(|p| {
+                        if got[p].is_some() {
+                            PathState::Active
+                        } else if disagrees == Some(p) {
+                            PathState::Disagrees
+                        } else {
+                            PathState::Silent
+                        }
+                    }),
+                };
+            }
+            if listening
+                || watch
+                || (plays.is_none() && last.is_none_or(|t| now - t >= 1_000))
+                || (at[1].is_some() && (got[0].is_none() || got[1].is_none()) && now % 1_000 == 0)
+            {
+                look += 1;
+                rep.look = Look {
+                    number: look,
+                    paths: [0, 1].map(|p| {
+                        air[p]
+                            .iter()
+                            .map(|(i, a)| sends(*a, *i as u32, now))
+                            .collect()
+                    }),
+                };
+            }
+            let a = r.report(now, 1, rep);
+            take(a, &mut patch, &mut log, now);
+        }
+        let a = r.tick(now);
+        take(a, &mut patch, &mut log, now);
+
+        // What is wrong.
+        let class = plays.filter(|i| units[*i].name != 0).map(|i| {
+            let u = &units[i];
+            match dir.get(&key(u.origin, u.session)) {
+                Some((s, _)) if s.name == NAMES[u.name] && s.destination == info(u).destination => {
+                    let shared = r.subs[&1].state.shared.is_some();
+                    match (u.from == u.origin && got[0].is_some(), shared) {
+                        (true, _) => "WRONG announced, by the very sender",
+                        (false, false) => "WRONG announced, sender not given, NO alert",
+                        (false, true) => "WRONG announced, sender not given, alert 29",
+                    }
+                }
+                _ => "wrong, not announced (or under the old name)",
+            }
+        });
+        match (wrong, class) {
+            (Some((c, s)), k) if k != Some(c) => {
+                t.add(c, now - s, seed, s, &log);
+                wrong = k.map(|k| (k, now));
+            }
+            (None, Some(k)) => wrong = Some((k, now)),
+            _ => {}
+        }
+        if plays.is_some_and(|i| units[i].name == 0) {
+            t.own_ms += 100;
+        }
+        // The right one there, announced, and nobody else in any way at its group.
+        let right: Vec<usize> = (0..units.len())
+            .filter(|i| {
+                let u = &units[*i];
+                u.on && u.name == 0
+                    && dir
+                        .get(&key(u.origin, u.session))
+                        .is_some_and(|(s, _)| *s == info(u))
+            })
+            .collect();
+        let clear = right.len() == 1 && {
+            let g = info(&units[right[0]]);
+            let others = units
+                .iter()
+                .enumerate()
+                .any(|(i, u)| i != right[0] && u.on && u.group == units[right[0]].group);
+            !others
+                && dir
+                    .values()
+                    .all(|(s, _)| (s.name == NAMES[0]) == (s.destination == g.destination))
+        };
+        if clear && plays != Some(right[0]) {
+            silent.get_or_insert(now);
+        } else if let Some(s) = silent.take() {
+            let c = if units.iter().any(|u| u.origin != u.from) {
+                "silent though alone and announced (some sender away)"
+            } else {
+                "silent though alone and announced"
+            };
+            t.add(c, now - s, seed, s, &log);
+        }
+        // Its own cut while it sent on.
+        if let Some((h, _)) = had {
+            let u = &units[h];
+            if u.name == 0
+                && plays != Some(h)
+                && u.on
+                && u.since + 200 < now
+                && Some(address(&info(u))) == at[0].or(Some(address(&info(u))))
+            {
+                let sess = dir
+                    .get(&key(u.origin, u.session))
+                    .map(|(s, _)| s.name.clone());
+                let given = u.from == u.origin;
+                let other = dir
+                    .values()
+                    .any(|(s, _)| s.name != NAMES[0] && s.destination == info(u).destination);
+                let c = match (sess.as_deref(), given, other) {
+                    (Some("Pulpit"), true, false) => "CUT announced given, no other name there",
+                    (Some("Pulpit"), true, true) => "CUT announced given, other name there",
+                    (Some("Pulpit"), false, false) => "CUT announced away, no other name there",
+                    (Some("Pulpit"), false, true) => "CUT announced away, other name there",
+                    (_, _, true) => "CUT not announced, other name there",
+                    (_, _, false) => "CUT not announced, no other name",
+                };
+                t.add(c, 1, seed, now, &log);
+            }
+        }
+        had = plays.map(|i| (i, now));
+    }
+    if let Some((c, s)) = wrong {
+        t.add(c, now - s, seed, s, &log);
+    }
+    if let Some(s) = silent {
+        t.add("silent at the end", now - s, seed, s, &log);
+    }
+}
+
+#[test]
+fn wrong_audio_announced_as_another_names_is_told_at_least() {
+    // By hand: RV_FROM=1 RV_SEEDS=1500 cargo test --release -p anyway-route-core networks -- --nocapture
+    let of = |n: &str, d| {
+        let given = std::env::var(n).ok().and_then(|v| v.parse().ok());
+        given.unwrap_or(d)
+    };
+    let mut t = Tally::default();
+    let first = of("RV_FROM", 1);
+    for seed in first..first + of("RV_SEEDS", 60) {
+        run(seed, 1_800, &mut t);
+    }
+    println!("its own played for {} h", t.own_ms / 3_600_000);
+    for (c, m) in &t.max {
+        println!(
+            "{c}: {} times, longest {} ms (seed {}, at {})",
+            t.total[c], m.0, m.1, m.2
+        );
+    }
+    for (c, l) in &t.log {
+        println!("\n#### {c}\n{l}");
+    }
+    assert!(t.own_ms > 0);
+    // What is left: a sender that its own announcement does not give, whose name was not heard for
+    // longer than the engine waits. It is told (alert 29).
+    let never = [
+        "WRONG announced, by the very sender",
+        "WRONG announced, sender not given, NO alert",
+    ];
+    for c in never {
+        let log = t.log.get(c).cloned().unwrap_or_default();
+        assert!(!t.total.contains_key(c), "{c}:\n{log}");
+    }
+}

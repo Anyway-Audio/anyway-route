@@ -233,6 +233,7 @@ fn the_version_3_bytes_written_for_a_clock_role_are_pinned() {
 #[test]
 fn the_version_3_bytes_written_for_what_is_followed_are_pinned() {
     let mut p = v3_minimal();
+    p.outputs.push("Out 3".into());
     for (id, name, follow, identity) in [
         (
             1,
@@ -241,6 +242,7 @@ fn the_version_3_bytes_written_for_what_is_followed_are_pinned() {
             Some("from=192.0.2.1;session=192.0.2.1/7;last=192.0.2.1,198.51.100.1@239.1.2.3:5004"),
         ),
         (2, "Example Truck", Follow::Address, None),
+        (3, "Example Van", Follow::Sdp, None),
     ] {
         p.add(Subscription {
             id,
@@ -270,6 +272,7 @@ fn the_version_3_bytes_written_for_what_is_followed_are_pinned() {
     let other = text.replace("\"address\"", "\"colour\"");
     let read = Patch::parse_file(&other).unwrap().0;
     assert_eq!(read.get(2).unwrap().follow, None);
+    assert_eq!(read.get(3).unwrap().follow, Some(Follow::Sdp));
 }
 
 /// New in version 4: a virtual card, whose counts a person set; three outputs named and two in
@@ -554,8 +557,8 @@ const PINS: &[(&str, usize, &str)] = &[
     ),
     (
         "v3/follow.toml",
-        802,
-        "9e891dfb3cbf120dbd7e40cc69f3801baf157665d304e24f994aacde61064a9f",
+        1029,
+        "229ebf2fd6d0172e52e4ec673be27ea2ec86d2af474aaa3a543168caa55198bc",
     ),
     (
         "v3/full.toml",

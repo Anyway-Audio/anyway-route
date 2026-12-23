@@ -1591,12 +1591,12 @@ impl Core {
         })
     }
 
-    /// What a stream a person chose is followed by (the resolver's rule 21): its name when the
-    /// network announces it, else (an SDP or an address typed in) its address.
-    pub fn follow_of(&self, name: &str) -> Follow {
-        match self.resolver.is_announced(name) {
-            true => Follow::Name,
-            false => Follow::Address,
+    /// What a stream a person chose goes by (the resolver's rule 21): its name when no SDP came
+    /// with it, or the network announces it as the SDP says; else the SDP.
+    pub fn follow_of(&self, name: &str, sdp: Option<&str>) -> Follow {
+        match sdp {
+            Some(sdp) if !self.resolver.is_announced_as(name, sdp) => Follow::Sdp,
+            _ => Follow::Name,
         }
     }
 
@@ -1616,15 +1616,17 @@ impl Core {
         // One silent because of another name at its address stays by a name: the one a person saw
         // there may have gone meanwhile, and another come.
         let taken = self.state(id).is_some_and(|s| s.taken.is_some());
+        let announced = self.resolver.is_announced(&name);
         let follow = match taken {
             true => Follow::Name,
-            false => self.follow_of(&name),
+            false => self.follow_of(&name, sdp.as_deref()),
         };
         self.edit(now_ms, unix_ms, (id, RouteChange::SourceSet), true, |s| {
             let same = s.name == name;
             let was = session_of(s);
-            // Routed again while it is silent, it is what it was.
-            if !same || s.follow != Some(Follow::Name) {
+            // Its own name again, with nothing announced under it: it goes by what it did.
+            let again = same && (s.follow == Some(Follow::Name) || sdp.is_none() && !announced);
+            if !again || s.follow.is_none() {
                 s.follow = Some(follow);
             }
             s.name = name;
@@ -3103,10 +3105,14 @@ fn not_played(name: &str, state: &State) -> Option<String> {
             }
         });
     }
+    if let Some((group, port)) = state.announced_at {
+        return Some(format!("{name} is announced at {group}:{port} now, and nothing is received at the address it was set to. Route it again to play it"));
+    }
     Some(match state.stranger.as_ref()? {
         Stranger::NotYet(a) => format!("{a} sends to {name}'s address, and nothing says yet that it is {name}: not played yet. Route it again to play it"),
         Stranger::Elsewhere(a) => format!("{a} sends to {name}'s address, and nothing says that it is {name}: not played"),
         Stranger::Several(a) => format!("{a} and others send to {name}'s address, and nothing tells which of them is {name}: none is played"),
+        Stranger::Before(other) => format!("{name}'s address was {other}'s before: which of them sends there now cannot be told. Route it again to play it"),
         Stranger::Contested(other) => format!("{name} and {other} are both announced at one address, and nothing tells which of them sends: not played"),
     })
 }

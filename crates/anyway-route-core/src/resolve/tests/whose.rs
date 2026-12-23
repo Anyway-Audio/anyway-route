@@ -5,7 +5,18 @@
 //! that come, go, take over each other's names and addresses, and of engines started again. The
 //! table that decides among the senders heard has its own tests, in `who`.
 
+use anyway_control_face::{
+    Change, EndpointId, FaceTime, MapEntry as FaceMap, ReceiverConfig, StreamRef,
+};
+use anyway_control_nmos::is05::{ReceiverLeg, ReceiverStaged, TransportFile};
+
+mod networks;
+
 use super::*;
+use crate::control::host::edit;
+use crate::core::Core;
+use crate::nmos::connection::activate_receiver;
+use crate::store::{Loaded, Store};
 
 const GROUP: &str = "239.10.0.1";
 const SECOND: &str = "239.20.0.1";
@@ -224,6 +235,7 @@ fn a_lost_announcement_does_not_stop_audio_still_coming_from_its_sender() {
 fn a_sender_no_announcement_gives_plays_on_when_another_name_comes_unless_that_one_gives_it() {
     for lost in [false, true] {
         let mut sim = pulpit_from(9);
+        on_air_for(&mut sim, NEWCOMER_MS, &[9]);
         if lost {
             sim.lost_as(&key(1, 11));
         }
@@ -890,6 +902,32 @@ struct Path {
     known: bool,
 }
 
+/// What an entry goes by, as the way it was made says: whose audio is right for it.
+#[derive(Clone, Debug, PartialEq)]
+enum Goes {
+    /// Its name.
+    Name,
+    /// The address a controller gave alone: whoever sends there.
+    Address,
+    /// The SDP it was typed in with: whoever sends to its address, until it is announced so.
+    Sdp(Box<StreamInfo>),
+    /// As a patch of before says nothing of it: its address, until its name is announced.
+    Old,
+}
+
+/// The ways an entry comes into the patch.
+const WAYS: [&str; 9] = [
+    "its name, on the page",
+    "an SDP typed in",
+    "another entry pointed at its name",
+    "another entry pointed at an SDP",
+    "NMOS, an SDP",
+    "NMOS, an address alone",
+    "an old patch, its name",
+    "an old patch, an SDP",
+    "an old patch, an SDP and its unit",
+];
+
 struct World {
     rng: Rng,
     now: u64,
@@ -898,6 +936,13 @@ struct World {
     /// When each address was last given up.
     freed: BTreeMap<u8, u64>,
     patch: Subscription,
+    goes: Goes,
+    /// The origin and session a controller gave: that stream is right under any name.
+    given: Option<(Ipv4Addr, u64)>,
+    /// When a person or a controller last made it.
+    made: u64,
+    /// A controller set its address, which stands.
+    set: bool,
     r: Resolver,
     s: Session,
     log: Vec<String>,
@@ -928,24 +973,19 @@ impl World {
                 announces: true,
             })
             .collect();
-        let mut patch = sub(1, NAMES[0], None);
-        patch.follow = rng.one_in(2).then_some(Follow::Name);
-        let two = seed.is_multiple_of(2);
-        if two {
-            patch.redundant_set = 7;
-            patch.paths.push(PathEntry {
-                endpoint: 2,
-                sdp: None,
-            });
-        }
-        let (r, _) = Resolver::new(std::slice::from_ref(&patch), true, 0);
-        World {
+        let patch = sub(1, NAMES[0], None);
+        let (r, _) = Resolver::new(&[], true, 0);
+        let mut w = World {
             rng,
             now: 0,
             units,
             dir: Directory::default(),
             freed: BTreeMap::new(),
             patch,
+            goes: Goes::Name,
+            set: false,
+            given: None,
+            made: 0,
             r,
             s: Session::default(),
             log: Vec::new(),
@@ -953,6 +993,167 @@ impl World {
             both_ms: 0,
             right_since: None,
             quiet: false,
+        };
+        w.enter(seed.is_multiple_of(2));
+        w
+    }
+
+    /// The entry comes into the patch in one of the ways there are, by the program's own code,
+    /// and is read back from its file. What is announced by then, that code knows.
+    fn enter(&mut self, two: bool) {
+        let mut way = self.rng.below(WAYS.len() as u64) as usize;
+        // The description given: a unit's, under the name of the entry, which it need not have.
+        let of = self.units[self.rng.below(5) as usize].clone();
+        let info = StreamInfo {
+            name: NAMES[0].into(),
+            ..Self::info(&of)
+        };
+        // A controller's file is the sender's own: it has the name the sender announces.
+        if way == 4 && of.name != 0 {
+            way = 0;
+        }
+        self.note(format!("entered by {}, {info:?}", WAYS[way]));
+        let id = std::thread::current().id();
+        let dir = std::env::temp_dir().join(format!("whose-{}-{id:?}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("patch.toml");
+        let outputs = vec!["Out 1".into(), "Out 2".into()];
+        let store = Store::at(file.clone());
+        let mut c = Core::open(store, None, "whose", None, outputs, true, 0, 1_000);
+        for (k, (stream, ..)) in &self.dir.held {
+            let sighting = Sighting {
+                stream: stream.clone(),
+                key: k.clone(),
+                heard_from: Some(stream.origin),
+                second: None,
+                addresses: Vec::new(),
+            };
+            c.found(0, 1_000, sighting);
+        }
+        let stream = |name: &str, sdp| StreamRef {
+            name: name.into(),
+            identity: None,
+            sdp,
+        };
+        let add = |stream| {
+            Change::AddReceiver(ReceiverConfig {
+                label: "Desk".into(),
+                enabled: true,
+                stream,
+                map: vec![FaceMap {
+                    channel: 1,
+                    output: 1,
+                }],
+                redundant_set: 0,
+                second_path: None,
+            })
+        };
+        let change = |c: &mut Core, change| {
+            edit(c, &FaceTime::mono(0), change, None).unwrap();
+        };
+        let sdp = info.to_sdp();
+        let own = |sdp| stream(NAMES[0], sdp);
+        match way {
+            0 => change(&mut c, add(own(None))),
+            1 => change(&mut c, add(own(Some(sdp)))),
+            2 | 3 => {
+                change(&mut c, add(stream(NAMES[1], None)));
+                let again = Change::SetSource {
+                    id: EndpointId(1),
+                    stream: own((way == 3).then_some(sdp)),
+                };
+                change(&mut c, again);
+            }
+            4 | 5 => {
+                let staged = ReceiverStaged {
+                    sender_id: None,
+                    master_enable: true,
+                    transport_file: TransportFile::sdp(sdp),
+                    transport_params: vec![ReceiverLeg::default()],
+                };
+                activate_receiver(&mut c, (0, 1_000), 1, &staged, way == 5).unwrap();
+            }
+            _ => {
+                let mut old = sub(1, NAMES[0], (way > 6).then_some(&info));
+                old.follow = None;
+                if way == 8 {
+                    let at = info.origin;
+                    old.identity = Some(format!("from={at};session={at}/{}", info.session_id));
+                }
+                c.add(0, 1_000, old).unwrap();
+            }
+        }
+        drop(c);
+        let Loaded::Patch(saved) = Store::at(file).load() else {
+            panic!("no patch");
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        self.patch = saved.subscriptions[0].clone();
+        // What a controller or an SDP named is that stream, whatever is announced; an SDP a
+        // person gives is once it is announced so.
+        self.set = matches!(way, 4 | 5);
+        self.made = self.now;
+        self.given = (way == 4).then_some((info.origin, info.session_id));
+        self.goes = match way {
+            1 | 3 => Goes::Sdp(Box::new(info)),
+            5 => Goes::Address,
+            6 | 7 => Goes::Old,
+            _ => Goes::Name,
+        };
+        // An old patch comes with a start of the engine.
+        if way > 5 {
+            self.dir = Directory::default();
+        }
+        // One that a newer of its announcer replaced, at its address or under its name, is not
+        // announced any more.
+        let held: Vec<(StreamInfo, u64)> = self
+            .dir
+            .held
+            .values()
+            .map(|(i, first, _)| (i.clone(), *first))
+            .collect();
+        for (i, first) in &held {
+            let replaced = held.iter().any(|(j, later)| {
+                let same = address(j) == address(i) || j.name == i.name;
+                j.origin == i.origin && same && later > first
+            });
+            if !replaced {
+                self.proves(i);
+            }
+        }
+        if two {
+            self.patch.redundant_set = 7;
+            self.patch.paths.push(PathEntry {
+                endpoint: 2,
+                sdp: Self::second(&of).filter(|_| way != 0).map(|s| s.to_sdp()),
+            });
+        }
+        (self.s, self.right_since) = (Session::default(), None);
+        if way > 5 {
+            return self.start_again();
+        }
+        let acts = self.r.remove(self.now, 1);
+        self.apply(acts);
+        let acts = match way {
+            4 | 5 => self.r.upsert_set(self.now, &self.patch),
+            _ => self.r.upsert(self.now, &self.patch),
+        };
+        self.apply(acts);
+    }
+
+    /// An announcement heard may say that an entry goes by its name now.
+    fn proves(&mut self, i: &StreamInfo) {
+        let as_given = |g: &StreamInfo| {
+            address(i) == address(g) || (i.origin, i.session_id) == (g.origin, g.session_id)
+        };
+        let named = match &self.goes {
+            Goes::Sdp(given) => as_given(given),
+            Goes::Old => true,
+            _ => false,
+        };
+        if i.name == NAMES[0] && named {
+            self.goes = Goes::Name;
         }
     }
 
@@ -1008,13 +1209,16 @@ impl World {
                     let mut kept = old.paths.into_iter();
                     let unit = self.patch.identity.as_deref().and_then(Unit::parse);
                     let known = [0, 1].map(|p| {
-                        let last = unit.as_ref().and_then(|u| u.last).map(|l| match p {
-                            0 => Some(l.from.0),
-                            _ => l.from.1,
-                        });
-                        let device = unit.as_ref().and_then(|u| u.device.as_ref());
+                        let unit = unit.as_ref();
+                        let last = match (unit.and_then(|u| u.last), p) {
+                            (Some(l), 0) => Some(l.from.0),
+                            (Some(l), _) => l.from.1,
+                            (None, 0) => unit.and_then(|u| u.from),
+                            _ => None,
+                        };
+                        let device = unit.and_then(|u| u.device.as_ref());
                         from[p].is_some()
-                            && (last == Some(from[p])
+                            && (last == from[p]
                                 || self.units.iter().any(|u| {
                                     Some(host(u.host)) == from[p] && Some(&u.device) == device
                                 }))
@@ -1044,6 +1248,7 @@ impl World {
                 Action::RememberSecond { sdp, .. } => {
                     self.patch.paths[1].sdp = Some(sdp);
                 }
+                Action::Watch { on, .. } => self.s.watch = on,
                 Action::FollowName { .. } => self.patch.follow = Some(Follow::Name),
                 Action::Leave { .. } => {
                     self.note("leave".into());
@@ -1078,10 +1283,14 @@ impl World {
     /// What happens to the network.
     fn happen(&mut self) {
         let i = self.rng.below(self.units.len() as u64) as usize;
-        let what = self.rng.below(11);
+        let what = self.rng.below(12);
         if what == 0 {
             self.start_again();
             return;
+        }
+        if what == 11 && self.rng.one_in(3) {
+            let two = self.patch.paths.len() == 2;
+            return self.enter(two);
         }
         let was = self.units[i].clone();
         if was.on {
@@ -1182,6 +1391,7 @@ impl World {
                         "heard {} at {} from {}",
                         info.name, info.destination, u.host
                     ));
+                    self.proves(&info);
                     let acts = self.r.found(
                         now,
                         Sighting {
@@ -1394,6 +1604,9 @@ impl World {
                 self.own_ms += 100;
                 return;
             }
+            if self.goes != Goes::Name || self.given == Some((host(u.host), u.session)) {
+                continue; // whoever sends there is right, or that one
+            }
             let held = self.dir.held.get(&key(u.host, u.session));
             let Some((_, told, _)) = held.filter(|(i, ..)| i.name == NAMES[u.name]) else {
                 // Nothing announced says whose it is; but its own is there to be played.
@@ -1412,6 +1625,18 @@ impl World {
                 );
                 continue;
             };
+            // The same announcer gave the address its own name after that, and then a person
+            // made the entry: that says which of the two it is.
+            let newer = self.dir.held.values().any(|(i, first, _)| {
+                i.name == NAMES[0]
+                    && i.origin == host(u.host)
+                    && address(i) == address(&Self::info(u))
+                    && first > told
+                    && self.made >= *first
+            });
+            if newer {
+                continue;
+            }
             // Taken under its own name's announcement and playing since, from an address that
             // the other's does not give: nothing ties it to that one.
             let given = p == 0 && u.away.is_none();
@@ -1449,6 +1674,12 @@ fn audio_announced_under_another_name_is_never_played_whatever_happens() {
         }
         let u = &mut w.units[0];
         (u.on, u.announces, u.name, u.host, u.session) = (true, true, 0, 250, 999_999);
+        // An entry that goes by its address is played from there.
+        let sdp = w.patch.paths[0].sdp.as_deref();
+        if let (true, Some(sdp)) = (w.goes != Goes::Name || w.set, sdp) {
+            let at = |g: &str| sdp.contains(&format!("{g}/"));
+            u.group = GROUPS.iter().position(|g| at(g)).unwrap();
+        }
         w.note("settled".into());
         w.quiet = true;
         let within = |w: &mut World, ms: u64, what: &str| {

@@ -178,6 +178,15 @@ fn next_number() -> u64 {
     STARTED.fetch_add(1, Ordering::Relaxed)
 }
 
+/// A join that is to replace a session that plays, and could not be opened.
+struct Waiting {
+    action: Action,
+    why: String,
+    /// When it is tried again (Paradiso's local clock), and how long the wait was.
+    at_ns: i64,
+    wait_ns: i64,
+}
+
 /// One subscription's join.
 struct Held {
     stream: StreamInfo,
@@ -203,6 +212,8 @@ struct Held {
     /// When to try both paths again (Paradiso's local clock), and how long the wait was.
     retry_at_ns: Option<i64>,
     retry_wait_ns: i64,
+    /// A join over this session that could not be opened: this one plays on, and it is tried again.
+    waiting: Option<Waiting>,
     /// By the patch's outputs; fitted to the device's channels when the feed is added.
     map: Vec<Option<u16>>,
     /// The PTP domain the stream names.
@@ -982,6 +993,10 @@ fn report(
     });
     let tally = session.map(|s| Tally::of(&s.counts()));
     let second_path = match (session, &held.second) {
+        (Some(_), _) if held.waiting.is_some() => {
+            let why = held.waiting.as_ref().map_or("", |w| w.why.as_str());
+            SecondPath::NotPlayed(format!("a change of its paths waits: {why}"))
+        }
         (Some(_), Some(_)) if held.alone == Some(0) && held.ear.refused[1].is_some() => {
             SecondPath::NotPlayed(held.ear.refused[1].clone().unwrap_or_default())
         }
@@ -1133,6 +1148,7 @@ impl Held {
             replaced: Vec::new(),
             ear: Ear::default(),
             second_refused: None,
+            waiting: None,
             alone: None,
             retry_at_ns: None,
             retry_wait_ns: 0,
@@ -1632,6 +1648,12 @@ impl Runner {
                 return Ok(());
             }
             Action::Refeed { id } => return self.refeed(*id, feed_map),
+            Action::Watch { id, on } => {
+                if let Some(held) = self.held.get_mut(id) {
+                    held.watch = *on;
+                }
+                return Ok(());
+            }
             _ => return Ok(()),
         };
         // What plays on until the new session sounds: the session that ran, with its feed (or,
@@ -1666,11 +1688,15 @@ impl Runner {
         held.second = second.clone();
         (held.listening, held.watch, held.from) = take;
         let listen = held.listening;
-        if let Some(mut old) = old {
-            outgo(&mut old, local_now_ns());
-            held.outgoing = old.outgoing;
-            held.replaced = old.replaced;
-            held.replaced.extend(old.session);
+        let had_feed = old.as_ref().is_some_and(|h| h.feed.is_some());
+        let waited = old.as_ref().and_then(|h| h.waiting.as_ref());
+        let waited = waited.map(|w| w.wait_ns);
+        let mut old = old;
+        if let Some(old) = old.as_mut() {
+            outgo(old, local_now_ns());
+            held.outgoing = std::mem::take(&mut old.outgoing);
+            held.replaced = std::mem::take(&mut old.replaced);
+            held.replaced.extend(old.session.take());
         }
         let (ptp, ptp_error) = match held.domain.map(|d| self.ptp_service(d)) {
             Some(Ok(service)) => (Some(service), None),
@@ -1692,6 +1718,28 @@ impl Runner {
             let sink = self.sink.as_deref_mut().expect("checked above");
             start(interfaces, sink, ptp, &mut held, local_now_ns(), retry)
         };
+        if let (Some(mut old), true, Err(why)) = (old, held.session.is_none(), &started) {
+            // It could not be opened: what plays goes on, for as long as nobody says otherwise.
+            old.session = held.replaced.pop();
+            old.replaced = held.replaced;
+            old.outgoing = held.outgoing;
+            if let Some(o) = old.outgoing.pop_if(|_| had_feed) {
+                old.feed = Some((o.feed, o.stats));
+                (old.feed_number, old.sounded) = (o.number, o.sounded);
+            }
+            old.watch = held.watch;
+            let (least, most) = self.second_retry_ns;
+            let wait_ns = waited.map_or(least, |w| w.saturating_mul(2).clamp(least, most));
+            old.waiting = Some(Waiting {
+                action: action.clone(),
+                why: why.clone(),
+                at_ns: local_now_ns().saturating_add(wait_ns),
+                wait_ns,
+            });
+            self.held.insert(id, old);
+            let line = format!("{why}; what plays goes on, and it is tried again");
+            return waited.map_or(Err(line), |_| Ok(()));
+        }
         self.held.insert(id, held);
         combine([started, ptp_error.map_or(Ok(()), Err)])
     }
@@ -1746,11 +1794,29 @@ impl Runner {
         }
     }
 
+    /// Tries again each join that could not be opened over a session that plays, once it is due.
+    fn try_waiting(&mut self, now_ns: i64) {
+        let due: Vec<(u32, Action, Vec<Option<u16>>)> = self
+            .held
+            .iter()
+            .filter_map(|(id, h)| {
+                let w = h.waiting.as_ref().filter(|w| now_ns >= w.at_ns)?;
+                Some((*id, w.action.clone(), h.map.clone()))
+            })
+            .collect();
+        for (id, action, map) in due {
+            if let Err(line) = self.apply(&action, Some(map)) {
+                self.notes.push((id, line));
+            }
+        }
+    }
+
     /// One Report per subscription the runner holds a join for: with a session, held for a PTP
     /// lock, or failed. A held join starts here once its clock locks or its wait is over, and a
     /// feed the sink was too busy for is added again. `now_ns` is Paradiso's local clock
     /// (`net::local_now_ns`), the one the sessions stamp packets with.
     pub fn reports(&mut self, now_ns: i64) -> Vec<(u32, Report)> {
+        self.try_waiting(now_ns);
         let mut reports = Vec::with_capacity(self.held.len());
         self.samples.clear();
         let device_rate = self.sink.as_deref().map(|s| s.rate());
@@ -3626,7 +3692,6 @@ pub(crate) mod tests {
     }
 
     /// The output never fell silent once playing: no block of 10 ms without the tone.
-    #[cfg(target_os = "linux")]
     fn assert_never_silent(card: &Card) {
         let out = Card::channel(&card.out, 0, 2);
         let from = out.iter().position(|s| s.abs() > 0.05).unwrap() + BLOCK;
@@ -3785,6 +3850,80 @@ pub(crate) mod tests {
             assert!(peak(block) > 0.05, "block {n} is silent");
         }
         runner.stop_all();
+    }
+
+    /// A session that cannot be opened in the place of one that plays: that one plays on, the
+    /// state says that a change waits, and it is made once it can be; unless the resolver says
+    /// meanwhile that what plays is not its own.
+    #[test]
+    fn a_join_that_cannot_be_opened_over_a_running_session_waits_while_that_plays_on() {
+        let Some(interface) = interface() else { return };
+        let groups = [
+            Ipv4Addr::new(239, 69, 251, 74),
+            Ipv4Addr::new(239, 69, 251, 75),
+        ];
+        let sender = TwoLegs::start(interface, "anyway-route runner waits", groups, 5175);
+        let [first, second] = sender.streams.clone();
+        let map = Some(vec![Some(0), None]);
+        for wrong in [false, true] {
+            let sink = TestSink::new(2, RATE);
+            let mut runner = Runner::new(interface, opener(&sink));
+            runner.second_retry_ns = (100_000_000, 400_000_000);
+            // The second network's interface cannot be used.
+            runner.set_second_interface(Some(NOWHERE));
+            let with = |to: [Option<Ipv4Addr>; 2], over| {
+                let mut action = join_both(&first, &second);
+                if let Action::Join {
+                    from, over_running, ..
+                } = &mut action
+                {
+                    (*from, *over_running) = (to, over);
+                }
+                action
+            };
+            let lo = Some(interface);
+            runner.apply(&with([lo, None], false), map.clone()).unwrap();
+            let mut card = Card::new(&sink, 2);
+            until_playing(&mut runner, &mut card);
+            card.run_blocks(20);
+            // The second path alone from now on, which cannot be opened.
+            let said = runner.apply(&with([None, lo], true), map.clone());
+            assert!(said.unwrap_err().contains("what plays goes on"));
+            let waits = |r: &Report| match &r.second_path {
+                SecondPath::NotPlayed(why) => why.contains("waits"),
+                _ => false,
+            };
+            for _ in 0..100 {
+                card.run_blocks(1);
+                let r = report(&mut runner);
+                assert!(waits(&r) && r.playing && r.failed.is_none(), "{r:?}");
+                assert_eq!(runner.held[&1].alone, Some(0));
+            }
+            assert_never_silent(&card);
+            if wrong {
+                // What plays is another's: it stops, and nothing waits any more.
+                let mut listen = with([None; 2], false);
+                if let Action::Join { listen, .. } = &mut listen {
+                    *listen = true;
+                }
+                runner.apply(&listen, map.clone()).unwrap();
+                let r = report(&mut runner);
+                assert!(!r.playing && !waits(&r), "{r:?}");
+                assert!(runner.held[&1].session.is_none());
+            } else {
+                runner.set_second_interface(None);
+                let r = until_report(&mut runner, &mut card, "the change", |r| !waits(r));
+                assert_eq!(runner.held[&1].alone, Some(1));
+                assert_eq!(r.failed, None);
+                for _ in 0..60 {
+                    card.run_blocks(1);
+                    report(&mut runner);
+                }
+                assert!(runner.held[&1].replaced.is_empty());
+                assert_never_silent(&card);
+            }
+            runner.stop_all();
+        }
     }
 
     /// `over_running`: a session joined again plays on until the new one sounds.

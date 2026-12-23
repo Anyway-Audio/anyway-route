@@ -2250,8 +2250,8 @@ mod is05 {
         for leg in [0, 1] {
             let mut n = two_legs(&format!("moved-since{leg}"));
             let mut told = Told::default();
-            // With no file given, or none that differs from the description saved, the patch
-            // stays as it is: only what is joined says that something changed.
+            // With a file that does not differ from the description saved, the patch stays as it
+            // is: only what is joined says that something changed.
             let file = json!({"transport_file": sdp_file(&stream_sdp(0, true))});
             assert_eq!(n.activate(file).0, 200);
             let saved = |n: &Node| {
@@ -2261,8 +2261,6 @@ mod is05 {
             };
             let legs = json!([{"multicast_ip": "239.69.10.0", "destination_port": 5004},
                 {"multicast_ip": "239.70.10.0", "destination_port": 5006, "rtp_enabled": true}]);
-            let file = json!({"transport_file": {"data": null, "type": null},
-                "transport_params": legs});
             for i in 0..3u64 {
                 let ms = 1_000 + i * 1_000;
                 n.at_ms(ms);
@@ -2285,7 +2283,9 @@ mod is05 {
                 );
                 n.at_ms(ms + 200);
                 let before = saved(&n);
-                assert_eq!(n.activate(file.clone()).0, 200);
+                let file = json!({"transport_file": sdp_file(&before[0]),
+                    "transport_params": legs});
+                assert_eq!(n.activate(file).0, 200);
                 assert_eq!(saved(&n), before, "leg {leg}, {i}");
                 told.take(&n);
                 n.sync(20 + i);
@@ -2297,6 +2297,20 @@ mod is05 {
                 );
                 assert_eq!(shown(&mut n), [Some(is.0), is.1]);
             }
+            // The address alone: it stays there, wherever the sender goes.
+            n.at_ms(5_000);
+            let alone = json!({"transport_file": {"data": null, "type": null},
+                "transport_params": legs});
+            assert_eq!(n.activate(alone).0, 200);
+            n.plays(5_000);
+            told.take(&n);
+            let is = told.receiver(&n);
+            let mut seen = sighting(0, true, false);
+            seen.stream.destination = std::net::Ipv4Addr::new(239, 69, 50, 9);
+            lock(&n.core).found(5_100, 7_100, seen);
+            lock(&n.core).tick(9_000, 11_000);
+            assert_eq!(told.take(&n), 0, "leg {leg}");
+            assert_eq!(told.receiver(&n), is, "leg {leg}");
         }
     }
 

@@ -3,10 +3,11 @@ name = "Golden Engine"
 outputs = [
     "Out 1",
     "Out 2",
+    "Out 3",
 ]
 inputs = []
 default_send_decided = false
-last_id = 2
+last_id = 3
 sends_on_card = false
 send = []
 
@@ -42,4 +43,20 @@ channel = 1
 
 [[subscription.path]]
 endpoint = 2
-# crc32 8515733c: written by Anyway Route over the lines above; remove this line if you edit the file by hand
+
+[[subscription]]
+id = 3
+label = "Example Van"
+name = "Example Van"
+enabled = true
+follow = "sdp"
+last_ptp = false
+redundant_set = 0
+
+[[subscription.map]]
+output = 3
+channel = 1
+
+[[subscription.path]]
+endpoint = 3
+# crc32 87182b63: written by Anyway Route over the lines above; remove this line if you edit the file by hand

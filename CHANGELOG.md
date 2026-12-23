@@ -38,9 +38,14 @@ listed at its end.
 - **The price:** a unit given another name without withdrawing the old one is played, but after a
   break of more than 2 s it stays silent until the old name has timed out, 5 minutes at most. The
   alert says so, and routing it again plays it at once.
-- A stream typed in while nothing announces its name, and an address an NMOS controller sets with
-  neither an SDP nor a `sender_id`, are played by their address, whoever sends there. The patch
-  file keeps it (`follow`, an optional field of version 3, which an older Anyway Route drops).
+- An address an NMOS controller sets with neither an SDP nor a `sender_id` is played by its
+  address, whoever sends there, and stays there. A stream given with an SDP is played by its
+  address until its name is announced there or by the same session, and from then on by its name;
+  when the name is announced elsewhere, a silent entry says where, and routing it again takes it
+  there. The patch file keeps which it is (`follow`, an optional field of version 3, which an
+  older Anyway Route drops).
+- When a second path cannot be opened beside the first, what plays goes on, and the change waits
+  and is tried again.
 
 ### Fixed: many map changes in a row no longer cut an output that plays
 
