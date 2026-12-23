@@ -472,8 +472,12 @@ impl Node {
                     lines.extend(self.refused.refuse(all, &at, (*id, *status), again));
                     continue;
                 }
-                Event::Registered(_) if self.rounds.again() => continue,
-                Event::Registered(_) => {}
+                // At another registry than the one that forgets, the rounds are over.
+                Event::Registered(r) if self.rounds.at(r) => {
+                    if self.rounds.again() {
+                        continue;
+                    }
+                }
                 _ => lines.extend(self.rounds.end()),
             }
             if matches!(e, Event::NoRegistry) {

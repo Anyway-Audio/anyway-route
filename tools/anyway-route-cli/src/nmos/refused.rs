@@ -128,9 +128,14 @@ impl Refused {
     /// one that still held the engine: what was refused is not sent there as it is.
     pub fn alert(&self, r: &NodeResources, in_use: Option<&str>) -> Option<String> {
         let words = self.words(r)?;
+        let entries = self.refused.keys().filter(|id| name_of(r, **id).is_some());
+        let it = match entries.count() > 1 && self.engine(r).is_none() {
+            true => "them",
+            false => "it",
+        };
         Some(match in_use.filter(|now| *now != self.registry) {
             Some(now) => format!(
-                "{words} The engine is registered with {now} now, and has not sent it there either."
+                "{words} The engine is registered with {now} now, and has not sent {it} there either."
             ),
             None => words,
         })
@@ -243,6 +248,11 @@ impl Rounds {
     /// Whether everything is being sent once more: what goes with that has been said.
     pub fn again(&self) -> bool {
         self.0.as_ref().is_some_and(|g| g.again)
+    }
+
+    /// Whether the rounds are this registry's.
+    pub fn at(&self, registry: &str) -> bool {
+        self.0.as_ref().is_some_and(|g| g.registry == registry)
     }
 
     /// When none began for a while they are over: how many there were, if that is untold.

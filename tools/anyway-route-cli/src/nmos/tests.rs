@@ -633,6 +633,8 @@ fn what_is_refused_is_named_three_at_most_and_the_engine_as_itself() {
     }
     let five = "the registry 192.0.2.5:8010 refuses 5 of 7 entries: send studio-a, receiver Out 1-2, receiver Out 3-4 and 2 more (400, 403). Controllers there do not see them.";
     assert_eq!(alert(&r), Some(format!("{five} {why}")));
+    let elsewhere = r.alert(all, Some("192.0.2.6:8010")).unwrap();
+    assert!(elsewhere.ends_with("now, and has not sent them there either."));
     // One of them it holds as it was.
     r.took(send);
     r.refuse(all, reg, (send, 400), false);
@@ -765,6 +767,30 @@ fn a_registry_that_forgets_at_every_heartbeat_does_not_fill_the_history() {
         assert_eq!(count(&n, up), ups + 1);
         assert_eq!(count(&n, more), told + usize::from(hour == 2));
     }
+}
+
+#[test]
+fn a_move_from_a_registry_that_forgets_to_another_is_said() {
+    let mut n = Timed::new("moved", &["a", "b"]);
+    let answers = |registry: &str, kind: &str| match (registry, kind) {
+        ("a", "HB") => Answer::Status(404),
+        (_, "HB") => Answer::Status(200),
+        _ => Answer::Status(201),
+    };
+    n.run(0..=20, answers);
+    // Its advertisement goes, with no failure; the other still held the engine.
+    let b = SocketAddr::from(([192, 0, 2, 2], 8010));
+    n.node.set_registries(vec![("b".to_string(), (b, 1))]);
+    let before = n.lines.len();
+    n.run(21..=400, answers);
+    let said = &n.lines[before..];
+    let count = |what: &str| said.iter().filter(|l| l.contains(what)).count();
+    assert_eq!(count("registered with the registry b"), 1, "{said:#?}");
+    assert_eq!(
+        count("the registry a had to be sent everything"),
+        1,
+        "{said:#?}"
+    );
 }
 
 #[test]
