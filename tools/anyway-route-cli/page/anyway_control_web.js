@@ -875,6 +875,29 @@ export function levelWords(peak_db, rms_db) {
 }
 
 /**
+ * The link sign: its state, words and list (view::link::link_summary). `devices` is a JSON
+ * list of `{ name, state: "live"|"connecting"|"lost", since_ms, connected }`.
+ * @param {string} devices
+ * @param {number} utc_offset_min
+ * @returns {string}
+ */
+export function linkSummary(devices, utc_offset_min) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const val2 = +utc_offset_min;
+        const ptr0 = passStringToWasm0(devices, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.linkSummary(ptr0, len0, val2);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * @param {string} text
  * @returns {string}
  */
@@ -1715,4 +1738,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "80a4379d14585b0c";
+export const PAGE_ID = "fb14a0a29f7db2c4";

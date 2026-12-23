@@ -864,6 +864,37 @@ export function counterRises(before, after, ms) {
   return new Map(JSON.parse(core.counterRises(list(before), list(after), ms)));
 }
 
+/**
+ * The link sign, from the core (view::link::link_summary): `{ state: "good" | "degraded" |
+ * "lost" | "searching" | "none", name, word, text, spoken, count, devices: [{ name, state,
+ * since_ms, connected, text }] }`. The page writes none of these words itself.
+ */
+export function linkSummary(devices, utcOffsetMin = -new Date().getTimezoneOffset()) {
+  return JSON.parse(core.linkSummary(JSON.stringify(devices), utcOffsetMin));
+}
+
+/**
+ * What the link sign is asked about: every Anyway engine the page talks to (`peers`, their
+ * snapshots), the one that served the page (`homeKey`) marked. A name is the matrix's
+ * (`names`, by key), else the device's own, else its address: never a guess. `seen` (a Map
+ * the caller keeps) holds what only the page knows: whether a device ever answered, and since
+ * when (`now`, Unix ms) one that did no longer does.
+ */
+export function linkDevices(peers, homeKey, names, seen, now) {
+  return peers
+    .filter((p) => p.isAnyway !== false)
+    .map((p) => {
+      const live = p.link.state === "live";
+      const s = seen.get(p.key) ?? { live: false, since: null };
+      if (live) Object.assign(s, { live: true, since: null });
+      else if (s.live && s.since === null) s.since = now;
+      seen.set(p.key, s);
+      const own = (p.identity && p.identity.name) || p.foundName;
+      const name = names.get(p.key) ?? (isBlank(own) ? p.key.replace(/^wss?:\/\//, "").replace(/\/$/, "") : own);
+      return { name, state: live ? "live" : s.live ? "lost" : "connecting", since_ms: live ? null : s.since, connected: p.key === homeKey };
+    });
+}
+
 /** The rises of a run of reads (oldest first, each `{at, entries}`) added up, by receiver. */
 export function windowRises(reads) {
   return new Map(JSON.parse(core.windowRises(JSON.stringify(reads))));
@@ -3541,6 +3572,10 @@ function start() {
   const ui = {
     link: $("link"),
     linkText: $("link-text"),
+    linkWho: $("link-who"),
+    linkSign: $("link-sign"),
+    linkSpoken: $("link-spoken"),
+    linkPanel: $("link-panel"),
     status: $("status"),
     matrix: $("matrix"),
     emptyRouting: $("empty-routing"),
@@ -6650,9 +6685,86 @@ function start() {
     const live = link.state === "live";
     if (live && !homeWasLive) checkServed();
     homeWasLive = live;
-    text(ui.linkText, LINK_WORDS[link.state] ?? "Connecting");
-    ui.link.title = link.state === "live" ? `Connected to ${engineName(servedBy)}` : "";
+    drawLink(view, link);
   }
+
+  // --- the link sign: the connected device's name, a dot or a cross, and the details
+
+  /** What only the page knows of each device's link (linkDevices). */
+  const linkSeen = new Map();
+  /** The connected device's name while its link was last live, and whether it is live now. */
+  let linkWas = { name: "", live: false };
+
+  function drawLink(v, link) {
+    const names = new Map(v.receives.map((d) => [d.key, d.place ? `${d.place} / ${d.name}` : d.name]));
+    const sum = linkSummary(linkDevices(network.snapshots(), network.homeKey, names, linkSeen, Date.now()));
+    // A name is text, as the device chose it: never markup.
+    const name = sum.name || location.host;
+    ui.link.dataset.sign = sum.state;
+    text(ui.linkWho, name);
+    attr(ui.linkWho, "href", deviceHash("engine", network.homeKey));
+    attr(ui.linkWho, "title", name);
+    text(ui.linkText, link.state === "closed" ? LINK_WORDS.closed : sum.word || LINK_WORDS.connecting);
+    attr(ui.linkSign, "title", sum.count);
+    text(ui.linkSpoken, sum.spoken);
+    const title = sum.name ? `${sum.name} \u00b7 Anyway Route` : "Anyway Route";
+    if (document.title !== title) document.title = title;
+    // The page came back and another engine answers at its address (handed on): said once.
+    const live = link.state === "live";
+    if (live && !linkWas.live && linkWas.name && linkWas.name !== sum.name) say(`Connected to ${sum.name} now (was ${linkWas.name}).`);
+    if (live) linkWas = { name: sum.name, live: true };
+    else linkWas.live = false;
+    if (!ui.linkPanel.hidden) drawLinkPanel(sum);
+    linkSum = sum;
+  }
+
+  let linkSum = null;
+  function drawLinkPanel(sum) {
+    const list = el("ul");
+    for (const d of sum.devices) {
+      const li = el("li", "", d.connected ? `${d.text} \u00b7 connected` : d.text);
+      li.dataset.state = d.state;
+      li.title = d.name;
+      list.append(li);
+    }
+    ui.linkPanel.replaceChildren(el("p", "", sum.count), list);
+  }
+  function openLinkPanel(open) {
+    ui.linkPanel.hidden = !open;
+    ui.linkSign.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open && linkSum) drawLinkPanel(linkSum);
+  }
+  ui.linkSign.addEventListener("click", () => openLinkPanel(ui.linkPanel.hidden));
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !ui.linkPanel.hidden) {
+      openLinkPanel(false);
+      ui.linkSign.focus();
+    }
+  });
+  // A press outside closes it and does nothing else: what lies under takes no press.
+  let linkSwallow = false;
+  document.addEventListener(
+    "pointerdown",
+    (ev) => {
+      linkSwallow = false;
+      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target)) return;
+      openLinkPanel(false);
+      linkSwallow = true;
+      ev.preventDefault();
+      ev.stopPropagation();
+    },
+    true,
+  );
+  document.addEventListener(
+    "click",
+    (ev) => {
+      if (!linkSwallow) return;
+      linkSwallow = false;
+      ev.preventDefault();
+      ev.stopPropagation();
+    },
+    true,
+  );
 
   // What the engine says it serves (/version.json: its version and the ID of its page): read
   // when the page loads, and again each time the engine that served it comes back. A page
