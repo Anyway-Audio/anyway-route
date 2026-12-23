@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! One stream on several sound devices, with a real sender on loopback: each device has its own
+//! feeds, and what happens to one is not heard on another.
+
+use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyway_route::core::resolve::{Action, Report};
+use anyway_route::runner::{Runner, BLOCK_OUTPUTS};
+use anyway_route::sink::{Sink, TestSink};
+use anyway_stream::clock::ClockModel;
+use anyway_stream::net::{local_now_ns, system_tai_ns};
+use anyway_stream::proto::sdp::StreamInfo;
+use anyway_stream::send_session::{SendConfig, SendSession, Tone};
+
+/// Each device has two outputs.
+const OUTPUTS: usize = 2;
+
+struct Sender {
+    stream: StreamInfo,
+    stop: Arc<AtomicBool>,
+}
+
+impl Sender {
+    fn start(n: u8) -> Option<Sender> {
+        let mut config = SendConfig::new(format!("several cards {n}"), 8);
+        config.destination = Some(Ipv4Addr::new(239, 69, 246, n));
+        config.port = 5374;
+        let model = ClockModel::fixed(local_now_ns(), system_tai_ns());
+        let mut send = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model)
+            .map_err(|e| eprintln!("cannot send on loopback here ({e}): skipped"))
+            .ok()?;
+        let stream = send.stream().clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        std::thread::spawn(move || {
+            let mut tone = Tone::new(1_000.0, -20.0, 48_000, 8);
+            while !stopping.load(Ordering::Relaxed) {
+                send.send_next(&mut tone);
+            }
+        });
+        Some(Sender { stream, stop })
+    }
+}
+
+impl Drop for Sender {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// A sound device that is rendered in real time, and what its outputs played.
+struct Card {
+    sink: TestSink,
+    rate: u32,
+    began_ns: i64,
+    blocks: i64,
+    out: [Vec<f32>; OUTPUTS],
+}
+
+impl Card {
+    fn new(rate: u32) -> Card {
+        let (sink, began_ns) = (TestSink::new(OUTPUTS, rate), local_now_ns());
+        sink.start_clock_at(began_ns);
+        Card {
+            sink,
+            rate,
+            began_ns,
+            blocks: 0,
+            out: Default::default(),
+        }
+    }
+
+    fn boxed(&self) -> Box<dyn Sink> {
+        Box::new(self.sink.clone())
+    }
+
+    /// Plays the blocks of 10 ms due by now.
+    fn play(&mut self) {
+        while self.began_ns + self.blocks * 10_000_000 <= local_now_ns() {
+            self.blocks += 1;
+            let block = self.sink.render(self.rate as usize / 100);
+            for frame in block.as_chunks::<OUTPUTS>().0 {
+                for (out, sample) in self.out.iter_mut().zip(frame) {
+                    out.push(*sample);
+                }
+            }
+        }
+    }
+
+    /// How many ms of what `output` played since `from` (in frames) were silent.
+    fn silent_ms(&self, output: usize, from: usize) -> usize {
+        let ms = self.rate as usize / 1_000;
+        let heard = self.out[output][from..].chunks(ms);
+        heard.filter(|ms| ms.iter().all(|s| s.abs() < 0.05)).count()
+    }
+
+    fn now(&self) -> usize {
+        self.out[0].len()
+    }
+}
+
+struct Rig {
+    runner: Runner,
+    first: Card,
+    /// The others, by block; None: it stands still.
+    others: Vec<(usize, Option<Card>)>,
+}
+
+impl Rig {
+    fn new(second: Option<Card>) -> Rig {
+        let first = Card::new(48_000);
+        let sink = first.sink.clone();
+        let open = Box::new(move || Ok(Box::new(sink.clone()) as Box<dyn Sink>));
+        let mut runner = Runner::new(Ipv4Addr::LOCALHOST, open);
+        runner.open_if_missing();
+        if let Some(card) = &second {
+            runner.set_card(1, Some(card.boxed()));
+        }
+        let others = second.into_iter().map(|c| (1, Some(c))).collect();
+        Rig {
+            runner,
+            first,
+            others,
+        }
+    }
+
+    fn second(&self) -> &Card {
+        self.others[0].1.as_ref().unwrap()
+    }
+
+    /// Runs for `ms`, a pass every 10 ms, as the engine does.
+    fn run(&mut self, ms: i64) -> Vec<Report> {
+        let until = local_now_ns() + ms * 1_000_000;
+        let mut seen = Vec::new();
+        while local_now_ns() < until {
+            self.first.play();
+            for (_, card) in &mut self.others {
+                card.iter_mut().for_each(Card::play);
+            }
+            self.runner.collect();
+            let reports = self.runner.reports(local_now_ns());
+            seen.extend(reports.into_iter().map(|(_, r)| r));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for r in &seen {
+            assert_eq!(r.failed, None);
+        }
+        seen
+    }
+}
+
+fn join(stream: &StreamInfo) -> Action {
+    Action::Join {
+        id: 1,
+        stream: stream.clone(),
+        second: None,
+        wait_for_ptp_ms: 0,
+        stream_clock: true,
+        listen: false,
+        watch: false,
+        from: [Some(Ipv4Addr::LOCALHOST), None],
+        over_running: false,
+    }
+}
+
+const CHANGE: Action = Action::Refeed { id: 1 };
+
+/// A map: the two outputs of the engine's card, and the two of the second device.
+fn map(card: [Option<u16>; 2], second: [Option<u16>; 2]) -> Option<Vec<Option<u16>>> {
+    let mut map = card.to_vec();
+    map.resize(BLOCK_OUTPUTS, None);
+    map.extend(second);
+    Some(map)
+}
+
+#[test]
+fn a_stream_plays_on_two_devices_and_a_change_on_one_is_none_on_the_other() {
+    let Some(sender) = Sender::start(1) else {
+        return;
+    };
+    // The second runs at a rate of its own.
+    let mut rig = Rig::new(Some(Card::new(44_100)));
+    let both = map([Some(0), Some(1)], [Some(2), None]);
+    rig.runner.apply(&join(&sender.stream), both).unwrap();
+    rig.run(1_000);
+    let (from, there) = (rig.first.now(), rig.second().now());
+    rig.run(500);
+    assert_eq!(rig.first.silent_ms(0, from), 0);
+    assert_eq!(rig.first.silent_ms(1, from), 0);
+    assert_eq!(rig.second().silent_ms(0, there), 0);
+    assert!(
+        rig.second().silent_ms(1, there) >= 480,
+        "nothing is routed there"
+    );
+    // Changes on the second alone, faster than they are heard: no feed more on the first.
+    let (from, there) = (rig.first.now(), rig.second().now());
+    for n in 0..8 {
+        let more = (n % 2 == 0).then_some(3);
+        let to = map([Some(0), Some(1)], [Some(2), more]);
+        rig.runner.apply(&CHANGE, to).unwrap();
+        rig.run(130);
+        assert_eq!(rig.first.sink.feeds(), 1);
+    }
+    let to = map([Some(0), Some(1)], [Some(2), Some(3)]);
+    rig.runner.apply(&CHANGE, to).unwrap();
+    rig.run(700);
+    assert_eq!(rig.first.silent_ms(0, from), 0);
+    assert_eq!(rig.first.silent_ms(1, from), 0);
+    assert_eq!(rig.second().silent_ms(0, there), 0, "what a change keeps");
+    let last = rig.second().now() - 4_410;
+    assert_eq!(
+        rig.second().silent_ms(1, last),
+        0,
+        "the last change is made"
+    );
+    // Off the second altogether, and the first goes on.
+    let from = rig.first.now();
+    rig.runner
+        .apply(&CHANGE, map([Some(0), Some(1)], [None; 2]))
+        .unwrap();
+    rig.run(300);
+    assert_eq!(rig.first.silent_ms(0, from), 0);
+    assert_eq!(rig.second().sink.feeds(), 0);
+    rig.runner.stop_all();
+}
+
+/// Pulled out: that device is silent, and nothing else changes. Back, it plays by itself.
+#[test]
+fn a_device_pulled_out_and_back_costs_the_other_nothing() {
+    let Some(sender) = Sender::start(2) else {
+        return;
+    };
+    let mut rig = Rig::new(Some(Card::new(48_000)));
+    let both = map([Some(0), None], [Some(1), Some(2)]);
+    rig.runner.apply(&join(&sender.stream), both).unwrap();
+    rig.run(1_000);
+    let from = rig.first.now();
+    let packets = |rig: &mut Rig| rig.runner.take_samples()[0].1.packets;
+    let before = packets(&mut rig);
+    rig.second().sink.fail("unplugged");
+    let failed = rig.runner.cards_failed();
+    assert_eq!(failed, [(1, "unplugged".to_string())]);
+    assert_eq!(rig.runner.cards_failed(), [], "said once");
+    rig.others.clear();
+    assert!(rig.run(500).iter().all(|r| r.joined && r.playing));
+    // A change while it is away, for it and for the other.
+    rig.runner
+        .apply(&CHANGE, map([Some(0), Some(3)], [None, Some(2)]))
+        .unwrap();
+    rig.run(500);
+    let back = Card::new(48_000);
+    rig.runner.set_card(1, Some(back.boxed()));
+    rig.others.push((1, Some(back)));
+    rig.run(600);
+    let there = rig.second().now() - 4_800;
+    assert_eq!(rig.second().silent_ms(1, there), 0, "it plays again");
+    assert!(
+        rig.second().silent_ms(0, 0) >= 590,
+        "by the map as it is now"
+    );
+    assert_eq!(rig.first.silent_ms(0, from), 0);
+    // The stream was received all along, by one session.
+    let after = packets(&mut rig);
+    assert!(after > before + 1_400, "{before} {after}");
+    rig.runner.stop_all();
+}
+
+/// A device that takes no more sound (a Bluetooth output that stalls) holds up no change on
+/// another, however long it stands.
+#[test]
+fn a_device_that_stands_still_holds_up_no_other() {
+    let Some(sender) = Sender::start(3) else {
+        return;
+    };
+    let mut rig = Rig::new(Some(Card::new(48_000)));
+    let both = map([Some(0), None], [Some(1), None]);
+    rig.runner.apply(&join(&sender.stream), both).unwrap();
+    rig.run(800);
+    rig.others[0].1 = None;
+    let from = rig.first.now();
+    for n in 0..4 {
+        // Every map is another on both; the second's changes wait for it.
+        let on = (n % 2 == 0).then_some(4);
+        rig.runner
+            .apply(&CHANGE, map([Some(0), on], [Some(1), on]))
+            .unwrap();
+        let at = rig.first.now();
+        rig.run(600);
+        let silent = rig.first.silent_ms(1, at);
+        match on {
+            Some(_) => assert!(silent < 330, "change {n}: heard after {silent} ms"),
+            None => assert!(silent > 200, "change {n}: goes on for {silent} ms"),
+        }
+    }
+    assert_eq!(rig.first.silent_ms(0, from), 0);
+    rig.runner.stop_all();
+}
+
+/// Routed to a device that isn't there: it is received, and heard as soon as the device is.
+#[test]
+fn a_stream_for_a_missing_device_waits_joined() {
+    let Some(sender) = Sender::start(4) else {
+        return;
+    };
+    let mut rig = Rig::new(None);
+    let there = map([None; 2], [Some(0), Some(1)]);
+    rig.runner.apply(&join(&sender.stream), there).unwrap();
+    let seen = rig.run(500);
+    assert!(seen.iter().all(|r| r.joined && !r.playing));
+    assert!(seen.last().unwrap().packet_age_ms.is_some_and(|a| a < 100));
+    let card = Card::new(48_000);
+    rig.runner.set_card(1, Some(card.boxed()));
+    rig.others.push((1, Some(card)));
+    rig.run(600);
+    let from = rig.second().now() - 4_800;
+    assert_eq!(rig.second().silent_ms(0, from), 0);
+    rig.runner.stop_all();
+}
