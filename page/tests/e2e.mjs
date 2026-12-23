@@ -28,7 +28,7 @@ import net from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { Peer, enablePlan, newSendPlan, normalUrl, outputColKey, portCountPlan, portsOf, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
+import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, normalUrl, outputColKey, portCountPlan, portsOf, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
 // namespace, loopback only), so that nothing on this computer's networks, an engine running here
@@ -2631,17 +2631,47 @@ async function movedUnderThePointer(browser) {
       await browser.move({ x: -20, y: -20 });
       await until("the page left alone", async () => !(await looking()), 9000);
       ok(true, "moved: with the mouse out of the window for 5 s the page stops looking");
-      q = await where("Tree desk 2");
-      // A line above the matrix, 24 px, with no draw and no scroll.
-      const slid2 = await browser.evaluate(`(() => { ${HELPERS}; const c = __cell("Tree desk 2", ${JSON.stringify(outputColKey(keyA, 1))}); const y0 = c.getBoundingClientRect().top; const d = document.createElement('div'); d.style.height = '24px'; document.querySelector('main').prepend(d); return Math.round(c.getBoundingClientRect().top - y0); })()`);
-      ok(slid2 === 24, `moved: a line above the matrix slid the rows by ${slid2} px with no draw and no scroll, nobody there`);
-      // Longer than 800 ms: nobody looked, so nobody knows when it moved.
-      await sleep(1500);
-      await browser.touchDown(q);
-      await browser.touchUp();
-      await sleep(1500);
-      const [r2, said2] = [routes(), await status()];
-      ok(r2.length === 0 && said2 === MOVED, `moved: a tap after the rows slid while nobody was there makes no route and the page says so (${r2.length ? `ANOTHER ROUTE ${JSON.stringify(r2)}` : "[]"}; "${said2}")`);
+      // A line above the matrix, 24 px, with no draw and no scroll; a tap 1.5 s later at
+      // where the row was. The page's own draws go on with nobody there, and a draw looks:
+      // if one fell between, the page has seen the slide then, and a tap 800 ms or more
+      // after that is rightly taken (the row has stood there that long). So the three
+      // times are read on the page's own clock: when the slide was on the screen, when the
+      // page dated it, when the tap came. Tried until no draw falls between: then the page
+      // sees the slide only at the tap, and refuses it.
+      await browser.evaluate(`(() => {
+        const t = (window.__slide = { drawn: null, dated: null, tap: null });
+        new MutationObserver(() => { if (t.armed && t.dated === null && document.documentElement.dataset.settling === "1") t.dated = performance.now(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-settling"] });
+        document.addEventListener("pointerdown", () => { if (t.armed && t.tap === null) t.tap = performance.now(); }, true);
+      })()`);
+      let idle = null;
+      for (let n = 1; n <= 8 && idle === null; n += 1) {
+        await until("the page left alone", async () => !(await looking()) && !(await browser.evaluate(`document.documentElement.dataset.settling === "1"`)), 12000);
+        q = await where("Tree desk 2");
+        const slid2 = await browser.evaluate(`(() => { ${HELPERS}; const t = window.__slide; Object.assign(t, { drawn: null, dated: null, tap: null, armed: true }); const c = __cell("Tree desk 2", ${JSON.stringify(outputColKey(keyA, 1))}); const y0 = c.getBoundingClientRect().top; const d = document.createElement('div'); d.style.height = '24px'; document.querySelector('main').prepend(d); t.put = performance.now(); requestAnimationFrame(() => requestAnimationFrame(() => { t.drawn = performance.now(); })); return Math.round(c.getBoundingClientRect().top - y0); })()`);
+        if (slid2 !== 24) throw new Error(`the rows slid by ${slid2} px, not 24`);
+        await sleep(1500);
+        await browser.touchDown(q);
+        await browser.touchUp();
+        await sleep(1500);
+        const t = await browser.evaluate(`(() => { const t = window.__slide; t.armed = false; return t; })()`);
+        const [r2, said2] = [routes(), await status()];
+        const ms = (x) => (x === null ? "never" : `${Math.round(x - t.put)} ms`);
+        const times = `the slide was made at 0, on the screen by ${ms(t.drawn)}, dated by the page at ${ms(t.dated)}, the tap came at ${ms(t.tap)}`;
+        if (t.dated === null || t.tap === null || t.drawn === null) throw new Error(`moved: a time is missing (${times})`);
+        // Never dated before it was made, and seen at the tap at the latest.
+        if (t.dated < t.put || t.dated > t.tap + 5) throw new Error(`moved: the page dated the slide at a time it cannot have (${times})`);
+        const stood = t.tap - t.dated;
+        const refused = r2.length === 0 && said2 === MOVED;
+        const taken = r2.length === 1;
+        if (stood < PRESS_SETTLE_MS ? !refused : !taken) throw new Error(`moved: the rows had stood ${Math.round(stood)} ms by the page's time and the tap was ${refused ? "refused" : taken ? "taken" : "neither"} (${times}; ${JSON.stringify(r2)}; "${said2}")`);
+        if (t.dated >= t.tap - 5) idle = times;
+        else console.log(`   (try ${n}: a draw saw the slide before the tap: ${times}; the tap was ${refused ? "refused" : `taken, ${JSON.stringify(r2)}`})`);
+        if (taken) {
+          for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
+          await until("no routes", () => routes().length === 0);
+        }
+      }
+      ok(idle !== null, `moved: a tap after the rows slid while nobody was there, seen only at the tap, makes no route and the page says so (${idle})`);
       await settled(browser);
       q = await where("Tree desk 2");
       await browser.touchDown(q);
