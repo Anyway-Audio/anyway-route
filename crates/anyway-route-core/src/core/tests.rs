@@ -1609,7 +1609,7 @@ fn a_change_that_waits_for_room_is_said() {
     assert_eq!(c.state(2).unwrap().fine, Fine::Receiving);
     let alert = not_running(&c).unwrap();
     let said =
-        "playing in part, with no room for the audio of all the channels chosen:  \"Stream 2\"";
+        "playing in part, with no room for the audio of all the channels chosen: \"Stream 2\"";
     assert!(alert.contains(said), "{alert}");
     c.report(3, 1_000, 2, waits(false));
     assert_eq!(not_running(&c), None);
