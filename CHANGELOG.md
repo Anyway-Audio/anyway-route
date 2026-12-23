@@ -9,6 +9,13 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: an NMOS Sender names no Receiver
+
+- A controller that gives a Sender a `receiver_id` over IS-05 finds it in `/active`, as before,
+  but IS-04 now shows null: only a unicast Sender may name its Receiver there, and the engine's
+  NMOS Senders are multicast. Registries and controllers were shown one Receiver as subscribed
+  where any number may listen.
+
 ### Fixed: many map changes in a row no longer cut an output that plays
 
 - Changes of a subscription's map in quick succession (from the page or by NMOS, 150 ms apart or
