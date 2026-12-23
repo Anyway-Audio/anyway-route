@@ -8,6 +8,7 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  HALF_READS,
   DEVICE_ROLE,
   ENGINE_ROLE,
   KEEP_ALIVE_MS,
@@ -61,7 +62,10 @@ class FakeEngine {
   retryNow() {}
   close() {}
   state() {
-    return { state: "live" };
+    return { state: "live", truncated: this.truncated ?? false };
+  }
+  closed(id) {
+    (this.closedIds ??= []).push(id);
   }
   identity() {
     return this.who ?? { name: "Engine", model: ROUTE_MODEL };
@@ -655,6 +659,48 @@ test("the served device's devices found are followed, each opened once by its de
   });
   peer.drive();
   assert.deepEqual([...net.peers.keys()].sort(), ["ws://127.0.0.1:1/", "ws://127.0.0.2:65001/", "ws://127.0.0.4:65001/"]);
+  for (const p of net.peers.values()) p.close();
+});
+
+test("a device that could not be read whole is read again, and is never called no Anyway device for it", async () => {
+  const { net, peer, fake } = liveNetwork();
+  assert.equal(peer.isAnyway, true);
+  const roles = fake.roles;
+  fake.transport = () => 7;
+  const socket = () => ({ id: 7, socket: { close() {} } });
+  const live = async () => {
+    peer.sock = socket();
+    fake.push({ type: "state", state: "live" });
+    peer.drive();
+    await new Promise((r) => setTimeout(r, 5));
+  };
+  // Back after a loss, its objects not read: still the engine it was, connected to again.
+  fake.roles = {};
+  fake.truncated = true;
+  await live();
+  assert.deepEqual([peer.isAnyway, peer.closedForGood, peer.reachable, fake.closedIds], [true, false, false, [7]]);
+  // Read whole at the next: as before.
+  fake.roles = roles;
+  fake.truncated = false;
+  await live();
+  assert.deepEqual([peer.isAnyway, peer.reachable, peer.halfReads], [true, true, 0]);
+  // One that is whole and has no Anyway object now (another device at the address) is judged
+  // after the third time, not before.
+  fake.roles = {};
+  for (let i = 0; i < HALF_READS; i++) {
+    await live();
+    assert.equal(peer.isAnyway, true);
+  }
+  await live();
+  assert.equal(peer.isAnyway, false);
+  // A device never seen before, whole at once, with none: judged at once.
+  const other = new Peer({ url: "ws://127.0.0.9:1/", glue, WebSocketImpl: class {}, now: () => 0, onChange: () => {} });
+  const f2 = FakeEngine.last;
+  f2.roles = {};
+  f2.push({ type: "state", state: "live" });
+  other.drive();
+  assert.equal(other.isAnyway, false);
+  other.close();
   for (const p of net.peers.values()) p.close();
 });
 

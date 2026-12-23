@@ -7,15 +7,17 @@ import "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { linkDevices, linkSummary } from "../page.mjs";
+import { Attention, BEAT_MS, CHECKING_MS, linkDevices, linkSummary } from "../page.mjs";
 
 const peer = (key, state, name, more = {}) => ({ key, link: { state }, identity: name === null ? null : { name }, foundName: "", isAnyway: true, ...more });
+/** The core's limit (view::link::HEARD_LIMIT_MS). */
+const HEARD = 20_000;
 const HOME = "ws://192.0.2.10:8080/";
 
 test("before the first answer a device is named by its address and is being asked, not lost", () => {
   const seen = new Map();
   const d = linkDevices([peer(HOME, "connecting", null, { isAnyway: null })], HOME, new Map(), seen, 1000);
-  assert.deepEqual(d, [{ name: "192.0.2.10:8080", state: "connecting", since_ms: null, connected: true }]);
+  assert.deepEqual(d, [{ name: "192.0.2.10:8080", state: "connecting", since_ms: null, waited_ms: 0, connected: true }]);
   // Waiting, never live: still not "lost", and no time.
   const again = linkDevices([peer(HOME, "waiting", null, { isAnyway: null })], HOME, new Map(), seen, 2000);
   assert.deepEqual([again[0].state, again[0].since_ms], ["connecting", null]);
@@ -24,12 +26,79 @@ test("before the first answer a device is named by its address and is being aske
 test("a device that answered and no longer does is lost since the page first saw it so, and the time goes when it is back", () => {
   const seen = new Map();
   const at = (state, now) => linkDevices([peer(HOME, state, "Laptop")], HOME, new Map(), seen, now)[0];
-  assert.deepEqual([at("live", 1000).state, at("live", 1000).since_ms], ["live", null]);
+  assert.deepEqual([at("live", 1000).state, at("live", 1000).since_ms], ["live", 1000]);
   assert.deepEqual([at("waiting", 5000).state, at("waiting", 5000).since_ms], ["lost", 5000]);
   assert.equal(at("waiting", 9000).since_ms, 5000);
   assert.equal(at("closed", 9500).since_ms, 5000);
-  assert.equal(at("live", 10000).since_ms, null);
+  assert.equal(at("live", 10000).state, "live");
   assert.equal(at("waiting", 12000).since_ms, 12000);
+});
+
+test("forty devices that never answer make the sign a cross after 10 s, not before; one that comes back into the list is asked anew", () => {
+  const seen = new Map();
+  const dead = Array.from({ length: 40 }, (_, i) => peer(`ws://192.0.2.${100 + i}:8080/`, i % 2 ? "waiting" : "connecting", null, { isAnyway: null, foundName: `Pi ${i}` }));
+  const sum = (now, list = dead) => linkSummary(linkDevices([peer(HOME, "live", "Laptop"), ...list], HOME, new Map(), seen, now), 0);
+  assert.equal(sum(1000).state, "good");
+  assert.equal(sum(10_999).state, "good");
+  const s = sum(11_000);
+  assert.deepEqual([s.state, s.word, s.count, s.devices[0].text], ["degraded", "Live", "1 of 41 live", "Pi 0 · Not reachable"]);
+  assert.equal(sum(12_000, []).state, "good");
+  assert.equal(sum(13_000).state, "good");
+});
+
+test("a device whose connection stands but that says nothing for 20 s is not live, since it was last heard", () => {
+  const seen = new Map();
+  const at = (quietMs) => linkSummary(linkDevices([peer(HOME, "live", "Laptop"), peer("ws://192.0.2.11:8080/", "live", "Pi 1", { quietMs })], HOME, new Map(), seen, Date.UTC(2026, 11, 22, 18, 42, 30)), 0);
+  assert.equal(at(19_999).state, "good");
+  const s = at(20_000);
+  assert.deepEqual([s.state, s.devices[0].text], ["degraded", "Pi 1 · Not reachable since 18:42"]);
+  assert.equal(at(100).state, "good");
+});
+
+test("a page that was stopped or too busy to read does not take its own silence for a device's", () => {
+  let now = 0;
+  let queue = [];
+  const a = new Attention(() => now, (f) => queue.push(f));
+  const drain = () => { for (const f of queue.splice(0)) f(); };
+  const run = (ms, every = BEAT_MS) => { for (const end = now + ms; now < end; ) { now += every; a.beat(); drain(); } };
+  run(1000);
+  assert.deepEqual([a.listened, a.checking], [1000, false]);
+  for (const stop of [12_000, 22_000, 50_000]) {
+    const before = a.listened;
+    now += stop;
+    assert.equal(a.checking, true, "before any beat has told of the stop");
+    a.beat();
+    drain();
+    assert.deepEqual([a.listened, a.checking], [before, true]);
+    run(CHECKING_MS - BEAT_MS);
+    assert.equal(a.checking, true);
+    run(BEAT_MS);
+    assert.equal(a.checking, false);
+  }
+  // A long draw: its time is not counted, and nothing is said of it.
+  const then = a.listened;
+  now += 4000;
+  assert.equal(a.checking, false);
+  a.beat();
+  drain();
+  assert.deepEqual([a.listened, a.checking], [then, false]);
+  // Busy: the beats come, and what is posted behind them does not. No time was listened.
+  const before = a.listened;
+  for (let i = 0; i < 80; i++) { now += BEAT_MS; a.beat(); }
+  assert.equal(a.listened, before);
+  // A message read then counts from the time it is read: read first, in its turn.
+  const heardAt = a.ms;
+  drain();
+  assert.equal(Math.max(0, a.listened - heardAt), 0);
+  // A device that is dead is told in 20 s of listening, whatever came before.
+  run(HEARD - 250);
+  assert.ok(a.listened - heardAt < HEARD);
+  run(250);
+  assert.ok(a.listened - heardAt >= HEARD);
+  // Asked by that clock too.
+  const seen = new Map();
+  const sum = (listened) => linkSummary(linkDevices([peer(HOME, "live", "Laptop"), peer("ws://192.0.2.11:8080/", "connecting", null, { isAnyway: null })], HOME, new Map(), seen, 60_000 + listened * 10, listened), 0).state;
+  assert.deepEqual([sum(0), sum(9999), sum(10_000)], ["good", "good", "degraded"]);
 });
 
 test("the matrix's name wins, a device that is no Anyway engine is not counted, and only the page's own engine is connected", () => {

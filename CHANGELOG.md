@@ -29,6 +29,13 @@ listed at its end.
   The history says "waits for room" once for each subscription, and how often it waited in one
   line more when it has not for 10 s.
 
+### Fixed: a busy page could close an engine for good
+
+When the lists of an engine's objects were not answered in time, twice (a page or a network too
+busy, several hundred devices in Firefox, say), the page took the half-read engine for a device
+that is no Anyway device and closed it for good, also the engine that served the page; only
+loading the page again brought it back. A device that could not be read whole is now read again.
+
 ### Fixed: the matrix's lines stand over its grey cells
 
 The grid's lines stopped at a grey cell (a device's own sends on its own receives, a cell
@@ -84,7 +91,8 @@ To the left of the link sign the routing page writes the name of the engine it i
 connected to, as the matrix writes it; the name opens that engine's page and starts
 the browser tab's title. The sign is a dot with "Live" when every device the page
 knows answers, a cross with "Live" when one does not, and a cross with "Lost" when
-the page's own link is gone. Pressing the sign slides out the count ("3 of 4 live")
+the page's own link is gone. A device asked for 10 s with no answer, or not heard for 20 s,
+counts as one that does not answer. Pressing the sign slides out the count ("3 of 4 live")
 and each device with its state, the missing ones first and since when. If another
 engine answers at the page's address after a break, the page says so once. The
 words come from the core (`view::link::link_summary`), for the phone too.
