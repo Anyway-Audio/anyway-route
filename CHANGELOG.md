@@ -17,7 +17,9 @@ listed at its end.
   replaced, each by its own time.
 - **Changed**: changes made faster than they can be heard come down to the newest: a
   subscription has at most three replaced feeds waiting to go, and a change beyond that waits
-  for one of them (2 s at most), then the map as it is by then is played.
+  for one of them (2 s at most), then the map as it is by then is played. So when many come
+  at once, the page and an NMOS controller may be told "done" up to about 2 s before a change
+  is heard.
 - A mixer with no room left never stops a subscription that plays. It plays on by its old map,
   the engine says that the change waits for room, and the change is made once there is some.
 
