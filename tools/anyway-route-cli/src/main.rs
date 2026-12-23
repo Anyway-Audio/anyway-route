@@ -26,6 +26,7 @@ use anyway_route::core::store::{
     adopt_legacy_patch, default_path, legacy_default_path, Loaded, Mode, Store,
 };
 use anyway_route::engine::{Clock, Engine, EngineOptions};
+use anyway_route::levels::{LevelHub, LevelReader};
 use anyway_route::runner::{PtpPolicy, Runner, SinkOpener};
 use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::{DeviceSink, Sink};
@@ -261,7 +262,7 @@ struct Run {
     #[arg(long)]
     pinned: bool,
     /// The AES70 port (OCP.1 over TCP; 49152 to 65535)
-    #[arg(long, default_value_t = 65000)]
+    #[arg(long, default_value_t = DEFAULT_PORT)]
     port: u16,
     /// Serve the routing page, and AES70 over WebSocket, on this port of the --interface
     /// address (to the local network only) [default: 8080; taken, the engine goes on without
@@ -418,9 +419,9 @@ fn allow_page_lines(allowed: &[String]) -> Vec<String> {
 }
 
 /// The most origins of engine pages the web listener lets in: the known ones (`known_origins`,
-/// three) and, for 84 engines found, their three forms each (address, host, computer name). The
-/// page itself opens at most 64.
-const ORIGIN_LIMIT: usize = 256;
+/// three) and three forms (address, host, computer name) of each device the engine counts, so
+/// that a page is not left out for want of room here.
+const ORIGIN_LIMIT: usize = 3 + 3 * anyway_route::core::network::MAX_ENGINES_COUNTED;
 
 /// The origins let in whatever DNS-SD finds, first in the list: `anyway.local` on port 8080
 /// while it is `held` (by this engine, or by an engine found that announces itself as its
@@ -550,6 +551,8 @@ fn lock_admit(admit: &Mutex<Admit>) -> std::sync::MutexGuard<'_, Admit> {
 
 /// The port the routing page is served on when `--web` does not say.
 const DEFAULT_WEB_PORT: u16 = 8080;
+/// The AES70 port `run` listens on when not told otherwise.
+const DEFAULT_PORT: u16 = 65000;
 
 /// Where the engine keeps its state, and what it may write there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -907,6 +910,18 @@ fn send_name() -> String {
     computer_name(name.as_deref(), kind)
 }
 
+/// The name of the default send of an engine named `given` (`--name`) with its AES70 server on
+/// `port`: that name, else the computer's. Two engines on one computer (a second is on a port of
+/// its own) must not send under one name, or a subscription to one of them could take the
+/// other's: with no name given, a port other than the default is in the send's name.
+fn default_send_name(given: Option<&str>, computer: &str, port: u16) -> String {
+    match given.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(name) => name.to_string(),
+        None if port == DEFAULT_PORT => computer.to_string(),
+        None => format!("{computer} ({port})"),
+    }
+}
+
 /// The system's host name, as the system's own multicast DNS responder (Avahi, mDNSResponder,
 /// Windows) answers for it in `.local`: on Linux the kernel's host name, on macOS its local
 /// host name (`scutil --get LocalHostName`), on Windows its own DNS host name
@@ -1135,7 +1150,7 @@ fn open_core(
         inputs: input
             .as_ref()
             .map_or(Vec::new(), |i| input_names(i.channels)),
-        send_name: send_name(),
+        send_name: default_send_name(run.name.as_deref(), &send_name(), run.port),
     };
     Ok(Arc::new(Mutex::new(Core::open_with(
         store,
@@ -1158,7 +1173,12 @@ fn describe_lines(
 ) -> Vec<String> {
     let mut lines = vec![
         format!("patch file: {}", path.display()),
-        format!("AES70: {}", bound.tcp),
+        // Said plainly at every start: nobody is asked who they are (secure control, which
+        // Anyway Control 0.1.0-beta.8 brings, is not turned on here yet).
+        format!(
+            "AES70: {} (control is open to everyone on this network: any controller that reaches the engine can change it)",
+            bound.tcp
+        ),
         format!("source (AGPL-3.0-or-later): {SOURCE}"),
     ];
     if let Some(ws) = bound.core_web {
@@ -1552,6 +1572,8 @@ struct Listening {
     core_web_hosts: Vec<String>,
     /// Where the routing page is: on the web listener, nowhere, or on another machine.
     page: Page,
+    /// The engine's levels, which each server started serves in turn.
+    levels: Arc<LevelHub>,
 }
 
 impl Listening {
@@ -1724,7 +1746,8 @@ async fn start_server(
     slot: &NotifySlot,
     dnssd: Option<&dnssd::Dnssd>,
 ) -> std::io::Result<(Running, Bound)> {
-    let face = control::build(core.clone(), Arc::new(move || clock.now()));
+    let face = control::build(core.clone(), Arc::new(move || clock.now()))
+        .with_levels(Box::new(LevelReader::new(listening.levels.clone())));
     let sdp_core = core.clone();
     let sdp = SdpSource::new(move |endpoint| control::send_sdp(&sdp_core, endpoint));
     let listen = control::Listen {
@@ -1980,6 +2003,67 @@ fn two_services_line(home: &Path) -> Option<String> {
             "service: both the Anyway Route agent ({}) and Homebrew's service ({}) are set to run at login; two engines cannot share one patch file, so the second stops and is started again every few seconds. Keep one: brew services stop anyway-route, or launchctl bootout gui/$(id -u)/audio.anyway.route and remove its file",
             ours.display(),
             brews.display()
+        )
+    })
+}
+
+/// The file beside the patch file that keeps which interfaces the first and the second paths
+/// were received on: a name and an address a line.
+const PATH_INTERFACES_FILE: &str = "path-interfaces";
+
+/// The line for the history when the engine starts with other interfaces than the last time and
+/// the patch holds subscriptions with two paths (`paired`, their names): each path was saved
+/// for one network, and is joined on the interface it is given now (`--interface` and
+/// `--second-interface` swapped, say). The interfaces are kept for the next start, if `keep`.
+fn paths_moved_line(
+    dir: &Path,
+    keep: bool,
+    listed: &[(String, Ipv4Addr)],
+    interfaces: [Ipv4Addr; 2],
+    paired: &[String],
+) -> Option<String> {
+    let file = dir.join(PATH_INTERFACES_FILE);
+    let now = interfaces.map(|a| {
+        let name = listed.iter().find(|(_, i)| *i == a);
+        (name.map_or("-", |(n, _)| n.as_str()).to_string(), a)
+    });
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let was: Vec<(String, Ipv4Addr)> = text
+        .lines()
+        .filter_map(|l| {
+            let (name, addr) = l.rsplit_once(' ')?;
+            Some((name.to_string(), addr.parse().ok()?))
+        })
+        .collect();
+    // The same interface may have another address now, and an address may have moved.
+    let same = |a: &(String, Ipv4Addr), b: &(String, Ipv4Addr)| {
+        if a.0 == "-" || b.0 == "-" {
+            a.1 == b.1
+        } else {
+            a.0 == b.0
+        }
+    };
+    let moved: Vec<String> = ["first", "second"]
+        .iter()
+        .zip(was.iter().zip(&now))
+        .filter(|(_, (w, n))| !same(w, n))
+        .map(|(which, (w, n))| {
+            format!(
+                "the {which} path on {} ({}), last time on {} ({})",
+                n.0, n.1, w.0, w.1
+            )
+        })
+        .collect();
+    let next = now.map(|(n, a)| format!("{n} {a}\n")).concat();
+    if keep && next != text {
+        // Best effort: without it, the next start has nothing to compare with.
+        let _ = anyway_route::core::ident::write_whole(&file, next.as_bytes());
+    }
+    (!moved.is_empty() && !paired.is_empty()).then(|| {
+        format!(
+            "the interfaces changed since the last start: {}. Each subscription with two paths ({}) is now received so; if its networks did not change with them, swap --interface and --second-interface",
+            moved.join("; "),
+            paired.join(", ")
         )
     })
 }
@@ -2405,11 +2489,18 @@ async fn start_nmos(
         allow: run.nmos_allow.clone(),
         cors,
         names: hostname.into_iter().collect(),
+        host_name: Some(host_name),
     };
     let edits = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let query_apis = nmos::QueryApis::default();
+    let activated = anyway_route::core::nmos::connection::Activated::default();
     let face: nmos::FaceFn = {
-        let (core, settings, edits) = (core.clone(), settings.clone(), edits.clone());
+        let (core, settings, edits, activated) = (
+            core.clone(),
+            settings.clone(),
+            edits.clone(),
+            activated.clone(),
+        );
         // A Receiver given only transport parameters: its Sender's file from the registry.
         let find: Arc<dyn anyway_route::core::nmos::connection::FindTransportFile> =
             Arc::new(nmos::RegistryFinder {
@@ -2423,6 +2514,7 @@ async fn start_nmos(
                 now: Arc::new(move || clock.now()),
                 tai: Arc::new(nmos::tai_now),
                 edits: edits.clone(),
+                activated: activated.clone(),
                 who: anyway_route::core::nmos::connection::CoreFace::source(peer),
                 find: Some(find.clone()),
             })
@@ -2430,6 +2522,7 @@ async fn start_nmos(
     };
     let start = nmos::Start {
         edits,
+        activated,
         settings,
         options,
         registries: run.nmos_registry.clone(),
@@ -2580,6 +2673,17 @@ fn session(
     described.extend(id_line);
     described.extend(legacy_note);
     described.push(second_line);
+    described.extend({
+        let c = lock(&core);
+        let two = c
+            .patch()
+            .subscriptions
+            .iter()
+            .filter(|s| s.paths.len() == 2);
+        let paired: Vec<String> = two.map(|s| format!("{:?}", s.name)).collect();
+        let interfaces = [address, run.second_interface.unwrap_or(address)];
+        paths_moved_line(dir, mode == Mode::Normal, &listed, interfaces, &paired)
+    });
     described.extend(same_network);
     described.extend(sound_lines(
         card,
@@ -2666,6 +2770,7 @@ fn session(
                 .filter_map(|o| origin_host(o))
                 .collect(),
             page: run.page_where(),
+            levels: Arc::default(),
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let host = local_name(host_name().as_deref());
@@ -2779,6 +2884,7 @@ fn session(
                 }
             })
         };
+        let level_hub = listening.levels.clone();
         let serving = {
             let (core, slot) = (core.clone(), slot.clone());
             let say = {
@@ -2849,6 +2955,7 @@ fn session(
         // A pinned clock role is refused when no clock may serve.
         lock(&core).set_clock_servable(run.may_serve() && !run.own_clock());
         runner.set_second_interface(run.second_interface);
+        runner.set_level_hub(level_hub);
         let engine = Engine::start_holding(
             core.clone(),
             runner,
@@ -3475,6 +3582,36 @@ mod tests {
     }
 
     #[test]
+    fn paths_saved_on_other_interfaces_are_said_at_start() {
+        let dir = std::env::temp_dir().join(format!("anyway-route-paths-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ip = |n: u8| Ipv4Addr::new(192, 0, 2, n);
+        let listed = [("eth0".to_string(), ip(1)), ("eth1".to_string(), ip(2))];
+        let paired = ["\"Desk\"".to_string()];
+        let at = |a: u8, b: u8, paired: &[String]| {
+            paths_moved_line(&dir, true, &listed, [ip(a), ip(b)], paired)
+        };
+        assert_eq!(at(1, 2, &paired), None, "the first start");
+        assert_eq!(at(1, 2, &paired), None);
+        // Swapped: said, once.
+        let line = at(2, 1, &paired).unwrap();
+        assert!(line.contains("the first path on eth1 (192.0.2.2), last time on eth0"));
+        assert!(line.contains("the second path on eth0") && line.contains("Desk"));
+        assert_eq!(at(2, 1, &paired), None);
+        // No subscription has two paths: nothing to say. One interface for both: said.
+        assert_eq!(at(1, 2, &[]), None);
+        let line = at(1, 1, &paired).unwrap();
+        assert!(line.contains("second path on eth0") && !line.contains("first path on"));
+        // The same interface at another address is the same network.
+        let listed = [("eth0".to_string(), ip(9))];
+        assert_eq!(
+            paths_moved_line(&dir, true, &listed, [ip(9), ip(9)], &paired),
+            None
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_second_interface_is_taken_for_second_paths() {
         let cli = parse(&[
             "run",
@@ -3608,6 +3745,16 @@ mod tests {
             run_of(&["run", "--interface", "192.0.2.10", "--ptp-domain", "9"]).domain,
             9
         );
+    }
+
+    #[test]
+    fn two_engines_on_one_computer_do_not_share_a_default_send_name() {
+        let first = default_send_name(None, "desk", DEFAULT_PORT);
+        let second = default_send_name(None, "desk", 65_010);
+        assert_eq!(first, "desk");
+        assert_eq!(second, "desk (65010)");
+        assert_eq!(default_send_name(Some("Stage"), "desk", 65_010), "Stage");
+        assert_eq!(default_send_name(Some(" "), "desk", DEFAULT_PORT), "desk");
     }
 
     #[test]
@@ -3861,6 +4008,7 @@ mod tests {
                     core_web_optional: false,
                     core_web_hosts: Vec::new(),
                     page: Page::Here,
+                    levels: Arc::default(),
                 },
                 &path,
                 vec!["device: \"Example\"".to_string()],
@@ -4042,6 +4190,7 @@ mod tests {
             core_web_optional: false,
             core_web_hosts: Vec::new(),
             page: Page::Here,
+            levels: Arc::default(),
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -4140,6 +4289,7 @@ mod tests {
                 core_web_optional: false,
                 core_web_hosts: Vec::new(),
                 page: run.page_where(),
+                levels: Arc::default(),
             };
             let slot: NotifySlot = Arc::new(Mutex::new(None));
             rt.block_on(async {
@@ -4225,6 +4375,7 @@ mod tests {
             core_web_optional: false,
             core_web_hosts: Vec::new(),
             page: run.page_where(),
+            levels: Arc::default(),
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -4378,6 +4529,7 @@ mod tests {
                 .filter_map(|o| origin_host(o))
                 .collect(),
             page: Page::Here,
+            levels: Arc::default(),
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -4429,6 +4581,7 @@ mod tests {
             core_web_optional: false,
             core_web_hosts: Vec::new(),
             page: Page::Here,
+            levels: Arc::default(),
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -4859,7 +5012,10 @@ mod tests {
             page_here: true,
         };
         let lines = describe_lines(&core, &path, bound, Some("studio"));
-        assert_eq!(lines[1], "AES70: 192.0.2.10:65000");
+        assert_eq!(
+            lines[1],
+            "AES70: 192.0.2.10:65000 (control is open to everyone on this network: any controller that reaches the engine can change it)"
+        );
         assert_eq!(
             lines[3],
             "web: http://studio.local:8080/ (the routing page, by this computer's name)"
@@ -4967,6 +5123,7 @@ mod tests {
                 core_web_optional: false,
             core_web_hosts: Vec::new(),
             page: Page::Here,
+                levels: Arc::default(),
             };
             let slot: NotifySlot = Arc::new(Mutex::new(None));
             let (mut out, mut err) = (Vec::new(), Vec::new());

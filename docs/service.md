@@ -55,7 +55,7 @@ program does for that, and how to put it under each system's supervisor. The uni
   as an alert on the page. One edited by hand with its checksum line left in is read as it is,
   with a warning.
 - **Keeps its state where it is told.** `--state-dir DIR` holds the patch file, its previous
-  copy and its lock, and the small files beside it (`device-id`, `labels.toml`,
+  copy and its lock, and the small files beside it (`device-id`, `path-interfaces`, `labels.toml`,
   `ptp-guards.toml`; [patch-file.md](patch-file.md), "Beside it"); `--log-dir DIR` the history log.
   The lock is taken before anything there is read: a second copy started on the same folder
   stops at once ("another Anyway Route engine is already running on the patch file ..."),
@@ -96,7 +96,7 @@ Put every other option for this machine in `ANYWAY_ROUTE_ARGS` (`--device`, `--n
 | `Environment="ANYWAY_ROUTE_ARGS=--interface eth0"` | A default for a machine with no `/etc/default/anyway-route`. Quoted whole: unquoted, systemd would end the value at the space and the program would be started with no interface. |
 | `AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_SYS_NICE`, `LimitRTPRIO=95` | PTP's ports 319 and 320, and real-time priority for the send and receive threads. This replaces `setcap` on the binary, which had to be done again after every build; a sender without real-time priority under load runs late. |
 | `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, `ProtectKernelTunables=`, `ProtectKernelModules=`, `ProtectKernelLogs=`, `ProtectControlGroups=`, `RestrictNamespaces=`, `LockPersonality=`, `SystemCallArchitectures=native`, `RestrictAddressFamilies=...` | Nothing else on the machine is written or reachable. Not `RestrictRealtime=` (the engine uses real-time priority), and not `ProtectClock=` (it blocks `ntp_adjtime`, which the engine reads the clock's state with, and implies a `DeviceAllow=` that shuts out the sound devices). |
-| `MemoryMax=256M` | A backstop well above the engine's bounded worst case. On a board with 256 MB or less, lower it, with a `MemoryHigh=` under it, in a drop-in. |
+| `MemoryMax=256M` | A backstop: past it the engine is ended and started again. On a board with 256 MB or less a drop-in may lower it, not under `160M`: 32 stereo streams received and 16 sent at once take about 107 MB. Do not set `MemoryHigh=`: an engine that needs more than that is not ended but held up, and may stay silent for good. |
 
 Hardware timestamping, when the engine comes to use it, will need `CAP_NET_ADMIN` as well. With
 systemd 254 or later, `RestartSteps=` and `RestartMaxDelaySec=` (in the unit, commented) start a

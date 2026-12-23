@@ -4,8 +4,9 @@ An engine started with `--nmos` is an AMWA NMOS node: it serves the IS-04 v1.3 N
 the IS-05 Connection API (v1.1 and v1.2), registers with an NMOS registry, and advertises
 itself peer-to-peer while no registry is found. NMOS is **off unless `--nmos` is given**.
 
-What this version does and does not do, and the rules it follows. The design is the
-coordination note "Anyway and NMOS: IS-04 and IS-05 design" (approved 2026-12-19).
+What is claimed, requirement by requirement, is in [conformance/nmos.md](conformance/nmos.md): our
+own assessment, not a certificate. This page says what this version does and does not do, and the
+rules it follows. The design is the coordination note "Anyway and NMOS: IS-04 and IS-05 design" (approved 2026-12-19).
 
 ## Running it
 
@@ -73,7 +74,9 @@ A change made from the routing page or over AES70 shows within 250 ms.
 - **Registration** follows IS-04 "Behaviour: Registration" (Anyway Control's
   `registration::Registrar`): the Node, then Devices, Sources, Flows, Senders, Receivers; a
   heartbeat every 5 s; failover to the next registry with a heartbeat first; a backoff of 1 s
-  doubling to 64 s (with jitter) once every registry has failed. Each call is given up after the
+  doubling to 64 s (with jitter) once every registry has failed, until one has taken everything.
+  A registry that still holds the node at another API version (409) has it unregistered there
+  first, at the version it names, and then registered again. Each call is given up after the
   heartbeat interval. On stop, the node unregisters, children first, within 2 s: once stopping,
   each call is given up after 0.4 s (a call in flight too), and what is not deleted in time the
   registry's garbage collection removes when the heartbeats stop.
@@ -84,7 +87,7 @@ A change made from the routing page or over AES70 shows within 250 ms.
 ## Connection management (IS-05)
 
 An activation is one edit of the patch, all of it or none (saved, one line in the history as made
-over NMOS by its peer); an activation that changes nothing saves nothing. A change made from the
+over NMOS by its peer); an activation that changes nothing saves nothing, and starts the stream again (below). A change made from the
 page or over AES70 shows in `/active` within 250 ms; what a controller staged is left as it was.
 Times are TAI read from the system clock.
 
@@ -96,7 +99,43 @@ Times are TAI read from the system clock.
   subscription is made, which takes the pair's outputs from any other.
 - The first leg's `multicast_ip`, `destination_port` and `source_ip`, where they differ from the
   SDP, are written into it (its `c=`, `m=` port and `a=source-filter` lines only; an SDP of two
-  streams is not rewritten); the second leg (the `--second-interface`) is shown, not applied yet.
+  streams is not rewritten).
+- **The second leg** (with `--second-interface`) is the subscription's second path: the stream is
+  received on both and played as one (SMPTE ST 2022-7). A transport file that sends one stream
+  twice (`a=group:DUP`) turns it on; a controller can turn it on itself with `rtp_enabled` and
+  `multicast_ip`. Turned on with nothing that says where it is, it is refused (400); so is the
+  first leg turned off alone, which the engine does not do. An engine on one interface has one
+  leg, and takes the first of such a file. The leg's address belongs to its stream: when a
+  Receiver goes to another stream, by a file with one leg or by a `sender_id`, the second leg is
+  that stream's own or off, never the one before's. A transport file is the whole description:
+  with one that has no second stream, the second leg is where its parameters say, or refused.
+  Measured (2026-12-22, a stream sent twice over
+  two pairs of virtual interfaces): with either network down for 5 s nothing is lost or heard in
+  the captured audio, while on one leg the same cut is silence. Turning the leg on or off or moving it joins
+  the whole stream again: a short break, as below.
+- **An address given stands.** The groups, ports and source filters a controller gives are what
+  is joined, on both legs, also when the stream is announced (SAP, RAVENNA) at others, until the
+  announcement says the same or the subscription is changed another way. The group and port
+  decide that: once the stream is announced there, the Receiver follows its sender again, also
+  when it moves. A source filter given stands by itself, until the same one is announced. This is not kept over a
+  restart: the engine then follows the stream by its name again, as any subscription, and
+  `/active` shows it. `/active` shows the addresses that are joined.
+- **A source filter that changes in an announcement does not break a playing stream**, on any
+  subscription: the filter joined is kept. Once the stream has been silent for 2 s it is joined
+  with the filter announced, at most once in 2 s. With two legs, so is one that has been down for
+  2 s while the other plays, as when its sender got a new address, at most once in 30 s, with no
+  break of the leg that plays. A filter a
+  controller changes is joined at once.
+- **A second leg is opened for its own stream only.** It is joined once its sender is heard and
+  sends the first leg's packets (SMPTE ST 2022-7: the same RTP packets); until then it is closed
+  and the first plays alone. `/active` shows the leg as on in both cases, since that is what was
+  asked for; whether it plays is in the subscription's state (flag 256, second path down) and in
+  the history ("path 2 down", "path 2 back").
+- **What is played there.** With a transport file or a `sender_id`, the stream it names: when
+  another name is announced at its address, the Receiver is silent and an alert says so. An
+  address given alone is played whoever sends there, one sender until that one falls silent;
+  which device it is cannot be checked. The patch file keeps which of the two it is, over
+  restarts of the engine.
 - A group the engine does not join (the control blocks 224.0.0.0/24 and 224.0.1.0/24, SAP's)
   or port 0, 319, 320 or 9875 is refused when staged (400).
 - With no transport file, the subscription's own SDP is used. With no
@@ -137,6 +176,23 @@ Times are TAI read from the system clock.
   again: a Receiver can always be turned off); if it also feeds other outputs, this pair's
   outputs are taken from it instead. Parked with a transport file and nothing held, a disabled
   subscription with no outputs keeps the file for the next activation.
+- **The same activation again** joins the stream again, a short break, said in the history: at
+  most once in 30 s. **This departs from IS-05**, which says that an activation must be applied
+  again each time, whether or not anything changed ("Re-Activating Senders & Receivers"). It is
+  on purpose: each one breaks the stream (the figures are below), and a controller that repeats
+  itself would keep it broken. While the stream plays, only the first of a run of repeats
+  less than 30 s apart does it; while it does not play, one in 30 s at most, so that it has time
+  to come up. Only a repeat of what is received or sent now is held back: set to A, B and A again
+  at once, it ends at A, and a Receiver that followed its sender elsewhere goes back to the
+  address given. One held back is answered 200 all the same (the parameters are the active ones),
+  and the first of a run is said in the history. It is an activation all the same: IS-04's
+  `version` rises and `activation_time` is its time, whether or not the stream was joined again.
+  How long the break is, measured between two engines on loopback, on the stream's own clock, ten
+  times each: 180 to 190 ms of silence for a Receiver, 71 to 81 ms for a Sender.
+  A Sender's is the same: its send is opened again on the same session and group. **The bound is
+  for repeats only.** A request that changes something is always carried out, so a peer that may
+  use the API and changes the port every second breaks the stream every second; it could as well
+  turn it off.
 - IS-04's `subscription.sender_id` is the `sender_id` IS-05 set, while it is active and nothing
   else has changed the subscription since.
 
@@ -167,8 +223,18 @@ Times are TAI read from the system clock.
 
 - **Peers**: loopback and the local subnets (the rule of the AES70 and metrics listeners), and
   the prefixes given to `--nmos-allow`. Any other peer's connection is closed unanswered.
-- **Host**: an IP literal, `localhost`, a `.local` name or the computer's name; any other is 403
-  (against DNS rebinding).
+- **Host**: an IP literal, `localhost`, the computer's name, or one of the computer's own
+  `.local` names; any other is 403 (against DNS rebinding). The own `.local` names are the
+  system's name for the computer (`<name>.local`), the name the engine's own mDNS answers for
+  it (`<name>-mdns` under `.local`), and either as a responder renames it after a name
+  conflict (with `-2`, `-3` and so on after it). Another computer's `.local` name is refused: any host of the network
+  can answer for a `.local` name of its choosing. A `.local` name is served only on a
+  connection that came in on a network address, never on loopback, and the computer's name
+  is asked of the system again at most every 5 s, so a name changed while the engine runs
+  is followed. A request with no `Host`, or with two, is 400. The NMOS APIs' own check
+  (anyway-control-nmos, against a page of another site changing the node) is given the same
+  Host and the request's `Content-Type`: a `PATCH` of `/staged` or a bulk `POST` that is not
+  `application/json` is 415.
 - **Origin and CORS**: a request with no `Origin` (a controller that is not a browser) is
   answered. A request from a browser page is answered only if its origin is listed with
   `--nmos-allow-origin` (then with `Access-Control-Allow-Origin`); from any other page it is 403,
@@ -195,7 +261,7 @@ Times are TAI read from the system clock.
   the NMOS node's lock is held, so other NMOS requests and the registration's next heartbeat
   wait up to 2 s (well inside the registry's 12 s expiry).
 - Not yet: unicast DNS-SD, IS-09, BCP-004-01 receiver capabilities, IS-08, BCP-008, IS-12; the
-  routing page as an NMOS controller; a Receiver's second leg applied; the `sender_id` kept in
+  routing page as an NMOS controller; the `sender_id` kept in
   the patch file (it is kept while the engine runs); a transport file for a send that is not
   sending.
 - Times are the system clock on the PTP timescale (UTC + 37 s), not the engine's PTP time.

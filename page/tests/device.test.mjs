@@ -20,7 +20,9 @@ import {
   clearEvents,
   deviceRoute,
   deviceHash,
+  settlePlan,
   enablePlan,
+  streamAdaptation,
   eventList,
   fromInput,
   hostDetail,
@@ -35,7 +37,6 @@ import {
   pickPlan,
   sendChannelsPlan,
   sendNamePlan,
-  streamAdaptation,
   toOutput,
 } from "../page.mjs";
 
@@ -92,11 +93,16 @@ test("a name is refused when empty, with a control character, or too long", () =
   assert.equal(labelProblem("Desk"), "");
   assert.match(labelProblem("  "), /empty/);
   assert.match(labelProblem("a\tb"), /control/);
-  assert.equal(labelProblem("ü".repeat(255)), "");
-  assert.match(labelProblem("x".repeat(256)), /255 characters/);
-  // The device name's limit is 255 bytes (SetDeviceName): 128 two-byte characters are 256.
+  // The limit is 255 bytes of UTF-8 for every name and label, as the engine's.
+  assert.equal(labelProblem("x".repeat(255)), "");
+  assert.match(labelProblem("x".repeat(256)), /255 bytes/);
+  // 128 two-byte characters are 256 bytes; 127 and one more byte are 255.
+  assert.match(labelProblem("ü".repeat(128)), /255 bytes/);
+  assert.equal(labelProblem("ü".repeat(127) + "x"), "");
+  // A four-byte character across the limit (bytes 253 to 256), and one ending on it.
+  assert.match(labelProblem("x".repeat(252) + "\u{1F3B5}"), /255 bytes/);
+  assert.equal(labelProblem("x".repeat(251) + "\u{1F3B5}"), "");
   assert.match(labelProblem("ü".repeat(128), { bytes: true }), /255 bytes/);
-  assert.equal(labelProblem("ü".repeat(127), { bytes: true }), "");
 });
 
 test("a device's place in the address is read back as written", () => {
@@ -177,6 +183,29 @@ test("turning a send or a receive on and off", () => {
   assert.deepEqual(enablePlan(p, 1, false), { ops: [{ method: "ApplyEndpointCommand", args: [1, "Stop"] }] });
   assert.deepEqual(enablePlan(p, 2, true), { ops: [{ method: "ApplyEndpointCommand", args: [2, "Start"] }] });
   assert.match(enablePlan(p, 7, true).error, /gone/);
+});
+
+test("a press settles exactly what was read, or nothing", () => {
+  const name = subscriptionsOf(engine()).find((s) => s.id === 2).name;
+  const sentence = `unit replaced: check that it is the right one: ${name} was 00a1 at 192.0.2.4, is 00b2 at 192.0.2.5`;
+  const asking = (text, more = {}) => {
+    const p = engine({ alerts: [{ seq: 1, kind: 24, level: 1, id: 2, since: 1000, text }], ...more });
+    return { ...p, states: p.states.map((s) => (s.id === 2 ? { ...s, flags: 1 } : s)) };
+  };
+  const p = asking(sentence);
+  const read = buildView([p]).alerts.find((a) => a.settle);
+  assert.equal(read.settle.words, "Accept this unit");
+  // Pointed at its own stream, by name alone; done once the engine still shows that name.
+  const accept = settlePlan(p, read.subscription, read.settle);
+  assert.deepEqual(accept, { ops: [{ method: "SetEndpointAdaptationData", args: [2, streamAdaptation(name)] }] });
+  assert.equal(planShown(p.endpoints, accept.ops, new Set()), true);
+  // A third unit by then, the alert over, another stream, the subscription gone: nothing.
+  const changed = /changed meanwhile/;
+  assert.match(settlePlan(asking(sentence.replaceAll("00b2", "00c3")), 2, read.settle).error, changed);
+  assert.match(settlePlan({ ...p, alerts: [] }, 2, read.settle).error, changed);
+  const other = { ...p, endpoints: p.endpoints.map((e) => (e.IDInternal === 2 ? { ...e, AdaptationData: streamAdaptation("Other stream") } : e)) };
+  assert.match(settlePlan(other, 2, read.settle).error, changed);
+  assert.match(settlePlan({ ...p, endpoints: [] }, 2, read.settle).error, changed);
 });
 
 test("a rename is shown once the endpoints carry the new label", () => {

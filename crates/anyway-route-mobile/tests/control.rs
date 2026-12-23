@@ -141,6 +141,23 @@ fn phone(dir: &Folder) -> Arc<MobileCore> {
     )
 }
 
+/// [`phone`] on another network: the tests' engines (loopback) are on none of its subnets, so
+/// nothing found there is to be connected to; what the person added there still is.
+fn phone_elsewhere(dir: &Folder) -> Arc<MobileCore> {
+    MobileCore::with_options(
+        CoreConfig {
+            state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
+            interface: None,
+        },
+        Options {
+            interface: Some(Ipv4Addr::LOCALHOST),
+            audio: Arc::new(|| Ok(Box::new(TestSink::new(2, 48_000)) as _)),
+            sap: false,
+            pair_loopback: false,
+        },
+    )
+}
+
 /// A phone whose sound output is opened by `audio`.
 fn phone_with(dir: &Folder, audio: anyway_route_mobile::listen::OpenAudio) -> Arc<MobileCore> {
     MobileCore::with_options(
@@ -290,6 +307,7 @@ fn an_engine_is_mirrored_and_a_pick_is_what_it_then_holds() {
                 label: "Desk".into(),
                 name: "Desk".into(),
                 identity: None,
+                follow: None,
                 enabled: true,
                 last_ptp: false,
                 redundant_set: 0,
@@ -785,6 +803,7 @@ fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_
                 label: "Desk".into(),
                 name: "Desk".into(),
                 identity: None,
+                follow: None,
                 enabled: true,
                 last_ptp: false,
                 redundant_set: 0,
@@ -862,6 +881,142 @@ fn a_device_that_refuses_subscriptions_stays_on_one_connection() {
     assert_eq!(device.connections.load(Ordering::Relaxed), 1);
 }
 
+/// What an engine lists is judged by the phone's network at each start: a device only found is
+/// not saved as the person's own, so it does not come back on a network where it would be
+/// refused. The one the person added does, on any network.
+#[test]
+fn a_device_only_found_is_not_the_persons_own_after_a_restart() {
+    let dir = Folder::new("found-restart");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let b = Face::serve(&dir, "b.toml", "Bravo", Mode::Normal);
+    lock(&a.core).set_engines(1_000, vec![found_at("Bravo", b.id())]);
+    let reached = |core: &MobileCore, id: &str| {
+        let rows = core.devices();
+        rows.iter().any(|r| r.id == id && r.reachable)
+    };
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), a.port);
+    until("both are reached", || {
+        reached(&core, &a.id()) && reached(&core, &b.id())
+    });
+    drop(core);
+
+    let core = phone_elsewhere(&dir);
+    until("the person's own comes back", || reached(&core, &a.id()));
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(
+        !core.devices().iter().any(|r| r.id == b.id()),
+        "only found, and refused here: {:?}",
+        core.devices().iter().map(|r| &r.id).collect::<Vec<_>>()
+    );
+    // Added by the person, it is theirs: reached at once, and after a restart.
+    core.add_address("127.0.0.1".into(), b.port);
+    until("added, it is reached", || reached(&core, &b.id()));
+    drop(core);
+    let core = phone_elsewhere(&dir);
+    until("and comes back", || reached(&core, &b.id()));
+}
+
+/// What the phone's own browser hears is held to the rule for what an engine lists: mirrored
+/// on a network the phone is on, by the name heard until it says its own, never saved, and
+/// not connected to where the rule refuses it. One of the person's own stays theirs.
+#[test]
+fn a_device_heard_nearby_is_mirrored_by_the_rule_and_never_saved() {
+    let dir = Folder::new("nearby");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let b = Face::serve(&dir, "b.toml", "Bravo", Mode::Normal);
+    let row = |core: &MobileCore, id: &str| core.devices().into_iter().find(|r| r.id == id);
+    let reached = |core: &MobileCore, id: &str| row(core, id).is_some_and(|r| r.reachable);
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), a.port);
+    // The person's own, heard as well: still theirs.
+    core.found_nearby("127.0.0.1".into(), a.port, "Alpha".into());
+    core.found_nearby("127.0.0.1".into(), b.port, "Bravo (nearby)".into());
+    // Not on a subnet of the phone's, a name, no port: none is mirrored.
+    core.found_nearby("192.0.2.1".into(), 65000, "Elsewhere".into());
+    core.found_nearby("amp.example.com".into(), 65000, "By name".into());
+    core.found_nearby("127.0.0.1".into(), 0, "No port".into());
+    until("both are reached", || {
+        reached(&core, &a.id()) && reached(&core, &b.id())
+    });
+    assert_eq!(core.devices().len(), 2, "{:?}", core.devices());
+    assert_eq!(row(&core, &b.id()).unwrap().name, "Bravo", "its own name");
+    drop(core);
+
+    let core = phone_elsewhere(&dir);
+    until("the person's own comes back", || reached(&core, &a.id()));
+    assert!(row(&core, &b.id()).is_none(), "heard, not saved");
+    core.found_nearby("127.0.0.1".into(), b.port, "Bravo (nearby)".into());
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(row(&core, &b.id()).is_none(), "refused on this network");
+    // The person adds it: theirs.
+    core.add_address("127.0.0.1".into(), b.port);
+    until("added, it is reached", || reached(&core, &b.id()));
+}
+
+/// A device found and reached, then added by the person: theirs from then on, though it was
+/// connected already.
+#[test]
+fn a_found_device_the_person_adds_is_saved_as_theirs() {
+    let dir = Folder::new("found-added");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let b = Face::serve(&dir, "b.toml", "Bravo", Mode::Normal);
+    lock(&a.core).set_engines(1_000, vec![found_at("Bravo", b.id())]);
+    let reached = |core: &MobileCore, id: &str| {
+        let rows = core.devices();
+        rows.iter().any(|r| r.id == id && r.reachable)
+    };
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), a.port);
+    until("Bravo is reached", || reached(&core, &b.id()));
+    core.add_address("127.0.0.1".into(), b.port);
+    drop(core);
+    let core = phone_elsewhere(&dir);
+    until("Bravo comes back", || reached(&core, &b.id()));
+}
+
+/// A list saved before it said whose each device is: every device in it is still listed, none
+/// is lost, and each is held to the rule for found ones until the person adds it again.
+#[test]
+fn a_list_saved_before_it_said_whose_keeps_every_device_and_judges_it() {
+    let dir = Folder::new("legacy");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let phone_dir = dir.0.join("phone");
+    std::fs::create_dir_all(&phone_dir).unwrap();
+    std::fs::write(phone_dir.join("known-devices.txt"), format!("{}\n", a.id())).unwrap();
+    let row = |core: &MobileCore| core.devices().into_iter().find(|r| r.id == a.id());
+
+    let core = phone_elsewhere(&dir);
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(!row(&core).expect("still listed").reachable, "refused here");
+    drop(core);
+    // On a network it is on: connected with nothing asked of the person.
+    let core = phone(&dir);
+    until("reached", || row(&core).is_some_and(|r| r.reachable));
+    drop(core);
+    // Reached, it is still not known to be theirs; added, it is.
+    let core = phone_elsewhere(&dir);
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(!row(&core).expect("still listed").reachable);
+    core.add_address("127.0.0.1".into(), a.port);
+    until("reached at once", || {
+        row(&core).is_some_and(|r| r.reachable)
+    });
+    drop(core);
+    let core = phone_elsewhere(&dir);
+    until("reached again", || row(&core).is_some_and(|r| r.reachable));
+}
+
+fn found_at(name: &str, address: String) -> FoundEngine {
+    FoundEngine {
+        name: name.into(),
+        ws_url: String::new(),
+        address,
+        aid: [0; 16],
+        caps: 0,
+    }
+}
+
 /// An engine the phone reached is remembered in its state: the next start mirrors it again
 /// with no address given, and an address never reached is not remembered.
 #[test]
@@ -932,6 +1087,78 @@ fn the_last_streams_are_listed_stale_at_the_next_start() {
     assert_eq!(desk.channels, 2);
 }
 
+/// A search finds, it does not choose: what it finds is not saved, so on another network it is
+/// not there after a restart; what the person then adds or pairs with is, on any network.
+#[test]
+fn what_a_search_finds_is_saved_only_once_the_person_picks_it() {
+    let dir = Folder::new("search-restart");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let b = Face::serve(&dir, "b.toml", "Bravo", Mode::Normal);
+    let c = Face::serve(&dir, "c.toml", "Charlie", Mode::Normal);
+    let there = |core: &MobileCore, id: &str| core.devices().iter().any(|r| r.id == id);
+    let reached = |core: &MobileCore, id: &str| {
+        let rows = core.devices();
+        rows.iter().any(|r| r.id == id && r.reachable)
+    };
+    let core = phone(&dir);
+    for f in [&a, &b, &c] {
+        core.sweep_hosts(vec![Ipv4Addr::LOCALHOST], f.port);
+    }
+    until("all three are found and read", || {
+        [&a, &b, &c].iter().all(|f| reached(&core, &f.id()))
+    });
+    core.add_address("127.0.0.1".into(), b.port);
+    let code = format!("anyway://engine?v=1&name=Charlie&a=127.0.0.1:{}", c.port);
+    assert_eq!(core.pair(code).unwrap(), c.id());
+    drop(core);
+
+    let core = phone_elsewhere(&dir);
+    until("the one added and the one paired with come back", || {
+        reached(&core, &b.id()) && reached(&core, &c.id())
+    });
+    assert!(!there(&core, &a.id()), "only found by a search");
+    drop(core);
+    // On its own network again it is found anew.
+    let core = phone(&dir);
+    assert!(!there(&core, &a.id()));
+    core.sweep_hosts(vec![Ipv4Addr::LOCALHOST], a.port);
+    until("found anew", || reached(&core, &a.id()));
+}
+
+/// A search mirrors only what answers as an engine, and connects to nothing the rule for found
+/// devices refuses (the name it asks for may resolve to anywhere).
+#[test]
+fn a_search_mirrors_engines_only_and_leaves_alone_what_the_rule_refuses() {
+    let dir = Folder::new("search-rule");
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = calls.clone();
+    std::thread::spawn(move || {
+        for c in listener.incoming() {
+            count.fetch_add(1, Ordering::Relaxed);
+            drop(c);
+        }
+    });
+    let core = phone_elsewhere(&dir);
+    core.sweep_hosts(vec![Ipv4Addr::LOCALHOST], port);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(calls.load(Ordering::Relaxed), 0, "refused: not even tried");
+    assert!(core.devices().is_empty());
+    drop(core);
+    let core = phone(&dir);
+    core.sweep_hosts(vec![Ipv4Addr::LOCALHOST], port);
+    until("tried, and asked whether it is an engine", || {
+        calls.load(Ordering::Relaxed) >= 2
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        core.devices().is_empty(),
+        "not an engine: {:?}",
+        core.devices()
+    );
+}
+
 /// Pairing by an engine's code: its addresses are tried in order, the first that answers is
 /// mirrored (and so remembered), and the code's name is no more than a hint.
 #[test]
@@ -944,6 +1171,9 @@ fn pairing_connects_to_the_first_address_in_the_code_that_answers() {
         face.port
     );
     assert_eq!(core.pair(code).unwrap(), face.id());
+    // Saved by the time it says so: an app ended now has it at the next start.
+    let kept = std::fs::read_to_string(dir.0.join("phone/known-devices.txt")).unwrap();
+    assert!(kept.lines().any(|l| l == face.id()), "{kept}");
     until("the engine is read", || {
         core.devices()
             .iter()

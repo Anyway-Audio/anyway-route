@@ -1,0 +1,62 @@
+version = 3
+name = "Golden Engine"
+outputs = [
+    "Out 1",
+    "Out 2",
+    "Out 3",
+]
+inputs = []
+default_send_decided = false
+last_id = 3
+sends_on_card = false
+send = []
+
+[[subscription]]
+id = 1
+label = "Example Stage"
+name = "Example Stage"
+identity = "from=192.0.2.1;session=192.0.2.1/7;last=192.0.2.1,198.51.100.1@239.1.2.3:5004"
+enabled = true
+follow = "name"
+last_ptp = false
+redundant_set = 0
+
+[[subscription.map]]
+output = 1
+channel = 1
+
+[[subscription.path]]
+endpoint = 1
+
+[[subscription]]
+id = 2
+label = "Example Truck"
+name = "Example Truck"
+enabled = true
+follow = "address"
+last_ptp = false
+redundant_set = 0
+
+[[subscription.map]]
+output = 2
+channel = 1
+
+[[subscription.path]]
+endpoint = 2
+
+[[subscription]]
+id = 3
+label = "Example Van"
+name = "Example Van"
+enabled = true
+follow = "sdp"
+last_ptp = false
+redundant_set = 0
+
+[[subscription.map]]
+output = 3
+channel = 1
+
+[[subscription.path]]
+endpoint = 3
+# crc32 87182b63: written by Anyway Route over the lines above; remove this line if you edit the file by hand

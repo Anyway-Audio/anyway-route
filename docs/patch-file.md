@@ -41,7 +41,8 @@ its lock in `DIR` (`DIR/patch.toml`), in place of `--patch`; `--log-dir DIR` put
 log there. See [service.md](service.md).
 
 **Beside it.** A few small files live beside the patch file and are not part of it: `device-id`,
-the engine's device ID; `labels.toml`, the Labels a controller set over AES70 on the
+the engine's device ID; `path-interfaces`, the network interfaces the first and the second paths
+were last received on (at a start on others, the history says so); `labels.toml`, the Labels a controller set over AES70 on the
 engine's three objects ([aes70.md](aes70.md), "Labels"); and `ptp-guards.toml`, the
 trusted-leader list a controller set over AES70, there only once one was set
 ([aes70.md](aes70.md), "The PTP guards"). `firewall-noted` (Linux) keeps the one line about
@@ -170,8 +171,13 @@ at most 255 characters; `name`, `label` and `identity` hold no control character
 or tabs); a send's `name` and `format.encoding` hold at most 255 characters and no control
 characters, and the `name` is not empty; each name in `inputs` holds at most 255 characters; a
 path's `sdp` holds at most 4096 bytes. A file past these limits cannot be read (see
-above). Output names longer than 255 characters, as a sound device reports them, are cut when a
-patch is first made.
+above). **These are the limits for reading a file.** What is set while the engine runs (over
+AES70, from the page) is held to 255 **bytes** of UTF-8, the limit of the AES70 face: 256 bytes
+are refused, and a character is never cut in two. A name or label of up to 255 characters that
+an earlier release saved (up to 1,020 bytes) still reads, is shown as it is and stays through
+changes of anything else; it meets the 255 bytes when it is itself next changed. Output and
+input names longer than 255 bytes, as a sound device reports them, are cut between characters
+when a patch is first made.
 
 ## Frozen
 
@@ -301,7 +307,8 @@ as taking an input the device does not have). Only the last channel is taken awa
 | `id` | 1 and up. The AES70 endpoint ID of path 1. |
 | `label` | A name for people. |
 | `name` | The stream's session name (the SDP `s=` line), matched exactly. |
-| `identity` | Optional. Extra identity of the stream's sender. |
+| `identity` | Optional. The unit the stream is known to come from, written by the engine once it plays: `device=<device ID>;from=<address>;session=<origin>/<session id>`, each part when known. Another unit under the name is played and flagged until a person accepts it. `;by=announcement`: an announcement of the name (or the description given, with its source filter) gives the address it sends from; `;by=person`: a person routed the stream while, or just before, that sender played, and it holds until another device is announced by the name or takes its place. Nothing is written because a sender has played for long. A text without `by` is not confirmed: only its `device` counts. `;last=<address>[,<address>]@<group>:<port>` is whom it played last, that unit or not: the sender of each path, taken first when the engine starts again. `;disputed`: the entry fell silent because it could not be told who sends; no sender is known then. Any other text counts as none. |
+| `follow` | Optional. What says whose audio is its own. `name`: its stream's name, as the network announces it; a device that announces another name at its address is never played. `address`: an address alone, set by an NMOS controller with neither an SDP nor a `sender_id`: whoever sends there is played, whatever is announced, and it is not moved. `sdp`: a stream given with an SDP that nothing announced then: as `address` until its name is announced at the SDP's group and port, or from its origin with its session, which writes `name`; announced otherwise, the name is another stream's. Left out (older files): as `address` until its name is announced at all, which writes `name`; one with an `identity` was. Any other word counts as left out. |
 | `enabled` | Whether the engine should receive it. |
 | `last_ptp` | Whether it was last timed by PTP. |
 | `redundant_set` | 0 = none; subscriptions sharing a number are one redundant stream. |
@@ -335,7 +342,10 @@ programs on the machine play to the card; a `--card null` card's silence), never
 device's input such as a laptop's microphone, which would put the room on the network unasked.
 An engine with no virtual card gets no default send; nothing is sent until a person makes one.
 One send is made for a store that has never had one, at the first moment all three are known:
-the virtual card, its inputs and the computer's name (the send's `name`). That is when the store
+the virtual card, its inputs and the computer's name (the send's `name`; the engine's own,
+when `--name` gives one; with an AES70 port other than 65000 and no `--name`, the port follows
+in brackets, so that two engines on one computer do not send under one name; two given the
+same `--name` still do: give each its own). That is when the store
 is made, if the program gives them then; otherwise when a later start gives the card (or its
 inputs). A store made without a card stays undecided, so a card given at a later start makes it
 then. It takes `sources = [1, 2]` (`[1]` if the card has one input) and `enabled = true`. If the store already holds a send
