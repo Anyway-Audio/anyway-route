@@ -366,6 +366,42 @@ fn a_refresh_registers_only_what_changed_and_moves_the_peer_to_peer_counters() {
     assert!(txt.contains(&("api_auth", "false".into())));
 }
 
+/// IS-04 v1.3, "Discovery: Peer to Peer Operation": a counter is an unsigned 8-bit number and goes
+/// back to 0 after 255. A send switched on and off 256 times: its Sender's counter alone moves,
+/// through 255 to 0, and to 1 after that.
+#[test]
+fn a_peer_to_peer_counter_goes_from_255_to_0() {
+    let d = Dir::new("wrap");
+    let core = core(&d);
+    let mut node = Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        t(100),
+        Default::default(),
+    );
+    let (send, mut enabled) = {
+        let c = lock(&core);
+        (c.patch().sends[0].id, c.patch().sends[0].enabled)
+    };
+    let said = |node: &Node| {
+        node.p2p_txt()
+            .into_iter()
+            .find(|(k, _)| *k == "ver_snd")
+            .map(|(_, v)| v)
+            .unwrap()
+    };
+    for n in 1..=257u64 {
+        enabled = !enabled;
+        lock(&core)
+            .set_send_enabled(n, 1_000 + n, send, enabled)
+            .unwrap();
+        assert!(node.refresh(&lock(&core), t(100 + n)));
+        assert_eq!(said(&node), (n % 256).to_string(), "change {n}");
+    }
+    assert_eq!(node.ver, [0, 0, 0, 0, 1, 0]);
+}
+
 /// One HTTP exchange with `to`: the status and the body.
 async fn http(to: SocketAddr, request: &str) -> (u16, Vec<u8>) {
     let mut s = TcpStream::connect(to).await.unwrap();

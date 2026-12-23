@@ -4,8 +4,9 @@ An engine started with `--nmos` is an AMWA NMOS node: it serves the IS-04 v1.3 N
 the IS-05 Connection API (v1.1 and v1.2), registers with an NMOS registry, and advertises
 itself peer-to-peer while no registry is found. NMOS is **off unless `--nmos` is given**.
 
-What this version does and does not do, and the rules it follows. The design is the
-coordination note "Anyway and NMOS: IS-04 and IS-05 design" (approved 2026-12-19).
+What is claimed, requirement by requirement, is in [conformance/nmos.md](conformance/nmos.md): our
+own assessment, not a certificate. This page says what this version does and does not do, and the
+rules it follows. The design is the coordination note "Anyway and NMOS: IS-04 and IS-05 design" (approved 2026-12-19).
 
 ## Running it
 

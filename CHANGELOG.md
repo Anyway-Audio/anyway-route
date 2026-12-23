@@ -9,6 +9,16 @@ listed at its end.
 
 ## Unreleased
 
+### Added: a statement for AMWA NMOS
+
+- docs/conformance/nmos.md answers IS-04 v1.3, IS-05 v1.1 and v1.2 and BCP-002 requirement by
+  requirement, with the evidence for each. It is our own assessment: no outside body has tested
+  or certified it. It says what is not kept, among it: an activation repeated within 30 s is not
+  always applied again, CORS headers go only to the pages listed, and there is no TLS and no
+  authorization.
+- AMWA's `nmos-testing` run again: IS-05-01 now passes 61 of 61
+  (docs/hardware-test-results.md).
+
 ### Fixed: an NMOS Sender names no Receiver
 
 - A controller that gives a Sender a `receiver_id` over IS-05 finds it in `/active`, as before,

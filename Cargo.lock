@@ -145,6 +145,9 @@ name = "anyway-conformance"
 version = "0.1.0-beta.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09e810bb3698daf3dd2a7129c964f81030ce838eb0384f166393e1951fb2718d"
+dependencies = [
+ "toml",
+]
 
 [[package]]
 name = "anyway-control-client"
@@ -285,6 +288,7 @@ dependencies = [
 name = "anyway-route-cli"
 version = "0.1.0-beta.3"
 dependencies = [
+ "anyway-conformance",
  "anyway-control-discovery",
  "anyway-control-net",
  "anyway-dns",
