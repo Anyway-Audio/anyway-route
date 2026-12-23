@@ -7,6 +7,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  ListCache,
   observeAlerts,
   loadAlertBook,
   alertSections,
@@ -1459,6 +1460,44 @@ test("the drawn rows and the summary come from the core", () => {
   const keys = rows.filter((r) => r.type === "channel").map((r) => r.key);
   const cols = JSON.parse(v.core.columns("[]")).map((c) => c.key);
   assert.deepEqual(JSON.parse(v.core.summary(JSON.stringify(keys), JSON.stringify(cols))), { on: true, problem: true }); // fine 1: no sound arriving
+  // A whole draw's answers are those of one cell at a time.
+  const labels = JSON.parse(v.core.labels(JSON.stringify([...keys, ""]), JSON.stringify([...cols, ""])));
+  assert.deepEqual([labels.length, labels[0].length], [keys.length + 1, cols.length + 1]);
+  labels.forEach((row, i) =>
+    row.forEach((x, j) => {
+      const one = JSON.parse(v.core.crossing("unlocked", keys[i] ?? "", cols[j] ?? ""));
+      assert.deepEqual(x, one && [one.label, one.own]);
+    }),
+  );
+  const cells = JSON.parse(v.core.summaries(JSON.stringify(keys.map((k) => [k])), JSON.stringify([...cols.map((c) => [c]), cols, []])));
+  const said = keys.flatMap((k, i) =>
+    [...cols.map((c) => [c]), cols, []].flatMap((c, j) => {
+      const one = JSON.parse(v.core.summary(JSON.stringify([k]), JSON.stringify(c)));
+      return one.on ? [[i, j, one.problem]] : [];
+    }),
+  );
+  assert.ok(said.length > 0);
+  assert.deepEqual(cells, said);
+});
+
+test("a view with the long lists kept in the core is the view of the whole snapshots, draw after draw", () => {
+  const seen = (name, dest) => ({ name, origin: "192.0.2.9", sessionId: "7", host: "192.0.2.9", destination: dest, channels: 2, encoding: "L24", sampleRate: 48000, packetTime: 1000, own: false });
+  const box = (n) => ({ name: `Box ${n}`, wsUrl: "", address: `192.0.2.${n}`, aid: String(n).padStart(32, "0"), caps: 65536 });
+  let a = engine("ws://192.0.2.11:8080/", "Desk", { streamsSeen: [seen("Mic", "239.0.0.1:5004")], devicesFound: [box(70)] });
+  const b = engine("ws://192.0.2.12:8080/", "Amp", { endpoints: [sub(2, "Mic")], states: [{ id: 2, fine: 3, name: "Mic" }], streamsSeen: null, devicesFound: null });
+  const lists = new ListCache();
+  const shown = (v) => ({ ...v, core: null, _index: null });
+  const same = (peers) => assert.deepEqual(shown(buildView(peers, { lists })), shown(buildView(peers)));
+  same([a, b]);
+  assert.ok(buildView([a, b], { lists }).sends.some((d) => d.name === "Box 70"));
+  same([a, b]);
+  // A new list, one engine gone, back with another list, and a list no longer given.
+  a = { ...a, streamsSeen: [seen("Mic", "239.0.0.1:5004"), seen("Desk mix", "239.0.0.2:5004")] };
+  same([a, b]);
+  same([b]);
+  same([{ ...a, devicesFound: [box(71)] }, b]);
+  same([{ ...a, streamsSeen: undefined, devicesFound: undefined }, b]);
+  same([]);
 });
 
 test("a stream last heard is said in this computer's time, on the matrix and in a player's state", () => {

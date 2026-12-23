@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use super::matrix::{Matrix, ReceiveDevice, SendDevice, NOT_SEEN_DEVICE};
-use super::sorted::SortedSet;
+use super::sorted::{SortedMap, SortedSet};
 use super::Inserted;
 
 /// One row as drawn. `fold`: the channel keys a folded header stands for (`None` when open).
@@ -225,6 +225,35 @@ pub fn summary(m: &Matrix, rows: &[String], cols: &[String]) -> Summary {
                 out.problem |= s.kind.is_problem();
             }
         }
+    }
+    out
+}
+
+/// The cells of a drawn matrix that are on: for each of `rows` and `cols` (each the channel keys
+/// it stands for) [`summary`]'s answer, as (row, column, problem) by their places in the lists;
+/// a cell not named is off. It walks the routes there are, not the cells.
+pub fn summaries(
+    m: &Matrix,
+    rows: &[Vec<String>],
+    cols: &[Vec<String>],
+) -> Vec<(usize, usize, bool)> {
+    let mut col_at: SortedMap<&str, Vec<usize>> = SortedMap::new();
+    for (j, keys) in cols.iter().enumerate() {
+        for k in keys {
+            col_at.or_default(k.as_str()).push(j);
+        }
+    }
+    let mut out = Vec::new();
+    for (i, keys) in rows.iter().enumerate() {
+        let mut on: SortedMap<usize, bool> = SortedMap::new();
+        for to in keys.iter().filter_map(|k| m.routes.get(k)) {
+            for (c, s) in to {
+                for j in col_at.get(c.as_str()).into_iter().flatten() {
+                    *on.or_insert(*j, false) |= s.kind.is_problem();
+                }
+            }
+        }
+        out.extend(on.into_iter().map(|(j, problem)| (i, j, problem)));
     }
     out
 }

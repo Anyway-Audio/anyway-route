@@ -278,7 +278,7 @@ had it.
 | ApplyEndpointCommand | ConnectAndStart, Connect, Start, SetReady: enable. StopAndDisconnect, Disconnect, Stop: disable (the subscription or send is kept). None: nothing. |
 | SetEndpointUserLabel | Changes the label; a send's label is its name, so this renames it. |
 | SetEndpointChannelMap | Replaces the map (a send's pick of inputs), with the same checks as AddEndpoint. |
-| SetEndpointAdaptationData | Points the subscription at another stream (first path's ID only), with the same 64-channel check on a description as AddEndpoint. An `identity:` line in it is ignored: the identity stored is the one the engine learns from the stream. The same name with no description keeps the description stored. On a send: ParameterError. |
+| SetEndpointAdaptationData | Points the subscription at another stream (first path's ID only), with the same 64-channel check on a description as AddEndpoint. An `identity:` line in it is ignored: the identity stored is the one the engine learns from the stream. The same name with no description keeps the description stored, and accepts the unit it plays now: flag 1 (unit replaced) and alert 24 go. On a send: ParameterError. |
 | GetEndpointStatuses, GetEndpointStatus | The state (below). |
 | GetEndpointCounterSets, GetEndpointCounterSet, GetEndpointCounter | Four counters per endpoint: 1 "Lost packets", 2 "Late packets", 3 "Gaps played", 4 "Resyncs". They are the current session's and feed's, and count from zero again when the engine joins the stream again. These counter sets are the only counts a controller reads over AES70: the engine's own counts across sessions (received, reordered, dropouts) go to the history and the metrics (below). A send's: 1 "Sent packets", 2 "Failed packets", 3 "Resyncs", 4 "Source gaps". |
 | ResetEndpointCounterSet | Counts the endpoint's counters from zero again for every session (the engine is not restarted; the reset is not saved, and is kept by the face, not the engine). A send's counters start from zero at each open: a reopen after a reset drops the reset, and they read as counted. A counter falls only at a reset or a reopen. |
@@ -753,7 +753,7 @@ and the next label set replaces it.
 | Method 3.7 | SetClockSettings(domain: u8, priority1: u8, priority2: u8, neverLead: boolean) | Sets the engine's clock role by the priority1 it announces: 1 pinned primary, 2 pinned backup, 250 automatic (by quality); saved in the patch (`clock_role`), with a history line and an event (kind 7). The domain must be the engine's (`--domain`), priority2 128 and neverLead false; any other value is ParameterOutOfRange. A domain over 127 is ParameterOutOfRange (the face's check). Refused as locked when the patch is pinned; a pinned role is NotImplemented on an engine started with `--no-serve` or `--send-own-clock`, which serves no clock (its settings then say automatic, whatever the file keeps) |
 | Method 3.8 | GetHistory(count: u16) or GetHistory(count: u16, before: u64) | A list of up to count history lines, newest first; with before, only lines whose sequence number is below it. At most 16 KiB of lines per answer, encoded (the newest that fit): to read further back, call again with before = the oldest sequence number answered. |
 | Method 3.9 | GetMyAccess() | The session's access: Role (u8: 1 viewer, 2 operator, 3 admin), PrincipalKind (u8, as a Source's kind), PrincipalName (string), Locked (boolean, the device lock: always false on the engine) |
-| Method 3.10 | GetLatencies() | A list of latencies (EndpointID u32, Kind u8: 1 a receiver's link offset, 2 a send's fixed input latency, Microseconds u32); the engine answers none |
+| Method 3.10 | GetLatencies() | A list of latencies (EndpointID u32, Kind u8: 1 a receiver's link offset, 2 a send's fixed input latency, Microseconds u32); the engine answers none. A send of a sound input holds its audio for 25 ms and stamps each packet as it is sent (since 0.1.0-beta.4), so its timestamps do not show those 25 ms |
 | Method 3.11 | SetLinkOffset(endpoint: u32, microseconds: u32) | ParameterOutOfRange for an endpoint that is not a subscription; on the engine NotImplemented otherwise (it keeps no link offset) |
 | Method 3.12 | GetPowerLossRestore() | A list of phantom switches (ONo u32, Restore boolean); the engine has none |
 | Method 3.13 | SetPowerLossRestore(ono: u32, restore: boolean) | ParameterOutOfRange for an object that is not a phantom switch: on the engine, every call |
@@ -795,7 +795,7 @@ A state (one entry of GetStates, and of the States property):
 |---|---|---|
 | Endpoint ID | u32 | The subscription |
 | Fine state | u8 | 0 disabled, 1 missing, 2 found, 3 receiving, 4 conflict, 5 format mismatch, 6 no output device, 7 no outputs |
-| Flags | u16 | 1 unit replaced, 2 renamed, 4 clock holdover, 8 clock changed, 16 on the stream's own clock, 32 second path not played, 64 another source carries its name (the engine stays with the stream it receives), 128 first path down, 256 second path down, 512 resyncing: receiving, but the playout jumped 3 times or more in the last 10 s, held until none in the last 10 s (see "Resyncing", below) |
+| Flags | u16 | 1 unit replaced (until a person accepts it: alert 24), 2 renamed (not set: a renamed unit is not followed), 4 clock holdover, 8 clock changed, 16 on the stream's own clock, 32 second path not played, 64 another source carries its name (the engine stays with the stream it receives), 128 first path down, 256 second path down, 512 resyncing: receiving, but the playout jumped 3 times or more in the last 10 s, held until none in the last 10 s (see "Resyncing", below) |
 | Stream name | string | |
 | Identity | string | Empty when not known |
 | Last heard | u64 | When a packet last arrived, in milliseconds since 1970; 0 = never |
@@ -1054,10 +1054,54 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 20 PTP excess traffic | warn | over a 10 s window, the Syncs from the port of the master followed come at more than 1.5 times the rate its Syncs state (logMessageInterval), or a PTP management message was refused for its rate (ER 1009 5.4, 5.5, 5.8, 5.9; the text says the rates, or how many were refused). Only a stated interval of -7 (128 a second) to 4 (one each 16 s) is a rate: 127 says none is stated, and any other value is out of what any profile uses (perhaps forged) and is suspect: neither is judged. A change of the master followed, or of the interval it states, starts the window again with no verdict on the one it cut | 60 s of windows within; at once when no clock runs |
 | 21 step held | fail | with `--ptp-max-step` (off by default), the step guard of a clock holds a step of the leader's time beyond the limit while the grandmaster stayed the same: that clock keeps its old time (ER 1009 5.12, 5.13). One alert for each PTP domain whose clock holds one (the engine's, or one a stream or a send names); the text says by how much and the domain | the step is no longer held: accepted, gone back, or the guard let it go (a sleep); at once when no clock runs |
 | 22 leader refused | warn | the trusted-leader list is on (off by default) and a clock of this engine heard Announces naming a grandmaster the list does not hold: it is not followed, and does not hold the engine's clock back from serving (ER 1009 5.2). One alert; its text names the grandmasters refused in the last minute (at most 8 a clock), and follows them | none was heard for a minute, the list now holds them, or the list is turned off |
+| 23 address taken | fail | a subscription's stream is gone and another name is announced at its address: it is silent, not playing that device. Also while somebody sends to its address who is not told to be its own (below), with what a person can do. The text ends with "Route it again to play it" when pointing the subscription at its stream again plays it, and with "If it is the same device, take its new name to play it" when exactly one other name is announced at the first path's group and port, no other subscription plays that stream, it was not announced at another address before, and the device IDs do not say that it is another device: pointing the subscription at that name (SetEndpointAdaptationData, no description needed) keeps its outputs and plays it. The text names both: "Pulpit is gone; its address is now used by Dressing room". About the subscription; cleared when its own name is announced again, or the other goes. When its unit gave the address another name before (renamed, with no withdrawal heard) and it fell silent since, which name sends cannot be told: the text says so, and a person who points the subscription at its stream again plays it; else it waits until the old name times out, 300 s at most |
+| 24 unit replaced | warn | a subscription plays another unit than the one it is known by, or one that cannot be told to be the same (flag 1 of its state), or one that nothing says is its own: that holds while it plays, after a restart too. The text names both, by device ID, address and session. Cleared when a person points the subscription at its stream again (below), or when the unit turns out to be the known one |
+| 25 same device ID | warn | a device found by DNS-SD states this device's ID ("Another device has this device's ID: Laptop (2) at 192.0.2.7:65001"; at most 4 are named): two computers made from one disk image. A controller that goes by the ID may take one for the other. To give the copy its own, stop its engine, delete the `device-id` file beside its patch file and start it | none found does |
 | 26 another NMOS system | warn | at start, the NMOS System API read (IS-09) is of another system than the last time: the engine may have been moved. The text names the new and the old one; nothing is changed for it | not while the engine runs; the new one is the known one at the next start |
 | 27 the NMOS system's PTP domain | warn | at start, the NMOS System API read says another PTP domain than the engine's; the text names both, and the engine stays on its own | not while the engine runs |
 | 28 slow NMOS heartbeat | warn | at start, the NMOS System API read asks for heartbeats more than 60 s apart: a registry may drop the engine in between (many do after 12 s), and controllers then do not see it. The text names the system and the interval | not while the engine runs |
+| 29 address shared | warn | a subscription plays on from an address where another name is announced too. The text names both. Cleared when the other goes, or when the audio stops (then alert 23 says what holds). |
 | 31 NMOS registry refuses | warn | the NMOS registry refused the engine, or some of its entries (a 4xx to a registration). The text names the registry, at most three entries, how many more, and the status; whether controllers there do not see them or see them as they were before; and that the registry's own log says why. It follows what is refused | the registry has taken them, or everything is sent afresh |
+
+**Whose audio is played.** Each path of a subscription takes the packets of one sender, by source
+address. Before a session starts the engine listens to the address for 0.1 s at a time, and what
+is announced there decides:
+
+| Announced at the address | Played |
+|---|---|
+| its name alone | a sender its announcement gives (origin, source filter, announcer), as soon as it sends, also while another plays; or the one known from before, or the only one that sends there. When its announcer gave the address another name too and that has not timed out, only one its announcement gives |
+| another name alone | nobody (alert 23) |
+| both | a sender that only its own announcement gives; else nobody (alert 23) |
+| nothing | the one known from before; another only when nothing says where its unit is |
+
+In the place of a sender known from before, one that no announcement gives is played only after
+it has sent for 35 s, unless its name is announced anew meanwhile; alert 23 says who it is and
+that it plays by itself then, and pointing the subscription at its stream again plays it at once.
+While it plays and nothing says that it is the stream's own, alert 24 says so. After a silence because it could
+not be told who sends, no sender is known, also after a restart of the engine: a lone one waits
+like a new one, until the unit known before has played for 35 s from the address it had. When two or more send and nothing tells which is right, none is played: the stream
+needs an address of its own, or its description a source filter (`a=source-filter`).
+
+Audio confirmed as its own, with no gap of 2 s since, plays on when another name comes to the
+address (alert 29), unless that announcement gives its sender, or is the same device's under
+another name. For that it is confirmed when its announcement gives the sender, when a person
+routed the stream while it played, or once it has played for 35 s while its name was announced
+there and no other was. Only the first two are kept in the patch file: after a restart of the
+engine, a sender that has only played for long is a new one.
+
+Two devices with one name: the one that plays goes on (flag 64). Give each its own name.
+
+So a device whose announcement does not give the address it sends from is not known until a person
+routes the stream once while it plays. Until then, after a silence because it could not be told
+who sends, it waits 35 s, with alert 24 while it plays, also at each start of the engine. And when
+nothing was known, alert 24 for another device in its place is not raised again after a restart of
+the engine: there is nothing to compare it with.
+
+A second path is taken only from a sender whose RTP packets are the first's. A subscription kept
+as an address alone, or by an SDP that nothing has announced yet (`follow` in the
+[patch file](patch-file.md)), plays whoever sends there. While it is silent and its name is
+announced at another address, alert 23 says where; pointing it at its stream again takes it there.
+A unicast stream takes any sender.
 
 Kind 21 needs the operator: the held step is followed once it is accepted, with AnywayEngine's
 AcceptHeldStep (see "The PTP guards", below). Starting the engine again follows it too (a
@@ -1125,7 +1169,7 @@ over AES70.
 
 Kinds 7 to 11 are about the engine (endpoint 0) and its patch file, and stand from the start
 until the engine stops; a start that reads the file whole and as written has none of them but
-the mode's own. Kind 14 is about the engine's DNS-SD announcement. Kinds 12 and 13 are about
+the mode's own. Kind 14 is about the engine's DNS-SD announcement. Kinds 12, 13 and 25 are about
 the engine's lists of the network: while one stands,
 its text follows the count (GetAlerts reads it new, and the Alerts property is raised), without
 a new alert. Level **info** (pinned) is a choice made when the engine was set up, not a fault:

@@ -303,12 +303,9 @@ fn alerts_are_counted_by_kind_and_numbered() {
     assert_eq!(h.raised_total(AlertKind::MarginLow), 0);
     let seqs: Vec<u64> = h.alerts().iter().map(|a| a.seq).collect();
     assert_eq!(seqs, [1, 2]);
-    // 23 to 25 are on other branches: 29 and 30 too: with them, 1 to 31 and no gap.
     let numbers: Vec<u8> = AlertKind::ALL.iter().map(|k| k.number()).collect();
-    assert_eq!(
-        numbers,
-        (1..=22).chain(26..=28).chain([31]).collect::<Vec<u8>>()
-    );
+    // 30 is kept for an alert of other work.
+    assert_eq!(numbers, (1..=29).chain([31]).collect::<Vec<u8>>());
 }
 
 #[test]

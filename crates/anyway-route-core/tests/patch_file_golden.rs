@@ -21,7 +21,7 @@
 //!    diff, and check the fixtures still load.
 
 use anyway_route_core::patch::{
-    Card, CardKind, ClockPin, Format, MapEntry, Patch, PathEntry, SendStream, Subscription,
+    Card, CardKind, ClockPin, Follow, Format, MapEntry, Patch, PathEntry, SendStream, Subscription,
     CARD_VERSION, LOCATION_VERSION, NEWEST_VERSION, PATCH_VERSION,
 };
 use anyway_route_core::store::{Loaded, Store};
@@ -85,6 +85,7 @@ fn v3_full() -> Patch {
         label: "Stage left".into(),
         name: "Example Stage".into(),
         identity: Some("abc".into()),
+        follow: None,
         enabled: true,
         last_ptp: true,
         redundant_set: 1,
@@ -115,6 +116,7 @@ fn v3_full() -> Patch {
         label: "Talk-back \\ \"quoted\" \u{65e5}\u{672c}".into(),
         name: "Example Talkback".into(),
         identity: None,
+        follow: None,
         enabled: false,
         last_ptp: false,
         redundant_set: 0,
@@ -226,6 +228,53 @@ fn the_version_3_bytes_written_for_a_clock_role_are_pinned() {
     check_golden("clock-role.toml", &saved(&p, "role"));
 }
 
+/// Added to version 3 in a compatible way: what a subscription is followed by (`follow`), and
+/// whom it played last in its `identity`.
+#[test]
+fn the_version_3_bytes_written_for_what_is_followed_are_pinned() {
+    let mut p = v3_minimal();
+    p.outputs.push("Out 3".into());
+    for (id, name, follow, identity) in [
+        (
+            1,
+            "Example Stage",
+            Follow::Name,
+            Some("from=192.0.2.1;session=192.0.2.1/7;last=192.0.2.1,198.51.100.1@239.1.2.3:5004"),
+        ),
+        (2, "Example Truck", Follow::Address, None),
+        (3, "Example Van", Follow::Sdp, None),
+    ] {
+        p.add(Subscription {
+            id,
+            label: name.into(),
+            name: name.into(),
+            identity: identity.map(String::from),
+            follow: Some(follow),
+            enabled: true,
+            last_ptp: false,
+            redundant_set: 0,
+            map: vec![MapEntry {
+                output: id as u16,
+                channel: 1,
+            }],
+            paths: vec![PathEntry {
+                endpoint: id,
+                sdp: None,
+            }],
+        })
+        .unwrap();
+    }
+    let bytes = saved(&p, "follow");
+    check_golden("follow.toml", &bytes);
+    let text = String::from_utf8(bytes).unwrap();
+    assert_eq!(Patch::parse_file(&text).unwrap().0, p);
+    // A word it does not know is none, not a damaged file.
+    let other = text.replace("\"address\"", "\"colour\"");
+    let read = Patch::parse_file(&other).unwrap().0;
+    assert_eq!(read.get(2).unwrap().follow, None);
+    assert_eq!(read.get(3).unwrap().follow, Some(Follow::Sdp));
+}
+
 /// New in version 4: a virtual card, whose counts a person set; three outputs named and two in
 /// use, with a route kept on the third (missing).
 fn v4_card() -> Patch {
@@ -241,6 +290,7 @@ fn v4_card() -> Patch {
         label: "Stage".into(),
         name: "Example Stage".into(),
         identity: None,
+        follow: None,
         enabled: true,
         last_ptp: true,
         redundant_set: 0,
@@ -504,6 +554,11 @@ const PINS: &[(&str, usize, &str)] = &[
         "v3/clock-role.toml",
         289,
         "e2b0768dd04acf484cf335f569183ac63451e6f018f4b1ce2a88e652131f64c8",
+    ),
+    (
+        "v3/follow.toml",
+        1029,
+        "229ebf2fd6d0172e52e4ec673be27ea2ec86d2af474aaa3a543168caa55198bc",
     ),
     (
         "v3/full.toml",

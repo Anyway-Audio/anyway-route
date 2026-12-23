@@ -36,7 +36,7 @@ in. Keep the engine on a network whose hosts you trust.
 
 ## Supported versions
 
-Anyway Route is beta (`0.1.0-beta.3`, the newest release, with programs and on
+Anyway Route is beta (`0.1.0-beta.4`, the newest release, with programs and on
 crates.io; alpha before it). Fixes
 go to `main`; there are no backports.
 
