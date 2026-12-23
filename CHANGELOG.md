@@ -167,8 +167,8 @@ listed at its end.
   phone's own subnets** (never a name, which it would have resolved through DNS; never
   another subnet's address, a router's or a VPN host's, whatever its range; a link-local
   IPv6 address only with no zone or its own interface's), at most 64 of them and four at
-  one address (one that does not answer gives its place to one that waits, and the app is told
-  how many are left out), and drops one that no engine lists a minute after it last answered.
+  one address (those that do not answer take turns, in the order first named), and drops one that no engine lists a minute after it last answered.
+  A found device is listed once it has answered; how many are not is said under the list.
   The rule holds after a restart and a change of network too: a device only found is not saved
   as the person's own, and is judged again at every look at the engines' lists and before every
   connection, and when the phone's network changes; one the rule refuses is dropped, though an

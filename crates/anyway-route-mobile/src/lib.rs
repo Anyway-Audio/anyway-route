@@ -421,9 +421,10 @@ impl MobileCore {
         view::rows(&self.control.snapshot())
     }
 
-    /// The line for the foot of the device list when the engines found more devices than
-    /// this app follows (64, and four at one address): how many are not shown. None when every
-    /// device found that may be followed is.
+    /// The line for the foot of the device list when devices were found that are not in it: how
+    /// many, and why (they have not answered, or wait for their turn to be tried: at most 64
+    /// at once, four at one address). A found device is listed once it has answered. None when
+    /// there is none.
     pub fn devices_note(&self) -> Option<String> {
         self.control.found_note()
     }
