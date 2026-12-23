@@ -75,6 +75,13 @@ test("a page that was stopped or too busy to read does not take its own silence 
     run(BEAT_MS);
     assert.equal(a.checking, false);
   }
+  // A long draw: its time is not counted, and nothing is said of it.
+  const then = a.listened;
+  now += 4000;
+  assert.equal(a.checking, false);
+  a.beat();
+  drain();
+  assert.deepEqual([a.listened, a.checking], [then, false]);
   // Busy: the beats come, and what is posted behind them does not. No time was listened.
   const before = a.listened;
   for (let i = 0; i < 80; i++) { now += BEAT_MS; a.beat(); }

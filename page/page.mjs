@@ -55,14 +55,15 @@ export const TRACE_LEVELS = Object.freeze(["sends", "receives", "inputs", "outpu
  * The time the page itself was running and reading, by a beat every BEAT_MS. A page that was
  * stopped (its computer asleep, its tab frozen) or too busy to read its sockets did not listen in
  * that time, and must not take its own silence for a device's:
- * - a gap of more than STOPPED_MS between two beats counts for nothing, and starts CHECKING_MS
- *   in which nothing is judged (`checking`);
+ * - a gap of more than BUSY_MS between two beats counts for nothing; one of more than STOPPED_MS
+ *   is a stop, not a busy page, and starts CHECKING_MS in which nothing is judged (`checking`);
  * - `listened`, the time silence is counted by, moves only once what waited to be read when the
  *   beat came has had its turn: each beat posts a message behind it (`post`), and the time is
  *   the beat's when that message comes.
  */
 export const BEAT_MS = 250;
-export const STOPPED_MS = 2000;
+export const BUSY_MS = 2000;
+export const STOPPED_MS = 5000;
 export const CHECKING_MS = 5000;
 export class Attention {
   constructor(now, post = (f) => f()) {
@@ -79,7 +80,7 @@ export class Attention {
     const gap = Math.max(0, at - this.last);
     this.last = at;
     if (gap > STOPPED_MS) this.checkingUntil = this.ms + CHECKING_MS;
-    else this.ms += gap;
+    if (gap <= BUSY_MS) this.ms += gap;
     const ms = this.ms;
     this.post(() => {
       this.listened = Math.max(this.listened, ms);
