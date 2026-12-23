@@ -9,6 +9,14 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: the Mac files are signed on an Intel Mac
+
+- The release workflow signs, packs and notarizes the Mac files on GitHub's Intel Mac
+  (`macos-26-intel`), since on some days no Apple silicon one starts; a run by hand can pick
+  either (`mac_sign_runner`). The program is still for Apple silicon, and the package is still
+  installed and run on an Apple silicon Mac before a release
+  (`docs/packaging/macos-signing.md`, "Which Mac signs").
+
 ### Changed: on Anyway Stream 0.1.0-beta.9
 
 - Every Anyway Stream pin is `=0.1.0-beta.9` (`anyway-stream`, `anyway-stream-audio`,
