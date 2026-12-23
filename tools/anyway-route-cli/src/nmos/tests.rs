@@ -789,7 +789,18 @@ async fn a_resource_the_registry_answers_400_is_not_sent_again_until_it_changes(
     };
     lock_node(&node).apply_now(changed, tai_now());
     until("the changed sender", || kinds().len() > all.len()).await;
-    assert_eq!(kinds()[all.len()..], ["sender"]);
+    let before = beats();
+    until("two heartbeats more", || beats() >= before + 2).await;
+    assert_eq!(kinds()[all.len()..], ["sender"], "once");
+    let versions: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, _, j)| j["type"] == "sender")
+        .map(|(_, _, j)| j["data"]["version"].clone())
+        .collect();
+    assert_eq!(versions.len(), 2);
+    assert_ne!(versions[0], versions[1], "not the same one again");
 
     lock_node(&node).registrar.shutdown();
     tokio::time::timeout(Duration::from_secs(10), task)
