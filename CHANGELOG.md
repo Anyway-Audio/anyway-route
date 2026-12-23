@@ -9,6 +9,15 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: the page rests when nothing changes, and is faster again on a large network
+
+The page drew everything again at each read of an engine's clock, health and events, every 2 s
+for each engine. It now draws at once what matters (a route, a device lost, an alert), at most
+once a second what moves all the time, and nothing when nothing changed; long lists are read
+once, and crossings are touched only when one of them changed. With 1,000 devices and 10
+engines (simulated, Chrome) the page is whole in about 3 s and uses 6 % of a processor core
+when left alone, where it used a whole one.
+
 ### Fixed: a subscription never plays another device's stream
 
 - **A device that got the multicast address of one that is gone was played under the old name**,
