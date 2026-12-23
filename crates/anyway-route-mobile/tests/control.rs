@@ -1232,6 +1232,40 @@ fn the_last_streams_are_listed_stale_at_the_next_start() {
     assert_eq!(desk.channels, 2);
 }
 
+/// The identity belongs to the connection: an engine found that said a device ID, then one that
+/// says none at that address, gets no write before the person's yes.
+#[test]
+fn a_device_id_of_an_earlier_connection_lets_no_write_through() {
+    let dir = Folder::new("carried-id");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let (id, port) = (a.id(), a.port);
+    let core = phone(&dir);
+    core.found_nearby("127.0.0.1".into(), port, "Alpha".into());
+    until("Alpha is read with its ID", || {
+        core.devices().iter().any(|r| r.id == id && r.reachable)
+            && core
+                .shown_device(id.clone())
+                .is_some_and(|s| !s.device_id.is_empty())
+    });
+    a.gone();
+    until("Alpha is gone", || {
+        !core.devices().iter().any(|r| r.id == id && r.reachable)
+    });
+    let _b = Face::serve_with(&dir, "b.toml", "Bravo", Mode::Normal, port, false);
+    until("Bravo answers there", || {
+        core.devices()
+            .iter()
+            .any(|r| r.id == id && r.reachable && r.name == "Bravo")
+    });
+    assert!(core.needs_yes(id.clone()));
+    assert_eq!(
+        core.set_location(id.clone(), "Here".into()),
+        Err(CoreError::Refused {
+            reason: anyway_route_mobile::control::YES_FIRST.into()
+        })
+    );
+}
+
 /// An address given to another engine: it is not shown as the one the person added, nor
 /// patched, until they say it is the one they mean; and that holds after a restart.
 #[test]

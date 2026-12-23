@@ -503,7 +503,9 @@ async fn watch_network(control: Control) {
                 inner.consent.clear();
             }
             if inner.tried_on.as_ref() != Some(&reach) {
-                // What did not answer on the network before says nothing of this one.
+                // What did not answer on the network before says nothing of this one; nor
+                // was a yes given to who answers on it.
+                inner.consent.clear();
                 inner.tried.clear();
                 inner.tried_on = Some(reach.clone());
             }
@@ -782,7 +784,7 @@ struct Inner {
     /// By device that says no device ID: the connection on which the person said yes to
     /// changes, and the name it answered by. It dies with the connection, on a network change,
     /// and when another name or an ID appears.
-    consent: BTreeMap<String, (u64, String)>,
+    consent: BTreeMap<String, (u64, String, Reach)>,
     /// By engine: how many hold on to its mirror now ([`Control::hold`]).
     holds: BTreeMap<String, usize>,
     /// By device: the address it was last connected to at, looked up anew for a host name at
@@ -1030,20 +1032,54 @@ impl Inner {
     /// (`asked`), given back as it was read.
     /// The person said yes to changes on device `id`, as `shown` (checked): for its connection.
     fn allow_in(&mut self, id: &str, shown: &Shown) {
+        let on = self.reach_now();
         self.consent
-            .insert(id.to_string(), (shown.conn, shown.name.clone()));
+            .insert(id.to_string(), (shown.conn, shown.name.clone(), on));
+    }
+
+    /// What the phone may connect to now: the network a yes is given on.
+    fn reach_now(&self) -> Reach {
+        self.reach.as_ref().map_or_else(Reach::default, |r| r())
     }
 
     /// Whether changes to device `id` wait for the person's yes: it says no device ID and no
     /// yes holds for the connection up now, by the name it answers by now.
     fn needs_yes(&self, id: &str) -> bool {
+        let Some(d) = self.devices.iter().find(|d| d.id == id) else {
+            return false;
+        };
+        // Another answers here: refused as that, whatever the person says.
+        if self.strangers.contains_key(id) {
+            return false;
+        }
+        // Only the person's own, saying on this connection the very ID saved for it, is told
+        // from another without asking: an ID said is no proof by itself.
+        let saved = self.who.get(id).map(|w| w.aid);
+        if self.found.is_own(id) && saved.is_some() && device_id(d) == saved {
+            return false;
+        }
         let Some(now) = self.shown_now(id) else {
             return false;
         };
-        if now.aid.is_some() || self.strangers.contains_key(id) {
-            return false;
+        self.consent.get(id) != Some(&(now.conn, now.name, self.reach_now()))
+    }
+
+    /// Device `id` said device ID `aid` during a session: one of the person's own saved with
+    /// another ID, or with none, is another device answering here (never saved by itself), and
+    /// that session ends.
+    fn judge_again(&mut self, id: &str, aid: Option<[u8; 16]>, name: &str) {
+        if !self.found.is_own(id) || self.who.get(id).map(|w| w.aid) == aid {
+            return;
         }
-        self.consent.get(id) != Some(&(now.conn, now.name))
+        let who = aid.and_then(|aid| crate::known::Who::new(aid, name));
+        let name = named(name, "it says no name");
+        self.strangers
+            .insert(id.to_string(), Stranger { who, name });
+        self.consent.remove(id);
+        if let Some(client) = self.clients.get(id) {
+            client.close();
+        }
+        self.changed();
     }
 
     /// Where device `id` is: its address written out, or where its name last led.
@@ -1868,6 +1904,8 @@ impl Control {
                 return false;
             };
             let was = std::mem::replace(&mut d.reachable, false);
+            // Who it said it was is of the connection that is gone.
+            d.info = None;
             inner.up.remove(id);
             inner.view = None;
             d.endpoints_stale = false;
@@ -1989,6 +2027,11 @@ impl Control {
             if d.reachable != answered || (d.engine, d.shown_name(), device_id(d)) != said {
                 inner.view = None;
             }
+            // A device ID said anew in the session is judged again, as at its start.
+            let (aid, name) = (device_id(d), d.name.clone());
+            if aid.is_some() && aid != said.2 {
+                inner.judge_again(id, aid, &name);
+            }
             let now = Instant::now();
             if inner.found.due(list_changed, now) {
                 self.look(inner, now);
@@ -2026,7 +2069,8 @@ impl Control {
         self.engine_for(id, true)
     }
 
-    /// [`Control::engine`]; `change` false for a read, which needs no yes.
+    /// [`Control::engine`]; `change` false for a read or the phone's own send to it (listening),
+    /// which need no yes.
     fn engine_for(
         &self,
         id: &str,
@@ -2221,7 +2265,8 @@ impl Control {
         id: &str,
         endpoint: anyway_control_client::model::OcaMediaStreamEndpoint,
     ) -> Result<anyway_control_client::model::OcaMediaStreamEndpoint, CoreError> {
-        let (client, writing) = self.engine(id)?;
+        // Listening, which any device may be used for: no yes (only the phone's own send).
+        let (client, writing) = self.engine_for(id, false)?;
         self.block(async move {
             let _turn = writing.lock().await;
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
@@ -2245,7 +2290,8 @@ impl Control {
 
     /// Deletes engine `id`'s endpoint `endpoint` (a send to the phone ending).
     pub fn delete_endpoint(&self, id: &str, endpoint: u32) -> Result<(), CoreError> {
-        let (client, writing) = self.engine(id)?;
+        // The end of the phone's own send: no yes, as for asking for it.
+        let (client, writing) = self.engine_for(id, false)?;
         self.block(async move {
             let _turn = writing.lock().await;
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
@@ -2406,6 +2452,10 @@ async fn run(control: Control, id: String, number: u64) {
                 let serial = inner.conn_serial;
                 inner.conns.insert(id.clone(), serial);
                 inner.consent.remove(&id);
+                // Who it is, it says anew on this connection.
+                if let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) {
+                    d.info = None;
+                }
                 inner.at.insert(id.clone(), at);
                 inner.tried.remove(&id);
                 inner.changed();
@@ -2700,7 +2750,8 @@ impl Read {
             d.statuses = statuses;
         }
         if let Some(r) = self.device {
-            d.info = r.info.or(d.info.take());
+            // Of this connection only: what the one before said is no proof.
+            d.info = r.info;
             d.states = r.states;
             d.send_states = r.send_states;
             d.device_states = r.device_states;
@@ -3391,9 +3442,17 @@ mod tests {
         (rt, control, dir)
     }
 
-    /// What device `id` says from now on, its own task ended: nothing else changes it.
+    /// What device `id` says from now on, its own task ended: nothing else changes it. One of
+    /// the person's own is the one saved with that ID (as the person took it).
     fn says(control: &Control, id: &str, reachable: bool, aid: [u8; 16]) {
-        lock(&control.inner).stop(id);
+        {
+            let mut inner = lock(&control.inner);
+            inner.stop(id);
+            if inner.found.is_own(id) {
+                let who = crate::known::Who::new(aid, id).unwrap();
+                inner.who.entry(id.into()).or_insert(who);
+            }
+        }
         control.update(id, |d| {
             (d.engine, d.reachable) = (Some(true), reachable);
             d.info = Some(DeviceInfoEntry {
@@ -4898,6 +4957,106 @@ mod tests {
         let delta = crate::known::Who::new([4; 16], "Delta");
         assert!(!control.is_the_one(id, number, delta, "Delta"));
         assert!(!lock(&control.inner).who.contains_key(id));
+        control.shutdown();
+    }
+
+    /// What a device said of itself is of the connection it said it on: a read that says no
+    /// device info leaves none, and none is kept once the connection is lost.
+    #[test]
+    fn a_device_id_is_of_the_connection_it_was_said_on() {
+        let (_rt, control, _dir) = told();
+        let id = "192.0.2.41:65000";
+        control.mirror(&mut lock(&control.inner), id.into(), "Alpha".into());
+        connects(&control, id, "Alpha", Some([1; 16]));
+        let read = Read {
+            device: Some(DeviceRead {
+                info: None,
+                states: Vec::new(),
+                send_states: Vec::new(),
+                device_states: Vec::new(),
+                clock: None,
+            }),
+            ..Read::default()
+        };
+        control.update(id, |d| read.apply(d));
+        assert!(control.snapshot()[0].info.is_none(), "carried over");
+        connects(&control, id, "Alpha", Some([1; 16]));
+        let number = task(&control, id);
+        assert!(control.lost(id, number));
+        assert!(
+            control.snapshot()[0].info.is_none(),
+            "kept past the connection"
+        );
+        control.shutdown();
+    }
+
+    /// A device ID said is no reason to skip the yes: only the one saved for the person's own
+    /// device. One found that says an ID needs the yes; the person's own with the ID saved does
+    /// not, and with another ID it is another device.
+    #[test]
+    fn only_the_saved_id_of_ones_own_skips_the_yes() {
+        let (_rt, control, _dir) = told();
+        let found = "192.0.2.42:65000";
+        control.mirror(&mut lock(&control.inner), found.into(), "Found".into());
+        connects(&control, found, "Found", Some([7; 16]));
+        assert!(control.needs_yes(found), "an ID said is not one saved");
+        let id = "192.0.2.41:65000";
+        control.add(id);
+        let who = crate::known::Who::new([1; 16], "Alpha");
+        lock(&control.inner).who.insert(id.into(), who.unwrap());
+        connects(&control, id, "Alpha", Some([1; 16]));
+        assert!(!control.needs_yes(id), "its own, by the ID saved");
+        control.shutdown();
+    }
+
+    /// A read that changes the device ID during a session is judged again: one of the person's
+    /// own saved with no ID that now says one, or says another than the one saved, is another
+    /// device answering here, and that session ends.
+    #[test]
+    fn a_device_id_changed_in_a_session_is_judged_again() {
+        let (_rt, control, _dir) = told();
+        let info = |aid: [u8; 16]| DeviceInfoEntry {
+            aid,
+            ..DeviceInfoEntry::default()
+        };
+        for (id, saved) in [
+            ("192.0.2.41:65000", None),
+            ("192.0.2.43:65000", Some([1; 16])),
+        ] {
+            control.add(id);
+            if let Some(aid) = saved {
+                let who = crate::known::Who::new(aid, "Alpha").unwrap();
+                lock(&control.inner).who.insert(id.into(), who);
+            }
+            connects(&control, id, "Alpha", saved);
+            assert!(control.other(id).is_none());
+            control.update(id, |d| d.info = Some(info([9; 16])));
+            assert!(control.other(id).is_some(), "{id}: taken for the one saved");
+            assert!(!lock(&control.inner)
+                .who
+                .get(id)
+                .is_some_and(|w| w.aid == [9; 16]));
+            let note = control.note_of(id).unwrap();
+            assert!(note.starts_with("Another device answers here"), "{note}");
+        }
+        control.shutdown();
+    }
+
+    /// A yes was to who answered on the network the phone was on: on another one by the write,
+    /// the write is refused.
+    #[test]
+    fn a_network_change_between_the_yes_and_the_write_asks_again() {
+        let (_rt, control, _dir) = told();
+        let id = "192.0.2.41:65000";
+        control.add(id);
+        connects(&control, id, "Alpha", None);
+        control
+            .allow_changes(&control.shown_now(id).unwrap())
+            .unwrap();
+        assert!(!control.needs_yes(id));
+        let elsewhere: ReachNow = Arc::new(|| on("198.51.100.77"));
+        lock(&control.inner).reach = Some(elsewhere);
+        assert!(control.needs_yes(id), "the yes was on the network before");
         control.shutdown();
     }
 }
