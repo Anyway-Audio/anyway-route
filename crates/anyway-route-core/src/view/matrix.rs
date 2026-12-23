@@ -490,8 +490,11 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     // Another device shown has this name: a host is told by its address too, as an engine is
     // ([`super::same_id::set_apart`]).
     let named_alike = |name: &str, host: &str| {
-        list.iter().any(|p| display_name(p.own_name()) == name)
-            || host_names.iter().any(|(h, n)| h != host && n == name)
+        list.iter()
+            .any(|p| super::same_id::alike(&display_name(p.own_name()), name))
+            || host_names
+                .iter()
+                .any(|(h, n)| h != host && super::same_id::alike(n, name))
     };
     let host_device = |host: &str| {
         let found = host_names

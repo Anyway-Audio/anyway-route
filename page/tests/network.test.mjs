@@ -699,6 +699,8 @@ test("devices that never answer give their places to those not tried yet, and an
   assert.equal(net.peers.has(key), true, "its turn has come");
   assert.equal(net.openCount(), MAX_PEERS);
   assert.equal(net.notes().notOpened, 72 - MAX_PEERS);
+  // Those that gave their places did not answer, and the sign knows it.
+  assert.ok(net.silentDevices().length > 0 && net.silentDevices().every((d) => d.state === "lost" && d.name.startsWith("Old ")));
   // The list read again changes nobody's place in the line.
   const open = [...net.peers.keys()];
   net.follow([...dead, real]);

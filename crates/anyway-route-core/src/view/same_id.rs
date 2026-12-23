@@ -25,10 +25,11 @@ pub fn set_apart(devices: &mut [Device]) {
             }
         }
     }
+    let mut told: Vec<String> = Vec::new();
     for d in devices.iter_mut().filter(|d| d.is_engine()) {
         let (name, at) = (display_name(d.own_name()), authority(&d.id).to_string());
         let host = host(&d.id);
-        let others = || shown.iter().filter(|x| x.0 == name && x.1 != at);
+        let others = || shown.iter().filter(|x| alike(&x.0, &name) && x.1 != at);
         d.apart = if name == at || others().next().is_none() {
             String::new()
         } else if others().any(|x| x.2 == host) {
@@ -36,7 +37,21 @@ pub fn set_apart(devices: &mut [Device]) {
         } else {
             host
         };
+        if !d.apart.is_empty() {
+            told.push(d.shown_name());
+        }
     }
+    // One whose own name reads as another's name with its address: told by its own address too.
+    for d in devices.iter_mut().filter(|d| d.is_engine()) {
+        if d.apart.is_empty() && told.iter().any(|t| alike(t, d.own_name())) {
+            d.apart = host(&d.id);
+        }
+    }
+}
+
+/// Whether two names look the same on a screen: but for the spaces around and between words.
+pub(super) fn alike(a: &str, b: &str) -> bool {
+    a.split_whitespace().eq(b.split_whitespace())
 }
 
 fn authority(id: &str) -> &str {
@@ -102,6 +117,18 @@ mod tests {
             ]
         );
         assert_eq!(ds[0].own_name(), "Laptop");
+        // A space behind a name is not seen, and a name can be written as another's with its
+        // address.
+        let mut sly = vec![
+            engine("ws://192.0.2.1:65001/", "Laptop"),
+            engine("ws://192.0.2.2:65001/", "Laptop "),
+            engine("ws://192.0.2.3:65001/", "Laptop (192.0.2.1)"),
+        ];
+        set_apart(&mut sly);
+        let names: Vec<String> = sly.iter().map(Device::shown_name).collect();
+        assert_eq!(names[0], "Laptop (192.0.2.1)");
+        assert_eq!(names[1], "Laptop  (192.0.2.2)");
+        assert_eq!(names[2], "Laptop (192.0.2.1) (192.0.2.3)");
         // One of them gone: the other needs no address any more.
         ds.remove(0);
         set_apart(&mut ds);

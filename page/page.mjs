@@ -3136,6 +3136,8 @@ export class Network {
     /** The devices found, in the order they wait for a place in (waitForPlace). */
     this.line = [];
     this.placeTimer = 0;
+    /** Those that gave their place for want of an answer, by key: their names. */
+    this.silent = new Map();
     /** The devices opened, in the order they are shown in among those of one name (place). */
     this.places = [];
     /** The device IDs two devices stated at one time: what is kept of such a one goes by address. */
@@ -3236,6 +3238,7 @@ export class Network {
     const known = this.line.filter((f) => entries.has(f.key)).map((f) => entries.get(f.key));
     for (const f of known) entries.delete(f.key);
     this.line = [...known, ...entries.values()];
+    for (const k of this.silent.keys()) if (!this.line.some((f) => f.key === k)) this.silent.delete(k);
     for (const f of this.line) this.add(f.url, false, f.name, f.aid);
     this.ignoredFound = ignored;
   }
@@ -3284,6 +3287,11 @@ export class Network {
     this.placeTimer.unref?.();
   }
 
+  /** Those that waited their time out without an answer and are not live now, for the link sign (linkDevices). */
+  silentDevices() {
+    return [...this.silent].filter(([key]) => !this.peers.has(key)).map(([, name]) => ({ name, state: "lost", since_ms: null, waited_ms: 0, connected: false }));
+  }
+
   /** One turn of it: whether any place changed hands. */
   turnPlaces() {
     const waiting = this.line.filter((f) => this.notOpened.has(f.key));
@@ -3295,6 +3303,7 @@ export class Network {
       p.close();
       this.peers.delete(p.key);
       this.notOpened.add(p.key);
+      this.silent.set(p.key, p.foundName || p.key);
       this.line = [...this.line.filter((f) => f.key !== p.key), ...this.line.filter((f) => f.key === p.key)];
       const f = waiting.shift();
       this.notOpened.delete(f.key);
@@ -6881,7 +6890,7 @@ function start() {
 
   function drawLink(v, link) {
     const names = new Map(v.receives.map((d) => [d.key, d.place ? `${d.place} / ${d.name}` : d.name]));
-    const sum = linkSummary(linkDevices(network.snapshots(), network.homeKey, names, linkSeen, Date.now()));
+    const sum = linkSummary([...linkDevices(network.snapshots(), network.homeKey, names, linkSeen, Date.now()), ...network.silentDevices()]);
     // A name is text, as the device chose it: never markup.
     const name = sum.name || location.host;
     ui.link.dataset.sign = sum.state;
