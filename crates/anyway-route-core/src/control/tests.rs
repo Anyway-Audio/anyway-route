@@ -860,6 +860,7 @@ fn report(counters: [u64; 4]) -> Report {
         stream_clock_why: None,
         grandmaster_changed: false,
         failed: None,
+        no_room: None,
         delay_ms: None,
         counters,
         player: 1,

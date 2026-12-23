@@ -103,6 +103,7 @@ pub fn refused(e: Refused) -> FaceRefused {
         // does not say its ports are settable).
         Refused::Patch(PatchError::PortsFixed) => FaceRefused::NotImplemented,
         Refused::Held { .. }
+        | Refused::NoRoom { .. }
         | Refused::Patch(PatchError::TooMany(_) | PatchError::TooManySends(_)) => {
             FaceRefused::TooMany
         }

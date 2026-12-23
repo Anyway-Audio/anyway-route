@@ -22,8 +22,9 @@ use crate::patch::{
     check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Format, MapEntry,
     Patch, PatchError, SendStream, Subscription, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, SEND_PORT,
 };
-use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
-use crate::running::{NewlyHeld, Running};
+use crate::profile::{in_mb, Profile};
+use crate::resolve::{self, Action, Fine, Report, Resolver, Sighting, State};
+use crate::running::{audio_of, channels_used, NewlyHeld, Running};
 use crate::send_state::{
     Announced, ClockChange, DeviceState, LinkKind, PtpState, SendAction, SendMachine, SendReport,
     SendRules, SendState,
@@ -56,6 +57,16 @@ pub enum Refused {
         on: usize,
         off: usize,
     },
+    /// The stream of this name would take more memory for its audio than there is room for: it
+    /// uses `channels` here, which take `needs` bytes, and `free` of the `most` the engine holds
+    /// are not taken. Nothing was changed.
+    NoRoom {
+        name: String,
+        channels: u16,
+        needs: u64,
+        free: u64,
+        most: u64,
+    },
 }
 
 impl std::fmt::Display for Refused {
@@ -78,6 +89,20 @@ impl std::fmt::Display for Refused {
                 f,
                 "\"{name}\" is over this device's limit. This device runs {most} {} and {on} are on: switch {off} off first",
                 if *played { "streams" } else { "sends" }
+            ),
+            Refused::NoRoom {
+                name,
+                channels,
+                needs,
+                free,
+                most,
+            } => write!(
+                f,
+                "\"{name}\" is over this device's limit: {}, which take {} MB, and {} of its {} MB for received audio are free",
+                resolve::no_room(*channels),
+                in_mb(*needs),
+                in_mb(*free),
+                in_mb(*most)
             ),
             Refused::Pinned => write!(
                 f,
@@ -193,6 +218,8 @@ pub struct Core {
     seen: StreamsSeen,
     /// What of the patch runs, where it holds more than the engine takes.
     running: Running,
+    /// Those that would run and find no room for their audio, as the runner says.
+    no_room: BTreeSet<u32>,
     /// When the history last said of one why it does not run.
     held_said: BTreeMap<u32, u64>,
 
@@ -211,6 +238,7 @@ pub struct Core {
     clock: ClockState,
     /// What the engine's PTP clock received (for /metrics); None while no clock runs.
     ptp_counts: Option<crate::network::PtpCounts>,
+    audio_held: u64,
     steps_held: Vec<(u8, i64)>,
     /// Each held step as a controller reads it: the figure first read for it (set_steps_held).
     steps_shown: Vec<(u8, i64)>,
@@ -268,6 +296,17 @@ pub const ENGINE_CAPS: u32 = {
 
 /// The most streams, and sends, named in the alert that says what does not run.
 const NAMED_NOT_RUNNING: usize = 8;
+
+/// The refusal of `sub` where the others take `others` of `most` bytes.
+fn no_room_for(sub: &Subscription, others: u64, most: u64) -> Refused {
+    Refused::NoRoom {
+        name: sub.name.clone(),
+        channels: channels_used(sub),
+        needs: audio_of(sub),
+        free: most.saturating_sub(others),
+        most,
+    }
+}
 
 /// How long a controller that sets a stream again with nothing changed must have been quiet
 /// before a stream that plays is started again for it; and the least time between two such
@@ -699,6 +738,7 @@ impl Core {
             dropouts: Dropouts::new(),
             seen,
             running,
+            no_room: BTreeSet::new(),
             held_said: BTreeMap::new(),
             engines: Vec::new(),
             web_url: String::new(),
@@ -706,6 +746,7 @@ impl Core {
             control_network: Default::default(),
             clock: ClockState::default(),
             ptp_counts: None,
+            audio_held: 0,
             steps_held: Vec::new(),
             steps_shown: Vec::new(),
             step_accepts: Vec::new(),
@@ -835,16 +876,20 @@ impl Core {
         changed
     }
 
-    /// Whether `id`, a stream or a send, is on and does not run: the engine's limit is reached.
+    /// Whether `id`, a stream or a send, is on and does not run: the engine's limit is reached,
+    /// of how many or of the memory received audio takes.
     pub fn is_held(&self, id: u32) -> bool {
-        self.running.holds(id)
+        self.running.holds(id) || self.no_room.contains(&id)
     }
 
     /// Refused where `copy` switches on, or adds, one that would not run.
     fn check_runs(&mut self, unix_ms: u64, copy: &Patch) -> Result<(), Refused> {
         let next = Running::of(copy, &self.running);
         let (id, refused) = match next.newly_held(copy, &self.patch) {
-            None => return Ok(()),
+            None => match self.no_room_in(copy, &next) {
+                None => return Ok(()),
+                Some(refused) => refused,
+            },
             Some(NewlyHeld::Subscription(s)) => {
                 (s.id, self.held(&s.name, true, next.off_for(copy, s.id)))
             }
@@ -852,6 +897,28 @@ impl Core {
         };
         self.say_held(unix_ms, id, &refused);
         Err(refused)
+    }
+
+    /// The stream of `copy` that would take more memory for received audio than it does now,
+    /// where all that run would then take more than the profile's: refused, whether it is
+    /// switched on, added, given more channels, or set to a stream of a higher rate. What takes
+    /// less, or the same, never is.
+    fn no_room_in(&self, copy: &Patch, next: &Running) -> Option<(u32, Refused)> {
+        let (most, now) = (copy.profile.audio_bytes(), self.running.audio(&self.patch));
+        let then = next.audio(copy);
+        if then <= most || then <= now {
+            return None;
+        }
+        let was = |id| {
+            let on = self.patch.get(id).filter(|s| s.enabled);
+            on.map_or(0, audio_of)
+        };
+        let more = |s: &&Subscription| s.enabled && !next.holds(s.id) && audio_of(s) > was(s.id);
+        let sub = copy.subscriptions.iter().rfind(more)?;
+        Some((
+            sub.id,
+            no_room_for(sub, now.saturating_sub(was(sub.id)), most),
+        ))
     }
 
     /// Says in the history why `id` does not run, at most once in [`SET_AGAIN_MS`] however often
@@ -885,6 +952,12 @@ impl Core {
     /// Refuses to set one that is held as it already is: nothing changes, and the history says
     /// why.
     fn still_held(&mut self, unix_ms: u64, id: u32) -> Refused {
+        if let Some(sub) = self.patch.get(id).filter(|_| !self.running.holds(id)) {
+            let others = self.running.audio(&self.patch) - audio_of(sub);
+            let refused = no_room_for(sub, others, self.patch.profile.audio_bytes());
+            self.say_held(unix_ms, id, &refused);
+            return refused;
+        }
         let off = self.running.off_for(&self.patch, id);
         let refused = match (self.patch.get(id), self.patch.send(id)) {
             (Some(s), _) => self.held(&s.name, true, off),
@@ -936,6 +1009,13 @@ impl Core {
         let profile = self.patch.profile;
         let (played, sent) = (of(&self.running.subs_held), of(&self.running.sends_held));
         let mut parts = Vec::new();
+        if !self.no_room.is_empty() {
+            parts.push(format!(
+                "not played, with no room for their audio: {} (it holds {} MB of received audio: use fewer of their channels here, or switch off others)",
+                named(&of(&self.no_room)),
+                in_mb(profile.audio_bytes())
+            ));
+        }
         if !played.is_empty() {
             parts.push(format!(
                 "not played: {} (it plays {} streams: switch off or remove {} for them to play)",
@@ -952,7 +1032,11 @@ impl Core {
                 sent.len()
             ));
         }
-        let detail = format!("{}; or start it with --profile ordinary", parts.join("; "));
+        let larger = match profile {
+            Profile::Ordinary => "",
+            Profile::Small => "; or start it with --profile ordinary",
+        };
+        let detail = format!("{}{larger}", parts.join("; "));
         let on = !parts.is_empty();
         let kind = AlertKind::PatchOverProfile;
         let (changes, moved) = self.health.hold(kind, on, unix_ms, detail);
@@ -1093,6 +1177,15 @@ impl Core {
             }
         }
         self.refresh();
+        let held = |id: &u32| self.states.get(id).is_some_and(|s| s.fine == Fine::Held);
+        let ids = self.patch.subscriptions.iter().map(|s| s.id);
+        let no_room: BTreeSet<u32> = ids
+            .filter(|id| held(id) && !self.running.holds(*id))
+            .collect();
+        if no_room != self.no_room {
+            self.no_room = no_room;
+            self.say_not_running(unix_ms);
+        }
     }
 
     /// Saves the patch for the remembered values waiting.
@@ -1610,7 +1703,9 @@ impl Core {
     ) -> Result<(), Refused> {
         let id = sub.id;
         let old = self.patch.get(id).ok_or(PatchError::UnknownId(id))?.clone();
-        if sub.enabled && self.is_held(id) {
+        // One that found no room may be set to take less.
+        let less = !self.running.holds(id) && audio_of(&sub) < audio_of(&old);
+        if sub.enabled && self.is_held(id) && !less {
             return Err(self.still_held(unix_ms, id));
         }
         if old == sub {
@@ -2936,6 +3031,20 @@ impl Core {
         self.leaders_refused = refused.to_vec();
         let changes = self.health.leaders_refused(unix_ms, refused);
         self.take_held(unix_ms, changes, true);
+    }
+
+    /// What the received audio of all streams takes now, in bytes, as the engine read it.
+    pub fn set_audio_held(&mut self, bytes: u64) {
+        self.audio_held = bytes;
+    }
+
+    pub fn audio_held(&self) -> u64 {
+        self.audio_held
+    }
+
+    /// How many streams are seen announced.
+    pub fn streams_seen_count(&self) -> usize {
+        self.seen.len()
     }
 
     /// What the engine's PTP clock received, as read now; None while no clock runs. The alerts

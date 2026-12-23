@@ -118,6 +118,7 @@ fn heard(age: u64) -> Report {
         stream_clock_why: None,
         grandmaster_changed: false,
         failed: None,
+        no_room: None,
         delay_ms: Some(2.0),
         counters: [0; 4],
         player: 1,
@@ -1285,7 +1286,6 @@ fn a_patch_with_more_than_the_profile_starts_with_the_first_and_names_the_others
     assert_eq!(lines.iter().filter(|l| *l == "disabled").count(), 1, "8");
     let text = not_running(&c).expect("it is said");
     for part in [
-        "--profile small",
         "not played: \"Stream 16\" (it plays 8 streams: switch off or remove 1",
         "not sent: \"Send 5\", \"Send 6\" (it sends 4: switch off or remove 2",
         "--profile ordinary",
@@ -1454,6 +1454,128 @@ fn one_that_is_held_set_again_changes_nothing_and_says_so() {
     c.set_label(1, 1_000, 15, "Balcony".into()).unwrap();
     c.set_enabled(1, 1_000, 15, false).unwrap();
     assert_eq!(held(&c), [14, 5]);
+}
+
+/// A small device with 40 outputs, and streams 1 to 3, each of `used` channels on outputs of its
+/// own.
+fn with_audio(d: &Dir, profile: crate::profile::Profile, used: [u16; 3]) -> Core {
+    let mut c = Core::open_with(
+        Store::at(d.file()).with_profile(profile),
+        None,
+        NewPatch {
+            outputs: (1..=40).map(|n| format!("Out {n}")).collect(),
+            ..new_patch(0)
+        },
+        SendRules::default(),
+        true,
+        0,
+        1_000,
+    );
+    for (i, used) in used.into_iter().enumerate() {
+        let id = c.patch().next_id();
+        let map: Vec<(u16, u16)> = (1..=used).map(|n| (i as u16 * 12 + n, n)).collect();
+        c.add(1, 1_000, sub(id, &format!("Stream {id}"), &map, None))
+            .unwrap();
+    }
+    c
+}
+
+/// The bound on received audio counts the channels used here: 12, 8 and 6 of them at 48 kHz are
+/// 3.5, 2.5 and 2 MB, all of a small device's 8.
+#[test]
+fn what_would_take_too_much_memory_is_refused_and_changes_nothing() {
+    use crate::profile::Profile;
+    let d = Dir::new("audio");
+    let mut c = with_audio(&d, Profile::Small, [12, 8, 6]);
+    let before = c.patch().clone();
+    let id = c.patch().next_id();
+    let fourth = sub(id, "Stream 4", &[(40, 1)], None);
+    let refused = c.add(1, 1_000, fourth.clone()).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "\"Stream 4\" is over this device's limit: no room for its audio: 1 channel is used \
+         here, which take 0.8 MB, and 0 of its 8 MB for received audio are free"
+    );
+    let entries = |n: u16| -> Vec<MapEntry> {
+        (1..=n)
+            .map(|n| MapEntry {
+                output: 24 + n,
+                channel: n,
+            })
+            .collect()
+    };
+    c.set_map(1, 1_000, 3, entries(7)).unwrap_err();
+    assert_eq!(*c.patch(), before);
+    assert!(history_lines(&c).pop().unwrap().contains("not switched on"));
+    // The same channel on two outputs is one channel. Less is always taken; what it frees is
+    // room for another.
+    c.set_map(1, 1_000, 3, entries(3)).unwrap();
+    c.add(1, 1_000, fourth).unwrap();
+    // A larger engine has room for it all, and for more.
+    let mut c = Core::open(
+        Store::at(d.file()),
+        None,
+        "name",
+        None,
+        Vec::new(),
+        true,
+        0,
+        1_000,
+    );
+    c.set_map(1, 1_000, 3, entries(16)).unwrap();
+    drop(c);
+    // Back on the small one: more than it has room for, taken as it is. What takes less is
+    // taken, though it is still too much, and what takes more is not.
+    let mut c = open_small(&d);
+    c.set_map(1, 1_000, 3, entries(17)).unwrap_err();
+    c.set_map(1, 1_000, 3, entries(15)).unwrap();
+}
+
+/// The runner found no room for a stream's audio: it is held, with that reason, in the history,
+/// the alert and to controllers, until it plays.
+#[test]
+fn a_stream_with_no_room_for_its_audio_is_held_and_says_why() {
+    let d = Dir::new("no-room");
+    let mut c = with_audio(&d, crate::profile::Profile::Small, [2, 4, 6]);
+    let mut seen = sighting("Stream 2");
+    seen.stream.channels = 4;
+    c.found(1, 1_000, seen);
+    let none = Report {
+        joined: false,
+        packet_age_ms: None,
+        playing: false,
+        no_room: Some(4),
+        ..heard(0)
+    };
+    for now in 2..5 {
+        c.report(now, 1_000, 2, none.clone());
+    }
+    assert_eq!(held(&c), [2]);
+    let said = history_lines(&c);
+    let why = "held: no room for its audio: 4 channels are used here";
+    assert_eq!(said.iter().filter(|l| *l == why).count(), 1, "{said:?}");
+    let alert = not_running(&c).unwrap();
+    assert!(
+        alert.contains("not played, with no room for their audio: \"Stream 2\" (it holds 8 MB"),
+        "{alert}"
+    );
+    // It is not for time to join it again: the runner does.
+    c.tick(60_000, 61_000);
+    assert!(!c
+        .take_actions()
+        .iter()
+        .skip(1)
+        .any(|a| matches!(a, Action::Join { .. })));
+    // Set again as it is: refused. Set to take less: taken.
+    c.set_enabled(60_000, 61_000, 2, true).unwrap_err();
+    let mut less = c.patch().get(2).unwrap().clone();
+    c.replace_subscription(60_000, 61_000, less.clone())
+        .unwrap_err();
+    less.map.truncate(2);
+    c.replace_subscription(60_000, 61_000, less).unwrap();
+    c.report(60_100, 61_100, 2, heard(0));
+    assert_eq!((held(&c), not_running(&c)), (vec![], None));
+    assert_eq!(c.state(2).unwrap().fine, Fine::Receiving);
 }
 
 #[test]

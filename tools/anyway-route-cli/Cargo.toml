@@ -43,8 +43,8 @@ doc = false
 
 [dependencies]
 anyway-route = { path = "../../crates/anyway-route", version = "=0.1.0-beta.3" }
-anyway-stream = "=0.1.0-beta.9"
-anyway-stream-audio = "=0.1.0-beta.9"
+anyway-stream = "=0.1.0-beta.10"
+anyway-stream-audio = "=0.1.0-beta.10"
 # The web listener's options (--web, --page); the same version anyway-route-core serves with.
 anyway-control-net = { version = "=0.1.0-beta.9", features = ["web"] }
 # DNS-SD: the engine announces its listeners and browses for the other AES70 devices
@@ -76,3 +76,5 @@ rqrr = { version = "0.11", default-features = false }
 # Its test-hooks (Mdns::start_for_test: multicast DNS on loopback, on a group and port of the
 # test's own) for the election's tests; the one copy anyway-control-discovery is built on.
 anyway-dns = { version = "0.1.0-beta.4", features = ["test-hooks"] }
+# Encodes what the controllers of tests/memory.rs ask.
+anyway-control-device = "=0.1.0-beta.9"

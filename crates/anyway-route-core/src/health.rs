@@ -387,7 +387,7 @@ impl AlertKind {
                 "PTP leader refused: not in the trusted-leader list, so it is not followed"
             }
             AlertKind::PatchOverProfile => {
-                "the patch holds more than this device runs (--profile small): some of it is not running"
+                "the patch holds more than this device runs: some of it is not running"
             }
         }
     }

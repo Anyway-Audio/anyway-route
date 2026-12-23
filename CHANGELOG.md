@@ -20,7 +20,21 @@ listed at its end.
   and over AES70, and the patch file is left as it is. Those are "held", a state of their own
   (never "disabled"), and over NMOS not active. One that is switched off lets the next one
   run; nothing that runs is cut off for another, and switching on one that cannot run is
-  refused with the limit, so a restart runs the same ones. Without the switch nothing changes. The memory of the received audio itself is not bounded yet.
+  refused with the limit, so a restart runs the same ones. Without the switch nothing changes but the bound below.
+- The memory of received audio is bounded: 8 MB with `--profile small`, 128 MB ordinarily, all
+  streams together. What counts is the channels used here, not those a stream announces: a
+  stream takes 0.5 MB and 0.25 MB for each channel used, so eight stereo streams fit a small
+  device, also where each has 64 channels. What would take more is refused, with the numbers; a
+  stream that finds no room when it is joined is held ("no room for its audio: 64 channels are
+  used here"), and plays by itself once there is some.
+- **Changed**: a stream's channels that no output plays take no memory and no time any more. A
+  stream of 64 channels of which one is played took 21 MB and takes 1.
+- With everything it holds at its limit (every stream and send, more streams and devices
+  announced than are held, controllers that never read) the program took 29 MB on a PC with
+  `--profile small`, its budget is 32, and 200 of 256 MB ordinarily. `scripts/test-memory.sh`
+  measures it.
+- `/metrics`: the memory of received audio, the streams announced and the devices found, each
+  with its limit.
 
 ### Fixed: the matrix's lines stand over its grey cells
 

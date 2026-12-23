@@ -1619,6 +1619,7 @@ mod is05 {
                 stream_clock_why: None,
                 grandmaster_changed: false,
                 failed: None,
+                no_room: None,
                 delay_ms: None,
                 counters: [0; 4],
                 second_path,

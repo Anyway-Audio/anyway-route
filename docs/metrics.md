@@ -122,6 +122,9 @@ Read `clock_locked` with `clock_role`: `role="following"` and `clock_locked == 1
 | Metric | Type | Meaning |
 |---|---|---|
 | `anyway_route_info` | gauge | Label `version`; always 1 |
+| `anyway_route_received_audio_bytes`, `anyway_route_received_audio_limit_bytes` | gauge | The memory the received audio of all streams takes, and the most it may (`--profile`). A stream that finds no room is held (`anyway_route_subscription_state`, alert 30) |
+| `anyway_route_announced_streams`, `anyway_route_announced_streams_limit` | gauge | Streams seen announced, and the most held |
+| `anyway_route_devices_found`, `anyway_route_devices_found_limit` | gauge | Other devices listed, and the most |
 | `anyway_route_uptime_seconds` | gauge | Seconds since the program started |
 | `anyway_route_start_time_seconds` | gauge | When it started (Unix seconds). A change is a restart: `changes(anyway_route_start_time_seconds[1h])` counts them, whether the watchdog, systemd or a person restarted it. On a device with no battery clock the start time can be a stale or 1970 time that repeats, so pair it with `anyway_route_uptime_seconds` (the rules do). Uptime is monotonic and does not count a suspend |
 | `anyway_route_patch_state` | gauge | Read from the patch alerts (back to ok when one clears). Label `state`: 1 for ok, recovered (read from its previous copy) or unreadable (an empty patch) |

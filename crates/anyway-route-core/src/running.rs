@@ -13,8 +13,10 @@
 
 use std::collections::BTreeSet;
 
+use anyway_stream_proto::sdp::Sdp;
+
 use crate::patch::{Patch, SendStream, Subscription};
-use crate::profile::that_run;
+use crate::profile::{audio_bytes, that_run};
 
 /// What of the patch runs, and what is on and held.
 #[derive(Clone, Debug, Default)]
@@ -61,6 +63,14 @@ impl Running {
         subs.chain(sends).copied().collect()
     }
 
+    /// What the received audio of those that run takes, in bytes.
+    pub(crate) fn audio(&self, patch: &Patch) -> u64 {
+        let run = patch.subscriptions.iter();
+        run.filter(|s| self.subs.contains(&s.id))
+            .map(audio_of)
+            .sum()
+    }
+
     /// How many that run must be switched off for held `id` to run: those held before it in the
     /// patch's order have the first places that come free.
     pub(crate) fn off_for(&self, patch: &Patch, id: u32) -> usize {
@@ -91,6 +101,25 @@ impl Running {
         });
         sub.map(NewlyHeld::Subscription)
             .or(send.map(NewlyHeld::Send))
+    }
+}
+
+/// How many of its stream's channels a subscription uses here.
+pub(crate) fn channels_used(sub: &Subscription) -> u16 {
+    let used: BTreeSet<u16> = sub.map.iter().map(|m| m.channel).collect();
+    used.len() as u16
+}
+
+/// What its received audio takes: at the sample rate of the description it holds, or 48 kHz
+/// while it has none.
+pub(crate) fn audio_of(sub: &Subscription) -> u64 {
+    let sdp = sub.paths.first().and_then(|p| p.sdp.as_deref());
+    let rate = sdp
+        .and_then(|text| Sdp::parse(text).ok())
+        .and_then(|sdp| sdp.streams().first().map(|s| s.sample_rate));
+    match channels_used(sub) {
+        0 => 0,
+        used => audio_bytes(rate.unwrap_or(48_000), used),
     }
 }
 

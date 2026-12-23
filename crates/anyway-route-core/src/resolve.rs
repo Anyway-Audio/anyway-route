@@ -264,6 +264,9 @@ pub struct Report {
     pub grandmaster_changed: bool,
     /// Health::Failing's error, or "stopped".
     pub failed: Option<String>,
+    /// There is no room for its audio: how many of its channels are used here. The runner starts
+    /// it by itself once there is.
+    pub no_room: Option<u16>,
     pub delay_ms: Option<f32>,
     /// Lost packets, late packets, gaps played, resyncs.
     pub counters: [u64; 4],
@@ -448,6 +451,21 @@ fn parse_stored(sdp: Option<&str>, name: &str) -> (Option<String>, Option<Stream
         Some(s) => (sdp.map(str::to_string), Some(s)),
         None => (None, None),
     }
+}
+
+/// Why a stream is held that finds no room for its audio, as the history says it.
+fn held_no_room(used: u16) -> String {
+    format!("held: {}", no_room(used))
+}
+
+/// The reason alone.
+pub fn no_room(used: u16) -> String {
+    let are = if used == 1 {
+        "channel is"
+    } else {
+        "channels are"
+    };
+    format!("no room for its audio: {used} {are} used here")
 }
 
 impl Sub {
@@ -1871,6 +1889,15 @@ impl Resolver {
             j.stream.ref_clock,
             RefClock::Ptp { .. } | RefClock::PtpTraceable
         );
+
+        // No room for its audio: held, until the runner has started it.
+        if let Some(used) = report.no_room {
+            sub.streak = None;
+            sub.set_fine(Fine::Held, held_no_room(used));
+        } else if sub.state.fine == Fine::Held && report.joined {
+            sub.set_fine(Fine::Found, "there is room for its audio now");
+        }
+        let j = sub.joined.as_mut().expect("joined above");
 
         // Rule 11: say the error once; tick joins again every RETRY_MS until healthy.
         match &report.failed {

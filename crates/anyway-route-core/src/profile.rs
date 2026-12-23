@@ -12,6 +12,8 @@
 
 use std::collections::BTreeSet;
 
+use anyway_stream_proto::sdp::ring_bytes;
+
 use crate::network::{MAX_ENGINES, MAX_ENGINES_COUNTED};
 use crate::patch::{MAX_SENDS, MAX_SUBSCRIPTIONS};
 use crate::send_state::MAX_ANNOUNCED;
@@ -44,6 +46,12 @@ impl Profile {
         self.of(MAX_SENDS, 4)
     }
 
+    /// The memory received audio takes at most, all streams together, in bytes. What counts is
+    /// what the streams' channels *used here* take ([`audio_bytes`]), not all they announce.
+    pub fn audio_bytes(self) -> u64 {
+        self.of(128 << 20, 8 << 20)
+    }
+
     /// Announced streams held, to follow a name by and to draw.
     pub fn announced(self) -> usize {
         self.of(MAX_ANNOUNCED, 256)
@@ -67,6 +75,22 @@ impl Profile {
     /// What waits for one controller that reads slowly, in bytes; past it its session ends.
     pub fn session_queue_bytes(self) -> usize {
         self.of(1 << 20, 256 << 10)
+    }
+}
+
+/// What the received audio of a stream at `sample_rate` takes with `channels` of its channels
+/// used, in bytes, as Anyway Stream's ring holds it: 65,536 frames at 48 kHz, for each a sample
+/// of 4 bytes a channel and a mark of 8. A stereo stream at 48 kHz: 1 MB.
+pub fn audio_bytes(sample_rate: u32, channels: u16) -> u64 {
+    ring_bytes(sample_rate, channels) + 2 * ring_bytes(sample_rate, 1)
+}
+
+/// Bytes in MB (of 1,048,576), as the limits are told.
+pub(crate) fn in_mb(bytes: u64) -> String {
+    let tenths = (bytes * 10).div_ceil(1 << 20);
+    match tenths % 10 {
+        0 => format!("{}", tenths / 10),
+        t => format!("{}.{t}", tenths / 10),
     }
 }
 
@@ -117,10 +141,11 @@ mod tests {
                 p.engines_counted(),
                 p.sessions(),
                 p.session_queue_bytes(),
+                p.audio_bytes() as usize,
             ]
         };
         let (ordinary, small) = (of(Profile::default()), of(Profile::Small));
-        assert_eq!(ordinary, [32, 16, 1024, 1024, 2048, 16, 1 << 20]);
+        assert_eq!(ordinary, [32, 16, 1024, 1024, 2048, 16, 1 << 20, 128 << 20]);
         assert!(small.iter().zip(&ordinary).all(|(s, o)| s < o));
     }
 }
