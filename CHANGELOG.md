@@ -68,11 +68,10 @@ listed at its end.
   less) could stop a subscription that played, with "the output already holds 64 feeds". What a
   change replaces now goes as soon as something after it is heard, and at most 2 s after it was
   replaced, each by its own time.
-- **Changed**: changes made faster than they can be heard come down to the newest: a
-  subscription has at most three replaced feeds waiting to go, and a change beyond that waits
-  for one of them (2 s at most), then the map as it is by then is played. So when many come
-  at once, the page and an NMOS controller may be told "done" up to about 2 s before a change
-  is heard.
+- **Changed**: changes made faster than they can be heard come down to the newest. A change
+  that comes before the last one was heard takes its place at once, so a correction is heard as
+  soon as a first change, about 0.2 s after it, and going straight back changes nothing. While
+  changes go on without a pause, one is heard about every half second.
 - A mixer with no room left never stops or refuses a subscription. One that plays goes on by its
   old map until there is room; a new one waits, and has the room that comes before any change.
   The history says "waits for room" once for each subscription, and how often it waited in one

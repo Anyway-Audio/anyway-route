@@ -1217,6 +1217,115 @@ fn new_maps_for_eight_streams_at_the_limit_leave_what_stays_whole() {
     set_buffer_limit(usize::MAX);
 }
 
+/// How soon a change is heard, by the card's time: eight streams changed by one press sound
+/// together, in the same frame; a second press 100 ms on, as a person who mispressed makes it, is
+/// heard as soon after as the first alone; and going straight back changes nothing at all.
+#[test]
+fn a_correction_is_heard_as_soon_as_a_change_and_a_salvo_lands_together() {
+    const TOGETHER: usize = 8;
+    /// The feed's way to its first sound (0.2 s) and room for a busy machine.
+    const SOON_MS: usize = 300;
+    let _turn = turn();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut config = SendConfig::new("anyway-route salvo", CHANNELS as u16);
+    config.destination = Some(Ipv4Addr::new(239, 69, 247, 140));
+    let model = ClockModel::fixed(local_now_ns(), 1_797_000_000_000_000_000);
+    let Ok(mut send) = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model) else {
+        eprintln!("cannot send on loopback here: skipped");
+        return;
+    };
+    let stream = send.stream().clone();
+    let stopping = stop.clone();
+    let sender = std::thread::spawn(move || {
+        while !stopping.load(Ordering::Relaxed) {
+            send.send_next(&mut Steps);
+        }
+    });
+    let sink = TestSink::new(OUTPUTS, 48_000);
+    let began_ns = local_now_ns();
+    sink.start_clock_at(began_ns);
+    let opened = sink.clone();
+    let open = Box::new(move || Ok(Box::new(opened.clone()) as Box<dyn Sink>));
+    let mut runner = Runner::new(Ipv4Addr::LOCALHOST, open);
+    runner.open_if_missing();
+    let press = |runner: &mut Runner, channel: u16, first: bool| {
+        for n in 0..TOGETHER {
+            let mut map = vec![None; OUTPUTS];
+            map[n] = Some(channel);
+            let id = n as u32;
+            let action = match first {
+                true => Action::Join {
+                    id,
+                    stream: stream.clone(),
+                    second: None,
+                    wait_for_ptp_ms: 0,
+                    stream_clock: true,
+                },
+                false => Action::Refeed { id },
+            };
+            runner.apply(&action, Some(map)).unwrap();
+        }
+    };
+    let mut rendered = 0;
+    // Plays for `ms`: every frame of the outputs.
+    let mut play = |runner: &mut Runner, ms: i64| -> Vec<[f32; TOGETHER]> {
+        let until = local_now_ns() + ms * 1_000_000;
+        let mut heard = Vec::new();
+        while local_now_ns() < until {
+            while began_ns + rendered * 10_000_000 <= local_now_ns() {
+                rendered += 1;
+                let block = sink.render(BLOCK);
+                let frames = block.as_chunks::<OUTPUTS>().0;
+                heard.extend(frames.iter().map(|f| std::array::from_fn(|n| f[n])));
+            }
+            runner.collect();
+            runner.reports(local_now_ns());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        heard
+    };
+    press(&mut runner, 0, true);
+    play(&mut runner, 2_000);
+    // From which frame on each output plays `channel` for good.
+    let from = |heard: &[[f32; TOGETHER]], channel: u16| -> [usize; TOGETHER] {
+        std::array::from_fn(|n| {
+            let other = |f: &[f32; TOGETHER]| (f[n] - step(channel)).abs() > 0.01;
+            heard.iter().rposition(other).map_or(0, |at| at + 1)
+        })
+    };
+    let mut said = String::new();
+    let mut now = 0;
+    // A machine that stands still for a moment says nothing: one good run of five will do.
+    let good = (0..5).any(|_| {
+        let [one, two, three] = [now + 1, now + 2, now + 3].map(|c| c % CHANNELS as u16);
+        press(&mut runner, one, false);
+        let alone = from(&play(&mut runner, 1_000), one);
+        press(&mut runner, two, false);
+        play(&mut runner, 100);
+        press(&mut runner, three, false);
+        let corrected = from(&play(&mut runner, 1_000), three);
+        press(&mut runner, two, false);
+        let mut back = play(&mut runner, 50);
+        press(&mut runner, three, false);
+        back.extend(play(&mut runner, 1_000));
+        now = three;
+        let same = |all: &[usize; TOGETHER]| all.iter().all(|at| *at == all[0]);
+        said = format!(
+            "heard from frame {alone:?}, corrected {corrected:?}, back {:?}",
+            from(&back, three)
+        );
+        println!("measured: {said}");
+        same(&alone)
+            && same(&corrected)
+            && alone[0].max(corrected[0]) < SOON_MS * 48
+            && from(&back, three) == [0; TOGETHER]
+    });
+    stop.store(true, Ordering::Relaxed);
+    sender.join().unwrap();
+    runner.stop_all();
+    assert!(good, "{said}");
+}
+
 /// Finds nothing: the test says what is announced. The test's senders announce themselves too,
 /// two of them as one stream, and an engine that heard them would move between them on its own.
 struct FindsNothing;
