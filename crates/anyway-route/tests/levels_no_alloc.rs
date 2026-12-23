@@ -86,49 +86,143 @@ fn a_block_measured_allocates_nothing_watched_or_not() {
     assert!(got.iter().all(|l| l.is_some_and(|l| l.peak_db < -12.0)));
 }
 
-/// The system calls this thread has made cannot be counted from inside it, but one that blocks
-/// or is waited for gives up the processor, and Linux counts those: none for a thread that
-/// measures for a while.
+/// A thread that measures makes no system call, so it can take no lock that another holds, nor
+/// wait for anything else: from a point on the kernel ends the program at the first one it makes.
+///
+/// Not by the kernel's count of the times the thread gave up the processor of its own will
+/// (`voluntary_ctxt_switches`): the kernel counts there too that it moved a page of the
+/// program's memory, or took it back, and let the thread wait for it. On a machine short of
+/// memory that happens to a thread that only reads and writes.
 #[cfg(target_os = "linux")]
-#[test]
-fn a_thread_that_measures_never_waits() {
-    let voluntary = || -> u64 {
-        std::fs::read_to_string("/proc/thread-self/status")
-            .unwrap()
-            .lines()
-            .find_map(|l| l.strip_prefix("voluntary_ctxt_switches:"))
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap()
-    };
-    let (levels, mut tap) = Levels::new(8);
-    let hub = std::sync::Arc::new(LevelHub::default());
-    hub.set_points(Points {
-        outputs: Some(levels),
-        ..Points::default()
-    });
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let s = stop.clone();
-    // Read as fast as it can be, so that any lock between the two would be fought for.
-    let reading = std::thread::spawn(move || {
+mod system_calls {
+    use std::process::Command;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// Set for this test program run as the one the kernel may end: "measures", or "calls" for
+    /// a thread that does make a system call.
+    const AS: &str = "ANYWAY_ROUTE_LEVELS_CHILD";
+    const DONE: &str = "measured to the end";
+    /// The signal that ends a program for a system call it may not make.
+    const SIGSYS: i32 = 31;
+
+    #[repr(C)]
+    struct Instruction {
+        code: u16,
+        jt: u8,
+        jf: u8,
+        k: u32,
+    }
+
+    #[repr(C)]
+    struct Program {
+        len: u16,
+        filter: *const Instruction,
+    }
+
+    extern "C" {
+        fn prctl(option: i32, ...) -> i32;
+    }
+
+    /// From here on any system call of this thread ends the program. A filter, not the strict
+    /// mode, which a container (it has a filter already) refuses.
+    fn forbid_system_calls() {
+        const PR_SET_NO_NEW_PRIVS: i32 = 38;
+        const PR_SET_SECCOMP: i32 = 22;
+        const SECCOMP_MODE_FILTER: usize = 2;
+        const SECCOMP_RET_KILL_PROCESS: u32 = 0x8000_0000;
+        const BPF_RET: u16 = 0x06;
+        let all = [Instruction {
+            code: BPF_RET,
+            jt: 0,
+            jf: 0,
+            k: SECCOMP_RET_KILL_PROCESS,
+        }];
+        let program = Program {
+            len: 1,
+            filter: all.as_ptr(),
+        };
+        // SAFETY: the arguments are those of prctl(2) for these options, each a word wide; the
+        // program and its one instruction outlive the calls, and the kernel keeps a copy.
+        unsafe {
+            assert_eq!(
+                prctl(PR_SET_NO_NEW_PRIVS, 1usize, 0usize, 0usize, 0usize),
+                0
+            );
+            let program = std::ptr::from_ref(&program);
+            assert_eq!(prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, program), 0);
+        }
+    }
+
+    /// Runs `name` of this program again as `what`: whether it came to its end, and the signal
+    /// that ended it.
+    fn child(name: &str, what: &str) -> (bool, Option<i32>) {
+        use std::os::unix::process::ExitStatusExt;
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture"])
+            .env(AS, what)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).contains(DONE);
+        (said && out.status.success(), out.status.signal())
+    }
+
+    #[test]
+    fn a_thread_that_measures_makes_no_system_call() {
+        if let Ok(what) = std::env::var(AS) {
+            return measures(what == "calls");
+        }
+        let name = "system_calls::a_thread_that_measures_makes_no_system_call";
+        assert_eq!(
+            child(name, "calls"),
+            (false, Some(SIGSYS)),
+            "it would be seen"
+        );
+        assert_eq!(child(name, "measures"), (true, None));
+    }
+
+    /// Measures for a while on a thread that may make no system call, and ends the program.
+    fn measures(and_calls: bool) {
+        let blocks = if and_calls { 1_000 } else { 200_000 };
+        let (levels, mut tap) = Levels::new(8);
+        let hub = Arc::new(LevelHub::default());
+        hub.set_points(Points {
+            outputs: Some(levels),
+            ..Points::default()
+        });
         let mut reader = LevelReader::new(hub);
         reader.watch(true);
+        let done = Arc::new(AtomicU32::new(0));
+        let d = done.clone();
+        std::thread::spawn(move || {
+            let block = vec![0.25f32; 48 * 8];
+            forbid_system_calls();
+            for _ in 0..blocks {
+                tap.measure(std::hint::black_box(&block));
+            }
+            if and_calls {
+                std::thread::yield_now();
+            }
+            d.store(1, Ordering::Release);
+            // Even its end would be a system call: the program ends without it.
+            loop {
+                std::hint::spin_loop();
+            }
+        });
         let plan = LevelPlan {
             outputs: 8,
             ..LevelPlan::default()
         };
-        while !s.load(std::sync::atomic::Ordering::Relaxed) {
-            std::hint::black_box(reader.read(&plan));
+        // Read as fast as it can be, so that any lock between the two would be fought for: one
+        // that has to be waited for is a system call.
+        let mut heard = false;
+        while done.load(Ordering::Acquire) == 0 {
+            heard |= reader.read(&plan).outputs.iter().any(Option::is_some);
         }
-    });
-    let block = vec![0.25f32; 48 * 8];
-    let before = voluntary();
-    for _ in 0..200_000 {
-        tap.measure(std::hint::black_box(&block));
+        assert!(heard, "it was measured while somebody watched");
+        println!("{DONE}");
+        std::process::exit(0);
     }
-    let waits = voluntary() - before;
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    reading.join().unwrap();
-    assert_eq!(waits, 0);
 }
