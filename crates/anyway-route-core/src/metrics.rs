@@ -607,7 +607,7 @@ pub fn format(snap: &Snapshot) -> String {
         o.family(
             "anyway_route_subscription_unplayed_longest_seconds",
             "gauge",
-            "The longest time in which packets arrived all along and nothing of them was played since the engine started, as its passes see it (about 0.1 s apart).",
+            "The longest time in which packets arrived all along and nothing of them was played since the engine started, one that goes on included, as its passes see it (about 0.1 s apart).",
         );
         for s in subs {
             o.sample(
