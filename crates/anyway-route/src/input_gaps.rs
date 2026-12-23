@@ -16,6 +16,8 @@
 pub const START_MS: u64 = 15_000;
 /// What is lost in that time is said in one plain line when it was this much in all.
 const START_LEAST_MS: u64 = 100;
+/// It has settled when the last stop is this long ago.
+const SETTLED_MS: u64 = 3_000;
 /// Less than this is not told from a block that came late.
 const LEAST_MS: f64 = 5.0;
 /// So many looks later it still has to be behind.
@@ -82,9 +84,15 @@ impl InputGaps {
             let start = self.start.take();
             if let Some((lost_ms, after_ms)) = start.filter(|(ms, _)| *ms >= START_LEAST_MS) {
                 let after = after_ms.div_ceil(1_000);
-                return Some(format!(
-                    "the input device settled after {after} s; about {lost_ms} ms of its sound are missing from then"
-                ));
+                return Some(match open_ms - after_ms >= SETTLED_MS {
+                    true => format!(
+                        "the input device settled after {after} s; about {lost_ms} ms of its sound are missing from then"
+                    ),
+                    false => format!(
+                        "about {lost_ms} ms of the input device's sound are missing from its first {} s",
+                        START_MS / 1_000
+                    ),
+                });
             }
         }
         let now = Point {
@@ -308,6 +316,23 @@ mod tests {
         let mut looks = (0..60_000u64).step_by(50);
         let first = looks.find_map(|now| e.look(now, Some(now / 100)).map(|_| now));
         assert_eq!(first, Some(START_MS));
+    }
+
+    #[test]
+    fn a_device_that_goes_on_stopping_has_not_settled() {
+        // 30 ms every second, from its opening on.
+        let mut g = InputGaps::default();
+        let mut said = Vec::new();
+        for now in (0..20_000u64).step_by(50) {
+            let frames = (now - now / 1_000 * 30) as u32 * 48;
+            said.extend(g.look(now, 1, now as i64 * 1_000_000, (frames, 0.0), RATE));
+        }
+        let first = "about 420 ms of the input device's sound are missing from its first 15 s";
+        assert_eq!(said[0], first);
+        assert!(
+            said[1].starts_with("the input device stopped for about 30 ms"),
+            "{said:?}"
+        );
     }
 
     #[test]
