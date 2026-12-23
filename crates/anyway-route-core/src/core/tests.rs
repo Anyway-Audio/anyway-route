@@ -3154,3 +3154,55 @@ fn a_longer_saved_name_is_kept_until_it_is_changed() {
     c.set_source(2, 2_000, 1, "x".repeat(255), None).unwrap();
     assert_eq!(c.patch().get(1).unwrap().name.len(), 255);
 }
+
+#[test]
+fn an_edit_held_back_hides_its_own_lines_and_no_others() {
+    use anyway_control_face::Source as Who;
+    let d = Dir::new("held-back");
+    let mut c = open_sends(&d, 2);
+    let send = c
+        .add_send(
+            0,
+            1_000,
+            NewSend {
+                name: "Stage".into(),
+                sources: vec![1],
+                enabled: false,
+            },
+        )
+        .unwrap();
+    // Saving failed before; this edit saves, and that is news of the engine's own.
+    c.save_failing = true;
+    let seen = c.history().since(0).last().map_or(0, |e| e.seq);
+    let events = c.events().last_seq();
+    let peer = Who::device();
+    let ((), says) = c.made_by_telling(peer.clone(), false, |c| {
+        c.set_send_sources(0, 2_000, send, vec![2]).unwrap();
+        c.say(2_000, send, "of this send");
+        c.say(2_000, 77, "of another stream");
+        c.say_output(2_000, 1, &None, &Some(("Desk".into(), 1)));
+    });
+    assert!(says);
+    let said: Vec<String> = c
+        .history()
+        .since(seen)
+        .into_iter()
+        .map(|e| e.line)
+        .collect();
+    assert_eq!(
+        said,
+        ["the patch file is being saved again", "of another stream"]
+    );
+    assert_eq!(c.events().last_seq(), events);
+    // Nothing of its own: it had nothing to say.
+    let ((), says) = c.made_by_telling(peer.clone(), false, |c| c.say(2_000, 77, "again"));
+    assert!(!says);
+    // One that panics leaves the history speaking, as the engine.
+    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        c.made_by_telling(peer, false, |_| panic!("on purpose"))
+    }));
+    assert!(gone.is_err());
+    let seen = c.history().last_seq();
+    c.say(3_000, 0, "still here");
+    assert_eq!(c.history().since(seen).len(), 1);
+}

@@ -139,6 +139,17 @@ pub struct NewSend {
     pub enabled: bool,
 }
 
+/// What an edit said while its lines are held back.
+#[derive(Default)]
+struct HeldBack {
+    /// Whether it had lines of its own that are dropped already.
+    any: bool,
+    /// What it touched though nothing of it changed.
+    own: BTreeSet<u32>,
+    /// The other lines: its own, or not, by what changed.
+    lines: Vec<(u64, u32, String)>,
+}
+
 pub struct Core {
     patch: Patch,
     /// The name the default send will take (see NewPatch::send_name); empty = not known.
@@ -160,8 +171,8 @@ pub struct Core {
     save_failing: bool,
     /// When each subscription's remembered values were last saved (now_ms).
     remember_saved: BTreeMap<u32, u64>,
-    /// While an edit's lines are held back ([`Core::made_by_telling`]): whether it had any.
-    held_back: Option<bool>,
+    /// While an edit's lines are held back ([`Core::made_by_telling`]).
+    held_back: Option<HeldBack>,
     /// Subscriptions and sends set again over NMOS with nothing changed ([`Core::set_again`]).
     set_again: BTreeMap<u32, SetAgain>,
     /// Subscriptions whose remembered values wait for a save, and when it is due.
@@ -1508,6 +1519,9 @@ impl Core {
     /// Whether a stream set again is started again now, and the history's line for it (the
     /// first time one is not, only).
     fn act_again(&mut self, now_ms: u64, unix_ms: u64, id: u32, plays: bool, done: &str) -> bool {
+        if let Some(held) = &mut self.held_back {
+            held.own.insert(id);
+        }
         let last = self.set_again.get(&id).copied();
         let acts = last.is_none_or(|l| {
             let since = if plays { l.asked_ms } else { l.acted_ms };
@@ -2365,8 +2379,8 @@ impl Core {
     }
 
     fn route(&mut self, unix_ms: u64, id: u32, source: Source, change: RouteChange, what: String) {
-        if let Some(any) = &mut self.held_back {
-            *any = true;
+        if let Some(held) = &mut self.held_back {
+            held.any = true;
             return;
         }
         self.log(unix_ms, id, source, Kind::RouteChanged { change, what });
@@ -2494,13 +2508,17 @@ impl Core {
             .cloned()
             .unwrap_or_default();
         let line = format!("output {output} ({name}): {}, was {}", said(now), said(was));
+        if let Some(held) = &mut self.held_back {
+            held.any = true;
+            return;
+        }
         self.say(unix_ms, 0, line);
     }
 
     /// A history line; 0 is the engine.
     pub fn say(&mut self, unix_ms: u64, id: u32, line: impl Into<String>) {
-        if let Some(any) = &mut self.held_back {
-            *any = true;
+        if let Some(held) = &mut self.held_back {
+            held.lines.push((unix_ms, id, line.into()));
             return;
         }
         if let Some(e) = self.history.add(unix_ms, id, line) {
@@ -2928,28 +2946,57 @@ impl Core {
     /// Runs `edit` as made by `who` (a session's, from the face): its history lines and events
     /// carry it. The engine's own changes are made by the engine.
     pub fn made_by<T>(&mut self, who: FaceSource, edit: impl FnOnce(&mut Core) -> T) -> T {
+        /// Ends the edit, also one that panics: the core is used on, and must not go on in the
+        /// name of a controller, nor with its lines held back.
+        struct Made<'a>(&'a mut Core);
+        impl Drop for Made<'_> {
+            fn drop(&mut self) {
+                self.0.who = FaceSource::device();
+                self.0.history.set_source(FaceSource::device());
+                if std::thread::panicking() {
+                    self.0.held_back = None;
+                }
+            }
+        }
         self.who = who.clone();
         self.history.set_source(who);
-        let out = edit(self);
-        self.who = FaceSource::device();
-        self.history.set_source(FaceSource::device());
-        out
+        let made = Made(self);
+        edit(&mut *made.0)
     }
 
-    /// As [`Core::made_by`], with its lines in the history and the event log only if `told`.
-    /// Also whether it had any to say.
+    /// As [`Core::made_by`], with its lines in the history and the event log only if `told`:
+    /// else what it says of what it changed is held back. What comes up meanwhile and is not of
+    /// its making (another stream failing, the patch file saved again) is said all the same, by
+    /// the engine. Also whether it had any to say.
     pub fn made_by_telling<T>(
         &mut self,
         who: FaceSource,
         told: bool,
         edit: impl FnOnce(&mut Core) -> T,
     ) -> (T, bool) {
-        let before = (self.history.last_seq(), self.events.last_seq());
-        self.held_back = (!told).then_some(false);
+        if told {
+            let before = (self.history.last_seq(), self.events.last_seq());
+            let out = self.made_by(who, edit);
+            let says = before != (self.history.last_seq(), self.events.last_seq());
+            return (out, says);
+        }
+        let (subs, sends) = (self.patch.subscriptions.clone(), self.patch.sends.clone());
+        self.held_back = Some(HeldBack::default());
         let out = self.made_by(who, edit);
-        let held = self.held_back.take() == Some(true);
-        let said = before != (self.history.last_seq(), self.events.last_seq());
-        (out, held || said)
+        let held = self.held_back.take().unwrap_or_default();
+        let mut any = held.any;
+        for (unix_ms, id, line) in held.lines {
+            let sub = |all: &[Subscription]| all.iter().find(|s| s.id == id).cloned();
+            let send = |all: &[SendStream]| all.iter().find(|s| s.id == id).cloned();
+            let own = held.own.contains(&id)
+                || sub(&subs) != sub(&self.patch.subscriptions)
+                || send(&sends) != send(&self.patch.sends);
+            any |= own;
+            if !own {
+                self.say(unix_ms, id, line);
+            }
+        }
+        (out, any)
     }
 
     /// The device states as the face reads them, in code order.

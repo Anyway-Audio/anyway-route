@@ -59,7 +59,9 @@ qrcodegen = "1.8"
 # The machine's IPv4 and IPv6 addresses, for the pairing link (already in the lock file, through
 # Anyway Stream).
 if-addrs = "0.13"
-# The NMOS listener's error bodies (the version anyway-control-nmos writes JSON with).
+# The NMOS listener's JSON (the versions anyway-control-nmos reads and writes it with): its error
+# bodies, and the changes a request asks for, counted without reading it into a tree.
+serde = "1"
 serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]

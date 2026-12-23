@@ -4,11 +4,12 @@
 //! worse than none. So the bound is a bucket that holds every Sender and Receiver connected and
 //! mapped, twice; and a second bound, over ten minutes, spares the disk a flood that goes on.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 /// Changes a second, once the burst is used up.
 pub const PER_SECOND: u32 = 20;
@@ -106,17 +107,92 @@ pub struct Over {
 
 /// The changes a request asks for: the activations it names, now or scheduled (one for a channel
 /// map). Staging alone changes nothing, and what does not read is refused by the API.
+///
+/// The body is read past, not into a tree: this comes before the API weighs it, and a small body
+/// can be a large tree. A key given twice counts if either would, whichever the API takes.
 pub fn changes(map: bool, method: &str, body: &[u8]) -> usize {
-    let one = |params: &Value| params["activation"]["mode"].is_string();
-    let read = || serde_json::from_slice::<Value>(body).ok();
-    match method {
-        "POST" if map => read().map_or(0, |v| usize::from(one(&v))),
-        "PATCH" => read().map_or(0, |v| usize::from(one(&v))),
-        "POST" => read().map_or(0, |v| {
-            let all = v.as_array().into_iter().flatten();
-            all.filter(|x| one(&x["params"])).count()
-        }),
-        _ => 0,
+    let one = &["activation", "mode"][..];
+    let path = match method {
+        "POST" if map => Path::Keys(one),
+        "PATCH" => Path::Keys(one),
+        "POST" => Path::Each(&["params", "activation", "mode"]),
+        _ => return 0,
+    };
+    let mut body = serde_json::Deserializer::from_slice(body);
+    path.deserialize(&mut body).unwrap_or(0)
+}
+
+/// Where a mode is: under these keys, or under them in each item of a list. Read, it is how many
+/// are given (as text).
+#[derive(Clone, Copy)]
+enum Path {
+    Keys(&'static [&'static str]),
+    Each(&'static [&'static str]),
+}
+
+impl<'de> DeserializeSeed<'de> for Path {
+    type Value = usize;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<usize, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Path {
+    type Value = usize;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JSON")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<usize, A::Error> {
+        let mut found = 0;
+        while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+            match self {
+                Path::Keys([first, rest @ ..]) if key == *first => {
+                    found = map.next_value_seed(Path::Keys(rest))?.max(found);
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
+        let mut found = 0;
+        if let Path::Each(keys) = self {
+            while let Some(n) = seq.next_element_seed(Path::Keys(keys))? {
+                found += n;
+            }
+        }
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(found)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<usize, E> {
+        Ok(usize::from(matches!(self, Path::Keys([]))))
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<usize, E> {
+        Ok(0)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<usize, E> {
+        Ok(0)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<usize, E> {
+        Ok(0)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<usize, E> {
+        Ok(0)
+    }
+
+    fn visit_unit<E>(self) -> Result<usize, E> {
+        Ok(0)
     }
 }
 
@@ -352,5 +428,24 @@ mod tests {
         assert_eq!(changes(false, "POST", bulk.as_bytes()), 2);
         assert_eq!(changes(true, "POST", now), 1);
         assert_eq!(changes(true, "DELETE", b""), 0);
+        // However it is written, what the API may take as a change counts.
+        for body in [
+            r#"{"activation":{"mode":"activate_immediate"},"activation":{"mode":null}}"#,
+            r#"{"activation":{"mode":null},"activation":{"mode":"activate_immediate"}}"#,
+            r#"{"activation":{"mode":null,"mode":"x"},"n":[1,-1,1.5,true,null,{"mode":[]}]}"#,
+            r#"{"\u0061ctivation":{"m\u006fde":"x"}}"#,
+        ] {
+            assert_eq!(changes(true, "POST", body.as_bytes()), 1, "{body}");
+        }
+        for body in [
+            "[]",
+            "7",
+            "\"mode\"",
+            r#"{"activation":"mode"}"#,
+            r#"{"mode":"x"}"#,
+            r#"{"activation":{"mode":{"mode":"x"}}}"#,
+        ] {
+            assert_eq!(changes(true, "POST", body.as_bytes()), 0, "{body}");
+        }
     }
 }
