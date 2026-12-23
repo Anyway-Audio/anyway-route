@@ -9,15 +9,21 @@ listed at its end.
 
 ## Unreleased
 
-### Added: the engine says when sound stands still, while it does
+### Fixed: silence while packets arrive was not counted, nor said
 
-- **A stream whose packets arrive and of which nothing is played** has a line in the history after
-  2 s of it, and another when it ends; several at once share theirs. Before, such a gap was said
-  when it ended at the earliest, and one in which the sound card's thread stood still not at all:
-  the counts then said "no dropouts". It is counted as a dropout now. It goes by packets, never by
-  how loud they are, and leaves alone what is silent for a reason the engine knows.
-- **An audio thread that stands still** for 2 s, the sound card's or a send's, is said too. Only
-  said: nothing is ended or started again for it.
+- **"no dropouts" after seconds of silence:** when the sound card stopped taking sound, or stayed
+  in one block for seconds, the engine counted nothing, and its counts said "no dropouts". Time in
+  which a stream's packets arrive and nothing of them is played counts as a dropout now.
+- **It is said while it lasts:** a line in the history after 2 s, and another when it ends; several
+  streams at once share theirs. It goes by packets, never by how loud they are, and leaves alone
+  what is silent for a reason the engine knows.
+- `/metrics` has the longest such time (`anyway_route_subscription_unplayed_longest_seconds`), also
+  when it was too short to be said.
+
+### Added: the engine says when an audio thread stands still
+
+- The sound card's, or a send's, for 2 s: said in the history while it lasts, and when it ends.
+  Only said: nothing is ended or started again for it.
 
 ### Added: the engine's memory stays in place (Linux)
 

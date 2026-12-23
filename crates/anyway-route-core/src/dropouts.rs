@@ -342,8 +342,8 @@ struct Over {
     again: bool,
 }
 
-/// Several said in one line, until the last of them is played again.
-#[derive(Default)]
+/// Several said in one line, until the last of them is played again. One that comes later has a
+/// line of its own: one that stays silent must not hide the rest.
 struct Together {
     of: BTreeSet<u32>,
     many: usize,
@@ -770,9 +770,10 @@ impl Watch {
     /// At most one line every LINE_EVERY_MS unless `last` (it is being removed).
     fn stop_receiving(&mut self, now_ms: u64, last: bool) -> Vec<String> {
         let mut lines = Vec::new();
+        // First: the gap it is in then counts it.
+        self.end_unplayed(now_ms, false);
         lines.extend(self.end_gap(now_ms, End::Stopped));
         self.receiving = false;
-        self.end_unplayed(now_ms, false);
         lines.extend(self.over_alone());
         let total = self.total();
         self.run_ended = Some(total);
@@ -828,7 +829,7 @@ impl Watch {
 #[derive(Default)]
 pub struct Dropouts {
     watches: BTreeMap<u32, Watch>,
-    together: Together,
+    together: Vec<Together>,
 }
 
 impl Dropouts {
@@ -879,6 +880,8 @@ impl Dropouts {
     pub fn stop(&mut self, now_ms: u64, _unix_ms: u64) -> Vec<(u32, String)> {
         let mut lines = Vec::new();
         for (id, watch) in self.watches.iter_mut() {
+            watch.end_unplayed(now_ms, false);
+            lines.extend(watch.over_alone().map(|line| (*id, line)));
             if let Some(line) = watch.end_gap(now_ms, End::Stopped) {
                 lines.push((*id, line));
             }
@@ -914,33 +917,31 @@ impl Dropouts {
     /// that it befalls at once (a card that stands still). And the end of the latter.
     fn unplayed(&mut self, now_ms: u64) -> Vec<(u32, String)> {
         let mut lines = Vec::new();
-        let all = &mut self.together;
-        // One that was removed meanwhile is received no more.
         let watches = &mut self.watches;
-        let begun = !all.of.is_empty();
-        all.of.retain(|id| {
-            let over = match watches.get_mut(id) {
-                Some(w) => w.over.take(),
-                None => {
+        self.together.retain_mut(|all| {
+            all.of.retain(|id| {
+                let Some(w) = watches.get_mut(id) else {
+                    // Removed meanwhile: it is received no more.
                     all.stopped = true;
                     return false;
+                };
+                let over = w.over.take_if(|o| o.said == Said::Together);
+                if let Some(o) = over {
+                    all.longest_ms = all.longest_ms.max(o.ms);
+                    all.stopped |= !o.again;
                 }
-            };
-            if let Some(o) = over {
-                all.longest_ms = all.longest_ms.max(o.ms);
-                all.stopped |= !o.again;
+                over.is_none()
+            });
+            if all.of.is_empty() {
+                let how = match all.stopped {
+                    false => "are played again",
+                    true => "are played again, or received no more",
+                };
+                let (many, ms) = (all.many, length(all.longest_ms));
+                lines.push((0, format!("all {many} streams {how}, after {ms}")));
             }
-            over.is_none()
+            !all.of.is_empty()
         });
-        if begun && all.of.is_empty() {
-            let how = match all.stopped {
-                false => "are played again",
-                true => "are played again, or received no more",
-            };
-            let (many, ms) = (all.many, length(all.longest_ms));
-            lines.push((0, format!("all {many} streams {how}, after {ms}")));
-            *all = Together::default();
-        }
         let now_due = |early_ms: u64| {
             let all = self.watches.iter();
             let due = all.filter(move |(_, w)| w.unplayed_due(now_ms, early_ms));
@@ -950,34 +951,29 @@ impl Dropouts {
             true => Vec::new(),
             false => now_due(TOGETHER_MS),
         };
-        let together = due.len() > 1 || (!due.is_empty() && !self.together.of.is_empty());
+        let (one, many) = (due.len() == 1, due.len());
         for id in &due {
             let Some(w) = self.watches.get_mut(id) else {
                 continue;
             };
             w.unplayed_line_ms = Some(now_ms);
-            let said = if together {
-                Said::Together
-            } else {
-                Said::Alone
-            };
             if let Some(u) = w.unplayed.as_mut() {
-                u.said = Some(said);
+                u.said = Some(if one { Said::Alone } else { Said::Together });
             }
-            if !together {
+            if one {
                 let line = "nothing of it is played, though its packets arrive";
                 lines.push((*id, line.to_string()));
             }
         }
-        if together {
-            // Those that come to it while it lasts are in its last line.
-            if self.together.of.is_empty() {
-                let many = due.len();
-                let line = "streams is played, though their packets arrive";
-                lines.push((0, format!("nothing of {many} {line}")));
-            }
-            self.together.many += due.len();
-            self.together.of.extend(due);
+        if many > 1 {
+            let line = "streams is played, though their packets arrive";
+            lines.push((0, format!("nothing of {many} {line}")));
+            self.together.push(Together {
+                of: due.into_iter().collect(),
+                many,
+                longest_ms: 0,
+                stopped: false,
+            });
         }
         lines
     }

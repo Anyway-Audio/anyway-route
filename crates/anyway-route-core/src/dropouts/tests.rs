@@ -1163,3 +1163,125 @@ fn the_longest_time_unplayed_is_kept_also_when_it_is_too_short_to_be_said() {
     assert_eq!(sim.counters().longest_unplayed_ms, 700);
     assert!(sim.unplayed().is_empty(), "{:?}", sim.said);
 }
+
+// ---- Several streams, each stuck at times of its own (found in review, 2026-12-23). ----
+
+/// Streams 1 to `n` from time 0 to `until_ms`; `stuck` says which plays nothing when. What is
+/// said, with the time.
+fn many(
+    n: u32,
+    until_ms: u64,
+    stuck: impl Fn(u32, u64) -> bool,
+) -> (Dropouts, Vec<(u64, u32, String)>) {
+    let mut d = Dropouts::new();
+    let mut said = Vec::new();
+    let sample = |now: u64, played: bool| Sample {
+        session: 1,
+        feed: 1,
+        packets: now,
+        margin_ms: played.then_some(2.0),
+        reach_frames: REACH,
+        rate: RATE,
+        packet_frames: 48,
+        ..Sample::default()
+    };
+    for id in 1..=n {
+        d.sample(0, BASE, id, &sample(0, true));
+        d.state(0, BASE, id, Fine::Receiving);
+    }
+    for now in (PASS..=until_ms).step_by(PASS as usize) {
+        for id in 1..=n {
+            let s = sample(now, !stuck(id, now));
+            said.extend(
+                d.sample(now, BASE + now, id, &s)
+                    .into_iter()
+                    .map(|l| (now, id, l)),
+            );
+        }
+        said.extend(
+            d.tick(now, BASE + now)
+                .into_iter()
+                .map(|(id, l)| (now, id, l)),
+        );
+    }
+    (d, said)
+}
+
+#[test]
+fn one_that_stays_silent_hides_no_later_one() {
+    // 1 and 2 stuck from 5 s; 2 plays again at 10 s, 1 never. 3 alone is stuck from 30 to 45 s.
+    let (_, said) = many(3, 60_000, |id, now| match id {
+        1 => now > 5_000,
+        2 => now > 5_000 && now <= 10_000,
+        _ => now > 30_000 && now <= 45_000,
+    });
+    let of_3: Vec<_> = said.iter().filter(|(_, id, _)| *id == 3).collect();
+    assert_eq!(of_3.len(), 2, "{said:?}");
+    assert_eq!(of_3[0].0, 32_000);
+    assert_eq!(of_3[1].2, "played again, after 15.00 s");
+    // And 2, which was said together with 1, is back: that is said too, while 1 is not.
+    let of_all: Vec<_> = said.iter().filter(|(_, id, _)| *id == 0).collect();
+    assert_eq!(
+        of_all[0].2,
+        "nothing of 2 streams is played, though their packets arrive"
+    );
+    assert_eq!(of_all.len(), 1, "1 is stuck still: {of_all:?}");
+}
+
+#[test]
+fn one_that_fails_twice_while_another_stays_silent_is_not_two_streams() {
+    let (_, said) = many(2, 60_000, |id, now| match id {
+        1 => now > 5_000 && now <= 50_000,
+        _ => (now > 5_000 && now <= 10_000) || (now > 25_000 && now <= 30_000),
+    });
+    let of_2: Vec<_> = said
+        .iter()
+        .filter(|(_, id, _)| *id == 2)
+        .map(|(_, _, l)| l.as_str())
+        .collect();
+    assert_eq!(
+        of_2,
+        [
+            "nothing of it is played, though its packets arrive",
+            "played again, after 5.00 s"
+        ]
+    );
+    let last = &said.last().unwrap().2;
+    assert_eq!(
+        last, "all 2 streams are played again, after 45.00 s",
+        "{said:?}"
+    );
+}
+
+#[test]
+fn it_is_counted_once_however_it_ends() {
+    for how in [Sim::stuck, Sim::behind] {
+        // It goes missing during it.
+        let mut a = sim();
+        a.play(1_000);
+        how(&mut a, 5_000);
+        a.state(Fine::Missing);
+        let c = a.counters().since_start;
+        assert_eq!((c.dropouts, c.dropout_ms), (1, 5_000), "{:?}", a.said);
+        // The engine stops during it.
+        let mut b = sim();
+        b.play(1_000);
+        how(&mut b, 5_000);
+        let lines = b.d.stop(b.now, BASE + b.now);
+        let last = &lines.last().unwrap().1;
+        assert!(
+            last.contains("1 dropout, 5.00 s without audio in all"),
+            "{lines:?}"
+        );
+        // It is removed during it.
+        let mut c = sim();
+        c.play(1_000);
+        how(&mut c, 5_000);
+        let lines = c.d.remove(c.now, BASE + c.now, 1);
+        let last = lines.last().unwrap();
+        assert!(
+            last.contains("1 dropout, 5.00 s without audio in all"),
+            "{lines:?}"
+        );
+    }
+}
