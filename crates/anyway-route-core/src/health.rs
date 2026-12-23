@@ -238,10 +238,16 @@ pub enum AlertKind {
     /// The trusted-leader list (off by default) refused a grandmaster heard: it is not followed
     /// (ER 1009 5.2).
     LeaderRefused,
+    /// A subscription's stream is gone and another name is announced at its address: it is
+    /// silent rather than playing that device (the resolver's rule 20).
+    AddressTaken,
+    /// A subscription plays another unit than the one it is known by, or one that cannot be told
+    /// to be the same (rule 22): until a person accepts it.
+    UnitReplaced,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 22] = [
+    pub const ALL: [AlertKind; 24] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -264,6 +270,8 @@ impl AlertKind {
         AlertKind::PtpExcessTraffic,
         AlertKind::StepHeld,
         AlertKind::LeaderRefused,
+        AlertKind::AddressTaken,
+        AlertKind::UnitReplaced,
     ];
 
     pub fn number(self) -> u8 {
@@ -290,6 +298,8 @@ impl AlertKind {
             AlertKind::PtpExcessTraffic => 20,
             AlertKind::StepHeld => 21,
             AlertKind::LeaderRefused => 22,
+            AlertKind::AddressTaken => 23,
+            AlertKind::UnitReplaced => 24,
         }
     }
 
@@ -318,6 +328,8 @@ impl AlertKind {
             AlertKind::PtpExcessTraffic => "ptp_excess_traffic",
             AlertKind::StepHeld => "step_held",
             AlertKind::LeaderRefused => "leader_refused",
+            AlertKind::AddressTaken => "address_taken",
+            AlertKind::UnitReplaced => "unit_replaced",
         }
     }
 
@@ -328,7 +340,8 @@ impl AlertKind {
             | AlertKind::PatchUnreadable
             | AlertKind::LeaderThrashing
             | AlertKind::MasterContested
-            | AlertKind::StepHeld => Level::Fail,
+            | AlertKind::StepHeld
+            | AlertKind::AddressTaken => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned => Level::Info,
             _ => Level::Warn,
@@ -378,6 +391,8 @@ impl AlertKind {
             AlertKind::LeaderRefused => {
                 "PTP leader refused: not in the trusted-leader list, so it is not followed"
             }
+            AlertKind::AddressTaken => "silent, not playing another device",
+            AlertKind::UnitReplaced => "unit replaced: check that it is the right one",
         }
     }
 }
@@ -1011,19 +1026,31 @@ impl Health {
         unix_ms: u64,
         detail: String,
     ) -> (Vec<Change>, bool) {
+        self.hold_at(kind, 0, on, unix_ms, detail)
+    }
+
+    /// [`Health::hold`], about subscription `endpoint` (0: the engine).
+    pub fn hold_at(
+        &mut self,
+        kind: AlertKind,
+        endpoint: u32,
+        on: bool,
+        unix_ms: u64,
+        detail: String,
+    ) -> (Vec<Change>, bool) {
         let mut out = Vec::new();
         let text = format!("{}: {detail}", kind.words());
         let standing = self
             .alerts
             .iter_mut()
-            .find(|a| a.kind == kind && a.endpoint == 0);
+            .find(|a| a.kind == kind && a.endpoint == endpoint);
         match (on, standing) {
-            (true, None) => self.raise(kind, 0, unix_ms, detail, &mut out),
+            (true, None) => self.raise(kind, endpoint, unix_ms, detail, &mut out),
             (true, Some(a)) if a.text != text => {
                 a.text = text;
                 return (out, true);
             }
-            (false, Some(_)) => self.clear(kind, 0, &mut out),
+            (false, Some(_)) => self.clear(kind, endpoint, &mut out),
             _ => {}
         }
         (out, false)

@@ -9,6 +9,31 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: a subscription never plays another device's stream
+
+- **A device that got the multicast address of one that is gone was played under the old name**,
+  with no word of it. Now a subscription whose name is no longer announced, while another name is
+  at its address, is silent, with an alert that names both: "Pulpit is gone; its address is now
+  used by Dressing room".
+- **Each session takes the packets of one sender**, by source address, from the first packet on:
+  what another sends to the same address is not heard. A unit back with a new address is played
+  again once its name is announced; a device that sends from another address than its description
+  says is recognised at the join.
+- **Two devices are never joined as one stream**: a second path (SMPTE ST 2022-7) is taken only
+  from a sender whose packets are the first path's. One that starts late, by seconds or hours, or
+  from an address its description does not give, is found and joined with no break of the other.
+- When two or more senders use a stream's address and no announcement says which is its own, none
+  is played, and the history says so. Give the stream an address of its own, or a source filter
+  in its description; routing it again does not help.
+- **"Unit replaced" is shown**: when a spare, or a unit that cannot be told to be the same, takes
+  over a stream's name, it is played, with a flag and an alert that stay until a person accepts it.
+- A unit that is renamed is no longer kept under its new name by itself; it needs a person.
+- **The price:** a unit given another name without withdrawing the old one is played, but after a
+  break of more than 2 s it stays silent until the old name has timed out, 5 minutes at most. The
+  alert says so, and routing it again plays it at once.
+- An address an NMOS controller sets with neither an SDP nor a `sender_id` is played by its
+  address, whoever sends there.
+
 ### Fixed: the matrix's lines stand over its grey cells
 
 The grid's lines stopped at a grey cell (a device's own sends on its own receives, a cell
@@ -109,6 +134,8 @@ words come from the core (`view::link::link_summary`), for the phone too.
 - **A stream whose announcements change only its source filter plays on.** Each change joined it
   again, a short break each time, on every subscription; the new filter is now used once the
   stream, or one path of two, has been silent for 2 s.
+- A Receiver that had followed its sender to another address, and was set to the one before with
+  no other change, stayed where it was, with a 200. It now goes there at once.
 - **Said at start**: when the interfaces changed since the last start (`--interface` and
   `--second-interface` swapped, say) and a subscription has two paths, since each path is then
   received on the other network.

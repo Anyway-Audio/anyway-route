@@ -844,7 +844,7 @@ impl Listener {
             }
             Some((sub, _)) => {
                 r.edit(|core, now, unix| {
-                    core.replace_subscription(now, unix, subscription(sub, info, map))
+                    core.replace_subscription(now, unix, subscription(sub, info, map), false)
                 })?;
                 if let Some(x) = r.receives().iter_mut().find(|x| x.sub == sub) {
                     *x = Receive::new(sub, stream, info);
