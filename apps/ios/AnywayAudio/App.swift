@@ -9,6 +9,7 @@ struct AnywayAudioApp: App {
     @State private var listen: ListenModel
     @State private var screen: ScreenModel
     private let browser: Browser
+    private let path = PathSignal()
 
     init() {
         // The real core; the fake one with the launch argument -fake-core (screenshots, the
@@ -36,6 +37,10 @@ struct AnywayAudioApp: App {
         _screen = State(initialValue: screen)
         browser = Browser(core: core)
         browser.start()
+        // A new network: while no engine answers, the phone looks again (engines found there
+        // before are not kept).
+        let devices = _devices.wrappedValue
+        path.start { devices.networkChanged() }
     }
 
     var body: some Scene {

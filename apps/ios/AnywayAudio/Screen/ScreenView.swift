@@ -40,7 +40,11 @@ struct ScreenView: View {
             }
             .toolbar(.hidden, for: .navigationBar)
             // A call or the notification centre came over the screen: no finger press goes on.
-            .onChange(of: scenePhase) { _, phase in if phase != .active { model.touchesLost() } }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { model.touchesLost() }
+                // Engines found are not kept: while none answers, look again on coming back.
+                if phase == .active { devices.cameToFront() }
+            }
             .navigationDestination(for: String.self) { id in
                 DevicePageView(model: model, id: id)
             }

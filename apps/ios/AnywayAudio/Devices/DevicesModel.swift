@@ -96,12 +96,31 @@ final class DevicesModel {
     }
 
     /// Searches when no engine is reachable (a network that does not carry Bonjour to the
-    /// phone): the app calls it a few seconds after it starts.
+    /// phone): the app calls it a few seconds after it starts, when it comes to the front and
+    /// when the network changes, since engines found are not kept. Never while a search is
+    /// under way, and not more than once every `researchGap`.
     func searchIfNothingReachable() {
         // What the core holds now, not the rows last read.
-        guard !core.devices().contains(where: { $0.kind == .engine && $0.reachable }) else { return }
+        guard !core.devices().contains(where: { $0.kind == .engine && $0.reachable }),
+              !core.isSearching()
+        else { return }
+        let at = now()
+        if let last = lastSearchAt, at - last < Self.researchGap { return }
+        lastSearchAt = at
         search()
     }
+
+    /// The app came to the front.
+    func cameToFront() { searchIfNothingReachable() }
+
+    /// The phone's network changed (`PathSignal`).
+    func networkChanged() { searchIfNothingReachable() }
+
+    static let researchGap: Duration = .seconds(30)
+    /// When the app last searched by itself.
+    private var lastSearchAt: ContinuousClock.Instant?
+    /// The clock (tests set their own).
+    var now: () -> ContinuousClock.Instant = { .now }
 
     func dotColor(_ row: DeviceRow) -> Color? {
         row.health == .attention ? Style.attention : nil

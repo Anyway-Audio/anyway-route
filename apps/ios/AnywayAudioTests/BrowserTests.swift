@@ -215,6 +215,49 @@ struct BrowserLimitTests {
     }
 }
 
+/// The app searches again by itself while no engine answers: on coming to the front and on a
+/// network change, at most once every 30 s and never while a search is under way.
+@MainActor
+struct ReSearchTests {
+    let core = FakeCore()
+    let model: DevicesModel
+    var t = ContinuousClock.now
+
+    init() {
+        model = DevicesModel(core: core)
+        for d in core.devices() { core.setReachable(id: d.id, false) }
+    }
+
+    var searches: Int { core.calls.filter { $0 == "search" }.count }
+
+    @Test mutating func aSearchOnForegroundThenNotAgainSoonThenOnANetworkChange() {
+        let start = t
+        model.now = { [start] in start }
+        model.cameToFront()
+        #expect(searches == 1, "foreground with no engine: one search")
+        model.now = { start + .seconds(10) }
+        model.cameToFront()
+        #expect(searches == 1, "10 s later: none")
+        model.now = { start + .seconds(40) }
+        model.networkChanged()
+        #expect(searches == 2, "a network change at 40 s: one")
+    }
+
+    @Test func noneWhileASearchRuns() {
+        core.searching = true
+        model.cameToFront()
+        model.networkChanged()
+        #expect(searches == 0)
+    }
+
+    @Test func noneWithAnEngineReachable() {
+        core.setReachable(id: "d-stage", true)
+        model.cameToFront()
+        model.networkChanged()
+        #expect(searches == 0)
+    }
+}
+
 @MainActor
 struct AddAddressTests {
     @Test func addsAHostWithTheDefaultPort() {
