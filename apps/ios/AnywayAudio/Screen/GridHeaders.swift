@@ -102,7 +102,8 @@ struct GridHeaders: View {
     private func device(_ run: HeaderRun) -> some View {
         let spoken = run.place.isEmpty ? run.name : "\(run.place) / \(run.name)"
         let name = OnEnd(length: 112) {
-            Text("\(Text(run.place.isEmpty ? "" : "\(run.place) / ").fontWeight(.regular).foregroundStyle(Style.mute))\(run.name)")
+            // Verbatim: a name from the network is text, never Markdown.
+            Text("\(Text(verbatim: run.place.isEmpty ? "" : "\(run.place) / ").fontWeight(.regular).foregroundStyle(Style.mute))\(Text(verbatim: run.name))")
                 .pageText(weight: .bold)
         }
         // The name opens the device's page; the chevron in its own slot under it folds.
@@ -123,7 +124,7 @@ struct GridHeaders: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Fold \(spoken)")
+                .accessibilityLabel(Text(verbatim: "Fold \(spoken)"))
                 .accessibilityValue(run.folded ? "Folded" : "Open")
             }
         }
@@ -251,7 +252,7 @@ struct GridRowLabel: View {
     }
 
     private var deviceName: some View {
-        Text("\(Text(label.place.isEmpty ? "" : "\(label.place) / ").fontWeight(.regular).foregroundStyle(Style.mute))\(label.name)")
+        Text("\(Text(verbatim: label.place.isEmpty ? "" : "\(label.place) / ").fontWeight(.regular).foregroundStyle(Style.mute))\(Text(verbatim: label.name))")
             .pageText(weight: .bold)
     }
 
@@ -272,7 +273,7 @@ struct GridRowLabel: View {
                         .frame(maxHeight: .infinity)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel("Fold \(label.name)")
+                .accessibilityLabel(Text(verbatim: "Fold \(label.name)"))
                 .accessibilityValue(label.folded ? "Folded" : "Open")
             }
             Button { open(page) } label: {

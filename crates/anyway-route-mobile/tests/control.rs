@@ -969,6 +969,46 @@ fn a_list_saved_before_it_said_whose_keeps_every_device_and_judges_it() {
     until("reached again", || row(&core).is_some_and(|r| r.reachable));
 }
 
+/// The reason a device is not connected is given only when it is the rule that keeps it away:
+/// a device of an old saved list, on a network the phone is not on, has one; the person's own
+/// device that is simply switched off has none, and neither has one the phone reaches.
+#[test]
+fn the_reason_is_given_only_when_the_rule_keeps_a_device_away() {
+    let dir = Folder::new("reason");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let phone_dir = dir.0.join("phone");
+    std::fs::create_dir_all(&phone_dir).unwrap();
+    std::fs::write(phone_dir.join("known-devices.txt"), format!("{}\n", a.id())).unwrap();
+    let trust = |core: &MobileCore, id: &str| core.trust().into_iter().find(|t| t.id == id);
+
+    let core = phone_elsewhere(&dir);
+    std::thread::sleep(Duration::from_millis(700));
+    let t = trust(&core, &a.id()).expect("listed");
+    assert!(!t.own);
+    assert_eq!(
+        t.reason.as_deref(),
+        Some(anyway_route::core::view::KEPT_AWAY)
+    );
+    // The person's own, switched off: not reached, and no reason.
+    let off = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = off.local_addr().unwrap().port();
+    drop(off);
+    core.add_address("127.0.0.1".into(), port);
+    let id = format!("127.0.0.1:{port}");
+    until("listed", || trust(&core, &id).is_some());
+    std::thread::sleep(Duration::from_millis(700));
+    let t = trust(&core, &id).unwrap();
+    assert!(t.own && t.reason.is_none(), "{t:?}");
+    drop(core);
+    // On its network, reached: no reason, still not the person's own.
+    let core = phone(&dir);
+    until("reached", || {
+        core.devices().iter().any(|r| r.id == a.id() && r.reachable)
+    });
+    let t = trust(&core, &a.id()).unwrap();
+    assert!(!t.own && t.reason.is_none(), "{t:?}");
+}
+
 fn found_at(name: &str, address: String) -> FoundEngine {
     FoundEngine {
         name: name.into(),

@@ -28,9 +28,16 @@ struct LinkPanel: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(s.rows) { row in
-                            Text("\(row.name) · \(row.words)")
-                                .foregroundStyle(row.reachable ? Color.primary : Style.attention)
-                                .frame(maxWidth: .infinity, minHeight: Style.target, alignment: .leading)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(verbatim: "\(row.name) · \(row.words)")
+                                    .foregroundStyle(row.reachable ? Color.primary : Style.attention)
+                                // Only when the rule keeps it away: the core's words.
+                                if let reason = row.reason {
+                                    Text(verbatim: reason).font(.footnote).foregroundStyle(Style.mute)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: Style.target, alignment: .leading)
+                            .accessibilityElement(children: .combine)
                         }
                     }
                 }

@@ -174,6 +174,8 @@ protocol RouteCore: AnyObject, Sendable {
     /// VoiceOver says of it, the panel's title and its rows. The core's (shared with the page);
     /// until it lands, `LinkSummary.standIn`.
     func linkSummary() -> LinkSummary
+    /// Whose each device is, and why one is not connected when the rule keeps it away.
+    func trust() -> [DeviceTrust]
     /// How the two ears are timed, in a sentence; "" with fewer than two.
     func listenNote() -> String
     /// The three edits wait for the engine: not on the main thread.
@@ -183,9 +185,8 @@ protocol RouteCore: AnyObject, Sendable {
     func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError)
     /// Every device, in the core's order (by the name shown).
     func devices() -> [DeviceRow]
-    /// The lines for the foot of the device list: when the engines found more devices than the
-    /// app follows, and when devices saved by an earlier version are not connected (and why);
-    /// nil when there is neither.
+    /// The line for the foot of the device list when the engines found more devices than the
+    /// app follows; nil when every one that may be followed is.
     func devicesNote() -> String?
     /// Mirrors a device **the person chose** (typed its address): theirs from then on, saved
     /// once reached. Never for one the app only heard of: that is `foundNearby`.
@@ -225,7 +226,12 @@ protocol RouteCore: AnyObject, Sendable {
 extension RouteCore {
     /// Until the core gives its own (one function shared with the page): the stand-in rule, from
     /// the devices and the search.
-    func linkSummary() -> LinkSummary { LinkSummary.standIn(devices(), searching: isSearching()) }
+    func linkSummary() -> LinkSummary {
+        LinkSummary.standIn(devices(), searching: isSearching(), trust: trust())
+    }
+
+    /// A core that judges no device (the tests' stand-ins) gives no reasons.
+    func trust() -> [DeviceTrust] { [] }
 
     /// A core whose listen never waits has nothing to cut short.
     func interrupt() {}
@@ -253,6 +259,15 @@ enum LinkState: Sendable, Equatable {
     case none
 }
 
+/// Whose a device is, and why it is not connected when the rule keeps it away (the core's).
+struct DeviceTrust: Sendable, Equatable {
+    let id: String
+    /// The person added or paired with it: connected to on any network.
+    let own: Bool
+    /// The core's words, only when the rule keeps it away; nil for one simply switched off.
+    let reason: String?
+}
+
 /// One device of the link's panel.
 struct LinkRow: Identifiable, Sendable, Equatable {
     let id: String
@@ -260,6 +275,8 @@ struct LinkRow: Identifiable, Sendable, Equatable {
     /// Its state in words: "Live", "Not reachable since 18:42".
     let words: String
     let reachable: Bool
+    /// Why it is not connected, only when the rule keeps it away (the core's words).
+    var reason: String? = nil
 }
 
 /// The phone's link: the header's sign and word, and the panel it slides out. The shape of the
@@ -289,7 +306,9 @@ struct LinkSummary: Sendable, Equatable {
 
     /// The stand-in for the core's rule, until it lands (and for the tests' cores): from the
     /// devices, the search and when each missing one was last reached (`since`, by id).
-    static func standIn(_ devices: [DeviceRow], searching: Bool, since: [String: String] = [:]) -> LinkSummary {
+    static func standIn(_ devices: [DeviceRow], searching: Bool, since: [String: String] = [:],
+                        trust: [DeviceTrust] = []) -> LinkSummary {
+        let judged = Dictionary(trust.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let total = devices.count
         let live = devices.filter(\.reachable).count
         guard total > 0 else {
@@ -305,7 +324,8 @@ struct LinkSummary: Sendable, Equatable {
         }
         let missing = devices.filter { !$0.reachable }.map { d in
             LinkRow(id: d.id, name: d.displayName,
-                    words: since[d.id].map { "Not reachable since \($0)" } ?? "Not reachable", reachable: false)
+                    words: since[d.id].map { "Not reachable since \($0)" } ?? "Not reachable", reachable: false,
+                    reason: judged[d.id]?.reason)
         }
         let reached = devices.filter(\.reachable).map {
             LinkRow(id: $0.id, name: $0.displayName, words: "Live", reachable: true)

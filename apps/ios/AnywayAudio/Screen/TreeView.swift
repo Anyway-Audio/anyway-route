@@ -208,7 +208,7 @@ struct TreeView: View {
         .padding(.bottom, Style.unit * 0.75)
         .frame(maxWidth: .infinity, minHeight: Style.cell, alignment: .leading)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(run.kind), \(line.text)")
+        .accessibilityLabel(Text(verbatim: "\(run.kind), \(line.text)"))
     }
 
     // MARK: From here
@@ -249,7 +249,7 @@ struct TreeView: View {
         VStack(alignment: .leading, spacing: 0) {
             name.drawn().pageText()
             if !here.clock.isEmpty {
-                Text("clock \(here.clock)").pageText().foregroundStyle(Style.mute)
+                Text(verbatim: "clock \(here.clock)").pageText().foregroundStyle(Style.mute)
             }
         }
         .frame(maxWidth: .infinity, minHeight: Style.target, alignment: .leading)

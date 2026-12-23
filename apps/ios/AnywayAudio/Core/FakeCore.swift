@@ -238,7 +238,18 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     private var lostAt: [String: String] = [:]
     func linkSummary() -> LinkSummary {
         let (rows, since) = lock.withLock { (rows, lostAt) }
-        return LinkSummary.standIn(rows, searching: searching, since: since)
+        return LinkSummary.standIn(rows, searching: searching, since: since, trust: trust())
+    }
+
+    /// Whose each device is, as the core judges it; every one the fake has is the person's own
+    /// unless a test says otherwise.
+    var judged: [String: DeviceTrust] {
+        get { lock.withLock { judgedRows } }
+        set { lock.withLock { judgedRows = newValue }; notify() }
+    }
+    private var judgedRows: [String: DeviceTrust] = [:]
+    func trust() -> [DeviceTrust] {
+        lock.withLock { rows.map { judgedRows[$0.id] ?? DeviceTrust(id: $0.id, own: true, reason: nil) } }
     }
 
     /// The fake pairs any code the core's rule reads (see CoreRules.engineCode).

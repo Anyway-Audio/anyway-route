@@ -90,7 +90,7 @@ struct DevicePageView: View {
                 }
                 .buttonStyle(.plain)
                 if let name {
-                    Text("/ \(name)").smallCaps().lineLimit(1)
+                    Text(verbatim: "/ \(name)").smallCaps().lineLimit(1)
                 }
             }
             .foregroundStyle(Style.mute)
@@ -102,11 +102,11 @@ struct DevicePageView: View {
     private func content(_ page: DevicePage) -> some View {
         block("Device", first: true) {
             if !page.why.isEmpty {
-                Text("Read only · \(page.why)").pageText().foregroundStyle(Style.mute)
+                Text(verbatim: "Read only · \(page.why)").pageText().foregroundStyle(Style.mute)
                     .padding(.bottom, Style.unit)
             } else if state.unlocked, !page.adminWhy.isEmpty {
                 // Routes, but the name and location need an admin: the core's words.
-                Text("Name and location read only · \(page.adminWhyReason)").pageText()
+                Text(verbatim: "Name and location read only · \(page.adminWhyReason)").pageText()
                     .foregroundStyle(Style.mute)
                     .padding(.bottom, Style.unit)
             }
@@ -239,7 +239,7 @@ struct DevicePageView: View {
 
     private func suggestion(_ offer: Suggestion) -> some View {
         HStack(spacing: Style.unit) {
-            Text("\(Text(offer.parent).foregroundStyle(Style.mute))\(offer.last)").pageText()
+            Text("\(Text(verbatim: offer.parent).foregroundStyle(Style.mute))\(Text(verbatim: offer.last))").pageText()
             Spacer(minLength: 0)
             Text(offer.inUse).font(.system(size: noteSize)).foregroundStyle(Style.mute)
         }

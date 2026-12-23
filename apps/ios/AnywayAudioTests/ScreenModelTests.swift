@@ -1098,6 +1098,21 @@ struct ScreenModelTests {
         #expect(f.model.linkSummary.header == "No devices" && f.model.linkSummary.sign == .dot)
     }
 
+    /// The panel gives the core's reason for a missing device only when the rule keeps it away;
+    /// one simply switched off has none.
+    @Test func thePanelGivesTheReasonOnlyWhenTheRuleKeepsADeviceAway() async {
+        let f = Fixture()
+        let away = "Kept away: not added as yours, and not on a network this phone is on"
+        f.core.judged = ["d-amp": DeviceTrust(id: "d-amp", own: false, reason: away)]
+        f.core.setReachable(id: "d-amp", false)
+        f.core.setReachable(id: "d-booth", false)
+        await until { f.model.linkSummary.title == "3 of 5 live" }
+        let rows = f.model.linkSummary.rows
+        #expect(rows.first { $0.id == "d-amp" }?.reason == away)
+        #expect(rows.first { $0.id == "d-booth" }?.reason == nil)
+        #expect(rows.filter(\.reachable).allSatisfy { $0.reason == nil })
+    }
+
     /// The panel: "3 of 5 live", then the missing devices first, each with when this phone last
     /// reached it, then the live ones.
     @Test func thePanelListsTheMissingFirst() async {

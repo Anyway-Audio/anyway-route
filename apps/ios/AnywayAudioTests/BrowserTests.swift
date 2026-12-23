@@ -141,6 +141,80 @@ struct BrowserTests {
     }
 }
 
+/// The browser's limits, and what it will look up.
+struct BrowserLimitTests {
+    /// Only a target named in .local. is looked up, and by multicast: a responder that names a
+    /// public host would have the phone ask ordinary DNS for it.
+    @Test func aTargetOutsideDotLocalIsNeverLookedUp() {
+        var ended: [Browser.Heard?] = []
+        let queue = DispatchQueue(label: "test")
+        for target in ["printer.example.com.", "evil" + ".local.example.com.", "local.", "amp" + ".local"] {
+            let r = Resolve(name: "x", type: "_oca._tcp", domain: "local.", interface: 0, queue: queue) { ended.append($0) }
+            r.resolved(0, target, 65000)
+            #expect(r.lookedUp.isEmpty, "\(target)")
+        }
+        #expect(ended.count == 4 && ended.allSatisfy { $0 == nil })
+        let r = Resolve(name: "x", type: "_oca._tcp", domain: "local.", interface: 0, queue: queue) { _ in }
+        // Built, so that no host name is written out in the source.
+        let onLink = "Amp-2" + ".LOCAL."
+        r.resolved(0, onLink, 65000)
+        #expect(r.lookedUp == [onLink])
+        r.cancel()
+    }
+
+    /// A new name is resolved before one asked again (a refresh), so a real device does not
+    /// wait behind dead names repeated.
+    @Test func aNewNameGoesAheadOfRepeats() {
+        var gate = ResolveGate(most: 1)
+        let began = [
+            gate.begin("busy"),
+            gate.begin("old-1", again: true),
+            gate.begin("old-2", again: true),
+            gate.begin("new"),
+        ]
+        #expect(began == [true, false, false, false])
+        #expect(gate.waiting == ["new", "old-1", "old-2"])
+        let next = gate.end("busy")
+        #expect(next == "new")
+    }
+
+    /// What the browser keeps of what it lists is capped (as the core keeps at most 256
+    /// heard), those it has heard first.
+    @Test func theListIsCapped() {
+        let keys = (0..<300).map { "k\($0)" }
+        let heard = Dictionary(uniqueKeysWithValues: ["k290", "k299", "k5"].enumerated().map {
+            ($1, Browser.Heard(host: "192.0.2.\($0 + 1)", port: 65000, name: $1))
+        })
+        let kept = Browser.kept(keys, heard: heard)
+        #expect(kept.count == Browser.mostListed && Browser.mostListed == 256)
+        #expect(Set(heard.keys).isSubset(of: kept))
+    }
+
+    /// One host announcing many names cannot take every slot: at most four of its names it was
+    /// heard at come first, and another host's device, heard or not yet, is still kept.
+    @Test func oneHostWithManyNamesLeavesRoomForAnother() {
+        let flood = (0..<300).map { "flood-\($0)" }
+        var heard = Dictionary(uniqueKeysWithValues: flood.map {
+            ($0, Browser.Heard(host: "192.0.2.7", port: 65000, name: $0))
+        })
+        let keys = flood + ["real"]
+        // Not yet resolved: kept all the same.
+        #expect(Browser.kept(keys, heard: heard).contains("real"))
+        // Resolved, on another host: kept, ahead of the flood.
+        heard["real"] = Browser.Heard(host: "192.0.2.8", port: 65000, name: "real")
+        #expect(Browser.kept(keys, heard: heard).contains("real"))
+        // Names never heard all get a turn, though more are announced than are kept.
+        let many = (0..<400).map { "new-\($0)" }
+        let turns = (0..<4).map { Browser.kept(many, heard: [:], turn: $0) }
+        #expect(turns.reduce(Set<String>()) { $0.union($1) } == Set(many))
+    }
+
+    /// A lookup that does not answer is given up soon, so dead names hold nothing up long.
+    @Test func aLookupIsGivenUpWithinThreeSeconds() {
+        #expect(Browser.resolveLimit <= .seconds(3))
+    }
+}
+
 @MainActor
 struct AddAddressTests {
     @Test func addsAHostWithTheDefaultPort() {

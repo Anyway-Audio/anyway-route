@@ -56,6 +56,10 @@ final class RustCore: RouteCore, @unchecked Sendable {
     func devices() -> [DeviceRow] { core.devices().map(DeviceRow.init) }
     func devicesNote() -> String? { core.devicesNote() }
 
+    func trust() -> [DeviceTrust] {
+        core.trust().map { DeviceTrust(id: $0.id, own: $0.own, reason: $0.reason) }
+    }
+
     func addAddress(host: String, port: UInt16) { core.addAddress(host: host, port: port) }
 
     func foundNearby(host: String, port: UInt16, name: String) {

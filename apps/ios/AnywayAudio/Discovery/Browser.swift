@@ -26,16 +26,56 @@ final class Browser: @unchecked Sendable {
     /// Only touched on `queue`: which endpoints are being resolved, so each is resolved once at
     /// a time and only so many at once, whatever the network advertises.
     private var gate = ResolveGate(most: Browser.mostResolving)
-    /// Only touched on `queue`: the endpoint of each key the browser lists now.
+    /// Only touched on `queue`: every endpoint the browser lists now, kept or not.
+    private var listing: [String: NWEndpoint] = [:]
+    /// Only touched on `queue`: the endpoint of each key kept (`Browser.kept`).
     private var endpoints: [String: NWEndpoint] = [:]
+    /// Only touched on `queue`: which turn of `Browser.kept` this is.
+    private var turn = 0
     /// Only touched on `queue`: what each endpoint listed now resolved to last.
     private var heard: [String: Heard] = [:]
     /// Only touched on `queue`: the timer that tells the core again.
     private var timer: DispatchSourceTimer?
     static let mostResolving = 16
     /// A resolve still not done after this is given up (it is tried again at the next
-    /// `refresh`).
-    static let resolveLimit: DispatchTimeInterval = .seconds(10)
+    /// `refresh`): short, so that names that never answer hold a real device up little.
+    static let resolveLimit: Duration = .seconds(3)
+    /// The most the browser keeps of what it lists (the core keeps at most 256 heard).
+    static let mostListed = 256
+    /// Of one host's names, how many have a place before the names not yet heard (the core
+    /// takes four at one address).
+    static let mostAtOne = 4
+    /// The places always left for names not yet heard, so that what has been heard never takes
+    /// every one.
+    static let keptForNew = 64
+
+    /// Which of `keys` (listed now) are kept, at most `mostListed`: first what was heard, at
+    /// most `mostAtOne` names for one host and never more than `mostListed - keptForNew`; then
+    /// the names not yet heard, then the rest of what was heard, each in a turn that moves on
+    /// at every `turn`, so that one host announcing many names cannot keep another's out, and
+    /// a name left out has its turn later.
+    static func kept(_ keys: [String], heard: [String: Heard], turn: Int = 0) -> Set<String> {
+        var atOne: [String: Int] = [:]
+        var first: [String] = [], fresh: [String] = [], surplus: [String] = []
+        for key in keys.sorted() {
+            guard let h = heard[key] else { fresh.append(key); continue }
+            let n = atOne[h.host, default: 0]
+            if n < mostAtOne {
+                atOne[h.host] = n + 1
+                first.append(key)
+            } else {
+                surplus.append(key)
+            }
+        }
+        func turned(_ a: [String]) -> [String] {
+            guard !a.isEmpty else { return a }
+            let start = (turn * keptForNew) % a.count
+            return Array(a[start...] + a[..<start])
+        }
+        let ahead = Array(first.prefix(mostListed - keptForNew))
+        let rest = turned(fresh) + turned(surplus) + first.dropFirst(ahead.count)
+        return Set(ahead + rest.prefix(mostListed - ahead.count))
+    }
     /// How often what is still heard is told to the core again: under the minute after which
     /// the core drops one no longer told.
     static let refresh: Duration = .seconds(20)
@@ -96,6 +136,7 @@ final class Browser: @unchecked Sendable {
             resolving.removeAll()
             gate = ResolveGate(most: Browser.mostResolving)
             endpoints.removeAll()
+            listing.removeAll()
             heard.removeAll()
         }
     }
@@ -103,22 +144,33 @@ final class Browser: @unchecked Sendable {
     /// On `queue`: every endpoint the browser lists now. One no longer listed is forgotten (the
     /// core drops it in its own time); one new is resolved.
     private func listed(_ now: [NWEndpoint]) {
-        var listed: [String: NWEndpoint] = [:]
-        for endpoint in now { listed["\(endpoint)"] = endpoint }
-        endpoints = listed
-        heard = heard.filter { listed[$0.key] != nil }
+        var all: [String: NWEndpoint] = [:]
+        for endpoint in now { all["\(endpoint)"] = endpoint }
+        listing = all
+        let listed = keep()
         for (key, endpoint) in listed where heard[key] == nil { resolve(endpoint, key) }
     }
 
     /// On `queue`, every `refresh`: tells the core again of each one still listed, and
     /// resolves each again (its address may have changed).
     private func tellAgain() {
+        turn += 1
+        _ = keep()
         for h in heard.values { core.foundNearby(host: h.host, port: h.port, name: h.name) }
-        for (key, endpoint) in endpoints { resolve(endpoint, key) }
+        for (key, endpoint) in endpoints { resolve(endpoint, key, again: heard[key] != nil) }
     }
 
-    private func resolve(_ endpoint: NWEndpoint, _ key: String) {
-        if gate.begin(key) { open(endpoint, key) }
+    /// On `queue`: which of the whole listing are kept now; what is not kept is forgotten.
+    private func keep() -> [String: NWEndpoint] {
+        let kept = Browser.kept(Array(listing.keys), heard: heard, turn: turn)
+        endpoints = listing.filter { kept.contains($0.key) }
+        heard = heard.filter { endpoints[$0.key] != nil }
+        return endpoints
+    }
+
+    /// `again`: a refresh of one resolved before, which waits behind new names.
+    private func resolve(_ endpoint: NWEndpoint, _ key: String, again: Bool = false) {
+        if gate.begin(key, again: again) { open(endpoint, key) }
     }
 
     /// Resolves the service by DNS-SD: no connection is made to it.
@@ -133,7 +185,8 @@ final class Browser: @unchecked Sendable {
         }
         resolving[key] = r
         r.start()
-        queue.asyncAfter(deadline: .now() + Browser.resolveLimit) { [weak self, weak r] in
+        let limit = DispatchTimeInterval.milliseconds(Int(Browser.resolveLimit / .milliseconds(1)))
+        queue.asyncAfter(deadline: .now() + limit) { [weak self, weak r] in
             guard let self, let r, resolving[key] === r else { return }
             finish(key, nil)
         }
@@ -165,7 +218,7 @@ final class Browser: @unchecked Sendable {
 /// One service resolved by DNS-SD on `queue`: its SRV record (host and port), then the host's
 /// IPv4 address. Ends once, with what it heard or nothing (an error, the Local Network
 /// permission refused: `kDNSServiceErr_PolicyDenied`).
-private final class Resolve {
+final class Resolve {
     let name: String
     let type: String
     let domain: String
@@ -175,6 +228,8 @@ private final class Resolve {
     private var service: DNSServiceRef?
     private var address: DNSServiceRef?
     private var port: UInt16 = 0
+    /// The host names looked up (for tests).
+    private(set) var lookedUp: [String] = []
 
     init(name: String, type: String, domain: String, interface: UInt32, queue: DispatchQueue,
          done: @escaping (Browser.Heard?) -> Void) {
@@ -186,7 +241,8 @@ private final class Resolve {
     func start() {
         var ref: DNSServiceRef?
         let context = Unmanaged.passUnretained(self).toOpaque()
-        let error = DNSServiceResolve(&ref, 0, interface, name, type, domain, { _, _, _, error, _, host, port, _, _, context in
+        let multicast = DNSServiceFlags(kDNSServiceFlagsForceMulticast)
+        let error = DNSServiceResolve(&ref, multicast, interface, name, type, domain, { _, _, _, error, _, host, port, _, _, context in
             guard let context else { return }
             let r = Unmanaged<Resolve>.fromOpaque(context).takeUnretainedValue()
             r.resolved(error, host.map { String(cString: $0) }, UInt16(bigEndian: port))
@@ -196,14 +252,19 @@ private final class Resolve {
         DNSServiceSetDispatchQueue(ref, queue)
     }
 
-    private func resolved(_ error: DNSServiceErrorType, _ host: String?, _ port: UInt16) {
+    func resolved(_ error: DNSServiceErrorType, _ host: String?, _ port: UInt16) {
         guard address == nil else { return }
         guard error == kDNSServiceErr_NoError, let host, port != 0 else { return end(nil) }
+        // Only a host on the local link, looked up by multicast: a target named elsewhere would
+        // have the phone ask ordinary DNS for it, every refresh.
+        guard Resolve.onLink(host) else { return end(nil) }
         self.port = port
+        lookedUp.append(host)
         var ref: DNSServiceRef?
         let context = Unmanaged.passUnretained(self).toOpaque()
         let ipv4 = DNSServiceProtocol(kDNSServiceProtocol_IPv4)
-        let error = DNSServiceGetAddrInfo(&ref, 0, interface, ipv4, host, { _, _, _, error, _, address, _, context in
+        let multicast = DNSServiceFlags(kDNSServiceFlagsForceMulticast)
+        let error = DNSServiceGetAddrInfo(&ref, multicast, interface, ipv4, host, { _, _, _, error, _, address, _, context in
             guard let context else { return }
             let r = Unmanaged<Resolve>.fromOpaque(context).takeUnretainedValue()
             r.addressed(error, address.flatMap(Resolve.dotted))
@@ -216,6 +277,12 @@ private final class Resolve {
     private func addressed(_ error: DNSServiceErrorType, _ host: String?) {
         guard error == kDNSServiceErr_NoError, let host else { return end(nil) }
         end(Browser.Heard(host: host, port: port, name: name))
+    }
+
+    /// Whether `host` is a name in .local. (any case, with a label before it).
+    static func onLink(_ host: String) -> Bool {
+        let name = host.lowercased()
+        return name.hasSuffix(".local.") && name.count > ".local.".count
     }
 
     /// The dotted text of an IPv4 socket address; nil for any other.
@@ -244,22 +311,32 @@ private final class Resolve {
 }
 
 /// Which endpoints are being resolved: each one once at a time, and at most `most` at once.
-/// One past the bound waits its turn (first come, first served, at most [`mostWaiting`]), so
+/// One past the bound waits its turn (first come, first served, a new name ahead of one asked
+/// again by a refresh, at most [`mostWaiting`]), so
 /// a network advertising many services cannot keep a real one from being resolved for good.
 struct ResolveGate {
     let most: Int
     static let mostWaiting = 256
     private(set) var pending: Set<String> = []
     private(set) var waiting: [String] = []
+    /// Those of `waiting` asked again (a refresh), behind every new one.
+    private var repeats: Set<String> = []
 
     init(most: Int) { self.most = most }
 
     /// True, and `key` is pending, when it is not pending already and there is room; else
     /// it waits its turn (once).
-    mutating func begin(_ key: String) -> Bool {
+    mutating func begin(_ key: String, again: Bool = false) -> Bool {
         guard !pending.contains(key) else { return false }
         guard pending.count < most else {
-            if !waiting.contains(key), waiting.count < ResolveGate.mostWaiting { waiting.append(key) }
+            guard !waiting.contains(key), waiting.count < ResolveGate.mostWaiting else { return false }
+            // A new name goes ahead of every one asked again.
+            if again {
+                waiting.append(key)
+                repeats.insert(key)
+            } else {
+                waiting.insert(key, at: waiting.firstIndex { repeats.contains($0) } ?? waiting.endIndex)
+            }
             return false
         }
         pending.insert(key)
@@ -272,6 +349,7 @@ struct ResolveGate {
         pending.remove(key)
         guard pending.count < most, !waiting.isEmpty else { return nil }
         let next = waiting.removeFirst()
+        repeats.remove(next)
         pending.insert(next)
         return next
     }

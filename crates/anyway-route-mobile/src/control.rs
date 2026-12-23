@@ -397,11 +397,30 @@ impl Control {
     /// (`view::found_not_shown_line`); None when all that may be followed are.
     pub fn found_note(&self) -> Option<String> {
         model::found_not_shown_line(lock(&self.inner).found.passed_over, FOUND_MOST)
-    }    /// Whether the phone may connect to device `id` now: the person's own always, any other
+    }
+    /// Whether the phone may connect to device `id` now: the person's own always, any other
     /// (found, dropped a moment ago, never heard of) only by the rule for found devices, on
     /// the network the phone is on now.
     fn may_connect(&self, id: &str) -> bool {
         lock(&self.inner).found.is_own(id) || takes_found(&self.reach(), id)
+    }
+
+    /// Each device mirrored: whose it is, and whether the rule keeps it away now (not the
+    /// person's, not reached, and not on a network the phone is on).
+    pub fn trust(&self) -> Vec<(String, bool, bool)> {
+        let reach = self.reach();
+        let inner = lock(&self.inner);
+        let devices = inner.devices.iter();
+        devices
+            .map(|d| {
+                let own = inner.found.is_own(&d.id);
+                (
+                    d.id.clone(),
+                    own,
+                    !own && !d.reachable && !takes_found(&reach, &d.id),
+                )
+            })
+            .collect()
     }
 
     /// What the phone may connect to now of what the person did not choose.

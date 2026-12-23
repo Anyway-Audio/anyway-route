@@ -1522,21 +1522,9 @@ pub fn found_not_shown_line(passed_over: usize, most: usize) -> Option<String> {
     })
 }
 
-/// The line for the foot of the device list when `unsure` devices, kept by an earlier version
-/// that did not say whose each is, are not connected now: each connects only on a network the
-/// phone is on until the person adds it again. None when there is none.
-pub fn unsure_not_connected_line(unsure: usize) -> Option<String> {
-    (unsure > 0).then(|| {
-        let (devices, connect) = if unsure == 1 {
-            ("device", "connects")
-        } else {
-            ("devices", "connect")
-        };
-        format!(
-            "{unsure} {devices} saved by an earlier version {connect} only on a network the phone is on, until it is added again (Add by address)"
-        )
-    })
-}
+/// Why a device the phone knows is not connected, when it is the rule that keeps it away (not
+/// the person's own, and not on a network the phone is on), for the phone's list of devices.
+pub const KEPT_AWAY: &str = "Kept away: not added as yours, and not on a network this phone is on";
 
 /// The row of a Dante device found.
 pub fn dante_row(x: &Dante) -> DeviceRow {

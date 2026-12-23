@@ -536,6 +536,19 @@ impl MobileCore {
         self.control.found_note()
     }
 
+    /// Whose each device is, and why one is not connected when the rule keeps it away: for the
+    /// Live panel (a device of no row here, a Dante one, is not the phone's to judge).
+    pub fn trust(&self) -> Vec<api::DeviceTrust> {
+        let away = anyway_route::core::view::KEPT_AWAY;
+        let all = self.control.trust().into_iter();
+        all.map(|(id, own, kept)| api::DeviceTrust {
+            id,
+            own,
+            reason: kept.then(|| away.to_string()),
+        })
+        .collect()
+    }
+
     /// Engine `device` named `name`. Waits for the engine: call it off the main thread.
     pub fn set_name(&self, device: String, name: String) -> Result<(), CoreError> {
         self.control.rename(&device, &name)

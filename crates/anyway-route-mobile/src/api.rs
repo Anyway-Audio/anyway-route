@@ -217,6 +217,19 @@ pub struct ListenReport {
     pub timing: ListenTiming,
 }
 
+/// Whose a device the phone mirrors is, and why it is not connected when the rule keeps it away.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct DeviceTrust {
+    /// As in [`DeviceRow::id`].
+    pub id: String,
+    /// The person added or paired with it (or a saved list says it is theirs): connected to on
+    /// any network.
+    pub own: bool,
+    /// Why it is not connected, only when the rule keeps it away (`view::KEPT_AWAY`): None for
+    /// one reached, for the person's own, and for one the rule takes that simply does not answer.
+    pub reason: Option<String>,
+}
+
 /// A name from the network as shown (one the rows do not carry already): the whole name, or
 /// "(no name)" when blank.
 #[uniffi::export]

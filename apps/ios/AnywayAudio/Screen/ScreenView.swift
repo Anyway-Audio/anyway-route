@@ -57,7 +57,7 @@ struct ScreenView: View {
         .sheet(isPresented: $scanning) { ScanCodeView(model: devices) }
         .sheet(isPresented: $adding) { AddAddressView(model: devices) }
         .alert(
-            "Connect to \(devices.offered.map { $0.name.isEmpty ? "this engine" : CoreRules.displayName($0.name) } ?? "")?",
+            Text(verbatim: "Connect to \(devices.offered.map { $0.name.isEmpty ? "this engine" : CoreRules.displayName($0.name) } ?? "")?"),
             isPresented: Binding(get: { devices.offered != nil }, set: { if !$0 { devices.declineOffered() } }),
             presenting: devices.offered
         ) { shown in
@@ -67,7 +67,7 @@ struct ScreenView: View {
             }
             Button("Cancel", role: .cancel) { devices.declineOffered() }
         } message: { o in
-            Text("The code points to \(o.addresses.joined(separator: ", ")).")
+            Text(verbatim: "The code points to \(o.addresses.joined(separator: ", ")).")
         }
         .task {
             // Bonjour first; with nothing reachable after a few seconds (a network that

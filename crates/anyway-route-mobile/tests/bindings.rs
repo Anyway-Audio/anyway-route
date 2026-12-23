@@ -63,6 +63,7 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "func devices() -> [DeviceRow]",
         "func addAddress(host: String, port: UInt16)",
         "func foundNearby(host: String, port: UInt16, name: String)",
+        "func trust() -> [DeviceTrust]",
         "func setName(device: String, name: String) throws",
         "func setLocation(device: String, text: String) throws",
         "func setPortName(device: String, output: Bool, index: UInt16, name: String) throws",
