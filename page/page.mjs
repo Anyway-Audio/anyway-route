@@ -3244,6 +3244,27 @@ export const PLACE_SAMPLE_MS = 100;
  * in ms; each scroll that is theirs extends it (a scroll that glides on).
  */
 export const USER_SCROLL_MS = 250;
+/**
+ * Whether a scroll seen at a look is the user's own, and whether one taken for theirs before
+ * is taken back. `was` is `{ viewAt, theirsAt }`: when the window's size last changed and
+ * when a scroll was last taken for the user's. At this look, at `now`: `resized` (the size is
+ * another than at the look before), `scrolled`, `input` (the user did something that scrolls
+ * less than USER_SCROLL_MS ago, or holds a mouse button), `strict` (around a draw).
+ *
+ * A scroll is the user's when it follows their input, and not when the window's size changed
+ * with it: made full screen or tiled by a key, the browser scrolls by itself. The two may be
+ * seen in either order and a look apart: a scroll within USER_SCROLL_MS after a change of
+ * size is not theirs, and one taken for theirs within USER_SCROLL_MS before a change of size
+ * is taken back (`takenBack`: everything has moved). Returns `{ users, takenBack, viewAt,
+ * theirsAt }`, the last two for the next look.
+ */
+export function scrollJudge(was, { now, resized, scrolled, input, strict }) {
+  const viewAt = resized ? now : was.viewAt;
+  const users = !strict && now - viewAt >= USER_SCROLL_MS && scrolled && input;
+  const takenBack = resized && now - was.theirsAt < USER_SCROLL_MS;
+  return { users, takenBack, viewAt, theirsAt: takenBack ? -Infinity : users ? now : was.theirsAt };
+}
+
 /** How long after a pointer was last heard the page goes on looking every PLACE_SAMPLE_MS, in ms. */
 export const ATTENDED_MS = 5000;
 
@@ -4064,8 +4085,7 @@ function start() {
   let userAt = -Infinity;
   let held = false;
   /** When the window's size last changed, and when a scroll was last taken for the user's. */
-  let viewAt = -Infinity;
-  let theirsAt = -Infinity;
+  let scrolls = { viewAt: -Infinity, theirsAt: -Infinity };
   /** How far the matrix is scrolled, by the window and by every box around it. */
   const scrolledBy = () => {
     let x = window.scrollX;
@@ -4096,13 +4116,11 @@ function start() {
     // The two may be seen in either order and a look apart, so a scroll within USER_SCROLL_MS
     // after a change of size is not theirs either, and one taken for theirs within
     // USER_SCROLL_MS before it is taken back: everything has moved.
-    const resized = stood.view !== was.view;
-    if (resized) viewAt = now;
-    const users = !strict && now - viewAt >= USER_SCROLL_MS && (dx !== 0 || dy !== 0) && (held || now - userAt < USER_SCROLL_MS);
+    const judged = scrollJudge(scrolls, { now, resized: stood.view !== was.view, scrolled: dx !== 0 || dy !== 0, input: held || now - userAt < USER_SCROLL_MS, strict });
+    scrolls = judged;
+    const users = judged.users;
     let moved = false;
-    if (users) theirsAt = now;
-    if (resized && now - theirsAt < USER_SCROLL_MS) {
-      theirsAt = -Infinity;
+    if (judged.takenBack) {
       gridMoves.push({ at: now, all: true, rows: new Set(), cols: new Set() });
       pageMoves.push({ at: now, was: was.controls });
       if (down) down.moved = true;
