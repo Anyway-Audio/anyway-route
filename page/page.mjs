@@ -7123,7 +7123,8 @@ function start() {
       shape = sig;
       if (at && (at.row || at.fold)) {
         const again = at.fold ? byData(document, "button.fold", { fold: at.fold }) : byData(document, "button.x", { row: at.row, col: at.col });
-        if (again && again !== document.activeElement) again.focus();
+        // Not scrolled to: the matrix stays where it was, and what has the focus may be far off.
+        if (again && again !== document.activeElement) again.focus({ preventScroll: true });
       }
     }
     updateMatrix(columns, rowList);

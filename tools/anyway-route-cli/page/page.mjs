@@ -1972,7 +1972,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "fa4d8d2c24065000";
+export const PAGE_ID = "74532160929fc06a";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -7123,7 +7123,8 @@ function start() {
       shape = sig;
       if (at && (at.row || at.fold)) {
         const again = at.fold ? byData(document, "button.fold", { fold: at.fold }) : byData(document, "button.x", { row: at.row, col: at.col });
-        if (again && again !== document.activeElement) again.focus();
+        // Not scrolled to: the matrix stays where it was, and what has the focus may be far off.
+        if (again && again !== document.activeElement) again.focus({ preventScroll: true });
       }
     }
     updateMatrix(columns, rowList);

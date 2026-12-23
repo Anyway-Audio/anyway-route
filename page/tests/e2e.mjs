@@ -2820,8 +2820,8 @@ async function homeComesLate(browser) {
   await until("B sees both", () => ["Choir", "Organ"].every((n) => (cb.snapshot().streamsSeen ?? []).some((s) => s.Name === n || s.name === n)), 40000).catch(() => {});
   const col = outputColKey(normalUrl(`ws://127.0.0.1:${B.web}/`), 1);
   const at = () => browser.evaluate(`(() => { ${HELPERS}; const c = __cell("Organ 1", ${JSON.stringify(col)}); if (!c) return null; const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
-  // Firefox scrolls a page back to where the scene before left it: the crossing would be under the
-  // matrix's head, and the pointer on that.
+  // The matrix may be scrolled when the scene begins: the crossing would be under its head, and the
+  // pointer on that.
   const inView = async () => {
     await browser.evaluate(`document.getElementById('matrix').parentElement.scrollTo(0, 0)`);
     await until("the crossing in view", async () => {

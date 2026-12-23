@@ -13,13 +13,22 @@ listed at its end.
 
 - An engine that played a send went on reading its packets in the old format when the number of
   channels was changed at the sender, and showed "receiving". Switching it off and on did not help.
-  It now follows each change of channels, encoding or packet time.
+  It now follows each change of channels, encoding or packet time. Measured, 40 changes: up to
+  0.04 s of broken sound, 0.17 s of silence, and right within 0.3 s.
+- If a map plays a channel the stream no longer has, the whole subscription is silent and shows
+  "format mismatch" with the channel, as before.
+- **Known limit:** a device that announces only in its RAVENNA listing, and doesn't list a changed
+  stream anew, is still read in the old format.
 
 ### Changed: the matrix begins with the device you are on
 
 - **The device the page is connected to is the first column and the first rows**, in a section "This
   device", before every location; in the tree it is first too. It stays there when it is renamed or
   moved, and is not listed under its location as well. Everything else keeps its order.
+
+### Fixed: the matrix could jump when a device was renamed or moved
+
+- It scrolled to the crossing pressed last. It now stays where it is.
 
 ### Added: the engine says when an audio thread stands still
 
