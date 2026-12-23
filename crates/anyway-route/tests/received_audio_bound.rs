@@ -1117,6 +1117,8 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
                     r.sink.fail("unplugged");
                     r.device = false;
                     r.runner.drop_failed();
+                    // The old card goes with its feeds, which hold their streams' memory.
+                    r.new_sink();
                     // As the core does: each is left, and joined again when there is a device.
                     for sub in order {
                         if r.joined[sub] {
