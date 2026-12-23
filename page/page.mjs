@@ -3354,8 +3354,9 @@ export class Network {
     // Just after a stop of the page itself its last word may have waited to be read since before:
     // whether it said goodbye is not known then, and it is kept.
     const slept = this.attention.wokeAt !== null && this.now() - this.attention.wokeAt < CHECKING_MS[1];
-    // Found at another address: it moved.
-    if ((silent <= GOODBYE_MS && !slept) || found.some((f) => f.aid && f.aid === id)) return;
+    // Found at another address: it moved. The same entry without one is no move: an entry runs out
+    // piece by piece, its WebSocket address before the rest.
+    if ((silent <= GOODBYE_MS && !slept) || found.some((f) => f.wsUrl && f.aid && f.aid === id)) return;
     this.gone.delete(id);
     this.gone.set(id, { name: (p.identity && p.identity.name) || p.foundName || p.key, since: Math.round(Date.now() - silent) });
     while (this.gone.size > GONE_KEPT) this.gone.delete(this.gone.keys().next().value);

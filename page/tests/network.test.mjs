@@ -807,6 +807,17 @@ test("an engine that goes with no goodbye is kept until it is back, by its ID, o
   net.peer("ws://127.0.5.9:8080/").reachable = false;
   net.follow([at(1, 10)]);
   assert.deepEqual(gone(), []);
+  // An entry runs out piece by piece: its address goes first, its name and ID a moment later.
+  live(1, 10);
+  now += 60_000;
+  net.peer("ws://127.0.5.10:8080/").reachable = false;
+  net.follow([{ ...at(1, 10), wsUrl: "" }]);
+  assert.deepEqual(gone().map((g) => g[0]), ["Pi 1"]);
+  net.follow([]);
+  assert.deepEqual(gone().map((g) => g[0]), ["Pi 1"]);
+  net.follow([at(1, 10)]);
+  live(1, 10);
+  assert.deepEqual(gone(), []);
   // The page slept 50 s: 2 died meanwhile, its last words are read after the wake, then it leaves.
   net.follow([at(1, 10), at(2)]);
   live(2);
