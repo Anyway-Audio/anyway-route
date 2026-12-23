@@ -116,7 +116,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 [[package]]
 name = "anyway-card"
 version = "0.1.0-alpha.7"
-source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=77702ba4e67233d192075377ddc935466ca7e52d#77702ba4e67233d192075377ddc935466ca7e52d"
+source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=50c0c96c982294a5d1b177243264dbb328398cea#50c0c96c982294a5d1b177243264dbb328398cea"
 dependencies = [
  "anyway-card-layout",
  "libc",
@@ -125,7 +125,7 @@ dependencies = [
 [[package]]
 name = "anyway-card-bridge"
 version = "0.1.0-beta.11"
-source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=77702ba4e67233d192075377ddc935466ca7e52d#77702ba4e67233d192075377ddc935466ca7e52d"
+source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=50c0c96c982294a5d1b177243264dbb328398cea#50c0c96c982294a5d1b177243264dbb328398cea"
 dependencies = [
  "anyway-card",
  "anyway-stream",
@@ -135,7 +135,7 @@ dependencies = [
 [[package]]
 name = "anyway-card-layout"
 version = "0.1.0-alpha.6"
-source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=77702ba4e67233d192075377ddc935466ca7e52d#77702ba4e67233d192075377ddc935466ca7e52d"
+source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=50c0c96c982294a5d1b177243264dbb328398cea#50c0c96c982294a5d1b177243264dbb328398cea"
 
 [[package]]
 name = "anyway-conformance"
@@ -241,7 +241,7 @@ checksum = "de8d13355d816193adc8fd2e52fc9b9ca315fd331f6b6c4df0ff97cca3fc7e4f"
 dependencies = [
  "if-addrs 0.16.0",
  "libc",
- "socket2 0.6.7",
+ "socket2",
  "windows-sys 0.101.0",
 ]
 
@@ -344,7 +344,7 @@ dependencies = [
 [[package]]
 name = "anyway-stream"
 version = "0.1.0-beta.11"
-source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=77702ba4e67233d192075377ddc935466ca7e52d#77702ba4e67233d192075377ddc935466ca7e52d"
+source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=50c0c96c982294a5d1b177243264dbb328398cea#50c0c96c982294a5d1b177243264dbb328398cea"
 dependencies = [
  "anyway-conformance",
  "anyway-dns",
@@ -354,14 +354,14 @@ dependencies = [
  "getrandom",
  "if-addrs 0.16.0",
  "libc",
- "socket2 0.5.10",
+ "socket2",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "anyway-stream-audio"
 version = "0.1.0-beta.11"
-source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=77702ba4e67233d192075377ddc935466ca7e52d#77702ba4e67233d192075377ddc935466ca7e52d"
+source = "git+https://github.com/Anyway-Audio/anyway-stream?rev=50c0c96c982294a5d1b177243264dbb328398cea#50c0c96c982294a5d1b177243264dbb328398cea"
 dependencies = [
  "anyway-stream",
  "cpal",
@@ -1939,16 +1939,6 @@ checksum = "e8e2fb0f499abb4d162f2bedad68f5ef91a1682b5a03596ddb67efd37768d100"
 
 [[package]]
 name = "socket2"
-version = "0.5.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e22376abed350d73dd1cd119b57ffccad95b4e585a7cda43e286245ce23c0678"
-dependencies = [
- "libc",
- "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "socket2"
 version = "0.6.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
@@ -2119,7 +2109,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
- "socket2 0.6.7",
+ "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
 ]
@@ -2612,15 +2602,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091"
 dependencies = [
  "windows-link 0.2.1",
-]
-
-[[package]]
-name = "windows-sys"
-version = "0.52.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d"
-dependencies = [
- "windows-targets",
 ]
 
 [[package]]

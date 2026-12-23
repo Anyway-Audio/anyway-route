@@ -266,6 +266,33 @@ fn a_stream_joined_again_waits_for_all_it_had() {
     set_buffer_limit(usize::MAX);
 }
 
+/// An output given another channel, with room: the memory of the channel it had is kept for as
+/// long as the feed that plays it does, and goes with it. (Given back a pass too early, the
+/// output was silent for 180 ms.)
+#[test]
+fn a_replaced_channel_keeps_its_memory_until_its_feed_goes() {
+    let _turn = turn();
+    let mut rig = Rig::new();
+    if let Err(e) = rig.runner.apply(&join(1, 8, 48_000), on([0])) {
+        eprintln!("{e}: skipped");
+        return;
+    }
+    rig.run(100);
+    let (one, two) = (audio_bytes(48_000, 1), audio_bytes(48_000, 2));
+    assert_eq!(rig.report(1).audio_bytes, one);
+    let change = Action::Refeed { id: 1 };
+    rig.runner.apply(&change, on([1])).unwrap();
+    // Nobody sends, so the new feed never sounds and the old one stays for its 2 s.
+    for _ in 0..10 {
+        assert_eq!(rig.report(1).audio_bytes, two);
+        rig.run(100);
+    }
+    rig.run(1_500);
+    assert_eq!(rig.report(1).audio_bytes, one);
+    rig.runner.stop_all();
+    set_buffer_limit(usize::MAX);
+}
+
 /// Milliseconds of `heard` (one output) with next to nothing in them.
 fn silent_ms(heard: &[f32]) -> usize {
     let quiet = |ms: &[f32]| ms.iter().all(|s| s.abs() < 0.01);
@@ -1009,6 +1036,182 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
         sender.join().unwrap();
     }
     r.runner.stop_all();
+    set_buffer_limit(usize::MAX);
+}
+
+/// Every channel its own level, the same in every stream.
+struct Steps;
+
+fn step(channel: u16) -> f32 {
+    f32::from(channel + 1) / 16.0
+}
+
+impl PacketSource for Steps {
+    fn fill(&mut self, frame: i64, _: &ClockModel, _: &MediaClock, samples: &mut [f32]) -> i64 {
+        for frame in samples.as_chunks_mut::<CHANNELS>().0 {
+            for (channel, sample) in (0..).zip(frame) {
+                *sample = step(channel);
+            }
+        }
+        frame
+    }
+}
+
+/// What this thread has worked so far, in ns of processor time (Linux; 0 elsewhere).
+fn worked_ns() -> u64 {
+    let line = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
+    let ns = line.split_whitespace().next().map(str::parse);
+    ns.and_then(Result::ok).unwrap_or(0)
+}
+
+/// New maps for eight streams at once, faster than a feed comes to sound, with all of a small
+/// device's memory taken: no stream stops, the feeds held stay few, the output each stream
+/// keeps never goes silent, and the maps given last are what plays once the changes stop.
+///
+/// `ANYWAY_ROUTE_STORM_S` says for how long each storm goes on, in seconds; what a block of
+/// 10 ms took is printed, for a person to read.
+#[test]
+fn new_maps_for_eight_streams_at_the_limit_leave_what_stays_whole() {
+    const STORMING: usize = 8;
+    let _turn = turn();
+    let from_env = std::env::var("ANYWAY_ROUTE_STORM_S").ok();
+    let seconds: u64 = from_env.and_then(|v| v.parse().ok()).unwrap_or(5);
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut streams = Vec::new();
+    let mut senders = Vec::new();
+    for n in 0..STORMING {
+        let mut config = SendConfig::new(format!("anyway-route storm {n}"), CHANNELS as u16);
+        config.destination = Some(Ipv4Addr::new(239, 69, 247, 130 + n as u8));
+        let model = ClockModel::fixed(local_now_ns(), 1_797_000_000_000_000_000);
+        let Ok(mut send) = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model) else {
+            eprintln!("cannot send on loopback here: skipped");
+            return;
+        };
+        streams.push(send.stream().clone());
+        let stopping = stop.clone();
+        senders.push(std::thread::spawn(move || {
+            while !stopping.load(Ordering::Relaxed) {
+                send.send_next(&mut Steps);
+            }
+        }));
+    }
+    set_buffer_limit(Profile::Small.audio_bytes() as usize);
+    let sink = TestSink::new(OUTPUTS, 48_000);
+    let began_ns = local_now_ns();
+    sink.start_clock_at(began_ns);
+    let opened = sink.clone();
+    let open = Box::new(move || Ok(Box::new(opened.clone()) as Box<dyn Sink>));
+    let mut runner = Runner::new(Ipv4Addr::LOCALHOST, open);
+    runner.open_if_missing();
+    // Four outputs a stream, the first of which always plays its first channel.
+    let map = |stream: usize, others: [Option<u16>; 3]| {
+        let mut map = vec![None; OUTPUTS];
+        map[stream * 4] = Some(0);
+        map[stream * 4 + 1..stream * 4 + 4].copy_from_slice(&others);
+        Some(map)
+    };
+    for (n, stream) in streams.iter().enumerate() {
+        let join = Action::Join {
+            id: n as u32,
+            stream: stream.clone(),
+            second: None,
+            wait_for_ptp_ms: 0,
+            stream_clock: true,
+        };
+        runner.apply(&join, map(n, [None; 3])).unwrap();
+    }
+    let mut dice = Dice(0x9e37_79b9_7f4a_7c15);
+    let mut rendered = 0;
+    // Plays the blocks due and makes a pass, as the card and the engine do; the blocks.
+    let mut pass = |runner: &mut Runner, blocks: &mut Vec<(Vec<f32>, u64)>| -> usize {
+        while began_ns + rendered * 10_000_000 <= local_now_ns() {
+            rendered += 1;
+            let before = worked_ns();
+            let block = sink.render(BLOCK);
+            blocks.push((block, worked_ns() - before));
+        }
+        runner.collect();
+        let feeds = sink.feeds();
+        for (id, report) in runner.reports(local_now_ns()) {
+            assert!(report.joined && report.failed.is_none(), "{id}: {report:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        feeds
+    };
+    let mut quiet = Vec::new();
+    let settled = std::time::Instant::now();
+    while settled.elapsed().as_millis() < 2_000 {
+        pass(&mut runner, &mut quiet);
+    }
+    for every_ms in [200, 100, 30] {
+        let mut blocks = Vec::new();
+        let (mut most, mut rounds) = (0, 0);
+        let waited = waits();
+        let storm = std::time::Instant::now();
+        while storm.elapsed().as_secs() < seconds {
+            if storm.elapsed().as_millis() >= rounds * every_ms {
+                rounds += 1;
+                for n in 0..STORMING {
+                    let any = |dice: &mut Dice| {
+                        (dice.roll(2) == 0).then(|| 1 + dice.roll(CHANNELS - 1) as u16)
+                    };
+                    let others = std::array::from_fn(|_| any(&mut dice));
+                    // What does not fit is said, and waits.
+                    let _ = runner.apply(&Action::Refeed { id: n as u32 }, map(n, others));
+                }
+            }
+            most = most.max(pass(&mut runner, &mut blocks));
+        }
+        // What fits all eight: two channels each.
+        for n in 0..STORMING {
+            let _ = runner.apply(
+                &Action::Refeed { id: n as u32 },
+                map(n, [Some(3), None, None]),
+            );
+        }
+        let ended = blocks.len();
+        let last = std::time::Instant::now();
+        while last.elapsed().as_millis() < 6_000 {
+            most = most.max(pass(&mut runner, &mut blocks));
+        }
+        let waited = waited_ms(&waited);
+        let near = |s: f32, level: f32| (s - level).abs() < 0.01;
+        let kept = |n: usize| {
+            let frames = blocks.iter().flat_map(|(b, _)| b.as_chunks::<OUTPUTS>().0);
+            frames.filter(|f| f[n * 4] < step(0) - 0.01).count() / 48
+        };
+        let silent_ms: Vec<usize> = (0..STORMING).map(kept).collect();
+        let mut worked: Vec<u64> = blocks.iter().map(|(_, ns)| ns / 1_000).collect();
+        worked.sort_unstable();
+        println!(
+            "measured: maps every {every_ms} ms for {seconds} s: {rounds} rounds, {most} feeds at \
+             most, the kept outputs low for {silent_ms:?} ms; a block took {} us of processor \
+             time in the median, {} at most of {ended}; a thread waited {waited} ms",
+            worked[worked.len() / 2],
+            worked[worked.len() - 1],
+        );
+        for f in blocks[blocks.len() - 10..]
+            .iter()
+            .flat_map(|(b, _)| b.as_chunks::<OUTPUTS>().0)
+        {
+            for n in 0..STORMING {
+                let plays = &f[n * 4..n * 4 + 4];
+                let asked = [step(0), step(3), 0.0, 0.0];
+                let right = plays.iter().zip(asked).all(|(s, level)| near(*s, level));
+                assert!(right, "every {every_ms} ms, stream {n} plays {plays:?}");
+            }
+        }
+        // For each stream the feed that plays, three that wait, and as many fading out.
+        assert!(most <= STORMING * 8, "{most} feeds were held");
+        if waited < WAITED_MS {
+            assert_eq!(silent_ms, [0; STORMING], "every {every_ms} ms");
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    for sender in senders {
+        sender.join().unwrap();
+    }
+    runner.stop_all();
     set_buffer_limit(usize::MAX);
 }
 
