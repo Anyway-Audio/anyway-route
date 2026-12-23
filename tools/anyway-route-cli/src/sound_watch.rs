@@ -102,39 +102,35 @@ impl Event {
     /// The history line, and the send it is about (0: the engine).
     pub fn line(self) -> (u32, String) {
         let secs = |ms: u64| (ms + 500) / 1_000;
+        let still = STILL_MS / 1_000;
         match self {
             Event::Still(Some(id)) => (
                 id,
                 format!(
-                    "its thread stands still: nothing was sent for {} s",
-                    STILL_MS / 1_000
+                    "it has stopped sending: nothing was sent for {still} s (its thread stands still)"
                 ),
             ),
             Event::Still(None) => (
                 0,
                 format!(
-                    "the sound card's thread stands still: nothing was played for {} s",
-                    STILL_MS / 1_000
+                    "the sound card has stopped taking sound: nothing was played for {still} s (its thread stands still)"
                 ),
             ),
             Event::Again(Some(id), ms) => {
                 (id, format!("it sends again, after about {} s", secs(ms)))
             }
+            Event::Again(None, ms) => (
+                0,
+                format!("the sound card takes sound again, after about {} s", secs(ms)),
+            ),
             Event::Closed(Some(id), ms) => (
                 id,
-                format!("its thread that stood still is closed, after about {} s", secs(ms)),
+                format!("it was closed while it sent nothing, after about {} s", secs(ms)),
             ),
             Event::Closed(None, ms) => (
                 0,
                 format!(
-                    "the sound card's thread that stood still is not needed any more, after about {} s",
-                    secs(ms)
-                ),
-            ),
-            Event::Again(None, ms) => (
-                0,
-                format!(
-                    "the sound card's thread goes round again, after about {} s",
+                    "the sound card took no sound until nothing was received any more, after about {} s",
                     secs(ms)
                 ),
             ),

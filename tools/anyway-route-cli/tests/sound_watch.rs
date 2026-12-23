@@ -73,13 +73,17 @@ fn a_thread_held_is_said_while_it_is_held() {
     // Longer than a stream just begun has to be heard first.
     std::thread::sleep(Duration::from_secs(6));
     assert!(!e.log().contains("stands still"), "{}", e.log());
-    assert!(!e.log().contains("played"), "{}", e.log());
+    assert!(!e.log().contains("is played"), "{}", e.log());
 
     // The sound card's.
     let from = e.log().len();
     std::thread::scope(|s| {
         s.spawn(|| hold(&e, "anyway-null-car", Duration::from_secs(6)));
-        until_said(&e, from, "the sound card's thread stands still");
+        until_said(
+            &e,
+            from,
+            "the sound card has stopped taking sound: nothing was played for 2 s",
+        );
         until_said(
             &e,
             from,
@@ -87,14 +91,18 @@ fn a_thread_held_is_said_while_it_is_held() {
         );
         assert!(!e.log()[from..].contains("again"), "{}", e.log());
     });
-    until_said(&e, from, "the sound card's thread goes round again");
+    until_said(&e, from, "the sound card takes sound again, after about ");
     until_said(&e, from, "all 8 streams are played again, after ");
 
     // One send's; the others go on.
     let from = e.log().len();
     std::thread::scope(|s| {
         s.spawn(|| hold(&e, "route-send-9", Duration::from_secs(6)));
-        until_said(&e, from, "[9] its thread stands still");
+        until_said(
+            &e,
+            from,
+            "[9] it has stopped sending: nothing was sent for 2 s",
+        );
         assert!(!e.log()[from..].contains("again, after"), "{}", e.log());
     });
     // By then the engine has closed it, as a send that sends nothing, or it goes on.

@@ -1008,6 +1008,7 @@ fn what_arrives_and_is_not_played_is_said_after_2_s_and_when_it_ends() {
         sim.play(1_000);
         how(&mut sim, 1_900);
         assert!(sim.unplayed().is_empty(), "{:?}", sim.said);
+        assert_eq!(sim.counters().longest_unplayed_ms, 0, "not over yet");
         how(&mut sim, 1_400);
         let line = "nothing of it is played, though its packets arrive";
         assert_eq!(sim.unplayed(), [(1, line)]);
@@ -1016,6 +1017,7 @@ fn what_arrives_and_is_not_played_is_said_after_2_s_and_when_it_ends() {
             sim.unplayed(),
             [(1, line), (1, "played again, after 3.30 s")]
         );
+        assert_eq!(sim.counters().longest_unplayed_ms, 3_300);
         // Counted, and once.
         let counts = sim.counters().since_receiving;
         assert_eq!(counts.dropouts, 1, "{:?}", sim.said);
@@ -1143,4 +1145,21 @@ fn many_at_once_are_one_line_of_the_engine() {
             (0, "all 32 streams are played again, after 4.00 s"),
         ]
     );
+}
+
+#[test]
+fn the_longest_time_unplayed_is_kept_also_when_it_is_too_short_to_be_said() {
+    let mut sim = sim();
+    // Before anything is played, and with no packets, it is not one.
+    sim.stuck(1_000);
+    sim.play(1_000);
+    sim.outage(1_500);
+    sim.play(1_000);
+    assert_eq!(sim.counters().longest_unplayed_ms, 0);
+    sim.stuck(700);
+    sim.play(1_000);
+    sim.stuck(400);
+    sim.play(1_000);
+    assert_eq!(sim.counters().longest_unplayed_ms, 700);
+    assert!(sim.unplayed().is_empty(), "{:?}", sim.said);
 }

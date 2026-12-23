@@ -1540,9 +1540,9 @@ nothing of 8 streams is played, though their packets arrive
 all 8 streams are played again, after 4.97 s
 ```
 
-The engine's watchdog also says when one audio thread stands still for 2 s: "the sound card's
-thread stands still: nothing was played for 2 s", or for a send "its thread stands still: nothing
-was sent for 2 s", and when that ends. It says so only; nothing is ended for it. A sound device
+The engine's watchdog also says when one audio thread stands still for 2 s: "the sound card has
+stopped taking sound: nothing was played for 2 s (its thread stands still)", or for a send "it has
+stopped sending: nothing was sent for 2 s (its thread stands still)", and when that ends. It says so only; nothing is ended for it. A sound device
 opened directly (not a virtual card) is not seen this way.
 
 ## Provisional
