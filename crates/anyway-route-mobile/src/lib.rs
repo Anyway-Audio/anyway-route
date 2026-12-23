@@ -349,6 +349,22 @@ pub fn engine_code(text: String) -> Result<pairing::EngineCode, CoreError> {
     pairing::parse(&text)
 }
 
+/// The lines of the question before the phone connects to an engine's code: the name it
+/// claims (`code_name`) and its `addresses` while nothing has answered; once `shown` answered
+/// (`ask_engine`), its name and address, both names when the code claimed another, and the one
+/// it would replace (`pair_replaces`).
+#[uniffi::export]
+pub fn connect_lines(
+    code_name: String,
+    addresses: Vec<String>,
+    shown: Option<ShownDevice>,
+    replaces: Option<ShownDevice>,
+) -> Vec<String> {
+    let shown = shown.map(control::Shown::from);
+    let replaces = replaces.map(control::Shown::from);
+    control::connect_lines(&code_name, &addresses, shown.as_ref(), replaces.as_ref())
+}
+
 /// The core.
 #[derive(uniffi::Object)]
 pub struct MobileCore {
@@ -663,8 +679,21 @@ impl MobileCore {
     /// It is theirs from then on: saved at once, whether or not it answers, as they typed it,
     /// and connected to on any network, until `forget`. Never for a device the app only heard
     /// of or searched for: that is `found_nearby`.
-    pub fn add_address(&self, host: String, port: u16) {
-        self.control.add_address(&host, port);
+    pub fn add_address(&self, host: String, port: u16) -> Option<String> {
+        self.control.add_address(&host, port)
+    }
+
+    /// Whether the app offers Forget for device `device` (its id): any mirrored but one only
+    /// found, which leaves the list by itself; one kept from an earlier version's list too.
+    pub fn can_forget(&self, device: String) -> bool {
+        self.control.can_forget(&device)
+    }
+
+    /// The device saved where pairing with `shown` (`ask_engine`) would put it: another, whose
+    /// name the question must show beside the new one's, and which is given back to `pair`
+    /// once the person said yes. None when none is saved there, or the same.
+    pub fn pair_replaces(&self, shown: ShownDevice) -> Option<ShownDevice> {
+        self.control.replaces(&shown.into()).map(ShownDevice::from)
     }
 
     /// What is to be said on a device's own row (`device`: its id), one a line: that it is not
@@ -697,8 +726,19 @@ impl MobileCore {
     /// "Add as mine": the device found on the network becomes the person's own, saved with which
     /// device it is and kept on any network. Refused, with a line and nothing done, when it is
     /// another by now than the one they read about.
+    ///
+    /// One that says no device ID is asked again who it is first (an address is not a device,
+    /// and what answered a moment ago may be another by now): blocks while it asks, so call
+    /// it off the main thread.
     pub fn add_as_mine(&self, shown: ShownDevice) -> Result<(), CoreError> {
-        self.control.add_shown(&shown.into())
+        let shown = control::Shown::from(shown);
+        let asked = match (&shown.aid, self.runtime.as_ref()) {
+            (None, Some(rt)) if !shown.at.is_empty() => {
+                rt.block_on(control::who_answers_at(&shown.at, PAIR_WAIT))
+            }
+            _ => None,
+        };
+        self.control.add_shown(&shown, asked.as_ref())
     }
 
     /// "Use this one": the other device that answers where one the person added did
@@ -957,8 +997,16 @@ impl MobileCore {
     /// another that was saved at that address. Its
     /// id; Unreachable when it does not answer any more, refused when another does. Blocks while
     /// it asks: call it off the main thread.
-    pub fn pair(&self, shown: ShownDevice) -> Result<String, CoreError> {
+    ///
+    /// Where another device is saved at that address (`pair_replaces`), it is refused unless
+    /// `replaces` is that one as the person read it, beside the new one's name.
+    pub fn pair(
+        &self,
+        shown: ShownDevice,
+        replaces: Option<ShownDevice>,
+    ) -> Result<String, CoreError> {
         let shown = control::Shown::from(shown);
+        let replaces = replaces.map(control::Shown::from);
         let at = shown.at.parse::<std::net::SocketAddr>().ok();
         let may = at.is_some_and(|at| reach_now(self.pair_loopback).takes(at.ip()));
         if !may || shown.id != shown.at {
@@ -966,7 +1014,7 @@ impl MobileCore {
         }
         let rt = self.runtime.as_ref().ok_or(CoreError::Unreachable)?;
         let now = rt.block_on(control::who_is_at(&shown.at, PAIR_WAIT));
-        self.control.pair_shown(&shown, now)
+        self.control.pair_shown(&shown, now, replaces.as_ref())
     }
 
     /// A search is under way.

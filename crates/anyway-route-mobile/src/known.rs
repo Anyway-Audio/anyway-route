@@ -68,6 +68,9 @@ pub struct Entry {
     pub answered: Option<u64>,
     /// Of `answered`, what the file says.
     written: Option<u64>,
+    /// For one that says no device ID: the name it answered by first, which tells it from
+    /// another at its address. None with `who`.
+    pub name: Option<String>,
 }
 
 /// Which device one is, as it says itself.
@@ -86,6 +89,10 @@ const WHO: &str = "# id ";
 
 /// Likewise for when it last answered.
 const ANSWERED: &str = "# answered ";
+
+/// Likewise for the name of one that says no device ID: after the others, for a version that
+/// does not know the line passes it over and reads the others still.
+const NAME: &str = "# name ";
 
 /// Since when the last answers are noted, a line after [`HEAD`]: a device with none noted has
 /// not answered since then, or since it was added.
@@ -124,11 +131,10 @@ pub fn unix_s() -> u64 {
 impl Who {
     /// None for a device that says no ID. A name is kept to 255 bytes.
     pub fn new(aid: [u8; 16], name: &str) -> Option<Who> {
-        let name: String = name.chars().filter(|c| !c.is_control()).collect();
-        let mut name = name.trim().to_string();
-        let cut = (0..=NAME_BYTES).rev().find(|&i| name.is_char_boundary(i));
-        name.truncate(cut.unwrap_or(0));
-        (aid != [0; 16]).then_some(Who { aid, name })
+        (aid != [0; 16]).then_some(Who {
+            aid,
+            name: kept_name(name),
+        })
     }
 
     /// Its device ID as text: 32 hex digits.
@@ -152,6 +158,15 @@ impl Who {
         let aid = u128::from_str_radix(hex, 16).ok()?.to_be_bytes();
         Who::new(aid, name)
     }
+}
+
+/// A name as it is kept: no control characters, trimmed, at most 255 bytes.
+pub fn kept_name(name: &str) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    let mut name = name.trim().to_string();
+    let cut = (0..=NAME_BYTES).rev().find(|&i| name.is_char_boundary(i));
+    name.truncate(cut.unwrap_or(0));
+    name
 }
 
 /// The list, and where it is kept.
@@ -195,7 +210,18 @@ impl Known {
         // Whether the line before was a device's.
         let mut after_one = false;
         let mut since = None;
+        // Whether the lines since the last device's own are all of it: its name may follow.
+        let mut name_due = false;
         for line in text.lines().map(str::trim) {
+            let name_ok = std::mem::take(&mut name_due);
+            if let Some(name) = line.strip_prefix(NAME) {
+                let e = entries.last_mut().filter(|e| name_ok && e.who.is_none());
+                if let Some(e) = e {
+                    let name = kept_name(name);
+                    e.name = (!name.is_empty()).then_some(name);
+                }
+                continue;
+            }
             if let Some(at) = line.strip_prefix(NOTED_SINCE) {
                 since = since.or(time(at));
                 continue;
@@ -204,7 +230,10 @@ impl Known {
             if let Some(who) = Who::read(line) {
                 // A second one is of a device whose own line is lost, and so is what follows.
                 match one.filter(|e| e.who.is_none() && e.answered.is_none()) {
-                    Some(e) => e.who = Some(who),
+                    Some(e) => {
+                        e.who = Some(who);
+                        name_due = name_ok;
+                    }
                     None => after_one = false,
                 }
                 continue;
@@ -214,6 +243,7 @@ impl Known {
                     e.answered = time(at);
                     e.written = e.answered;
                 }
+                name_due = name_ok;
                 after_one = false;
                 continue;
             }
@@ -234,8 +264,10 @@ impl Known {
                     who: None,
                     answered: None,
                     written: None,
+                    name: None,
                 });
                 after_one = true;
+                name_due = true;
             }
         }
         bound(&mut entries);
@@ -268,7 +300,7 @@ impl Known {
         let was = |e: &Entry| e.id.eq_ignore_ascii_case(&id);
         let at = self.entries.iter().position(was);
         let old = at.map(|i| self.entries.remove(i));
-        let (who, answered) = old.map_or((None, None), |e| (e.who, e.answered));
+        let (who, answered, name) = old.map_or((None, None, None), |e| (e.who, e.answered, e.name));
         let written = answered;
         self.entries.push(Entry {
             id,
@@ -276,6 +308,7 @@ impl Known {
             who,
             answered,
             written,
+            name,
         });
         bound(&mut self.entries);
         Some(self.list())
@@ -294,7 +327,23 @@ impl Known {
         if entry.who.is_some() && aid(&entry.who) != aid(&who) {
             entry.answered = None;
         }
+        if who.is_some() {
+            entry.name = None;
+        }
         entry.who = who;
+        Some(self.list())
+    }
+
+    /// The name device `id`, one of the person's own that says no device ID, is told by from
+    /// now on. The list to write; None when nothing changed, or it says an ID.
+    pub fn named(&mut self, id: &str, name: &str) -> Option<Note> {
+        let same = |e: &&mut Entry| e.own && e.id.eq_ignore_ascii_case(id);
+        let entry = self.entries.iter_mut().find(same)?;
+        let name = kept_name(name);
+        if entry.who.is_some() || name.is_empty() || entry.name.as_deref() == Some(name.as_str()) {
+            return None;
+        }
+        entry.name = Some(name);
         Some(self.list())
     }
 
@@ -370,6 +419,9 @@ impl Known {
             }
             if let Some(at) = e.answered {
                 text.push_str(&format!("{ANSWERED}{at}\n"));
+            }
+            if let Some(name) = e.name.as_ref().filter(|_| e.who.is_none()) {
+                text.push_str(&format!("{NAME}{name}\n"));
             }
         }
         Note {
@@ -704,5 +756,46 @@ mod tests {
         assert_eq!(k.len(), OWN_MOST);
         assert_eq!(k[0], "192.0.2.1:1002");
         assert_eq!(k[OWN_MOST - 1], "amp.example:65000");
+    }
+
+    /// The name of one that says no device ID is kept after its other lines, and read back;
+    /// one that says an ID keeps none.
+    #[test]
+    fn the_name_of_one_without_an_id_is_kept() {
+        let dir = std::env::temp_dir().join(format!("anyway-named-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        let mut known = Known::load_at(path.clone(), NOTED_FROM_S);
+        known.note("192.0.2.41:65000").unwrap().write();
+        known
+            .answered(["192.0.2.41:65000"], NOTED_FROM_S + 10)
+            .unwrap()
+            .write();
+        known.named("192.0.2.41:65000", " Amp\n").unwrap().write();
+        assert!(
+            known.named("192.0.2.41:65000", "Amp").is_none(),
+            "nothing new"
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.ends_with(&format!(
+                "192.0.2.41:65000\n{ANSWERED}{}\n{NAME}Amp\n",
+                NOTED_FROM_S + 10
+            )),
+            "{text}"
+        );
+        let again = Known::load_at(path.clone(), NOTED_FROM_S);
+        assert_eq!(again.entries()[0].name.as_deref(), Some("Amp"));
+        assert_eq!(again.entries()[0].answered, Some(NOTED_FROM_S + 10));
+        let mut again = again;
+        again
+            .is("192.0.2.41:65000", Who::new([1; 16], "Amp"))
+            .unwrap()
+            .write();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(NAME));
+        // A name line of no device of its own is passed over.
+        std::fs::write(&path, format!("{HEAD}\n{NAME}Stray\n192.0.2.42:65000\n")).unwrap();
+        assert_eq!(Known::load_at(path, NOTED_FROM_S).entries()[0].name, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

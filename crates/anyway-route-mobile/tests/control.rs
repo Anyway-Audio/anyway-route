@@ -1267,7 +1267,7 @@ fn an_engine_added_while_connected_is_known_again() {
         Err(CoreError::Refused { .. })
     ));
     assert!(matches!(
-        core.pair(alpha.clone()),
+        core.pair(alpha.clone(), None),
         Err(CoreError::Refused { .. })
     ));
     let bravo = core.shown_device(id.clone()).unwrap();
@@ -1293,11 +1293,17 @@ fn an_engine_added_while_connected_is_known_again() {
         (shown.name.as_str(), shown.device_id),
         ("Charlie", "03".repeat(16))
     );
-    core.pair(
-        core.ask_engine(format!("anyway://engine?v=1&a=127.0.0.1:{port}"))
-            .unwrap(),
-    )
-    .unwrap();
+    let charlie = core
+        .ask_engine(format!("anyway://engine?v=1&a=127.0.0.1:{port}"))
+        .unwrap();
+    // Alpha is saved there: not in its place without the person's word, both names shown.
+    assert!(matches!(
+        core.pair(charlie.clone(), None),
+        Err(CoreError::Refused { .. })
+    ));
+    let saved = core.pair_replaces(charlie.clone()).unwrap();
+    assert_eq!(saved.name, "Alpha");
+    core.pair(charlie, Some(saved)).unwrap();
     let kept = std::fs::read_to_string(dir.0.join("phone/known-devices.txt")).unwrap();
     assert!(kept.contains(&"03".repeat(16)), "saved at once: {kept}");
     assert!(!kept.contains(&"01".repeat(16)), "in Alpha's place: {kept}");
@@ -1422,7 +1428,10 @@ fn what_a_search_finds_is_saved_only_once_the_person_picks_it() {
     });
     core.add_address("127.0.0.1".into(), b.port);
     let code = format!("anyway://engine?v=1&name=Charlie&a=127.0.0.1:{}", c.port);
-    assert_eq!(core.pair(core.ask_engine(code).unwrap()).unwrap(), c.id());
+    assert_eq!(
+        core.pair(core.ask_engine(code).unwrap(), None).unwrap(),
+        c.id()
+    );
     drop(core);
 
     let core = phone_elsewhere(&dir);
@@ -1484,7 +1493,7 @@ fn pairing_connects_to_the_first_address_in_the_code_that_answers() {
         face.port
     );
     assert_eq!(
-        core.pair(core.ask_engine(code).unwrap()).unwrap(),
+        core.pair(core.ask_engine(code).unwrap(), None).unwrap(),
         face.id()
     );
     // Saved by the time it says so: an app ended now has it at the next start.

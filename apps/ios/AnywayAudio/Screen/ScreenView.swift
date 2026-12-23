@@ -165,6 +165,10 @@ struct ScreenView: View {
                 if let note = devices.note {
                     Text(note).foregroundStyle(.secondary)
                 }
+                // After an address was typed: what is taken for it (the core's line).
+                if let added = devices.addedLine {
+                    Text(added).foregroundStyle(.secondary)
+                }
             }
         } label: {
             Text("Devices").foregroundStyle(Style.mute).switchWord()

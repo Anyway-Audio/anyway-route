@@ -210,7 +210,10 @@ protocol RouteCore: AnyObject, Sendable {
     func devicesNote() -> String?
     /// Mirrors a device **the person chose** (typed its address): theirs from then on, saved
     /// once reached. Never for one the app only heard of: that is `foundNearby`.
-    func addAddress(host: String, port: UInt16)
+    /// The core's line to show: what is taken for an address that has not answered yet; nil:
+    /// nothing to say.
+    @discardableResult
+    func addAddress(host: String, port: UInt16) -> String?
     /// The app's own Bonjour browse heard a device called `name` at `host`:`port` (an address
     /// written out). Nobody chose it: the core holds it to the rule for what an engine lists
     /// (on one of the phone's own subnets, one limit of 64 with those, never saved) and drops
@@ -227,7 +230,14 @@ protocol RouteCore: AnyObject, Sendable {
     func askEngine(code: String) throws(CoreError) -> Shown
     /// Pairs with the engine the person read about (`askEngine`): asked once more, then theirs,
     /// saved. Its id. Blocks: not on the main thread.
-    func pair(shown: Shown) throws(CoreError) -> String
+    /// Where another device is saved at that address (`pairReplaces`), refused unless
+    /// `replaces` is that one as the person read it, beside the new one's name.
+    func pair(shown: Shown, replaces: Shown?) throws(CoreError) -> String
+    /// The device saved where pairing with `shown` would put it, which the question must name;
+    /// nil when none, or the same.
+    func pairReplaces(shown: Shown) -> Shown?
+    /// Whether the app offers Forget for device `device` (one kept from an old list too).
+    func canForget(device: String) -> Bool
     func streams() -> [StreamRow]
     /// Plays what the patch names in each ear. A patch that cannot be played changes nothing;
     /// an ear that fails to start is cleared and the other plays on (the error names the ear).
@@ -268,6 +278,8 @@ extension RouteCore {
     func forget(shown: Shown) throws(CoreError) { throw .notFound }
     func otherDevice(device: String) -> OtherDevice? { nil }
     func deviceNote(device: String) -> String? { nil }
+    func pairReplaces(shown: Shown) -> Shown? { nil }
+    func canForget(device: String) -> Bool { trust().first { $0.id == device }?.own ?? false }
 
     /// A core whose listen never waits has nothing to cut short.
     func interrupt() {}

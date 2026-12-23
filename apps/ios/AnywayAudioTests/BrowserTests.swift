@@ -28,14 +28,14 @@ final class RecordingCore: RouteCore, @unchecked Sendable {
         try inner.setPortName(device: device, output: output, index: index, name: name)
     }
     func devices() -> [DeviceRow] { inner.devices() }
-    func addAddress(host: String, port: UInt16) { lock.withLock { added.append((host, port)) } }
+    func addAddress(host: String, port: UInt16) -> String? { lock.withLock { added.append((host, port)) }; return nil }
     func foundNearby(host: String, port: UInt16, name: String) {
         lock.withLock { heard.append((host, port, name)) }
     }
     func search() { inner.search() }
     func isSearching() -> Bool { inner.isSearching() }
     func askEngine(code: String) throws(CoreError) -> Shown { try inner.askEngine(code: code) }
-    func pair(shown: Shown) throws(CoreError) -> String { try inner.pair(shown: shown) }
+    func pair(shown: Shown, replaces: Shown?) throws(CoreError) -> String { try inner.pair(shown: shown, replaces: replaces) }
     func streams() -> [StreamRow] { inner.streams() }
     func setListen(_ patch: ListenPatch) throws(CoreError) { try inner.setListen(patch) }
     func listenPatch() -> ListenPatch { inner.listenPatch() }

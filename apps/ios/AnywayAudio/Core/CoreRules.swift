@@ -50,6 +50,11 @@ enum CoreRules {
 
     /// An engine's pairing code as the core reads it: its name and addresses; nil when it is
     /// not one.
+    /// The Connect question's lines (the core's `connect_lines`).
+    static func connectLines(codeName: String, addresses: [String], shown: Shown?, replaces: Shown?) -> [String] {
+        AnywayRouteMobile.connectLines(codeName: codeName, addresses: addresses, shown: shown?.rust, replaces: replaces?.rust)
+    }
+
     static func engineCode(_ text: String) -> (name: String, addresses: [String])? {
         guard let c = try? AnywayRouteMobile.engineCode(text: text) else { return nil }
         return (c.name, c.addresses)

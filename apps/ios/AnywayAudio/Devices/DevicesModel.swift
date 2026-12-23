@@ -30,6 +30,9 @@ final class DevicesModel {
         if ended && owed { searchIfNothingReachable(gapped: false) }
     }
 
+    /// The core's line after an address was typed; nil: none.
+    private(set) var addedLine: String?
+
     /// A search for engines with no Bonjour is under way.
     private(set) var searching = false
 
@@ -47,12 +50,10 @@ final class DevicesModel {
     /// The Connect question's message, a line each. Asked already (a code scanned in the app):
     /// the name the engine answered by, short and isolated, and where it answered. A link not yet
     /// asked: the name the code itself claims (none for no name), then where it points.
+    /// In the core's words; both names when the code claimed another, and the device it would
+    /// replace when another is saved at that address.
     func connectLines(_ o: OfferedCode) -> [String] {
-        if let shown = o.shown {
-            return ["Name: \(CoreRules.shortName(shown.name))", "Address: \(shown.address)"]
-        }
-        return (o.name.isEmpty ? [] : ["Name: \(CoreRules.shortName(o.name))"])
-            + ["The code points to \(o.addresses.joined(separator: ", "))."]
+        CoreRules.connectLines(codeName: o.name, addresses: o.addresses, shown: o.shown, replaces: o.replaces)
     }
 
     /// An engine's code waiting for the person to say Connect: what the code itself says, and,
@@ -63,6 +64,8 @@ final class DevicesModel {
         let name: String
         let addresses: [String]
         var shown: Shown? = nil
+        /// The device saved where it would be paired, which the question names; nil: none.
+        var replaces: Shown? = nil
     }
 
     /// The code scanned or opened, shown with whose it is and where it points; nothing is
@@ -89,37 +92,70 @@ final class DevicesModel {
     func declineOffered() { offered = nil }
 
     /// A code the person scanned in the app: theirs to connect to, so the engine it leads to is
-    /// asked its name (off the main thread) and offered as it answered. True when it is offered.
+    /// asked its name (off the main thread) and offered **only once it answered**, as it
+    /// answered, with the device it would replace: never a question about nothing asked yet.
+    /// True when it is offered.
     func offerScanned(code: String) async -> Bool {
-        guard offer(code: code, scanned: true), let o = offered else { return false }
+        guard let c = CoreRules.engineCode(code) else {
+            lastProblem = "not an Anyway engine code"
+            return false
+        }
+        lastProblem = nil
         let core = self.core
-        let result: Result<Shown, CoreError> = await Task.detached {
-            do throws(CoreError) { return .success(try core.askEngine(code: code)) } catch { return .failure(error) }
+        let result: Result<(Shown, Shown?), CoreError> = await Task.detached {
+            do throws(CoreError) {
+                let shown = try core.askEngine(code: code)
+                return .success((shown, core.pairReplaces(shown: shown)))
+            } catch { return .failure(error) }
         }.value
         switch result {
-        case .success(let shown):
-            if offered == o { offered?.shown = shown }
-            return offered?.shown == shown
+        case .success(let (shown, replaces)):
+            offered = OfferedCode(text: code, name: c.name, addresses: c.addresses, shown: shown, replaces: replaces)
+            return true
         case .failure(let error):
-            if offered == o { offered = nil }
             lastProblem = Self.words(error)
             return false
         }
     }
 
     /// Pairs with `code`, the one the person saw and said Connect to (not whatever is offered
-    /// by the time this runs): true when its engine answered and was paired. A link's engine is
-    /// asked who it is only now, after the person's word, then paired.
+    /// by the time this runs): true when its engine was paired. A link's engine is asked who it
+    /// is only now, after the person's word; when what answers is not what the link showed (by
+    /// another name, at another address, or the link named none), nothing is paired and the
+    /// person is asked again, about what answered: only that second yes pairs.
     func connect(_ code: OfferedCode) async -> Bool {
         if offered == code { offered = nil }
         let core = self.core
-        let text = code.text, asked = code.shown
+        let shown: Shown
+        let replaces: Shown?
+        if let asked = code.shown {
+            (shown, replaces) = (asked, code.replaces)
+        } else {
+            let text = code.text
+            let answered: Result<(Shown, Shown?), CoreError> = await Task.detached {
+                do throws(CoreError) {
+                    let s = try core.askEngine(code: text)
+                    return .success((s, core.pairReplaces(shown: s)))
+                } catch { return .failure(error) }
+            }.value
+            switch answered {
+            case .failure(let error):
+                lastProblem = Self.words(error)
+                return false
+            case .success(let (s, there)):
+                // Another name, another address, no name in the link, or another device saved
+                // there: asked again about what answered (and what it replaces).
+                guard Self.isWhatTheLinkShowed(s, code), there == nil else {
+                    lastProblem = nil
+                    offered = OfferedCode(text: code.text, name: code.name, addresses: code.addresses,
+                                          shown: s, replaces: there)
+                    return false
+                }
+                (shown, replaces) = (s, nil)
+            }
+        }
         let result: Result<String, CoreError> = await Task.detached {
-            do throws(CoreError) {
-                let shown: Shown
-                if let asked { shown = asked } else { shown = try core.askEngine(code: text) }
-                return .success(try core.pair(shown: shown))
-            } catch { return .failure(error) }
+            do throws(CoreError) { return .success(try core.pair(shown: shown, replaces: replaces)) } catch { return .failure(error) }
         }.value
         refresh()
         switch result {
@@ -130,6 +166,12 @@ final class DevicesModel {
             lastProblem = Self.words(error)
             return false
         }
+    }
+
+    /// Whether the engine that answered is the one the link showed: the same name (the link
+    /// named one) at one of its addresses.
+    static func isWhatTheLinkShowed(_ s: Shown, _ code: OfferedCode) -> Bool {
+        !code.name.isEmpty && s.name == code.name && code.addresses.contains(s.address)
     }
 
     /// A refusal's words, for the status line.
@@ -213,7 +255,7 @@ final class DevicesModel {
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty, let port = UInt16(port.trimmingCharacters(in: .whitespaces)), port > 0
         else { return false }
-        core.addAddress(host: host, port: port)
+        addedLine = core.addAddress(host: host, port: port)
         return true
     }
 }

@@ -1084,6 +1084,16 @@ struct ScreenModelTests {
         #expect(f.model.problem == nil)
     }
 
+    /// One kept from an earlier version's list (not said to be the person's) can be forgotten:
+    /// the core says so, not the row's trust.
+    @Test func oneKeptFromAnOldListCanBeForgotten() async {
+        let f = Fixture()
+        f.core.keptFromOldList("d-amp")
+        #expect(f.core.trust().first { $0.id == "d-amp" }?.own == false)
+        #expect(f.model.canForget("d-amp"))
+        #expect(!f.model.canForget("d-nowhere"))
+    }
+
     @Test func forgetDoesNothingWhenAnotherIsSavedThereByThen() async {
         let f = Fixture()
         f.model.askForget("d-amp")
@@ -1186,7 +1196,7 @@ struct ScreenModelTests {
         #expect(row("d-stage")?.add == nil, "the person's own")
         f.model.openLinkPanel()
         f.model.askAddAsMine(row("d-amp")!)
-        f.model.confirmAddAsMine(f.model.addAsk!)
+        await f.model.confirmAddAsMine(f.model.addAsk!)
         #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
         await until { row("d-amp")?.add == nil }
         #expect(row("d-amp")?.add == nil)
@@ -1212,7 +1222,7 @@ struct ScreenModelTests {
         f.core.setReachable(id: "d-stage", false)
         f.core.setReachable(id: "d-booth", false)
         await until { f.model.linkSummary.title == "3 of 5 live" }
-        f.model.confirmAddAsMine(f.model.addAsk!)
+        await f.model.confirmAddAsMine(f.model.addAsk!)
         #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
         // Cancel: nothing.
         let booth = f.model.linkRows.first { $0.id == "d-booth" }!
@@ -1234,7 +1244,7 @@ struct ScreenModelTests {
         let ask = f.model.addAsk!
         #expect(ask.shown == f.core.shownDevice(device: "d-amp"), "the device as the core showed it, kept with the question")
         f.model.cancelAddAsMine()
-        f.model.confirmAddAsMine(ask)
+        await f.model.confirmAddAsMine(ask)
         #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
         await until { f.model.linkSummary.rows.first { $0.id == "d-amp" }?.add == nil }
         #expect(f.model.problem == nil)
@@ -1251,7 +1261,7 @@ struct ScreenModelTests {
         f.model.askAddAsMine(f.model.linkRows.first { $0.id == "d-amp" }!)
         let ask = f.model.addAsk!
         f.core.swapDevice("d-amp")
-        f.model.confirmAddAsMine(ask)
+        await f.model.confirmAddAsMine(ask)
         #expect(f.model.problem?.hasPrefix("nothing was done: d-amp has changed since you read about") == true)
         #expect(f.model.linkSummary.rows.first { $0.id == "d-amp" }?.add != nil, "not added")
     }

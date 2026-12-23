@@ -87,7 +87,7 @@ struct LinkPanel: View {
             ) { ask in
                 // The question this button was made for: the alert's closing may clear
                 // `addAsk` before the tap acts.
-                Button(ask.add) { model.confirmAddAsMine(ask) }
+                Button(ask.add) { Task { await model.confirmAddAsMine(ask) } }
                 Button("Cancel", role: .cancel) { model.cancelAddAsMine() }
             } message: { ask in
                 Text(verbatim: model.lines(of: ask).joined(separator: "\n"))

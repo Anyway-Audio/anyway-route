@@ -216,8 +216,13 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         lock.withLock { audio.append(active) }
     }
 
-    func addAddress(host: String, port: UInt16) {
+    /// The core's line for an address typed that has not answered yet.
+    static let takenFirst = "Added. The first device to answer at this address is taken for it."
+
+    @discardableResult
+    func addAddress(host: String, port: UInt16) -> String? {
         lock.withLock { calls.append("addAddress \(host) \(port)") }
+        return Self.takenFirst
     }
 
     func foundNearby(host: String, port: UInt16, name: String) {
@@ -361,18 +366,65 @@ final class FakeCore: RouteCore, @unchecked Sendable {
 
     /// The fake "connects" to any code the core's rule reads (see CoreRules.engineCode): the
     /// engine there answers by the code's name, or "Stage engine" for none.
+    /// The name the engine a code leads to answers by (tests); nil: the code's own.
+    var answerAs: String? {
+        get { lock.withLock { answeringAs } }
+        set { lock.withLock { answeringAs = newValue } }
+    }
+    private var answeringAs: String?
+
     func askEngine(code: String) throws(CoreError) -> Shown {
-        lock.withLock { calls.append("askEngine \(code)") }
+        let (answerAs, gate) = lock.withLock { calls.append("askEngine \(code)"); return (answeringAs, self.gate) }
+        gate?.wait()
         guard let c = CoreRules.engineCode(code), let at = c.addresses.first else {
             throw .refused("not an Anyway engine code")
         }
         return Shown(id: at, address: at, deviceId: "0123456789abcdef0123456789abcdef",
-                     name: c.name.isEmpty ? "Stage engine" : c.name)
+                     name: answerAs ?? (c.name.isEmpty ? "Stage engine" : c.name))
     }
 
-    func pair(shown: Shown) throws(CoreError) -> String {
-        lock.withLock { calls.append("pair \(shown.id)") }
+    /// By address: another device saved there (tests), which pairing would replace.
+    var savedThere: [String: Shown] {
+        get { lock.withLock { saved } }
+        set { lock.withLock { saved = newValue } }
+    }
+    private var saved: [String: Shown] = [:]
+    /// Holds `askEngine` until signalled (tests).
+    var askGate: DispatchSemaphore? {
+        get { lock.withLock { gate } }
+        set { lock.withLock { gate = newValue } }
+    }
+    private var gate: DispatchSemaphore?
+
+    func pairReplaces(shown: Shown) -> Shown? {
+        lock.withLock { saved[shown.id] }.flatMap { $0.deviceId == shown.deviceId ? nil : $0 }
+    }
+
+    /// As the core: in the place of another saved there only on the person's word with both
+    /// names (`replaces`, the saved one as they read it).
+    func pair(shown: Shown, replaces: Shown?) throws(CoreError) -> String {
+        let there = pairReplaces(shown: shown)
+        lock.withLock { calls.append("pair \(shown.id)" + (replaces.map { " in place of \($0.name)" } ?? "")) }
+        if let there, there != replaces {
+            throw .refused("nothing was done: \(CoreRules.shortName(there.name)) is saved at \(there.id); pairing puts \(CoreRules.shortName(shown.name)) in its place. Ask again with both names")
+        }
+        lock.withLock { saved[shown.id] = nil }
         return addDevice(name: shown.name)
+    }
+
+    /// Device `id` was kept from an earlier version's list: not said to be the person's own.
+    func keptFromOldList(_ id: String) {
+        lock.withLock {
+            judgedRows[id] = DeviceTrust(id: id, own: false, reason: nil)
+            oldList.insert(id)
+        }
+    }
+    private var oldList: Set<String> = []
+
+    /// As the core: any listed but one only found (one kept from an old list too).
+    func canForget(device: String) -> Bool {
+        let own = trust().first { $0.id == device }?.own ?? false
+        return own || lock.withLock { oldList.contains(device) && rows.contains { $0.id == device } }
     }
 
     func streams() -> [StreamRow] { streamRows }

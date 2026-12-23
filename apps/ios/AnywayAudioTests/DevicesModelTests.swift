@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
+import Foundation
 import Testing
 @testable import AnywayAudio
 
@@ -113,6 +114,94 @@ struct DevicesModelTests {
                                                  "pair 192.0.2.10:65000"])
         #expect(model.offered == nil)
         #expect(model.lastProblem == nil)
+    }
+
+    /// A link's engine that answers by another name than the link showed is not paired on the
+    /// first yes: the person is asked again, about what answered; Cancel pairs nothing.
+    @Test func aLinkWhoseEngineAnswersByAnotherNameAsksAgain() async throws {
+        let model = DevicesModel(core: core)
+        core.answerAs = "Impostor"
+        model.offer(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
+        let first = try #require(model.offered)
+        model.declineOffered()
+        #expect(await model.connect(first) == false)
+        #expect(core.calls.filter { $0.hasPrefix("pair") }.isEmpty, "paired on a yes to another name")
+        let again = try #require(model.offered)
+        #expect(again.shown?.name == "Impostor")
+        // Both names, in the core's words.
+        let lines = model.connectLines(again)
+        #expect(lines == CoreRules.connectLines(codeName: "Desk", addresses: ["192.0.2.10:65000"], shown: again.shown, replaces: nil))
+        #expect(lines.contains("The code says \(CoreRules.shortName("Desk")); the engine answers as \(CoreRules.shortName("Impostor"))"))
+        model.declineOffered()
+        #expect(core.calls.filter { $0.hasPrefix("pair") }.isEmpty)
+    }
+
+    /// The second yes, about what answered, pairs with it, not asked again.
+    @Test func theSecondYesPairsWithWhatAnswered() async throws {
+        let model = DevicesModel(core: core)
+        core.answerAs = "Impostor"
+        model.offer(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
+        let first = try #require(model.offered)
+        _ = await model.connect(first)
+        let again = try #require(model.offered)
+        #expect(await model.connect(again))
+        #expect(core.calls.filter { $0.hasPrefix("askEngine") }.count == 1)
+        #expect(core.calls.last == "pair 192.0.2.10:65000")
+    }
+
+    /// A link to an address saved for another device: asked again, naming the one it replaces;
+    /// the second yes pairs in its place.
+    @Test func aLinkToAnAddressSavedForAnotherAsksAgainNamingIt() async throws {
+        let model = DevicesModel(core: core)
+        core.savedThere["192.0.2.10:65000"] = Shown(id: "192.0.2.10:65000", address: "192.0.2.10:65000",
+                                                    deviceId: "11111111111111111111111111111111", name: "Stage")
+        model.offer(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
+        let first = try #require(model.offered)
+        #expect(await model.connect(first) == false)
+        #expect(core.calls.filter { $0.hasPrefix("pair") }.isEmpty)
+        let again = try #require(model.offered)
+        #expect(again.replaces?.name == "Stage")
+        #expect(model.connectLines(again).contains("In place of \(CoreRules.shortName("Stage")), saved at this address"))
+        #expect(await model.connect(again))
+        #expect(core.calls.last == "pair 192.0.2.10:65000 in place of Stage")
+    }
+
+    /// A code scanned in the app is offered only once its engine has answered: never a question
+    /// with nothing asked yet.
+    @Test func aScannedCodeIsOfferedOnlyOnceTheEngineAnswered() async throws {
+        let model = DevicesModel(core: core)
+        let gate = DispatchSemaphore(value: 0)
+        core.askGate = gate
+        let task = Task { await model.offerScanned(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000") }
+        while !core.calls.contains(where: { $0.hasPrefix("askEngine") }) { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(model.offered == nil, "asked before the engine answered")
+        gate.signal()
+        #expect(await task.value)
+        #expect(model.offered?.shown?.name == "Desk")
+    }
+
+    /// A scanned code whose engine does not answer offers nothing at all.
+    @Test func aScannedCodeWhoseEngineDoesNotAnswerOffersNothing() async {
+        let model = DevicesModel(core: core)
+        #expect(await model.offerScanned(code: "anyway://engine?v=1&name=Desk") == false)
+        #expect(model.offered == nil)
+    }
+
+    /// A typed address: the core's line on what is taken for it is shown.
+    @Test func aTypedAddressShowsTheCoresLine() {
+        let model = DevicesModel(core: core)
+        #expect(model.addAddress(host: "192.0.2.41", port: "65000"))
+        #expect(model.addedLine == FakeCore.takenFirst)
+    }
+
+    /// A link with no name: what answers is shown before it is paired.
+    @Test func aLinkWithNoNameAsksAgainWithWhatAnswered() async throws {
+        let model = DevicesModel(core: core)
+        model.offer(code: "anyway://engine?v=1&a=192.0.2.10:65000")
+        let first = try #require(model.offered)
+        #expect(await model.connect(first) == false)
+        #expect(core.calls.filter { $0.hasPrefix("pair") }.isEmpty)
+        #expect(model.offered?.shown != nil)
     }
 
     /// A code scanned in the app is the person's to connect to: its engine is asked who it is

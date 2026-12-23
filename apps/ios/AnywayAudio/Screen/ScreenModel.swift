@@ -145,9 +145,15 @@ final class ScreenModel {
     /// Confirmed, the question `ask` (the alert's button holds it: the alert's own closing may
     /// clear `addAsk` first): the device asked about is the person's from now on, unless the
     /// core finds another answering there now; then its line is on the status line.
-    func confirmAddAsMine(_ ask: AddAsk) {
+    /// Off the main thread: one that says no device ID is asked again who it is.
+    func confirmAddAsMine(_ ask: AddAsk) async {
         if addAsk == ask { addAsk = nil }
-        trusted { (core: RouteCore) throws(CoreError) in try core.addAsMine(shown: ask.shown) }
+        let core = self.core
+        let shown = ask.shown
+        let result: Result<Void, CoreError> = await Task.detached {
+            do throws(CoreError) { try core.addAsMine(shown: shown); return .success(()) } catch { return .failure(error) }
+        }.value
+        trusted { (_: RouteCore) throws(CoreError) in try result.get() }
     }
 
     func cancelAddAsMine() { addAsk = nil }
@@ -196,8 +202,10 @@ final class ScreenModel {
     private(set) var trustAsk: TrustAsk?
 
     /// Whether device `id` can be forgotten here: the person's own, saved.
+    /// Any listed but one only found, which leaves the list by itself (the core's rule): one
+    /// kept from an earlier version's list too.
     func canForget(_ id: String) -> Bool {
-        core.trust().first { $0.id == id }?.own ?? false
+        core.canForget(device: id)
     }
 
     /// A tap on "Forget": asks first, naming the device as it is saved.

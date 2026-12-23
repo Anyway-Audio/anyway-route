@@ -78,7 +78,11 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func deviceNote(device: String) -> String? { core.deviceNote(device: device) }
 
-    func addAddress(host: String, port: UInt16) { core.addAddress(host: host, port: port) }
+    func addAddress(host: String, port: UInt16) -> String? { core.addAddress(host: host, port: port) }
+
+    func pairReplaces(shown: Shown) -> Shown? { core.pairReplaces(shown: shown.rust).map(Shown.init) }
+
+    func canForget(device: String) -> Bool { core.canForget(device: device) }
 
     func foundNearby(host: String, port: UInt16, name: String) {
         core.foundNearby(host: host, port: port, name: name)
@@ -95,9 +99,9 @@ final class RustCore: RouteCore, @unchecked Sendable {
         return Shown(shown)
     }
 
-    func pair(shown: Shown) throws(CoreError) -> String {
+    func pair(shown: Shown, replaces: Shown?) throws(CoreError) -> String {
         var id = ""
-        try mapped { id = try core.pair(shown: shown.rust) }
+        try mapped { id = try core.pair(shown: shown.rust, replaces: replaces?.rust) }
         return id
     }
 
