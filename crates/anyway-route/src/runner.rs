@@ -3412,6 +3412,90 @@ pub(crate) mod tests {
         );
     }
 
+    /// A captured input sent by a Route engine and received by another, both timed by PTP: the
+    /// receiver plays it at the offset it starts with. Stamped with its capture time it came
+    /// 26 ms after its timestamp, past the 10 ms allowed for the network, and every receiver
+    /// raised its offset with a gap.
+    #[test]
+    #[cfg(feature = "ptp")]
+    fn a_captured_send_is_received_on_ptp_without_raising_the_offset() {
+        const AT: u16 = 42_204;
+        let Some(interface) = interface() else { return };
+        let network = anyway_stream::ptp_service::TestNetwork {
+            group: Ipv4Addr::new(239, 255, 80, 77),
+            event_port: AT,
+            general_port: AT + 1,
+            link: Some(anyway_stream::net::LinkKind::Wired),
+        };
+        let gm = Arc::new(
+            PtpService::start_for_test(interface, PtpConfig::prefer(115, 1), network)
+                .expect("the grandmaster starts"),
+        );
+        let serving = Instant::now();
+        while gm.clock().is_none() || gm.status().role != Role::Master {
+            assert!(
+                serving.elapsed() < Duration::from_secs(30),
+                "it never served"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mic = crate::source::tests::Mic::start();
+        let mut feed = crate::source::captured(mic.reader.clone(), 2, RATE, &[0, 1]).unwrap();
+        let mut config = SendConfig::new("anyway-route captured on ptp", 2);
+        config.destination = Some(Ipv4Addr::new(239, 69, 251, 253));
+        config.port = 5253;
+        config.domain = 115;
+        let model = gm.clock().unwrap();
+        let mut session = SendSession::open(interface, config, Some(gm.clone()), model).unwrap();
+        let stream = session.stream().clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let sending = std::thread::spawn(move || {
+            while !stopping.load(Ordering::Relaxed) {
+                session.send_next(&mut *feed);
+            }
+        });
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(loopback_ptp_on(asked, AT));
+        runner.set_domain(115);
+        runner.set_may_serve(false);
+        let follower = runner.ptp_service(115).expect("a loopback clock starts");
+        let locking = Instant::now();
+        while !follower.status().locked() {
+            assert!(
+                locking.elapsed() < Duration::from_secs(60),
+                "it never locked"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let join = Action::Join {
+            id: 1,
+            stream,
+            second: None,
+            wait_for_ptp_ms: 5_000,
+            stream_clock: false,
+        };
+        runner.apply(&join, Some(vec![Some(0), Some(1)])).unwrap();
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        // Raises are asked for within the first second (the late window) when packets are late.
+        let last = card.run_blocks(300)[290 * BLOCK * 2..].to_vec();
+        assert_eq!(report(&mut runner).ptp, Some(true), "timed by PTP");
+        let offset = {
+            let held = runner.held.get(&1).unwrap();
+            held.feed.as_ref().unwrap().1.offset().unwrap()
+        };
+        let level = 20.0 * f64::from(peak(&last)).log10();
+        stop.store(true, Ordering::Relaxed);
+        sending.join().unwrap();
+        eprintln!("offset {:.1} ms, raised {} times", offset.0, offset.1);
+        assert!((level - LEVEL_DB).abs() < 1.0, "{level:.2} dBFS");
+        assert_eq!(offset.1, 0, "raised to {} ms", offset.0);
+        runner.stop_all();
+    }
+
     /// Where a running clock's role can be changed: a pinned clock starts automatic, alone on
     /// the loopback it listens and then serves, and only then is it pinned; unpinned, or moved
     /// down to backup, it is changed at once; it is never started again for a role.
