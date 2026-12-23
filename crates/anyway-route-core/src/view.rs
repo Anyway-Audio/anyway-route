@@ -1052,15 +1052,51 @@ pub fn is_blank(name: &str) -> bool {
     name.chars().all(js_space)
 }
 
-/// A name from the network as every controller shows it: the whole name, as it is (any
-/// length, any script: a screen too narrow for it cuts it as it draws it), or "(no name)" when
+/// A name from the network as every controller shows it: the whole name (any length, any
+/// script: a screen too narrow for it cuts it as it draws it), each character that could break
+/// or reorder the text around it replaced by U+FFFD ([`unsafe_in_a_name`]), or "(no name)" when
 /// it is blank ([`is_blank`]).
 pub fn display_name(name: &str) -> String {
     if is_blank(name) {
         "(no name)".to_string()
     } else {
-        name.to_string()
+        let safe = |c: char| if unsafe_in_a_name(c) { '\u{fffd}' } else { c };
+        name.chars().map(safe).collect()
     }
+}
+
+/// A character of a name that could break or reorder the text it is shown in: a control
+/// character (line ends included), a line or paragraph separator, a bidi mark, embedding,
+/// override or isolate, and the invisible format characters. Joiners (U+200C, U+200D) stay:
+/// emoji and some scripts need them.
+fn unsafe_in_a_name(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{061c}'
+                | '\u{200b}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+        )
+}
+
+/// The most characters of a name shown by [`short_name`].
+pub const SHORT_NAME: usize = 40;
+
+/// A name shown where it asks for trust (the phone's "Add as mine"): [`display_name`], at most
+/// [`SHORT_NAME`] characters (then "…"), isolated (U+2068 … U+2069) so that it cannot
+/// reorder what is around it.
+pub fn short_name(name: &str) -> String {
+    let shown = display_name(name);
+    let mut short: String = shown.chars().take(SHORT_NAME).collect();
+    if shown.chars().count() > SHORT_NAME {
+        short.push('…');
+    }
+    format!("\u{2068}{short}\u{2069}")
 }
 
 /// Sorts `v` by `cmp`, stably, as `sort_by` does. Every list the view sorts goes through this one

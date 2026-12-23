@@ -128,7 +128,15 @@ final class ScreenModel {
     /// A tap on "Add as mine": asks first, naming the device and its address.
     func askAddAsMine(_ row: LinkRow) {
         guard let add = row.add else { return }
-        addAsk = AddAsk(id: row.id, name: row.name, address: row.address ?? "", add: add, line: row.addLine)
+        addAsk = AddAsk(id: row.id, name: CoreRules.shortName(row.name), address: row.address ?? "", add: add,
+                        line: row.addLine)
+    }
+
+    /// The question's message, a line each: the address first, on its own line (the device
+    /// cannot write it), then the name it claims, short and isolated, then the core's line.
+    var addAskLines: [String] {
+        guard let ask = addAsk else { return [] }
+        return ["Address: \(ask.address)", "Name: \(ask.name)"] + (ask.line.map { ["", $0] } ?? [])
     }
 
     /// Confirmed: the device asked about is the person's from now on.

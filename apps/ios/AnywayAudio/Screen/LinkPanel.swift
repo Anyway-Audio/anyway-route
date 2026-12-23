@@ -29,7 +29,7 @@ struct LinkPanel: View {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(model.linkRows) { row in
                             VStack(alignment: .leading, spacing: 0) {
-                                Text(verbatim: "\(row.name) · \(row.words)")
+                                Text(verbatim: "\(CoreRules.shortName(row.name)) · \(row.words)")
                                     .foregroundStyle(row.reachable ? Color.primary : Style.attention)
                                 // Only when the rule keeps it away: the core's words.
                                 // The address with the name: a name is the device's to claim.
@@ -80,14 +80,15 @@ struct LinkPanel: View {
             // Asked before it is done, naming the device and its address, as pairing does; the
             // device is the one asked about, whatever the rows do meanwhile.
             .alert(
-                Text(verbatim: model.addAsk.map { "\($0.add): \($0.name) at \($0.address)?" } ?? ""),
+                // A fixed title: nothing the device names goes in it.
+                Text(verbatim: model.addAsk.map { "\($0.add)?" } ?? ""),
                 isPresented: Binding(get: { model.addAsk != nil }, set: { if !$0 { model.cancelAddAsMine() } }),
                 presenting: model.addAsk
             ) { ask in
                 Button(ask.add) { model.confirmAddAsMine() }
                 Button("Cancel", role: .cancel) { model.cancelAddAsMine() }
-            } message: { ask in
-                Text(verbatim: ask.line ?? "")
+            } message: { _ in
+                Text(verbatim: model.addAskLines.joined(separator: "\n"))
             }
             .transition(.move(edge: .trailing).combined(with: .opacity))
         }

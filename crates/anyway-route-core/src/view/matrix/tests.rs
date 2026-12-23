@@ -367,10 +367,12 @@ fn a_name_holding_the_key_characters_keeps_its_rows() {
         .find(|d| d.name == "Not seen")
         .unwrap()
         .groups[0];
-    assert_eq!(g.name, odd);
+    // Shown with its control characters replaced (display_name), and still its own rows.
+    let shown = "a\u{fffd}b\u{fffd}c\u{fffd}d";
+    assert_eq!(g.name, shown);
     assert_eq!(g.channels[1].name, odd);
     let r: Vec<_> = route_list(&m).into_iter().map(|r| (r.0, r.1)).collect();
-    assert_eq!(r, [(format!("{odd} 2"), "A Speakers L".to_string())]);
+    assert_eq!(r, [(format!("{shown} 2"), "A Speakers L".to_string())]);
 }
 
 /// "subscriptions that play on no output are counted on their engine"

@@ -245,6 +245,13 @@ pub fn display_name(name: String) -> String {
     anyway_route::core::view::display_name(&name)
 }
 
+/// A name shown where it asks for trust ("Add as mine"): as `display_name` shows it, at most
+/// 40 characters, isolated so that it cannot reorder what is around it.
+#[uniffi::export]
+pub fn short_name(name: String) -> String {
+    anyway_route::core::view::short_name(&name)
+}
+
 /// While listening: the counts in cielo's names. A value not known yet is NaN (the ms and ppm
 /// fields) or 0 (the counts).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]

@@ -778,7 +778,40 @@ fn blank_is_what_the_page_trims_away() {
     assert!(!is_blank("\u{85}"));
     assert!(!is_blank("\u{200b}"));
     assert_eq!(display_name("\u{feff}"), "(no name)");
-    assert_eq!(display_name("\u{85}"), "\u{85}");
+    // Not blank, but a control character: shown as one replaced.
+    assert_eq!(display_name("\u{85}"), "\u{fffd}");
+}
+
+/// A name from the network cannot reorder or break the text it is shown in: its control,
+/// line-breaking, bidi and format characters are replaced, wherever it is shown. Shown where
+/// it asks for trust (the phone's "Add as mine"), it is short and isolated as well.
+#[test]
+fn a_name_cannot_break_or_reorder_the_text_around_it() {
+    let hostile = "Amp\n\u{202e}x at 192.0.2.1\u{2066}\u{200b}\u{2028}";
+    let shown = display_name(hostile);
+    assert_eq!(
+        shown,
+        "Amp\u{fffd}\u{fffd}x at 192.0.2.1\u{fffd}\u{fffd}\u{fffd}"
+    );
+    // Letters of any script stay, joiners in emoji too.
+    assert_eq!(
+        display_name("Bühne שלום 👩\u{200d}🔧"),
+        "Bühne שלום 👩\u{200d}🔧"
+    );
+    let short = short_name(hostile);
+    assert!(
+        short.starts_with('\u{2068}') && short.ends_with('\u{2069}'),
+        "{short:?}"
+    );
+    assert!(!short.contains(['\n', '\u{202e}', '\u{2066}']));
+    let long = short_name(&"A".repeat(300));
+    assert_eq!(
+        long.chars().count(),
+        SHORT_NAME + 3,
+        "isolates and the ellipsis"
+    );
+    assert!(long.contains('…'));
+    assert_eq!(short_name(""), "\u{2068}(no name)\u{2069}");
 }
 
 #[test]

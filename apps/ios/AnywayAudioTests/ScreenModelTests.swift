@@ -1164,6 +1164,26 @@ struct ScreenModelTests {
         #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
     }
 
+    /// A name with a line end, a right-to-left override and a fake " at <address>" cannot fake
+    /// the address asked about: the address has its own line, first, and the name is shown
+    /// short, isolated and with no override.
+    @Test func aHostileNameCannotFakeTheAddressAskedAbout() async {
+        let f = Fixture()
+        let id = f.core.addDevice(name: "Amp\n\u{202E}x at 192.0.2.1")
+        f.core.judged = [id: AnywayAudio.DeviceTrust(id: id, own: false, reason: nil, add: "Add as mine",
+                                                    addLine: "Keeps this device, on any network.",
+                                                    address: "192.0.2.9:65000")]
+        await until { f.model.linkSummary.rows.contains { $0.id == id && $0.add != nil } }
+        f.model.openLinkPanel()
+        f.model.askAddAsMine(f.model.linkRows.first { $0.id == id }!)
+        let lines = f.model.addAskLines
+        #expect(lines.first == "Address: 192.0.2.9:65000")
+        let name = f.model.addAsk!.name
+        #expect(!name.contains("\n") && !name.contains("\u{202E}"))
+        #expect(name.hasPrefix("\u{2068}") && name.hasSuffix("\u{2069}"))
+        #expect(lines.allSatisfy { !$0.contains("\n") })
+    }
+
     /// While the panel is out its rows keep their places: a device going missing does not move
     /// to the top under a finger until the panel is closed.
     @Test func thePanelsRowsKeepTheirPlacesWhileItIsOut() async {

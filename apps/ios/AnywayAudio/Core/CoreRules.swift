@@ -7,6 +7,11 @@ import AnywayRouteMobile
 /// phone, the desktop and the routing page): the app only shows what they give.
 enum CoreRules {
     /// A name as shown: the whole name, or "(no name)" when it is blank.
+    /// A name where it asks for trust: short, and isolated (the core's `short_name`).
+    static func shortName(_ name: String) -> String {
+        AnywayRouteMobile.shortName(name: name)
+    }
+
     static func displayName(_ name: String) -> String {
         AnywayRouteMobile.displayName(name: name)
     }
