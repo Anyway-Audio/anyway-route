@@ -131,12 +131,11 @@ note = "Not for a send to a unicast address, nor for one that is neither L16 nor
 id = "4-DM-c"
 level = "shall"
 feature = "A Receiver's and a Sender's subscription follows what is really set, however it was changed"
-answer = "partial"
+answer = "yes"
 evidence = [
   "test:master_enable_false_disables_and_a_change_from_elsewhere_clears_the_sender_id",
   "test:a_sender_is_enabled_disabled_and_sent_to_another_group_that_can_be_sent_to",
 ]
-note = "A Sender's subscription shows the receiver_id a controller gave it, where IS-04 wants none for one that sends by multicast, as all of these do"
 
 [[section.statement]]
 id = "4-DM-d"

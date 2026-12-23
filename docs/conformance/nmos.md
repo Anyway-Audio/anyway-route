@@ -8,10 +8,10 @@ Self-assessed: no outside body has tested or certified it. Clause numbers and st
 
 ## The claim
 
-- **As delivered:** Anyway Route implements AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, with these departures: the 7 in force below, and 14 open requirements, and no list here of all the standard asks.
+- **As delivered:** Anyway Route implements AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, with these departures: the 7 in force below, and 13 open requirements, and no list here of all the standard asks.
 - **Under strict:** no claim: this product does not read the setting yet.
-- **Answers, as delivered:** 51 in all: 10 No, 9 Partial, 28 Yes, 4 information only.
-- **Evidence, as delivered:** 19 distinct pieces (tests, CI steps, records). The most requirements that rest on one alone: 2; over 8 would leave them open.
+- **Answers, as delivered:** 51 in all: 10 No, 8 Partial, 29 Yes, 4 information only.
+- **Evidence, as delivered:** 21 distinct pieces (tests, CI steps, records). The most requirements that rest on one alone: 2; over 8 would leave them open.
 - **Checked for:** 0.1.0-beta.4
 - **Covers:** `anyway-route run --nmos`, the engine as an NMOS node. NMOS is off without that flag.
 - **Not built:** TLS (BCP-003-01) and authorization (IS-10): the rows at the end say no to both.
@@ -43,7 +43,7 @@ Not deliberate: not built yet, and no setting changes them.
 
 ## Open requirements
 
-- Requirements that bind as delivered and are not answered yes on evidence: 4-API-d (no), 4-API-f (no), 4-DM-b (partial), 4-DM-c (partial), 4-DM-e (partial), 4-RO-h (no), 5-API-d (no), 5-BE-b (partial), 5-BE-d (partial), 5-RTP-a (partial), 5-RTP-b (partial), 5-RTP-f (partial), 3-01-a (no), 10-a (no).
+- Requirements that bind as delivered and are not answered yes on evidence: 4-API-d (no), 4-API-f (no), 4-DM-b (partial), 4-DM-e (partial), 4-RO-h (no), 5-API-d (no), 5-BE-b (partial), 5-BE-d (partial), 5-RTP-a (partial), 5-RTP-b (partial), 5-RTP-f (partial), 3-01-a (no), 10-a (no).
 
 ## Identification
 
@@ -74,7 +74,7 @@ Not deliberate: not built yet, and no setting changes them.
 |---|---|---|---|---|---|---|
 | 4-DM-a | A Node ID that never changes | shall | Yes | - | test `ids_are_the_device_cores_and_survive_restarts_renames_and_format_changes` | Kept in the `device-id` file beside the patch file: a copy of that file on another computer copies the ID |
 | 4-DM-b | A Source, a Flow and a Sender for each stream sent, with their parents | shall | Partial | - | test `an_engine_is_one_node_one_device_a_sender_per_send_and_a_receiver_per_output_pair`; test `a_send_to_a_unicast_address_is_neither_described_nor_routed_over_is05` | `nmos.sends-left-out`. Not for a send to a unicast address, nor for one that is neither L16 nor L24: NMOS shows nothing of those |
-| 4-DM-c | A Receiver's and a Sender's subscription follows what is really set, however it was changed | shall | Partial | - | test `master_enable_false_disables_and_a_change_from_elsewhere_clears_the_sender_id`; test `a_sender_is_enabled_disabled_and_sent_to_another_group_that_can_be_sent_to` | A Sender's subscription shows the receiver_id a controller gave it, where IS-04 wants none for one that sends by multicast, as all of these do |
+| 4-DM-c | A Receiver's and a Sender's subscription follows what is really set, however it was changed | shall | Yes | - | test `master_enable_false_disables_and_a_change_from_elsewhere_clears_the_sender_id`; test `a_sender_is_enabled_disabled_and_sent_to_another_group_that_can_be_sent_to` |  |
 | 4-DM-d | A resource's version goes up when it changes, and not otherwise | shall | Yes | - | test `versions_stay_while_unchanged_and_rise_when_a_resource_changes`; software run: two engines and the nmos-cpp registry in one network namespace (`docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware`) | Within 250 ms of a change made on the page or over AES70 |
 | 4-DM-e | `manifest_href` leads to the Sender's description over HTTP | shall | Partial | - | software run: AMWA nmos-testing, IS-04-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`); software run: two engines and the nmos-cpp registry in one network namespace (`docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware`) | While it is sending. Otherwise 404, which v1.3 allows for a Sender that is not active; but one that is active and still waits for its clock or its network answers 404 too |
 | 4-DM-f | The network interface each stream uses | should | Yes | - | test `a_receiver_is_bound_to_each_interface_and_a_sender_to_the_first` |  |
