@@ -7,7 +7,17 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
-## Unreleased
+## 0.1.0-beta.5 (2026-12-23)
+
+A small release, to take soon after beta.4 if a Linux computer sends from a sound card.
+
+### Fixed: all sends from a sound card could fall silent for about a second, on Linux
+
+- **Several sends from a sound card opened directly (ALSA)** fell silent together for about a
+  second, every few minutes, and came back by themselves (a known limit of 0.1.0-beta.4; earlier
+  versions have it too). It took an engine that may use real-time priority, as the installed
+  service does. Now no send waits for the sound card's own thread, whatever the priority of
+  either (Anyway Stream 0.1.0-beta.13).
 
 ### Added: the engine says when a sound device was interrupted
 

@@ -12,7 +12,7 @@ Self-assessed: no outside body has tested or certified it. Clause numbers and st
 - **Under strict:** no claim: this product does not read the setting yet.
 - **Answers, as delivered:** 51 in all: 9 No, 8 Partial, 30 Yes, 4 information only.
 - **Evidence, as delivered:** 23 distinct pieces (tests, CI steps, records). The most requirements that rest on one alone: 2; over 8 would leave them open.
-- **Checked for:** 0.1.0-beta.4
+- **Checked for:** 0.1.0-beta.5
 - **Covers:** `anyway-route run --nmos`, the engine as an NMOS node. NMOS is off without that flag.
 - **Not built:** TLS (BCP-003-01) and authorization (IS-10): the rows at the end say no to both.
 - **Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22 (the last time on `5d47a414`), with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01 (in two runs of four one warned: 4-PP-c), IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). That is not JT-NM testing, and not a certificate.
@@ -51,7 +51,7 @@ Not deliberate: not built yet, and no setting changes them.
 |---|---|
 | Supplier | Anyway Audio |
 | Contact | https://github.com/Anyway-Audio/anyway-route/issues |
-| Implementation and version | Anyway Route 0.1.0-beta.4: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.11 |
+| Implementation and version | Anyway Route 0.1.0-beta.5: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.11 |
 | Systems | Linux and macOS; on Windows it has run only in tests. The AMWA tool was run on Linux only |
 | Protocol | AMWA IS-04 v1.3; IS-05 v1.1 and v1.2; BCP-002-01 and BCP-002-02 |
 
