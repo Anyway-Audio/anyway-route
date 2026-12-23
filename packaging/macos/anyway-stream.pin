@@ -1,4 +1,4 @@
 # The Anyway Stream commit the Anyway Card driver in the macOS package is built from: the
 # release whose anyway-card-bridge Cargo.lock pins (release.yml checks the two agree, and that
 # the tag still names this commit). Change both together when the bridge moves.
-v0.1.0-beta.10 00908a031490ceb5f049ceaf05bef5e6fd749e4c
+v0.1.0-beta.12 8937bae95812a0280d9968815c57cd1b772121fe

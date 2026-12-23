@@ -9,6 +9,14 @@ listed at its end.
 
 ## Unreleased
 
+### Take `MemoryHigh=` out of your service, if you set it
+
+- The service's documentation advised a `MemoryHigh=` for a board with 256 MB or less. **Whoever
+  followed it should take that line out of the drop-in** (`systemctl edit anyway-route`): an
+  engine that needs a little more than that is not ended but held up, and can fall silent for
+  good. `MemoryMax=` stays: past it the engine is ended and started again. On such a board it can
+  be lowered, not under `160M` (docs/service.md).
+
 ### Fixed: a registry that holds the node at another version
 
 - A registry that answered 409 (it holds the node at another API version, from another build, say)
@@ -73,14 +81,6 @@ when left alone, where it used a whole one.
   and heard, or a person routes it. Every silence says why.
 - When a second path cannot be opened beside the first, what plays goes on, and the change waits
   and is tried again.
-
-### Take `MemoryHigh=` out of your service, if you set it
-
-- The service's documentation advised a `MemoryHigh=` for a board with 256 MB or less. **Whoever
-  followed it should take that line out of the drop-in** (`systemctl edit anyway-route`): an
-  engine that needs a little more than that is not ended but held up, and can fall silent for
-  good. `MemoryMax=` stays: past it the engine is ended and started again. On such a board it can
-  be lowered, not under `160M` (docs/service.md).
 
 ### Added: a statement for AMWA NMOS
 
@@ -214,21 +214,28 @@ words come from the core (`view::link::link_summary`), for the phone too.
 ### Changed: on Anyway Control 0.1.0-beta.11
 
 - Every Anyway Control pin is `=0.1.0-beta.11`, whose `anyway-control-face` has the level meters.
-
 - An NMOS controller's request that would take more than 8 MiB of memory to read is refused (413).
 - What changed while a registry was away is registered again when it is back.
 
-### Changed: on Anyway Stream 0.1.0-beta.10 and Anyway Base 0.1.0-beta.12
+### Changed: on Anyway Stream 0.1.0-beta.12 and Anyway Base 0.1.0-beta.13
 
+- **Security**: with `--dns-server` and `--dns-domain` (off unless given) somebody on the network
+  could forge the DNS server's answers and slip in a stream, which a route by name could play.
+  Answers are now checked by a random number, the port and the question.
+- With `--dns-domain`, streams that dnsmasq serves are found.
+- A virtual card's send at a high rate goes silent less easily on a busy machine, and the silence
+  sent for what the card itself had lost is counted.
+- Playing a stream takes a quarter to a half of the processor time it took, with the same bits
+  (measured in Anyway Stream on x86-64; not on ARM).
 - A stream timed by PTP no longer stalls while a sleep of the computer is being recorded.
 - A PTP clock that serves wakes when it has something to send, not every 2 ms.
 - On a busy network, devices that lost their power no longer keep new ones from being found: an
   entry that has not resolved for 10 s gives way when the table of found devices is full.
 - On a Mac the Anyway Card, its plug-in (0.1.1) and the engine must all come from this release;
   the package brings all three. The card's memory goes to the console user's engine only.
-- Every Anyway Stream pin is `=0.1.0-beta.10`; the crates of Anyway Base come at 0.1.0-beta.12
+- Every Anyway Stream pin is `=0.1.0-beta.12`; the crates of Anyway Base come at 0.1.0-beta.13
   (one version of each, by `Cargo.lock`). The macOS package's Anyway Card driver is built from Anyway Stream's
-  `v0.1.0-beta.10` (`packaging/macos/anyway-stream.pin`).
+  `v0.1.0-beta.12` (`packaging/macos/anyway-stream.pin`).
 
 ### Changed: a name or label holds at most 255 bytes
 
