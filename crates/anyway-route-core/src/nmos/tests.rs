@@ -1622,6 +1622,7 @@ mod is05 {
                 delay_ms: None,
                 counters: [0; 4],
                 second_path,
+                player: 1,
             };
             let mut c = lock(&self.core);
             let id = c.patch().subscriptions[0].id;
