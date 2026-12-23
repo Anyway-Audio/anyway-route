@@ -214,10 +214,42 @@ fn what_an_engine_asks_about_a_subscription_is_settled_by_one_press() {
     assert_eq!(page(e.clone()).receives[0].replaced, text);
     flag(&mut e, true);
     assert_eq!(of(&e), own("Accept this unit"));
-    // The flag without the alert (its raising is on its way): the button all the same.
+    // A sender that nothing names plays: the button too, with the engine's own sentence beside it,
+    // so that a person sees that it is not known who they accept.
+    let mut strange = e.clone();
+    let unknown = "unit replaced: check that it is the right one: 192.0.2.9 sends, and nothing says that it is Stage, was 192.0.2.4";
+    strange.alerts = vec![ask(24, unknown)];
+    assert_eq!(of(&strange), own("Accept this unit"));
+    assert_eq!(page(strange).receives[0].replaced, unknown);
+    // The flag without the alert (its raising is on its way): no button before a person can read
+    // whom they accept. Nor with another alert's sentence.
     let mut early = e.clone();
     early.alerts.clear();
-    assert_eq!(of(&early), own("Accept this unit"));
+    assert_eq!(of(&early), None);
+    early.alerts = vec![ask(
+        23,
+        &format!("silent: which sends cannot be told. {ROUTE_AGAIN}"),
+    )];
+    assert_eq!(of(&early), None);
+    // What is pressed holds what was read: the sentence too.
+    assert_eq!(
+        page(e.clone()).receives[0].settle.as_ref().unwrap().asked,
+        text
+    );
+    // A viewer reads it, and is offered nothing in the alerts (the page's own line gives the
+    // reason instead of the button).
+    let mut viewer = e.clone();
+    viewer.access = Some(crate::view::Access {
+        role: 1,
+        locked: false,
+    });
+    let seen_by = page(viewer);
+    assert_eq!(
+        seen_by.alerts.iter().find(|a| a.seq == 9).unwrap().settle,
+        None
+    );
+    assert_eq!(seen_by.receives[0].replaced, text);
+    assert!(!seen_by.why_reason.is_empty());
     // Out of reach: nothing can be pressed.
     let mut away = e.clone();
     away.reachable = false;
@@ -268,6 +300,26 @@ fn what_an_engine_asks_about_a_subscription_is_settled_by_one_press() {
     assert_eq!(of(&e), None);
     e.alerts = vec![gone("Vox 3, left. B2", "")];
     assert_eq!(of(&e), None);
+    // A name that only begins like the one in the sentence, up to a point or a comma.
+    for longer in [
+        "Vox 3, left. B.5",
+        "Vox 3, left. B, rear",
+        "Vox 3, left. B. Rear",
+    ] {
+        for more in ["", ", the same device by its ID"] {
+            e.alerts = vec![gone(longer, more)];
+            assert_eq!(of(&e), None, "{longer}{more}");
+        }
+    }
+    // Its address not known: no button, though the name is in the list.
+    let mut nowhere = e.clone();
+    nowhere.alerts = vec![gone(new, "")];
+    for x in nowhere.endpoints.as_mut().unwrap() {
+        if x.id_internal == 2 {
+            x.adaptation_data = b"anyway-route-stream 1\nname: Stage\n".to_vec();
+        }
+    }
+    assert_eq!(of(&nowhere), None);
     // Two other names at the address: none, whatever the sentence says.
     e.alerts = vec![gone(new, "")];
     let mut two = e.clone();

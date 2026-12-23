@@ -30,7 +30,7 @@ when left alone, where it used a whole one.
 - **A sender that is new in the place of the known one waits 35 s**, with an alert that says who
   sends, unless an announcement gives it: a unit whose power was pulled stays announced for up to
   5 minutes, and another device in its place announces itself within 30 s. Routing the stream
-  again plays it at once.
+  again plays it at once. While it plays unconfirmed the alert "unit replaced" is up.
 - **What plays is not cut by another device's announcement.** Audio confirmed as the stream's own
   plays on, with the alert "two devices share an address", unless that announcement gives its
   very address, or it is the same device renamed.
@@ -60,6 +60,14 @@ when left alone, where it used a whole one.
   and heard, or a person routes it. Every silence says why.
 - When a second path cannot be opened beside the first, what plays goes on, and the change waits
   and is tried again.
+
+### Take `MemoryHigh=` out of your service, if you set it
+
+- The service's documentation advised a `MemoryHigh=` for a board with 256 MB or less. **Whoever
+  followed it should take that line out of the drop-in** (`systemctl edit anyway-route`): an
+  engine that needs a little more than that is not ended but held up, and can fall silent for
+  good. `MemoryMax=` stays: past it the engine is ended and started again. On such a board it can
+  be lowered, not under `128M` (docs/service.md).
 
 ### Added: a statement for AMWA NMOS
 
@@ -187,7 +195,7 @@ words come from the core (`view::link::link_summary`), for the phone too.
 
 ### Changed: on Anyway Control 0.1.0-beta.10
 
-- Every Anyway Control pin is `=0.1.0-beta.9`, whose `anyway-control-face` has the level meters.
+- Every Anyway Control pin is `=0.1.0-beta.10`, whose `anyway-control-face` has the level meters.
 - An NMOS controller's request that would take more than 8 MiB of memory to read is refused (413).
 
 ### Changed: on Anyway Stream 0.1.0-beta.10 and Anyway Base 0.1.0-beta.12

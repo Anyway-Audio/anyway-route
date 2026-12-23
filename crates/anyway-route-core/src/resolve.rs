@@ -126,6 +126,9 @@
 //!   is known by ([`Unit::like`]): another, or one that cannot be told, is played (a spare takes
 //!   over by name) and flagged `unit_replaced`, until a person points the subscription at its
 //!   stream again ([`Resolver::accept`]) or the unit turns out to be, or is again, the known one.
+//!   One that plays in doubt (rule 21) is flagged too, for as long as it plays, and nothing of it
+//!   is kept. A person's word is for what plays when it is given, or, given in a silence, for who
+//!   plays next.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::Ipv4Addr;
@@ -567,14 +570,19 @@ struct Sub {
     /// Rule 20: per path, the sender it plays, confirmed as its own while its name was announced
     /// there, and the origin and session of that announcement; gone with its first gap.
     confirmed: [Option<(Ipv4Addr, (Ipv4Addr, u64))>; 2],
-    /// Rule 20: with a sender confirmed that no announcement gives, the origins and sessions of
-    /// all that have announced its name there since: any of them may be its own.
+    /// Rule 20: with a sender that no announcement gives, the origins and sessions of all that
+    /// have announced its name there since it plays: any of them may be its own.
     under: Vec<(Ipv4Addr, u64)>,
+    /// The sender that is; until its first gap of 2 s.
+    under_of: Option<Ipv4Addr>,
     /// Rule 22: a person routed it while it played: what plays is its own, unless another name is
     /// there.
     vouched: bool,
     /// Its unit has changed and is not written yet.
     unwritten: bool,
+    /// Rule 22: `flags.unit_replaced` says that what plays is not confirmed as its own. It holds
+    /// while that plays.
+    unconfirmed: bool,
     /// Rule 21: who is heard alone while nobody is played, since when, and when last.
     newcomer: Option<(Ipv4Addr, u64, u64)>,
     /// Rule 21: what plays was taken though no announcement gives its address.
@@ -684,8 +692,10 @@ impl Sub {
             known: [None; 2],
             confirmed: [None; 2],
             under: Vec::new(),
+            under_of: None,
             vouched: false,
             unwritten: false,
+            unconfirmed: false,
             newcomer: None,
             doubt: None,
             device_at: Vec::new(),
@@ -762,6 +772,7 @@ impl Sub {
         self.doubt = None;
         self.heard_ms = None;
         self.plays_since = None;
+        self.under_of = None;
         self.state.stranger = None;
         self.state.shared = None;
         self.unannounced_said = false;
@@ -771,6 +782,7 @@ impl Sub {
         self.state.taken = None;
         self.state.replaced = None;
         self.state.flags.unit_replaced = false;
+        self.unconfirmed = false;
     }
 
     /// Takes the patch's facts. Returns true when a person or a controller pointed it at another
@@ -881,6 +893,10 @@ impl Sub {
                 // Rule 18: counted from here.
                 self.resync_samples.clear();
             }
+            if self.state.fine == Fine::Receiving {
+                // Rule 22: a person's word is for what played then, not for whoever is next.
+                self.accept_next = false;
+            }
             self.state.fine = fine;
             self.say(line);
         }
@@ -888,6 +904,43 @@ impl Sub {
             // Rule 18: the new state says why; the count starts again when it receives.
             self.state.flags.resyncing = false;
             self.resync_samples.clear();
+            self.confirm("what was not told to be its own plays no more");
+        }
+    }
+
+    /// Rule 22: what plays, by the sender `from` and with its name announced there or not, is not
+    /// confirmed as its own: that is said for as long as it plays, and nothing of it is kept.
+    /// Where nothing is known of its unit, its name announced there alone is enough (rule 21), and
+    /// so is the address its description gives.
+    fn doubted(&mut self, from: Ipv4Addr, own: bool, given: bool, same_device: bool) {
+        let unit = self.unit.as_ref();
+        let was = unit.filter(|u| u.is_known()).map(Unit::words);
+        let another = self.known.iter().flatten().any(|(_, a)| *a != from);
+        let open = was.is_none() && !another && !unit.is_some_and(|u| u.disputed);
+        if same_device || self.vouched || (open && (own || given)) {
+            return self.confirm("nothing speaks against what plays");
+        }
+        let was = was.map(|w| format!(", was {w}")).unwrap_or_default();
+        let text = format!(
+            "{from} sends, and nothing says that it is {}{was}",
+            self.name
+        );
+        if self.state.replaced.as_ref() != Some(&text) {
+            self.unconfirmed = true;
+            self.set_flag(
+                |f| &mut f.unit_replaced,
+                true,
+                &format!("not told to be its own: {text}"),
+            );
+            self.state.replaced = Some(text);
+        }
+    }
+
+    /// Ends what `doubted` said.
+    fn confirm(&mut self, line: &str) {
+        if std::mem::take(&mut self.unconfirmed) {
+            self.state.replaced = None;
+            self.set_flag(|f| &mut f.unit_replaced, false, line);
         }
     }
 
@@ -1319,6 +1372,7 @@ impl Sub {
                 turns_said: false,
             });
             self.plays_since = None;
+            self.under_of = None;
             self.set_fine(Fine::Missing, "missing");
         }
     }
@@ -2448,10 +2502,12 @@ fn settle(
             if from != [None; 2] && !waits {
                 next = Some(from);
                 let untold = from[0].filter(|a| !one.bare && !who::is_told(one, *a));
+                // In the place of the one known, or after a dispute; else it is the first.
+                let newcomer = |a| one.waited == Some(a) && (one.known.is_some() || one.disputed);
                 doubt = untold.map(|a| Doubt {
                     since_ms: now,
-                    weak: one.own.is_none() || one.waited == Some(a),
-                    newcomer: one.waited == Some(a),
+                    weak: one.own.is_none() || newcomer(a),
+                    newcomer: newcomer(a),
                 });
                 // The second path alone, by nothing but its name announced there.
                 let alone = from[1].filter(|_| from[0].is_none()).zip(two);
@@ -2541,9 +2597,6 @@ fn settle(
     }
     sub.doubt = doubt.filter(|_| !listen);
     let watch = sub.doubt.is_some();
-    if from != sub.joined.as_ref().map(|j| j.from).unwrap_or_default() {
-        sub.under.clear();
-    }
     for (had, a) in sub.confirmed.iter_mut().zip(from) {
         *had = had.filter(|(b, _)| receiving && a == Some(*b));
     }
@@ -2630,7 +2683,17 @@ impl Sub {
         let now = self.now_ms;
         let played = self.plays_since.filter(|(a, f, _)| (*a, *f) == (at, from));
         let (.., since) = *self.plays_since.insert(played.unwrap_or((at, from, now)));
+        if self.under_of != self.last_from {
+            // Another sender. A session joined anew with the same one is no end of it.
+            (self.under_of, self.under) = (self.last_from, Vec::new());
+        }
         let (mut other, mut sure_first) = (None, false);
+        // The unit it was known by before a dispute, from the address it had, and its own session
+        // announced there.
+        let unit = self.unit.clone().unwrap_or_default();
+        let returned = |a: Ipv4Addr, own: &[&Source]| {
+            unit.from == Some(a) && own.iter().any(|s| unit.session == Some(session(&s.stream)))
+        };
         for (p, at) in [Some(at), second].into_iter().enumerate() {
             let (Some(at), Some(a)) = (at, from[p]) else {
                 continue;
@@ -2647,7 +2710,7 @@ impl Sub {
             let weak = self.doubt.is_some_and(|d| {
                 let anew = own.iter().any(|s| s.at_ms >= d.since_ms);
                 (d.weak && !d.newcomer)
-                    || (d.newcomer && !anew)
+                    || (d.newcomer && !anew && !returned(a, &own))
                     || self.now_ms.saturating_sub(d.since_ms) < NEWCOMER_MS
             }) || self.now_ms.saturating_sub(since) < NEWCOMER_MS;
             if given.is_some() && (p == 0 || from[0].is_none()) {
@@ -2681,13 +2744,14 @@ impl Sub {
             }
             if let Some(s) = given.or(own.first().filter(|_| !shared && !weak)) {
                 self.confirmed[p] = Some((a, session(&s.stream)));
-                match given {
-                    Some(_) => self.under.clear(),
-                    None => {
-                        for of in own.iter().map(|m| session(&m.stream)) {
-                            if !self.under.contains(&of) {
-                                self.under.push(of);
-                            }
+            }
+            match given {
+                Some(_) => self.under.clear(),
+                // From the first moment on: the one it is may be gone before it is confirmed.
+                None => {
+                    for of in own.iter().map(|m| session(&m.stream)) {
+                        if !self.under.contains(&of) {
+                            self.under.push(of);
                         }
                     }
                 }
@@ -2752,17 +2816,63 @@ fn weigh_unit(
     let at = [Some(first), j.second.as_ref().map(address)];
     let sure = |p: usize| at[p].is_some_and(|at| sub.known_at(p, at) == j.from[p]);
     let multicast = j.stream.destination.is_multicast();
-    if multicast && !(j.from[0].is_some() && sure(0) || j.from[1].is_some() && sure(1)) {
+    // The second path alone: confirmed by an announcement of its name that gives it there.
+    let second = j.from[1].filter(|_| from.is_none());
+    let given = second.is_some() && sub.confirmed[1].map(|(a, _)| a) == second;
+    let told = j.from[0].is_some() && sure(0) || j.from[1].is_some() && sure(1) || given;
+    // Where what plays is sent: the first path's address, or the second's while that plays alone.
+    let here = at[1].filter(|_| from.is_none()).unwrap_or(first);
+    let (own, others) = announced_at(sub, sources, here);
+    if multicast && !others.is_empty() && sub.state.shared.is_some() {
+        // Alert 29 says that.
         return;
     }
-    let (_, others) = announced_at(sub, sources, first);
-    if multicast && !others.is_empty() {
+    if multicast && !told {
+        if let Some(a) = from.or(j.from[1]) {
+            let own = !own.is_empty();
+            let gives = |s: &StreamInfo| s.origin == a || s.source == Some(a);
+            let given = [&sub.stored, &sub.second].into_iter().flatten().any(gives);
+            let device = devices.get(&a).cloned().flatten();
+            let known = sub.unit.as_ref().and_then(|u| u.device.as_ref());
+            let same = device.is_some() && device.as_ref() == known;
+            sub.doubted(a, own, given, same);
+        }
         return;
     }
     let last = sub.known[0].filter(|_| from.is_some()).map(|(at, a)| Last {
         at,
         from: (a, sub.known[1].map(|(_, b)| b)),
     });
+    if let (true, None, Some(b)) = (multicast, from, j.from[1]) {
+        // Only the second path plays: its unit is the one known when the two were heard together,
+        // when its session is announced there, or by its device ID.
+        let unit = sub.unit.clone().unwrap_or_default();
+        let twin = unit
+            .last
+            .is_some_and(|l| Some(l.from.0) == unit.from && l.from.1 == Some(b));
+        let (own, _) = at[1].map_or_else(Default::default, |at| announced_at(sub, sources, at));
+        let its = own.iter().any(|s| unit.session == Some(session(&s.stream)));
+        let device = devices.get(&b).cloned().flatten();
+        let same = device.is_some() && device == unit.device;
+        if unit.is_known() && !(twin || its || same) {
+            sub.doubted(b, false, false, false);
+            return;
+        }
+        if !unit.is_known() {
+            // Its address on the first path is not known yet; the announcement that gives it is.
+            let its = own.iter().find(|s| claims(s).any(|c| c == b));
+            let learned = its.map(|s| Unit {
+                device,
+                session: Some(session(&s.stream)),
+                ..Unit::default()
+            });
+            sub.confirm("it is told to be its own");
+            if let Some(learned) = learned {
+                remember_unit(sub, learned, acts);
+            }
+            return;
+        }
+    }
     // The announcement of the sender heard, else the one followed.
     let (own, _) = announced_at(sub, sources, first);
     let source = own
@@ -2774,6 +2884,7 @@ fn weigh_unit(
         .as_ref()
         .filter(|u| u.is_known() && !sub.accept_next);
     if source.is_none() && known_by.is_none() {
+        sub.confirm("it is told to be its own");
         return;
     }
     sub.unannounced_since = None;
@@ -2801,6 +2912,7 @@ fn weigh_unit(
             (u.like(&now), updated)
         }
     });
+    sub.confirm("it is told to be its own");
     let kept = match likeness {
         None => now,
         Some((Likeness::Same, updated)) => {
@@ -3094,13 +3206,24 @@ impl Resolver {
             if sub.state.fine != Fine::Receiving {
                 // Silent: it starts from nothing remembered.
                 sub.set_flag(|f| &mut f.unit_replaced, false, "the new unit is accepted");
+                let known = sub.unit.is_some();
                 sub.forget_unit();
+                if let Some(sdp) = sub.stored_sdp.clone().filter(|_| known) {
+                    // In the patch too: an engine started again is to know no more.
+                    acts.push(Action::Remember {
+                        id,
+                        sdp,
+                        identity: Some(String::new()),
+                        name: None,
+                        last_ptp: None,
+                    });
+                }
                 (sub.accept_next, sub.vouched) = (true, true);
                 sub.accepted_ms = Some(now_ms);
             }
             evaluate(sub, &self.sources, self.device_present, now_ms, &mut acts);
             if sub.state.flags.unit_replaced {
-                sub.state.replaced = None;
+                (sub.state.replaced, sub.unconfirmed) = (None, false);
                 sub.set_flag(|f| &mut f.unit_replaced, false, "the new unit is accepted");
                 weigh_unit(sub, &self.sources, &self.devices, now_ms, &mut acts);
             }

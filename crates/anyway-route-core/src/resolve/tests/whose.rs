@@ -257,6 +257,23 @@ fn a_sender_no_announcement_gives_plays_on_when_another_name_comes_unless_that_o
     }
 }
 
+/// Two announce its name while a sender that neither gives plays: it may be either's, also when
+/// one of the two is gone before the sender is confirmed.
+#[test]
+fn a_sender_that_may_be_of_an_announcement_gone_since_is_renamed_with_it() {
+    let mut sim = sim(&[sub(1, "Pulpit", None)]);
+    sim.found(&from("Pulpit", 1, 11, GROUP), 1);
+    sim.found(&from("Pulpit", 3, 33, GROUP), 3);
+    on_air_for(&mut sim, 10_000, &[9]);
+    sim.lost_as(&key(3, 33));
+    on_air_for(&mut sim, NEWCOMER_MS + 5_000, &[9]);
+    assert_eq!(plays(&sim), Some(host(9)));
+    sim.found(&from("Vox", 3, 33, GROUP), 3);
+    on_air_for(&mut sim, 3_000, &[9]);
+    assert_eq!(plays(&sim), None);
+    assert!(state(&sim).stranger.is_some());
+}
+
 #[test]
 fn after_a_gap_two_names_at_one_address_are_not_told_and_none_is_played() {
     let mut sim = pulpit_from(9);
@@ -492,10 +509,12 @@ fn a_newcomer_in_the_place_of_the_one_known_waits_and_a_person_can_play_it_now()
         falls_silent(&mut sim);
         on_air_for(&mut sim, NEWCOMER_MS + 500, &[4]);
         assert_eq!(plays(&sim), Some(host(4)));
-        assert!(!sim.flags(1).unit_replaced, "in doubt");
+        assert!(sim.flags(1).unit_replaced, "in doubt, and said");
         // Under an announcement that may be the old one's it stays so, until one is made anew.
         on_air_for(&mut sim, 2 * NEWCOMER_MS, &[4]);
-        assert!(!sim.flags(1).unit_replaced, "in doubt");
+        assert!(sim.flags(1).unit_replaced, "said for as long as it plays");
+        let unit = sim.r.subs[&1].unit.clone().unwrap();
+        assert_eq!(unit.from, Some(host(1)), "nothing of it is kept");
         sim.found(&from("Pulpit", 1, 12, GROUP), 1);
         on_air_for(&mut sim, NEWCOMER_MS + 500, &[4]);
         assert!(sim.flags(1).unit_replaced);
@@ -771,6 +790,61 @@ fn both_paths_of_a_pair_have_their_own_sender() {
 }
 
 // Rule 22
+
+/// A unit that only its second path ever brought, given there by its announcement, is known by
+/// that announcement: another in its place is flagged.
+#[test]
+fn a_unit_known_by_its_second_path_alone_is_missed_when_another_plays() {
+    let mut sim = pair();
+    let own = Sighting {
+        stream: from("Pulpit", 7, 77, "239.10.0.9"),
+        key: key(7, 77),
+        heard_from: Some(host(7)),
+        second: Some(from("Pulpit", 7, 77, SECOND)),
+        addresses: Vec::new(),
+    };
+    sim.call(|r, now| r.found(now, own));
+    announce_pair(&mut sim);
+    let acts = on_air_both_for(&mut sim, 1_000, &[], &[(7, 7)]);
+    assert_eq!(both_from(&sim), [None, Some(host(7))]);
+    assert!(!sim.flags(1).unit_replaced);
+    assert_eq!(kept(&acts).and_then(|u| u.session), Some((host(7), 77)));
+    on_air_both_for(&mut sim, 3_000, &[], &[]);
+    on_air_both_for(&mut sim, 60_000, &[9], &[]);
+    assert_eq!(plays(&sim), Some(host(9)));
+    assert!(sim.flags(1).unit_replaced);
+}
+
+/// The unit known is off, and another of its name is heard on the second path alone.
+#[test]
+fn another_unit_on_the_second_path_alone_is_flagged() {
+    let mut sim = pair();
+    announce_pair(&mut sim);
+    on_air_both_for(&mut sim, 1_000, &[1], &[(2, 1)]);
+    assert!(!sim.flags(1).unit_replaced);
+    // Its own second path alone is no other unit.
+    on_air_both_for(&mut sim, 3_000, &[], &[]);
+    on_air_both_for(&mut sim, 1_000, &[], &[(2, 1)]);
+    assert_eq!(both_from(&sim)[1], Some(host(2)));
+    assert!(!sim.flags(1).unit_replaced);
+    on_air_both_for(&mut sim, 3_000, &[], &[]);
+    // The announcement of the one known stands; the other's shares its second address only.
+    let spare = Sighting {
+        stream: from("Pulpit", 7, 77, "239.10.0.9"),
+        key: key(7, 77),
+        heard_from: Some(host(7)),
+        second: Some(from("Pulpit", 7, 77, SECOND)),
+        addresses: Vec::new(),
+    };
+    sim.call(|r, now| r.found(now, spare));
+    on_air_both_for(&mut sim, 1_000, &[], &[(7, 7)]);
+    assert_eq!(
+        (both_from(&sim)[1], sim.fine(1)),
+        (Some(host(7)), Fine::Receiving)
+    );
+    assert!(sim.flags(1).unit_replaced);
+    assert!(state(&sim).replaced.is_some());
+}
 
 fn with_devices(sim: &mut Sim, ids: &[(u8, &str)]) {
     sim.r.set_devices(
@@ -1573,7 +1647,8 @@ impl World {
                     NAMES[u.name]
                 ));
             }
-            if path.sender != Some(i) || path.last_packet.is_none_or(|t| now - t > 2_000) {
+            // The engine calls it a gap at its first look after 2 s.
+            if path.sender != Some(i) || path.last_packet.is_none_or(|t| now - t > 2_100) {
                 path.own.clear();
                 path.since = now;
             }
@@ -1735,7 +1810,8 @@ impl World {
             let late = since.is_some_and(|t| *told >= t + NEWCOMER_MS);
             let given = p == 0 && u.away.is_none();
             let kept = &self.s.paths[p].own;
-            let renamed = *kept == [(host(u.host), u.session)];
+            // One renamed in place was its own as its announcer said, however late it was.
+            let renamed = kept.contains(&(host(u.host), u.session));
             assert!(
                 late && !kept.is_empty() && !given && !renamed,
                 "{} is played as {} though announced since {told}:\n{}",

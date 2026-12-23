@@ -261,6 +261,11 @@ pub const ROUTE_AGAIN: &str = "Route it again to play it";
 /// and port), and the device IDs do not say that it is another device.
 pub const SAME_DEVICE: &str = "If it is the same device, take its new name to play it";
 
+/// How alert 23 says why the other name may be the same device's, between the name and
+/// [`SAME_DEVICE`]; nothing when nothing tells.
+pub const SAME_BY_ID: &str = ", the same device by its ID";
+pub const SAME_BY_SESSION: &str = ", announced as the same session";
+
 impl AlertKind {
     pub const ALL: [AlertKind; 26] = [
         AlertKind::ClockUnlocked,
