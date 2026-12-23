@@ -64,7 +64,7 @@ listed at its end.
   followed it should take that line out of the drop-in** (`systemctl edit anyway-route`): an
   engine that needs a little more than that is not ended but held up, and can fall silent for
   good. `MemoryMax=` stays: past it the engine is ended and started again. On such a board it can
-  be lowered, not under `128M` (docs/service.md).
+  be lowered, not under `160M` (docs/service.md).
 
 ### Added: a statement for AMWA NMOS
 
