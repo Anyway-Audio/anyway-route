@@ -54,6 +54,34 @@ pub struct Told {
     pub slow: Option<String>,
 }
 
+/// The System APIs that could not be read, for the history: one line a minute, with how many more
+/// there were, whatever names they go by (anybody may announce any number).
+#[derive(Default)]
+struct Unread {
+    said: Option<Instant>,
+    more: u32,
+}
+
+/// How often [`Unread`] has a line.
+const UNREAD_EVERY: Duration = Duration::from_secs(60);
+
+impl Unread {
+    fn line(&mut self, now: Instant, name: &str, why: &str) -> Option<String> {
+        let soon = |t: Instant| now.saturating_duration_since(t) < UNREAD_EVERY;
+        if self.said.is_some_and(soon) {
+            self.more = self.more.saturating_add(1);
+            return None;
+        }
+        self.said = Some(now);
+        let more = match std::mem::take(&mut self.more) {
+            0 => String::new(),
+            n => format!(" ({n} more failed since the last line)"),
+        };
+        let name: String = name.chars().take(64).collect();
+        Some(format!("NMOS: System API {name:?} not read: {why}{more}"))
+    }
+}
+
 /// Finds a System API, reads its global resource and uses it; ends when that is done, or when
 /// the node stops. Lines for the history go to `say`; what was read, to `tell`.
 pub async fn read(
@@ -75,6 +103,7 @@ pub async fn read(
     let start = Instant::now();
     let mut found: BTreeMap<String, (System, SocketAddr)> = BTreeMap::new();
     let mut reader = Reader::new(ident::random_u64());
+    let mut unread = Unread::default();
     while !*stop.borrow() {
         while let Some(e) = browse.next_event() {
             take(&mut found, e, development);
@@ -96,7 +125,11 @@ pub async fn read(
                         .set_heartbeat_interval(global.heartbeat_interval());
                     return tell(told(&name, &global, &ours));
                 }
-                Err(e) => say(format!("NMOS: System API {name:?} not read: {e}")),
+                Err(e) => {
+                    if let Some(line) = unread.line(Instant::now(), &name, &e) {
+                        say(line);
+                    }
+                }
             }
         }
         tokio::select! {
@@ -238,6 +271,23 @@ mod tests {
             "is04": {{"heartbeat_interval": 8}}, "ptp": {{"announce_receipt_timeout": 3, "domain_number": {domain}}}}}"#
         );
         Global::from_json(text.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn systems_that_fail_are_one_line_a_minute() {
+        let (mut u, start) = (Unread::default(), Instant::now());
+        let lines: Vec<String> = (0..600u64)
+            .filter_map(|n| {
+                let at = start + Duration::from_millis(n * 250);
+                u.line(at, &format!("sys-{n}"), "it answered 500")
+            })
+            .collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            "NMOS: System API \"sys-0\" not read: it answered 500"
+        );
+        assert!(lines[1].ends_with("(239 more failed since the last line)"));
     }
 
     #[test]

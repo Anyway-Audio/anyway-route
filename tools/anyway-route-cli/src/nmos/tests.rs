@@ -1416,5 +1416,43 @@ async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once()
     )
     .await;
     assert_eq!((status, body.len()), (204, 0));
+    // One address asks for more than its share in a second: refused, and nothing changed.
+    let now = post(serde_json::json!({"mode": "activate_immediate"}));
+    let mut refused = None;
+    for _ in 0..=MAX_MAPS_PER_S {
+        let (status, body) = http(at, &now).await;
+        if status == 503 {
+            refused = Some(String::from_utf8_lossy(&body).into_owned());
+            break;
+        }
+    }
+    assert!(refused.unwrap().contains("nothing was changed, try again"));
+    // Reading is not limited.
+    let (status, _) = http(at, &get("channelmapping/v1.0/map/active")).await;
+    assert_eq!(status, 200);
     task.abort();
+}
+
+#[test]
+fn channel_maps_are_five_a_second_for_each_address() {
+    let mut rate = MapRate::default();
+    let (a, b): (IpAddr, IpAddr) = ("192.0.2.1".parse().unwrap(), "192.0.2.2".parse().unwrap());
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    for n in 0..MAX_MAPS_PER_S as u64 {
+        assert!(!rate.over(a, at(n)));
+    }
+    assert!(rate.over(a, at(500)));
+    assert!(!rate.over(b, at(500)), "another address has its own");
+    // One refused is not counted: the first of the five is a second old.
+    assert!(!rate.over(a, at(1_000)));
+    assert!(rate.over(a, at(1_000)));
+    // Ever new addresses are not kept without end.
+    for n in 0..1_000u32 {
+        rate.over(IpAddr::V4(n.into()), at(1_500));
+    }
+    assert!(rate.0.len() <= MAX_MAPPERS);
+    let r = too_many_maps();
+    assert_eq!(r.status, 503);
+    assert!(r.headers.contains(&("Retry-After", "1".to_string())));
 }

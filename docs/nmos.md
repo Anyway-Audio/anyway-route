@@ -216,12 +216,20 @@ a pair. It is the same patch: nothing is kept beside it.
 |---|---|
 | Output `out-1`, `out-3`, ... | A pair of the sound device's outputs, the one of a Receiver. Takes any stream's channels, or nothing. |
 | Output `send-<uid>` | A send: each of its channels carries one of the sound device's inputs, never nothing. Its `sourceid` is the send's IS-04 Source. |
-| Input `stream-<uuid>` | A stream the engine receives, by its session name. Its `parent` is the first Receiver that plays it. |
+| Input `stream-<uuid>` | A stream the engine receives: one device's (the origin and the session number of its description, and its session name). Its `parent` is the first Receiver that plays it. Two devices that send one name are two Inputs, each named with its device: "Stage (Desk A)", or its address when the device is not found by DNS-SD. |
 | Input `card` | The sound device's inputs. They go to sends only. |
 
-- **An activation is one edit of the patch**, all of it or none: saved once, made by the rules of
-  a click on the page, with a line in the history for the change and one for each output, as made
-  over NMOS by its peer. What it asks for that is there already is left alone.
+- **An activation is one edit of the patch**, all of it or none: saved once, with a line in the
+  history for the change and one for each output, as made over NMOS by its peer. What it asks for
+  that is there already is left alone.
+- **What it does not name stays as it is.** A click on the page turns a subscription on with all
+  its routes; a map does not, since that would start outputs it does not name. A stream whose
+  subscription is off gets a subscription of its own for the outputs named.
+- **At most 5 a second from one address**; one more is answered 503 with `Retry-After: 1`, and
+  nothing is changed. They are not joined into one, since a controller would then be told that a
+  map took effect when another took its place. In the history, 5 a minute from one address have
+  their lines and the rest are counted in one.
+- On a pinned engine (`--pinned`) every change over NMOS is answered 423, over IS-05 too.
 - To play a stream, connect a Receiver to it over IS-05; its channels are then an Input, and any
   output can take any of them.
 - A stream no output plays any more leaves the patch, as on the page. It stays listed as an Input,
@@ -229,9 +237,10 @@ a pair. It is the same patch: nothing is kept beside it.
 - **After a restart** every stream that has a route, also one turned off, is the Input it was, with
   the same ID, so a map a controller saved still fits. An Input with no route left is forgotten:
   connect a Receiver to its stream over IS-05 and it is back, with the same ID. The ID is made from
-  the engine's device ID and the stream's session name: a stream that is renamed is another Input.
-- A subscription turned off plays nothing and is shown so; routing a channel of its stream turns
-  it on.
+  the engine's device ID and what makes the stream that device's. A stream that is renamed, or
+  whose device gives it a new session number or has a new address, is another Input: a map saved
+  before is then refused (400), and never plays another device.
+- A subscription turned off plays nothing and is shown so.
 - A scheduled activation locks its Outputs (423) until it is made or deleted; at most 64 wait. It
   is checked again when it is due: if it no longer fits (a stream gone, an output removed),
   nothing of it is made, and the history says so. Waiting activations are lost when the engine

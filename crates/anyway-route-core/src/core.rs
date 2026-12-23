@@ -22,8 +22,8 @@ use crate::network::{
 };
 use crate::patch::{
     check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Format, MapEntry,
-    Patch, PatchError, RouteLine, RoutesEdit, SendStream, Subscription, DEFAULT_CARD_PORTS,
-    MAX_CARD_PORTS, SEND_PORT,
+    MapLine, Patch, PatchError, RouteLine, RoutesEdit, SendStream, Subscription,
+    DEFAULT_CARD_PORTS, MAX_CARD_PORTS, SEND_PORT,
 };
 use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
 use crate::send_state::{
@@ -992,33 +992,39 @@ impl Core {
         set: Option<&str>,
     ) -> Result<RoutesEdit, Refused> {
         let of = set.map_or(String::new(), |s| format!(" ({s})"));
-        self.take_with(now_ms, unix_ms, lines, &[], &|_| None, &of)
+        let edit = self.patch.with_routes(lines)?;
+        self.take_edit(now_ms, unix_ms, edit, &[], &of, Core::upsert, true)
     }
 
-    /// [`Core::take`], with the inputs of sends set in the same edit (a channel map from NMOS
-    /// IS-08 changes both at once): `sends` gives a send's id and its new sources. All of it is
-    /// made, or none; one save. `described` gives a stream's description by its session name,
-    /// for a stream the take subscribes to that the patch does not hold; `of` follows the
-    /// history's line of the take.
-    pub fn take_with(
+    /// A channel map from NMOS IS-08 as one edit, like [`Core::take`]: `lines` by
+    /// [`Patch::with_map`], and `sends`, a send's id and its new sources. All of it is made, or
+    /// none; one save. A stream it subscribes to stands at its own address, so that another
+    /// device's of the same name is not followed (the resolver's rule 19). `told`: with lines in
+    /// the history and the event log.
+    pub fn take_map(
         &mut self,
         now_ms: u64,
         unix_ms: u64,
-        lines: &[RouteLine],
+        lines: &[MapLine],
         sends: &[(u32, Vec<u16>)],
-        described: &dyn Fn(&str) -> Option<String>,
-        of: &str,
+        told: bool,
     ) -> Result<RoutesEdit, Refused> {
-        let mut edit = self.patch.with_routes(lines)?;
-        for id in &edit.added {
-            let Some(s) = edit.patch.get_mut(*id) else {
-                continue;
-            };
-            let sdp = described(&s.name).filter(|d| check_sdp(Some(d)).is_ok());
-            if let Some(p) = s.paths.first_mut() {
-                p.sdp = sdp;
-            }
-        }
+        let edit = self.patch.with_map(lines)?;
+        let of = " (NMOS channel map)";
+        self.take_edit(now_ms, unix_ms, edit, sends, of, Core::upsert_set, told)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn take_edit(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        mut edit: RoutesEdit,
+        sends: &[(u32, Vec<u16>)],
+        of: &str,
+        add: fn(&mut Core, u64, u64, u32),
+        told: bool,
+    ) -> Result<RoutesEdit, Refused> {
         let mut resourced = Vec::new();
         for (id, sources) in sends {
             edit.patch.check_sources(sources)?;
@@ -1033,7 +1039,9 @@ impl Core {
         }
         self.commit(unix_ms, edit.patch.clone())?;
         for &id in &resourced {
-            self.route_send(unix_ms, id, RouteChange::MapSet);
+            if told {
+                self.route_send(unix_ms, id, RouteChange::MapSet);
+            }
             self.upsert_send(now_ms, unix_ms, id);
         }
         if !resourced.is_empty() {
@@ -1044,12 +1052,14 @@ impl Core {
         }
         let n = edit.outputs.len();
         let routes = if n == 1 { "route" } else { "routes" };
-        self.say(unix_ms, 0, format!("took {n} {routes}{of}"));
+        if told {
+            self.say(unix_ms, 0, format!("took {n} {routes}{of}"));
+        }
         let said = |p: &crate::patch::Played| match p {
             Some((name, channel)) => format!("{name:?} channel {channel}"),
             None => "nothing".to_string(),
         };
-        for (output, was, now) in &edit.outputs {
+        for (output, was, now) in edit.outputs.iter().filter(|_| told) {
             let name = usize::from(*output)
                 .checked_sub(1)
                 .and_then(|i| self.patch.outputs.get(i))
@@ -1059,8 +1069,10 @@ impl Core {
             self.say(unix_ms, 0, line);
         }
         for gone in &edit.removed {
-            let what = subscription_words(&gone.name);
-            self.route(unix_ms, gone.id, Source::Aes70, RouteChange::Removed, what);
+            if told {
+                let what = subscription_words(&gone.name);
+                self.route(unix_ms, gone.id, Source::Aes70, RouteChange::Removed, what);
+            }
             let acts = self.resolver.remove(now_ms, gone.id);
             for line in self.dropouts.remove(now_ms, unix_ms, gone.id) {
                 self.say(unix_ms, gone.id, line);
@@ -1070,11 +1082,15 @@ impl Core {
             self.apply(now_ms, unix_ms, acts);
         }
         for &id in &edit.added {
-            self.route_sub(unix_ms, id, RouteChange::Added);
-            self.upsert(now_ms, unix_ms, id);
+            if told {
+                self.route_sub(unix_ms, id, RouteChange::Added);
+            }
+            add(self, now_ms, unix_ms, id);
         }
         for &id in &edit.changed {
-            self.route_sub(unix_ms, id, RouteChange::MapSet);
+            if told {
+                self.route_sub(unix_ms, id, RouteChange::MapSet);
+            }
             self.upsert(now_ms, unix_ms, id);
         }
         self.notices.push(Notice::Endpoints);

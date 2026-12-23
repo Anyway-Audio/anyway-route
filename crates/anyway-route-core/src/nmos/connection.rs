@@ -475,6 +475,8 @@ pub fn receiver_stands(core: &ReceiverStaged, api: &ReceiverStaged) -> bool {
 pub(super) fn refused(e: Refused) -> NmosError {
     match e {
         Refused::Patch(p) => NmosError::bad_request(p.to_string()),
+        // Not a fault of the engine: it is locked, as it reads over AES70.
+        Refused::Pinned => NmosError::new(423, e.to_string()),
         other => NmosError::internal(other.to_string()),
     }
 }

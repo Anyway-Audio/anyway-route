@@ -70,6 +70,13 @@ pub const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_CONNECTIONS: usize = 8;
 /// At most this many of them from one address, so one host cannot hold every place.
 pub const MAX_PER_PEER: usize = 4;
+/// The most `POST`s to the channel map (IS-08) taken from one address in a second. Each may be a
+/// change of what is heard: a break, a save of the patch, and work for the audio side. One more
+/// is refused (503, with `Retry-After`) and not joined with the next: a controller is never told
+/// that a map took effect when another took its place.
+pub const MAX_MAPS_PER_S: usize = 5;
+/// The addresses counted so at once.
+const MAX_MAPPERS: usize = 64;
 /// How often the resources are computed again from the patch.
 pub const REFRESH: Duration = Duration::from_millis(250);
 /// The longest answer read from a registry (its status line is all that is used).
@@ -184,6 +191,7 @@ pub struct Node {
     pub channels: ChannelMapping,
     /// Its way to the engine; none: not served.
     pub map: Option<MapFn>,
+    map_rate: MapRate,
     /// The channel map as the last pass read it, for the versions it bumps.
     pub mapped: Mapped,
     /// The streams it shows as Inputs, shared with [`Node::map`]'s.
@@ -262,6 +270,7 @@ impl Node {
             query_apis: Default::default(),
             channels: ChannelMapping::new(seed, cors_of_channels),
             map: None,
+            map_rate: MapRate::default(),
             mapped,
             known: Default::default(),
         }
@@ -596,6 +605,39 @@ fn refusal(status: u16) -> HttpResponse {
     }
 }
 
+/// The changes of the channel map each address asked for in the last second.
+#[derive(Default)]
+struct MapRate(BTreeMap<IpAddr, Vec<Instant>>);
+
+impl MapRate {
+    /// Counts one by `peer`; whether it is one too many (which is not counted).
+    fn over(&mut self, peer: IpAddr, now: Instant) -> bool {
+        self.0.retain(|_, made| {
+            made.retain(|t| now.saturating_duration_since(*t) < Duration::from_secs(1));
+            !made.is_empty()
+        });
+        if self.0.len() >= MAX_MAPPERS && !self.0.contains_key(&peer) {
+            return true;
+        }
+        let made = self.0.entry(peer).or_default();
+        if made.len() >= MAX_MAPS_PER_S {
+            return true;
+        }
+        made.push(now);
+        false
+    }
+}
+
+/// The answer to one channel map too many in a second.
+fn too_many_maps() -> HttpResponse {
+    let error = format!("more than {MAX_MAPS_PER_S} channel maps in a second from this address: nothing was changed, try again in 1 s");
+    let body = serde_json::json!({"code": 503, "error": error, "debug": null});
+    let mut r = refusal(503);
+    r.headers.push(("Retry-After", "1".into()));
+    r.body = serde_json::to_vec(&body).unwrap_or_default();
+    r
+}
+
 async fn read_request(
     stream: &mut TcpStream,
     options: &Options,
@@ -668,6 +710,10 @@ async fn serve_one(
                     if let Some(map) = n.map.clone().filter(|_| is_channel_mapping(req.target)) {
                         n.channels
                             .set_host_names(crate::heads::host_name_of(&head.host));
+                        if req.method == "POST" && n.map_rate.over(peer.ip(), Instant::now()) {
+                            REFUSED.fetch_add(1, Ordering::Relaxed);
+                            return too_many_maps();
+                        }
                         let (now, mut map) = (tai_now(), map(Some(peer)));
                         let answer = n.channels.handle(&req, now, &mut map);
                         if req.method == "POST" && answer.status == 200 {
@@ -1555,6 +1601,7 @@ pub async fn refresh(
                 n.take_activated();
                 if let Some(map) = n.map.clone() {
                     let mut map = map(None);
+                    map.tell_rest();
                     let done = n.channels.poll(now, &mut map);
                     if !done.is_empty() {
                         n.take_mapped(&map, now);

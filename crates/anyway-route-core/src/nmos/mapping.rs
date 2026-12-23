@@ -8,14 +8,18 @@
 //!   pair that starts at output n); `send-<uid>`, one for each send, its channels the inputs it
 //!   carries, its Source the send's.
 //! - **Inputs**: `card`, the sound device's inputs, which go to sends only; `stream-<uuid>`,
-//!   one for each stream (by session name, as the patch and the page name one), which go to
-//!   the sound device's outputs only.
+//!   one for each stream, which go to the sound device's outputs only. A stream is one device's
+//!   ([`StreamKey`]: its name, and the origin and session number of its description), so that a
+//!   map written back never plays another device's of the same name.
+//!
+//! A map changes what it names and nothing else ([`Patch::with_map`]).
 //!
 //! A stream no output plays any more leaves the patch, as it does by a click on the page; so
 //! that a controller can route it again, the streams shown are kept in memory ([`Known`]): what
 //! can be chosen, never what is routed.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -29,12 +33,18 @@ use anyway_control_nmos::{IdScheme, TaiTime, Uuid};
 use super::connection::{first_stream, refused};
 use super::{bit_depth, holder, ids, receiver_firsts, receiver_id, receiver_label};
 use crate::core::{lock, Core, Shared};
-use crate::patch::{Patch, RouteLine, SendStream, MAX_CHANNELS};
+use crate::patch::{MapLine, MapStream, Patch, SendStream, StreamKey, MAX_CHANNELS};
 
 /// The Input of the sound device's inputs.
 pub const CARD: &str = "card";
 /// The streams kept in [`Known`] that the patch no longer holds.
 pub const MAX_KNOWN: usize = 32;
+/// Of the map changes one address makes in [`TOLD_MS`], this many have their lines in the
+/// history; the rest are counted, and told in one line.
+pub const MAX_TOLD: u32 = 5;
+pub const TOLD_MS: u64 = 60_000;
+/// The addresses counted so at once; those of any more are counted together.
+const MAX_TELLERS: usize = 16;
 
 /// The identifier of the Output that starts at output `first`.
 pub fn output_id(first: u16) -> String {
@@ -46,20 +56,21 @@ pub fn send_id(send: &SendStream) -> String {
     format!("send-{}", send.uid)
 }
 
-/// The identifier of a stream's Input: from its session name, so it is the same whenever the
-/// engine receives a stream of that name.
-pub fn stream_id(ids: &IdScheme, name: &str) -> String {
-    let id = Uuid::new_v5(&ids.node(), format!("stream:{name}").as_bytes());
-    format!("stream-{id}")
+/// The identifier of a stream's Input: from what makes it that stream and nothing that is there
+/// beside it, so it is the same whenever the engine receives it, and never another's.
+pub fn stream_id(ids: &IdScheme, key: &StreamKey) -> String {
+    let of = match key.origin {
+        Some((from, session)) => format!("stream:{from}:{session}:{}", key.name),
+        None => format!("stream:{}", key.name),
+    };
+    format!("stream-{}", Uuid::new_v5(&ids.node(), of.as_bytes()))
 }
 
 /// A stream shown as an Input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stream {
-    /// Its session name.
-    pub name: String,
-    /// Its last description, if one is known.
-    pub sdp: Option<String>,
+    /// Which it is, and its last description, if one is known.
+    pub stream: MapStream,
     /// Its channels: by its description, and at least those the patch routes.
     pub channels: u16,
 }
@@ -68,23 +79,17 @@ pub struct Stream {
 fn streams(patch: &Patch) -> Vec<Stream> {
     let mut all: Vec<Stream> = Vec::new();
     for s in &patch.subscriptions {
-        let sdp = s.paths.first().and_then(|p| p.sdp.clone());
-        let described = sdp.as_deref().and_then(first_stream);
+        let stream = MapStream::of(s);
+        let sdp = stream.sdps.first().and_then(Option::as_deref);
+        let described = sdp.and_then(first_stream);
         let routed = s.map.iter().map(|m| m.channel).max().unwrap_or(0);
         let channels = described
             .map_or(0, |d| d.channels)
             .max(routed)
             .clamp(1, MAX_CHANNELS);
-        match all.iter_mut().find(|k| k.name == s.name) {
-            Some(k) => {
-                k.channels = k.channels.max(channels);
-                k.sdp = k.sdp.take().or(sdp);
-            }
-            None => all.push(Stream {
-                name: s.name.clone(),
-                sdp,
-                channels,
-            }),
+        match all.iter_mut().find(|k| k.stream.key == stream.key) {
+            Some(k) => k.channels = k.channels.max(channels),
+            None => all.push(Stream { stream, channels }),
         }
     }
     all
@@ -107,8 +112,9 @@ fn active_map(patch: &Patch, ids: &IdScheme) -> Map {
             let channels = usize::from(first)..=(usize::from(first) + 1).min(outputs);
             let plays = channels
                 .map(|o| {
-                    let (name, channel) = patch.plays(o as u16)?;
-                    Some(Route::new(stream_id(ids, name), u32::from(channel) - 1))
+                    let (s, channel) = patch.playing(o as u16)?;
+                    let id = stream_id(ids, &s.stream_key());
+                    Some(Route::new(id, u32::from(channel) - 1))
                 })
                 .collect();
             (output_id(first), plays)
@@ -180,6 +186,8 @@ impl Mapped {
 pub struct Known {
     held: Vec<Stream>,
     gone: VecDeque<Stream>,
+    /// Who changed the map in the last [`TOLD_MS`]: from when, and how often.
+    tellers: BTreeMap<String, (u64, u32)>,
 }
 
 impl Known {
@@ -190,7 +198,7 @@ impl Known {
         }
         let was = std::mem::replace(&mut self.held, mapped.streams.clone());
         let held = &self.held;
-        let is_held = |s: &Stream| held.iter().any(|h| h.name == s.name);
+        let is_held = |s: &Stream| held.iter().any(|h| h.stream.key == s.stream.key);
         self.gone.retain(|s| !is_held(s));
         self.gone.extend(was.into_iter().filter(|s| !is_held(s)));
         while self.gone.len() > MAX_KNOWN {
@@ -201,6 +209,52 @@ impl Known {
     fn all(&self) -> impl Iterator<Item = &Stream> {
         self.held.iter().chain(&self.gone)
     }
+
+    /// Whom a change by `who` is counted for.
+    fn teller(&self, who: &FaceSource) -> String {
+        let address = who.peer.rsplit_once(':').map_or("", |(a, _)| a);
+        if self.tellers.contains_key(address) || self.tellers.len() < MAX_TELLERS {
+            address.to_string()
+        } else {
+            "others".to_string()
+        }
+    }
+
+    /// Whether the next change by `who` has its lines in the history.
+    fn tells(&self, who: &FaceSource) -> bool {
+        let made = self.tellers.get(&self.teller(who));
+        made.is_none_or(|(_, n)| *n < MAX_TOLD)
+    }
+
+    fn changed(&mut self, now_ms: u64, who: &FaceSource) {
+        let teller = self.teller(who);
+        self.tellers.entry(teller).or_insert((now_ms, 0)).1 += 1;
+    }
+
+    /// The lines on the changes that had none, once their minute is over.
+    fn untold(&mut self, now_ms: u64) -> Vec<String> {
+        let mut lines = Vec::new();
+        self.tellers.retain(|who, (from, n)| {
+            let over = now_ms.saturating_sub(*from) >= TOLD_MS;
+            if let Some(more) = n.checked_sub(MAX_TOLD).filter(|m| over && *m > 0) {
+                let s = if more == 1 { "" } else { "s" };
+                let by = if who.is_empty() { "a schedule" } else { who };
+                lines.push(format!(
+                    "NMOS: {more} more channel map{s} by {by} within a minute, not listed one by one"
+                ));
+            }
+            !over
+        });
+        lines
+    }
+}
+
+/// What a person calls the device at `address`: its name, when it is found by DNS-SD.
+fn device_at(core: &Core, address: Ipv4Addr) -> String {
+    let address = address.to_string();
+    let host = |a: &str| a.split(':').next() == Some(address.as_str());
+    let found = core.engines().iter().find(|e| host(&e.address));
+    found.map_or(address.clone(), |e| e.name.clone())
 }
 
 /// The engine as an IS-08 Device: its Inputs, its Outputs and its active map.
@@ -221,15 +275,24 @@ pub fn io(core: &Core, known: &Known) -> Io {
     let firsts: Vec<u16> = receiver_firsts(patch.active_outputs().len()).collect();
     let mut inputs = BTreeMap::new();
     for s in known.all() {
-        let plays = |first: &&u16| holder(patch, **first).is_some_and(|h| h.name == s.name);
+        let key = &s.stream.key;
+        let plays = |first: &&u16| holder(patch, **first).is_some_and(|h| h.stream_key() == *key);
+        // Two devices may send one name: each is then shown with its device.
+        let twice = known
+            .all()
+            .any(|o| o.stream.key.name == key.name && o.stream.key != *key);
+        let name = match key.origin {
+            Some((from, _)) if twice => format!("{} ({})", key.name, device_at(core, from)),
+            _ => key.name.clone(),
+        };
         let parent = firsts
             .iter()
             .find(plays)
             .map_or(Parent::None, |f| Parent::Receiver(receiver_id(&ids, *f)));
         inputs.insert(
-            stream_id(&ids, &s.name),
+            stream_id(&ids, key),
             Input {
-                name: s.name.clone(),
+                name,
                 description: "A stream the engine receives".into(),
                 parent,
                 channels: numbered(s.channels),
@@ -285,15 +348,15 @@ pub fn io(core: &Core, known: &Known) -> Io {
     Io { inputs, outputs }
 }
 
-/// Makes every entry of `action` as one edit of the patch, or none: the outputs by the rules
-/// of the page's clicks (`Core::take_with`), the sends' inputs with them, saved once. An entry
-/// that asks for what is there already is left out, so a controller that writes the whole map
-/// back changes nothing.
+/// Makes every entry of `action` as one edit of the patch, or none (`Core::take_map`): the
+/// outputs, and the sends' inputs with them, saved once. A controller that writes the whole map
+/// back changes nothing. `told`: with lines in the history.
 pub fn apply(
     core: &mut Core,
     (now_ms, unix_ms): (u64, u64),
     known: &Known,
     action: &Action,
+    told: bool,
 ) -> Result<(), NmosError> {
     let ids = ids(core);
     let patch = core.patch();
@@ -312,20 +375,13 @@ pub fn apply(
                 Some(r) => {
                     let s = known
                         .all()
-                        .find(|s| stream_id(&ids, &s.name) == r.input)
+                        .find(|s| stream_id(&ids, &s.stream.key) == r.input)
                         .ok_or_else(|| gone(&r.input))?;
                     let channel = u16::try_from(r.channel).ok().and_then(|c| c.checked_add(1));
-                    Some((s.name.clone(), channel.ok_or_else(|| gone(&r.input))?))
+                    Some((s.stream.clone(), channel.ok_or_else(|| gone(&r.input))?))
                 }
             };
-            let plays = patch.plays(number).map(|(n, c)| (n.to_string(), c));
-            if plays != to {
-                lines.push(RouteLine {
-                    output: number,
-                    to,
-                    expects: None,
-                });
-            }
+            lines.push(MapLine { output: number, to });
             continue;
         }
         let send = sends(patch)
@@ -343,17 +399,9 @@ pub fn apply(
             .ok_or_else(|| gone(CARD))?;
     }
     let resourced: Vec<(u32, Vec<u16>)> = resourced.into_iter().collect();
-    let described = |name: &str| known.all().find(|s| s.name == name)?.sdp.clone();
-    core.take_with(
-        now_ms,
-        unix_ms,
-        &lines,
-        &resourced,
-        &described,
-        " (NMOS channel map)",
-    )
-    .map(|_| ())
-    .map_err(refused)
+    core.take_map(now_ms, unix_ms, &lines, &resourced, told)
+        .map(|_| ())
+        .map_err(refused)
 }
 
 /// [`Known`], shared by the node's passes and its listener.
@@ -377,6 +425,18 @@ pub struct CoreMap {
     pub who: FaceSource,
 }
 
+impl CoreMap {
+    /// Says how many changes had no lines of their own, once their minute is over. For a pass
+    /// of the node.
+    pub fn tell_rest(&self) {
+        let mut c = lock(&self.core);
+        let now = (self.now)();
+        for line in known_of(&self.known).untold(now.0) {
+            c.say(now.1, 0, line);
+        }
+    }
+}
+
 impl MapFace for CoreMap {
     fn io(&mut self) -> Io {
         let c = lock(&self.core);
@@ -391,10 +451,12 @@ impl MapFace for CoreMap {
         known.see(&Mapped::of(&c));
         let before = Mapped::of(&c);
         let now = (self.now)();
-        c.made_by(self.who.clone(), |c| apply(c, now, &known, action))?;
+        let told = known.tells(&self.who);
+        c.made_by(self.who.clone(), |c| apply(c, now, &known, action, told))?;
         let after = Mapped::of(&c);
         known.see(&after);
         if after != before {
+            known.changed(now.0, &self.who);
             // Moved before the core's lock goes: a snapshot taken after this sees it.
             self.edits.fetch_add(1, Ordering::SeqCst);
         }
