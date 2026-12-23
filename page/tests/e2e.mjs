@@ -28,7 +28,7 @@ import net from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, normalUrl, outputColKey, portCountPlan, portsOf, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
+import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, newSubscription, normalUrl, outputColKey, portCountPlan, portsOf, sendNamePlan, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
 // namespace, loopback only), so that nothing on this computer's networks, an engine running here
@@ -361,6 +361,12 @@ async function startChrome() {
         await page("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
       }
     },
+    /** A part of the window as it is painted now: equal text, equal picture. */
+    async clip(r) {
+      // Its clip counts from the document's corner, not the window's.
+      const { cssVisualViewport: v } = await page("Page.getLayoutMetrics");
+      return (await page("Page.captureScreenshot", { format: "png", clip: { ...r, x: r.x + v.pageX, y: r.y + v.pageY, scale: 1 } })).data;
+    },
     async screenshot() {
       const { data } = await page("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
       return data;
@@ -498,6 +504,9 @@ async function startFirefox() {
         viewport: phone ? { width: 390, height: 844 } : { width, height },
         devicePixelRatio: phone ? 2 : 1,
       }),
+    async clip(r) {
+      return (await send("browsingContext.captureScreenshot", { context, origin: "viewport", clip: { type: "box", ...r } })).data;
+    },
     async screenshot() {
       const { data } = await send("browsingContext.captureScreenshot", { context, origin: "document" });
       return data;
@@ -578,11 +587,57 @@ const tap = async (b, p) => {
   await settled(b);
   await b.tap(p);
 };
+/** A press on what `selector` finds, where it stands once the page is at rest (a place taken before may be another's then). */
+const pressOn = async (b, selector) => {
+  await settled(b);
+  const p = await b.evaluate(`(() => { const n = document.querySelector(${JSON.stringify(selector)}); if (!n) return null; const r = n.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  if (!p) throw new Error(`nothing to press: ${selector}`);
+  await b.click(p);
+};
 const key = (b, k, code = k, keyCode = 0) => b.key(k, code, keyCode);
 
 async function viewport(browser, phone, width = 1280) {
   await browser.viewport(phone, width);
   await sleep(400);
+}
+
+/**
+ * What sticks in the phone's grid looks the same wherever the grid is scrolled to, lines and all:
+ * the header over the rows, the names beside the columns. (Lines of the rows passing below showed
+ * at the header's edges, in pieces, and its own were gone.)
+ */
+async function headerStands(browser) {
+  const at = (top, left) =>
+    browser.evaluate(`(async () => {
+      document.activeElement?.blur();
+      const g = document.querySelector('.phone-grid'); document.dispatchEvent(new WheelEvent('wheel'));
+      g.scrollIntoView({ block: 'start' }); g.scrollTop = ${top}; g.scrollLeft = ${left};
+      await new Promise((r) => setTimeout(r, 1200));
+      const box = g.getBoundingClientRect(), corner = g.querySelector('th.corner').getBoundingClientRect(), foot = g.querySelector('.h-channel th').getBoundingClientRect();
+      const up = Math.ceil(foot.bottom) + 1, right = Math.min(box.right, innerWidth) - 14;
+      return JSON.stringify({ top: g.scrollTop, left: g.scrollLeft, farTop: g.scrollHeight - g.clientHeight, farLeft: g.scrollWidth - g.clientWidth,
+        head: { x: Math.ceil(box.left), y: Math.ceil(box.top), width: Math.floor(right - box.left), height: up - Math.ceil(box.top) },
+        names: { x: Math.ceil(box.left), y: up, width: Math.floor(corner.right - box.left) - 2, height: Math.floor(Math.min(box.bottom, innerHeight) - up) - 14 } });
+    })()`).then(JSON.parse);
+  // A narrower grid, so that it scrolls sideways too.
+  await browser.evaluate(`(() => { const g = document.querySelector('.phone-grid'); g.style.width = Math.round(g.querySelector('th.corner').getBoundingClientRect().width + 90) + 'px'; })()`);
+  const { farTop, farLeft } = await at(0, 0);
+  const seen = [];
+  for (const left of [0, Math.min(farLeft, 40)]) {
+    const rest = await at(0, left);
+    const was = await browser.clip(rest.head);
+    for (const top of [13, 60, Math.round(farTop / 2)]) {
+      const now = await at(top, left);
+      seen.push([now.top, now.left, (await browser.clip(now.head)) === was]);
+    }
+  }
+  ok(farTop > 60 && seen.every(([top, , same]) => top > 0 && same), `phone: the header's lines stand still while the rows pass below, at each place scrolled to (${JSON.stringify(seen)})`);
+  const names = await browser.clip((await at(60, 0)).names);
+  const aside = [];
+  for (const left of [7, farLeft]) aside.push([left, (await browser.clip((await at(60, left)).names)) === names]);
+  ok(farLeft > 7 && aside.every(([, same]) => same), `phone: the names' lines stand still while the columns pass beside them (${JSON.stringify(aside)}; ${farLeft} px to scroll)`);
+  await at(0, 0);
+  await browser.evaluate(`document.querySelector('.phone-grid').style.width = ''`);
 }
 
 async function screenshot(browser, file) {
@@ -1438,6 +1493,7 @@ async function main() {
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-device-phone.png`));
   await browser.evaluate(`location.hash = ''`);
   await until("the phone grid again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
+  await headerStands(browser);
   await browser.evaluate(`(() => { const b = document.getElementById('lock'); if (b.getAttribute('aria-pressed') === 'true') b.click(); })()`);
   await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
   const kitchenC2 = outputColKey(keyC, 2);
@@ -2365,6 +2421,67 @@ async function mockupScene(browser) {
   for (const p of [cc, cs, cl]) p.close();
 }
 
+// A sender is replaced by another unit that sends a stream of the same name: the receiver plays
+// it and asks. The page says so in Alerts, on the engine's page and in the trace; the button
+// makes the new unit the known one, and no route changes.
+async function replacedUnit(browser) {
+  const aWeb = await freePort();
+  const A = await startEngine("UA", ["--page", PAGE], aWeb);
+  const ca = await checker(A);
+  const sender = async (label) => {
+    const e = await startEngine(label);
+    const p = await checker(e);
+    for (const op of newSendPlan(p, "Pulpit", [1, 2]).ops) await p.call(op.method, op.args);
+    await until(`${label} sends`, () => sendsOf(p.snapshot()).some((x) => x.name === "Pulpit" && x.fine === 1));
+    return { e, p };
+  };
+  const stop = async ({ e, p }) => {
+    p.close();
+    e.child.stoppedByTest = true;
+    e.child.kill("SIGINT");
+    await until("it stopped", () => e.child.exitCode !== null, 20000);
+  };
+  const one = await sender("UB");
+  await ca.call("AddEndpoint", [newSubscription("Pulpit", [[1, { Direction: 2, Index: 1 }]]), "Running"]);
+  const state = () => (ca.states ?? []).find((x) => x.name === "Pulpit") ?? { fine: -1, flags: 0 };
+  await until("Pulpit plays", () => state().fine === 3, 30000);
+  ok((state().flags & 1) === 0, "unit: the first unit is the known one");
+  await stop(one);
+  const two = await sender("UC");
+  await until("the new unit plays and the engine asks", () => state().fine === 3 && (state().flags & 1) === 1, 90000);
+  await viewport(browser, false);
+  await browser.navigate(`http://127.0.0.1:${A.web}/#alerts`);
+  const seen = await until("the button in Alerts", () => browser.evaluate(`(() => { const b = document.querySelector('#view-alerts button[data-accept]'); return b ? { words: b.textContent, line: b.parentElement.textContent } : null; })()`), 30000);
+  ok(seen.words === "Accept this unit" && seen.line.includes("unit replaced"), `unit: Alerts gives the engine's sentence and the button (${JSON.stringify(seen)})`);
+  // Locked: said, not changed.
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("no button while Locked", () => browser.evaluate(`!document.querySelector('#view-alerts button[data-accept]') && document.querySelector('#view-alerts').textContent.includes('unit replaced')`));
+  ok(true, "unit: Locked, the sentence stays and the button goes");
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  const before = routesOf(ca);
+  await until("the button again", () => browser.evaluate(`Boolean(document.querySelector('#view-alerts button[data-accept]'))`));
+  await pressOn(browser, "#view-alerts button[data-accept]");
+  await until("accepted", () => (state().flags & 1) === 0, 20000);
+  await until("the button gone", () => browser.evaluate(`!document.querySelector('#view-alerts button[data-accept]')`), 20000);
+  await sleep(1500);
+  ok(same(routesOf(ca), before) && state().fine === 3, `unit: accepted by one press; it plays on and no route changed (${JSON.stringify([before, routesOf(ca)])})`);
+  // The device's stream gets another name, at the same address: silent, and one press takes the
+  // new name. The subscription stays, with its outputs.
+  const subs = () => subscriptionsOf(ca.snapshot()).map((x) => [x.id, x.name, JSON.stringify(x.map)]);
+  const [[id, , map]] = subs();
+  const at = sendsOf(two.p.snapshot()).find((x) => x.name === "Pulpit");
+  for (const op of sendNamePlan(two.p, at.id, "Vox 3").ops) await two.p.call(op.method, op.args);
+  const press = await until("the offer", () => browser.evaluate(`(() => { const b = document.querySelector('#view-alerts button[data-accept]'); return b ? { words: b.textContent, says: b.nextElementSibling?.textContent ?? '', line: b.parentElement.textContent } : null; })()`), 90000);
+  ok(press.words === "It's the same device: play it" && press.says === "Vox 3 now uses this address." && state().fine !== 3, `unit: a stream renamed at its address is silent, with the button and the new name beside it (${JSON.stringify(press)})`);
+  await pressOn(browser, "#view-alerts button[data-accept]");
+  await until("Vox 3 plays", () => (ca.states ?? []).some((x) => x.name === "Vox 3" && x.fine === 3), 30000);
+  ok(same(subs(), [[id, "Vox 3", map]]), `unit: one press takes the new name: the same subscription on the same outputs plays (${JSON.stringify(subs())})`);
+  await stop(two);
+  ca.close();
+  A.child.stoppedByTest = true;
+  A.child.kill("SIGINT");
+}
+
 /**
  * A press never makes another route than the one aimed at. The page is drawn anew while the
  * pointer is aimed (another controller makes the send "Aux", whose rows are drawn before the
@@ -2643,6 +2760,9 @@ async function linkSign(browser) {
   } finally {
     D3.child.kill("SIGCONT");
   }
+  const t1 = Date.now();
+  await state("the frozen engine heard again", (x) => x.sign !== "lost" && x.word === "Live");
+  ok(Date.now() - t1 < 2000, `link: it goes on, and is said to be live again after ${Date.now() - t1} ms`);
   D3.child.stoppedByTest = true;
   D3.child.kill("SIGINT");
 }
@@ -2847,6 +2967,18 @@ async function movedUnderThePointer(browser) {
   {
     await fresh(false);
     await aim();
+    // What stands on the page comes in more than one draw: its height is measured once it has
+    // been the same for 2 s.
+    const tall = () => browser.evaluate(`document.documentElement.scrollHeight + ' ' + [...document.querySelectorAll('#view-matrix > *, body > *, main > *')].filter((x) => x.offsetHeight).map((x) => (x.id || x.tagName) + ':' + x.offsetHeight).join(' ')`);
+    const heights = [await tall()];
+    for (let same = 0; same < 10; ) {
+      if (heights.length > 60) throw new Error(`the page's height never came to rest: ${heights.slice(-4).join(" | ")}`);
+      await sleep(200);
+      const now = await tall();
+      if (now === heights.at(-1)) same += 1;
+      else (heights.push(now), (same = 0));
+    }
+    if (heights.length > 1) console.log(`     the page's height came to rest: ${heights.join(" | ")}`);
     const added = await browser.evaluate(`(() => { ${HELPERS}; const r = __cell("Tree desk 1", ${JSON.stringify(outputColKey(keyA, 1))}).getBoundingClientRect(); const d = document.createElement('div'); d.id = 'e2e-below'; const h = Math.max(48, Math.round(r.top + window.scrollY - 100 + window.innerHeight - document.documentElement.scrollHeight)); d.style.height = h + 'px'; document.body.append(d); return h; })()`);
     // The page scrolls now and a scroll bar may have taken from its width: that is a change
     // of size, seen at the next look. No pointer has been heard since the page was opened,
@@ -3080,7 +3212,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep };
+    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit };
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3097,6 +3229,7 @@ try {
   await movedUnderThePointer(browser);
   await linkSign(browser);
   await asleep(browser);
+  await replacedUnit(browser);
   browser.close();
 } catch (e) {
   if (e !== null) failures += 1;

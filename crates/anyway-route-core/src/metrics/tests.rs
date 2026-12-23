@@ -45,6 +45,7 @@ fn core(d: &Dir) -> Core {
             label: "label 1".into(),
             name: "Alice's \"desk\"".into(),
             identity: None,
+            follow: None,
             enabled: true,
             last_ptp: true,
             redundant_set: 0,

@@ -351,6 +351,50 @@ export class Engine {
 if (Symbol.dispose) Engine.prototype[Symbol.dispose] = Engine.prototype.free;
 
 /**
+ * The long lists every engine gives (the streams and the devices it sees), read once and kept
+ * by engine until the page gives them anew: on a large network they are nearly all of what the
+ * engines say, and hardly ever change from one draw to the next.
+ */
+export class Lists {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        ListsFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_lists_free(ptr, 0);
+    }
+    /**
+     * Drops those of engines not in `ids` (a JSON list).
+     * @param {string} ids
+     */
+    keep(ids) {
+        const ptr0 = passStringToWasm0(ids, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.lists_keep(this.__wbg_ptr, ptr0, len0);
+    }
+    constructor() {
+        const ret = wasm.lists_new();
+        this.__wbg_ptr = ret;
+        ListsFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Engine `peer`'s lists (a snapshot with its `id`, `streamsSeen` and `devicesFound`).
+     * What is not an engine's snapshot leaves them as they were.
+     * @param {string} peer
+     */
+    set(peer) {
+        const ptr0 = passStringToWasm0(peer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.lists_set(this.__wbg_ptr, ptr0, len0);
+    }
+}
+if (Symbol.dispose) Lists.prototype[Symbol.dispose] = Lists.prototype.free;
+
+/**
  * The routing view of a list of peers: their devices and their matrix, built once.
  */
 export class RouteView {
@@ -745,6 +789,29 @@ export class RouteView {
         } finally {
             wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
         }
+    }
+    /**
+     * The same, each engine's long lists from `lists` where it holds them (left out of `peers`).
+     * @param {string} peers
+     * @param {string} options
+     * @param {Lists} lists
+     * @returns {RouteView}
+     */
+    static withLists(peers, options, lists) {
+        _assertClass(lists, Lists);
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(peers, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(options, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.routeview_withLists(ptr0, len0, ptr1, len1, lists.__wbg_ptr);
+        return RouteView.__wrap(ret);
     }
 }
 if (Symbol.dispose) RouteView.prototype[Symbol.dispose] = RouteView.prototype.free;
@@ -1583,6 +1650,9 @@ function __wbg_get_imports() {
 const EngineFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_engine_free(ptr, 1));
+const ListsFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_lists_free(ptr, 1));
 const RouteViewFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_routeview_free(ptr, 1));
@@ -1591,6 +1661,12 @@ function addToExternrefTable0(obj) {
     const idx = wasm.__externref_table_alloc();
     wasm.__wbindgen_externrefs.set(idx, obj);
     return idx;
+}
+
+function _assertClass(instance, klass) {
+    if (!(instance instanceof klass)) {
+        throw new Error(`expected instance of ${klass.name}`);
+    }
 }
 
 function getArrayU32FromWasm0(ptr, len) {
@@ -1847,4 +1923,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "15270974c0f3ee60";
+export const PAGE_ID = "d41f03e83561ae2e";

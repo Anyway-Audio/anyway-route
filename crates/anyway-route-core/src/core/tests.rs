@@ -64,6 +64,7 @@ fn sub(id: u32, name: &str, map: &[(u16, u16)], stored: Option<&StreamInfo>) -> 
         label: format!("label {id}"),
         name: name.to_string(),
         identity: None,
+        follow: None,
         enabled: true,
         last_ptp: true,
         redundant_set: 0,
@@ -102,8 +103,9 @@ fn sighting(name: &str) -> Sighting {
     Sighting {
         stream: stream(name),
         key: "sap 192.0.2.10 1".to_string(),
-        identity: None,
+        heard_from: None,
         second: None,
+        addresses: Vec::new(),
     }
 }
 
@@ -122,6 +124,7 @@ fn heard(age: u64) -> Report {
         counters: [0; 4],
         player: 1,
         second_path: SecondPath::None,
+        look: Default::default(),
     }
 }
 
@@ -890,7 +893,7 @@ fn edits_past_the_text_limits_are_refused_and_remembered_text_that_does_not_fit_
         3,
         3_000,
         Sighting {
-            identity: Some("unit\n7".into()),
+            heard_from: None,
             ..sighting("Stream A")
         },
     );

@@ -750,6 +750,55 @@ table {
   z-index: 1;
 }
 
+/* A header cell draws its own edges: a strip at each side, and the line that begins there. The
+   table's collapsed borders do not go with a header that sticks: the lines of the rows passing
+   below showed through at its cells' edges, in pieces, and its own were gone (Safari at its
+   worst). No press lands on it. */
+.matrix thead th::before {
+  content: "";
+  position: absolute;
+  inset: 0 -2px 0 -1px;
+  pointer-events: none;
+  background:
+    linear-gradient(var(--edge, transparent) 0 0) 0 0 / var(--edge-width, 1px) 100% no-repeat,
+    linear-gradient(var(--bg) 0 0) 0 0 / 2px 100% no-repeat,
+    linear-gradient(var(--bg) 0 0) 100% 0 / 2px 100% no-repeat;
+}
+
+.matrix thead th.bl-dev,
+.matrix thead th.bl-grp {
+  --edge: var(--rule);
+}
+
+.matrix thead th.bl-loc,
+.matrix .h-loc th:not(.corner) {
+  --edge: var(--rule);
+  --edge-width: 2px;
+}
+
+.matrix thead th.bl-loc::before,
+.matrix .h-loc th:not(.corner)::before {
+  left: -2px;
+}
+
+/* The corner lies over its neighbour, a location's first cell: that line is the corner's to draw. */
+.matrix thead th.corner::before {
+  background:
+    linear-gradient(var(--rule) 0 0) 100% 0 / 2px 100% no-repeat,
+    linear-gradient(var(--bg) 0 0) 100% 0 / 2px 100% no-repeat;
+}
+
+.matrix .h-channel th::after {
+  content: "";
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  bottom: -2px;
+  height: 2px;
+  pointer-events: none;
+  background: linear-gradient(var(--rule) 0 0), var(--bg);
+}
+
 /* The location row: its name and fold over its devices. */
 .matrix .h-loc th {
   top: 0;

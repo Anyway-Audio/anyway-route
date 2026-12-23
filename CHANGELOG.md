@@ -9,6 +9,64 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: the page rests when nothing changes, and is faster again on a large network
+
+The page drew everything again at each read of an engine's clock, health and events, every 2 s
+for each engine. It now draws at once what matters (a route, a device lost, an alert), at most
+once a second what moves all the time, and nothing when nothing changed; long lists are read
+once, and crossings are touched only when one of them changed. With 1,000 devices and 10
+engines (simulated, Chrome) the page is whole in about 3 s and uses 6 % of a processor core
+when left alone, where it used a whole one.
+
+### Fixed: a subscription never plays another device's stream
+
+- **A device that got the multicast address of one that is gone was played under the old name**,
+  with no word of it. Now the announcements for an address say first whose audio it is. While only
+  another name is announced there the subscription is silent, with an alert that names both:
+  "Pulpit is gone; its address is now used by Dressing room".
+- **Each session takes the packets of one sender**, by source address, from the first packet on:
+  what another sends to the same address is not heard. A device is known by an announcement that
+  gives the address it sends from, or by a person who routes the stream while it plays; that is
+  kept in the patch file, and a person is not asked twice. How long a device has played says
+  nothing: the one that is announced as the stream plays as soon as it sends.
+- **A sender that is new in the place of the known one waits 35 s**, with an alert that says who
+  sends, unless an announcement gives it: a unit whose power was pulled stays announced for up to
+  5 minutes, and another device in its place announces itself within 30 s. Routing the stream
+  again plays it at once. While it plays unconfirmed the alert "unit replaced" is up.
+- **What plays is not cut by another device's announcement.** Audio confirmed as the stream's own
+  plays on, with the alert "two devices share an address", unless that announcement gives its
+  very address, or it is the same device renamed.
+- **Two devices are never joined as one stream**: a second path (SMPTE ST 2022-7) is taken only
+  from a sender whose packets are the first path's. One that starts late, by seconds or hours, or
+  from an address its description does not give, is found and joined with no break of the other.
+- When two or more use a stream's address and nothing tells which is its own, none is played, and
+  an alert says so. Give the stream an address of its own, or a source filter in its description;
+  routing it again does not help.
+- **"Unit replaced" is shown**: when a spare, or a unit that cannot be told to be the same, takes
+  over a stream's name, it is played, with a flag and an alert that stay until a person accepts it.
+- A unit that is renamed is no longer kept under its new name by itself; it needs a person. The
+  alert says when the other name may be the same device's: taking that name keeps the outputs.
+- **The price:** a unit given another name without withdrawing the old one is played, but after a
+  break of more than 2 s it stays silent until the old name has timed out, 5 minutes at most. The
+  alert says so, and routing it again plays it at once. A device whose announcement does not give
+  the address it sends from is known only once a person has routed the stream while it plays; until
+  then, after another device was announced at its address, it waits 35 s at each engine start. And
+  the device announced under the name plays as soon as it sends, also in the place of one that a
+  person accepted.
+- An address an NMOS controller sets with neither an SDP nor a `sender_id` is played by its
+  address, whoever sends there, and stays there. A stream given with an SDP is played by its
+  address until its name is announced there or by the same session, and from then on by its name;
+  when the name is announced elsewhere, a silent entry says where, and routing it again takes it
+  there. The patch file keeps which it is (`follow`, an optional field of version 3, which an
+  older Anyway Route drops).
+- **A device that moves or swaps its streams' addresses is followed**, each stream by its own name,
+  in whatever order the announcements come.
+- **An engine started again is as silent as it was**: who sent while that was in doubt is not
+  written to the patch, and an entry silent for that reason stays so until its stream is announced
+  and heard, or a person routes it. Every silence says why.
+- When a second path cannot be opened beside the first, what plays goes on, and the change waits
+  and is tried again.
+
 ### Take `MemoryHigh=` out of your service, if you set it
 
 - The service's documentation advised a `MemoryHigh=` for a board with 256 MB or less. **Whoever
@@ -56,6 +114,24 @@ When the lists of an engine's objects were not answered in time, twice (a page o
 busy, several hundred devices in Firefox, say), the page took the half-read engine for a device
 that is no Anyway device and closed it for good, also the engine that served the page; only
 loading the page again brought it back. A device that could not be read whole is now read again.
+
+### Added: what the engine asks about a stream is settled by one press
+
+- When a subscription plays another unit than the one it is known by, or is silent because the
+  engine cannot tell whose sound it would play, the page says so with the engine's sentence in
+  Alerts, on the engine's page and in the trace, and offers one press (Unlocked, or on the
+  engine's page): **Accept this unit**, **Play it**, or, for a device whose stream has a new name,
+  **It's the same device: play it**, with the new name beside it. The subscription keeps its
+  outputs: no route is lost.
+- Alert 25: "Another device has this device's ID: Laptop (2) at 192.0.2.7:65001", for two
+  computers made from one disk image. To give the copy its own ID, stop its engine, delete
+  the `device-id` file beside its patch file and start it.
+
+
+### Fixed: the matrix's header keeps its lines when it is scrolled
+
+With the matrix scrolled, the lines between devices and channels in its header stood in pieces
+and at the wrong heights, on an iPhone above all. They run through now, wherever it is scrolled.
 
 ### Fixed: the matrix's lines stand over its grey cells
 

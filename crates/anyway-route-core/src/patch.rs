@@ -298,6 +298,14 @@ pub struct Subscription {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
     pub enabled: bool,
+    /// What it goes by. None (as an older file): its name once that has ever been announced (it
+    /// has an `identity`), its address until.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_follow"
+    )]
+    pub follow: Option<Follow>,
     /// Whether it was last timed by PTP.
     pub last_ptp: bool,
     /// 0 = none.
@@ -307,6 +315,34 @@ pub struct Subscription {
     /// 1 or 2; the engine runs the first.
     #[serde(default, rename = "path")]
     pub paths: Vec<PathEntry>,
+}
+
+/// What a subscription goes by, to tell whose audio is its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Follow {
+    /// Its stream's name, as the network announces it.
+    Name,
+    /// Its address, whoever sends there: set by an NMOS controller that named no device.
+    Address,
+    /// The SDP it was made with: its address, until its name is announced as the same stream's,
+    /// which makes it [`Follow::Name`]: at the SDP's group and port, or from its origin with its
+    /// session. The name announced otherwise may be another stream's.
+    Sdp,
+}
+
+/// A `follow` that is none of these is none, not a damaged file.
+fn lenient_follow<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Follow>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given {
+        Follow(Follow),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Given::deserialize(d)? {
+        Given::Follow(f) => Some(f),
+        Given::Other(_) => None,
+    })
 }
 
 /// Both numbers are 1-based.
@@ -1064,6 +1100,7 @@ mod tests {
             label: format!("label {id}"),
             name: name.to_string(),
             identity: None,
+            follow: None,
             enabled: true,
             last_ptp: false,
             redundant_set: 0,
