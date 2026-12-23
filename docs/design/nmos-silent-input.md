@@ -3,7 +3,7 @@
 
 # Silent input in the NMOS status (plan)
 
-A plan, 2026-12-22; nothing is built. It waits for a release with the live levels
+An approved plan, 2026-12-22; nothing is built. It waits for a release with the live levels
 (`live-levels.md`, on the branch `feat/live-levels`).
 
 **Need.** A Sender whose input is dead sends good packets of silence, and its monitor says all is
@@ -37,6 +37,5 @@ change in 10 s, so that a gate at the limit does not flood hundreds of controlle
 **Not in it.** Silence of a Receiver (its Sender's to say, and the page shows it), a wrong but loud
 signal, true peak, loudness.
 
-**For the owner.** Should a site be able to make silence a warning (`PartiallyHealthy`)? (a) no,
-message only, until somebody asks [recommended]; (b) a start option for the whole engine; (c) a
-setting for each send, on the page.
+**Decided** (project manager, 2026-12-22): silence is a message, never a warning, until somebody
+asks for one. Then a start option for the whole engine, or a setting for each send.
