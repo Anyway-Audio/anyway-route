@@ -63,6 +63,9 @@ Known limits:
 - **On an overloaded computer** an output can click or go silent for a moment; keep heavy work off
   a computer that plays. When some 30 streams all change ten times a second, the outputs that
   change can go silent together for up to 0.3 s (seen on a loaded machine; the cause is open).
+- **NMOS with more than one registry:** with one registry dead, and the one in use gone and back,
+  it can take up to 64 seconds until Route is registered again. Anyway Control 0.1.0-beta.12
+  shortens that.
 - When a device is found above the first row on the screen, the page scrolls to keep the
   crossings in their place, and at the top of the page the header slides out of the window.
 - A device's name written right to left can put the words of a whole sentence (the status
