@@ -1105,8 +1105,14 @@ pub fn routing(engines: &[&Device]) -> Routing {
         });
         streams.len() - 1
     };
-    for p in engines {
-        for st in &p.streams_seen {
+    // As the devices found (matrix::found_devices): what the first engine sees in the same place
+    // adds nothing.
+    let first = engines.first().map_or(&[][..], |p| &p.streams_seen[..]);
+    for (n, p) in engines.iter().enumerate() {
+        for (i, st) in p.streams_seen.iter().enumerate() {
+            if n > 0 && first.get(i) == Some(st) {
+                continue;
+            }
             let i = stream(&mut streams, &st.name, &st.destination);
             let s = &mut streams[i];
             if s.channels.is_none() {

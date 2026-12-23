@@ -328,8 +328,15 @@ pub fn found_devices(devices: &[Device], engines: &[&Device]) -> Vec<Found> {
         *h = *h && aid.is_some();
     }
     let mut out = Vec::new();
-    for p in engines {
-        for f in &p.devices_found {
+    // The engines of one network find the same devices, mostly in one order: an entry that is
+    // the first engine's at that place says nothing more (what is left out below depends on the
+    // entry, not on whose it is), and is passed over.
+    let first = engines.first().map_or(&[][..], |p| &p.devices_found[..]);
+    for (n, p) in engines.iter().enumerate() {
+        for (i, f) in p.devices_found.iter().enumerate() {
+            if n > 0 && first.get(i) == Some(f) {
+                continue;
+            }
             if (f.caps >> caps::DANTE_FOUND) & 1 == 1 {
                 let host = address_host(&f.address);
                 if !host.is_empty() {

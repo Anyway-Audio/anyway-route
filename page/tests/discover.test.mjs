@@ -162,13 +162,12 @@ test("a device found is listed once: not when it is an engine, by device ID, add
   const { pi1, pi2 } = bench();
   assert.deepEqual(foundDevices([pi1, pi2], [pi1, pi2]), [
     { host: "192.0.2.50", name: "Bench Stream" },
-    { host: "192.0.2.50", name: "Bench Stream" },
   ]);
   // Pi 2 not opened yet (its peer has no device ID yet): its entry is known by its URL.
   const early = { ...pi2, deviceInfo: null };
   assert.deepEqual(
     foundDevices([pi1, early], [pi1, early]).map((f) => f.name),
-    ["Bench Stream", "Bench Stream"],
+    ["Bench Stream"],
   );
   // An entry with no device ID, at an engine's address under the engine's name: that engine.
   const noAid = bare("ws://192.0.2.124:8080/", "Pi 1 route engine", NO_AID, {
