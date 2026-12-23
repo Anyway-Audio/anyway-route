@@ -8,6 +8,7 @@
 //! Each export wraps a plain `…_json` function, which the native tests call.
 
 use anyway_control_device::model::{OcaMediaStreamEndpoint, OcaPortID, OcaStatus};
+use anyway_route_core::levels;
 use anyway_route_core::view::clocks::ClockOptions;
 use anyway_route_core::view::matrix::MatrixOptions;
 use anyway_route_core::view::trace_view::TraceViewOptions;
@@ -469,6 +470,22 @@ pub fn dante_clock_identity(aid: &str) -> String {
         *b = u8::from_str_radix(&a[2 * i..2 * i + 2], 16).unwrap_or(0);
     }
     matrix::dante_clock_identity(&bytes)
+}
+
+// ---------------------------------------------------------------------
+// Levels.
+
+/// What each channel's meter shows, of a list of peak and RMS readings as an engine tells it
+/// (`levels::Presence::code`: 0 not measured, 1 silent, 2 to 13 signal, 255 clip).
+#[wasm_bindgen(js_name = levelCodes)]
+pub fn level_codes(readings: &[f64]) -> Vec<u8> {
+    levels::codes(readings)
+}
+
+/// A channel's level in words ("-18 dBFS peak, -24 RMS", "silent", "not measured").
+#[wasm_bindgen(js_name = levelWords)]
+pub fn level_words(peak_db: f64, rms_db: f64) -> String {
+    levels::words(peak_db, rms_db)
 }
 
 // ---------------------------------------------------------------------
