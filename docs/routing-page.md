@@ -6,6 +6,8 @@ A web page, served by the engine, that routes every channel on the network on it
 
 An engine's name (in the matrix's headers or in Clocks) opens that engine: its name, its sends (name, channels, a new address, on/off), its subscriptions' labels and on/off, its clock role, and what it says of itself (version, address, uptime, faults, access, the clock in full, its history). A device that is not an engine opens read-only. Alerts and Events each have a **Clear**: alerts are acknowledged (kept under "n acknowledged" until they change or come again), events are hidden up to now; this browser keeps both, and the engine's own log is untouched.
 
+**Two devices with one device ID.** Every device the serving engine finds is opened, also a second one that states a device ID already listed: two that answer at the same time are two devices to the page, each with its own rows and columns, and a route is made on the one pressed. A line under the tabs says "A and B state the same ID: the same device at two addresses, or two copies of one system" (the core's words, `view::same_id::same_id_words`). An entry that has never answered is not shown while another with its ID has (a device's old address). Known limit: one engine that answers at two addresses at once (opened by name with `?engine=` and found by address) is shown twice with that line; no route goes wrong, since both are that engine.
+
 The page is built into the program: `anyway-route run` serves it on port 8080 of the `--interface` address, and prints its link at start, by the computer's name and by address, after the device core's WebSocket listener (port 65001, or `--ws-port <port>`), which the page and any other controller reach every engine on:
 
 ```

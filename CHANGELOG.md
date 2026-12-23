@@ -9,6 +9,17 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: two devices that state one device ID showed as one
+
+Two computers made from one disk image keep one device ID (the `device-id` file beside
+the patch file). The routing page opened a device found on the network once by its ID, so
+the second of them was never shown. It now opens every device found: two that answer at
+the same time are two devices, each with its own rows and columns, a route is made on the
+one pressed, and a line says "A and B state the same ID: the same device at two
+addresses, or two copies of one system". An entry that never answers while another with
+its ID does (a device's old address) is still not shown. To give a copy its own ID, stop
+it, delete its `device-id` file and start it.
+
 ### Changed: the Mac files are signed on an Intel Mac
 
 - The release workflow signs, packs and notarizes the Mac files on GitHub's Intel Mac

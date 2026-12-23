@@ -405,6 +405,20 @@ pub fn counter_rises(before: &str, after: &str, ms: f64) -> String {
     counter_rises_json(before, after, ms)
 }
 
+/// The line for devices that state one device ID (view::same_id::same_id_words); `names` is a
+/// JSON list of their names.
+#[wasm_bindgen(js_name = sameIdWords)]
+pub fn same_id_words(names: &str) -> String {
+    let names: Vec<String> = match serde_json::from_str::<Value>(names) {
+        Ok(Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
+    };
+    anyway_route_core::view::same_id::same_id_words(&names)
+}
+
 #[wasm_bindgen(js_name = windowRises)]
 pub fn window_rises(reads: &str) -> String {
     window_rises_json(reads)

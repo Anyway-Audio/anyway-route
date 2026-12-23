@@ -37,6 +37,7 @@ pub mod listen;
 pub mod location;
 pub mod lock;
 pub mod matrix;
+pub mod same_id;
 mod sorted;
 pub mod status;
 pub mod streams;
