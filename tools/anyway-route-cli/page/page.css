@@ -243,11 +243,30 @@ body.phone nav.tabs a {
   padding: var(--u) 0;
 }
 
+/* One height whatever it says: it is above the matrix, and a line more would move every
+   crosspoint under a pointer already aimed. What does not fit is cut (its title has it whole):
+   one line, three on a phone. */
 .status {
   margin: 0;
-  min-height: calc(5 * var(--u));
+  box-sizing: border-box;
+  height: calc(5 * var(--u));
   padding: var(--u) 0;
+  line-height: calc(3 * var(--u));
   color: var(--mute);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 699px) {
+  .status {
+    height: calc(11 * var(--u));
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
 }
 
 /* --- sections: a title column and a content column */

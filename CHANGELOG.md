@@ -9,6 +9,31 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: the Mac files are signed on an Intel Mac
+
+- The release workflow signs, packs and notarizes the Mac files on GitHub's Intel Mac
+  (`macos-26-intel`), since on some days no Apple silicon one starts; a run by hand can pick
+  either (`mac_sign_runner`). The program is still for Apple silicon, and the package is still
+  installed and run on an Apple silicon Mac before a release
+  (`docs/packaging/macos-signing.md`, "Which Mac signs").
+
+### Changed: on Anyway Stream 0.1.0-beta.9
+
+- Every Anyway Stream pin is `=0.1.0-beta.9` (`anyway-stream`, `anyway-stream-audio`,
+  `anyway-card-bridge`); `anyway-stream-proto`, `anyway-ptp-servo` and `anyway-dns` come
+  from Anyway Base at 0.1.0-beta.10. The macOS package's Anyway Card driver is built from
+  Anyway Stream's `v0.1.0-beta.9` (`packaging/macos/anyway-stream.pin`).
+
+### Changed: a name or label holds at most 255 bytes
+
+- **Changed: the limit for a stream's name, a label, an identity and an output's or input's
+  name is 255 bytes of UTF-8, not 255 characters.** One limit everywhere, the AES70 face's:
+  the engine, the page and the device name now agree. Only text outside ASCII is affected (a
+  name of 100 Thai or 70 emoji characters is too long now); 256 bytes are refused with
+  ParameterOutOfRange and nothing is stored, and a character is never cut in two. A longer
+  name saved by an earlier release still loads, is shown as it was and stays through changes
+  of anything else; it has to fit when it is itself next changed.
+
 ### Fixed: a press could make another route than the one aimed at
 
 - **A press on the matrix acts only on the crossing aimed at.** When another controller
@@ -22,10 +47,38 @@ listed at its end.
   that the crossing under the pointer stays where it is. The page's other controls (an
   alert's link, a switch on the device page, a clock's role) are held back the same way when
   another control was at that point a moment before.
+- **A press never undoes a route another controller has just made.** A crossing that went
+  on or off less than 800 ms before the press, other than by this page's own press, takes
+  none, and a press is dropped at its release if the route is no longer as it was when the
+  pointer went down: "This route changed as you pressed. Nothing changed; press again."
+- **The status line never moves the matrix.** It has one height whatever it says (one line,
+  three on a phone); what does not fit is cut, and whole in its title.
+- **Whatever moves the matrix holds a press back, not only a draw.** The page looks where
+  its rows, columns and controls stand in the window ten times a second and at every press;
+  anything that is not where it stood less than 800 ms before takes no press, whether a draw
+  moved it, a line that grew, the window, or the browser scrolling by itself when the page
+  got shorter. Your own scrolling (wheel, finger, keys, scrollbar) holds nothing back.
 - **Changed**: the status line says what a press did, not "done": "on", "off", or "on,
   replaced Booth mic 1" when the output played another channel. The made route's row and
   column are outlined for a moment.
 
+### Fixed: small faults
+
+- **`anyway.local` answers again within seconds after two parts of a network join.** Each part
+  may have an engine that holds the name; one could lose it while the other gave it up, and
+  then nobody answered for up to 5 minutes. A lost claim is now tried again after 10 s, then
+  20 s, 40 s and so on up to 5 minutes.
+- **Two engines on one computer no longer make their default sends under one name**, so a
+  subscription to one cannot take the other's. **Changed**: a new patch's default send takes the
+  engine's name when `--name` gives one, and with another `--port` than 65000 and no
+  `--name`, `<computer> (<port>)`. A patch made before keeps its send's name. Two engines given the
+  same `--name` still share one.
+- **"Resyncing" counts every jump of a new player.** One whose first count seen was already
+  at or past the old player's was taken for the same, and its jumps were undercounted; a
+  moment with no player counted the same player's old jumps again.
+- **macOS: an Anyway Card thread that hangs no longer holds the engine up.** Opening and
+  letting go of the card's sides waited for room in that thread's channel, without bound.
+  The history now says when that thread has hung for a second, and when it runs again.
 ### Changed: how the routing page is delivered (F40, docs/design/page-delivery.md)
 
 - **The page's first load is smaller, and the rest comes when it is needed.** The page's
@@ -61,6 +114,38 @@ listed at its end.
 - Building the page needs Binaryen 133 as well (`scripts/binaryen.sh` fetches it, SHA-256
   checked). `scripts/page.sh --check` holds the first load to 350,000 bytes gzipped, as
   before, and both parts together to 400,000.
+
+### Changed: Anyway Control 0.1.0-beta.8
+
+- **The engine says that control is open.** Its start line now reads "AES70: <address>
+  (control is open to everyone on this network: any controller that reaches the engine can
+  change it)", and docs/aes70.md says the same. Nothing changed in who may connect: Anyway
+  Control 0.1.0-beta.8 makes a server say it (`Server::open_to_everyone`), and has secure
+  control (approved controllers only), which the engine does not turn on yet.
+- **NMOS, security**: a web page of any site could change the node through the IS-05 bulk
+  `POST` (fixed in anyway-control-nmos 0.1.0-beta.8, which checks `Host`, `Origin` and
+  `Content-Type` before anything is done). The engine's listener now passes the request's
+  `Host` and `Content-Type` on; a `PATCH` of `/staged` or a bulk `POST` whose `Content-Type`
+  is not `application/json` is answered 415, and two `Content-Type` headers 400.
+- **NMOS, changed**: of `.local` names the listener answers only to the computer's own
+  (`<name>.local`, the `<name>-mdns` the engine's own mDNS answers for, and either renamed
+  after a conflict, with `-2` and so on after it),
+  and only on a connection that came in on a network address. Before, any name ending in
+  `.local` was served, so a host of the network that answered for a `.local` name of its own
+  choosing could point a browser at the engine under it (DNS rebinding). docs/nmos.md.
+- Under a controller's lock against reading (AES70 `LockNoReadWrite`) the engine no longer
+  sends the locked object's changes to other controllers; they read again when it ends.
+- Who made a change is no longer in the `HistoryAdded` event, which every subscriber gets;
+  a controller that may see it (Operator or above) reads the line with `GetHistory`.
+
+### Changed: anyway-dns and anyway-stream-proto come from Anyway Base, by range
+
+- `anyway-dns` and `anyway-stream-proto` are now released from Anyway Base
+  (https://github.com/Anyway-Audio/anyway-base), the repository of the crates the Anyway
+  products share; their names on crates.io are the same. `anyway-route-core`, `anyway-route`
+  and `anyway-route-cli` require them as `0.1.0-beta.7` and `0.1.0-beta.4` (that version or
+  any later `0.1`), no longer with `=`. Nothing changes in behaviour, and `Cargo.lock` holds
+  the same versions as before. Dependabot now proposes their updates.
 
 ### Changed: the routing page draws the approved screens, from the shared core
 

@@ -170,8 +170,13 @@ at most 255 characters; `name`, `label` and `identity` hold no control character
 or tabs); a send's `name` and `format.encoding` hold at most 255 characters and no control
 characters, and the `name` is not empty; each name in `inputs` holds at most 255 characters; a
 path's `sdp` holds at most 4096 bytes. A file past these limits cannot be read (see
-above). Output names longer than 255 characters, as a sound device reports them, are cut when a
-patch is first made.
+above). **These are the limits for reading a file.** What is set while the engine runs (over
+AES70, from the page) is held to 255 **bytes** of UTF-8, the limit of the AES70 face: 256 bytes
+are refused, and a character is never cut in two. A name or label of up to 255 characters that
+an earlier release saved (up to 1,020 bytes) still reads, is shown as it is and stays through
+changes of anything else; it meets the 255 bytes when it is itself next changed. Output and
+input names longer than 255 bytes, as a sound device reports them, are cut between characters
+when a patch is first made.
 
 ## Frozen
 
@@ -335,7 +340,10 @@ programs on the machine play to the card; a `--card null` card's silence), never
 device's input such as a laptop's microphone, which would put the room on the network unasked.
 An engine with no virtual card gets no default send; nothing is sent until a person makes one.
 One send is made for a store that has never had one, at the first moment all three are known:
-the virtual card, its inputs and the computer's name (the send's `name`). That is when the store
+the virtual card, its inputs and the computer's name (the send's `name`; the engine's own,
+when `--name` gives one; with an AES70 port other than 65000 and no `--name`, the port follows
+in brackets, so that two engines on one computer do not send under one name; two given the
+same `--name` still do: give each its own). That is when the store
 is made, if the program gives them then; otherwise when a later start gives the card (or its
 inputs). A store made without a card stays undecided, so a card given at a later start makes it
 then. It takes `sources = [1, 2]` (`[1]` if the card has one input) and `enabled = true`. If the store already holds a send

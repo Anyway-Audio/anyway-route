@@ -38,6 +38,12 @@ one more session of the same device, on two web listeners of that address
 
 Who may connect:
 
+- **Control is open to everyone on the network.** Any controller that reaches the engine
+  under the rules below can read and change it: nobody is asked who they are, and the engine
+  says so in its start line ("AES70: ... control is open to everyone on this network").
+  Anyway Control 0.1.0-beta.8 has secure control (approved controllers only); the engine does
+  not turn it on yet. Until it does, keep the engine on a network whose every host you would
+  let route audio;
 - peers on loopback and on the subnet of the `--interface` address only (anyway-control-net's
   `PeerFilter::LocalSubnets`), on all three ports;
 - every request's `Host` must be a private, link-local or loopback address, a `.local` name or
@@ -132,7 +138,9 @@ network also answers to the name `anyway.local`. By this rule, which is **provis
   or in the 5 s before (one whose goodbye came just before the loss counts).
   It tries again (after the 3 s and its probes, as above) as soon as those holders have all
   gone (two halves of a network that each elected a holder and rejoined), or when a candidate
-  it knew has gone, or else after 5 minutes. Of two holders that come to hear each other, the one
+  it knew has gone, or else after 10 s (it may have heard no holder announced: every holder
+  announces the same service, and in a rejoining network one may hide the other), then 20 s,
+  40 s and so on up to 5 minutes while it keeps losing. Of two holders that come to hear each other, the one
   whose candidate name is higher gives the name up.
 - A holder keeps the name while it stands, even when a lower engine comes. When it stops it
   says goodbye (RFC 6762 §10.1) for the name and its services; the next lowest claims 3 s later
@@ -217,8 +225,8 @@ spaces or holds a control character (**ParameterError**), when it is longer than
 (**ParameterOutOfRange**), when the engine is pinned (**Locked**), or when the patch file cannot
 be written (**DeviceError**). The other
 Sets on object 1 (user inventory code, message and the rest) answer **NotImplemented**.
-A patch name longer than 255 bytes (255 characters outside ASCII can be) reads cut, at a
-character boundary, over AES70; the patch file keeps it whole. A send's name does not follow the
+A patch name longer than 255 bytes (one saved by a release that counted characters) reads cut,
+at a character boundary, over AES70; the patch file keeps it whole. A send's name does not follow the
 device name: renaming the engine leaves every send as it was.
 
 **The engine's location is DeviceRole (3.6), the patch's `location`.** GetDeviceRole (3.7) answers
@@ -363,7 +371,8 @@ goes on and that a change is still told). With AES70py it has not been run yet.
 
 ### Limits
 
-A stream name, a label and an identity hold at most 255 characters and no control characters;
+A stream name, a label and an identity hold at most 255 bytes of UTF-8 (not 255 characters:
+a character outside ASCII takes two to four) and no control characters;
 a stored description holds at most 4096 bytes. Longer text is refused with ParameterOutOfRange,
 text with a control character with ParameterError, and nothing is stored. With 32 subscriptions
 of two paths each at these limits, GetEndpoints answers about 550 KB.
@@ -726,7 +735,8 @@ With `--read-only` a label is kept in memory only; with `--pinned` SetLabel is r
 locked. A patch file that cannot be read, and so is left alone with every patch change refused,
 does not stop a label: the labels file is not the patch file, and writing it puts nothing in the
 patch file at risk. A file that does not read (not TOML, an unknown key, a control character or more than
-255 characters, larger than 16 KiB) is said in the history at start, the labels start unset,
+255 characters, larger than 16 KiB; a label of up to 255 characters saved by an earlier release
+still reads) is said in the history at start, the labels start unset,
 and the next label set replaces it.
 
 ### AnywayDevice (role `Anyway Device`)
@@ -1413,7 +1423,7 @@ jittered, never on a block):
 
 On loopback (`crates/anyway-route/tests/whole_engine.rs`, a real sender and engine, run on Linux in
 CI): gaps of 10 ms, 25 ms, 1.3 s and 3 s made by losing that many 1 ms packets, and a sender
-that stops for 200 ms and restarts as a new session, each leave one line and none for 10 ms
+that stops for 1 s and restarts as a new session, each leave one line and none for 10 ms
 (the whole line is checked; a measured length within a stated range):
 `dropout: 25 ms ..., 25 packets lost`, `dropout: 1.30 s ..., 1300 packets lost`, for 3 s a line
 ending `until it stopped receiving` (it went missing after about 2 s; the 3000 lost are counted
