@@ -501,11 +501,13 @@ async fn watch_network(control: Control) {
             if changed {
                 // A yes was to who answered on the network before.
                 inner.consent.clear();
+                inner.carried.clear();
             }
             if inner.tried_on.as_ref() != Some(&reach) {
                 // What did not answer on the network before says nothing of this one; nor
                 // was a yes given to who answers on it.
                 inner.consent.clear();
+                inner.carried.clear();
                 inner.tried.clear();
                 inner.tried_on = Some(reach.clone());
             }
@@ -599,6 +601,8 @@ pub const YES_FIRST_NOT_YOURS: &str =
 
 /// How soon the connection an act opens must be up for the act's yes to hold on it.
 const CARRIED_FOR: Duration = Duration::from_secs(15);
+/// How often a kept connection to another device is asked again who it is.
+const ASK_AGAIN: Duration = Duration::from_secs(3);
 
 /// A yes to changes on a device: the connection, the name and the device ID (or none) it was
 /// given to, and the network the phone was on.
@@ -614,6 +618,8 @@ struct Consent {
 #[derive(Clone, Debug)]
 struct Carried {
     name: String,
+    /// Where the person read it answer: the new connection must be to that address.
+    address: String,
     on: Reach,
     at: Instant,
 }
@@ -791,6 +797,8 @@ pub struct Shown {
 /// What the mirrors hold, shared with the tasks.
 #[derive(Default)]
 struct Inner {
+    /// Told when the person says "Use this one": a kept connection to another device goes on.
+    used: Arc<tokio::sync::Notify>,
     /// By id (`host:port`), in the order added.
     devices: Vec<Device>,
     clients: BTreeMap<String, Client>,
@@ -1097,6 +1105,7 @@ impl Inner {
     fn carry(&mut self, id: &str, shown: &Shown) {
         let carried = Carried {
             name: shown.name.clone(),
+            address: shown.at.clone(),
             on: self.reach_now(),
             at: Instant::now(),
         };
@@ -1114,7 +1123,10 @@ impl Inner {
             return;
         };
         let same = model::display_name(&c.name) == model::display_name(name);
-        if same && c.at.elapsed() < CARRIED_FOR && c.on == self.reach_now() {
+        let there = self
+            .address_of(id)
+            .is_some_and(|at| at.to_string() == c.address);
+        if same && there && c.at.elapsed() < CARRIED_FOR && c.on == self.reach_now() {
             let consent = Consent {
                 conn,
                 name: model::display_name(name),
@@ -1127,8 +1139,16 @@ impl Inner {
 
     /// Whether device `id`, one of the person's own, answers for the first time: saved with no
     /// device ID and nothing heard of it (typed, or on a list from before IDs were kept).
+    ///
+    /// Answered once as itself (a session with it was taken, even one with a blank name and no
+    /// ID, which leaves no name saved), it is no first answer: what answers now is another.
     fn first_answer(&self, id: &str) -> bool {
-        !self.who.contains_key(id) && !self.names.contains_key(id)
+        let answered = self.known.as_ref().is_some_and(|k| {
+            k.entries()
+                .iter()
+                .any(|e| e.id.eq_ignore_ascii_case(id) && e.answered.is_some())
+        });
+        !self.who.contains_key(id) && !self.names.contains_key(id) && !answered
     }
 
     /// What the phone may connect to now: the network a yes is given on.
@@ -1191,6 +1211,8 @@ impl Inner {
     fn stop(&mut self, id: &str) {
         self.conns.remove(id);
         self.consent.remove(id);
+        // A yes carried to its next connection goes too (an act that opens one carries after).
+        self.carried.remove(id);
         if let Some((_, task)) = self.tasks.remove(id) {
             task.abort();
         }
@@ -1800,15 +1822,20 @@ impl Control {
                     id: id.clone(),
                     ..now.clone()
                 };
-                if let Some(mirror) = inner.shown_now(&id) {
-                    let same = mirror.aid.is_none()
-                        && mirror.conn != 0
-                        && model::display_name(&mirror.name) == model::display_name(&now.name);
-                    if same {
-                        inner.allow_in(&id, &mirror);
+                // Connected already: the yes counts for that connection only if it is the very one
+                // the question showed (`shown.conn`, taken when it was raised). No connection
+                // opens for the act then, so nothing is carried.
+                match inner.shown_now(&id).filter(|m| m.conn != 0) {
+                    Some(mirror) => {
+                        let same = mirror.aid.is_none()
+                            && mirror.conn == shown.conn
+                            && model::display_name(&mirror.name) == model::display_name(&now.name);
+                        if same {
+                            inner.allow_in(&id, &mirror);
+                        }
                     }
+                    None => inner.carry(&id, &here),
                 }
-                inner.carry(&id, &here);
             }
             note
         };
@@ -1973,6 +2000,33 @@ impl Control {
         inner.known.as_mut().and_then(|k| k.is(id, who))
     }
 
+    /// [`Control::is_from_now_on`] on the connection up now, which goes on: nothing of the one
+    /// before is left on the row, and what answers is asked again ([`Inner::used`]).
+    fn taken_as(
+        inner: &mut Inner,
+        id: &str,
+        who: Option<crate::known::Who>,
+        name: String,
+    ) -> Option<crate::known::Note> {
+        inner.strangers.remove(id);
+        inner.names.remove(id);
+        match &who {
+            Some(who) => inner.who.insert(id.to_string(), who.clone()),
+            None => inner.who.remove(id),
+        };
+        inner.consent.remove(id);
+        inner.carried.remove(id);
+        if let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) {
+            *d = Device {
+                id: id.to_string(),
+                found_name: name,
+                ..Device::default()
+            };
+        }
+        inner.changed();
+        inner.known.as_mut().and_then(|k| k.is(id, who))
+    }
+
     /// The name of the other device that answers now where `id`, one of the person's own, did,
     /// and the name of the one that did; None when none does.
     pub fn other(&self, id: &str) -> Option<(String, String)> {
@@ -1995,14 +2049,21 @@ impl Control {
             }
             inner.still(shown)?;
             let other = inner.strangers.remove(id).ok_or(CoreError::NotFound)?;
-            if other.who.is_none() {
-                Inner::allow_in(inner, id, shown);
-            }
             let no_id = other.who.is_none();
-            let note = self.is_from_now_on(inner, id, other.who, other.name);
+            let note = if inner.conns.contains_key(id) {
+                // Its connection is up, kept: it goes on as the person's, and their yes holds
+                // on it (the one they read, checked above).
+                let note = Self::taken_as(inner, id, other.who, other.name);
+                if no_id {
+                    inner.allow_in(id, shown);
+                }
+                inner.used.notify_waiters();
+                note
+            } else {
+                // No connection to go on with: one opens anew (a device ID decides there).
+                self.is_from_now_on(inner, id, other.who, other.name)
+            };
             if no_id {
-                // Its connection opens anew: the person's yes holds on that one.
-                inner.carry(id, shown);
                 Self::name_in(inner, id, &shown.name).or(note)
             } else {
                 note
@@ -2746,11 +2807,26 @@ async fn session(control: &Control, id: &str, number: u64, client: &Client) -> b
     };
     if !control.is_the_one(id, number, who, &name) {
         // Another device answers here: its connection is kept, with nothing written or read,
-        // so that the person can read it and say "Use this one" on it.
-        if lock(&control.inner).is_task(id, number) {
-            client.closed().await;
+        // so that the person can read it and say "Use this one" on it, which goes on with this
+        // very connection. Who it is is asked again every ASK_AGAIN: a read that failed once
+        // (its device ID, say) does not keep the device it is taken for another.
+        let used = lock(&control.inner).used.clone();
+        loop {
+            tokio::select! {
+                _ = client.closed() => return false,
+                _ = used.notified() => {}
+                _ = tokio::time::sleep(ASK_AGAIN) => {}
+            }
+            if !lock(&control.inner).is_task(id, number) {
+                return false;
+            }
+            let Ok((who, name)) = who_answers(client).await else {
+                return false;
+            };
+            if control.is_the_one(id, number, who, &name) {
+                break;
+            }
         }
-        return false;
     }
     // Hear what changes before reading it, so nothing is missed between.
     let (tx, mut rx) = mpsc::unbounded_channel::<Part>();
@@ -5267,6 +5343,84 @@ mod tests {
             Ok(()),
             "nothing sent"
         );
+        control.shutdown();
+    }
+
+    /// A yes carried to the connection an act opens holds only at the address the person read
+    /// it answer at: a name that leads elsewhere by then gets none.
+    #[test]
+    fn a_carried_yes_holds_only_at_the_address_read() {
+        let (_rt, control, _dir) = told();
+        let id = "amp.invalid:65000";
+        control.add(id);
+        for (later, holds) in [("192.0.2.42:65000", false), ("192.0.2.41:65000", true)] {
+            lock(&control.inner)
+                .at
+                .insert(id.into(), "192.0.2.41:65000".parse().unwrap());
+            connects(&control, id, "Alpha", None);
+            let shown = control.shown_now(id).unwrap();
+            assert_eq!(shown.at, "192.0.2.41:65000");
+            lock(&control.inner).carry(id, &shown);
+            {
+                // The connection the act opens, to where the name leads now.
+                let mut inner = lock(&control.inner);
+                inner.at.insert(id.into(), later.parse().unwrap());
+                inner.conn_serial += 1;
+                let serial = inner.conn_serial;
+                inner.conns.insert(id.into(), serial);
+            }
+            let number = task(&control, id);
+            assert!(control.is_the_one(id, number, None, "Alpha"));
+            assert_eq!(control.needs_yes(id), !holds, "at {later}");
+        }
+        control.shutdown();
+    }
+
+    /// One of the person's own taken once with no ID and a blank name (so no name is saved) has
+    /// answered: what answers there later with an ID is another device, said so, not a first
+    /// answer.
+    #[test]
+    fn one_taken_once_with_a_blank_name_is_no_first_answer() {
+        let (_rt, control, _dir) = told();
+        let id = "192.0.2.41:65000";
+        control.add(id);
+        let number = task(&control, id);
+        assert!(control.is_the_one(id, number, None, " "));
+        control.update(id, |d| d.reachable = true);
+        let note = lock(&control.inner).reached(id, number);
+        drop(note);
+        let charlie = crate::known::Who::new([3; 16], "Charlie");
+        let number = task(&control, id);
+        assert!(!control.is_the_one(id, number, charlie, "Charlie"));
+        let note = control.note_of(id).unwrap();
+        assert!(note.starts_with("Another device answers here"), "{note}");
+        control.shutdown();
+    }
+
+    /// A yes carried to the next connection goes with Forget: added again and reconnected, the
+    /// device needs the yes.
+    #[test]
+    fn a_carried_yes_goes_with_forget() {
+        let (_rt, control, _dir) = told();
+        let id = "192.0.2.41:65000";
+        control.add(id);
+        connects(&control, id, "Alpha", None);
+        let shown = control.shown_now(id).unwrap();
+        lock(&control.inner).carry(id, &shown);
+        control.forget(&control.saved_as(id).unwrap()).unwrap();
+        control.add(id);
+        {
+            let mut inner = lock(&control.inner);
+            inner.conn_serial += 1;
+            let serial = inner.conn_serial;
+            inner.conns.insert(id.into(), serial);
+        }
+        control.update(id, |d| {
+            (d.engine, d.reachable, d.name) = (Some(true), true, "Alpha".into())
+        });
+        let number = task(&control, id);
+        assert!(control.is_the_one(id, number, None, "Alpha"));
+        assert!(control.needs_yes(id), "the yes outlived Forget");
         control.shutdown();
     }
 }

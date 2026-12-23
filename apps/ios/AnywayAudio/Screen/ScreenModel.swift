@@ -221,7 +221,7 @@ final class ScreenModel {
         var message: String {
             switch act {
             case .forget: "You can add it again.\nAddress: \(shown.address)"
-            case .useThisOne: "It is kept in the place of the device that answered here before.\nAddress: \(shown.address)"
+            case .useThisOne: "It is kept as your device at this address from now on.\nAddress: \(shown.address)"
             case .allowChanges:
                 (shown.deviceId.isEmpty ? Self.allowLine : Self.allowFoundLine) + "\n"
                     + CoreRules.shownLines(shown).joined(separator: "\n")

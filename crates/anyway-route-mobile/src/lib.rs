@@ -999,6 +999,12 @@ impl MobileCore {
             }
             None
         });
+        // The connection up now to it, if it is mirrored already: a yes to the question counts
+        // for that one only if it is still the one when the person says Connect.
+        let first = first.map(|shown| control::Shown {
+            conn: self.control.conn_of(&shown.id).unwrap_or(0),
+            ..shown
+        });
         first.map(ShownDevice::from).ok_or_else(|| {
             let who = if c.name.trim().is_empty() {
                 "The engine"

@@ -1259,8 +1259,14 @@ fn use_this_one_takes_a_device_without_an_id_where_one_with_an_id_was() {
     let read = core.shown_device(id.clone()).unwrap();
     assert_eq!((read.name.as_str(), read.device_id.as_str()), ("Bravo", ""));
     assert_ne!(read.connection, 0, "read on the connection up");
+    let conn = read.connection;
     assert_eq!(core.use_this_one(read), Ok(()));
     until("Bravo is the one", || reached("Bravo"));
+    assert_eq!(
+        core.shown_device(id.clone()).unwrap().connection,
+        conn,
+        "it goes on with the connection the person read, not one opened anew"
+    );
     assert!(!core.needs_yes(id.clone()), "asked once");
     assert_eq!(core.set_location(id.clone(), "Here".into()), Ok(()));
 }
@@ -1319,6 +1325,112 @@ fn pairing_a_device_without_an_id_asks_once_and_a_rename_keeps_the_yes() {
         "the app's own rename asked again"
     );
     assert_eq!(core.set_location(id.clone(), "There".into()), Ok(()));
+}
+
+/// A yes from pairing does not outlive Forget: another "Desk" that answers at that address
+/// soon after, added again, is asked about.
+#[test]
+fn a_yes_from_pairing_goes_with_forget() {
+    let dir = Folder::new("pair-forget");
+    let a = Face::serve_bare(&dir, "a.toml", "Desk", Mode::Normal);
+    let port = a.port;
+    let core = phone(&dir);
+    let id = a.id();
+    // Found, and connected, when it is paired.
+    core.found_nearby("127.0.0.1".into(), port, "Desk".into());
+    until("Desk is reached", || {
+        core.devices().iter().any(|r| r.id == id && r.reachable)
+    });
+    let code = format!("anyway://engine?v=1&name=Desk&a=127.0.0.1:{port}");
+    let shown = core.ask_engine(code).unwrap();
+    assert_eq!(core.pair(shown, None).unwrap(), id);
+    assert_eq!(core.set_location(id.clone(), "Here".into()), Ok(()));
+    core.forget(core.shown_device(id.clone()).unwrap()).unwrap();
+    a.gone();
+    let _b = Face::serve_with(&dir, "b.toml", "Desk", Mode::Normal, port, false);
+    core.add_address("127.0.0.1".into(), port);
+    until("the other Desk answers", || {
+        core.devices().iter().any(|r| r.id == id && r.reachable)
+    });
+    assert!(core.needs_yes(id.clone()), "a yes outlived Forget");
+    assert_eq!(
+        core.set_location(id, "Here".into()),
+        Err(CoreError::Refused {
+            reason: anyway_route_mobile::control::YES_FIRST.into()
+        })
+    );
+}
+
+/// Who a kept other device is is asked again: one of the person's own whose device ID was not
+/// read at first (taken for another) is the one once it says its ID.
+#[test]
+fn a_kept_other_device_is_asked_again_who_it_is() {
+    let dir = Folder::new("ask-again");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let (id, port) = (a.id(), a.port);
+    let identity = lock(&a.core).identity();
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", port);
+    until("Alpha is reached", || {
+        core.devices().iter().any(|r| r.id == id && r.reachable)
+    });
+    a.gone();
+    until("Alpha is gone", || {
+        !core.devices().iter().any(|r| r.id == id && r.reachable)
+    });
+    // The same device, its ID not read yet.
+    let b = Face::serve_with(&dir, "a2.toml", "Alpha", Mode::Normal, port, false);
+    until("taken for another", || {
+        core.other_device(id.clone()).is_some()
+    });
+    lock(&b.core).set_identity(identity);
+    until("Alpha is the one again", || {
+        core.other_device(id.clone()).is_none()
+            && core.devices().iter().any(|r| r.id == id && r.reachable)
+    });
+    assert!(!core.needs_yes(id.clone()));
+    assert_eq!(core.set_location(id, "Here".into()), Ok(()));
+}
+
+/// Pairing a device with no ID that is connected already: the yes counts for that connection
+/// only if it is the very one the question showed. Reconnected between the question and the
+/// Connect, it gets no yes (and the act opens none to carry it to).
+#[test]
+fn pairing_counts_for_a_connection_up_only_if_it_is_the_one_shown() {
+    let dir = Folder::new("pair-connected");
+    let core = phone(&dir);
+    let yes_first = Err(CoreError::Refused {
+        reason: anyway_route_mobile::control::YES_FIRST.into(),
+    });
+    let reached = |id: &str| core.devices().iter().any(|r| r.id == id && r.reachable);
+    // The same connection: the yes counts for it.
+    let a = Face::serve_with(&dir, "a.toml", "Desk", Mode::Normal, 0, false);
+    core.found_nearby("127.0.0.1".into(), a.port, "Desk".into());
+    until("Desk is reached", || reached(&a.id()));
+    let code = format!("anyway://engine?v=1&name=Desk&a=127.0.0.1:{}", a.port);
+    let shown = core.ask_engine(code).unwrap();
+    assert_ne!(shown.connection, 0, "the connection the question showed");
+    let id = core.pair(shown, None).unwrap();
+    assert!(!core.needs_yes(id.clone()));
+    assert_eq!(core.set_location(id, "Here".into()), Ok(()));
+    // Reconnected in between: no yes for the old connection nor the new one.
+    let b = Face::serve_with(&dir, "b.toml", "Booth", Mode::Normal, 0, false);
+    let port = b.port;
+    core.found_nearby("127.0.0.1".into(), port, "Booth".into());
+    until("Booth is reached", || reached(&b.id()));
+    let code = format!("anyway://engine?v=1&name=Booth&a=127.0.0.1:{port}");
+    let shown = core.ask_engine(code).unwrap();
+    let id = b.id();
+    b.gone();
+    until("Booth is gone", || !reached(&id));
+    let _b = Face::serve_with(&dir, "b2.toml", "Booth", Mode::Normal, port, false);
+    until("Booth is reached again", || reached(&id));
+    assert_eq!(core.pair(shown, None).unwrap(), id);
+    assert!(
+        core.needs_yes(id.clone()),
+        "a yes for a connection the question did not show"
+    );
+    assert_eq!(core.set_location(id, "Here".into()), yes_first);
 }
 
 /// The identity belongs to the connection: an engine found that said a device ID, then one that
