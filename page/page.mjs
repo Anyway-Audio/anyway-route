@@ -973,7 +973,7 @@ export function counterRises(before, after, ms) {
 /**
  * The link sign, from the core (view::link::link_summary): `{ state: "good" | "degraded" |
  * "lost" | "searching" | "none", name, word, text, spoken, count, devices: [{ name, state,
- * since_ms, connected, text }] }`. The page writes none of these words itself.
+ * since_ms, connected, text }], behind, show }`. The page writes none of these words itself.
  */
 export function linkSummary(devices, utcOffsetMin = -new Date().getTimezoneOffset()) {
   return JSON.parse(core.linkSummary(JSON.stringify(devices), utcOffsetMin));
@@ -1002,7 +1002,7 @@ export function linkDevices(peers, homeKey, names, seen, now, listened = now) {
     const name = names.get(p.key) ?? (isBlank(own) ? p.key.replace(/^wss?:\/\//, "").replace(/\/$/, "") : own);
     const quiet = Math.max(0, Math.round(p.quietMs ?? 0));
     const waited = live ? quiet : s.live ? 0 : Math.max(0, Math.round(listened - s.asked));
-    return { name, state: live ? "live" : s.live ? "lost" : "connecting", since_ms: live ? now - quiet : s.since, waited_ms: waited, connected: p.key === homeKey };
+    return { name, state: live ? "live" : s.live ? "lost" : "connecting", since_ms: live ? now - quiet : s.since, waited_ms: waited, connected: p.key === homeKey, model: p.identity?.model, version: p.identity?.version };
   });
 }
 
@@ -3907,6 +3907,9 @@ function start() {
     events: $("events"),
     eventsCount: $("events-count"),
     emptyEvents: $("empty-events"),
+    behind: $("behind"),
+    behindText: $("behind-text"),
+    behindShow: $("behind-show"),
     others: $("others"),
     skipped: $("skipped"),
     stale: $("stale"),
@@ -7172,6 +7175,9 @@ function start() {
     text(ui.linkText, link.state === "closed" ? LINK_WORDS.closed : checking ? core.linkChecking() : sum.word || LINK_WORDS.connecting);
     attr(ui.linkSign, "title", sum.count);
     text(ui.linkSpoken, sum.spoken);
+    ui.behind.hidden = !sum.behind;
+    text(ui.behindText, sum.behind);
+    text(ui.behindShow, sum.show);
     const title = sum.name ? `${sum.name} \u00b7 Anyway Route` : "Anyway Route";
     if (document.title !== title) document.title = title;
     // Another engine answers at the page's address (a name handed on), whatever it is called:
@@ -7240,6 +7246,12 @@ function start() {
     if (open && linkSum) drawLinkPanel(linkSum);
   }
   ui.linkSign.addEventListener("click", () => openLinkPanel(ui.linkPanel.hidden));
+  let shownAt = -Infinity;
+  ui.behindShow.addEventListener("click", () => {
+    shownAt = performance.now();
+    openLinkPanel(true);
+    ui.linkSign.focus();
+  });
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && !ui.linkPanel.hidden) {
       openLinkPanel(false);
@@ -7252,8 +7264,9 @@ function start() {
     "pointerdown",
     (ev) => {
       linkSwallow = false;
-      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target)) return;
-      openLinkPanel(false);
+      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target) || ui.behindShow.contains(ev.target)) return;
+      // The second press of a double one on Show, which has scrolled away, closes nothing.
+      if (performance.now() - shownAt >= PRESS_SETTLE_MS) openLinkPanel(false);
       linkSwallow = true;
       ev.preventDefault();
       ev.stopPropagation();

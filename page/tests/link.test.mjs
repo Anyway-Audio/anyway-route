@@ -17,7 +17,7 @@ const HOME = "ws://192.0.2.10:8080/";
 test("before the first answer a device is named by its address and is being asked, not lost", () => {
   const seen = new Map();
   const d = linkDevices([peer(HOME, "connecting", null, { isAnyway: null })], HOME, new Map(), seen, 1000);
-  assert.deepEqual(d, [{ name: "192.0.2.10:8080", state: "connecting", since_ms: null, waited_ms: 0, connected: true }]);
+  assert.deepEqual(d, [{ name: "192.0.2.10:8080", state: "connecting", since_ms: null, waited_ms: 0, connected: true, model: undefined, version: undefined }]);
   // Waiting, never live: still not "lost", and no time.
   const again = linkDevices([peer(HOME, "waiting", null, { isAnyway: null })], HOME, new Map(), seen, 2000);
   assert.deepEqual([again[0].state, again[0].since_ms], ["connecting", null]);
@@ -104,6 +104,14 @@ test("the matrix's name wins, a device that is no Anyway engine is not counted, 
   const peers = [peer(HOME, "live", "Laptop"), peer("ws://192.0.2.11:8080/", "live", "Pi 1"), peer("ws://192.0.2.12:8080/", "live", "Mixer", { isAnyway: false }), peer("ws://192.0.2.13:8080/", "connecting", "", { foundName: "Pi 3" })];
   const d = linkDevices(peers, HOME, new Map([["ws://192.0.2.11:8080/", "Stage / Pi 1"]]), new Map(), 0);
   assert.deepEqual(d.map((x) => [x.name, x.connected]), [["Laptop", true], ["Stage / Pi 1", false], ["Pi 3", false]]);
+});
+
+test("who runs an older version is said once, from what each engine says of itself", () => {
+  const on = (version) => ({ identity: { model: "Anyway Route engine", version } });
+  const peers = [peer(HOME, "live", "Laptop", on("0.1.0-beta.10")), peer("ws://192.0.2.11:8080/", "live", "Pi 1", on("0.1.0-beta.9"))];
+  const sum = linkSummary(linkDevices(peers, HOME, new Map([[HOME, "Laptop"], ["ws://192.0.2.11:8080/", "Pi 1"]]), new Map(), 0), 0);
+  assert.deepEqual([sum.behind, sum.show], ["1 of 2 computers runs an older version", "Show"]);
+  assert.deepEqual(sum.devices.map((d) => d.text), ["Laptop · Live · 0.1.0-beta.10", "Pi 1 · Live · 0.1.0-beta.9, older"]);
 });
 
 test("the core gives the sign, the words and the list", () => {

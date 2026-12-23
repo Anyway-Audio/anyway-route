@@ -1052,7 +1052,8 @@ export function linkChecking() {
 
 /**
  * The link sign: its state, words and list (view::link::link_summary). `devices` is a JSON
- * list of `{ name, state: "live"|"connecting"|"lost", since_ms, waited_ms, connected }`.
+ * list of `{ name, state: "live"|"connecting"|"lost", since_ms, waited_ms, connected, model,
+ * version }`.
  * @param {string} devices
  * @param {number} utc_offset_min
  * @returns {string}
@@ -1923,4 +1924,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "7360ae9e69381059";
+export const PAGE_ID = "9e2f1d1d4075da9a";
