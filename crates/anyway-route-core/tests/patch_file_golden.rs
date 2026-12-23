@@ -21,8 +21,8 @@
 //!    diff, and check the fixtures still load.
 
 use anyway_route_core::patch::{
-    Card, CardKind, ClockPin, Follow, Format, MapEntry, Patch, PathEntry, SendStream, Subscription,
-    CARD_VERSION, LOCATION_VERSION, NEWEST_VERSION, PATCH_VERSION,
+    Card, CardKind, ClockPin, Follow, Format, KnownOutput, MapEntry, Patch, PathEntry, SendStream,
+    Subscription, CARD_VERSION, LOCATION_VERSION, NEWEST_VERSION, PATCH_VERSION,
 };
 use anyway_route_core::store::{Loaded, Store};
 use std::fs;
@@ -362,6 +362,28 @@ fn a_location_over_a_card_is_written_as_version_5_with_the_card() {
     assert_eq!(p.file_version(), LOCATION_VERSION);
 }
 
+/// New in version 6: the sound outputs beside the card, and routes on them.
+#[test]
+fn the_version_6_bytes_written_for_other_outputs_are_pinned() {
+    let mut p = v4_card();
+    let known = |block, id: &str, name: &str, outputs: &[&str]| KnownOutput {
+        block,
+        id: id.into(),
+        name: name.into(),
+        outputs: outputs.iter().map(|o| o.to_string()).collect(),
+    };
+    p.known_outputs = vec![
+        known(1, "", "Speakers", &["Speakers 1", "Speakers 2"]),
+        known(2, "example.usb-two", "USB Two", &["Left", "Right"]),
+    ];
+    for output in [257, 514] {
+        p.subscriptions[0].map.push(MapEntry { output, channel: 1 });
+    }
+    let bytes = saved(&p, "known");
+    assert!(String::from_utf8_lossy(&bytes).starts_with("version = 6\n"));
+    check_golden_in(6, "known-outputs.toml", &bytes);
+}
+
 #[test]
 fn every_fixture_of_every_version_loads() {
     let mut seen = 0;
@@ -420,7 +442,7 @@ fn every_fixture_of_every_version_loads() {
 /// compatible field addition cannot fail on a file nobody may edit.
 #[test]
 fn every_golden_round_trips_byte_for_byte() {
-    let goldens = ["tests/golden/v3", "tests/golden/v4", "tests/golden/v5"].map(|g| {
+    let goldens = [3, 4, 5, 6].map(|v| format!("tests/golden/v{v}")).map(|g| {
         fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join(g))
             .unwrap()
             .collect::<Vec<_>>()

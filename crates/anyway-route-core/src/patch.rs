@@ -22,8 +22,20 @@ pub const CARD_VERSION: u32 = 4;
 /// would lose, so it raised the version (docs/patch-file.md, Frozen). Written only by a patch
 /// that has one, so a patch with none stays version 3 or 4.
 pub const LOCATION_VERSION: u32 = 5;
+/// Version 6 is version 5 with the sound outputs beside the engine's card added
+/// ([`KnownOutput`]): their numbers go on after the card's, so an older Anyway Route would take
+/// a route on one for damage, or drop the table that says what a number is. Written only by a
+/// patch that has one.
+pub const OUTPUTS_VERSION: u32 = 6;
 /// The newest version this Anyway Route reads; a larger one is refused.
-pub const NEWEST_VERSION: u32 = LOCATION_VERSION;
+pub const NEWEST_VERSION: u32 = OUTPUTS_VERSION;
+/// How many output numbers each sound output has: 1 to 256 are the engine's card, the next 256
+/// the Speakers, and so on by [`KnownOutput::block`].
+pub const BLOCK_OUTPUTS: u16 = 256;
+/// The most sound outputs beside the engine's card that are remembered.
+pub const MAX_KNOWN_OUTPUTS: usize = 30;
+/// The block of the Speakers: the output the computer uses.
+pub const SPEAKERS_BLOCK: u8 = 1;
 /// The most outputs, and the most inputs, a virtual sound card has (the device core's
 /// `MAX_SETTABLE_PORTS`).
 pub const MAX_CARD_PORTS: u16 = 64;
@@ -112,6 +124,14 @@ pub struct Patch {
     /// device's input, a laptop's microphone, with nobody having asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sends_on_card: Option<bool>,
+    /// The computer's sound outputs beside the engine's card, each with output numbers of its
+    /// own. New in version 6.
+    #[serde(
+        default,
+        rename = "known_output",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub known_outputs: Vec<KnownOutput>,
     #[serde(default, rename = "subscription")]
     pub subscriptions: Vec<Subscription>,
     #[serde(default, rename = "send")]
@@ -119,6 +139,42 @@ pub struct Patch {
     /// How many of both it takes: the engine's, never in the file.
     #[serde(skip)]
     pub profile: Profile,
+}
+
+/// A sound output of the computer beside the engine's card, whose outputs have numbers of their
+/// own for good: `block` times 256, and on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KnownOutput {
+    /// 1 the Speakers ([`SPEAKERS_BLOCK`]), then the others in the order first seen.
+    pub block: u8,
+    /// The system's ID of it; none for the Speakers, which are the output the computer uses.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// The system's name of it.
+    pub name: String,
+    /// One name for each of its outputs.
+    pub outputs: Vec<String>,
+}
+
+impl KnownOutput {
+    /// The number of its first output.
+    pub fn first(&self) -> u16 {
+        u16::from(self.block) * BLOCK_OUTPUTS + 1
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let at = format!("known_output {}", self.block);
+        if self.block == 0 || usize::from(self.block) > MAX_KNOWN_OUTPUTS {
+            return Err(format!("{at}: a block is 1 to {MAX_KNOWN_OUTPUTS}"));
+        }
+        if self.outputs.is_empty() || self.outputs.len() > usize::from(BLOCK_OUTPUTS) {
+            return Err(format!("{at}: it has 1 to {BLOCK_OUTPUTS} outputs"));
+        }
+        for text in [&self.id, &self.name].into_iter().chain(&self.outputs) {
+            check_text_saved("known_output", text).map_err(|e| format!("{at}: {e}"))?;
+        }
+        Ok(())
+    }
 }
 
 fn decided_by_default() -> bool {
@@ -743,6 +799,10 @@ impl Patch {
         if p.version > NEWEST_VERSION {
             return Err(ReadError::Newer(p.version));
         }
+        if p.version < OUTPUTS_VERSION {
+            // Not a field of that version: read past.
+            p.known_outputs.clear();
+        }
         if p.version < LOCATION_VERSION {
             // Not a field of that version: read past.
             p.location.clear();
@@ -805,16 +865,19 @@ impl Patch {
             card: None,
             // New, with no send: nothing to check.
             sends_on_card: Some(false),
+            known_outputs: Vec::new(),
             subscriptions: Vec::new(),
             sends: Vec::new(),
             profile: Profile::default(),
         }
     }
 
-    /// The version a save writes this patch as: [`LOCATION_VERSION`] with a location,
-    /// [`CARD_VERSION`] with a virtual card, else [`PATCH_VERSION`].
+    /// The version a save writes this patch as: [`OUTPUTS_VERSION`] with outputs beside the
+    /// card, [`LOCATION_VERSION`] with a location, [`CARD_VERSION`] with a virtual card, else [`PATCH_VERSION`].
     pub fn file_version(&self) -> u32 {
-        if !self.location.is_empty() {
+        if !self.known_outputs.is_empty() {
+            OUTPUTS_VERSION
+        } else if !self.location.is_empty() {
             LOCATION_VERSION
         } else if self.card.is_some() {
             CARD_VERSION
@@ -829,6 +892,48 @@ impl Patch {
         match self.card {
             Some(c) => &self.outputs[..usize::from(c.outputs).min(self.outputs.len())],
             None => &self.outputs,
+        }
+    }
+
+    /// The sound output beside the card that output number `output` is of, and which of its
+    /// outputs, from 0.
+    fn known_output(&self, output: u16) -> Option<(&KnownOutput, usize)> {
+        let n = output.checked_sub(1)?;
+        let known = |k: &&KnownOutput| u16::from(k.block) == n / BLOCK_OUTPUTS;
+        let found = self.known_outputs.iter().find(known)?;
+        Some((found, usize::from(n % BLOCK_OUTPUTS)))
+    }
+
+    /// The name of output number `output`, one a virtual card no longer has too; None: the patch
+    /// has no such output.
+    pub fn output_name(&self, output: u16) -> Option<&str> {
+        let names = match self.known_output(output) {
+            Some((known, n)) => known.outputs.get(n),
+            None => self.outputs.get(usize::from(output.checked_sub(1)?)),
+        };
+        names.map(String::as_str)
+    }
+
+    /// The same, to give it another.
+    pub fn output_name_mut(&mut self, output: u16) -> Option<&mut String> {
+        let n = usize::from(output.checked_sub(1)?);
+        let (block, at) = (
+            n / usize::from(BLOCK_OUTPUTS),
+            n % usize::from(BLOCK_OUTPUTS),
+        );
+        let mut known = self.known_outputs.iter_mut();
+        match known.find(|k| usize::from(k.block) == block) {
+            Some(known) => known.outputs.get_mut(at),
+            None => self.outputs.get_mut(n),
+        }
+    }
+
+    /// Whether a route may be made to this output: one the card has now, or one of another sound
+    /// output that is known, there or not.
+    pub fn has_output(&self, output: u16) -> bool {
+        match self.known_output(output) {
+            Some((known, n)) => n < known.outputs.len(),
+            None => output > 0 && usize::from(output) <= self.active_outputs().len(),
         }
     }
 
@@ -912,6 +1017,18 @@ impl Patch {
             }
         }
         check_location(&self.location).map_err(|e| e.to_string())?;
+        for (i, k) in self.known_outputs.iter().enumerate() {
+            k.check()?;
+            if self.known_outputs[..i].iter().any(|o| o.block == k.block) {
+                return Err(format!("known_output {} is there twice", k.block));
+            }
+        }
+        if !self.known_outputs.is_empty() && self.outputs.len() > usize::from(BLOCK_OUTPUTS) {
+            return Err(format!(
+                "{} outputs: beside another sound output the card has at most {BLOCK_OUTPUTS}",
+                self.outputs.len()
+            ));
+        }
         let mut highest = self.last_id;
         let mut endpoints: Vec<u32> = Vec::new();
         let mut outputs: Vec<u16> = Vec::new();
@@ -1094,7 +1211,7 @@ impl Patch {
 
     fn check_map(&self, map: &[MapEntry]) -> Result<(), PatchError> {
         for (i, e) in map.iter().enumerate() {
-            if e.output == 0 || usize::from(e.output) > self.outputs.len() {
+            if self.output_name(e.output).is_none() {
                 return Err(PatchError::UnknownOutput(e.output));
             }
             if e.channel == 0 {
@@ -1190,9 +1307,8 @@ impl Patch {
     /// loses it, and goes when it has none left. An output that plays nothing already is left
     /// as it is by a line to nothing, also when a subscription that is off has it.
     pub fn with_map(&self, lines: &[MapLine]) -> Result<RoutesEdit, PatchError> {
-        let outputs = self.active_outputs().len();
         for (i, l) in lines.iter().enumerate() {
-            if l.output == 0 || usize::from(l.output) > outputs {
+            if !self.has_output(l.output) {
                 return Err(PatchError::UnknownOutput(l.output));
             }
             if lines[..i].iter().any(|p| p.output == l.output) {
@@ -1311,9 +1427,8 @@ impl Patch {
         if lines.len() > MAX_TAKE_LINES {
             return Err(PatchError::TooManyRoutes);
         }
-        let outputs = self.active_outputs().len();
         for (i, l) in lines.iter().enumerate() {
-            if l.output == 0 || usize::from(l.output) > outputs {
+            if !self.has_output(l.output) {
                 return Err(PatchError::UnknownOutput(l.output));
             }
             if lines[..i].iter().any(|p| p.output == l.output) {
@@ -1509,10 +1624,16 @@ impl Patch {
         self.subscriptions.iter_mut().find(|s| s.id == id)
     }
 
-    /// map[output index] = Some(stream channel index), both 0-based, length = outputs.len(): what FeedConfig takes.
+    /// map[output index] = Some(stream channel index), both 0-based. Its length is outputs.len(),
+    /// the card's, or with other sound outputs known up to the last of theirs; the runner takes
+    /// it apart by [`BLOCK_OUTPUTS`].
     pub fn feed_map(&self, id: u32) -> Option<Vec<Option<u16>>> {
         let s = self.get(id)?;
-        let mut out = vec![None; self.outputs.len()];
+        let ends = self.known_outputs.iter().map(|k| {
+            let last = usize::from(k.block) * usize::from(BLOCK_OUTPUTS);
+            last + k.outputs.len()
+        });
+        let mut out = vec![None; ends.fold(self.outputs.len(), usize::max)];
         for e in &s.map {
             if let Some(slot) = usize::from(e.output)
                 .checked_sub(1)
@@ -2146,6 +2267,72 @@ mod tests {
         assert_eq!(p.feed_map(2), None);
     }
 
+    fn with_speakers() -> Patch {
+        let mut p = patch();
+        p.known_outputs.push(KnownOutput {
+            block: SPEAKERS_BLOCK,
+            id: String::new(),
+            name: "Speakers".into(),
+            outputs: vec!["Speakers 1".into(), "Speakers 2".into()],
+        });
+        p
+    }
+
+    /// Outputs beside the card have numbers of their own from 257 on, and the card's stay what
+    /// they were: in a map, by name, in a take, and in the file, which only then is version 6.
+    #[test]
+    fn outputs_beside_the_card_have_their_own_numbers() {
+        let card = patch();
+        let outputs = card.outputs.len() as u16;
+        let mut p = with_speakers();
+        assert_eq!(p.output_name(1), card.output_name(1));
+        assert_eq!(p.output_name(257), Some("Speakers 1"));
+        for n in [0, outputs + 1, 256, 259, 512, 513, u16::MAX] {
+            assert!(!p.has_output(n) && p.output_name(n).is_none(), "{n}");
+        }
+        p.add(sub(1, "a", &[(1, 1), (258, 2)])).unwrap();
+        let map = p.feed_map(1).unwrap();
+        assert_eq!(map.len(), 258);
+        let played: Vec<_> = (0..).zip(&map).filter(|(_, c)| c.is_some()).collect();
+        assert_eq!(played, [(0, &Some(0)), (257, &Some(1))]);
+        assert_eq!(
+            p.add(sub(2, "b", &[(259, 1)])),
+            Err(PatchError::UnknownOutput(259))
+        );
+        // A route to the speakers takes nothing from the card.
+        let line = RouteLine {
+            output: 257,
+            to: Some(("b".into(), 1)),
+            expects: Some(None),
+        };
+        let taken = p.with_routes(&[line]).unwrap().patch;
+        assert_eq!(taken.plays(1), Some(("a", 1)));
+        assert_eq!(taken.plays(257), Some(("b", 1)));
+
+        assert_eq!((card.file_version(), p.file_version()), (3, 6));
+        p.version = p.file_version();
+        let text = toml::to_string(&p).unwrap();
+        let (read, _) = Patch::parse_file(&text).unwrap();
+        assert_eq!(read, p);
+        // In an older file the table is no field, and a route on it is a contradiction.
+        let old = text.replace("version = 6", "version = 5");
+        assert!(matches!(
+            Patch::parse_file(&old),
+            Err(ReadError::Contradicts(_))
+        ));
+        for (was, bad) in [
+            ("block = 1", "block = 0"),
+            ("block = 1", "block = 31"),
+            ("\"Speakers 1\", \"Speakers 2\"", ""),
+        ] {
+            assert!(text.contains(was), "{text}");
+            let bad = Patch::parse_file(&text.replace(was, bad));
+            assert!(matches!(bad, Err(ReadError::Contradicts(_))), "{bad:?}");
+        }
+        p.known_outputs.push(p.known_outputs[0].clone());
+        assert!(p.validate().unwrap_err().contains("twice"));
+    }
+
     const UID_A: &str = "00112233445566778899aabbccddeeff";
     const UID_B: &str = "ffeeddccbbaa99887766554433221100";
 
@@ -2470,8 +2657,8 @@ mod tests {
             Err(ReadError::Syntax(_))
         ));
         assert!(matches!(
-            Patch::parse_file("version = 6\nname = \"n\"\noutputs = []\n"),
-            Err(ReadError::Newer(6))
+            Patch::parse_file("version = 7\nname = \"n\"\noutputs = []\n"),
+            Err(ReadError::Newer(7))
         ));
         assert!(matches!(
             Patch::parse_file("version = 2\nname = \"n\"\noutputs = []\nlast_id = 0\n[[subscription]]\nid = 1\nlabel = \"l\"\nname = \"s\"\nenabled = true\nlast_ptp = false\nredundant_set = 0\n[[subscription.map]]\noutput = 1\nchannel = 1\n"),
@@ -2598,10 +2785,10 @@ mod tests {
                 assert_eq!(p.card, None, "{text}");
             }
         }
-        // A version above 5 is refused as newer.
+        // A version above 6 is refused as newer.
         assert!(matches!(
-            Patch::parse_file("version = 6\nname = \"n\"\noutputs = []\n"),
-            Err(ReadError::Newer(6))
+            Patch::parse_file("version = 7\nname = \"n\"\noutputs = []\n"),
+            Err(ReadError::Newer(7))
         ));
     }
 
@@ -2667,10 +2854,10 @@ mod tests {
     }
 
     #[test]
-    fn a_version_6_file_is_refused() {
+    fn a_version_7_file_is_refused() {
         assert!(matches!(
-            Patch::parse_file("version = 6\nname = \"n\"\noutputs = []\n"),
-            Err(ReadError::Newer(6))
+            Patch::parse_file("version = 7\nname = \"n\"\noutputs = []\n"),
+            Err(ReadError::Newer(7))
         ));
     }
 }

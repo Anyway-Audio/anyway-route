@@ -1936,12 +1936,105 @@ fn inputs_are_set_only_while_empty_and_the_input_device_is_saved() {
     assert!(c.set_inputs(0, 1_000, vec![]).is_err());
 }
 
+/// The speakers get outputs of their own once: what the card's first two played, which was heard
+/// on them, is routed to them, a stream that is off too. The older file is kept, and the history
+/// says where and how one goes back.
+#[test]
+fn the_speakers_get_their_outputs_once_and_nobody_loses_sound() {
+    let d = Dir::new("speakers");
+    let mut c = open(&d);
+    c.set_card(0, 1_000, Some(CardKind::Virtual)).unwrap();
+    c.add(0, 1_000, sub(1, "a", &[(1, 2), (3, 1)], None))
+        .unwrap();
+    let off = Subscription {
+        enabled: false,
+        ..sub(2, "b", &[(2, 1)], None)
+    };
+    c.add(0, 1_000, off).unwrap();
+    drop(c);
+    let before = fs::read(d.file()).unwrap();
+
+    let mut c = open(&d);
+    c.offer_speakers(0, 1_000, true);
+    let maps = |p: &Patch| -> Vec<Vec<(u16, u16)>> {
+        let of = |s: &Subscription| s.map.iter().map(|e| (e.output, e.channel)).collect();
+        p.subscriptions.iter().map(of).collect()
+    };
+    let want = [vec![(1, 2), (3, 1), (257, 2)], vec![(2, 1), (258, 1)]];
+    assert_eq!(maps(c.patch()), want);
+    assert!(c
+        .take_actions()
+        .iter()
+        .all(|a| !matches!(a, Action::Leave { .. })));
+    let saved = saved(&d);
+    assert_eq!((saved.version, maps(&saved)), (6, want.to_vec()));
+    let kept = d.0.join("patch.toml.v4");
+    assert_eq!(fs::read(&kept).unwrap(), before);
+    let said = |c: &Core| -> Vec<String> {
+        let all = c.history().since(0);
+        let lines = all.iter().map(|e| e.line.clone());
+        lines.filter(|l| l.contains("version 6")).collect()
+    };
+    let lines = said(&c);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains(&kept.display().to_string()), "{lines:?}");
+    assert!(lines[0].contains("copy patch.toml.v4 over patch.toml"));
+
+    // Once: a route a person takes off the speakers stays off.
+    c.set_map(
+        0,
+        1_000,
+        1,
+        vec![MapEntry {
+            output: 1,
+            channel: 2,
+        }],
+    )
+    .unwrap();
+    drop(c);
+    let mut c = open(&d);
+    c.offer_speakers(0, 1_000, true);
+    assert_eq!(maps(c.patch())[0], [(1, 2)]);
+    assert!(said(&c).is_empty(), "{:?}", said(&c));
+    assert_eq!(fs::read(&kept).unwrap(), before);
+}
+
+/// Where the speakers played nothing before (a Mac), they are only there to be routed to; a card
+/// of one output was heard on both sides; and a pinned patch file is not written.
+#[test]
+fn the_speakers_are_offered_by_what_was_heard() {
+    let d = Dir::new("speakers-not-copied");
+    let mut c = open(&d);
+    c.add(0, 1_000, sub(1, "a", &[(1, 1)], None)).unwrap();
+    c.offer_speakers(0, 1_000, false);
+    assert_eq!(c.patch().subscriptions[0].map.len(), 1);
+    assert!(c.patch().has_output(258));
+
+    let d = Dir::new("speakers-mono");
+    let mut c = open(&d);
+    c.set_card(0, 1_000, Some(CardKind::Virtual)).unwrap();
+    for _ in 0..3 {
+        c.delete_port(0, 1_000, true).unwrap();
+    }
+    c.add(0, 1_000, sub(1, "a", &[(1, 5)], None)).unwrap();
+    drop(c);
+    let before = fs::read(d.file()).unwrap();
+    let mut c = open_in(&d, Mode::Pinned);
+    c.offer_speakers(0, 1_000, true);
+    let outputs = c.patch().subscriptions[0]
+        .map
+        .iter()
+        .map(|e| (e.output, e.channel));
+    assert_eq!(outputs.collect::<Vec<_>>(), [(1, 5), (257, 5), (258, 5)]);
+    assert_eq!(fs::read(d.file()).unwrap(), before);
+}
+
 #[test]
 fn a_newer_version_is_unreadable() {
     let d = Dir::new("v3");
     let text = fs::read_to_string(open_sends_path(&d))
         .unwrap()
-        .replace("version = 4", "version = 6");
+        .replace("version = 4", "version = 7");
     // No checksum line: with one that fails, a version number is read as damage.
     let text: String = text
         .lines()

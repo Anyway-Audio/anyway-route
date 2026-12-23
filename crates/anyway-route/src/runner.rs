@@ -191,7 +191,7 @@ struct Waiting {
 
 /// How many outputs a block has: outputs 1 to 256 of the patch are the engine's card, the next
 /// 256 those of another sound device, and so on. A map is one entry an output, all blocks in one.
-pub const BLOCK_OUTPUTS: usize = 256;
+pub const BLOCK_OUTPUTS: usize = anyway_route_core::patch::BLOCK_OUTPUTS as usize;
 
 /// The sound devices played on, by block: 0 is the engine's card.
 #[derive(Default)]
