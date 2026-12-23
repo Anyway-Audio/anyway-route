@@ -35,6 +35,13 @@ mode white at 30 % (16 %). No cell moves.
   on loopback). The phone and any receiver without PTP time a stream by its arrivals: nothing
   changes for them.
 
+### Changed: the routing page is several times faster on a large network
+
+Each draw asked for the words of every crosspoint one at a time, and each asking went over
+every row and column. A draw now asks once. With 500 devices found and 10 engines, unfolding
+everything takes about 0.5 s where it took 2 s, and a scroll no longer stalls. A site of
+many hundred devices is still slow to open.
+
 ### Added: live levels over AES70 (docs/design/live-levels.md)
 
 - The engine measures a sample peak and an RMS (over 100 ms, in dBFS) of each input of the card,
