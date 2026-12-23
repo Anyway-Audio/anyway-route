@@ -877,3 +877,15 @@ body.phone .matrix .h-channel th {
   align-items: flex-start;
   gap: 0;
 }
+
+/* Grid lines are drawn over every cell fill, grey blocks included: a grey block's lines are the
+   same weight and colour as the ones over the white cells beside it. Group lines stay as they are. */
+.matrix td.na,
+.matrix td.own {
+  border-color: var(--line);
+}
+
+.matrix tr.device > td.na::before,
+.matrix tr.loc > td.na::before {
+  border-color: var(--line);
+}
