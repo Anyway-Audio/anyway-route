@@ -69,9 +69,9 @@ listed at its end.
   change replaces now goes as soon as something after it is heard, and at most 2 s after it was
   replaced, each by its own time.
 - **Changed**: changes made faster than they can be heard come down to the newest. A change
-  that comes before the last one was heard takes its place at once, so a correction is heard as
-  soon as a first change, about 0.2 s after it, and going straight back changes nothing. While
-  changes go on without a pause, one is heard about every half second.
+  that comes before the last one was heard takes its place at once, so a correction is heard 0.2 to
+  0.4 s after it, mostly as soon as a first change, and going straight back changes nothing.
+  While changes go on without a pause, one is heard about every half second.
 - A mixer with no room left never stops or refuses a subscription. One that plays goes on by its
   old map until there is room; a new one waits, and has the room that comes before any change.
   The history says "waits for room" once for each subscription, and how often it waited in one
