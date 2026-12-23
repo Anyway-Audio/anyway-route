@@ -10,6 +10,10 @@
 //! once it has lasted for [`LOOKS`] more: a block that came late, or was stamped a little off, to
 //! either side, makes up for it with the next.
 
+/// A device just opened is not judged for this long. Its two sides start one after the other, and
+/// the engine opens its sends and streams meanwhile: on a quiet Raspberry Pi 5 with a virtual sound
+/// card, 5 stops of the input and 26 errors of the output, all in the first 11 s, and none after.
+pub const START_MS: u64 = 15_000;
 /// Less than this is not told from a block that came late.
 const LEAST_MS: f64 = 5.0;
 /// So many looks later it still has to be behind.
@@ -35,6 +39,8 @@ pub struct InputGaps {
     count: u64,
     total_ms: u64,
     line_ms: Option<u64>,
+    /// The device looked at, and since when it is.
+    since: Option<(u64, u64)>,
     /// Not said yet: how many and how long.
     folded: (u64, u64),
 }
@@ -60,6 +66,17 @@ impl InputGaps {
         (frame, part): (u32, f64),
         rate: u32,
     ) -> Option<String> {
+        let since_ms = match self.since {
+            Some((of, since_ms)) if of == source => since_ms,
+            _ => {
+                self.since = Some((source, now_ms));
+                now_ms
+            }
+        };
+        if now_ms.saturating_sub(since_ms) < START_MS {
+            self.from = None;
+            return self.folded_line(now_ms);
+        }
         let now = Point {
             source,
             at_ns,
@@ -114,6 +131,53 @@ impl InputGaps {
     }
 }
 
+/// The errors the output device got over (its buffer ran empty, most often), which it counts from 0
+/// each time it is opened.
+#[derive(Debug, Default)]
+pub struct OutputErrors {
+    total: u64,
+    /// As the device last counted them, and since when it is open.
+    last: Option<(u64, u64)>,
+    said: u64,
+    line_ms: Option<u64>,
+}
+
+impl OutputErrors {
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
+    /// A look at `now_ms`: the device's count, None without one. A line for the history.
+    pub fn look(&mut self, now_ms: u64, count: Option<u64>) -> Option<String> {
+        let Some(count) = count else {
+            self.last = None;
+            return None;
+        };
+        let (before, since_ms) = self
+            .last
+            .filter(|(before, _)| *before <= count)
+            .unwrap_or((0, now_ms));
+        self.last = Some((count, since_ms));
+        if now_ms.saturating_sub(since_ms) >= START_MS {
+            self.total += count - before;
+        }
+        let due = self
+            .line_ms
+            .is_none_or(|t| now_ms.saturating_sub(t) >= LINE_EVERY_MS);
+        if self.total == self.said || !due {
+            return None;
+        }
+        let times = match self.total - self.said {
+            1 => "once".to_string(),
+            n => format!("{n} times"),
+        };
+        (self.said, self.line_ms) = (self.total, Some(now_ms));
+        Some(format!(
+            "the output device ran out of sound, or got over another error, {times}: the outputs may have clicked"
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,11 +188,15 @@ mod tests {
     fn passes(behind: impl Fn(u64) -> f64, until_ms: u64) -> (InputGaps, Vec<(u64, String)>) {
         let mut g = InputGaps::default();
         let mut said = Vec::new();
-        for now in (0..=until_ms).step_by(50) {
+        // It has been open for long enough.
+        for at_ms in (0..=START_MS + until_ms).step_by(50) {
+            let now = at_ms.saturating_sub(START_MS);
             // The count starts near its end, so that it wraps.
             let frames = (now as f64 - behind(now)) * 48.0 + 4_294_900_000.0;
             let at = (frames.floor() as u64 as u32, frames.fract());
-            let line = g.look(now, 1, now as i64 * 1_000_000, at, RATE);
+            let at_ns = at_ms as i64 * 1_000_000;
+            let at = (at.0.wrapping_add((at_ms - now) as u32 * 48), at.1);
+            let line = g.look(at_ms, 1, at_ns, at, RATE);
             said.extend(line.map(|l| (now, l)));
         }
         (g, said)
@@ -187,6 +255,43 @@ mod tests {
             })
             .sum();
         assert_eq!(sum, 1_800, "{said:?}");
+    }
+
+    #[test]
+    fn what_happens_while_a_device_starts_is_not_counted() {
+        // As a quiet Raspberry Pi 5 had it: five stops in the first ten seconds, none after.
+        let starts = |now: u64| (now.min(8_000) / 1_600) as f64 * 30.0;
+        let mut g = InputGaps::default();
+        for source in [1, 2] {
+            for now in (0..60_000).step_by(50) {
+                let frames = (now as f64 - starts(now)) * 48.0 + 1_000_000.0;
+                let at = (frames.floor() as u32, frames.fract());
+                let at_ms = source * 100_000 + now;
+                assert_eq!(
+                    g.look(at_ms, source, at_ms as i64 * 1_000_000, at, RATE),
+                    None
+                );
+            }
+        }
+        assert_eq!(g.totals(), (0, 0));
+
+        let mut e = OutputErrors::default();
+        // 26 in the first ten seconds, one at a minute; then the device is opened again.
+        for (from, count) in [(0, 26), (100_000, 26)] {
+            for now in (0..60_000u64).step_by(50) {
+                let errors = (now / 384).min(count);
+                assert_eq!(e.look(from + now, Some(errors)), None, "{now}");
+            }
+            let line = e.look(from + 60_000, Some(count + 1)).unwrap();
+            assert!(line.contains("another error, once:"), "{line}");
+            assert_eq!(e.look(from + 61_000, None), None);
+        }
+        assert_eq!(e.total(), 2);
+        // A device that goes on having them is said soon enough.
+        let mut e = OutputErrors::default();
+        let mut looks = (0..60_000u64).step_by(50);
+        let first = looks.find_map(|now| e.look(now, Some(now / 100)).map(|_| now));
+        assert_eq!(first, Some(START_MS));
     }
 
     #[test]
