@@ -238,7 +238,9 @@ a pair. It is the same patch: nothing is kept beside it.
   nothing is changed. They are not joined into one, since a controller would then be told that a
   map took effect when another took its place. In the history, 5 a minute from one address have
   their lines and the rest are counted in one.
-- On a pinned engine (`--pinned`) every change over NMOS is answered 423, over IS-05 too.
+- On a pinned engine (`--pinned`) every change over NMOS is answered 423, over IS-05 too. That
+  holds for a scheduled one, and for one that is only staged: the pin lasts as long as the engine
+  runs, and nothing that waits outlives that.
 - To play a stream, connect a Receiver to it over IS-05; its channels are then an Input, and any
   output can take any of them.
 - A stream no output plays any more leaves the patch, as on the page. It stays listed as an Input,
@@ -260,7 +262,11 @@ a pair. It is the same patch: nothing is kept beside it.
 - The history says when a channel map is scheduled, for which outputs and when, when it is
   deleted, and when it is made or fails, with who scheduled it and when. Times in these lines are
   UTC; the page shows them as the reader's own. A scheduled map past the 5 a minute from one
-  address has only its changes in the history, and a line if it fails.
+  address has only its changes in the history, and a line if it fails. Scheduled changes over
+  IS-05 have the same lines; those of one bulk request share theirs.
+- A scheduled change is made whatever was changed on the page meanwhile. The history names what it
+  wrote over: "output 3 (Out 3): ..., was ...", or "inputs 2, 1, was 1, 2" for a send whose inputs
+  a channel map changed.
 - A changed map, whoever changed it, gives the Device a new `version`, and the Source of each send
   whose inputs changed.
 

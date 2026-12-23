@@ -1,5 +1,5 @@
-//! The channel maps a controller has scheduled (IS-08), in the history's words: when one is
-//! taken, deleted, made or fails. Else an output changes at some hour by itself, and nothing
+//! What a controller has scheduled, channel maps (IS-08) and changes of sends and receivers
+//! (IS-05), in the history's words: when it is taken, deleted, made or fails. Else an output changes at some hour by itself, and nothing
 //! says who asked for it.
 
 use anyway_route::core::core::Core;
@@ -95,6 +95,117 @@ impl Scheduled {
     }
 }
 
+/// A scheduled change of a send or receiver.
+#[derive(Clone, Debug)]
+struct Change {
+    id: Uuid,
+    name: String,
+    /// In milliseconds since 1970: when it is due and when it was asked for, and by whom.
+    due: u64,
+    at: u64,
+    by: String,
+}
+
+/// As [`Scheduled`], for IS-05. Those one request scheduled for one moment (a bulk request)
+/// share their lines.
+#[derive(Debug, Default)]
+pub struct Changes(Vec<Change>);
+
+impl Changes {
+    /// A request scheduled these, each with its name and when it is due (from now, in
+    /// milliseconds). The lines.
+    pub fn taken(&mut self, new: Vec<(Uuid, String, u64)>, unix_ms: u64, by: &str) -> Vec<String> {
+        let new = new.into_iter().map(|(id, name, left)| Change {
+            id,
+            name,
+            due: unix_ms.saturating_add(left),
+            at: unix_ms,
+            by: host(by).to_string(),
+        });
+        let new: Vec<Change> = new.collect();
+        self.0.retain(|c| new.iter().all(|n| n.id != c.id));
+        self.0.extend(new.iter().cloned());
+        together(new, |what, c| {
+            format!("NMOS: a change of {what} is scheduled for {}", iso(c.due))
+        })
+    }
+
+    /// A request deleted these. The lines.
+    pub fn deleted(&mut self, ids: &[Uuid]) -> Vec<String> {
+        let gone = ids.iter().filter_map(|id| self.take(*id)).collect();
+        together(gone, |what, c| {
+            format!(
+                "NMOS: the change of {what} scheduled for {} is deleted",
+                iso(c.due)
+            )
+        })
+    }
+
+    /// These were due: made, or failed and why; `name` for one whose taking was not said. The
+    /// lines; a failure always has one.
+    pub fn ended(
+        &mut self,
+        ended: Vec<(Uuid, Option<String>)>,
+        name: impl Fn(Uuid) -> String,
+    ) -> Vec<String> {
+        let (mut made, mut failed) = (Vec::new(), Vec::new());
+        for (id, why) in ended {
+            match (self.take(id), why) {
+                (Some(c), None) => made.push(c),
+                (None, None) => {}
+                (c, Some(why)) => {
+                    let what = c.map_or_else(
+                        || format!("a scheduled change of {}", name(id)),
+                        |c| format!("the change of {}, {},", c.name, asked(&c)),
+                    );
+                    failed.push(format!("NMOS: {what} failed: {why}"));
+                }
+            }
+        }
+        let mut lines = together(made, |what, c| {
+            format!("NMOS: the change of {what}, {}, is made", asked(c))
+        });
+        lines.extend(failed);
+        lines
+    }
+
+    /// Lets go of those that wait no more, whatever ended them (a send removed, say).
+    pub fn keep(&mut self, waits: impl Fn(Uuid) -> bool) {
+        self.0.retain(|c| waits(c.id));
+    }
+
+    fn take(&mut self, id: Uuid) -> Option<Change> {
+        let at = self.0.iter().position(|c| c.id == id)?;
+        Some(self.0.remove(at))
+    }
+}
+
+fn asked(c: &Change) -> String {
+    format!("scheduled at {} by {}", iso(c.at), c.by)
+}
+
+/// One line for all that one request scheduled for one moment: `line` of their names and the
+/// first.
+fn together(mut all: Vec<Change>, line: impl Fn(&str, &Change) -> String) -> Vec<String> {
+    let mut lines = Vec::new();
+    while let Some(first) = all.first().cloned() {
+        let same = |c: &Change| (iso(c.due), c.at, &c.by) == (iso(first.due), first.at, &first.by);
+        let (these, rest): (Vec<Change>, Vec<Change>) = all.iter().cloned().partition(same);
+        all = rest;
+        let mut names: Vec<&str> = these.iter().map(|c| c.name.as_str()).collect();
+        names.sort_unstable();
+        let more = names.len().saturating_sub(MAX_NAMED);
+        let more = if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        };
+        names.truncate(MAX_NAMED);
+        lines.push(line(&format!("{}{more}", names.join(", ")), &first));
+    }
+    lines
+}
+
 /// The outputs and sends an action names: "outputs 3-4 and send Stage".
 fn outputs(core: &Core, action: &Value) -> String {
     let (mut numbers, mut sends) = (Vec::new(), Vec::new());
@@ -104,7 +215,7 @@ fn outputs(core: &Core, action: &Value) -> String {
             let of = channels.as_object().into_iter().flatten();
             numbers.extend(of.filter_map(|(c, _)| Some(first + c.parse::<u16>().ok()? as u32)));
         } else if let Some(s) = core.patch().sends.iter().find(|s| send_id(s) == *id) {
-            sends.push(s.name.clone());
+            sends.push(format!("{:?}", s.name));
         }
     }
     numbers.sort_unstable();
@@ -163,6 +274,45 @@ fn iso(unix_ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_changes_of_one_request_share_a_line_and_a_failure_has_its_own() {
+        let id = |n: u8| Uuid::new_v4([n; 16]);
+        let new = |n: u8, left| (id(n), format!("receiver Out {n}"), left);
+        let mut c = Changes::default();
+        let six = (1..=6).map(|n| new(n, 60_000)).collect();
+        let names = "receiver Out 1, receiver Out 2, receiver Out 3, receiver Out 4 and 2 more";
+        assert_eq!(
+            c.taken(six, 0, "192.0.2.99:4000"),
+            [format!(
+                "NMOS: a change of {names} is scheduled for 1970-01-01T00:01:00Z"
+            )]
+        );
+        // At another moment: a line of its own.
+        let two = vec![new(7, 1_000), new(8, 9_000)];
+        assert_eq!(c.taken(two, 0, "192.0.2.99:4001").len(), 2);
+        assert_eq!(
+            c.deleted(&[id(7), id(9)]),
+            ["NMOS: the change of receiver Out 7 scheduled for 1970-01-01T00:00:01Z is deleted"]
+        );
+        let mut ended: Vec<_> = (1..=5).map(|n| (id(n), None)).collect();
+        ended.extend([
+            (id(6), Some("no".to_string())),
+            (id(9), Some("no".to_string())),
+            (id(10), None),
+        ]);
+        let asked = "scheduled at 1970-01-01T00:00:00Z by 192.0.2.99,";
+        assert_eq!(
+            c.ended(ended, |_| "send Gone".into()),
+            [
+                format!("NMOS: the change of receiver Out 1, receiver Out 2, receiver Out 3, receiver Out 4 and 1 more, {asked} is made"),
+                format!("NMOS: the change of receiver Out 6, {asked} failed: no"),
+                "NMOS: a scheduled change of send Gone failed: no".to_string(),
+            ]
+        );
+        c.keep(|_| false);
+        assert!(c.0.is_empty());
+    }
 
     #[test]
     fn times_and_addresses_are_written_out() {

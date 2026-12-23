@@ -29,7 +29,7 @@ pub struct Refused {
 }
 
 /// How a person knows an entry: `send Stage left`. The node and the device are the engine.
-fn name_of(r: &NodeResources, id: Uuid) -> Option<(u8, String)> {
+pub fn name_of(r: &NodeResources, id: Uuid) -> Option<(u8, String)> {
     let label = |l: &str| l.chars().take(MAX_NAME).collect::<String>();
     if r.node.core.id == id || r.devices.iter().any(|d| d.core.id == id) {
         return Some((0, "this engine".into()));

@@ -24,8 +24,11 @@ listed at its end.
 - A change over NMOS is "NMOS 192.0.2.99" in the history and the events, and one a controller
   scheduled is "NMOS, scheduled"; a person with no name is "anonymous 192.0.2.7". Before, all
   three were "anonymous".
-- The history says when an NMOS channel map is scheduled, for which outputs and when, when it is
-  deleted, and, when it is made, who had scheduled it.
+- The history says when an NMOS controller schedules a change (IS-05 or IS-08), of what and for
+  when, when it is deleted, and, when it is made, who had scheduled it. A change of a Receiver
+  names what its outputs played before, and a channel map the inputs a send had.
+- **Changed:** an engine started with `--pinned` answers 423 to an NMOS change that is scheduled or
+  staged. Before, it took it, and it failed when it was due.
 
 ### Added: what an NMOS registry refuses is an alert
 

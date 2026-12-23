@@ -1438,6 +1438,10 @@ async fn a_receiver_is_patched_over_http_and_the_change_is_registered_and_kept()
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&answer));
     assert_eq!(lock(&core).patch().subscriptions[0].name, "Desk A");
     assert_eq!(edits.load(Ordering::SeqCst), 1);
+    let of_output = |e: &anyway_route::core::history::Event| {
+        e.line.starts_with("output 1 (") && e.line.ends_with("): \"Desk A\" channel 1, was nothing")
+    };
+    assert!(lock(&core).history().since(0).iter().any(of_output));
     // The history says NMOS made it, from the peer (via 5 is NMOS in the device core's numbers:
     // anyway_control_face::numbers::via::NMOS).
     {
@@ -1766,7 +1770,7 @@ async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once()
     assert_eq!((status, body.len()), (204, 0));
     let name = lock(&core).patch().sends[0].name.clone();
     let due = "1970-01-01T00:01:05Z";
-    let of = format!("channel map for send {name}");
+    let of = format!("channel map for send {name:?}");
     let mut said = vec![
         (format!("NMOS: a {of} is scheduled for {due}"), true),
         (
@@ -1798,9 +1802,70 @@ async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once()
         false,
     ));
     assert_eq!(nmos(&lock(&core)), said);
+    // What it wrote over is named.
+    let over = |e: &anyway_route::core::history::Event| e.line == "inputs 2, 1, was 1, 2";
+    assert!(lock(&core).history().since(seen).iter().any(over));
     let made = lock(&core).history().since(seen);
     let of_schedule = CoreFace::source(None);
     assert!(made.iter().filter(|e| e.source == of_schedule).count() >= 2);
+    // The same for a send and receivers over IS-05: one by one, and in a bulk request.
+    let (tx, rx) = {
+        let n = lock_node(&node);
+        let all = n.api.resources();
+        let ids = all.receivers.iter().map(|r| r.core.id).collect::<Vec<_>>();
+        (all.senders[0].core.id, ids)
+    };
+    let is05 = |how: &str, path: &str, body: Value| {
+        let body = body.to_string();
+        format!(
+            "{how} /x-nmos/connection/v1.1/{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let staged = format!("single/senders/{tx}/staged");
+    let at_60 = serde_json::json!({"master_enable": false, "activation":
+        {"mode": "activate_scheduled_relative", "requested_time": "60:0"}});
+    let seen = lock(&core).history().since(0).last().unwrap().seq;
+    let (status, _) = http(at, &is05("PATCH", &staged, at_60.clone())).await;
+    assert_eq!(status, 202);
+    // Refused, as it is locked: nothing is said.
+    let (status, _) = http(at, &is05("PATCH", &staged, at_60.clone())).await;
+    assert_eq!(status, 423);
+    let none = serde_json::json!({"activation": {"mode": null}});
+    let (status, _) = http(at, &is05("PATCH", &staged, none)).await;
+    assert_eq!(status, 200);
+    let all: Vec<Value> = rx[..2]
+        .iter()
+        .map(|id| serde_json::json!({"id": id, "params": at_60}))
+        .collect();
+    let (status, _) = http(at, &is05("POST", "bulk/receivers", all.into())).await;
+    assert_eq!(status, 200);
+    let mut face = DynFace(core_face(&core, &s, edits.clone())(None));
+    let left = lock_node(&node).make_changes(tai_now().checked_add(t(61)).unwrap(), &mut face);
+    assert_eq!(left, Vec::<String>::new());
+    let outs = {
+        let n = lock_node(&node);
+        let mut names = [n.name_of(rx[0]), n.name_of(rx[1])];
+        names.sort();
+        assert_eq!(names[0], "receiver \"Out 1-2\"");
+        names.join(", ")
+    };
+    let said: Vec<_> = lock(&core)
+        .history()
+        .since(seen)
+        .into_iter()
+        .filter(|e| e.line.contains("change of "))
+        .map(|e| (e.line, e.source.peer.is_empty()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (format!("NMOS: a change of send {name:?} is scheduled for {due}"), false),
+            (format!("NMOS: the change of send {name:?} scheduled for {due} is deleted"), false),
+            (format!("NMOS: a change of {outs} is scheduled for {due}"), false),
+            (format!("NMOS: the change of {outs}, scheduled at 1970-01-01T00:00:05Z by 127.0.0.1, is made"), true),
+        ]
+    );
     // A salvo of 20, each of one output, as a controller makes that posts them one by one: all
     // of them are taken.
     lock_node(&node).map_rate = MapRate::default();
@@ -1834,6 +1899,97 @@ async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once()
     // Reading is not limited.
     let (status, _) = http(at, &get("channelmapping/v1.0/map/active")).await;
     assert_eq!(status, 200);
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_pinned_engine_refuses_what_is_scheduled_at_once() {
+    use anyway_route::core::nmos::connection::CoreFace;
+    use anyway_route::core::store::{Mode, Store};
+    let d = Dir::new("pinned-schedule");
+    let shared = core(&d);
+    let file = lock(&shared).store_path().to_path_buf();
+    let identity = lock(&shared).identity();
+    *lock(&shared) = Core::open(
+        Store::at(file).with_mode(Mode::Pinned),
+        None,
+        "Studio A",
+        None,
+        Vec::new(),
+        true,
+        0,
+        1_000,
+    );
+    lock(&shared).set_identity(identity);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let mut s = settings(at.port());
+    s.connection_api = true;
+    let edits: Arc<AtomicU64> = Default::default();
+    let mut n = Node::new(
+        &lock(&shared),
+        s.clone(),
+        Cors::default(),
+        t(1),
+        edits.clone(),
+    );
+    let (c, e, known) = (shared.clone(), edits.clone(), n.known.clone());
+    n.map = Some(Arc::new(move |peer| CoreMap {
+        core: c.clone(),
+        known: known.clone(),
+        now: Arc::new(|| (0, 5_000)),
+        tai: Arc::new(tai_now),
+        edits: e.clone(),
+        who: CoreFace::source(peer),
+    }));
+    let (tx, rx) = {
+        let all = n.api.resources();
+        (all.senders[0].core.id, all.receivers[0].core.id)
+    };
+    let node = Arc::new(Mutex::new(n));
+    let face = core_face(&shared, &s, edits.clone());
+    let task = tokio::spawn(serve(listener, node.clone(), Options::default(), face));
+    let ask = |how: &str, path: String, body: Value| {
+        let body = body.to_string();
+        format!(
+            "{how} /x-nmos/{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let later =
+        serde_json::json!({"mode": "activate_scheduled_relative", "requested_time": "60:0"});
+    let seen = lock(&shared).history().since(0).last().map_or(0, |e| e.seq);
+    let map = |output: &str| serde_json::json!({"activation": later, "action": {output: {"0": {"input": null, "channel_index": null}}}});
+    let maps = "channelmapping/v1.0/map/activations".to_string();
+    let (status, body) = http(at, &ask("POST", maps.clone(), map("out-1"))).await;
+    let body = String::from_utf8_lossy(&body).to_string();
+    assert_eq!(status, 423, "{body}");
+    assert!(
+        body.contains("--pinned") && body.contains("nothing was scheduled"),
+        "{body}"
+    );
+    assert_eq!(lock_node(&node).channels.pending(), 0);
+    // What is wrong in itself is still said so.
+    assert_eq!(http(at, &ask("POST", maps, map("out-99"))).await.0, 400);
+    // Over IS-05 as well, in a bulk request too.
+    let change = serde_json::json!({"master_enable": false, "activation": later});
+    for path in [format!("senders/{tx}"), format!("receivers/{rx}")] {
+        let path = format!("connection/v1.1/single/{path}/staged");
+        let (status, body) = http(at, &ask("PATCH", path, change.clone())).await;
+        assert_eq!(status, 423);
+        assert!(String::from_utf8_lossy(&body).contains("--pinned"));
+    }
+    let all = serde_json::json!([{"id": rx, "params": change}]);
+    let (status, body) = http(
+        at,
+        &ask("POST", "connection/v1.1/bulk/receivers".into(), all),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v[0]["code"], 423);
+    assert!(lock_node(&node).waiting().is_empty());
+    assert!(lock(&shared).history().since(seen).is_empty());
     task.abort();
 }
 

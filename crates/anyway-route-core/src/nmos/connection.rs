@@ -51,8 +51,9 @@ use super::{
     Versions, OTHER_APIS,
 };
 use crate::core::{lock, Core, Refused, Shared};
-use crate::patch::{MapEntry, PathEntry, SendStream, Subscription, MAX_SDP};
+use crate::patch::{MapEntry, PathEntry, Played, SendStream, Subscription, MAX_SDP};
 use crate::send_state::SendFine;
+use crate::store::Mode;
 
 /// The RTP port a Receiver shows when nothing is received (RFC 3551's default for RTP).
 pub const DEFAULT_RTP_PORT: u16 = 5004;
@@ -479,6 +480,21 @@ pub(super) fn refused(e: Refused) -> NmosError {
         Refused::Pinned => NmosError::new(423, e.to_string()),
         other => NmosError::internal(other.to_string()),
     }
+}
+
+/// A pinned engine takes no change as long as it runs (`--pinned`), so none is staged either, to
+/// be refused only when it is due.
+fn not_pinned(core: &Core) -> Result<(), NmosError> {
+    match core.store_mode() {
+        Mode::Pinned => Err(refused(Refused::Pinned)),
+        _ => Ok(()),
+    }
+}
+
+/// What `output` plays, kept past the next change.
+fn plays(core: &Core, output: u16) -> Played {
+    let now = core.patch().plays(output);
+    now.map(|(name, channel)| (name.to_string(), channel))
 }
 
 /// The outputs of the pair starting at `first`, of `outputs`.
@@ -1156,6 +1172,7 @@ impl CoreFace {
 impl Face for CoreFace {
     fn check_sender(&mut self, id: Uuid, staged: &SenderStaged) -> Result<(), NmosError> {
         let c = lock(&self.core);
+        not_pinned(&c)?;
         let send = self
             .send_of(&c, id)
             .and_then(|s| c.patch().send(s).cloned())
@@ -1168,6 +1185,7 @@ impl Face for CoreFace {
     /// scheduled activation comes due).
     fn check_receiver(&mut self, id: Uuid, staged: &ReceiverStaged) -> Result<(), NmosError> {
         let c = lock(&self.core);
+        not_pinned(&c)?;
         let first = self
             .first_of(&c, id)
             .ok_or_else(|| NmosError::not_found("no such Receiver"))?;
@@ -1267,8 +1285,17 @@ impl Face for CoreFace {
                 .first_of(&c, id)
                 .ok_or_else(|| NmosError::not_found("no such Receiver"))?;
             let before = c.patch().subscriptions.clone();
+            let outputs = pair(first, c.patch().outputs.len());
+            let played: Vec<_> = outputs.iter().map(|o| plays(&c, *o)).collect();
             let r = c.made_by(self.who.clone(), |c| {
                 activate_receiver(c, now, first, params)?;
+                // As a channel map's: what was written over is named.
+                for (output, was) in outputs.iter().zip(&played) {
+                    let now_plays = plays(c, *output);
+                    if now_plays != *was {
+                        c.say_output(now.1, *output, was, &now_plays);
+                    }
+                }
                 // As for a Sender.
                 if params.master_enable && c.patch().subscriptions == before {
                     if let Some(id) = held_by(c.patch(), first).map(|s| s.id) {

@@ -686,13 +686,20 @@ export function formatHeard(ms) {
   return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-/** A history line with each time in it (`2026-12-23T19:15:00Z`) as the reader's own; with its date when that is not today. */
+/**
+ * The engine's own line on what an NMOS controller scheduled, up to its time: what is scheduled
+ * (outputs by number, names in quotes), then the time. Read from the start, each name as a whole,
+ * so that nothing a name holds is taken for the time.
+ */
+const SCHEDULED = /^(NMOS: (?:a|the) (?:channel map for|change of) (?:[a-z0-9, -]|"(?:[^"\\]|\\.)*")*?scheduled (?:for|at) )(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)/;
+
+/** A history line with the engine's own time in it as the reader's; with its date when that is not today. */
 export function localTimes(line, now = Date.now()) {
-  return line.replace(/\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/g, (iso) => {
+  return line.replace(SCHEDULED, (all, before, iso) => {
     const at = new Date(iso);
-    if (Number.isNaN(at.getTime())) return iso;
+    if (Number.isNaN(at.getTime())) return all;
     const today = at.toDateString() === new Date(now).toDateString();
-    return today ? formatHeard(at.getTime()) : `${at.toLocaleDateString()} ${formatHeard(at.getTime())}`;
+    return before + (today ? formatHeard(at.getTime()) : `${at.toLocaleDateString()} ${formatHeard(at.getTime())}`);
   });
 }
 

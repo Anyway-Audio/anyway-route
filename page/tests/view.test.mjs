@@ -1168,7 +1168,20 @@ test("a time in a history line is the reader's own, with its date when that is n
   assert.equal(localTimes(line, at), words + formatHeard(at));
   const later = at + 3 * 86_400_000;
   assert.equal(localTimes(line, later), `${words}${new Date(at).toLocaleDateString()} ${formatHeard(at)}`);
-  assert.equal(localTimes("renamed 2026-13-45T99:00:00Z", at), "renamed 2026-13-45T99:00:00Z");
+  // Never one inside a name, whatever the name; nor one that is no time.
+  const t = "2026-12-23T19:15:00Z";
+  for (const name of [`Take ${t}`, `a" scheduled for ${t}`, `scheduled at ${t} by \\`]) {
+    const quoted = JSON.stringify(name);
+    const made = (when) => `NMOS: the change of send ${quoted}, receiver "Out 1-2" and 3 more, scheduled at ${when} by 192.0.2.99, is made`;
+    assert.equal(localTimes(made(t), at), made(formatHeard(at)));
+    const failed = (when) => `NMOS: the channel map for outputs 1-2, 5 and send ${quoted}, scheduled at ${when} by 192.0.2.99, failed, and nothing of it was made: at ${t}`;
+    assert.equal(localTimes(failed(t), at), failed(formatHeard(at)));
+    for (const other of [`subscription ${name} renamed`, name, `NMOS: a scheduled change of send ${quoted} failed: no`]) {
+      assert.equal(localTimes(other, at), other);
+    }
+  }
+  const none = "NMOS: a channel map for output 3 is scheduled for 2026-13-45T99:00:00Z";
+  assert.equal(localTimes(none, at), none);
 });
 
 test("a device found and the device's facts are read, the device ID as 32 hex digits", () => {

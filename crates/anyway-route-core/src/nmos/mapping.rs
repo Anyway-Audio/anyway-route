@@ -320,7 +320,7 @@ impl Known {
                 let s = if more == 1 { "" } else { "s" };
                 let by = if who.is_empty() { "a schedule" } else { who };
                 lines.push(format!(
-                    "NMOS: {more} more channel map{s} by {by} within a minute, not listed one by one"
+                    "NMOS: {more} more channel map{s} or scheduled change{s} by {by} within a minute, not listed one by one"
                 ));
             }
             !over

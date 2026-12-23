@@ -3689,7 +3689,10 @@ mod is08 {
         b.map.tell_rest();
         b.map.tell_rest();
         assert_eq!(
-            took(&b, "95 more channel maps by 192.0.2.99 within a minute"),
+            took(
+                &b,
+                "95 more channel maps or scheduled changes by 192.0.2.99 within a minute"
+            ),
             1
         );
         // The next minute's are told again.

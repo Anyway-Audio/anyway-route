@@ -22,7 +22,7 @@ use crate::network::{
 };
 use crate::patch::{
     check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Format, MapEntry,
-    MapLine, Patch, PatchError, RouteLine, RoutesEdit, SendStream, Subscription,
+    MapLine, Patch, PatchError, Played, RouteLine, RoutesEdit, SendStream, Subscription,
     DEFAULT_CARD_PORTS, MAX_CARD_PORTS, SEND_PORT,
 };
 use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
@@ -1030,17 +1030,23 @@ impl Core {
             edit.patch.check_sources(sources)?;
             let send = edit.patch.send_mut(*id).ok_or(PatchError::UnknownId(*id))?;
             if send.sources != *sources {
-                send.sources.clone_from(sources);
-                resourced.push(*id);
+                let was = std::mem::replace(&mut send.sources, sources.clone());
+                resourced.push((*id, was));
             }
         }
         if edit.is_empty() && resourced.is_empty() {
             return Ok(edit);
         }
         self.commit(unix_ms, edit.patch.clone())?;
-        for &id in &resourced {
+        for &(id, ref was) in &resourced {
             if told {
                 self.route_send(unix_ms, id, RouteChange::MapSet);
+                let list = |s: &[u16]| s.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+                let now = self
+                    .patch
+                    .send(id)
+                    .map_or(String::new(), |s| list(&s.sources));
+                self.say(unix_ms, id, format!("inputs {now}, was {}", list(was)));
             }
             self.upsert_send(now_ms, unix_ms, id);
         }
@@ -1055,18 +1061,8 @@ impl Core {
         if told {
             self.say(unix_ms, 0, format!("took {n} {routes}{of}"));
         }
-        let said = |p: &crate::patch::Played| match p {
-            Some((name, channel)) => format!("{name:?} channel {channel}"),
-            None => "nothing".to_string(),
-        };
         for (output, was, now) in edit.outputs.iter().filter(|_| told) {
-            let name = usize::from(*output)
-                .checked_sub(1)
-                .and_then(|i| self.patch.outputs.get(i))
-                .cloned()
-                .unwrap_or_default();
-            let line = format!("output {output} ({name}): {}, was {}", said(now), said(was));
-            self.say(unix_ms, 0, line);
+            self.say_output(unix_ms, *output, was, now);
         }
         for gone in &edit.removed {
             if told {
@@ -2477,6 +2473,21 @@ impl Core {
         for id in ids {
             self.say(unix_ms, id, format!("not received: {why}"));
         }
+    }
+
+    /// Says what `output` plays now, and what it played.
+    pub(crate) fn say_output(&mut self, unix_ms: u64, output: u16, was: &Played, now: &Played) {
+        let said = |p: &Played| match p {
+            Some((name, channel)) => format!("{name:?} channel {channel}"),
+            None => "nothing".to_string(),
+        };
+        let name = usize::from(output)
+            .checked_sub(1)
+            .and_then(|i| self.patch.outputs.get(i))
+            .cloned()
+            .unwrap_or_default();
+        let line = format!("output {output} ({name}): {}, was {}", said(now), said(was));
+        self.say(unix_ms, 0, line);
     }
 
     /// A history line; 0 is the engine.

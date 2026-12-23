@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyway_control_net::device::IpPrefix;
-use anyway_route::core::core::{lock, Core, Shared};
+use anyway_route::core::core::{lock, Core, Refused, Shared};
 use anyway_route::core::nmos::connection::{
     settle, snapshot, sync, Activated, Served, Snapshot, Synced,
 };
@@ -55,6 +55,7 @@ use anyway_route::core::nmos::model::registration::{
 };
 use anyway_route::core::nmos::model::{TaiTime, Uuid};
 use anyway_route::core::nmos::{NodeSettings, Versions, OTHER_APIS};
+use anyway_route::core::store::Mode;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
@@ -202,6 +203,8 @@ pub struct Node {
     pub map: Option<MapFn>,
     /// Those of its changes that wait, in words.
     scheduled: scheduled::Scheduled,
+    /// Those of the Connection API's.
+    changes: scheduled::Changes,
     map_rate: MapRate,
     /// The channel map as the last pass read it, for the versions it bumps.
     pub mapped: Mapped,
@@ -282,6 +285,7 @@ impl Node {
             channels: ChannelMapping::new(seed, cors_of_channels),
             map: None,
             scheduled: Default::default(),
+            changes: Default::default(),
             map_rate: MapRate::default(),
             refused: Default::default(),
             rounds: Default::default(),
@@ -408,6 +412,54 @@ impl Node {
         say_as(&map, lines);
     }
 
+    /// Makes the scheduled changes of sends and receivers that are due, and says so. Returns
+    /// what it could not say as the schedule's (no channel map).
+    fn make_changes(&mut self, now: TaiTime, face: &mut DynFace) -> Vec<String> {
+        let done = self.api.poll(now, face).into_iter();
+        let done: Vec<_> = done
+            .map(|a| (a.id, a.result.err().map(|e| e.error)))
+            .collect();
+        let names: BTreeMap<Uuid, String> = done
+            .iter()
+            .map(|(id, _)| (*id, self.name_of(*id)))
+            .collect();
+        let lines = self.changes.ended(done, |id| names[&id].clone());
+        match &self.map {
+            Some(map) if !lines.is_empty() => {
+                say_as(&map(None), lines);
+                Vec::new()
+            }
+            _ => lines,
+        }
+    }
+
+    /// A map scheduled on a pinned engine is refused at once, not when it is due: the pin is
+    /// `--pinned`'s, so it lasts as long as the engine runs, and no schedule outlives that. The
+    /// API has taken it, checked as any other; it is taken out again.
+    fn refuse_pinned(
+        &mut self,
+        map: &mut CoreMap,
+        req: &Request<'_>,
+        now: TaiTime,
+        answer: &mut HttpResponse,
+    ) {
+        let pinned = lock(&map.core).store_mode() == Mode::Pinned;
+        if !pinned || (req.method, answer.status) != ("POST", 202) {
+            return;
+        }
+        let body: Option<serde_json::Value> = serde_json::from_slice(&answer.body).ok();
+        let id = body.and_then(|v| Some(v.as_object()?.keys().next()?.clone()));
+        if let Some(id) = id {
+            let target = format!("/x-nmos/channelmapping/v1.0/map/activations/{id}");
+            let mut delete = Request::new("DELETE", &target);
+            (delete.host, delete.origin) = (req.host, req.origin);
+            self.channels.handle(&delete, now, map);
+        }
+        let error = format!("{}: nothing was scheduled", Refused::Pinned);
+        let body = serde_json::json!({"code": 423, "error": error, "debug": null});
+        (answer.status, answer.body) = (423, body.to_string().into_bytes());
+    }
+
     /// Says that a request scheduled a channel map, or deleted one.
     fn tell_scheduled(&mut self, map: &CoreMap, req: &Request<'_>, answer: &HttpResponse) {
         let line = match (req.method, answer.status) {
@@ -424,6 +476,65 @@ impl Node {
             _ => None,
         };
         say_as(map, line);
+    }
+
+    /// The sends and receivers with a scheduled change, and when it is due.
+    fn waiting(&self) -> BTreeMap<Uuid, TaiTime> {
+        let all = self.api.resources();
+        let sends = all.senders.iter().filter_map(|s| {
+            let due = self.api.sender(s.core.id)?.deadline()?;
+            Some((s.core.id, due))
+        });
+        let receivers = all.receivers.iter().filter_map(|r| {
+            let due = self.api.receiver(r.core.id)?.deadline()?;
+            Some((r.core.id, due))
+        });
+        sends.chain(receivers).collect()
+    }
+
+    fn name_of(&self, id: Uuid) -> String {
+        let name = refused::name_of(self.api.resources(), id);
+        // The name in quotes, after its kind ("send").
+        let name = name.map(|(_, name)| match name.split_once(' ') {
+            Some((kind, name)) => format!("{kind} {name:?}"),
+            None => name,
+        });
+        name.unwrap_or_else(|| id.to_string())
+    }
+
+    /// Says what a request to the Connection API scheduled or deleted: `before` is what waited
+    /// before it.
+    fn tell_changes(&mut self, map: &CoreMap, before: &BTreeMap<Uuid, TaiTime>) {
+        let after = self.waiting();
+        self.changes.keep(|id| before.contains_key(&id));
+        let gone: Vec<Uuid> = before
+            .keys()
+            .filter(|id| !after.contains_key(id))
+            .copied()
+            .collect();
+        let mut lines = self.changes.deleted(&gone);
+        let tai = (map.tai)();
+        let new: Vec<_> = after
+            .into_iter()
+            .filter(|(id, due)| before.get(id) != Some(due))
+            .map(|(id, due)| {
+                let left = due
+                    .checked_sub(tai)
+                    .map_or(0, |d| d.as_duration().as_millis());
+                (
+                    id,
+                    self.name_of(id),
+                    u64::try_from(left).unwrap_or(u64::MAX),
+                )
+            })
+            .collect();
+        let now = (map.now)();
+        if !new.is_empty() && known_of(&map.known).tell_scheduled(now.0, &map.who) {
+            lines.extend(self.changes.taken(new, now.1, &map.who.peer));
+        }
+        if !lines.is_empty() {
+            say_as(map, lines);
+        }
     }
 
     /// Registers again what the Connection API changed (an activation), without waiting for
@@ -823,7 +934,8 @@ async fn serve_one(
                         let now = tai_now();
                         n.make_scheduled(&map, now);
                         let mut map = map(Some(peer));
-                        let answer = n.channels.handle(&req, now, &mut map);
+                        let mut answer = n.channels.handle(&req, now, &mut map);
+                        n.refuse_pinned(&mut map, &req, now, &mut answer);
                         n.tell_scheduled(&map, &req, &answer);
                         if req.method == "POST" && answer.status == 200 {
                             n.take_mapped(&map, now);
@@ -838,8 +950,16 @@ async fn serve_one(
                     // The listener's Host rule has decided, for this connection; the API's own
                     // check is given the name it let in, and no other.
                     n.api.set_host_names(crate::heads::host_name_of(&head.host));
+                    let before = n.waiting();
                     let answer = n.api.handle(&req, tai_now(), &mut face);
                     n.take_activated();
+                    if let Some(map) = n
+                        .map
+                        .clone()
+                        .filter(|_| !matches!(req.method, "GET" | "HEAD"))
+                    {
+                        n.tell_changes(&map(Some(peer)), &before);
+                    }
                     // A scheduled activation (202) may be due before the refresh's next pass.
                     if answer.status == 202 {
                         n.wake.notify_one();
@@ -1706,19 +1826,7 @@ pub async fn refresh(
                 let mut n = lock_node(&node);
                 let now = tai_now();
                 let mut scheduled = DynFace(face(None));
-                let lines: Vec<String> = n
-                    .api
-                    .poll(now, &mut scheduled)
-                    .into_iter()
-                    .filter_map(|a| {
-                        a.result.err().map(|e| {
-                            format!(
-                                "NMOS: the scheduled activation of {} failed: {}",
-                                a.id, e.error
-                            )
-                        })
-                    })
-                    .collect();
+                let lines = n.make_changes(now, &mut scheduled);
                 n.take_activated();
                 if let Some(map) = n.map.clone() {
                     map(None).tell_rest();
