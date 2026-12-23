@@ -105,6 +105,7 @@ pub struct SubscriptionSnapshot {
     /// The grade's number: 0 off (or no point yet), 1 OK, 2 warn, 3 fail.
     pub grade: u8,
     pub counts: Counts,
+    pub longest_unplayed_ms: u64,
     pub missing_total: u64,
     pub headroom_ms: Option<f64>,
 }
@@ -181,6 +182,7 @@ pub fn snapshot(core: &Core, options: Options) -> Snapshot {
                     .and_then(|l| l.grade)
                     .map_or(0, |g| g.number()),
                 counts: core.counters(s.id).unwrap_or_default().since_start,
+                longest_unplayed_ms: core.counters(s.id).map_or(0, |c| c.longest_unplayed_ms),
                 missing_total: summary.as_ref().map_or(0, |l| l.missing_total),
                 headroom_ms: summary.and_then(|l| l.headroom_ms),
             }
@@ -601,6 +603,18 @@ pub fn format(snap: &Snapshot) -> String {
             for s in subs {
                 o.sample(name, &label(s.id), value(s));
             }
+        }
+        o.family(
+            "anyway_route_subscription_unplayed_longest_seconds",
+            "gauge",
+            "The longest time in which packets arrived all along and nothing of them was played since the engine started, as its passes see it (about 0.1 s apart).",
+        );
+        for s in subs {
+            o.sample(
+                "anyway_route_subscription_unplayed_longest_seconds",
+                &label(s.id),
+                s.longest_unplayed_ms as f64 / 1000.0,
+            );
         }
         if subs.iter().any(|s| s.headroom_ms.is_some()) {
             o.family(

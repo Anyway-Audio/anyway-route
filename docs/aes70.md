@@ -1527,6 +1527,19 @@ small queue of them; per session, packets that arrived after the audio they carr
 played; and those per-feed counts readable without taking a lock the receive thread takes for
 every packet (the player's; the session's `counts` are already read without one).
 
+**While it lasts.** When packets of a stream arrive and nothing of them is played for 2 s (5 s for
+one that has just begun), a line says so at once, and another says when it ends; what befalls
+several streams at once has one line, the engine's. At most one such line for a subscription every
+10 s. It counts as a dropout. It goes by packets and blocks played, never by how loud they are, and
+a subscription that is not receiving by its own state has none.
+
+```
+nothing of it is played, though its packets arrive
+played again, after 3.30 s
+nothing of 8 streams is played, though their packets arrive
+all 8 streams are played again, after 4.97 s
+```
+
 ## Provisional
 
 These rules are Anyway Route's choices where neither the AES70 model, the AES70 library it is
