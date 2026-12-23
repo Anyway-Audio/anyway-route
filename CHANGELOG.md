@@ -84,9 +84,10 @@ many hundred devices is still slow to open.
 - A channel that is not measured says so (state Unknown, NaN in a list), never silence: nothing
   received, a send that is off, inputs no send takes. **The outputs of a sound device opened
   directly (not a virtual card) are not measured yet**; what is received for them is.
-- The page shows them: a mark by each send channel and each output (what is received for it,
-  before the card), with a line under the matrix that says what the marks mean; and in words at
-  each step of an open trace, where the card's input and output said "level —" before.
+- The page shows them: a mark by each send channel (what it sends), with a line under the matrix
+  that says what the marks mean; and in words at each step of an open trace, what is received for
+  the output too, where the card's input and output said "level —" before. An output's own column
+  has no mark.
 
 ### Added: the header names the device the page is connected to
 
