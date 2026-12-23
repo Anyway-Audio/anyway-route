@@ -1231,7 +1231,7 @@ async fn a_resource_the_registry_answers_400_is_not_sent_again_until_it_changes(
         let lines = lines.lock().unwrap();
         lines
             .iter()
-            .any(|l| l.contains("refused resource") && l.contains("(400)"))
+            .any(|l| l.contains("refuses send") && l.contains("(400)"))
     })
     .await;
     // The order the listener needs: the core's lock alone, then the node's.

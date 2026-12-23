@@ -3825,7 +3825,7 @@ mod is08 {
                 .collect();
             let none = outputs.iter().fold(Action::new(), |a, o| {
                 a.with(
-                    &format!("out-{}", (o - 1) / 2 * 2 + 1),
+                    format!("out-{}", (o - 1) / 2 * 2 + 1),
                     u32::from((o - 1) % 2),
                     None,
                 )
