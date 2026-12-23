@@ -828,6 +828,10 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
     let mut not_judged = 0;
     for step in 0..steps {
         let before = r.asked.clone();
+        let before_it = waits();
+        // What was asked for meanwhile, and what was heard of it, where changes come quickly.
+        let mut meanwhile: Vec<Asked> = Vec::new();
+        let mut heard_meanwhile = Vec::new();
         // Whether the outputs that stay are to sound on without a break; else once it settled.
         let mut unbroken = true;
         let mut keeps = true;
@@ -835,15 +839,28 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
         dice.shuffle(&mut order);
         let what = match dice.roll(14) {
             0..=4 => {
-                // An edit: some outputs to a subscription, or to none, whoever had them.
-                let sub = dice.roll(STREAMS);
-                for _ in 0..=dice.roll(4) {
-                    let entry = (dice.roll(6) > 0).then(|| (sub, dice.roll(CHANNELS) as u16));
-                    r.asked.outputs[dice.roll(HEARD)] = entry;
-                }
-                for sub in order {
-                    if r.asked.map(sub) != before.map(sub) {
-                        r.change(sub);
+                // An edit: some outputs to a subscription, or to none, whoever had them. One in
+                // two is a hasty one: up to three more follow, before it was heard or as it is.
+                let hasty = if dice.roll(2) == 0 {
+                    1 + dice.roll(3)
+                } else {
+                    0
+                };
+                for change in 0..=hasty {
+                    if change > 0 {
+                        meanwhile.push(r.asked.clone());
+                        heard_meanwhile.extend(r.hear(10 + 10 * dice.roll(25) as i64));
+                    }
+                    let last = r.asked.clone();
+                    let sub = dice.roll(STREAMS);
+                    for _ in 0..=dice.roll(4) {
+                        let entry = (dice.roll(6) > 0).then(|| (sub, dice.roll(CHANNELS) as u16));
+                        r.asked.outputs[dice.roll(HEARD)] = entry;
+                    }
+                    for sub in &order {
+                        if r.asked.map(*sub) != last.map(*sub) {
+                            r.change(*sub);
+                        }
                     }
                 }
                 "edit"
@@ -948,12 +965,36 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
                 // By the same subscription: moved to another, it is another feed's.
                 && r.asked.outputs[*output].map(|(s, _)| s)
                     == before.outputs[*output].map(|(s, _)| s)
+                && meanwhile.iter().all(|a| a.outputs[*output] == r.asked.outputs[*output])
         };
         let staying: Vec<usize> = (0..HEARD).filter(stay).collect();
         // Fades, and the new feed's way to its first sound.
-        let before_it = waits();
-        let blocks = r.hear(700);
+        let mut blocks = r.hear(700);
         let busy = waited_ms(&before_it) >= WAITED_MS;
+        if !meanwhile.is_empty() {
+            blocks.splice(0..0, heard_meanwhile);
+            // Whatever is heard on the way was asked for: nothing but levels of the maps before,
+            // between and last, silence, and fades from one to the next.
+            let maps = || meanwhile.iter().chain([&before, &r.asked]);
+            for output in 0..HEARD {
+                let levels: Vec<f32> = maps()
+                    .filter_map(|asked| asked.on(output))
+                    .map(|(stream, channel)| level(stream, channel))
+                    .chain([0.0])
+                    .collect();
+                let (mut other, mut longest) = (0, 0);
+                for frame in blocks.iter().flat_map(|b| b.as_chunks::<OUTPUTS>().0) {
+                    let known = levels.iter().any(|l| (frame[output] - l).abs() < 0.005);
+                    other = if known { 0 } else { other + 1 };
+                    longest = longest.max(other);
+                }
+                if longest > MOST_FADE && r.device && !busy {
+                    tell(format!(
+                        "output {output} plays what no map asked for, {longest} frames on end"
+                    ));
+                }
+            }
+        }
         not_judged += u32::from(busy && unbroken && r.device);
         if unbroken && r.device && !busy {
             for output in &staying {
@@ -1217,12 +1258,12 @@ fn new_maps_for_eight_streams_at_the_limit_leave_what_stays_whole() {
     set_buffer_limit(usize::MAX);
 }
 
-/// How soon a change is heard, by the card's time: eight streams changed by one press sound
+/// How soon a change is heard, by the card's time: 32 streams changed by one press sound
 /// together, in the same frame; a second press 100 ms on, as a person who mispressed makes it, is
 /// heard as soon after as the first alone; and going straight back changes nothing at all.
 #[test]
 fn a_correction_is_heard_as_soon_as_a_change_and_a_salvo_lands_together() {
-    const TOGETHER: usize = 8;
+    const TOGETHER: usize = 32;
     /// The feed's way to its first sound (0.2 s) and room for a busy machine.
     const SOON_MS: usize = 300;
     let _turn = turn();

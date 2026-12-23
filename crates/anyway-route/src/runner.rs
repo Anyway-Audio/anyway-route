@@ -639,17 +639,21 @@ fn put_off(held: &Held) -> bool {
 /// [`drop_unheard`]), when a session that plays nothing waits for the mixer
 /// (`others_first`), or when the mixer has no room: `map` says what plays until then. Every
 /// change of a feed goes through here or [`mind_idle`], and so through [`may_change`].
+///
+/// `asked`: the map was changed just now. A new try for what waited drops nothing: it would put
+/// off what the change before it already brings.
 fn settle(
     sink: &mut dyn Sink,
     held: &mut Held,
     others_first: bool,
+    asked: bool,
     now_ns: i64,
 ) -> Result<(), String> {
     if held.session.is_none() {
         return Ok(());
     }
     settle_outgoing(sink, held, now_ns);
-    if held.map != held.want && !others_first {
+    if held.map != held.want && asked && !others_first {
         drop_unheard(sink, held, now_ns);
     }
     if held.map != held.want && !may_change(sink, held, others_first) {
@@ -766,8 +770,8 @@ fn goes_on(held: &mut Held, old: Replaced) {
 }
 
 /// Before a change: a feed that surely nobody has heard yet goes at once, and the one it was to
-/// replace, which is what is heard, is the session's again. The mixer lets a feed sound once it
-/// has played audio for its link offset. Only for [`DROPS_FOR_NS`] after what is heard was first
+/// replace, which is what is heard, is the session's again. The mixer listens to the card for
+/// [`SETTLES_MS`] of a feed, and lets it sound in the very next block. Only for [`DROPS_FOR_NS`] after what is heard was first
 /// to be replaced: changes that go on would else keep every one of them from being heard.
 fn drop_unheard(sink: &mut dyn Sink, held: &mut Held, now_ns: i64) {
     let soon = |since: i64| now_ns.saturating_sub(since) < DROPS_FOR_NS;
@@ -777,9 +781,8 @@ fn drop_unheard(sink: &mut dyn Sink, held: &mut Held, now_ns: i64) {
     let Some((feed, stats)) = held.feed.as_ref() else {
         return;
     };
-    let played = stats.delivery().audio_frames as f64 / f64::from(sink.rate()) * 1_000.0;
-    let unheard = |(offset_ms, _): (f64, u64)| played + UNHEARD_MS < offset_ms;
-    if !stats.offset().is_none_or(unheard) {
+    let had_ms = stats.delivery().delivered_frames * 1_000 / u64::from(sink.rate().max(1));
+    if stats.offset().is_some() || had_ms + UNHEARD_MS >= SETTLES_MS {
         return;
     }
     let feed = *feed;
@@ -794,7 +797,11 @@ const DROPS_FOR_NS: i64 = 400_000_000;
 
 /// How long before it may sound a feed is no longer dropped as unheard: what the card may play
 /// between the look at it and its going.
-const UNHEARD_MS: f64 = 40.0;
+const UNHEARD_MS: u64 = 40;
+
+/// For how long the mixer plays silence for a new feed, learning the card's delay (Anyway
+/// Stream's `LinkOffset`).
+const SETTLES_MS: u64 = 200;
 
 /// Gives a session's memory for audio back where another needs it and it has had no packet for
 /// [`IDLE_NS`], and takes it again with the first one; with no room then it is held like a
@@ -1983,7 +1990,8 @@ impl Runner {
         let Some(held) = self.held.get_mut(&id) else {
             return Ok(());
         };
-        if held.want != want {
+        let asked = held.want != want;
+        if asked {
             (held.want, held.waits) = (want, None);
             if held.session.is_none() {
                 held.map = stays(&held.map, &held.want);
@@ -1994,7 +2002,7 @@ impl Runner {
             no_room.again_ns = local_now_ns();
         }
         match (self.sink.as_deref_mut(), held.session.is_some()) {
-            (Some(sink), true) => settle(sink, held, others_first, local_now_ns()),
+            (Some(sink), true) => settle(sink, held, others_first, asked, local_now_ns()),
             _ => Ok(()),
         }
     }
@@ -2065,7 +2073,7 @@ impl Runner {
             note(&mut self.notes, *id, held, woken);
             let due = put_off(held) || held.waits.is_some_and(|w| now_ns >= w.again_ns);
             if let (true, Some(sink)) = (due && !reserved, self.sink.as_deref_mut()) {
-                let settled = settle(sink, held, others_first, now_ns);
+                let settled = settle(sink, held, others_first, false, now_ns);
                 note(&mut self.notes, *id, held, settled);
             }
             if let (Some(no_room), Some(sink)) = (held.no_room, self.sink.as_deref_mut()) {
