@@ -10,6 +10,7 @@ cd fuzz
 cargo +nightly-2026-12-16 fuzz build
 cargo +nightly-2026-12-16 fuzz run patch_file -- -max_total_time=60
 ./run.sh 30        # every target, 30 s each, on scratch copies of the seeds
+FUZZ_SEED=77 ./run.sh 600   # again as a run that said "seed 77" (the same commit)
 ```
 
 `cargo fuzz run` adds what it finds to `corpus/<target>/`; to keep the checked-in seeds as

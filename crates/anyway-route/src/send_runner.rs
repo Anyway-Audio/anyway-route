@@ -38,6 +38,7 @@ use anyway_stream::ptp_service::PtpService;
 use anyway_stream::realtime::promote_current_thread;
 use anyway_stream::send_session::{SendConfig, SendSession};
 
+use crate::levels::{Levels, MeteredFeed, Points};
 use crate::listing::Listing;
 use crate::source::{SendFeed, SoundSource, SourceOpener};
 
@@ -81,6 +82,8 @@ pub trait SendPath: Send {
     fn known_inputs(&self) -> Option<usize> {
         None
     }
+    /// Where the levels of the inputs and of each open send are read, into `points`.
+    fn level_points(&self, _points: &mut Points) {}
     /// Lines for the engine's history since the last call (the RAVENNA listing's).
     fn take_lines(&mut self) -> Vec<String> {
         Vec::new()
@@ -153,6 +156,7 @@ struct Running {
     grandmaster_changes: u64,
     /// The `Shared::announced_texts` the listing last served.
     announced_texts: u64,
+    levels: Arc<Levels>,
     ptp: Option<Arc<PtpService>>,
     /// The session this one replaces, parked with its announcement up, until this one has
     /// announced itself.
@@ -235,6 +239,8 @@ pub struct SessionSends {
     open_source: SourceOpener,
     source: Option<Box<dyn SoundSource>>,
     source_error: Option<String>,
+    /// Counts the sources opened, to tell one's inputs from the next's.
+    source_number: u64,
     /// The source was let go of (release_source) and not opened since: an open opens it.
     released: bool,
     /// The source's inputs as probed at start (`set_known_inputs`).
@@ -256,6 +262,7 @@ impl SessionSends {
             open_source,
             source: None,
             source_error: None,
+            source_number: 0,
             released: false,
             known_inputs: None,
             running: BTreeMap::new(),
@@ -365,7 +372,7 @@ impl SendPath for SessionSends {
         }
         let source = self.source.as_mut().ok_or("no input device")?;
         let pick: Vec<u16> = spec.sources.iter().map(|s| s.saturating_sub(1)).collect();
-        let feed = source.packet_source(&pick)?;
+        let (feed, levels) = MeteredFeed::new(source.packet_source(&pick)?, pick.len());
         let channels = u16::try_from(pick.len()).map_err(|_| "too many inputs picked")?;
         let mut config = SendConfig::new(spec.name.clone(), channels);
         config.destination = Some(spec.group);
@@ -395,7 +402,7 @@ impl SendPath for SessionSends {
             let shared = shared.clone();
             std::thread::Builder::new()
                 .name(format!("route-send-{}", spec.id))
-                .spawn(move || run(session, feed, shared))
+                .spawn(move || run(session, Box::new(feed), shared))
                 .map_err(|e| format!("the send thread could not start: {e}"))?
         };
         // A send to a unicast address is a controller session's, which has its description
@@ -416,6 +423,7 @@ impl SendPath for SessionSends {
                 sdp,
                 grandmaster_changes: 0,
                 announced_texts: 0,
+                levels,
                 ptp,
                 predecessor,
             },
@@ -525,6 +533,16 @@ impl SendPath for SessionSends {
         self.known_inputs
     }
 
+    fn level_points(&self, points: &mut Points) {
+        let input = self.source.as_ref().and_then(|s| s.input_point());
+        points.inputs = input.map(|p| (self.source_number, p));
+        points.sends = self
+            .running
+            .iter()
+            .map(|(id, r)| (*id, r.levels.clone()))
+            .collect();
+    }
+
     fn take_lines(&mut self) -> Vec<String> {
         self.listing
             .as_mut()
@@ -543,6 +561,7 @@ impl SendPath for SessionSends {
             match (self.open_source)() {
                 Ok(source) => {
                     self.source = Some(source);
+                    self.source_number += 1;
                     self.source_error = None;
                     check.opened = true;
                 }

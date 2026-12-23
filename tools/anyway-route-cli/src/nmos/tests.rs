@@ -104,19 +104,41 @@ fn flags_read_prefixes_origins_and_registries() {
     assert!(parse_registry("registry.example:80").is_err());
 }
 
+/// `<label>.local<rest>`: a host name put together here, so that the tests' invented
+/// names are not written out as host names.
+fn local(label: &str, rest: &str) -> String {
+    format!("{label}.local{rest}")
+}
+
+fn hosts<'a>(names: &'a [String], own: &'a [String], network: bool) -> crate::heads::Hosts<'a> {
+    crate::heads::Hosts {
+        names,
+        own_local: own,
+        network,
+    }
+}
+
 #[test]
-fn the_host_rule_lets_in_addresses_local_names_and_the_computers_name() {
-    let names = vec!["studio-a".to_string()];
+fn the_host_rule_lets_in_addresses_listed_names_and_the_computers_own_local_names() {
+    let names = vec!["studio-a".to_string(), "desk.example".to_string()];
+    let own = crate::heads::own_local_names("Studio-A.example\n");
+    assert_eq!(own, ["studio-a-mdns", "studio-a"]);
     for ok in [
         "192.0.2.10:3212",
         "203.0.113.5",
         "localhost:3212",
-        "studio-a.local:3212",
+        &local("studio-a", ":3212"),
+        &local("STUDIO-A", "."),
+        // What anyway-dns answers for the computer, and both after a name conflict.
+        &local("studio-a-mdns", ":3212"),
+        &local("studio-a-2", ":3212"),
+        &local("studio-a-mdns-13", ""),
         "Studio-A:3212",
+        "desk.example:3212",
         "[::1]:3212",
         "[2001:db8::1]",
     ] {
-        assert!(host_allowed(ok, &names), "{ok}");
+        assert!(host_allowed(ok, hosts(&names, &own, true)), "{ok}");
     }
     for refused in [
         "evil.example",
@@ -126,10 +148,115 @@ fn the_host_rule_lets_in_addresses_local_names_and_the_computers_name() {
         "192.0.2.10:0",
         "192.0.2.10:03212",
         "[::1",
-        ".local",
+        &local("", ""),
+        // Another computer's .local name: any host can answer for one.
+        &local("studio-b", ":3212"),
+        &local("evil", ""),
+        &local("studio-a.evil", ""),
+        &local("studio-a-", ""),
+        &local("studio-a-1", ""),
+        &local("studio-a-02", ""),
+        &local("studio-a-x", ""),
+        &local("studio-a2", ""),
+        &local("xstudio-a", ""),
     ] {
-        assert!(!host_allowed(refused, &names), "{refused}");
+        assert!(
+            !host_allowed(refused, hosts(&names, &own, true)),
+            "{refused}"
+        );
     }
+    // A name that cannot be a .local name gives none.
+    assert!(crate::heads::own_local_names("my_pc").is_empty());
+    assert!(crate::heads::own_local_names("").is_empty());
+}
+
+/// A listener reached on loopback serves no `.local` name: nothing on this computer needs
+/// one to reach it, and a page of another site could be given one.
+#[test]
+fn a_connection_on_loopback_is_served_no_local_name() {
+    let own = crate::heads::own_local_names("studio-a");
+    let none: Vec<String> = Vec::new();
+    assert!(host_allowed(
+        &local("studio-a", ":3212"),
+        hosts(&none, &own, true)
+    ));
+    assert!(!host_allowed(
+        &local("studio-a", ":3212"),
+        hosts(&none, &own, false)
+    ));
+    assert!(host_allowed("localhost:3212", hosts(&none, &own, false)));
+    assert!(host_allowed("127.0.0.1:3212", hosts(&none, &own, false)));
+    // A name the user listed is served wherever the connection came in.
+    let listed = vec![local("studio-a", "")];
+    assert!(host_allowed(
+        &local("studio-a", ":3212"),
+        hosts(&listed, &none, false)
+    ));
+    // Through the head reader: the own name 200-able, a foreign one 403, loopback 403.
+    let o = Options::default();
+    let network = Reached {
+        own_local: own.clone(),
+        network: true,
+    };
+    let loopback = Reached {
+        own_local: own,
+        network: false,
+    };
+    let head = |host: &str| format!("GET /x-nmos/node/v1.3/self HTTP/1.1\r\nHost: {host}");
+    assert!(read_head_on(&head(&local("studio-a", ":3212")), &o, &network).is_ok());
+    assert_eq!(
+        read_head_on(&head(&local("studio-b", ":3212")), &o, &network).err(),
+        Some(403)
+    );
+    assert_eq!(
+        read_head_on(&head(&local("studio-a", ":3212")), &o, &loopback).err(),
+        Some(403)
+    );
+    // The name changed while running: what is asked at each connection decides.
+    let renamed = Reached {
+        own_local: crate::heads::own_local_names("studio-c"),
+        network: true,
+    };
+    assert_eq!(
+        read_head_on(&head(&local("studio-a", ":3212")), &o, &renamed).err(),
+        Some(403)
+    );
+    assert!(read_head_on(&head(&local("studio-c", ":3212")), &o, &renamed).is_ok());
+}
+
+/// The Host and the Content-Type go on to the NMOS API as received; a Host given twice is
+/// refused, the same one twice too, and none of the two is picked.
+#[test]
+fn a_head_keeps_its_host_and_content_type_and_a_second_host_is_refused() {
+    let o = Options::default();
+    let h = read_head(
+        "PATCH /x HTTP/1.1\r\nhOST:  192.0.2.10:3212 \r\nContent-Type: Application/JSON; charset=utf-8\r\nContent-Length: 2",
+        &o,
+    )
+    .unwrap();
+    assert_eq!(h.host, "192.0.2.10:3212");
+    assert_eq!(
+        h.content_type.as_deref(),
+        Some("Application/JSON; charset=utf-8")
+    );
+    let h = read_head("GET /x HTTP/1.1\r\nHost: 192.0.2.10", &o).unwrap();
+    assert_eq!(h.content_type, None);
+    for twice in [
+        "GET /x HTTP/1.1\r\nHost: 192.0.2.10\r\nHost: 192.0.2.10",
+        "GET /x HTTP/1.1\r\nHost: 192.0.2.10\r\nhost: evil.example",
+        "GET /x HTTP/1.1\r\nHost: evil.example\r\nHost: 192.0.2.10",
+    ] {
+        assert_eq!(read_head(twice, &o).err(), Some(400), "{twice:?}");
+    }
+    // Two Content-Types are refused as well: the API would be shown one of them.
+    assert_eq!(
+        read_head(
+            "PATCH /x HTTP/1.1\r\nHost: 192.0.2.10\r\nContent-Type: application/json\r\nContent-Type: text/plain",
+            &o
+        )
+        .err(),
+        Some(400)
+    );
 }
 
 #[test]

@@ -11,6 +11,7 @@ use anyway_stream_audio::mixer::{feed_state, FeedState, Mixer, MixerCommand, MAX
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, Output, PlayerStats};
 
 use crate::declick::{Guard, GuardHandle};
+use crate::levels::{Levels, Tap};
 
 /// One sound device playing up to [`MAX_FEEDS`] feeds, each by its map.
 pub trait Sink: Send {
@@ -33,6 +34,12 @@ pub trait Sink: Send {
     }
     /// Feeds added and not yet retired (fading ones included), as of the last collect.
     fn feeds(&self) -> usize;
+    /// The levels of what the device is given, measured as it is rendered; None for a sink
+    /// that does not measure (a device opened directly: Anyway Stream's `Output` renders in a
+    /// callback of its own).
+    fn levels(&self) -> Option<Arc<Levels>> {
+        None
+    }
 }
 
 /// A sound device, through Paradiso's [`Output`].
@@ -100,6 +107,8 @@ struct Inner {
     failed: Option<String>,
     /// With [`TestSink::guarded`]: the virtual card's click guard, as it renders.
     guard: Option<(Guard, GuardHandle)>,
+    levels: Arc<Levels>,
+    tap: Tap,
 }
 
 impl Inner {
@@ -144,6 +153,7 @@ impl TestSink {
         let (commands, command_rx) = sync_channel(CHANNEL_CAPACITY);
         let (retired_tx, retired) = sync_channel(CHANNEL_CAPACITY);
         let now = local_now_ns();
+        let (levels, tap) = Levels::new(channels);
         TestSink(Arc::new(Mutex::new(Inner {
             mixer: Mixer::new(channels, rate, command_rx, retired_tx),
             commands,
@@ -158,6 +168,8 @@ impl TestSink {
             began_ns: now,
             failed: None,
             guard: guarded.then(|| Guard::new(channels, rate, 8192)),
+            levels,
+            tap,
         })))
     }
 
@@ -175,6 +187,7 @@ impl TestSink {
             Some((guard, _)) => guard.render(mixer, &mut data, play, AHEAD_NS),
             None => mixer.render(&mut data, play, AHEAD_NS),
         }
+        inner.tap.measure(&data);
         inner.frames += frames as u64;
         inner.next_ns =
             inner.began_ns + (inner.frames * 1_000_000_000 / u64::from(inner.rate)) as i64;
@@ -269,6 +282,10 @@ impl Sink for TestSink {
 
     fn feeds(&self) -> usize {
         self.inner().held.len()
+    }
+
+    fn levels(&self) -> Option<Arc<Levels>> {
+        Some(self.inner().levels.clone())
     }
 }
 

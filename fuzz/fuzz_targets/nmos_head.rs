@@ -12,7 +12,7 @@
 #[path = "../../tools/anyway-route-cli/src/heads.rs"]
 mod heads;
 
-use heads::{nmos_host_allowed, read_nmos_head};
+use heads::{nmos_host_allowed, read_nmos_head, Hosts};
 use libfuzzer_sys::fuzz_target;
 
 const MAX_BODY: usize = 192 * 1024;
@@ -22,10 +22,16 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let names = [String::from("registry.example.com")];
-    let _ = nmos_host_allowed(text, &names);
-    let _ = nmos_host_allowed(text, &[]);
+    let own = [String::from("studio"), String::from("studio-mdns")];
+    let hosts = Hosts {
+        names: &names,
+        own_local: &own,
+        network: true,
+    };
+    let _ = nmos_host_allowed(text, hosts);
+    let _ = nmos_host_allowed(text, Hosts::default());
     // No Origin allowed: a head let in has none.
-    if let Ok(head) = read_nmos_head(text, &names, MAX_BODY, &|_| false) {
+    if let Ok(head) = read_nmos_head(text, hosts, MAX_BODY, &|_| false) {
         assert!(head.origin.is_none(), "{text:?}");
         assert!(head.target.starts_with('/'));
         assert!(head.content_length <= MAX_BODY);
@@ -43,7 +49,7 @@ fuzz_target!(|data: &[u8]| {
         assert!(!lower.contains("\r\ntransfer-encoding:"), "{text:?}");
     }
     // Every Origin allowed: whatever is let in without one is let in with this rule too.
-    if let Ok(head) = read_nmos_head(text, &names, MAX_BODY, &|_| true) {
+    if let Ok(head) = read_nmos_head(text, hosts, MAX_BODY, &|_| true) {
         // What is written back in the answer carries no control byte at all.
         for echoed in [&head.origin, &head.request_headers].into_iter().flatten() {
             assert!(!echoed.chars().any(char::is_control), "{text:?}");

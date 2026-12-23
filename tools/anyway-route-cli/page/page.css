@@ -243,11 +243,30 @@ body.phone nav.tabs a {
   padding: var(--u) 0;
 }
 
+/* One height whatever it says: it is above the matrix, and a line more would move every
+   crosspoint under a pointer already aimed. What does not fit is cut (its title has it whole):
+   one line, three on a phone. */
 .status {
   margin: 0;
-  min-height: calc(5 * var(--u));
+  box-sizing: border-box;
+  height: calc(5 * var(--u));
   padding: var(--u) 0;
+  line-height: calc(3 * var(--u));
   color: var(--mute);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 699px) {
+  .status {
+    height: calc(11 * var(--u));
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+  }
 }
 
 /* --- sections: a title column and a content column */
@@ -773,6 +792,82 @@ table {
 
 .matrix th.ch.folded {
   border-left: 1px solid var(--rule);
+}
+
+/* A channel's level, in its header: one size whatever it shows, over what is there, so that a
+   level never moves the matrix. Its states differ by shape: dots, not measured; an empty
+   outline, silent; a bar by its length, signal; a full bar with a block at its end, clip. */
+.lv {
+  position: absolute;
+  bottom: 0;
+  height: 4px;
+  pointer-events: none;
+  background: linear-gradient(var(--fg) 0 0) left / 0 100% no-repeat;
+  contain: size layout style;
+}
+
+.matrix th.ch .lv {
+  left: 1px;
+  right: 1px;
+}
+
+.matrix tr.channel th.rh .lv {
+  right: var(--u);
+  bottom: 1px;
+  width: calc(6 * var(--u));
+}
+
+.lv[data-l="none"] {
+  background: none;
+  border-bottom: 1px dotted var(--mute);
+}
+
+.lv[data-l="silent"],
+.lv[data-l="on"] {
+  box-shadow: inset 0 0 0 1px var(--mute);
+}
+
+.lv[data-l="clip"] {
+  background: var(--red);
+}
+
+.lv[data-l="clip"]::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 6px;
+  height: 8px;
+  background: var(--red);
+}
+
+
+/* What the marks mean, under the matrix: below it, where it can move nothing. */
+.levels-key {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: calc(2 * var(--u));
+}
+
+.levels-key[hidden] {
+  display: none;
+}
+
+.levels-key .sample {
+  display: inline-block;
+  position: relative;
+  width: calc(3 * var(--u));
+  height: 8px;
+  margin-right: 4px;
+}
+
+.levels-key .lv {
+  left: 0;
+  right: 0;
+}
+
+.levels-key .lv[data-l="on"] {
+  background-size: 60% 100%;
 }
 
 /* A kind's name (JACK, APP) stands on end over its columns. */

@@ -648,7 +648,11 @@ mod is05 {
 
         fn call(&mut self, method: &str, target: &str, body: Option<Value>) -> (u16, Value) {
             let body = body.map(|b| b.to_string()).unwrap_or_default();
-            let req = Request::new(method, target).with_body(body.as_bytes());
+            // As a controller on the network sends it: the API refuses a change with no Host,
+            // and one whose body is not said to be JSON.
+            let req = Request::new(method, target)
+                .with_host("192.0.2.10:3212")
+                .with_json(body.as_bytes());
             let mut face = self.face();
             let r = self.api.handle(&req, t(20), &mut face);
             let v = serde_json::from_slice(&r.body).unwrap_or(Value::Null);

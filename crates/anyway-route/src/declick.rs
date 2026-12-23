@@ -32,6 +32,8 @@ use anyway_stream::delivery::DeliveryLog;
 use anyway_stream_audio::mixer::{Mixer, MAX_FEEDS};
 use anyway_stream_audio::{FeedId, PlayerStats};
 
+use crate::levels::Tap;
+
 /// How long the output is held back, and how long each fade takes.
 pub const HOLD_MS: u32 = 5;
 
@@ -183,6 +185,8 @@ pub struct Guard {
     feeds: Vec<Box<Watched>>,
     #[allow(clippy::vec_box)]
     returning: Vec<Box<Watched>>,
+    /// Measures what the card is given (see [`Guard::measure_with`]).
+    tap: Option<Tap>,
 }
 
 impl Guard {
@@ -204,6 +208,7 @@ impl Guard {
             returned,
             feeds: Vec::with_capacity(MAX_FEEDS),
             returning: Vec::with_capacity(MAX_FEEDS),
+            tap: None,
         };
         let handle = GuardHandle {
             commands: commands_tx,
@@ -217,6 +222,11 @@ impl Guard {
     /// How long the output is held back, in ns.
     pub fn hold_ns(&self) -> i64 {
         self.hold_ns
+    }
+
+    /// Measures each block's levels with `tap`, of the guard's channels, as the card gets it.
+    pub fn measure_with(&mut self, tap: Tap) {
+        self.tap = Some(tap);
     }
 
     /// Renders `mixer` into `data` (interleaved, the guard's channels), as [`Mixer::render`]
@@ -279,6 +289,9 @@ impl Guard {
         }
         data.copy_from_slice(&self.line[..frames * channels]);
         self.line.copy_within(frames * channels..len, 0);
+        if let Some(tap) = &mut self.tap {
+            tap.measure(data);
+        }
     }
 
     fn take_commands(&mut self) {

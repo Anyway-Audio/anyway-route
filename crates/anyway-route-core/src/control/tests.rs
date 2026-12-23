@@ -98,6 +98,7 @@ fn rig(core: &Shared) -> (Device, u32, u32, Peer, Handles) {
         mut device,
         objects,
         cell,
+        levels: _,
     } = build(core.clone(), Arc::new(|| (5, 5_000)));
     let peer = Peer::connect(&mut device);
     (
@@ -861,6 +862,7 @@ fn report(counters: [u64; 4]) -> Report {
         failed: None,
         delay_ms: None,
         counters,
+        player: 1,
         second_path: SecondPath::None,
     }
 }
@@ -1506,10 +1508,18 @@ fn text_over_the_limits_is_refused_and_not_stored() {
     e.adaptation_data = data("Stream A", None, Some("v".repeat(MAX_SDP + 1)));
     cases.push(("sdp", e, OcaStatus::ParameterOutOfRange));
     let mut e = ok.clone();
-    e.adaptation_data = data("Stream\tA", None, None);
+    // Written by hand: the writer no longer writes a control character (it writes U+FFFD),
+    // so that what a controller is refused for is what another program could still send.
+    let raw = |name: &str| {
+        String::from_utf8(data("STREAM-NAME", None, None))
+            .unwrap()
+            .replace("STREAM-NAME", name)
+            .into_bytes()
+    };
+    e.adaptation_data = raw("Stream\tA");
     cases.push(("name with a tab", e, OcaStatus::ParameterError));
     let mut e = ok.clone();
-    e.adaptation_data = data("Stream\rA", None, None);
+    e.adaptation_data = raw("Stream\rA");
     cases.push(("name with a carriage return", e, OcaStatus::ParameterError));
     let mut e = ok.clone();
     e.user_label = "Two\nlines".into();
@@ -1526,9 +1536,11 @@ fn text_over_the_limits_is_refused_and_not_stored() {
         assert!(saved(&d).subscriptions.is_empty(), "{what}");
     }
 
-    // At the limits it is taken; edits past them are refused and change nothing.
+    // At the limits it is taken (255 bytes: 63 four-byte characters and three more bytes);
+    // edits past them are refused and change nothing.
     let mut e = ok.clone();
-    let most = "\u{1F3B5}".repeat(MAX_TEXT);
+    let most = format!("{}abc", "\u{1F3B5}".repeat(MAX_TEXT / 4));
+    assert_eq!(most.len(), MAX_TEXT);
     e.user_label = most.clone();
     e.adaptation_data = data(&most, Some(&most), Some("v".repeat(MAX_SDP)));
     add(&mut p, &mut dev, t, &e, EpState::Running).unwrap();
@@ -1573,7 +1585,7 @@ fn text_over_the_limits_is_refused_and_not_stored() {
 fn the_largest_patch_answers_get_endpoints_under_a_mebibyte() {
     use crate::patch::{MAX_SDP, MAX_SUBSCRIPTIONS, MAX_TEXT};
     let d = Dir::new("largest");
-    let most = "\u{1F3B5}".repeat(MAX_TEXT);
+    let most = format!("{}abc", "\u{1F3B5}".repeat(MAX_TEXT / 4));
     let core = Arc::new(Mutex::new(Core::open(
         Store::at(d.file()),
         None,
@@ -3360,7 +3372,17 @@ fn an_edit_over_aes70_records_the_sessions_source_in_the_history_and_the_event()
     let lines: Vec<HistoryEntry> = events_of(&all, x, dv::EVENT_HISTORY_ADDED);
     let added: Vec<&HistoryEntry> = lines.iter().filter(|l| l.endpoint == 1).collect();
     assert!(!added.is_empty(), "{lines:?}");
-    assert!(added.iter().all(|l| l.source == tester), "{added:?}");
+    // The event goes to every subscriber alike, a viewer too: it says the kind and the way
+    // in, not who. An operator reads the line again for that.
+    let unnamed = SourceEntry {
+        name: String::new(),
+        ..tester.clone()
+    };
+    assert!(added.iter().all(|l| l.source == unnamed), "{added:?}");
+    let (read,): (Vec<HistoryEntry>,) = p.call(&mut dev, x, dv::GET_HISTORY, &(8u16,)).unwrap();
+    let read: Vec<&HistoryEntry> = read.iter().filter(|l| l.endpoint == 1).collect();
+    assert!(!read.is_empty());
+    assert!(read.iter().all(|l| l.source == tester), "{read:?}");
     // The core's own ring says the same.
     let ring = lock(&core).history().newest(1);
     assert_eq!(ring[0].source.name, "tester");
