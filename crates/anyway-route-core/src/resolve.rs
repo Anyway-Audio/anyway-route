@@ -132,6 +132,15 @@
 //!   is kept. A person's word is for what plays when it is given, or, given in a silence, for who
 //!   plays next.
 
+//! - **Rule 23, a newer version of the same session.** One host may give a session in two ways, by
+//!   SAP and in its RAVENNA listing, and a listing's description is read once, when it is listed.
+//!   So of the descriptions one host gives of one session (the origin and the session id of its
+//!   `o=` line) one stands, those of another version stand behind it, and a session that followed
+//!   one of those follows it: a change of what the packets hold is taken from the first that tells
+//!   it. What SAP says since the listing was read stands, also with a lower version (a sender that
+//!   started again and counts anew); else the higher version does. A version another host gives
+//!   counts for nothing here.
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -193,6 +202,15 @@ fn sap_announcer(key: &str) -> Option<&str> {
     key.strip_prefix("sap ")?
         .rsplit_once(' ')
         .map(|(host, _)| host)
+}
+
+/// Rule 23: the host a key's announcement is of ("sap <host> <session id>", "ravenna <host>
+/// <listed name>").
+fn announcer(key: &str) -> Option<&str> {
+    let host = key
+        .strip_prefix("ravenna ")
+        .and_then(|k| k.split(' ').next());
+    sap_announcer(key).or(host)
 }
 
 /// A stream's address: destination and port.
@@ -3316,12 +3334,43 @@ impl Resolver {
                 }
             }
         }
-        // Each one behind goes to the one at the front: two steps at most, a newer session of its
-        // name, and another name at that one's address.
+        // Rule 23: the version of each session that stands, of those its own host gives.
+        let session = |i: usize| {
+            let s = &held[i].stream;
+            announcer(&held[i].key).map(|host| (host, s.origin, s.session_id))
+        };
+        let version = |i: usize| held[i].stream.session_version;
+        // By SAP a session has one key at most, so at most one of two is of SAP.
+        let stands = |a: usize, b: usize| match (sap(a), sap(b)) {
+            (Some(_), None) => held[a].seen > held[b].seen || version(a) > version(b),
+            (None, Some(_)) => held[a].seen > held[b].seen && version(a) > version(b),
+            _ => version(a) > version(b),
+        };
+        let mut versions: BTreeMap<_, usize> = BTreeMap::new();
+        for i in 0..held.len() {
+            if let Some(session) = session(i) {
+                let best = versions.entry(session).or_insert(i);
+                if stands(i, *best) {
+                    *best = i;
+                }
+            }
+        }
+        for (i, behind) in by.iter_mut().enumerate() {
+            let front = session(i).and_then(|s| versions.get(&s)).copied();
+            if let Some(front) = front.filter(|f| version(*f) != version(i)) {
+                followed.push((i, front));
+                behind.get_or_insert(front);
+            }
+        }
+        // Each one behind goes to the one at the front: a few steps at most (a higher version, a
+        // newer session of its name, another name at that one's address), and never round.
         let mut behind: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for i in 0..held.len() {
-            if let Some(f) = by[i] {
-                behind.entry(by[f].unwrap_or(f)).or_default().push(i);
+            if let Some(mut front) = by[i] {
+                while let Some(next) = by[front] {
+                    front = next;
+                }
+                behind.entry(front).or_default().push(i);
             }
         }
         let alone = |i: usize| Source {

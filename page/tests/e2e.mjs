@@ -2820,6 +2820,15 @@ async function homeComesLate(browser) {
   await until("B sees both", () => ["Choir", "Organ"].every((n) => (cb.snapshot().streamsSeen ?? []).some((s) => s.Name === n || s.name === n)), 40000).catch(() => {});
   const col = outputColKey(normalUrl(`ws://127.0.0.1:${B.web}/`), 1);
   const at = () => browser.evaluate(`(() => { ${HELPERS}; const c = __cell("Organ 1", ${JSON.stringify(col)}); if (!c) return null; const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  // Firefox scrolls a page back to where the scene before left it: the crossing would be under the
+  // matrix's head, and the pointer on that.
+  const inView = async () => {
+    await browser.evaluate(`document.getElementById('matrix').parentElement.scrollTo(0, 0)`);
+    await until("the crossing in view", async () => {
+      const p = await at();
+      return p && browser.evaluate(`document.elementFromPoint(${p.x}, ${p.y})?.closest('td') != null`);
+    });
+  };
   const sections = () => browser.evaluate(`[...document.querySelectorAll('#matrix tr.h-loc th:not(.corner)')].map((t) => t.title)`);
   const status = () => browser.evaluate(`document.getElementById('status').textContent`);
   const press = async (p) => {
@@ -2846,6 +2855,7 @@ async function homeComesLate(browser) {
     await browser.evaluate(`localStorage.clear()`).catch(() => {});
     await browser.navigate(`http://127.0.0.1:${aWeb}/?engine=${encodeURIComponent(B.ws)}`);
     await until("B alone, with A's sends", at, 40000);
+    await inView();
     await browser.evaluate(`document.body.classList.contains('locked') && document.getElementById('lock').click()`);
     if ((await sections()).includes("This device")) throw new Error("the page's own device was read, and should not have been");
     await sleep(1000);
@@ -2868,6 +2878,7 @@ async function homeComesLate(browser) {
   // Renamed, and told another location: the same section, and nothing moves under the pointer.
   await clear();
   await sleep(1500);
+  await inView();
   const p = await at();
   await browser.move(p);
   await sleep(1000);

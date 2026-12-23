@@ -9,6 +9,12 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: garbled sound for good after a send got more or fewer channels
+
+- An engine that played a send went on reading its packets in the old format when the number of
+  channels was changed at the sender, and showed "receiving". Switching it off and on did not help.
+  It now follows each change of channels, encoding or packet time.
+
 ### Changed: the matrix begins with the device you are on
 
 - **The device the page is connected to is the first column and the first rows**, in a section "This
