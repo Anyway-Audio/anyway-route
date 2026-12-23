@@ -64,7 +64,7 @@ final class ListenModel {
         streams.first { $0.id == id }
     }
 
-    /// The Streams screen's tap: that channel of the stream to both Listen L and Listen R (an
+    /// That channel of the stream to both Listen L and Listen R (an
     /// explicit both-ears patch), replacing what played. Returns at once: the stream shows as
     /// starting until the core has started it.
     func listen(_ stream: StreamRow, channel: UInt16) {
@@ -95,6 +95,15 @@ final class ListenModel {
         var patch = current?.patch ?? ListenPatch()
         patch.set(ear, source)
         apply(patch)
+    }
+
+    /// A tap on a Listen crossing, with the state the person saw: `on`, the ear plays `source`;
+    /// off, it goes silent only while it plays exactly `source` (the core's rule). Built on the
+    /// core's patch, the one the grid draws, or on the pick still under way, so that a pick on
+    /// the other ear made just before is kept.
+    func want(_ ear: Ear, _ source: ListenSource, on: Bool) {
+        let base = worker != nil ? current?.patch ?? core.listenPatch() : core.listenPatch()
+        apply(CoreRules.listenWant(base, ear, source, on: on))
     }
 
     /// An empty patch is the stop path.

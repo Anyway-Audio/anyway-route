@@ -5,7 +5,7 @@ import SwiftUI
 import VisionKit
 
 /// Scans an engine's pairing code (the QR code its page shows) with the camera and offers it:
-/// the Devices screen asks before it connects. Where the camera cannot scan (the Simulator, no permission), says so.
+/// the screen asks before it connects. Where the camera cannot scan (the Simulator, no permission), says so.
 struct ScanCodeView: View {
     let model: DevicesModel
     @Environment(\.dismiss) private var dismiss
@@ -17,8 +17,11 @@ struct ScanCodeView: View {
                 if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
                     CodeScanner { text in
                         guard text.lowercased().hasPrefix("anyway://") else { return }
-                        // Offered, not connected: the Devices screen asks first.
-                        if model.offer(code: text, scanned: true) { dismiss() } else { problem = model.lastProblem }
+                        // Scanned here: the engine is asked who it is, then the screen asks
+                        // the person before it pairs.
+                        Task {
+                            if await model.offerScanned(code: text) { dismiss() } else { problem = model.lastProblem }
+                        }
                     }
                     .ignoresSafeArea()
                 } else {
@@ -34,6 +37,8 @@ struct ScanCodeView: View {
             .navigationTitle("Scan engine code")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Cancel") { dismiss() } }
+            // An answer after the scan closed is dropped, not raised over whatever is there.
+            .onDisappear { model.scanClosed() }
         }
     }
 }

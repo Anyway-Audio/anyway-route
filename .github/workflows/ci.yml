@@ -76,6 +76,11 @@ jobs:
       # The engine as a phone builds it: without the feature `ptp`, PtpPolicy::Never only.
       - name: Lints, PTP compiled out
         run: cargo clippy -p anyway-route --all-targets --no-default-features -- -D warnings
+      # The core as the routing page builds it: without its AES70 face (feature engine) and
+      # without the phone's own view code (feature phone, which anyway-route-mobile turns on
+      # for the whole workspace in the steps above and below).
+      - name: Lints, the core as the page builds it
+        run: cargo clippy -p anyway-route-core --all-targets --no-default-features -- -D warnings
       - name: Docs
         env:
           RUSTDOCFLAGS: -D warnings
@@ -98,6 +103,8 @@ jobs:
         env:
           ANYWAY_ROUTE_REQUIRE_MULTICAST: "1"
         run: cargo test -p anyway-route --no-default-features --no-fail-fast
+      - name: Tests, the core as the page builds it
+        run: cargo test -p anyway-route-core --no-default-features --no-fail-fast
       # The program with no page built in (a small device's; it runs as with --no-page).
       - name: Lints and tests, the page compiled out
         run: |
@@ -209,7 +216,8 @@ jobs:
   # compares every byte of each file, and each gzip copy by what it unpacks to
   # (macOS's gzip and GNU gzip write different bytes); it also fails if the
   # module's first load built in is heavier, gzip -9, than scripts/page.sh
-  # allows (wasm_gzip_max), or both its parts together (wasm_total_gzip_max).
+  # allows (wasm_gzip_max), or both its parts together (wasm_total_gzip_max), or if
+  # anyway-route-core's feature phone (the phone's own view code) would be built into it.
   # The module is split with Binaryen, of the release page.sh names, fetched by
   # scripts/binaryen.sh (SHA-256 checked).
   page:

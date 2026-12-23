@@ -18,10 +18,19 @@ use serde::{Deserialize, Serialize};
 use super::location::{location_order, Location, NO_LOCATION};
 use super::sorted::{SortedMap, SortedSet};
 use super::status::{send_text, sub_status, Status};
+use super::trace::send_input;
 use super::Inserted;
 use super::{
     address_host, display_name, engines, is_blank, name_order, orphan_ids, ports_of, routing,
     sends_of, subscriptions_of, Device, Port,
+};
+// The phone's own (feature `phone`): its Listen columns and the streams it hears.
+#[cfg(feature = "phone")]
+use super::{
+    listen::{Ear, ListenColumn},
+    pick_named,
+    status::StatusKind,
+    stream_key, stream_name, KnownStream, Routing, StreamRow, MAX_STREAM_CHANNEL,
 };
 
 /// What drives an engine's outputs: a sound device's jacks, or a virtual card's channels that
@@ -62,9 +71,56 @@ pub struct MatrixOptions {
     pub by_location: bool,
     /// An engine's outputs named by their kind, JACK or APP, in place of "Out".
     pub split_kind: bool,
-    // The phone's Listen L/R columns join here, as a field of their own, once the phone
-    // listen plan's `ListenPatch::columns` (view/listen.rs) has merged.
+    /// The phone's own Listen Left and Right columns, first, under "This phone". Only the
+    /// phone gives them (feature `phone`); the page is built without it.
+    #[cfg(feature = "phone")]
+    #[serde(skip)]
+    pub listen: Option<ListenOptions>,
 }
+
+/// What the phone's Listen columns play, and how each ear is doing.
+#[cfg(feature = "phone")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListenOptions {
+    /// From `ListenPatch::columns`.
+    pub columns: Vec<ListenColumn>,
+    /// Each ear's state; None when not known.
+    pub left: Option<Status>,
+    pub right: Option<Status>,
+    /// The streams the phone itself hears, less any stale or off: each that no engine shows
+    /// is a row, so that a first listen can start on it.
+    pub heard: Vec<StreamRow>,
+}
+
+#[cfg(feature = "phone")]
+impl ListenOptions {
+    /// What `ear` plays: its stream's key and channel.
+    fn current(&self, ear: Ear) -> Option<(&str, u16)> {
+        self.columns
+            .iter()
+            .find(|c| c.ear == ear)
+            .and_then(|c| c.current.as_ref())
+            .filter(|f| f.channel != 0)
+            .map(|f| (f.stream.as_str(), f.channel))
+    }
+
+    fn status(&self, ear: Ear) -> Status {
+        match ear {
+            Ear::Left => &self.left,
+            Ear::Right => &self.right,
+        }
+        .clone()
+        .unwrap_or_else(|| Status {
+            kind: StatusKind::Unknown,
+            words: NONE.to_string(),
+            reason: String::new(),
+            heard_ms: None,
+        })
+    }
+}
+
+/// The key of the Receive device "This phone", which holds the Listen columns.
+pub const LISTEN_DEVICE: &str = "\u{2}listen";
 
 /// A stream's key: its name and destination (the page's `sourceKey`).
 pub fn group_key(name: &str, destination: &str) -> String {
@@ -108,7 +164,8 @@ pub struct RowChannel {
     pub key: String,
     pub n: u16,
     pub label: String,
-    /// The name of the input the channel carries, when an engine sends it ("Kick"), else "".
+    /// The name of the input this channel sends; "" when the sending device or its inputs do
+    /// not say.
     pub input: String,
     /// The stream's name and destination, as the network gives them.
     pub name: String,
@@ -127,7 +184,7 @@ pub struct SendGroup {
     pub detail: String,
     /// What is known of it, in words.
     pub title: String,
-    /// No engine sees it: a subscription names it.
+    /// No engine sees it and the phone does not hear it: a subscription or an ear names it.
     pub missing: bool,
     /// Another stream carries its name.
     pub shared: bool,
@@ -178,13 +235,24 @@ pub enum BlockKind {
     Jack,
     /// A virtual card's ("APP").
     App,
+    /// The phone's two ears (no name; feature `phone`).
+    #[cfg(feature = "phone")]
+    Listen,
 }
 
 /// What a column is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ColTarget {
-    Output { device: String, index: u16 },
+    Output {
+        device: String,
+        index: u16,
+    },
+    /// One of the phone's ears (feature `phone`).
+    #[cfg(feature = "phone")]
+    Listen {
+        ear: Ear,
+    },
 }
 
 /// One column.
@@ -409,6 +477,12 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     let list = engines(devices);
     let r = routing(&list);
     let n = list.len();
+    // A stream the phone hears, or an ear plays, has its rows, under "Not seen" when no
+    // engine knows it. Without the feature `phone` (the page) no stream is heard.
+    #[cfg(feature = "phone")]
+    let (r, heard_keys) = listen_rows(r, &list, o);
+    #[cfg(not(feature = "phone"))]
+    let heard_keys: SortedSet<&str> = SortedSet::new();
 
     // The Send side, by device.
     let mut built: Vec<Building> = Vec::new();
@@ -515,7 +589,11 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         device_at(&mut built, &mut at_key, || host_device(host));
     }
     let mut named: SortedMap<&str, usize> = SortedMap::new();
-    for s in r.streams.iter().filter(|s| !s.missing) {
+    for s in r
+        .streams
+        .iter()
+        .filter(|s| !s.missing || heard_keys.contains(s.key.as_str()))
+    {
         *named.or_default(s.name.as_str()) += 1;
     }
     for s in &r.streams {
@@ -546,14 +624,16 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             sends_of(list[i])
                 .into_iter()
                 .rfind(|x| x.name == s.name && x.destination == s.destination)
-                .map(|x| (x, ports_of(list[i]).1))
         });
+        let inputs = s.send_of.map(|i| ports_of(list[i]).1).unwrap_or_default();
         let send_words = send
             .as_ref()
-            .and_then(|(x, _)| x.fine)
+            .and_then(|x| x.fine)
             .map(send_text)
             .unwrap_or_default();
-        let shared = !s.missing && named.get(s.name.as_str()).copied().unwrap_or(0) > 1;
+        // On no network at all: no engine sees it and the phone does not hear it.
+        let missing = s.missing && !heard_keys.contains(s.key.as_str());
+        let shared = !missing && named.get(s.name.as_str()).copied().unwrap_or(0) > 1;
         // The detail is the channel count; the format is in the title.
         let mut facts = Vec::new();
         if let Some(c) = s.channels {
@@ -567,7 +647,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         if s.sample_rate != 0 {
             title.push(format!("{} kHz", khz(s.sample_rate)));
         }
-        if s.missing {
+        if missing {
             title.push("not seen on the network".to_string());
         }
         if !s.destination.is_empty() {
@@ -591,7 +671,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             destination: s.destination.clone(),
             detail: facts.join(" "),
             title: title.join(" · "),
-            missing: s.missing,
+            missing,
             shared,
             sending: s.send_of.map(|_| send_words == "sending"),
             channels: (1..=s.count())
@@ -601,11 +681,10 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                     label: ch.to_string(),
                     input: send
                         .as_ref()
-                        .and_then(|(x, inputs)| {
-                            let i = *x.inputs.get(usize::from(ch) - 1)?;
-                            inputs.iter().find(|p| p.index == i).map(|p| p.name.clone())
-                        })
-                        .unwrap_or_default(),
+                        .and_then(|x| send_input(&inputs, x, ch))
+                        .and_then(|(_, name)| name)
+                        .unwrap_or_default()
+                        .to_string(),
                     name: s.name.clone(),
                     destination: s.destination.clone(),
                 })
@@ -745,7 +824,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         devices,
     })
     .collect();
-    let receives = by_location(receives, o.by_location)
+    let receives: Vec<ReceiveLocation> = by_location(receives, o.by_location)
         .into_iter()
         .map(|(key, location, name, devices)| ReceiveLocation {
             key,
@@ -754,11 +833,167 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             devices,
         })
         .collect();
+    #[cfg(feature = "phone")]
+    let mut receives = receives;
+    #[cfg(feature = "phone")]
+    if let Some(listen) = &o.listen {
+        for ear in [Ear::Left, Ear::Right] {
+            let Some((key, channel)) = listen.current(ear) else {
+                continue;
+            };
+            if let Some(s) = r.streams.iter().find(|s| s.key == key) {
+                routes
+                    .entry(row_key(&s.name, &s.destination, channel))
+                    .or_default()
+                    .insert(col_key(LISTEN_DEVICE, ear.output()), listen.status(ear));
+            }
+        }
+        receives.insert(0, listen_location());
+    }
     Matrix {
         by_location: o.by_location,
         sends,
         receives,
         routes,
+    }
+}
+
+/// The streams the phone hears (`o.listen`), and those its ears play, added to `r` as rows
+/// under "Not seen" when no engine knows them; with the keys of those heard.
+#[cfg(feature = "phone")]
+fn listen_rows<'a>(
+    mut r: Routing,
+    list: &[&Device],
+    o: &'a MatrixOptions,
+) -> (Routing, SortedSet<&'a str>) {
+    let mut heard_keys: SortedSet<&str> = SortedSet::new();
+    if let Some(listen) = &o.listen {
+        // Anyone on the network may announce any channel count: a stream of more than can be
+        // received is left out.
+        for s in listen
+            .heard
+            .iter()
+            .filter(|s| s.channels <= MAX_STREAM_CHANNEL)
+        {
+            hear(&mut r.streams, s);
+            heard_keys.insert(s.id.as_str());
+        }
+        fold_named(&mut r, list, &heard_keys);
+        for ear in [Ear::Left, Ear::Right] {
+            if let Some((key, channel)) = listen.current(ear) {
+                play(&mut r.streams, key, channel);
+            }
+        }
+    }
+    (r, heard_keys)
+}
+
+/// Lists a stream the phone hears. A stream an engine reports stays as the engine says it.
+#[cfg(feature = "phone")]
+fn hear(streams: &mut Vec<KnownStream>, s: &StreamRow) {
+    if streams.iter().any(|k| k.key == s.id) {
+        return;
+    }
+    play(streams, &s.id, 0);
+    let at = streams.len() - 1;
+    streams[at].channels = (s.channels != 0).then_some(s.channels);
+    // The format whole ("L24 48 kHz"): the rate is left unsaid, so the row's title reads as an
+    // engine's stream does.
+    streams[at].encoding = s.format.clone();
+}
+
+/// A subscription to a name no engine reports is listed by the name alone, with no address.
+/// Where the phone hears streams of that name, it is drawn on one of them instead, picked as
+/// [`routing`] picks, and the listing by name goes. (`Routing::routes`, not drawn from here,
+/// is left as it is.)
+#[cfg(feature = "phone")]
+fn fold_named(r: &mut Routing, list: &[&Device], heard: &SortedSet<&str>) {
+    let mut folded: SortedSet<String> = SortedSet::new();
+    for (i, p) in list.iter().enumerate() {
+        for sub in subscriptions_of(p) {
+            let alone = stream_key(&sub.name, "");
+            if r.matched.get(&(i, sub.id)).is_none_or(|(k, _)| *k != alone) {
+                continue;
+            }
+            let named: Vec<usize> = (0..r.streams.len())
+                .filter(|&at| {
+                    let s = &r.streams[at];
+                    s.name == sub.name && s.key != alone && heard.contains(s.key.as_str())
+                })
+                .collect();
+            if named.is_empty() {
+                continue;
+            }
+            let (at, count) = pick_named(&r.streams, named, &sub.destination);
+            for (ch, port) in &sub.map {
+                if super::is_output(port) {
+                    r.streams[at].used = r.streams[at].used.max(*ch);
+                }
+            }
+            r.matched
+                .insert((i, sub.id), (r.streams[at].key.clone(), count));
+            folded.insert(alone);
+        }
+    }
+    r.streams.retain(|s| !folded.contains(&s.key));
+}
+
+/// Gives the stream `key` a channel `channel` to play, adding it as not seen if no engine
+/// knows it.
+#[cfg(feature = "phone")]
+fn play(streams: &mut Vec<KnownStream>, key: &str, channel: u16) {
+    if let Some(s) = streams.iter_mut().find(|s| s.key == key) {
+        s.used = s.used.max(channel);
+        return;
+    }
+    streams.push(KnownStream {
+        key: key.to_string(),
+        name: stream_name(key).unwrap_or_else(|| key.to_string()),
+        destination: key.split_once('|').map_or("", |(d, _)| d).to_string(),
+        channels: None,
+        encoding: String::new(),
+        sample_rate: 0,
+        hosts: Vec::new(),
+        origin: String::new(),
+        send_of: None,
+        missing: true,
+        used: channel,
+    });
+}
+
+/// The phone's own Receive location: "This phone", with its two ears.
+#[cfg(feature = "phone")]
+fn listen_location() -> ReceiveLocation {
+    let channels = [Ear::Left, Ear::Right]
+        .into_iter()
+        .map(|ear| ColChannel {
+            key: col_key(LISTEN_DEVICE, ear.output()),
+            n: ear.output(),
+            label: ear.side().to_string(),
+            target: ColTarget::Listen { ear },
+        })
+        .collect();
+    ReceiveLocation {
+        key: "l:\u{2}listen".to_string(),
+        location: Location::default(),
+        name: "Listen".to_string(),
+        devices: vec![ReceiveDevice {
+            key: LISTEN_DEVICE.to_string(),
+            name: "This phone".to_string(),
+            place: String::new(),
+            located: String::new(),
+            reachable: true,
+            ready: true,
+            orphans: Vec::new(),
+            notes: Vec::new(),
+            inputs: Vec::new(),
+            blocks: vec![ColBlock {
+                key: format!("{LISTEN_DEVICE}\u{1}listen"),
+                kind: BlockKind::Listen,
+                name: String::new(),
+                channels,
+            }],
+        }],
     }
 }
 

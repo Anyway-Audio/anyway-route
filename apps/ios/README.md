@@ -9,14 +9,46 @@ health, patch what each Anyway Route engine receives and sends, and listen to
 any AES67 stream on the phone. Listening is packet-timed: the phone never
 runs PTP.
 
+## The screen
+
+The app has one screen. Its header has the link's state and the lock; under
+it, **Matrix │ Tree**, **Alerts** (with their count) and **Devices**.
+
+- **Matrix.** What is sent, down the side, against what receives it, across
+  the top, grouped by location and device. The first two columns, **Listen**
+  Left and Right, are this phone's ears. Groups fold, a device's name opens
+  its page, and the grid scrolls both ways.
+- **Tree.** Each send, what takes it and where it goes, with its state;
+  **Problems only** and **From here** narrow it.
+- **The lock.** The app opens **Locked**, and remembers the choice. Locked, a
+  tap on a crossing opens its trace and nothing changes. Unlocked, a tap
+  patches it or takes the patch off, and on a Listen column plays it in that
+  ear or stops it.
+- **Long press.** A finger held on a crossing names both ends, its state and
+  what letting go will do; drag away to do nothing.
+- **The trace.** A sheet over the matrix following one signal from end to
+  end. For one of the phone's ears it also lists what the listener measures,
+  and exports the log.
+- **Devices.** The menu has **Search the network**, **Scan engine code**,
+  **Add by address** and every device by name. A device's page has its facts,
+  inputs, outputs, sends and receives.
+- **Location.** Unlocked, a device's page takes its name, location and
+  channel names. Locations in use are offered as you type; one very nearly
+  the same as one in use is asked about before it is saved.
+
 ## Build
 
 Needs Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
     ./scripts/gen.sh      # writes AnywayAudio.xcodeproj from project.yml
     ./scripts/test.sh     # unit tests on the iPhone Simulator (SIM=<name> to pick one)
+    ./scripts/shots.sh    # screenshots of the screens beside the mockups, on the same Simulator
 
 The project file is generated and not kept in git; edit `project.yml`.
+
+`shots.sh` runs the app with its sample system and writes
+`build/shots/compare.html`, to compare by eye with the mockups in
+[docs/design/mockups](../../docs/design/mockups).
 
 To build for a phone, give Xcode your signing team once:
 

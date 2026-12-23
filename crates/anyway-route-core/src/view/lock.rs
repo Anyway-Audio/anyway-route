@@ -8,13 +8,19 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::listen::{Ear, ListenSource};
 use super::matrix::{Matrix, RowKind};
 use super::sorted::SortedMap;
 use super::status::{Status, StatusKind};
 use super::trace::{cols_of, input_step, rows_of, TraceFrom};
 use super::{
-    display_name, ports_of, route_plan, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
+    display_name, isolated, ports_of, route_plan, sends_of, subscriptions_of, Device,
+    OcaIODirection, Plan,
 };
+#[cfg(feature = "phone")]
+use super::{matrix::LISTEN_DEVICE, stream_key};
+#[cfg(feature = "phone")]
+use std::collections::BTreeMap;
 
 /// Locked (a tap only looks) or Unlocked (a tap may change).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -114,6 +120,11 @@ pub enum Tap {
     Open {
         open: Open,
     },
+    /// Toggle `source` on the phone's `ear` (`ListenPatch::toggle`): no engine is called.
+    Listen {
+        ear: Ear,
+        source: ListenSource,
+    },
     Nothing {
         why: String,
     },
@@ -129,8 +140,8 @@ fn nothing() -> Tap {
     }
 }
 
-/// A crossing: the row's stream channel and the column's engine output, and whether the route
-/// is on.
+/// A crossing: the row's stream channel and the column's engine output (or, on
+/// [`LISTEN_DEVICE`], ear), and whether the route is on.
 struct Cross {
     name: String,
     destination: String,
@@ -182,12 +193,12 @@ pub fn crossing(
 ) -> Option<Crossing> {
     let r = rows_of(m).into_iter().find(|r| r.key == row)?;
     let (_, device, output) = cols_of(m, devices).into_iter().find(|(k, _, _)| k == col)?;
-    let to = receive_words(devices, &device, output);
+    let (receiver_name, out_name) = receive_names(devices, &device, output);
     let route = m.route(row, col);
     let send = display_name(&r.name);
     let n = r.channel;
     let channel = match input_step(devices, &r) {
-        Some(s) => format!("{n} {}", s.label),
+        Some(s) => format!("{n} {}", isolated(&s.label)),
         None => n.to_string(),
     };
     let target = Target::Cell {
@@ -200,25 +211,44 @@ pub fn crossing(
             Some(s) => format!("{} · let go to trace", s.words.to_lowercase()),
             None => "let go to trace".to_string(),
         },
-        Tap::Plan { plan: Ok(_), .. } if route.is_some() => "let go to disconnect".to_string(),
-        Tap::Plan { plan: Ok(_), .. } => "let go to connect".to_string(),
+        Tap::Plan { plan: Ok(_), .. } | Tap::Listen { .. } if route.is_some() => {
+            "let go to disconnect".to_string()
+        }
+        Tap::Plan { plan: Ok(_), .. } | Tap::Listen { .. } => "let go to connect".to_string(),
         Tap::Plan { plan: Err(why), .. } | Tap::Nothing { why } => format!("cannot route: {why}"),
     };
-    let short = format!("{send} {n} → {to}");
-    let label = label_words(&short, route);
+    // What VoiceOver says, in order: as it is.
+    let said = format!("{send} {n} → {receiver_name} {out_name}");
+    // What is drawn: each name isolated, so that two right-to-left names cannot read as the
+    // sender and the receiver swapped.
+    let to = format!("{} {}", isolated(&receiver_name), isolated(&out_name));
+    let short = format!("{} {n} → {to}", isolated(&send));
+    let label = label_words(&said, route);
     Some(Crossing {
-        from: format!("{} · {send} · {channel}", r.device_name),
+        from: format!(
+            "{} · {} · {channel}",
+            isolated(&r.device_name),
+            isolated(&send)
+        ),
         to: format!("→ {to}"),
         state: route.map_or_else(|| "Off".to_string(), |s| s.words.clone()),
         then,
         label,
         short,
-        own: r.kind == RowKind::Engine && r.device == device,
+        own: owner_of(&r) == Some(device.as_str()),
     })
 }
 
-/// A receive in words: "{receiver} {output}".
-fn receive_words(devices: &[Device], device: &str, output: u16) -> String {
+/// A receive's two names, as they are (not isolated): the receiver's and its output's. One of
+/// the phone's ears is said by its side (feature `phone`): "Listen", "Left".
+fn receive_names(devices: &[Device], device: &str, output: u16) -> (String, String) {
+    #[cfg(feature = "phone")]
+    if device == LISTEN_DEVICE {
+        return (
+            "Listen".to_string(),
+            Ear::of_output(output).side().to_string(),
+        );
+    }
     let receiver = devices.iter().find(|d| d.id == device);
     let name = receiver.map(|d| d.name.clone()).unwrap_or_default();
     let out_name = receiver
@@ -230,15 +260,15 @@ fn receive_words(devices: &[Device], device: &str, output: u16) -> String {
                 .map(|p| p.name)
         })
         .unwrap_or_else(|| format!("Out {output}"));
-    format!("{name} {out_name}")
+    (name, out_name)
 }
 
-/// v2's cell aria-label: the short words, then on with the route's words (and its reason when
-/// it is not playing), or off.
-fn label_words(short: &str, route: Option<&Status>) -> String {
+/// v2's cell aria-label: what VoiceOver says (the names as they are), then on with the route's
+/// words (and its reason when it is not playing), or off.
+fn label_words(said: &str, route: Option<&Status>) -> String {
     match route {
         Some(s) => format!(
-            "{short}: on, {}{}",
+            "{said}: on, {}{}",
             s.words.to_lowercase(),
             if s.reason.is_empty() || s.kind == StatusKind::Playing {
                 String::new()
@@ -246,7 +276,7 @@ fn label_words(short: &str, route: Option<&Status>) -> String {
                 format!(" ({})", s.reason)
             }
         ),
-        None => format!("{short}: off"),
+        None => format!("{said}: off"),
     }
 }
 
@@ -274,7 +304,8 @@ pub fn labels(
         .iter()
         .map(|c| {
             let (_, device, output) = &all_cols[*col_at.get(c.as_str())?];
-            Some((device.as_str(), receive_words(devices, device, *output)))
+            let (name, out_name) = receive_names(devices, device, *output);
+            Some((device.as_str(), format!("{name} {out_name}")))
         })
         .collect();
     rows.iter()
@@ -287,7 +318,7 @@ pub fn labels(
                 .map(|(col, to)| {
                     let (r, from, (device, to)) = (r?, from.as_ref()?, to.as_ref()?);
                     let route = routes.and_then(|cs| cs.get(col));
-                    let own = r.kind == RowKind::Engine && r.device == *device;
+                    let own = owner_of(r) == Some(*device);
                     Some((label_words(&format!("{from} → {to}"), route), own))
                 })
                 .collect()
@@ -295,8 +326,50 @@ pub fn labels(
         .collect()
 }
 
+/// The engine a row is the own send of: the row's device when it is an engine, else none. A
+/// crossing is a device's own send on its own receive ([`Crossing::own`]) when this is its
+/// column's engine.
+fn owner_of(r: &super::trace::RowAt) -> Option<&str> {
+    (r.kind == RowKind::Engine).then_some(r.device.as_str())
+}
+
+/// Whose each row and each column is (feature `phone`): an engine's own send rows name it, and
+/// every column names its engine (or the phone's ears). A crossing is [`Crossing::own`] when
+/// its row's and its column's are the same: a screen compares two values a cell, with no call.
+#[cfg(feature = "phone")]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Owners {
+    /// Row key → engine: only the rows of an engine's own sends.
+    pub rows: BTreeMap<String, String>,
+    /// Column key → its engine.
+    pub cols: BTreeMap<String, String>,
+}
+
+/// The owners of the matrix's rows and columns (feature `phone`).
+#[cfg(feature = "phone")]
+pub fn owners(m: &Matrix, devices: &[Device]) -> Owners {
+    Owners {
+        rows: rows_of(m)
+            .iter()
+            .filter_map(|r| Some((r.key.clone(), owner_of(r)?.to_string())))
+            .collect(),
+        cols: cols_of(m, devices)
+            .into_iter()
+            .map(|(key, device, _)| (key, device))
+            .collect(),
+    }
+}
+
 /// A crossing's locked tap: its receive's trace when on, else its send channel's.
 fn crossing_trace(c: Cross) -> Tap {
+    #[cfg(feature = "phone")]
+    if c.on && c.device == LISTEN_DEVICE {
+        return open(Open::Trace {
+            from: TraceFrom::Listen {
+                ear: Ear::of_output(c.output),
+            },
+        });
+    }
     open(Open::Trace {
         from: if c.on {
             TraceFrom::Receive {
@@ -313,6 +386,32 @@ fn crossing_trace(c: Cross) -> Tap {
     })
 }
 
+/// What a tap on `t` does when the person wants its crossing `on` (feature `phone`): as
+/// [`tap`], but an engine's crossing is planned to stand `on`, not toggled, and nothing is
+/// planned when it already does. What the person saw decides: a second tap made before the
+/// first is done, or a change from another controller, never turns it the other way.
+#[cfg(feature = "phone")]
+pub fn tap_to(m: &Matrix, devices: &[Device], mode: Mode, t: &Target, on: bool) -> Tap {
+    let (Target::Cell { row, col }, Tap::Plan { device, .. }) = (t, tap(m, devices, mode, t))
+    else {
+        return tap(m, devices, mode, t);
+    };
+    let (Some(c), Some(d)) = (
+        cross(m, devices, row, col),
+        devices.iter().find(|d| d.id == device),
+    ) else {
+        return nothing();
+    };
+    Tap::Plan {
+        plan: if c.on == on {
+            Ok(Vec::new())
+        } else {
+            route_plan(d, &c.name, c.channel, c.output, on)
+        },
+        device,
+    }
+}
+
 /// What a tap on `t` means in `mode`.
 pub fn tap(m: &Matrix, devices: &[Device], mode: Mode, t: &Target) -> Tap {
     match t {
@@ -323,11 +422,22 @@ pub fn tap(m: &Matrix, devices: &[Device], mode: Mode, t: &Target) -> Tap {
             if mode == Mode::Locked {
                 return crossing_trace(c);
             }
+            // The phone's own ears (feature `phone`): no engine is called. `Tap::Listen` stays
+            // in the page's build for its exhaustive match (tools/anyway-route-page), but
+            // nothing there makes one.
+            #[cfg(feature = "phone")]
+            if c.device == LISTEN_DEVICE {
+                return Tap::Listen {
+                    ear: Ear::of_output(c.output),
+                    source: ListenSource {
+                        stream: stream_key(&c.name, &c.destination),
+                        channel: c.channel,
+                    },
+                };
+            }
             let Some(d) = devices.iter().find(|d| d.id == c.device) else {
                 return nothing();
             };
-            // The phone's Listen L/R columns, when they join the matrix, answer here with the
-            // phone's own listen in place of an engine's plan.
             Tap::Plan {
                 plan: route_plan(d, &c.name, c.channel, c.output, !c.on),
                 device: c.device,

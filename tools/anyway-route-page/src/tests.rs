@@ -333,7 +333,11 @@ fn a_trace_view_from_json() {
         r#"{"type":"receive","device":"ws://amp/","output":1}"#,
         "{}",
     ));
-    assert_eq!(t["what"], "Console mix 1 → Amp rack Main L");
+    // Each name isolated (U+2068 … U+2069): the send reads first in any direction.
+    assert_eq!(
+        t["what"],
+        "\u{2068}Console mix\u{2069} 1 → \u{2068}Amp rack\u{2069} \u{2068}Main L\u{2069}"
+    );
     assert_eq!(t["sections"][0]["heading"], "Starts");
     let phone = parse(&v.trace_view_json(
         r#"{"type":"receive","device":"ws://amp/","output":1}"#,
@@ -857,6 +861,7 @@ fn answers_serialise_as_serde_json_serialises_them() {
         matrix::MatrixOptions {
             by_location: true,
             split_kind: true,
+            ..Default::default()
         },
     ] {
         let m = matrix::matrix(&devices, &o);

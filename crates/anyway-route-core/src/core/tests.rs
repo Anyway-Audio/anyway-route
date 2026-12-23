@@ -2447,6 +2447,22 @@ fn a_stream_left_out_is_said_with_no_subscription_to_hear_it() {
     assert_eq!(history_for(&c, 0), ["why"]);
 }
 
+/// A name is shown with what could break the text replaced, but it is kept, saved and loaded
+/// byte for byte: a subscription by a stream's name still matches its stream after a restart.
+#[test]
+fn a_name_is_saved_and_loaded_byte_exact_though_shown_replaced() {
+    let d = Dir::new("name-exact");
+    let name = "Stage\u{202e}mix";
+    {
+        let mut c = open(&d);
+        c.add(1, 1_000, sub(1, name, &[(1, 1)], None)).unwrap();
+    }
+    assert_eq!(saved(&d).subscriptions[0].name.as_bytes(), name.as_bytes());
+    let c = open(&d);
+    assert_eq!(c.patch().subscriptions[0].name.as_bytes(), name.as_bytes());
+    assert_eq!(crate::view::display_name(name), "Stage\u{fffd}mix");
+}
+
 #[test]
 fn a_left_out_name_with_control_characters_cannot_forge_a_line() {
     let d = Dir::new("left-out-control");

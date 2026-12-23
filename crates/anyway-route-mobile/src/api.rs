@@ -174,6 +174,32 @@ pub fn listen_toggle(patch: ListenPatch, ear: Ear, source: ListenSource) -> List
     patch.toggle(ear, source)
 }
 
+/// A tap that wants `source` on `ear` (`on`) or not, as the person saw it: on, the ear plays
+/// it; off, the ear goes silent only while it plays exactly `source`.
+/// How long, in ms, a crossing or a line must have stood where it is before a press on it acts
+/// (`view::PRESS_SETTLE_MS`).
+#[uniffi::export]
+pub fn press_settle_ms() -> u64 {
+    anyway_route::core::view::PRESS_SETTLE_MS
+}
+
+/// What a press held back says (`view::PRESS_MOVED`).
+#[uniffi::export]
+pub fn press_moved() -> String {
+    anyway_route::core::view::PRESS_MOVED.to_string()
+}
+
+/// What moved on screen from `before` to `after`, the scroll kept on `anchor` (`view::moved`).
+#[uniffi::export]
+pub fn moved_keys(before: Vec<String>, after: Vec<String>, anchor: Option<String>) -> Vec<String> {
+    anyway_route::core::view::moved(&before, &after, anchor.as_deref())
+}
+
+#[uniffi::export]
+pub fn listen_want(patch: ListenPatch, ear: Ear, source: ListenSource, on: bool) -> ListenPatch {
+    patch.want(ear, source, on)
+}
+
 /// One ear while it plays: what it plays and the counts of the receive that plays it (when
 /// both ears play one stream, both carry that one receive's counts).
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
@@ -191,11 +217,39 @@ pub struct ListenReport {
     pub timing: ListenTiming,
 }
 
+/// Whose a device the phone mirrors is, and why it is not connected when the rule keeps it away.
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct DeviceTrust {
+    /// As in [`DeviceRow::id`].
+    pub id: String,
+    /// The person added or paired with it (or a saved list says it is theirs): connected to on
+    /// any network.
+    pub own: bool,
+    /// Why it is not connected, only when the rule keeps it away (`view::KEPT_AWAY`): None for
+    /// one reached, for the person's own, and for one the rule takes that simply does not answer.
+    pub reason: Option<String>,
+    /// The button that makes it the person's (`view::ADD_AS_MINE`), and the line under it
+    /// (`view::ADD_AS_MINE_LINE`); None for the person's own. It calls
+    /// [`crate::MobileCore::add_as_mine`].
+    pub add: Option<String>,
+    pub add_line: Option<String>,
+    /// Where the phone reaches it (`address:port`), shown with its name wherever it is offered
+    /// to be the person's: a name is the device's own to claim, its address is not.
+    pub address: String,
+}
+
 /// A name from the network as shown (one the rows do not carry already): the whole name, or
 /// "(no name)" when blank.
 #[uniffi::export]
 pub fn display_name(name: String) -> String {
     anyway_route::core::view::display_name(&name)
+}
+
+/// A name shown where it asks for trust ("Add as mine"): as `display_name` shows it, at most
+/// 40 characters, isolated so that it cannot reorder what is around it.
+#[uniffi::export]
+pub fn short_name(name: String) -> String {
+    anyway_route::core::view::short_name(&name)
 }
 
 /// While listening: the counts in cielo's names. A value not known yet is NaN (the ms and ppm

@@ -39,6 +39,8 @@ pub mod location;
 pub mod lock;
 pub mod matrix;
 pub mod replaced;
+#[cfg(any(test, feature = "phone"))]
+pub mod sample;
 mod sorted;
 pub mod status;
 pub mod streams;
@@ -154,7 +156,7 @@ pub struct DeviceDetail {
 }
 
 /// A stream on the network.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamRow {
     /// The core's key for the stream: its destination and name. Not to be parsed.
     pub id: String,
@@ -663,6 +665,65 @@ pub fn sends_of(d: &Device) -> Vec<Send> {
     out
 }
 
+/// Why `text` cannot be a device's or a port's name (the page's `labelProblem` with `bytes`):
+/// blank, a control character, more than 255 bytes of UTF-8 (SetDeviceName's limit) or more
+/// than 255 characters. None when it can.
+pub fn label_problem(text: &str) -> Option<&'static str> {
+    if is_blank(text) {
+        return Some("a name cannot be empty");
+    }
+    if text.chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}') {
+        return Some("a name cannot hold a control character");
+    }
+    if text.len() > 255 {
+        return Some("a name holds at most 255 bytes");
+    }
+    if text.chars().count() > 255 {
+        return Some("a name holds at most 255 characters");
+    }
+    None
+}
+
+/// How long a crossing or a line must have stood where it is on screen before a press on it
+/// acts (the page's `PRESS_SETTLE_MS`): a rebuild that slid it under the finger less than this
+/// before the press holds the press back, so that a tap never lands on what moved under it.
+pub const PRESS_SETTLE_MS: u64 = 800;
+
+/// What a press held back by [`PRESS_SETTLE_MS`] says (the page's `MOVED`).
+pub const PRESS_MOVED: &str = "The matrix moved as you pressed. Nothing changed; press again.";
+
+/// What moved on screen when a list drawn as `before` is drawn as `after` and the scroll keeps
+/// `anchor` where it was (the first in view; None: the top): each key of `after` not reached
+/// from the anchor, up and down, through the same keys in both. A key stands for a line and
+/// its height, so that what is below an inserted line moves and what is above it does not.
+#[cfg(feature = "phone")]
+pub fn moved(before: &[String], after: &[String], anchor: Option<&str>) -> Vec<String> {
+    let at = |list: &[String]| anchor.and_then(|a| list.iter().position(|k| k == a));
+    let (b, a) = match (at(before), at(after)) {
+        (Some(b), Some(a)) => (b, a),
+        _ => (0, 0),
+    };
+    let mut stood = vec![false; after.len()];
+    let (mut i, mut j) = (a, b);
+    while i < after.len() && j < before.len() && after[i] == before[j] {
+        stood[i] = true;
+        i += 1;
+        j += 1;
+    }
+    let (mut i, mut j) = (a, b);
+    while i > 0 && j > 0 && after[i - 1] == before[j - 1] {
+        stood[i - 1] = true;
+        i -= 1;
+        j -= 1;
+    }
+    after
+        .iter()
+        .zip(stood)
+        .filter(|(_, s)| !s)
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
 /// Why a stream name cannot be given to an engine (the page's `nameProblem`).
 pub fn name_problem(name: &str) -> Option<&'static str> {
     if is_blank(name) {
@@ -993,15 +1054,61 @@ pub fn is_blank(name: &str) -> bool {
     name.chars().all(js_space)
 }
 
-/// A name from the network as every controller shows it: the whole name, as it is (any
-/// length, any script: a screen too narrow for it cuts it as it draws it), or "(no name)" when
-/// it is blank ([`is_blank`]).
+/// A name from the network as every controller shows it: the whole name (any length, any
+/// script: a screen too narrow for it cuts it as it draws it), its marks dropped
+/// ([`dropped_from_a_name`]) and each character that could break or reorder the text around it
+/// replaced by U+FFFD ([`unsafe_in_a_name`]), or "(no name)" when it is blank ([`is_blank`]) or
+/// nothing is left. **For showing only**: every caller draws, labels or orders by what it
+/// gives; a name is matched, saved and sent as it is.
 pub fn display_name(name: &str) -> String {
-    if is_blank(name) {
+    let kept: String = name.chars().filter(|c| !dropped_from_a_name(*c)).collect();
+    if is_blank(&kept) {
         "(no name)".to_string()
     } else {
-        name.to_string()
+        let safe = |c: char| if unsafe_in_a_name(c) { '\u{fffd}' } else { c };
+        kept.chars().map(safe).collect()
     }
+}
+
+/// A character of a name that is dropped when it is shown: the direction marks (U+061C,
+/// U+200E, U+200F), which a Hebrew or Arabic name may hold and which could turn the text
+/// around it, and the zero width space (U+200B) of Thai or Khmer names, which could hide
+/// where one word ends. Dropped, the name still reads as it should.
+fn dropped_from_a_name(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}')
+}
+
+/// A character of a name that could break or reorder the text it is shown in: a C0 or C1
+/// control (line ends included), the line and paragraph separators, and the bidi embeddings,
+/// overrides and isolates (U+202A to U+202E, U+2066 to U+2069). Nothing else: the joiners
+/// (U+200C, U+200D) and variation selectors stay, which emoji and many scripts need. Only for
+/// showing: a name is kept, saved, sent and compared as it is.
+fn unsafe_in_a_name(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// The most characters of a name shown by [`short_name`].
+pub const SHORT_NAME: usize = 40;
+
+/// A name shown where it asks for trust (the phone's "Add as mine"): [`display_name`], at most
+/// [`SHORT_NAME`] characters (then "…"), isolated (U+2068 … U+2069) so that it cannot
+/// reorder what is around it.
+pub fn short_name(name: &str) -> String {
+    let shown = display_name(name);
+    let mut short: String = shown.chars().take(SHORT_NAME).collect();
+    if shown.chars().count() > SHORT_NAME {
+        short.push('…');
+    }
+    isolated(&short)
+}
+
+/// Name `name` as shown ([`display_name`]: so none of its own bidi controls can close the
+/// isolate early or turn it round) and isolated, U+2068 … U+2069: drawn in a line of other
+/// words, "A 1 → B 2", a right-to-left name cannot reorder them (with two, the sender and the
+/// receiver would read swapped). **For words drawn only**: what VoiceOver says is in order
+/// already, and nothing it gives is matched, kept or sent.
+pub fn isolated(name: &str) -> String {
+    format!("\u{2068}{}\u{2069}", display_name(name))
 }
 
 /// Sorts `v` by `cmp`, stably, as `sort_by` does. Every list the view sorts goes through this one
@@ -1079,6 +1186,26 @@ pub fn address_host(address: &str) -> &str {
     }
 }
 
+/// Of the streams `named` (indices into `streams`, one at least, all of one name), the one a
+/// subscription asking for `destination` is drawn on: the one at that address, else the first
+/// by address. With it, how many streams it could be.
+fn pick_named(streams: &[KnownStream], mut named: Vec<usize>, destination: &str) -> (usize, usize) {
+    if named.len() > 1 && !destination.is_empty() {
+        let exact: Vec<usize> = named
+            .iter()
+            .copied()
+            .filter(|&i| streams[i].destination == destination)
+            .collect();
+        if !exact.is_empty() {
+            named = exact;
+        }
+    }
+    sort_with(&mut named, |&a, &b| {
+        streams[a].destination.cmp(&streams[b].destination)
+    });
+    (named[0], named.len())
+}
+
 /// The streams and routes of `engines` (in that order), as the page's `buildView` finds them.
 pub fn routing(engines: &[&Device]) -> Routing {
     let mut streams: Vec<KnownStream> = Vec::new();
@@ -1111,6 +1238,12 @@ pub fn routing(engines: &[&Device]) -> Routing {
     for (n, p) in engines.iter().enumerate() {
         for (i, st) in p.streams_seen.iter().enumerate() {
             if n > 0 && first.get(i) == Some(st) {
+                continue;
+            }
+            // An engine reports what was announced, and anyone on the network may announce any
+            // channel count: a stream of more than can be received is left out, as a heard one
+            // is (see `matrix`).
+            if st.channels > MAX_STREAM_CHANNEL {
                 continue;
             }
             let i = stream(&mut streams, &st.name, &st.destination);
@@ -1149,26 +1282,13 @@ pub fn routing(engines: &[&Device]) -> Routing {
                 .filter(|(_, s)| s.name == sub.name && !s.missing)
                 .map(|(i, _)| i)
                 .collect();
-            if matched.len() > 1 && !sub.destination.is_empty() {
-                let exact: Vec<usize> = matched
-                    .iter()
-                    .copied()
-                    .filter(|&i| streams[i].destination == sub.destination)
-                    .collect();
-                if !exact.is_empty() {
-                    matched = exact;
-                }
-            }
             if matched.is_empty() {
                 let at = stream(&mut streams, &sub.name, "");
                 streams[at].missing = true;
                 matched = vec![at];
             }
-            sort_with(&mut matched, |&a, &b| {
-                streams[a].destination.cmp(&streams[b].destination)
-            });
-            let at = matched[0];
-            matched_by.insert((i, sub.id), (streams[at].key.clone(), matched.len()));
+            let (at, count) = pick_named(&streams, matched, &sub.destination);
+            matched_by.insert((i, sub.id), (streams[at].key.clone(), count));
             for (ch, port) in &sub.map {
                 if !is_output(port) {
                     continue;
@@ -1454,6 +1574,21 @@ pub fn found_not_shown_line(passed_over: usize, most: usize) -> Option<String> {
         )
     })
 }
+
+/// Why a device the phone knows is not connected, when it is the rule that keeps it away (not
+/// the person's own, and not on a network the phone is on), for the phone's list of devices.
+pub const KEPT_AWAY: &str = "Kept away: not added as yours, and not on a network this phone is on";
+
+/// The button on a device that is not the person's own (found by Bonjour, in an engine's list
+/// or by a search), and the line under it: a tap makes it theirs.
+pub const ADD_AS_MINE: &str = "Add as mine";
+pub const ADD_AS_MINE_LINE: &str = "Keeps this device, on any network.";
+
+/// Why "Add as mine" added nothing: another device answers at the address asked about now (a
+/// machine took it over before the person confirmed), or the device is no longer listed.
+pub const ADD_CHANGED: &str =
+    "Not added: another device answers at this address now. Look at it again before adding it.";
+pub const ADD_GONE: &str = "Not added: this device is no longer listed.";
 
 /// The row of a Dante device found.
 pub fn dante_row(x: &Dante) -> DeviceRow {

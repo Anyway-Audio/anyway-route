@@ -52,7 +52,7 @@ enum AudioEvent: Equatable {
         }
     }
 
-    /// Why listening stopped, as the Listening tab says it.
+    /// Why listening stopped, as the status line says it.
     var reason: String {
         switch self {
         case .interrupted: "stopped: interrupted"

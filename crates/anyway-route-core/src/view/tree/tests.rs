@@ -8,6 +8,11 @@ use crate::view::fixtures::*;
 use crate::view::status::StatusKind;
 use crate::view::to_output;
 use crate::view::trace::StepKind;
+#[cfg(feature = "phone")]
+use crate::view::{
+    matrix::{matrix, MatrixOptions},
+    sample::mockup_devices,
+};
 
 #[test]
 fn roots_are_sends_by_location_branches_are_receives_leaves_their_channels() {
@@ -283,6 +288,37 @@ fn a_root_says_its_send_and_count_and_folds() {
     assert!(l.folded && l.roots.is_empty());
 }
 
+/// A "from here" line with a right-to-left name at both ends: each side isolated, so that the
+/// send reads first.
+#[test]
+fn from_here_isolates_each_name_of_a_line() {
+    let (m, ds) = right_to_left_route();
+    let options = TreeOptions {
+        from_here: Some("rx".into()),
+        ..Default::default()
+    };
+    let h = tree(&m, &ds, &options).here.expect("here");
+    let words: Vec<&str> = h.receives.iter().map(|l| l.words.as_str()).collect();
+    let outputs = format!("{} · {}", iso("ראשי"), iso("צד"));
+    assert_eq!(words, [format!("{} → {outputs}", iso("שידור"))]);
+}
+
+/// A port name with a bidi control cannot break out of a "from here" line's isolates.
+#[test]
+fn a_port_name_cannot_break_out_of_a_from_here_line() {
+    let (m, ds) = hostile_port_route();
+    let options = TreeOptions {
+        from_here: Some("rx".into()),
+        ..Default::default()
+    };
+    let h = tree(&m, &ds, &options).here.expect("here");
+    assert!(
+        h.receives.iter().all(|l| reads_send_first(&l.words)),
+        "{:?}",
+        h.receives[0].words
+    );
+}
+
 #[test]
 fn from_here_has_a_head_with_what_the_device_receives_and_sends() {
     let (m, ds) = mockup_system();
@@ -300,7 +336,7 @@ fn from_here_has_a_head_with_what_the_device_receives_and_sends() {
             .iter()
             .map(|l| l.words.as_str())
             .collect::<Vec<_>>(),
-        ["Stage 1-8 → In 1-6"]
+        [format!("{} → {} 1-6", iso("Stage 1-8"), iso("In"))]
     );
     assert_eq!(
         h.sends.iter().map(|l| l.words.as_str()).collect::<Vec<_>>(),
@@ -369,7 +405,7 @@ fn from_here_head_says_the_device_its_place_clock_and_each_lines_step() {
     assert!(s
         .receives
         .iter()
-        .all(|l| l.words.starts_with("Console mix")));
+        .all(|l| l.words.starts_with(&iso("Console mix"))));
     assert_eq!(
         s.sends.iter().map(|l| l.words.as_str()).collect::<Vec<_>>(),
         ["Stage 1-8 · 8 ch"]
@@ -388,6 +424,26 @@ fn a_speaker_output_is_a_jack_block() {
         .find(|d| d.key == "amp")
         .expect("amp");
     assert_eq!(amp.blocks[0].kind, crate::view::matrix::BlockKind::Jack);
+}
+
+#[cfg(feature = "phone")]
+#[test]
+fn the_tree_is_of_the_engines_the_listen_columns_are_not_branches() {
+    let (ds, listen) = mockup_devices();
+    let with = |listen| {
+        matrix(
+            &ds,
+            &MatrixOptions {
+                by_location: true,
+                listen,
+                ..Default::default()
+            },
+        )
+    };
+    assert_eq!(
+        tree(&with(Some(listen)), &ds, &TreeOptions::default()),
+        tree(&with(None), &ds, &TreeOptions::default())
+    );
 }
 
 #[test]
@@ -463,4 +519,41 @@ fn from_here_comes_split_into_what_feeds_it_and_what_it_feeds() {
     assert!(!h.below.is_empty());
     assert!(h.below.iter().all(|b| !b.root.is_empty()));
     assert!(h.receives.iter().all(|l| l.square.is_some()));
+}
+
+/// A line of the head is tapped like a root or a branch: it names its own trace (the phone's;
+/// the page draws the lines as text).
+#[cfg(feature = "phone")]
+#[test]
+fn from_here_head_lines_name_their_traces() {
+    let (m, ds) = mockup_system();
+    let h = tree(
+        &m,
+        &ds,
+        &TreeOptions {
+            from_here: Some("c".into()),
+            ..Default::default()
+        },
+    )
+    .here
+    .expect("here");
+    let r = &h.receives[0];
+    assert_eq!(
+        r.from,
+        TraceFrom::Receive {
+            device: "c".into(),
+            output: r.step.index
+        }
+    );
+    let s = &h.sends[0];
+    assert_eq!(
+        s.from,
+        TraceFrom::Send {
+            name: "Console mix".into(),
+            destination: "239.0.0.2:5004".into(),
+            channel: 1
+        }
+    );
+    let json = serde_json::to_value(s).expect("json");
+    assert_eq!(json["from"]["type"], "send");
 }

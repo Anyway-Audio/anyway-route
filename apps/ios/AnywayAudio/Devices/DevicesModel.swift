@@ -4,14 +4,15 @@
 import Observation
 import SwiftUI
 
-/// The devices the core sees, and the picks made on an engine's channels.
+/// The devices the core sees, and how one is added: a search, a code, an address.
 @Observable @MainActor
 final class DevicesModel {
     private let core: RouteCore
     private(set) var rows: [DeviceRow] = []
-    /// Bumped on every change, so a detail screen reads the core again.
-    private(set) var revision = 0
-    /// The last change the engine refused or could not take, in one line; nil after a good one.
+    /// The core's line for the foot of the list (more devices found than are followed); nil:
+    /// none.
+    private(set) var note: String?
+    /// Why the last code did not connect, in one line; nil after one that did.
     var lastProblem: String?
 
     init(core: RouteCore, changes: CoreChanges? = nil) {
@@ -22,24 +23,150 @@ final class DevicesModel {
 
     func refresh() {
         rows = core.devices()
+        note = core.devicesNote()
+        let ended = searching && !core.isSearching()
         searching = core.isSearching()
-        revision += 1
+        // A network change while it ran: the search was of the network before.
+        if ended && owed { searchIfNothingReachable(gapped: false) }
     }
+
+    /// The core's line after an address was typed; nil: none.
+    private(set) var addedLine: String?
 
     /// A search for engines with no Bonjour is under way.
     private(set) var searching = false
 
     /// Looks for engines with no Bonjour (anyway.local, then the phone's subnet).
     func search() {
+        // Whatever search was owed, this one makes it.
+        owed = false
         core.search()
         searching = core.isSearching()
     }
 
-    /// An engine's code waiting for the person to say Connect.
+    /// Said of a code that came while an engine was being asked: it is not offered, so that a
+    /// yes cannot go to another than the one asked about.
+    static let busy = "Not offered: another engine is being asked. Open it again in a moment"
+    /// Said when a scan was closed before its engine answered.
+    static let scanGone = "Not asked: the scan was closed before the engine answered"
+    /// The Connect question is on screen (the alert's own state: SwiftUI sets it false as it
+    /// closes, after its button's action).
+    var questionUp = false {
+        didSet { if oldValue && !questionUp { questionGone() } }
+    }
+    /// The gap after a question has gone before the next is raised.
+    static let questionGap: Duration = .milliseconds(600)
+    /// A question about what answered, to raise once the one on screen has gone.
+    private var nextQuestion: OfferedCode?
+    /// When the last question went from the screen.
+    private var goneAt: ContinuousClock.Instant?
+    /// An engine is being asked or paired with: one request at a time.
+    private var busy = false
+    /// The scan whose engine is being asked was closed.
+    private var scanGoneWhileAsked = false
+
+    /// The scan sheet closed: an answer that comes after is dropped.
+    func scanClosed() { if busy { scanGoneWhileAsked = true } }
+
+    /// The devices menu was left: the line after an address was typed goes.
+    func menuLeft() { addedLine = nil }
+
+    /// A sheet or another question is on screen (the screen says so): no question is raised
+    /// over it (iOS would not show it); one waits until it has gone.
+    var covered = false {
+        didSet { if oldValue && !covered { coverGone() } }
+    }
+    /// Whether an alert is on screen now (the app looks at its windows; tests set their own).
+    var alertOnScreen: () -> Bool = { OnScreen.alertShown() }
+    /// How long a question raised has to be on screen before it is taken back.
+    static let shownWithin: Duration = .seconds(2)
+    /// Said when a question raised did not come on screen: it was taken back, nothing asked.
+    static let notShown = "Not asked: the question could not be shown. Open the code again"
+
+    /// Raises question `o` now, or once nothing covers the screen; taken back, with a line,
+    /// when it is not on screen `shownWithin` later.
+    private func raise(_ o: OfferedCode) {
+        guard !covered else {
+            nextQuestion = o
+            return
+        }
+        offered = o
+        questionUp = true
+        later(Self.shownWithin) { [weak self] in self?.checkShown(o) }
+    }
+
+    /// Question `o` was raised `shownWithin` ago: when it is not on screen, the state goes
+    /// back (nothing waits on it), and the status line says so.
+    private func checkShown(_ o: OfferedCode) {
+        guard offered == o, questionUp, !alertOnScreen() else { return }
+        offered = nil
+        questionUp = false
+        lastProblem = Self.notShown
+    }
+
+    /// What covered the screen has gone: the question waiting comes after a gap.
+    private func coverGone() {
+        guard nextQuestion != nil else { return }
+        goneAt = now()
+        later(Self.questionGap) { [weak self] in self?.raiseWaiting() }
+    }
+
+    /// Raises question `o` once the one on screen has gone, and a gap after.
+    private func raiseWhenClear(_ o: OfferedCode) {
+        if questionUp {
+            nextQuestion = o
+            return
+        }
+        let since = goneAt.map { now() - $0 } ?? Self.questionGap
+        guard since < Self.questionGap else { return raise(o) }
+        nextQuestion = o
+        later(Self.questionGap - since) { [weak self] in self?.raiseWaiting() }
+    }
+
+    private func raiseWaiting() {
+        guard let w = nextQuestion, !questionUp, offered == nil, !covered else { return }
+        nextQuestion = nil
+        raise(w)
+    }
+
+    /// The question went from the screen (answered or not): the one waiting comes after a gap.
+    private func questionGone() {
+        offered = nil
+        goneAt = now()
+        if nextQuestion != nil {
+            later(Self.questionGap) { [weak self] in self?.raiseWaiting() }
+        }
+    }
+
+    /// Whether a new request may be taken: none under way, and no question on screen or
+    /// waiting to be raised.
+    private var free: Bool { !busy && offered == nil && !questionUp && nextQuestion == nil }
+
+    /// Said when what an engine answered could not be asked about: another question was waiting.
+    static let dropped = "Not asked: another question was waiting"
+
+    /// The Connect question's title: fixed, since any link can open it.
+    static let connectTitle = "Connect to this engine?"
+
+    /// The Connect question's message, a line each. Asked already (a code scanned in the app):
+    /// the name the engine answered by, short and isolated, and where it answered. A link not yet
+    /// asked: the name the code itself claims (none for no name), then where it points.
+    /// In the core's words; both names when the code claimed another, and the device it would
+    /// replace when another is saved at that address.
+    func connectLines(_ o: OfferedCode) -> [String] {
+        CoreRules.connectLines(codeName: o.name, addresses: o.addresses, shown: o.shown, replaces: o.replaces)
+    }
+
+    /// An engine's code waiting for the person to say Connect: what the code itself says, and,
+    /// for one scanned in the app, the engine it led to as it answered (`shown`; nil for a link,
+    /// which nothing has connected to yet).
     struct OfferedCode: Equatable {
         let text: String
         let name: String
         let addresses: [String]
+        var shown: Shown? = nil
+        /// The device saved where it would be paired, which the question names; nil: none.
+        var replaces: Shown? = nil
     }
 
     /// The code scanned or opened, shown with whose it is and where it points; nothing is
@@ -53,64 +180,197 @@ final class DevicesModel {
     /// app replaces a link's. Not an engine's code: why, in `lastProblem`.
     @discardableResult
     func offer(code: String, scanned: Bool = false) -> Bool {
-        guard offered == nil || scanned else { return false }
+        guard free else {
+            lastProblem = Self.busy
+            return false
+        }
         guard let c = CoreRules.engineCode(code) else {
             lastProblem = "not an Anyway engine code"
             return false
         }
         lastProblem = nil
-        offered = OfferedCode(text: code, name: c.name, addresses: c.addresses)
+        raise(OfferedCode(text: code, name: c.name, addresses: c.addresses))
         return true
     }
 
-    func declineOffered() { offered = nil }
-
-    /// Pairs with `code`, the one the person saw and said Connect to (not whatever is offered
-    /// by the time this runs): true when one of its addresses answered as an engine.
-    func connect(_ code: OfferedCode) async -> Bool {
-        if offered == code { offered = nil }
-        return await pair(code: code.text)
+    /// Cancel: the question goes, and nothing is paired.
+    func declineOffered() {
+        offered = nil
+        questionUp = false
     }
 
-    /// Pairs by an engine's code: true when an address in it answered as an engine; else why
-    /// not, in `lastProblem`.
-    private func pair(code: String) async -> Bool {
+    /// A code the person scanned in the app: theirs to connect to, so the engine it leads to is
+    /// asked its name (off the main thread) and offered **only once it answered**, as it
+    /// answered, with the device it would replace: never a question about nothing asked yet.
+    /// True when it is offered.
+    func offerScanned(code: String) async -> Bool {
+        guard let c = CoreRules.engineCode(code) else {
+            lastProblem = "not an Anyway engine code"
+            return false
+        }
+        guard free else {
+            lastProblem = Self.busy
+            return false
+        }
+        lastProblem = nil
+        busy = true
+        scanGoneWhileAsked = false
+        defer { busy = false }
         let core = self.core
+        let result: Result<(Shown, Shown?), CoreError> = await Task.detached {
+            do throws(CoreError) {
+                let shown = try core.askEngine(code: code)
+                return .success((shown, core.pairReplaces(shown: shown)))
+            } catch { return .failure(error) }
+        }.value
+        switch result {
+        case .success(let (shown, replaces)):
+            guard !scanGoneWhileAsked else {
+                lastProblem = Self.scanGone
+                return false
+            }
+            guard offered == nil, !questionUp else {
+                lastProblem = Self.dropped
+                return false
+            }
+            raise(OfferedCode(text: code, name: c.name, addresses: c.addresses, shown: shown, replaces: replaces))
+            return true
+        case .failure(let error):
+            lastProblem = Self.words(error)
+            return false
+        }
+    }
+
+    /// Pairs with `code`, the one the person saw and said Connect to (not whatever is offered
+    /// by the time this runs): true when its engine was paired. A link's engine is asked who it
+    /// is only now, after the person's word; when what answers is not what the link showed (by
+    /// another name, at another address, or the link named none), nothing is paired and the
+    /// person is asked again, about what answered: only that second yes pairs.
+    func connect(_ code: OfferedCode) async -> Bool {
+        if offered == code { offered = nil }
+        guard !busy else {
+            lastProblem = Self.busy
+            return false
+        }
+        busy = true
+        defer { busy = false }
+        let core = self.core
+        let shown: Shown
+        let replaces: Shown?
+        if let asked = code.shown {
+            (shown, replaces) = (asked, code.replaces)
+        } else {
+            let text = code.text
+            let answered: Result<(Shown, Shown?), CoreError> = await Task.detached {
+                do throws(CoreError) {
+                    let s = try core.askEngine(code: text)
+                    return .success((s, core.pairReplaces(shown: s)))
+                } catch { return .failure(error) }
+            }.value
+            switch answered {
+            case .failure(let error):
+                lastProblem = Self.words(error)
+                return false
+            case .success(let (s, there)):
+                // Another name, another address, no name in the link, or another device saved
+                // there: asked again about what answered (and what it replaces).
+                guard Self.isWhatTheLinkShowed(s, code), there == nil else {
+                    // Asked again, once the first question has gone; never over another.
+                    guard offered == nil, nextQuestion == nil else {
+                        lastProblem = Self.dropped
+                        return false
+                    }
+                    lastProblem = nil
+                    raiseWhenClear(OfferedCode(text: code.text, name: code.name, addresses: code.addresses,
+                                               shown: s, replaces: there))
+                    return false
+                }
+                (shown, replaces) = (s, nil)
+            }
+        }
         let result: Result<String, CoreError> = await Task.detached {
-            do throws(CoreError) { return .success(try core.pair(code: code)) } catch { return .failure(error) }
+            do throws(CoreError) { return .success(try core.pair(shown: shown, replaces: replaces)) } catch { return .failure(error) }
         }.value
         refresh()
         switch result {
         case .success:
             lastProblem = nil
             return true
-        case .failure(.refused(let why)):
-            lastProblem = why
-        case .failure(.unreachable):
-            lastProblem = "the engine is not reachable"
-        case .failure(.notFound):
-            lastProblem = "no such engine"
+        case .failure(let error):
+            lastProblem = Self.words(error)
+            return false
         }
-        return false
+    }
+
+    /// Whether the engine that answered is the one the link showed: the same name (the link
+    /// named one) at one of its addresses.
+    static func isWhatTheLinkShowed(_ s: Shown, _ code: OfferedCode) -> Bool {
+        !code.name.isEmpty && s.name == code.name && code.addresses.contains(s.address)
+    }
+
+    /// A refusal's words, for the status line.
+    static func words(_ error: CoreError) -> String {
+        switch error {
+        case .refused(let why): why
+        case .unreachable: "the engine is not reachable"
+        case .notFound: "no such engine"
+        }
     }
 
     /// Searches when no engine is reachable (a network that does not carry Bonjour to the
-    /// phone): the app calls it a few seconds after it starts.
-    func searchIfNothingReachable() {
+    /// phone): the app calls it a few seconds after it starts, when it comes to the front and
+    /// when the network changes, since engines found are not kept. Never while a search is
+    /// under way, and not more than once every `researchGap`. A network change it cannot act
+    /// on then is owed: searched for when the search under way ends, or when the gap does.
+    func searchIfNothingReachable() { searchIfNothingReachable(gapped: true) }
+
+    private func searchIfNothingReachable(gapped: Bool) {
         // What the core holds now, not the rows last read.
-        guard !core.devices().contains(where: { $0.kind == .engine && $0.reachable }) else { return }
+        guard !core.devices().contains(where: { $0.kind == .engine && $0.reachable }) else {
+            owed = false
+            return
+        }
+        guard !core.isSearching() else { return }
+        let at = now()
+        if gapped, let last = lastSearchAt, at - last < Self.researchGap {
+            if owed && !waiting {
+                waiting = true
+                later(last + Self.researchGap - at) { [weak self] in
+                    guard let self else { return }
+                    waiting = false
+                    if owed { searchIfNothingReachable() }
+                }
+            }
+            return
+        }
+        lastSearchAt = at
         search()
     }
 
-    func detail(_ id: String) -> DeviceDetail? {
-        _ = revision
-        return core.device(id: id)
+    /// The app came to the front.
+    func cameToFront() { searchIfNothingReachable() }
+
+    /// The phone's network changed (`PathSignal`): a search is owed until one runs.
+    func networkChanged() {
+        owed = true
+        searchIfNothingReachable()
     }
 
-    /// Only a reachable engine is patched from the phone; Dante and other AES70 devices are shown only.
-    func canEdit(_ id: String) -> Bool {
-        guard let row = detail(id)?.row else { return false }
-        return row.reachable && row.kind == .engine
+    static let researchGap: Duration = .seconds(30)
+    /// When the app last searched by itself.
+    private var lastSearchAt: ContinuousClock.Instant?
+    /// A network change has had no search since.
+    private var owed = false
+    /// A wait to the gap's end is under way, for what is owed.
+    private var waiting = false
+    /// The clock (tests set their own).
+    var now: () -> ContinuousClock.Instant = { .now }
+    /// Runs `then` on the main actor after `delay` (tests run it themselves).
+    var later: (_ delay: Duration, _ then: @escaping @MainActor () -> Void) -> Void = { delay, then in
+        Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            then()
+        }
     }
 
     func dotColor(_ row: DeviceRow) -> Color? {
@@ -129,52 +389,7 @@ final class DevicesModel {
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty, let port = UInt16(port.trimmingCharacters(in: .whitespaces)), port > 0
         else { return false }
-        core.addAddress(host: host, port: port)
+        addedLine = core.addAddress(host: host, port: port)
         return true
-    }
-
-    func pickFeed(device: String, output: UInt16, option: FeedOption?) {
-        let core = self.core
-        attempt(device) { () throws(CoreError) in try core.setFeed(device: device, output: output, option: option) }
-    }
-
-    func pickInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) {
-        let core = self.core
-        attempt(device) { () throws(CoreError) in try core.setSendInput(device: device, send: send, channel: channel, input: input) }
-    }
-
-    /// Changes being carried out (each waits for the engine, seconds at most): shown as
-    /// "applying…".
-    private(set) var applying = 0
-
-    /// Returns once every change asked for so far has been carried out (for tests).
-    func untilIdle() async {
-        while applying > 0 {
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-    }
-
-    /// Carries out `change` off the main thread (the core waits for the engine's answer), then
-    /// shows how it went.
-    private func attempt(_ device: String, _ change: @escaping @Sendable () throws(CoreError) -> Void) {
-        applying += 1
-        Task {
-            let result: Result<Void, CoreError> = await Task.detached {
-                do throws(CoreError) { try change(); return .success(()) } catch { return .failure(error) }
-            }.value
-            applying -= 1
-            switch result {
-            case .success:
-                lastProblem = nil
-            case .failure(let error):
-                let name = rows.first { $0.id == device }?.displayName ?? displayName(device)
-                switch error {
-                case .refused(let why): lastProblem = "\(name) refused: \(why)"
-                case .unreachable: lastProblem = "\(name) is not reachable"
-                case .notFound: lastProblem = "\(name) no longer has that channel"
-                }
-            }
-            refresh()
-        }
     }
 }
