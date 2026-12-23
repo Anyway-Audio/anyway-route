@@ -1544,6 +1544,16 @@ export function enablePlan(peer, id, on) {
   return { ops: [{ method: "ApplyEndpointCommand", args: [id, on ? "Start" : "Stop"] }] };
 }
 
+/**
+ * The call that accepts the unit subscription `id` plays now (flag 1, alert 24): the
+ * subscription pointed at its own stream again, by name alone. No route changes.
+ */
+export function acceptUnitPlan(peer, id) {
+  const s = subscriptionsOf(peer).find((x) => x.id === id);
+  if (!s) return { error: "that subscription is gone" };
+  return { ops: [{ method: "SetEndpointAdaptationData", args: [id, streamAdaptation(s.name)] }] };
+}
+
 // ---------------------------------------------------------------------
 // Alerts acknowledged and resolved, events cleared: kept by this browser (docs/design).
 
@@ -1832,7 +1842,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "7d33f3f40d4f2373";
+export const PAGE_ID = "0e40e56cc996e507";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -5247,6 +5257,16 @@ function start() {
   // --- alerts and events
 
   /** An alert as listed: its text opens what the core says it opens (its trace, its clock, or itself). */
+  /** Accepts the unit a subscription plays now; the words are the core's (view::replaced). */
+  function acceptButton(key, id, name, words) {
+    const b = el("button", "text", words);
+    b.type = "button";
+    b.dataset.accept = `${key} ${id}`;
+    b.setAttribute("aria-label", `${words}: ${name}`);
+    b.addEventListener("click", () => act(`${name}: ${words}`, network.edit(key, (p) => acceptUnitPlan(p, id), words), () => queueDraw()));
+    return b;
+  }
+
   function alertItem(a, ended, list) {
     const li = el("li", "alert");
     li.dataset.level = a.level;
@@ -5263,6 +5283,8 @@ function start() {
       });
       what.append(link);
     } else what.textContent = a.text;
+    // It changes the engine: not in Locked.
+    if (a.accept && !ended && mode === "unlocked") what.append(" ", acceptButton(a.engineKey, a.subscription, a.about, a.accept));
     li.append(el("span", "level", a.level.toUpperCase()), el("span", "who", `${a.engine} · ${a.about}`), what, el("span", "when", when));
     if (ended) li.title = `ended ${formatHeard(a.ended)}`;
     return li;
@@ -5283,7 +5305,7 @@ function start() {
     const s = alertSections(book, v.alerts);
     // Redrawn only when what is listed changed, and a focused link keeps the focus (by its
     // alert's id and list) when it is.
-    const sig = JSON.stringify(s);
+    const sig = JSON.stringify([s, mode]);
     if (sig !== alertsSig) {
       alertsSig = sig;
       const active = document.activeElement;
@@ -5787,10 +5809,20 @@ function start() {
       checkbox(x.on, `${x.name} on`, "sub-on", { id: String(x.id), name: x.name }, op),
       { text: x.words, problem: x.problem },
     ]);
+    // A receive that plays another unit than it is known by: the engine's sentence and, where
+    // it can be changed, the button that accepts it.
+    const replaced = d.receives
+      .filter((x) => x.accept)
+      .map((x) => {
+        const p = el("p", "problem", x.replaced || x.name);
+        if (!op) p.append(" ", acceptButton(d.id, x.id, x.name, x.accept));
+        return p;
+      });
     parts.push(
       block(
         "Receives",
         d.receives.length ? grid("Receives", ["Stream", "Label", "Outputs", "Path 2", "#Delay", "On", "State"], recRows) : el("p", "empty", NONE),
+        ...replaced,
       ),
     );
 
