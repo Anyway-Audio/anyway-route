@@ -33,8 +33,12 @@ listed at its end.
 - If a map plays a channel the stream no longer has, the whole subscription is silent and shows
   "format mismatch" with the channel, as before.
 - **Known limits:** a device that announces only in its RAVENNA listing, and doesn't list a changed
-  stream anew, is still read in the old format. So is a stream changed before the receiving engine
-  has heard its SAP announcement for the first time (up to 30 s after that engine starts).
+  stream anew, is still read in the old format. The same holds if this engine never heard the
+  device's SAP announcement and its listing agree before the change, as when the change comes
+  within 30 s of this engine's start. And a SAP packet that names a device as its announcer can
+  move or silence a route of a device that both lists and announces, until the device's own next
+  announcement, as it could before for a device known by SAP alone. The real sender is checked
+  from the next version of Anyway Stream.
 
 ### Changed: the matrix begins with the device you are on
 
