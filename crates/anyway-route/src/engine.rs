@@ -258,6 +258,7 @@ fn action_id(action: &Action) -> u32 {
         | Action::Refeed { id }
         | Action::Remember { id, .. }
         | Action::RememberSecond { id, .. }
+        | Action::FollowName { id }
         | Action::Changed { id, .. }
         | Action::Say { id, .. } => *id,
     }
@@ -1832,6 +1833,7 @@ mod tests {
             label: "Desk".into(),
             name: name.into(),
             identity: None,
+            follow: None,
             enabled: true,
             last_ptp: false,
             redundant_set: 0,
@@ -1884,8 +1886,7 @@ mod tests {
             counters: [0; 4],
             player: 1,
             second_path: anyway_route_core::resolve::SecondPath::None,
-            senders: Default::default(),
-            from: [None; 2],
+            look: Default::default(),
         }
     }
 

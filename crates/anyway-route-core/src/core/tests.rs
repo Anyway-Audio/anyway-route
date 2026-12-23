@@ -64,6 +64,7 @@ fn sub(id: u32, name: &str, map: &[(u16, u16)], stored: Option<&StreamInfo>) -> 
         label: format!("label {id}"),
         name: name.to_string(),
         identity: None,
+        follow: None,
         enabled: true,
         last_ptp: true,
         redundant_set: 0,
@@ -123,8 +124,7 @@ fn heard(age: u64) -> Report {
         counters: [0; 4],
         player: 1,
         second_path: SecondPath::None,
-        senders: Default::default(),
-        from: [None; 2],
+        look: Default::default(),
     }
 }
 

@@ -399,8 +399,10 @@ fn edit(
             Change::SetDeviceRole(l) => done(core.set_location(unix_ms, l)),
             Change::AddReceiver(r) => {
                 let id = core.patch().next_id();
+                let follow = core.follow_of(&r.stream.name);
                 let sub = Subscription {
                     id,
+                    follow: Some(follow),
                     label: r.label,
                     name: r.stream.name,
                     identity: r.stream.identity,

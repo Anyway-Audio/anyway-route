@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::core::{Identity, NewPatch, NewSend};
-use crate::patch::{MapEntry, PathEntry};
+use crate::patch::{Follow, MapEntry, PathEntry};
 use crate::send_state::SendRules;
 use crate::store::Store;
 
@@ -186,6 +186,7 @@ fn subscribe(c: &mut Core, name: &str, outputs: &[u16]) -> u32 {
             label: name.into(),
             name: name.into(),
             identity: None,
+            follow: None,
             enabled: true,
             last_ptp: false,
             redundant_set: 0,
@@ -1607,9 +1608,29 @@ mod is05 {
         fn plays(&self, ms: u64) {
             self.plays_on(ms, crate::resolve::SecondPath::None);
         }
-        /// The same, with what each path brings.
+        /// The runner listens, and hears one stream on both paths, from these.
+        fn hears(&self, ms: u64, from: [Option<std::net::Ipv4Addr>; 2]) {
+            let mut report = Self::played(crate::resolve::SecondPath::None);
+            (report.playing, report.packet_age_ms) = (false, None);
+            report.look.number = ms;
+            report.look.paths = from.map(|a| {
+                let heard = |from| crate::resolve::Heard {
+                    from,
+                    packets: 100,
+                    ssrc: 1,
+                    sequence: 1,
+                    timestamp: 48,
+                };
+                a.map(heard).into_iter().collect()
+            });
+            self.report(ms, report);
+        }
+        /// Subscription 1 plays, with what each path brings.
         fn plays_on(&self, ms: u64, second_path: crate::resolve::SecondPath) {
-            let report = crate::resolve::Report {
+            self.report(ms, Self::played(second_path));
+        }
+        fn played(second_path: crate::resolve::SecondPath) -> crate::resolve::Report {
+            crate::resolve::Report {
                 joined: true,
                 packet_age_ms: Some(0),
                 playing: true,
@@ -1623,9 +1644,10 @@ mod is05 {
                 counters: [0; 4],
                 second_path,
                 player: 1,
-                senders: Default::default(),
-                from: [None; 2],
-            };
+                look: Default::default(),
+            }
+        }
+        fn report(&self, ms: u64, report: crate::resolve::Report) {
             let mut c = lock(&self.core);
             let id = c.patch().subscriptions[0].id;
             c.report(ms, ms + 2_000, id, report);
@@ -1942,6 +1964,28 @@ mod is05 {
     }
 
     #[test]
+    fn an_address_given_alone_stays_one_through_a_restart_and_a_turn_off_and_on() {
+        let mut n = Node::new("bare", 2);
+        let follow = |n: &Node| lock(&n.core).patch().subscriptions[0].follow;
+        let seen = sighting(3, false, false);
+        lock(&n.core).found(0, 2_000, seen.clone());
+        let at = json!([{"multicast_ip": seen.stream.destination.to_string(),
+                         "destination_port": seen.stream.port}]);
+        assert_eq!(n.activate(json!({"transport_params": at})).0, 200);
+        assert_eq!(follow(&n), Some(Follow::Address));
+        n.restarted(None);
+        for on in [false, true] {
+            let (s, body) = n.activate(json!({"master_enable": on}));
+            assert_eq!(s, 200, "{body}");
+            assert_eq!(follow(&n), Some(Follow::Address), "on: {on}");
+        }
+        // A file names a device.
+        let file = sdp_file(&any_stream(4, true, true));
+        assert_eq!(n.activate(json!({"transport_file": file})).0, 200);
+        assert_eq!(follow(&n), Some(Follow::Name));
+    }
+
+    #[test]
     fn a_second_legs_address_goes_with_its_stream() {
         let mut n = two_legs("leg-goes");
         let mut told = Told::default();
@@ -2134,6 +2178,7 @@ mod is05 {
             // Joined with the filters announced, both paths playing.
             lock(&n.core).tick(3_000, 5_000);
             lock(&n.core).found(3_100, 5_100, seen.clone());
+            n.hears(3_200, [old, old]);
             let mut both = [PathState::Active; 2];
             let mut joins = 0;
             // The sender's interface is replaced: a new address, on this leg alone. Then what
@@ -2756,7 +2801,7 @@ mod is05 {
             let mut c = lock(&n.core);
             let mut sub = c.patch().get(id).unwrap().clone();
             sub.paths[0].sdp = Some(bad);
-            c.replace_subscription(0, 1_500, sub, false).unwrap();
+            c.replace_subscription(0, 1_500, sub).unwrap();
         }
         n.sync(15);
         let rx = n.receiver(0);

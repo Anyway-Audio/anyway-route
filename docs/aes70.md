@@ -1054,16 +1054,30 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 20 PTP excess traffic | warn | over a 10 s window, the Syncs from the port of the master followed come at more than 1.5 times the rate its Syncs state (logMessageInterval), or a PTP management message was refused for its rate (ER 1009 5.4, 5.5, 5.8, 5.9; the text says the rates, or how many were refused). Only a stated interval of -7 (128 a second) to 4 (one each 16 s) is a rate: 127 says none is stated, and any other value is out of what any profile uses (perhaps forged) and is suspect: neither is judged. A change of the master followed, or of the interval it states, starts the window again with no verdict on the one it cut | 60 s of windows within; at once when no clock runs |
 | 21 step held | fail | with `--ptp-max-step` (off by default), the step guard of a clock holds a step of the leader's time beyond the limit while the grandmaster stayed the same: that clock keeps its old time (ER 1009 5.12, 5.13). One alert for each PTP domain whose clock holds one (the engine's, or one a stream or a send names); the text says by how much and the domain | the step is no longer held: accepted, gone back, or the guard let it go (a sleep); at once when no clock runs |
 | 22 leader refused | warn | the trusted-leader list is on (off by default) and a clock of this engine heard Announces naming a grandmaster the list does not hold: it is not followed, and does not hold the engine's clock back from serving (ER 1009 5.2). One alert; its text names the grandmasters refused in the last minute (at most 8 a clock), and follows them | none was heard for a minute, the list now holds them, or the list is turned off |
-| 23 address taken | fail | a subscription's stream is gone and another name is announced at its address: it is silent, not playing that device. The text names both: "Pulpit is gone; its address is now used by Dressing room". About the subscription; cleared when its own name is announced again, or the other goes. When its unit gave the address another name before (renamed, with no withdrawal heard) and it fell silent since, which name sends cannot be told: the text says so, and a person who points the subscription at its stream again plays it; else it waits until the old name times out, 300 s at most |
+| 23 address taken | fail | a subscription's stream is gone and another name is announced at its address: it is silent, not playing that device. Also while somebody sends to its address who is not told to be its own (below), with what a person can do. The text names both: "Pulpit is gone; its address is now used by Dressing room". About the subscription; cleared when its own name is announced again, or the other goes. When its unit gave the address another name before (renamed, with no withdrawal heard) and it fell silent since, which name sends cannot be told: the text says so, and a person who points the subscription at its stream again plays it; else it waits until the old name times out, 300 s at most |
 | 24 unit replaced | warn | a subscription plays another unit than the one it is known by, or one that cannot be told to be the same (flag 1 of its state). The text names both, by device ID, address and session. Cleared when a person points the subscription at its stream again (below), or when the unit turns out to be the known one |
+| 29 address shared | warn | a subscription plays on from an address where another name is announced too. The text names both. Cleared when the other goes, or when the audio stops (then alert 23 says what holds). 25 to 28 are not used yet |
 
 **Whose audio is played.** Each path of a subscription takes the packets of one sender, by source
-address: one its announcement gives (origin, source filter, announcer), else the only one that
-sends there while no other name is announced there; a second path only one whose RTP packets are
-the first's. When two or more send and no announcement says which is right, none is played and the
-history names one of them ("not played: ... sends to its address"). Pointing the subscription at
-its stream again does not help then: the stream needs an address of its own, or its description
-a source filter (`a=source-filter`). A unicast stream takes any sender.
+address. Before a session starts the engine listens to the address for 0.1 s at a time, and what
+is announced there decides:
+
+| Announced at the address | Played |
+|---|---|
+| its name alone | a sender its announcement gives (origin, source filter, announcer), or the one known from before, or the only one that sends there |
+| another name alone | nobody (alert 23) |
+| both | a sender that only its own announcement gives; else nobody (alert 23) |
+| nothing | the one known from before; another only when nothing says where its unit is |
+
+In the place of a sender known from before, one that no announcement gives is played only after
+it has sent for 35 s; alert 23 says who it is, and pointing the subscription at its stream again
+plays it at once. Audio confirmed as its own, with no gap of 2 s since, plays on when another name
+comes to the address (alert 29), unless that announcement gives its sender, or is the same
+device's under another name. When two or more send and nothing tells which is right, none is
+played: the stream needs an address of its own, or its description a source filter
+(`a=source-filter`). A second path is taken only from a sender whose RTP packets are the first's.
+A subscription kept as an address alone (`follow` in the [patch file](patch-file.md)) plays
+whoever sends there. A unicast stream takes any sender.
 
 Kind 21 needs the operator: the held step is followed once it is accepted, with AnywayEngine's
 AcceptHeldStep (see "The PTP guards", below). Starting the engine again follows it too (a

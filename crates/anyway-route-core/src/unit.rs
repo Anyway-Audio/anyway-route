@@ -18,10 +18,21 @@ use std::net::Ipv4Addr;
 pub struct Unit {
     /// The device ID the device at the sender's address announces by DNS-SD, in hexadecimal.
     pub device: Option<String>,
-    /// The address each path's packets came from.
-    pub from: [Option<Ipv4Addr>; 2],
+    /// The address its first path's packets came from.
+    pub from: Option<Ipv4Addr>,
     /// The origin's address and the session id of its description (SDP `o=`).
     pub session: Option<(Ipv4Addr, u64)>,
+    /// Who was played last, this unit or one not accepted yet: whom a session takes first after
+    /// a silence or a start. Says nothing of which unit it is.
+    pub last: Option<Last>,
+}
+
+/// The senders last played, and the group and port of the first path then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Last {
+    pub at: (Ipv4Addr, u16),
+    /// The first path's, and the second's when both were heard together.
+    pub from: (Ipv4Addr, Option<Ipv4Addr>),
 }
 
 /// Whether two units are one.
@@ -46,7 +57,7 @@ impl Unit {
                 Likeness::Other
             };
         }
-        let moved = matches!((self.from[0], now.from[0]), (Some(a), Some(b)) if a != b);
+        let moved = matches!((self.from, now.from), (Some(a), Some(b)) if a != b);
         if self.session.is_some() && self.session == now.session && !moved {
             Likeness::Same
         } else {
@@ -56,30 +67,30 @@ impl Unit {
 
     /// This unit as last seen: `now`, with what `now` lacks kept.
     pub fn updated(&self, now: &Unit) -> Unit {
-        // From another address, its second path's sender is another too.
-        let moved = now.from[0].is_some() && now.from[0] != self.from[0];
-        let second = self.from[1].filter(|_| !moved);
         Unit {
             device: now.device.clone().or_else(|| self.device.clone()),
-            from: [now.from[0].or(self.from[0]), now.from[1].or(second)],
+            from: now.from.or(self.from),
             session: now.session.or(self.session),
+            last: now.last.or(self.last),
         }
     }
 
-    /// As the patch file keeps it: `device=<hex>;from=<address>;second=<address>;session=<address>/<id>`,
+    /// As the patch file keeps it: `device=<hex>;from=<address>;session=<origin>/<session id>;last=<address>[,<address>]@<group>:<port>`,
     /// each part only when known.
     pub fn to_text(&self) -> String {
         let mut parts = Vec::new();
         if let Some(d) = &self.device {
             parts.push(format!("device={d}"));
         }
-        for (key, a) in ["from", "second"].into_iter().zip(self.from) {
-            if let Some(a) = a {
-                parts.push(format!("{key}={a}"));
-            }
+        if let Some(a) = self.from {
+            parts.push(format!("from={a}"));
         }
         if let Some((origin, id)) = self.session {
             parts.push(format!("session={origin}/{id}"));
+        }
+        if let Some(Last { at, from }) = self.last {
+            let second = from.1.map(|a| format!(",{a}")).unwrap_or_default();
+            parts.push(format!("last={}{second}@{}:{}", from.0, at.0, at.1));
         }
         parts.join(";")
     }
@@ -90,8 +101,8 @@ impl Unit {
         for part in text.split(';') {
             match part.split_once('=') {
                 Some(("device", d)) if !d.is_empty() => unit.device = Some(d.to_string()),
-                Some(("from", a)) => unit.from[0] = a.parse().ok(),
-                Some(("second", a)) => unit.from[1] = a.parse().ok(),
+                Some(("from", a)) => unit.from = a.parse().ok(),
+                Some(("last", l)) => unit.last = Last::parse(l),
                 Some(("session", s)) => {
                     unit.session = s
                         .split_once('/')
@@ -105,13 +116,28 @@ impl Unit {
 
     /// For people: its device ID, or its address and session.
     pub fn words(&self) -> String {
-        let at = self.from[0].or(self.session.map(|(origin, _)| origin));
+        let at = self.from.or(self.session.map(|(origin, _)| origin));
         let at = at.map(|a| format!(" at {a}")).unwrap_or_default();
         match (&self.device, self.session) {
             (Some(d), _) => format!("device {d}{at}"),
             (None, Some((_, id))) => format!("a unit with no known ID{at}, session {id}"),
             (None, None) => format!("a unit with no known ID{at}"),
         }
+    }
+}
+
+impl Last {
+    fn parse(text: &str) -> Option<Last> {
+        let (from, at) = text.split_once('@')?;
+        let (group, port) = at.split_once(':')?;
+        let (one, two) = match from.split_once(',') {
+            Some((one, two)) => (one, Some(two.parse().ok()?)),
+            None => (from, None),
+        };
+        Some(Last {
+            at: (group.parse().ok()?, port.parse().ok()?),
+            from: (one.parse().ok()?, two),
+        })
     }
 }
 
@@ -123,8 +149,9 @@ mod tests {
         let at = Ipv4Addr::new(192, 0, 2, host);
         Unit {
             device: device.map(str::to_string),
-            from: [Some(at), None],
+            from: Some(at),
             session: Some((at, session)),
+            last: None,
         }
     }
 
@@ -143,7 +170,7 @@ mod tests {
         assert_eq!(a.like(&unit(None, 1, 2)), Likeness::Unknown);
         assert_eq!(a.like(&unit(None, 2, 1)), Likeness::Unknown);
         let mut copied = unit(None, 1, 1);
-        copied.from[0] = Some(Ipv4Addr::new(192, 0, 2, 9));
+        copied.from = Some(Ipv4Addr::new(192, 0, 2, 9));
         assert_eq!(a.like(&copied), Likeness::Unknown, "a copied description");
         assert_eq!(a.like(&Unit::default()), Likeness::Unknown);
     }
@@ -151,17 +178,18 @@ mod tests {
     #[test]
     fn it_is_read_back_as_written_and_other_text_is_no_unit() {
         let mut a = unit(Some("001dc1fffe0a0b0c0000000000000000"), 1, 77);
-        a.from[1] = Some(Ipv4Addr::new(198, 51, 100, 1));
-        assert_eq!(Unit::parse(&a.to_text()), Some(a.clone()));
+        for second in [None, Some(Ipv4Addr::new(198, 51, 100, 1))] {
+            a.last = Some(Last {
+                at: (Ipv4Addr::new(239, 1, 2, 3), 5004),
+                from: (Ipv4Addr::new(192, 0, 2, 8), second),
+            });
+            assert_eq!(Unit::parse(&a.to_text()), Some(a.clone()));
+        }
         assert_eq!(Unit::parse("example-unit-1"), None);
         assert_eq!(Unit::parse(""), None);
         let kept = a.updated(&unit(None, 3, 5));
         assert_eq!(kept.device, a.device);
         assert_eq!(kept.session, Some((Ipv4Addr::new(192, 0, 2, 3), 5)));
-        assert_eq!(
-            kept.from[1], None,
-            "it moved, and its second path's sender with it"
-        );
-        assert_eq!(a.updated(&unit(None, 1, 5)).from[1], a.from[1]);
+        assert_eq!(kept.last, a.last);
     }
 }

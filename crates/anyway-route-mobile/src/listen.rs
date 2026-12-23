@@ -418,6 +418,7 @@ fn subscription(id: u32, info: &StreamInfo, map: Vec<MapEntry>) -> Subscription 
         label: info.name.clone(),
         name: info.name.clone(),
         identity: None,
+        follow: None,
         enabled: true,
         last_ptp: false,
         redundant_set: 0,
@@ -844,7 +845,7 @@ impl Listener {
             }
             Some((sub, _)) => {
                 r.edit(|core, now, unix| {
-                    core.replace_subscription(now, unix, subscription(sub, info, map), false)
+                    core.replace_subscription(now, unix, subscription(sub, info, map))
                 })?;
                 if let Some(x) = r.receives().iter_mut().find(|x| x.sub == sub) {
                     *x = Receive::new(sub, stream, info);

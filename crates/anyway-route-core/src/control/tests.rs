@@ -35,7 +35,7 @@ use crate::core::{lock, Core, NewPatch, Shared};
 use crate::health::AlertKind;
 use crate::network::{FoundEngine, SeenStream};
 use crate::patch::{
-    Card, CardKind, MapEntry, Patch, PatchError, PathEntry, Subscription, SEND_PORT,
+    Card, CardKind, Follow, MapEntry, Patch, PatchError, PathEntry, Subscription, SEND_PORT,
 };
 use crate::resolve::{Report, SecondPath, Sighting};
 use crate::send_state::{Announced, LinkKind, PtpState, SendReport, SendRules};
@@ -219,6 +219,7 @@ fn sub(id: u32, name: &str, map: &[(u16, u16)], sdp: Option<String>) -> Subscrip
         label: format!("label {id}"),
         name: name.to_string(),
         identity: None,
+        follow: None,
         enabled: true,
         last_ptp: false,
         redundant_set: 0,
@@ -516,6 +517,44 @@ fn an_endpoint_on_an_unknown_port_is_refused_and_not_stored() {
     }
     assert!(saved(&d).subscriptions.is_empty());
     assert!(get_endpoints(&mut p, &mut dev, t).is_empty());
+}
+
+/// The resolver's rule 21: a stream typed in that nothing announces is an address; one that is
+/// announced is followed by its name.
+#[test]
+fn an_endpoint_is_followed_by_its_name_when_that_is_announced_else_by_its_address() {
+    let d = Dir::new("follow");
+    let core = open(&d);
+    let (mut dev, t, _, mut p, _) = rig(&core);
+    let sighting = Sighting {
+        stream: stream("Stream A"),
+        key: "sap a".into(),
+        heard_from: None,
+        second: None,
+        addresses: Vec::new(),
+    };
+    lock(&core).found(1, 1, sighting);
+    for (i, name) in ["Stream A", "Truck feed"].into_iter().enumerate() {
+        let mut ep = endpoint(name, &[(1, 1 + i as u16)], 0);
+        ep.adaptation_data = adaptation::write(&Adaptation {
+            name: name.into(),
+            identity: None,
+            sdp: Some(stream(name).to_sdp()),
+        });
+        add(&mut p, &mut dev, t, &ep, EpState::Running).unwrap();
+    }
+    let follow = |id| saved(&d).get(id).unwrap().follow;
+    assert_eq!(follow(1), Some(Follow::Name));
+    assert_eq!(follow(2), Some(Follow::Address));
+    // Routed again while nothing announces it: still by its name.
+    lock(&core).lost(2, 2, "sap a");
+    let route = |id, name: &str| {
+        let sdp = Some(stream(name).to_sdp());
+        lock(&core).set_source(3, 3, id, name.into(), sdp).unwrap();
+        follow(id)
+    };
+    assert_eq!(route(1, "Stream A"), Some(Follow::Name));
+    assert_eq!(route(1, "Stream B"), Some(Follow::Address));
 }
 
 #[test]
@@ -864,8 +903,7 @@ fn report(counters: [u64; 4]) -> Report {
         counters,
         player: 1,
         second_path: SecondPath::None,
-        senders: Default::default(),
-        from: [None; 2],
+        look: Default::default(),
     }
 }
 
@@ -2033,6 +2071,8 @@ fn state_with(flags: crate::resolve::Flags, counters: [u64; 4]) -> crate::resolv
     crate::resolve::State {
         fine: crate::resolve::Fine::Receiving,
         flags,
+        stranger: None,
+        shared: None,
         last_heard_unix_ms: None,
         delay_ms: None,
         counters,
@@ -3552,12 +3592,30 @@ fn an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted() {
         second: None,
         addresses: Vec::new(),
     };
-    let playing = |n: u8| Report {
+    let playing = || Report {
         joined: true,
         packet_age_ms: Some(0),
         playing: true,
-        from: [Some(Ipv4Addr::new(192, 0, 2, n)), None],
         ..report([0; 4])
+    };
+    // Host `n` is heard, and played.
+    let mut number = 0;
+    let mut hears = |c: &mut Core, ms: u64, n: u8| {
+        number += 1;
+        let mut heard = Report {
+            joined: true,
+            ..report([0; 4])
+        };
+        heard.look.number = number;
+        heard.look.paths[0] = vec![crate::resolve::Heard {
+            from: Ipv4Addr::new(192, 0, 2, n),
+            packets: 100,
+            ssrc: 1,
+            sequence: 1,
+            timestamp: 48,
+        }];
+        c.report(ms, ms, 1, heard);
+        c.report(ms + 1, ms + 1, 1, playing());
     };
     let silent = || Report {
         joined: true,
@@ -3574,7 +3632,7 @@ fn an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted() {
         let mut c = lock(&core);
         c.add(1, 1, sub(1, "Pulpit", &[(1, 1)], None)).unwrap();
         c.found(1, 1, sighted(&from("Pulpit", 1, 11)));
-        c.report(10, 10, 1, playing(1));
+        hears(&mut c, 10, 1);
         // Its box goes, and another device takes the address.
         c.lost(20, 20, "sap 192.0.2.1 11");
         c.report(3_000, 3_000, 1, silent());
@@ -3597,7 +3655,7 @@ fn an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted() {
     {
         let mut c = lock(&core);
         c.found(5_000, 5_000, sighted(&spare));
-        c.report(5_100, 5_100, 1, playing(2));
+        hears(&mut c, 5_100, 2);
     }
     assert!(alerts_of(&mut p, &mut dev, e, AlertKind::AddressTaken).is_empty());
     let told = alerts_of(&mut p, &mut dev, e, AlertKind::UnitReplaced);
@@ -3625,7 +3683,7 @@ fn an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted() {
         .unwrap();
     assert!(!replaced(&of(&mut p, &mut dev)));
     assert!(alerts_of(&mut p, &mut dev, e, AlertKind::UnitReplaced).is_empty());
-    lock(&core).report(5_200, 5_200, 1, playing(2));
+    lock(&core).report(5_200, 5_200, 1, playing());
     assert!(!replaced(&of(&mut p, &mut dev)), "it stays accepted");
 }
 

@@ -97,7 +97,7 @@ A receiver stores, per subscription, in permanent storage:
 | Same name, different unit (a spare), or one that cannot be told | Connects at once; flags "unit replaced" until a person accepts it. |
 | Same unit, new name | Leaves it: silent, with an alert that names both (decided 2026-12-22: never a device that announces another name). |
 | Another name at the stream's address, its own not announced | Silent, with the same alert. |
-| Another sender at the stream's address, nothing announced | Not played: each session takes one sender's packets, by source address. |
+| Another sender at the stream's address, nothing announced | Not played for 35 s, with an alert: each session takes one sender's packets, by source address. |
 | Two units claim the name | Stays with the unit it knew; flags the conflict. |
 | Nothing | "Missing"; keeps looking for ever; tries the last address directly. |
 

@@ -131,7 +131,8 @@ Times are TAI read from the system clock.
 - **What is played there.** With a transport file or a `sender_id`, the stream it names: when
   another name is announced at its address, the Receiver is silent and an alert says so. An
   address given alone is played whoever sends there, one sender until that one falls silent;
-  which device it is cannot be checked. After a restart of the engine both follow the name.
+  which device it is cannot be checked. The patch file keeps which of the two it is, over
+  restarts of the engine.
 - A group the engine does not join (the control blocks 224.0.0.0/24 and 224.0.1.0/24, SAP's)
   or port 0, 319, 320 or 9875 is refused when staged (400).
 - With no transport file, the subscription's own SDP is used. With no

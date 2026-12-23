@@ -244,10 +244,13 @@ pub enum AlertKind {
     /// A subscription plays another unit than the one it is known by, or one that cannot be told
     /// to be the same (rule 22): until a person accepts it.
     UnitReplaced,
+    /// Another name is announced at the address a subscription plays from: it plays on, since its
+    /// sender was confirmed and has not stopped (rule 20).
+    AddressShared,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 24] = [
+    pub const ALL: [AlertKind; 25] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -272,6 +275,7 @@ impl AlertKind {
         AlertKind::LeaderRefused,
         AlertKind::AddressTaken,
         AlertKind::UnitReplaced,
+        AlertKind::AddressShared,
     ];
 
     pub fn number(self) -> u8 {
@@ -300,6 +304,8 @@ impl AlertKind {
             AlertKind::LeaderRefused => 22,
             AlertKind::AddressTaken => 23,
             AlertKind::UnitReplaced => 24,
+            // 25 to 28 are kept for alerts of other work.
+            AlertKind::AddressShared => 29,
         }
     }
 
@@ -330,6 +336,7 @@ impl AlertKind {
             AlertKind::LeaderRefused => "leader_refused",
             AlertKind::AddressTaken => "address_taken",
             AlertKind::UnitReplaced => "unit_replaced",
+            AlertKind::AddressShared => "address_shared",
         }
     }
 
@@ -393,6 +400,7 @@ impl AlertKind {
             }
             AlertKind::AddressTaken => "silent, not playing another device",
             AlertKind::UnitReplaced => "unit replaced: check that it is the right one",
+            AlertKind::AddressShared => "two devices share an address",
         }
     }
 }

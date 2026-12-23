@@ -307,7 +307,8 @@ as taking an input the device does not have). Only the last channel is taken awa
 | `id` | 1 and up. The AES70 endpoint ID of path 1. |
 | `label` | A name for people. |
 | `name` | The stream's session name (the SDP `s=` line), matched exactly. |
-| `identity` | Optional. The unit the stream is known to come from, written by the engine once it plays: `device=<device ID>;from=<address>;second=<address>;session=<origin>/<session id>`, each part when known. Another unit under the name is played and flagged until a person accepts it. Any other text counts as none. |
+| `identity` | Optional. The unit the stream is known to come from, written by the engine once it plays: `device=<device ID>;from=<address>;session=<origin>/<session id>`, each part when known. Another unit under the name is played and flagged until a person accepts it. `;last=<address>[,<address>]@<group>:<port>` is whom it played last, that unit or not: the sender of each path, taken first when the engine starts again. Any other text counts as none. |
+| `follow` | Optional. What says whose audio is its own. `name`: its stream's name, as the network announces it; a device that announces another name at its address is never played. `address`: an address alone (typed in by a person while nothing announced it, or set by an NMOS controller with neither an SDP nor a `sender_id`): whoever sends there is played, whatever is announced. |
 | `enabled` | Whether the engine should receive it. |
 | `last_ptp` | Whether it was last timed by PTP. |
 | `redundant_set` | 0 = none; subscriptions sharing a number are one redundant stream. |

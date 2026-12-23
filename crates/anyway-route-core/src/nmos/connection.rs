@@ -50,7 +50,7 @@ use super::{
     Versions,
 };
 use crate::core::{lock, Core, Refused, Shared};
-use crate::patch::{MapEntry, PathEntry, SendStream, Subscription, MAX_SDP};
+use crate::patch::{Follow, MapEntry, PathEntry, SendStream, Subscription, MAX_SDP};
 use crate::send_state::SendFine;
 
 /// The RTP port a Receiver shows when nothing is received (RFC 3551's default for RTP).
@@ -670,8 +670,8 @@ fn paths_with(
 }
 
 /// Applies a Receiver's parameters to the patch in one edit (see the module's notes): all of
-/// it, or (refused) none of it. `by_address`: the controller named no device (see
-/// [`Core::add_set`]).
+/// it, or (refused) none of it. `by_address`: the controller gave neither an SDP nor a Sender, so
+/// no device is named and it is played by its address (the resolver's rule 21).
 pub fn activate_receiver(
     core: &mut Core,
     (now_ms, unix_ms): (u64, u64),
@@ -682,6 +682,17 @@ pub fn activate_receiver(
     let outputs = core.patch().outputs.len();
     let pair = pair(first, outputs);
     let held = held_by(core.patch(), first).cloned();
+    // What a Receiver held by its address shows as its file is what the engine made of it.
+    let shown = held.as_ref().is_some_and(|s| {
+        let file = s.paths.first().and_then(|p| p.sdp.as_ref());
+        s.follow == Some(Follow::Address)
+            && params.sender_id.is_none()
+            && params.transport_file.data.as_ref() == file
+    });
+    let follow = Some(match by_address || shown {
+        true => Follow::Address,
+        false => Follow::Name,
+    });
     let only_this = |s: &Subscription| s.map.iter().all(|m| pair.contains(&m.output));
     if !params.master_enable {
         // Off: nothing is received here. The map is kept, no output is taken from anyone, and
@@ -712,12 +723,13 @@ pub fn activate_receiver(
                         .name;
                     let second = second_path(core, first, params, &sdp)?;
                     let next = core.patch().next_id();
+                    sub.follow = follow;
                     sub.paths = paths_with(sub.paths, Some(sdp), second, next);
                 } else if params.transport_params.get(1).and_then(|l| l.rtp_enabled) == Some(false)
                 {
                     sub.paths.truncate(1);
                 }
-                core.replace_subscription(now_ms, unix_ms, sub, by_address)
+                core.replace_subscription(now_ms, unix_ms, sub)
                     .map_err(refused)
             }
             // Parked with a file: kept by a disabled subscription that takes no output.
@@ -736,12 +748,12 @@ pub fn activate_receiver(
                         name,
                         identity: None,
                         enabled: false,
+                        follow,
                         last_ptp: false,
                         redundant_set: 0,
                         map: Vec::new(),
                         paths: paths_with(vec![new_path(id)], Some(sdp), second, id + 1),
                     },
-                    by_address,
                 )
                 .map(|_| ())
                 .map_err(refused)
@@ -783,11 +795,11 @@ pub fn activate_receiver(
                 Subscription {
                     name: stream.name.clone(),
                     enabled: true,
+                    follow,
                     map,
                     paths,
                     ..s
                 },
-                by_address,
             )
             .map_err(refused)
         }
@@ -802,12 +814,12 @@ pub fn activate_receiver(
                     name: stream.name.clone(),
                     identity: None,
                     enabled: true,
+                    follow,
                     last_ptp: false,
                     redundant_set: 0,
                     map,
                     paths: paths_with(vec![new_path(id)], Some(sdp), second, id + 1),
                 },
-                by_address,
             )
             .map(|_| ())
             .map_err(refused)
@@ -1272,7 +1284,7 @@ impl Face for CoreFace {
                 // As for a Sender.
                 if params.master_enable && c.patch().subscriptions == before {
                     if let Some(id) = held_by(c.patch(), first).map(|s| s.id) {
-                        c.set_again(now.0, now.1, id, by_address);
+                        c.set_again(now.0, now.1, id);
                     }
                 }
                 Ok::<_, NmosError>(())

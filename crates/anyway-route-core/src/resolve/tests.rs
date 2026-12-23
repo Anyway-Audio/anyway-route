@@ -11,7 +11,7 @@ use anyway_stream_proto::ptp::ClockIdentity;
 use anyway_stream_proto::sdp::{RefClock, StreamInfo};
 
 use super::*;
-use crate::patch::{MapEntry, PathEntry, Subscription};
+use crate::patch::{Follow, MapEntry, PathEntry, Subscription};
 
 const PTP: RefClock = RefClock::Ptp {
     grandmaster: ClockIdentity([0x02, 0, 0, 0xff, 0xfe, 0, 0, 0x01]),
@@ -46,6 +46,7 @@ fn sub(id: u32, name: &str, stored: Option<&StreamInfo>) -> Subscription {
         label: format!("label {id}"),
         name: name.to_string(),
         identity: None,
+        follow: Some(Follow::Name),
         enabled: true,
         last_ptp: true,
         redundant_set: 0,
@@ -92,8 +93,7 @@ fn playing() -> Report {
         counters: [0; 4],
         player: 1,
         second_path: SecondPath::None,
-        senders: Senders::default(),
-        from: [None; 2],
+        look: Default::default(),
     }
 }
 
@@ -268,6 +268,8 @@ fn a_restart_joins_the_stored_description_at_once() {
             second: None,
             wait_for_ptp_ms: PTP_WAIT_MS,
             stream_clock: false,
+            listen: true,
+            watch: false,
             from: Default::default(),
             over_running: false,
         }
@@ -1531,6 +1533,8 @@ fn a_lock_arriving_on_the_stream_clock_rejoins_on_ptp() {
         second: None,
         wait_for_ptp_ms: 0,
         stream_clock: false,
+        listen: true,
+        watch: false,
         from: Default::default(),
         over_running: false,
     }));
@@ -1612,6 +1616,8 @@ fn a_lost_lock_is_holdover_and_after_a_minute_the_stream_clock() {
         second: None,
         wait_for_ptp_ms: 0,
         stream_clock: true,
+        listen: true,
+        watch: false,
         from: Default::default(),
         over_running: false,
     }));
@@ -2218,13 +2224,9 @@ fn a_new_session_whose_first_report_has_the_lock_rejoins_on_ptp() {
             second: None,
             wait_for_ptp_ms: PTP_WAIT_MS,
             stream_clock: false,
-            from: [
-                TakeFrom::Find {
-                    own: vec![moved.origin],
-                    others: Vec::new(),
-                },
-                TakeFrom::default(),
-            ],
+            listen: true,
+            watch: false,
+            from: [None; 2],
             over_running: false,
         }),
         "{acts:?}"
@@ -2336,8 +2338,7 @@ fn a_join_held_for_ptp_stays_found_until_its_session_starts() {
         counters: [0; 4],
         player: 1,
         second_path: SecondPath::None,
-        senders: Default::default(),
-        from: [None; 2],
+        look: Default::default(),
     };
     for ms in (0..=PTP_WAIT_MS).step_by(500) {
         sim.now = ms;

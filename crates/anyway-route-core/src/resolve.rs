@@ -99,31 +99,25 @@
 //! - **Rule 20, never another device's stream.** A subscription never plays a device that
 //!   announces another name. While its own name is not announced at the address it is joined to
 //!   (or has stored) and another name is, it leaves at once, at that announcement, and stays
-//!   silent (Missing, with `State::taken` naming the other). One exception: while audio it was
-//!   already playing goes on from the address it is known to come from, and the other name's
-//!   sender is at another address, the audio is still its own, and is kept. Of two names one SAP
-//!   announcer gives one address, the one first sighted last stands (as rule 17 does within a
-//!   name): the unit was renamed; and while the older has not timed out (300 s) and nothing is
-//!   announced anew, silence that ends is not taken for the newer's return, since either may
-//!   send. A unit that is renamed is not followed under its new name.
-//! - **Rule 21, who sends.** A session on a multicast group takes packets from one sender per path,
-//!   by their source address; what any other sends there is silence from its first packet. It is
-//!   the sender the stream was last played from, when that is known ([`TakeFrom::Only`]), kept in
-//!   the patch too ([`Unit`]); else ([`TakeFrom::Find`]) the runner listens first, and holds to the
-//!   first sender its name's announcements give (origin, source filter, announcer), or, when none
-//!   of those sends for [`LISTEN_MS`], to the only one heard, where no other name is announced: some
-//!   devices send from another address than their description says. The known sender is let go of
-//!   when its name is announced anew (a sighting later than its last packet: a unit back with a
-//!   new address from DHCP), when it announces another name there, or when it is silent and a
-//!   sender announced under the name (a spare), or the same device by DNS-SD, is heard (the runner
-//!   looks every [`LOOK_EVERY_MS`]). Of two paths, the second's sender is the one whose RTP packets
-//!   are the first's (the same SSRC, sequence and timestamps, SMPTE ST 2022-7), whatever its
-//!   address, so two units are never joined as one stream; until it is heard, that path is closed
-//!   and the other plays alone. The second plays alone from the start only when nobody at all is
-//!   heard on the first, or an announcement gives its sender. A stream never announced (typed in by a person), or set by a
-//!   controller as an address alone (`by_address`), has no name to go by: it takes whoever sends
-//!   there, one sender until that falls silent, which is said, once. A unicast stream takes any
-//!   sender: only one socket gets its packets, so nothing can listen first.
+//!   silent (Missing, with `State::taken` naming the other). A sender confirmed as its own while
+//!   its name was announced there, that has sent since with no gap of [`MISSING_AFTER_MS`], plays
+//!   on (`State::shared` names the other), unless the other name is tied to it: the other
+//!   announcement gives its address, or is of the origin and session its own was (a unit renamed in
+//!   place). Of two names one SAP announcer gives one address, the one first sighted last stands
+//!   (as rule 17 does within a name): the unit was renamed; and while the older has not timed out
+//!   (300 s) and nothing is announced anew, silence that ends is not taken for the newer's return,
+//!   since either may send. Two names are one stream when both were announced there at once from one
+//!   origin with one session, one by SAP and the other by RAVENNA. A unit that is renamed is not
+//!   followed under its new name.
+//! - **Rule 21, who sends.** A session on a multicast group takes the packets of one sender per
+//!   path, by source address: what any other sends there is silence from its first packet. So a
+//!   join listens first (`Action::Join::listen`): the runner reports who sends in windows of
+//!   [`LISTEN_MS`], and the table in `who` decides, here alone. A second path that is closed or down
+//!   while the first plays is looked at once a second, and joined over the session that runs once
+//!   its sender is known. The sender last played is kept in the patch ([`Unit::last`]). An entry is
+//!   played by its address alone (bare) when the patch says so ([`Follow`]), or, when it does not,
+//!   for as long as its name was never announced. A unicast stream takes any sender: only one
+//!   socket gets its packets, so nothing can listen.
 //! - **Rule 22, another unit.** While it receives, the unit it plays is weighed against the one it
 //!   is known by ([`Unit::like`]): another, or one that cannot be told, is played (a spare takes
 //!   over by name) and flagged `unit_replaced`, until a person points the subscription at its
@@ -134,8 +128,12 @@ use std::net::Ipv4Addr;
 
 use anyway_stream_proto::sdp::{RefClock, Sdp, StreamInfo};
 
-use crate::patch::{MapEntry, Subscription, MAX_CHANNELS};
-use crate::unit::{Likeness, Unit};
+use crate::patch::{Follow, MapEntry, Subscription, MAX_CHANNELS};
+use crate::unit::{Last, Likeness, Unit};
+
+mod who;
+use who::{Group, Other, Who};
+pub use who::{Heard, LISTEN_MS, NEWCOMER_MS};
 
 /// Rules 1 and 9: what a subscription with no description says while no stream of its name is
 /// announced. It is missing, and keeps looking for as long as it is enabled: every sighting is
@@ -177,10 +175,6 @@ pub const LOOK_EVERY_MS: u64 = 1_000;
 /// Rule 21: a stream received this long with nothing announcing it is said to be played by its
 /// address alone (discovery itself gives up on an announcement not repeated for as long).
 pub const UNANNOUNCED_MS: u64 = 300_000;
-/// Rule 21: how long the runner listens for a sender its announcements give before it takes
-/// another that no other name announces.
-pub const LISTEN_MS: u64 = 100;
-
 /// Rule 17: the announcer part of a SAP key ("sap <host> <session id>"), None for other keys.
 fn sap_announcer(key: &str) -> Option<&str> {
     key.strip_prefix("sap ")?
@@ -258,8 +252,27 @@ pub struct State {
     /// Rule 20: with `taken`: its own name is announced there too, and which of the two sends
     /// cannot be told. A person who routes it again plays what is there ([`Resolver::accept`]).
     pub untold: bool,
+    /// Rule 21: who sends to its address while it is silent, and why that is not played.
+    pub stranger: Option<Stranger>,
+    /// Rule 20: the other name announced at the address it plays from.
+    pub shared: Option<String>,
     /// Rule 22: what changed, while `flags.unit_replaced` is set.
     pub replaced: Option<String>,
+}
+
+/// Rule 21: who sends to a silent subscription's address and is not played.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stranger {
+    /// New in the place of the one known, whom nothing tells apart yet: played once it has
+    /// waited [`NEWCOMER_MS`], or at once when a person routes the subscription again.
+    NotYet(Ipv4Addr),
+    /// Nothing is announced where it sends, and the subscription's unit is announced, or was
+    /// received, elsewhere.
+    Elsewhere(Ipv4Addr),
+    /// One of several, none of them told to be its own.
+    Several(Ipv4Addr),
+    /// Both its name and this one are announced there, and neither tells whose the sender is.
+    Contested(String),
 }
 
 /// A stream as discovery reports it. One source per announcement: `key` names the announcement
@@ -322,69 +335,16 @@ pub struct Report {
     pub player: u64,
     /// Rule 14: what became of a second path the join asked for.
     pub second_path: SecondPath,
-    /// Rule 21: the newest look at who sends to each path.
-    pub senders: Senders,
-    /// Rule 21: per path, the one sender the session takes packets from; None: any (unicast),
-    /// or none found yet.
-    pub from: [Option<Ipv4Addr>; 2],
+    /// Rule 21: the newest window of listening.
+    pub look: Look,
 }
 
-/// Rule 21: whose packets a path's session is to take.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TakeFrom {
-    /// This sender's.
-    Only(Ipv4Addr),
-    /// The one [`choose_sender`] finds: `own` are the addresses its announcements give, `others`
-    /// those other names' announcements give.
-    Find {
-        own: Vec<Ipv4Addr>,
-        others: Vec<Ipv4Addr>,
-    },
-    /// For a second path: whoever sends the first path's packets there, and nobody while the
-    /// first is not heard. The announcement followed gives no second path, so the one stored may
-    /// be another unit's.
-    Paired,
-}
-
-impl Default for TakeFrom {
-    fn default() -> TakeFrom {
-        TakeFrom::Find {
-            own: Vec::new(),
-            others: Vec::new(),
-        }
-    }
-}
-
-/// Rule 21: which of the senders `heard`, in the order they were heard, to take; None: none yet.
-/// `listened`: for [`LISTEN_MS`] since the first was heard. One that none of its announcements
-/// gives is taken only when it is alone, and no other name is announced there: else which is its
-/// own cannot be told, and none is.
-pub fn choose_sender(
-    heard: &[Ipv4Addr],
-    own: &[Ipv4Addr],
-    others: &[Ipv4Addr],
-    listened: bool,
-) -> Option<Ipv4Addr> {
-    if let Some(a) = heard.iter().find(|a| own.contains(a)) {
-        return Some(*a);
-    }
-    // Where another name is announced too, a sender nobody claims may be that one's.
-    match heard {
-        _ if !others.is_empty() => None,
-        [first, ..] if own.is_empty() => Some(*first),
-        [only] if listened => Some(*only),
-        _ => None,
-    }
-}
-
-/// Rule 21: which addresses packets came from, as the runner last looked.
+/// Rule 21: who sent to each multicast path in the runner's newest window of [`LISTEN_MS`].
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Senders {
-    /// Rises with each look; 0 before the first of a session.
-    pub look: u64,
-    /// Per path, each address heard; empty when none was, or when the path cannot be looked at
-    /// (a unicast one, whose packets only one socket gets).
-    pub paths: [Vec<Ipv4Addr>; 2],
+pub struct Look {
+    /// Rises with each window; 0 before the first of a join.
+    pub number: u64,
+    pub paths: [Vec<Heard>; 2],
 }
 
 /// Rule 14: a session's second path, as the runner saw it.
@@ -423,8 +383,14 @@ pub enum Action {
         second: Option<StreamInfo>,
         wait_for_ptp_ms: u64,
         stream_clock: bool,
-        /// Rule 21: per path, whose packets are taken.
-        from: [TakeFrom; 2],
+        /// Rule 21: look at who sends there while it plays, too: who plays is not given by any
+        /// announcement, and yields to one that is.
+        watch: bool,
+        /// Rule 21: start no session yet: report who sends to each path, until told whom to take.
+        listen: bool,
+        /// Rule 21: per path, the one sender to take packets from. None: the path is closed (and
+        /// looked at while the other plays); on a unicast path, any.
+        from: [Option<Ipv4Addr>; 2],
         /// The session that plays goes on until this one sounds, so that joining again for one
         /// path does not break the other.
         over_running: bool,
@@ -449,6 +415,11 @@ pub enum Action {
     RememberSecond {
         id: u32,
         sdp: String,
+    },
+    /// Rule 21: its name has been announced: store that it is followed by it (`follow`), which
+    /// the patch did not say.
+    FollowName {
+        id: u32,
     },
     /// The state shown changed.
     Changed {
@@ -507,10 +478,23 @@ struct Joined {
     rejoin_at_ms: Option<u64>,
     /// Rule 7: the description to remember once packets arrive here (it moved here).
     pending: Option<(String, StreamInfo)>,
-    /// Rule 21: per path, whose packets it takes, as the runner was told.
-    from: [TakeFrom; 2],
-    /// Rule 21: the last look taken.
+    /// Rule 21: it only listens; else per path, whose packets it takes.
+    listening: bool,
+    from: [Option<Ipv4Addr>; 2],
+    /// Rule 21: the last window taken in.
     look: u64,
+    /// Rule 21: since when the session has these senders and could have brought their audio.
+    from_ms: u64,
+}
+
+/// Rule 21: a sender played that no announcement of the name gave.
+#[derive(Clone, Copy, Debug)]
+struct Doubt {
+    since_ms: u64,
+    /// It is not confirmed, and yields to its own announced elsewhere.
+    weak: bool,
+    /// Why it is weak: it took the place of the one known; else nothing was announced.
+    newcomer: bool,
 }
 
 /// Per subscription: the stored facts, the current state and its timers.
@@ -522,14 +506,30 @@ struct Sub {
     unit: Option<Unit>,
     /// Rule 21: per path, the address its audio comes from, and where it is sent to.
     known: [Option<(Address, Ipv4Addr)>; 2],
-    /// Rule 21: the second path's sender last heard while the first path played too, so that its
-    /// packets are known to be the first's.
-    paired: Option<Ipv4Addr>,
+    /// Rule 20: per path, the sender it plays, confirmed as its own while its name was announced
+    /// there, and the origin and session of that announcement; gone with its first gap.
+    confirmed: [Option<(Ipv4Addr, (Ipv4Addr, u64))>; 2],
+    /// Rule 21: who is heard alone while nobody is played, since when, and when last.
+    newcomer: Option<(Ipv4Addr, u64, u64)>,
+    /// Rule 21: what plays was taken though no announcement gives its address.
+    doubt: Option<Doubt>,
+    /// Rule 21: the addresses where DNS-SD finds the device it is known by.
+    device_at: Vec<Ipv4Addr>,
+    /// Rule 21: its name has been announced at some time.
+    ever: bool,
+    /// Rule 21: what the patch says of how it is followed.
+    follow: Option<Follow>,
+    /// Rule 20: the announcements of other names that are its own stream, and those that have had
+    /// its name.
+    aliases: Vec<String>,
+    named: Vec<String>,
     /// When it last had a packet.
     heard_ms: Option<u64>,
-    /// Rule 21: that another device sends at its address, or that it is played by its address
-    /// alone, has been said.
-    stranger_said: bool,
+    /// When a person last pointed it at its stream.
+    accepted_ms: Option<u64>,
+    /// The time now, as of the call under way.
+    now_ms: u64,
+    /// Rule 21: that it is played by its address alone has been said.
     unannounced_said: bool,
     /// Since when it has been received with nothing announcing it.
     unannounced_since: Option<u64>,
@@ -552,10 +552,7 @@ struct Sub {
     stored: Option<StreamInfo>,
     /// Rule 19: the address of the first path, and of the second, is one a controller set.
     set: [bool; 2],
-    /// Rule 21: a controller set the address and named no device (no SDP, no Sender): it is
-    /// played by its address, until its source is changed another way.
-    by_address: bool,
-    /// Rule 21: with `by_address`, the name last said to be heard there.
+    /// Rule 21: for a bare entry, the name last said to be heard there.
     heard_name: Option<String>,
     /// Rule 19: the same for their source filters.
     filter_set: [bool; 2],
@@ -609,9 +606,17 @@ impl Sub {
             name: String::new(),
             unit: None,
             known: [None; 2],
-            paired: None,
+            confirmed: [None; 2],
+            newcomer: None,
+            doubt: None,
+            device_at: Vec::new(),
+            ever: false,
+            follow: None,
+            aliases: Vec::new(),
+            named: Vec::new(),
             heard_ms: None,
-            stranger_said: false,
+            accepted_ms: None,
+            now_ms: 0,
             unannounced_said: false,
             unannounced_since: None,
             accept_next: false,
@@ -625,7 +630,6 @@ impl Sub {
             stored_sdp: None,
             stored: None,
             set: [false; 2],
-            by_address: false,
             heard_name: None,
             filter_set: [false; 2],
             filter_waits: [false; 2],
@@ -648,6 +652,8 @@ impl Sub {
                 counters: [0; 4],
                 taken: None,
                 untold: false,
+                stranger: None,
+                shared: None,
                 replaced: None,
             },
             shown: None,
@@ -655,22 +661,14 @@ impl Sub {
         };
         sub.update(s);
         // Rule 21: whom it was playing before the engine started.
-        if let (Some(unit), Some(stored)) = (&sub.unit, &sub.stored) {
-            // The description stored may be another unit's than the one it is known by (one not
-            // accepted yet): then its origin is all that is known of the sender.
-            let same = unit.session == Some((stored.origin, stored.session_id));
-            let from = |path: usize, s: &StreamInfo| {
-                let sender = if same {
-                    unit.from[path]
-                } else {
-                    Some(s.source.unwrap_or(s.origin))
-                };
-                sender.map(|a| (address(s), a))
-            };
-            sub.known = [
-                from(0, stored),
-                sub.second.as_ref().and_then(|s| from(1, s)),
-            ];
+        sub.ever = sub.unit.is_some();
+        if let Some(last) = sub.unit.as_ref().and_then(|u| u.last.as_ref()) {
+            sub.known = [Some((last.at, last.from.0)), None];
+            sub.known[1] = last
+                .from
+                .1
+                .zip(sub.second.as_ref())
+                .map(|(a, s)| (address(s), a));
         }
         sub
     }
@@ -679,9 +677,12 @@ impl Sub {
     fn forget_unit(&mut self) {
         self.unit = None;
         self.known = [None; 2];
-        self.paired = None;
+        self.confirmed = [None; 2];
+        self.newcomer = None;
+        self.doubt = None;
         self.heard_ms = None;
-        self.stranger_said = false;
+        self.state.stranger = None;
+        self.state.shared = None;
         self.unannounced_said = false;
         self.unannounced_since = None;
         self.heard_name = None;
@@ -697,6 +698,7 @@ impl Sub {
     fn update(&mut self, s: &Subscription) -> bool {
         let renamed = !self.name.is_empty() && s.name != self.name;
         self.enabled = s.enabled;
+        self.follow = s.follow;
         self.last_ptp = s.last_ptp;
         self.map = s.map.clone();
         self.two_paths = s.paths.len() == 2;
@@ -711,7 +713,6 @@ impl Sub {
             self.streak = None;
             (self.stored_sdp, self.stored) = parse_stored(given, &s.name);
             self.set = [false; 2];
-            self.by_address = false;
             self.filter_set = [false; 2];
             self.state.flags.renamed = false;
             self.say(format!("now subscribed to {} (was {old})", s.name));
@@ -722,7 +723,6 @@ impl Sub {
             if sdp != self.stored_sdp {
                 if !same_leg_opt(stream.as_ref(), self.stored.as_ref()) {
                     (self.set[0], self.filter_set[0]) = (false, false);
-                    self.by_address = false;
                 }
                 let session = |s: &StreamInfo| (s.origin, s.session_id);
                 chosen = matches!((&stream, &self.stored), (Some(a), Some(b)) if session(a) != session(b));
@@ -1058,8 +1058,10 @@ impl Sub {
             wait_for_ptp_ms: if self.last_ptp { PTP_WAIT_MS } else { 0 },
             stream_clock: force_stream_clock || !names_ptp,
             stream,
-            // Filled in by `watch`, which sees every join before the runner does.
-            from: Default::default(),
+            // Filled in by `settle`, which sees every join before the runner does.
+            listen: false,
+            watch: false,
+            from: [None; 2],
             over_running: false,
         }
     }
@@ -1089,8 +1091,10 @@ impl Sub {
             unlocked_since_ms: None,
             rejoin_at_ms: None,
             pending: None,
-            from: Default::default(),
+            listening: false,
+            from: [None; 2],
             look: 0,
+            from_ms: now,
         });
     }
 
@@ -1459,8 +1463,11 @@ fn holds_against(sub: &Sub, source: &Source) -> bool {
 
 /// Decides what one subscription should do now, from the sources sighted and the device.
 fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mut Vec<Action>) {
+    sub.now_ms = now;
     if !device || !sub.enabled || sub.map.is_empty() {
         sub.state.taken = None;
+        sub.state.stranger = None;
+        sub.state.shared = None;
     }
     // Rule 13.
     if !device {
@@ -1478,13 +1485,36 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
         sub.set_conflict(false);
         return sub.set_fine(Fine::NoOutputs, "no outputs");
     }
+    // Rule 21: what plays is a guess, and its own is announced since: here, it is its own; else
+    // that is where it is.
+    if let Some(doubt) = sub.doubt.filter(|d| d.weak) {
+        let playing = sub.joined.as_ref().map(|j| j.from).unwrap_or_default();
+        let at = [0, 1].map(|p| sub.paths_at()[p].filter(|_| playing[p].is_some()));
+        let mut own = sources.iter().filter(|s| s.stream.name == sub.name);
+        let here = |s: &Source| at.iter().flatten().any(|at| is_at(s, *at));
+        if own.clone().any(here) {
+            if !doubt.newcomer {
+                sub.doubt = Some(Doubt {
+                    weak: false,
+                    ..doubt
+                });
+            }
+        } else if own.any(|s| s.at_ms >= doubt.since_ms) {
+            (sub.known, sub.doubt) = ([None; 2], None);
+            sub.drop_out(acts);
+            sub.set_fine(
+                Fine::Found,
+                "its own stream is announced elsewhere: joining it",
+            );
+        }
+    }
     // Rule 20.
-    let mut taken = taken_by(sub, sources).map(str::to_string);
+    let mut taken = taken_by(sub, sources, now);
     let joined_at = sub.joined.as_ref().map(|j| address(&j.stream));
     if taken.is_some() && joined_at.is_some_and(|at| sub.stored.as_ref().map(address) != Some(at)) {
         // Only where it was: it goes where its description says now, if that is its own.
         sub.drop_out(acts);
-        taken = taken_by(sub, sources).map(str::to_string);
+        taken = taken_by(sub, sources, now);
     }
     if let Some(other) = taken {
         if sub.state.taken.as_ref() != Some(&other) {
@@ -1498,6 +1528,7 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
                 .iter()
                 .any(|s| Some(address(&s.stream)) == at && sub.is_untold(s));
             sub.state.taken = Some(other);
+            (sub.state.stranger, sub.state.shared) = (None, None);
             if sub.state.fine == Fine::Missing {
                 sub.say(line);
             } else {
@@ -1758,71 +1789,64 @@ fn is_at(source: &Source, at: Address) -> bool {
         || source.addresses.contains(&at)
 }
 
-/// The announcements at `at` under the subscription's own name, and those of others: other names,
-/// from no origin that also announces its own there (one unit may offer one stream under two
-/// names, by SAP and by RAVENNA).
+/// Whether an announcement came by SAP; else RAVENNA lists it.
+fn by_sap(source: &Source) -> bool {
+    sap_announcer(&source.key).is_some()
+}
+
+/// The origin and session of the stream an announcement describes.
+fn session(stream: &StreamInfo) -> (Ipv4Addr, u64) {
+    (stream.origin, stream.session_id)
+}
+
+/// The announcements at `at` under the subscription's own name, and those of other names.
 ///
-/// One of its own name that cannot be told from another's (`is_untold`) is among the others.
-/// Played by its address (`by_address`), none is another's. A description a controller gave
-/// (rule 19) may name the stream otherwise than its sender's announcement does: the same origin
-/// and session is its own.
+/// One of its own name that cannot be told from another's (`is_untold`) is among the others, and
+/// its aliases are its own. A description a controller gave (rule 19) may name the stream
+/// otherwise than its sender's announcement does: the same origin and session is its own.
 fn announced_at<'a>(
     sub: &Sub,
     sources: &'a [Source],
     at: Address,
 ) -> (Vec<&'a Source>, Vec<&'a Source>) {
-    if sub.by_address {
-        return (Vec::new(), Vec::new());
-    }
-    let given = sub.stored.as_ref().filter(|_| sub.stands(0));
-    let same = |s: &Source| {
-        given.is_some_and(|g| (g.origin, g.session_id) == (s.stream.origin, s.stream.session_id))
-    };
+    let given = sub.stored.as_ref().filter(|_| sub.stands(0)).map(session);
+    let same = |s: &Source| given == Some(session(&s.stream)) || sub.aliases.contains(&s.key);
+    // Behind its own name, another was the unit's before.
     let behind = sources
         .iter()
+        .filter(|s| s.stream.name != sub.name)
         .flat_map(|s| &s.behind)
         .filter(|s| s.stream.name != sub.name && !same(s));
-    let (own, others): (Vec<&Source>, Vec<&Source>) = sources
+    sources
         .iter()
         .chain(behind)
         .filter(|s| is_at(s, at))
-        .partition(|s| (s.stream.name == sub.name || same(s)) && !sub.is_untold(s));
-    let others = others
-        .into_iter()
-        .filter(|o| !own.iter().any(|m| m.stream.origin == o.stream.origin))
-        .collect();
-    (own, others)
-}
-
-/// Whether `a` is the sender of another name announced there, and of none of its own.
-fn is_strange(own: &[&Source], others: &[&Source], a: Ipv4Addr) -> bool {
-    let claimed = |list: &[&Source]| list.iter().any(|s| claims(s).any(|c| c == a));
-    !claimed(own) && claimed(others)
+        .partition(|s| (s.stream.name == sub.name || same(s)) && !sub.is_untold(s))
 }
 
 impl Sub {
+    /// Rule 21: whether it is an address with no name to go by.
+    fn is_bare(&self) -> bool {
+        match self.follow {
+            Some(follow) => follow == Follow::Address,
+            None => !self.ever,
+        }
+    }
+
     /// Rule 20: whether this announcement of its name cannot be told from another name's: its unit
     /// gave the address another name before, or that name's unit gave it this one, and after a
     /// silence, with nothing announced since, either may send.
     fn is_untold(&self, s: &Source) -> bool {
-        let playing = self.state.fine == Fine::Receiving
-            && claims(s).any(|c| self.known.iter().flatten().any(|(_, k)| *k == c));
-        s.over.is_some() && !playing && self.heard_ms.is_some_and(|t| s.at_ms <= t)
+        let playing = self.state.fine == Fine::Receiving;
+        // Told apart for a short while from its announcement, or from a person's word, on.
+        let told = s.at_ms.max(self.accepted_ms.unwrap_or(0));
+        let gap = self.heard_ms.is_some_and(|t| told <= t);
+        s.over.is_some() && !playing && (gap || self.now_ms.saturating_sub(told) > NEWCOMER_MS)
     }
 
-    /// Rule 21: the known sender of path `path`, when that is still sent to `at`.
+    /// Rule 21: the sender last played on path `path`, when that is still sent to `at`.
     fn known_at(&self, path: usize, at: Address) -> Option<Ipv4Addr> {
         self.known[path].filter(|(a, _)| *a == at).map(|(_, s)| s)
-    }
-
-    fn say_stranger(&mut self, a: Ipv4Addr) {
-        if !self.stranger_said {
-            self.stranger_said = true;
-            self.say(format!(
-                "not played: {a} sends to its address, and nothing announced says that is {}",
-                self.name
-            ));
-        }
     }
 
     /// The addresses of the session's paths, or, with none, of the stored description.
@@ -1835,223 +1859,450 @@ impl Sub {
             ],
         }
     }
-}
 
-/// Rule 20: another name announced where this subscription is joined (or would be, from its stored
-/// description), and its own not: the subscription's stream is not there any more.
-fn taken_by<'a>(sub: &Sub, sources: &'a [Source]) -> Option<&'a str> {
-    // The first path's: a second one that is another's is closed by itself (`watch`).
-    let at = sub.paths_at()[0]?;
-    let (own, others) = announced_at(sub, sources, at);
-    if !own.is_empty() {
-        return None;
+    /// Rule 21: the sender the first path plays now, as a window would hear it.
+    fn playing(&self) -> Option<Heard> {
+        let j = self.joined.as_ref().filter(|j| !j.listening)?;
+        let from = j.from[0].filter(|_| self.state.fine == Fine::Receiving)?;
+        // While the second path plays alone, the first's is not heard.
+        (self.path_down.is_none_or(|(p, _)| p != 0)).then(|| playing_from(from))
     }
-    // Still playing what it played, from a sender that is none of the others.
-    let playing = sub.state.fine == Fine::Receiving;
-    let known = sub.known_at(0, at).filter(|_| playing);
-    others
-        .into_iter()
-        .find(|o| known.is_none_or(|k| claims(o).any(|c| c == k)))
-        .map(|o| match &o.over {
-            Some(name) if o.stream.name == sub.name => name.as_str(),
-            _ => o.stream.name.as_str(),
-        })
+
+    /// Rule 20: learns which announcements of other names are of its own stream: announced at its
+    /// address together with its own, from the same origin and session, and found the other way.
+    /// Each counts for as long as it lasts.
+    fn learn_aliases(&mut self, sources: &[Source]) {
+        for keys in [&mut self.aliases, &mut self.named] {
+            keys.retain(|k| sources.iter().any(|s| s.key == *k));
+        }
+        for s in sources.iter().filter(|s| s.stream.name == self.name) {
+            if self.is_bare() && self.follow.is_none() {
+                // Played by its address until now: its own as far as this announcement says.
+                let plays = self.joined.as_ref().is_some_and(|j| !j.listening);
+                self.doubt = plays.then_some(Doubt {
+                    since_ms: 0,
+                    weak: true,
+                    newcomer: false,
+                });
+            }
+            self.ever = true;
+            if !self.named.contains(&s.key) {
+                self.named.push(s.key.clone());
+            }
+        }
+        let own: Vec<&Source> = sources
+            .iter()
+            .filter(|s| s.stream.name == self.name)
+            .collect();
+        for s in sources.iter().filter(|s| s.stream.name != self.name) {
+            // One that had its name before was renamed, and the other way has not heard of it yet.
+            let alias = !self.named.contains(&s.key)
+                && own.iter().any(|m| {
+                    by_sap(m) != by_sap(s)
+                        && session(&m.stream) == session(&s.stream)
+                        && same_address(&m.stream, &s.stream)
+                });
+            if alias && !self.aliases.contains(&s.key) {
+                self.aliases.push(s.key.clone());
+            }
+        }
+    }
 }
 
-/// Rule 21: whose packets a session is to take on path `path`, sent to `at` with the source
-/// filter `filter`.
-fn take_from(
+/// The sender of what plays, as a window would hear it.
+fn playing_from(from: Ipv4Addr) -> Heard {
+    Heard {
+        from,
+        packets: u32::MAX,
+        ssrc: 0,
+        sequence: 0,
+        timestamp: 0,
+    }
+}
+
+/// Rule 21: what is known of `at`, where path `path` is sent, with the source filter `filter`.
+fn group(
     sub: &Sub,
     sources: &[Source],
     path: usize,
     at: Address,
     filter: Option<Ipv4Addr>,
-) -> TakeFrom {
-    if let Some(a) = filter {
-        return TakeFrom::Only(a);
-    }
-    if !at.0.is_multicast() {
-        return TakeFrom::default();
-    }
-    let known = sub.known_at(path, at);
-    if let (Some(a), Fine::Receiving) = (known, sub.state.fine) {
-        return TakeFrom::Only(a);
-    }
+    now: u64,
+) -> Group {
     let (own, others) = announced_at(sub, sources, at);
-    let list = |from: &[&Source]| {
-        let mut all: Vec<Ipv4Addr> = from.iter().flat_map(|s| claims(s)).collect();
-        all.sort_unstable();
-        all.dedup();
-        all
-    };
-    let (own_from, mut others_from) = (list(&own), list(&others));
-    others_from.retain(|a| !own_from.contains(a));
-    let find = TakeFrom::Find {
-        own: own_from,
-        others: others_from,
-    };
-    match (known, own.iter().max_by_key(|s| s.at_ms)) {
-        (Some(a), Some(newest)) => {
-            let anew = sub.heard_ms.is_none_or(|t| newest.at_ms > t);
-            if !anew || claims(newest).any(|c| c == a) {
-                TakeFrom::Only(a)
-            } else {
-                find
-            }
-        }
-        // Not announced now. Never announced: whoever sends, or, for a description a controller
-        // gave (rule 19), its origin first.
-        (Some(a), None) if sub.unit.is_some() && !sub.by_address => TakeFrom::Only(a),
-        (None, None) if path == 1 && sub.unit.is_some() && !sub.by_address => TakeFrom::Paired,
-        (None, None) if path == 0 && sub.stands(0) && !sub.by_address => match find {
-            TakeFrom::Find { others, .. } => TakeFrom::Find {
-                own: sub.stored.iter().map(|s| s.origin).collect(),
-                others,
-            },
-            only => only,
-        },
-        _ => find,
+    let confirmed = sub.confirmed[path];
+    let list = |s: &Source| claims(s).collect::<Vec<Ipv4Addr>>();
+    Group {
+        bare: sub.is_bare(),
+        filter,
+        own: (!own.is_empty()).then(|| own.iter().flat_map(|s| list(s)).collect()),
+        others: others
+            .iter()
+            .map(|o| Other {
+                name: match &o.over {
+                    Some(name) if o.stream.name == sub.name => name.clone(),
+                    _ => o.stream.name.clone(),
+                },
+                claims: list(o),
+                // The same session, or another of one announcer that announces the old one no more.
+                renamed: confirmed.is_some_and(|(_, of)| {
+                    of == session(&o.stream)
+                        || (of.0 == o.stream.origin && !own.iter().any(|m| m.stream.origin == of.0))
+                }),
+            })
+            .collect(),
+        known: sub.known_at(path, at),
+        device: sub.device_at.clone(),
+        elsewhere: own.is_empty() && sources.iter().any(|s| s.stream.name == sub.name),
+        waited: sub
+            .newcomer
+            .filter(|(_, since, _)| now.saturating_sub(*since) >= NEWCOMER_MS)
+            .map(|(a, ..)| a),
+        confirmed: confirmed.map(|(a, _)| a),
     }
 }
 
-/// Rule 21: gives each join made in this call the senders it is to take packets from, and joins a
-/// session with no audio again when those are to change.
-fn watch(sub: &mut Sub, sources: &[Source], now: u64, acts: &mut Vec<Action>) {
-    // The known sender announces another name there now (its unit was given another stream, or
-    // its address another unit): whoever it was, it is not its own any more, playing or not.
-    let mut evicted = false;
-    // A second path that only another name is announced at brings the first's packets while the
-    // first is there to compare it with; once that is down, nothing says whose they are.
-    if let (Some((0, _)), Some(at)) = (sub.path_down, sub.paths_at()[1]) {
-        let (own, others) = announced_at(sub, sources, at);
-        let compared = sub.paired.is_some() && sub.paired == sub.known_at(1, at);
-        let claimed = |a| own.iter().any(|s| claims(s).any(|c| c == a));
-        let its = compared || sub.known_at(1, at).is_some_and(claimed);
-        if !others.is_empty() && (own.is_empty() || !its) && sub.known[1].take().is_some() {
-            evicted = sub.joined.is_some();
-        }
+/// Rule 20: the name that has the address where this subscription is joined (or would be, from
+/// its stored description), its own not being announced there, unless what plays is its own.
+fn taken_by(sub: &Sub, sources: &[Source], now: u64) -> Option<String> {
+    let at = sub.paths_at()[0]?;
+    let g = group(sub, sources, 0, at, None, now);
+    if g.bare || g.own.is_some() {
+        return None;
     }
-    for (path, at) in sub.paths_at().into_iter().enumerate() {
-        let Some((at, known)) = at.and_then(|at| Some((at, sub.known_at(path, at)?))) else {
-            continue;
-        };
-        let (own, others) = announced_at(sub, sources, at);
-        if is_strange(&own, &others, known) {
-            sub.known[path] = None;
-            if path == 0 {
-                sub.known[1] = None;
-            }
-            evicted = sub.joined.is_some();
-        }
+    // With only its second path heard, the first's sender is as it was.
+    let kept = sub.confirmed[0].filter(|_| sub.state.fine == Fine::Receiving);
+    let playing = sub.playing().or(kept.map(|(a, _)| playing_from(a)));
+    match who::first(&g, playing.as_slice()) {
+        Who::Anothers(name) => Some(name),
+        _ => None,
     }
-    let Some(j) = &sub.joined else {
+}
+
+/// Rule 21: the sender that one of its own announcements gives and another name's does not, heard
+/// beside the one that plays (`from`), which none gives.
+fn yields_to(g: &Group, from: Option<Ipv4Addr>, heard: &[Heard]) -> Option<Ipv4Addr> {
+    let own = g
+        .own
+        .as_ref()
+        .filter(|own| !own.contains(&from.unwrap_or(own[0])))?;
+    let theirs = |a: &Ipv4Addr| g.others.iter().any(|o| o.claims.contains(a));
+    let mut given = heard.iter().map(|h| h.from).filter(|a| own.contains(a));
+    given.find(|a| !theirs(a))
+}
+
+/// Rule 21: tells each join made in this call whom it is to take, or to listen; stops a session
+/// whose sender is not its own any more; and takes in a new window of listening.
+fn settle(
+    sub: &mut Sub,
+    sources: &[Source],
+    devices: &BTreeMap<Ipv4Addr, Option<String>>,
+    look: Option<&Look>,
+    now: u64,
+    acts: &mut Vec<Action>,
+) {
+    sub.now_ms = now;
+    let device = sub.unit.as_ref().and_then(|u| u.device.as_ref());
+    sub.device_at = device
+        .map(|id| {
+            let its = devices.iter().filter(|(_, d)| d.as_ref() == Some(id));
+            its.map(|(a, _)| *a).collect()
+        })
+        .unwrap_or_default();
+    let Some(j) = sub.joined.as_ref() else {
         return;
     };
-    let second = j.second.as_ref();
-    let mut want = [
-        take_from(sub, sources, 0, address(&j.stream), j.stream.source),
-        second.map_or_else(TakeFrom::default, |s| {
-            take_from(sub, sources, 1, address(s), s.source)
-        }),
-    ];
-    // The second path's sender is known with the first's: another first has a second of its own.
-    if let (TakeFrom::Find { .. }, true) = (&want[0], second.is_some_and(|s| s.source.is_none())) {
-        sub.known[1] = None;
-        want[1] = second.map_or_else(TakeFrom::default, |s| {
-            take_from(sub, sources, 1, address(s), None)
-        });
-    }
     let id = sub.id;
-    let joined_now = acts
-        .iter()
-        .any(|a| matches!(a, Action::Join { id: i, .. } if *i == id));
-    let silent = matches!(sub.state.fine, Fine::Missing | Fine::Found);
-    let beside = sub.filter_joined_ms == Some(now) && sub.state.fine == Fine::Receiving;
-    if !joined_now {
-        if !evicted && !(silent && want != j.from) {
-            return;
+    // A join this has not told yet whom to take.
+    let joined_now = acts.iter().any(
+        |a| matches!(a, Action::Join { id: i, listen: false, from: [None, None], .. } if *i == id),
+    );
+    let paths = [Some(&j.stream), j.second.as_ref()];
+    let receiving = sub.state.fine == Fine::Receiving;
+    let at = address(&j.stream);
+    let beside = sub.filter_joined_ms == Some(now) && receiving;
+    let groups = [0, 1].map(|p| {
+        let s = paths[p]?;
+        Some(group(sub, sources, p, address(s), s.source, now))
+    });
+    let one = groups[0].as_ref().expect("a first path");
+    let multicast = at.0.is_multicast();
+    let twice = paths[1].is_some_and(|s| s.destination.is_multicast());
+    let frames = j.stream.frames_per_packet;
+    let steady = |list: &[Heard]| -> Vec<Heard> {
+        let time = j.stream.packet_time_us();
+        list.iter().filter(|h| h.is_steady(time)).copied().collect()
+    };
+    let look = look.filter(|l| l.number != 0 && l.number != j.look && !joined_now);
+    // Nothing comes from whom it was told to take: the session stays with that one for as long as
+    // it would be played if it sent again, and who sends is listened to beside it.
+    let since = j.last_packet_ms.unwrap_or(0).max(j.from_ms);
+    let silent =
+        !receiving && !j.listening && !joined_now && now.saturating_sub(since) > MISSING_AFTER_MS;
+    let keeps = || {
+        let played = [0, 1].map(|p: usize| {
+            let (a, g) = j.from[p].zip(groups[p].as_ref())?;
+            let mut g = g.clone();
+            g.known = Some(a);
+            if receiving {
+                g.filter = None;
+            } else {
+                g.confirmed = None;
+            }
+            Some(who::first(&g, &[playing_from(a)]) == Who::Play(a))
+        });
+        played.contains(&Some(true)) && !played.contains(&Some(false))
+    };
+
+    // Whom the session is to take now: as it does (`None`), or these; both none: listen.
+    let mut next: Option<[Option<Ipv4Addr>; 2]> = None;
+    let (mut over, mut doubt) = (false, sub.doubt);
+    let mut said: Option<Who> = None;
+    if !multicast {
+        if joined_now {
+            next = Some([None; 2]);
         }
-        let at_ms = j.at_ms;
+    } else if joined_now {
+        // A session made again goes on with its senders; a new one listens. A filter is the sender.
+        let mut from = if keeps() { j.from } else { [None; 2] };
+        for (p, s) in paths.iter().enumerate() {
+            if let (Some(a), true) = (s.and_then(|s| s.source), from[p].is_some()) {
+                from[p] = Some(a);
+            }
+        }
+        // A second path that is somewhere else now is looked at first.
+        if groups[1].as_ref().and_then(|g| g.filter.or(g.known)) != from[1] {
+            from[1] = None;
+        }
+        next = Some(from);
+        over = beside;
+    } else if let Some(playing) = sub.playing().filter(|_| !j.listening) {
+        // What plays, by what is announced now.
+        let mut kept = one.clone();
+        // The session keeps the filter it has while it plays.
+        kept.filter = None;
+        kept.known = Some(playing.from);
+        match who::first(&kept, &[playing]) {
+            Who::Play(a) if a == playing.from => {}
+            other => {
+                next = Some([None; 2]);
+                said = Some(other);
+            }
+        }
+    } else if let (true, false, Some(from), Some(two)) =
+        (receiving, j.listening, j.from[1], groups[1].as_ref())
+    {
+        // The second path alone.
+        let mut kept = two.clone();
+        (kept.filter, kept.known) = (None, Some(from));
+        if who::first(&kept, &[playing_from(from)]) != Who::Play(from) {
+            next = Some([None; 2]);
+        }
+    } else if silent && !keeps() {
+        next = Some([None; 2]);
+    }
+    if let (None, Some(look)) = (&next, look) {
+        let heard = [steady(&look.paths[0]), steady(&look.paths[1])];
+        let two = groups[1].as_ref().filter(|_| twice);
+        if j.listening || silent {
+            let (from, first) = match two {
+                Some(two) => who::both([one, two], [&heard[0], &heard[1]], frames),
+                None => match who::first(one, &heard[0]) {
+                    Who::Play(a) => ([Some(a), None], Who::Play(a)),
+                    other => ([None; 2], other),
+                },
+            };
+            let waits = silent && from[0] == j.from[0] && (from[1].is_none() || from == j.from);
+            if from != [None; 2] && !waits {
+                next = Some(from);
+                let untold = from[0].filter(|a| !one.bare && !who::is_told(one, *a));
+                doubt = untold.map(|a| Doubt {
+                    since_ms: now,
+                    weak: one.own.is_none() || one.waited == Some(a),
+                    newcomer: one.waited == Some(a),
+                });
+            } else if from == [None; 2] {
+                said = Some(first);
+            }
+        } else if let Some(a) = sub.doubt.and_then(|_| yields_to(one, j.from[0], &heard[0])) {
+            let twin = two.and_then(|g| who::second(g, [&heard[0], &heard[1]], Some(a), frames));
+            next = Some([Some(a), twin]);
+            doubt = None;
+        } else if let Some(two) = two {
+            // One path of two is closed or down.
+            match j.from {
+                [Some(a), had] => {
+                    let found = who::second(two, [&heard[0], &heard[1]], Some(a), frames);
+                    let there = heard[0].iter().any(|h| h.from == a);
+                    if there && found.is_some() && found != had {
+                        next = Some([Some(a), found]);
+                        over = true;
+                    }
+                }
+                [None, Some(b)] => {
+                    // The one that sends the same on the first path is its own too; another one
+                    // only when it is told there and `b` was never confirmed.
+                    if let Who::Play(a) = who::first(one, &heard[0]) {
+                        let same = who::second(two, [&heard[0], &heard[1]], Some(a), frames);
+                        over = same == Some(b);
+                        if over || (sub.confirmed[1].is_none() && who::is_told(one, a)) {
+                            next = Some([Some(a), same]);
+                        }
+                    }
+                }
+                [None, None] => {}
+            }
+        }
+    }
+    // Who has been heard there alone, for how long.
+    if let (true, Some(look)) = (j.listening || silent, look) {
+        let heard = steady(&look.paths[0]);
+        sub.newcomer = match (heard.as_slice(), sub.newcomer) {
+            ([one], Some((a, since, _))) if a == one.from => Some((a, since, now)),
+            ([one], _) => Some((one.from, now, now)),
+            (_, held) => held.filter(|(_, _, t)| now.saturating_sub(*t) <= MISSING_AFTER_MS),
+        };
+    }
+    let number = look.map(|l| l.number);
+    let (at_ms, first) = (j.at_ms, said);
+    if let Some(who) = first {
+        sub.say_who(who, at);
+    }
+    if silent {
+        sub.confirmed = [None; 2];
+    }
+    let Some(from) = next else {
+        if let (Some(j), Some(number)) = (sub.joined.as_mut(), number) {
+            j.look = number;
+        }
+        return;
+    };
+    let listen = multicast && from == [None; 2];
+    if !joined_now {
+        // A first session, or one that takes the place of what was silent, is still the join it
+        // was, for when it is missing.
         sub.restart(acts, now, false);
-        if let Some(j) = sub.joined.as_mut().filter(|_| !evicted) {
-            // Still the join it was, for when it is missing.
+        if let Some(j) = sub.joined.as_mut().filter(|_| !receiving) {
             j.at_ms = at_ms;
         }
     }
+    sub.doubt = doubt.filter(|_| !listen);
+    let watch = sub.doubt.is_some();
+    for (had, a) in sub.confirmed.iter_mut().zip(from) {
+        *had = had.filter(|(b, _)| receiving && a == Some(*b));
+    }
     if let Some(j) = sub.joined.as_mut() {
-        j.from = want.clone();
-        j.look = 0;
+        (j.listening, j.from, j.look, j.from_ms) = (listen, from, 0, now);
     }
     for a in acts.iter_mut() {
         if let Action::Join {
             id: i,
-            from,
+            listen: l,
+            watch: w,
+            from: f,
             over_running,
             ..
         } = a
         {
             if *i == id {
-                // For a path that is down while the other plays: over the session that runs.
-                *over_running = beside;
-                *from = want.clone();
+                (*l, *w, *f, *over_running) = (listen, watch, from, over && !listen);
             }
         }
     }
 }
 
-/// Rule 21: takes in whose packets the session plays, and, while it is silent, who else sends.
-fn look_at_senders(
-    sub: &mut Sub,
-    sources: &[Source],
-    devices: &BTreeMap<Ipv4Addr, Option<String>>,
-    report: &Report,
-) {
-    let Some(j) = sub.joined.as_mut() else {
-        return;
-    };
-    let new_look = report.senders.look != 0 && report.senders.look != j.look;
-    j.look = report.senders.look;
-    let at = [Some(address(&j.stream)), j.second.as_ref().map(address)];
-    let held = j.from.clone();
-    if matches!(&report.second_path, SecondPath::Played { paths } if *paths == [PathState::Active; 2])
-    {
-        sub.paired = report.from[1];
+impl Sub {
+    /// Rule 21: why nobody is played, said when it changes and shown while it lasts.
+    fn say_who(&mut self, who: Who, at: Address) {
+        let name = &self.name;
+        let to = format!("sends to its address ({}:{})", at.0, at.1);
+        let (stranger, line) = match who {
+            Who::Play(_) => return,
+            Who::Nobody => (None, String::new()),
+            Who::NotYet(a) => (
+                Some(Stranger::NotYet(a)),
+                format!(
+                    "not played yet: {a} {to}, and nothing says yet that it is {name}; played once it has sent for {} s, if no other name is announced there",
+                    NEWCOMER_MS / 1000
+                ),
+            ),
+            Who::Elsewhere(a) => (
+                Some(Stranger::Elsewhere(a)),
+                format!("not played: {a} {to}, and nothing says that it is {name}"),
+            ),
+            Who::Several(a) => (
+                Some(Stranger::Several(a)),
+                format!("not played: {a} is one of several that {to}, and nothing tells which is {name}"),
+            ),
+            Who::Anothers(other) => (
+                Some(Stranger::Contested(other.clone())),
+                format!("not played: {other} is announced at its address too, and nothing tells which of them sends"),
+            ),
+        };
+        if self.state.stranger != stranger {
+            self.state.stranger = stranger;
+            if !line.is_empty() {
+                self.say(line);
+            }
+        }
     }
-    for path in 0..2 {
-        let Some(at) = at[path] else { continue };
-        if let (Some(a), Some(_)) = (report.from[path], report.packet_age_ms) {
-            if path == 0 && sub.known_at(0, at) != Some(a) {
+
+    /// Rules 20 and 21: takes in what plays: the senders last heard, whether the first is
+    /// confirmed as its own, and who else has its address.
+    fn heard_playing(&mut self, sources: &[Source], report: &Report) {
+        let Some(j) = self.joined.as_ref().filter(|j| !j.listening) else {
+            return;
+        };
+        let at = address(&j.stream);
+        let second = j.second.as_ref().map(address);
+        let (from, both) = (
+            j.from,
+            matches!(&report.second_path, SecondPath::Played { paths } if *paths == [PathState::Active; 2]),
+        );
+        let one_down = matches!(
+            &report.second_path,
+            SecondPath::Played { paths } if paths[0] != PathState::Active
+        );
+        self.state.stranger = None;
+        self.newcomer = None;
+        let mut other = None;
+        for (p, at) in [Some(at), second].into_iter().enumerate() {
+            let (Some(at), Some(a)) = (at, from[p]) else {
+                continue;
+            };
+            if (p == 0 && one_down) || (p == 1 && !both && !one_down) {
+                continue;
+            }
+            if p == 0 && self.known_at(0, at) != Some(a) {
                 // Another unit's: its second path is not the one known.
-                sub.known[1] = None;
+                self.known[1] = None;
             }
-            sub.known[path] = Some((at, a));
+            self.known[p] = Some((at, a));
+            let (own, others) = announced_at(self, sources, at);
+            let given = own.iter().find(|s| claims(s).any(|c| c == a));
+            // Announced together with another name, only one its own gives is confirmed.
+            let weak = self.doubt.is_some_and(|d| d.weak);
+            if given.is_some() && p == 0 {
+                self.doubt = None;
+            }
+            if let Some(s) = given.or(own.first().filter(|_| others.is_empty() && !weak)) {
+                self.confirmed[p] = Some((a, session(&s.stream)));
+            }
+            other = other.or(others.first().map(|o| o.stream.name.clone()));
         }
-        let heard = &report.senders.paths[path];
-        if !new_look || heard.is_empty() || sub.state.fine == Fine::Receiving {
-            continue;
+        // What the first path's sender is, the second's is: it sends the same packets.
+        if both && self.confirmed[1].is_none() {
+            let of = self.confirmed[0].map(|(_, of)| of);
+            self.confirmed[1] = from[1].zip(of);
         }
-        let (own, others) = announced_at(sub, sources, at);
-        let id = |a: Ipv4Addr| devices.get(&a).cloned().flatten();
-        match &held[path] {
-            TakeFrom::Only(only) if !heard.contains(only) => {
-                let vouched = |a: &&Ipv4Addr| {
-                    own.iter().any(|s| claims(s).any(|c| c == **a))
-                        || (id(*only).is_some()
-                            && id(*only) == id(**a)
-                            && !is_strange(&own, &others, **a))
-                };
-                if let Some(&a) = heard.iter().find(vouched).filter(|_| path == 0) {
-                    // `watch` joins again for it; its second path is found by the runner.
-                    sub.known = [Some((at, a)), None];
-                    return;
-                } else {
-                    sub.say_stranger(heard[0]);
-                }
+        let other = other.filter(|_| !self.is_bare());
+        if self.state.shared != other {
+            if let Some(other) = &other {
+                self.say(format!(
+                    "{other} is announced at its address too; playing on"
+                ));
             }
-            TakeFrom::Find { own, others } if choose_sender(heard, own, others, true).is_none() => {
-                sub.say_stranger(heard[0]);
-            }
-            _ => {}
+            self.state.shared = other;
         }
     }
 }
@@ -2071,61 +2322,59 @@ fn weigh_unit(
         return;
     }
     let first = address(&j.stream);
-    if sub.by_address {
+    if sub.is_bare() {
         // Rule 21: whoever sends is right; which name that is, is said.
-        let sender = sub.known_at(0, first);
+        let sender = j.from[0];
         let heard = sources
             .iter()
             .find(|s| is_at(s, first) && sender.is_some_and(|a| claims(s).any(|c| c == a)))
             .map(|s| s.stream.name.clone());
         if heard.is_some() && heard != sub.heard_name {
             let name = heard.as_deref().unwrap_or_default();
-            sub.say(format!(
-                "played by the address a controller set: {name} is announced there"
-            ));
+            if name != sub.name {
+                sub.say(format!("played by its address: {name} is announced there"));
+            }
             sub.heard_name = heard;
+        }
+        let since = *sub.unannounced_since.get_or_insert(now_ms);
+        if !sub.unannounced_said && now_ms.saturating_sub(since) >= UNANNOUNCED_MS {
+            sub.unannounced_said = true;
+            sub.say("played by its address alone: which device sends there cannot be checked");
         }
         return;
     }
-    // The second path's only when its packets were compared with the first's.
-    let second = j.second.as_ref();
-    let from = [
-        sub.known_at(0, first),
-        second
-            .and_then(|s| sub.known_at(1, address(s)))
-            .filter(|a| Some(*a) == sub.paired),
-    ];
+    let from = j.from[0];
+    let last = sub.known[0].map(|(at, a)| Last {
+        at,
+        from: (a, sub.known[1].map(|(_, b)| b)),
+    });
     // The announcement of the sender heard, else the one followed.
     let (own, _) = announced_at(sub, sources, first);
     let source = own
         .iter()
-        .find(|s| from[0].is_some_and(|a| claims(s).any(|c| c == a)))
+        .find(|s| from.is_some_and(|a| claims(s).any(|c| c == a)))
         .or_else(|| own.iter().find(|s| Some(&s.key) == j.key.as_ref()));
     let known_by = sub.unit.as_ref().filter(|_| !sub.accept_next);
     if source.is_none() && known_by.is_none() {
-        // Rule 21: never announced.
-        let since = *sub.unannounced_since.get_or_insert(now_ms);
-        if !sub.unannounced_said && now_ms.saturating_sub(since) >= UNANNOUNCED_MS {
-            sub.unannounced_said = true;
-            sub.say("played by its address alone: nothing announces it, so which device sends there cannot be checked");
-        }
         return;
     }
     sub.unannounced_since = None;
-    let claimed = from[0].is_some_and(|a| source.is_some_and(|s| claims(s).any(|c| c == a)));
-    if from[0].is_some() && !claimed && known_by.is_some_and(|u| u.from[0] == from[0]) {
-        // The sender it is known by, which nothing announces now: what is announced under the
-        // name is another's, and says nothing of this one.
-        return;
-    }
+    let claimed = from.is_some_and(|a| source.is_some_and(|s| claims(s).any(|c| c == a)));
+    // The sender it is known by, which nothing announces now: what is announced under the name is
+    // another's, and says nothing of this one.
+    let the_known = known_by.filter(|u| from.is_some() && !claimed && u.from == from);
     let described = source.map_or(&j.stream, |s| &s.stream);
-    let sender = from[0].unwrap_or(described.origin);
+    let sender = from.unwrap_or(described.origin);
     let now = Unit {
         device: devices.get(&sender).cloned().flatten(),
         from,
-        session: Some((described.origin, described.session_id)),
+        session: Some(session(described)),
+        last,
     };
-    let likeness = known_by.map(|u| (u.like(&now), u.updated(&now)));
+    let likeness = known_by.map(|u| match the_known {
+        Some(u) => (Likeness::Same, Unit { last, ..u.clone() }),
+        None => (u.like(&now), u.updated(&now)),
+    });
     let kept = match likeness {
         None => now,
         Some((Likeness::Same, updated)) => {
@@ -2148,21 +2397,30 @@ fn weigh_unit(
             let line = format!("unit replaced: {what}: {}, was {was}", now.words());
             sub.set_flag(|f| &mut f.unit_replaced, true, &line);
             sub.state.replaced = Some(format!("{}, was {was}", now.words()));
+            // The unit it is known by stays, until this one is accepted; whom it played goes on.
+            let known = sub.unit.clone().unwrap_or_default();
+            remember_unit(sub, Unit { last, ..known }, acts);
             return;
         }
     };
     sub.accept_next = false;
-    if sub.unit.as_ref() != Some(&kept) {
-        if let Some(sdp) = sub.stored_sdp.clone() {
-            acts.push(Action::Remember {
-                id: sub.id,
-                sdp,
-                identity: Some(kept.to_text()),
-                name: None,
-                last_ptp: None,
-            });
-            sub.unit = Some(kept);
-        }
+    remember_unit(sub, kept, acts);
+}
+
+/// Stores the unit, and whom it played, when either changed.
+fn remember_unit(sub: &mut Sub, unit: Unit, acts: &mut Vec<Action>) {
+    if sub.unit.as_ref() == Some(&unit) {
+        return;
+    }
+    if let Some(sdp) = sub.stored_sdp.clone() {
+        acts.push(Action::Remember {
+            id: sub.id,
+            sdp,
+            identity: Some(unit.to_text()),
+            name: None,
+            last_ptp: None,
+        });
+        sub.unit = Some(unit);
     }
 }
 
@@ -2284,6 +2542,9 @@ impl Resolver {
         self.retire(&name);
         self.retire_renamed(sent_to);
         self.link_replaced();
+        for sub in self.subs.values_mut() {
+            sub.learn_aliases(&self.sources);
+        }
         self.evaluate_all(now_ms, Vec::new())
     }
 
@@ -2414,29 +2675,28 @@ impl Resolver {
     /// Gives each source those it stands in front of, through any replaced in between, and the
     /// other name among them at its address.
     fn link_replaced(&mut self) {
-        let front = |key: &str| {
-            let mut key = key;
+        let by: BTreeMap<&str, &str> = self
+            .retired
+            .iter()
+            .map(|(s, by)| (s.key.as_str(), by.as_str()))
+            .collect();
+        let mut behind: BTreeMap<String, Vec<Source>> = BTreeMap::new();
+        for (old, first) in &self.retired {
+            let mut key = first.as_str();
             // As many steps as there are replaced ones, at most.
-            for _ in 0..=self.retired.len() {
-                match self.retired.iter().find(|(s, _)| s.key == key) {
-                    Some((_, by)) => key = by,
+            for _ in 0..by.len() {
+                match by.get(key) {
+                    Some(next) => key = next,
                     None => break,
                 }
             }
-            key.to_string()
-        };
-        let fronts: Vec<String> = self.retired.iter().map(|(s, _)| front(&s.key)).collect();
+            behind.entry(key.to_string()).or_default().push(Source {
+                behind: Vec::new(),
+                ..old.clone()
+            });
+        }
         for s in &mut self.sources {
-            s.behind = self
-                .retired
-                .iter()
-                .zip(&fronts)
-                .filter(|(_, f)| **f == s.key)
-                .map(|((old, _), _)| Source {
-                    behind: Vec::new(),
-                    ..old.clone()
-                })
-                .collect();
+            s.behind = behind.remove(&s.key).unwrap_or_default();
             let another = |old: &&Source| {
                 old.stream.name != s.stream.name && address(&old.stream) == address(&s.stream)
             };
@@ -2461,7 +2721,9 @@ impl Resolver {
         if let Some(sub) = self.subs.get_mut(&id) {
             if sub.state.fine != Fine::Receiving {
                 // Silent: whoever its name's announcements give is right, whatever it knew.
+                sub.set_flag(|f| &mut f.unit_replaced, false, "the new unit is accepted");
                 sub.forget_unit();
+                sub.accepted_ms = Some(now_ms);
                 evaluate(sub, &self.sources, self.device_present, now_ms, &mut acts);
             }
             sub.accept_next = true;
@@ -2529,7 +2791,7 @@ impl Resolver {
         // No session and no failure: the runner holds the join for a PTP lock (at most the
         // join's wait). Nothing is expected until it starts, so the missing clock waits too.
         if !report.joined && report.failed.is_none() {
-            j.at_ms = now_ms;
+            (j.at_ms, j.from_ms) = (now_ms, now_ms);
         }
         if let Some(age) = report.packet_age_ms {
             j.last_packet_ms = Some(now_ms.saturating_sub(age));
@@ -2569,7 +2831,17 @@ impl Resolver {
                 _ => {}
             }
         }
-        look_at_senders(sub, &self.sources, &self.devices, &report);
+        if fresh {
+            sub.heard_playing(&self.sources, &report);
+        }
+        settle(
+            sub,
+            &self.sources,
+            &self.devices,
+            Some(&report.look),
+            now_ms,
+            &mut acts,
+        );
         if sub.state.fine == Fine::Receiving {
             weigh_unit(sub, &self.sources, &self.devices, now_ms, &mut acts);
         }
@@ -2671,16 +2943,15 @@ impl Resolver {
     /// Added, re-enabled, disabled, remapped, lost some or every output. A map that changed while
     /// the subscription stays joined is a Refeed: the patch says who owns an output at once.
     pub fn upsert(&mut self, now_ms: u64, sub: &Subscription) -> Vec<Action> {
-        self.upsert_as(now_ms, sub, None)
+        self.upsert_as(now_ms, sub, false)
     }
 
     /// The same, with the addresses in it set by a controller (rule 19).
-    /// `by_address`: the controller named no device with them (rule 21).
-    pub fn upsert_set(&mut self, now_ms: u64, sub: &Subscription, by_address: bool) -> Vec<Action> {
-        self.upsert_as(now_ms, sub, Some(by_address))
+    pub fn upsert_set(&mut self, now_ms: u64, sub: &Subscription) -> Vec<Action> {
+        self.upsert_as(now_ms, sub, true)
     }
 
-    fn upsert_as(&mut self, now_ms: u64, sub: &Subscription, set: Option<bool>) -> Vec<Action> {
+    fn upsert_as(&mut self, now_ms: u64, sub: &Subscription, set: bool) -> Vec<Action> {
         let mut acts = Vec::new();
         let before = self.subs.get(&sub.id).map(|s| s.map.clone());
         match self.subs.get_mut(&sub.id) {
@@ -2694,10 +2965,10 @@ impl Resolver {
             }
         }
         if let Some(s) = self.subs.get_mut(&sub.id) {
-            if let Some(by_address) = set {
+            s.learn_aliases(&self.sources);
+            if set {
                 // Asked for now: no wait of rule 7.
                 (s.set, s.filter_set) = ([true; 2], [true; 2]);
-                s.by_address = by_address;
                 s.streak = None;
             }
             evaluate(s, &self.sources, self.device_present, now_ms, &mut acts);
@@ -2746,6 +3017,11 @@ impl Resolver {
         self.subs.get(&id).map(|s| &s.state)
     }
 
+    /// Whether a stream of this name is announced now.
+    pub fn is_announced(&self, name: &str) -> bool {
+        self.sources.iter().any(|s| s.stream.name == name)
+    }
+
     /// The streams a subscription is joined on now: its first path's, and its second's if it
     /// is joined on one. None: it has no session.
     pub fn joined(&self, id: u32) -> Option<(&StreamInfo, Option<&StreamInfo>)> {
@@ -2766,7 +3042,11 @@ impl Resolver {
     /// Rule 21 is applied here too, to every join made on the way.
     fn finish(&mut self, now_ms: u64, mut acts: Vec<Action>) -> Vec<Action> {
         for sub in self.subs.values_mut() {
-            watch(sub, &self.sources, now_ms, &mut acts);
+            settle(sub, &self.sources, &self.devices, None, now_ms, &mut acts);
+            if sub.ever && sub.follow.is_none() {
+                sub.follow = Some(Follow::Name);
+                acts.push(Action::FollowName { id: sub.id });
+            }
             let now = (sub.state.fine, sub.state.flags);
             let changed = sub.shown != Some(now);
             if changed {
