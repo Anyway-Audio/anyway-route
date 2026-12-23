@@ -7,7 +7,68 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## 0.1.0-beta.5 (2026-12-23)
+
+**0.1.0-beta.4 is on crates.io only: its programs and packages never came out.** This is the first
+release whose programs have its changes too, so read what a user notices first there as well, with
+`MemoryHigh=` at the head of it.
+
+### Fixed: all sends from a sound card could fall silent for about a second, on Linux
+
+- **Several sends from a sound card opened directly (ALSA)** fell silent together for about a
+  second, every few minutes, and came back by themselves (a known limit of 0.1.0-beta.4; earlier
+  versions have it too). It took an engine that may use real-time priority, as the installed
+  service does. Now no send waits for the sound card's own thread, whatever the priority of
+  either (Anyway Stream 0.1.0-beta.13).
+
+### Fixed: the speakers' sound could be sent back into the card, on Linux
+
+- **With the virtual sound card (PipeWire), the stream to the speakers, moved into the card
+  itself** by a person or a program, was moved back, but a link into the card could stay beside the
+  right one (WirePlumber 0.5): what the engine received could then go back out to the network, until
+  the stream was made again. The stream is no longer linked there, and is made afresh when somebody tries.
+
+### Changed: an update never stops a running engine (Linux; the install line on macOS too)
+
+- **Changed: the packages (apt, dnf, pacman) and the install line put the new version in place and
+  leave an engine that runs alone.** It was started again at once, also by an `apt upgrade` typed
+  for something else, and its sound stopped for a few seconds. Now each update names the engines
+  that still run the version before, and the command that changes them over. The macOS installer
+  package and the Windows installer still stop the engine.
+- **`anyway-route status`**, new, says in one line which version runs, whether a newer one is
+  ready, and what to type. The engine says it as well, in its history and in `systemctl status`.
+- **Fixed: Ubuntu's own security updates no longer start the engine again.** On Ubuntu 24.04 and
+  later `needrestart` did so after an update of a library, by itself, each morning, when the engine
+  ran as a system service. The Debian and RPM packages tell it not to.
+
+### Added: the engine says when a sound device was interrupted
+
+- **"the input device stopped for about 950 ms"**: a sound device whose buffer ran over is started
+  again, and the sends have silence for that time. Nothing said so before. The history has it from
+  5 ms on, at most one line in 10 s, with the rest counted in the next; for the output device it says
+  how often it ran out of sound.
+  A device just opened is not counted for 15 s: its start is no alarm. If 100 ms or more of the
+  input were lost by then, one plain line says so ("settled after 11 s").
+- `/metrics` counts them: `anyway_route_input_device_stops_total`,
+  `anyway_route_input_device_stopped_seconds_total` and `anyway_route_output_device_errors_total`.
+- For a device opened directly (`--card device`), not a virtual card.
+
+### Fixed: silence while packets arrive was not counted, nor said
+
+- **"no dropouts" after seconds of silence:** when the sound card stopped taking sound, or stayed
+  in one block for seconds, the engine counted nothing, and its counts said "no dropouts". Time in
+  which a stream's packets arrive and nothing of them is played counts as a dropout now, from half
+  a second on.
+- **It is said while it lasts:** a line in the history after 2 s, and another when it ends. Streams
+  that fall silent at once share a line, which then says which are played again and which are not.
+  It goes by packets, never by how loud they are, and leaves alone what is silent for a reason the
+  engine knows.
+- `/metrics` has the longest such time (`anyway_route_subscription_unplayed_longest_seconds`), also
+  when it was too short to be said.
+
 ## 0.1.0-beta.4 (2026-12-23)
+
+On crates.io only; its programs and packages are those of 0.1.0-beta.5.
 
 What a user notices first:
 
@@ -211,7 +272,6 @@ loading the page again brought it back. A device that could not be read whole is
 - Alert 25: "Another device has this device's ID: Laptop (2) at 192.0.2.7:65001", for two
   computers made from one disk image. To give the copy its own ID, stop its engine, delete
   the `device-id` file beside its patch file and start it.
-
 
 ### Fixed: the matrix's header keeps its lines when it is scrolled
 

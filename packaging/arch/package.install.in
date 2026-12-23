@@ -4,7 +4,8 @@
 #   2. /usr/lib/anyway-route/package-setup (packaging/linux/package-setup): on a first install,
 #      for the person who ran pacman through sudo (unless the system service is enabled), the
 #      sound card (anyway-route-desktop), lingering, and the user service enabled and started;
-#      on an upgrade, the running services started again; on removal, stopped and disabled.
+#      on an upgrade nothing is stopped, and the line that changes a running engine over to
+#      the new version is printed; on removal, stopped and disabled.
 #   3. A swap (pacman -S of the other package): pacman removes the old package before it
 #      installs this one, so pre_remove records the services' state first (package-setup
 #      remember) and post_install restores exactly it (package-setup restore), in place of a

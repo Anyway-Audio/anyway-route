@@ -132,6 +132,8 @@ install -D -m 0644 packaging/rpm/README.Fedora %{buildroot}%{_docdir}/%{name}/RE
 # package's marker, which the other one's removal sees in a dnf swap.
 install -D -m 0755 packaging/linux/package-setup %{buildroot}%{_prefix}/lib/anyway-route/package-setup
 echo %{name} >%{buildroot}%{_prefix}/lib/anyway-route/package.%{name}
+# Where needrestart is installed: it leaves the engine running after a library update.
+install -D -m 0644 packaging/linux/needrestart.conf %{buildroot}%{_sysconfdir}/needrestart/conf.d/anyway-route.conf
 
 %post
 # The setup runs in %%posttrans, once the whole transaction is done: in a dnf swap the other
@@ -146,8 +148,9 @@ exit 0
 %posttrans
 # As the Debian package's postinst (packaging/linux/package-setup): on a first install, for
 # the person who ran dnf through sudo (unless the system service is enabled), the sound card
-# (anyway-route-desktop), lingering and the user service, enabled and started; on an upgrade,
-# the running services started again. A warning for an install of scripts/install.sh still in
+# (anyway-route-desktop), lingering and the user service, enabled and started; on an upgrade
+# nothing is stopped: a running engine goes on, and the line that changes it over is printed. A
+# warning for an install of scripts/install.sh still in
 # a home folder; where the page is, and the firewall.
 state=%{_localstatedir}/lib/rpm-state/anyway-route/first-%{name}
 if [ -e "$state" ]; then
@@ -178,6 +181,9 @@ exit 0
 %dir %{_prefix}/lib/anyway-route
 %{_prefix}/lib/anyway-route/package-setup
 %{_prefix}/lib/anyway-route/package.%{name}
+%dir %{_sysconfdir}/needrestart
+%dir %{_sysconfdir}/needrestart/conf.d
+%config(noreplace) %{_sysconfdir}/needrestart/conf.d/anyway-route.conf
 
 %changelog
 * Sat Dec 19 2026 Chase Fiore <chase@anyway.audio> - 0.1.0~alpha.3-1

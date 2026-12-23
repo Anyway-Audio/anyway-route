@@ -66,7 +66,7 @@ Since 0.1.0-alpha.4 the program in each release is signed with a Developer ID (A
 
 ## Update or remove
 
-- **Update:** run the install line of step 1 again (Homebrew: `brew upgrade anyway-route`, then `brew services restart anyway-route`).
+- **Update:** run the install line of step 1 again; it stops nothing, and says what to type to change over (the installer package stops the engine, as the sound card it brings has to match; Homebrew: `brew upgrade anyway-route`, then `brew services restart anyway-route`).
 - **See what it is doing:** `tail -n 40 ~/Library/Logs/anyway-route/output.log`
 - **Restart it:** `launchctl kickstart -k gui/$(id -u)/audio.anyway.route`
 - **Stop it until the next login:** `launchctl bootout gui/$(id -u)/audio.anyway.route`

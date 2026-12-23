@@ -19,7 +19,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::backoff::Backoff;
 use crate::deaf::{deaf_line, heard_line, Deaf, Heard, Hearing, TimedBy, Verdict};
+use crate::input_gaps::OutputErrors;
 use anyway_route_core::core::{lock, Core, Shared};
+use anyway_route_core::metrics::CardCounts;
 use anyway_route_core::network::{
     ClockQuality, ClockRole, ClockState, Dataset, SeenStream, Timestamping,
 };
@@ -596,6 +598,9 @@ struct Pass {
     grandmaster: Option<ClockIdentity>,
     /// The last line said about the input device, and about the send domain's clock service.
     source_said: Option<String>,
+    output_errors: OutputErrors,
+    /// What the core was last told of the sound devices.
+    card_counts: CardCounts,
     send_ptp_said: Option<String>,
     /// The input device was lost and has not been opened since.
     source_lost: bool,
@@ -1246,9 +1251,29 @@ impl Pass {
         self.runner.restart_clock(domain, why);
     }
 
+    /// Says that the output device ran empty (or got over another error), at most once in
+    /// 10 s, and gives the core what both devices count.
+    fn say_output_errors(&mut self) {
+        let (now, count) = (self.now_ms(), self.runner.output_errors());
+        if let Some(line) = self.output_errors.look(now, count) {
+            self.say(line);
+        }
+        let (stops, ms) = self.sends.input_gaps();
+        let counts = CardCounts {
+            input_stops: stops,
+            input_stopped_ms: ms,
+            output_errors: self.output_errors.total(),
+        };
+        if counts != self.card_counts {
+            self.card_counts = counts;
+            lock(&self.core).card_counts(counts);
+        }
+    }
+
     /// What the sends' threads report, to the core, taken now.
     fn read_send_reports(&mut self) {
         let reports = self.sends.reports();
+        self.say_output_errors();
         for line in self.sends.take_lines() {
             self.say(line);
         }
@@ -1511,6 +1536,8 @@ impl Pass {
             send_ptp: None,
             grandmaster: None,
             source_said: None,
+            output_errors: OutputErrors::default(),
+            card_counts: CardCounts::default(),
             send_ptp_said: None,
             source_lost: false,
             source_released: false,

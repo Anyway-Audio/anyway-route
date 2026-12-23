@@ -60,6 +60,13 @@ contents:
     dst: /usr/lib/anyway-route/package.@NAME@
     file_info:
       mode: 0644
+  # Ubuntu's needrestart would start the engine again after each library update. Not marked as a
+  # configuration file: `apt remove` would leave it, and dpkg then calls the next install an
+  # upgrade, on which nothing is set up or started (postinst).
+  - src: @REPO@/packaging/linux/needrestart.conf
+    dst: /etc/needrestart/conf.d/anyway-route.conf
+    file_info:
+      mode: 0644
 scripts:
   postinstall: @REPO@/packaging/debian/postinst
   preremove: @REPO@/packaging/debian/prerm

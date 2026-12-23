@@ -87,6 +87,7 @@ The package does not change it. The ports: PTP 319-320/udp, audio 5004/udp, anno
 
 ## Update, remove
 
-`sudo pacman -Syu` updates it with the rest of the system; a running service starts again on
-the new version. `sudo pacman -R anyway-route-desktop` stops and removes it; your routing
+`sudo pacman -Syu` updates it with the rest of the system. It stops nothing: a running
+engine goes on, and the update says what to type to change over (its sound stops for a few seconds
+then); `anyway-route status` says it again. `sudo pacman -R anyway-route-desktop` stops and removes it; your routing
 (`~/.config/anyway-route`) is kept.

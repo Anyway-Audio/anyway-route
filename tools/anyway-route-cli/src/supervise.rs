@@ -128,6 +128,8 @@ pub struct Notify {
     >,
     /// Half of `$WATCHDOG_USEC`, when systemd asks for keep-alives from this process.
     keep_alive: Option<Duration>,
+    /// What the program does, as last said, and a newer one that is ready: `STATUS=` is both.
+    said: Arc<Mutex<(String, Option<String>)>>,
 }
 
 impl Notify {
@@ -152,7 +154,11 @@ impl Notify {
             let keep_alive = watchdog_usec
                 .filter(|u| *u > 0 && to.is_some())
                 .map(|u| Duration::from_micros(u / 2));
-            Notify { to, keep_alive }
+            Notify {
+                to,
+                keep_alive,
+                said: Default::default(),
+            }
         }
         #[cfg(not(unix))]
         {
@@ -172,6 +178,28 @@ impl Notify {
         }
         #[cfg(not(unix))]
         let _ = state;
+    }
+
+    /// What the program does now, for `systemctl status`, with its version before it.
+    pub fn status(&self, does: &str) {
+        self.lock().0 = does.to_string();
+        self.send_status();
+    }
+
+    /// A newer program that is ready, in the words of `newer`; None when there is none.
+    pub fn ready(&self, words: Option<String>) {
+        self.lock().1 = words;
+        self.send_status();
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, (String, Option<String>)> {
+        self.said.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn send_status(&self) {
+        let (does, ready) = self.lock().clone();
+        let text = crate::newer::status_text(&does, ready.as_deref());
+        self.send(&format!("STATUS={text}"));
     }
 
     /// The keep-alive period systemd asks for (half its `WatchdogSec=`).

@@ -40,7 +40,7 @@ program does for that, and how to put it under each system's supervisor. The uni
   while the machine sleeps. If it does, the first look after waking finds the heartbeats old and
   ends the program; on Linux and macOS it does not count sleep.
 - **Speaks systemd's notify protocol.** Under a unit of `Type=notify` the program sends
-  `READY=1` once the engine runs, `STATUS=` lines (waiting for an address, running on an
+  `READY=1` once the engine runs, `STATUS=` lines (its version, then: waiting for an address, running on an
   address, starting again), `STOPPING=1`, and, with `WatchdogSec=`, `WATCHDOG=1` at half that
   period, only while the program is healthy by that same half period: an engine running with
   both heartbeats younger than it, or a gap between engines shorter than it. None is sent before
@@ -105,12 +105,42 @@ fault that keeps coming back more slowly; older releases do not know them.
 A system service plays through ALSA directly. On a desktop whose sound goes through PipeWire or
 PulseAudio, use the user service below.
 
-**An upgrade of the package restarts the engine**: the system service, and every user's
-running user service, are started again on the new program as the package is installed, so
-every stream it plays or sends has a gap of a few seconds then. With unattended upgrades
-turned on for the repository that can be in the middle of use: hold the package
-(`apt-mark hold anyway-route`, `dnf versionlock`, `IgnorePkg` in pacman.conf) on a machine
-that must not stop, and upgrade it by hand between uses.
+**An update stops nothing.** The packages and the install line put the new version in place and
+leave a running engine alone, the system service's and every user's: it goes on with the program
+it has. Each says which engine still runs the version before, and the command that changes it
+over; its sound stops for a few seconds then, so a person chooses when:
+
+```sh
+anyway-route status                          # which version runs, and what to type
+sudo systemctl restart anyway-route          # or: systemctl --user restart anyway-route
+```
+
+The engine says it too, within some 10 s of the update: in its history (the page's Events) and in
+`systemctl status`, as "0.1.0-beta.5, running on 192.0.2.10; Anyway Route 0.1.0-beta.6 is ready,
+taken up when this is started again". It looks at its program's file every 5 s and reads the
+version out of a new one; it does not run it.
+
+*What cannot be mixed, old with new:* the routing page and everything else the engine serves are
+in the program itself, and the system keeps a running program's file though another has taken its
+name. The engine opens nothing of its installation once it runs, and starts no program of its
+package. The unit file is read again at an update, and used at the next start, with the new
+program. (systemd applies a few of its settings at once, `MemoryMax=` and `WatchdogSec=` among
+them, so a release changes those only in a way the version before can live with:
+[RELEASING.md](RELEASING.md).) An engine that ends by itself in between, by its watchdog or a
+crash, is started again as the new version. An engine that is not running is not started.
+
+Two cases do stop it. Changing one package for the other (`anyway-route`,
+`anyway-route-desktop`) starts the services again, as it is another program that was asked for.
+And the installers for macOS (`.pkg`) and Windows (`.msi`) stop the engine: the Mac's sound card
+and the program have to be of one release, and Windows does not replace a program that runs.
+
+**The system's own updates.** On Ubuntu 24.04 and later, `needrestart` starts every service again
+whose libraries were updated, without asking, also for the security updates that install
+themselves each morning. The Debian and RPM packages have a file against that
+(`/etc/needrestart/conf.d/anyway-route.conf`): the engine is named among the services to start
+again, and goes on. It then uses the old library until it is started again. A user's own service
+is left alone by needrestart itself. With an engine installed by hand as a system service, copy
+the file: [`packaging/linux/needrestart.conf`](../packaging/linux/needrestart.conf).
 
 ## systemd, as a user service (Linux desktop)
 
