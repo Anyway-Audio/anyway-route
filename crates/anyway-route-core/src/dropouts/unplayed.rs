@@ -6,7 +6,9 @@
 //! Each stream has a state of its own, with its own beginning and end. The rule: **a stream of
 //! which nothing has been played for [`UNPLAYED_MS`] though its packets arrive ([`FIRST_MS`] for one
 //! that has just begun) is in a line that has not ended**, until it is played again or received
-//! no more. How it is said is another matter: those that fall silent at once (a card that takes
+//! no more. The time counts from when the sound stopped, or, if that is later, from when its
+//! packets came back or the engine made the sound card again: a new sound takes a moment to
+//! begin. (What is counted as a dropout has its whole length all the same.) How it is said is another matter: those that fall silent at once (a card that takes
 //! no sound) share a line, which then says which of them are played again and which are not. One
 //! that falls silent later has a line of its own, whatever the others do.
 //!
@@ -83,6 +85,8 @@ struct Stream {
     receiving: bool,
     heard: bool,
     packet_ms: Option<u64>,
+    /// Since when its packets come, with no break of [`LATELY_MS`].
+    coming_ms: u64,
     silent: Option<Silent>,
     played_since_ms: u64,
     said: Option<Said>,
@@ -113,6 +117,8 @@ pub struct Unplayed {
     /// The lines that have not ended, by number: of one stream alone, or of several.
     lines: BTreeMap<u64, Line>,
     number: u64,
+    /// When the engine last made the sound card.
+    card_ms: u64,
     /// How many streams a line names, for a test that reads the lines; 0: [`NAMED`].
     named: usize,
 }
@@ -126,6 +132,11 @@ impl Unplayed {
         s.silent = None;
     }
 
+    /// The engine made the sound card, at first or again.
+    pub fn card_made(&mut self, now_ms: u64) {
+        self.card_ms = now_ms;
+    }
+
     /// A pass from `last_ms` to `now_ms`: whether packets of it `came`, and whether anything of
     /// it was `played`. The time without that ended with it, if one did, and what to say of it.
     pub fn pass(
@@ -137,6 +148,11 @@ impl Unplayed {
     ) -> (Option<Period>, Option<String>) {
         let s = self.streams.entry(id).or_default();
         if came {
+            let long = |since: u64| now_ms.saturating_sub(since) >= LATELY_MS;
+            if s.packet_ms.is_none_or(long) {
+                // In a pass that took that long nobody saw when they came.
+                s.coming_ms = if long(last_ms) { now_ms } else { last_ms };
+            }
             s.packet_ms = Some(now_ms);
         }
         if !s.receiving {
@@ -201,7 +217,7 @@ impl Unplayed {
     pub fn is_silent(&self, id: u32, now_ms: u64) -> bool {
         self.streams
             .get(&id)
-            .is_some_and(|s| s.is_silent(now_ms, 0))
+            .is_some_and(|s| s.is_silent(now_ms, 0, self.card_ms))
     }
 
     /// The streams that are in a line that has not ended.
@@ -242,9 +258,10 @@ impl Unplayed {
         let named = if self.named == 0 { NAMED } else { self.named };
         let name = |of: &BTreeSet<u32>| names(of, name, named);
         self.lines.retain(|_, l| l.tell(now_ms, &name, &mut said));
+        let card_ms = self.card_ms;
         let due = |early_ms: u64| {
             let all = self.streams.iter();
-            let due = all.filter(move |(_, s)| s.is_due(now_ms, early_ms));
+            let due = all.filter(move |(_, s)| s.is_due(now_ms, early_ms, card_ms));
             due.map(|(id, _)| *id).collect::<BTreeSet<u32>>()
         };
         if due(0).is_empty() {
@@ -314,20 +331,20 @@ impl Stream {
     }
 
     /// It is time to say it, or will be in `early_ms`.
-    fn is_due(&self, now_ms: u64, early_ms: u64) -> bool {
-        self.said.is_none() && self.is_silent(now_ms, early_ms)
+    fn is_due(&self, now_ms: u64, early_ms: u64, card_ms: u64) -> bool {
+        self.said.is_none() && self.is_silent(now_ms, early_ms, card_ms)
     }
 
     /// Nothing of it is played though its packets arrive, for long enough to be said, or will
-    /// have been in `early_ms`.
-    fn is_silent(&self, now_ms: u64, early_ms: u64) -> bool {
+    /// have been in `early_ms`; the sound card was made at `card_ms`.
+    fn is_silent(&self, now_ms: u64, early_ms: u64, card_ms: u64) -> bool {
         let Some(silent) = self.silent.filter(|_| self.receiving) else {
             return false;
         };
         let least = if silent.first { FIRST_MS } else { UNPLAYED_MS };
         let lately = |at: u64| now_ms.saturating_sub(at) < LATELY_MS;
-        now_ms.saturating_sub(silent.since_ms) + early_ms >= least
-            && self.packet_ms.is_some_and(lately)
+        let from_ms = silent.since_ms.max(self.coming_ms).max(card_ms);
+        now_ms.saturating_sub(from_ms) + early_ms >= least && self.packet_ms.is_some_and(lately)
     }
 }
 

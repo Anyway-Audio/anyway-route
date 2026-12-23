@@ -42,7 +42,8 @@
 //!
 //! - **Arriving and not played** (see `unplayed.rs`): while a subscription receives, packets of it
 //!   arrive, and nothing of them is played for a while (no block was finished, or each was silence
-//!   read before its audio came), a line says so while it lasts, and another when it ends. It
+//!   read before its audio came), a line says so while it lasts, and another when it ends. The
+//!   time counts from when packets came back, or the card was made again, if that is later. It
 //!   goes by packets and blocks, never by how loud they are: a sender of silence is played. From
 //!   [`UNCOUNTED_MS`] on it is a dropout, also where the player, held up itself, counted nothing.
 //!
@@ -769,6 +770,12 @@ pub struct Dropouts {
 impl Dropouts {
     pub fn new() -> Dropouts {
         Dropouts::default()
+    }
+
+    /// The engine made the sound card, at first or again: what is not played is counted anew
+    /// before it is said.
+    pub fn card_made(&mut self, now_ms: u64) {
+        self.unplayed.card_made(now_ms);
     }
 
     /// What a subscription's session and player count now; a dropout line when a gap ends, and

@@ -772,7 +772,12 @@ impl Pass {
                     format!("virtual card made again with {want} outputs: {why}")
                 };
                 self.device_said = Some(line.clone());
-                lock(&self.core).say(unix_ms(), 0, line);
+                let now = self.now_ms();
+                let mut core = lock(&self.core);
+                core.say(unix_ms(), 0, line);
+                if opened {
+                    core.card_made(now);
+                }
             }
         }
         let notice = self.runner.notice();

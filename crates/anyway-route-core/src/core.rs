@@ -2939,7 +2939,15 @@ impl Core {
         self.apply_sends(unix_ms, acts);
     }
 
+    /// The engine made the sound card again: every stream has its time to sound on it.
+    pub fn card_made(&mut self, now_ms: u64) {
+        self.dropouts.card_made(now_ms);
+    }
+
     pub fn device(&mut self, now_ms: u64, unix_ms: u64, present: bool) {
+        if present {
+            self.card_made(now_ms);
+        }
         let acts = self.resolver.device(now_ms, present);
         self.apply(now_ms, unix_ms, acts);
     }
