@@ -66,9 +66,9 @@ listed at its end.
 
 - **The engine lists 1,024 devices, as it says it does.** Its browse of multicast DNS held 256
   services, and an AES70 or a Dante device announces two: past about 128 devices of a kind new
-  ones were not listed, with no alert. It now holds every service of the 2,048 devices the
-  engine counts, and is told of as many that go at once (past 1,024 services some stayed listed
-  that were gone). A test ties the two limits together.
+  ones were not listed, with no alert. It now holds every service of 1,024 devices of each
+  kind, and is told of as many that go at once (past 1,024 services some stayed listed that were
+  gone). A test ties the two limits together.
 - Devices that lose their power without a goodbye hold their places in the browse for up to 75
   minutes. When they and those found may fill it, the history says so.
 - The list is told once for a burst of changes (100 ms of quiet, 1 s at most), not once for each

@@ -357,7 +357,11 @@ async fn follow(
         let since = tokio::time::Instant::now();
         let mut last_event = since;
         loop {
-            while let Some(event) = handle.next_event() {
+            // For as long as a burst may last: a flood may refill it as fast as it is read.
+            while since.elapsed() < BURST_MOST {
+                let Some(event) = handle.next_event() else {
+                    break;
+                };
                 room.take(&event);
                 changed |= held.take(event);
                 last_event = tokio::time::Instant::now();

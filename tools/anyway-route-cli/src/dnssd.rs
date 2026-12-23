@@ -21,7 +21,7 @@ use anyway_control_discovery::net::{
 };
 pub use anyway_control_discovery::AnywayKeys;
 use anyway_control_discovery::{DeviceRecord, Transport};
-use anyway_route::core::network::{FoundEngine, MAX_ENGINES_COUNTED};
+use anyway_route::core::network::{FoundEngine, MAX_ENGINES, MAX_ENGINES_COUNTED};
 use tokio::sync::watch;
 
 /// How often the names announced are read again.
@@ -196,21 +196,31 @@ pub fn mdns_config(address: Ipv4Addr) -> MdnsConfig {
     config
 }
 
-/// What a browse of multicast DNS holds, made from what the engine counts so that it never runs
-/// out first: anyway-dns drops what is past it and tells nobody, where the engine says how many
-/// devices it does not list. Every service of [`MAX_ENGINES_COUNTED`] devices: an AES70 device
-/// has at most one of each type browsed (two is usual), a Dante device two. On more than one
-/// interface (`--interface 0.0.0.0`) a service counts once on each it is seen on, so 1,024
-/// devices with two services each are held on four. As many are told to be gone at once: one
-/// past that would stay listed for good.
+/// What a browse of multicast DNS holds, made from what the engine lists so that it never runs
+/// out first: anyway-dns drops what is past it and tells nobody. Every service of
+/// [`MAX_ENGINES`] devices in each of the two browses (AES70 and Dante): an AES70 device has at
+/// most one of each type browsed. Two is usual, as for a Dante device, so of those as many are
+/// held as the engine counts ([`MAX_ENGINES_COUNTED`]). On more than one interface
+/// (`--interface 0.0.0.0`) a service counts once on each it is seen on. As many are told to be
+/// gone at once: one past that would stay listed for good. What may be left out is said
+/// ([`Room`]).
 ///
 /// A service whose TXT is over 1,300 bytes, or that has no address, is never found, and
 /// anyway-dns does not tell of it either.
+///
+/// So much room is a hostile host's to fill: by anyway-dns's own reckoning a service takes at
+/// most 1,100 bytes and, for each SRV and TXT kept, 840, its TXT and 72 for each address. Two
+/// of those and four addresses are kept (one of each is usual, a second while it changes), not
+/// its default of four and eight, so a browse holds at most some 26 MB, and the two of an
+/// engine 51 MB. A real device takes about 3 KB a service. (No more than this until anyway-dns
+/// has a cap in bytes.)
 fn browse_limits() -> BrowseLimits {
     let services = Transport::ALL.len().max(crate::dante::SERVICES);
     let mut limits = BrowseLimits::default();
-    limits.max_instances = MAX_ENGINES_COUNTED * services;
+    limits.max_instances = MAX_ENGINES * services;
     limits.max_events = limits.max_instances;
+    limits.max_records_per_set = 2;
+    limits.max_addresses_per_host = 4;
     limits
 }
 
@@ -243,7 +253,8 @@ const GONE_KEPT: Duration = Duration::from_secs(75 * 60);
 
 /// How full a browse of multicast DNS is, as far as can be told from outside: it says nothing
 /// of what it drops. The services found, and those lost within [`GONE_KEPT`], which may hold
-/// their places still.
+/// their places still. That counts too many: one that said goodbye gave its place up at once,
+/// and one that is back is counted twice. So what is said is that the browse *may* be full.
 pub struct Room {
     what: &'static str,
     most: usize,
@@ -741,17 +752,22 @@ mod tests {
     }
 
     /// The browser of multicast DNS never runs out before the engine does: as many devices as
-    /// the engine counts, each with every service of its kind, are all found, and all said to
-    /// be gone when they go at once. (Its default held 256 services, so of a site of hundreds
-    /// of devices the engine listed 128, and nothing said so.)
+    /// the engine lists, each with every service of its kind, are all found, and as many as it
+    /// counts with the usual two; and all are said to be gone when they go at once. (Its
+    /// default held 256 services, so of a site of hundreds of devices the engine listed 128,
+    /// and nothing said so.) AES70 and Dante devices have a browser each, so 1,024 of both
+    /// kinds are found together.
     #[test]
-    fn the_browser_holds_every_service_of_as_many_devices_as_the_engine_counts() {
+    fn the_browser_holds_every_service_of_as_many_devices_as_the_engine_lists() {
         use anyway_control_discovery::net::anyway_dns::browser::{BrowseEvent, Browser, Dropped};
         use anyway_control_discovery::net::anyway_dns::sd::{IfIndex, ServiceType};
         let aes70: Vec<&str> = Transport::ALL.iter().map(|t| t.service_type()).collect();
-        for types in [
-            aes70,
-            vec![crate::dante::SERVICE, crate::dante::SERVICE_CMC],
+        let usual = vec!["_oca._tcp", "_ocaws._tcp"];
+        let dante = vec![crate::dante::SERVICE, crate::dante::SERVICE_CMC];
+        for (devices, types) in [
+            (MAX_ENGINES, aes70),
+            (MAX_ENGINES_COUNTED, usual),
+            (MAX_ENGINES_COUNTED, dante),
         ] {
             let services = types
                 .iter()
@@ -761,9 +777,9 @@ mod tests {
             let mut browser = Browser::new(services, config.browse_limits);
             let on = IfIndex(1);
             browser.interface_up(on, &[Ipv4Addr::new(198, 19, 255, 1)], 0);
-            let all = MAX_ENGINES_COUNTED * types.len();
+            let all = devices * types.len();
             let from = SocketAddr::from((Ipv4Addr::new(198, 18, 0, 1), 5353));
-            for i in 0..MAX_ENGINES_COUNTED as u16 {
+            for i in 0..devices as u16 {
                 browser.handle(on, from, &announced(i, &types), 1);
             }
             assert_eq!(browser.instances().count(), all, "{types:?}");

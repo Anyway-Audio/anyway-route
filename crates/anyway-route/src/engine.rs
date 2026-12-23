@@ -1642,11 +1642,12 @@ fn ravenna_room() -> usize {
     anyway_dns::browser::BrowseLimits::default().max_instances
 }
 
-/// What is said when the RAVENNA browse, which holds `sessions` now, becomes full or has room
-/// again; `full` is what was last said.
+/// What is said when the RAVENNA browse, which holds `sessions` now, becomes full, or has room
+/// again (a tenth of it, so that one session that comes and goes at the edge is not a line each
+/// time); `full` is what was last said.
 fn ravenna_line(full: &mut bool, sessions: usize) -> Option<String> {
     let room = ravenna_room();
-    let now = sessions >= room;
+    let now = sessions >= if *full { room - room / 10 } else { room };
     if now == std::mem::replace(full, now) {
         return None;
     }
@@ -1685,8 +1686,10 @@ mod tests {
         assert_eq!(ravenna_line(&mut full, room - 1), None);
         let line = ravenna_line(&mut full, room).unwrap();
         assert!(line.contains("any more are not listed"), "{line}");
-        assert_eq!(ravenna_line(&mut full, room), None);
-        let line = ravenna_line(&mut full, room - 1).unwrap();
+        for edge in [room, room - 1, room, room - room / 10] {
+            assert_eq!(ravenna_line(&mut full, edge), None, "at the edge");
+        }
+        let line = ravenna_line(&mut full, room - room / 10 - 1).unwrap();
         assert!(line.contains("again"), "{line}");
         assert_eq!(ravenna_line(&mut full, 0), None);
     }
