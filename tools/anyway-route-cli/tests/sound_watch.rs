@@ -3,7 +3,7 @@
 
 //! The engine says when an audio thread stands still, while it does: one thread of a running
 //! engine is held from outside, as a tracer holds it (ptrace(2), which a process may do to its
-//! own child), and the others go on.
+//! own child), and the others go on. A send whose thread is held goes on without it.
 //!
 //! Ignored by `cargo test`: it sends streams, so it runs in a network namespace of its own, by
 //! `scripts/test-sound-watch.sh`.
@@ -93,20 +93,29 @@ fn a_thread_held_is_said_while_it_is_held() {
     });
     until_said(&e, from, "the sound card takes sound again, after about ");
     until_said(&e, from, "all 8 streams are played again, after ");
+}
 
-    // One send's; the others go on.
+#[test]
+#[ignore]
+fn a_send_whose_thread_is_held_goes_on_without_it() {
+    let _sender = Sender::start();
+    let e = engine::start_playing("stuck-send");
+    engine::until_it_sends(&e);
+    until_said(&e, 0, "[8] receiving");
     let from = e.log().len();
-    std::thread::scope(|s| {
-        s.spawn(|| hold(&e, "route-send-9", Duration::from_secs(6)));
-        until_said(
-            &e,
-            from,
-            "[9] it has stopped sending: nothing was sent for 2 s",
-        );
-        assert!(!e.log()[from..].contains("again, after"), "{}", e.log());
+    let sends_again = std::thread::scope(|s| {
+        s.spawn(|| hold(&e, "route-send-9", Duration::from_secs(12)));
+        until_said(&e, from, "was left behind");
+        let said = until_said(&e, from, "[9] sending again");
+        assert!(!said.contains("has ended"), "still held: {said}");
+        assert!(!said.contains("streams is played"), "{said}");
+        e.log().len()
     });
-    // By then the engine has closed it, as a send that sends nothing, or it goes on.
-    until_said(&e, from, ", after about");
-    let said = until_said(&e, from, "[9] sending again");
-    assert_eq!(said.matches("stands still").count(), 1, "{said}");
+    // Let go, the old one ends, and the new one goes on.
+    let said = until_said(&e, from, "the thread left behind has ended, after ");
+    assert_eq!(said.matches("[9] sending again").count(), 1, "{said}");
+    std::thread::sleep(Duration::from_secs(3));
+    let after = e.log()[sends_again..].to_string();
+    assert!(!after.contains("[9] failed"), "{after}");
+    assert!(!after.contains("stopped sending"), "{after}");
 }

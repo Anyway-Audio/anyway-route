@@ -24,8 +24,15 @@ listed at its end.
 
 ### Added: the engine says when an audio thread stands still
 
-- The sound card's, or a send's, for 2 s: said in the history while it lasts, and when it ends.
-  Only said: nothing is ended or started again for it.
+- The sound card's, for 2 s: said in the history while it lasts, and when it ends. Only said:
+  nothing is ended or started again for it.
+
+### Fixed: one send that hangs no longer holds up the engine
+
+- A send whose thread was held by its input or by the system was closed after a second, as one that
+  sends nothing, and the engine waited for that thread for as long as it took. Now it waits half a
+  second at most, leaves the thread behind and says so, and the send goes on with a new one. Two
+  are left behind at most.
 
 ### Added: the engine's memory stays in place (Linux)
 

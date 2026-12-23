@@ -1545,10 +1545,18 @@ the last 2 of 5 streams are played again, after 45.00 s: Stage 4, Stage 5
 dropout: 1.30 s without audio from 2026-12-13T14:47:00.000Z, while its packets arrived
 ```
 
-The engine's watchdog also says when one audio thread stands still for 2 s: "the sound card has
-stopped taking sound: nothing was played for 2 s (its thread stands still)", or for a send "it has
-stopped sending: nothing was sent for 2 s (its thread stands still)", and when that ends. It says so only; nothing is ended for it. A sound device
-opened directly (not a virtual card) is not seen this way.
+**A thread that stands still.** The engine's watchdog says so when the sound card's thread does for
+2 s: "the sound card has stopped taking sound: nothing was played for 2 s (its thread stands
+still)", and when that ends. It only says so. A sound device opened directly (not a virtual card)
+is not seen this way.
+
+A send that sends nothing for 1 s has failed, and is opened again 5 s later. If its thread does not
+end within 0.5 s it is left behind, and the send goes on with a new one: "Stage 1: its thread did not
+end within 500 ms and was left behind; the send can go on without it", and later "Stage 1: the thread
+left behind has ended, after 4.4 s". The other sends and the received streams go on meanwhile. Of a
+send switched off while its thread is held, the SAP announcement is withdrawn only once that thread
+ends; until then receivers drop it by its age. Two are left behind at most: a third holds up the
+engine until it ends, or until the watchdog ends the program.
 
 ## Provisional
 

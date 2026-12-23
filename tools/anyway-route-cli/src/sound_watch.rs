@@ -10,7 +10,9 @@
 //!
 //! Each thread counts the blocks it comes to ([`Levels::blocks`]); a count that does not move is a
 //! thread that does not. An open send always has a packet to send, each millisecond or few, so
-//! none may stand still: one that has to wait, for a clock or a network, is closed. A computer
+//! none may stand still: one that has to wait, for a clock or a network, is closed. One that hangs
+//! is closed by the engine too, after 1 s, and its thread left behind; it is seen here only when
+//! the engine itself waits for it. A computer
 //! that slept, or was too busy to run the watchdog itself, is no thread's fault: of the time
 //! between two looks no more counts than there should have been.
 //!
