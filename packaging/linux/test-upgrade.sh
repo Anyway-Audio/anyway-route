@@ -51,7 +51,7 @@ done
 
 # The engines run on loopback: what podman gives a container is no interface the engine takes by
 # itself on every machine (a tap device on GitHub's), and this test is not about the network.
-in_it 'd=/home/tester/.config/anyway-route; mkdir -p "$d"; echo "ANYWAY_ROUTE_ARGS=--interface 127.0.0.1" | tee "$d/service.env" >/etc/default/anyway-route; chown -R tester: /home/tester/.config'
+in_it 'h=$(getent passwd tester | cut -d: -f6); d=$h/.config/anyway-route; mkdir -p "$d"; echo "ANYWAY_ROUTE_ARGS=--interface 127.0.0.1" | tee "$d/service.env" >/etc/default/anyway-route; chown -R tester: "$h/.config"'
 
 pid_user() { as_tester 'systemctl --user show -p MainPID --value anyway-route'; }
 pid_system() { in_it 'systemctl show -p MainPID --value anyway-route'; }
