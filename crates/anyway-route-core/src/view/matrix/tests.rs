@@ -659,7 +659,7 @@ fn a_channel_row_says_the_input_it_carries() {
 #[test]
 fn two_engines_that_send_one_stream_have_a_row_each() {
     let to = "239.0.0.1:5004";
-    let ds = vec![
+    let mut ds = vec![
         sender("ws://192.0.2.7:65001/", "Desk", to),
         sender("ws://192.0.2.8:65001/", "Desk", to),
         playing_on(
@@ -670,6 +670,7 @@ fn two_engines_that_send_one_stream_have_a_row_each() {
             3,
         ),
     ];
+    crate::view::same_id::set_apart(&mut ds);
     let m = matrix(&ds, &MatrixOptions::default());
     let rows: Vec<(&str, Vec<&str>)> = devices_of(&m)
         .iter()
@@ -685,6 +686,17 @@ fn two_engines_that_send_one_stream_have_a_row_each() {
         a.iter().all(|k| !b.contains(k)),
         "keys of their own: {a:?} {b:?}"
     );
+    // Each row says that they are not told apart, and by whom.
+    let said: Vec<&str> = devices_of(&m)
+        .iter()
+        .flat_map(|d| &d.groups)
+        .map(|g| g.not_told_apart.as_str())
+        .collect();
+    assert_eq!(said.len(), 2);
+    assert!(said.iter().all(|w| w.ends_with(
+        " sends it too: a receiver cannot tell them apart until one of the sends is renamed"
+    )));
+    assert_ne!(said[0], said[1]);
     // The route is on for both: which of the two is heard cannot be told.
     let col = |i| col_key("ws://192.0.2.9:65001/", i);
     for keys in [&a, &b] {

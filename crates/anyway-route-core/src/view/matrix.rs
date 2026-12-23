@@ -153,6 +153,9 @@ pub struct SendGroup {
     pub missing: bool,
     /// Another stream carries its name.
     pub shared: bool,
+    /// Other devices send this very stream too: that a receiver, which goes by name, cannot tell
+    /// them apart, whichever row is pressed ("" when none does).
+    pub not_told_apart: String,
     /// For an engine's send: whether it sends.
     pub sending: Option<bool>,
     pub channels: Vec<RowChannel>,
@@ -544,9 +547,10 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     // it too.
     let others: Vec<Vec<usize>> = r.streams.iter().map(|s| other_senders(s, &list)).collect();
     let placed = r.streams.iter().zip(&others).flat_map(|(s, o)| {
-        std::iter::once((s, s.send_of, false)).chain(o.iter().map(move |i| (s, Some(*i), true)))
+        std::iter::once((s, o, s.send_of, false))
+            .chain(o.iter().map(move |i| (s, o, Some(*i), true)))
     });
-    for (s, send_of, again) in placed {
+    for (s, also, send_of, again) in placed {
         let at = if s.missing {
             device_at(&mut built, &mut at_key, || Building {
                 device: SendDevice {
@@ -613,7 +617,26 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                     .to_string(),
             );
         }
+        let senders: Vec<usize> = s.send_of.into_iter().chain(also.iter().copied()).collect();
+        let not_told_apart = if senders.len() < 2 {
+            String::new()
+        } else {
+            let names: Vec<String> = senders
+                .iter()
+                .filter(|i| Some(**i) != send_of)
+                .map(|i| display_name(&list[*i].shown_name()))
+                .collect();
+            format!(
+                "{} {} it too: a receiver cannot tell them apart until one of the sends is renamed",
+                super::same_id::and_list(&names),
+                if names.len() == 1 { "sends" } else { "send" }
+            )
+        };
+        if !not_told_apart.is_empty() {
+            title.push(not_told_apart.clone());
+        }
         built[at].device.groups.push(SendGroup {
+            not_told_apart,
             key: group_key(&s.name, &s.destination),
             name: shown,
             destination: s.destination.clone(),

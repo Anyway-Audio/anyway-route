@@ -994,6 +994,7 @@ export function buildView(
         title: g.title,
         missing: g.missing,
         shared: g.shared,
+        notToldApart: g.notToldApart,
         sending: g.sending,
         channels: g.channels.map((c) => ({ key: c.key, n: c.n, label: c.label, input: c.input, row: { kind: "stream", name: c.name, channel: c.n, destination: g.destination } })),
       })),
@@ -1888,7 +1889,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "b889e1097fff38f8";
+export const PAGE_ID = "4de87c716b9bf9c8";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -4317,6 +4318,8 @@ function start() {
         if (g.detail) b.append(el("span", "detail", g.detail));
         if (g.missing) b.append(el("span", "flag", "not seen"));
         if (g.shared) b.append(el("span", "flag", "≡"));
+        // Its whole sentence is in the group's title.
+        if (g.notToldApart) b.append(el("span", "flag", "not told apart"));
         th.append(b);
         tr.dataset.kind = g.kind;
       } else {
@@ -6819,7 +6822,7 @@ function start() {
           c.loc.name +
           (c.block ? c.block.name + (c.block.words ?? "") : ""),
       ),
-      rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared] : r.type === "channel" ? r.ch.label + "\0" + r.ch.input : [r.name, r.note ?? "", r.place ?? "", r.located ?? ""]]),
+      rowList.map((r) => [r.key, r.type === "group" ? [r.group.name, r.group.detail, r.group.title, r.group.missing, r.group.shared, r.group.notToldApart] : r.type === "channel" ? r.ch.label + "\0" + r.ch.input : [r.name, r.note ?? "", r.place ?? "", r.located ?? ""]]),
       view.byLocation,
       view.focus,
     ]);

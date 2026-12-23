@@ -2650,6 +2650,8 @@ async function sameId(browser) {
   ok(same(seen.heads.toSorted(), [`Fold ${a}`, `Fold ${b}`].toSorted()), `same ID: both are shown, each told by its address, with its own columns (${JSON.stringify(seen.heads)})`);
   ok([`${a} and ${b}`, `${b} and ${a}`].some((x) => seen.line === `${x} state the same ID: the same device at two addresses, or two copies of one system`), `same ID: a line says so ("${seen.line}")`);
   ok(seen.rows === 4, "same ID: the send each of them has stands under each");
+  const flags = JSON.parse(await browser.evaluate(`JSON.stringify([...document.querySelectorAll('#matrix tr.group .fold')].map((x) => [x.querySelector('.flag')?.textContent ?? '', x.title]))`));
+  ok(flags.length === 2 && flags.every(([f, t]) => f === "not told apart" && t.includes("a receiver cannot tell them apart until one of the sends is renamed")), `same ID: both say that a receiver cannot tell them apart (${JSON.stringify(flags)})`);
   const alert = await until("the alert", () => browser.evaluate(`[...document.querySelectorAll('#view-alerts li')].map((x) => x.textContent).find((t) => t.includes('send to the same address')) ?? null`), 40000);
   ok(alert.includes(a) && alert.includes(b) && alert.includes("Give one of them a new address."), `same ID: an alert says that their sends mix ("${alert}")`);
   await click(browser, await cellAt(browser, "Desk 1", outputColKey(keyB, 2)));

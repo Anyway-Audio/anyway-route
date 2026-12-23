@@ -114,7 +114,9 @@ words come from the core (`view::link::link_summary`), for the phone too.
 - Devices of one name, whatever their IDs, have their address behind the name everywhere on the
   page: "Laptop (192.0.2.7)". They keep the order they were first shown in when one of them
   changes its address.
-- A send that several devices have (a copied patch) stands under each of them, and an alert says
+- A send that several devices have (a copied patch) stands under each of them, each marked "not told
+  apart": a receiver goes by the stream's name, so either row makes the same route until one of
+  the sends is renamed. An alert says
   that they send to the same address, so that receivers get both mixed up, and to give one of
   them a new address.
 - More devices found than the page opens at once (64): one that has not answered in 10 s gives
