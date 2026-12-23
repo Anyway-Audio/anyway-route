@@ -806,6 +806,9 @@ pub async fn serve(listener: TcpListener, node: Shared_, options: Options, face:
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         };
+        // An answer in more than one piece does not wait for the peer to
+        // confirm the first.
+        let _ = stream.set_nodelay(true);
         let Ok(local) = stream.local_addr() else {
             continue;
         };
