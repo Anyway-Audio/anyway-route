@@ -680,7 +680,8 @@ fn keys(json: &str) -> Result<Vec<String>, String> {
 impl RouteView {
     /// The view of `peers` (snapshots) with `options` (MatrixOptions).
     pub(crate) fn build(peers: &str, options: &str) -> Result<RouteView, String> {
-        let devices = peer::devices(peers)?;
+        let mut devices = peer::devices(peers)?;
+        view::same_id::set_apart(&mut devices);
         let o = peer::read_with(options, peer::record::<MatrixOptions>)?;
         let m = matrix::matrix(&devices, &o);
         Ok(RouteView {

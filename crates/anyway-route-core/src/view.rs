@@ -234,6 +234,15 @@ pub struct Device {
     pub name: String,
     /// The name an engine found it by (DNS-SD), for one not read yet.
     pub found_name: String,
+    /// What tells it from another device of its name on the screen, behind the name: its address,
+    /// "" when no other has its name ([`same_id::set_apart`]).
+    pub apart: String,
+    /// Its place among devices of one name, as the controller first showed them: so that two of
+    /// one name do not change sides when one changes its address. All 0: by address.
+    pub rank: u32,
+    /// Another device stated its device ID at the same time: what a controller keeps of it (its
+    /// alerts acknowledged) goes by its address.
+    pub twin: bool,
     /// Its DeviceRole (OcaDeviceManager property 3.6) as read: where it is
     /// ([`location::Location`]). `None`: not read, refused or not served.
     pub role: Option<String>,
@@ -298,13 +307,21 @@ pub struct Access {
 impl Device {
     /// The name shown: the device's own, else the one it was found by, else its address.
     /// Blank ([`is_blank`]) names are passed over; [`display_name`] says "(no name)" only when
-    /// all three are blank.
+    /// all three are blank. Behind it, what tells it from another of its name (`apart`).
     pub fn shown_name(&self) -> String {
+        let name = self.own_name();
+        if self.apart.is_empty() {
+            return name.to_string();
+        }
+        format!("{} ({})", display_name(name), self.apart)
+    }
+
+    /// The same without `apart`: what is edited, and what devices are ordered by.
+    pub fn own_name(&self) -> &str {
         [&self.name, &self.found_name, &self.id]
             .into_iter()
             .find(|n| !is_blank(n))
-            .cloned()
-            .unwrap_or_default()
+            .map_or("", String::as_str)
     }
 
     fn is_engine(&self) -> bool {
@@ -1033,16 +1050,14 @@ pub fn name_order(a: &str, b: &str) -> std::cmp::Ordering {
         .then_with(|| a.cmp(b))
 }
 
-/// The engines, in the page's order: by the name shown, and engines of one name by their ids,
-/// both in [`name_order`] (the page's `nameOrder` of the name, then of the key).
+/// The engines, in the page's order: by name, and engines of one name by the rank the controller
+/// gave them, then by their ids, both in [`name_order`] (the page's `nameOrder` of the name, then of the key).
 pub fn engines(devices: &[Device]) -> Vec<&Device> {
     let mut v: Vec<&Device> = devices.iter().filter(|d| d.is_engine()).collect();
     sort_with(&mut v, |a, b| {
-        name_order(
-            &display_name(&a.shown_name()),
-            &display_name(&b.shown_name()),
-        )
-        .then_with(|| name_order(&a.id, &b.id))
+        name_order(&display_name(a.own_name()), &display_name(b.own_name()))
+            .then_with(|| a.rank.cmp(&b.rank))
+            .then_with(|| name_order(&a.id, &b.id))
     });
     v
 }

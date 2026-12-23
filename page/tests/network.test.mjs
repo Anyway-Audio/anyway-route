@@ -18,7 +18,7 @@ import {
   Peer,
   ROUTE_MODEL,
   STREAMS_ROLE,
-  peerSnapshot, sameIdGroups, sameIdWords, withoutSilentTwins } from "../page.mjs";
+  ANSWER_MS, engineId, peerSnapshot, sameIdGroups, sameIdWords, withoutSilentTwins } from "../page.mjs";
 
 // The objects' usual numbers; the page finds them by role (numbers are not contract), so the
 // stand-in gives other ones when asked to.
@@ -390,6 +390,7 @@ test("events are one page of the newest", () => {
 
 // --- the network
 
+const hex = (n) => n.toString(16).padStart(32, "0");
 function liveNetwork(more = {}) {
   const net = new Network({ homeUrl: "ws://127.0.0.1:1/", glue, WebSocketImpl: class {}, now: () => 0, onChange: () => {}, ...more });
   made.push(net);
@@ -681,6 +682,76 @@ test("two devices that answer and state one ID are both shown, and named in one 
   assert.equal(withoutSilentTwins([a, gone]).length, 2);
   // Devices with no ID, or each its own, are never grouped.
   assert.deepEqual(sameIdGroups([a, { ...b, deviceInfo: { aid: "33".repeat(16) } }, none], (x) => x.identity.name), []);
+});
+
+test("devices that never answer give their places to those not tried yet, and an engine behind 70 dead entries is opened", () => {
+  let now = 0;
+  const { net } = liveNetwork({ now: () => now });
+  const dead = Array.from({ length: 70 }, (_, i) => ({ name: `Old ${i}`, wsUrl: `ws://127.0.1.${i + 1}:8080/`, address: "", aid: hex(i + 1) }));
+  const real = { name: "Desk", wsUrl: "ws://127.0.2.1:8080/", address: "", aid: "ee".repeat(16) };
+  const key = "ws://127.0.2.1:8080/";
+  net.follow([...dead, real]);
+  assert.equal(net.peers.has(key), false);
+  now = ANSWER_MS - 1;
+  assert.equal(net.turnPlaces(), false, "not before their time");
+  now = ANSWER_MS;
+  assert.equal(net.turnPlaces(), true);
+  assert.equal(net.peers.has(key), true, "its turn has come");
+  assert.equal(net.openCount(), MAX_PEERS);
+  assert.equal(net.notes().notOpened, 72 - MAX_PEERS);
+  // The list read again changes nobody's place in the line.
+  const open = [...net.peers.keys()];
+  net.follow([...dead, real]);
+  assert.deepEqual([...net.peers.keys()], open);
+  // One that answered keeps its place, whatever the turns.
+  const p = net.peer(key);
+  p.answered = true;
+  for (let n = 2; n < 6; n++) {
+    now = n * ANSWER_MS;
+    net.turnPlaces();
+    assert.equal(net.peer(key), p);
+    assert.equal(net.openCount(), MAX_PEERS);
+  }
+  for (const x of net.peers.values()) x.close();
+});
+
+test("two devices of one name keep their order when one changes its address", () => {
+  const { net } = liveNetwork();
+  const id = "22".repeat(16);
+  const at = (n) => ({ name: "Laptop", wsUrl: `ws://127.0.3.${n}:8080/`, address: "", aid: id });
+  const order = () => [...net.peers.values()].filter((p) => !p.served).sort((a, b) => a.rank - b.rank).map((p) => p.key);
+  net.follow([at(1), at(2)]);
+  for (const p of net.peers.values()) p.reachable = true;
+  assert.deepEqual(order(), ["ws://127.0.3.1:8080/", "ws://127.0.3.2:8080/"]);
+  // The first is found at .9 while its old address is still listed, and no longer answers there.
+  net.peer("ws://127.0.3.1:8080/").reachable = false;
+  net.follow([at(1), at(2), at(9)]);
+  assert.deepEqual(order(), ["ws://127.0.3.1:8080/", "ws://127.0.3.9:8080/", "ws://127.0.3.2:8080/"]);
+  net.follow([at(2), at(9)]);
+  assert.deepEqual(order(), ["ws://127.0.3.9:8080/", "ws://127.0.3.2:8080/"]);
+  // And in one step: gone at .2, found at .1.
+  net.peer("ws://127.0.3.9:8080/").reachable = true;
+  net.follow([at(1), at(9)]);
+  assert.deepEqual(order(), ["ws://127.0.3.9:8080/", "ws://127.0.3.1:8080/"]);
+  for (const p of net.peers.values()) p.close();
+});
+
+test("what is kept of a device goes by its address from when two stated its ID", () => {
+  const { net, peer } = liveNetwork();
+  const id = "22".repeat(16);
+  net.follow([1, 2].map((n) => ({ name: "Laptop", wsUrl: `ws://127.0.3.${n}:8080/`, address: "", aid: id })));
+  const [a, b] = [1, 2].map((n) => net.peer(`ws://127.0.3.${n}:8080/`));
+  const live = (p) => Object.assign(p, { link: { state: "live" }, deviceInfo: { aid: id } });
+  live(a);
+  const kept = (p) => engineId(net.snapshots().find((x) => x.key === p.key));
+  assert.equal(kept(a), id);
+  live(b);
+  assert.deepEqual([kept(a), kept(b)], [a.key, b.key]);
+  // One of them gone: the other's alerts are not taken for new ones.
+  b.link = { state: "waiting" };
+  assert.equal(kept(a), a.key);
+  assert.equal(engineId(net.snapshots().find((x) => x.key === peer.key)) === id, false);
+  for (const p of net.peers.values()) p.close();
 });
 
 test("past the limit, devices are counted as not opened; closed devices that are not engines do not count", () => {

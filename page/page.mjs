@@ -65,6 +65,8 @@ export const EVENTS_SHOWN = 10;
 
 /** Devices opened at most. */
 export const MAX_PEERS = 64;
+/** A device found that has not answered in this long gives its place to one not tried yet. */
+export const ANSWER_MS = 10_000;
 
 /** The most items one page of a paged list carries (AnywayEngine's GetStreamsSeen, GetDevicesFound, GetEvents). */
 export const PAGE_MAX = 64;
@@ -964,7 +966,7 @@ export function buildView(
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
   // D2, D3: the core's order of names, the served engine among the others.
-  engines.sort((a, b) => nameOrder(engineName(a), engineName(b)) || nameOrder(a.key, b.key));
+  engines.sort((a, b) => nameOrder(engineName(a), engineName(b)) || (a.rank ?? 0) - (b.rank ?? 0) || nameOrder(a.key, b.key));
   // The matrix is the core's (view::matrix), built once a draw: its sends, receives and routes
   // as the draw code reads them, with what only the page's peers hold (served, pending, error,
   // links) attached by key. `core` is the view itself, for rows, columns, summary and tap.
@@ -1603,8 +1605,9 @@ export function sameIdWords(names) {
   return core.sameIdWords(JSON.stringify(names));
 }
 
-/** An engine's ID for what this browser keeps of it: its device ID, else its address. */
+/** An engine's ID for what this browser keeps of it: its device ID, else its address (also where another states that ID too, `twin`). */
 export function engineId(p) {
+  if (p && p.twin) return p.key;
   const aid = p && p.deviceInfo ? p.deviceInfo.aid : "";
   return aid && aid !== NO_AID ? aid : p.key;
 }
@@ -2059,6 +2062,8 @@ export function peerSnapshot(p) {
     engine: p.isAnyway,
     name,
     foundName: p.foundName,
+    rank: p.rank,
+    twin: p.twin,
     role: p.role,
     ports: p.ports,
     endpoints: p.endpoints,
@@ -2233,6 +2238,11 @@ export class Peer {
     this.foundName = foundName;
     /** The device ID it was found with (DNS-SD's), until it states its own. */
     this.foundAid = foundAid;
+    /** Its place among devices of one name (Network.place). */
+    this.rank = 0;
+    this.openedAt = now();
+    /** Whether it ever answered. */
+    this.answered = false;
     this.now = now;
     this.onChange = onChange;
     // Told of levels, ten times a second: apart from onChange, which draws the page.
@@ -2427,6 +2437,7 @@ export class Peer {
         this.link = this.engine.state();
         const was = this.reachable;
         this.reachable = c.state === "live";
+        this.answered ||= this.reachable;
         if (c.state === "live") this.onLive();
         else if (was) {
           clearInterval(this.clockTimer);
@@ -3051,6 +3062,7 @@ export class Peer {
       served: this.served,
       foundName: this.foundName,
       foundAid: this.foundAid,
+      rank: this.rank,
       reachable: this.reachable,
       link: this.link,
       // How long nothing was heard from it (the clock is read every CLOCK_POLL_MS).
@@ -3120,6 +3132,13 @@ export class Network {
     this.ignoredExtras = [...ignoredUrls];
     this.ignoredFound = [];
     this.notOpened = new Set();
+    /** The devices found, in the order they wait for a place in (waitForPlace). */
+    this.line = [];
+    this.placeTimer = 0;
+    /** The devices opened, in the order they are shown in among those of one name (place). */
+    this.places = [];
+    /** The device IDs two devices stated at one time: what is kept of such a one goes by address. */
+    this.twinIds = new Set();
     this.add(homeUrl, true, "");
     for (const u of extraUrls) this.add(u, false, "");
   }
@@ -3152,6 +3171,7 @@ export class Network {
     if (this.peers.has(key)) return;
     if (this.openCount() >= MAX_PEERS) {
       this.notOpened.add(key);
+      this.waitForPlace();
       return;
     }
     const peer = new Peer({
@@ -3167,6 +3187,7 @@ export class Network {
       onLevels: this.onLevels,
     });
     this.peers.set(key, peer);
+    this.place(peer);
     if (this.detailKey && key === normalUrl(this.detailKey)) peer.wantDetail = true;
     peer.start();
   }
@@ -3205,10 +3226,16 @@ export class Network {
       p.close();
       this.peers.delete(key);
     }
+    // In the order they wait in: those known before keep theirs, new ones come last.
+    const entries = new Map();
     for (const f of found) {
       const ok = f.wsUrl ? localEngineUrl(f.wsUrl) : "";
-      if (ok) this.add(ok, false, f.name, f.aid ?? "");
+      if (ok && !entries.has(normalUrl(ok))) entries.set(normalUrl(ok), { key: normalUrl(ok), url: ok, name: f.name, aid: f.aid ?? "" });
     }
+    const known = this.line.filter((f) => entries.has(f.key)).map((f) => entries.get(f.key));
+    for (const f of known) entries.delete(f.key);
+    this.line = [...known, ...entries.values()];
+    for (const f of this.line) this.add(f.url, false, f.name, f.aid);
     this.ignoredFound = ignored;
   }
 
@@ -3217,12 +3244,79 @@ export class Network {
     return { ignored: [...new Set([...this.ignoredExtras, ...this.ignoredFound])], notOpened: this.notOpened.size };
   }
 
+  /**
+   * Where a device opened stands among those of its name: behind the ones opened before it, or,
+   * where one of its device ID no longer answers, in that one's place (it changed its address):
+   * two of one name do not change sides then.
+   */
+  place(peer) {
+    const id = knownId(peer);
+    const gone = id ? this.places.findIndex((x) => x.id === id && !this.peers.get(x.key)?.reachable) : -1;
+    const here = { key: peer.key, id };
+    this.places = this.places.filter((x) => x.key !== peer.key);
+    if (gone >= 0) this.places.splice(gone + 1, 0, here);
+    else this.places.push(here);
+    // Those gone long ago need no place.
+    if (this.places.length > 4 * MAX_PEERS) this.places = this.places.filter((x) => this.peers.has(x.key));
+    this.places.forEach((x, i) => {
+      const p = this.peers.get(x.key);
+      if (p) p.rank = i;
+    });
+  }
+
+  /**
+   * With devices found and no place to open them, one that has not answered in ANSWER_MS gives
+   * its place to the next not tried yet and goes to the end of the line, so that dead entries
+   * never keep a living device out.
+   */
+  waitForPlace() {
+    if (this.placeTimer) return;
+    this.placeTimer = setInterval(() => {
+      if (this.notOpened.size) {
+        if (this.turnPlaces()) this.onChange();
+        return;
+      }
+      clearInterval(this.placeTimer);
+      this.placeTimer = 0;
+    }, 1000);
+    // In Node (the tests) it holds nothing open.
+    this.placeTimer.unref?.();
+  }
+
+  /** One turn of it: whether any place changed hands. */
+  turnPlaces() {
+    const waiting = this.line.filter((f) => this.notOpened.has(f.key));
+    let changed = false;
+    for (const p of [...this.peers.values()]) {
+      if (!waiting.length) break;
+      const kept = p.closedForGood || p.answered || p.key === this.homeKey || this.extras.includes(p.key);
+      if (kept || this.now() - p.openedAt < ANSWER_MS) continue;
+      p.close();
+      this.peers.delete(p.key);
+      this.notOpened.add(p.key);
+      this.line = [...this.line.filter((f) => f.key !== p.key), ...this.line.filter((f) => f.key === p.key)];
+      const f = waiting.shift();
+      this.notOpened.delete(f.key);
+      this.add(f.url, false, f.name, f.aid);
+      changed = true;
+    }
+    return changed;
+  }
+
   /** The peers shown: all but those found under a device ID whose device answers elsewhere. */
   snapshots() {
-    return withoutSilentTwins(
+    const list = withoutSilentTwins(
       [...this.peers.values()].map((p) => p.snapshot()),
       new Set([this.homeKey, ...this.extras]),
     );
+    const live = new Set();
+    for (const p of list) {
+      const id = p.deviceInfo && p.link.state === "live" ? knownId(p) : "";
+      if (id && live.has(id)) this.twinIds.add(id);
+      live.add(id);
+    }
+    for (const p of list) p.twin = this.twinIds.has(knownId(p));
+    return list;
   }
 
   peer(key) {
@@ -5732,7 +5826,7 @@ function start() {
     const admin = held || d.adminWhyReason;
     const parts = [];
     const head = [
-      { label: "Name", node: field(d.name, "Engine name", "name", {}, admin) },
+      { label: "Name", node: field(d.ownName, "Engine name", "name", {}, admin) },
       { label: "Location", node: locationField(d, admin) },
       ...d.facts,
     ];
@@ -6757,7 +6851,9 @@ function start() {
     const skipped = [];
     if (notes.ignored.length) skipped.push(`Not opened, not on the local network: ${notes.ignored.join(", ")}`);
     if (notes.notOpened) skipped.push(`${notes.notOpened} more not opened (at most ${MAX_PEERS})`);
-    for (const names of sameIdGroups(network.snapshots(), (p) => engineName(p))) skipped.push(sameIdWords(names));
+    // By the names on the screen, which tell two of one name by their addresses.
+    const nameOf = new Map(view.receives.map((d) => [d.key, d.name]));
+    for (const names of sameIdGroups(network.snapshots(), (p) => nameOf.get(p.key) ?? engineName(p))) skipped.push(sameIdWords(names));
     ui.skipped.hidden = skipped.length === 0;
     text(ui.skipped, skipped.join(" · "));
     const servedBy = network.peer(network.homeKey);

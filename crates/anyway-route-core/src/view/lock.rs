@@ -220,7 +220,7 @@ pub fn crossing(
 /// A receive in words: "{receiver} {output}".
 fn receive_words(devices: &[Device], device: &str, output: u16) -> String {
     let receiver = devices.iter().find(|d| d.id == device);
-    let name = receiver.map(|d| d.name.clone()).unwrap_or_default();
+    let name = receiver.map(Device::shown_name).unwrap_or_default();
     let out_name = receiver
         .and_then(|d| {
             ports_of(d)

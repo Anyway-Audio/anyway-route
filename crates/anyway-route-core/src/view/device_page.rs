@@ -116,6 +116,8 @@ pub struct PageReceive {
 pub struct DevicePage {
     pub id: String,
     pub name: String,
+    /// Its name without what tells it from another of that name: the one a person edits.
+    pub own_name: String,
     /// Its location as read ("" for none), and as shown ("No location").
     pub location: String,
     pub located: String,
@@ -592,6 +594,7 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
         history,
         id: d.id.clone(),
         name: d.shown_name(),
+        own_name: d.own_name().to_string(),
         location: d.role.clone().unwrap_or_default(),
         located,
         reachable: d.reachable,

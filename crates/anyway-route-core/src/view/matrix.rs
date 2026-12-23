@@ -462,6 +462,12 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         }
     }
     let engine_hosts: SortedSet<&str> = list.iter().map(|p| address_host(&p.id)).inserted();
+    // Another device shown has this name: a host is told by its address too, as an engine is
+    // ([`super::same_id::set_apart`]).
+    let named_alike = |name: &str, host: &str| {
+        list.iter().any(|p| display_name(p.own_name()) == name)
+            || host_names.iter().any(|(h, n)| h != host && n == name)
+    };
     let host_device = |host: &str| {
         let found = host_names
             .iter()
@@ -481,7 +487,13 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         Building {
             device: SendDevice {
                 key: host_key(host),
-                name: display_name(if is_blank(found) { host } else { found }),
+                name: if is_blank(found) {
+                    host.to_string()
+                } else if named_alike(found, host) {
+                    format!("{found} ({host})")
+                } else {
+                    display_name(found)
+                },
                 kind: if host.is_empty() {
                     RowKind::None
                 } else {

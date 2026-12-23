@@ -76,10 +76,11 @@ pub fn time_ms(t: &WireTime) -> u64 {
         .saturating_add(u64::from(t.nanoseconds / 1_000_000))
 }
 
-/// The engine's device ID, else its address (page.mjs `engineId`).
+/// The engine's device ID, else its address, also where another states that ID too
+/// (page.mjs `engineId`).
 pub fn engine_id(d: &Device) -> String {
     match &d.info {
-        Some(i) if i.aid != [0; 16] => crate::ident::hex(&i.aid),
+        Some(i) if !d.twin && i.aid != [0; 16] => crate::ident::hex(&i.aid),
         _ => d.id.clone(),
     }
 }
