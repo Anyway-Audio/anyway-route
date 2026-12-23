@@ -3089,7 +3089,13 @@ fn not_played(name: &str, state: &State) -> Option<String> {
     use crate::resolve::{Renamed, Stranger};
     if let Some(other) = &state.taken {
         return Some(match state.untold {
-            true => format!("{name} fell silent, and its address was {other}'s before: which of them sends there now cannot be told. Route it again to play it"),
+            true => {
+                let text = format!("{name} fell silent, and its address was {other}'s before: which of them sends there now cannot be told");
+                match state.again {
+                    true => format!("{text}. Route it again to play it"),
+                    false => format!("{text}: not played"),
+                }
+            }
             false => {
                 let gone = format!("{name} is gone; its address is now used by {other}");
                 match state.renamed {
@@ -3112,7 +3118,7 @@ fn not_played(name: &str, state: &State) -> Option<String> {
         Stranger::NotYet(a) => format!("{a} sends to {name}'s address, and nothing says yet that it is {name}: not played yet. Route it again to play it"),
         Stranger::Elsewhere(a) => format!("{a} sends to {name}'s address, and nothing says that it is {name}: not played"),
         Stranger::Several(a) => format!("{a} and others send to {name}'s address, and nothing tells which of them is {name}: none is played"),
-        Stranger::Before(other) => format!("{name}'s address was {other}'s before: which of them sends there now cannot be told. Route it again to play it"),
+        Stranger::Before(other) => format!("{name}'s address was {other}'s before: which of them sends there now cannot be told: not played"),
         Stranger::Contested(other) => format!("{name} and {other} are both announced at one address, and nothing tells which of them sends: not played"),
     })
 }

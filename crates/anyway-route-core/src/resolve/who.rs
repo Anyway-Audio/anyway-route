@@ -13,6 +13,9 @@
 //! | its name and another | a sender its announcements give and the other's do not; else nobody, and it is said |
 //! | nothing | the sender last played there; one that is new only as above, and only while nothing says where its unit is: no announcement of its name elsewhere, and no other path that does not carry the same |
 //!
+//! After a silence for want of telling who sends (in dispute) no sender is known, and one that
+//! sends alone and is not given by its own name's announcement waits as a new one does.
+//!
 //! A sender confirmed as its own while its name was announced there, with no gap since, plays on
 //! in every row, unless the other name is tied to it: the other announcement gives its address and
 //! none of its own does, or it is of the origin and session its own was (renamed in place).
@@ -27,9 +30,10 @@ use std::net::Ipv4Addr;
 /// How long a window of listening is.
 pub const LISTEN_MS: u64 = 100;
 /// How long a sender new in the place of the one known has to have been heard, with nothing but
-/// the subscription's name announced there (or nothing at all), before it is played. An announcement stays live for up
-/// to 300 s after its unit lost its power, so another unit in its place would be taken for it;
-/// in this time that one's own announcement comes (senders repeat theirs about every 30 s).
+/// the subscription's name announced there (or nothing at all), before it is played. An
+/// announcement stays live for up to 300 s after its unit lost its power, so another unit in its
+/// place would be taken for it; in this time that one's own announcement comes (senders repeat
+/// theirs about every 30 s).
 pub const NEWCOMER_MS: u64 = 35_000;
 
 /// One sender heard in a window of [`LISTEN_MS`], with its newest packet's RTP header.
@@ -80,6 +84,9 @@ pub struct Group {
     pub device: Vec<Ipv4Addr>,
     /// Its name is announced somewhere else.
     pub elsewhere: bool,
+    /// It fell silent because it could not be told who sends, and nothing has settled it since:
+    /// one that sends alone waits, whatever is announced anew.
+    pub disputed: bool,
     /// Its name was announced anew since its audio stopped: its unit lives, and need not be the one
     /// known.
     pub alive: bool,
@@ -169,7 +176,8 @@ pub fn first(g: &Group, heard: &[Heard]) -> Who {
     match heard {
         [] => Who::Nobody,
         [one] if g.own.is_none() && g.elsewhere => Who::Elsewhere(one.from),
-        [one] if g.known.is_none() || g.alive || g.waited == Some(one.from) => Who::Play(one.from),
+        [one] if g.waited == Some(one.from) => Who::Play(one.from),
+        [one] if !g.disputed && (g.known.is_none() || g.alive) => Who::Play(one.from),
         [one] => Who::NotYet(one.from),
         [one, ..] => Who::Several(one.from),
     }
@@ -306,6 +314,7 @@ mod tests {
             ("a new one in its place", group(one, None, Some(9)), &[8], NotYet(at(8))),
             ("and after the wait", waited(group(one, None, Some(9))), &[8], Play(at(8))),
             ("and at once when its name is announced anew", Group { alive: true, ..group(one, None, Some(9)) }, &[8], Play(at(8))),
+            ("but not when it was in dispute", Group { alive: true, disputed: true, ..group(one, None, None) }, &[8], NotYet(at(8))),
             ("two unknown", waited(group(one, None, None)), &[8, 7], Several(at(8))),
             // (b) Another name alone: nobody, however long it played.
             ("another's", group(None, three, None), &[3], vox()),

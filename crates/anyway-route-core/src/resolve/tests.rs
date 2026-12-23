@@ -2151,6 +2151,16 @@ fn a_change_of_state_and_flag_together_is_one_changed_and_one_say() {
     let known = with_identity(sub(1, "Desk Mix", None), "session=192.0.2.99/7");
     let mut sim = sim(&[known]);
     sim.found(&stream("Desk Mix", "239.10.0.1", 5004), 10);
+    let mut heard = silent_for(0);
+    (heard.packet_age_ms, heard.look.number) = (None, 1);
+    heard.look.paths[0] = vec![Heard {
+        from: Ipv4Addr::new(192, 0, 2, 10),
+        packets: 100,
+        ssrc: 1,
+        sequence: 1,
+        timestamp: 48,
+    }];
+    sim.report(1, heard);
     let acts = sim.report(1, playing());
     assert_eq!(sim.fine(1), Fine::Receiving);
     assert!(sim.flags(1).unit_replaced);

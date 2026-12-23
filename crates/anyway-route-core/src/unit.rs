@@ -25,6 +25,9 @@ pub struct Unit {
     /// Who was played last, this unit or one not accepted yet: whom a session takes first after
     /// a silence or a start. Says nothing of which unit it is.
     pub last: Option<Last>,
+    /// It fell silent because it could not be told who sends: until that is settled no sender is
+    /// known, and a lone one waits.
+    pub disputed: bool,
 }
 
 /// The senders last played, and the group and port of the first path then.
@@ -72,10 +75,11 @@ impl Unit {
             from: now.from.or(self.from),
             session: now.session.or(self.session),
             last: now.last.or(self.last),
+            disputed: now.disputed,
         }
     }
 
-    /// As the patch file keeps it: `device=<hex>;from=<address>;session=<origin>/<session id>;last=<address>[,<address>]@<group>:<port>`,
+    /// As the patch file keeps it: `device=<hex>;from=<address>;session=<origin>/<session id>;last=<address>[,<address>]@<group>:<port>;disputed`,
     /// each part only when known.
     pub fn to_text(&self) -> String {
         let mut parts = Vec::new();
@@ -91,6 +95,9 @@ impl Unit {
         if let Some(Last { at, from }) = self.last {
             let second = from.1.map(|a| format!(",{a}")).unwrap_or_default();
             parts.push(format!("last={}{second}@{}:{}", from.0, at.0, at.1));
+        }
+        if self.disputed {
+            parts.push("disputed".to_string());
         }
         parts.join(";")
     }
@@ -108,6 +115,7 @@ impl Unit {
                         .split_once('/')
                         .and_then(|(a, id)| Some((a.parse().ok()?, id.parse().ok()?)));
                 }
+                None if part == "disputed" => unit.disputed = true,
                 _ => {}
             }
         }
@@ -115,6 +123,11 @@ impl Unit {
     }
 
     /// For people: its device ID, or its address and session.
+    /// Whether it says which unit it is.
+    pub fn is_known(&self) -> bool {
+        self.device.is_some() || self.from.is_some() || self.session.is_some()
+    }
+
     pub fn words(&self) -> String {
         let at = self.from.or(self.session.map(|(origin, _)| origin));
         let at = at.map(|a| format!(" at {a}")).unwrap_or_default();
@@ -152,6 +165,7 @@ mod tests {
             from: Some(at),
             session: Some((at, session)),
             last: None,
+            disputed: false,
         }
     }
 
@@ -183,7 +197,10 @@ mod tests {
                 at: (Ipv4Addr::new(239, 1, 2, 3), 5004),
                 from: (Ipv4Addr::new(192, 0, 2, 8), second),
             });
-            assert_eq!(Unit::parse(&a.to_text()), Some(a.clone()));
+            for disputed in [false, true] {
+                a.disputed = disputed;
+                assert_eq!(Unit::parse(&a.to_text()), Some(a.clone()));
+            }
         }
         assert_eq!(Unit::parse("example-unit-1"), None);
         assert_eq!(Unit::parse(""), None);

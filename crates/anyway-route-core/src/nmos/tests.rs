@@ -1870,6 +1870,7 @@ mod is05 {
         };
         // Known by what announces it, as any unit.
         lock(&n.core).found(1_100, 1_100, sighting(1, false, false));
+        n.hears(1_150, [Some("192.0.2.21".parse().unwrap()), None]);
         n.plays(1_200);
         assert!(unit(&n).unwrap().contains("192.0.2.21/"), "{:?}", unit(&n));
         give(&mut n, "192.0.2.77");
@@ -1878,6 +1879,7 @@ mod is05 {
         other.key = "sap 192.0.2.77 1".into();
         lock(&n.core).lost(1_300, 1_300, &sighting(1, false, false).key);
         lock(&n.core).found(1_400, 1_400, other);
+        n.hears(1_450, [Some("192.0.2.77".parse().unwrap()), None]);
         n.plays(1_500);
         assert!(!replaced(&n));
         assert!(unit(&n).unwrap().contains("192.0.2.77/"), "{:?}", unit(&n));

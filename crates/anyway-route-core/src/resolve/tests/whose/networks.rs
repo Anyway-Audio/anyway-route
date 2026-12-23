@@ -112,6 +112,12 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
     let mut wrong: Option<(&'static str, u64)> = None;
     let mut silent: Option<u64> = None;
     let mut had: Option<(usize, u64)> = None;
+    // When the engine heard what each announcement says now; who is played, since when with no
+    // gap of 2 s, and when last.
+    let mut heard_at: BTreeMap<String, u64> = BTreeMap::new();
+    let mut began: Option<(usize, u64, u64)> = None;
+    // Whether it has had the address of a unit of its own name, gone without a word, since then.
+    let mut gone = false;
     let take = |acts: Vec<Action>, patch: &mut Subscription, log: &mut Vec<String>, now: u64| {
         for a in acts {
             match a {
@@ -251,6 +257,7 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
                 Some((h, l)) if *h == s => *l = now,
                 _ => {
                     dir.insert(k.clone(), (s.clone(), now));
+                    heard_at.insert(k.clone(), now);
                     log.push(format!(
                         "{now:>8} heard {} at {} origin {} session {}",
                         s.name, s.destination, u.origin, u.session
@@ -372,10 +379,29 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
         let a = r.tick(now);
         take(a, &mut patch, &mut log, now);
 
+        if let Some(i) = plays {
+            let start = began.filter(|(p, _, last)| *p == i && now - last <= 2_000);
+            gone &= start.is_some();
+            began = Some((i, start.map_or(now, |(_, t, _)| t), now));
+        }
+
         // What is wrong.
         let class = plays.filter(|i| units[*i].name != 0).map(|i| {
             let u = &units[i];
-            match dir.get(&key(u.origin, u.session)) {
+            let k = key(u.origin, u.session);
+            // Its name came later than the engine waits for it: by then what played was its own as
+            // far as anything said.
+            let start = began.filter(|(p, ..)| *p == i).map_or(now, |(_, t, _)| t);
+            let late = heard_at.get(&k).is_some_and(|t| *t >= start + NEWCOMER_MS);
+            let sent = if got[0].is_some() { u.from } else { u.from2 };
+            let mut held = dir.values();
+            gone |=
+                sent != u.origin && held.any(|(s, _)| s.name == NAMES[0] && s.origin == host(sent));
+            match dir.get(&k) {
+                Some(_) if gone => "wrong, at the address that its own announcement gives",
+                Some((s, _)) if late && s.name == NAMES[u.name] => {
+                    "wrong, its own name heard later than the engine waits"
+                }
                 Some((s, _)) if s.name == NAMES[u.name] && s.destination == info(u).destination => {
                     let shared = r.subs[&1].state.shared.is_some();
                     match (u.from == u.origin && got[0].is_some(), shared) {
@@ -467,7 +493,7 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
 }
 
 #[test]
-fn wrong_audio_announced_as_another_names_is_told_at_least() {
+fn audio_announced_as_another_names_in_time_is_never_played() {
     // By hand: RV_FROM=1 RV_SEEDS=1500 cargo test --release -p anyway-route-core networks -- --nocapture
     let of = |n: &str, d| {
         let given = std::env::var(n).ok().and_then(|v| v.parse().ok());
@@ -489,11 +515,10 @@ fn wrong_audio_announced_as_another_names_is_told_at_least() {
         println!("\n#### {c}\n{l}");
     }
     assert!(t.own_ms > 0);
-    // What is left: a sender that its own announcement does not give, whose name was not heard for
-    // longer than the engine waits. It is told (alert 29).
     let never = [
         "WRONG announced, by the very sender",
         "WRONG announced, sender not given, NO alert",
+        "WRONG announced, sender not given, alert 29",
     ];
     for c in never {
         let log = t.log.get(c).cloned().unwrap_or_default();

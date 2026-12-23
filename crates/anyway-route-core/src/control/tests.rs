@@ -2101,6 +2101,7 @@ fn state_with(flags: crate::resolve::Flags, counters: [u64; 4]) -> crate::resolv
     crate::resolve::State {
         fine: crate::resolve::Fine::Receiving,
         flags,
+        again: false,
         renamed: None,
         announced_at: None,
         stranger: None,
