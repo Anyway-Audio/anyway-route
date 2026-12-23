@@ -26,7 +26,10 @@ async function connect(url) {
   };
   const send = (method, params = {}, sessionId) =>
     new Promise((res, rej) => {
-      waiting.set(next, { res, rej });
+      // A browser that does not answer ends the scene, and the error says where.
+      const limit = setTimeout(() => rej(new Error(`${method}: no answer in 300 s`)), 300_000);
+      const ended = (f) => (x) => (clearTimeout(limit), f(x));
+      waiting.set(next, { res: ended(res), rej: ended(rej) });
       ws.send(JSON.stringify({ id: next++, method, params, sessionId }));
     });
   return { ws, send };
@@ -92,7 +95,8 @@ async function firefox(bin) {
   const child = track(spawn(bin, ["--headless", "--no-remote", "--profile", profile, "--remote-debugging-port", String(port)], { stdio: "ignore" }));
   const { ws, send } = await until("Firefox", () => connect(`ws://127.0.0.1:${port}/session`).catch(() => null), 60_000, 500);
   await send("session.new", { capabilities: {} });
-  const { context } = await send("browsingContext.create", { type: "tab", background: false });
+  // The tab it starts with: headless Firefox 150 does not answer when asked for a new one in front.
+  const { context } = (await send("browsingContext.getTree")).contexts[0];
   await send("browsingContext.setViewport", { context, viewport: { width: 1400, height: 1000 } });
   return {
     name: "Firefox",
