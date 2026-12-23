@@ -213,3 +213,43 @@ private func sampleModel() -> ScreenModel {
     #expect(pixels.contains { $0 != 0 })
     #expect(median < .milliseconds(8))
 }
+
+/// The grid's hairlines show over every shaded crossing (one that routes nothing, a device's
+/// own, a lit path) as over a plain one, in light and in dark: the shade is filled first and
+/// the lines over it. (page.css's td.na and td.own take their borders away; the phone does not.)
+@Test @MainActor func theGridLinesShowOverAShadedCrossing() throws {
+    let model = sampleModel()
+    let content = GridContent(rows: model.rows, columns: model.columns, data: model.data)
+    let geometry = content.geometry
+    let cells = model.rows.indices.flatMap { r in model.columns.indices.map { (r, $0) } }
+    // A shaded crossing whose left edge is a hairline (not a rule).
+    let (r, c) = try #require(cells.first {
+        content.isOwn(row: $0.0, col: $0.1) && content.boundaries[$0.1] == .none && $0.1 > 0
+    })
+    let cell = geometry.cellRect(row: r, col: c)
+    for scheme in [ColorScheme.light, .dark] {
+        let width = Int(geometry.size.width), height = Int(geometry.size.height)
+        let renderer = ImageRenderer(content: Canvas { context, _ in
+            MatrixGrid.draw(&context, content: content,
+                            visible: (rows: 0..<geometry.rowCount, cols: 0..<geometry.columnCount),
+                            litRows: [], litCols: [], tapped: nil)
+        }.frame(width: geometry.size.width, height: geometry.size.height).environment(\.colorScheme, scheme))
+        renderer.scale = 1
+        let image = try #require(renderer.cgImage)
+        let bitmap = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let ground: CGFloat = scheme == .dark ? 0 : 1
+        bitmap.setFillColor(CGColor(red: ground, green: ground, blue: ground, alpha: 1))
+        bitmap.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let pixels = UnsafeRawBufferPointer(start: bitmap.data, count: width * 4 * height)
+        func grey(_ x: CGFloat, _ y: CGFloat) -> Int { Int(pixels[(Int(y) * width + Int(x)) * 4]) }
+        // Clear of the mark at the foot and of the line under the row.
+        let y = cell.minY + 4
+        let line = grey(cell.minX, y), inside = grey(cell.minX + 6, y)
+        // The line stands off the shade by what it stands off a plain ground (12 % of the ink).
+        if scheme == .dark { #expect(line > inside + 15, "dark: line \(line), shade \(inside)") }
+        else { #expect(line + 15 < inside, "light: line \(line), shade \(inside)") }
+    }
+}
