@@ -638,6 +638,29 @@ async function headerStands(browser) {
   ok(farLeft > 7 && aside.every(([, same]) => same), `phone: the names' lines stand still while the columns pass beside them (${JSON.stringify(aside)}; ${farLeft} px to scroll)`);
   await at(0, 0);
   await browser.evaluate(`document.querySelector('.phone-grid').style.width = ''`);
+  // With a location folded to one column, and a column marked: a trace is open on it, or it was
+  // just routed. The marks are set by hand, so that nothing else on the page changes with them.
+  const folds = await browser.evaluate(`(() => {
+    const f = [...document.querySelectorAll('.phone-grid .h-loc button.fold')].at(-1); f?.click();
+    return new Promise((r) => setTimeout(() => r(document.querySelectorAll('.phone-grid th.locname').length), 700));
+  })()`);
+  const marked = [];
+  for (const mark of ["hl", "made"]) {
+    const put = (on) => browser.evaluate(`document.querySelectorAll('.phone-grid thead th.device, .phone-grid thead th.ch').forEach((t, i) => { if (i % 2 === 0) t.classList.toggle('${mark}', ${on}); })`);
+    const rest = await at(0, 0);
+    await put(true);
+    const was = await browser.clip(rest.head);
+    for (const top of [37, 61]) {
+      const now = await at(top, 0);
+      await put(true);
+      marked.push([mark, now.top, (await browser.clip(now.head)) === was]);
+    }
+    await put(false);
+  }
+  ok(folds > 0 && marked.every(([, top, same]) => top > 0 && same), `phone: so do they beside a folded location and in a marked column (${folds} folded; ${JSON.stringify(marked)})`);
+  await browser.evaluate(`(() => { document.querySelector('.phone-grid th.locname button.fold, .phone-grid .h-loc button.fold[aria-expanded="false"]')?.click(); })()`);
+  await until("unfolded again", () => browser.evaluate(`!document.querySelector('.phone-grid th.locname')`));
+  await at(0, 0);
 }
 
 async function screenshot(browser, file) {
