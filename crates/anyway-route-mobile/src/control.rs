@@ -767,9 +767,12 @@ impl Control {
             let d = inner.devices.iter().find(|d| d.id == id);
             let d = d.ok_or(model::ADD_GONE)?;
             let at = canonical(id).unwrap_or_else(|| id.to_string());
-            let listed = names_listed(&inner.devices, &at);
+            let mut listed = names_listed(&inner.devices, &at);
+            // And the name the phone's own browser heard there.
+            let heard = inner.found.nearby.get(&at).map(|(n, _)| n.clone());
+            listed.extend(heard.filter(|n| !n.is_empty()));
             // Reachable now, answering by the name the question showed, and named so by every
-            // engine that names it.
+            // engine that names it and by the phone's browser.
             let name = answered_as(d);
             let same =
                 !model::is_blank(&name) && name == answered && listed.iter().all(|n| *n == name);
@@ -2342,6 +2345,33 @@ mod tests {
             control.add_as_mine(id, "Amp"),
             Ok(()),
             "no name says nothing"
+        );
+        control.shutdown();
+    }
+
+    /// The phone's own browser hears another name at the address while the device is still
+    /// reachable under the old one: "Add as mine" asks again.
+    #[test]
+    fn a_new_name_heard_by_the_phone_makes_add_as_mine_ask_again() {
+        use anyway_route::core::view::ADD_CHANGED;
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let reach: ReachNow = Arc::new(|| on("192.0.2.77"));
+        let dir = std::env::temp_dir().join(format!("anyway-heard-anew-{}", std::process::id()));
+        let known = crate::known::Known::load(dir.join("none"));
+        let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, reach);
+        let id = "192.0.2.41:65000";
+        control.found_nearby("192.0.2.41", 65000, "Amp".into());
+        lock(&control.inner).stop(id);
+        control.update(id, |d| {
+            (d.engine, d.reachable, d.name) = (Some(true), true, "Amp".into());
+        });
+        control.found_nearby("192.0.2.41", 65000, "Desk".into());
+        assert_eq!(control.add_as_mine(id, "Amp"), Err(ADD_CHANGED));
+        control.found_nearby("192.0.2.41", 65000, "Amp".into());
+        assert_eq!(
+            control.add_as_mine(id, "Amp"),
+            Ok(()),
+            "heard as it answers"
         );
         control.shutdown();
     }
