@@ -99,7 +99,7 @@ impl Rig {
             self.rendered += 1;
             let due = began + self.rendered * 10_000_000;
             let block = self.sink.render(BLOCK);
-            for frame in block.chunks_exact(OUTPUTS) {
+            for frame in block.as_chunks::<OUTPUTS>().0 {
                 for (out, sample) in heard.iter_mut().zip(&frame[60..]) {
                     out.push(*sample);
                 }
