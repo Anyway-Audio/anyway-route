@@ -2631,13 +2631,14 @@ async function movedUnderThePointer(browser) {
       await browser.move({ x: -20, y: -20 });
       await until("the page left alone", async () => !(await looking()), 9000);
       ok(true, "moved: with the mouse out of the window for 5 s the page stops looking");
-      // A line above the matrix, 24 px, with no draw and no scroll; a tap 1.5 s later at
-      // where the row was. The page's own draws go on with nobody there, and a draw looks:
-      // if one fell between, the page has seen the slide then, and a tap 800 ms or more
-      // after that is rightly taken (the row has stood there that long). So the three
-      // times are read on the page's own clock: when the slide was on the screen, when the
-      // page dated it, when the tap came. Tried until no draw falls between: then the page
-      // sees the slide only at the tap, and refuses it.
+      // A line above the matrix, 24 px, with no draw and no scroll; a tap at where the row
+      // was, once the slide is on the screen and 150 ms more. The page's own draws go on
+      // with nobody there (more than one a second), and a draw looks: if one fell between,
+      // the page has seen the slide then, and a tap 800 ms or more after that would rightly
+      // be taken (the row has stood there that long). So the three times are read on the
+      // page's own clock: when the slide was on the screen, when the page dated it, when
+      // the tap came. Tried until no draw falls between: then the page sees the slide only
+      // at the tap, and refuses it.
       await browser.evaluate(`(() => {
         const t = (window.__slide = { drawn: null, dated: null, tap: null });
         new MutationObserver(() => { if (t.armed && t.dated === null && document.documentElement.dataset.settling === "1") t.dated = performance.now(); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-settling"] });
@@ -2649,7 +2650,8 @@ async function movedUnderThePointer(browser) {
         q = await where("Tree desk 2");
         const slid2 = await browser.evaluate(`(() => { ${HELPERS}; const t = window.__slide; Object.assign(t, { drawn: null, dated: null, tap: null, armed: true }); const c = __cell("Tree desk 2", ${JSON.stringify(outputColKey(keyA, 1))}); const y0 = c.getBoundingClientRect().top; const d = document.createElement('div'); d.style.height = '24px'; document.querySelector('main').prepend(d); t.put = performance.now(); requestAnimationFrame(() => requestAnimationFrame(() => { t.drawn = performance.now(); })); return Math.round(c.getBoundingClientRect().top - y0); })()`);
         if (slid2 !== 24) throw new Error(`the rows slid by ${slid2} px, not 24`);
-        await sleep(1500);
+        await until("the slide on the screen", () => browser.evaluate(`window.__slide.drawn !== null`));
+        await sleep(150);
         await browser.touchDown(q);
         await browser.touchUp();
         await sleep(1500);
