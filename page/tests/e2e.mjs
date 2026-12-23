@@ -578,6 +578,13 @@ const tap = async (b, p) => {
   await settled(b);
   await b.tap(p);
 };
+/** A press on what `selector` finds, where it stands once the page is at rest (a place taken before may be another's then). */
+const pressOn = async (b, selector) => {
+  await settled(b);
+  const p = await b.evaluate(`(() => { const n = document.querySelector(${JSON.stringify(selector)}); if (!n) return null; const r = n.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  if (!p) throw new Error(`nothing to press: ${selector}`);
+  await b.click(p);
+};
 const key = (b, k, code = k, keyCode = 0) => b.key(k, code, keyCode);
 
 async function viewport(browser, phone, width = 1280) {
@@ -2409,7 +2416,7 @@ async function replacedUnit(browser) {
   await browser.evaluate(`document.getElementById('lock').click()`);
   const before = routesOf(ca);
   await until("the button again", () => browser.evaluate(`Boolean(document.querySelector('#view-alerts button[data-accept]'))`));
-  await click(browser, await browser.evaluate(`(() => { const r = document.querySelector('#view-alerts button[data-accept]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`));
+  await pressOn(browser, "#view-alerts button[data-accept]");
   await until("accepted", () => (state().flags & 1) === 0, 20000);
   await until("the button gone", () => browser.evaluate(`!document.querySelector('#view-alerts button[data-accept]')`), 20000);
   await sleep(1500);
@@ -2422,7 +2429,7 @@ async function replacedUnit(browser) {
   for (const op of sendNamePlan(two.p, at.id, "Vox 3").ops) await two.p.call(op.method, op.args);
   const press = await until("the offer", () => browser.evaluate(`(() => { const b = document.querySelector('#view-alerts button[data-accept]'); return b ? { words: b.textContent, says: b.nextElementSibling?.textContent ?? '', line: b.parentElement.textContent } : null; })()`), 90000);
   ok(press.words === "It's the same device: play it" && press.says === "Vox 3 now uses this address." && state().fine !== 3, `unit: a stream renamed at its address is silent, with the button and the new name beside it (${JSON.stringify(press)})`);
-  await click(browser, await browser.evaluate(`(() => { const r = document.querySelector('#view-alerts button[data-accept]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`));
+  await pressOn(browser, "#view-alerts button[data-accept]");
   await until("Vox 3 plays", () => (ca.states ?? []).some((x) => x.name === "Vox 3" && x.fine === 3), 30000);
   ok(same(subs(), [[id, "Vox 3", map]]), `unit: one press takes the new name: the same subscription on the same outputs plays (${JSON.stringify(subs())})`);
   await stop(two);

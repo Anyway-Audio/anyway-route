@@ -891,6 +891,37 @@ export function freeSetId(peer) {
 }
 
 /**
+ * What is said when another device answers at the page's address
+ * (view::link::handed_on_words).
+ * @param {string} now
+ * @param {string} was
+ * @returns {string}
+ */
+export function handedOnWords(now, was) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(now, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(was, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.handedOnWords(ptr0, len0, ptr1, len1);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
  * @param {string} name
  * @returns {boolean}
  */
@@ -936,8 +967,25 @@ export function levelWords(peak_db, rms_db) {
 }
 
 /**
+ * The sign's word while the page reads what came while it was stopped (view::link::CHECKING).
+ * @returns {string}
+ */
+export function linkChecking() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.linkChecking();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * The link sign: its state, words and list (view::link::link_summary). `devices` is a JSON
- * list of `{ name, state: "live"|"connecting"|"lost", since_ms, connected }`.
+ * list of `{ name, state: "live"|"connecting"|"lost", since_ms, waited_ms, connected }`.
  * @param {string} devices
  * @param {number} utc_offset_min
  * @returns {string}
@@ -1799,4 +1847,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "6df225729168f366";
+export const PAGE_ID = "fa05bef04cd19fdd";
