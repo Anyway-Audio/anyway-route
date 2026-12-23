@@ -495,7 +495,10 @@ history line, and its sends wait for a clock, when, after 5 s of serving, (a) on
 clock has received nothing at all on its ports, not even its own messages back (multicast
 loopback is on, and a firewall that drops PTP drops that copy too: checked against firewalld),
 or (b) a stream announced from another address names another grandmaster of its domain in its
-`ts-refclk` and the clock has heard no other clock's Announce, Sync, Follow_Up or Delay_Resp.
+`ts-refclk`, and the engine has never heard another clock's Announce, Sync, Follow_Up or
+Delay_Resp, or last did more than 30 s before the stream began to name it. An announcement that
+was there before, and only still stands, does not count: a leader that is cut off or stopped is
+named in announcements for minutes, and another engine then takes the lead and keeps it.
 A pinned clock is demoted by (a) only: (b)'s stream may be stale or from another network.
 The sends timed by the old clock are told at once that there is no lock, so they close and it
 stops serving; the joins of that domain are joined again on the new clock. It may lead again

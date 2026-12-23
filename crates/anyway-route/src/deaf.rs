@@ -19,17 +19,34 @@
 //!   on its ports, its own included, cannot hear the network. Judged on Linux only, where that is
 //!   known to hold; elsewhere only the second sign is.
 //! - **Another grandmaster is in use, and none of its messages come in.** A stream announced from
-//!   another address names, in its `ts-refclk`, the PTP grandmaster it is timed by. A serving
-//!   clock that has heard no Announce, Sync, Follow_Up or Delay_Resp of another clock (in any
-//!   domain) for [`DEAF_MS`] while a stream on the network names another grandmaster in its
-//!   domain does not hear that grandmaster: the best master choice cannot be made, and the clock
-//!   must not lead.
+//!   another address names, in its `ts-refclk`, the PTP grandmaster it is timed by. If this
+//!   engine has never heard another clock (in any domain), or the stream began to name that
+//!   grandmaster more than [`NEWS_MS`] after it last did, the grandmaster lives where this clock
+//!   does not hear it: the best master choice cannot be made, and the clock must not lead.
+//!
+//! **A leader that is gone is not one that is unheard.** Its name stands in announcements for
+//! minutes after it died. An engine that heard other clocks until then knows that PTP reaches it,
+//! and an announcement that was there before says nothing new; so it leads, if it is the best of
+//! those left (IEEE 1588-2019 9.2.6.12, 9.3).
+//!
+//! What this cannot tell apart, and what the engine does then:
+//!
+//! - PTP stops reaching a running engine while its own messages still come back (a switch that
+//!   drops the multicast group, a firewall outside Linux), and the grandmaster lives: it looks as
+//!   if the leader died, and the engine leads, until a stream begins to name the grandmaster anew.
+//!   The lesser harm: it announces its true quality, so every clock that hears both keeps to the
+//!   better one, and only this engine's own streams are on another time. Following only would
+//!   silence every engine of a network each time a leader dies.
+//! - A grandmaster died before this engine started, no other clock is there, and a device still
+//!   announces a stream timed by it: the engine follows only, and is tried again now and then.
+//!   It has never heard anybody, so a firewall is as likely, and a second master beside a living
+//!   grandmaster would last. With any other clock on the network it hears that one, and leads.
 //!
 //! A clock kept from leading follows only, and may lead again once it hears another clock's
-//! messages (it then follows it, or the network's master choice is made again when it is next
+//! messages ([`HEARD_AGAIN`] of them, and with a wait that doubles between the times it is
 //! started), or, for the second sign, once no stream names another grandmaster.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 
 use anyway_stream::browse::StreamEvent;
@@ -41,27 +58,45 @@ use anyway_stream::ptp_service::ReceiveCounts;
 /// a second), past the listening it does before serving.
 pub const DEAF_MS: u64 = 5_000;
 
+/// How long after the last message of another clock a stream that begins to name a grandmaster is
+/// still old news: a device may name the leader it lost a while after losing it (its clock's
+/// timeout, 6 to 7 s, the 3 s the engine holds a lost lock, and the way of the announcement).
+pub const NEWS_MS: u64 = 30_000;
+
+/// How long after a clock was started again for its hearing it may be started again to lead, or
+/// tried again: the first wait, doubled while it flips back, to the most.
+pub const RESTART_WAIT_MS: (u64, u64) = (30_000, 300_000);
+
 /// The grandmasters streams on the network say they are timed by, by announcement: what each
 /// stream announced from another address than the engine's names in its `ts-refclk`, as
 /// (grandmaster, domain).
 #[derive(Debug, Default)]
 pub struct TimedBy {
-    by_key: BTreeMap<String, Vec<(ClockIdentity, u8)>>,
+    by_key: BTreeMap<String, Vec<Named>>,
+}
+
+/// A grandmaster an announcement names, and since when it has.
+#[derive(Debug, Clone, Copy)]
+struct Named {
+    grandmaster: ClockIdentity,
+    domain: u8,
+    since_ms: u64,
 }
 
 impl TimedBy {
     /// Takes in discovery's events: a Found replaces what its announcement said before (a new
     /// version of a session is found again under the same key), a Lost removes it. Streams
-    /// announced from `own` (this engine's sends) are left out.
-    pub fn note(&mut self, events: &[StreamEvent], own: Ipv4Addr) {
-        let mut fresh = BTreeSet::new();
+    /// announced from `own` (this engine's sends) are left out. An announcement found again that
+    /// names the grandmaster it named before has named it since then.
+    pub fn note(&mut self, events: &[StreamEvent], own: Ipv4Addr, now_ms: u64) {
+        let mut before = BTreeMap::new();
         for event in events {
             let key = event.key().to_string();
             match event {
                 StreamEvent::Found { stream, from, .. } => {
-                    if fresh.insert(key.clone()) {
-                        self.by_key.remove(&key);
-                    }
+                    let before = before
+                        .entry(key.clone())
+                        .or_insert_with(|| self.by_key.remove(&key).unwrap_or_default());
                     if *from == IpAddr::V4(own) {
                         continue;
                     }
@@ -71,8 +106,13 @@ impl TimedBy {
                     } = stream.ref_clock
                     {
                         let named = self.by_key.entry(key).or_default();
-                        if !named.contains(&(grandmaster, domain)) {
-                            named.push((grandmaster, domain));
+                        let same = |n: &&Named| n.grandmaster == grandmaster && n.domain == domain;
+                        if !named.iter().any(|n| same(&n)) {
+                            named.push(Named {
+                                grandmaster,
+                                domain,
+                                since_ms: before.iter().find(same).map_or(now_ms, |n| n.since_ms),
+                            });
                         }
                     }
                 }
@@ -86,11 +126,33 @@ impl TimedBy {
 
     /// A grandmaster in `domain` other than `own` that a stream on the network names, if any.
     pub fn other_grandmaster(&self, domain: u8, own: ClockIdentity) -> Option<ClockIdentity> {
+        self.others(domain, own).next().map(|n| n.grandmaster)
+    }
+
+    /// As [`TimedBy::other_grandmaster`], but only one whose naming is a sign of its life to a
+    /// clock that last heard another clock at `heard_ms` (None: never): a stream began to name it
+    /// more than [`NEWS_MS`] after that, and has for [`DEAF_MS`]. An announcement that was there
+    /// before, and only still stands, says nothing: the grandmaster it names may have died since.
+    pub fn grandmaster_in_use(
+        &self,
+        domain: u8,
+        own: ClockIdentity,
+        heard_ms: Option<u64>,
+        now_ms: u64,
+    ) -> Option<ClockIdentity> {
+        self.others(domain, own)
+            .find(|n| {
+                now_ms.saturating_sub(n.since_ms) >= DEAF_MS
+                    && heard_ms.is_none_or(|at| n.since_ms > at.saturating_add(NEWS_MS))
+            })
+            .map(|n| n.grandmaster)
+    }
+
+    fn others(&self, domain: u8, own: ClockIdentity) -> impl Iterator<Item = &Named> {
         self.by_key
             .values()
             .flatten()
-            .find(|(gm, d)| *d == domain && *gm != own)
-            .map(|(gm, _)| *gm)
+            .filter(move |n| n.domain == domain && n.grandmaster != own)
     }
 }
 
@@ -119,6 +181,11 @@ pub struct Hearing {
     master_since_ms: Option<u64>,
     /// Other clocks' messages counted at the first reading of this clock.
     foreign_base: u64,
+    /// When another clock's message last came in, on this clock or one before it (at least
+    /// HEARD_AGAIN of them on that clock). The only thing kept when the clock is started again:
+    /// the network's PTP reached this engine until then. A count first read late (a clock that
+    /// only followed, then taken for the sends) is taken as heard at that reading.
+    heard_ms: Option<u64>,
 }
 
 /// Other clocks' messages a clock kept from leading must hear (within DEAF_MS of the last) before
@@ -168,6 +235,7 @@ impl Hearing {
                 service,
                 started_ms: now_ms,
                 foreign_base: foreign,
+                heard_ms: self.heard_ms,
                 ..Hearing::default()
             };
         }
@@ -178,6 +246,9 @@ impl Hearing {
         if foreign > self.foreign {
             self.foreign = foreign;
             self.foreign_at_ms = Some(now_ms);
+            if foreign >= HEARD_AGAIN {
+                self.heard_ms = Some(now_ms);
+            }
         }
         self.master_since_ms = if master {
             Some(self.master_since_ms.unwrap_or(now_ms))
@@ -199,8 +270,9 @@ impl Hearing {
     }
 
     /// The verdict now. `kept` is why the clock is already kept from leading, if it is; `other`
-    /// is a grandmaster in its domain that a stream on the network names (see
-    /// [`TimedBy::other_grandmaster`]); `loopback_judged` is whether a clock that receives
+    /// is another grandmaster of its domain: for a clock kept, any that a stream names
+    /// ([`TimedBy::other_grandmaster`]), and for one that is not, only one that is in use as far
+    /// as this engine can tell ([`TimedBy::grandmaster_in_use`]); `loopback_judged` is whether a clock that receives
     /// nothing at all, its own messages included, is judged deaf (Linux); `pinned` is whether
     /// the clock is pinned primary or backup, which the second sign (a stream naming another
     /// grandmaster, which may be stale or from another network) does not demote: only
@@ -250,20 +322,119 @@ impl Hearing {
     }
 }
 
+/// One reading of the send domain's clock.
+pub struct Reading {
+    /// The number the engine gives each clock it holds, to tell a new one.
+    pub service: usize,
+    pub counts: ReceiveCounts,
+    pub identity: ClockIdentity,
+    /// Whether it is the master now.
+    pub master: bool,
+}
+
+/// Whether the send domain's clock may lead, kept from one clock to the next.
+#[derive(Debug, Default)]
+pub struct Guard {
+    hearing: Hearing,
+    /// Why the clock is kept from leading, while it is.
+    kept: Option<Deaf>,
+    /// When it was last started again for its hearing.
+    restarted_at_ms: Option<u64>,
+    /// The doublings of RESTART_WAIT_MS since it last flipped back.
+    doubled: u32,
+}
+
+impl Guard {
+    /// The clock is kept from leading: it follows only.
+    pub fn kept(&self) -> bool {
+        self.kept.is_some()
+    }
+
+    /// Nothing needs the clock any more; its next start is judged afresh.
+    pub fn let_go(&mut self) {
+        if self.kept.take().is_some() {
+            self.doubled = 0;
+        }
+    }
+
+    fn restart_wait_ms(&self) -> u64 {
+        (RESTART_WAIT_MS.0 << self.doubled.min(8)).min(RESTART_WAIT_MS.1)
+    }
+
+    /// Takes in a reading. Some when the clock must be started again now, to follow only or to
+    /// lead if it is the best ([`Guard::kept`] says which), with the line that says why.
+    pub fn judge(
+        &mut self,
+        clock: &Reading,
+        timed_by: &TimedBy,
+        domain: u8,
+        loopback_judged: bool,
+        pinned: bool,
+        now_ms: u64,
+    ) -> Option<String> {
+        self.hearing
+            .read(clock.service, &clock.counts, clock.master, now_ms);
+        let other = if self.kept() {
+            timed_by.other_grandmaster(domain, clock.identity)
+        } else {
+            timed_by.grandmaster_in_use(domain, clock.identity, self.hearing.heard_ms, now_ms)
+        };
+        let mut verdict = self
+            .hearing
+            .verdict(self.kept, other, loopback_judged, pinned, now_ms);
+        let since_restart = self.restarted_at_ms.map(|at| now_ms.saturating_sub(at));
+        let waited = since_restart.is_none_or(|ms| ms >= self.restart_wait_ms());
+        // Kept, and not heard: tried again now and then (automatic only: a pinned clock that
+        // served to try would take the lead), so that a firewall opened on a network with no
+        // other clock is seen.
+        if verdict == Verdict::Stay && self.kept() && !pinned && waited {
+            verdict = Verdict::MayLead(Heard::TryAgain);
+        }
+        let line = match verdict {
+            Verdict::Stay => return None,
+            // At once.
+            Verdict::FollowOnly(why) => {
+                self.kept = Some(why);
+                deaf_line(why, domain)
+            }
+            // Only after the wait, doubling while it flips back, so that the streams of its
+            // domain are not left again and again.
+            Verdict::MayLead(_) if !waited => return None,
+            Verdict::MayLead(why) => {
+                self.kept = None;
+                heard_line(why, domain)
+            }
+        };
+        self.doubled = match since_restart {
+            Some(ms) if ms < RESTART_WAIT_MS.1 * 2 => (self.doubled + 1).min(8),
+            _ => 0,
+        };
+        self.restarted_at_ms = Some(now_ms);
+        Some(line)
+    }
+}
+
 /// The line said when the clock is kept from leading.
 pub fn deaf_line(why: Deaf, domain: u8) -> String {
-    let what = match why {
-        Deaf::NothingReceived => format!(
-            "its clock in PTP domain {domain} has served for {} s and received nothing on UDP ports 319 and 320, not even its own messages back",
-            DEAF_MS / 1000
+    let (what, cause) = match why {
+        Deaf::NothingReceived => (
+            format!(
+                "its clock in PTP domain {domain} has served for {} s and received nothing on UDP ports 319 and 320, not even its own messages back",
+                DEAF_MS / 1000
+            ),
+            "PTP from the network does not reach it".to_string(),
         ),
-        Deaf::Unheard(gm) => format!(
-            "a stream on the network is timed by grandmaster {gm} in PTP domain {domain}, and for {} s its clock has heard no other clock's PTP messages",
-            DEAF_MS / 1000
+        Deaf::Unheard(gm) => (
+            format!(
+                "a stream on the network names grandmaster {gm} in PTP domain {domain}, and its clock has not heard that grandmaster, nor any other clock since the stream began to name it"
+            ),
+            format!(
+                "Either PTP from the network does not reach it, or {gm} is gone and the stream's announcement is out of date"
+            ),
         ),
     };
     format!(
-        "the engine's clock does not lead, and follows only: {what}. PTP from the network does not reach it, so it cannot tell whether a better master is there; a firewall that does not let UDP 319 and 320 in does this (firewalld: firewall-cmd --permanent --add-port=319-320/udp, then firewall-cmd --reload). It may lead again once it hears another clock, and it is tried again now and then (from 30 s apart to 5 min)"
+        "the engine's clock does not lead, and follows only: {what}. {cause}, so it cannot tell whether a better master is there; a firewall that does not let UDP 319 and 320 in does this (firewalld: firewall-cmd --permanent --add-port=319-320/udp, then firewall-cmd --reload). It may lead again once it hears another clock, and it is tried again now and then (from 30 s apart to 5 min)"
     )
 }
 
@@ -281,6 +452,9 @@ pub fn heard_line(why: Heard, domain: u8) -> String {
         ),
     }
 }
+
+#[cfg(test)]
+mod simulated;
 
 #[cfg(test)]
 mod tests {
@@ -459,6 +633,7 @@ mod tests {
                 found("02-00-00-FF-FE-00-00-05", 5, [192, 0, 2, 3], 3),
             ],
             own,
+            0,
         );
         assert_eq!(t.other_grandmaster(0, gm(7)), Some(gm(1)));
         assert_eq!(
@@ -467,10 +642,41 @@ mod tests {
             "the one named is this clock"
         );
         assert_eq!(t.other_grandmaster(5, gm(7)), Some(gm(5)));
+        // A sign of its life to a clock that never heard another, and to none that heard one
+        // before the stream named it. The same said again later is no news either.
+        t.note(
+            &[found("02-00-00-FF-FE-00-00-01", 0, [192, 0, 2, 2], 1)],
+            own,
+            90_000,
+        );
+        let in_use = |heard, now| t.grandmaster_in_use(0, gm(7), heard, now);
+        assert_eq!(in_use(None, DEAF_MS - 1), None);
+        assert_eq!(in_use(None, DEAF_MS), Some(gm(1)));
+        assert_eq!(in_use(Some(1_000), 200_000), None);
+        // Another stream begins to name it, long after.
+        let anew = found("02-00-00-FF-FE-00-00-01", 0, [192, 0, 2, 4], 4);
+        t.note(&[anew], own, 90_000);
+        let in_use = |heard| t.grandmaster_in_use(0, gm(7), heard, 200_000);
+        assert_eq!(in_use(Some(1_000)), Some(gm(1)));
+        assert_eq!(in_use(Some(89_000)), None, "heard just before");
+        t.note(
+            &[StreamEvent::Lost {
+                name: "a".into(),
+                from: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 4)),
+                via: Via::Sap,
+                key: SessionKey::Sap {
+                    origin: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 4)),
+                    session_id: 4,
+                },
+            }],
+            own,
+            200_000,
+        );
         // A new version of the session names this clock: no other grandmaster then.
         t.note(
             &[found("02-00-00-FF-FE-00-00-07", 0, [192, 0, 2, 2], 1)],
             own,
+            0,
         );
         assert_eq!(t.other_grandmaster(0, gm(7)), None);
     }

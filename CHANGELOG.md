@@ -9,6 +9,19 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: minutes of silence on the other engines after the engine that led the clock was gone
+
+- On a network whose only PTP clocks are Route engines, the leader's cable out or its program
+  ended: the engines left took the leader's name in old announcements for a grandmaster hidden by
+  a firewall, gave up the lead one after the other, and their streams fell silent. Now one of them
+  takes the lead and keeps it, and the streams between them go on. The same when a grandmaster of
+  another make dies.
+- An engine that has never heard another clock, while a stream names one, still follows only. The
+  history line now says both causes: a firewall, or a grandmaster that is gone.
+- **Known limit:** where PTP stops reaching a running engine but its own messages still come back
+  (some switches; firewalls on Windows and macOS), it can take the lead beside a living
+  grandmaster, for its own streams only, until a stream is announced anew.
+
 ### Fixed: garbled sound for good after a send got more or fewer channels
 
 - An engine that played a send went on reading its packets in the old format when the number of
