@@ -484,6 +484,13 @@ fn speakers_stay_on(sinks: &[&str]) {
     no_loop();
 }
 
+/// Waits until the speakers play to `sink` and nowhere else.
+fn speakers_play_to_only(sink: &str) {
+    until(&format!("the speakers play to {sink} alone"), || {
+        speakers_play_to() == [sink]
+    });
+}
+
 /// Waits until the default output is the node named `name`.
 fn sink_is(name: &str) {
     until(&format!("the default output is {name}"), || {
@@ -556,13 +563,20 @@ fn the_speakers_never_play_into_the_card_itself() {
     ordinary(SPEAKERS, "Audio/Sink");
     speakers_stay_on(&[SPEAKERS]);
 
-    // A person moves the stream into the card, as the sound settings do: undone.
-    let (stream, _) = ids(SPEAKERS_NODE);
+    // A person moves the stream into the card, as the sound settings do: undone. Many times:
+    // when WirePlumber 0.5 saw the move before it was undone, it linked the stream into the card
+    // beside the link it had, and that link stayed when the move was undone.
     let (_, card) = ids("anyway_route.inputs");
-    tool(
-        "pw-metadata",
-        &["-n", "default", &stream, "target.object", &card, "Spa:Id"],
-    );
+    for _ in 0..20 {
+        // Its stream may be made again after each: there for good, then moved.
+        speakers_play_to_only(SPEAKERS);
+        let (stream, _) = ids(SPEAKERS_NODE);
+        tool(
+            "pw-metadata",
+            &["-n", "default", &stream, "target.object", &card, "Spa:Id"],
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
     speakers_stay_on(&[SPEAKERS]);
     // ... and to another real output: followed (the engine plays there).
     ordinary(HDMI, "Audio/Sink");
