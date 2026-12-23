@@ -1062,6 +1062,57 @@ struct ScreenModelTests {
         #expect(f.model.lastSaid != Self.moved)
     }
 
+    // MARK: Forget and Use this one
+
+    /// "Forget" asks first, naming the device as it is saved, and forgets the one asked about;
+    /// with another saved there by then, nothing is done and the core says why.
+    @Test func forgetAsksThenForgetsTheDeviceAskedAbout() async {
+        let f = Fixture()
+        #expect(f.model.canForget("d-amp"))
+        f.model.openDevice("d-amp")
+        f.model.askForget("d-amp")
+        let ask = f.model.trustAsk!
+        #expect(ask.button == "Forget")
+        #expect(ask.title == "Forget \(CoreRules.shortName(f.core.savedDevice(device: "d-amp")!.name))?")
+        #expect(ask.message.hasPrefix("You can add it again."))
+        // The alert's closing may clear the question first: the button holds it.
+        f.model.cancelTrust()
+        f.model.confirmTrust(ask)
+        #expect(f.core.calls.filter { $0.hasPrefix("forget") } == ["forget d-amp"])
+        #expect(!f.core.devices().contains { $0.id == "d-amp" })
+        #expect(!f.model.devicePath.contains("d-amp"))
+        #expect(f.model.problem == nil)
+    }
+
+    @Test func forgetDoesNothingWhenAnotherIsSavedThereByThen() async {
+        let f = Fixture()
+        f.model.askForget("d-amp")
+        let ask = f.model.trustAsk!
+        f.core.swapDevice("d-amp")
+        f.model.confirmTrust(ask)
+        #expect(f.core.devices().contains { $0.id == "d-amp" })
+        #expect(f.model.problem?.hasPrefix("nothing was done:") == true)
+    }
+
+    /// Another device answers where the person's did: the row says so in the core's words, and
+    /// "Use this one" (asked first, naming the one that answers now) takes it in its place.
+    @Test func useThisOneAsksNamingTheOneThatAnswersNow() async {
+        let f = Fixture()
+        #expect(f.model.otherDevice("d-amp") == nil)
+        f.model.askUseThisOne("d-amp")
+        #expect(f.model.trustAsk == nil, "nothing to use: none other answers")
+        f.core.otherAnswers("d-amp", name: "Monitors")
+        #expect(f.model.deviceNote("d-amp")?.hasPrefix("Another device answers here now") == true)
+        f.model.askUseThisOne("d-amp")
+        let ask = f.model.trustAsk!
+        #expect(ask.button == "Use this one")
+        #expect(ask.title == "Use \(CoreRules.shortName("Monitors"))?")
+        f.model.confirmTrust(ask)
+        #expect(f.core.calls.filter { $0.hasPrefix("useThisOne") } == ["useThisOne d-amp"])
+        #expect(f.model.otherDevice("d-amp") == nil)
+        #expect(f.model.problem == nil)
+    }
+
     // MARK: Live badge
 
     /// Every device reachable: a dot and "Live"; VoiceOver hears how many.
@@ -1176,12 +1227,12 @@ struct ScreenModelTests {
     @Test func confirmAddsTheDeviceAskedAboutThoughTheAlertClosedFirst() async {
         let f = Fixture()
         f.core.judged = ["d-amp": AnywayAudio.DeviceTrust(id: "d-amp", own: false, reason: nil, add: "Add as mine",
-                                                         addLine: nil, address: "192.0.2.5:65000", answered: "a3:Amp0:")]
+                                                         addLine: nil, address: "192.0.2.5:65000")]
         await until { f.model.linkSummary.rows.contains { $0.add != nil } }
         f.model.openLinkPanel()
         f.model.askAddAsMine(f.model.linkRows.first { $0.id == "d-amp" }!)
         let ask = f.model.addAsk!
-        #expect(ask.answered == "a3:Amp0:", "who it said it was, kept with the question")
+        #expect(ask.shown == f.core.shownDevice(device: "d-amp"), "the device as the core showed it, kept with the question")
         f.model.cancelAddAsMine()
         f.model.confirmAddAsMine(ask)
         #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
@@ -1193,18 +1244,15 @@ struct ScreenModelTests {
     /// says why, on the status line.
     @Test func addAsMineSaysWhyWhenAnotherDeviceAnswersThere() async {
         let f = Fixture()
-        let trust = { (answered: String) in
-            AnywayAudio.DeviceTrust(id: "d-amp", own: false, reason: nil, add: "Add as mine", addLine: nil,
-                                    address: "192.0.2.5:65000", answered: answered)
-        }
-        f.core.judged = ["d-amp": trust("a3:Amp0:")]
+        f.core.judged = ["d-amp": AnywayAudio.DeviceTrust(id: "d-amp", own: false, reason: nil, add: "Add as mine",
+                                                         addLine: nil, address: "192.0.2.5:65000")]
         await until { f.model.linkSummary.rows.contains { $0.add != nil } }
         f.model.openLinkPanel()
         f.model.askAddAsMine(f.model.linkRows.first { $0.id == "d-amp" }!)
         let ask = f.model.addAsk!
-        f.core.judged = ["d-amp": trust("a4:Desk0:")]
+        f.core.swapDevice("d-amp")
         f.model.confirmAddAsMine(ask)
-        #expect(f.model.problem == FakeCore.addChanged)
+        #expect(f.model.problem?.hasPrefix("nothing was done: d-amp has changed since you read about") == true)
         #expect(f.model.linkSummary.rows.first { $0.id == "d-amp" }?.add != nil, "not added")
     }
 

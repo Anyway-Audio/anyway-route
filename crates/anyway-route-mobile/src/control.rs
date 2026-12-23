@@ -35,7 +35,7 @@ use anyway_control_client::model::{
 };
 use anyway_control_client::ocp1::{Decode, Encode, Params};
 use anyway_control_client::{generic, Call, Caller, Error, Limits};
-use anyway_control_face::numbers::{caps, device as dv, engine as en, objects, roles};
+use anyway_control_face::numbers::{device as dv, engine as en, objects, roles};
 use anyway_control_face::wire::{
     AlertEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry,
     SendStateEntry, StateEntry, StreamSeenEntry,
@@ -194,6 +194,12 @@ struct Found {
     /// that none of the person's is lost, but connected to only where a found device may be,
     /// until the person adds it again.
     own: BTreeSet<String>,
+    /// The addresses where one of the person's own answers, as of the last look: what is found
+    /// there is that device, and is not mirrored a second time.
+    owned: BTreeSet<String>,
+    /// The engines a send to the phone is held on ([`Control::hold`]): their mirrors stay,
+    /// answering or not, for as long as the network they are on is the phone's.
+    held: BTreeSet<String>,
     /// The devices named now that wait for a place, and since when: the order they take turns in.
     waits: BTreeMap<String, Instant>,
     /// The devices named now that had a place and did not answer.
@@ -267,6 +273,13 @@ impl Found {
                 self.places.remove(id);
             }
         }
+        let owned = |id: &&String| self.owned.contains(*id) && !self.held.contains(*id);
+        let theirs = self.places.keys().filter(owned);
+        let theirs: Vec<String> = theirs.cloned().collect();
+        for id in theirs {
+            self.places.remove(&id);
+            drop.push(id);
+        }
         self.nearby
             .retain(|_, (_, heard)| now.saturating_duration_since(*heard) <= FOUND_KEEP);
         // Each device named, once, and those of them that wait for a place: id, name, heard.
@@ -285,12 +298,18 @@ impl Found {
                 continue;
             }
             // Mirrored already for another reason (the person's own, one remembered): theirs.
-            if mirrors.iter().any(|d| d.id == id) {
+            if self.owned.contains(&id) || mirrors.iter().any(|d| d.id == id) {
                 continue;
             }
             let taken = rule.get_or_insert_with(reach).takes_found(at);
             if taken && named.insert(id.clone()) {
                 waiting.push((id, name.clone(), heard));
+            }
+        }
+        // One that is held stays, silent or not: its minute begins when it is let go.
+        for id in &self.held {
+            if let Some(place) = self.places.get_mut(id) {
+                place.heard = now;
             }
         }
         for d in mirrors.iter().filter(|d| d.reachable) {
@@ -366,7 +385,8 @@ impl Found {
     /// which keeps its place there), or anywhere (None); one that never answered first, then
     /// the one silent longest.
     fn yielding(&self, ip: Option<std::net::IpAddr>, now: Instant) -> Option<String> {
-        let places = self.places.iter().filter(|(_, p)| p.yields(now));
+        let places = self.places.iter();
+        let places = places.filter(|(id, p)| p.yields(now) && !self.held.contains(*id));
         places
             .filter(|(id, _)| ip.is_none() || (ip_of(id) == ip && !is_default(id)))
             .min_by_key(|(_, p)| (p.answered.is_some(), p.answered.unwrap_or(p.since)))
@@ -428,6 +448,33 @@ fn not_shown_line(n: usize, more: bool) -> Option<String> {
     ))
 }
 
+/// The line for `n` devices the person added that are not saved ([`Control::note_of`]).
+fn unsaved_line(n: usize) -> Option<String> {
+    let what = match n {
+        0 => return None,
+        1 => "1 device you added is not saved: it says why",
+        _ => {
+            return Some(format!(
+                "{n} devices you added are not saved: each says why"
+            ))
+        }
+    };
+    Some(what.to_string())
+}
+
+/// The most lines about devices that say they are another.
+const SAME_SAID: usize = 3;
+
+/// The line for `b`, which says it is the same device as `a`.
+fn same_line(a: &Device, b: &Device) -> String {
+    let name = |d: &Device| match d.shown_name() {
+        name if name == d.id => name,
+        name => format!("{} ({})", model::short_name(&name), d.id),
+    };
+    let (a, b) = (name(a), name(b));
+    format!("{b} says it is the same device as {a}: it is there twice, or one is a copy")
+}
+
 /// Judges the found devices again when the phone's network changes, and when a look is due
 /// though no mirror said anything ([`Found::due`]).
 async fn watch_network(control: Control) {
@@ -477,20 +524,6 @@ fn listed_now(devices: &[Device]) -> Vec<(String, String)> {
     out
 }
 
-/// Every name an engine in reach lists device `id` by (`id` in its written form,
-/// [`canonical`]), from each engine's own list, blank ones and Dante ones left out.
-fn names_listed(devices: &[Device], id: &str) -> Vec<String> {
-    let engines = devices
-        .iter()
-        .filter(|d| d.reachable && d.engine == Some(true));
-    let found = engines.flat_map(|d| d.devices_found.iter());
-    let aes70 = found.filter(|f| (f.caps >> caps::DANTE_FOUND) & 1 == 0 && !f.name.is_empty());
-    aes70
-        .filter(|f| canonical(&f.address).as_deref() == Some(id))
-        .map(|f| f.name.clone())
-        .collect()
-}
-
 /// Address `id` (`address:port`) in its one written form, as the phone's browser writes it;
 /// None for one that is not an address written out.
 fn canonical(id: &str) -> Option<String> {
@@ -503,6 +536,35 @@ fn ip_of(id: &str) -> Option<std::net::IpAddr> {
     Some(at.ip().to_canonical())
 }
 
+/// The refusal of an act on `shown`, where `now` is by now.
+fn changed_since(shown: &Shown, now: &str) -> CoreError {
+    CoreError::refused(format!(
+        "nothing was done: {} has changed since you read about {}; {} is there now. Look again",
+        shown.id,
+        model::short_name(&shown.name),
+        model::short_name(now)
+    ))
+}
+
+/// What is said on `d`'s row while `other` answers there.
+fn other_line(other: &Stranger, d: &Device) -> String {
+    let was = model::short_name(&d.shown_name());
+    format!(
+        "Another device answers here now ({}); was {was}",
+        model::short_name(&other.name)
+    )
+}
+
+/// The device ID `d` says, once it is read; None when it says none.
+fn device_id(d: &Device) -> Option<[u8; 16]> {
+    d.info.as_ref().map(|i| i.aid).filter(|aid| *aid != [0; 16])
+}
+
+/// Whether both say a device ID, and not the same.
+fn another_id(a: &Device, b: &Device) -> bool {
+    matches!((device_id(a), device_id(b)), (Some(a), Some(b)) if a != b)
+}
+
 /// Whether `id` is on the default port.
 fn is_default(id: &str) -> bool {
     anyway_route::core::reach::literal(id).is_some_and(|at| at.port() == DEFAULT_PORT)
@@ -511,6 +573,56 @@ fn is_default(id: &str) -> bool {
 /// Whether `rule` lets the phone connect to `id` (`address:port`), a device nobody chose.
 fn takes_found(rule: &Reach, id: &str) -> bool {
     anyway_route::core::reach::literal(id).is_some_and(|at| rule.takes_found(at))
+}
+
+/// A hold on an engine's mirror ([`Control::hold`]), let go of when dropped.
+#[derive(Default)]
+pub struct Hold(Option<(Control, String)>);
+
+impl std::fmt::Debug for Hold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Hold")
+            .field(&self.0.as_ref().map(|(_, id)| id))
+            .finish()
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let Some((control, id)) = self.0.take() else {
+            return;
+        };
+        let mut inner = lock(&control.inner);
+        if let Some(n) = inner.holds.get_mut(&id) {
+            *n -= 1;
+            if *n == 0 {
+                inner.holds.remove(&id);
+            }
+        }
+    }
+}
+
+/// Another device that answers where one of the person's own did ([`Control::other`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Stranger {
+    who: Option<crate::known::Who>,
+    /// Its name, or what stands for one.
+    name: String,
+}
+
+/// A device as the person reads about it before they act on it ([`Control::shown_now`]): each
+/// act takes it back, and is refused when another device is there by then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    /// The row's id.
+    pub id: String,
+    /// Where it answers (`address:port`), "" when that is not known: a name that never led
+    /// anywhere.
+    pub at: String,
+    /// The device ID of what answers there, or answered last; None when it said none.
+    pub aid: Option<[u8; 16]>,
+    /// Its name, for the question.
+    pub name: String,
 }
 
 /// What the mirrors hold, shared with the tasks.
@@ -523,6 +635,22 @@ struct Inner {
     writing: BTreeMap<String, Arc<tokio::sync::Mutex<()>>>,
     /// By device: the tickets of its endpoint reads (see the module).
     reads: BTreeMap<String, Reads>,
+    /// Which device each of the person's own is, as it said when it first answered (saved
+    /// beside it, [`crate::known::Who`]). **An address or a name is not a device**: when
+    /// another answers there, its mirror is not made. It is read no further than who it is,
+    /// nothing is written to it, and the person is asked ([`Control::use_this`]).
+    who: BTreeMap<String, crate::known::Who>,
+    /// The person's own where another device answers now.
+    strangers: BTreeMap<String, Stranger>,
+    /// Those of a list from before it said which device each is: they take the first that
+    /// answers, and say so for the rest of the run.
+    unnamed: BTreeSet<String>,
+    taken: BTreeMap<String, String>,
+    /// By engine: how many hold on to its mirror now ([`Control::hold`]).
+    holds: BTreeMap<String, usize>,
+    /// By device: the address it was last connected to at, looked up anew for a host name at
+    /// each connection.
+    at: BTreeMap<String, SocketAddr>,
     /// By device: its task, and the task's number.
     tasks: BTreeMap<String, (u64, tokio::task::JoinHandle<()>)>,
     /// The last number given to a task.
@@ -533,10 +661,30 @@ struct Inner {
     found: Found,
     /// What the phone may connect to of what the person did not choose; None: nothing.
     reach: Option<ReachNow>,
+    /// What is said of the devices shown, worked out in one pass when it is asked for after a
+    /// change ([`Inner::changed`]), never for each row.
+    view: Option<Arc<View>>,
     /// What the last look left to be seen: the devices shown and the line under them.
     seen: (Vec<String>, Option<String>),
     /// Looks at the phone's network ([`NETWORK_LOOK`]).
     watch: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// What is said of the devices shown ([`Inner::look_over`]).
+#[derive(Default)]
+struct View {
+    /// The ids of the devices shown: the person's own first.
+    shown: Vec<String>,
+    /// By id: the lines for that device's own row.
+    said: BTreeMap<String, Vec<String>>,
+    /// The ids of those that say a device ID one before them says.
+    repeats: BTreeSet<String>,
+    /// The line of each of those.
+    same: Vec<String>,
+    /// How many of the person's own are not saved.
+    unsaved: usize,
+    /// At how many of them another device answers.
+    strangers: usize,
 }
 
 impl Inner {
@@ -546,11 +694,166 @@ impl Inner {
         self.tasks.get(id).is_some_and(|(n, _)| *n == number)
     }
 
-    /// The devices shown ([`Control::snapshot`]).
-    fn shown(&self) -> impl Iterator<Item = &Device> {
-        let places = &self.found.places;
-        let shown = |d: &&Device| d.engine.is_some() || !places.contains_key(&d.id);
-        self.devices.iter().filter(shown)
+    /// [`Control::found_note`].
+    fn note(&mut self, now: Instant) -> Option<String> {
+        let view = self.view();
+        let known = self.known.as_ref();
+        let mut lines: Vec<String> = self.found.note(now).into_iter().collect();
+        lines.extend(view.same.iter().take(SAME_SAID).cloned());
+        if view.same.len() > SAME_SAID {
+            let more = view.same.len() - SAME_SAID;
+            lines.push(format!(
+                "and {more} more say they are a device already listed"
+            ));
+        }
+        lines.extend(match view.strangers {
+            0 => None,
+            1 => Some("Another device answers where 1 you added did: it says which".to_string()),
+            n => Some(format!(
+                "Other devices answer where {n} you added did: each says which"
+            )),
+        });
+        lines.extend(unsaved_line(view.unsaved));
+        lines.extend(known.and_then(crate::known::Known::trouble).map(|why| {
+            format!("The list of your devices could not be saved ({why}): it is tried again at the next change")
+        }));
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    }
+
+    /// Which devices there are, whose they are, or what one says of itself is another now.
+    fn changed(&mut self) {
+        self.view = None;
+    }
+
+    fn view(&mut self) -> Arc<View> {
+        if self.view.is_none() {
+            self.view = Some(Arc::new(self.look_over()));
+        }
+        self.view.clone().unwrap_or_default()
+    }
+
+    /// The devices shown, and what is said of each, in one pass over them.
+    ///
+    /// Shown are the person's own, every one of them, on or off, and those found that have
+    /// answered. **What a device says of itself never puts it in another's place**: one found
+    /// is left out only where one of the person's own answers at the very same address, and
+    /// does not say another device ID.
+    fn look_over(&self) -> View {
+        let mut view = View::default();
+        let kept = self.known.as_ref().map(crate::known::Known::own);
+        let (own, others): (Vec<&Device>, Vec<&Device>) =
+            self.devices.iter().partition(|d| self.found.is_own(&d.id));
+        let mut own_at: BTreeMap<SocketAddr, &Device> = BTreeMap::new();
+        for d in own.iter().filter(|d| d.reachable) {
+            own_at.extend(self.address_of(&d.id).map(|at| (at, *d)));
+        }
+        let found = others.into_iter().filter(|d| {
+            let there = self.address_of(&d.id).and_then(|at| own_at.get(&at));
+            let theirs = there.is_some_and(|own| !another_id(own, d));
+            !theirs && (d.engine.is_some() || !self.found.places.contains_key(&d.id))
+        });
+        // The first shown that says each device ID.
+        let mut first: BTreeMap<[u8; 16], &Device> = BTreeMap::new();
+        for d in own.iter().copied().chain(found) {
+            let unsaved = |kept: &BTreeSet<String>| {
+                self.found.is_own(&d.id) && !kept.contains(&d.id.to_ascii_lowercase())
+            };
+            let why = kept.as_ref().filter(|kept| unsaved(kept));
+            let why = why.map(|_| Inner::unsaved(&d.id));
+            view.unsaved += usize::from(why.is_some());
+            let mut said: Vec<String> = Vec::new();
+            if let Some(other) = self.strangers.get(&d.id) {
+                view.strangers += 1;
+                said.push(other_line(other, d));
+            }
+            said.extend(self.taken.get(&d.id).map(|name| {
+                format!(
+                    "taken for {name}, the first to answer here since this app tells devices apart"
+                )
+            }));
+            said.extend(why);
+            if let Some(id) = device_id(d) {
+                match first.get(&id) {
+                    Some(a) => {
+                        let line = same_line(a, d);
+                        view.repeats.insert(d.id.clone());
+                        view.said
+                            .entry(a.id.clone())
+                            .or_default()
+                            .push(line.clone());
+                        said.push(line.clone());
+                        view.same.push(line);
+                    }
+                    None => {
+                        first.insert(id, d);
+                    }
+                }
+            }
+            if !said.is_empty() {
+                view.said.entry(d.id.clone()).or_default().extend(said);
+            }
+            view.shown.push(d.id.clone());
+        }
+        view
+    }
+
+    /// Why `id`, one of the person's own that is not `kept`, is not saved.
+    fn unsaved(id: &str) -> String {
+        match crate::known::kept_as(id) {
+            None => "not saved: it is no address or name this app can keep".to_string(),
+            Some(_) => format!(
+                "not saved: this app keeps {}. Forget one you no longer use",
+                crate::known::OWN_MOST
+            ),
+        }
+    }
+
+    /// Device `id` as it is to be read about now.
+    fn shown_now(&self, id: &str) -> Option<Shown> {
+        let d = self.devices.iter().find(|d| d.id == id)?;
+        let (aid, name) = match self.strangers.get(id) {
+            Some(other) => (other.who.as_ref().map(|w| w.aid), other.name.clone()),
+            None => {
+                let saved = self.who.get(id).map(|w| w.aid);
+                (device_id(d).or(saved), model::display_name(&d.shown_name()))
+            }
+        };
+        Some(Shown {
+            id: id.to_string(),
+            at: self
+                .address_of(id)
+                .map_or_else(String::new, |at| at.to_string()),
+            aid,
+            name,
+        })
+    }
+
+    /// Device `id` as it is saved, whoever answers there now: what the person lets go of.
+    fn saved_as(&self, id: &str) -> Option<Shown> {
+        let d = self.devices.iter().find(|d| d.id == id)?;
+        let saved = self.who.get(id).map(|w| w.aid);
+        Some(Shown {
+            id: id.to_string(),
+            at: self
+                .address_of(id)
+                .map_or_else(String::new, |at| at.to_string()),
+            aid: saved.or_else(|| device_id(d)),
+            name: model::display_name(&d.shown_name()),
+        })
+    }
+
+    /// Whether the device the person read about is the one there now; else what is said.
+    fn still(&self, shown: &Shown) -> Result<(), CoreError> {
+        let now = self.shown_now(&shown.id).ok_or(CoreError::NotFound)?;
+        if (now.at.as_str(), now.aid) == (shown.at.as_str(), shown.aid) {
+            return Ok(());
+        }
+        Err(changed_since(shown, &now.name))
+    }
+
+    /// Where device `id` is: its address written out, or where its name last led.
+    fn address_of(&self, id: &str) -> Option<SocketAddr> {
+        anyway_route::core::reach::literal(id).or_else(|| self.at.get(id).copied())
     }
 
     /// Ends device `id`'s task and its connection.
@@ -568,7 +871,9 @@ impl Inner {
         self.stop(id);
         self.writing.remove(id);
         self.reads.remove(id);
+        self.at.remove(id);
         self.devices.retain(|d| d.id != id);
+        self.changed();
     }
 
     /// The list to write now that task `number` of device `id` has reached it: only the
@@ -594,18 +899,6 @@ fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
 }
 
 /// A device's key from what the app gives: `host:port`.
-/// The name device `d` answers by now, as "Add as mine" keeps it with its question
-/// ([`Control::add_as_mine`]): its device manager's name, read and reachable now; "" else
-/// (nothing then can be added by it). Not for showing.
-pub fn answered_as(d: &Device) -> String {
-    let answers = d.reachable && d.engine.is_some();
-    if answers {
-        d.name.clone()
-    } else {
-        String::new()
-    }
-}
-
 pub fn key(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
@@ -639,10 +932,16 @@ impl Control {
             let mut inner = lock(&control.inner);
             inner.known = Some(known);
             inner.reach = Some(reach);
-            let own = entries.iter().filter(|e| e.own);
-            inner.found.own = own.map(|e| e.id.clone()).collect();
             for e in entries {
-                control.mirror(&mut inner, e.id, String::new());
+                if e.own {
+                    inner.found.own.insert(e.id.clone());
+                    if e.who.is_none() {
+                        inner.unnamed.insert(e.id.clone());
+                    }
+                }
+                let name = e.who.as_ref().map_or_else(String::new, |w| w.name.clone());
+                inner.who.extend(e.who.map(|who| (e.id.clone(), who)));
+                control.mirror(&mut inner, e.id, name);
             }
             inner.watch = Some(control.rt.spawn(watch_network(control.clone())));
         }
@@ -650,17 +949,53 @@ impl Control {
         control
     }
 
+    /// Every mirror there is, as it stands: what the core itself plans and plays from. The
+    /// screens have [`Control::snapshot`].
+    pub fn mirrors(&self) -> Vec<Device> {
+        lock(&self.inner).devices.clone()
+    }
+
+    /// Holds on to engine `id`'s mirror, and so to the session a send to the phone lives in,
+    /// for as long as what is given back is kept.
+    pub fn hold(&self, id: &str) -> Hold {
+        *lock(&self.inner).holds.entry(id.to_string()).or_default() += 1;
+        Hold(Some((self.clone(), id.to_string())))
+    }
+
+    /// What is to be said on device `id`'s own row, one a line: why it is not saved, and which
+    /// device it says it is the same as. None when there is nothing. It is looked up in what
+    /// one pass over the list worked out, so it may be asked for each row.
+    pub fn note_of(&self, id: &str) -> Option<String> {
+        let view = lock(&self.inner).view();
+        view.said.get(id).map(|lines| lines.join("\n"))
+    }
+
     /// The mirror of every device shown, as it stands: a found one only once it has answered,
     /// so that those that take turns ([`FOUND_AT_ONE`]) move no row; they are only counted
     /// ([`Control::found_note`]). One that answered stays until it is dropped.
     pub fn snapshot(&self) -> Vec<Device> {
-        lock(&self.inner).shown().cloned().collect()
+        let (view, mut all) = {
+            let mut inner = lock(&self.inner);
+            (inner.view(), inner.devices.clone())
+        };
+        let place: BTreeMap<&str, usize> = view.shown.iter().map(String::as_str).zip(0..).collect();
+        all.retain(|d| place.contains_key(d.id.as_str()));
+        all.sort_by_key(|d| place.get(d.id.as_str()).copied());
+        // A device ID that two of them say tells neither from the other: only the first keeps
+        // it, or the screens would take them for one ([`model::rows`]).
+        for d in all.iter_mut().filter(|d| view.repeats.contains(&d.id)) {
+            if let Some(info) = &mut d.info {
+                info.aid = [0; 16];
+            }
+        }
+        all
     }
 
-    /// The line to show when devices were found that are not shown: they have not answered, or
-    /// wait for their turn to be tried. None when there is none.
+    /// The lines to show under the devices, one a line: how many were found that are not shown
+    /// (they have not answered, or wait for their turn to be tried), and how many the person
+    /// added that could not be saved. None when there is neither.
     pub fn found_note(&self) -> Option<String> {
-        lock(&self.inner).found.note(Instant::now())
+        lock(&self.inner).note(Instant::now())
     }
     /// Whether the phone may connect to device `id` now: the person's own always, any other
     /// (found, dropped a moment ago, never heard of) only by the rule for found devices, on
@@ -671,7 +1006,7 @@ impl Control {
 
     /// Each device mirrored: whose it is, and whether the rule keeps it away now (not the
     /// person's, not reached, and not on a network the phone is on).
-    pub fn trust(&self) -> Vec<(String, bool, bool, String)> {
+    pub fn trust(&self) -> Vec<(String, bool, bool)> {
         let reach = self.reach();
         let inner = lock(&self.inner);
         let devices = inner.devices.iter();
@@ -682,7 +1017,6 @@ impl Control {
                     d.id.clone(),
                     own,
                     !own && !d.reachable && !takes_found(&reach, &d.id),
-                    answered_as(d),
                 )
             })
             .collect()
@@ -727,6 +1061,16 @@ impl Control {
         for (id, place) in &mut inner.found.places {
             place.connected = inner.clients.contains_key(id);
         }
+        inner.found.held = inner.holds.keys().cloned().collect();
+        let answers = inner.devices.iter().filter(|d| d.reachable);
+        let own = answers.filter(|d| inner.found.is_own(&d.id));
+        let owned = own.filter_map(|d| Some((inner.address_of(&d.id)?.to_string(), d)));
+        let others: BTreeMap<&str, &Device> =
+            inner.devices.iter().map(|d| (d.id.as_str(), d)).collect();
+        let another = |at: &str, own: &Device| others.get(at).is_some_and(|d| another_id(own, d));
+        let owned = owned.filter(|(at, own)| !another(at, own));
+        let owned = owned.map(|(at, _)| at).collect();
+        inner.found.owned = owned;
         let listed = listed_now(&inner.devices);
         // The name the phone's own browser heard is kept over an engine's.
         for (address, name) in &listed {
@@ -744,8 +1088,8 @@ impl Control {
         for (address, name) in add {
             self.mirror(inner, address, name);
         }
-        let ids = inner.shown().map(|d| d.id.clone()).collect();
-        let seen = (ids, inner.found.note(now));
+        inner.changed();
+        let seen = (inner.view().shown.clone(), inner.note(now));
         let news = seen != inner.seen;
         inner.seen = seen;
         news
@@ -753,74 +1097,167 @@ impl Control {
 
     /// Starts mirroring `host:port`, a device the person chose (typed; never
     /// one only heard, listed or searched for: [`Control::found_nearby`]). It is their own from
-    /// now on: kept whether or not an engine lists it, and saved once reached. One mirrored
-    /// already that was not theirs is saved now if it is reached, else tried again at once.
+    /// now on: saved before this returns, whether or not it answers and by the name they typed
+    /// (looked up again at each connection), and kept until they forget it
+    /// ([`Control::forget`]). One mirrored already that was not theirs and does not answer is
+    /// tried again at once.
     pub fn add_address(&self, host: &str, port: u16) {
-        self.choose(key(host, port), false);
+        self.add(&key(host.trim(), port));
     }
 
-    /// "Add as mine" on device `id`, asked about when it answered by the name `answered`
-    /// ([`answered_as`], as [`Control::trust`] gave it): it becomes the person's own, as an
-    /// address they type does, at that very address (an IPv6 one's interface too). Added only
-    /// when it is reachable now, answers by that name (not blank), and no engine in reach
-    /// names the address otherwise; else nothing, [`model::ADD_CHANGED`], and the person is
-    /// asked again; or, no longer listed, [`model::ADD_GONE`]. Judged in the same hold of the
-    /// lock as it is added: a refused add is cheap, a wrong one is not.
-    pub fn add_as_mine(&self, id: &str, answered: &str) -> Result<(), &'static str> {
-        self.choose_if(id.to_string(), false, |inner| {
-            let d = inner.devices.iter().find(|d| d.id == id);
-            let d = d.ok_or(model::ADD_GONE)?;
-            let at = canonical(id).unwrap_or_else(|| id.to_string());
-            let mut listed = names_listed(&inner.devices, &at);
-            // And the name the phone's own browser heard there.
-            let heard = inner.found.nearby.get(&at).map(|(n, _)| n.clone());
-            listed.extend(heard.filter(|n| !n.is_empty()));
-            // Reachable now, answering by the name the question showed, and named so by every
-            // engine that names it and by the phone's browser.
-            let name = answered_as(d);
-            let same =
-                !model::is_blank(&name) && name == answered && listed.iter().all(|n| *n == name);
-            same.then_some(()).ok_or(model::ADD_CHANGED)
-        })
+    /// As [`Control::add_address`], for `id` (`host:port`). The id it has here: an address in
+    /// its usual form, and a name as it was typed first.
+    pub fn add(&self, id: &str) -> String {
+        self.add_who(id, None)
     }
 
-    /// As [`Control::add_address`], for a device that has just answered (the person paired
-    /// with it): saved before this returns.
-    pub fn add_answered(&self, host: &str, port: u16) {
-        self.choose(key(host, port), true);
+    /// [`Control::add`], for a device that has said which it is.
+    fn add_who(&self, id: &str, who: Option<crate::known::Who>) -> String {
+        match self.add_who_if(id, who, None) {
+            Ok(id) | Err((id, _)) => id,
+        }
     }
 
-    fn choose(&self, id: String, answered: bool) {
-        let _ = self.choose_if(id, answered, |_| Ok(()));
-    }
-
-    /// As [`Control::choose`], when `check`, in the same hold of the lock, finds nothing
-    /// against it; else nothing is done and its line is given.
-    fn choose_if(
+    /// [`Control::add_who`], only when the device is still `shown` (the one the person read
+    /// about), judged in the same hold of the lock as it is added: else nothing is done.
+    fn add_who_if(
         &self,
-        id: String,
-        answered: bool,
-        check: impl FnOnce(&Inner) -> Result<(), &'static str>,
-    ) -> Result<(), &'static str> {
+        id: &str,
+        who: Option<crate::known::Who>,
+        shown: Option<&Shown>,
+    ) -> Result<String, (String, CoreError)> {
+        let literal = anyway_route::core::reach::literal(id);
+        let mut id = literal.map_or_else(|| id.to_string(), |at| at.to_string());
         let note = {
             let mut guard = lock(&self.inner);
-            check(&guard)?;
+            if let Some(shown) = shown {
+                guard.still(shown).map_err(|e| (id.clone(), e))?;
+            }
             let inner = &mut *guard;
+            let same = |d: &&Device| d.id.eq_ignore_ascii_case(&id);
+            if let Some(d) = inner.devices.iter().find(same) {
+                id = d.id.clone();
+            }
+            inner.changed();
             let not_theirs = inner.found.taken_over(&id);
-            let reachable = match inner.devices.iter().find(|d| d.id == id) {
-                None => {
-                    self.mirror(inner, id.clone(), String::new());
-                    false
-                }
+            let mut read = None;
+            match inner.devices.iter().find(|d| d.id == id) {
+                None => self.mirror(inner, id.clone(), String::new()),
                 Some(d) if !d.reachable && not_theirs => {
                     inner.stop(&id);
                     self.start_task(inner, id.clone());
-                    false
                 }
-                Some(d) => d.reachable && not_theirs,
-            };
-            let known = inner.known.as_mut().filter(|_| answered || reachable);
-            known.and_then(|k| k.note(&id))
+                // Connected already: it has said which device it is.
+                Some(d) if d.reachable => {
+                    read = device_id(d).and_then(|aid| crate::known::Who::new(aid, &d.name));
+                }
+                Some(_) => {}
+            }
+            let who = who.or(read).filter(|_| !inner.who.contains_key(&id));
+            if let Some(who) = &who {
+                inner.who.insert(id.clone(), who.clone());
+            }
+            let known = inner.known.as_mut();
+            known.and_then(|k| {
+                let note = k.note(&id);
+                who.and_then(|who| k.is(&id, Some(who))).or(note)
+            })
+        };
+        if let Some(note) = note {
+            note.write();
+        }
+        (self.changed)();
+        Ok(id)
+    }
+
+    /// Device `id` as the person reads about it now, for the act they are asked about.
+    pub fn shown_now(&self, id: &str) -> Option<Shown> {
+        lock(&self.inner).shown_now(id)
+    }
+
+    /// Device `id` as it is saved, for the person to read about before they forget it.
+    pub fn saved_as(&self, id: &str) -> Option<Shown> {
+        lock(&self.inner).saved_as(id)
+    }
+
+    /// The person makes the device they read about, one found, their own: saved, with which
+    /// device it is, and kept on any network ([`Control::add_address`]). Refused when it has
+    /// changed since.
+    pub fn add_shown(&self, shown: &Shown) -> Result<(), CoreError> {
+        let who = shown
+            .aid
+            .and_then(|aid| crate::known::Who::new(aid, &shown.name));
+        self.add_who_if(&shown.id, who, Some(shown))
+            .map(|_| ())
+            .map_err(|(_, e)| e)
+    }
+
+    /// The person paired with the engine they read about ([`who_is_at`]), which was asked again
+    /// just now: `now` is what it said.
+    pub fn pair_shown(&self, shown: &Shown, now: Option<Shown>) -> Result<String, CoreError> {
+        let now = now.ok_or(CoreError::Unreachable)?;
+        if now.aid != shown.aid {
+            return Err(changed_since(shown, &now.name));
+        }
+        let who = now
+            .aid
+            .and_then(|aid| crate::known::Who::new(aid, &now.name));
+        let id = self.add_who(&shown.id, who.clone());
+        // Where another was saved, this one takes its place: the person read who it is.
+        let note = {
+            let mut guard = lock(&self.inner);
+            let inner = &mut *guard;
+            let saved = inner.who.get(&id).map(|w| w.aid);
+            if saved == now.aid {
+                None
+            } else {
+                self.is_from_now_on(inner, &id, who, now.name)
+            }
+        };
+        if let Some(note) = note {
+            note.write();
+            (self.changed)();
+        }
+        Ok(id)
+    }
+
+    /// Device `id` is the person's no more: not saved and not mirrored, unless it is found
+    /// again ([`Control::found_nearby`], or an engine's list). NotFound when there is no such
+    /// device; refused for one only found, which is not the person's to forget. This version
+    /// keeps no keys for a device; one that does forgets them here.
+    /// Refused too when another device is saved there than the one the person read about
+    /// ([`Control::saved_as`]); where it answers makes no difference.
+    pub fn forget(&self, shown: &Shown) -> Result<(), CoreError> {
+        let id = shown.id.as_str();
+        let note = {
+            let mut guard = lock(&self.inner);
+            let inner = &mut *guard;
+            if inner.found.places.contains_key(id) {
+                return Err(CoreError::refused(
+                    "it was found on the network and is not saved: it leaves the list by itself",
+                ));
+            }
+            if !inner.devices.iter().any(|d| d.id == id) {
+                return Err(CoreError::NotFound);
+            }
+            let saved = inner.saved_as(id).ok_or(CoreError::NotFound)?;
+            if shown.aid.is_some() && shown.aid != saved.aid {
+                return Err(changed_since(shown, &saved.name));
+            }
+            inner.found.own.remove(id);
+            inner.who.remove(id);
+            inner.strangers.remove(id);
+            inner.taken.remove(id);
+            inner.unnamed.remove(id);
+            inner.drop_mirror(id);
+            let mut note = inner.known.as_mut().and_then(|k| k.forget(id));
+            // One added while the list was full has room now.
+            for own in &inner.found.own {
+                let known = inner.known.as_mut().filter(|k| !k.keeps(own));
+                note = known.and_then(|k| k.note(own)).or(note);
+            }
+            inner.changed();
+            note
         };
         if let Some(note) = note {
             note.write();
@@ -834,6 +1271,7 @@ impl Control {
         if inner.devices.iter().any(|d| d.id == id) {
             return;
         }
+        inner.changed();
         inner.devices.push(Device {
             id: id.clone(),
             found_name,
@@ -849,6 +1287,141 @@ impl Control {
         let number = inner.task_number;
         let task = self.rt.spawn(run(self.clone(), id.clone(), number));
         inner.tasks.insert(id, (number, task));
+    }
+
+    /// Whether what answers task `number` at `id` is the device that is to be there: `who` it
+    /// says it is, and `name` it. For one of the person's own that is the one that answered
+    /// first; another is noted ([`Control::other`]) and left alone. One found is whatever it is.
+    fn is_the_one(
+        &self,
+        id: &str,
+        number: u64,
+        who: Option<crate::known::Who>,
+        name: &str,
+    ) -> bool {
+        let (is, note) = {
+            let mut guard = lock(&self.inner);
+            let inner = &mut *guard;
+            if !inner.is_task(id, number) || !inner.found.is_own(id) {
+                return inner.is_task(id, number);
+            }
+            let is = match (inner.who.get(id), &who) {
+                (None, _) => true,
+                (Some(was), Some(now)) => was.aid == now.aid,
+                // It says no ID (another make of device, say), where one that did was.
+                (Some(_), None) => false,
+            };
+            if is {
+                inner.strangers.remove(id);
+                if let Some(who) = &who {
+                    if inner.unnamed.remove(id) {
+                        inner.taken.insert(id.to_string(), named(name, id));
+                    }
+                    inner.who.insert(id.to_string(), who.clone());
+                }
+            } else {
+                let name = named(name, "it says no name");
+                inner.strangers.insert(
+                    id.to_string(),
+                    Stranger {
+                        who: who.clone(),
+                        name,
+                    },
+                );
+            }
+            inner.changed();
+            let known = inner.known.as_mut().filter(|_| is && who.is_some());
+            (is, known.and_then(|k| k.is(id, who)))
+        };
+        if let Some(note) = note {
+            note.write();
+        }
+        is
+    }
+
+    /// Device `id`, one of the person's own, is another from now on, by their word: `who`, called
+    /// `name`. The list to write.
+    fn is_from_now_on(
+        &self,
+        inner: &mut Inner,
+        id: &str,
+        who: Option<crate::known::Who>,
+        name: String,
+    ) -> Option<crate::known::Note> {
+        inner.strangers.remove(id);
+        inner.taken.remove(id);
+        inner.unnamed.remove(id);
+        match &who {
+            Some(who) => inner.who.insert(id.to_string(), who.clone()),
+            None => inner.who.remove(id),
+        };
+        // Nothing of what the one before it said is left on its row.
+        inner.stop(id);
+        if let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) {
+            *d = Device {
+                id: id.to_string(),
+                found_name: name,
+                ..Device::default()
+            };
+        }
+        inner.changed();
+        self.start_task(inner, id.to_string());
+        inner.known.as_mut().and_then(|k| k.is(id, who))
+    }
+
+    /// The name of the other device that answers now where `id`, one of the person's own, did,
+    /// and the name of the one that did; None when none does.
+    pub fn other(&self, id: &str) -> Option<(String, String)> {
+        let inner = lock(&self.inner);
+        let other = inner.strangers.get(id)?;
+        let d = inner.devices.iter().find(|d| d.id == id)?;
+        Some((other.name.clone(), model::display_name(&d.shown_name())))
+    }
+
+    /// The person says that the other device that answers at `id` ([`Control::other`]) is the
+    /// one they mean from now on: the one they read about ([`Control::shown_now`]). NotFound
+    /// when no other answers there; refused when it is a third by now.
+    pub fn use_this(&self, shown: &Shown) -> Result<(), CoreError> {
+        let id = shown.id.as_str();
+        let note = {
+            let mut guard = lock(&self.inner);
+            let inner = &mut *guard;
+            if !inner.strangers.contains_key(id) {
+                return Err(CoreError::NotFound);
+            }
+            inner.still(shown)?;
+            let other = inner.strangers.remove(id).ok_or(CoreError::NotFound)?;
+            self.is_from_now_on(inner, id, other.who, other.name)
+        };
+        if let Some(note) = note {
+            note.write();
+        }
+        (self.changed)();
+        Ok(())
+    }
+
+    /// Task `number` of device `id` has no connection: the mirror is off. False, and nothing
+    /// changed, when the task is the device's no more: another's connection is not its to end.
+    fn lost(&self, id: &str, number: u64) -> bool {
+        {
+            let mut guard = lock(&self.inner);
+            let inner = &mut *guard;
+            if !inner.is_task(id, number) {
+                return false;
+            }
+            let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) else {
+                return false;
+            };
+            let was = std::mem::replace(&mut d.reachable, false);
+            inner.view = None;
+            d.endpoints_stale = false;
+            let now = Instant::now();
+            if inner.found.due(was, now) {
+                self.look(inner, now);
+            }
+        }
+        (self.changed)();
+        true
     }
 
     /// Changes what device `id`'s mirror holds, and says so.
@@ -894,8 +1467,14 @@ impl Control {
                 return;
             };
             let before = d.devices_found.clone();
+            let answered = d.reachable;
+            let said = (d.engine, d.shown_name(), device_id(d));
             f(d, inner.reads.entry(id.to_string()).or_default());
-            let list_changed = d.devices_found != before;
+            // One of the person's own that answers now may be one found too.
+            let list_changed = d.devices_found != before || d.reachable != answered;
+            if d.reachable != answered || (d.engine, d.shown_name(), device_id(d)) != said {
+                inner.view = None;
+            }
             let now = Instant::now();
             if inner.found.due(list_changed, now) {
                 self.look(inner, now);
@@ -936,6 +1515,9 @@ impl Control {
             .iter()
             .find(|d| d.id == id)
             .ok_or(CoreError::NotFound)?;
+        if let Some(other) = inner.strangers.get(id) {
+            return Err(CoreError::refused(other_line(other, d)));
+        }
         if d.engine == Some(false) {
             return Err(CoreError::refused("not an Anyway Route engine"));
         }
@@ -958,7 +1540,7 @@ impl Control {
         let id = id.to_string();
         self.block(async move {
             let _turn = writing.lock().await;
-            let devices = this.snapshot();
+            let devices = this.mirrors();
             let d = devices
                 .iter()
                 .find(|d| d.id == id)
@@ -1208,19 +1790,77 @@ fn limits() -> Limits {
     l
 }
 
+/// The most addresses of one name tried at each connection; the next ones at the next.
+const NAME_ADDRESSES: usize = 4;
+
+/// The addresses of `id` (`host:port`): the one written out, or those its name (or an IPv6
+/// address with an interface's name) is looked up to now.
+async fn addresses(id: &str) -> Vec<SocketAddr> {
+    if let Some(at) = anyway_route::core::reach::literal(id) {
+        return vec![at];
+    }
+    let Some((host, port)) = id.rsplit_once(':') else {
+        return Vec::new();
+    };
+    let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    let (host, Ok(port)) = (bare.unwrap_or(host), port.parse::<u16>()) else {
+        return Vec::new();
+    };
+    let found = tokio::net::lookup_host((host, port)).await;
+    found.map(Iterator::collect).unwrap_or_default()
+}
+
+/// Which of `all` to try at attempt `round` (from 0): IPv4 and IPv6 in turns, since a system
+/// gives all of one kind first, [`NAME_ADDRESSES`] at a time, so that all are tried over time.
+fn turn_of(all: Vec<SocketAddr>, round: usize) -> Vec<SocketAddr> {
+    let (v4, v6): (Vec<_>, Vec<_>) = all.into_iter().partition(SocketAddr::is_ipv4);
+    let mut turns = Vec::new();
+    for i in 0..v4.len().max(v6.len()) {
+        turns.extend(v4.get(i).into_iter().chain(v6.get(i)));
+    }
+    let n = turns.len();
+    if n > NAME_ADDRESSES {
+        turns.rotate_left(round * NAME_ADDRESSES % n);
+        turns.truncate(NAME_ADDRESSES);
+    }
+    turns
+}
+
+/// A connection to `id` (`host:port`; a name is looked up now) and the address it is at. Each
+/// address of a name has its share of [`CONNECT_WAIT`], so that one that does not answer (an
+/// IPv6 address with no way there) leaves time for the next.
+async fn dial(id: &str, round: usize) -> Option<(SocketAddr, Client)> {
+    let found = tokio::time::timeout(CONNECT_WAIT, addresses(id)).await;
+    let all = turn_of(found.ok()?, round);
+    let share = CONNECT_WAIT / u32::try_from(all.len().max(1)).unwrap_or(1);
+    for at in all {
+        if let Ok(Ok(client)) = tokio::time::timeout(share, connect_tcp(at, limits())).await {
+            return Some((at, client));
+        }
+    }
+    None
+}
+
 /// Connects to device `id` again and again for as long as the task (`number`) is the device's.
 async fn run(control: Control, id: String, number: u64) {
     let mut wait = RETRY_FIRST;
+    let mut round = 0;
     loop {
         // Asked before each connection: the phone may be on another network by now.
         let attempt = if control.may_connect(&id) {
-            tokio::time::timeout(CONNECT_WAIT, connect_tcp(id.clone(), limits()))
-                .await
-                .ok()
+            dial(&id, round).await
         } else {
             None
         };
-        if let Some(Ok(client)) = attempt {
+        round = if attempt.is_some() { 0 } else { round + 1 };
+        if attempt.is_none() {
+            // Whoever else answered here does no more.
+            let mut inner = lock(&control.inner);
+            if inner.is_task(&id, number) && inner.strangers.remove(&id).is_some() {
+                inner.changed();
+            }
+        }
+        if let Some((at, client)) = attempt {
             {
                 let mut inner = lock(&control.inner);
                 // Dropped as it connected: no connection is kept of a mirror that is gone.
@@ -1229,6 +1869,8 @@ async fn run(control: Control, id: String, number: u64) {
                     return;
                 }
                 inner.clients.insert(id.clone(), client.clone());
+                inner.at.insert(id.clone(), at);
+                inner.changed();
             }
             if session(&control, &id, number, &client).await {
                 wait = RETRY_FIRST;
@@ -1240,10 +1882,9 @@ async fn run(control: Control, id: String, number: u64) {
             }
             inner.clients.remove(&id);
         }
-        control.update(&id, |d| {
-            d.reachable = false;
-            d.endpoints_stale = false;
-        });
+        if !control.lost(&id, number) {
+            return;
+        }
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(RETRY_MOST);
     }
@@ -1258,13 +1899,69 @@ enum Part {
     Engine,
 }
 
+/// `name` as it is shown, or `or` for none.
+fn named(name: &str, or: &str) -> String {
+    let name = if name.trim().is_empty() { or } else { name };
+    model::display_name(name)
+}
+
+/// Whether the device's object `ono` has `role`: not when it refuses to say (it has no such
+/// object); an error when it did not answer, which says nothing of it.
+async fn has_role(client: &Client, ono: u32, role: &str) -> Result<bool, Error> {
+    let said = client.call(generic::role_of(ono)).await;
+    let said = said.map(Some).or_else(soft)?;
+    Ok(said.is_some_and(|said| said == role))
+}
+
+/// Which device answers, and its name: reads, nothing written. None for one that says no ID
+/// (it is no Anyway device, or an old one).
+async fn who_answers(client: &Client) -> Result<(Option<crate::known::Who>, String), Error> {
+    let name = client.call(oca_device_manager::get_device_name(1)).await;
+    let name = name.map(Some).or_else(soft)?.unwrap_or_default();
+    let mut info: Option<DeviceInfoEntry> = None;
+    if has_role(client, objects::DEVICE, roles::DEVICE).await? {
+        let said = client.call(get(objects::DEVICE, dv::GET_DEVICE_INFO)).await;
+        info = said.or_else(soft)?;
+    }
+    let who = info.and_then(|i| crate::known::Who::new(i.aid, &name));
+    Ok((who, name))
+}
+
+/// The Anyway engine at `at` (`address:port`), for the person to read about before they pair
+/// with it: None when none answers there, each step within `wait`.
+pub async fn who_is_at(at: &str, wait: Duration) -> Option<Shown> {
+    let client = tokio::time::timeout(wait, connect_tcp(at.to_string(), limits()));
+    let client = client.await.ok()?.ok()?;
+    let ask = async {
+        if !has_role(&client, objects::ENGINE, roles::ENGINE).await? {
+            return Ok(None);
+        }
+        who_answers(&client).await.map(Some)
+    };
+    let said: Option<Result<_, Error>> = tokio::time::timeout(wait, ask).await.ok();
+    client.close();
+    let (who, name) = said?.ok()??;
+    Some(Shown {
+        id: at.to_string(),
+        at: at.to_string(),
+        aid: who.map(|w| w.aid),
+        name: named(&name, at),
+    })
+}
+
 /// One connection: reads, follows changes, until it is lost. True when it got as far as being
 /// read.
 async fn session(control: &Control, id: &str, number: u64, client: &Client) -> bool {
-    let engine = matches!(
-        client.call(generic::role_of(objects::ENGINE)).await,
-        Ok(role) if role == roles::ENGINE
-    );
+    let Ok(engine) = has_role(client, objects::ENGINE, roles::ENGINE).await else {
+        return false;
+    };
+    // Who it is, before anything else is asked of it or kept.
+    let Ok((who, name)) = who_answers(client).await else {
+        return false;
+    };
+    if !control.is_the_one(id, number, who, &name) {
+        return false;
+    }
     // Hear what changes before reading it, so nothing is missed between.
     let (tx, mut rx) = mpsc::unbounded_channel::<Part>();
     let mut watched = vec![(1u32, Part::Manager)];
@@ -2032,6 +2729,29 @@ mod tests {
         assert_eq!(found.left_out, 1);
     }
 
+    /// A task that was replaced, running on to its next wait, does not take its successor's
+    /// connection for lost.
+    #[test]
+    fn a_replaced_task_does_not_mark_the_device_off() {
+        let (_rt, control, dir) = told();
+        let id = "192.0.2.41:65000";
+        control.add(id);
+        let old = lock(&control.inner).tasks[id].0;
+        {
+            let mut inner = lock(&control.inner);
+            inner.stop(id);
+            control.start_task(&mut inner, id.into());
+        }
+        let new = lock(&control.inner).tasks[id].0;
+        control.update(id, |d| d.reachable = true);
+        assert!(!control.lost(id, old));
+        assert!(control.mirrors()[0].reachable);
+        assert!(control.lost(id, new));
+        assert!(!control.mirrors()[0].reachable);
+        control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The rows do not move for a device that has not answered: it is only counted. One that
     /// did stays listed when it stops, for as long as it is mirrored.
     #[test]
@@ -2039,6 +2759,7 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let reach: ReachNow = Arc::new(|| on("192.0.2.77"));
         let dir = std::env::temp_dir().join(format!("anyway-shown-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
         let known = crate::known::Known::load(dir.join("none"));
         let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, reach);
         let (own, id) = ("192.0.2.9:65000", "192.0.2.41:65000");
@@ -2088,6 +2809,517 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         control.shutdown();
+    }
+
+    /// A control with no network of its own, whose tests say what answers.
+    fn told() -> (tokio::runtime::Runtime, Control, std::path::PathBuf) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let reach: ReachNow = Arc::new(|| on("192.0.2.77"));
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("anyway-told-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let known = crate::known::Known::load(dir.join(crate::known::FILE));
+        let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, reach);
+        (rt, control, dir)
+    }
+
+    /// What device `id` says from now on, its own task ended: nothing else changes it.
+    fn says(control: &Control, id: &str, reachable: bool, aid: [u8; 16]) {
+        lock(&control.inner).stop(id);
+        control.update(id, |d| {
+            (d.engine, d.reachable) = (Some(true), reachable);
+            d.info = Some(DeviceInfoEntry {
+                aid,
+                ..DeviceInfoEntry::default()
+            });
+        });
+    }
+
+    /// Device `id` as the person reads about it now; one that is not there as if it were.
+    fn read(control: &Control, id: &str) -> Shown {
+        control.shown_now(id).unwrap_or(Shown {
+            id: id.into(),
+            at: String::new(),
+            aid: None,
+            name: String::new(),
+        })
+    }
+
+    fn ids(devices: &[Device]) -> Vec<&str> {
+        devices.iter().map(|d| d.id.as_str()).collect()
+    }
+
+    /// One device under a name the person typed and at the address it is found at: mirrored and
+    /// shown once while the name's answers. While it does not, both are shown: the person's own
+    /// as off, the other as found.
+    #[test]
+    fn a_device_known_by_a_name_and_found_at_its_address_is_shown_once() {
+        let (_rt, control, dir) = told();
+        let (name, address) = ("amp.invalid:65000", "192.0.2.41:65000");
+        control.found_nearby("192.0.2.41", 65000, "Amp".into());
+        says(&control, address, true, [7; 16]);
+        assert_eq!(control.add(name), name);
+        assert_eq!(control.add("AMP.invalid:65000"), name, "a name has no case");
+        lock(&control.inner)
+            .at
+            .insert(name.into(), address.parse().unwrap());
+        assert_eq!(ids(&control.snapshot()), [name, address]);
+        // The listening plays from the found one: it stays while that is held.
+        let hold = control.hold(address);
+        says(&control, name, true, [7; 16]);
+        assert_eq!(ids(&control.snapshot()), [name]);
+        assert_eq!(ids(&control.mirrors()), [address, name]);
+        drop(hold);
+        control.look(&mut lock(&control.inner), Instant::now());
+        assert_eq!(
+            ids(&control.mirrors()),
+            [name],
+            "held no more: mirrored once"
+        );
+        control.found_nearby("192.0.2.41", 65000, "Amp".into());
+        assert_eq!(ids(&control.mirrors()), [name], "nor again");
+        // Forgotten, it is the network's again, and not the person's to forget.
+        control.forget(&read(&control, name)).unwrap();
+        assert_eq!(
+            control.forget(&read(&control, name)),
+            Err(CoreError::NotFound)
+        );
+        control.found_nearby("192.0.2.41", 65000, "Amp".into());
+        assert_eq!(ids(&control.mirrors()), [address]);
+        assert!(matches!(
+            control.forget(&read(&control, address)),
+            Err(CoreError::Refused { .. })
+        ));
+        control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The reviewer's case, and the owner's: crews change every week, and a new device must
+    /// never be taken for an old one, whatever it says of itself.
+    #[test]
+    fn a_found_device_never_takes_the_place_of_one_of_the_persons_own() {
+        let (_rt, control, dir) = told();
+        let (own, stranger) = ("192.0.2.41:65000", "192.0.2.66:65000");
+        control.add(own);
+        says(&control, own, true, [7; 16]);
+        says(&control, own, false, [7; 16]);
+        control.found_nearby("192.0.2.66", 65000, "Stranger".into());
+        says(&control, stranger, true, [7; 16]);
+        for answers in [false, true] {
+            says(&control, own, answers, [7; 16]);
+            let shown = control.snapshot();
+            assert_eq!(ids(&shown), [own, stranger]);
+            assert_eq!(shown[0].reachable, answers, "as it is");
+            // As the app lists them, which would fold two that say one ID.
+            assert_eq!(model::rows(&shown).len(), 2);
+            let line = "\u{2068}Stranger\u{2069} (192.0.2.66:65000) says it is the same device as \
+                        192.0.2.41:65000: it is there twice, or one is a copy";
+            assert_eq!(control.found_note().as_deref(), Some(line));
+            assert_eq!(control.note_of(own).as_deref(), Some(line));
+            assert_eq!(control.note_of(stranger).as_deref(), Some(line));
+        }
+        says(&control, stranger, true, [8; 16]);
+        assert_eq!((control.found_note(), control.note_of(own)), (None, None));
+        control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// None of the person's own ever leaves the list but by Forget: of two with one ID (cards
+    /// cloned from one image, or one device at two addresses, which cannot be told apart) both
+    /// are there, on or off, and a line says so. The same for a name and an address of one
+    /// device.
+    #[test]
+    fn every_own_entry_is_listed_whatever_ids_are_said() {
+        let (_rt, control, dir) = told();
+        let (a, b) = ("192.0.2.41:65000", "[2001:db8::41]:65000");
+        control.add(a);
+        control.add(b);
+        for (a_on, b_on) in [(true, true), (true, false), (false, true), (false, false)] {
+            says(&control, a, a_on, [7; 16]);
+            says(&control, b, b_on, [7; 16]);
+            let shown = control.snapshot();
+            assert_eq!(ids(&shown), [a, b]);
+            assert_eq!((shown[0].reachable, shown[1].reachable), (a_on, b_on));
+            assert_eq!(model::rows(&shown).len(), 2, "nor folded by the screens");
+            let line = control.found_note().unwrap();
+            assert!(line.contains("says it is the same device as"), "{line}");
+            assert_eq!(control.note_of(a), Some(line.clone()));
+            assert_eq!(control.note_of(b), Some(line));
+        }
+        let name = "amp.invalid:65000";
+        control.add(name);
+        lock(&control.inner)
+            .at
+            .insert(name.into(), a.parse().unwrap());
+        says(&control, name, true, [7; 16]);
+        assert_eq!(ids(&control.snapshot()), [a, b, name]);
+        // The name's device goes, and another answers at the address it led to: that one is
+        // found and listed, whether or not the name is thought to answer still.
+        control.forget(&read(&control, a)).unwrap();
+        says(&control, name, false, [7; 16]);
+        control.found_nearby("192.0.2.41", 65000, "Other".into());
+        says(&control, a, true, [9; 16]);
+        assert_eq!(ids(&control.snapshot()), [b, name, a]);
+        says(&control, name, true, [7; 16]);
+        assert_eq!(ids(&control.snapshot()), [b, name, a]);
+        control.look(&mut lock(&control.inner), Instant::now());
+        assert_eq!(ids(&control.snapshot()), [b, name, a]);
+        control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the person says yes to is the device they read about, or nothing is done.
+    #[test]
+    fn an_act_is_refused_when_another_device_is_there_by_then() {
+        let (_rt, control, dir) = told();
+        let id = "192.0.2.41:65000";
+        control.found_nearby("192.0.2.41", 65000, "Amp".into());
+        says(&control, id, true, [1; 16]);
+        control.update(id, |d| d.name = "Amp".into());
+        let read_about = control.shown_now(id).unwrap();
+        let (at, name) = (read_about.at.as_str(), read_about.name.as_str());
+        assert_eq!((at, name, read_about.aid), (id, "Amp", Some([1; 16])));
+        // Another took the address while the question stood.
+        says(&control, id, true, [2; 16]);
+        control.update(id, |d| d.name = "Desk".into());
+        let words = "nothing was done: 192.0.2.41:65000 has changed since you read about \u{2068}Amp\u{2069}; \u{2068}Desk\u{2069} is there now. Look again";
+        let refused = Err(CoreError::refused(words));
+        assert_eq!(control.add_shown(&read_about), refused);
+        assert!(!lock(&control.inner).found.is_own(id));
+        // The one read about: saved with its ID at once, though it was connected already.
+        control.add_shown(&control.shown_now(id).unwrap()).unwrap();
+        let file = dir.join(crate::known::FILE);
+        let line = format!("{id}\n# id {} Desk\n", crate::known::Who::hex(&[2; 16]));
+        assert!(std::fs::read_to_string(&file).unwrap().ends_with(&line));
+        assert_eq!(control.forget(&read_about), refused);
+        assert!(lock(&control.inner).found.is_own(id));
+        // Use this one: a third by the time of the tap.
+        let third = |n: u8, name: &str| Stranger {
+            who: crate::known::Who::new([n; 16], name),
+            name: name.into(),
+        };
+        lock(&control.inner)
+            .strangers
+            .insert(id.into(), third(3, "Foyer"));
+        let foyer = control.shown_now(id).unwrap();
+        assert_eq!((foyer.name.as_str(), foyer.aid), ("Foyer", Some([3; 16])));
+        lock(&control.inner)
+            .strangers
+            .insert(id.into(), third(4, "Bar"));
+        assert!(matches!(
+            control.use_this(&foyer),
+            Err(CoreError::Refused { .. })
+        ));
+        assert_eq!(
+            control.shown_now(id).unwrap().name,
+            "Bar",
+            "still asked about"
+        );
+        control.use_this(&control.shown_now(id).unwrap()).unwrap();
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .contains(&crate::known::Who::hex(&[4; 16])));
+        // A name that leads elsewhere by now.
+        let name = "amp.invalid:65000";
+        control.add(name);
+        let before = control.shown_now(name).unwrap();
+        assert_eq!(before.at, "");
+        lock(&control.inner)
+            .at
+            .insert(name.into(), "192.0.2.77:65000".parse().unwrap());
+        assert!(matches!(
+            control.add_shown(&before),
+            Err(CoreError::Refused { .. })
+        ));
+        control
+            .forget(&before)
+            .expect("where it answers makes no difference to that");
+        // While another answers there, it is the saved one that is let go of.
+        lock(&control.inner)
+            .strangers
+            .insert(id.into(), third(5, "Lobby"));
+        let (saved, there) = (
+            control.saved_as(id).unwrap(),
+            control.shown_now(id).unwrap(),
+        );
+        assert_eq!((saved.name.as_str(), there.name.as_str()), ("Bar", "Lobby"));
+        assert!(matches!(
+            control.forget(&there),
+            Err(CoreError::Refused { .. })
+        ));
+        control.forget(&saved).unwrap();
+        control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An address is not a device: when another answers where one of the person's own did, the
+    /// row stays the old one's, off, and says so; nothing is sent to the other until the person
+    /// says it is the one they mean.
+    #[test]
+    fn another_device_at_a_saved_address_is_not_taken_for_the_saved_one() {
+        let (rt, control, dir) = told();
+        let id = "192.0.2.41:65000";
+        let who = |n: u8, name: &str| crate::known::Who::new([n; 16], name);
+        control.add(id);
+        let answers = |control: &Control, who: Option<crate::known::Who>, name: &str| {
+            let number = {
+                let mut inner = lock(&control.inner);
+                inner.stop(id);
+                inner.task_number += 1;
+                let number = inner.task_number;
+                let idle = control.rt.spawn(std::future::pending());
+                inner.tasks.insert(id.into(), (number, idle));
+                number
+            };
+            control.is_the_one(id, number, who, name)
+        };
+        assert!(
+            answers(&control, who(1, "Stage"), "Stage"),
+            "the first to answer"
+        );
+        assert_eq!(
+            control.note_of(id),
+            None,
+            "added just now: nothing to say of it"
+        );
+        control.update(id, |d| d.name = "Stage".into());
+        // The same one, renamed; and another.
+        assert!(answers(&control, who(1, "Stage 1"), "Stage 1"));
+        for (other, name) in [(who(2, "Monitors"), "Monitors"), (None, "Monitors")] {
+            assert!(!answers(&control, other, name));
+            let line = "Another device answers here now (\u{2068}Monitors\u{2069}); was \u{2068}Stage\u{2069}";
+            assert_eq!(control.note_of(id).as_deref(), Some(line));
+            assert_eq!(control.other(id), Some(("Monitors".into(), "Stage".into())));
+            let said = control.found_note().unwrap();
+            assert_eq!(
+                said,
+                "Another device answers where 1 you added did: it says which"
+            );
+            let refused = control.set_location(id, "Here");
+            assert_eq!(refused, Err(CoreError::refused(line)));
+        }
+        // The old one is back: as before.
+        assert!(answers(&control, who(1, "Stage 1"), "Stage 1"));
+        assert_eq!((control.note_of(id), control.other(id)), (None, None));
+        assert_eq!(
+            control.use_this(&read(&control, id)),
+            Err(CoreError::NotFound)
+        );
+        // The other again, and the person means it. After a restart too.
+        assert!(!answers(&control, who(2, "Monitors"), "Monitors"));
+        control.use_this(&read(&control, id)).unwrap();
+        assert_eq!(control.note_of(id), None);
+        assert_eq!(control.mirrors()[0].shown_name(), "Monitors");
+        assert!(answers(&control, who(2, "Monitors"), "Monitors"));
+        control.shutdown();
+        let again = |dir: &std::path::Path| {
+            let known = crate::known::Known::load(dir.join(crate::known::FILE));
+            let nowhere: ReachNow = Arc::new(Reach::default);
+            Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, nowhere)
+        };
+        let control = again(&dir);
+        assert_eq!(
+            control.mirrors()[0].shown_name(),
+            "Monitors",
+            "named before it answers"
+        );
+        assert!(!answers(&control, who(1, "Stage 1"), "Stage 1"));
+        assert!(answers(&control, who(2, "Monitors"), "Monitors"));
+        assert_eq!(control.note_of(id), None);
+        control.shutdown();
+        // A list from before it said which device each is: the first that answers, said once.
+        let file = dir.join(crate::known::FILE);
+        std::fs::write(&file, format!("{}\n{id}\n", crate::known::HEAD)).unwrap();
+        let control = again(&dir);
+        assert!(answers(&control, who(3, "Foyer"), "Foyer"));
+        let line = control.note_of(id).unwrap();
+        assert!(
+            line.starts_with("taken for Foyer, the first to answer here"),
+            "{line}"
+        );
+        assert!(!answers(&control, who(2, "Monitors"), "Monitors"));
+        control.shutdown();
+        let control = again(&dir);
+        assert!(answers(&control, who(3, "Foyer"), "Foyer"));
+        assert_eq!(control.note_of(id), None, "not again");
+        control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An engine somebody listens to is not dropped for being silent; let go, it has the
+    /// ordinary minute. The network rule drops it all the same.
+    #[test]
+    fn a_held_engine_stays_while_it_is_silent() {
+        let t0 = Instant::now();
+        let secs = |n| t0 + Duration::from_secs(n);
+        let id = "192.0.2.41:65000";
+        let mut found = Found::default();
+        let home = || on("192.0.2.77");
+        found.judge(&listed(&[id]), &[], &home, t0);
+        found.held.insert(id.into());
+        let silent = [mirror(id, false)];
+        // Four others at its address wait for a place all the while.
+        let others = [
+            "192.0.2.41:1",
+            "192.0.2.41:2",
+            "192.0.2.41:3",
+            "192.0.2.41:4",
+        ];
+        for n in (10..=3_600).step_by(10) {
+            let (_, drop) = found.judge(&listed(&others), &silent, &home, secs(n));
+            assert!(!drop.iter().any(|d| d == id), "dropped at {n} s");
+        }
+        found.held.clear();
+        assert!(found
+            .judge(&[], &silent, &home, secs(3_660))
+            .1
+            .iter()
+            .all(|d| d != id));
+        assert!(found
+            .judge(&[], &silent, &home, secs(3_661))
+            .1
+            .iter()
+            .any(|d| d == id));
+        let mut found = Found::default();
+        found.judge(&listed(&[id]), &[], &home, t0);
+        found.held.insert(id.into());
+        let (_, drop) = found.judge(&[], &silent, &|| on("198.51.100.77"), secs(1));
+        assert_eq!(drop, [id]);
+    }
+
+    /// One pass over a full list (256 of the person's own and 64 found), each device asking for
+    /// its row's note after it.
+    #[test]
+    fn what_is_said_of_320_devices_is_worked_out_in_one_pass() {
+        let (_rt, control, dir) = told();
+        let mut inner = lock(&control.inner);
+        for i in 0..320u32 {
+            let id = format!("198.51.{}.{}:65000", i / 250, 1 + i % 250);
+            let mut aid = [0; 16];
+            // Each tenth says the ID of the one before it.
+            let said = if i % 10 == 0 { i.saturating_sub(1) } else { i };
+            aid[..4].copy_from_slice(&(said + 1).to_be_bytes());
+            let info = Some(DeviceInfoEntry {
+                aid,
+                ..DeviceInfoEntry::default()
+            });
+            inner.devices.push(Device {
+                info,
+                engine: Some(true),
+                ..mirror(&id, i % 3 != 0)
+            });
+            if i < 256 {
+                let _ = inner.known.as_mut().unwrap().note(&id);
+                inner.found.own.insert(id);
+            }
+        }
+        let mut best = Duration::MAX;
+        for _ in 0..20 {
+            inner.changed();
+            let began = Instant::now();
+            let view = inner.view();
+            best = best.min(began.elapsed());
+            assert_eq!((view.shown.len(), view.same.len()), (320, 31));
+        }
+        // Asked again, it is the same one: no other pass.
+        let view = inner.view();
+        assert!(Arc::ptr_eq(&view, &inner.view()));
+        drop(inner);
+        let began = Instant::now();
+        let notes = view
+            .shown
+            .iter()
+            .filter(|id| control.note_of(id).is_some())
+            .count();
+        let rows = began.elapsed();
+        println!("one pass {best:?}, 320 rows' notes {rows:?}");
+        assert!(notes >= 62);
+        // Ten times as long for a build that is not optimized.
+        let most = Duration::from_millis(if cfg!(debug_assertions) { 10 } else { 1 });
+        assert!(best < most, "{best:?}");
+        control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_names_addresses_are_tried_in_turns_of_both_kinds_and_all_of_them_over_time() {
+        let v6 = |i: u16| SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, i], 65000));
+        let v4 = |i: u8| SocketAddr::from(([192, 0, 2, i], 65000));
+        // As a system gives them: IPv6 first.
+        let all: Vec<SocketAddr> = (1..=6).map(v6).chain([v4(1)]).collect();
+        assert_eq!(turn_of(all.clone(), 0), [v4(1), v6(1), v6(2), v6(3)]);
+        let tried: BTreeSet<SocketAddr> = (0..7).flat_map(|n| turn_of(all.clone(), n)).collect();
+        assert_eq!(tried.len(), 7);
+        assert_eq!(turn_of(all, 1).len(), NAME_ADDRESSES);
+        assert_eq!(
+            turn_of(vec![v6(1), v4(1)], 5),
+            [v4(1), v6(1)],
+            "few: always all"
+        );
+        assert!(turn_of(Vec::new(), 3).is_empty());
+    }
+
+    /// What cannot be saved is said, on the device's own row and in the line under the list;
+    /// and so is a list that could not be written.
+    #[test]
+    fn what_is_not_saved_is_said() {
+        let (_rt, control, dir) = told();
+        control.add("192.0.2.41:65000");
+        assert_eq!(control.found_note(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        control.add("192.0.2.42:65000");
+        let line = control.found_note().unwrap();
+        assert!(
+            line.starts_with("The list of your devices could not be saved ("),
+            "{line}"
+        );
+        assert_eq!(control.note_of("192.0.2.41:65000"), None);
+        control.add("two words:65000");
+        let why = control.note_of("two words:65000").unwrap();
+        assert_eq!(why, "not saved: it is no address or name this app can keep");
+        assert!(control
+            .found_note()
+            .unwrap()
+            .contains("1 device you added is not saved"));
+        control.shutdown();
+    }
+
+    /// Past the most kept nothing is let go in silence: the new one is followed, and it is
+    /// said that it is not saved.
+    #[test]
+    fn a_device_added_to_a_full_list_is_followed_and_said_not_to_be_saved() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let dir = std::env::temp_dir().join(format!("anyway-full-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(crate::known::FILE);
+        let most = crate::known::OWN_MOST;
+        let lines: String = (0..most)
+            .map(|i| format!("amp{i}.invalid:65000\n"))
+            .collect();
+        std::fs::write(&file, format!("{}\n{lines}", crate::known::HEAD)).unwrap();
+        let known = crate::known::Known::load(file);
+        let nowhere: ReachNow = Arc::new(Reach::default);
+        let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, nowhere);
+        assert_eq!(
+            (control.snapshot().len(), control.found_note()),
+            (most, None)
+        );
+        control.add("new.invalid:65000");
+        assert_eq!(control.snapshot().len(), most + 1);
+        assert_eq!(control.found_note(), unsaved_line(1));
+        assert!(control
+            .note_of("new.invalid:65000")
+            .unwrap()
+            .starts_with("not saved: this app keeps 256"));
+        control
+            .forget(&read(&control, "amp7.invalid:65000"))
+            .unwrap();
+        assert_eq!(control.found_note(), None, "there is room");
+        let kept = std::fs::read_to_string(dir.join(crate::known::FILE)).unwrap();
+        assert!(kept.ends_with("\nnew.invalid:65000\n") && !kept.contains("amp7."));
+        control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A search asks the rule for each address right before it connects to it: a change of
@@ -2228,8 +3460,11 @@ mod tests {
             assert!(inner.reached(id, number).is_none());
         }
         assert_eq!(std::fs::read_to_string(&file).unwrap(), list);
-        // Added by the person: theirs on any network, and saved once reached.
+        // Added by the person: theirs on any network, and saved at once.
         control.add_address("192.0.2.41", 65000);
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(saved, format!("{list}{id}\n"));
+        control.add_address("192.0.2.42", 65000);
         assert!(control.may_connect(id));
         {
             let mut inner = lock(&control.inner);
@@ -2238,157 +3473,16 @@ mod tests {
                 inner.reached(id, newer - 1).is_none(),
                 "an older task of its"
             );
-            assert!(inner.reached(id, newer).is_some());
+            assert!(inner.reached(id, newer).is_some(), "last of the list again");
         }
         control.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// "Add as mine" adds the address asked about, its interface (scope) and all, and only
-    /// while the device there is reachable now and answers by the name the question showed.
-    /// Not answered yet, answered with no name, not reachable, renamed (another machine took
-    /// the address), or no longer listed: nothing is added, and the line says why.
-    #[test]
-    fn add_as_mine_adds_the_address_asked_about_and_only_the_device_asked_about() {
-        use anyway_route::core::view::{ADD_CHANGED, ADD_GONE};
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let reach: ReachNow = Arc::new(|| on("192.0.2.77"));
-        let dir = std::env::temp_dir().join(format!("anyway-as-mine-{}", std::process::id()));
-        let known = crate::known::Known::load(dir.join("none"));
-        let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, reach);
-        // A link-local IPv6 address on interface 4, made from numbers so that none is spelled
-        // out here.
-        let (id, bare) = (
-            format!("[{:x}::1%4]:65000", 0xfe80),
-            format!("[{:x}::1]:65000", 0xfe80),
-        );
-        let id = id.as_str();
-        control.mirror(&mut lock(&control.inner), id.into(), "Amp".into());
-        // No connection: the test says what the device answers.
-        lock(&control.inner).stop(id);
-        let asked = |c: &Control| c.trust().into_iter().find(|t| t.0 == id).unwrap().3;
-        let own = |c: &Control, id: &str| lock(&c.inner).found.is_own(id);
-        let refused = |c: &Control, answered: &str| c.add_as_mine(id, answered) == Err(ADD_CHANGED);
-        // Only heard: nothing to add by.
-        assert_eq!(asked(&control), "");
-        assert!(refused(&control, "") && refused(&control, "Amp"));
-        // Answered with no name: nothing either.
-        control.update(id, |d| (d.engine, d.reachable) = (Some(true), true));
-        assert_eq!(asked(&control), "");
-        assert!(refused(&control, "") && refused(&control, "Amp"));
-        // Answered as Amp: the question holds that name.
-        control.update(id, |d| (d.name, d.model) = ("Amp".into(), "A2".into()));
-        assert_eq!(asked(&control), "Amp");
-        // Not reachable now: what it answered before proves nothing.
-        control.update(id, |d| d.reachable = false);
-        assert!(refused(&control, "Amp"));
-        // Another machine took the address and answers by its own name.
-        control.update(id, |d| (d.reachable, d.name) = (true, "Desk".into()));
-        assert!(refused(&control, "Amp"));
-        assert!(!own(&control, id), "not added");
-        // Amp again: added, at the address asked about.
-        control.update(id, |d| d.name = "Amp".into());
-        assert_eq!(control.add_as_mine(id, "Amp"), Ok(()));
-        assert!(own(&control, id));
-        assert!(!own(&control, &bare), "its interface kept");
-        assert!(!control.snapshot().iter().any(|d| d.id == bare));
-        assert_eq!(
-            control.add_as_mine("192.0.2.200:65000", "Amp"),
-            Err(ADD_GONE)
-        );
-        control.shutdown();
-    }
-
-    /// What the engines list is read at each address's one written form, the phone's own; any
-    /// engine in reach that names the address otherwise than the device answers, and "Add as
-    /// mine" asks again.
-    #[test]
-    fn an_engine_naming_the_address_otherwise_makes_add_as_mine_ask_again() {
-        use anyway_route::core::view::ADD_CHANGED;
-        let upper = format!("[{:X}:{:X}::41]:65000", 0x2001, 0xdb8);
-        let canonical = format!("[{:x}:{:x}::41]:65000", 0x2001, 0xdb8);
-        let engine = |id: &str, entries: Vec<FoundDeviceEntry>| Device {
-            engine: Some(true),
-            devices_found: entries,
-            ..mirror(id, true)
-        };
-        let listing = engine("192.0.2.9:65000", vec![found_entry(&upper)]);
-        let addresses: Vec<String> = listed_now(&[listing]).into_iter().map(|(a, _)| a).collect();
-        assert_eq!(addresses, [canonical]);
-
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let reach: ReachNow = Arc::new(|| on("192.0.2.77"));
-        let dir = std::env::temp_dir().join(format!("anyway-every-name-{}", std::process::id()));
-        let known = crate::known::Known::load(dir.join("none"));
-        let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, reach);
-        let id = "192.0.2.41:65000";
-        let engines = ["192.0.2.9:65000", "192.0.2.10:65000"];
-        for at in [id].into_iter().chain(engines) {
-            control.mirror(&mut lock(&control.inner), at.into(), String::new());
-            lock(&control.inner).stop(at);
-            control.update(at, |d| (d.engine, d.reachable) = (Some(true), true));
-        }
-        control.update(id, |d| d.name = "Amp".into());
-        let list = |c: &Control, at: &str, name: &str| {
-            c.update(at, |d| {
-                d.devices_found = vec![FoundDeviceEntry {
-                    name: name.into(),
-                    ..found_entry(id)
-                }];
-            });
-        };
-        list(&control, engines[0], "Amp");
-        list(&control, engines[1], "Desk");
-        assert_eq!(
-            control.add_as_mine(id, "Amp"),
-            Err(ADD_CHANGED),
-            "the second disagrees"
-        );
-        list(&control, engines[1], "");
-        assert_eq!(
-            control.add_as_mine(id, "Amp"),
-            Ok(()),
-            "no name says nothing"
-        );
-        control.shutdown();
-    }
-
-    /// The phone's own browser hears another name at the address while the device is still
-    /// reachable under the old one: "Add as mine" asks again.
-    #[test]
-    fn a_new_name_heard_by_the_phone_makes_add_as_mine_ask_again() {
-        use anyway_route::core::view::ADD_CHANGED;
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let reach: ReachNow = Arc::new(|| on("192.0.2.77"));
-        let dir = std::env::temp_dir().join(format!("anyway-heard-anew-{}", std::process::id()));
-        let known = crate::known::Known::load(dir.join("none"));
-        let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, reach);
-        let id = "192.0.2.41:65000";
-        control.found_nearby("192.0.2.41", 65000, "Amp".into());
-        lock(&control.inner).stop(id);
-        control.update(id, |d| {
-            (d.engine, d.reachable, d.name) = (Some(true), true, "Amp".into());
-        });
-        control.found_nearby("192.0.2.41", 65000, "Desk".into());
-        assert_eq!(control.add_as_mine(id, "Amp"), Err(ADD_CHANGED));
-        // Heard again with no name: the name heard last still counts.
-        control.found_nearby("192.0.2.41", 65000, String::new());
-        assert_eq!(control.add_as_mine(id, "Amp"), Err(ADD_CHANGED));
-        control.found_nearby("192.0.2.41", 65000, "Amp".into());
-        assert_eq!(
-            control.add_as_mine(id, "Amp"),
-            Ok(()),
-            "heard as it answers"
-        );
-        control.shutdown();
-    }
-
     /// The phone's own browser and an engine's list disagree on a device's name: the name the
-    /// phone heard itself is kept, and "Add as mine" on a question taken before it answered
-    /// asks again.
+    /// phone heard itself is kept.
     #[test]
     fn a_name_the_phone_heard_is_not_overwritten_by_an_engines_list() {
-        use anyway_route::core::view::ADD_CHANGED;
         let rt = tokio::runtime::Runtime::new().unwrap();
         let reach: ReachNow = Arc::new(|| on("192.0.2.77"));
         let dir = std::env::temp_dir().join(format!("anyway-two-names-{}", std::process::id()));
@@ -2396,7 +3490,6 @@ mod tests {
         let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, reach);
         let (id, engine) = ("192.0.2.41:65000", "192.0.2.9:65000");
         control.found_nearby("192.0.2.41", 65000, "Amp".into());
-        let heard = control.trust().into_iter().find(|t| t.0 == id).unwrap().3;
         control.mirror(&mut lock(&control.inner), engine.into(), String::new());
         control.update(engine, |d| {
             (d.engine, d.reachable) = (Some(true), true);
@@ -2419,7 +3512,6 @@ mod tests {
             Some("Amp"),
             "the phone's own"
         );
-        assert_eq!(control.add_as_mine(id, &heard), Err(ADD_CHANGED));
         control.shutdown();
     }
 

@@ -58,12 +58,25 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func trust() -> [DeviceTrust] {
         core.trust().map {
-            DeviceTrust(id: $0.id, own: $0.own, reason: $0.reason, add: $0.add, addLine: $0.addLine, address: $0.address,
-                        answered: $0.answered)
+            DeviceTrust(id: $0.id, own: $0.own, reason: $0.reason, add: $0.add, addLine: $0.addLine, address: $0.address)
         }
     }
 
-    func addAsMine(id: String, answered: String) -> String? { core.addAsMine(id: id, answered: answered) }
+    func shownDevice(device: String) -> Shown? { core.shownDevice(device: device).map(Shown.init) }
+
+    func savedDevice(device: String) -> Shown? { core.savedDevice(device: device).map(Shown.init) }
+
+    func addAsMine(shown: Shown) throws(CoreError) { try mapped { try core.addAsMine(shown: shown.rust) } }
+
+    func useThisOne(shown: Shown) throws(CoreError) { try mapped { try core.useThisOne(shown: shown.rust) } }
+
+    func forget(shown: Shown) throws(CoreError) { try mapped { try core.forget(shown: shown.rust) } }
+
+    func otherDevice(device: String) -> OtherDevice? {
+        core.otherDevice(device: device).map { OtherDevice(name: $0.name, was: $0.was) }
+    }
+
+    func deviceNote(device: String) -> String? { core.deviceNote(device: device) }
 
     func addAddress(host: String, port: UInt16) { core.addAddress(host: host, port: port) }
 
@@ -75,9 +88,16 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func isSearching() -> Bool { core.isSearching() }
 
-    func pair(code: String) throws(CoreError) -> String {
+    func askEngine(code: String) throws(CoreError) -> Shown {
+        var shown: AnywayRouteMobile.ShownDevice?
+        try mapped { shown = try core.askEngine(code: code) }
+        guard let shown else { throw .unreachable }
+        return Shown(shown)
+    }
+
+    func pair(shown: Shown) throws(CoreError) -> String {
         var id = ""
-        try mapped { id = try core.pair(code: code) }
+        try mapped { id = try core.pair(shown: shown.rust) }
         return id
     }
 
@@ -297,5 +317,16 @@ private extension ListenStats {
                   resyncs: s.resyncs, jitterMs: s.jitterMs, longestDropoutMs: s.longestDropoutMs,
                   delayMs: s.delayMs, marginMs: s.marginMs, rateCorrectionPpm: s.rateCorrectionPpm,
                   unheard: s.unheard)
+    }
+}
+
+extension Shown {
+    init(_ s: AnywayRouteMobile.ShownDevice) {
+        self.init(id: s.id, address: s.address, deviceId: s.deviceId, name: s.name)
+    }
+
+    /// As the core takes it back.
+    var rust: AnywayRouteMobile.ShownDevice {
+        AnywayRouteMobile.ShownDevice(id: id, address: address, deviceId: deviceId, name: name)
     }
 }

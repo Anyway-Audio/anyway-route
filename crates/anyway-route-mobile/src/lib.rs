@@ -43,6 +43,59 @@ use anyway_route::core::view;
 use anyway_route::core::view::lock;
 use anyway_route::core::view::matrix::ListenOptions;
 
+/// A device as the person reads about it before they act on it: what they say yes to. Each act
+/// (`add_as_mine`, `use_this_one`, `forget`, `pair`) takes the one it was asked with, and is
+/// refused with a line, nothing done, when another device or another address is there by then.
+/// From `shown_device` (or `ask_engine`), and given back as it is.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ShownDevice {
+    /// The device's row.
+    pub id: String,
+    /// Where it answers, `address:port`; "" when that is not known.
+    pub address: String,
+    /// Its device ID, 32 hex digits; "" when it says none.
+    pub device_id: String,
+    /// Its name, to show in the question.
+    pub name: String,
+}
+
+impl From<control::Shown> for ShownDevice {
+    fn from(s: control::Shown) -> ShownDevice {
+        ShownDevice {
+            id: s.id,
+            address: s.at,
+            device_id: s.aid.map_or_else(String::new, |aid| known::Who::hex(&aid)),
+            name: s.name,
+        }
+    }
+}
+
+impl From<ShownDevice> for control::Shown {
+    fn from(s: ShownDevice) -> control::Shown {
+        let hex = |s: &str| {
+            (s.len() == 32)
+                .then(|| u128::from_str_radix(s, 16).ok())
+                .flatten()
+        };
+        control::Shown {
+            aid: hex(&s.device_id).map(u128::to_be_bytes),
+            id: s.id,
+            at: s.address,
+            name: s.name,
+        }
+    }
+}
+
+/// Another device that answers where one the person added did
+/// ([`MobileCore::other_device`]).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct OtherDevice {
+    /// The name of the one that answers now.
+    pub name: String,
+    /// The name of the one that did.
+    pub was: String,
+}
+
 /// What the core is started with.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct CoreConfig {
@@ -427,7 +480,7 @@ impl MobileCore {
         _turn: &MutexGuard<'_, ()>,
         patch: ListenPatch,
     ) -> Result<(), CoreError> {
-        let devices = self.control.snapshot();
+        let devices = self.control.mirrors();
         let heard = self.heard();
         // A stream held whose description is gone (no longer announced) is known by the one
         // it plays from; one with neither is refused by ear in the check.
@@ -531,21 +584,12 @@ impl MobileCore {
 
     /// The line for the foot of the device list when devices were found that are not in it: how
     /// many, and why (they have not answered, or wait for their turn to be tried: at most 64
-    /// at once, four at one address). A found device is listed once it has answered. None when
-    /// there is none.
+    /// at once, four at one address). A found device is listed once it has answered.
+    /// Then, a line each: devices that say they are the same as one listed, how many the person
+    /// added are not saved (256 are kept), and that the list could not be written. None when
+    /// there is nothing to say.
     pub fn devices_note(&self) -> Option<String> {
         self.control.found_note()
-    }
-
-    /// "Add as mine": device `id` (as in [`DeviceTrust::id`]) becomes the person's own, as
-    /// [`MobileCore::add_address`] makes what they type: saved once reached, and connected to on
-    /// any network, at that very address. `answered` is the [`DeviceTrust::answered`] the
-    /// person was asked about: when the device there now answers as another, or is no longer
-    /// listed, nothing is added and the line says why (`view::ADD_CHANGED`,
-    /// `view::ADD_GONE`, to show where the act's lines go); None once added.
-    pub fn add_as_mine(&self, id: String, answered: String) -> Option<String> {
-        let added = self.control.add_as_mine(&id, &answered);
-        added.err().map(str::to_string)
     }
 
     /// Whose each device is, and why one is not connected when the rule keeps it away: for the
@@ -553,14 +597,13 @@ impl MobileCore {
     pub fn trust(&self) -> Vec<api::DeviceTrust> {
         let away = anyway_route::core::view::KEPT_AWAY;
         let all = self.control.trust().into_iter();
-        all.map(|(id, own, kept, answered)| api::DeviceTrust {
+        all.map(|(id, own, kept)| api::DeviceTrust {
             id: id.clone(),
             own,
             reason: kept.then(|| away.to_string()),
             add: (!own).then(|| view::ADD_AS_MINE.to_string()),
             add_line: (!own).then(|| view::ADD_AS_MINE_LINE.to_string()),
             address: id,
-            answered,
         })
         .collect()
     }
@@ -588,11 +631,64 @@ impl MobileCore {
         self.control.name_port(&device, output, index, &name)
     }
 
-    /// Mirrors the AES70 device at `host`:`port`, which **the person chose** (typed it, say).
-    /// It is theirs from then on: saved once reached, and connected to on any network. Never
-    /// for a device the app only heard of or searched for: that is `found_nearby`.
+    /// Mirrors the AES70 device at `host`:`port`, which **the person chose** (typed it, say):
+    /// `host` an IPv4 or IPv6 address or a name, which is looked up again at each connection.
+    /// It is theirs from then on: saved at once, whether or not it answers, as they typed it,
+    /// and connected to on any network, until `forget`. Never for a device the app only heard
+    /// of or searched for: that is `found_nearby`.
     pub fn add_address(&self, host: String, port: u16) {
         self.control.add_address(&host, port);
+    }
+
+    /// What is to be said on a device's own row (`device`: its id), one a line: that it is not
+    /// saved and why, or that another says it is the same device. None when there is nothing.
+    pub fn device_note(&self, device: String) -> Option<String> {
+        self.control.note_of(&device)
+    }
+
+    /// When another device answers where one the person added did (its address was given to
+    /// another, or it has a new device ID after a reset): the names of both. The row stays the
+    /// old one's, off, and nothing is sent to the other until `use_this_one`. None otherwise.
+    pub fn other_device(&self, device: String) -> Option<OtherDevice> {
+        let (name, was) = self.control.other(&device)?;
+        Some(OtherDevice { name, was })
+    }
+
+    /// Device `device` (its row's id) as it is now, to ask the person about before an act: its
+    /// name and address are what the question shows. None when there is no such row.
+    pub fn shown_device(&self, device: String) -> Option<ShownDevice> {
+        self.control.shown_now(&device).map(ShownDevice::from)
+    }
+
+    /// Device `device` as it is saved, to ask the person about before `forget`: while another
+    /// device answers there (`other_device`), it is the saved one's name that the question must
+    /// show. None when there is no such row.
+    pub fn saved_device(&self, device: String) -> Option<ShownDevice> {
+        self.control.saved_as(&device).map(ShownDevice::from)
+    }
+
+    /// "Add as mine": the device found on the network becomes the person's own, saved with which
+    /// device it is and kept on any network. Refused, with a line and nothing done, when it is
+    /// another by now than the one they read about.
+    pub fn add_as_mine(&self, shown: ShownDevice) -> Result<(), CoreError> {
+        self.control.add_shown(&shown.into())
+    }
+
+    /// "Use this one": the other device that answers where one the person added did
+    /// (`other_device`) is the one they mean from now on: it is saved in the other's place.
+    /// NotFound when no other answers there; refused when it is a third by now.
+    pub fn use_this_one(&self, shown: ShownDevice) -> Result<(), CoreError> {
+        self.control.use_this(&shown.into())
+    }
+
+    /// Lets go of a device the person added or paired with, or of one kept from an earlier
+    /// version: not saved, and not listed unless it is found on the network again. What a
+    /// person mistyped stays listed, unreachable, until this. A paired device is forgotten
+    /// whole: this version keeps no keys, and one that does forgets them here too. NotFound
+    /// when there is no such device; refused, with the reason, for one only found, or when
+    /// another is saved there than the one they read about (`saved_device`).
+    pub fn forget(&self, shown: ShownDevice) -> Result<(), CoreError> {
+        self.control.forget(&shown.into())
     }
 
     /// The app's own browser (Bonjour) heard an AES70 device called `name` at `host`:`port`, an
@@ -765,39 +861,51 @@ impl MobileCore {
         });
     }
 
-    /// Pairs with an engine by the code its page shows (see [`pairing`]): tries the code's
-    /// addresses in order and mirrors the first that answers as an Anyway engine, which is
-    /// the person's from then on, saved before this returns (an IPv4 address).
-    /// Its id; refused for a code that is not an
-    /// engine's or when no address answers. Blocks while it tries: call it off the main thread.
-    pub fn pair(&self, code: String) -> Result<String, CoreError> {
+    /// The engine a pairing code (see [`pairing`]) leads to, for the person to read about before
+    /// they pair: the first of the code's addresses, in order, that answers as an Anyway engine,
+    /// asked its name. Refused for a code that is not an engine's or when no address answers.
+    /// Nothing is saved. Blocks while it asks: call it off the main thread.
+    ///
+    /// **It connects, so only at the person's word.** A code they scanned in the app is theirs. An
+    /// `anyway://` link is not: any web page can open one, and would have the phone connect to
+    /// addresses of its choice. For a link, show what the code itself says first
+    /// (`engine_code`, which connects to nothing), and call this once they have agreed.
+    pub fn ask_engine(&self, code: String) -> Result<ShownDevice, CoreError> {
         let c = pairing::parse_with(&code, &reach_now(self.pair_loopback))?;
         let rt = self.runtime.as_ref().ok_or(CoreError::Unreachable)?;
         let first = rt.block_on(async {
             for a in &c.addresses {
-                let Ok(sa) = a.parse::<std::net::SocketAddr>() else {
-                    continue;
-                };
-                // An engine, not merely something listening there.
-                if control::answers_as_engine(a, PAIR_WAIT).await {
-                    return Some(sa);
+                if let Some(shown) = control::who_is_at(a, PAIR_WAIT).await {
+                    return Some(shown);
                 }
             }
             None
         });
-        let Some(sa) = first else {
+        first.map(ShownDevice::from).ok_or_else(|| {
             let who = if c.name.trim().is_empty() {
                 "The engine"
             } else {
                 c.name.as_str()
             };
-            return Err(CoreError::refused(format!(
-                "{who} did not answer at any address in its code"
-            )));
-        };
-        // It answered, and the person said Connect: theirs, and saved now, not once it is read.
-        self.control.add_answered(&sa.ip().to_string(), sa.port());
-        Ok(control::key(&sa.ip().to_string(), sa.port()))
+            CoreError::refused(format!("{who} did not answer at any address in its code"))
+        })
+    }
+
+    /// Pairs with the engine the person read about (`ask_engine`): it is asked once more who it
+    /// is, and is theirs from then on, saved with which device it is before this returns, in the place of
+    /// another that was saved at that address. Its
+    /// id; Unreachable when it does not answer any more, refused when another does. Blocks while
+    /// it asks: call it off the main thread.
+    pub fn pair(&self, shown: ShownDevice) -> Result<String, CoreError> {
+        let shown = control::Shown::from(shown);
+        let at = shown.at.parse::<std::net::SocketAddr>().ok();
+        let may = at.is_some_and(|at| reach_now(self.pair_loopback).takes(at.ip()));
+        if !may || shown.id != shown.at {
+            return Err(CoreError::refused("not an engine this phone may pair with"));
+        }
+        let rt = self.runtime.as_ref().ok_or(CoreError::Unreachable)?;
+        let now = rt.block_on(control::who_is_at(&shown.at, PAIR_WAIT));
+        self.control.pair_shown(&shown, now)
     }
 
     /// A search is under way.

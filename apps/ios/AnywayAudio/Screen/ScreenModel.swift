@@ -114,24 +114,24 @@ final class ScreenModel {
         }.map(\.element)
     }
 
-    /// "Add as mine" asked about, waiting for the person to confirm: the device, its name and
-    /// address as they were when asked, and who it said it was (`answered`, the core's).
-    /// Confirmed, that device is added whatever the rows do, unless another answers there now.
+    /// "Add as mine" asked about, waiting for the person to confirm: the device as the core
+    /// showed it when asked (`shown`: its name, address and device ID), given back to the core.
+    /// Confirmed, that device is added whatever the rows do, unless another is there by now.
     struct AddAsk: Equatable {
-        let id: String
-        let name: String
-        let address: String
+        let shown: Shown
         let add: String
         let line: String?
-        let answered: String
+        var id: String { shown.id }
+        var name: String { CoreRules.shortName(shown.name) }
+        var address: String { shown.address }
     }
     private(set) var addAsk: AddAsk?
 
-    /// A tap on "Add as mine": asks first, naming the device and its address.
+    /// A tap on "Add as mine": asks first, naming the device and its address as the core reads
+    /// them now.
     func askAddAsMine(_ row: LinkRow) {
-        guard let add = row.add else { return }
-        addAsk = AddAsk(id: row.id, name: CoreRules.shortName(row.name), address: row.address ?? "", add: add,
-                        line: row.addLine, answered: row.answered)
+        guard let add = row.add, let shown = core.shownDevice(device: row.id) else { return }
+        addAsk = AddAsk(shown: shown, add: add, line: row.addLine)
     }
 
     /// The question's message, a line each: the address first, on its own line (the device
@@ -147,14 +147,89 @@ final class ScreenModel {
     /// core finds another answering there now; then its line is on the status line.
     func confirmAddAsMine(_ ask: AddAsk) {
         if addAsk == ask { addAsk = nil }
-        if let why = core.addAsMine(id: ask.id, answered: ask.answered) {
-            lastSaid = ""
-            lastProblem = why
-        }
-        refresh()
+        trusted { (core: RouteCore) throws(CoreError) in try core.addAsMine(shown: ask.shown) }
     }
 
     func cancelAddAsMine() { addAsk = nil }
+
+    /// An act on the person's trust (add, use, forget): done now (the core only holds its
+    /// lock), its refusal on the status line.
+    @discardableResult
+    private func trusted(_ act: (RouteCore) throws(CoreError) -> Void) -> Bool {
+        defer { refresh() }
+        do throws(CoreError) {
+            try act(core)
+            return true
+        } catch {
+            lastSaid = ""
+            lastProblem = DevicesModel.words(error)
+            return false
+        }
+    }
+
+    /// "Forget" or "Use this one" asked about, waiting for the person: the device as the core
+    /// showed it then, given back to it.
+    struct TrustAsk: Equatable {
+        enum Act: Equatable { case forget, useThisOne }
+        let act: Act
+        let shown: Shown
+        /// The question, a fixed shape: the name short and isolated.
+        var title: String {
+            switch act {
+            case .forget: "Forget \(CoreRules.shortName(shown.name))?"
+            case .useThisOne: "Use \(CoreRules.shortName(shown.name))?"
+            }
+        }
+        var message: String {
+            switch act {
+            case .forget: "You can add it again.\nAddress: \(shown.address)"
+            case .useThisOne: "It is kept in the place of the device that answered here before.\nAddress: \(shown.address)"
+            }
+        }
+        var button: String {
+            switch act {
+            case .forget: "Forget"
+            case .useThisOne: "Use this one"
+            }
+        }
+    }
+    private(set) var trustAsk: TrustAsk?
+
+    /// Whether device `id` can be forgotten here: the person's own, saved.
+    func canForget(_ id: String) -> Bool {
+        core.trust().first { $0.id == id }?.own ?? false
+    }
+
+    /// A tap on "Forget": asks first, naming the device as it is saved.
+    func askForget(_ id: String) {
+        guard let shown = core.savedDevice(device: id) else { return }
+        trustAsk = TrustAsk(act: .forget, shown: shown)
+    }
+
+    /// A tap on "Use this one": asks first, naming the device that answers there now.
+    func askUseThisOne(_ id: String) {
+        guard core.otherDevice(device: id) != nil, let shown = core.shownDevice(device: id) else { return }
+        trustAsk = TrustAsk(act: .useThisOne, shown: shown)
+    }
+
+    /// Confirmed, the question `ask` (its button holds it): done on the device asked about.
+    func confirmTrust(_ ask: TrustAsk) {
+        if trustAsk == ask { trustAsk = nil }
+        switch ask.act {
+        case .forget:
+            if trusted({ (core: RouteCore) throws(CoreError) in try core.forget(shown: ask.shown) }) {
+                devicePath.removeAll { $0 == ask.shown.id }
+            }
+        case .useThisOne:
+            trusted { (core: RouteCore) throws(CoreError) in try core.useThisOne(shown: ask.shown) }
+        }
+    }
+
+    func cancelTrust() { trustAsk = nil }
+
+    /// The core's lines for device `id`'s row, and the other device answering there.
+    func deviceNote(_ id: String) -> String? { core.deviceNote(device: id) }
+    func otherDevice(_ id: String) -> OtherDevice? { core.otherDevice(device: id) }
     private(set) var listenNote = ""
 
     init(core: RouteCore, listen: ListenModel, changes: CoreChanges? = nil, defaults: UserDefaults = .standard) {

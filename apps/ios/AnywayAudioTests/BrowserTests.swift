@@ -34,7 +34,8 @@ final class RecordingCore: RouteCore, @unchecked Sendable {
     }
     func search() { inner.search() }
     func isSearching() -> Bool { inner.isSearching() }
-    func pair(code: String) throws(CoreError) -> String { try inner.pair(code: code) }
+    func askEngine(code: String) throws(CoreError) -> Shown { try inner.askEngine(code: code) }
+    func pair(shown: Shown) throws(CoreError) -> String { try inner.pair(shown: shown) }
     func streams() -> [StreamRow] { inner.streams() }
     func setListen(_ patch: ListenPatch) throws(CoreError) { try inner.setListen(patch) }
     func listenPatch() -> ListenPatch { inner.listenPatch() }

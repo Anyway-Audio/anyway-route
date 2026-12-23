@@ -41,6 +41,7 @@ struct DevicePageView: View {
                         Text(state.noPage?.words ?? "").pageText().foregroundStyle(Style.mute)
                             .padding(.top, Style.unit * 2)
                     }
+                    trust
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.bottom, Style.unit * 4)
@@ -64,6 +65,18 @@ struct DevicePageView: View {
         }
         .onChange(of: model.mode) { focus = nil }
         .onDisappear { state.leave() }
+        // Asked before it is done, naming the device as the core showed it; the button holds the
+        // question it was made for (the alert's closing may clear it first).
+        .alert(
+            Text(verbatim: model.trustAsk?.title ?? ""),
+            isPresented: Binding(get: { model.trustAsk != nil }, set: { if !$0 { model.cancelTrust() } }),
+            presenting: model.trustAsk
+        ) { ask in
+            Button(ask.button, role: ask.act == .forget ? .destructive : nil) { model.confirmTrust(ask) }
+            Button("Cancel", role: .cancel) { model.cancelTrust() }
+        } message: { ask in
+            Text(verbatim: ask.message)
+        }
         // With -fake-core only, `-open-typed <text>` in Location and `-open-submit YES`
         // (screenshots; `-open-device` and `-open-lock` bring the page up unlocked).
         .task {
@@ -72,6 +85,40 @@ struct DevicePageView: View {
             state.type(.location, typed)
             if defaults.bool(forKey: "open-submit") { state.submit(.location) }
         }
+    }
+
+    /// Whose the device is: the core's lines for its row, "Use this one" while another device
+    /// answers where the person's did, and "Forget" for one of theirs.
+    @ViewBuilder
+    private var trust: some View {
+        let id = state.id
+        let note = model.deviceNote(id)
+        let other = model.otherDevice(id)
+        if note != nil || other != nil || model.canForget(id) {
+            VStack(alignment: .leading, spacing: 0) {
+                hairline
+                if let note {
+                    Text(verbatim: note).pageText().foregroundStyle(Style.attention)
+                        .padding(.vertical, Style.unit)
+                }
+                if other != nil {
+                    trustButton("Use this one") { model.askUseThisOne(id) }
+                }
+                if model.canForget(id) {
+                    trustButton("Forget") { model.askForget(id) }
+                }
+            }
+            .padding(.top, Style.unit * 2)
+        }
+    }
+
+    private func trustButton(_ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(verbatim: title).smallCaps(weight: .bold)
+                .frame(maxWidth: .infinity, minHeight: Style.target, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     /// `Matrix / {name}`: the way back.

@@ -29,7 +29,8 @@ final class RefusingCore: RouteCore, @unchecked Sendable {
     func setObserver(_ observer: CoreObserver?) {}
     func search() {}
     func isSearching() -> Bool { false }
-    func pair(code: String) throws(CoreError) -> String { throw error }
+    func askEngine(code: String) throws(CoreError) -> Shown { throw error }
+    func pair(shown: Shown) throws(CoreError) -> String { throw error }
 }
 
 @MainActor

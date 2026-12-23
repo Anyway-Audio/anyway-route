@@ -96,7 +96,8 @@ struct DevicesModelTests {
         model.offer(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
         #expect(model.offered?.name == "Desk")
         #expect(model.offered?.addresses == ["192.0.2.10:65000"])
-        #expect(!core.calls.contains { $0.hasPrefix("pair") })
+        #expect(model.offered?.shown == nil, "a link's engine is not asked who it is")
+        #expect(core.contacts == 0)
     }
 
     @Test func connectingWhatIsOfferedPairs() async throws {
@@ -107,9 +108,28 @@ struct DevicesModelTests {
         model.declineOffered()
         let ok = await model.connect(shown)
         #expect(ok)
-        #expect(core.calls.last == "pair anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
+        // Only now, after the person's word: asked who it is, then paired.
+        #expect(Array(core.calls.suffix(2)) == ["askEngine anyway://engine?v=1&name=Desk&a=192.0.2.10:65000",
+                                                 "pair 192.0.2.10:65000"])
         #expect(model.offered == nil)
         #expect(model.lastProblem == nil)
+    }
+
+    /// A code scanned in the app is the person's to connect to: its engine is asked who it is
+    /// first, and the question names it as it answered and where; Connect pairs with that one,
+    /// not asked again.
+    @Test func aScannedCodeAsksTheEngineThenPairsWithTheOneShown() async throws {
+        let model = DevicesModel(core: core)
+        let ok = await model.offerScanned(code: "anyway://engine?v=1&a=192.0.2.10:65000")
+        #expect(ok)
+        let o = try #require(model.offered)
+        let shown = try #require(o.shown)
+        #expect(model.connectLines(o) == ["Name: \(CoreRules.shortName(shown.name))", "Address: 192.0.2.10:65000"])
+        #expect(core.calls.filter { $0.hasPrefix("pair") }.isEmpty)
+        model.declineOffered()
+        #expect(await model.connect(o))
+        #expect(core.calls.filter { $0.hasPrefix("askEngine") }.count == 1)
+        #expect(core.calls.last == "pair 192.0.2.10:65000")
     }
 
     /// While one code waits for an answer, another (a page opening links one after another)
@@ -139,7 +159,7 @@ struct DevicesModelTests {
         model.offer(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
         model.declineOffered()
         #expect(model.offered == nil)
-        #expect(!core.calls.contains { $0.hasPrefix("pair") })
+        #expect(core.contacts == 0)
     }
 
     @Test func aCodeThatIsNotAnEnginesSaysSo() async {

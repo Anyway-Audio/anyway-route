@@ -44,18 +44,25 @@ final class DevicesModel {
     /// The Connect question's title: fixed, since any link can open it.
     static let connectTitle = "Connect to this engine?"
 
-    /// The Connect question's message, a line each: the name the code claims, short and
-    /// isolated (none for no name), then where it points.
+    /// The Connect question's message, a line each. Asked already (a code scanned in the app):
+    /// the name the engine answered by, short and isolated, and where it answered. A link not yet
+    /// asked: the name the code itself claims (none for no name), then where it points.
     func connectLines(_ o: OfferedCode) -> [String] {
-        (o.name.isEmpty ? [] : ["Name: \(CoreRules.shortName(o.name))"])
+        if let shown = o.shown {
+            return ["Name: \(CoreRules.shortName(shown.name))", "Address: \(shown.address)"]
+        }
+        return (o.name.isEmpty ? [] : ["Name: \(CoreRules.shortName(o.name))"])
             + ["The code points to \(o.addresses.joined(separator: ", "))."]
     }
 
-    /// An engine's code waiting for the person to say Connect.
+    /// An engine's code waiting for the person to say Connect: what the code itself says, and,
+    /// for one scanned in the app, the engine it led to as it answered (`shown`; nil for a link,
+    /// which nothing has connected to yet).
     struct OfferedCode: Equatable {
         let text: String
         let name: String
         let addresses: [String]
+        var shown: Shown? = nil
     }
 
     /// The code scanned or opened, shown with whose it is and where it points; nothing is
@@ -81,33 +88,57 @@ final class DevicesModel {
 
     func declineOffered() { offered = nil }
 
-    /// Pairs with `code`, the one the person saw and said Connect to (not whatever is offered
-    /// by the time this runs): true when one of its addresses answered as an engine.
-    func connect(_ code: OfferedCode) async -> Bool {
-        if offered == code { offered = nil }
-        return await pair(code: code.text)
+    /// A code the person scanned in the app: theirs to connect to, so the engine it leads to is
+    /// asked its name (off the main thread) and offered as it answered. True when it is offered.
+    func offerScanned(code: String) async -> Bool {
+        guard offer(code: code, scanned: true), let o = offered else { return false }
+        let core = self.core
+        let result: Result<Shown, CoreError> = await Task.detached {
+            do throws(CoreError) { return .success(try core.askEngine(code: code)) } catch { return .failure(error) }
+        }.value
+        switch result {
+        case .success(let shown):
+            if offered == o { offered?.shown = shown }
+            return offered?.shown == shown
+        case .failure(let error):
+            if offered == o { offered = nil }
+            lastProblem = Self.words(error)
+            return false
+        }
     }
 
-    /// Pairs by an engine's code: true when an address in it answered as an engine; else why
-    /// not, in `lastProblem`.
-    private func pair(code: String) async -> Bool {
+    /// Pairs with `code`, the one the person saw and said Connect to (not whatever is offered
+    /// by the time this runs): true when its engine answered and was paired. A link's engine is
+    /// asked who it is only now, after the person's word, then paired.
+    func connect(_ code: OfferedCode) async -> Bool {
+        if offered == code { offered = nil }
         let core = self.core
+        let text = code.text, asked = code.shown
         let result: Result<String, CoreError> = await Task.detached {
-            do throws(CoreError) { return .success(try core.pair(code: code)) } catch { return .failure(error) }
+            do throws(CoreError) {
+                let shown: Shown
+                if let asked { shown = asked } else { shown = try core.askEngine(code: text) }
+                return .success(try core.pair(shown: shown))
+            } catch { return .failure(error) }
         }.value
         refresh()
         switch result {
         case .success:
             lastProblem = nil
             return true
-        case .failure(.refused(let why)):
-            lastProblem = why
-        case .failure(.unreachable):
-            lastProblem = "the engine is not reachable"
-        case .failure(.notFound):
-            lastProblem = "no such engine"
+        case .failure(let error):
+            lastProblem = Self.words(error)
+            return false
         }
-        return false
+    }
+
+    /// A refusal's words, for the status line.
+    static func words(_ error: CoreError) -> String {
+        switch error {
+        case .refused(let why): why
+        case .unreachable: "the engine is not reachable"
+        case .notFound: "no such engine"
+        }
     }
 
     /// Searches when no engine is reachable (a network that does not carry Bonjour to the

@@ -273,6 +273,26 @@ listed at its end.
   After a restart the same engines are there once they are found anew on that network; to have
   one on any network, add it by its address or pair with it. An engine paired with is saved
   before the phone says so, not once it is read.
+- **The phone keeps every device a person added.** Only IPv4 addresses that had answered once
+  were saved: one typed by its host name, paired by an IPv6 address or never reached did not
+  come back after a restart. Each is now saved the moment it is added, as it was typed; a name
+  is looked up again at each connection, each of its addresses tried in turn. A device added by
+  its name and found at its address is listed once. A damaged list keeps what can be read of
+  it, where one bad byte lost it all. None is ever dropped for another: past 256 the app says
+  that a new one is not saved. `forget` lets go of a device; the app has no button for
+  it yet.
+- **An address is not a device.** The phone saves which device each one a person added is (its
+  device ID and name) as it first answers. When another answers there one day, it is not shown
+  as the saved one: the row stays, off, and says "Another device answers here now (NAME); was
+  OLDNAME". Nothing is sent to the other until the person says that it is the one they mean
+  (`use_this_one`; the app has no button for it yet).
+  Every act a person is asked about (Add as mine, Use this one, Forget, pair) takes the device as
+  they read about it, and does nothing but say so when another is there by then. A device saved by an earlier version is the
+  first that answers, said once. A device that is no Anyway device says no ID, so another of
+  that kind in its place is not told.
+- **No device takes another's place on the phone for what it says of itself.** One found that
+  claims the device ID of one the person added is listed beside it, and a line says so; so are
+  two of the person's own that answer at once with one ID (cards cloned from one image).
 - A patch file over 8 MiB is not read (it is left alone, and said).
 
 ### Fixed

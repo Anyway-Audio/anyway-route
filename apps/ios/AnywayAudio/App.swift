@@ -21,6 +21,11 @@ struct AnywayAudioApp: App {
         (core as? FakeCore)?.refuseActs = UserDefaults.standard.integer(forKey: "fake-refuse-acts")
         // UI tests: a device that offers "Add as mine".
         if let id = UserDefaults.standard.string(forKey: "fake-not-own") { (core as? FakeCore)?.notOwn(id) }
+        if UserDefaults.standard.bool(forKey: "fake-show-contacts") { FakeCore.shown = core as? FakeCore }
+        // UI tests: another device answers where the person's `id` did.
+        if let id = UserDefaults.standard.string(forKey: "fake-other") {
+            (core as? FakeCore)?.otherAnswers(id, name: "Monitors")
+        }
         let changes = CoreChanges()
         core.setObserver(changes)
         _devices = State(initialValue: DevicesModel(core: core, changes: changes))

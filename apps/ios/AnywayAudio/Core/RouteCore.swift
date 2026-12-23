@@ -176,11 +176,26 @@ protocol RouteCore: AnyObject, Sendable {
     func linkSummary() -> LinkSummary
     /// Whose each device is, and why one is not connected when the rule keeps it away.
     func trust() -> [DeviceTrust]
-    /// "Add as mine": the device becomes the person's own (saved, on any network), as an address
-    /// they type does, at that very address. `answered` is `DeviceTrust.answered` as it was when
-    /// the person was asked: when another device answers there now, or it is gone, nothing is
-    /// added and the core's line says why; nil once added.
-    func addAsMine(id: String, answered: String) -> String?
+    /// Device `device` as it is now, for the question before an act on it: its name and address
+    /// are what the question shows, and the act is given it back. nil: no such row.
+    func shownDevice(device: String) -> Shown?
+    /// Device `device` as it is saved, for the question before "Forget" (while another answers
+    /// there, the saved one's name). nil: no such row.
+    func savedDevice(device: String) -> Shown?
+    /// "Add as mine": the device the person read about (`shownDevice`) becomes their own, saved
+    /// with which device it is. Refused, nothing done and the core's line, when another device or
+    /// another address is there by now.
+    func addAsMine(shown: Shown) throws(CoreError)
+    /// "Use this one": the other device that answers where one the person added did
+    /// (`otherDevice`) is saved in its place. Refused when it is a third by now.
+    func useThisOne(shown: Shown) throws(CoreError)
+    /// "Forget": the device the person read about (`savedDevice`) is theirs no more; its pairing
+    /// keys go too. Refused for one only found, or when another is saved there.
+    func forget(shown: Shown) throws(CoreError)
+    /// When another device answers where one the person added did: both names. nil otherwise.
+    func otherDevice(device: String) -> OtherDevice?
+    /// What is to be said on a device's own row (the core's lines); nil: nothing.
+    func deviceNote(device: String) -> String?
     /// How the two ears are timed, in a sentence; "" with fewer than two.
     func listenNote() -> String
     /// The three edits wait for the engine: not on the main thread.
@@ -206,9 +221,13 @@ protocol RouteCore: AnyObject, Sendable {
     /// a search is under way. The observer is told as engines are found and when it ends.
     func search()
     func isSearching() -> Bool
-    /// Pairs by an engine's code (its QR code): the first of its addresses that answers is
-    /// mirrored and remembered. Its id. Blocks while it tries: not on the main thread.
-    func pair(code: String) throws(CoreError) -> String
+    /// The engine a code leads to, asked its name: it **connects**, so only at the person's word
+    /// (for a link, once they said Connect to what the code itself says). Nothing is saved.
+    /// Blocks: not on the main thread.
+    func askEngine(code: String) throws(CoreError) -> Shown
+    /// Pairs with the engine the person read about (`askEngine`): asked once more, then theirs,
+    /// saved. Its id. Blocks: not on the main thread.
+    func pair(shown: Shown) throws(CoreError) -> String
     func streams() -> [StreamRow]
     /// Plays what the patch names in each ear. A patch that cannot be played changes nothing;
     /// an ear that fails to start is cleared and the other plays on (the error names the ear).
@@ -238,8 +257,17 @@ extension RouteCore {
     /// A core that judges no device (the tests' stand-ins) gives no reasons.
     func trust() -> [DeviceTrust] { [] }
 
-    /// A core with nothing to add (the tests' stand-ins) does nothing.
-    func addAsMine(id: String, answered: String) -> String? { nil }
+    /// A core with no trust of its own (the tests' stand-ins): each device as its row says, and
+    /// nothing to add, use or forget.
+    func shownDevice(device: String) -> Shown? {
+        devices().first { $0.id == device }.map { Shown(id: $0.id, address: $0.id, deviceId: "", name: $0.name) }
+    }
+    func savedDevice(device: String) -> Shown? { shownDevice(device: device) }
+    func addAsMine(shown: Shown) throws(CoreError) {}
+    func useThisOne(shown: Shown) throws(CoreError) { throw .notFound }
+    func forget(shown: Shown) throws(CoreError) { throw .notFound }
+    func otherDevice(device: String) -> OtherDevice? { nil }
+    func deviceNote(device: String) -> String? { nil }
 
     /// A core whose listen never waits has nothing to cut short.
     func interrupt() {}
@@ -279,8 +307,27 @@ struct DeviceTrust: Sendable, Equatable {
     var addLine: String? = nil
     /// Where the phone reaches it (`address:port`): shown with its name wherever it is offered.
     var address: String? = nil
-    /// Who it said it is (the core's, not for showing): kept with the question "Add as mine?".
-    var answered: String = ""
+}
+
+/// A device as the person reads about it before they act on it (the core's `ShownDevice`):
+/// what they say yes to, given back to the act as it is.
+struct Shown: Sendable, Equatable, Hashable {
+    /// Its row.
+    let id: String
+    /// Where it answers, `address:port`; "" when not known.
+    let address: String
+    /// Its device ID, 32 hex digits; "" when it says none.
+    let deviceId: String
+    /// Its name, to show (short and isolated) in the question.
+    let name: String
+}
+
+/// Another device that answers where one the person added did (the core's).
+struct OtherDevice: Sendable, Equatable {
+    /// The one that answers now.
+    let name: String
+    /// The one that did.
+    let was: String
 }
 
 /// One device of the link's panel.
@@ -297,8 +344,6 @@ struct LinkRow: Identifiable, Sendable, Equatable {
     var addLine: String? = nil
     /// Where the phone reaches it (the core's): a name is the device's to claim, this is not.
     var address: String? = nil
-    /// Who it said it is (the core's, not for showing), given back with "Add as mine".
-    var answered: String = ""
 }
 
 /// The phone's link: the header's sign and word, and the panel it slides out. The shape of the
@@ -348,12 +393,11 @@ struct LinkSummary: Sendable, Equatable {
             LinkRow(id: d.id, name: d.displayName,
                     words: since[d.id].map { "Not reachable since \($0)" } ?? "Not reachable", reachable: false,
                     reason: judged[d.id]?.reason, add: judged[d.id]?.add, addLine: judged[d.id]?.addLine,
-                    address: judged[d.id]?.address, answered: judged[d.id]?.answered ?? "")
+                    address: judged[d.id]?.address)
         }
         let reached = devices.filter(\.reachable).map {
             LinkRow(id: $0.id, name: $0.displayName, words: "Live", reachable: true,
-                    add: judged[$0.id]?.add, addLine: judged[$0.id]?.addLine, address: judged[$0.id]?.address,
-                    answered: judged[$0.id]?.answered ?? "")
+                    add: judged[$0.id]?.add, addLine: judged[$0.id]?.addLine, address: judged[$0.id]?.address)
         }
         return LinkSummary(state: state, header: state == .lost ? "Lost" : "Live", label: label,
                            title: "\(live) of \(total) live", rows: missing + reached)

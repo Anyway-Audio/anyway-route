@@ -250,38 +250,129 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         set { lock.withLock { judgedRows = newValue }; notify() }
     }
     private var judgedRows: [String: DeviceTrust] = [:]
-    /// As the core: the device becomes the person's own, unless it answers as another now than
-    /// when the person was asked (the core's line, `addChanged`).
-    func addAsMine(id: String, answered: String) -> String? {
-        let why: String? = lock.withLock {
-            calls.append("addAsMine \(id)")
-            guard (judgedRows[id]?.answered ?? "") == answered else { return Self.addChanged }
-            judgedRows[id] = DeviceTrust(id: id, own: true, reason: nil)
-            return nil
+    /// Which device answers at each row now (its device ID), as the core reads it; a test or
+    /// `swapDevice` puts another there.
+    private var answering: [String: String] = [:]
+    /// Another device answering where the person's did (`otherDevice`), and each row's lines.
+    private var others: [String: OtherDevice] = [:]
+    private var notes: [String: String] = [:]
+
+    /// Another device answers at `id` now (a new device ID), as after the address was given to
+    /// another machine: an act on what was read about before is refused.
+    func swapDevice(_ id: String) {
+        lock.withLock { answering[id] = "ffffffffffffffffffffffffffffffff" }
+        notify()
+    }
+
+    /// `other` answers where the person's `id` did (`-fake-other <id>`, tests).
+    func otherAnswers(_ id: String, name: String) {
+        lock.withLock {
+            let was = rows.first { $0.id == id }?.name ?? id
+            others[id] = OtherDevice(name: name, was: was)
+            notes[id] = "Another device answers here now (\(CoreRules.shortName(name))); was \(CoreRules.shortName(was))"
         }
         notify()
-        return why
     }
-    /// The core's line (view::ADD_CHANGED).
-    static let addChanged = "Not added: another device answers at this address now. Look at it again before adding it."
+
+    func shownDevice(device: String) -> Shown? {
+        lock.withLock {
+            guard let row = rows.first(where: { $0.id == device }) else { return nil }
+            let name = others[device]?.name ?? row.name
+            return Shown(id: device, address: judgedRows[device]?.address ?? device,
+                         deviceId: answering[device] ?? "00000000000000000000000000000001",
+                         name: name)
+        }
+    }
+
+    func savedDevice(device: String) -> Shown? {
+        guard let now = shownDevice(device: device) else { return nil }
+        let was = lock.withLock { others[device]?.was }
+        return Shown(id: now.id, address: now.address, deviceId: now.deviceId, name: was ?? now.name)
+    }
+
+    /// The core's refusal of an act on `shown` when another is there by now.
+    static func changed(_ shown: Shown, now: String) -> CoreError {
+        .refused("nothing was done: \(shown.id) has changed since you read about \(CoreRules.shortName(shown.name)); \(CoreRules.shortName(now)) is there now. Look again")
+    }
+
+    /// As the core: the device read about becomes the person's own, unless another device or
+    /// another address is there by now.
+    func addAsMine(shown: Shown) throws(CoreError) {
+        lock.withLock { calls.append("addAsMine \(shown.id)") }
+        guard let now = shownDevice(device: shown.id) else { throw .notFound }
+        guard (now.address, now.deviceId) == (shown.address, shown.deviceId) else { throw Self.changed(shown, now: now.name) }
+        lock.withLock { judgedRows[shown.id] = DeviceTrust(id: shown.id, own: true, reason: nil) }
+        notify()
+    }
+
+    func useThisOne(shown: Shown) throws(CoreError) {
+        lock.withLock { calls.append("useThisOne \(shown.id)") }
+        guard lock.withLock({ others[shown.id] }) != nil else { throw .notFound }
+        guard let now = shownDevice(device: shown.id) else { throw .notFound }
+        guard now.deviceId == shown.deviceId else { throw Self.changed(shown, now: now.name) }
+        lock.withLock {
+            if let i = rows.firstIndex(where: { $0.id == shown.id }) {
+                let r = rows[i]
+                rows[i] = DeviceRow(id: r.id, name: now.name, kind: r.kind, health: r.health,
+                                    clockRole: r.clockRole, clockState: r.clockState, reachable: true)
+            }
+            others[shown.id] = nil
+            notes[shown.id] = nil
+        }
+        notify()
+    }
+
+    func forget(shown: Shown) throws(CoreError) {
+        lock.withLock { calls.append("forget \(shown.id)") }
+        guard let saved = savedDevice(device: shown.id) else { throw .notFound }
+        guard saved.deviceId == shown.deviceId || lock.withLock({ others[shown.id] }) != nil else {
+            throw Self.changed(shown, now: saved.name)
+        }
+        lock.withLock {
+            rows.removeAll { $0.id == shown.id }
+            others[shown.id] = nil
+            notes[shown.id] = nil
+            judgedRows[shown.id] = nil
+        }
+        notify()
+    }
+
+    func otherDevice(device: String) -> OtherDevice? { lock.withLock { others[device] } }
+
+    func deviceNote(device: String) -> String? { lock.withLock { notes[device] } }
 
     /// UI tests (`-fake-not-own <id>`): device `id` is not the person's own and offers "Add as
     /// mine", in the core's words.
     func notOwn(_ id: String) {
         judged[id] = DeviceTrust(id: id, own: false, reason: nil, add: "Add as mine",
-                                 addLine: "Keeps this device, on any network.", address: "192.0.2.5:65000",
-                                 answered: "a3:Amp0:")
+                                 addLine: "Keeps this device, on any network.", address: "192.0.2.5:65000")
     }
 
     func trust() -> [DeviceTrust] {
         lock.withLock { rows.map { judgedRows[$0.id] ?? DeviceTrust(id: $0.id, own: true, reason: nil) } }
     }
 
-    /// The fake pairs any code the core's rule reads (see CoreRules.engineCode).
-    func pair(code: String) throws(CoreError) -> String {
-        lock.withLock { calls.append("pair \(code)") }
-        guard let c = CoreRules.engineCode(code) else { throw .refused("not an Anyway engine code") }
-        return addDevice(name: c.name)
+    /// The fake core whose contacts the screen shows (`-fake-show-contacts`, UI tests).
+    nonisolated(unsafe) static var shown: FakeCore?
+
+    /// How many times the fake was asked to connect to an engine (`askEngine`, `pair`): what a
+    /// link must not do before the person's word.
+    var contacts: Int { lock.withLock { calls.filter { $0.hasPrefix("askEngine ") || $0.hasPrefix("pair ") }.count } }
+
+    /// The fake "connects" to any code the core's rule reads (see CoreRules.engineCode): the
+    /// engine there answers by the code's name, or "Stage engine" for none.
+    func askEngine(code: String) throws(CoreError) -> Shown {
+        lock.withLock { calls.append("askEngine \(code)") }
+        guard let c = CoreRules.engineCode(code), let at = c.addresses.first else {
+            throw .refused("not an Anyway engine code")
+        }
+        return Shown(id: at, address: at, deviceId: "0123456789abcdef0123456789abcdef",
+                     name: c.name.isEmpty ? "Stage engine" : c.name)
+    }
+
+    func pair(shown: Shown) throws(CoreError) -> String {
+        lock.withLock { calls.append("pair \(shown.id)") }
+        return addDevice(name: shown.name)
     }
 
     func streams() -> [StreamRow] { streamRows }
