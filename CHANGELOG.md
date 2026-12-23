@@ -114,6 +114,10 @@ listed at its end.
   nothing. Until now up to three changes waited for one another, and a correction could take 2 s.
   While changes go on without a pause, one is heard about every half second.
 
+### Changed: the page is lighter to load
+
+- The same page, packed better: a browser fetches 420 KB to open it, where it was 458 KB.
+
 ## 0.1.0-beta.5 (2026-12-23)
 
 A small release, to take soon after beta.4 if a Linux computer sends from a sound card.
