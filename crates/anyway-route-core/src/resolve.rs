@@ -2859,8 +2859,17 @@ fn weigh_unit(
             return;
         }
         if !unit.is_known() {
-            // Which unit it is, is learned from the first path's sender.
+            // Its address on the first path is not known yet; the announcement that gives it is.
+            let its = own.iter().find(|s| claims(s).any(|c| c == b));
+            let learned = its.map(|s| Unit {
+                device,
+                session: Some(session(&s.stream)),
+                ..Unit::default()
+            });
             sub.confirm("it is told to be its own");
+            if let Some(learned) = learned {
+                remember_unit(sub, learned, acts);
+            }
             return;
         }
     }
