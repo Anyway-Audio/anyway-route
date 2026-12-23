@@ -370,7 +370,9 @@ With `--no-announce` or `--discovery sap` none is looked for.
   routing page as an NMOS controller; the `sender_id` kept in
   the patch file (it is kept while the engine runs); a transport file for a send that is not
   sending.
-- Times are the system clock on the PTP timescale (UTC + 37 s), not the engine's PTP time.
+- Times are the system clock on the PTP timescale (UTC and the leap seconds, 37 s today), not the
+  engine's PTP time. The leap seconds come from the kernel or the system's list on Linux; on
+  Windows, and mostly on macOS, they are built in.
 
 ## Tested
 
