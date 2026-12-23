@@ -65,6 +65,7 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "func setFeed(device: String, output: UInt16, option: FeedOption?) throws",
         "func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws",
         "func addAddress(host: String, port: UInt16)",
+        "func forget(device: String)",
         "func foundNearby(host: String, port: UInt16, name: String)",
         "func streams() -> [StreamRow]",
         "func setListen(patch: ListenPatch) throws",

@@ -1036,8 +1036,8 @@ fn an_engine_reached_once_is_mirrored_again_at_the_next_start() {
         core.devices().iter().any(|r| r.id == id && r.reachable)
     });
     assert!(
-        !core.devices().iter().any(|r| r.id == "192.0.2.1:65000"),
-        "an address never reached is not remembered"
+        core.devices().iter().any(|r| r.id == "192.0.2.1:65000"),
+        "an address never reached is remembered too"
     );
 }
 
@@ -1083,6 +1083,45 @@ fn the_last_streams_are_listed_stale_at_the_next_start() {
         .expect("kept from before");
     assert!(desk.stale);
     assert_eq!(desk.channels, 2);
+}
+
+/// What the person added comes back after a restart: by the name they typed, which is looked up
+/// anew, and also if it never answered. Once forgotten it does not.
+#[test]
+fn a_device_added_comes_back_by_its_name_or_never_reached_until_it_is_forgotten() {
+    let dir = Folder::new("kept");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let ids = |core: &MobileCore| -> Vec<String> {
+        let mut ids: Vec<String> = core.devices().into_iter().map(|r| r.id).collect();
+        ids.sort();
+        ids
+    };
+    let by_name = format!("localhost:{}", face.port);
+    let reached = |core: &MobileCore| {
+        let rows = core.devices();
+        rows.iter().any(|r| r.id == by_name && r.reachable)
+    };
+    let core = phone(&dir);
+    core.add_address("192.0.2.1".into(), 65000);
+    core.add_address("2001:DB8::1".into(), 65000);
+    core.add_address(" localhost ".into(), face.port);
+    until("reached by its name", || reached(&core));
+    let want = ["192.0.2.1:65000", "[2001:db8::1]:65000", by_name.as_str()];
+    assert_eq!(ids(&core), want);
+    // Found at its address too: one row, the person's.
+    core.found_nearby("127.0.0.1".into(), face.port, "Desk".into());
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(ids(&core), want);
+    drop(core);
+
+    let core = phone_elsewhere(&dir);
+    assert_eq!(ids(&core), want, "all three, before any answers");
+    until("reached by its name again", || reached(&core));
+    core.forget("192.0.2.1:65000".into());
+    core.forget("[2001:db8::1]:65000".into());
+    assert_eq!(ids(&core), [by_name.as_str()]);
+    drop(core);
+    assert_eq!(ids(&phone_elsewhere(&dir)), [by_name.as_str()]);
 }
 
 /// A search finds, it does not choose: what it finds is not saved, so on another network it is

@@ -186,6 +186,14 @@ listed at its end.
   After a restart the same engines are there once they are found anew on that network; to have
   one on any network, add it by its address or pair with it. An engine paired with is saved
   before the phone says so, not once it is read.
+- **The phone keeps every device a person added.** Only IPv4 addresses that had answered once
+  were saved: one typed by its host name, paired by an IPv6 address or never reached did not
+  come back after a restart. Each is now saved the moment it is added, as it was typed; a name
+  is looked up again at each connection, each of its addresses tried in turn. A device added by
+  its name and found at its address is listed once. A damaged list keeps what can be read of
+  it, where one bad byte lost it all. None is ever dropped for another: past 256 the app says
+  that a new one is not saved. `forget` lets go of a device; the app has no button for
+  it yet.
 - A patch file over 8 MiB is not read (it is left alone, and said).
 
 ### Fixed
