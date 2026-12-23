@@ -877,22 +877,26 @@ export function linkSummary(devices, utcOffsetMin = -new Date().getTimezoneOffse
  * What the link sign is asked about: every Anyway engine the page talks to (`peers`, their
  * snapshots), the one that served the page (`homeKey`) marked. A name is the matrix's
  * (`names`, by key), else the device's own, else its address: never a guess. `seen` (a Map
- * the caller keeps) holds what only the page knows: whether a device ever answered, and since
- * when (`now`, Unix ms) one that did no longer does.
+ * the caller keeps) holds what only the page knows: whether a device ever answered, since when
+ * (`now`, Unix ms) it is asked, and since when one that answered no longer does. How long is
+ * too long is the core's to say (`waited_ms`: asked with no answer, or live and not heard).
  */
 export function linkDevices(peers, homeKey, names, seen, now) {
-  return peers
-    .filter((p) => p.isAnyway !== false)
-    .map((p) => {
-      const live = p.link.state === "live";
-      const s = seen.get(p.key) ?? { live: false, since: null };
-      if (live) Object.assign(s, { live: true, since: null });
-      else if (s.live && s.since === null) s.since = now;
-      seen.set(p.key, s);
-      const own = (p.identity && p.identity.name) || p.foundName;
-      const name = names.get(p.key) ?? (isBlank(own) ? p.key.replace(/^wss?:\/\//, "").replace(/\/$/, "") : own);
-      return { name, state: live ? "live" : s.live ? "lost" : "connecting", since_ms: live ? null : s.since, connected: p.key === homeKey };
-    });
+  const list = peers.filter((p) => p.isAnyway !== false);
+  const keys = new Set(list.map((p) => p.key));
+  for (const k of seen.keys()) if (!keys.has(k)) seen.delete(k);
+  return list.map((p) => {
+    const live = p.link.state === "live";
+    const s = seen.get(p.key) ?? { live: false, since: null, asked: now };
+    if (live) Object.assign(s, { live: true, since: null });
+    else if (s.live && s.since === null) s.since = now;
+    seen.set(p.key, s);
+    const own = (p.identity && p.identity.name) || p.foundName;
+    const name = names.get(p.key) ?? (isBlank(own) ? p.key.replace(/^wss?:\/\//, "").replace(/\/$/, "") : own);
+    const quiet = Math.max(0, Math.round(p.quietMs ?? 0));
+    const waited = live ? quiet : s.live ? 0 : Math.max(0, now - s.asked);
+    return { name, state: live ? "live" : s.live ? "lost" : "connecting", since_ms: live ? now - quiet : s.since, waited_ms: waited, connected: p.key === homeKey };
+  });
 }
 
 /** The rises of a run of reads (oldest first, each `{at, entries}`) added up, by receiver. */
@@ -2191,6 +2195,8 @@ export class Peer {
     this.clockTimer = null;
     this.answers = new Map();
     this.link = { state: "connecting" };
+    /** When anything was last heard from it (this page's clock); null before. */
+    this.heardAt = null;
     this.reachable = false;
     this.identity = null;
     this.isAnyway = null;
@@ -2210,6 +2216,7 @@ export class Peer {
     this.endpoints = null;
     this.statuses = null;
     this.deviceInfo = null;
+    this.infoBefore = null;
     this.states = null;
     this.sendStates = null;
     this.streamsSeen = null;
@@ -2350,6 +2357,7 @@ export class Peer {
     };
     socket.onmessage = (ev) => {
       if (!(ev.data instanceof ArrayBuffer)) return;
+      this.heardAt = this.now();
       this.engine.receive(id, ev.data, this.now());
       this.drive();
     };
@@ -2457,6 +2465,8 @@ export class Peer {
     this.unsupported.clear();
     this.generations.clear();
     this.paging.clear();
+    // Until it is read again, the device ID held is that of the connection before.
+    this.infoBefore = this.deviceInfo;
     this.identity = e.identity();
     this.device = this.findRole(DEVICE_ROLE);
     this.engineObject = this.device === null ? null : this.findRole(ENGINE_ROLE);
@@ -2991,6 +3001,8 @@ export class Peer {
       foundName: this.foundName,
       reachable: this.reachable,
       link: this.link,
+      // How long nothing was heard from it (the clock is read every CLOCK_POLL_MS).
+      quietMs: this.heardAt === null ? 0 : this.now() - this.heardAt,
       identity: this.identity,
       role: this.role,
       isAnyway: this.isAnyway,
@@ -6692,8 +6704,10 @@ function start() {
 
   /** What only the page knows of each device's link (linkDevices). */
   const linkSeen = new Map();
-  /** The connected device's name while its link was last live, and whether it is live now. */
-  let linkWas = { name: "", live: false };
+  /** The connected device's name and device ID, as last read while its link was live. */
+  let linkWas = { name: "", id: "" };
+  /** Whether they were read on this connection. */
+  let linkLive = false;
 
   function drawLink(v, link) {
     const names = new Map(v.receives.map((d) => [d.key, d.place ? `${d.place} / ${d.name}` : d.name]));
@@ -6703,28 +6717,45 @@ function start() {
     ui.link.dataset.sign = sum.state;
     text(ui.linkWho, name);
     attr(ui.linkWho, "href", deviceHash("engine", network.homeKey));
-    attr(ui.linkWho, "title", name);
+    attr(ui.linkWho, "title", sum.text);
     text(ui.linkText, link.state === "closed" ? LINK_WORDS.closed : sum.word || LINK_WORDS.connecting);
     attr(ui.linkSign, "title", sum.count);
     text(ui.linkSpoken, sum.spoken);
     const title = sum.name ? `${sum.name} \u00b7 Anyway Route` : "Anyway Route";
     if (document.title !== title) document.title = title;
-    // The page came back and another engine answers at its address (handed on): said once.
-    const live = link.state === "live";
-    if (live && !linkWas.live && linkWas.name && linkWas.name !== sum.name) say(`Connected to ${sum.name} now (was ${linkWas.name}).`);
-    if (live) linkWas = { name: sum.name, live: true };
-    else linkWas.live = false;
-    if (!ui.linkPanel.hidden) drawLinkPanel(sum);
+    // Another engine answers at the page's address (a name handed on), whatever it is called:
+    // said once, when this connection's device ID is read. An engine that has none is told by
+    // its name.
+    const home = network.peer(network.homeKey);
+    if (link.state === "live" && sum.name && home) {
+      const aid = home.deviceInfo && home.deviceInfo !== home.infoBefore ? home.deviceInfo.aid : "";
+      const none = home.unsupported.has("deviceInfo") || aid === NO_AID;
+      if (aid || none) {
+        const id = none ? "" : aid;
+        const other = id && linkWas.id ? id !== linkWas.id : !linkLive && linkWas.name !== "" && linkWas.name !== sum.name;
+        if (other) say(core.handedOnWords(sum.name, linkWas.name));
+        linkWas = { name: sum.name, id };
+        linkLive = true;
+      }
+    } else linkLive = false;
     linkSum = sum;
+    if (!ui.linkPanel.hidden) drawLinkPanel(sum);
   }
 
   let linkSum = null;
+  /** The details as last built: built again only when something in them changed. */
+  let linkSig = "";
   function drawLinkPanel(sum) {
+    const sig = JSON.stringify([sum.count, sum.devices]);
+    if (sig === linkSig && ui.linkPanel.childElementCount) return;
+    linkSig = sig;
     const list = el("ul");
     for (const d of sum.devices) {
-      const li = el("li", "", d.connected ? `${d.text} \u00b7 connected` : d.text);
+      const li = el("li");
       li.dataset.state = d.state;
-      li.title = d.name;
+      li.title = d.text;
+      // The name gives way, never its state.
+      li.append(el("bdi", "", d.name), el("span", "", ` \u00b7 ${d.said}${d.connected ? " \u00b7 connected" : ""}`));
       list.append(li);
     }
     ui.linkPanel.replaceChildren(el("p", "", sum.count), list);
@@ -6758,8 +6789,10 @@ function start() {
   document.addEventListener(
     "click",
     (ev) => {
-      if (!linkSwallow) return;
+      // A press that became a drag has no click: a key's click after it is no part of it.
+      const swallow = linkSwallow && ev.detail !== 0;
       linkSwallow = false;
+      if (!swallow) return;
       ev.preventDefault();
       ev.stopPropagation();
     },

@@ -433,6 +433,7 @@ pub(crate) fn link_summary_json(devices: &str, utc_offset_min: f64) -> String {
             name: name.to_string(),
             state,
             since_ms: v["since_ms"].as_u64(),
+            waited_ms: v["waited_ms"].as_u64().unwrap_or(0),
             connected: v["connected"].as_bool().unwrap_or(false),
         });
     }
@@ -447,7 +448,7 @@ pub(crate) fn link_summary_json(devices: &str, utc_offset_min: f64) -> String {
         .iter()
         .map(|l| {
             json!({ "name": l.name, "state": words(l.state), "since_ms": l.since_ms,
-                "connected": l.connected, "text": l.text })
+                "connected": l.connected, "said": l.said, "text": l.text })
         })
         .collect();
     let sign = match sum.state {
@@ -462,8 +463,15 @@ pub(crate) fn link_summary_json(devices: &str, utc_offset_min: f64) -> String {
     .to_string()
 }
 
+/// What is said when another device answers at the page's address
+/// (view::link::handed_on_words).
+#[wasm_bindgen(js_name = handedOnWords)]
+pub fn handed_on_words(now: &str, was: &str) -> String {
+    anyway_route_core::view::link::handed_on_words(now, was)
+}
+
 /// The link sign: its state, words and list (view::link::link_summary). `devices` is a JSON
-/// list of `{ name, state: "live"|"connecting"|"lost", since_ms, connected }`.
+/// list of `{ name, state: "live"|"connecting"|"lost", since_ms, waited_ms, connected }`.
 #[wasm_bindgen(js_name = linkSummary)]
 pub fn link_summary(devices: &str, utc_offset_min: f64) -> String {
     link_summary_json(devices, utc_offset_min)
