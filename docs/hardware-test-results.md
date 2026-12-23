@@ -64,6 +64,9 @@ authorization.
 | IS-05-01 Connection API, v1.1 and v1.2 | 61 | 0 | Test Disabled 8 (authorization; test_41, SDPoker). The four failures of 2026-12-20 are gone: a description now has `c=` in its media section, where the tool looks |
 | IS-05-02 Connection API and Node API, v1.1 / v1.2 | 51 / 51 | 4 / 4 | Could Not Test 1 / 1 (from test_13: test_10 and 11 leave the Sender off, so its transport file is 404). test_07, 08: a Receiver given a `sender_id` the registry does not know and a group nothing is announced on, no SDP: 500. test_10, 11: unicast on the multicast Sender: 400 |
 
+**Run again the same day** on `a5c7b763` (Anyway Stream 0.1.0-beta.9, Anyway Control 0.1.0-beta.9), all
+six suites in the same way: the same figures, and the same tests failed.
+
 **Not done here.** A send timed by PTP, a second machine, a controller program, SDPoker through
 the tool.
 

@@ -10,9 +10,10 @@ Self-assessed, for 0.1.0-beta.3 and the changes on main since. A standard withou
 |---|---|---|---|
 | IEEE 1588-2019 (with a-2023, b-2022, c-2024, d-2023, e-2024) | no claim | no claim | none yet |
 | AES67-2023 (PTP on the IEEE 1588-2019 basis) | no claim | no claim | none yet |
+| SMPTE ST 2059-2:2021 | no claim | no claim | none yet |
 | SMPTE ST 2110-10:2022 | no claim | no claim | none yet |
 | AES70-1, AES70-2 and AES70-3, 2024 editions | no claim | no claim | none yet |
-| AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, BCP-003-01, IS-10 | implements, with 2 departures and 12 open requirements | no claim | [nmos.md](nmos.md) |
+| AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, BCP-003-01, IS-10 | implements, with 8 departures and 12 open requirements | no claim | [nmos.md](nmos.md) |
 | RFC 6762, RFC 6763 | no claim | no claim | none yet |
 | RFC 2974 | no claim | no claim | none yet |
 | AES70-2018 | no claim | no claim | none yet |
@@ -27,13 +28,20 @@ On as delivered.
 
 | Departure | Clause | Here | The standard | Reason | Switch | Under strict |
 |---|---|---|---|---|---|---|
-| `ptp.foreign-window-floor` | IEEE 1588-2019 9.3.2.4.5 (shall) | a 4 s floor on the foreign-master window | four announce intervals | Slow masters qualify the same way as fast ones | --conformance (with aes67.announce-interval and aes67.announce-timeout) | no strict mode |
+| `ptp.foreign-window-floor` | IEEE 1588-2019 9.3.2.4.5 (shall) | a 4 s floor on the foreign-master window | four announce intervals | Slow masters qualify the same way as fast ones | --conformance | no strict mode |
 | `ptp.follow-then-take-over` | IEEE 1588-2019 9.3.3 (shall) | a better clock follows the current master, then takes over | the state decision applies at once | No time step when a clock joins | --conformance (each election row on its own) | no strict mode |
 | `ptp.serve-hold` | IEEE 1588-2019 9.2.6.12 (shall) | after a better master goes, waits four of its largest recent Announce gaps (each at most 16 s; 6 s at least; 48 s while fewer than two are known) before serving | serves when the receipt timeout expires | No two masters when a lost master comes back | --conformance (each election row on its own) | no strict mode |
 | `ptp.two-worse-announces` | IEEE 1588-2019 9.3.3 (shall) | takes over at the second worse Announce | takes over at the first | One bad Announce cannot move the network (ER 1009 5.11) | --conformance (each election row on its own) | no strict mode |
 | `ptp.clock-identity` | IEEE 1588-2019 7.5.2.2.1 (shall); IEEE 1588-2019 7.5.2.2.2.2 (shall) | the 2008 EUI-64 form from the MAC (FF-FE in the middle); random with no MAC; on Clock, ptp4l's own | an NUI-48 plus two octets, or an NUI-64; the first three octets an OUI or a CID | The old form; the local-plan identity (the identity module) replaces it | none | no strict mode |
 | `ptp.manufacturer-identity` | IEEE 1588-2019 8.2.5.2 (shall) | manufacturerIdentity 00-00-00 | an OUI or a CID the manufacturer owns | None is owned, and an Administrator CID is not owned (IEEE 802-2024 8.4.4.1) | none | no strict mode |
 | `ptp.profile-identifier` | IEEE 1588-2019 I.3.1 (shall); IEEE 1588-2019 I.4.1 (shall) | reports the default profiles' identifiers of IEEE 1588-2008 (J.3.1, J.4.1) in CLOCK_DESCRIPTION | the 1588-2019 identifiers of I.3.1 and I.4.1 | Not changed yet: fixed with the identifiers in phase 2 | none | no strict mode |
+| `ptp.sync-required` | IEEE 1588-2019 9.3.2.3 (shall); IEEE 1588-2019 9.3.3 (shall) | a better master that has qualified is followed at its first Sync, not before; one that announces and sends no Sync is left out for 10 to 60 s while another is known | every qualified master is weighed, and the state decision applies at once | A master with no Syncs gives no time, and the lock on the one before is kept | --conformance | no strict mode |
+| `ptp.records-kept` | IEEE 1588-2019 9.3.2.3 (shall); IEEE 1588-2019 9.5.3 (shall) | masters weighed and not chosen are remembered, 16 at most and for 64 s; when the master is lost the best of them is followed, and a new one takes the place of the oldest not yet qualified | the records not chosen are deleted, and an Announce from a new master is discarded when the list is full | The next best master is followed with no wait, and a flood of names does not fill the list for good | none | no strict mode |
+| `ptp.stated-interval` | IEEE 1588-2019 I.3.3 (shall); IEEE 1588-2019 I.4.3 (shall); IEEE 1588-2019 9.2.6.12 (shall) | the receipt timeout and the foreign-master window are counted in the interval the master states: the option of 17.8, always on | the clock's own logAnnounceInterval, and the option off until asked for | A master at another rate is neither dropped early nor kept late | none | no strict mode |
+| `ptp.listen-floor` | IEEE 1588-2019 9.2.6.12 (shall) | a clock that starts listens for 6 s at least before it serves | it serves when its receipt timeout expires | One lost Announce is not enough to serve beside a real master | none | no strict mode |
+| `ptp.first-delay-req` | IEEE 1588-2019 9.5.11.2 (shall) | a Delay_Req every second until a first path delay is held, also to a master that allows fewer | no more often, on average, than the master allows | A lost first answer does not hold the lock up, for 32 s at the slowest | none | no strict mode |
+| `ptp.follower-priority` | IEEE 1588-2019 I.3.2 (shall); ST 2059-2:2021 6.5.2 (shall); AES67-2023 A.2.2 (shall) | a clock that only follows reports priority1 and priority2 255 | 128 unless set | The value of a clock of last resort; it weighs nothing while the clock does not serve | none | no strict mode |
+| `ptp.management-read-only` | IEEE 1588-2019 8.1.4.4 (shall) | management messages read the data sets and set none of them | what can be configured can be written | ER 1009 5.14 and 5.15: no host on the network changes a clock over PTP | none | no strict mode |
 
 ### Shortfalls
 
@@ -43,6 +51,8 @@ Not deliberate: not built yet, and no setting changes them.
 |---|---|---|---|---|---|---|
 | `ptp.port-states` | IEEE 1588-2019 9.2.5 (row A2) | no PRE_MASTER, UNCALIBRATED or PASSIVE state | the full state machine | Not built | none | no strict mode |
 | `ptp.time-source` | IEEE 1588-2019 7.6.2.8 (row A27); IEEE 1588-2019 8.2.4.3 (row A29) | timeSource 0xA0 unless the program using the library says otherwise, also when NTP keeps the clock; currentUtcOffsetValid asks that NTP keeps it and, since phase 2, that the offset is known | taken from the real source | Not built | none | no strict mode |
+| `ptp.leap-flags` | IEEE 1588-2019 9.4 (shall) | on its own time a clock says leap59 and leap61 FALSE; a leap second the system's time service knows of is not read | a leap second that is known is announced ahead | Not built | none | no strict mode |
+| `ptp.priority2-fixed` | IEEE 1588-2019 7.6.2.4 (shall) | priority2 is 128 when serving, and cannot be set | any value from 0 to 255 | Not built | none | no strict mode |
 
 ### Options that depart
 
@@ -64,11 +74,13 @@ On as delivered.
 | Departure | Clause | Here | The standard | Reason | Switch | Under strict |
 |---|---|---|---|---|---|---|
 | `aes67.priority1` | AES67-2023 A.2.2 (shall) | priority1 250: Stream when serving by quality; Clock with an XO | priority1 128 | A computer or an XO gives way to a better grandmaster without set-up | --conformance, --priority1; Clock: priority1 = | no strict mode |
-| `aes67.announce-interval` | AES67-2023 A.2.2 (shall) | logAnnounceInterval 0 (1/s) | logAnnounceInterval 1 | A faster change-over when a master goes | --conformance (with aes67.announce-timeout and ptp.foreign-window-floor); Clock: timing = "aes67" | no strict mode |
-| `aes67.announce-timeout` | AES67-2023 A.2.2 (shall) | announceReceiptTimeout 4, with a 6 s floor | announceReceiptTimeout 3 | No false loss on lossy links | --conformance (with aes67.announce-interval and ptp.foreign-window-floor) | no strict mode |
+| `aes67.announce-interval` | AES67-2023 A.2.2 (shall) | logAnnounceInterval 0 (1/s) | logAnnounceInterval 1 | A faster change-over when a master goes | --conformance (with aes67.priority1 and aes67.announce-timeout); Clock: timing = "aes67" | no strict mode |
+| `aes67.announce-timeout` | AES67-2023 A.2.2 (shall) | announceReceiptTimeout 4, with a 6 s floor | announceReceiptTimeout 3 | No false loss on lossy links | --conformance (with aes67.priority1 and aes67.announce-interval) | no strict mode |
 | `aes67.sync-fallback` | AES67-2023 4.0 (shall) | falls back to stream timing after 15 s without a lock | time from PTP | Keeps playing | --sync-failure | no strict mode |
 | `aes67.domain-mismatch` | AES67-2023 8.2 (row 8.2-4) (should) | a receiver joins the stream's PTP domain | does not connect | Works with no set-up | none | no strict mode |
 | `aes67.rtcp` | AES67-2023 6.3 (row 6.3-11/12) (should) | no RTCP | RTCP per RFC 3550 clause 6 | Not built | none | no strict mode |
+| `aes67.late-burst` | AES67-2023 7.5 (row 7.5-5) (shall) | a sender woken late sends every packet that is due, up to 100 ms late | a packet later than 17 packet times, or 17 ms if less, is skipped | A receiver whose buffer is deep enough loses nothing; a skip is a gap for every one | --conformance | no strict mode |
+| `ptp.follower-priority` | IEEE 1588-2019 I.3.2 (shall); ST 2059-2:2021 6.5.2 (shall); AES67-2023 A.2.2 (shall) | a clock that only follows reports priority1 and priority2 255 | 128 unless set | The value of a clock of last resort; it weighs nothing while the clock does not serve | none | no strict mode |
 
 ### Departures from the standards it builds on
 
@@ -76,13 +88,19 @@ On as delivered, against a standard this one references.
 
 | Departure | Clause | Here | The standard | Reason | Switch | Under strict |
 |---|---|---|---|---|---|---|
-| `ptp.foreign-window-floor` | IEEE 1588-2019 9.3.2.4.5 (shall) | a 4 s floor on the foreign-master window | four announce intervals | Slow masters qualify the same way as fast ones | --conformance (with aes67.announce-interval and aes67.announce-timeout) | no strict mode |
+| `ptp.foreign-window-floor` | IEEE 1588-2019 9.3.2.4.5 (shall) | a 4 s floor on the foreign-master window | four announce intervals | Slow masters qualify the same way as fast ones | --conformance | no strict mode |
 | `ptp.follow-then-take-over` | IEEE 1588-2019 9.3.3 (shall) | a better clock follows the current master, then takes over | the state decision applies at once | No time step when a clock joins | --conformance (each election row on its own) | no strict mode |
 | `ptp.serve-hold` | IEEE 1588-2019 9.2.6.12 (shall) | after a better master goes, waits four of its largest recent Announce gaps (each at most 16 s; 6 s at least; 48 s while fewer than two are known) before serving | serves when the receipt timeout expires | No two masters when a lost master comes back | --conformance (each election row on its own) | no strict mode |
 | `ptp.two-worse-announces` | IEEE 1588-2019 9.3.3 (shall) | takes over at the second worse Announce | takes over at the first | One bad Announce cannot move the network (ER 1009 5.11) | --conformance (each election row on its own) | no strict mode |
 | `ptp.clock-identity` | IEEE 1588-2019 7.5.2.2.1 (shall); IEEE 1588-2019 7.5.2.2.2.2 (shall) | the 2008 EUI-64 form from the MAC (FF-FE in the middle); random with no MAC; on Clock, ptp4l's own | an NUI-48 plus two octets, or an NUI-64; the first three octets an OUI or a CID | The old form; the local-plan identity (the identity module) replaces it | none | no strict mode |
 | `ptp.manufacturer-identity` | IEEE 1588-2019 8.2.5.2 (shall) | manufacturerIdentity 00-00-00 | an OUI or a CID the manufacturer owns | None is owned, and an Administrator CID is not owned (IEEE 802-2024 8.4.4.1) | none | no strict mode |
 | `ptp.profile-identifier` | IEEE 1588-2019 I.3.1 (shall); IEEE 1588-2019 I.4.1 (shall) | reports the default profiles' identifiers of IEEE 1588-2008 (J.3.1, J.4.1) in CLOCK_DESCRIPTION | the 1588-2019 identifiers of I.3.1 and I.4.1 | Not changed yet: fixed with the identifiers in phase 2 | none | no strict mode |
+| `ptp.sync-required` | IEEE 1588-2019 9.3.2.3 (shall); IEEE 1588-2019 9.3.3 (shall) | a better master that has qualified is followed at its first Sync, not before; one that announces and sends no Sync is left out for 10 to 60 s while another is known | every qualified master is weighed, and the state decision applies at once | A master with no Syncs gives no time, and the lock on the one before is kept | --conformance | no strict mode |
+| `ptp.records-kept` | IEEE 1588-2019 9.3.2.3 (shall); IEEE 1588-2019 9.5.3 (shall) | masters weighed and not chosen are remembered, 16 at most and for 64 s; when the master is lost the best of them is followed, and a new one takes the place of the oldest not yet qualified | the records not chosen are deleted, and an Announce from a new master is discarded when the list is full | The next best master is followed with no wait, and a flood of names does not fill the list for good | none | no strict mode |
+| `ptp.stated-interval` | IEEE 1588-2019 I.3.3 (shall); IEEE 1588-2019 I.4.3 (shall); IEEE 1588-2019 9.2.6.12 (shall) | the receipt timeout and the foreign-master window are counted in the interval the master states: the option of 17.8, always on | the clock's own logAnnounceInterval, and the option off until asked for | A master at another rate is neither dropped early nor kept late | none | no strict mode |
+| `ptp.listen-floor` | IEEE 1588-2019 9.2.6.12 (shall) | a clock that starts listens for 6 s at least before it serves | it serves when its receipt timeout expires | One lost Announce is not enough to serve beside a real master | none | no strict mode |
+| `ptp.first-delay-req` | IEEE 1588-2019 9.5.11.2 (shall) | a Delay_Req every second until a first path delay is held, also to a master that allows fewer | no more often, on average, than the master allows | A lost first answer does not hold the lock up, for 32 s at the slowest | none | no strict mode |
+| `ptp.management-read-only` | IEEE 1588-2019 8.1.4.4 (shall) | management messages read the data sets and set none of them | what can be configured can be written | ER 1009 5.14 and 5.15: no host on the network changes a clock over PTP | none | no strict mode |
 
 ### Shortfalls
 
@@ -94,6 +112,8 @@ Not deliberate: not built yet, and no setting changes them.
 | `ptp.port-states` | IEEE 1588-2019 9.2.5 (row A2) | no PRE_MASTER, UNCALIBRATED or PASSIVE state | the full state machine | Not built | none | no strict mode |
 | `ptp.time-source` | IEEE 1588-2019 7.6.2.8 (row A27); IEEE 1588-2019 8.2.4.3 (row A29) | timeSource 0xA0 unless the program using the library says otherwise, also when NTP keeps the clock; currentUtcOffsetValid asks that NTP keeps it and, since phase 2, that the offset is known | taken from the real source | Not built | none | no strict mode |
 | `aes67.gmid-eui64` | AES67-2023 3.19 (definition); AES67-2023 3.20 (definition) | the grandmaster ID is an ELI-48 plus two octets, not an EUI-64, from the release that retires ptp.clock-identity for the product | the grandmaster ID defined as an EUI-64 | AES67-2023 4.0 lets the 1588-2019 basis stand | none | no strict mode |
+| `ptp.leap-flags` | IEEE 1588-2019 9.4 (shall) | on its own time a clock says leap59 and leap61 FALSE; a leap second the system's time service knows of is not read | a leap second that is known is announced ahead | Not built | none | no strict mode |
+| `ptp.priority2-fixed` | IEEE 1588-2019 7.6.2.4 (shall) | priority2 is 128 when serving, and cannot be set | any value from 0 to 255 | Not built | none | no strict mode |
 
 ### Options that depart
 
@@ -111,6 +131,58 @@ While one of these runs, nothing here is claimed.
 | Departure | Clause | Here | The standard | Reason | Switch | Under strict |
 |---|---|---|---|---|---|---|
 | `aes67.no-ptp` | AES67-2023 4.0 (shall) | no PTP: ts-refclk:local, stream timing, the device's own clock | time from PTP | Plays where there is no PTP; the phone never runs PTP | --stream-clock, --free-run; Route: --ptp never, --send-own-clock; the phone always | no strict mode |
+
+## SMPTE ST 2059-2:2021
+
+No claim. Known so far:
+
+### Departures
+
+On as delivered.
+
+| Departure | Clause | Here | The standard | Reason | Switch | Under strict |
+|---|---|---|---|---|---|---|
+| `ptp.follower-priority` | IEEE 1588-2019 I.3.2 (shall); ST 2059-2:2021 6.5.2 (shall); AES67-2023 A.2.2 (shall) | a clock that only follows reports priority1 and priority2 255 | 128 unless set | The value of a clock of last resort; it weighs nothing while the clock does not serve | none | no strict mode |
+
+### Departures from the standards it builds on
+
+On as delivered, against a standard this one references.
+
+| Departure | Clause | Here | The standard | Reason | Switch | Under strict |
+|---|---|---|---|---|---|---|
+| `ptp.foreign-window-floor` | IEEE 1588-2019 9.3.2.4.5 (shall) | a 4 s floor on the foreign-master window | four announce intervals | Slow masters qualify the same way as fast ones | --conformance | no strict mode |
+| `ptp.follow-then-take-over` | IEEE 1588-2019 9.3.3 (shall) | a better clock follows the current master, then takes over | the state decision applies at once | No time step when a clock joins | --conformance (each election row on its own) | no strict mode |
+| `ptp.serve-hold` | IEEE 1588-2019 9.2.6.12 (shall) | after a better master goes, waits four of its largest recent Announce gaps (each at most 16 s; 6 s at least; 48 s while fewer than two are known) before serving | serves when the receipt timeout expires | No two masters when a lost master comes back | --conformance (each election row on its own) | no strict mode |
+| `ptp.two-worse-announces` | IEEE 1588-2019 9.3.3 (shall) | takes over at the second worse Announce | takes over at the first | One bad Announce cannot move the network (ER 1009 5.11) | --conformance (each election row on its own) | no strict mode |
+| `ptp.clock-identity` | IEEE 1588-2019 7.5.2.2.1 (shall); IEEE 1588-2019 7.5.2.2.2.2 (shall) | the 2008 EUI-64 form from the MAC (FF-FE in the middle); random with no MAC; on Clock, ptp4l's own | an NUI-48 plus two octets, or an NUI-64; the first three octets an OUI or a CID | The old form; the local-plan identity (the identity module) replaces it | none | no strict mode |
+| `ptp.manufacturer-identity` | IEEE 1588-2019 8.2.5.2 (shall) | manufacturerIdentity 00-00-00 | an OUI or a CID the manufacturer owns | None is owned, and an Administrator CID is not owned (IEEE 802-2024 8.4.4.1) | none | no strict mode |
+| `ptp.profile-identifier` | IEEE 1588-2019 I.3.1 (shall); IEEE 1588-2019 I.4.1 (shall) | reports the default profiles' identifiers of IEEE 1588-2008 (J.3.1, J.4.1) in CLOCK_DESCRIPTION | the 1588-2019 identifiers of I.3.1 and I.4.1 | Not changed yet: fixed with the identifiers in phase 2 | none | no strict mode |
+| `ptp.sync-required` | IEEE 1588-2019 9.3.2.3 (shall); IEEE 1588-2019 9.3.3 (shall) | a better master that has qualified is followed at its first Sync, not before; one that announces and sends no Sync is left out for 10 to 60 s while another is known | every qualified master is weighed, and the state decision applies at once | A master with no Syncs gives no time, and the lock on the one before is kept | --conformance | no strict mode |
+| `ptp.records-kept` | IEEE 1588-2019 9.3.2.3 (shall); IEEE 1588-2019 9.5.3 (shall) | masters weighed and not chosen are remembered, 16 at most and for 64 s; when the master is lost the best of them is followed, and a new one takes the place of the oldest not yet qualified | the records not chosen are deleted, and an Announce from a new master is discarded when the list is full | The next best master is followed with no wait, and a flood of names does not fill the list for good | none | no strict mode |
+| `ptp.stated-interval` | IEEE 1588-2019 I.3.3 (shall); IEEE 1588-2019 I.4.3 (shall); IEEE 1588-2019 9.2.6.12 (shall) | the receipt timeout and the foreign-master window are counted in the interval the master states: the option of 17.8, always on | the clock's own logAnnounceInterval, and the option off until asked for | A master at another rate is neither dropped early nor kept late | none | no strict mode |
+| `ptp.listen-floor` | IEEE 1588-2019 9.2.6.12 (shall) | a clock that starts listens for 6 s at least before it serves | it serves when its receipt timeout expires | One lost Announce is not enough to serve beside a real master | none | no strict mode |
+| `ptp.first-delay-req` | IEEE 1588-2019 9.5.11.2 (shall) | a Delay_Req every second until a first path delay is held, also to a master that allows fewer | no more often, on average, than the master allows | A lost first answer does not hold the lock up, for 32 s at the slowest | none | no strict mode |
+| `ptp.management-read-only` | IEEE 1588-2019 8.1.4.4 (shall) | management messages read the data sets and set none of them | what can be configured can be written | ER 1009 5.14 and 5.15: no host on the network changes a clock over PTP | none | no strict mode |
+
+### Shortfalls
+
+Not deliberate: not built yet, and no setting changes them.
+
+| Departure | Clause | Here | The standard | Reason | Switch | Under strict |
+|---|---|---|---|---|---|---|
+| `ptp.port-states` | IEEE 1588-2019 9.2.5 (row A2) | no PRE_MASTER, UNCALIBRATED or PASSIVE state | the full state machine | Not built | none | no strict mode |
+| `ptp.time-source` | IEEE 1588-2019 7.6.2.8 (row A27); IEEE 1588-2019 8.2.4.3 (row A29) | timeSource 0xA0 unless the program using the library says otherwise, also when NTP keeps the clock; currentUtcOffsetValid asks that NTP keeps it and, since phase 2, that the offset is known | taken from the real source | Not built | none | no strict mode |
+| `ptp.leap-flags` | IEEE 1588-2019 9.4 (shall) | on its own time a clock says leap59 and leap61 FALSE; a leap second the system's time service knows of is not read | a leap second that is known is announced ahead | Not built | none | no strict mode |
+| `ptp.priority2-fixed` | IEEE 1588-2019 7.6.2.4 (shall) | priority2 is 128 when serving, and cannot be set | any value from 0 to 255 | Not built | none | no strict mode |
+
+### Options that depart
+
+Off as delivered: each departs only when its switch is used.
+
+| Departure | Clause | Here | The standard | Reason | Switch | Under strict |
+|---|---|---|---|---|---|---|
+| `ptp.step-guard` | IEEE 1588-2019 11.2 | refuses a time step larger than the limit | follows the master's time | ER 1009 hardening against a false master | --ptp-max-step | no strict mode |
+| `ptp.leader-allow-list` | IEEE 1588-2019 9.3 (shall); IEEE 1588-2019 17.5 (may) | follows only listed grandmasters | follows the master the BMCA picks | An operator's list. The standard's own option, the acceptable master table (17.5), filters by the sending port, not by grandmaster identity, so this is not it: refused under strict | PtpConfig::allowed_grandmasters | no strict mode |
 
 ## SMPTE ST 2110-10:2022
 
@@ -131,13 +203,20 @@ On as delivered, against a standard this one references.
 
 | Departure | Clause | Here | The standard | Reason | Switch | Under strict |
 |---|---|---|---|---|---|---|
-| `ptp.foreign-window-floor` | IEEE 1588-2019 9.3.2.4.5 (shall) | a 4 s floor on the foreign-master window | four announce intervals | Slow masters qualify the same way as fast ones | --conformance (with aes67.announce-interval and aes67.announce-timeout) | no strict mode |
+| `ptp.foreign-window-floor` | IEEE 1588-2019 9.3.2.4.5 (shall) | a 4 s floor on the foreign-master window | four announce intervals | Slow masters qualify the same way as fast ones | --conformance | no strict mode |
 | `ptp.follow-then-take-over` | IEEE 1588-2019 9.3.3 (shall) | a better clock follows the current master, then takes over | the state decision applies at once | No time step when a clock joins | --conformance (each election row on its own) | no strict mode |
 | `ptp.serve-hold` | IEEE 1588-2019 9.2.6.12 (shall) | after a better master goes, waits four of its largest recent Announce gaps (each at most 16 s; 6 s at least; 48 s while fewer than two are known) before serving | serves when the receipt timeout expires | No two masters when a lost master comes back | --conformance (each election row on its own) | no strict mode |
 | `ptp.two-worse-announces` | IEEE 1588-2019 9.3.3 (shall) | takes over at the second worse Announce | takes over at the first | One bad Announce cannot move the network (ER 1009 5.11) | --conformance (each election row on its own) | no strict mode |
 | `ptp.clock-identity` | IEEE 1588-2019 7.5.2.2.1 (shall); IEEE 1588-2019 7.5.2.2.2.2 (shall) | the 2008 EUI-64 form from the MAC (FF-FE in the middle); random with no MAC; on Clock, ptp4l's own | an NUI-48 plus two octets, or an NUI-64; the first three octets an OUI or a CID | The old form; the local-plan identity (the identity module) replaces it | none | no strict mode |
 | `ptp.manufacturer-identity` | IEEE 1588-2019 8.2.5.2 (shall) | manufacturerIdentity 00-00-00 | an OUI or a CID the manufacturer owns | None is owned, and an Administrator CID is not owned (IEEE 802-2024 8.4.4.1) | none | no strict mode |
 | `ptp.profile-identifier` | IEEE 1588-2019 I.3.1 (shall); IEEE 1588-2019 I.4.1 (shall) | reports the default profiles' identifiers of IEEE 1588-2008 (J.3.1, J.4.1) in CLOCK_DESCRIPTION | the 1588-2019 identifiers of I.3.1 and I.4.1 | Not changed yet: fixed with the identifiers in phase 2 | none | no strict mode |
+| `ptp.sync-required` | IEEE 1588-2019 9.3.2.3 (shall); IEEE 1588-2019 9.3.3 (shall) | a better master that has qualified is followed at its first Sync, not before; one that announces and sends no Sync is left out for 10 to 60 s while another is known | every qualified master is weighed, and the state decision applies at once | A master with no Syncs gives no time, and the lock on the one before is kept | --conformance | no strict mode |
+| `ptp.records-kept` | IEEE 1588-2019 9.3.2.3 (shall); IEEE 1588-2019 9.5.3 (shall) | masters weighed and not chosen are remembered, 16 at most and for 64 s; when the master is lost the best of them is followed, and a new one takes the place of the oldest not yet qualified | the records not chosen are deleted, and an Announce from a new master is discarded when the list is full | The next best master is followed with no wait, and a flood of names does not fill the list for good | none | no strict mode |
+| `ptp.stated-interval` | IEEE 1588-2019 I.3.3 (shall); IEEE 1588-2019 I.4.3 (shall); IEEE 1588-2019 9.2.6.12 (shall) | the receipt timeout and the foreign-master window are counted in the interval the master states: the option of 17.8, always on | the clock's own logAnnounceInterval, and the option off until asked for | A master at another rate is neither dropped early nor kept late | none | no strict mode |
+| `ptp.listen-floor` | IEEE 1588-2019 9.2.6.12 (shall) | a clock that starts listens for 6 s at least before it serves | it serves when its receipt timeout expires | One lost Announce is not enough to serve beside a real master | none | no strict mode |
+| `ptp.first-delay-req` | IEEE 1588-2019 9.5.11.2 (shall) | a Delay_Req every second until a first path delay is held, also to a master that allows fewer | no more often, on average, than the master allows | A lost first answer does not hold the lock up, for 32 s at the slowest | none | no strict mode |
+| `ptp.follower-priority` | IEEE 1588-2019 I.3.2 (shall); ST 2059-2:2021 6.5.2 (shall); AES67-2023 A.2.2 (shall) | a clock that only follows reports priority1 and priority2 255 | 128 unless set | The value of a clock of last resort; it weighs nothing while the clock does not serve | none | no strict mode |
+| `ptp.management-read-only` | IEEE 1588-2019 8.1.4.4 (shall) | management messages read the data sets and set none of them | what can be configured can be written | ER 1009 5.14 and 5.15: no host on the network changes a clock over PTP | none | no strict mode |
 
 ### Shortfalls
 
@@ -147,6 +226,8 @@ Not deliberate: not built yet, and no setting changes them.
 |---|---|---|---|---|---|---|
 | `ptp.port-states` | IEEE 1588-2019 9.2.5 (row A2) | no PRE_MASTER, UNCALIBRATED or PASSIVE state | the full state machine | Not built | none | no strict mode |
 | `ptp.time-source` | IEEE 1588-2019 7.6.2.8 (row A27); IEEE 1588-2019 8.2.4.3 (row A29) | timeSource 0xA0 unless the program using the library says otherwise, also when NTP keeps the clock; currentUtcOffsetValid asks that NTP keeps it and, since phase 2, that the offset is known | taken from the real source | Not built | none | no strict mode |
+| `ptp.leap-flags` | IEEE 1588-2019 9.4 (shall) | on its own time a clock says leap59 and leap61 FALSE; a leap second the system's time service knows of is not read | a leap second that is known is announced ahead | Not built | none | no strict mode |
+| `ptp.priority2-fixed` | IEEE 1588-2019 7.6.2.4 (shall) | priority2 is 128 when serving, and cannot be set | any value from 0 to 255 | Not built | none | no strict mode |
 
 ### Options that depart
 

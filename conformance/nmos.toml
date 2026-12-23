@@ -15,7 +15,7 @@ form = "the pages of IS-04 v1.3, IS-05 v1.1 and v1.2 and BCP-002 that bind a nod
 scope = [
   "**Covers:** `anyway-route run --nmos`, the engine as an NMOS node. NMOS is off without that flag.",
   "**Not built:** TLS (BCP-003-01) and authorization (IS-10). The registry groups them with the rest, so the line above names them; nothing of either is here.",
-  "**Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22, with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01, IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). That is not JT-NM testing, and not a certificate.",
+  "**Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22 (the last time on `a5c7b763`), with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01, IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). That is not JT-NM testing, and not a certificate.",
   "**Tried against:** the open-source `nmos-cpp` registry and a script acting as the controller. No commercial controller or registry has been tried, no second machine, and no send timed by PTP while NMOS ran.",
 ]
 
@@ -29,7 +29,7 @@ answer = "https://github.com/Anyway-Audio/anyway-route/issues"
 
 [[identification]]
 item = "Implementation and version"
-answer = "Anyway Route 0.1.0-beta.3 and the changes on main since: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.7"
+answer = "Anyway Route 0.1.0-beta.3 and the changes on main since: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.9"
 
 [[identification]]
 item = "Systems"
@@ -79,7 +79,9 @@ id = "4-API-d"
 level = "shall"
 feature = "CORS headers on every answer"
 answer = "no"
+strict = "no"
 evidence = ["test:a_head_is_read_under_the_host_origin_and_size_rules"]
+departures = ["nmos.cors-listed"]
 note = "Only for the pages listed with `--nmos-allow-origin`: any other page's request is refused (403), so that no web page can change the engine. With `'*'` every answer has them"
 
 [[section.statement]]
@@ -87,10 +89,12 @@ id = "4-API-f"
 level = "shall"
 feature = "`OPTIONS` is answered where the API says so"
 answer = "no"
+strict = "no"
 evidence = [
   "test:a_head_is_read_under_the_host_origin_and_size_rules",
   "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
 ]
+departures = ["nmos.cors-listed"]
 note = "As 4-API-d: answered, but not to a page that is not listed, which gets 403. The tool's run, which had every page listed, passes"
 
 [[section.statement]]
@@ -121,6 +125,7 @@ evidence = [
   "test:an_engine_is_one_node_one_device_a_sender_per_send_and_a_receiver_per_output_pair",
   "test:a_send_to_a_unicast_address_is_neither_described_nor_routed_over_is05",
 ]
+departures = ["nmos.sends-left-out"]
 note = "Not for a send to a unicast address, nor for one that is neither L16 nor L24: NMOS shows nothing of those"
 
 [[section.statement]]
@@ -189,6 +194,7 @@ id = "4-RO-b"
 level = "should"
 feature = "It looks by unicast DNS too, the standard's preferred way"
 answer = "no"
+departures = ["nmos.unicast-dns-sd"]
 note = "Not built. On a network where only the DNS server names the registry, give it with `--nmos-registry`"
 
 [[section.statement]]
@@ -326,7 +332,9 @@ id = "5-API-d"
 level = "shall"
 feature = "CORS headers on every answer"
 answer = "no"
+strict = "no"
 evidence = ["test:a_head_is_read_under_the_host_origin_and_size_rules"]
+departures = ["nmos.cors-listed"]
 note = "As 4-API-d"
 
 [[section.statement]]
@@ -358,6 +366,7 @@ level = "shall"
 feature = "An activation is applied again even when nothing in it is new"
 answer = "no"
 evidence = ["test:an_activation_is_one_edit_and_one_history_line"]
+departures = ["nmos.no-reapply"]
 note = "It is answered 200 and the version goes up, but a stream already set so is left as it is: no new join, no restart"
 
 [[section.statement]]
@@ -406,6 +415,7 @@ evidence = [
   "test:a_sender_is_enabled_disabled_and_sent_to_another_group_that_can_be_sent_to",
   "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-05-01",
 ]
+departures = ["nmos.source-port"]
 note = "A Sender's `source_port` is taken and not used: the system picks the port. Its `rtp_enabled` can only be true"
 
 [[section.statement]]
@@ -454,6 +464,7 @@ level = "shall"
 feature = "A Receiver with two legs (ST 2022-7) uses both"
 answer = "partial"
 evidence = ["test:a_two_leg_receiver_takes_a_one_stream_transport_file"]
+departures = ["nmos.second-leg"]
 note = "With `--second-interface` two legs are shown. The second is taken in a request, answered 200, and not applied: nothing is received on it"
 
 [[section.statement]]
