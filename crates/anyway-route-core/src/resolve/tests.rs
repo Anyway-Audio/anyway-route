@@ -541,6 +541,87 @@ fn a_sender_that_started_again_with_a_lower_version_is_followed() {
     assert_eq!((joins(&acts).len(), leaves(&acts)), (0, 0), "{acts:?}");
 }
 
+/// The announcer's address of a SAP packet is what the packet says: one that names a device known
+/// by its RAVENNA listing alone, with its session, changes nothing, whatever it gives.
+#[test]
+fn a_sap_packet_in_the_name_of_a_device_that_only_lists_changes_nothing() {
+    let ravenna = "ravenna 192.0.2.10 Desk Mix";
+    let s = StreamInfo {
+        session_version: 5,
+        ..stream("Desk Mix", "239.10.0.1", 5004)
+    };
+    let forged = |change: fn(&mut StreamInfo)| {
+        let mut forged = s.clone();
+        change(&mut forged);
+        forged
+    };
+    for forged in [
+        forged(|s| (s.session_version, s.channels) = (9, 1)),
+        forged(|s| (s.session_version, s.channels) = (1, 1)),
+        forged(|s| s.channels = 1),
+        forged(|s| (s.session_version, s.channels) = (9, 8)),
+        forged(|s| (s.session_version, s.destination) = (9, Ipv4Addr::new(239, 10, 0, 66))),
+        forged(|s| (s.session_version, s.destination) = (1, Ipv4Addr::new(239, 10, 0, 66))),
+    ] {
+        let mut sim = sim(&[sub(1, "Desk Mix", None)]);
+        sim.found_as(&s, ravenna);
+        sim.report(1, playing());
+        let acts = sim.found(&forged, 10);
+        assert_eq!((joins(&acts).len(), leaves(&acts)), (0, 0), "{acts:?}");
+        assert_eq!(sim.fine(1), Fine::Receiving, "{forged:?}");
+    }
+}
+
+/// Two streams a host gives one session id are two: neither stands behind the other.
+#[test]
+fn two_streams_of_one_session_id_are_both_there() {
+    let a = StreamInfo {
+        session_version: 2,
+        ..stream("Mix A", "239.10.0.1", 5004)
+    };
+    let b = StreamInfo {
+        session_version: 5,
+        ..stream("Mix B", "239.10.0.2", 5004)
+    };
+    let keys = |a: &str, b: &str| [a.to_string(), b.to_string()];
+    for [key_a, key_b] in [
+        keys("ravenna 192.0.2.10 Mix A", "ravenna 192.0.2.10 Mix B"),
+        keys("ravenna 192.0.2.10 Mix A", "sap 192.0.2.10 1"),
+        keys("sap 192.0.2.10 1", "ravenna 192.0.2.10 Mix B"),
+    ] {
+        let mut sim = sim(&[]);
+        sim.found_as(&a, &key_a);
+        sim.found_as(&b, &key_b);
+        let mut acts = sim.upsert(&sub(1, "Mix A", None));
+        acts.extend(sim.upsert(&sub(2, "Mix B", None)));
+        assert_eq!(joins(&acts), vec![&a, &b], "{key_a}, {key_b}");
+    }
+}
+
+/// A sender that changes its format and not its version, told by SAP alone.
+#[test]
+fn a_new_format_with_the_old_version_is_followed_beside_the_listing() {
+    let ravenna = "ravenna 192.0.2.10 Desk Mix";
+    let s = StreamInfo {
+        channels: 4,
+        ..stream("Desk Mix", "239.10.0.1", 5004)
+    };
+    let next = StreamInfo {
+        channels: 2,
+        ..s.clone()
+    };
+    let mut sim = sim(&[sub(1, "Desk Mix", None)]);
+    sim.found(&s, 10);
+    sim.found_as(&s, ravenna);
+    sim.report(1, playing());
+    let acts = sim.found(&next, 10);
+    assert_eq!(joins(&acts), vec![&next]);
+    // The listing read again since: what it says then is the newer.
+    sim.report(1, playing());
+    let acts = sim.found_as(&s, ravenna);
+    assert_eq!(joins(&acts), vec![&s]);
+}
+
 /// Another host that gives the origin and session of a stream, and a higher version, is not it.
 #[test]
 fn another_host_cannot_give_a_new_version_of_a_stream_received() {
