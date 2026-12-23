@@ -24,3 +24,8 @@ opt-level = 2
 
 [profile.dev.package.anyway-stream-audio]
 opt-level = 2
+
+# DEV ONLY, dropped when Anyway Base 0.1.0-beta.12 is out: the departure rows
+# of Base's branch rows-route-beta4, which docs/conformance is made from.
+[patch.crates-io]
+anyway-conformance = { git = "https://github.com/Anyway-Audio/anyway-base", rev = "2555b71813cafe8a4db6222f1718d0d6a5bf1a2f" }

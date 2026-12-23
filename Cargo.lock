@@ -143,8 +143,7 @@ checksum = "610361c75683d112634894df0dd9b1f9aaadf9908f6eead8dd1d64fd656060c9"
 [[package]]
 name = "anyway-conformance"
 version = "0.1.0-beta.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1db07612f8d7584f3e085e47bd95b66a2ad592ef384018e2a42fbbf380c3cca"
+source = "git+https://github.com/Anyway-Audio/anyway-base?rev=2555b71813cafe8a4db6222f1718d0d6a5bf1a2f#2555b71813cafe8a4db6222f1718d0d6a5bf1a2f"
 dependencies = [
  "toml",
 ]
