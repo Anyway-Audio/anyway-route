@@ -188,3 +188,11 @@ match 00-00-5e-ff-fe-00-53-02 fuzz/corpus/guards_file/two 1 -- a clock identity 
 match engine.local fuzz/corpus/*_head/* 2 -- an invented host name: the listeners' Host rule takes .local names, and the fuzz seeds show one
 match fe80::50%7 fuzz/corpus/pairing/zone 1 -- an invented link-local address with a zone: a seed of the pairing fuzz target
 match fe80::50%31 fuzz/corpus/pairing/zone-other 1 -- an invented link-local address with another zone: a seed of the pairing fuzz target
+
+# The simulated network of scripts/large-system: private addresses, since the page opens engines
+# on those only. Invented; they exist only in a network namespace of the run's own.
+match 10.77.1.1 scripts/large-system/bench.mjs 1 -- the simulated devices' own interface
+match 10.77.2.1 scripts/large-system/run.mjs 1 -- a simulated sender
+match 10.77.2.2 scripts/large-system/run.mjs 1 -- a simulated sender
+match 10.77.2.3 scripts/large-system/run.mjs 1 -- a simulated sender
+match 10.77.2.4 scripts/large-system/run.mjs 1 -- a simulated sender
