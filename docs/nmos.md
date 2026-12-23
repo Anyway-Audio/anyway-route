@@ -103,17 +103,20 @@ is BCP-008's, in Anyway Control's `docs/design/nmos-is12.md`.
 - Lost and late packets, and packets the network refused, are counted from the last activation or
   reset.
 - A controller may change how a monitor reports (`statusReportingDelay`,
-  `autoResetCountersAndMessages`, `ResetCountersAndMessages`), as it may make a connection: an NMOS
-  peer has an operator's rights. The change holds until the engine stops, and the delay is at most 10 s. What a
-  controller changes or resets is a line in the history, with its address and what the monitor
-  said (in 10 s at most one line for
-  resets and one for settings from one address, and six from all). It may **not** set a user
-  label (401): over AES70 that needs an administrator too.
+  `autoResetCountersAndMessages`, `ResetCountersAndMessages`), as it may make a connection: an
+  NMOS peer has an operator's rights. The change holds until the engine stops, and the delay is at
+  most 10 s. What a controller changes or resets is a line in the history, with its address and
+  what the monitor said (one line of a sort for an address, the next after 10 s, 1 min, 10 min and
+  then an hour; a reset never waits more than a minute). It may **not** set a user label (401):
+  over AES70 that needs an administrator too.
   **Accepted for now**: the AMWA testing tool's suite IS-12-01 sets user labels, so against the
   engine it gives 26 Fail (98 Pass, 13 Could Not Test, 11 Test Disabled, 3 Not Applicable, of
   151; `nmos-testing` commit `017b7d8`, 2026-12-22), all from that one refusal: an engine changed
   to take labels, for one run, gave 118 Pass and 0 Fail. The suites of the monitors themselves have
   no Fail (BCP-008-01-01: 98 Pass, 4 Manual; BCP-008-02-01: 94 Pass, 7 Manual).
+- What waits for controllers that do not read is at most 4 MiB for one and 12 MiB for all: the one
+  with the most is closed first. A session closed or refused is a line in the history. An answer
+  holds 256 KiB; a command past it is told to be sent again in a message of its own.
 - At most 16 sessions, 4 from one address (when all are taken, a new address gets the place of the
   oldest session of the address with the most). The last 2 are for this computer. So 14 addresses
   with one session each do keep every other address out. Sessions do not take the places of the

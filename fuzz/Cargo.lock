@@ -131,7 +131,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-nmos"
 version = "0.1.0-beta.7"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=0e4050fe44cb5d5caf350a931608f2cb3313250a#0e4050fe44cb5d5caf350a931608f2cb3313250a"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=c76b4929c52b803c071ab8c51ea76c088ba965e9#c76b4929c52b803c071ab8c51ea76c088ba965e9"
 dependencies = [
  "serde",
  "serde_json",
