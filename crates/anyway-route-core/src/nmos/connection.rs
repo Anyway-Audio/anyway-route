@@ -522,15 +522,18 @@ pub fn receiver_sdp(
 /// Receiver has one leg), `Some(None)` has none, `Some(Some(sdp))` has this one.
 type SecondPath = Option<Option<String>>;
 
-/// Whether two descriptions are of one stream: the session of one origin (SDP `o=`), whatever
-/// its version, name or addresses.
+/// Whether two descriptions are of one stream: the same session of one origin (SDP `o=`), of one
+/// name, at one group and port. Some devices give all their streams one session number, and
+/// nothing stops two having one name; so one that differs in any of these counts as another, and
+/// a second path is never taken from it.
 fn same_stream(a: &StreamInfo, b: &StreamInfo) -> bool {
-    (a.origin, a.session_id) == (b.origin, b.session_id)
+    (a.origin, a.session_id, &a.name) == (b.origin, b.session_id, &b.name)
+        && (a.destination, a.port) == (b.destination, b.port)
 }
 
 /// The second path the parameters ask for, beside the first's description `sdp`: the second
-/// leg's, when it is on. Its stream is the transport file's own second leg, else, while the
-/// stream is the one held, the second path held, else the first at the address given; the
+/// leg's, when it is on. Its stream is the transport file's own second leg; with no file, the
+/// second path held (the stream is the one held); else the first at the address given. The
 /// leg's parameters win. 400 when it is on and nothing says where this stream's is, and when
 /// the first leg is off (the engine does not receive on the second alone).
 fn second_path(
@@ -546,11 +549,16 @@ fn second_path(
         ));
     }
     let one = first_stream(sdp).ok_or_else(|| NmosError::bad_request("the SDP does not read"))?;
-    // The path held is this stream's only if the stream held is this one.
+    let file = params.transport_file.data.as_deref();
+    let of_file = file.and_then(first_stream);
+    // The path held is this stream's only if the stream held is this one: it is with no file (the
+    // held description is used), whatever address the first leg is given.
     let held = held_by(core.patch(), first).filter(|s| {
         let was = s.paths.first().and_then(|p| p.sdp.as_deref());
-        was.and_then(first_stream)
-            .is_some_and(|w| same_stream(&w, &one))
+        let was = was.and_then(first_stream);
+        of_file
+            .as_ref()
+            .is_none_or(|f| was.is_some_and(|w| same_stream(&w, f)))
     });
     let Some(leg) = params.transport_params.get(1) else {
         // One leg (the engine is on one network): a second path given another way stays with
@@ -560,12 +568,10 @@ fn second_path(
     if leg.rtp_enabled != Some(true) {
         return Ok(Some(None));
     }
-    let known = params
-        .transport_file
-        .data
-        .as_deref()
-        .and_then(|d| second_of(d, &first_stream(d)?))
-        .or_else(|| first_stream(held?.paths.get(1)?.sdp.as_deref()?));
+    let known = match (file, of_file) {
+        (Some(d), Some(f)) => second_of(d, &f),
+        _ => held.and_then(|s| first_stream(s.paths.get(1)?.sdp.as_deref()?)),
+    };
     let v6 = || NmosError::bad_request("the second leg: IPv6 streams are not received");
     let destination = match leg.multicast_ip {
         Some(Some(IpAddr::V4(g))) if g.is_multicast() => g,

@@ -105,15 +105,22 @@ Times are TAI read from the system clock.
   first leg turned off alone, which the engine does not do. An engine on one interface has one
   leg, and takes the first of such a file. The leg's address belongs to its stream: when a
   Receiver goes to another stream, by a file with one leg or by a `sender_id`, the second leg is
-  that stream's own or off, never the one before's. Measured (2026-12-22, a stream sent twice over
+  that stream's own or off, never the one before's. A transport file is the whole description:
+  with one that has no second stream, the second leg is where its parameters say, or refused.
+  Measured (2026-12-22, a stream sent twice over
   two pairs of virtual interfaces): with either network down for 5 s nothing is lost or heard in
   the captured audio, while on one leg the same cut is silence. Turning the leg on or off or moving it joins
   the whole stream again: a short break, as below.
 - **An address given stands.** The groups, ports and source filters a controller gives are what
   is joined, on both legs, also when the stream is announced (SAP, RAVENNA) at others, until the
-  announcement says the same or the subscription is changed another way. This is not kept over a
+  announcement says the same or the subscription is changed another way. The group and port
+  decide that: once the stream is announced there, the Receiver follows its sender again, also
+  when it moves. A source filter given stands by itself, until the same one is announced. This is not kept over a
   restart: the engine then follows the stream by its name again, as any subscription, and
   `/active` shows it. `/active` shows the addresses that are joined.
+- **A source filter that changes in an announcement does not break a playing stream**, on any
+  subscription: the filter joined is kept. Once the stream has been silent for 2 s it is joined
+  with the filter announced, at most once in 2 s. A filter a controller changes is joined at once.
 - A group the engine does not join (the control blocks 224.0.0.0/24 and 224.0.1.0/24, SAP's)
   or port 0, 319, 320 or 9875 is refused when staged (400).
 - With no transport file, the subscription's own SDP is used. With no

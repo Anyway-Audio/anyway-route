@@ -1717,15 +1717,17 @@ mod is05 {
     }
 
     /// One of a few streams: `twice` sends it to a second group, on `n`'s own addresses, all
-    /// different. `like` 1 is another device's stream of the same name as 0.
+    /// different. 1 is another device's stream of the same name as 0; 4 is another stream of
+    /// 0's device, which gives every stream the same origin and session number.
     fn stream_sdp(n: u8, twice: bool) -> String {
-        let name = ["Desk A", "Desk A", "Desk B", "Desk C"][usize::from(n)];
+        let name = ["Desk A", "Desk A", "Desk B", "Desk C", "Desk D"][usize::from(n)];
         let media = |group: String, port: u16, mid: &str| {
             format!(
                 "m=audio {port} RTP/AVP 98\r\nc=IN IP4 {group}/32\r\na=rtpmap:98 L24/48000/2\r\na=ptime:1\r\na=ts-refclk:ptp=IEEE1588-2008:traceable\r\na=mediaclk:direct=0\r\n{mid}"
             )
         };
-        let head = format!("v=0\r\no=- 7{n} 1 IN IP4 192.0.2.2{n}\r\ns={name}\r\nt=0 0\r\n");
+        let o = if n == 4 { 0 } else { n };
+        let head = format!("v=0\r\no=- 7{o} 1 IN IP4 192.0.2.2{o}\r\ns={name}\r\nt=0 0\r\n");
         let one = format!("239.69.10.{n}");
         if !twice {
             return head + &media(one, 5004, "");
@@ -1740,10 +1742,11 @@ mod is05 {
     }
 
     /// The stream, announced: with `move_second` its second leg at another group than its file
-    /// says.
+    /// says, and with a source filter, which its file has not.
     fn sighting(n: u8, twice: bool, move_second: bool) -> crate::resolve::Sighting {
         let mut streams = streams_of(&stream_sdp(n, twice)).into_iter();
-        let stream = streams.next().unwrap();
+        let mut stream = streams.next().unwrap();
+        stream.source = move_second.then_some(stream.origin);
         let second = streams.next().map(|mut s| {
             if move_second {
                 s.destination = std::net::Ipv4Addr::new(239, 70, 20, n);
@@ -1897,6 +1900,121 @@ mod is05 {
     }
 
     #[test]
+    fn a_devices_other_stream_does_not_take_the_second_leg_of_the_first() {
+        // Two streams of one device with one session number, and two that have the same name
+        // as well: only their addresses tell them apart.
+        let renamed = |twice| stream_sdp(4, twice).replace("Desk D", "Desk A");
+        for same_name in [false, true] {
+            let b = |twice| {
+                if same_name {
+                    renamed(twice)
+                } else {
+                    stream_sdp(4, twice)
+                }
+            };
+            let mut n = two_legs(&format!("one-device{same_name}"));
+            let mut told = Told::default();
+            let a = sdp_file(&stream_sdp(0, true));
+            assert_eq!(n.activate(json!({"transport_file": a})).0, 200);
+            let (s, body) = n.activate(json!({"transport_file": sdp_file(&b(false)),
+                "transport_params": [{}, {"rtp_enabled": true}]}));
+            assert_eq!(s, 400, "{body}");
+            // Found by its Sender's ID, sent once: the leg goes off, not to A's group.
+            struct Only(String);
+            impl FindTransportFile for Only {
+                fn sender_sdp(&self, _: Uuid) -> Result<String, String> {
+                    Ok(self.0.clone())
+                }
+            }
+            n.find = Some(Arc::new(Only(b(false))));
+            assert_eq!(n.activate(json!({"transport_file": a})).0, 200);
+            let to = Uuid::new_v4([0x45; 16]);
+            let (s, body) = n.activate(json!({"sender_id": to,
+                "transport_file": {"data": null, "type": null}}));
+            assert_eq!(s, 200, "{body}");
+            told.take(&n);
+            let (one, two) = told.receiver(&n).unwrap();
+            assert_eq!((one.0.to_string().as_str(), two), ("239.69.10.4", None));
+            // Started again on one network, B takes A's place: A's second path goes.
+            assert_eq!(
+                n.activate(json!({"sender_id": null, "transport_file": a}))
+                    .0,
+                200
+            );
+            n.restarted(None);
+            let file = sdp_file(&b(false));
+            assert_eq!(n.activate(json!({"transport_file": file})).0, 200);
+            assert_eq!(n.paths(), ["239.69.10.4:5004"]);
+        }
+    }
+
+    #[test]
+    fn a_receiver_follows_its_sender_whatever_their_source_filters_say() {
+        let from = Some(std::net::Ipv4Addr::new(192, 0, 2, 23));
+        for (file, announced) in [(None, None), (from, None), (None, from), (from, from)] {
+            let mut n = Node::new(&format!("follows{file:?}{announced:?}"), 2);
+            let mut told = Told::default();
+            let mut stream = streams_of(&stream_sdp(3, false)).remove(0);
+            stream.source = file;
+            let sdp = sdp_file(&stream.to_sdp());
+            assert_eq!(n.activate(json!({"transport_file": sdp})).0, 200);
+            n.plays(500);
+            let mut seen = sighting(3, false, false);
+            seen.stream.source = announced;
+            lock(&n.core).found(600, 2_600, seen.clone());
+            told.take(&n);
+            assert_eq!(
+                told.receiver(&n).unwrap().0 .2,
+                file,
+                "the filter given stands"
+            );
+            // The sender moves to another group.
+            seen.stream.destination = std::net::Ipv4Addr::new(239, 69, 30, 3);
+            seen.stream.session_version += 1;
+            lock(&n.core).found(700, 2_700, seen);
+            told.take(&n);
+            let now = told.receiver(&n).unwrap().0;
+            assert_eq!(now.0.to_string(), "239.69.30.3", "{file:?} {announced:?}");
+        }
+    }
+
+    #[test]
+    fn announcements_that_differ_in_their_filter_do_not_cut_a_playing_stream() {
+        let mut n = Node::new("filter-flaps", 2);
+        let mut told = Told::default();
+        // Subscribed by name, as on the page.
+        subscribe(&mut lock(&n.core), "Desk C", &[1]);
+        let mut seen = sighting(3, false, false);
+        lock(&n.core).found(0, 2_000, seen.clone());
+        n.plays(500);
+        told.take(&n);
+        let mut joins = 0;
+        for i in 0..40u64 {
+            seen.stream.source = (i % 2 == 0).then_some(seen.stream.origin);
+            seen.stream.session_version += 1;
+            lock(&n.core).found(1_000 + i, 3_000 + i, seen.clone());
+            joins += told.take(&n);
+            n.sync(50 + i);
+            assert_eq!(shown(&mut n)[0], told.receiver(&n).map(|r| r.0));
+        }
+        assert_eq!(joins, 0);
+        // It falls silent, and only another filter is announced now: joined with that, and not
+        // at each change, so that it has time to come up.
+        seen.stream.source = Some(seen.stream.origin);
+        lock(&n.core).found(2_000, 4_000, seen.clone());
+        lock(&n.core).tick(6_000, 8_000);
+        told.take(&n);
+        assert_eq!(told.receiver(&n).unwrap().0 .2, seen.stream.source);
+        let mut joins = 0;
+        for i in 0..40u64 {
+            seen.stream.source = (i % 2 == 0).then_some(seen.stream.origin);
+            lock(&n.core).found(6_010 + i, 8_010 + i, seen.clone());
+            joins += told.take(&n);
+        }
+        assert_eq!(joins, 0);
+    }
+
+    #[test]
     fn a_changed_source_filter_joins_again() {
         let mut n = Node::new("filter", 2);
         let mut told = Told::default();
@@ -1927,7 +2045,7 @@ mod is05 {
         let a = sdp_file(&stream_sdp(0, true));
         assert_eq!(n.activate(json!({"transport_file": a})).0, 200);
         // To Sender 2's stream, sent twice, then to Sender 3's, sent once.
-        for (last, second) in [(6u8, Some("239.70.10.2")), (3, None)] {
+        for (last, second) in [(10u8, Some("239.70.10.2")), (3, None)] {
             let id = [vec![0x44; 15], vec![last]].concat();
             let id = Uuid::new_v4(id.try_into().unwrap());
             let none = json!({"data": null, "type": null});
@@ -1935,10 +2053,10 @@ mod is05 {
             assert_eq!(s, 200, "{body}");
             told.take(&n);
             let there = told.receiver(&n).unwrap();
-            assert_eq!(there.0 .0.to_string(), format!("239.69.10.{}", last & 3));
+            assert_eq!(there.0 .0.to_string(), format!("239.69.10.{}", last & 7));
             assert_eq!(there.1.map(|l| l.0.to_string()).as_deref(), second);
             // Set again with nothing changed.
-            n.at_ms((10 - u64::from(last)) * 100_000);
+            n.at_ms((20 - u64::from(last)) * 100_000);
             assert_eq!(n.activate(json!({})).0, 200);
             assert_eq!(told.take(&n), 1);
             assert_eq!(told.receiver(&n).unwrap(), there);
@@ -1966,7 +2084,7 @@ mod is05 {
         n.restarted(n.settings.second_address);
         told.take(&n);
         assert_eq!(shown(&mut n)[1].unwrap().0.to_string(), "239.70.20.0");
-        let to = Uuid::new_v4([vec![0x44; 15], vec![6]].concat().try_into().unwrap());
+        let to = Uuid::new_v4([vec![0x44; 15], vec![10]].concat().try_into().unwrap());
         let (s, body) = n.activate(json!({"sender_id": to,
             "transport_file": {"data": null, "type": null}}));
         assert_eq!(s, 200, "{body}");
@@ -1997,13 +2115,72 @@ mod is05 {
         }
     }
 
-    /// The registry's transport files: a Sender's ID ends in the stream's number, and is even
-    /// tens for one sent twice.
+    /// The registry's transport files: a Sender's ID ends in the stream's number, and 8 more for
+    /// one sent twice.
     struct Files;
     impl FindTransportFile for Files {
         fn sender_sdp(&self, sender: Uuid) -> Result<String, String> {
             let last = sender.as_bytes()[15];
-            Ok(stream_sdp(last & 3, last & 4 != 0))
+            Ok(stream_sdp((last & 7) % 5, last & 8 != 0))
+        }
+    }
+
+    /// How many streams `any_stream` has.
+    const ANY: u64 = 24;
+
+    /// The property test's streams: origin, name and first group each vary apart from the
+    /// others, so any two may have some of them in common. The second groups are all different,
+    /// and the session's version (which nothing goes by) tells which it is.
+    fn any_stream(n: u8, twice: bool, filter: bool) -> String {
+        let (o, name, group) = (n % 2, n / 2 % 3, n / 6 % 4);
+        let media = |group: String, port: u16, mid: &str| {
+            let filter = if filter {
+                format!("a=source-filter: incl IN IP4 {group} 192.0.2.2{o}\r\n")
+            } else {
+                String::new()
+            };
+            format!(
+                "m=audio {port} RTP/AVP 98\r\nc=IN IP4 {group}/32\r\n{filter}a=rtpmap:98 L24/48000/2\r\na=ptime:1\r\na=ts-refclk:ptp=IEEE1588-2008:traceable\r\na=mediaclk:direct=0\r\n{mid}"
+            )
+        };
+        let head = format!(
+            "v=0\r\no=- 0 {} IN IP4 192.0.2.2{o}\r\ns=Desk {name}\r\nt=0 0\r\n",
+            n + 1
+        );
+        let one = format!("239.69.10.{group}");
+        if !twice {
+            return head + &media(one, 5004, "");
+        }
+        head + "a=group:DUP one two\r\n"
+            + &media(one, 5004, "a=mid:one\r\n")
+            + &media(format!("239.70.10.{n}"), 5006, "a=mid:two\r\n")
+    }
+
+    /// The second groups that are stream `n`'s own: as described, and as announced elsewhere.
+    fn own(n: u8) -> [std::net::Ipv4Addr; 2] {
+        [10, 20].map(|at| std::net::Ipv4Addr::new(239, 70, at, n))
+    }
+
+    fn any_sighting(n: u8, twice: bool, filter: bool, moved: bool) -> crate::resolve::Sighting {
+        let mut streams = streams_of(&any_stream(n, twice, filter)).into_iter();
+        let stream = streams.next().unwrap();
+        let second = streams.next().map(|mut s| {
+            s.destination = own(n)[usize::from(moved)];
+            s
+        });
+        crate::resolve::Sighting {
+            stream,
+            key: format!("sap {n}"),
+            identity: None,
+            second,
+        }
+    }
+
+    struct AnyFiles;
+    impl FindTransportFile for AnyFiles {
+        fn sender_sdp(&self, sender: Uuid) -> Result<String, String> {
+            let last = sender.as_bytes()[15];
+            Ok(any_stream(last % 24, last >= 24, last.is_multiple_of(5)))
         }
     }
 
@@ -2029,18 +2206,23 @@ mod is05 {
             } else {
                 Node::new(&format!("any{run}"), 2)
             };
-            n.find = Some(Arc::new(Files));
+            n.find = Some(Arc::new(AnyFiles));
             let mut told = Told::default();
             // The second groups that are the current stream's: its own, and those given for it.
-            let mut current: Option<(std::net::Ipv4Addr, u64)> = None;
+            let mut current: Option<u8> = None;
             let mut given: Vec<std::net::Ipv4Addr> = Vec::new();
+            let mut activated = [Value::Null, Value::Null];
             let mut log: Vec<String> = Vec::new();
             for step in 1..=30u64 {
                 let ms = step * 700;
                 n.at_ms(ms);
                 let op = random(12);
-                let before = told.receiver(&n).map(|(one, _)| one.0);
+                // The group it has, off or on.
+                let before = held_by(lock(&n.core).patch(), 1)
+                    .and_then(|s| s.paths[0].sdp.as_deref())
+                    .map(|sdp| streams_of(sdp).remove(0).destination);
                 let mut asked: Option<(Value, u16)> = None;
+                let mut staged = Value::Null;
                 match op {
                     0..=7 => {
                         let mut leg = |on: bool| {
@@ -2070,11 +2252,11 @@ mod is05 {
                         let mut body = json!({"transport_params": legs});
                         match random(5) {
                             0 | 1 => {
-                                let sdp = stream_sdp(random(4), random(2) == 0);
+                                let sdp = any_stream(random(ANY), random(2) == 0, random(3) == 0);
                                 body["transport_file"] = sdp_file(&sdp);
                             }
                             2 => {
-                                let id = [vec![0x44; 15], vec![random(8)]].concat();
+                                let id = [vec![0x44; 15], vec![random(48)]].concat();
                                 let id = Uuid::new_v4(id.try_into().unwrap());
                                 body["sender_id"] = json!(id);
                                 body["transport_file"] = json!({"data": null, "type": null});
@@ -2084,16 +2266,21 @@ mod is05 {
                         if random(6) == 0 {
                             body["master_enable"] = json!(false);
                         }
-                        let (s, _) = n.activate(body.clone());
-                        asked = Some((body, s));
+                        let (s, reply) = n.activate(body.clone());
+                        (asked, staged) = (Some((body, s)), reply);
                     }
                     8 => {
-                        let s = sighting(random(4), random(2) == 0, random(3) == 0);
+                        let s = any_sighting(
+                            random(ANY),
+                            random(2) == 0,
+                            random(3) == 0,
+                            random(3) == 0,
+                        );
                         lock(&n.core).found(ms, ms + 2_000, s);
                     }
                     9 => {
-                        let i = random(4);
-                        lock(&n.core).lost(ms, ms + 2_000, &format!("sap 192.0.2.2{i} 7{i}"));
+                        let i = random(ANY);
+                        lock(&n.core).lost(ms, ms + 2_000, &format!("sap {i}"));
                     }
                     10 => {
                         // Over AES70: turned off or on.
@@ -2118,10 +2305,41 @@ mod is05 {
                     held_by(c.patch(), 1)
                         .and_then(|s| s.paths[0].sdp.as_deref())
                         .map(|sdp| streams_of(sdp).remove(0))
-                        .map(|s| (s.origin, s.session_id))
+                        .map(|s| s.session_version as u8 - 1)
                 };
                 if stream.is_some() && stream != current {
-                    (current, given) = (stream, Vec::new());
+                    // Another announced under the name: the second path saved, or given, stays
+                    // with the name (rules 14 and 19) until this one announces its own.
+                    // A request for the file or Sender of the last one is for the same stream.
+                    let of = ["sender_id", "transport_file"].map(|k| staged[k].clone());
+                    if asked.is_some() && of != activated {
+                        given.clear();
+                    }
+                    given.extend(
+                        current
+                            .filter(|_| asked.is_none())
+                            .into_iter()
+                            .flat_map(own),
+                    );
+                    current = stream;
+                }
+                if matches!(asked, Some((_, 200))) {
+                    activated = ["sender_id", "transport_file"].map(|k| staged[k].clone());
+                }
+                // The second group of the file activated (perhaps staged before) is given too, if
+                // it has one: another announced under its name at its first group may be the one
+                // held by now.
+                if let Some((_, 200)) = &asked {
+                    let file = staged["transport_file"]["data"]
+                        .as_str()
+                        .map(str::to_string);
+                    let of_sender = || {
+                        let id: Uuid = staged["sender_id"].as_str()?.parse().ok()?;
+                        AnyFiles.sender_sdp(id).ok()
+                    };
+                    if let Some(sdp) = file.or_else(of_sender) {
+                        given.extend(streams_of(&sdp).get(1).map(|s| s.destination));
+                    }
                 }
                 // One refused only when it was activated stays staged, as given for what is
                 // received (its Sender is staged with it).
@@ -2164,11 +2382,7 @@ mod is05 {
                 }
                 if let Some((group, ..)) = second {
                     both += 1;
-                    let n = current.unwrap().1 - 70;
-                    let own = [
-                        std::net::Ipv4Addr::new(239, 70, 10, n as u8),
-                        std::net::Ipv4Addr::new(239, 70, 20, n as u8),
-                    ];
+                    let own = own(current.unwrap());
                     assert!(own.contains(&group) || given.contains(&group), "{}", why());
                 }
                 refused += usize::from(matches!(asked, Some((_, 400))));
