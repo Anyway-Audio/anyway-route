@@ -299,10 +299,10 @@ impl AlertKind {
             AlertKind::PtpExcessTraffic => 20,
             AlertKind::StepHeld => 21,
             AlertKind::LeaderRefused => 22,
-            // 23 and 24 are fix/wrong-device's.
-            AlertKind::OtherSystem => 25,
-            AlertKind::SystemDomain => 26,
-            AlertKind::SlowHeartbeat => 27,
+            // 23 and 24 are fix/wrong-device's, 25 another device with this one's ID.
+            AlertKind::OtherSystem => 26,
+            AlertKind::SystemDomain => 27,
+            AlertKind::SlowHeartbeat => 28,
         }
     }
 

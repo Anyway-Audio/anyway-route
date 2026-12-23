@@ -218,6 +218,8 @@ struct Card {
     began: Instant,
     blocks: u64,
     out: Vec<f32>,
+    /// The latest it rendered a block, in ms: a machine that holds the test off makes it late.
+    latest_ms: u64,
 }
 
 impl Card {
@@ -229,6 +231,7 @@ impl Card {
             began: Instant::now(),
             blocks: 0,
             out: Vec::new(),
+            latest_ms: 0,
         }
     }
 
@@ -238,6 +241,7 @@ impl Card {
         if due <= self.blocks {
             std::thread::sleep(Duration::from_millis(2));
         }
+        self.latest_ms = self.latest_ms.max(due.saturating_sub(self.blocks + 1) * 10);
         while self.blocks < due {
             let block = self.sink.render(BLOCK);
             self.out.extend(block);
@@ -2254,6 +2258,8 @@ struct Outcome {
     trouble_unix_ms: u64,
     /// Resyncs and refused sends of the sender (see Sender::troubled) over the whole run.
     sender_troubled: u64,
+    /// The latest the card rendered a block from the trouble on, in ms.
+    card_late_ms: u64,
 }
 
 /// How long after `done` holds the engine is watched for a line more: a dropout's line is said
@@ -2276,6 +2282,7 @@ fn after(
     let mut engine = Receiving::start(interface, tag, &sender);
     assert!(engine.dropouts().is_empty(), "{:?}", lines(&engine.core));
     let trouble_unix_ms = unix_ms();
+    engine.card.latest_ms = 0;
     trouble(&sender);
     let began = Instant::now();
     while !(done(&engine) && fine(&engine.core) == Some(Fine::Receiving)) {
@@ -2299,6 +2306,7 @@ fn after(
         over_aes70: engine.over_aes70.clone(),
         trouble_unix_ms,
         sender_troubled: sender.troubled.load(Ordering::Relaxed),
+        card_late_ms: engine.card.latest_ms,
     })
 }
 
@@ -2540,22 +2548,33 @@ fn a_gap_of_3_s_is_one_line_until_it_stopped_receiving() {
 
 #[test]
 fn a_sender_restart_is_one_line_saying_so() {
+    // Long enough that a card a busy machine makes late still plays most of it as silence, and
+    // well within the 2 s after which the stream is missing.
+    const STOPPED_MS: u64 = 1_000;
     let Some(out) = after(
         "sender restart",
         Ipv4Addr::new(239, 69, 252, 35),
         5155,
-        |sender| sender.restart_after(200),
+        |sender| sender.restart_after(STOPPED_MS),
         |engine| !engine.dropouts().is_empty(),
     ) else {
         return;
     };
-    // 200 ms stopped, the new session's opening, and the 50 packets Paradiso takes from a new
-    // sender before it follows it, less what the measure misses: with nothing lost, only the
-    // silence played past the newest frame is measured, which reads short by up to the link
-    // offset (docs/aes70.md, "A pause with nothing lost reads short"). 171 ms was seen.
+    // The stop, the new session's opening, and the 50 packets Paradiso takes from a new sender
+    // before it follows it, less what the measure misses: with nothing lost, only the silence
+    // played past the newest frame is measured, which reads short by up to the link offset
+    // (docs/aes70.md, "A pause with nothing lost reads short"; 171 ms was seen of 200), and by
+    // as much as the card is late: a card that plays each frame L ms late reaches the end of
+    // the audio L ms later, and plays that much less silence (49 ms of 200 on a busy machine).
+    assert!(
+        out.card_late_ms <= STOPPED_MS - 200,
+        "the test's card was {} ms late: this machine is too busy to judge by",
+        out.card_late_ms
+    );
+    let least = STOPPED_MS - 100 - out.card_late_ms;
     assert_one_line(
         &out,
-        100..=1_000,
+        least..=STOPPED_MS + 800,
         "dropout: {len} without audio from {at}, the sender restarted",
     );
     // A restart is not loss.
@@ -2896,4 +2915,97 @@ fn a_subscription_by_name_alone_keeps_looking_until_its_stream_is_announced() {
     card.assert_heard_on(3);
     engine.stop();
     sender.stop();
+}
+
+#[test]
+fn an_engines_levels_are_its_sends_its_received_channels_and_what_its_outputs_play() {
+    use anyway_route::core::levels::{Level, LevelPlan, LevelSource, MeterFrame};
+    use anyway_route::levels::{LevelHub, LevelReader};
+    let Some(interface) = interface() else { return };
+    let dir = Dir::new("levels");
+    let core = send_core(&dir);
+    let sender = Sender::start(
+        interface,
+        "Anyway Route levels",
+        Ipv4Addr::new(239, 69, 255, 71),
+        5071,
+    );
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let mut card = Card::new(&sink);
+    let hub = Arc::new(LevelHub::default());
+    let mut runner = Runner::new(interface, opener(&sink));
+    runner.set_level_hub(hub.clone());
+    lock(&core)
+        .add(
+            0,
+            unix_ms(),
+            sub("Anyway Route levels", Some(sender.stream.to_sdp())),
+        )
+        .unwrap();
+    let engine = Engine::start(
+        core.clone(),
+        runner,
+        tone_sends(interface),
+        EngineOptions {
+            sends: ANY_LINK,
+            ..options(interface, Lookup::Multicast)
+        },
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let (id, _, _) = add_send(&core, engine.now_ms(), "Levels out", vec![1, 3]);
+    let plan = LevelPlan::of(lock(&core).patch());
+    assert_eq!(plan.receives, [None, None, Some((1, 0)), None]);
+    assert_eq!(plan.sends, [(id, 2)]);
+
+    let mut reader = LevelReader::new(hub.clone());
+    card.until(DEADLINE, "plays and sends", || {
+        fine(&core) == Some(Fine::Receiving) && send_fine(&core, id) == Some(SendFine::Sending)
+    });
+    // Nobody watches: the engine says no points, and nothing is measured.
+    assert!(!hub.watched());
+    reader.watch(true);
+    let (mut frame, mut read_at) = (MeterFrame::default(), Instant::now());
+    let near = |l: Option<Level>, peak: f64| {
+        l.is_some_and(|l| {
+            (f64::from(l.peak_db) - peak).abs() < 0.3
+                && (f64::from(l.rms_db) - (peak - 3.01)).abs() < 0.3
+        })
+    };
+    card.until(DEADLINE, "the levels", || {
+        if read_at.elapsed() < Duration::from_millis(100) {
+            return false;
+        }
+        read_at = Instant::now();
+        frame = reader.read(&plan);
+        near(frame.receives[2], LEVEL_DB)
+            && near(frame.outputs[2], LEVEL_DB)
+            && near(frame.sends[0][0], tone_level_db(0))
+            && near(frame.sends[0][1], tone_level_db(2))
+    });
+    assert_eq!(frame.receives[0], None, "nothing is routed to output 1");
+    assert_eq!(
+        frame.outputs[0].map(|l| l.peak_db),
+        Some(f32::NEG_INFINITY),
+        "the card is given silence there"
+    );
+    // The tone source captures nothing: its inputs are not measured, and not silent.
+    assert_eq!(frame.inputs, [None; INPUTS]);
+
+    // The send goes off: not measured.
+    lock(&core)
+        .set_send_enabled(engine.now_ms(), unix_ms(), id, false)
+        .unwrap();
+    card.until(DEADLINE, "the send's levels end", || {
+        std::thread::sleep(Duration::from_millis(20));
+        reader.read(&plan).sends[0] == [None, None]
+    });
+    // The stream ends: not measured, though its output is given silence.
+    drop(sender);
+    card.until(DEADLINE, "the receive's levels end", || {
+        std::thread::sleep(Duration::from_millis(100));
+        let f = reader.read(&plan);
+        f.receives[2].is_none() && f.outputs[2].map(|l| l.peak_db) == Some(f32::NEG_INFINITY)
+    });
+    engine.stop();
 }

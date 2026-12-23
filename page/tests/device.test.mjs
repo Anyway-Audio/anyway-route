@@ -92,11 +92,16 @@ test("a name is refused when empty, with a control character, or too long", () =
   assert.equal(labelProblem("Desk"), "");
   assert.match(labelProblem("  "), /empty/);
   assert.match(labelProblem("a\tb"), /control/);
-  assert.equal(labelProblem("ü".repeat(255)), "");
-  assert.match(labelProblem("x".repeat(256)), /255 characters/);
-  // The device name's limit is 255 bytes (SetDeviceName): 128 two-byte characters are 256.
+  // The limit is 255 bytes of UTF-8 for every name and label, as the engine's.
+  assert.equal(labelProblem("x".repeat(255)), "");
+  assert.match(labelProblem("x".repeat(256)), /255 bytes/);
+  // 128 two-byte characters are 256 bytes; 127 and one more byte are 255.
+  assert.match(labelProblem("ü".repeat(128)), /255 bytes/);
+  assert.equal(labelProblem("ü".repeat(127) + "x"), "");
+  // A four-byte character across the limit (bytes 253 to 256), and one ending on it.
+  assert.match(labelProblem("x".repeat(252) + "\u{1F3B5}"), /255 bytes/);
+  assert.equal(labelProblem("x".repeat(251) + "\u{1F3B5}"), "");
   assert.match(labelProblem("ü".repeat(128), { bytes: true }), /255 bytes/);
-  assert.equal(labelProblem("ü".repeat(127), { bytes: true }), "");
 });
 
 test("a device's place in the address is read back as written", () => {

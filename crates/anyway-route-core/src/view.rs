@@ -669,8 +669,8 @@ pub fn name_problem(name: &str) -> Option<&'static str> {
     if name.chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}') {
         return Some("the stream's name holds a control character");
     }
-    if name.chars().count() > 255 {
-        return Some("the stream's name is longer than 255 characters");
+    if name.len() > 255 {
+        return Some("the stream's name is longer than 255 bytes");
     }
     None
 }

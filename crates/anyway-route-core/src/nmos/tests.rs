@@ -1613,6 +1613,7 @@ mod is05 {
                 joined: true,
                 packet_age_ms: Some(0),
                 playing: true,
+                player: 1,
                 ptp: Some(false),
                 ptp_locked: false,
                 ptp_usable: false,

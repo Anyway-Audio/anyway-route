@@ -111,7 +111,8 @@ export class Engine {
     /**
      * `new Engine(now, options?)`: options `{keepAliveMs, commandTimeoutMs,
      * firstRetryMs, maxRetryMs, connectTimeoutMs, reconnect, seed,
-     * maxObjects, maxTotalBytes, readLabels, maxEvents, maxChanges}`, all optional;
+     * maxObjects, maxTotalBytes, readLabels, recheckMs, maxEvents,
+     * maxChanges}`, all optional;
      * without `seed`, the jitter is seeded from `crypto.getRandomValues`.
      * @param {any} now
      * @param {any} options
@@ -840,6 +841,40 @@ export function isBlank(name) {
 }
 
 /**
+ * What each channel's meter shows, of a list of peak and RMS readings as an engine tells it
+ * (`levels::Presence::code`: 0 not measured, 1 silent, 2 to 13 signal, 255 clip).
+ * @param {Float64Array | number[]} readings
+ * @returns {Uint8Array}
+ */
+export function levelCodes(readings) {
+    const ptr0 = passArrayF64ToWasm0(readings, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.levelCodes(ptr0, len0);
+    var v2 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+    return v2;
+}
+
+/**
+ * A channel's level in words ("-18 dBFS peak, -24 RMS", "silent", "not measured").
+ * @param {number} peak_db
+ * @param {number} rms_db
+ * @returns {string}
+ */
+export function levelWords(peak_db, rms_db) {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.levelWords(peak_db, rms_db);
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
+
+/**
  * @param {string} text
  * @returns {string}
  */
@@ -1351,11 +1386,11 @@ function __wbg_get_imports() {
         __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
         },
-        __wbg_getRandomValues_21359c761f2bfae5: function() { return handleError(function (arg0, arg1) {
+        __wbg_getRandomValues_8bbec8f77ff621bc: function() { return handleError(function (arg0, arg1) {
             const ret = crypto.getRandomValues(getArrayU32FromWasm0(arg0, arg1));
             return ret;
         }, arguments); },
-        __wbg_instanceof_ArrayBuffer_4bebc11bedea515e: function(arg0) {
+        __wbg_instanceof_ArrayBuffer_9dc5c1cf11e37b15: function(arg0) {
             let result;
             try {
                 result = arg0 instanceof ArrayBuffer;
@@ -1365,7 +1400,7 @@ function __wbg_get_imports() {
             const ret = result;
             return ret;
         },
-        __wbg_instanceof_Uint8Array_ef2c220a82fd752d: function(arg0) {
+        __wbg_instanceof_Uint8Array_f1a9d5f109e0ee08: function(arg0) {
             let result;
             try {
                 result = arg0 instanceof Uint8Array;
@@ -1375,26 +1410,26 @@ function __wbg_get_imports() {
             const ret = result;
             return ret;
         },
-        __wbg_new_4c9e33a2888abb51: function(arg0) {
+        __wbg_new_89766dd9d6b3ebac: function(arg0) {
             const ret = new Uint8Array(arg0);
             return ret;
         },
-        __wbg_parse_e5801f8462ca0f4d: function(arg0, arg1) {
+        __wbg_parse_58a6aebe945d7ed1: function(arg0, arg1) {
             const ret = JSON.parse(getStringFromWasm0(arg0, arg1));
             return ret;
         },
-        __wbg_random_cd627384246ffff6: function() {
+        __wbg_random_26975b780587ec5f: function() {
             const ret = Math.random();
             return ret;
         },
-        __wbg_slice_6ebe4f99810d2741: function(arg0, arg1) {
+        __wbg_slice_0ce5dbea8b1c8d6c: function(arg0, arg1) {
             const ret = arg1.slice();
             const ptr1 = passArray8ToWasm0(ret, wasm.__wbindgen_malloc);
             const len1 = WASM_VECTOR_LEN;
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 1, len1, true);
             getDataViewMemory0().setInt32((arg0 >>> 0) + 4 * 0, ptr1, true);
         },
-        __wbg_stringify_f169d92e01e7e306: function() { return handleError(function (arg0) {
+        __wbg_stringify_648366c426e9f42b: function() { return handleError(function (arg0) {
             const ret = JSON.stringify(arg0);
             return ret;
         }, arguments); },
@@ -1444,6 +1479,14 @@ function getDataViewMemory0() {
     return cachedDataViewMemory0;
 }
 
+let cachedFloat64ArrayMemory0 = null;
+function getFloat64ArrayMemory0() {
+    if (cachedFloat64ArrayMemory0 === null || cachedFloat64ArrayMemory0.byteLength === 0) {
+        cachedFloat64ArrayMemory0 = new Float64Array(wasm.memory.buffer);
+    }
+    return cachedFloat64ArrayMemory0;
+}
+
 function getStringFromWasm0(ptr, len) {
     ptr = ptr >>> 0;
     return decodeText(getUint8ArrayMemory0().subarray(ptr, ptr + len));
@@ -1481,6 +1524,13 @@ function isLikeNone(x) {
 function passArray8ToWasm0(arg, malloc) {
     const ptr = malloc(arg.length * 1, 1) >>> 0;
     getUint8ArrayMemory0().set(arg, ptr / 1);
+    WASM_VECTOR_LEN = arg.length;
+    return ptr;
+}
+
+function passArrayF64ToWasm0(arg, malloc) {
+    const ptr = malloc(arg.length * 8, 8) >>> 0;
+    getFloat64ArrayMemory0().set(arg, ptr / 8);
     WASM_VECTOR_LEN = arg.length;
     return ptr;
 }
@@ -1563,6 +1613,7 @@ function __wbg_finalize_init(instance, module) {
     wasm = instance.exports;
     wasmModule = module;
     cachedDataViewMemory0 = null;
+    cachedFloat64ArrayMemory0 = null;
     cachedUint32ArrayMemory0 = null;
     cachedUint8ArrayMemory0 = null;
     wasm.__wbindgen_start();
@@ -1664,4 +1715,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "b219daef492136a7";
+export const PAGE_ID = "07e999dfd8ad00bd";

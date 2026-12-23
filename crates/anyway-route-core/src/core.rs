@@ -21,9 +21,9 @@ use crate::network::{
     ClockState, FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES, MAX_ENGINES_COUNTED,
 };
 use crate::patch::{
-    check_location, check_sdp, check_text, Card, CardKind, ClockPin, Format, MapEntry, Patch,
-    PatchError, RouteLine, RoutesEdit, SendStream, Subscription, DEFAULT_CARD_PORTS,
-    MAX_CARD_PORTS, MAX_TEXT, SEND_PORT,
+    check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Format, MapEntry,
+    Patch, PatchError, RouteLine, RoutesEdit, SendStream, Subscription, DEFAULT_CARD_PORTS,
+    MAX_CARD_PORTS, SEND_PORT,
 };
 use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
 use crate::send_state::{
@@ -359,11 +359,7 @@ impl Core {
         let fresh = |new: &NewPatch| {
             let mut p = Patch::new(&new.name, new.device.as_deref(), new.outputs.clone());
             p.input_device = new.input_device.clone();
-            p.inputs = new
-                .inputs
-                .iter()
-                .map(|i| i.chars().take(MAX_TEXT).collect())
-                .collect();
+            p.inputs = new.inputs.iter().map(|i| cut_text(i).to_string()).collect();
             let count = |n: usize| {
                 u16::try_from(n)
                     .unwrap_or(MAX_CARD_PORTS)
@@ -1311,9 +1307,10 @@ impl Core {
     ) -> Result<(), Refused> {
         let mut copy = self.patch.clone();
         let send = copy.send_mut(id).ok_or(PatchError::UnknownId(id))?;
+        let was = send.clone();
         change(send);
         let send = send.clone();
-        send.check()?;
+        send.check_change(&was)?;
         copy.check_sources(&send.sources)?;
         if copy.sends.iter().any(|o| o.id != id && o.name == send.name) {
             return Err(PatchError::DuplicateSendName.into());
@@ -1576,7 +1573,7 @@ impl Core {
             None
         };
         *s = Subscription { identity, ..sub };
-        s.check()?;
+        s.check_change(&old)?;
         self.commit(unix_ms, copy)?;
         self.route_sub(unix_ms, id, what);
         self.upsert_set(now_ms, unix_ms, id);
@@ -1610,8 +1607,9 @@ impl Core {
     ) -> Result<(), Refused> {
         let mut copy = self.patch.clone();
         let sub = copy.get_mut(id).ok_or(PatchError::UnknownId(id))?;
+        let was = sub.clone();
         change(sub);
-        sub.check()?;
+        sub.check_change(&was)?;
         self.commit(unix_ms, copy)?;
         self.route_sub(unix_ms, id, what);
         if resolve {
@@ -2118,11 +2116,12 @@ impl Core {
         if names != self.patch.outputs && !self.patch.outputs.is_empty() {
             return Err(PatchError::OutputsFixed.into());
         }
-        for n in &names {
-            check_text("output", n)?;
-        }
+        // The names it already has are kept as they are, a longer one saved before too.
         if names == self.patch.outputs {
             return Ok(());
+        }
+        for n in &names {
+            check_text("output", n)?;
         }
         let count = names.len();
         let mut copy = self.patch.clone();
@@ -2151,8 +2150,11 @@ impl Core {
         if names != self.patch.inputs && !self.patch.inputs.is_empty() {
             return Err(PatchError::InputsFixed.into());
         }
-        for n in &names {
-            check_text("input", n)?;
+        // The names it already has are kept as they are, a longer one saved before too.
+        if names != self.patch.inputs {
+            for n in &names {
+                check_text("input", n)?;
+            }
         }
         let mut copy = self.patch.clone();
         let count = names.len();
@@ -3008,12 +3010,10 @@ fn send_words(name: &str) -> String {
     format!("send {name:?}")
 }
 
-/// The computer's name as a send's name: no control characters, at most MAX_TEXT characters.
+/// The computer's name as a send's name: no control characters, at most MAX_TEXT bytes.
 fn clean_send_name(name: &str) -> String {
-    name.chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_TEXT)
-        .collect()
+    let clean: String = name.chars().filter(|c| !c.is_control()).collect();
+    cut_text(&clean).to_string()
 }
 
 /// Settles the default send of a patch that has not decided it (its group not one in `announced`,

@@ -60,8 +60,9 @@
 //!   clears it, said `no longer resyncing: no resyncs in the last 10 s`, so a playout that jumps
 //!   every few seconds stays flagged. The window is 10 to 11 s, as sampled. Leaving Receiving
 //!   clears it with no line of its own (the new state's line is said), and the count starts
-//!   again. A new session's count, lower than the last, is counted from 0, on top of the old
-//!   session's jumps, which stay in the window. Every packet may arrive while it is set: the
+//!   again. A new player's count (each report says which player counted) is counted from 0, on
+//!   top of the old player's jumps, which stay in the window; a report with no player leaves the
+//!   count as it was. Every packet may arrive while it is set: the
 //!   fine state stays Receiving.
 //! - **Rule 14, a second path.** A subscription with two paths is joined on both, as one stream
 //!   sent twice (SMPTE ST 2022-7). The first path is the stream the rules above find. The second
@@ -264,6 +265,9 @@ pub struct Report {
     pub delay_ms: Option<f32>,
     /// Lost packets, late packets, gaps played, resyncs.
     pub counters: [u64; 4],
+    /// Which player the resyncs are counted by: a new number is a new player, whose count
+    /// starts at 0. 0 = there is no player now, so nothing is counted.
+    pub player: u64,
     /// Rule 14: what became of a second path the join asked for.
     pub second_path: SecondPath,
 }
@@ -423,12 +427,10 @@ struct Sub {
     /// Rule 18: the session's resync count, sampled at most once a second while receiving:
     /// (time, count), oldest first, the first at or before the window's start.
     resync_samples: VecDeque<(u64, u64)>,
-    /// Rule 18: the resync count when it last began receiving, the first sample's.
-    resync_base: Option<u64>,
-    /// Rule 18: the last count read while receiving, and what earlier sessions counted: a
-    /// new session's count starts at 0 and is counted on top, so the window keeps the old
-    /// session's jumps.
-    resync_last: Option<u64>,
+    /// Rule 18: the player in the last report that had one, and its count then.
+    resync_last: (u64, u64),
+    /// Rule 18: what earlier players counted: a new player's count starts at 0 and is counted
+    /// on top, so the window keeps the old player's jumps.
     resync_offset: u64,
 }
 
@@ -469,8 +471,7 @@ impl Sub {
             ptp_usable: false,
             rejoin_said: false,
             resync_samples: VecDeque::new(),
-            resync_base: None,
-            resync_last: None,
+            resync_last: (0, 0),
             resync_offset: 0,
             streak: None,
             clock_changed_until_ms: None,
@@ -575,9 +576,6 @@ impl Sub {
             if fine == Fine::Receiving && self.state.fine != Fine::Receiving {
                 // Rule 18: counted from here.
                 self.resync_samples.clear();
-                self.resync_base = Some(self.state.counters[3]);
-                self.resync_last = None;
-                self.resync_offset = 0;
             }
             self.state.fine = fine;
             self.say(line);
@@ -586,8 +584,6 @@ impl Sub {
             // Rule 18: the new state says why; the count starts again when it receives.
             self.state.flags.resyncing = false;
             self.resync_samples.clear();
-            self.resync_last = None;
-            self.resync_offset = 0;
         }
     }
 
@@ -595,21 +591,26 @@ impl Sub {
     /// [`RESYNCING_JUMPS`] times or more within about the last [`RESYNCING_WINDOW_MS`] (at
     /// most a second more: the count is sampled once a second), cleared when it jumped not once
     /// within it.
-    fn resyncs_seen(&mut self, now: u64, count: u64) {
+    fn resyncs_seen(&mut self, now: u64, player: u64, count: u64) {
+        // All that was counted before this report, by every player.
+        let before = self.resync_offset.saturating_add(self.resync_last.1);
+        if player != 0 {
+            // A new player counts from zero, whatever its first count seen: its jumps are all
+            // new, and are counted on top of the old one's, which stay in the window until they
+            // leave it. (A count that falls is a new player's too, whatever its number says.)
+            if player != self.resync_last.0 || count < self.resync_last.1 {
+                self.resync_offset = before;
+            }
+            self.resync_last = (player, count);
+        }
+        // With no player for a moment, the total stays.
+        let count = self.resync_offset.saturating_add(self.resync_last.1);
         if self.state.fine != Fine::Receiving {
             return;
         }
-        // A new session (a new player) counts from zero: its jumps are all new, and are counted
-        // on top of the old session's, which stay in the window until they leave it.
-        if let Some(last) = self.resync_last.filter(|&last| count < last) {
-            self.resync_offset = self.resync_offset.saturating_add(last);
-        }
-        self.resync_last = Some(count);
-        let count = self.resync_offset.saturating_add(count);
         let samples = &mut self.resync_samples;
         if samples.is_empty() {
-            let base = self.resync_base.take().unwrap_or(count).min(count);
-            samples.push_back((now, base));
+            samples.push_back((now, before));
         }
         if samples
             .back()
@@ -1797,7 +1798,7 @@ impl Resolver {
         };
         sub.state.delay_ms = report.delay_ms;
         sub.state.counters = report.counters;
-        sub.resyncs_seen(now_ms, report.counters[3]);
+        sub.resyncs_seen(now_ms, report.player, report.counters[3]);
         if sub.joined.is_none() {
             return self.finish(acts);
         }

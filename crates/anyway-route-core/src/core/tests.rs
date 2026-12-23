@@ -120,6 +120,7 @@ fn heard(age: u64) -> Report {
         failed: None,
         delay_ms: Some(2.0),
         counters: [0; 4],
+        player: 1,
         second_path: SecondPath::None,
     }
 }
@@ -499,7 +500,7 @@ fn another_nmos_system_or_ptp_domain_is_an_alert_and_changes_nothing() {
     c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
         .unwrap();
     let before = c.patch().clone();
-    c.nmos_system(2_000, None, None);
+    c.nmos_system(2_000, None, None, None);
     assert!(c.health().alerts().is_empty());
     c.nmos_system(
         3_000,
@@ -3090,4 +3091,66 @@ fn a_take_is_what_the_clicks_would_have_made() {
         assert_eq!(a.patch().next_id(), b.patch().next_id(), "round {round}");
         assert_eq!(saved(&da), *a.patch(), "round {round}");
     }
+}
+
+/// A name saved while the limit was 255 characters (here 1,020 bytes) is loaded, shown and
+/// kept through changes of other things; it meets the 255 bytes when it is itself changed.
+#[test]
+fn a_longer_saved_name_is_kept_until_it_is_changed() {
+    use crate::patch::MAX_TEXT;
+    let d = Dir::new("long-saved");
+    let old = "\u{1F3B5}".repeat(MAX_TEXT);
+    let first = {
+        let mut c = open(&d);
+        c.add(1, 1_000, sub(1, "A", &[(1, 1)], None)).unwrap();
+        c.patch().outputs[0].clone()
+    };
+    // The file as an earlier version left it: the stream's name and the first output's.
+    let text = fs::read_to_string(d.file()).unwrap();
+    let old_output = format!("{}o", "\u{1F3B5}".repeat(MAX_TEXT - 1));
+    let text = text.replacen(&format!("\"{first}\""), &format!("\"{old_output}\""), 1);
+    let text: String = text
+        .lines()
+        .filter(|l| !l.starts_with("checksum"))
+        .map(|l| {
+            if l == "name = \"A\"" {
+                format!("name = \"{old}\"\n")
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect();
+    assert!(text.contains(&old), "{text}");
+    fs::write(d.file(), text).unwrap();
+    let mut c = open(&d);
+    assert_eq!(
+        c.patch().get(1).unwrap().name,
+        old,
+        "loaded and shown as it is"
+    );
+    // The device's names given again at a start, as they are in the file: nothing to refuse.
+    let outputs = c.patch().outputs.clone();
+    assert_eq!(outputs[0], old_output);
+    c.set_outputs(2_000, outputs).unwrap();
+    // Something else changes: the name stays.
+    c.set_enabled(2, 2_000, 1, false).unwrap();
+    c.set_map(
+        2,
+        2_000,
+        1,
+        vec![MapEntry {
+            output: 2,
+            channel: 1,
+        }],
+    )
+    .unwrap();
+    c.set_label(2, 2_000, 1, "Monitor".into()).unwrap();
+    assert_eq!(c.patch().get(1).unwrap().name, old);
+    assert_eq!(saved(&d).get(1).unwrap().name, old);
+    // The name itself: 256 bytes are refused, 255 taken.
+    let got = c.set_source(2, 2_000, 1, "x".repeat(256), None);
+    assert_eq!(got, Err(Refused::Patch(PatchError::TooLong("name"))));
+    assert_eq!(c.patch().get(1).unwrap().name, old);
+    c.set_source(2, 2_000, 1, "x".repeat(255), None).unwrap();
+    assert_eq!(c.patch().get(1).unwrap().name.len(), 255);
 }

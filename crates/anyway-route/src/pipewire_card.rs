@@ -73,6 +73,7 @@ use pw::spa;
 
 use crate::card::{Count, NO_OUTPUTS};
 use crate::declick::Guard;
+use crate::levels::{InputPoint, Levels};
 use crate::mixer_front::MixerFront;
 use crate::runner::SinkOpener;
 use crate::sink::Sink;
@@ -1101,6 +1102,9 @@ impl Sink for PwSink {
     fn feeds(&self) -> usize {
         self.front.feeds()
     }
+    fn levels(&self) -> Option<Arc<Levels>> {
+        Some(self.front.levels())
+    }
 }
 
 /// The engine's inputs on PipeWire: what programs play to the `Audio/Sink` node.
@@ -1142,6 +1146,13 @@ impl SoundSource for PwSource {
             return Err("the card has no inputs".into());
         };
         crate::source::captured(reader.clone(), self.channels, RATE, pick)
+    }
+    fn input_point(&self) -> Option<InputPoint> {
+        Some(InputPoint {
+            reader: self.reader.clone()?,
+            channels: self.channels,
+            rate: RATE,
+        })
     }
 }
 

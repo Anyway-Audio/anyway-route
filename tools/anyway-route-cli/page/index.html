@@ -8,7 +8,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta name="anyway-page" content="b219daef492136a7">
+<meta name="anyway-page" content="07e999dfd8ad00bd">
 <title>Anyway Route</title>
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
 <link rel="stylesheet" href="page.css">
@@ -37,6 +37,14 @@
     </div>
     <div class="body">
       <div class="matrix-wrap"><table class="matrix" id="matrix" aria-labelledby="routing-heading"></table></div>
+      <p class="quiet levels-key" id="levels-key">
+        <span>Level sent, by row; level received for each output, before the card, by column:</span>
+        <span id="levels-of"></span>
+        <span><span class="sample"><span class="lv" data-l="none"></span></span>not measured</span>
+        <span><span class="sample"><span class="lv" data-l="silent"></span></span>silent</span>
+        <span><span class="sample"><span class="lv" data-l="on"></span></span>signal</span>
+        <span><span class="sample"><span class="lv" data-l="clip"></span></span>clip</span>
+      </p>
       <p class="empty" id="empty-routing" hidden>—</p>
       <ul class="orphans" id="orphans" hidden></ul>
     </div>

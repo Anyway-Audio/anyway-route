@@ -83,11 +83,12 @@ pub fn engine_id(d: &Device) -> String {
 
 /// What an alert of the engine itself (endpoint 0) is about (page.mjs `engineAlertAbout`,
 /// `PATCH_FILE_ALERTS` and `NETWORK_ALERTS`): its patch file (kinds 7 to 11), the network (its
-/// lists of it full, 12 and 13; its DNS-SD keys not announced, 14), else the clock.
+/// lists of it full, 12 and 13; its DNS-SD keys not announced, 14; what its NMOS system
+/// says, 26 to 28), else the clock.
 fn engine_alert_about(kind: u8) -> &'static str {
     match kind {
         7..=11 => "patch file",
-        12..=14 => "network",
+        12..=14 | 26..=28 => "network",
         _ => "clock",
     }
 }

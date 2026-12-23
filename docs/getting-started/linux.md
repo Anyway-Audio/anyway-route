@@ -27,6 +27,7 @@ If it stops with *the sound library (ALSA) is not installed*, install the packag
 It also says which sound card the engine uses:
 
 - `Sound card: --card virtual (PipeWire is this user's sound server)`: the Anyway Route sound card, described below.
+- Ubuntu 22.04 gets no Anyway Route sound card, whatever its sound server: its PipeWire (0.3.48) is older than the card needs, and the package `anyway-route-desktop` cannot be installed there. Use `--card device`, or Ubuntu 22.10 or later.
 - `Sound card: --card null (PipeWire is not this user's sound server ...)`: no sound card. The engine still receives, sends and serves the page, but nothing on this computer hears it. To use the computer's own sound device, run the install line again with `--card device` at its end, as shown below.
 
 At the end it prints where the routing page is, for example:

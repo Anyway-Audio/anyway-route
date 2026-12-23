@@ -44,6 +44,51 @@ listed at its end.
   `--second-interface` swapped, say) and a subscription has two paths, since each path is then
   received on the other network.
 
+### Added: live levels over AES70 (docs/design/live-levels.md)
+
+- The engine measures a sample peak and an RMS (over 100 ms, in dBFS) of each input of the card,
+  each channel it sends, what it receives for each output, and what a virtual card's outputs
+  play, and tells them by the standard's classes: a new block `Meters` with
+  OcaAudioLevelSensor objects and four OcaNumericObserverList objects, one a group, each told in
+  one notification ten times a second whatever the number of channels.
+- It measures only while a controller is subscribed (or has read a meter in the last 5 s). On the
+  audio threads that costs no allocation, no lock and no system call.
+- A channel that is not measured says so (state Unknown, NaN in a list), never silence: nothing
+  received, a send that is off, inputs no send takes. **The outputs of a sound device opened
+  directly (not a virtual card) are not measured yet**; what is received for them is.
+- The page shows them: a mark by each send channel and each output (what is received for it,
+  before the card), with a line under the matrix that says what the marks mean; and in words at
+  each step of an open trace, where the card's input and output said "level —" before.
+
+### Changed: the Mac files are signed on an Intel Mac
+
+- The release workflow signs, packs and notarizes the Mac files on GitHub's Intel Mac
+  (`macos-26-intel`), since on some days no Apple silicon one starts; a run by hand can pick
+  either (`mac_sign_runner`). The program is still for Apple silicon, and the package is still
+  installed and run on an Apple silicon Mac before a release
+  (`docs/packaging/macos-signing.md`, "Which Mac signs").
+
+### Changed: on Anyway Control 0.1.0-beta.9
+
+- Every Anyway Control pin is `=0.1.0-beta.9`, whose `anyway-control-face` has the level meters.
+
+### Changed: on Anyway Stream 0.1.0-beta.9
+
+- Every Anyway Stream pin is `=0.1.0-beta.9` (`anyway-stream`, `anyway-stream-audio`,
+  `anyway-card-bridge`); `anyway-stream-proto`, `anyway-ptp-servo` and `anyway-dns` come
+  from Anyway Base at 0.1.0-beta.10. The macOS package's Anyway Card driver is built from
+  Anyway Stream's `v0.1.0-beta.9` (`packaging/macos/anyway-stream.pin`).
+
+### Changed: a name or label holds at most 255 bytes
+
+- **Changed: the limit for a stream's name, a label, an identity and an output's or input's
+  name is 255 bytes of UTF-8, not 255 characters.** One limit everywhere, the AES70 face's:
+  the engine, the page and the device name now agree. Only text outside ASCII is affected (a
+  name of 100 Thai or 70 emoji characters is too long now); 256 bytes are refused with
+  ParameterOutOfRange and nothing is stored, and a character is never cut in two. A longer
+  name saved by an earlier release still loads, is shown as it was and stays through changes
+  of anything else; it has to fit when it is itself next changed.
+
 ### Fixed: a press could make another route than the one aimed at
 
 - **A press on the matrix acts only on the crossing aimed at.** When another controller
@@ -57,10 +102,53 @@ listed at its end.
   that the crossing under the pointer stays where it is. The page's other controls (an
   alert's link, a switch on the device page, a clock's role) are held back the same way when
   another control was at that point a moment before.
+- **A press never undoes a route another controller has just made.** A crossing that went
+  on or off less than 800 ms before the press, other than by this page's own press, takes
+  none, and a press is dropped at its release if the route is no longer as it was when the
+  pointer went down: "This route changed as you pressed. Nothing changed; press again."
+- **The status line never moves the matrix.** It has one height whatever it says (one line,
+  three on a phone); what does not fit is cut, and whole in its title.
+- **Whatever moves the matrix holds a press back, not only a draw.** The page looks where
+  its rows, columns and controls stand in the window ten times a second and at every press;
+  anything that is not where it stood less than 800 ms before takes no press, whether a draw
+  moved it, a line that grew, the window, or the browser scrolling by itself when the page
+  got shorter. Your own scrolling (wheel, finger, keys, scrollbar) holds nothing back.
 - **Changed**: the status line says what a press did, not "done": "on", "off", or "on,
   replaced Booth mic 1" when the output played another channel. The made route's row and
   column are outlined for a moment.
 
+### Fixed: a large site's devices were left out of the list, and nothing said so
+
+- **The engine lists 1,024 devices, as it says it does.** Its browse of multicast DNS held 256
+  services, and an AES70 or a Dante device announces two: past about 128 devices of a kind new
+  ones were not listed, with no alert. It now holds every service of 1,024 devices of each
+  kind, and is told of as many that go at once (past 1,024 services some stayed listed that were
+  gone). A test ties the two limits together.
+- Devices that lose their power without a goodbye hold their places in the browse for up to 75
+  minutes. When they and those found may fill it, the history says so.
+- The list is told once for a burst of changes (100 ms of quiet, 1 s at most), not once for each
+  service, and the history names the first 20 devices that come or go at once and counts the
+  rest.
+- The web listener lets in the pages of every engine counted, not of the first 85 or so.
+- The history says when 256 RAVENNA sessions are found, the most Anyway Stream's browse holds.
+
+### Fixed: small faults
+
+- **`anyway.local` answers again within seconds after two parts of a network join.** Each part
+  may have an engine that holds the name; one could lose it while the other gave it up, and
+  then nobody answered for up to 5 minutes. A lost claim is now tried again after 10 s, then
+  20 s, 40 s and so on up to 5 minutes.
+- **Two engines on one computer no longer make their default sends under one name**, so a
+  subscription to one cannot take the other's. **Changed**: a new patch's default send takes the
+  engine's name when `--name` gives one, and with another `--port` than 65000 and no
+  `--name`, `<computer> (<port>)`. A patch made before keeps its send's name. Two engines given the
+  same `--name` still share one.
+- **"Resyncing" counts every jump of a new player.** One whose first count seen was already
+  at or past the old player's was taken for the same, and its jumps were undercounted; a
+  moment with no player counted the same player's old jumps again.
+- **macOS: an Anyway Card thread that hangs no longer holds the engine up.** Opening and
+  letting go of the card's sides waited for room in that thread's channel, without bound.
+  The history now says when that thread has hung for a second, and when it runs again.
 ### Changed: how the routing page is delivered (F40, docs/design/page-delivery.md)
 
 - **The page's first load is smaller, and the rest comes when it is needed.** The page's
@@ -233,7 +321,26 @@ listed at its end.
 - **The phone mirrors a device an engine found only at an address written out on one of the
   phone's own subnets** (never a name, which it would have resolved through DNS; never
   another subnet's address, a router's or a VPN host's, whatever its range; a link-local
-  IPv6 address only with no zone or its own interface's), at most 64 of them, and drops one a minute after no engine lists it, unless it answers.
+  IPv6 address only with no zone or its own interface's), at most 64 of them and four at
+  one address (those that do not answer take turns, in the order first named), and drops one that no engine lists a minute after it last answered.
+  A found device is listed once it has answered; how many are not is said under the list.
+  The rule holds after a restart and a change of network too: a device only found is not saved
+  as the person's own, and is judged again at every look at the engines' lists and before every
+  connection, and when the phone's network changes; one the rule refuses is dropped, though an
+  engine still lists it. A list held of
+  an engine the phone does not reach no longer keeps its devices. A device the person added
+  or paired with still comes back on any network. **A list saved by an earlier version**
+  did not say which devices were only found: all of them stay listed, and each is connected to
+  only on a network the phone is on, until it is added again.
+  What the phone's own Bonjour browser hears is held to the same rule and the same limit of 64
+  through a call of its own in the phone's core (`found_nearby`), where it was taken as the
+  person's; the app does not call it yet.
+- **A search on the phone finds engines, it does not choose them.** What it finds is held to the
+  same rule and is not saved, where it was taken as the person's own; the name an engine
+  claims is followed only to an address the rule takes, and only what answers as an engine is mirrored.
+  After a restart the same engines are there once they are found anew on that network; to have
+  one on any network, add it by its address or pair with it. An engine paired with is saved
+  before the phone says so, not once it is read.
 - A patch file over 8 MiB is not read (it is left alone, and said).
 
 ### Fixed

@@ -303,9 +303,9 @@ fn alerts_are_counted_by_kind_and_numbered() {
     assert_eq!(h.raised_total(AlertKind::MarginLow), 0);
     let seqs: Vec<u64> = h.alerts().iter().map(|a| a.seq).collect();
     assert_eq!(seqs, [1, 2]);
-    // 23 and 24 are fix/wrong-device's: with them, 1 to 27 and no gap.
+    // 23 to 25 are on other branches: with them, 1 to 28 and no gap.
     let numbers: Vec<u8> = AlertKind::ALL.iter().map(|k| k.number()).collect();
-    assert_eq!(numbers, (1..=22).chain(25..=27).collect::<Vec<u8>>());
+    assert_eq!(numbers, (1..=22).chain(26..=28).collect::<Vec<u8>>());
 }
 
 #[test]

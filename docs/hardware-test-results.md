@@ -2,6 +2,23 @@
 
 What has been run against real hardware, and what has not. Each entry says what was done and what was seen; nothing here is a guarantee for other networks.
 
+## 2026-12-22: 0.1.0-beta.1, two engines, wired, an hour with nothing lost
+
+**Setup.** Three engines, all 0.1.0-beta.1, all wired and following a Dante AVIO adapter as PTP
+grandmaster: a Linux laptop (`--card virtual`) and two Raspberry Pis (one a Raspberry Pi 5). Two
+streams at once, 62 minutes, read with `scripts/bench.py` every 60 s, and the engines' histories.
+
+| From | To | Packets lost | Dropouts said |
+|---|---|---|---|
+| The laptop's virtual card | A Raspberry Pi 5 | 0 of about 3.6 million | 0 |
+| The same Raspberry Pi, the looped file of the run below as its input | The other Raspberry Pi | 379 of 3,631,204 sent | 4 (121, 129 and 129 ms with loss, 63 ms with none) |
+
+So an hour of two engines with no dropout has been seen, from a laptop to a Raspberry Pi. The
+second stream's losses fall in the same minutes as its sender's own resyncs, as in the run
+below; the first stream crossed the same network in the same hour and lost nothing. That
+points at the looped file on the system clock, not the network or the receiver, but a send
+from a Pi fed on the PTP clock has not been run.
+
 ## 2026-12-21: two engines, wired, about an hour; the sender restarted
 
 **Setup.** An engine on a Raspberry Pi 5 (0.1.0-alpha.4) sending its two-channel test signal
@@ -9,7 +26,7 @@ What has been run against real hardware, and what has not. Each entry says what 
 ALSA loopback device, the engine's input device), timed by PTP from a Dante AVIO adapter as
 grandmaster; an engine on a Linux laptop (0.1.0-alpha.5, `--card virtual`) subscribed to it,
 both wired. Read with `scripts/bench.py` (states and counters every 60 s) and the
-engines' histories. Pre-beta builds: not yet run again on 0.1.0-beta.1.
+engines' histories. Pre-beta builds; run again on 0.1.0-beta.1 the next day (above).
 
 **About an hour.** The laptop's engine received the stream for 58.6 min; the run ended when a
 controller on the network (the iPhone app) removed the subscription, not at the hour.
@@ -23,7 +40,7 @@ controller on the network (the iPhone app) removed the subscription, not at the 
 The likely cause is the sender's own feed (the looped file on the system clock, into a send
 timed by PTP: the Pi's send has about one resync every 21 min over its uptime), not the
 network or the receiver, but that is **not confirmed**. A run from a send with no such feed
-would settle it. So an hour of two engines with no dropout has not been seen yet.
+would settle it (the next day's run, above, had one: nothing lost).
 
 **Sender restart.** With the laptop receiving, the Pi's engine (its service) was restarted
 once. The laptop's engine said the stream missing, then "receiving again after 3 s", and played

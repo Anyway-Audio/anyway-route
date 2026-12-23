@@ -12,6 +12,7 @@
 //! docs/aes70.md.
 
 pub mod host;
+mod levels;
 
 use std::io;
 use std::net::SocketAddr;
@@ -70,6 +71,17 @@ pub struct Face {
     pub device: Device,
     pub objects: anyway_control_face::Face,
     pub cell: CoreCell,
+    /// The meters, when the engine measures levels (see [`Face::with_levels`]).
+    levels: Option<levels::LevelFace>,
+}
+
+impl Face {
+    /// Serves the engine's levels as `source` measures them: the block `Meters`
+    /// (anyway_control_face::meters). Nothing is measured until a controller watches.
+    pub fn with_levels(mut self, source: Box<dyn crate::levels::LevelSource>) -> Face {
+        self.levels = levels::LevelFace::build(&mut self.device, source);
+        self
+    }
 }
 
 /// The build number of the firmware version: `ANYWAY_BUILD` when the program was built (a CI
@@ -136,6 +148,7 @@ pub fn build(core: Shared, clock: Clock) -> Face {
         device,
         objects,
         cell,
+        levels: None,
     }
 }
 
@@ -192,6 +205,7 @@ pub async fn serve_on(face: Face, listen: Listen) -> io::Result<Served> {
         device,
         objects,
         cell,
+        levels,
     } = face;
     let wake = std::sync::Arc::new(tokio::sync::Notify::new());
     // Open to everyone the peer filter lets in: secure control (`Server::secured`) is not
@@ -234,6 +248,9 @@ pub async fn serve_on(face: Face, listen: Listen) -> io::Result<Served> {
             }
         }
     });
+    if let Some(levels) = levels {
+        tokio::spawn(levels.run(handle.clone(), objects, cell.clone()));
+    }
     let woken = wake.clone();
     let announcer = handle.clone();
     tokio::spawn(async move {

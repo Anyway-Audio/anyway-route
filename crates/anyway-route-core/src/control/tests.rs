@@ -98,6 +98,7 @@ fn rig(core: &Shared) -> (Device, u32, u32, Peer, Handles) {
         mut device,
         objects,
         cell,
+        levels: _,
     } = build(core.clone(), Arc::new(|| (5, 5_000)));
     let peer = Peer::connect(&mut device);
     (
@@ -861,6 +862,7 @@ fn report(counters: [u64; 4]) -> Report {
         failed: None,
         delay_ms: None,
         counters,
+        player: 1,
         second_path: SecondPath::None,
     }
 }
@@ -1534,12 +1536,11 @@ fn text_over_the_limits_is_refused_and_not_stored() {
         assert!(saved(&d).subscriptions.is_empty(), "{what}");
     }
 
-    // At the limits it is taken; edits past them are refused and change nothing.
+    // At the limits it is taken (255 bytes: 63 four-byte characters and three more bytes);
+    // edits past them are refused and change nothing.
     let mut e = ok.clone();
-    // Over AES70 the limit is the device core's, in bytes (anyway-control-face's
-    // MAX_TEXT_LEN, 255, since 0.1.0-beta.8): 63 of these characters, not the 255
-    // characters (MAX_TEXT) the engine itself takes.
-    let most = "\u{1F3B5}".repeat(MAX_TEXT / 4);
+    let most = format!("{}abc", "\u{1F3B5}".repeat(MAX_TEXT / 4));
+    assert_eq!(most.len(), MAX_TEXT);
     e.user_label = most.clone();
     e.adaptation_data = data(&most, Some(&most), Some("v".repeat(MAX_SDP)));
     add(&mut p, &mut dev, t, &e, EpState::Running).unwrap();
@@ -1584,7 +1585,7 @@ fn text_over_the_limits_is_refused_and_not_stored() {
 fn the_largest_patch_answers_get_endpoints_under_a_mebibyte() {
     use crate::patch::{MAX_SDP, MAX_SUBSCRIPTIONS, MAX_TEXT};
     let d = Dir::new("largest");
-    let most = "\u{1F3B5}".repeat(MAX_TEXT);
+    let most = format!("{}abc", "\u{1F3B5}".repeat(MAX_TEXT / 4));
     let core = Arc::new(Mutex::new(Core::open(
         Store::at(d.file()),
         None,
