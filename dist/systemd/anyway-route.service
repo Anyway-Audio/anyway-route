@@ -69,7 +69,7 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 # it blocks ntp_adjtime, which the engine reads the system clock's state with, and implies a
 # DeviceAllow= that shuts the sound devices out.
 # A backstop: past it the engine is ended and started again. On a board with 256 MB or less a
-# drop-in may lower it, not under 128M (32 stereo streams received and 16 sent take about 107 MB).
+# drop-in may lower it, not under 160M (32 stereo streams received and 16 sent take about 107 MB).
 # Not MemoryHigh=: an engine that needs more is not ended but held up, and may stay silent.
 # On Raspberry Pi OS as it comes MemoryMax= has no effect (docs/service.md, "Memory").
 MemoryMax=256M
