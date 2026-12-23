@@ -8,7 +8,7 @@
 //!
 //! | Announced there, live | Played |
 //! |---|---|
-//! | its name alone | a sender its announcements give (the one last played, if they give it), or the one last played there, or the only one heard, whatever its address; one that is new while another was played there before, once it has sent for [`NEWCOMER_MS`] |
+//! | its name alone | a sender its announcements give (the one last played, if they give it), or the one last played there, or the only one heard, whatever its address; one that is new while another was played there before, once it has sent for [`NEWCOMER_MS`], or its name was announced anew since |
 //! | another name alone | nobody, and it is said who has the address |
 //! | its name and another | a sender its announcements give and the other's do not; else nobody, and it is said |
 //! | nothing | the sender last played there; one that is new only as above, and only while nothing says where its unit is: no announcement of its name elsewhere, and no other path that does not carry the same |
@@ -80,6 +80,9 @@ pub struct Group {
     pub device: Vec<Ipv4Addr>,
     /// Its name is announced somewhere else.
     pub elsewhere: bool,
+    /// Its name was announced anew since its audio stopped: its unit lives, and need not be the one
+    /// known.
+    pub alive: bool,
     /// The newcomer that has been heard for [`NEWCOMER_MS`].
     pub waited: Option<Ipv4Addr>,
 }
@@ -90,8 +93,11 @@ pub struct Other {
     pub name: String,
     /// The addresses its announcement gives.
     pub claims: Vec<Ipv4Addr>,
-    /// Its origin and session are those the sender confirmed was announced with.
+    /// It is the unit's of the sender confirmed: its origin and session, or its device.
     pub renamed: bool,
+    /// Not announced any more as far as is known, but the same announcer's name for the address
+    /// before its own, with no withdrawal heard.
+    pub before: bool,
 }
 
 /// Whom to play, of those heard.
@@ -132,7 +138,7 @@ pub fn first(g: &Group, heard: &[Heard]) -> Who {
     }
     let own = g.own.as_deref().unwrap_or_default();
     if let Some(a) = g.confirmed.filter(|a| has(*a)) {
-        let tied = |o: &Other| o.renamed || (o.claims.contains(&a) && !own.contains(&a));
+        let tied = |o: &Other| !own.contains(&a) && (o.renamed || o.claims.contains(&a));
         match g.others.iter().find(|o| tied(o)) {
             None => return Who::Play(a),
             Some(o) => return Who::Anothers(o.name.clone()),
@@ -163,7 +169,7 @@ pub fn first(g: &Group, heard: &[Heard]) -> Who {
     match heard {
         [] => Who::Nobody,
         [one] if g.own.is_none() && g.elsewhere => Who::Elsewhere(one.from),
-        [one] if g.known.is_none() || g.waited == Some(one.from) => Who::Play(one.from),
+        [one] if g.known.is_none() || g.alive || g.waited == Some(one.from) => Who::Play(one.from),
         [one] => Who::NotYet(one.from),
         [one, ..] => Who::Several(one.from),
     }
@@ -263,6 +269,7 @@ mod tests {
                     name: "Vox".into(),
                     claims: list(o),
                     renamed: false,
+                    before: false,
                 })
                 .into_iter()
                 .collect(),
@@ -298,6 +305,7 @@ mod tests {
             ("the announced in its place", group(one, None, Some(9)), &[1], Play(at(1))),
             ("a new one in its place", group(one, None, Some(9)), &[8], NotYet(at(8))),
             ("and after the wait", waited(group(one, None, Some(9))), &[8], Play(at(8))),
+            ("and at once when its name is announced anew", Group { alive: true, ..group(one, None, Some(9)) }, &[8], Play(at(8))),
             ("two unknown", waited(group(one, None, None)), &[8, 7], Several(at(8))),
             // (b) Another name alone: nobody, however long it played.
             ("another's", group(None, three, None), &[3], vox()),

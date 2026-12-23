@@ -1065,20 +1065,21 @@ is announced there decides:
 
 | Announced at the address | Played |
 |---|---|
-| its name alone | a sender its announcement gives (origin, source filter, announcer), or the one known from before, or the only one that sends there |
+| its name alone | a sender its announcement gives (origin, source filter, announcer), or the one known from before, or the only one that sends there. When its announcer gave the address another name before and that has not timed out, only one its announcement gives |
 | another name alone | nobody (alert 23) |
 | both | a sender that only its own announcement gives; else nobody (alert 23) |
 | nothing | the one known from before; another only when nothing says where its unit is |
 
 In the place of a sender known from before, one that no announcement gives is played only after
-it has sent for 35 s; alert 23 says who it is, and pointing the subscription at its stream again
-plays it at once. Audio confirmed as its own, with no gap of 2 s since, plays on when another name
+it has sent for 35 s, unless its name is announced anew meanwhile; alert 23 says who it is, and pointing the subscription at its stream again
+plays it at once. Audio confirmed as its own (given by its announcement, or played for 35 s while that stood), with no gap of 2 s since, plays on when another name
 comes to the address (alert 29), unless that announcement gives its sender, or is the same
 device's under another name. When two or more send and nothing tells which is right, none is
 played: the stream needs an address of its own, or its description a source filter
 (`a=source-filter`). A second path is taken only from a sender whose RTP packets are the first's.
-A subscription kept as an address alone (`follow` in the [patch file](patch-file.md)) plays
-whoever sends there. A unicast stream takes any sender.
+A subscription kept as an address alone, or by an SDP that nothing has announced yet (`follow` in
+the [patch file](patch-file.md)), plays whoever sends there. While it is silent and its name is
+announced at another address, alert 23 says where; pointing it at its stream again takes it there. A unicast stream takes any sender.
 
 Kind 21 needs the operator: the held step is followed once it is accepted, with AnywayEngine's
 AcceptHeldStep (see "The PTP guards", below). Starting the engine again follows it too (a

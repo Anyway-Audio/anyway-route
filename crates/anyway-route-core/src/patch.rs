@@ -298,8 +298,8 @@ pub struct Subscription {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
     pub enabled: bool,
-    /// Whether it is followed by its name, or is an address alone. None (as an older file): by
-    /// its name once that has ever been announced (it has an `identity`), by its address until.
+    /// What it goes by. None (as an older file): its name once that has ever been announced (it
+    /// has an `identity`), its address until.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -323,12 +323,15 @@ pub struct Subscription {
 pub enum Follow {
     /// Its stream's name, as the network announces it.
     Name,
-    /// Its address, whoever sends there: typed in by a person, or set by a controller that named
-    /// no device.
+    /// Its address, whoever sends there: set by an NMOS controller that named no device.
     Address,
+    /// The SDP it was made with: its address, until its name is announced as the same stream's,
+    /// which makes it [`Follow::Name`]: at the SDP's group and port, or from its origin with its
+    /// session. The name announced otherwise may be another stream's.
+    Sdp,
 }
 
-/// A `follow` that is not one of the two is none, not a damaged file.
+/// A `follow` that is none of these is none, not a damaged file.
 fn lenient_follow<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Follow>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]

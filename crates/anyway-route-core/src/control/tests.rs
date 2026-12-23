@@ -519,42 +519,72 @@ fn an_endpoint_on_an_unknown_port_is_refused_and_not_stored() {
     assert!(get_endpoints(&mut p, &mut dev, t).is_empty());
 }
 
-/// The resolver's rule 21: a stream typed in that nothing announces is an address; one that is
-/// announced is followed by its name.
+/// The resolver's rule 21: a stream added is followed by its name when that is announced, or when
+/// the name is all that was given, as on the page before its device is on; one typed in with an
+/// SDP, by that until it is announced as the SDP says.
 #[test]
-fn an_endpoint_is_followed_by_its_name_when_that_is_announced_else_by_its_address() {
+fn an_endpoint_is_followed_by_its_name_unless_an_sdp_that_nothing_announces_is_all_there_is() {
     let d = Dir::new("follow");
     let core = open(&d);
     let (mut dev, t, _, mut p, _) = rig(&core);
-    let sighting = Sighting {
-        stream: stream("Stream A"),
-        key: "sap a".into(),
+    let sighted = |name: &str| Sighting {
+        stream: stream(name),
+        key: format!("sap {name}"),
         heard_from: None,
         second: None,
         addresses: Vec::new(),
     };
-    lock(&core).found(1, 1, sighting);
-    for (i, name) in ["Stream A", "Truck feed"].into_iter().enumerate() {
+    lock(&core).found(1, 1, sighted("Stream A"));
+    let given = [
+        ("Stream A", true),
+        ("Truck feed", true),
+        ("Not on yet", false),
+    ];
+    for (i, (name, sdp)) in given.into_iter().enumerate() {
         let mut ep = endpoint(name, &[(1, 1 + i as u16)], 0);
         ep.adaptation_data = adaptation::write(&Adaptation {
             name: name.into(),
             identity: None,
-            sdp: Some(stream(name).to_sdp()),
+            sdp: sdp.then(|| stream(name).to_sdp()),
         });
         add(&mut p, &mut dev, t, &ep, EpState::Running).unwrap();
     }
-    let follow = |id| saved(&d).get(id).unwrap().follow;
+    let follow = |id| lock(&core).patch().get(id).unwrap().follow;
     assert_eq!(follow(1), Some(Follow::Name));
-    assert_eq!(follow(2), Some(Follow::Address));
-    // Routed again while nothing announces it: still by its name.
-    lock(&core).lost(2, 2, "sap a");
-    let route = |id, name: &str| {
-        let sdp = Some(stream(name).to_sdp());
-        lock(&core).set_source(3, 3, id, name.into(), sdp).unwrap();
-        follow(id)
+    assert_eq!(follow(2), Some(Follow::Sdp));
+    assert_eq!(follow(3), Some(Follow::Name));
+    let mut other = sighted("Truck feed");
+    other.stream.origin = Ipv4Addr::new(192, 0, 2, 99);
+    other.stream.destination = Ipv4Addr::new(239, 69, 9, 9);
+    other.key.push_str(" other");
+    lock(&core).found(2, 2, other);
+    assert_eq!(follow(2), Some(Follow::Sdp), "another device's");
+    let said = |c: &Core| {
+        c.history()
+            .newest(9)
+            .iter()
+            .any(|e| e.line.contains("another Truck feed is announced"))
     };
-    assert_eq!(route(1, "Stream A"), Some(Follow::Name));
-    assert_eq!(route(1, "Stream B"), Some(Follow::Address));
+    assert!(said(&lock(&core)));
+    // The device itself, started again since: a new session.
+    let mut again = sighted("Truck feed");
+    again.stream.session_id += 1;
+    lock(&core).found(2, 2, again);
+    assert_eq!(follow(2), Some(Follow::Name));
+    // Routed again, or to another, while nothing announces it.
+    for key in ["sap Stream A", "sap Truck feed", "sap Truck feed other"] {
+        lock(&core).lost(3, 3, key);
+    }
+    let route = |name: &str, sdp: bool| {
+        let sdp = sdp.then(|| stream(name).to_sdp());
+        lock(&core).set_source(4, 4, 1, name.into(), sdp).unwrap();
+        follow(1)
+    };
+    assert_eq!(route("Stream A", true), Some(Follow::Name));
+    assert_eq!(route("Stream B", false), Some(Follow::Name));
+    assert_eq!(route("Stream C", true), Some(Follow::Sdp));
+    // Its own name again, which nothing announces: as it was.
+    assert_eq!(route("Stream C", false), Some(Follow::Sdp));
 }
 
 #[test]
@@ -2072,6 +2102,7 @@ fn state_with(flags: crate::resolve::Flags, counters: [u64; 4]) -> crate::resolv
         fine: crate::resolve::Fine::Receiving,
         flags,
         renamed: None,
+        announced_at: None,
         stranger: None,
         shared: None,
         last_heard_unix_ms: None,

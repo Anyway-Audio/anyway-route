@@ -259,6 +259,7 @@ fn action_id(action: &Action) -> u32 {
         | Action::Remember { id, .. }
         | Action::RememberSecond { id, .. }
         | Action::FollowName { id }
+        | Action::Watch { id, .. }
         | Action::Changed { id, .. }
         | Action::Say { id, .. } => *id,
     }
