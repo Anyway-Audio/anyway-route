@@ -1141,6 +1141,29 @@ mod is05 {
     }
 
     #[test]
+    fn a_leg_that_is_off_is_not_received() {
+        use anyway_control_nmos::is05::{PortOrAuto, ReceiverLeg, ReceiverStaged, TransportFile};
+        let leg = |on: bool, port: u16| ReceiverLeg {
+            multicast_ip: Some(Some("239.69.1.2".parse().unwrap())),
+            destination_port: Some(PortOrAuto::Port(port)),
+            rtp_enabled: Some(on),
+            ..ReceiverLeg::default()
+        };
+        let of = |first: ReceiverLeg, second: ReceiverLeg| {
+            receives(&ReceiverStaged {
+                sender_id: None,
+                master_enable: true,
+                transport_file: TransportFile::default(),
+                transport_params: vec![first, second],
+            })
+        };
+        let one = of(leg(true, 5004), leg(false, 5004));
+        assert_eq!(of(leg(true, 5004), leg(false, 5006)), one);
+        assert_ne!(of(leg(true, 5006), leg(false, 5004)), one);
+        assert_ne!(of(leg(true, 5004), leg(true, 5004)), one);
+    }
+
+    #[test]
     fn an_activation_is_one_edit_and_one_history_line() {
         let mut n = Node::new("one", 2);
         let rx = n.receiver(0);

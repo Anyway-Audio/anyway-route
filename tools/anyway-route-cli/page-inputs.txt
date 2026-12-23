@@ -23,10 +23,10 @@ fnv64 c0f34e120986939f crates/anyway-route-core/src/metrics.rs
 fnv64 e5aa528e24648f44 crates/anyway-route-core/src/metrics/tests.rs
 fnv64 3f237811b4eacf74 crates/anyway-route-core/src/network.rs
 fnv64 47cbfb28659067a6 crates/anyway-route-core/src/nmos.rs
-fnv64 23758dbf79c4eefa crates/anyway-route-core/src/nmos/connection.rs
+fnv64 3f4b4e03abedb4e9 crates/anyway-route-core/src/nmos/connection.rs
 fnv64 baf380700ae3e5b3 crates/anyway-route-core/src/nmos/monitor.rs
 fnv64 57b9982cb0209e0c crates/anyway-route-core/src/nmos/monitor/tests.rs
-fnv64 7db3a265231cffd4 crates/anyway-route-core/src/nmos/tests.rs
+fnv64 a6def8e8f00612e3 crates/anyway-route-core/src/nmos/tests.rs
 fnv64 efb6a7ceaac471ec crates/anyway-route-core/src/patch.rs
 fnv64 7568f3d4eb355244 crates/anyway-route-core/src/reach.rs
 fnv64 1ccd622d00c56792 crates/anyway-route-core/src/resolve.rs

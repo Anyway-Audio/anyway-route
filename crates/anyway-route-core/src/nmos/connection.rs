@@ -783,14 +783,11 @@ pub fn receives(p: &ReceiverStaged) -> u64 {
             (to, s.payload_type, s.encoding, format)
         })
         .collect();
+    // A leg that is off receives nothing, whatever address it holds.
     let legs: Vec<_> = (p.transport_params.iter())
         .map(|l| {
-            (
-                l.multicast_ip,
-                l.source_ip,
-                l.destination_port,
-                l.rtp_enabled,
-            )
+            let to = (l.multicast_ip, l.source_ip, l.destination_port);
+            (l.rtp_enabled == Some(true)).then_some(to)
         })
         .collect();
     number(&(streams, legs))
