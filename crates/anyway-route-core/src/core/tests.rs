@@ -1555,6 +1555,43 @@ fn what_would_take_too_much_memory_is_refused_and_changes_nothing() {
     c.set_map(2_500, 3_500, 3, entries(9)).unwrap();
 }
 
+/// A session listens on with nothing coming, and keeps 0.5 MB for its marks: with eight of them
+/// half of a small device's 8 MB is there for others, and no more.
+#[test]
+fn a_quiet_stream_counts_by_what_it_keeps() {
+    let d = Dir::new("quiet");
+    let mut c = with_audio(&d, crate::profile::Profile::Small, [2, 2, 2]);
+    for id in 4..=8 {
+        let quiet = sub(id, &format!("Stream {id}"), &[(id as u16 + 32, 1)], None);
+        c.add(1, 1_000, quiet).unwrap();
+    }
+    for id in 1..=8u32 {
+        let mut seen = sighting(&format!("Stream {id}"));
+        seen.key = format!("sap 192.0.2.{id} 1");
+        seen.stream.destination = Ipv4Addr::new(239, 69, 9, id as u8);
+        seen.stream.channels = 64;
+        c.found(1, 1_000, seen);
+        let quiet = Report {
+            packet_age_ms: None,
+            playing: false,
+            audio_bytes: 1 << 20,
+            ..heard(0)
+        };
+        c.report(2, 1_000, id, quiet);
+    }
+    c.tick(2_500, 3_500);
+    assert_eq!(c.state(8).unwrap().fine, Fine::Missing);
+    // Seven keep 3.5 MB; one of 16 channels takes 4.5, one of 17 a quarter more.
+    let entries = |n: u16| -> Vec<MapEntry> {
+        // Outputs no other stream has.
+        let free = (3..=12).chain(15..=24).zip(1..=n);
+        free.map(|(output, channel)| MapEntry { output, channel })
+            .collect()
+    };
+    c.set_map(2_500, 3_500, 8, entries(17)).unwrap_err();
+    c.set_map(2_500, 3_500, 8, entries(16)).unwrap();
+}
+
 /// A change of map that found no room: the stream plays as before, and the alert says so
 /// until the change is done.
 #[test]

@@ -198,7 +198,7 @@ fn received_audio_keeps_to_its_bound() {
     // More channels than there is room for: it goes on as it was, and the change waits.
     let why = rig.runner.apply(&refeed, on(0..12)).unwrap_err();
     assert!(
-        why.contains("no room for its audio: 12 channels") && why.contains("as it did before"),
+        why.contains("no room for its audio: 12 channels") && why.contains("the rest plays on"),
         "{why}"
     );
     rig.run(50);
@@ -303,6 +303,32 @@ fn a_change_never_silences_what_it_keeps() {
     let heard = rig.hear(500);
     assert_eq!(heard.map(|o| silent_ms(&o)), [0, 0, 500, 500]);
     assert!(rig.report(1).change_waits);
+    // The second output is taken away while the change waits: it stops, the first plays on.
+    let less = map([Some(0), None, Some(2), Some(3)]);
+    rig.runner.apply(&change, less).unwrap_err();
+    rig.hear(400);
+    let heard = rig.hear(300);
+    assert_eq!(heard.map(|o| silent_ms(&o)), [0, 300, 300, 300]);
+    assert!(rig.report(1).change_waits);
+    // Neither of its outputs is left: nothing plays, and it is held till there is room.
+    let others = map([None, None, Some(2), Some(3)]);
+    let others = others.map(|mut m| {
+        m[..2].copy_from_slice(&[Some(4), Some(6)]);
+        m
+    });
+    rig.runner.apply(&change, others).unwrap_err();
+    rig.hear(400);
+    let heard = rig.hear(100);
+    assert_eq!(heard.map(|o| silent_ms(&o)), [100; 4]);
+    assert_eq!(rig.is(1), (true, Some(4)));
+    // Back to the two there is room for.
+    rig.runner
+        .apply(&change, map([Some(0), Some(5), None, None]))
+        .unwrap();
+    rig.hear(500);
+    assert_eq!(rig.is(1), (true, None));
+    let more = map([Some(0), Some(5), Some(2), Some(3)]);
+    let _ = rig.runner.apply(&change, more);
     // The stream nobody sends gives its room up 5 s after it began, and the change is made,
     // the outputs that stay never silent.
     let began = std::time::Instant::now();

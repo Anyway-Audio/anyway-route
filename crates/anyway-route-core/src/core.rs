@@ -22,7 +22,7 @@ use crate::patch::{
     check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Format, MapEntry,
     Patch, PatchError, SendStream, Subscription, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, SEND_PORT,
 };
-use crate::profile::{in_mb, Profile};
+use crate::profile::{audio_bytes, in_mb, Profile};
 use crate::resolve::{self, Action, Fine, Report, Resolver, Sighting, State};
 use crate::running::{audio_of, channels_used, NewlyHeld, Running};
 use crate::send_state::{
@@ -932,15 +932,17 @@ impl Core {
 
     /// What the received audio of `sub`, a subscription of the patch, takes of the memory there
     /// is for all: what the engine says it holds, or what it will hold if that is more. Nothing
-    /// while no packet of it comes, since the engine gives it to another that needs it.
+    /// but the marks of its session while no packet of it comes, since the engine gives the rest
+    /// to another that needs it.
     fn takes(&self, sub: &Subscription) -> u64 {
         let fine = self.states.get(&sub.id).map(|s| s.fine);
         let comes = matches!(fine, Some(Fine::Found | Fine::Receiving));
-        if !self.running.runs(sub.id) || !comes {
-            return 0;
-        }
         let held = self.audio.get(&sub.id).copied().unwrap_or(0);
-        held.max(audio_of(sub))
+        match (self.running.runs(sub.id), comes) {
+            (false, _) => 0,
+            (true, true) => held.max(audio_of(sub)),
+            (true, false) => held.min(audio_bytes(resolve::ENGINE_RATE, 0)),
+        }
     }
 
     /// Says in the history why `id` does not run, at most once in [`SET_AGAIN_MS`] however often
