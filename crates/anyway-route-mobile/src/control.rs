@@ -2076,7 +2076,18 @@ impl Control {
         id: &str,
         change: bool,
     ) -> Result<(Client, Arc<tokio::sync::Mutex<()>>), CoreError> {
-        let inner = lock(&self.inner);
+        let (client, writing, _) = Self::engine_in(&lock(&self.inner), id, change)?;
+        Ok((client, writing))
+    }
+
+    /// [`Control::engine_for`] in the caller's hold of the lock, with the connection the client
+    /// is of: what is checked against it there is of that very client (after a reconnect, a
+    /// call on it fails on the closed client, and never reaches what answers now).
+    fn engine_in(
+        inner: &Inner,
+        id: &str,
+        change: bool,
+    ) -> Result<(Client, Arc<tokio::sync::Mutex<()>>, u64), CoreError> {
         let d = inner
             .devices
             .iter()
@@ -2092,10 +2103,11 @@ impl Control {
             (true, Some(c)) => c.clone(),
             _ => return Err(CoreError::Unreachable),
         };
+        let conn = inner.conns.get(id).copied().ok_or(CoreError::Unreachable)?;
         if change && inner.needs_yes(id) {
             return Err(CoreError::refused(YES_FIRST));
         }
-        Ok((client, inner.writing[id].clone()))
+        Ok((client, inner.writing[id].clone(), conn))
     }
 
     /// Plans with `plan` from the mirror of engine `id` and carries it out (see the module).
@@ -2266,11 +2278,7 @@ impl Control {
         endpoint: anyway_control_client::model::OcaMediaStreamEndpoint,
     ) -> Result<(anyway_control_client::model::OcaMediaStreamEndpoint, u64), CoreError> {
         // Listening, which any device may be used for: no yes (only the phone's own send).
-        let (client, writing, conn) = {
-            let (client, writing) = self.engine_for(id, false)?;
-            let conn = self.conn_of(id).ok_or(CoreError::Unreachable)?;
-            (client, writing, conn)
-        };
+        let (client, writing, conn) = Self::engine_in(&lock(&self.inner), id, false)?;
         let made = self.block(async move {
             let _turn = writing.lock().await;
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
@@ -2303,13 +2311,16 @@ impl Control {
     /// (the send lived as long as its session, and another device may answer there now).
     pub fn delete_endpoint(&self, id: &str, endpoint: u32, conn: u64) -> Result<(), CoreError> {
         // The end of the phone's own send, on its own connection: no yes, as for asking for it.
+        // Checked and cloned in one hold of the lock: the client is of the connection checked.
         let (client, writing) = {
             let inner = lock(&self.inner);
             if inner.conns.get(id) != Some(&conn) {
                 return Ok(());
             }
-            drop(inner);
-            self.engine_for(id, false)?
+            match Self::engine_in(&inner, id, false)? {
+                (client, writing, now) if now == conn => (client, writing),
+                _ => return Ok(()),
+            }
         };
         self.block(async move {
             let _turn = writing.lock().await;
