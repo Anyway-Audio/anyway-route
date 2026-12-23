@@ -139,8 +139,6 @@ struct W {
     /// The announcements that gave the name "Pulpit" to the address played while that unit played.
     named: std::collections::BTreeSet<String>,
     word: bool,
-    /// When the entry was last turned on, or set again: a wait for an announcement starts then.
-    on_since: u64,
     /// For how many steps `unsaid` has held.
     unsaid: u32,
     /// The sender's address that plays, since when and until when, with no gap: one device may
@@ -197,7 +195,6 @@ impl W {
             vouched: Default::default(),
             named: Default::default(),
             word: false,
-            on_since: 0,
             unsaid: 0,
             sender: None,
             off: None,
@@ -489,25 +486,41 @@ impl W {
         {
             return;
         }
-        let first = self.confirmed.is_empty();
-        let long = self.now >= since.max(self.on_since) + 35_000;
-        let gives = |(o, t): &(Ipv4Addr, u64)| *o == host(u.from) || long && (first || *t >= since);
-        if own.iter().any(gives) {
-            // Of an announcer with several sessions of the name, which one counts is the engine's
-            // rule 17: neither held against it nor relied on here.
-            let several = |o: Ipv4Addr| {
-                let mut its = self.held.values().map(|(s, _)| s);
-                its.by_ref()
-                    .filter(|s| s.name == "Pulpit" && s.origin == o)
-                    .count()
-                    > 1
-            };
-            if own.iter().any(|(o, _)| several(*o)) {
-                self.vouched.insert(u.from);
-            } else {
-                self.confirmed.insert(u.from);
-            }
+        if own.iter().any(|(o, _)| *o == host(u.from)) {
+            self.confirmed.insert(u.from);
         }
+    }
+    /// The one announced as itself, by the only announcement of the name there and no other name
+    /// beside it, sends where the entry listens, and another is played.
+    fn passed_over(&self) -> bool {
+        let Some(at) = self.at.as_ref().map(|(a, _)| a.destination) else {
+            return false;
+        };
+        let there: Vec<&StreamInfo> = self.held.values().map(|(s, _)| s).collect();
+        let there: Vec<&&StreamInfo> = there.iter().filter(|s| s.destination == at).collect();
+        let [only] = there.as_slice() else {
+            return false;
+        };
+        let its = |u: &&U| u.on && u.origin == u.from && u.name == 0 && **only == &info(&u.sdp());
+        let right = self.units.iter().find(its);
+        right.is_some_and(|r| self.plays.is_some_and(|i| self.units[i].from != r.from))
+    }
+    /// The patch says that a person accepted who plays, nothing contradicts it, and it is asked
+    /// again.
+    fn asked_again(&self) -> bool {
+        let c = lock(&self.core);
+        let known = c.patch().get(self.id).and_then(|s| s.identity.clone());
+        let known = known.unwrap_or_default();
+        let from = self
+            .plays
+            .map(|i| format!("from={};", host(self.units[i].from)));
+        from.is_some_and(|f| known.contains(&f))
+            && known.contains("by=person")
+            && !known.contains("disputed")
+            && c.health()
+                .alerts()
+                .iter()
+                .any(|a| a.endpoint == self.id && a.kind.number() == 24)
     }
     /// A sender plays that is not confirmed, in the place of one that was, and no alert says so.
     fn unsaid(&self) -> bool {
@@ -1085,6 +1098,18 @@ fn whoever_plays_in_the_place_of_the_one_known_has_an_alert_all_the_while() {
         let u = w.units[a].clone();
         w.enter(Click, &u, false);
         w.run(120_000);
+        if new_address {
+            // No announcement gives its address: a person says that it is the one.
+            w.change(Change::SetSource {
+                id: EndpointId(w.id),
+                stream: StreamRef {
+                    name: "Pulpit".into(),
+                    identity: None,
+                    sdp: None,
+                },
+            });
+            w.run(1_000);
+        }
         assert_eq!(w.alerts(), "", "{what}");
         w.units[a].on = false;
         w.units[a].told = new_address;
@@ -1185,30 +1210,108 @@ fn a_stop_loses_nothing_learned() {
     assert_eq!(identity(&w), was);
 }
 
-/// A first sender that had to wait, with nobody known, is in nobody's place: it is known once it
-/// has played for as long as another's announcement may take.
+/// With nothing known, a stranger under a standing announcement plays, and is never learned: the
+/// one announced plays as soon as it sends, beside it or after a gap, and after the engine
+/// started again.
 #[test]
-fn a_first_sender_that_waited_is_known_like_any_first_one() {
-    let mut w = W::new("waited");
-    let a = w.unit(0, 0, 200, 11, true);
-    // The same announcer has a newer session of the name elsewhere, and withdraws it later.
-    let b = w.unit(0, 1, 200, 13, true);
-    w.units[b].next = 600;
+fn a_stranger_is_never_learned_by_the_time_it_plays() {
+    for (again, gap) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut w = W::new(&format!("learned{again}{gap}"));
+        let a = w.unit(0, 0, 11, 11, true);
+        w.run(1_000);
+        w.units[a].on = false;
+        let b = w.unit(1, 0, 12, 22, true);
+        w.units[b].told = false;
+        let u = w.units[a].clone();
+        w.enter(Click, &u, false);
+        w.run(120_000);
+        assert_eq!(w.plays, Some(b));
+        let identity = |w: &W| lock(&w.core).patch().get(w.id).unwrap().identity.clone();
+        assert_eq!(identity(&w), None);
+        if again {
+            w.restart();
+            w.run(5_000);
+        }
+        if gap {
+            w.units[b].on = false;
+            w.run(5_000);
+            w.units[b].on = true;
+            w.run(60_000);
+        }
+        (w.units[a].on, w.units[a].next) = (true, w.now);
+        w.run(3_000);
+        assert_eq!(w.plays, Some(a), "{again} {gap}: {}", w.log.join("\n"));
+        w.run(3_000);
+        assert_eq!(w.alerts(), "", "{again} {gap}");
+        assert!(identity(&w).is_some_and(|i| i.contains("by=announcement")));
+    }
+}
+
+/// Of a stream nothing is known of, sent from another address than its announcement gives, alert
+/// 24 is up only until its name is announced: whether that comes before its audio or after makes
+/// no difference.
+#[test]
+fn a_first_sender_has_no_alert_once_its_name_is_announced() {
+    let mut w = W::new("late");
+    let a = w.unit(0, 0, 11, 21, true);
     w.run(1_000);
     let u = w.units[a].clone();
-    w.enter(NmosSdp, &u, false);
-    w.run(40_000);
-    w.units[b].on = false;
-    let k = w.units[b].key();
-    w.forget(&k);
-    w.run(60_000);
-    assert_eq!(w.plays, Some(a), "{}", w.log.join("\n"));
-    let identity = lock(&w.core).patch().get(w.id).unwrap().identity.clone();
-    assert!(
-        identity.is_some_and(|i| i.contains("from=192.0.2.11")),
-        "{}",
-        w.log.join("\n")
-    );
+    w.enter(Click, &u, false);
+    w.run(20_000);
+    assert_eq!(w.alerts(), "");
+    w.units[a].next = w.now + 15_000;
+    w.restart();
+    w.units[a].next = w.now + 15_000;
+    w.run(10_000);
+    assert_eq!((w.plays, w.alerts().as_str()), (Some(a), "24"));
+    w.run(10_000);
+    assert_eq!((w.plays, w.alerts().as_str()), (Some(a), ""));
+}
+
+/// What a person accepted once is not asked again: with nothing announced, whoever was known
+/// before, over gaps and engine starts, with no wait.
+#[test]
+fn what_a_person_accepted_stays_accepted() {
+    for known_before in [false, true] {
+        for two in [false, true] {
+            let mut w = W::new(&format!("accepted{known_before}{two}"));
+            let a = w.unit(0, 0, 11, 11, known_before);
+            w.units[a].twice = two;
+            w.run(1_000);
+            let u = w.units[a].clone();
+            w.enter(if known_before { Click } else { NmosSdp }, &u, false);
+            w.run(20_000);
+            w.units[a].on = false;
+            let k = w.units[a].key();
+            w.forget(&k);
+            let b = w.unit(1, 0, 12, 22, true);
+            w.units[b].told = false;
+            w.run(60_000);
+            assert_eq!((w.plays, w.alerts().contains("24")), (Some(b), true));
+            w.change(Change::SetSource {
+                id: EndpointId(w.id),
+                stream: StreamRef {
+                    name: "Pulpit".into(),
+                    identity: None,
+                    sdp: None,
+                },
+            });
+            w.run(5_000);
+            for how in ["on", "gap", "engine again", "engine again in a gap"] {
+                if how.contains("gap") {
+                    w.units[b].on = false;
+                    w.run(600_000);
+                }
+                if how.contains("engine") {
+                    w.restart();
+                }
+                w.units[b].on = true;
+                let first = w.run(60_000)[b].1;
+                assert!(first.is_some_and(|t| t <= 1_000), "{how}: {first:?}");
+                assert_eq!(w.alerts(), "", "{how}\n{}", w.log.join("\n"));
+            }
+        }
+    }
 }
 
 /// A person routes a silent entry: what was known of its unit is gone from the patch file too.
@@ -1248,6 +1351,16 @@ fn a_dispute_ends_for_the_unit_known_before() {
     let u = w.units[a].clone();
     w.enter(Click, &u, false);
     w.run(60_000);
+    // No announcement gives its address: a person says that it is the one.
+    w.change(Change::SetSource {
+        id: EndpointId(w.id),
+        stream: StreamRef {
+            name: "Pulpit".into(),
+            identity: None,
+            sdp: None,
+        },
+    });
+    w.run(1_000);
     w.units[a].on = false;
     w.run(4_000);
     w.units[o].on = true;
@@ -1354,6 +1467,7 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
     let mut session = 5_000u64;
     let (mut wrong, mut mute): (Since, Since) = (None, None);
     let mut kept = None;
+    let mut holds = [0; 2];
     let mut lone: Option<u64> = None;
     let end = w.now + secs * 1_000;
     let mut at_last = w.now;
@@ -1451,14 +1565,12 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
                     w.run(1_000 + g.below(20_000));
                     w.change(Change::SetEnabled { id, on: true });
                     w.off = None;
-                    w.on_since = w.now;
                 }
                 _ => {
                     let (a, b) = w.t();
                     let id = w.id;
                     lock(&w.core).set_again(a, b, id);
                     w.note("set again".into());
-                    w.on_since = w.now;
                     w.act();
                 }
             }
@@ -1548,6 +1660,27 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
                 &w.log,
                 &tail,
             );
+        }
+        for (n, (what, limit, now)) in [
+            // It is looked for once a second, also after the engine started again.
+            (
+                "PASSED OVER: the one announced as itself sends, and another plays",
+                30,
+                w.passed_over(),
+            ),
+            (
+                "ASKED AGAIN: a person accepted who plays",
+                2,
+                w.asked_again(),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            holds[n] = if now && by_name { holds[n] + 1 } else { 0 };
+            if holds[n] > limit {
+                t.add(what.into(), 100, seed, w.now, &w.log, &tail);
+            }
         }
         // Silent though somebody sends to its address, and no word of why.
         let there: Vec<&U> = w

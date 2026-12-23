@@ -1065,7 +1065,7 @@ is announced there decides:
 
 | Announced at the address | Played |
 |---|---|
-| its name alone | a sender its announcement gives (origin, source filter, announcer), or the one known from before, or the only one that sends there. When its announcer gave the address another name too and that has not timed out, only one its announcement gives |
+| its name alone | a sender its announcement gives (origin, source filter, announcer), as soon as it sends, also while another plays; or the one known from before, or the only one that sends there. When its announcer gave the address another name too and that has not timed out, only one its announcement gives |
 | another name alone | nobody (alert 23) |
 | both | a sender that only its own announcement gives; else nobody (alert 23) |
 | nothing | the one known from before; another only when nothing says where its unit is |
@@ -1080,8 +1080,16 @@ needs an address of its own, or its description a source filter (`a=source-filte
 
 Audio confirmed as its own, with no gap of 2 s since, plays on when another name comes to the
 address (alert 29), unless that announcement gives its sender, or is the same device's under
-another name. It is confirmed when its announcement gives the sender, or once it has played for
-35 s while its name was announced there and no other was.
+another name. For that it is confirmed when its announcement gives the sender, when a person
+routed the stream while it played, or once it has played for 35 s while its name was announced
+there and no other was. Only the first two are kept in the patch file: after a restart of the
+engine, a sender that has only played for long is a new one.
+
+So a device whose announcement does not give the address it sends from is not known until a person
+routes the stream once while it plays. Until then, after a silence because it could not be told
+who sends, it waits 35 s, with alert 24 while it plays, also at each start of the engine. And when
+nothing was known, alert 24 for another device in its place is not raised again after a restart of
+the engine: there is nothing to compare it with.
 
 A second path is taken only from a sender whose RTP packets are the first's. A subscription kept
 as an address alone, or by an SDP that nothing has announced yet (`follow` in the

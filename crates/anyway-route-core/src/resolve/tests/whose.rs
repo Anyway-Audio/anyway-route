@@ -151,6 +151,11 @@ fn pulpit_from(n: u8) -> Sim {
     let ms = if n == 1 { 1_000 } else { NEWCOMER_MS + 1_000 };
     let acts = on_air_for(&mut sim, ms, &[n]);
     assert_eq!(plays(&sim), Some(host(n)));
+    if n != 1 {
+        // However long it plays: nothing says that it is the one announced.
+        assert_eq!(kept(&acts), None);
+        return sim;
+    }
     let unit = kept(&acts).expect("the unit is remembered");
     assert_eq!(unit.from, Some(host(n)));
     assert_eq!(unit.session, Some((host(1), 11)));
@@ -164,7 +169,7 @@ fn pulpit() -> Sim {
 
 /// The engine starts again, "Pulpit" played from host 9 before.
 fn started_again() -> Sim {
-    let text = "from=192.0.2.9;session=192.0.2.1/11;last=192.0.2.9@239.10.0.1:5004";
+    let text = "from=192.0.2.9;session=192.0.2.1/11;last=192.0.2.9@239.10.0.1:5004;by=announcement";
     let stored = from("Pulpit", 1, 11, GROUP);
     sim(&[with_identity(sub(1, "Pulpit", Some(&stored)), text)])
 }
@@ -210,7 +215,7 @@ fn an_address_taken_by_another_name_is_left_and_both_are_named() {
 #[test]
 fn an_engine_started_after_the_address_was_taken_leaves_it_at_the_announcement() {
     let stored = from("Pulpit", 1, 11, GROUP);
-    let text = "from=192.0.2.1;session=192.0.2.1/11;last=192.0.2.1@239.10.0.1:5004";
+    let text = "from=192.0.2.1;session=192.0.2.1/11;last=192.0.2.1@239.10.0.1:5004;by=announcement";
     let mut sim = sim(&[with_identity(sub(1, "Pulpit", Some(&stored)), text)]);
     assert_eq!(takes(&sim.start), [None], "it listens");
     on_air_for(&mut sim, 1_000, &[3]);
@@ -706,6 +711,37 @@ fn a_filter_in_the_description_is_whom_to_take() {
     assert_eq!(plays(&sim), Some(host(8)));
 }
 
+/// A source filter in a description that nobody announces is a person's word about that sender:
+/// no alert, also after the engine started again, and when it is announced with a new session.
+#[test]
+fn a_filter_in_a_description_given_is_a_persons_word() {
+    let filtered = StreamInfo {
+        source: Some(host(8)),
+        ..from("Pulpit", 1, 11, GROUP)
+    };
+    let mut patch = sub(1, "Pulpit", Some(&filtered));
+    patch.follow = Some(Follow::Name);
+    let mut first = sim(&[patch.clone()]);
+    let acts = on_air_for(&mut first, 5_000, &[8]);
+    assert_eq!(plays(&first), Some(host(8)));
+    assert!(!first.flags(1).unit_replaced);
+    let unit = kept(&acts).expect("it is kept");
+    assert_eq!((unit.from, unit.by), (Some(host(8)), Some(By::Person)));
+    patch.identity = Some(unit.to_text());
+    let mut again = sim(&[patch]);
+    on_air_for(&mut again, 1_000, &[8]);
+    assert_eq!(plays(&again), Some(host(8)));
+    assert!(!again.flags(1).unit_replaced);
+    let announced = StreamInfo {
+        session_id: 12,
+        ..filtered
+    };
+    again.found(&announced, 1);
+    on_air_for(&mut again, 5_000, &[8]);
+    assert_eq!(plays(&again), Some(host(8)));
+    assert!(!again.flags(1).unit_replaced);
+}
+
 /// "Pulpit" with two paths, announced from host 1, never played.
 fn pair() -> Sim {
     let first = from("Pulpit", 1, 11, GROUP);
@@ -1197,7 +1233,10 @@ impl World {
                 old.follow = None;
                 if way == 8 {
                     let at = info.origin;
-                    old.identity = Some(format!("from={at};session={at}/{}", info.session_id));
+                    old.identity = Some(format!(
+                        "from={at};session={at}/{};by=announcement",
+                        info.session_id
+                    ));
                 }
                 c.add(0, 1_000, old).unwrap();
             }
@@ -1778,8 +1817,14 @@ impl World {
                 let its = (host(u.host), u.session);
                 let mut told = self.dir.held.values();
                 let old = told.any(|(i, ..)| i.name == NAMES[0] && i.origin == host(u.host));
+                // With two announcements of the name there, one that has played may be the other's.
+                let names = |(i, ..): &&(StreamInfo, u64, u64)| {
+                    i.name == NAMES[0] && Some(address(i)) == first_at
+                };
+                let two = self.dir.held.values().filter(names).count() > 1;
                 assert!(
-                    old || self.s.paths.iter().any(|p| p.known || p.own.contains(&its))
+                    old || two
+                        || self.s.paths.iter().any(|p| p.own.contains(&its))
                         || self.right_since.is_none_or(|t| self.now - t < 3_000),
                     "{} is played as {} though that one sends:\n{}",
                     NAMES[u.name],
@@ -1878,7 +1923,14 @@ fn audio_announced_under_another_name_is_never_played_whatever_happens() {
             }
             // From an address no announcement gives, it is not told from those of another name
             // there: once they have timed out.
-            let ms = if w.units[0].away.is_some() {
+            // And while a unit gone without a word is still announced under the name at another
+            // address, the entry may stay there (rule 6), as above.
+            let stale = w
+                .dir
+                .held
+                .values()
+                .any(|(i, ..)| i.name == NAMES[0] && i.origin != host(w.units[0].host));
+            let ms = if w.units[0].away.is_some() || stale {
                 380_000
             } else {
                 60_000

@@ -90,6 +90,8 @@ fn is_said(r: &Resolver) -> bool {
     let given = second.is_some() && s.confirmed[1].map(|(a, _)| a) == second;
     device
         || (given && !unit.is_known())
+        // Or it is the address the unit known sends from.
+        || (second.is_some() && unit.from == second && !unit.disputed)
         || s.state.flags.unit_replaced
         || s.state.shared.is_some()
         || ((known(0) || known(1)) && its)

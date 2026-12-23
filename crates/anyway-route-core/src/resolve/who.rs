@@ -13,6 +13,11 @@
 //! | its name and another | a sender its announcements give and the other's do not; else nobody, and it is said |
 //! | nothing | the sender last played there; one that is new only as above, and only while nothing says where its unit is: no announcement of its name elsewhere, and no other path that does not carry the same |
 //!
+//! The sender its announcements give is looked for while another plays under them, and played as
+//! soon as it sends. Whom the patch knows is known by an announcement that gives the sender, or by
+//! a person ([`is_certain`]); a sender that has only played for long is known in memory alone, for
+//! the wait of the next one.
+//!
 //! After a silence for want of telling who sends (in dispute) no sender is known, and one that
 //! sends alone and is not given by its own name's announcement waits as a new one does.
 //!
@@ -80,6 +85,10 @@ pub struct Group {
     pub confirmed: Option<Ipv4Addr>,
     /// The sender last played there.
     pub known: Option<Ipv4Addr>,
+    /// Which is confirmed: by an announcement that gives it, or by a person.
+    pub certain: bool,
+    /// A person routed it, and who sends now, or next, is what they mean.
+    pub vouched: bool,
     /// The addresses where DNS-SD finds the device it is known by.
     pub device: Vec<Ipv4Addr>,
     /// Its name is announced somewhere else.
@@ -191,6 +200,16 @@ pub fn is_told(g: &Group, a: Ipv4Addr) -> bool {
         || [g.known, g.filter, g.confirmed].contains(&Some(a))
 }
 
+/// Whether it is confirmed that the sender is its own: an announcement or the description gives
+/// it, or it is the known device, or the one confirmed before. Time says nothing of that.
+pub fn is_certain(g: &Group, a: Ipv4Addr) -> bool {
+    let given = |own: &Vec<Ipv4Addr>| own.contains(&a);
+    g.own.as_ref().is_some_and(given)
+        || g.device.contains(&a)
+        || g.filter == Some(a)
+        || (g.certain && g.known == Some(a))
+}
+
 /// Who is played on the two paths of one subscription, of the steady senders heard on each; and,
 /// where that is nobody, why.
 pub fn both(g: [&Group; 2], heard: [&[Heard]; 2], frames: u32) -> ([Option<Ipv4Addr>; 2], Who) {
@@ -202,7 +221,7 @@ pub fn both(g: [&Group; 2], heard: [&[Heard]; 2], frames: u32) -> ([Option<Ipv4A
         return ([None, alone], one);
     };
     let twin = second(g[1], heard, Some(a), frames);
-    if twin.is_none() && !g[0].bare && !is_told(g[0], a) {
+    if twin.is_none() && !g[0].bare && !g[0].vouched && !is_told(g[0], a) {
         // Only a guess: a sender told on the other path is no guess.
         if alone.is_some_and(|b| is_told(g[1], b)) {
             return ([None, alone], one);
