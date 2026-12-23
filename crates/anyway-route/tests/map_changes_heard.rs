@@ -74,6 +74,10 @@ fn play(streams: &[StreamInfo], every: u64, pass: u64, stuck: std::ops::Range<u6
             second: None,
             wait_for_ptp_ms: 0,
             stream_clock: true,
+            watch: false,
+            listen: false,
+            from: [Some(stream.origin), None],
+            over_running: false,
         };
         runner.apply(&join, Some(map(id, false))).unwrap();
     }

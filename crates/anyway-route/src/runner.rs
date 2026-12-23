@@ -1721,6 +1721,9 @@ impl Runner {
         if let Some(old) = old.as_mut() {
             outgo(old, local_now_ns());
             held.outgoing = std::mem::take(&mut old.outgoing);
+            // What it has played goes on counting: it plays on.
+            held.counted = std::mem::take(&mut old.counted);
+            held.played_ms = old.played_ms;
             held.replaced = std::mem::take(&mut old.replaced);
             held.replaced.extend(old.session.take());
         }
@@ -1749,6 +1752,7 @@ impl Runner {
             old.session = held.replaced.pop();
             old.replaced = held.replaced;
             old.outgoing = held.outgoing;
+            old.counted = held.counted;
             if let Some(o) = old.outgoing.pop_if(|_| had_feed) {
                 old.feed = Some((o.feed, o.stats));
                 (old.feed_number, old.sounded) = (o.number, o.sounded);
@@ -3935,6 +3939,9 @@ pub(crate) mod tests {
             *over_running = true;
         }
         *refuse.lock().unwrap() = Some(AddError::Full);
+        // What plays meanwhile is counted as played, or it would be said to be silent.
+        let played = |r: &mut Runner| r.samples().first().map(|(_, s)| s.played_ms);
+        let before = played(&mut runner).unwrap();
         for _ in 0..2 {
             assert_eq!(runner.apply(&again, map.clone()), Ok(()));
             for _ in 0..250 {
@@ -3943,6 +3950,8 @@ pub(crate) mod tests {
                 runner.collect();
             }
         }
+        let counted = played(&mut runner).unwrap() - before;
+        assert!((4_900.0..5_100.0).contains(&counted), "{counted} ms of 5 s");
         whole(&Card::channel(&card.out[from..], 0, 2), "while it is full");
         // A map change while the new session's feed waits.
         let refeed = Action::Refeed { id: 1 };
@@ -4008,12 +4017,15 @@ pub(crate) mod tests {
                 SecondPath::NotPlayed(why) => why.contains("waits"),
                 _ => false,
             };
+            let before = runner.samples()[0].1.played_ms;
             for _ in 0..100 {
                 card.run_blocks(1);
                 let r = report(&mut runner);
                 assert!(waits(&r) && r.playing && r.failed.is_none(), "{r:?}");
                 assert_eq!(runner.held[&1].alone, Some(0));
             }
+            let counted = runner.samples()[0].1.played_ms - before;
+            assert!((900.0..1_100.0).contains(&counted), "{counted} ms of 1 s");
             assert_never_silent(&card);
             if wrong {
                 // What plays is another's: it stops, and nothing waits any more.
