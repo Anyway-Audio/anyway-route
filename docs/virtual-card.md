@@ -116,9 +116,15 @@ and `node.nick` the same; here for an engine named "studio"):
   with it WirePlumber destroys the stream instead, and the engine loads it again for its
   next pick). The playing side also says `state.restore-target = false` (WirePlumber does
   not give it a target it remembers). A line on standard error names each sink it plays to.
-  Moved to another output in the sound settings, it plays there (WirePlumber does not move
-  a stream that says `node.dont-reconnect`: the engine sees the move and loads it again for
-  that output) until that output goes or the default output changes; moved into the card,
+  **To hear it on another output, choose that one as the default output**: the stream follows.
+  The sound settings cannot move this stream by itself: PipeWire's PulseAudio server refuses
+  it for a stream that says `node.dont-reconnect` (tried with `pactl move-sink-input` on
+  PipeWire 1.6.12; so in every release with this stream). For another output than the default,
+  name it in PipeWire's own metadata: `pw-metadata <the stream's id> target.object <the
+  output's node.name>`; the engine sees that and loads the stream again there, until
+  that output goes or the default output changes. Moved into the card that way, the move is
+  undone and the stream loaded afresh; and the stream says `node.dont-move`, as WirePlumber 0.5
+  otherwise links a moved stream to the new output beside the old one and leaves that link when
   the move is undone. The card's other paths
   form no loop: neither of its nodes is linked by WirePlumber on its own (they are not
   connected with `AUTOCONNECT`), the capture side is held on the outputs, and nothing of the

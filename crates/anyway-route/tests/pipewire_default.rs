@@ -612,7 +612,7 @@ fn the_speakers_never_play_into_the_card_itself() {
     ordinary(SPEAKERS, "Audio/Sink");
     speakers_stay_on(&[SPEAKERS]);
 
-    // A person moves the stream into the card, as the sound settings do: undone. Many times:
+    // A person moves the stream into the card, with a tool of PipeWire: undone. Many times:
     // when WirePlumber 0.5 saw the move before it was undone (2 runs of 50), the link it made into
     // the card stayed (see `the_speakers_stream_is_not_moved_by_the_session_manager`).
     let (_, card) = ids("anyway_route.inputs");
@@ -630,10 +630,10 @@ fn the_speakers_never_play_into_the_card_itself() {
     // ... and to another real output: followed (the engine plays there).
     ordinary(HDMI, "Audio/Sink");
     let (stream, _) = ids(SPEAKERS_NODE);
-    let (_, hdmi) = ids(HDMI);
+    // By its name, as docs/virtual-card.md says to.
     tool(
         "pw-metadata",
-        &["-n", "default", &stream, "target.object", &hdmi, "Spa:Id"],
+        &["-n", "default", &stream, "target.object", HDMI],
     );
     speakers_stay_on(&[HDMI]);
 
