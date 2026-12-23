@@ -354,7 +354,7 @@ pub(crate) mod tests {
         };
         let groups = [251, 252].map(|last| Ipv4Addr::new(239, 69, 251, last));
         let sockets = groups.map(|group| {
-            let socket = net::open_receiver(group, 5151, interface, true).expect("a member");
+            let socket = net::open_receiver(group, 5251, interface, true).expect("a member");
             socket
                 .set_read_timeout(Some(std::time::Duration::from_secs(2)))
                 .unwrap();
@@ -364,7 +364,7 @@ pub(crate) mod tests {
         let mut feed = captured(mic.reader.clone(), 2, SAMPLE_RATE, &[0, 1]).unwrap();
         let mut config = SendConfig::new("anyway-route stamped as sent", 2);
         config.destination = Some(groups[0]);
-        config.port = 5151;
+        config.port = 5251;
         let mut second = SecondaryLeg::new(interface);
         second.destination = Some(groups[1]);
         config.secondary = Some(second);

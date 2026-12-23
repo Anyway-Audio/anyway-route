@@ -3443,7 +3443,7 @@ pub(crate) mod tests {
         let mut feed = crate::source::captured(mic.reader.clone(), 2, RATE, &[0, 1]).unwrap();
         let mut config = SendConfig::new("anyway-route captured on ptp", 2);
         config.destination = Some(Ipv4Addr::new(239, 69, 251, 253));
-        config.port = 5153;
+        config.port = 5253;
         config.domain = 115;
         let model = gm.clock().unwrap();
         let mut session = SendSession::open(interface, config, Some(gm.clone()), model).unwrap();
