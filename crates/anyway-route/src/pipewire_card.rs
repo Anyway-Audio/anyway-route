@@ -278,7 +278,8 @@ struct Speakers {
 /// [`crate::speakers_target`]). Its volume is a person's, as any program's sound is:
 /// WirePlumber gives it its default (100 %) at first and remembers what a person sets. Both
 /// sides linger.
-fn speakers_args(name: &str, channels: usize, target: &str) -> String {
+#[doc(hidden)]
+pub fn speakers_args(name: &str, channels: usize, target: &str) -> String {
     let (capture, playback) = match channels {
         1 => ("[ MONO ]", "[ MONO ]"),
         2 => ("[ FL FR ]", "[ FL FR ]"),

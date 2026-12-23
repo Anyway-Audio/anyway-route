@@ -16,7 +16,7 @@
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use anyway_route::pipewire_card::{PwSink, PwSource, SPEAKERS_NODE};
+use anyway_route::pipewire_card::{speakers_args, PwSink, PwSource, SPEAKERS_NODE};
 
 /// Unity gain: 1.0, 0 dB.
 const UNITY: f32 = 1.0;
@@ -524,6 +524,48 @@ fn ids(name: &str) -> (String, String) {
     (id, serial)
 }
 
+/// A loopback with the engine's own arguments, and no engine beside it to undo a move: moved into
+/// the card, it plays on where it was. WirePlumber 0.5 (to 0.5.19 at least) links a moved stream
+/// that says `node.dont-reconnect` to the new target beside the old one, and takes neither link
+/// away when the move is undone: what the engine received ran back into the card.
+#[test]
+#[ignore = "needs the private PipeWire of scripts/test-pipewire-card.sh"]
+fn the_speakers_stream_is_not_moved_by_the_session_manager() {
+    on_the_private_pipewire();
+    // The name of the card's own sink, which the engine is not there to make.
+    const CARDS: &str = "anyway_route.inputs";
+    ordinary(SPEAKERS, "Audio/Sink");
+    ordinary(CARDS, "Audio/Sink");
+    let args = speakers_args(CARD, 2, SPEAKERS);
+    let loopback = Command::new("pw-cli")
+        .args(["-m", "load-module", "libpipewire-module-loopback", &args])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("pw-cli did not run");
+    let loopback = Ends(loopback);
+    speakers_stay_on(&[SPEAKERS]);
+    let (stream, _) = ids(SPEAKERS_NODE);
+    let (_, card) = ids(CARDS);
+    tool(
+        "pw-metadata",
+        &["-n", "default", &stream, "target.object", &card, "Spa:Id"],
+    );
+    speakers_stay_on(&[SPEAKERS]);
+    drop(loopback);
+    gone(SPEAKERS);
+    gone(CARDS);
+}
+
+/// A program that ends with the test.
+struct Ends(std::process::Child);
+
+impl Drop for Ends {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// B-2026-12-21-c: with the card's own "to network" sink made the default output, the
 /// speakers' stream followed it, and what the engine received was sent back to the network
 /// instead of played. It plays to a real sink whatever the default is, follows sinks coming
@@ -564,8 +606,8 @@ fn the_speakers_never_play_into_the_card_itself() {
     speakers_stay_on(&[SPEAKERS]);
 
     // A person moves the stream into the card, as the sound settings do: undone. Many times:
-    // when WirePlumber 0.5 saw the move before it was undone, it linked the stream into the card
-    // beside the link it had, and that link stayed when the move was undone.
+    // when WirePlumber 0.5 saw the move before it was undone (2 runs of 50), the link it made into
+    // the card stayed (see `the_speakers_stream_is_not_moved_by_the_session_manager`).
     let (_, card) = ids("anyway_route.inputs");
     for _ in 0..20 {
         // Its stream may be made again after each: there for good, then moved.
