@@ -42,7 +42,7 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-anyway-route = { path = "../../crates/anyway-route", version = "=0.1.0-beta.3" }
+anyway-route = { path = "../../crates/anyway-route", version = "=0.1.0-beta.4" }
 anyway-stream = "=0.1.0-beta.12"
 anyway-stream-audio = "=0.1.0-beta.12"
 # The web listener's options (--web, --page); the same version anyway-route-core serves with.

@@ -7,7 +7,66 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
-## Unreleased
+## 0.1.0-beta.4 (2026-12-23)
+
+What a user notices first:
+
+- **If you set `MemoryHigh=` for the service** (the documentation advised it for boards with
+  256 MB or less), **take it out**: the engine can fall silent for good. `MemoryMax=` stays.
+- **A press can no longer make another route than the one shown under the pointer.** When the
+  matrix moves just before a press, nothing changes and the page says so; press again.
+- **A subscription made by name never plays another device's stream.** When its device is gone
+  and the address is used by another, it is silent and says so; when its unit was replaced, it
+  says so until you accept the new one. **One press settles it**, beside the engine's own words.
+  Two devices with one name: the one that plays goes on; give each its own name. Its limits: a
+  device that nothing has announced yet and that is the only sender at the address may be heard
+  until its announcement comes; a stream
+  sent to one computer's own address (unicast) is not told apart; and a stream set by an
+  NMOS controller with an address alone plays whatever that address brings.
+- **Live levels** beside each send channel, and in words at each step of a trace.
+- **The header names the device the page is connected to**, with one sign: a dot when every
+  device answers, a cross when one does not. Press it for the list.
+- **Security**, only with `--dns-server` and `--dns-domain` (off unless given): somebody on the
+  network could forge the DNS server's answers and slip in a stream. They are checked now.
+- **Large sites**: more than 128 devices are all listed, and the page draws two to five times
+  faster (from 200 to 1,000 devices). It no longer stands still while devices come and go: with 200
+  of them the longest stop was 5 s in Firefox 150, and is under 1 s.
+- **The matrix's lines** are drawn over grey cells too, are darker, and run through in the header
+  when the matrix is scrolled, on a phone too.
+- **Playing takes about half the processor time**, and a change of a map much less than a
+  millisecond (3 ms before; measured on one x86-64 machine, not on ARM).
+- **Sound is stamped when it is sent**, so that a receiver with a short fixed delay, such as a
+  Dante device in AES67 mode, can play it. **Not yet tried with a Dante device.**
+- **Many route changes in quick succession** no longer cut another output that plays.
+- **NMOS**: a second path is the same stream's or none, and setting a playing Receiver again
+  does not cut its sound for longer than one short break.
+
+Known limits:
+
+- **Two computers made from one disk image** state one device ID, and the page still shows
+  them as one. Alert 25 names the other. Give one of them its own ID: stop its engine, delete
+  the file `device-id` beside its patch file (`patch.toml`), and start it again.
+- **A unit that gets another name without withdrawing the old one** can stay silent for up to 5
+  minutes after a break, until its old name has timed out; the alert says so. Another sender in the
+  place of a known one waits 35 s, and so does a device whose announcement does not give the address
+  it sends from, at each engine start after another was announced at its address. Routing the
+  stream again plays it at once.
+- **Live levels are shown for at most 16 engines at a time**; the page says for how many.
+- **On sites of several hundred devices the page can still stand still for a moment**: with 500
+  devices, 100 of them coming and going, for up to 1.3 s in Firefox 150, and 0.2 s in Chrome
+  (simulated network, 10 engines).
+- **From input to output takes 4 to 7 ms longer** between two Route computers on PTP than in
+  beta.3 (47 to 51 ms, and 39 to 46 ms; one run each, on loopback). An engine of an older
+  release is 25 ms out of step with one of this release: update them together.
+- When many changes of one subscription come at once, the page and an NMOS controller may say
+  that they are done up to about 2 s before the last one is heard.
+- **On an overloaded computer** an output can click or go silent for a moment; keep heavy work off
+  a computer that plays. When some 30 streams all change ten times a second, the outputs that
+  change can go silent together for up to 0.3 s (seen on a loaded machine; the cause is open).
+- When a device is found above the first row on the screen, the page scrolls to keep the
+  crossings in their place, and at the top of the page the header slides out of the window.
+- A device's name written right to left can put the words of a whole sentence (the status
+  line, an alert, a tooltip) in another order.
 
 ### Take `MemoryHigh=` out of your service, if you set it
 
