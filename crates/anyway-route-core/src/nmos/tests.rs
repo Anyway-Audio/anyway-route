@@ -4394,7 +4394,7 @@ mod monitors {
         assert_eq!(good.connection, Reading::Healthy);
         let mut m = Monitor::new();
         let at = Duration::from_millis;
-        let mut look = |m: &mut Monitor, ms, o: Observation| {
+        let look = |m: &mut Monitor, ms, o: Observation| {
             m.observe(&o, at(ms));
             let of = |i| m.property(4, i).unwrap();
             // The connection, its count and its message; the synchronisation; the overall one.
