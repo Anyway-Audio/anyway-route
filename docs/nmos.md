@@ -106,7 +106,8 @@ is BCP-008's, in Anyway Control's `docs/design/nmos-is12.md`.
   `autoResetCountersAndMessages`, `ResetCountersAndMessages`), as it may make a connection: an NMOS
   peer has an operator's rights. The change holds until the engine stops, and the delay is at most 10 s. What a
   controller changes or resets is a line in the history, with its address and what the monitor
-  said (at most one line in 10 s from one address, and six from all). It may **not** set a user
+  said (in 10 s at most one line for
+  resets and one for settings from one address, and six from all). It may **not** set a user
   label (401): over AES70 that needs an administrator too.
   **Accepted for now**: the AMWA testing tool's suite IS-12-01 sets user labels, so against the
   engine it gives 26 Fail (98 Pass, 13 Could Not Test, 11 Test Disabled, 3 Not Applicable, of

@@ -70,4 +70,4 @@ bench = false
 # TEMPORARY, not for `next`: Anyway Control's IS-12 branch, until a release has it. Then these
 # lines go, and the version of anyway-control-nmos is raised.
 [patch.crates-io]
-anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "764ec97450f4293380d10e2a45e5b8c7ceff6487" }
+anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "0e4050fe44cb5d5caf350a931608f2cb3313250a" }
