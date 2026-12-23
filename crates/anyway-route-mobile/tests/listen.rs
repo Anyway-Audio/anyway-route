@@ -1073,7 +1073,7 @@ fn a_multicast_stream_not_heard_by_an_app_without_multicast_access_says_so() {
     assert!(s.unheard);
     assert_eq!(
         s.state,
-        "not heard: this app does not have multicast access yet"
+        "not heard: this version of the app can't receive multicast streams yet"
     );
 }
 

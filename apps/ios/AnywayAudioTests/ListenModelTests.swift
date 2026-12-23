@@ -256,6 +256,13 @@ struct ListenModelTests {
             == "Not heard: this Wi-Fi does not pass multicast to the phone.")
         #expect(StatsFormat.notice(stats("playing", unheard: false)) == nil)
         #expect(StatsFormat.notice(stats("starting", unheard: false)) == nil)
+        // Built without the multicast entitlement: the app says it is its own limit, and
+        // blames neither the Wi-Fi nor the network.
+        let app = stats("not heard: this version of the app can't receive multicast streams yet", unheard: true)
+        let said = StatsFormat.notice(app)
+        #expect(said == "Not heard: this version of the app can't receive multicast streams yet.")
+        #expect(said?.contains("Wi-Fi") == false)
+        #expect(said?.contains("network") == false)
     }
 
     /// A count the core does not have (jitter, which Route does not give yet, is NaN) shows as

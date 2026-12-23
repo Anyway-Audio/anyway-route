@@ -676,7 +676,7 @@ fn not_heard_word(multicast: bool, sent: bool, app_multicast: bool) -> &'static 
     if !sent {
         "not heard: the stream is not being sent"
     } else if multicast && !app_multicast {
-        "not heard: this app does not have multicast access yet"
+        "not heard: this version of the app can't receive multicast streams yet"
     } else if multicast {
         "not heard: this Wi-Fi does not pass multicast to the phone"
     } else {
@@ -1247,9 +1247,10 @@ mod tests {
         let words = not_heard_word(true, true, false);
         assert_eq!(
             words,
-            "not heard: this app does not have multicast access yet"
+            "not heard: this version of the app can't receive multicast streams yet"
         );
         assert!(!words.contains("Wi-Fi"));
+        assert!(!words.contains("network"));
     }
 
     #[test]
