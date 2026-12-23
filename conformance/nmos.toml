@@ -15,7 +15,7 @@ form = "the pages of IS-04 v1.3, IS-05 v1.1 and v1.2 and BCP-002 that bind a nod
 scope = [
   "**Covers:** `anyway-route run --nmos`, the engine as an NMOS node. NMOS is off without that flag.",
   "**Not built:** TLS (BCP-003-01) and authorization (IS-10). The registry groups them with the rest, so the line above names them; nothing of either is here.",
-  "**Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22 (the last time on `a5c7b763`), with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01, IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). That is not JT-NM testing, and not a certificate.",
+  "**Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22 (the last time on `5d47a414`), with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01 (in two runs of four one warned: 4-PP-c), IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). That is not JT-NM testing, and not a certificate.",
   "**Tried against:** the open-source `nmos-cpp` registry and a script acting as the controller. No commercial controller or registry has been tried, no second machine, and no send timed by PTP while NMOS ran.",
 ]
 
@@ -29,7 +29,7 @@ answer = "https://github.com/Anyway-Audio/anyway-route/issues"
 
 [[identification]]
 item = "Implementation and version"
-answer = "Anyway Route 0.1.0-beta.3 and the changes on main since: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.9"
+answer = "Anyway Route 0.1.0-beta.4: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.9"
 
 [[identification]]
 item = "Systems"
@@ -291,6 +291,7 @@ evidence = [
   "test:with_no_registry_the_node_advertises_itself_and_withdraws_once_registered",
   "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware no hardware: AMWA nmos-testing, IS-04-01",
 ]
+note = "In two of four runs AMWA's tool still saw the advertisement at the moment of registering, and warned"
 
 [[section]]
 clause = "IS-05 APIs"
@@ -364,10 +365,14 @@ note = "Times are the system clock's, in TAI, and not the engine's PTP time"
 id = "5-BE-b"
 level = "shall"
 feature = "An activation is applied again even when nothing in it is new"
-answer = "no"
-evidence = ["test:an_activation_is_one_edit_and_one_history_line"]
+answer = "partial"
+evidence = [
+  "test:the_same_activation_again_joins_the_stream_again_and_says_so",
+  "test:a_senders_same_activation_again_opens_its_send_again",
+  "test:a_controller_that_repeats_itself_cannot_keep_a_stream_down",
+]
 departures = ["nmos.no-reapply"]
-note = "It is answered 200 and the version goes up, but a stream already set so is left as it is: no new join, no restart"
+note = "The stream is joined, or a Sender's send opened, once more: a short break. Not each time: while it plays, only the first of a run of repeats less than 30 s apart; while it does not, one in 30 s. One held back is answered 200 too, and raises the version"
 
 [[section.statement]]
 id = "5-BE-c"
@@ -382,6 +387,7 @@ level = "shall"
 feature = "`/active` shows what is really set, also when it was changed another way"
 answer = "partial"
 evidence = [
+  "test:what_active_shows_is_what_is_joined_whatever_was_asked",
   "test:a_change_from_elsewhere_leaves_what_a_controller_staged",
   "test:master_enable_false_disables_and_a_change_from_elsewhere_clears_the_sender_id",
 ]
@@ -422,12 +428,12 @@ note = "A Sender's `source_port` is taken and not used: the system picks the por
 id = "5-RTP-b"
 level = "shall"
 feature = "Where a file and parameters differ, the parameters win"
-answer = "yes"
+answer = "partial"
 evidence = [
   "test:a_receivers_transport_params_are_written_into_its_sdp_and_read_back",
   "test:an_sdp_rewritten_keeps_all_but_its_addresses",
 ]
-note = "Not with a file of two streams, which is refused (400)"
+note = "But for the first leg of a file of two streams (`a=group:DUP`): parameters that differ from it there are refused (400)"
 
 [[section.statement]]
 id = "5-RTP-c"
@@ -462,10 +468,13 @@ note = "Refused (400), as its transport is `rtp.mcast` and its constraints say s
 id = "5-RTP-f"
 level = "shall"
 feature = "A Receiver with two legs (ST 2022-7) uses both"
-answer = "partial"
-evidence = ["test:a_two_leg_receiver_takes_a_one_stream_transport_file"]
-departures = ["nmos.second-leg"]
-note = "With `--second-interface` two legs are shown. The second is taken in a request, answered 200, and not applied: nothing is received on it"
+answer = "yes"
+evidence = [
+  "test:a_second_leg_is_received_as_the_subscriptions_second_path",
+  "test:a_second_leg_is_given_by_its_parameters_or_refused",
+  "hardware:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-05-after-two-fixes-software-only-no-hardware no hardware: a stream sent twice over two pairs of virtual interfaces",
+]
+note = "With `--second-interface`. Either network could go for 5 s and nothing was lost; those networks were virtual, on one machine, and not timed by PTP. The first leg cannot be off while the second is on: refused (400)"
 
 [[section.statement]]
 id = "5-RTP-g"
