@@ -472,16 +472,20 @@ async fn watch_network(control: Control) {
     loop {
         tokio::time::sleep(NETWORK_LOOK).await;
         let reach = control.reach();
-        let moved = {
+        let (moved, note) = {
             let mut inner = lock(&control.inner);
+            let note = inner.answering();
             let now = Instant::now();
             let was = &inner.found.judged_by;
             let changed = was.as_ref().is_some_and(|was| *was != reach);
             let waits = !inner.found.waits.is_empty();
             let due = inner.found.due(changed, now);
-            (due || (waits && inner.found.yielding(None, now).is_some()))
-                && control.look(&mut inner, now)
+            let look = due || (waits && inner.found.yielding(None, now).is_some());
+            (look && control.look(&mut inner, now), note)
         };
+        if let Some(note) = note {
+            note.write();
+        }
         if moved {
             (control.changed)();
         }
@@ -845,8 +849,24 @@ impl Inner {
         if !self.is_task(id, number) || !self.found.is_own(id) {
             return None;
         }
-        self.known.as_mut().and_then(|k| k.note(id))
+        let known = self.known.as_mut()?;
+        let last = known.note(id);
+        known.answered([id], unix_s()).or(last)
     }
+
+    /// The list to write when some of the person's own that answer now were not noted to
+    /// within the hour.
+    fn answering(&mut self) -> Option<crate::known::Note> {
+        let answer = |d: &&Device| d.reachable && self.found.is_own(&d.id);
+        let ids = self.devices.iter().filter(answer).map(|d| d.id.as_str());
+        self.known.as_mut()?.answered(ids, unix_s())
+    }
+}
+
+/// Now, in seconds since 1970.
+fn unix_s() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs())
 }
 
 /// The mirrors of every device the phone knows.
@@ -1150,42 +1170,46 @@ impl Control {
     /// Refused too when another device is saved there than the one the person read about
     /// ([`Control::saved_as`]); where it answers makes no difference.
     pub fn forget(&self, shown: &Shown) -> Result<(), CoreError> {
-        let id = shown.id.as_str();
-        let note = {
-            let mut guard = lock(&self.inner);
-            let inner = &mut *guard;
-            if inner.found.places.contains_key(id) {
-                return Err(CoreError::refused(
-                    "it was found on the network and is not saved: it leaves the list by itself",
-                ));
-            }
-            if !inner.devices.iter().any(|d| d.id == id) {
-                return Err(CoreError::NotFound);
-            }
-            let saved = inner.saved_as(id).ok_or(CoreError::NotFound)?;
-            if shown.aid.is_some() && shown.aid != saved.aid {
-                return Err(changed_since(shown, &saved.name));
-            }
-            inner.found.own.remove(id);
-            inner.who.remove(id);
-            inner.strangers.remove(id);
-            inner.taken.remove(id);
-            inner.unnamed.remove(id);
-            inner.drop_mirror(id);
-            let mut note = inner.known.as_mut().and_then(|k| k.forget(id));
-            // One added while the list was full has room now.
-            for own in &inner.found.own {
-                let known = inner.known.as_mut().filter(|k| !k.keeps(own));
-                note = known.and_then(|k| k.note(own)).or(note);
-            }
-            inner.changed();
-            note
-        };
+        let note = Self::forget_in(&mut lock(&self.inner), shown)?;
         if let Some(note) = note {
             note.write();
         }
         (self.changed)();
         Ok(())
+    }
+
+    /// [`Control::forget`] in the caller's hold of the lock: the list to write.
+    fn forget_in(
+        inner: &mut Inner,
+        shown: &Shown,
+    ) -> Result<Option<crate::known::Note>, CoreError> {
+        let id = shown.id.as_str();
+        if inner.found.places.contains_key(id) {
+            return Err(CoreError::refused(
+                "it was found on the network and is not saved: it leaves the list by itself",
+            ));
+        }
+        if !inner.devices.iter().any(|d| d.id == id) {
+            return Err(CoreError::NotFound);
+        }
+        let saved = inner.saved_as(id).ok_or(CoreError::NotFound)?;
+        if shown.aid.is_some() && shown.aid != saved.aid {
+            return Err(changed_since(shown, &saved.name));
+        }
+        inner.found.own.remove(id);
+        inner.who.remove(id);
+        inner.strangers.remove(id);
+        inner.taken.remove(id);
+        inner.unnamed.remove(id);
+        inner.drop_mirror(id);
+        let mut note = inner.known.as_mut().and_then(|k| k.forget(id));
+        // One added while the list was full has room now.
+        for own in &inner.found.own {
+            let known = inner.known.as_mut().filter(|k| !k.keeps(own));
+            note = known.and_then(|k| k.note(own)).or(note);
+        }
+        inner.changed();
+        Ok(note)
     }
 
     /// Starts mirroring device `id`, in the caller's hold of the lock; nothing when it is.
@@ -1325,12 +1349,14 @@ impl Control {
     /// Task `number` of device `id` has no connection: the mirror is off. False, and nothing
     /// changed, when the task is the device's no more: another's connection is not its to end.
     fn lost(&self, id: &str, number: u64) -> bool {
-        {
+        let note = {
             let mut guard = lock(&self.inner);
             let inner = &mut *guard;
             if !inner.is_task(id, number) {
                 return false;
             }
+            // It answered until now.
+            let note = inner.answering();
             let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) else {
                 return false;
             };
@@ -1341,9 +1367,68 @@ impl Control {
             if inner.found.due(was, now) {
                 self.look(inner, now);
             }
+            note
+        };
+        if let Some(note) = note {
+            note.write();
         }
         (self.changed)();
         true
+    }
+
+    /// The person's own that do not answer now, each as it is saved, with when it last did
+    /// (seconds since 1970; None: never, or it was not noted): those first, then the longest
+    /// silent.
+    pub fn silent(&self) -> Vec<(Shown, Option<u64>)> {
+        let inner = lock(&self.inner);
+        let when: BTreeMap<String, u64> = inner
+            .known
+            .iter()
+            .flat_map(|k| k.entries())
+            .filter_map(|e| Some((e.id.to_ascii_lowercase(), e.answered?)))
+            .collect();
+        let mut out: Vec<(Shown, Option<u64>)> = inner
+            .devices
+            .iter()
+            .filter(|d| !d.reachable && inner.found.is_own(&d.id))
+            .filter_map(|d| {
+                let at = when.get(&d.id.to_ascii_lowercase()).copied();
+                Some((inner.saved_as(&d.id)?, at))
+            })
+            .collect();
+        out.sort_by(|a, b| (a.1, &a.0.name, &a.0.id).cmp(&(b.1, &b.0.name, &b.0.id)));
+        out
+    }
+
+    /// [`Control::forget`] for several the person picked from [`Control::silent`], saved once.
+    /// One that answers again by now, or is another than they read about, is kept. A line for
+    /// each kept.
+    pub fn forget_silent(&self, picked: &[Shown]) -> Vec<String> {
+        let mut kept = Vec::new();
+        let note = {
+            let mut guard = lock(&self.inner);
+            let inner = &mut *guard;
+            let mut note = None;
+            for shown in picked {
+                let answers = |d: &Device| d.id == shown.id && d.reachable;
+                if inner.devices.iter().any(answers) {
+                    kept.push(format!("{} is kept: it answers again", shown.name));
+                    continue;
+                }
+                match Self::forget_in(inner, shown) {
+                    Ok(list) => note = list.or(note),
+                    // It is gone already.
+                    Err(CoreError::NotFound) => {}
+                    Err(why) => kept.push(format!("{} is kept: {why}", shown.name)),
+                }
+            }
+            note
+        };
+        if let Some(note) = note {
+            note.write();
+        }
+        (self.changed)();
+        kept
     }
 
     /// Changes what device `id`'s mirror holds, and says so.
@@ -2606,6 +2691,9 @@ mod tests {
             let mut inner = lock(&control.inner);
             inner.stop(id);
             control.start_task(&mut inner, id.into());
+            // Still the device's, and it does nothing by itself: its own try to connect
+            // must not end between two lines here.
+            inner.tasks[id].1.abort();
         }
         let new = lock(&control.inner).tasks[id].0;
         control.update(id, |d| d.reachable = true);
@@ -2757,6 +2845,76 @@ mod tests {
             Err(CoreError::Refused { .. })
         ));
         control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The person goes through those that have not answered for long, and forgets several at
+    /// once: what answers again by then is kept, and said. The times outlive the app.
+    #[test]
+    fn those_silent_for_long_are_listed_and_forgotten_together() {
+        let (_rt, control, dir) = told();
+        let of = |n: u8| format!("192.0.2.{n}:65000");
+        for n in 1..=5 {
+            control.add(&of(n));
+            says(&control, &of(n), false, [n; 16]);
+        }
+        let day = 86_400;
+        let now = unix_s();
+        {
+            let mut inner = lock(&control.inner);
+            let known = inner.known.as_mut().unwrap();
+            for (n, days) in [(1, 3), (2, 400), (3, 30)] {
+                known.answered([of(n).as_str()], now - days * day);
+            }
+        }
+        let silent = |control: &Control| -> Vec<(String, Option<u64>)> {
+            let ago = |at: u64| (now - at) / day;
+            let list = control.silent().into_iter();
+            list.map(|(s, at)| (s.id, at.map(ago))).collect()
+        };
+        let want = [
+            (of(4), None),
+            (of(5), None),
+            (of(2), Some(400)),
+            (of(3), Some(30)),
+            (of(1), Some(3)),
+        ];
+        assert_eq!(silent(&control), want);
+        // It picks four; one of them answers before it says yes, one is another by then.
+        let picked: Vec<Shown> = control
+            .silent()
+            .into_iter()
+            .map(|(s, _)| s)
+            .take(4)
+            .collect();
+        says(&control, &of(3), true, [3; 16]);
+        says(&control, &of(5), false, [9; 16]);
+        let kept = control.forget_silent(&picked);
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(kept
+            .iter()
+            .any(|line| line.ends_with("is kept: it answers again")));
+        assert_eq!(silent(&control), [(of(5), None), (of(1), Some(3))]);
+        // It goes off: it answered until now. (The look at the network may have noted it.)
+        let note = lock(&control.inner).answering();
+        if let Some(note) = note {
+            note.write();
+        }
+        says(&control, &of(3), false, [3; 16]);
+        assert_eq!(silent(&control)[2], (of(3), Some(0)));
+        assert!(
+            control.forget_silent(&picked[..1]).is_empty(),
+            "gone already"
+        );
+        control.shutdown();
+        let again = crate::known::Known::load(dir.join(crate::known::FILE));
+        let kept: Vec<_> = again
+            .entries()
+            .iter()
+            .map(|e| (e.id.clone(), e.answered))
+            .collect();
+        assert_eq!(kept.len(), 3);
+        assert!(kept.contains(&(of(1), Some(now - 3 * day))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

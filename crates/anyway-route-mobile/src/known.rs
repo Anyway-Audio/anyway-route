@@ -12,7 +12,9 @@
 //!
 //! After a device's line, one that begins with `# id` says which device it is, as it said when it
 //! first answered: its device ID and its name. So another that answers at that address one day
-//! is not taken for it ([`crate::control`]). An earlier version passes over such a line.
+//! is not taken for it ([`crate::control`]). One that begins with `# answered` says when it
+//! last answered, in seconds since 1970, to the hour or so: a list grown over the years can be
+//! gone through by it. An earlier version passes over such lines.
 //!
 //! What can be read of a damaged file is kept: a line that is no device is passed over, and
 //! the others count.
@@ -61,6 +63,8 @@ pub struct Entry {
     pub own: bool,
     /// Which device it is; None: it has not said yet.
     pub who: Option<Who>,
+    /// When it last answered, in seconds since 1970; None: never, or it was not noted.
+    pub answered: Option<u64>,
 }
 
 /// Which device one is, as it says itself.
@@ -76,6 +80,12 @@ const NAME_BYTES: usize = 255;
 
 /// What the line begins with that says which device the one on the line before is.
 const WHO: &str = "# id ";
+
+/// Likewise for when it last answered.
+const ANSWERED: &str = "# answered ";
+
+/// How much later an answer must be to be written down: the file is not written again for each.
+const ANSWERED_STEP_S: u64 = 3_600;
 
 impl Who {
     /// None for a device that says no ID. A name is kept to 255 bytes.
@@ -144,14 +154,21 @@ impl Known {
         // Whether the line before was a device's.
         let mut after_one = false;
         for line in text.lines().map(str::trim) {
+            let one = entries.last_mut().filter(|_| after_one);
             if let Some(who) = Who::read(line) {
-                if let Some(e) = entries.last_mut().filter(|_| after_one) {
+                if let Some(e) = one {
                     e.who = Some(who);
                 }
-                after_one = false;
                 continue;
             }
-            after_one = false;
+            if let Some(at) = line.strip_prefix(ANSWERED) {
+                if let Some(e) = one {
+                    e.answered = at.parse().ok();
+                }
+                continue;
+            }
+            // A damaged line of its own does not part the next one from it.
+            after_one &= line.starts_with(WHO.trim_end());
             let (own, address) = match line.strip_prefix(UNSURE) {
                 Some(rest) => (false, rest.trim()),
                 None => (says, line),
@@ -161,7 +178,12 @@ impl Known {
                 // without the mark is theirs, though the first line be damaged.
                 let own = own || (!line.starts_with(UNSURE) && id.parse::<SocketAddrV4>().is_err());
                 entries.retain(|e| !e.id.eq_ignore_ascii_case(&id));
-                entries.push(Entry { id, own, who: None });
+                entries.push(Entry {
+                    id,
+                    own,
+                    who: None,
+                    answered: None,
+                });
                 after_one = true;
             }
         }
@@ -186,9 +208,15 @@ impl Known {
             return None;
         }
         let was = |e: &Entry| e.id.eq_ignore_ascii_case(&id);
-        let who = self.entries.iter().position(was);
-        let who = who.and_then(|i| self.entries.remove(i).who);
-        self.entries.push(Entry { id, own: true, who });
+        let at = self.entries.iter().position(was);
+        let old = at.map(|i| self.entries.remove(i));
+        let (who, answered) = old.map_or((None, None), |e| (e.who, e.answered));
+        self.entries.push(Entry {
+            id,
+            own: true,
+            who,
+            answered,
+        });
         bound(&mut self.entries);
         Some(self.list())
     }
@@ -201,8 +229,36 @@ impl Known {
         if entry.who == who {
             return None;
         }
+        // Another device from now on: when the one before answered is not its.
+        let aid = |w: &Option<Who>| w.as_ref().map(|w| w.aid);
+        if entry.who.is_some() && aid(&entry.who) != aid(&who) {
+            entry.answered = None;
+        }
         entry.who = who;
         Some(self.list())
+    }
+
+    /// Each of `ids`, the person's own, answers `now` (seconds since 1970). The list to write;
+    /// None when all are noted within the hour. A time noted that is later than now was the
+    /// phone's clock wrong: it goes.
+    pub fn answered<'a>(
+        &mut self,
+        ids: impl IntoIterator<Item = &'a str>,
+        now: u64,
+    ) -> Option<Note> {
+        let mut changed = false;
+        for id in ids {
+            let same = |e: &&mut Entry| e.own && e.id.eq_ignore_ascii_case(id);
+            let Some(entry) = self.entries.iter_mut().find(same) else {
+                continue;
+            };
+            let noted = |at: u64| (now.saturating_sub(ANSWERED_STEP_S)..=now).contains(&at);
+            if !entry.answered.is_some_and(noted) {
+                entry.answered = Some(now);
+                changed = true;
+            }
+        }
+        changed.then(|| self.list())
     }
 
     /// Keeps `id` no more. The list to write, as [`Known::note`] gives it; None when it was not
@@ -246,6 +302,9 @@ impl Known {
             text.push('\n');
             if let Some(who) = &e.who {
                 text.push_str(&who.line());
+            }
+            if let Some(at) = e.answered {
+                text.push_str(&format!("{ANSWERED}{at}\n"));
             }
         }
         Note {
@@ -428,6 +487,45 @@ mod tests {
         std::fs::write(&path, bad).unwrap();
         let k = Known::load(path);
         assert_eq!(of(&k), [None, who(1, "Stage left \u{2014} 1# id")]);
+    }
+
+    #[test]
+    fn when_each_last_answered_is_kept_to_the_hour() {
+        let path = temp("answered");
+        let mut k = Known::load(path.clone());
+        let (a, b) = ("192.0.2.1:65000", "amp.example:65000");
+        note(&mut k, a);
+        note(&mut k, b);
+        let of =
+            |k: &Known| -> Vec<Option<u64>> { k.entries().iter().map(|e| e.answered).collect() };
+        assert_eq!(of(&k), [None, None]);
+        let day = 1_766_400_000;
+        k.answered([a, "192.0.2.9:65000"], day).unwrap().write();
+        assert!(k.answered([a], day + 3_600).is_none(), "within the hour");
+        k.is(a, Who::new([1; 16], "Desk")).unwrap().write();
+        assert_eq!(of(&Known::load(path.clone())), [Some(day), None]);
+        // Both, once; and added again it keeps it.
+        k.answered([a, "AMP.example:65000"], day + 3_601)
+            .unwrap()
+            .write();
+        note(&mut k, a);
+        assert_eq!(of(&Known::load(path.clone())), [Some(day + 3_601); 2]);
+        assert_eq!(k.entries()[1].who, Who::new([1; 16], "Desk"));
+        // The phone's clock was ahead, and is right again.
+        assert!(k.answered([a], day).is_some());
+        assert_eq!(of(&k), [Some(day + 3_601), Some(day)]);
+        // Another device in its place has not answered yet; a new name is not another.
+        assert!(k.is(a, Who::new([1; 16], "Desk 2")).is_some());
+        assert_eq!(of(&k)[1], Some(day));
+        k.is(a, Who::new([2; 16], "Desk")).unwrap().write();
+        assert_eq!(of(&k)[1], None);
+        // Damaged, it is not known, and which device it is still is.
+        k.answered([a], day).unwrap().write();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, text.replace("# answered 17", "# answered x7")).unwrap();
+        let k = Known::load(path);
+        assert_eq!(of(&k), [None, None]);
+        assert_eq!(k.entries()[1].who, Who::new([2; 16], "Desk"));
     }
 
     #[test]

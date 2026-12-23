@@ -55,6 +55,16 @@ pub struct ShownDevice {
     pub name: String,
 }
 
+/// One of the person's own that does not answer now (`silent_devices`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SilentDevice {
+    /// The device as it is saved: what `forget_silent` takes.
+    pub shown: ShownDevice,
+    /// When it last answered, in seconds since 1970, to the hour. None: it never did, or not
+    /// since a version that notes it.
+    pub last_answered: Option<u64>,
+}
+
 impl From<control::Shown> for ShownDevice {
     fn from(s: control::Shown) -> ShownDevice {
         ShownDevice {
@@ -568,6 +578,27 @@ impl MobileCore {
     /// another is saved there than the one they read about (`saved_device`).
     pub fn forget(&self, shown: ShownDevice) -> Result<(), CoreError> {
         self.control.forget(&shown.into())
+    }
+
+    /// The person's own devices that do not answer now, to go through a list grown over the
+    /// years: first those that never did (or not since this version), then the longest silent.
+    /// The app says "Not answered since" and the day beside each, in the phone's own calendar.
+    pub fn silent_devices(&self) -> Vec<SilentDevice> {
+        let silent = self.control.silent().into_iter();
+        silent
+            .map(|(shown, last_answered)| SilentDevice {
+                shown: shown.into(),
+                last_answered,
+            })
+            .collect()
+    }
+
+    /// Lets go of the devices the person picked from `silent_devices`, as `forget` does of one.
+    /// One that answers again by now, or is another than they read about, is kept: a line for
+    /// each of those is given back, to be shown.
+    pub fn forget_silent(&self, picked: Vec<ShownDevice>) -> Vec<String> {
+        let picked: Vec<control::Shown> = picked.into_iter().map(control::Shown::from).collect();
+        self.control.forget_silent(&picked)
     }
 
     /// The app's own browser (Bonjour) heard an AES70 device called `name` at `host`:`port`, an

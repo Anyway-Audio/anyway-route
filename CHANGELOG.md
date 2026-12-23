@@ -9,6 +9,13 @@ listed at its end.
 
 ## Unreleased
 
+### Added: when a device on the phone last answered
+
+- The iPhone app's core notes when each device the person added last answered, to the hour,
+  beside it in its list. `silent_devices` gives those that do not answer now, the longest
+  silent first, with the time; `forget_silent` lets go of several of them at once. One that
+  answers again by then is kept, and that is said. (The app does not show it yet.)
+
 ### Fixed: a press could make another route than the one aimed at
 
 - **A press on the matrix acts only on the crossing aimed at.** When another controller
