@@ -13,6 +13,16 @@
 
 use std::net::Ipv4Addr;
 
+/// What a unit is known by: never by time that has passed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum By {
+    /// An announcement (or the description given) that names the stream and gives the address it
+    /// is sent from.
+    Announcement,
+    /// A person who routed the subscription while, or just before, that sender played.
+    Person,
+}
+
 /// What is known of the unit a stream comes from.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Unit {
@@ -28,6 +38,8 @@ pub struct Unit {
     /// It fell silent because it could not be told who sends: until that is settled no sender is
     /// known, and a lone one waits.
     pub disputed: bool,
+    /// What it is known by.
+    pub by: Option<By>,
 }
 
 /// The senders last played, and the group and port of the first path then.
@@ -76,10 +88,11 @@ impl Unit {
             session: now.session.or(self.session),
             last: now.last.or(self.last),
             disputed: now.disputed,
+            by: now.by.or(self.by),
         }
     }
 
-    /// As the patch file keeps it: `device=<hex>;from=<address>;session=<origin>/<session id>;last=<address>[,<address>]@<group>:<port>;disputed`,
+    /// As the patch file keeps it: `device=<hex>;from=<address>;session=<origin>/<session id>;last=<address>[,<address>]@<group>:<port>;by=<announcement|person>;disputed`,
     /// each part only when known.
     pub fn to_text(&self) -> String {
         let mut parts = Vec::new();
@@ -96,13 +109,19 @@ impl Unit {
             let second = from.1.map(|a| format!(",{a}")).unwrap_or_default();
             parts.push(format!("last={}{second}@{}:{}", from.0, at.0, at.1));
         }
+        match self.by {
+            Some(By::Announcement) => parts.push("by=announcement".to_string()),
+            Some(By::Person) => parts.push("by=person".to_string()),
+            None => {}
+        }
         if self.disputed {
             parts.push("disputed".to_string());
         }
         parts.join(";")
     }
 
-    /// What `to_text` wrote; None for a text that says nothing of a unit.
+    /// What `to_text` wrote; None for a text that says nothing of a unit. One that does not say
+    /// what it is known by is not confirmed: only its device ID counts.
     pub fn parse(text: &str) -> Option<Unit> {
         let mut unit = Unit::default();
         for part in text.split(';') {
@@ -115,9 +134,14 @@ impl Unit {
                         .split_once('/')
                         .and_then(|(a, id)| Some((a.parse().ok()?, id.parse().ok()?)));
                 }
+                Some(("by", "announcement")) => unit.by = Some(By::Announcement),
+                Some(("by", "person")) => unit.by = Some(By::Person),
                 None if part == "disputed" => unit.disputed = true,
                 _ => {}
             }
+        }
+        if unit.by.is_none() {
+            (unit.from, unit.session, unit.last) = (None, None, None);
         }
         (unit != Unit::default()).then_some(unit)
     }
@@ -166,6 +190,7 @@ mod tests {
             session: Some((at, session)),
             last: None,
             disputed: false,
+            by: Some(By::Announcement),
         }
     }
 
@@ -202,6 +227,16 @@ mod tests {
                 assert_eq!(Unit::parse(&a.to_text()), Some(a.clone()));
             }
         }
+        // Older text says nothing of what it is known by: that is not confirmed, and no damage.
+        let old = "device=aa;from=192.0.2.1;session=192.0.2.1/7;last=192.0.2.1@239.1.2.3:5004";
+        let old = Unit::parse(old).unwrap();
+        assert_eq!(
+            (old.device.as_deref(), old.from, old.session, old.last),
+            (Some("aa"), None, None, None)
+        );
+        assert_eq!(Unit::parse("from=192.0.2.1;session=192.0.2.1/7"), None);
+        a.by = Some(By::Person);
+        assert_eq!(Unit::parse(&a.to_text()), Some(a.clone()));
         assert_eq!(Unit::parse("example-unit-1"), None);
         assert_eq!(Unit::parse(""), None);
         let kept = a.updated(&unit(None, 3, 5));

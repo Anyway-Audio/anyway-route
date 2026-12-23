@@ -2116,7 +2116,7 @@ fn a_call_that_changes_nothing_returns_nothing() {
     let s = stream("Desk Mix", "239.10.0.1", 5004);
     let stored = with_identity(
         sub(1, "Desk Mix", Some(&s)),
-        "from=192.0.2.10;session=192.0.2.10/1",
+        "from=192.0.2.10;session=192.0.2.10/1;by=announcement",
     );
     let mut sim = sim(&[stored.clone(), sub(2, "Stage Mix", None)]);
     sim.found(&s, 10);
@@ -2148,7 +2148,10 @@ fn a_call_that_changes_nothing_returns_nothing() {
 
 #[test]
 fn a_change_of_state_and_flag_together_is_one_changed_and_one_say() {
-    let known = with_identity(sub(1, "Desk Mix", None), "session=192.0.2.99/7");
+    let known = with_identity(
+        sub(1, "Desk Mix", None),
+        "session=192.0.2.99/7;by=announcement",
+    );
     let mut sim = sim(&[known]);
     sim.found(&stream("Desk Mix", "239.10.0.1", 5004), 10);
     let mut heard = silent_for(0);

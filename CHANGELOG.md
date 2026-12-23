@@ -16,8 +16,10 @@ listed at its end.
   another name is announced there the subscription is silent, with an alert that names both:
   "Pulpit is gone; its address is now used by Dressing room".
 - **Each session takes the packets of one sender**, by source address, from the first packet on:
-  what another sends to the same address is not heard. A device that sends from another address
-  than its description says is recognised, and known again after a restart of it or of the engine.
+  what another sends to the same address is not heard. A device is known by an announcement that
+  gives the address it sends from, or by a person who routes the stream while it plays; that is
+  kept in the patch file, and a person is not asked twice. How long a device has played says
+  nothing: the one that is announced as the stream plays as soon as it sends.
 - **A sender that is new in the place of the known one waits 35 s**, with an alert that says who
   sends, unless an announcement gives it: a unit whose power was pulled stays announced for up to
   5 minutes, and another device in its place announces itself within 30 s. Routing the stream

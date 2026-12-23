@@ -113,12 +113,12 @@ an end. A new one comes with its line here.
 |---|---|---|
 | This announcement replaced that one (one announcer: a newer session of a name, or a newer name at an address) | both, as they are announced now | drawn again from all that is announced at every announcement, withdrawal and time-out: nothing is kept |
 | An announcement under another name is its own stream's too | both live at once, one origin and session, found two ways | with that announcement, or a new version of it that says something else |
-| The sender known, in the patch | played with no doubt: its announcement gives it, or it is the known device, or its name was announced there for 35 s while it played; no other name at the address | another name comes to the address; a person routes the entry; the entry is made for another stream |
+| The unit known, in the patch, with `by` | never time: an announcement of its name (or the description's source filter) that gives the sending address, or a person who routed the stream while, or just before, that sender played; no other name at the address. It is known by its sending address wherever its stream moves | another name comes to the address; a person routes the entry; the entry is made for another stream |
+| Who played last, in memory only | it played with its name announced there for 35 s, and no other name | as above; a restart. A new sender waits 35 s in its place, and a restart does not make it known |
 | In dispute, in the patch: the entry fell silent because it could not be told who sends | the table's answer | it plays with no doubt: its announcement gives the sender, or the unit known before is back at the address it had, its session is announced there, and it has played for 35 s; a person routes it. Until then no sender is known, and a lone one waits, also after a restart, and has alert 24 while it plays |
-| The unit it is known by, in the patch (for "unit replaced") | the same as the known sender | a person accepts another; the entry is made for another stream |
 | The announcements the sender may be of (origin and session) | each that gave its name to the address since it plays, where none gives the sender | a gap of 2 s; another sender; one gives the sender. A session joined anew does not end it |
-| What plays is confirmed as its own | as the known sender, now | its first gap of 2 s; another sender; its announcement or device under another name |
-| What plays is in doubt: alert 24 while it plays, where a unit is known or was in dispute | no announcement gives the sender | one does; it goes silent; it is left |
+| What plays is not cut for another name's announcement | it is the unit known, or its name was announced there for 35 s while it played | its first gap of 2 s; another sender; its announcement or device under another name |
+| What plays is in doubt: alert 24 while it plays, where a unit is known, was in dispute, or another played before; with nothing known, until its name is announced there | no announcement gives the sender | one does; a person's word; it goes silent; it is left |
 | Who has played, and since when (the 35 s) | its packets at one address | a gap of 2 s; another sender or address; a person routes the entry. Turning the entry off and on does not end it: announcements are heard meanwhile |
 | A newcomer has been heard since | its packets, alone | 2 s without them; another beside or instead of it; it plays |
 | A person's word (routed again) | the call | what played then stops playing, or, given in a silence, the first to play is taken by it; a later announcement at the address. It clears everything above, in the patch file too; it does not outweigh two names that are there now |
@@ -127,6 +127,10 @@ an end. A new one comes with its line here.
 
 Nothing in doubt is written to the patch, and an engine started again is as silent as it was: it
 knows less than before, never more.
+
+The device that an announcement of the name gives comes first: while another plays under that
+announcement, it is looked for once a second, and played as soon as it sends, also in the place of
+one a person accepted. So a stranger that was first there never keeps the right one out.
 
 Another device can still be heard in the name's place, because nothing on the network tells it
 apart, when its own name is not announced; when its name is announced more than 35 s after it
