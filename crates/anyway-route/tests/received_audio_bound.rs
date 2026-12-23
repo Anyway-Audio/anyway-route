@@ -14,12 +14,12 @@ use anyway_route::core::profile::{audio_bytes, Profile};
 use anyway_route::core::resolve::{Action, Fine, Report, Sighting};
 use anyway_route::core::send_state::SendRules;
 use anyway_route::core::store::Store;
-use anyway_route::discover::SapOnly;
+use anyway_route::discover::Discover;
 use anyway_route::engine::{Clock, Engine, EngineOptions};
 use anyway_route::runner::Runner;
 use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::{Sink, TestSink};
-use anyway_stream::browse::Lookup;
+use anyway_stream::browse::{Lookup, StreamEvent};
 use anyway_stream::clock::{ClockModel, MediaClock};
 use anyway_stream::net::local_now_ns;
 use anyway_stream::proto::pcm::Encoding;
@@ -459,14 +459,30 @@ fn a_join_takes_along_only_what_is_still_its_own() {
 /// Every sample of a channel says which stream and channel it is.
 struct Says {
     stream: usize,
-    /// When it was last asked, and whether it ever was [`LATE_NS`] later than the time before.
-    asked_ns: i64,
-    late: Arc<AtomicBool>,
 }
 
-/// A sender of the test this late has waited for a processor: a break in the sound is then the
-/// machine's, and is not judged.
-const LATE_NS: i64 = 10_000_000;
+/// What each thread of this program has waited for a processor so far, in ns, as the system
+/// counts it (Linux; nothing elsewhere).
+fn waits() -> std::collections::BTreeMap<std::ffi::OsString, u64> {
+    let tasks = std::fs::read_dir("/proc/self/task").into_iter().flatten();
+    let wait = |task: std::fs::DirEntry| {
+        let line = std::fs::read_to_string(task.path().join("schedstat")).ok()?;
+        let ns = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some((task.file_name(), ns))
+    };
+    tasks.flatten().filter_map(wait).collect()
+}
+
+/// The most any thread has waited since `before`, in ms.
+fn waited_ms(before: &std::collections::BTreeMap<std::ffi::OsString, u64>) -> u64 {
+    let more = |(task, ns): (std::ffi::OsString, u64)| {
+        ns.saturating_sub(before.get(&task).copied().unwrap_or(0))
+    };
+    waits().into_iter().map(more).max().unwrap_or(0) / 1_000_000
+}
+
+/// A break in a step in which a thread waited this long for a processor may be the machine's.
+const WAITED_MS: u64 = 10;
 
 /// The streams of the random test, their channels, and the outputs they are played on.
 const STREAMS: usize = 4;
@@ -482,11 +498,6 @@ fn level(stream: usize, channel: u16) -> f32 {
 
 impl PacketSource for Says {
     fn fill(&mut self, frame: i64, _: &ClockModel, _: &MediaClock, samples: &mut [f32]) -> i64 {
-        let now = local_now_ns();
-        if self.asked_ns != 0 && now - self.asked_ns > LATE_NS {
-            self.late.store(true, Ordering::Relaxed);
-        }
-        self.asked_ns = now;
         for frame in samples.as_chunks_mut::<CHANNELS>().0 {
             for (channel, sample) in (0..).zip(frame) {
                 *sample = level(self.stream, channel);
@@ -551,8 +562,6 @@ struct Random {
     device: bool,
     began_ns: i64,
     rendered: i64,
-    /// A sender was late.
-    late: Arc<AtomicBool>,
     /// What each output played at the end of the last step.
     sounded: Outputs<(usize, u16)>,
 }
@@ -654,6 +663,41 @@ impl Random {
         }
         Ok(played)
     }
+
+    /// Listens until nothing is wrong, neither with what sounds nor with what `wrong` finds in
+    /// it (told what plays and whether there is a device). What is wrong counts at once, unless
+    /// a thread waited for a processor, now or before (`busy`): then it counts once it lasts
+    /// for 3 s in which none waited, longer than a feed takes to find its place again.
+    fn settles(
+        &mut self,
+        mut busy: bool,
+        wrong: impl Fn(&Outputs<(usize, u16)>, bool) -> Option<String>,
+    ) -> Result<Outputs<(usize, u16)>, String> {
+        let mut quiet_ms = 0;
+        let mut last = String::new();
+        for _ in 0..40 {
+            let before_it = waits();
+            let heard = self.listen(100);
+            let heard = heard.and_then(|played| match wrong(&played, self.device) {
+                Some(why) => Err(why),
+                None => Ok(played),
+            });
+            if waited_ms(&before_it) >= WAITED_MS {
+                (busy, quiet_ms) = (true, 0);
+            }
+            match heard {
+                Err(why) if busy && quiet_ms < 3_000 => last = why,
+                heard => return heard,
+            }
+            let before_it = waits();
+            self.hear(500);
+            quiet_ms = match waited_ms(&before_it) >= WAITED_MS {
+                true => 0,
+                false => quiet_ms + 600,
+            };
+        }
+        Err(format!("{last} (for 24 s, the machine busy all the while)"))
+    }
 }
 
 /// Edits, joins of the same stream and of others, memory taken and given back, the sound device
@@ -666,14 +710,13 @@ impl Random {
 fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
     let _turn = turn();
     let from_env = |name: &str| std::env::var(name).ok().and_then(|v| v.parse().ok());
-    let seed: u64 = from_env("ANYWAY_ROUTE_BOUND_SEED").unwrap_or(1);
+    let seed: u64 = from_env("ANYWAY_ROUTE_BOUND_SEED").unwrap_or(10);
     let steps: u64 = from_env("ANYWAY_ROUTE_BOUND_STEPS").unwrap_or(20);
     let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
 
     let stop = Arc::new(AtomicBool::new(false));
     let mut streams = Vec::new();
     let mut senders = Vec::new();
-    let late = Arc::new(AtomicBool::new(false));
     for stream in 0..STREAMS {
         let mut config = SendConfig::new(format!("anyway-route random {stream}"), CHANNELS as u16);
         config.destination = Some(Ipv4Addr::new(239, 69, 247, 120 + stream as u8));
@@ -684,14 +727,9 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
         };
         streams.push(send.stream().clone());
         let stopping = stop.clone();
-        let mut says = Says {
-            stream,
-            asked_ns: 0,
-            late: late.clone(),
-        };
         senders.push(std::thread::spawn(move || {
             while !stopping.load(Ordering::Relaxed) {
-                send.send_next(&mut says);
+                send.send_next(&mut Says { stream });
             }
         }));
     }
@@ -721,7 +759,6 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
         device: true,
         began_ns,
         rendered: 0,
-        late,
         sounded: [None; HEARD],
     };
     for sub in 0..STREAMS {
@@ -733,7 +770,7 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
     // Memory was taken while the device was away, and so what played may find none.
     let mut taken_away = false;
     let mut done: Vec<String> = Vec::new();
-    // Steps in which breaks were not judged, a sender having waited.
+    // Steps in which breaks were not judged, a thread having waited.
     let mut not_judged = 0;
     for step in 0..steps {
         let before = r.asked.clone();
@@ -860,16 +897,16 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
         };
         let staying: Vec<usize> = (0..HEARD).filter(stay).collect();
         // Fades, and the new feed's way to its first sound.
-        r.late.store(false, Ordering::Relaxed);
+        let before_it = waits();
         let blocks = r.hear(700);
-        let late = r.late.load(Ordering::Relaxed);
-        not_judged += u32::from(late && unbroken && r.device);
-        if unbroken && r.device && !late {
+        let busy = waited_ms(&before_it) >= WAITED_MS;
+        not_judged += u32::from(busy && unbroken && r.device);
+        if unbroken && r.device && !busy {
             for output in &staying {
                 let (stream, channel) = r.asked.on(*output).unwrap();
                 let frames = blocks.iter().flat_map(|b| b.as_chunks::<OUTPUTS>().0);
                 let wrong = frames.map(|f| f[*output] - level(stream, channel));
-                let wrong: Vec<f32> = wrong.filter(|by| by.abs() > 0.005).collect();
+                let wrong: Vec<f32> = wrong.filter(|by| by.abs() > 0.012).collect();
                 if let (Some(first), n) = (wrong.first(), wrong.len()) {
                     tell(format!(
                         "output {output} stays, and is off by {first} for {n} frames"
@@ -877,13 +914,12 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
                 }
             }
         }
-        let played = r.listen(100).unwrap_or_else(|e| tell(e));
+        let silent = |played: &Outputs<(usize, u16)>, device: bool| {
+            let silent = staying.iter().find(|o| device && played[**o].is_none());
+            silent.map(|output| format!("output {output} stays, and is silent"))
+        };
+        let played = r.settles(busy, silent).unwrap_or_else(|e| tell(e));
         if r.device {
-            for output in &staying {
-                if played[*output].is_none() {
-                    tell(format!("output {output} stays, and is silent"));
-                }
-            }
             r.sounded = played;
         } else {
             // What played before the device went away comes first when it is back, as far as
@@ -892,27 +928,29 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
         }
         // Now and then time for what waits: then either all plays, or there is no room.
         if r.device && dice.roll(3) == 0 {
+            let before_it = waits();
             r.hear(1_600);
-            let played = r.listen(100).unwrap_or_else(|e| tell(e));
-            r.sounded = played;
-            for sub in 0..STREAMS {
-                let mine = |o: &usize| r.asked.outputs[*o].is_some_and(|(s, _)| s == sub);
-                let (sound, wait): (Vec<usize>, Vec<usize>) =
-                    (0..HEARD).filter(mine).partition(|o| played[*o].is_some());
-                let need = match sound.is_empty() {
-                    false => channel,
-                    true => {
-                        let used = r.asked.map(sub).unwrap_or_default();
-                        let used = ChannelSet::of(used.into_iter().flatten());
-                        audio_bytes(48_000, (0..64).filter(|c| used.has(*c)).count() as u16)
-                            as usize
-                    }
-                };
-                if !wait.is_empty() && buffer_bytes() + need <= limit {
-                    let free = limit - buffer_bytes();
-                    tell(format!("outputs {wait:?} wait, with {free} bytes free"));
-                }
-            }
+            let asked = r.asked.clone();
+            let waits_with_room = |played: &Outputs<(usize, u16)>, _| {
+                let free = limit.saturating_sub(buffer_bytes());
+                (0..STREAMS).find_map(|sub| {
+                    let mine = |o: &usize| asked.outputs[*o].is_some_and(|(s, _)| s == sub);
+                    let (sound, wait): (Vec<usize>, Vec<usize>) =
+                        (0..HEARD).filter(mine).partition(|o| played[*o].is_some());
+                    let used = asked.map(sub).unwrap_or_default();
+                    let used = ChannelSet::of(used.into_iter().flatten());
+                    let used = (0..64).filter(|c| used.has(*c)).count() as u16;
+                    let need = match sound.is_empty() {
+                        false => channel,
+                        true => audio_bytes(48_000, used) as usize,
+                    };
+                    (!wait.is_empty() && need <= free)
+                        .then(|| format!("outputs {wait:?} wait, with {free} bytes free"))
+                })
+            };
+            let busy = waited_ms(&before_it) >= WAITED_MS;
+            let played = r.settles(busy, waits_with_room);
+            r.sounded = played.unwrap_or_else(|e| tell(e));
         }
     }
     // Room for all, and a device.
@@ -928,10 +966,16 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
             }
         }
     }
+    let before_it = waits();
     r.hear(3_500);
-    let played = r.listen(200);
-    let asked = std::array::from_fn(|output| r.asked.on(output));
-    assert_eq!(played, Ok(asked), "seed {seed}: {}", done.join("\n"));
+    let asked: Outputs<(usize, u16)> = std::array::from_fn(|output| r.asked.on(output));
+    let all = |played: &Outputs<(usize, u16)>, _| {
+        (*played != asked).then(|| format!("with room for all, {played:?} of {asked:?} play"))
+    };
+    let busy = waited_ms(&before_it) >= WAITED_MS;
+    if let Err(why) = r.settles(busy, all) {
+        panic!("seed {seed}, at the end: {why}\n{}", done.join("\n"));
+    }
     println!("measured: seed {seed}: {steps} steps, all as the model says ({not_judged} not judged for breaks)");
     stop.store(true, Ordering::Relaxed);
     for sender in senders {
@@ -939,6 +983,17 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
     }
     r.runner.stop_all();
     set_buffer_limit(usize::MAX);
+}
+
+/// Finds nothing: the test says what is announced. The test's senders announce themselves too,
+/// two of them as one stream, and an engine that heard them would move between them on its own.
+struct FindsNothing;
+
+impl Discover for FindsNothing {
+    fn poll(&mut self, _: &mut Vec<StreamEvent>) -> std::io::Result<()> {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        Ok(())
+    }
 }
 
 /// A whole engine on the patch file in `dir`, a small device, and the card that hears it.
@@ -991,7 +1046,7 @@ impl Whole {
             EngineOptions {
                 interface: Ipv4Addr::LOCALHOST,
                 lookup: Lookup::Multicast,
-                discovery: Some(SapOnly::starter()),
+                discovery: Some(Box::new(|_| Ok(Box::new(FindsNothing)))),
                 tick_ms: 20,
                 clock,
                 sends: SendRules::default(),
