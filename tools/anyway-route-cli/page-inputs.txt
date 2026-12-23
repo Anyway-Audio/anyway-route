@@ -9,8 +9,8 @@ fnv64 d127c8607ee9bf0f crates/anyway-route-core/src/control/host.rs
 fnv64 df6739e3c553e838 crates/anyway-route-core/src/control/levels.rs
 fnv64 ef72011b37633321 crates/anyway-route-core/src/control/mod.rs
 fnv64 9877294707403402 crates/anyway-route-core/src/control/tests.rs
-fnv64 50559670d9a81c3b crates/anyway-route-core/src/core.rs
-fnv64 73c3c63ab39ee824 crates/anyway-route-core/src/core/tests.rs
+fnv64 053e38490d9d69aa crates/anyway-route-core/src/core.rs
+fnv64 e690c0788774aad4 crates/anyway-route-core/src/core/tests.rs
 fnv64 626d42515aaaa7c4 crates/anyway-route-core/src/dropouts.rs
 fnv64 bab2f584b7a8cdba crates/anyway-route-core/src/dropouts/tests.rs
 fnv64 5290aacbfcb01d69 crates/anyway-route-core/src/event_log.rs
