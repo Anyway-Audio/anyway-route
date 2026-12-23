@@ -189,6 +189,34 @@ struct Waiting {
     wait_ns: i64,
 }
 
+/// What a join plays on one sound device: its feed there, and those the feed replaced.
+#[derive(Default)]
+struct Play {
+    feed: Option<(FeedId, Arc<PlayerStats>)>,
+    /// Feeds a map change replaced, oldest first, each playing on until one after it sounds
+    /// (the mixer hands their outputs over with a crossfade) or its own OUTGOING_NS is over,
+    /// then removed: so an output the change keeps plays on without a gap.
+    outgoing: Vec<Replaced>,
+    /// Since when what is heard is to be replaced, by a feed that has not sounded.
+    changing_since_ns: Option<i64>,
+    /// Whether `feed` has sounded yet.
+    sounded: Sounded,
+    /// The mixer had no room for the change of map when it was last tried: the feed it had
+    /// plays on, and the change is made at a later report, by the map as it is then.
+    refused: bool,
+    /// Feeds the mixer had no room for since the last report, each counted once however often
+    /// it was tried (see `Runner::say_waits`).
+    mixer_full: u32,
+    /// The feed's number; 0 before the first.
+    feed_number: u64,
+    /// The sink was busy, or was replaced: the feed is added on the next report.
+    add_pending: bool,
+    /// The resampler's reach for this stream at a device rate, `(device rate, frames)`: made
+    /// once (a `Playout` holds a kernel table and buffers) and made again only when the device
+    /// rate changes.
+    reach: Option<(u32, u32)>,
+}
+
 /// One subscription's join.
 struct Held {
     stream: StreamInfo,
@@ -222,6 +250,8 @@ struct Held {
     /// what of it played before and goes on first. Fitted to the device's channels when the
     /// feed is added.
     map: Vec<Option<u16>>,
+    /// Its part on the sound device.
+    play: Play,
     /// While a session plays less than `want`, or did.
     waits: Option<Waits>,
     /// The PTP domain the stream names.
@@ -232,29 +262,10 @@ struct Held {
     session: Option<ReceiveSession>,
     /// The session's number (see STARTED); 0 before the first.
     session_number: u64,
-    feed: Option<(FeedId, Arc<PlayerStats>)>,
-    /// Feeds a map change replaced, oldest first, each playing on until one after it sounds
-    /// (the mixer hands their outputs over with a crossfade) or its own OUTGOING_NS is over,
-    /// then removed: so an output the change keeps plays on without a gap.
-    outgoing: Vec<Replaced>,
-    /// Since when what is heard is to be replaced, by a feed that has not sounded.
-    changing_since_ns: Option<i64>,
-    /// Whether `feed` has sounded yet.
-    sounded: Sounded,
-    /// The mixer had no room for the change of map when it was last tried: the feed it had
-    /// plays on, and the change is made at a later report, by the map as it is then.
-    refused: bool,
-    /// Feeds the mixer had no room for since the last report, each counted once however often
-    /// it was tried (see `Runner::say_waits`).
-    mixer_full: u32,
     /// Every feed that plays or played since the last sample, and the audio frames counted of it;
     /// and how long the audio is that all of them have played, in ms.
     counted: Vec<(Arc<PlayerStats>, u64)>,
     played_ms: f64,
-    /// The feed's number; 0 before the first.
-    feed_number: u64,
-    /// The sink was busy, or was replaced: the feed is added on the next report.
-    add_pending: bool,
     /// Why the session could not be started or played.
     failed: Option<String>,
     /// No room for its audio: tried again until there is.
@@ -265,10 +276,6 @@ struct Held {
     idle: bool,
     /// The grandmaster last seen, to see it change.
     grandmaster: Option<ClockIdentity>,
-    /// The resampler's reach for this stream at a device rate, `(device rate, frames)`: made
-    /// once (a `Playout` holds a kernel table and buffers) and made again only when the device
-    /// rate changes.
-    reach: Option<(u32, u32)>,
 }
 
 pub struct Runner {
@@ -892,7 +899,7 @@ fn put_off(held: &Held) -> bool {
 /// when MOST_OUTGOING feeds wait to go and what replaces them may be heard already (see
 /// [`drop_unheard`]), when a session that plays nothing waits for the mixer
 /// (`others_first`), or when the mixer has no room: `map` says what plays until then. Every
-/// change of a feed goes through here or [`mind_idle`], and so through [`may_change`].
+/// change of a feed goes through here or [`mind_idle`], and so through [`Play::may_change`].
 ///
 /// `asked`: the map was changed just now. A new try for what waited drops nothing: it would put
 /// off what the change before it already brings.
@@ -910,7 +917,7 @@ fn settle(
     if held.map != held.want && asked && !others_first {
         drop_unheard(sink, held, now_ns);
     }
-    if held.map != held.want && !may_change(sink, held, others_first) {
+    if held.map != held.want && !held.play.may_change(sink, others_first) {
         return Ok(());
     }
     let Some(session) = held.session.as_ref() else {
@@ -929,32 +936,17 @@ fn settle(
         }
     };
     let put = if map == held.map {
-        held.refused = false;
+        held.play.refused = false;
         Ok(())
     } else {
         put_on(sink, held, map, now_ns)
     };
-    if held.refused {
+    if held.play.refused {
         // Given back: it is tried again whole.
         held.waits = None;
         return put;
     }
     combine([put, mind_wait(held, now_ns)])
-}
-
-/// Whether a session's feed may be replaced now (see [`settle`]).
-fn may_change(sink: &dyn Sink, held: &mut Held, others_first: bool) -> bool {
-    if held.feed.is_none() {
-        return true;
-    }
-    if held.outgoing.len() >= MOST_OUTGOING || others_first {
-        return false;
-    }
-    let room = sink.feeds() < MAX_FEEDS;
-    if !room && !std::mem::replace(&mut held.refused, true) {
-        held.mixer_full += 1;
-    }
-    room
 }
 
 /// Whether a join played before and is about to again, with the memory it had: for a second it
@@ -970,7 +962,7 @@ fn plays(map: &[Option<u16>]) -> bool {
 }
 
 /// Puts a feed on `map`, whose channels the session has, in place of the one that plays; none
-/// where the map plays nothing. Asked for only where it [`may_change`]. Where the mixer has no
+/// where the map plays nothing. Asked for only where it [`Play::may_change`]. Where the mixer has no
 /// room all the same, the feed that plays stays the session's, with its map (`refused`).
 fn put_on(
     sink: &mut dyn Sink,
@@ -981,27 +973,27 @@ fn put_on(
     let before = std::mem::replace(&mut held.map, map);
     if !plays(&held.map) {
         remove_feeds(sink, held);
-        held.add_pending = false;
+        held.play.add_pending = false;
         return Ok(());
     }
-    let waited = std::mem::take(&mut held.refused);
-    let mixer_full = held.mixer_full;
+    let waited = std::mem::take(&mut held.play.refused);
+    let mixer_full = held.play.mixer_full;
     // With none of its own yet, what is heard is a replaced session's, which plays on till then.
-    let had_feed = held.feed.is_some();
-    outgo(held, before, now_ns);
+    let had_feed = held.play.feed.is_some();
+    held.play.outgo(before, held.session_number, now_ns);
     let added = add_feed(sink, held);
-    if had_feed && held.feed.is_none() && held.add_pending {
-        if let Some(old) = held.outgoing.pop() {
-            held.add_pending = false;
-            held.refused = true;
+    if had_feed && held.play.feed.is_none() && held.play.add_pending {
+        if let Some(old) = held.play.outgoing.pop() {
+            held.play.add_pending = false;
+            held.play.refused = true;
             goes_on(held, old);
             if waited {
-                held.mixer_full = mixer_full;
+                held.play.mixer_full = mixer_full;
                 return Ok(());
             }
         }
     }
-    if held.feed.is_none() {
+    if held.play.feed.is_none() {
         settle_outgoing(sink, held, now_ns);
     }
     added
@@ -1010,9 +1002,9 @@ fn put_on(
 /// A replaced feed plays on after all, as the session's: its channels are taken again, and `map`
 /// says what of its own there is memory for.
 fn goes_on(held: &mut Held, old: Replaced) {
-    held.feed = Some((old.feed, old.stats));
-    held.feed_number = old.number;
-    held.sounded = old.sounded;
+    held.play.feed = Some((old.feed, old.stats));
+    held.play.feed_number = old.number;
+    held.play.sounded = old.sounded;
     held.map = old.map;
     if let (Some(session), false) = (held.session.as_ref(), held.idle) {
         let used = used_channels(&held.map, ChannelSet::NONE);
@@ -1030,20 +1022,10 @@ fn goes_on(held: &mut Held, old: Replaced) {
 /// [`SETTLES_MS`] of a feed, and lets it sound in the very next block. Only for [`DROPS_FOR_NS`] after what is heard was first
 /// to be replaced: changes that go on would else keep every one of them from being heard.
 fn drop_unheard(sink: &mut dyn Sink, held: &mut Held, now_ns: i64) {
-    let soon = |since: i64| now_ns.saturating_sub(since) < DROPS_FOR_NS;
-    // Not back to a session another has replaced: that one's memory and packets are not its own.
-    let own = |old: &Replaced| old.session == held.session_number;
-    if !held.outgoing.last().is_some_and(own) || !held.changing_since_ns.is_some_and(soon) {
-        return;
-    }
-    let Some((feed, stats)) = held.feed.as_ref() else {
+    let Some(feed) = held.play.unheard(sink, held.session_number, now_ns) else {
         return;
     };
-    if stats.offset().is_some() || !still_silent(stats.delivery().delivered_frames, sink.rate()) {
-        return;
-    }
-    let feed = *feed;
-    if let Some(heard) = held.outgoing.pop() {
+    if let Some(heard) = held.play.outgoing.pop() {
         sink.remove(feed);
         goes_on(held, heard);
     }
@@ -1080,7 +1062,9 @@ fn mind_idle(
 ) -> Result<(), String> {
     // Until its feed may be replaced, only what that plays comes back.
     let may = match sink.as_deref() {
-        Some(sink) if held.idle && held.map != held.want => may_change(sink, held, others_first),
+        Some(sink) if held.idle && held.map != held.want => {
+            held.play.may_change(sink, others_first)
+        }
         _ => true,
     };
     let Some(session) = held.session.as_ref() else {
@@ -1113,7 +1097,7 @@ fn mind_idle(
     (held.idle, held.no_room) = (false, None);
     let put = match sink {
         _ if map == held.map => {
-            held.refused &= !may;
+            held.play.refused &= !may;
             Ok(())
         }
         Some(sink) => put_on(sink, held, map, now_ns),
@@ -1123,7 +1107,7 @@ fn mind_idle(
             Ok(())
         }
     };
-    if !may || held.refused {
+    if !may || held.play.refused {
         return put;
     }
     combine([put, mind_wait(held, now_ns)])
@@ -1151,13 +1135,13 @@ fn replace_session(
 ) -> Result<(), String> {
     let still = stays(&held.map, &held.want);
     let before = std::mem::replace(&mut held.map, still);
-    outgo(held, before, now_ns);
+    held.play.outgo(before, held.session_number, now_ns);
     held.replaced.extend(held.session.replace(session));
     held.session_number = next_number();
     (held.started_ns, held.idle, held.no_room) = (now_ns, false, None);
-    held.refused = false;
+    held.play.refused = false;
     let added = add_feed(sink, held);
-    if held.feed.is_none() && !held.add_pending {
+    if held.play.feed.is_none() && !held.play.add_pending {
         settle_outgoing(sink, held, now_ns);
     }
     added
@@ -1272,18 +1256,109 @@ struct Replaced {
     since_ns: i64,
 }
 
+impl Play {
+    /// The feed that plays, on `map` and of session number `session`, is to be replaced: it
+    /// plays on as an outgoing one.
+    fn outgo(&mut self, map: Vec<Option<u16>>, session: u64, now_ns: i64) {
+        if let Some((feed, stats)) = self.feed.take() {
+            self.outgoing.push(Replaced {
+                feed,
+                stats,
+                number: self.feed_number,
+                map,
+                session,
+                sounded: std::mem::take(&mut self.sounded),
+                since_ns: now_ns,
+            });
+            self.changing_since_ns.get_or_insert(now_ns);
+        }
+    }
+
+    /// Removes its feed and any that one replaced.
+    fn remove_feeds(&mut self, sink: &mut dyn Sink) {
+        self.refused = false;
+        let feed = self.feed.take().map(|(f, _)| f);
+        let replaced = self.outgoing.drain(..).map(|o| o.feed);
+        for feed in feed.into_iter().chain(replaced) {
+            sink.remove(feed);
+        }
+    }
+
+    /// Whether its feed may be replaced now (see [`settle`]).
+    fn may_change(&mut self, sink: &dyn Sink, others_first: bool) -> bool {
+        if self.feed.is_none() {
+            return true;
+        }
+        if self.outgoing.len() >= MOST_OUTGOING || others_first {
+            return false;
+        }
+        let room = sink.feeds() < MAX_FEEDS;
+        if !room && !std::mem::replace(&mut self.refused, true) {
+            self.mixer_full += 1;
+        }
+        room
+    }
+
+    /// Removes the replaced feeds that are done: those before one that has sounded (and so taken
+    /// their outputs; see [`Sounded`]), all of them once the feed itself has or is gone, and each
+    /// whose own OUTGOING_NS is over. While a feed still waits for room in the mixer the last of
+    /// them stays, and its time starts when that feed is in. Whether the last has just gone.
+    fn settle_outgoing(&mut self, sink: &mut dyn Sink, now_ns: i64) -> bool {
+        let rate = sink.rate();
+        let check = |sounded: &mut Sounded, stats: &PlayerStats| {
+            sounded.check(stats.offset(), stats.delivery().audio_frames, rate)
+        };
+        let waiting = self.feed.is_none() && self.add_pending;
+        let sounded = match self.feed.as_ref() {
+            None => !waiting,
+            Some((_, stats)) => check(&mut self.sounded, stats),
+        };
+        let count = self.outgoing.len();
+        let mut done = 0;
+        for (n, old) in self.outgoing.iter_mut().enumerate() {
+            if check(&mut old.sounded, &old.stats) {
+                done = n;
+            }
+            if waiting && n + 1 == count {
+                old.since_ns = now_ns;
+            }
+        }
+        if sounded {
+            done = count;
+        }
+        let mut n = 0;
+        self.outgoing.retain(|old| {
+            let keep = n >= done && now_ns.saturating_sub(old.since_ns) < OUTGOING_NS;
+            n += 1;
+            if !keep {
+                sink.remove(old.feed);
+            }
+            keep
+        });
+        if self.outgoing.is_empty() {
+            self.changing_since_ns = None;
+        }
+        count > 0 && self.outgoing.is_empty() && !waiting
+    }
+
+    /// The feed a session (its number) has here that surely nobody has heard yet, where the one
+    /// it is to replace is of the same session and is what is heard (see [`drop_unheard`]).
+    fn unheard(&self, sink: &dyn Sink, session: u64, now_ns: i64) -> Option<FeedId> {
+        let soon = |since: i64| now_ns.saturating_sub(since) < DROPS_FOR_NS;
+        // Not back to a session another has replaced: that one's memory and packets are not its own.
+        let own = |old: &Replaced| old.session == session;
+        if !self.outgoing.last().is_some_and(own) || !self.changing_since_ns.is_some_and(soon) {
+            return None;
+        }
+        let (feed, stats) = self.feed.as_ref()?;
+        let silent = || still_silent(stats.delivery().delivered_frames, sink.rate());
+        (stats.offset().is_none() && silent()).then_some(*feed)
+    }
+}
+
 /// Removes a held join's feed and any it replaced.
 fn remove_feeds(sink: &mut dyn Sink, held: &mut Held) {
-    held.refused = false;
-    for feed in held
-        .feed
-        .take()
-        .map(|(f, _)| f)
-        .into_iter()
-        .chain(held.outgoing.drain(..).map(|o| o.feed))
-    {
-        sink.remove(feed);
-    }
+    held.play.remove_feeds(sink);
     held.replaced.clear();
 }
 
@@ -1319,63 +1394,14 @@ impl Sounded {
     }
 }
 
-/// The feed that plays, on `map`, is to be replaced: it plays on as an outgoing one.
-fn outgo(held: &mut Held, map: Vec<Option<u16>>, now_ns: i64) {
-    if let Some((feed, stats)) = held.feed.take() {
-        held.outgoing.push(Replaced {
-            feed,
-            stats,
-            number: held.feed_number,
-            map,
-            session: held.session_number,
-            sounded: std::mem::take(&mut held.sounded),
-            since_ns: now_ns,
-        });
-        held.changing_since_ns.get_or_insert(now_ns);
-    }
-}
-
-/// Removes the replaced feeds that are done: those before one that has sounded (and so taken
-/// their outputs; see [`Sounded`]), all of them once the feed itself has or is gone, and each
-/// whose own OUTGOING_NS is over. While a feed still waits for room in the mixer the last of
-/// them stays, and its time starts when that feed is in.
+/// Removes the replaced feeds that are done ([`Play::settle_outgoing`]), and with the last of
+/// them the sessions replaced and the memory of their channels.
 fn settle_outgoing(sink: &mut dyn Sink, held: &mut Held, now_ns: i64) {
-    let rate = sink.rate();
-    let check = |sounded: &mut Sounded, stats: &PlayerStats| {
-        sounded.check(stats.offset(), stats.delivery().audio_frames, rate)
-    };
-    let waiting = held.feed.is_none() && held.add_pending;
-    let sounded = match held.feed.as_ref() {
-        None => !waiting,
-        Some((_, stats)) => check(&mut held.sounded, stats),
-    };
-    let count = held.outgoing.len();
-    let mut done = 0;
-    for (n, old) in held.outgoing.iter_mut().enumerate() {
-        if check(&mut old.sounded, &old.stats) {
-            done = n;
-        }
-        if waiting && n + 1 == count {
-            old.since_ns = now_ns;
-        }
-    }
-    if sounded {
-        done = count;
-    }
-    let mut n = 0;
-    held.outgoing.retain(|old| {
-        let keep = n >= done && now_ns.saturating_sub(old.since_ns) < OUTGOING_NS;
-        n += 1;
-        if !keep {
-            sink.remove(old.feed);
-        }
-        keep
-    });
-    if held.outgoing.is_empty() {
-        held.changing_since_ns = None;
+    let gone = held.play.settle_outgoing(sink, now_ns);
+    if held.play.outgoing.is_empty() {
         held.replaced.clear();
     }
-    if count > 0 && held.outgoing.is_empty() && !waiting {
+    if gone {
         // Their channels go with them, and give their memory back.
         if let (Some(session), false) = (held.session.as_ref(), held.idle) {
             let _ = session.use_channels(used_channels(&held.map, ChannelSet::NONE));
@@ -1397,13 +1423,13 @@ fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
     };
     if !plays(&held.map) {
         // Nothing for now: its map waits for room.
-        held.add_pending = false;
+        held.play.add_pending = false;
         return Ok(());
     }
     let (map, note) = match fit_map(&held.map, sink.channels()) {
         Ok(fitted) => fitted,
         Err(why) => {
-            held.add_pending = false;
+            held.play.add_pending = false;
             held.session = None;
             held.failed = Some(why.clone());
             return Err(why);
@@ -1439,25 +1465,25 @@ fn add_feed(sink: &mut dyn Sink, held: &mut Held) -> Result<(), String> {
     match sink.add(config) {
         Ok(feed) => {
             held.counted.push((feed.1.clone(), 0));
-            held.feed = Some(feed);
-            held.sounded = Sounded::default();
-            held.feed_number = next_number();
-            held.add_pending = false;
+            held.play.feed = Some(feed);
+            held.play.sounded = Sounded::default();
+            held.play.feed_number = next_number();
+            held.play.add_pending = false;
             note.map_or(Ok(()), Err)
         }
         Err(AddError::Busy) => {
-            held.add_pending = true;
+            held.play.add_pending = true;
             note.map_or(Ok(()), Err)
         }
         // Replaced feeds fill it, which go in 2 s at most: no session is stopped for it.
         Err(AddError::Full) => {
-            if !std::mem::replace(&mut held.add_pending, true) {
-                held.mixer_full += 1;
+            if !std::mem::replace(&mut held.play.add_pending, true) {
+                held.play.mixer_full += 1;
             }
             note.map_or(Ok(()), Err)
         }
         Err(e) => {
-            held.add_pending = false;
+            held.play.add_pending = false;
             held.session = None;
             let why = format!("the stream could not be played: {e}");
             held.failed = Some(why.clone());
@@ -1489,8 +1515,10 @@ fn count_played(held: &mut Held, device_rate: Option<u32>) {
     if let Some(rate) = device_rate {
         held.played_ms += frames as f64 * 1_000.0 / f64::from(rate.max(1));
     }
-    let feed = held.feed.iter().map(|(_, stats)| stats);
-    let playing: Vec<_> = feed.chain(held.outgoing.iter().map(|o| &o.stats)).collect();
+    let feed = held.play.feed.iter().map(|(_, stats)| stats);
+    let playing: Vec<_> = feed
+        .chain(held.play.outgoing.iter().map(|o| &o.stats))
+        .collect();
     held.counted
         .retain(|(stats, _)| playing.iter().any(|p| Arc::ptr_eq(p, stats)));
 }
@@ -1504,7 +1532,7 @@ fn report(
     let reach_frames = held.reach_frames(device_rate);
     count_played(held, device_rate);
     let session = held.session.as_ref();
-    let player = held.feed.as_ref().map(|(_, stats)| stats);
+    let player = held.play.feed.as_ref().map(|(_, stats)| stats);
     // Until a session that replaces one has packets, those of the one that plays on count.
     let last_packet = session
         .into_iter()
@@ -1595,7 +1623,7 @@ fn report(
         duplicates: tally.map_or(0, |t| t.duplicates),
         restarts: tally.map_or(0, |t| t.restarts),
         feed: if player.is_some() {
-            held.feed_number
+            held.play.feed_number
         } else {
             0
         },
@@ -1700,17 +1728,11 @@ impl Held {
             retry_wait_ns: 0,
             want,
             map: Vec::new(),
+            play: Play::default(),
             domain,
             stream_clock,
             wait_until_ns: None,
             session: None,
-            feed: None,
-            outgoing: Vec::new(),
-            changing_since_ns: None,
-            sounded: Sounded::default(),
-            refused: false,
-            mixer_full: 0,
-            add_pending: false,
             failed: None,
             no_room: None,
             waits: None,
@@ -1720,8 +1742,6 @@ impl Held {
             session_number: 0,
             counted: Vec::new(),
             played_ms: 0.0,
-            feed_number: 0,
-            reach: None,
         }
     }
 
@@ -1729,8 +1749,8 @@ impl Held {
     /// still asked for. (An output put off with a change may be another's by now.)
     fn play_anew(&mut self) {
         self.map = stays(&self.map, &self.want);
-        self.refused = false;
-        self.add_pending = self.session.is_some();
+        self.play.refused = false;
+        self.play.add_pending = self.session.is_some();
     }
 
     /// Goes on, once it starts, with what `left` played, as far as it is still asked for.
@@ -1745,11 +1765,11 @@ impl Held {
         let Some(device) = device_rate else {
             return reach_frames(self.stream.sample_rate, None);
         };
-        match self.reach {
+        match self.play.reach {
             Some((rate, frames)) if rate == device => frames,
             _ => {
                 let frames = reach_frames(self.stream.sample_rate, Some(device));
-                self.reach = Some((device, frames));
+                self.play.reach = Some((device, frames));
                 frames
             }
         }
@@ -2260,8 +2280,9 @@ impl Runner {
         // which removes its feeds: a feed whose Held is only dropped plays on for good.
         let fits = |(map, channels): (&Vec<_>, usize)| fit_map(map, channels).is_ok();
         let goes_on = over && feed_map.as_ref().zip(self.outputs()).is_some_and(fits);
-        let playing =
-            |h: &Held| h.session.is_some() && (h.feed.is_some() || !h.outgoing.is_empty());
+        let playing = |h: &Held| {
+            h.session.is_some() && (h.play.feed.is_some() || !h.play.outgoing.is_empty())
+        };
         let mut old = match self.held.get(&id) {
             Some(h) if goes_on && playing(h) => self.held.remove(&id),
             _ => None,
@@ -2298,15 +2319,15 @@ impl Runner {
         held.second = second.clone();
         (held.listening, held.watch, held.from) = take;
         let listen = held.listening;
-        let had_feed = old.as_ref().is_some_and(|h| h.feed.is_some());
+        let had_feed = old.as_ref().is_some_and(|h| h.play.feed.is_some());
         let waited = old.as_ref().and_then(|h| h.waiting.as_ref());
         let waited = waited.map(|w| w.wait_ns);
-        let changing = old.as_ref().and_then(|h| h.changing_since_ns);
+        let changing = old.as_ref().and_then(|h| h.play.changing_since_ns);
         if let Some(old) = old.as_mut() {
             let map = old.map.clone();
-            outgo(old, map, local_now_ns());
-            held.changing_since_ns = old.changing_since_ns;
-            held.outgoing = std::mem::take(&mut old.outgoing);
+            old.play.outgo(map, old.session_number, local_now_ns());
+            held.play.changing_since_ns = old.play.changing_since_ns;
+            held.play.outgoing = std::mem::take(&mut old.play.outgoing);
             // What it has played goes on counting: it plays on.
             held.counted = std::mem::take(&mut old.counted);
             held.played_ms = old.played_ms;
@@ -2359,14 +2380,14 @@ impl Runner {
             if old.want != held.want {
                 (old.want, old.waits) = (held.want, None);
             }
-            old.changing_since_ns = changing;
+            old.play.changing_since_ns = changing;
             old.session = held.replaced.pop();
             old.replaced = held.replaced;
-            old.outgoing = held.outgoing;
+            old.play.outgoing = held.play.outgoing;
             old.counted = held.counted;
-            if let Some(o) = old.outgoing.pop_if(|_| had_feed) {
-                old.feed = Some((o.feed, o.stats));
-                (old.feed_number, old.sounded) = (o.number, o.sounded);
+            if let Some(o) = old.play.outgoing.pop_if(|_| had_feed) {
+                old.play.feed = Some((o.feed, o.stats));
+                (old.play.feed_number, old.play.sounded) = (o.number, o.sounded);
             }
             old.watch = held.watch;
             let (least, most) = self.second_retry_ns;
@@ -2430,7 +2451,7 @@ impl Runner {
                     }
                     held.session = None;
                     held.wait_until_ns = None;
-                    held.add_pending = false;
+                    held.play.add_pending = false;
                     held.failed = Some(why);
                 }
             }
@@ -2517,7 +2538,7 @@ impl Runner {
                 let retried = retry_both(interfaces, sink, ptp.clone(), held, now_ns, retry);
                 note(&mut self.notes, *id, held, retried);
             }
-            if let (true, Some(sink)) = (held.add_pending, self.sink.as_deref_mut()) {
+            if let (true, Some(sink)) = (held.play.add_pending, self.sink.as_deref_mut()) {
                 let added = add_feed(sink, held);
                 note(&mut self.notes, *id, held, added);
             }
@@ -2540,21 +2561,21 @@ impl Runner {
     fn silent_waits(&self) -> bool {
         self.held
             .values()
-            .any(|h| h.add_pending && h.feed.is_none())
+            .any(|h| h.play.add_pending && h.play.feed.is_none())
     }
 
     /// Says that a subscription waits for room in the mixer: the first time in a line, and how
     /// often after that in one more, once it has not waited for WAITS_OVER_NS.
     fn say_waits(&mut self, now_ns: i64) {
         for (id, held) in self.held.iter_mut() {
-            let new = std::mem::take(&mut held.mixer_full);
+            let new = std::mem::take(&mut held.play.mixer_full);
             if new > 0 && !self.waits.contains_key(id) {
                 let why = AddError::Full;
                 self.notes.push((*id, format!("waits for room: {why}")));
                 self.waits.insert(*id, (new - 1, now_ns));
             } else if let Some((more, last_ns)) = self.waits.get_mut(id) {
                 *more = more.saturating_add(new);
-                if new > 0 || held.add_pending || held.refused {
+                if new > 0 || held.play.add_pending || held.play.refused {
                     *last_ns = now_ns;
                 }
             }
@@ -2614,8 +2635,8 @@ impl Runner {
         let failure = self.sink.as_ref().and_then(|s| s.failed())?;
         self.sink = None;
         for held in self.held.values_mut() {
-            held.feed = None;
-            held.outgoing.clear();
+            held.play.feed = None;
+            held.play.outgoing.clear();
             held.play_anew();
         }
         self.device_error = Some(failure.clone());
@@ -2640,8 +2661,8 @@ impl Runner {
         self.stop_feeds();
         self.sink = None;
         for held in self.held.values_mut() {
-            held.feed = None;
-            held.outgoing.clear();
+            held.play.feed = None;
+            held.play.outgoing.clear();
             held.play_anew();
         }
         self.open();
@@ -4558,7 +4579,7 @@ pub(crate) mod tests {
                 it.report();
             }
             let held = it.runner.held.get(&1).unwrap();
-            assert!(held.replaced.is_empty() && held.outgoing.is_empty());
+            assert!(held.replaced.is_empty() && held.play.outgoing.is_empty());
             assert_eq!(it.report().counters[2..], [0, 0]);
             assert_never_silent(&card);
             // The path that was there alone can go now, with no join.
@@ -4677,7 +4698,9 @@ pub(crate) mod tests {
                 runner.collect();
             }
             assert_eq!(sink.feeds(), 1, "a feed was left behind");
-            assert!(runner.held[&1].replaced.is_empty() && runner.held[&1].outgoing.is_empty());
+            assert!(
+                runner.held[&1].replaced.is_empty() && runner.held[&1].play.outgoing.is_empty()
+            );
             let out = Card::channel(&card.out[from..], 0, 2);
             for (n, block) in out.as_chunks::<BLOCK>().0.iter().enumerate() {
                 assert!(peak(block) > 0.05, "block {n} is silent");
@@ -5064,20 +5087,20 @@ pub(crate) mod tests {
         let mut stream = unsent(Ipv4Addr::LOCALHOST, "anyway-route reach", 17, 5127);
         stream.sample_rate = 96_000;
         let mut held = Held::new(&stream, Vec::new(), None, false);
-        assert_eq!(held.reach, None);
+        assert_eq!(held.play.reach, None);
         let first = held.reach_frames(Some(48_000));
         let own = Playout::new(2, 96_000, 48_000).reach_ahead();
         assert_eq!(first, own);
-        assert_eq!(held.reach, Some((48_000, own)), "kept");
+        assert_eq!(held.play.reach, Some((48_000, own)), "kept");
         // Asked again: the kept value, even if the field is made to say another (not made anew).
-        held.reach = Some((48_000, 7));
+        held.play.reach = Some((48_000, 7));
         assert_eq!(held.reach_frames(Some(48_000)), 7);
         // A new device rate is made anew and kept.
         assert_eq!(
             held.reach_frames(Some(96_000)),
             Playout::new(2, 96_000, 96_000).reach_ahead()
         );
-        assert_eq!(held.reach.map(|r| r.0), Some(96_000));
+        assert_eq!(held.play.reach.map(|r| r.0), Some(96_000));
     }
 
     #[test]
@@ -5734,7 +5757,7 @@ pub(crate) mod tests {
         assert_eq!(report(&mut runner).ptp, Some(true), "timed by PTP");
         let offset = {
             let held = runner.held.get(&1).unwrap();
-            held.feed.as_ref().unwrap().1.offset().unwrap()
+            held.play.feed.as_ref().unwrap().1.offset().unwrap()
         };
         let level = 20.0 * f64::from(peak(&last)).log10();
         stop.store(true, Ordering::Relaxed);
