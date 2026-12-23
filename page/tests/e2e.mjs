@@ -2196,6 +2196,13 @@ async function mockupScene(browser) {
   await browser.evaluate(`[...document.querySelectorAll('#matrix tr.h-loc th')].find((t) => t.title === 'Stage').querySelector('button.fold').click()`);
   await until("Stage folded", () => browser.evaluate(`Boolean(document.querySelector('#matrix th.locname'))`));
 
+  // The grid's lines stand over every fill: a grey cell's are those of the white one.
+  const lines = await browser.evaluate(`JSON.stringify((() => {
+    const of = (q) => [...new Set([...document.querySelectorAll('#matrix tbody ' + q)].map((td) => { const s = getComputedStyle(td); return [s.borderRightWidth, s.borderRightColor, s.borderBottomWidth, s.borderBottomColor].join(' '); }))];
+    return { white: of('tr.channel td:not(.own):not(.na)'), own: of('tr.channel td.own'), na: of('tr.channel td.na') };
+  })())`).then(JSON.parse);
+  ok(lines.white.length === 1 && same(lines.own, lines.white) && (lines.na.length === 0 || same(lines.na, lines.white)), `the grid's lines are the same over grey cells as over white ones (${JSON.stringify(lines)})`);
+
   const dir = SHOTS ? join(SHOTS, "ux") : "";
   if (dir) mkdirSync(dir, { recursive: true });
   // A shot of the page from its top, its matrix scrolled to its start and no pointer over it
@@ -2801,6 +2808,13 @@ async function movedUnderThePointer(browser) {
 
 try {
   // E2E_SCENE=moved: that scene alone, in a browser of its own.
+  // E2E_SCENE=mockup: the mockups' scene alone (with SCREENSHOTS, its shots).
+  if (process.env.E2E_SCENE === "mockup") {
+    current = FIREFOX ? await startFirefox() : await startChrome();
+    await mockupScene(current);
+    current.close();
+    throw null;
+  }
   if (process.env.E2E_SCENE === "moved") {
     current = FIREFOX ? await startFirefox() : await startChrome();
     await movedUnderThePointer(current);

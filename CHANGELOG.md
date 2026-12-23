@@ -9,6 +9,12 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: the matrix's lines stand over its grey cells
+
+The grid's lines stopped at a grey cell (a device's own sends on its own receives, a cell
+that cannot be routed, folded or not). They are now drawn over every cell alike, light and
+dark, on the desktop and the phone. No cell moves.
+
 ### Added: live levels over AES70 (docs/design/live-levels.md)
 
 - The engine measures a sample peak and an RMS (over 100 ms, in dBFS) of each input of the card,
