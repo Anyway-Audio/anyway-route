@@ -851,6 +851,69 @@ fn a_unit_known_by_its_second_path_alone_is_missed_when_another_plays() {
     assert!(sim.flags(1).unit_replaced);
 }
 
+/// The unit known sends no more, though its announcement stands, and a sender that no
+/// announcement gives comes on the second path alone: alert 24 holds however long it plays.
+#[test]
+fn a_stranger_on_the_second_path_alone_is_not_known_by_time() {
+    let mut sim = pair();
+    announce_pair(&mut sim);
+    on_air_both_for(&mut sim, 1_000, &[1], &[]);
+    assert_eq!(plays(&sim), Some(host(1)));
+    on_air_both_for(&mut sim, 3_000, &[], &[]);
+    on_air_both_for(&mut sim, NEWCOMER_MS + 1_000, &[], &[(9, 9)]);
+    assert_eq!(both_from(&sim)[1], Some(host(9)));
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    for _ in 0..3 {
+        on_air_both_for(&mut sim, NEWCOMER_MS, &[], &[(9, 9)]);
+        assert!(sim.flags(1).unit_replaced, "time says nothing");
+    }
+}
+
+/// A known limit: of two devices announced under the name, one played on the second path alone
+/// plays on when the other sends on the first. Neither is another name's.
+#[test]
+fn of_two_devices_of_the_name_the_one_that_plays_on_the_second_path_stays() {
+    let mut sim = pair();
+    let announce = |sim: &mut Sim, n: u8, group: &str, second: Option<&str>| {
+        let session = u64::from(n);
+        let sighting = Sighting {
+            stream: from("Pulpit", n, session, group),
+            key: key(n, session),
+            heard_from: Some(host(n)),
+            second: second.map(|g| from("Pulpit", n, session, g)),
+            addresses: Vec::new(),
+        };
+        sim.call(|r, now| r.found(now, sighting));
+    };
+    announce(&mut sim, 7, "239.10.0.9", Some(SECOND));
+    on_air_both_for(&mut sim, 1_000, &[], &[(7, 7)]);
+    assert_eq!(both_from(&sim), [None, Some(host(7))]);
+    announce(&mut sim, 5, GROUP, None);
+    on_air_both_for(&mut sim, 60_000, &[5], &[(7, 7)]);
+    assert_eq!(both_from(&sim), [None, Some(host(7))]);
+    assert!(sim.flags(1).name_conflict, "and that is shown");
+    // It stops: the other one plays.
+    on_air_both_for(&mut sim, 5_000, &[5], &[]);
+    assert_eq!(plays(&sim), Some(host(5)));
+}
+
+/// A person accepted a sender on the first path. It comes back on the second alone, from the same
+/// address, with nothing that gives it: that is not asked again.
+#[test]
+fn whom_a_person_accepted_is_known_on_the_second_path_alone() {
+    let mut sim = pair();
+    announce_pair(&mut sim);
+    on_air_both_for(&mut sim, 1_000, &[9], &[]);
+    sim.call(|r, now| r.accept(now, 1));
+    on_air_both_for(&mut sim, 1_000, &[9], &[]);
+    assert_eq!(plays(&sim), Some(host(9)));
+    on_air_both_for(&mut sim, 3_000, &[], &[]);
+    on_air_both_for(&mut sim, 1_000, &[], &[(9, 9)]);
+    assert_eq!(both_from(&sim)[1], Some(host(9)));
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    assert!(!sim.flags(1).unit_replaced);
+}
+
 /// The unit known is off, and another of its name is heard on the second path alone.
 #[test]
 fn another_unit_on_the_second_path_alone_is_flagged() {
