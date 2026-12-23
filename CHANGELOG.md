@@ -25,8 +25,10 @@ when left alone, where it used a whole one.
   another name is announced there the subscription is silent, with an alert that names both:
   "Pulpit is gone; its address is now used by Dressing room".
 - **Each session takes the packets of one sender**, by source address, from the first packet on:
-  what another sends to the same address is not heard. A device that sends from another address
-  than its description says is recognised, and known again after a restart of it or of the engine.
+  what another sends to the same address is not heard. A device is known by an announcement that
+  gives the address it sends from, or by a person who routes the stream while it plays; that is
+  kept in the patch file, and a person is not asked twice. How long a device has played says
+  nothing: the one that is announced as the stream plays as soon as it sends.
 - **A sender that is new in the place of the known one waits 35 s**, with an alert that says who
   sends, unless an announcement gives it: a unit whose power was pulled stays announced for up to
   5 minutes, and another device in its place announces itself within 30 s. Routing the stream
@@ -46,7 +48,11 @@ when left alone, where it used a whole one.
   alert says when the other name may be the same device's: taking that name keeps the outputs.
 - **The price:** a unit given another name without withdrawing the old one is played, but after a
   break of more than 2 s it stays silent until the old name has timed out, 5 minutes at most. The
-  alert says so, and routing it again plays it at once.
+  alert says so, and routing it again plays it at once. A device whose announcement does not give
+  the address it sends from is known only once a person has routed the stream while it plays; until
+  then, after another device was announced at its address, it waits 35 s at each engine start. And
+  the device announced under the name plays as soon as it sends, also in the place of one that a
+  person accepted.
 - An address an NMOS controller sets with neither an SDP nor a `sender_id` is played by its
   address, whoever sends there, and stays there. A stream given with an SDP is played by its
   address until its name is announced there or by the same session, and from then on by its name;
