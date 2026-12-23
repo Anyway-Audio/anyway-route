@@ -1247,16 +1247,15 @@ export function planShown(endpoints, ops, before) {
 
 /**
  * Why `text` cannot be a name, or "": empty (only spaces), a control character, or longer than
- * 255 characters (`bytes`: 255 bytes of UTF-8, the device name's limit, SetDeviceName).
- * `empty`: an empty text is allowed (a subscription's label).
+ * 255 bytes of UTF-8 (the engine's limit for every name and label; `bytes` is no longer
+ * needed and is ignored). `empty`: an empty text is allowed (a subscription's label).
  */
-export function labelProblem(text, { bytes = false, empty = false } = {}) {
+export function labelProblem(text, { empty = false } = {}) {
   if (typeof text !== "string") return "a name must be text";
   if (!empty && isBlank(text)) return "a name cannot be empty";
   // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f]/.test(text)) return "a name cannot hold a control character";
-  if (bytes && ENCODER.encode(text).length > 255) return "a name holds at most 255 bytes";
-  if (Array.from(text).length > 255) return "a name holds at most 255 characters";
+  if (ENCODER.encode(text).length > 255) return "a name holds at most 255 bytes";
   return "";
 }
 
@@ -1782,7 +1781,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "30f6b86c32a6bbd2";
+export const PAGE_ID = "c4edb6fa52706189";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3078,7 +3077,7 @@ export class Network {
 
   /** Renames engine `key` (the device manager's SetDeviceName, kept in its patch). */
   async renameEngine(key, name) {
-    const problem = labelProblem(name, { bytes: true });
+    const problem = labelProblem(name);
     if (problem) throw new Error(problem);
     const peer = this.reach(key);
     try {
@@ -3090,7 +3089,7 @@ export class Network {
 
   /** Sets the location of device `key` (SetDeviceRole); "" clears it. At most 255 bytes, as a name. */
   async setLocation(key, text) {
-    const problem = labelProblem(text, { bytes: true, empty: true });
+    const problem = labelProblem(text, { empty: true });
     if (problem) throw new Error(problem);
     const peer = this.reach(key);
     try {
