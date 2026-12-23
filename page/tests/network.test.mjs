@@ -8,6 +8,7 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  BEAT_MS,
   HALF_READS,
   DEVICE_ROLE,
   ENGINE_ROLE,
@@ -701,6 +702,54 @@ test("a device that could not be read whole is read again, and is never called n
   other.drive();
   assert.equal(other.isAnyway, false);
   other.close();
+  for (const p of net.peers.values()) p.close();
+});
+
+test("after a stop the sign is held until each link that was live is back or has failed anew, 5 s at least and 20 s at most", () => {
+  let now = 0;
+  const { net, peer } = liveNetwork({ now: () => now });
+  net.follow([1, 2].map((n) => ({ name: `E${n}`, wsUrl: `ws://127.0.4.${n}:8080/`, address: "" })));
+  const [a, b] = [1, 2].map((n) => net.peer(`ws://127.0.4.${n}:8080/`));
+  const set = (p, reachable, failed = 0) => { p.reachable = reachable; p.failedAttempts = () => failed; };
+  const run = (ms) => { for (const end = now + ms; now < end; ) { now += BEAT_MS; net.beat(); } };
+  const stop = (ms) => { for (const p of [peer, a, b]) set(p, true); now += ms; };
+  run(1000);
+  assert.equal(net.checking, false);
+  // Its connections time out after the wake: held while they are made again, past the 5 s.
+  stop(50_000);
+  assert.equal(net.checking, true, "before the first beat");
+  net.beat();
+  run(1500);
+  set(a, false);
+  set(b, false);
+  run(5000);
+  assert.equal(net.checking, true);
+  set(a, true);
+  run(500);
+  assert.equal(net.checking, true, "one is not back yet");
+  set(b, true);
+  run(BEAT_MS);
+  assert.equal(net.checking, false);
+  // One that is gone: told once a new attempt has failed, not before the 5 s.
+  stop(50_000);
+  net.beat();
+  set(b, false, 1);
+  run(4500);
+  assert.equal(net.checking, true);
+  run(500);
+  assert.equal(net.checking, false);
+  // One that neither comes back nor fails: 20 s, also when the page is stopped again meanwhile.
+  stop(50_000);
+  net.beat();
+  const woke = now;
+  set(b, false);
+  run(6000);
+  now += 6000;
+  net.beat();
+  run(20_000 - (now - woke) - BEAT_MS);
+  assert.equal(net.checking, true);
+  run(BEAT_MS);
+  assert.equal(net.checking, false);
   for (const p of net.peers.values()) p.close();
 });
 

@@ -55,8 +55,9 @@ export const TRACE_LEVELS = Object.freeze(["sends", "receives", "inputs", "outpu
  * The time the page itself was running and reading, by a beat every BEAT_MS. A page that was
  * stopped (its computer asleep, its tab frozen) or too busy to read its sockets did not listen in
  * that time, and must not take its own silence for a device's:
- * - a gap of more than BUSY_MS between two beats counts for nothing; one of more than STOPPED_MS
- *   is a stop, not a busy page, and starts CHECKING_MS in which nothing is judged (`checking`);
+ * - a gap between two beats counts for BUSY_MS at most;
+ * - one of more than STOPPED_MS is a stop, not a busy page (`wokeAt`): Network.checking then holds
+ *   the sign while the page reads its links again;
  * - `listened`, the time silence is counted by, moves only once what waited to be read when the
  *   beat came has had its turn: each beat posts a message behind it (`post`), and the time is
  *   the beat's when that message comes.
@@ -64,7 +65,8 @@ export const TRACE_LEVELS = Object.freeze(["sends", "receives", "inputs", "outpu
 export const BEAT_MS = 250;
 export const BUSY_MS = 2000;
 export const STOPPED_MS = 5000;
-export const CHECKING_MS = 5000;
+/** After a stop the sign is held this long at least, and at most (Network.checking). */
+export const CHECKING_MS = [5000, 20_000];
 export class Attention {
   constructor(now, post = (f) => f()) {
     this.now = now;
@@ -72,25 +74,28 @@ export class Attention {
     this.ms = 0;
     this.listened = 0;
     this.last = now();
-    this.checkingUntil = 0;
+    /** When the page last went on after a stop; null before the first. */
+    this.wokeAt = null;
   }
 
+  /** Whether this beat ended a stop. */
   beat() {
     const at = this.now();
     const gap = Math.max(0, at - this.last);
     this.last = at;
-    if (gap > STOPPED_MS) this.checkingUntil = this.ms + CHECKING_MS;
-    if (gap <= BUSY_MS) this.ms += gap;
+    const woke = gap > STOPPED_MS;
+    if (woke) this.wokeAt = at;
+    this.ms += Math.min(gap, BUSY_MS);
     const ms = this.ms;
     this.post(() => {
       this.listened = Math.max(this.listened, ms);
     });
+    return woke;
   }
 
-  /** The page was stopped a moment ago: what it knows of its links is not judged yet. */
-  get checking() {
-    // A stop that no beat has told of yet counts as well.
-    return this.ms < this.checkingUntil || this.now() - this.last > STOPPED_MS;
+  /** Stopped, and no beat has told of it yet. */
+  get stopped() {
+    return this.now() - this.last > STOPPED_MS;
   }
 }
 
@@ -2535,6 +2540,11 @@ export class Peer {
     return Boolean(this.engine.state().truncated) || (this.isAnyway === true && !found.includes(DEVICE_ROLE));
   }
 
+  /** Attempts to connect that failed since the connection last held. */
+  failedAttempts() {
+    return this.engine.state().failedAttempts ?? 0;
+  }
+
   /** Drops the connection; the engine makes another after its wait. */
   connectAgain() {
     if (this.closedForGood) return;
@@ -3162,7 +3172,9 @@ export class Network {
     this.levelEngines = { followed: 0, of: 0 };
     this.peers = new Map();
     this.attention = new Attention(now, postBehind());
-    const beating = setInterval(() => this.attention.beat(), BEAT_MS);
+    /** The check after a stop: since when, and the engines that were live then, each with its failed attempts. */
+    this.check = null;
+    const beating = setInterval(() => this.beat(), BEAT_MS);
     // In Node (the tests) it holds nothing open.
     beating.unref?.();
     this.homeKey = normalUrl(homeUrl);
@@ -3182,6 +3194,40 @@ export class Network {
     const engines = [...this.peers.values()].filter((p) => p.isAnyway && p.reachable);
     this.levelEngines = { followed: Math.min(engines.length, MAX_LEVEL_ENGINES), of: engines.length };
     engines.forEach((p, i) => p.wantLevels(i < MAX_LEVEL_ENGINES ? this.levelsWanted : []));
+  }
+
+  beat() {
+    // A stop while one is checked begins no other check: a page stopped again and again would
+    // never say anything.
+    if (this.attention.beat() && !this.check) {
+      const live = [...this.peers.values()].filter((p) => p.reachable);
+      this.check = { at: this.attention.wokeAt, live: new Map(live.map((p) => [p.key, p.failedAttempts()])) };
+      this.onChange();
+    }
+    if (this.check && !this.stillChecking()) {
+      this.check = null;
+      this.onChange();
+    }
+  }
+
+  /**
+   * After a stop the page's own connections may have timed out, and it makes and reads them again.
+   * Until each engine that was live before is live again, or a new attempt to reach it has failed,
+   * what the page knows of its links is not judged: CHECKING_MS, at least and at most.
+   */
+  stillChecking() {
+    const since = this.attention.now() - this.check.at;
+    if (since < CHECKING_MS[0]) return true;
+    if (since >= CHECKING_MS[1]) return false;
+    return [...this.check.live].some(([key, failed]) => {
+      const p = this.peers.get(key);
+      return Boolean(p) && !p.closedForGood && !p.reachable && p.failedAttempts() <= failed;
+    });
+  }
+
+  /** The page was stopped a moment ago and reads its links again: the sign says so. */
+  get checking() {
+    return this.check !== null || this.attention.stopped;
   }
 
   /** The kinds of levels the page shows (Peer.wantLevels), now and for engines to come. */
@@ -6812,7 +6858,7 @@ function start() {
   function drawLink(v, link) {
     const names = new Map(v.receives.map((d) => [d.key, d.place ? `${d.place} / ${d.name}` : d.name]));
     // Just stopped or asleep: the sign keeps what it last said, and says that it checks.
-    const checking = network.attention.checking && linkSum !== null;
+    const checking = network.checking && linkSum !== null;
     const sum = checking ? linkSum : linkSummary(linkDevices(network.snapshots(), network.homeKey, names, linkSeen, Date.now(), network.attention.listened));
     // A name is text, as the device chose it: never markup.
     const name = sum.name || location.host;
