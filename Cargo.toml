@@ -39,6 +39,6 @@ anyway-control-net = { git = "https://github.com/Anyway-Audio/anyway-control", r
 anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
 anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
 anyway-control-web = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
-anyway-stream = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "a211d696545993b1263ffa2d448e7b0c0c9f5e7b" }
-anyway-stream-audio = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "a211d696545993b1263ffa2d448e7b0c0c9f5e7b" }
-anyway-card-bridge = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "a211d696545993b1263ffa2d448e7b0c0c9f5e7b" }
+anyway-stream = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "998b131c8a3205e254f74b2e5dc53835685f6e3c" }
+anyway-stream-audio = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "998b131c8a3205e254f74b2e5dc53835685f6e3c" }
+anyway-card-bridge = { git = "https://github.com/Anyway-Audio/anyway-stream", rev = "998b131c8a3205e254f74b2e5dc53835685f6e3c" }
