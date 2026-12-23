@@ -2071,6 +2071,7 @@ fn state_with(flags: crate::resolve::Flags, counters: [u64; 4]) -> crate::resolv
     crate::resolve::State {
         fine: crate::resolve::Fine::Receiving,
         flags,
+        renamed: None,
         stranger: None,
         shared: None,
         last_heard_unix_ms: None,
@@ -3572,6 +3573,82 @@ fn alerts_of(p: &mut Peer, dev: &mut Device, e: u32, kind: AlertKind) -> Vec<Ale
         .collect()
 }
 
+/// A device renamed in place is silent until a person takes its new name into the subscription:
+/// one press, one save, the map kept. When another name has come to the address meanwhile, the
+/// one the person saw is waited for, and nobody is played.
+#[test]
+fn a_renamed_device_is_taken_over_by_the_name_a_person_saw() {
+    use crate::resolve::{Action, Fine};
+    for gone in [false, true] {
+        let d = Dir::new("renamed");
+        let core = open(&d);
+        let named = |name: &str, session| StreamInfo {
+            session_id: session,
+            ..stream(name)
+        };
+        let seen = |s: &StreamInfo| Sighting {
+            stream: s.clone(),
+            key: format!("sap {}", s.session_id),
+            heard_from: Some(s.origin),
+            second: None,
+            addresses: Vec::new(),
+        };
+        let mut number = 0;
+        let mut on_air = |c: &mut Core, ms: u64| {
+            for ms in [ms, ms + 100] {
+                number += 1;
+                let mut r = Report {
+                    joined: true,
+                    ..report([0; 4])
+                };
+                r.look.number = number;
+                r.look.paths[0] = vec![crate::resolve::Heard {
+                    from: stream("").origin,
+                    packets: 100,
+                    ssrc: 1,
+                    sequence: number as u16,
+                    timestamp: number as u32 * 48,
+                }];
+                let acts = c.take_actions();
+                let takes = |a: &Action| matches!(a, Action::Join { listen: false, .. });
+                r.playing = acts.iter().any(takes);
+                r.packet_age_ms = r.playing.then_some(0);
+                c.report(ms, ms, 1, r);
+            }
+            c.state(1).unwrap().fine
+        };
+        let mut c = lock(&core);
+        c.add(1, 1, sub(1, "Pulpit", &[(1, 1), (2, 2)], None))
+            .unwrap();
+        c.found(1, 1, seen(&named("Pulpit", 7)));
+        assert_eq!(on_air(&mut c, 100), Fine::Receiving);
+        // The same session under another name.
+        let vox = named("Vox 3", 7);
+        c.found(1_000, 1_000, seen(&vox));
+        let state = c.state(1).unwrap();
+        assert_eq!(state.taken.as_deref(), Some("Vox 3"));
+        assert_eq!(state.renamed, Some(crate::resolve::Renamed::SameSession));
+        let text = c.health().alerts().last().unwrap().text.clone();
+        assert!(text.ends_with(crate::health::SAME_DEVICE), "{text}");
+        if gone {
+            c.lost(1_500, 1_500, "sap 7");
+            c.found(1_500, 1_500, seen(&named("Drums", 8)));
+        }
+        let before = c.patch().get(1).unwrap().clone();
+        c.set_source(2_000, 2_000, 1, "Vox 3".into(), None).unwrap();
+        let after = saved(&d).get(1).unwrap().clone();
+        assert_eq!((&after.map, after.name.as_str()), (&before.map, "Vox 3"));
+        assert_eq!(after.follow, Some(Follow::Name));
+        let fine = on_air(&mut c, 2_100);
+        let state = c.state(1).unwrap();
+        if gone {
+            assert_eq!(fine, Fine::Missing);
+        } else {
+            assert_eq!((fine, &state.taken), (Fine::Receiving, &None));
+        }
+    }
+}
+
 /// The resolver's rules 20 and 22 as a controller sees them: the alert that names both devices,
 /// the flag and the alert of a unit replaced, and a person's acceptance.
 #[test]
@@ -3643,7 +3720,7 @@ fn an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted() {
     assert_eq!((taken[0].endpoint, taken[0].level), (1, 2));
     assert_eq!(
         taken[0].text,
-        "silent, not playing another device: Pulpit is gone; its address is now used by Dressing room"
+        "silent, not playing another device: Pulpit is gone; its address is now used by Dressing room. If it is the same device, take its new name to play it"
     );
     assert!(!replaced(&of(&mut p, &mut dev)));
 

@@ -1613,7 +1613,13 @@ impl Core {
         if name.is_empty() {
             return Err(PatchError::EmptyName.into());
         }
-        let follow = self.follow_of(&name);
+        // One silent because of another name at its address stays by a name: the one a person saw
+        // there may have gone meanwhile, and another come.
+        let taken = self.state(id).is_some_and(|s| s.taken.is_some());
+        let follow = match taken {
+            true => Follow::Name,
+            false => self.follow_of(&name),
+        };
         self.edit(now_ms, unix_ms, (id, RouteChange::SourceSet), true, |s| {
             let same = s.name == name;
             let was = session_of(s);
@@ -3077,11 +3083,24 @@ fn make_send(
 /// Why a subscription is silent though somebody sends to its address, or has it (the resolver's
 /// rules 20 and 21). What a person can do about it ends the text.
 fn not_played(name: &str, state: &State) -> Option<String> {
-    use crate::resolve::Stranger;
+    use crate::health::SAME_DEVICE;
+    use crate::resolve::{Renamed, Stranger};
     if let Some(other) = &state.taken {
         return Some(match state.untold {
             true => format!("{name} fell silent, and its address was {other}'s before: which of them sends there now cannot be told. Route it again to play it"),
-            false => format!("{name} is gone; its address is now used by {other}"),
+            false => {
+                let gone = format!("{name} is gone; its address is now used by {other}");
+                match state.renamed {
+                    None => gone,
+                    Some(Renamed::SameDevice) => {
+                        format!("{gone}, the same device by its ID. {SAME_DEVICE}")
+                    }
+                    Some(Renamed::SameSession) => {
+                        format!("{gone}, announced as the same session. {SAME_DEVICE}")
+                    }
+                    Some(Renamed::Unknown) => format!("{gone}. {SAME_DEVICE}"),
+                }
+            }
         });
     }
     Some(match state.stranger.as_ref()? {

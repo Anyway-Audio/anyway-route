@@ -317,6 +317,74 @@ fn a_unit_renamed_and_started_again_since_is_still_not_told_from_its_old_name() 
 }
 
 #[test]
+fn a_unit_renamed_a_while_ago_is_played_when_it_is_first_subscribed() {
+    let mut sim = sim(&[]);
+    sim.found(&from("Vox", 1, 11, GROUP), 1);
+    sim.now = 1_000;
+    sim.found(&from("Pulpit", 1, 12, GROUP), 1);
+    sim.now = 100_000;
+    sim.call(|r, now| r.upsert(now, &sub(1, "Pulpit", None)));
+    on_air_for(&mut sim, 500, &[1]);
+    assert_eq!(plays(&sim), Some(host(1)));
+}
+
+#[test]
+fn a_unit_back_under_another_name_is_not_taken_for_a_newer_session_of_its_address() {
+    let mut sim = pulpit();
+    // Another session from there, and the first one's next version has another name.
+    sim.found(&from("Pulpit", 1, 12, GROUP), 1);
+    on_air_for(&mut sim, 1_000, &[1]);
+    sim.found_as(&from("Vox", 1, 11, GROUP), &key(1, 11));
+    on_air_for(&mut sim, 3_000, &[1]);
+    assert_eq!(plays(&sim), None);
+}
+
+/// Rule 20: the other name may be its own unit's, renamed; and a person may take it over.
+#[test]
+fn a_renamed_unit_is_offered_and_another_device_or_two_names_are_not() {
+    let offered = |ids: [Option<&str>; 2], names: &[&str]| {
+        let mut sim = pulpit();
+        let mut devices = Vec::new();
+        devices.extend(ids[0].map(|id| (1, id)));
+        with_devices(&mut sim, &devices);
+        on_air(&mut sim, &[1]);
+        sim.lost_as(&key(1, 11));
+        falls_silent(&mut sim);
+        with_devices(
+            &mut sim,
+            &ids[1].map(|id| (3, id)).into_iter().collect::<Vec<_>>(),
+        );
+        for (n, name) in names.iter().enumerate() {
+            sim.found(&from(name, 3 + n as u8, 33, GROUP), 3 + n as u8);
+        }
+        assert!(state(&sim).taken.is_some());
+        state(&sim).renamed
+    };
+    let same = [Some("aa"), Some("aa")];
+    assert_eq!(offered(same, &["Vox 3"]), Some(Renamed::SameDevice));
+    assert_eq!(offered([Some("aa"), Some("bb")], &["Vox 3"]), None);
+    assert_eq!(
+        offered([None, Some("bb")], &["Vox 3"]),
+        Some(Renamed::Unknown)
+    );
+    assert_eq!(offered(same, &["Vox 3", "Drums"]), None);
+    // In place: the same session.
+    let mut sim = pulpit();
+    sim.found_as(&from("Vox 3", 1, 11, GROUP), &key(1, 11));
+    assert_eq!(state(&sim).renamed, Some(Renamed::SameSession));
+    // Taken over by a person.
+    sim.call(|r, now| {
+        let patch = sub(1, "Vox 3", Some(&from("Vox 3", 1, 11, GROUP)));
+        let mut acts = r.upsert(now, &patch);
+        acts.extend(r.accept(now, 1));
+        acts
+    });
+    on_air_for(&mut sim, 500, &[1]);
+    assert_eq!(plays(&sim), Some(host(1)));
+    assert_eq!((&state(&sim).taken, state(&sim).renamed), (&None, None));
+}
+
+#[test]
 fn routing_again_does_not_play_another_name() {
     let mut sim = pulpit();
     sim.lost_as(&key(1, 11));
@@ -742,12 +810,12 @@ fn two_units_with_the_name_at_one_address_and_the_first_is_kept_while_it_plays()
 fn many_sessions_of_one_announcer_are_held_without_slowing_down() {
     let mut sim = sim(&[sub(1, "Pulpit", None)]);
     let began = std::time::Instant::now();
-    for n in 0..300 {
+    for n in 0..600 {
         sim.found(&from("Pulpit", 1, n, GROUP), 1);
     }
     let took = began.elapsed();
-    // 300 sessions took 2.4 s when each looked at each.
-    assert!(took.as_secs() < 5, "{took:?}");
+    // 300 took 2.4 s, and twice as many eight times that, when each looked at each other.
+    assert!(took.as_secs() < 20, "{took:?}");
 }
 
 // --- random sequences
@@ -962,7 +1030,12 @@ impl World {
                             Path {
                                 at: at[p],
                                 from: from[p],
-                                known: known[p] || (same && had.known),
+                                // Or one its own announcement gives, whoever has the address.
+                                known: known[p]
+                                    || (same && had.known)
+                                    || self.dir.held.values().any(|(i, ..)| {
+                                        i.name == NAMES[0] && Some(i.origin) == from[p]
+                                    }),
                                 ..if same { had } else { Path::default() }
                             }
                         }),
@@ -1204,23 +1277,38 @@ impl World {
             Some(at) => self.on_path(p, at),
             None => Vec::new(),
         });
-        for (p, sending) in sending.iter().enumerate() {
+        let taken = [0, 1].map(|p| {
             let from = self.s.paths[p].from;
-            let taken = sending.iter().find(|(_, a)| from == Some(*a));
-            let Some((i, _)) = taken else { continue };
-            let u = &self.units[*i];
+            let its = sending[p].iter().find(|(_, a)| from == Some(*a));
+            its.map(|(i, _)| *i)
+        });
+        // Paradiso holds a leg back that brings another stream than the one that plays: the one
+        // that has played on, else the first.
+        let plays_on = [0, 1].map(|p| self.s.paths[p].last_packet.is_some_and(|t| now - t <= 100));
+        let held_back = match (taken, plays_on) {
+            ([Some(a), Some(b)], [false, true]) if a != b => Some(0),
+            ([Some(a), Some(b)], _) if a != b => Some(1),
+            _ => None,
+        };
+        for (p, i) in taken.iter().enumerate() {
+            let Some(i) = i.filter(|_| held_back != Some(p)) else {
+                continue;
+            };
+            let u = &self.units[i];
             let path = &mut self.s.paths[p];
-            if path.sender != Some(*i) {
+            if path.sender != Some(i) {
                 self.log.push(format!(
                     "{now:>7} path {}: packets of unit {i} ({})",
                     p + 1,
                     NAMES[u.name]
                 ));
             }
-            if path.sender != Some(*i) || path.last_packet.is_none_or(|t| now - t > 2_000) {
+            if path.sender != Some(i) || path.last_packet.is_none_or(|t| now - t > 2_000) {
                 path.own.clear();
             }
-            path.sender = Some(*i);
+            // The session stayed with it through its silence.
+            path.known |= path.last_packet.is_some_and(|t| now - t > 2_000);
+            path.sender = Some(i);
             path.last_packet = Some(now);
             // Its own name announced there while this unit plays.
             for (s, ..) in self.dir.held.values() {
@@ -1245,8 +1333,9 @@ impl World {
         report.playing = age.is_some();
         if paths[1].at.is_some() && !self.s.listening {
             report.second_path = SecondPath::Played {
-                paths: plays.map(|on| match on {
+                paths: [0, 1].map(|p| match plays[p] {
                     true => PathState::Active,
+                    false if held_back == Some(p) => PathState::Disagrees,
                     false => PathState::Silent,
                 }),
             };

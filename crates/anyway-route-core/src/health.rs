@@ -249,6 +249,11 @@ pub enum AlertKind {
     AddressShared,
 }
 
+/// Ends alert 23 when pointing the subscription at the other name helps, if that is its own
+/// device's new one: exactly one other name is announced at its address (its first path's group
+/// and port), and the device IDs do not say that it is another device.
+pub const SAME_DEVICE: &str = "If it is the same device, take its new name to play it";
+
 impl AlertKind {
     pub const ALL: [AlertKind; 25] = [
         AlertKind::ClockUnlocked,

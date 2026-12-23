@@ -33,7 +33,8 @@ listed at its end.
   routing it again does not help.
 - **"Unit replaced" is shown**: when a spare, or a unit that cannot be told to be the same, takes
   over a stream's name, it is played, with a flag and an alert that stay until a person accepts it.
-- A unit that is renamed is no longer kept under its new name by itself; it needs a person.
+- A unit that is renamed is no longer kept under its new name by itself; it needs a person. The
+  alert says when the other name may be the same device's: taking that name keeps the outputs.
 - **The price:** a unit given another name without withdrawing the old one is played, but after a
   break of more than 2 s it stays silent until the old name has timed out, 5 minutes at most. The
   alert says so, and routing it again plays it at once.
