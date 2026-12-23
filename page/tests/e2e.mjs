@@ -2500,8 +2500,9 @@ async function movedUnderThePointer(browser) {
     await aim();
     const added = await browser.evaluate(`(() => { ${HELPERS}; const r = __cell("Tree desk 1", ${JSON.stringify(outputColKey(keyA, 1))}).getBoundingClientRect(); const d = document.createElement('div'); d.id = 'e2e-below'; const h = Math.max(48, Math.round(r.top + window.scrollY - 100 + window.innerHeight - document.documentElement.scrollHeight)); d.style.height = h + 'px'; document.body.append(d); return h; })()`);
     await sleep(1200);
-    // A real wheel, as the browser hears a user's: down to the page's end.
-    const scrollY = () => browser.evaluate(`Math.round(window.scrollY)`);
+    // A real wheel, as the browser hears a user's: down, by whichever box scrolls under the
+    // pointer (the window, or the matrix's own box in a low window).
+    const scrollY = () => browser.evaluate(`Math.round(window.scrollY + document.getElementById('matrix').parentElement.scrollTop)`);
     const y0 = await scrollY();
     let q = await where("Tree desk 1");
     await browser.move(q);
@@ -2520,9 +2521,11 @@ async function movedUnderThePointer(browser) {
     await browser.mouseUp(q);
     await sleep(700);
     const [r0, said0] = [routes(), await status()];
-    ok(same(r0, ["Tree desk: 1>1"]), `moved: a press right after the user's own wheel (${wheeled} px, to the end of a page ${added} px longer) acts at once (${JSON.stringify(r0)}; "${said0}")`);
+    ok(same(r0, ["Tree desk: 1>1"]), `moved: a press right after the user's own wheel (${wheeled} px, on a page ${added} px longer) acts at once (${JSON.stringify(r0)}; "${said0}")`);
     for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
     await until("no routes", () => routes().length === 0);
+    // To the page's end, as a user would.
+    await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, document.documentElement.scrollHeight); })()`);
     await sleep(1200);
     await settled(browser);
     q = await where("Tree desk 2");
@@ -2544,6 +2547,40 @@ async function movedUnderThePointer(browser) {
     await browser.mouseUp(q);
     await until("the route once at rest", () => same(routes(), ["Tree desk: 2>1"]));
     ok(true, "moved: the press after it, once the page is at rest, makes the route aimed at");
+
+    // Left alone: with no pointer for 5 s the page stops looking ten times a second. What
+    // moves then with no draw is seen when somebody comes back: at the press itself, for a
+    // finger, which says nothing before it lands.
+    const looking = () => browser.evaluate(`document.documentElement.dataset.looking === "1"`);
+    ok(await looking(), "moved: the page looks ten times a second while the mouse is in the window");
+    if (browser.touchDown) {
+      for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
+      await until("no routes", () => routes().length === 0);
+      // At the page's top, where nothing scrolls by itself: what moves now has no event at all.
+      await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); document.getElementById('matrix').parentElement.scrollTop = 0; window.scrollTo(0, 0); })()`);
+      await sleep(1200);
+      await settled(browser);
+      await browser.move({ x: -20, y: -20 });
+      await until("the page left alone", async () => !(await looking()), 9000);
+      ok(true, "moved: with the mouse out of the window for 5 s the page stops looking");
+      q = await where("Tree desk 2");
+      // A line above the matrix, 24 px, with no draw and no scroll.
+      const slid2 = await browser.evaluate(`(() => { ${HELPERS}; const c = __cell("Tree desk 2", ${JSON.stringify(outputColKey(keyA, 1))}); const y0 = c.getBoundingClientRect().top; const d = document.createElement('div'); d.style.height = '24px'; document.querySelector('main').prepend(d); return Math.round(c.getBoundingClientRect().top - y0); })()`);
+      ok(slid2 === 24, `moved: a line above the matrix slid the rows by ${slid2} px with no draw and no scroll, nobody there`);
+      // Longer than 800 ms: nobody looked, so nobody knows when it moved.
+      await sleep(1500);
+      await browser.touchDown(q);
+      await browser.touchUp();
+      await sleep(1500);
+      const [r2, said2] = [routes(), await status()];
+      ok(r2.length === 0 && said2 === MOVED, `moved: a tap after the rows slid while nobody was there makes no route and the page says so (${r2.length ? `ANOTHER ROUTE ${JSON.stringify(r2)}` : "[]"}; "${said2}")`);
+      await settled(browser);
+      q = await where("Tree desk 2");
+      await browser.touchDown(q);
+      await browser.touchUp();
+      await until("the route by the second tap", () => same(routes(), ["Tree desk: 2>1"]));
+      ok(true, "moved: the tap after it makes the route aimed at");
+    }
   }
 
   // The controls the guard does not measure (the matrix's own headers): each kind is listed
