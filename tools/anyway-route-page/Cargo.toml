@@ -15,12 +15,12 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 # The JavaScript class `Engine` (feature wasm): the page's AES70 controller.
-anyway-control-web = { version = "=0.1.0-beta.9", features = ["wasm"] }
+anyway-control-web = { version = "=0.1.0-beta.11", features = ["wasm"] }
 # The routing model (matrix, plans, channel states, trace, tree, lock), without its AES70 face.
 anyway-route-core = { path = "../../crates/anyway-route-core", default-features = false }
 # The model's types (the engine's values and the AnywayDevice entries), as the core takes them.
-anyway-control-device = "=0.1.0-beta.9"
-anyway-control-face = { version = "=0.1.0-beta.9", features = ["std", "engine"] }
+anyway-control-device = "=0.1.0-beta.11"
+anyway-control-face = { version = "=0.1.0-beta.11", features = ["std", "engine"] }
 # The routing model's JavaScript exports (route.rs): JSON strings in and out.
 wasm-bindgen = "=0.2.130"
 serde = { version = "1", features = ["derive"] }
