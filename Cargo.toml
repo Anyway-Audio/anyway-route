@@ -24,3 +24,14 @@ opt-level = 2
 
 [profile.dev.package.anyway-stream-audio]
 opt-level = 2
+
+# TEMPORARY, never to be released: Control feat/ncp-every-change, until 0.1.0-beta.12.
+[patch.crates-io]
+anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
+anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
+anyway-control-net = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
+anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
+anyway-control-client = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
+anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
+anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
+anyway-control-web = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "5882ace91521cea21a8420915667e37171f04a16" }
