@@ -9,6 +9,13 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: a busy page could close an engine for good
+
+When the lists of an engine's objects were not answered in time, twice (a page or a network too
+busy, several hundred devices in Firefox, say), the page took the half-read engine for a device
+that is no Anyway device and closed it for good, also the engine that served the page; only
+loading the page again brought it back. A device that could not be read whole is now read again.
+
 ### Fixed: the matrix's lines stand over its grey cells
 
 The grid's lines stopped at a grey cell (a device's own sends on its own receives, a cell
