@@ -7,6 +7,15 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+### Fixed: the speakers' sound could be sent back into the card, on Linux
+
+- **With the virtual sound card (PipeWire), the stream to the speakers, moved into the card
+  itself** by a person or a program, was moved back, but a link into the card could stay beside the
+  right one (WirePlumber 0.5): what the engine received then went back out to the network, until
+  the stream was made again. The stream is no longer linked there, and is made afresh when somebody tries.
+
 ## 0.1.0-beta.4 (2026-12-23)
 
 What a user notices first:
