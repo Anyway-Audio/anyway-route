@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
+use anyway_route::core::health::AlertKind;
 use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
 use anyway_route::core::profile::{audio_bytes, Profile};
 use anyway_route::core::resolve::{Action, Fine, Report, Sighting};
@@ -363,6 +364,8 @@ struct Whole {
     engine: Option<Engine>,
     clock: Clock,
     sink: TestSink,
+    /// What the engine opens as its sound device.
+    opens: Arc<Mutex<TestSink>>,
     began_ns: i64,
     rendered: i64,
 }
@@ -388,8 +391,12 @@ impl Whole {
         );
         let core: Shared = Arc::new(Mutex::new(core));
         let sink = TestSink::new(OUTPUTS, 48_000);
-        let opened = sink.clone();
-        let open = Box::new(move || Ok(Box::new(opened.clone()) as Box<dyn Sink>));
+        let opens = Arc::new(Mutex::new(sink.clone()));
+        let opened = opens.clone();
+        let open = Box::new(move || {
+            let sink = opened.lock().unwrap().clone();
+            Ok(Box::new(sink) as Box<dyn Sink>)
+        });
         let clock = Clock::new();
         let engine = Engine::start(
             core.clone(),
@@ -414,6 +421,7 @@ impl Whole {
             clock,
             began_ns: local_now_ns(),
             sink,
+            opens,
             rendered: 0,
         }
     }
@@ -442,6 +450,23 @@ impl Whole {
         edit(&mut lock(&self.core), now, unix)
     }
 
+    /// What the alert about what does not run says.
+    fn alert(&self) -> String {
+        let core = lock(&self.core);
+        let mut alerts = core.health().alerts().iter();
+        let found = alerts.find(|a| a.kind == AlertKind::PatchOverProfile);
+        found.map(|a| a.text.clone()).unwrap_or_default()
+    }
+
+    /// The sound device fails; the next one opened works.
+    fn lose_the_device(&mut self) {
+        let next = TestSink::new(OUTPUTS, 48_000);
+        next.start_clock_at(self.began_ns + self.rendered * 10_000_000);
+        let lost = std::mem::replace(&mut self.sink, next.clone());
+        *self.opens.lock().unwrap() = next;
+        lost.fail("unplugged");
+    }
+
     fn fine(&self) -> Fine {
         lock(&self.core).state(1).unwrap().fine
     }
@@ -463,17 +488,21 @@ fn entries(outputs: &[u16]) -> Vec<MapEntry> {
 }
 
 /// In a whole engine: a change that waits, with none of the old outputs left, waits on through
-/// every new join (the sender moves, and back; the engine is started again), and is made by
-/// itself once there is room.
+/// every new join (the sender moves, and back; the sound device goes away and comes back; the
+/// engine is started again), and is made by itself once there is room.
 #[test]
-fn a_change_that_waits_survives_a_sender_that_moves_and_a_restart() {
+fn a_change_that_waits_survives_a_moved_sender_a_lost_device_and_a_restart() {
     let _turn = turn();
     let stop = Arc::new(AtomicBool::new(false));
     // One stream, announced at either of two addresses, and sent to both.
     let mut streams = Vec::new();
     let mut senders = Vec::new();
-    for group in [101, 102] {
-        let mut config = SendConfig::new("anyway-route bound moves", 8);
+    for (group, name) in [
+        (101, "anyway-route bound moves"),
+        (102, "anyway-route bound moves"),
+        (103, "anyway-route bound other"),
+    ] {
+        let mut config = SendConfig::new(name, 8);
         config.destination = Some(Ipv4Addr::new(239, 69, 247, group));
         let model = ClockModel::fixed(local_now_ns(), 1_797_000_000_000_000_000);
         let Ok(mut send) = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model) else {
@@ -494,7 +523,7 @@ fn a_change_that_waits_survives_a_sender_that_moves_and_a_restart() {
             frames_per_packet,
             ..streams[at].clone()
         },
-        key: "sap 127.0.0.1 7".into(),
+        key: format!("sap 127.0.0.1 {}", if at == 2 { 8 } else { 7 }),
         identity: None,
         second: None,
     };
@@ -504,68 +533,98 @@ fn a_change_that_waits_survives_a_sender_that_moves_and_a_restart() {
     let dir = std::env::temp_dir().join(format!("anyway-route-bound-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    // Takes all of a small device's 8 MB but what two channels need: not reckoned with by the
-    // engine's core, so its edits are accepted, and wait.
-    let fill = || ring_of(26, 65_536, ChannelSet::ALL).expect("room for it");
+    // Takes all of a small device's 8 MB but what two streams of two channels need: not reckoned
+    // with by the engine's core, so its edits are accepted, and wait.
+    let fill = || ring_of(22, 65_536, ChannelSet::ALL).expect("room for it");
+    let eight = [51, 52, 53, 54, 55, 56, 57, 58];
 
     let mut whole = Whole::start(&dir);
     whole.edit(|core, now, unix| {
-        core.found(now, unix, sighting(0, 48));
-        let sub = Subscription {
-            id: 1,
-            label: String::new(),
-            name: streams[0].name.clone(),
-            identity: None,
-            enabled: true,
-            last_ptp: false,
-            redundant_set: 0,
-            map: entries(&[5, 6]),
-            paths: vec![PathEntry {
-                endpoint: 1,
-                sdp: None,
-            }],
-        };
-        core.add(now, unix, sub).unwrap();
+        for (id, at, outputs) in [(1, 0, [5, 6]), (2, 2, [1, 2])] {
+            core.found(now, unix, sighting(at, 48));
+            let sub = Subscription {
+                id,
+                label: String::new(),
+                name: streams[at].name.clone(),
+                identity: None,
+                enabled: true,
+                last_ptp: false,
+                redundant_set: 0,
+                map: entries(&outputs),
+                paths: vec![PathEntry {
+                    endpoint: id,
+                    sdp: None,
+                }],
+            };
+            core.add(now, unix, sub).unwrap();
+        }
     });
-    assert_eq!(whole.sounds(1_500), [5, 6]);
+    assert_eq!(whole.sounds(1_500), [1, 2, 5, 6]);
     let filled = fill();
     let set = |whole: &Whole, outputs: &[u16]| {
         whole.edit(|core, now, unix| core.set_map(now, unix, 1, entries(outputs)).unwrap());
     };
     // One output stays: it sounds through every join, and the others wait.
-    set(&whole, &[5, 51, 52, 53]);
-    assert_eq!(whole.sounds(1_500), [5]);
+    set(&whole, &[5, 51, 52, 53, 54, 55, 56, 57]);
+    assert_eq!(whole.sounds(1_500), [1, 2, 5]);
     for (at, frames) in joins {
         whole.edit(|core, now, unix| core.found(now, unix, sighting(at, frames)));
-        assert_eq!(whole.sounds(2_000), [5], "{at}, {frames}");
+        assert_eq!(whole.sounds(2_000), [1, 2, 5], "{at}, {frames}");
         assert_eq!(whole.fine(), Fine::Receiving, "{at}, {frames}");
     }
+    let alert = whole.alert();
+    assert!(alert.contains("playing as before"), "{alert}");
+    // The sound device goes away, and is back 5 s later: the same.
+    whole.lose_the_device();
+    assert_eq!(whole.sounds(2_000), [0usize; 0]);
+    assert_eq!(whole.sounds(7_000), [1, 2, 5], "the device is back");
     // None stays: it is held through every join.
-    set(&whole, &[51, 52, 53, 54]);
-    assert_eq!(whole.sounds(1_500), [0usize; 0]);
+    set(&whole, &eight);
+    assert_eq!(whole.sounds(1_500), [1, 2]);
     assert_eq!(whole.fine(), Fine::Held);
     for (at, frames) in joins {
         whole.edit(|core, now, unix| core.found(now, unix, sighting(at, frames)));
-        assert_eq!(whole.sounds(2_000), [0usize; 0], "{at}, {frames}");
+        assert_eq!(whole.sounds(2_000), [1, 2], "{at}, {frames}");
         assert_eq!(whole.fine(), Fine::Held, "{at}, {frames}");
     }
-    drop(filled);
-    assert_eq!(whole.sounds(2_500), [51, 52, 53, 54], "by itself");
-    assert_eq!(whole.fine(), Fine::Receiving);
-
-    // The same, and the engine is started again while the change waits.
-    set(&whole, &[5, 6]);
-    assert_eq!(whole.sounds(3_000), [5, 6]);
-    let filled = fill();
-    set(&whole, &[51, 52, 53, 54]);
-    assert_eq!(whole.sounds(1_500), [0usize; 0]);
-    drop(whole);
-    let mut whole = Whole::start(&dir);
-    whole.edit(|core, now, unix| core.found(now, unix, sighting(0, 48)));
-    assert_eq!(whole.sounds(2_000), [0usize; 0]);
+    whole.lose_the_device();
+    assert_eq!(whole.sounds(9_000), [1, 2], "the device is back");
     assert_eq!(whole.fine(), Fine::Held);
     drop(filled);
-    assert_eq!(whole.sounds(2_500), [51, 52, 53, 54], "after a restart");
+    let all = [1, 2, 51, 52, 53, 54, 55, 56, 57, 58];
+    assert_eq!(whole.sounds(2_500), all, "by itself");
+    assert_eq!(whole.fine(), Fine::Receiving);
+
+    // The engine is started again while a change waits: the whole stream waits, since the old map
+    // is kept nowhere, and what is said names the memory, and what to switch off.
+    set(&whole, &[5, 6]);
+    assert_eq!(whole.sounds(3_000), [1, 2, 5, 6]);
+    let filled = fill();
+    set(&whole, &[5, 51, 52, 53, 54, 55, 56, 57]);
+    assert_eq!(whole.sounds(1_500), [1, 2, 5]);
+    drop(whole);
+    let mut whole = Whole::start(&dir);
+    whole.edit(|core, now, unix| {
+        core.found(now, unix, sighting(0, 48));
+        core.found(now, unix, sighting(2, 48));
+    });
+    assert_eq!(whole.sounds(3_500), [1, 2]);
+    assert_eq!(whole.fine(), Fine::Held);
+    let alert = whole.alert();
+    for part in [
+        "no room for their audio: \"anyway-route bound moves\"",
+        "all streams together may take 8 MB",
+        "use fewer of their channels here, or switch off others",
+        "the most is taken by \"anyway-route bound other\" (1 MB)",
+    ] {
+        assert!(alert.contains(part), "{part}: {alert}");
+    }
+    let said = "held: no room for its audio: 8 channels are used here";
+    let history = lock(&whole.core).history().since(0);
+    assert!(history.iter().any(|e| e.line == said), "{history:?}");
+    drop(filled);
+    let all = [1, 2, 5, 51, 52, 53, 54, 55, 56, 57];
+    assert_eq!(whole.sounds(2_500), all, "after a restart");
     drop(whole);
     stop.store(true, Ordering::Relaxed);
     for sender in senders {

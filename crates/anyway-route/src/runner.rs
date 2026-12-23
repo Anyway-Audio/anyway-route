@@ -245,7 +245,8 @@ pub struct Runner {
     device_error: Option<String>,
     held: BTreeMap<u32, Held>,
     /// The maps of joins just left whose change waited for room: what plays, and what waits. A
-    /// sender that moves is a Leave and a Join in one pass; kept no longer than that.
+    /// sender that moves is a Leave and a Join in one pass, and a sound device that goes away a
+    /// Leave, with the Join once it is back: kept until the end of a pass with a device.
     left: BTreeMap<u32, (Vec<Option<u16>>, Wanted)>,
     /// One per domain, started by the first join or send that names it, with the role it
     /// serves in (None: it follows only). Kept while the runner lives, except one started in a
@@ -1615,7 +1616,9 @@ impl Runner {
     /// feed the sink was too busy for is added again. `now_ns` is Paradiso's local clock
     /// (`net::local_now_ns`), the one the sessions stamp packets with.
     pub fn reports(&mut self, now_ns: i64) -> Vec<(u32, Report)> {
-        self.left.clear();
+        if self.sink.is_some() {
+            self.left.clear();
+        }
         let mut reports = Vec::with_capacity(self.held.len());
         self.samples.clear();
         let device_rate = self.sink.as_deref().map(|s| s.rate());

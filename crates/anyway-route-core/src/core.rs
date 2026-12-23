@@ -1036,7 +1036,7 @@ impl Core {
         let mut parts = Vec::new();
         if !self.no_room.is_empty() {
             parts.push(format!(
-                "not played, with no room for their audio: {} (it holds {} MB of received audio: use fewer of their channels here, or switch off others)",
+                "not played, with no room for their audio: {} (all streams together may take {} MB: use fewer of their channels here, or switch off others)",
                 named(&of(&self.no_room)),
                 in_mb(profile.audio_bytes())
             ));
@@ -1046,6 +1046,10 @@ impl Core {
                 "playing as before, with no room for the audio of the channels chosen since: {}",
                 named(&of(&self.change_waits))
             ));
+        }
+        let most = self.take_the_most();
+        if !parts.is_empty() && !most.is_empty() {
+            parts.push(format!("the most is taken by {}", most.join(", ")));
         }
         if !played.is_empty() {
             parts.push(format!(
@@ -1072,6 +1076,18 @@ impl Core {
         let kind = AlertKind::PatchOverProfile;
         let (changes, moved) = self.health.hold(kind, on, unix_ms, detail);
         self.take_held(unix_ms, changes, moved);
+    }
+
+    /// The streams whose received audio takes the most, at most three, each with how much.
+    fn take_the_most(&self) -> Vec<String> {
+        let held = |s: &Subscription| self.audio.get(&s.id).copied().unwrap_or(0);
+        let mut all: Vec<_> = self.patch.subscriptions.iter().collect();
+        all.retain(|s| held(s) > 0);
+        all.sort_by_key(|s| std::cmp::Reverse(held(s)));
+        let first = all.into_iter().take(3);
+        first
+            .map(|s| format!("\"{}\" ({} MB)", s.name, in_mb(held(s))))
+            .collect()
     }
 
     /// Saves a changed copy of the patch; only if that works does it replace the patch.
@@ -2528,6 +2544,10 @@ impl Core {
         let changes = self.health.tick(now_ms, unix_ms, &self.clock, &links);
         for change in changes {
             self.take_change(unix_ms, change);
+        }
+        // Who takes the most changes while others wait.
+        if !self.no_room.is_empty() || !self.change_waits.is_empty() {
+            self.say_not_running(unix_ms);
         }
     }
 

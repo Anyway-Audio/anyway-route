@@ -1640,7 +1640,7 @@ fn a_stream_with_no_room_for_its_audio_is_held_and_says_why() {
     assert_eq!(said.iter().filter(|l| *l == why).count(), 1, "{said:?}");
     let alert = not_running(&c).unwrap();
     assert!(
-        alert.contains("not played, with no room for their audio: \"Stream 2\" (it holds 8 MB"),
+        alert.contains("not played, with no room for their audio: \"Stream 2\" (all streams together may take 8 MB"),
         "{alert}"
     );
     // It is not for time to join it again: the runner does.
