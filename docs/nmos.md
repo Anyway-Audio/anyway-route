@@ -81,11 +81,13 @@ is BCP-008's, in Anyway Control's `docs/design/nmos-is12.md`.
 - **What is not measured is never healthy.** NMOS has no value for "not known", so it reads
   partially healthy, with a message that starts "Not measured:". The one exception is
   BCP-008's own rule: for the reporting delay after it is turned on, the connection and the
-  stream read healthy, whatever is known.
+  stream read healthy, whatever is known. Until a packet comes, the message beside it says
+  "Just switched on: no packets yet".
 - **A dead stream cannot be kept healthy by activating it again.** An activation that changes
   nothing gives no new delay and resets nothing; one that changes something gives a new delay
   only if a packet has come since the last. Turned off for a second or more and on again, it is a
-  new start.
+  new start, as BCP-008 asks: it reads inactive, which everybody watching sees, then healthy for
+  the delay. Each turn is a line in the history, with the address it came from.
 - **What is old is not shown.** If the engine's passes stop for 2 s, or the count of a send that
   should be sending stands still for 2 s, or the node itself stops looking, every status it
   touches reads "Not measured". When the engine stops, the sessions are closed.

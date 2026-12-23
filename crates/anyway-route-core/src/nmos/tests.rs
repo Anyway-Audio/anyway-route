@@ -1112,6 +1112,17 @@ mod is05 {
         );
         assert_eq!(s, 200, "{body}");
         assert_eq!(history_len(&n), at + 1);
+        // Turned off and on again: a line for each, whoever does it to win time.
+        for on in [false, true] {
+            let at = history_len(&n);
+            let (s, body) = n.call(
+                "PATCH",
+                &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged"),
+                Some(json!({"master_enable": on, "activation": immediate()})),
+            );
+            assert_eq!(s, 200, "{body}");
+            assert_eq!(history_len(&n), at + 1);
+        }
         // A send moved and disabled at once: one line too.
         let tx = n.sender(0);
         let at = history_len(&n);

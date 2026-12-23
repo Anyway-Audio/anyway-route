@@ -12,7 +12,7 @@ repository = "https://github.com/Anyway-Audio/anyway-route"
 # TEMPORARY, not for `next`: Anyway Control's IS-12 branch, until a release has it. Then these
 # lines go, and the version of anyway-control-nmos is raised.
 [patch.crates-io]
-anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "52218a7a506105abf5c0100671e551a0a53d6ae2" }
+anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "57e07ace16de6e97ddd423c0fa07f7764f50a3c3" }
 
 # The routing page's module (scripts/page.sh): small, as anyway-control-web builds its own.
 [profile.wasm-release]
