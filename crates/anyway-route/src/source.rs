@@ -29,6 +29,11 @@ pub trait SoundSource: Send {
     fn failed(&self) -> Option<String>;
     /// A feed of the inputs in `pick` (numbered from 0), in that order, one stream channel each.
     fn packet_source(&mut self, pick: &[u16]) -> Result<Box<dyn SendFeed>, String>;
+    /// Whether it gives audio all the time while it is open, so that a stop is a fault (a sound
+    /// device); a virtual card may rest while no program plays to it.
+    fn never_rests(&self) -> bool {
+        false
+    }
     /// Its captured inputs, to read their levels from; None for one that captures nothing.
     fn input_point(&self) -> Option<InputPoint> {
         None
@@ -118,6 +123,10 @@ impl SoundSource for DeviceSource {
 
     fn packet_source(&mut self, pick: &[u16]) -> Result<Box<dyn SendFeed>, String> {
         captured(self.0.reader(), self.0.channels(), self.0.rate(), pick)
+    }
+
+    fn never_rests(&self) -> bool {
+        true
     }
 
     fn input_point(&self) -> Option<InputPoint> {

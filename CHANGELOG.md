@@ -7,6 +7,18 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+### Added: the engine says when a sound device was interrupted
+
+- **"the input device stopped for about 950 ms"**: a sound device whose buffer ran over is started
+  again, and the sends have silence for that time. Nothing said so before. The history has it from
+  5 ms on, at most one line in 10 s, with the rest counted in the next; for the output device it says
+  how often it ran out of sound.
+- `/metrics` counts them: `anyway_route_input_device_stops_total`,
+  `anyway_route_input_device_stopped_seconds_total` and `anyway_route_output_device_errors_total`.
+- For a device opened directly (`--card device`), not a virtual card.
+
 ## 0.1.0-beta.4 (2026-12-23)
 
 What a user notices first:

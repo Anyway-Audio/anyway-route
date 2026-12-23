@@ -32,6 +32,10 @@ pub trait Sink: Send {
     fn notice(&self) -> Option<String> {
         None
     }
+    /// How many errors the device got over since it was opened: its buffer ran empty, most often.
+    fn passing_errors(&self) -> u64 {
+        0
+    }
     /// Feeds added and not yet retired (fading ones included), as of the last collect.
     fn feeds(&self) -> usize;
     /// The levels of what the device is given, measured as it is rendered; None for a sink
@@ -77,6 +81,9 @@ impl Sink for DeviceSink {
     }
     fn failed(&self) -> Option<String> {
         self.0.failed()
+    }
+    fn passing_errors(&self) -> u64 {
+        self.0.passing_errors()
     }
     fn feeds(&self) -> usize {
         self.0.feeds()
