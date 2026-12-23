@@ -12,7 +12,10 @@
 //!
 //! After a device's line, one that begins with `# id` says which device it is, as it said when it
 //! first answered: its device ID and its name. So another that answers at that address one day
-//! is not taken for it ([`crate::control`]). An earlier version passes over such a line.
+//! is not taken for it ([`crate::control`]). One that begins with `# answered` says when it
+//! last answered, in seconds since 1970, to the hour or so: a list grown over the years can be
+//! gone through by it. `# answers noted since` says from when on that is done. An earlier
+//! version passes over such lines.
 //!
 //! What can be read of a damaged file is kept: a line that is no device is passed over, and
 //! the others count.
@@ -61,6 +64,10 @@ pub struct Entry {
     pub own: bool,
     /// Which device it is; None: it has not said yet.
     pub who: Option<Who>,
+    /// When it last answered, in seconds since 1970; None: never, or it was not noted.
+    pub answered: Option<u64>,
+    /// Of `answered`, what the file says.
+    written: Option<u64>,
 }
 
 /// Which device one is, as it says itself.
@@ -76,6 +83,33 @@ const NAME_BYTES: usize = 255;
 
 /// What the line begins with that says which device the one on the line before is.
 const WHO: &str = "# id ";
+
+/// Likewise for when it last answered.
+const ANSWERED: &str = "# answered ";
+
+/// Since when the last answers are noted, a line after [`HEAD`]: a device with none noted has
+/// not answered since then, or since it was added.
+const NOTED_SINCE: &str = "# answers noted since ";
+
+/// How much later an answer must be to be written down: the file is not written again for each.
+const ANSWERED_STEP_S: u64 = 3_600;
+
+/// 2026-12-22: no answer was noted before. An earlier time is a damaged line, or a clock that
+/// is not set.
+pub const NOTED_FROM_S: u64 = 1_797_897_600;
+
+/// A time as written in the list; None for one that cannot be. One later than `now` was noted
+/// by a clock that was ahead: it is no later than now.
+fn time(text: &str, now: u64) -> Option<u64> {
+    let at: u64 = text.trim().parse().ok()?;
+    (at >= NOTED_FROM_S).then_some(at.min(now.max(NOTED_FROM_S)))
+}
+
+/// Now, in seconds since 1970.
+pub fn unix_s() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_secs())
+}
 
 impl Who {
     /// None for a device that says no ID. A name is kept to 255 bytes.
@@ -114,6 +148,8 @@ impl Who {
 pub struct Known {
     file: Arc<Kept>,
     entries: Vec<Entry>,
+    /// Since when the last answers are noted ([`NOTED_SINCE`]).
+    since: u64,
 }
 
 /// The list as it is to be written: by [`Note::write`], after the lock it was made under.
@@ -133,6 +169,11 @@ impl Known {
     /// What `path` holds: lines that are no `host:port` are passed over, and a repeat is kept
     /// once.
     pub fn load(path: PathBuf) -> Known {
+        Known::load_at(path, unix_s())
+    }
+
+    /// [`Known::load`] at `now`.
+    fn load_at(path: PathBuf, now: u64) -> Known {
         let mut bytes = Vec::new();
         if let Ok(file) = std::fs::File::open(&path) {
             // What was read before an error is still read.
@@ -143,15 +184,31 @@ impl Known {
         let mut entries: Vec<Entry> = Vec::new();
         // Whether the line before was a device's.
         let mut after_one = false;
+        let mut since = None;
         for line in text.lines().map(str::trim) {
+            if let Some(at) = line.strip_prefix(NOTED_SINCE) {
+                since = since.or(time(at, now));
+                continue;
+            }
+            let one = entries.last_mut().filter(|_| after_one);
             if let Some(who) = Who::read(line) {
-                if let Some(e) = entries.last_mut().filter(|_| after_one) {
-                    e.who = Some(who);
+                // A second one is of a device whose own line is lost, and so is what follows.
+                match one.filter(|e| e.who.is_none() && e.answered.is_none()) {
+                    Some(e) => e.who = Some(who),
+                    None => after_one = false,
+                }
+                continue;
+            }
+            if let Some(at) = line.strip_prefix(ANSWERED) {
+                if let Some(e) = one.filter(|e| e.answered.is_none()) {
+                    e.answered = time(at, now);
+                    e.written = e.answered;
                 }
                 after_one = false;
                 continue;
             }
-            after_one = false;
+            // A damaged line of its own does not part the next one from it.
+            after_one &= line.starts_with(WHO.trim_end());
             let (own, address) = match line.strip_prefix(UNSURE) {
                 Some(rest) => (false, rest.trim()),
                 None => (says, line),
@@ -161,7 +218,13 @@ impl Known {
                 // without the mark is theirs, though the first line be damaged.
                 let own = own || (!line.starts_with(UNSURE) && id.parse::<SocketAddrV4>().is_err());
                 entries.retain(|e| !e.id.eq_ignore_ascii_case(&id));
-                entries.push(Entry { id, own, who: None });
+                entries.push(Entry {
+                    id,
+                    own,
+                    who: None,
+                    answered: None,
+                    written: None,
+                });
                 after_one = true;
             }
         }
@@ -169,11 +232,25 @@ impl Known {
         Known {
             file: Arc::new(Kept::new(path)),
             entries,
+            since: since.unwrap_or(now),
         }
     }
 
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// No time noted is later than `now`: one that is was noted by a clock that was ahead.
+    pub fn none_after(&mut self, now: u64) {
+        for e in &mut self.entries {
+            e.answered = e.answered.map(|at| at.min(now));
+        }
+    }
+
+    /// Since when the last answers are noted, in seconds since 1970: one without has not
+    /// answered since then, or since it was added.
+    pub fn noted_since(&self) -> u64 {
+        self.since
     }
 
     /// Keeps `id` as the person's own, the most recently added or reached. The list to write is
@@ -186,9 +263,17 @@ impl Known {
             return None;
         }
         let was = |e: &Entry| e.id.eq_ignore_ascii_case(&id);
-        let who = self.entries.iter().position(was);
-        let who = who.and_then(|i| self.entries.remove(i).who);
-        self.entries.push(Entry { id, own: true, who });
+        let at = self.entries.iter().position(was);
+        let old = at.map(|i| self.entries.remove(i));
+        let (who, answered) = old.map_or((None, None), |e| (e.who, e.answered));
+        let written = answered;
+        self.entries.push(Entry {
+            id,
+            own: true,
+            who,
+            answered,
+            written,
+        });
         bound(&mut self.entries);
         Some(self.list())
     }
@@ -201,8 +286,37 @@ impl Known {
         if entry.who == who {
             return None;
         }
+        // Another device from now on: when the one before answered is not its.
+        let aid = |w: &Option<Who>| w.as_ref().map(|w| w.aid);
+        if entry.who.is_some() && aid(&entry.who) != aid(&who) {
+            entry.answered = None;
+        }
         entry.who = who;
         Some(self.list())
+    }
+
+    /// Each of `ids`, the person's own, answers `now` (seconds since 1970). The list to write,
+    /// with the times of all; None while what the file says of each is within the hour. A clock
+    /// that is not set says nothing.
+    pub fn answered<'a>(
+        &mut self,
+        ids: impl IntoIterator<Item = &'a str>,
+        now: u64,
+    ) -> Option<Note> {
+        if now < NOTED_FROM_S {
+            return None;
+        }
+        let mut due = false;
+        for id in ids {
+            let same = |e: &&mut Entry| e.own && e.id.eq_ignore_ascii_case(id);
+            let Some(entry) = self.entries.iter_mut().find(same) else {
+                continue;
+            };
+            entry.answered = Some(now);
+            let near = |at: u64| at.abs_diff(now) <= ANSWERED_STEP_S;
+            due |= !entry.written.is_some_and(near);
+        }
+        due.then(|| self.list())
     }
 
     /// Keeps `id` no more. The list to write, as [`Known::note`] gives it; None when it was not
@@ -235,9 +349,13 @@ impl Known {
         self.file.trouble()
     }
 
-    fn list(&self) -> Note {
+    fn list(&mut self) -> Note {
         let mut text = format!("{HEAD}\n");
-        for e in &self.entries {
+        if self.since >= NOTED_FROM_S {
+            text.push_str(&format!("{NOTED_SINCE}{}\n", self.since));
+        }
+        for e in &mut self.entries {
+            e.written = e.answered;
             if !e.own {
                 text.push(UNSURE);
                 text.push(' ');
@@ -246,6 +364,9 @@ impl Known {
             text.push('\n');
             if let Some(who) = &e.who {
                 text.push_str(&who.line());
+            }
+            if let Some(at) = e.answered {
+                text.push_str(&format!("{ANSWERED}{at}\n"));
             }
         }
         Note {
@@ -428,6 +549,83 @@ mod tests {
         std::fs::write(&path, bad).unwrap();
         let k = Known::load(path);
         assert_eq!(of(&k), [None, who(1, "Stage left \u{2014} 1# id")]);
+    }
+
+    #[test]
+    fn when_each_last_answered_is_kept_to_the_hour() {
+        let path = temp("answered");
+        let day = NOTED_FROM_S + 86_400;
+        let load = |now: u64| Known::load_at(path.clone(), now);
+        let mut k = load(day);
+        let (a, b) = ("192.0.2.1:65000", "amp.example:65000");
+        note(&mut k, a);
+        note(&mut k, b);
+        let of =
+            |k: &Known| -> Vec<Option<u64>> { k.entries().iter().map(|e| e.answered).collect() };
+        assert_eq!(of(&k), [None, None]);
+        k.answered([a, "192.0.2.9:65000"], day).unwrap().write();
+        // Within the hour it is known, and not written.
+        assert!(k.answered([a], day + 3_600).is_none());
+        assert_eq!(of(&k), [Some(day + 3_600), None]);
+        assert_eq!(of(&load(day + 9_000)), [Some(day), None]);
+        // One that is due has all written: no other is due on its own soon after.
+        k.answered([b], day + 3_601).unwrap().write();
+        assert_eq!(
+            of(&load(day + 9_000)),
+            [Some(day + 3_600), Some(day + 3_601)]
+        );
+        assert!(k.answered([a, "AMP.example:65000"], day + 7_200).is_none());
+        // Added again, and with a new name, it keeps it; another device in its place has not.
+        k.is(a, Who::new([1; 16], "Desk")).unwrap().write();
+        note(&mut k, a);
+        assert_eq!(of(&load(day + 9_000)), [Some(day + 7_200); 2]);
+        assert!(k.is(a, Who::new([1; 16], "Desk 2")).is_some());
+        assert_eq!(of(&k)[1], Some(day + 7_200));
+        k.is(a, Who::new([2; 16], "Desk")).unwrap().write();
+        assert_eq!(of(&k)[1], None);
+        // Since when it is done outlives the app, and is not moved by a later start.
+        assert_eq!(k.noted_since(), day);
+        assert_eq!(load(day + 90_000).noted_since(), day);
+        // A clock that is not set notes nothing.
+        assert!(k.answered([a], 5).is_none());
+        assert_eq!(of(&k)[1], None);
+    }
+
+    #[test]
+    fn a_time_that_cannot_be_is_not_known_and_none_goes_to_another_device() {
+        let path = temp("damaged-times");
+        let day = NOTED_FROM_S + 86_400;
+        let hex = |n: u8| Who::hex(&[n; 16]);
+        let text = format!(
+            "{HEAD}\n{NOTED_SINCE}17978\n\
+             192.0.2.1:65000\n# id {} One\n# answered 1797\n\
+             192.0.2.2:65000\n# answered {}\n\
+             192.0.2.3:65000\n# id {} Three\n# answered {day}\n\
+             # id {} Lost\n# answered {}\n\
+             192.0.2.4:65000\n# answered x\n# id {} Lost\n\
+             192.0.2.5:65000\n# id {} Five\n# id {} Lost\n# answered {day}\n",
+            hex(1),
+            day + 1_000_000,
+            hex(3),
+            hex(9),
+            day + 5,
+            hex(9),
+            hex(5),
+            hex(9),
+        );
+        std::fs::write(&path, text).unwrap();
+        let k = Known::load_at(path, day + 10);
+        let of = k.entries().iter();
+        let of = of.map(|e| (e.who.as_ref().map(|w| w.aid[0]), e.answered));
+        let want = [
+            (Some(1), None),
+            (None, Some(day + 10)),
+            (Some(3), Some(day)),
+            (None, None),
+            (Some(5), None),
+        ];
+        assert_eq!(of.collect::<Vec<_>>(), want);
+        assert_eq!(k.noted_since(), day + 10, "from now on");
     }
 
     #[test]

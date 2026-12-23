@@ -20,7 +20,7 @@
 //! endpoints are kept only if no read asked for later has been kept already and no write began
 //! after it was asked for: a slow read never puts older endpoints over newer ones.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -48,6 +48,8 @@ use crate::api::CoreError;
 use anyway_route::core::reach::Reach;
 use anyway_route::core::view::location::Location;
 use anyway_route::core::view::{self as model, Device};
+
+use crate::known::unix_s;
 
 /// The keep-alive interval: a device silent for three of them is lost.
 pub const KEEP_ALIVE_MS: u32 = 10_000;
@@ -102,6 +104,15 @@ pub const FOUND_AT_ONE: usize = 4;
 /// (a slow one's first read). One that has answered keeps it for [`FOUND_KEEP`] from when it
 /// last did.
 pub const FOUND_TRY: Duration = Duration::from_secs(10);
+
+/// How long after a try that nothing answered another device that answers says something of it:
+/// longer than it takes to see that a connection is gone (three keep-alives), or a switch that
+/// has just failed would leave one device answering, as it seems, beside many that do not.
+const WITNESS_AFTER: Duration = Duration::from_secs(45);
+
+/// The tries kept of each device: with the waits between them ([`RETRY_FIRST`] doubling to
+/// [`RETRY_MOST`]) some of these are always older than [`WITNESS_AFTER`].
+const TRIES_KEPT: usize = 8;
 
 /// How often the phone's network is looked at, for the found devices a change of it refuses.
 pub const NETWORK_LOOK: Duration = Duration::from_secs(2);
@@ -481,16 +492,25 @@ async fn watch_network(control: Control) {
     loop {
         tokio::time::sleep(NETWORK_LOOK).await;
         let reach = control.reach();
-        let moved = {
+        let (moved, note) = {
             let mut inner = lock(&control.inner);
+            let note = inner.answering();
             let now = Instant::now();
             let was = &inner.found.judged_by;
             let changed = was.as_ref().is_some_and(|was| *was != reach);
+            if inner.tried_on.as_ref() != Some(&reach) {
+                // What did not answer on the network before says nothing of this one.
+                inner.tried.clear();
+                inner.tried_on = Some(reach.clone());
+            }
             let waits = !inner.found.waits.is_empty();
             let due = inner.found.due(changed, now);
-            (due || (waits && inner.found.yielding(None, now).is_some()))
-                && control.look(&mut inner, now)
+            let look = due || (waits && inner.found.yielding(None, now).is_some());
+            (look && control.look(&mut inner, now), note)
         };
+        if let Some(note) = note {
+            note.write();
+        }
         if moved {
             (control.changed)();
         }
@@ -651,6 +671,14 @@ struct Inner {
     /// By device: the address it was last connected to at, looked up anew for a host name at
     /// each connection.
     at: BTreeMap<String, SocketAddr>,
+    /// By device: when the last tries to connect to it that nothing answered began, at most
+    /// [`TRIES_KEPT`], the oldest first. Of the network the phone is on now: all are let go of
+    /// when that changes.
+    tried: BTreeMap<String, VecDeque<Instant>>,
+    /// The network [`Inner::tried`] is of.
+    tried_on: Option<Reach>,
+    /// By device: since when it answers.
+    up: BTreeMap<String, Instant>,
     /// By device: its task, and the task's number.
     tasks: BTreeMap<String, (u64, tokio::task::JoinHandle<()>)>,
     /// The last number given to a task.
@@ -872,6 +900,8 @@ impl Inner {
         self.writing.remove(id);
         self.reads.remove(id);
         self.at.remove(id);
+        self.tried.remove(id);
+        self.up.remove(id);
         self.devices.retain(|d| d.id != id);
         self.changed();
     }
@@ -882,7 +912,116 @@ impl Inner {
         if !self.is_task(id, number) || !self.found.is_own(id) {
             return None;
         }
-        self.known.as_mut().and_then(|k| k.note(id))
+        let last = self.known.as_mut()?.note(id);
+        self.answering().or(last)
+    }
+
+    /// Notes that the person's own that answer now do. The list to write, when one of them is
+    /// not in the file to within the hour.
+    fn answering(&mut self) -> Option<crate::known::Note> {
+        let answer = |d: &&Device| d.reachable && self.found.is_own(&d.id);
+        let ids = self.devices.iter().filter(answer).map(|d| d.id.as_str());
+        self.known.as_mut()?.answered(ids, unix_s())
+    }
+
+    /// Whether it can be told from here, on `reach`, that device `d` is silent at `now`: its
+    /// address is on a network the phone is on, a try to connect to it there was not answered,
+    /// and a witness was up before that try and is still, [`WITNESS_AFTER`] later. A witness is
+    /// another of the person's own on that network that answers as the device it is saved as:
+    /// a stranger would answer at any site numbered alike. So a whole site that is out of
+    /// reach, has just failed or was not tried yet is never taken for silent.
+    fn silent_from_here(&self, d: &Device, reach: &Reach, now: Instant) -> bool {
+        let address = |id: &str| anyway_route::core::reach::literal(id).map(|at| at.ip());
+        let (Some(ip), Some(tries)) = (address(&d.id), self.tried.get(&d.id)) else {
+            // A name may lead somewhere else today: it cannot be told.
+            return false;
+        };
+        let ip = ip.to_canonical();
+        let net = reach
+            .own
+            .iter()
+            .find(|(own, bits)| same_net(*own, ip, *bits));
+        let Some(&(own, bits)) = net.filter(|_| !d.reachable) else {
+            return false;
+        };
+        // The latest that is old enough: whoever was up before an earlier one was before it.
+        let old = |t: &&Instant| now.saturating_duration_since(**t) >= WITNESS_AFTER;
+        let Some(tried) = tries.iter().rev().find(old) else {
+            return false;
+        };
+        self.devices.iter().any(|other| {
+            let at = self.address_of(&other.id).map(|at| at.ip().to_canonical());
+            let saved = self.who.get(&other.id).map(|w| w.aid);
+            other.reachable
+                && self.found.is_own(&other.id)
+                && saved.is_some()
+                && saved == device_id(other)
+                && at.is_some_and(|at| at != ip && same_net(own, at, bits))
+                && self.up.get(&other.id).is_some_and(|since| since <= tried)
+        })
+    }
+
+    /// Those of the person's own that do not answer now ([`Control::silent`]).
+    fn silent(&mut self, reach: &Reach, now: Instant) -> Silent {
+        let mut out = Silent::default();
+        let Some(known) = self.known.as_mut() else {
+            return out;
+        };
+        known.none_after(unix_s());
+        out.noted_since = known.noted_since();
+        let when: BTreeMap<String, u64> = known
+            .entries()
+            .iter()
+            .filter_map(|e| Some((e.id.to_ascii_lowercase(), e.answered?)))
+            .collect();
+        for d in &self.devices {
+            if d.reachable || !self.found.is_own(&d.id) {
+                continue;
+            }
+            let Some(shown) = self.saved_as(&d.id) else {
+                continue;
+            };
+            let at = when.get(&d.id.to_ascii_lowercase()).copied();
+            let list = match at {
+                _ if !self.silent_from_here(d, reach, now) => &mut out.cannot_tell,
+                Some(_) => &mut out.silent,
+                None => &mut out.not_noted,
+            };
+            list.push((shown, at));
+        }
+        for list in [&mut out.silent, &mut out.not_noted, &mut out.cannot_tell] {
+            list.sort_by(|a, b| (a.1, &a.0.name, &a.0.id).cmp(&(b.1, &b.0.name, &b.0.id)));
+        }
+        out
+    }
+}
+
+/// The person's own devices that do not answer now, each as it is saved, with when it last did
+/// in seconds since 1970, never later than now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Silent {
+    /// Tried from here in vain while another of the person's own on the same network answered:
+    /// the longest silent first. Only these can be picked together ([`Control::forget_silent`]).
+    pub silent: Vec<(Shown, Option<u64>)>,
+    /// Likewise, but no answer was ever noted.
+    pub not_noted: Vec<(Shown, Option<u64>)>,
+    /// All others: out of the phone's reach, not tried yet, or known by a name.
+    pub cannot_tell: Vec<(Shown, Option<u64>)>,
+    /// Since when answers are noted.
+    pub noted_since: u64,
+}
+
+/// Whether two addresses share their first `bits` bits. Never for a prefix of 0.
+fn same_net(a: std::net::IpAddr, b: std::net::IpAddr, bits: u8) -> bool {
+    use std::net::IpAddr::{V4, V6};
+    let share = |a: u128, b: u128, width: u32| {
+        let rest = width.checked_sub(u32::from(bits)).filter(|r| *r < width);
+        rest.is_some_and(|rest| a >> rest == b >> rest)
+    };
+    match (a.to_canonical(), b.to_canonical()) {
+        (V4(a), V4(b)) => share(u32::from(a).into(), u32::from(b).into(), 32),
+        (V6(a), V6(b)) => share(a.into(), b.into(), 128),
+        _ => false,
     }
 }
 
@@ -1228,42 +1367,46 @@ impl Control {
     /// Refused too when another device is saved there than the one the person read about
     /// ([`Control::saved_as`]); where it answers makes no difference.
     pub fn forget(&self, shown: &Shown) -> Result<(), CoreError> {
-        let id = shown.id.as_str();
-        let note = {
-            let mut guard = lock(&self.inner);
-            let inner = &mut *guard;
-            if inner.found.places.contains_key(id) {
-                return Err(CoreError::refused(
-                    "it was found on the network and is not saved: it leaves the list by itself",
-                ));
-            }
-            if !inner.devices.iter().any(|d| d.id == id) {
-                return Err(CoreError::NotFound);
-            }
-            let saved = inner.saved_as(id).ok_or(CoreError::NotFound)?;
-            if shown.aid.is_some() && shown.aid != saved.aid {
-                return Err(changed_since(shown, &saved.name));
-            }
-            inner.found.own.remove(id);
-            inner.who.remove(id);
-            inner.strangers.remove(id);
-            inner.taken.remove(id);
-            inner.unnamed.remove(id);
-            inner.drop_mirror(id);
-            let mut note = inner.known.as_mut().and_then(|k| k.forget(id));
-            // One added while the list was full has room now.
-            for own in &inner.found.own {
-                let known = inner.known.as_mut().filter(|k| !k.keeps(own));
-                note = known.and_then(|k| k.note(own)).or(note);
-            }
-            inner.changed();
-            note
-        };
+        let note = Self::forget_in(&mut lock(&self.inner), shown)?;
         if let Some(note) = note {
             note.write();
         }
         (self.changed)();
         Ok(())
+    }
+
+    /// [`Control::forget`] in the caller's hold of the lock: the list to write.
+    fn forget_in(
+        inner: &mut Inner,
+        shown: &Shown,
+    ) -> Result<Option<crate::known::Note>, CoreError> {
+        let id = shown.id.as_str();
+        if inner.found.places.contains_key(id) {
+            return Err(CoreError::refused(
+                "it was found on the network and is not saved: it leaves the list by itself",
+            ));
+        }
+        if !inner.devices.iter().any(|d| d.id == id) {
+            return Err(CoreError::NotFound);
+        }
+        let saved = inner.saved_as(id).ok_or(CoreError::NotFound)?;
+        if shown.aid.is_some() && shown.aid != saved.aid {
+            return Err(changed_since(shown, &saved.name));
+        }
+        inner.found.own.remove(id);
+        inner.who.remove(id);
+        inner.strangers.remove(id);
+        inner.taken.remove(id);
+        inner.unnamed.remove(id);
+        inner.drop_mirror(id);
+        let mut note = inner.known.as_mut().and_then(|k| k.forget(id));
+        // One added while the list was full has room now.
+        for own in &inner.found.own {
+            let known = inner.known.as_mut().filter(|k| !k.keeps(own));
+            note = known.and_then(|k| k.note(own)).or(note);
+        }
+        inner.changed();
+        Ok(note)
     }
 
     /// Starts mirroring device `id`, in the caller's hold of the lock; nothing when it is.
@@ -1403,25 +1546,84 @@ impl Control {
     /// Task `number` of device `id` has no connection: the mirror is off. False, and nothing
     /// changed, when the task is the device's no more: another's connection is not its to end.
     fn lost(&self, id: &str, number: u64) -> bool {
-        {
+        let note = {
             let mut guard = lock(&self.inner);
             let inner = &mut *guard;
             if !inner.is_task(id, number) {
                 return false;
             }
+            // It answered until now.
+            let note = inner.answering();
             let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) else {
                 return false;
             };
             let was = std::mem::replace(&mut d.reachable, false);
+            inner.up.remove(id);
             inner.view = None;
             d.endpoints_stale = false;
             let now = Instant::now();
             if inner.found.due(was, now) {
                 self.look(inner, now);
             }
+            note
+        };
+        if let Some(note) = note {
+            note.write();
         }
         (self.changed)();
         true
+    }
+
+    /// The person's own that do not answer now, and of which that can be told from here.
+    pub fn silent(&self) -> Silent {
+        let reach = self.reach();
+        lock(&self.inner).silent(&reach, Instant::now())
+    }
+
+    /// [`Control::forget`] for several the person picked from [`Silent::silent`], each with the
+    /// time they read, saved once. Each is judged again: one that answered since, is another
+    /// than they read about, or of which it cannot be told from here any more, is kept. A line
+    /// for each kept.
+    pub fn forget_silent(&self, picked: &[(Shown, Option<u64>)]) -> Vec<String> {
+        let mut kept = Vec::new();
+        let reach = self.reach();
+        let note = {
+            let mut guard = lock(&self.inner);
+            let inner = &mut *guard;
+            let now = inner.silent(&reach, Instant::now());
+            let mut note = None;
+            for (shown, read) in picked {
+                if !inner.devices.iter().any(|d| d.id == shown.id) {
+                    continue; // It is gone already.
+                }
+                let silent = now.silent.iter().find(|(s, _)| s.id == shown.id);
+                let why = match silent {
+                    Some((_, at)) if at == read => match Self::forget_in(inner, shown) {
+                        Ok(list) => {
+                            note = list.or(note);
+                            continue;
+                        }
+                        Err(why) => why.to_string(),
+                    },
+                    Some(_) => "it has answered since".to_string(),
+                    None if inner
+                        .devices
+                        .iter()
+                        .any(|d| d.id == shown.id && d.reachable) =>
+                    {
+                        "it answers again".to_string()
+                    }
+                    None => "from here it cannot be told whether it is silent".to_string(),
+                };
+                kept.push(format!("{} is kept: {why}", shown.name));
+            }
+            note
+        };
+        if let Some(note) = note {
+            note.write();
+        }
+        (self.changed)();
+        kept
     }
 
     /// Changes what device `id`'s mirror holds, and says so.
@@ -1847,17 +2049,24 @@ async fn run(control: Control, id: String, number: u64) {
     let mut round = 0;
     loop {
         // Asked before each connection: the phone may be on another network by now.
-        let attempt = if control.may_connect(&id) {
-            dial(&id, round).await
-        } else {
-            None
-        };
+        let (began, on) = (Instant::now(), control.reach());
+        let may = control.may_connect(&id);
+        let attempt = if may { dial(&id, round).await } else { None };
         round = if attempt.is_some() { 0 } else { round + 1 };
         if attempt.is_none() {
             // Whoever else answered here does no more.
             let mut inner = lock(&control.inner);
-            if inner.is_task(&id, number) && inner.strangers.remove(&id).is_some() {
-                inner.changed();
+            if inner.is_task(&id, number) {
+                if inner.strangers.remove(&id).is_some() {
+                    inner.changed();
+                }
+                if may && inner.tried_on.as_ref() == Some(&on) {
+                    let tries = inner.tried.entry(id.clone()).or_default();
+                    while tries.len() >= TRIES_KEPT {
+                        tries.pop_front();
+                    }
+                    tries.push_back(began);
+                }
             }
         }
         if let Some((at, client)) = attempt {
@@ -1870,6 +2079,7 @@ async fn run(control: Control, id: String, number: u64) {
                 }
                 inner.clients.insert(id.clone(), client.clone());
                 inner.at.insert(id.clone(), at);
+                inner.tried.remove(&id);
                 inner.changed();
             }
             if session(&control, &id, number, &client).await {
@@ -2008,7 +2218,13 @@ async fn session(control: &Control, id: &str, number: u64, client: &Client) -> b
         d.reachable = true;
     });
     // Written after the lock is let go: the screens' reads wait on it.
-    let note = lock(&control.inner).reached(id, number);
+    let note = {
+        let mut inner = lock(&control.inner);
+        if inner.is_task(id, number) {
+            inner.up.insert(id.to_string(), Instant::now());
+        }
+        inner.reached(id, number)
+    };
     if let Some(note) = note {
         note.write();
     }
@@ -2741,6 +2957,9 @@ mod tests {
             let mut inner = lock(&control.inner);
             inner.stop(id);
             control.start_task(&mut inner, id.into());
+            // Still the device's, and it does nothing by itself: its own try to connect
+            // must not end between two lines here.
+            inner.tasks[id].1.abort();
         }
         let new = lock(&control.inner).tasks[id].0;
         control.update(id, |d| d.reachable = true);
@@ -2892,6 +3111,201 @@ mod tests {
             Err(CoreError::Refused { .. })
         ));
         control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Six of the person's own, `net`.1 to .4 and .9, and a name, all off; the times noted are
+    /// some minutes ago, none for .4. As after a start: nothing tried yet.
+    fn grown() -> (tokio::runtime::Runtime, Control, std::path::PathBuf, u64) {
+        let (rt, control, dir) = told();
+        let now = unix_s();
+        for n in [1, 2, 3, 4, 9] {
+            control.add(&at(n));
+            says(&control, &at(n), false, [n; 16]);
+        }
+        control.add("amp.invalid:65000");
+        lock(&control.inner).stop("amp.invalid:65000");
+        {
+            let mut inner = lock(&control.inner);
+            inner.tried.clear();
+            inner.tried_on = Some(on("192.0.2.77"));
+            let known = inner.known.as_mut().unwrap();
+            for (n, minutes) in [(1, 3), (2, 400), (3, 30), (9, 1)] {
+                known.answered([at(n).as_str()], now - minutes * 60);
+            }
+        }
+        (rt, control, dir, now)
+    }
+
+    fn at(n: u8) -> String {
+        format!("192.0.2.{n}:65000")
+    }
+
+    fn ago(seconds: u64) -> Instant {
+        Instant::now() - Duration::from_secs(seconds)
+    }
+
+    /// Device `n` answers, as the one it is saved as, since `seconds` ago.
+    fn up(control: &Control, n: u8, seconds: u64) {
+        says(control, &at(n), true, [n; 16]);
+        let mut inner = lock(&control.inner);
+        inner.up.insert(at(n), ago(seconds));
+        let who = crate::known::Who::new([n; 16], "Amp").unwrap();
+        inner.who.insert(at(n), who);
+    }
+
+    /// Device `n` was tried in vain so many seconds ago.
+    fn tried(control: &Control, n: u8, seconds: &[u64]) {
+        let tries = seconds.iter().map(|s| ago(*s)).collect();
+        lock(&control.inner).tried.insert(at(n), tries);
+    }
+
+    fn ids_of(list: &[(Shown, Option<u64>)]) -> Vec<&str> {
+        list.iter().map(|(s, _)| s.id.as_str()).collect()
+    }
+
+    /// A whole site never looks silent: not before it was tried, not while nothing there
+    /// answers, not from another network, and not by a try that began before anything answered.
+    #[test]
+    fn a_device_is_silent_only_where_it_was_tried_beside_one_that_answers() {
+        let (_rt, control, dir, _) = grown();
+        let none = |control: &Control, why: &str| {
+            let s = control.silent();
+            assert!(
+                s.silent.is_empty() && s.not_noted.is_empty(),
+                "{why}: {s:?}"
+            );
+            let all = s.cannot_tell.clone();
+            let before = control.mirrors().len();
+            assert_eq!(control.forget_silent(&all).len(), all.len(), "{why}");
+            assert_eq!(control.mirrors().len(), before, "{why}");
+        };
+        none(&control, "just started");
+        let long = [300, 200, 100, 10];
+        for n in [1, 2, 3, 4, 9] {
+            tried(&control, n, &long);
+        }
+        none(&control, "nothing there answers");
+        up(&control, 9, 50);
+        none(&control, "tried before that one answered, and just now");
+        // A switch has just failed, and it is not seen yet that .9 is gone too.
+        up(&control, 9, 400);
+        for n in [1, 2, 3, 4] {
+            tried(&control, n, &[30, 28, 24, 16]);
+        }
+        none(&control, "the witness may be gone");
+        // A stranger that was found is no witness, at a site numbered alike; nor is another
+        // device that answers where one of the person's own did.
+        for n in [1, 2, 4] {
+            tried(&control, n, &long);
+        }
+        let other = crate::known::Who::new([77; 16], "Other").unwrap();
+        let saved = lock(&control.inner).who.insert(at(9), other).unwrap();
+        none(&control, "not the one that was saved there");
+        lock(&control.inner).who.insert(at(9), saved);
+        lock(&control.inner).found.own.remove(&at(9));
+        none(&control, "a stranger");
+        lock(&control.inner).found.own.insert(at(9));
+        lock(&control.inner).tried.remove(&at(3));
+        let s = control.silent();
+        assert_eq!(ids_of(&s.silent), [at(2), at(1)]);
+        assert_eq!(ids_of(&s.not_noted), [at(4)]);
+        assert_eq!(ids_of(&s.cannot_tell), ["amp.invalid:65000".into(), at(3)]);
+        // The same addresses from another network.
+        lock(&control.inner).reach = Some(Arc::new(|| on("198.51.100.77")));
+        none(&control, "on another network");
+        lock(&control.inner).reach = Some(Arc::new(|| on("192.0.2.77")));
+        assert_eq!(control.silent().silent.len(), 2);
+        // Another at the very same address is no witness.
+        assert!(!same_net(
+            "192.0.2.1".parse().unwrap(),
+            "192.0.2.9".parse().unwrap(),
+            0
+        ));
+        control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A real try that nothing answers is noted, and let go of when the phone's network changes.
+    #[test]
+    fn a_try_nothing_answers_is_of_the_network_it_was_made_on() {
+        let (_rt, control, dir) = told();
+        let net = Arc::new(Mutex::new("127.0.0.1"));
+        let now = net.clone();
+        lock(&control.inner).reach = Some(Arc::new(move || on(*now.lock().unwrap())));
+        // Nothing listens on port 1 there.
+        let id = "127.0.0.3:1";
+        control.add(id);
+        let until = |what: &str, is: &dyn Fn(&Inner) -> bool| {
+            let end = Instant::now() + Duration::from_secs(30);
+            while !is(&lock(&control.inner)) {
+                assert!(Instant::now() < end, "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        until("the try is noted", &|inner| inner.tried.contains_key(id));
+        let first = lock(&control.inner).tried[id][0];
+        *net.lock().unwrap() = "198.51.100.77";
+        let fresh = |inner: &Inner| inner.tried.get(id).is_none_or(|t| t[0] > first);
+        until("not of the network before", &fresh);
+        assert_eq!(lock(&control.inner).tried_on, Some(on("198.51.100.77")));
+        control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the person picked is judged again when they press: one that answered since they
+    /// read, though it is off again, stays, and so does one they could not have picked.
+    #[test]
+    fn several_silent_ones_are_forgotten_together_but_none_that_answered_since() {
+        let (_rt, control, dir, now) = grown();
+        up(&control, 9, 400);
+        for n in [1, 2, 3, 4] {
+            tried(&control, n, &[100]);
+        }
+        let s = control.silent();
+        assert_eq!(ids_of(&s.silent), [at(2), at(3), at(1)]);
+        assert_eq!(s.silent[0].1, Some(now - 400 * 60));
+        let picked = [s.silent.clone(), s.not_noted.clone()].concat();
+        // Read, and before the press: .3 answers, and is off again.
+        up(&control, 3, 1);
+        lock(&control.inner).answering();
+        says(&control, &at(3), false, [3; 16]);
+        lock(&control.inner).up.remove(&at(3));
+        tried(&control, 3, &[100]);
+        assert_eq!(control.silent().silent.len(), 3);
+        // And .1 answers still.
+        up(&control, 1, 1);
+        let kept = control.forget_silent(&picked);
+        let ends = |i: usize, with: &str| kept[i].ends_with(with);
+        assert!(ends(0, "is kept: it has answered since"), "{kept:?}");
+        assert!(ends(1, "is kept: it answers again"), "{kept:?}");
+        assert!(ends(2, "cannot be told whether it is silent"), "{kept:?}");
+        assert_eq!(kept.len(), 3);
+        assert!(
+            control.forget_silent(&picked[..1]).is_empty(),
+            "gone already"
+        );
+        // Noted by a clock that was ahead and is put right: given as now, and the same when it
+        // is given back a moment later.
+        {
+            let mut inner = lock(&control.inner);
+            let known = inner.known.as_mut().unwrap();
+            known.answered([at(3).as_str()], now + 1_000_000);
+        }
+        let ahead = control.silent().silent;
+        assert!(ahead[0].1.unwrap() <= unix_s());
+        std::thread::sleep(Duration::from_millis(1_100));
+        assert!(
+            control.forget_silent(&ahead).is_empty(),
+            "not taken for an answer"
+        );
+        control.shutdown();
+        let again = crate::known::Known::load(dir.join(crate::known::FILE));
+        let left: Vec<&str> = again.entries().iter().map(|e| e.id.as_str()).collect();
+        assert!(
+            !left.contains(&at(2).as_str()) && left.len() == 4,
+            "{left:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3463,7 +3877,9 @@ mod tests {
         // Added by the person: theirs on any network, and saved at once.
         control.add_address("192.0.2.41", 65000);
         let saved = std::fs::read_to_string(&file).unwrap();
-        assert_eq!(saved, format!("{list}{id}\n"));
+        let devices = saved.lines().filter(|line| !line.starts_with("# answers"));
+        let devices: Vec<&str> = devices.collect();
+        assert_eq!(devices.join("\n") + "\n", format!("{list}{id}\n"));
         control.add_address("192.0.2.42", 65000);
         assert!(control.may_connect(id));
         {

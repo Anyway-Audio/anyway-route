@@ -59,6 +59,33 @@ pub struct ShownDevice {
     pub name: String,
 }
 
+/// One of the person's own that does not answer now (`silent_devices`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SilentDevice {
+    /// The device as it is saved.
+    pub shown: ShownDevice,
+    /// When it last answered, in seconds since 1970. Never later than now, also when the
+    /// phone's clock was wrong: the app shows its day and need not compare it with its own
+    /// clock. None: no answer was noted (`SilentDevices::noted_since`).
+    pub last_answered: Option<u64>,
+}
+
+/// The person's own devices that do not answer now (`silent_devices`).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SilentDevices {
+    /// Tried from here without an answer, on a network the phone is on, while another of the
+    /// person's own there answered, before the try and 45 s after it; the longest silent first. "Not answered since" and the day.
+    pub silent: Vec<SilentDevice>,
+    /// Likewise, but no answer of theirs was ever noted: added wrongly, or silent since before
+    /// `noted_since`. "No answer noted since" and that day, or since it was added.
+    pub not_noted: Vec<SilentDevice>,
+    /// "Can't tell from here": on a network the phone is not on, not tried yet, none of
+    /// the person's others there answers either, or known by a name, which may lead somewhere else today.
+    pub cannot_tell: Vec<SilentDevice>,
+    /// Since when answers are noted, in seconds since 1970.
+    pub noted_since: u64,
+}
+
 impl From<control::Shown> for ShownDevice {
     fn from(s: control::Shown) -> ShownDevice {
         ShownDevice {
@@ -689,6 +716,40 @@ impl MobileCore {
     /// another is saved there than the one they read about (`saved_device`).
     pub fn forget(&self, shown: ShownDevice) -> Result<(), CoreError> {
         self.control.forget(&shown.into())
+    }
+
+    /// The person's own devices that do not answer now, to go through a list grown over the
+    /// years, in three lists that the app keeps apart. Only those in `silent` may be picked
+    /// together (`forget_silent`); the others are forgotten one by one, with `forget`.
+    pub fn silent_devices(&self) -> SilentDevices {
+        let s = self.control.silent();
+        let list = |of: Vec<(control::Shown, Option<u64>)>| {
+            let of = of.into_iter();
+            of.map(|(shown, last_answered)| SilentDevice {
+                shown: shown.into(),
+                last_answered,
+            })
+            .collect()
+        };
+        SilentDevices {
+            silent: list(s.silent),
+            not_noted: list(s.not_noted),
+            cannot_tell: list(s.cannot_tell),
+            noted_since: s.noted_since,
+        }
+    }
+
+    /// Lets go of the devices the person picked from `silent_devices().silent`, given back as
+    /// they were read, as `forget` does of one. The app asks first, with their number and
+    /// names. Each is judged again: one that has answered since it was read, is another by now,
+    /// or of which it cannot be told from here any more, is kept: a line for each of those is
+    /// given back, to be shown.
+    pub fn forget_silent(&self, picked: Vec<SilentDevice>) -> Vec<String> {
+        let picked: Vec<(control::Shown, Option<u64>)> = picked
+            .into_iter()
+            .map(|d| (d.shown.into(), d.last_answered))
+            .collect();
+        self.control.forget_silent(&picked)
     }
 
     /// The app's own browser (Bonjour) heard an AES70 device called `name` at `host`:`port`, an
