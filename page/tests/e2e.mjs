@@ -2408,8 +2408,8 @@ async function linkSign(browser) {
     await ca.rename(LONG);
     s = await state("the long name", (x) => x.title === LONG);
     // Measured from the header's own top: a scroll of the page is no move of the layout.
-    ok(s.cut && s.head === head && s.below === below && s.toMatrix === toMatrix && s.over <= 0, `link, ${at}: a 255-byte name is cut; the header keeps its height, the tabs and the matrix their place below it, and the page its width (${head} then ${s.head} px; tabs ${below} then ${s.below}; matrix ${toMatrix} then ${s.toMatrix}; ${s.over} px too wide)`);
-    ok(s.signBox.w > 0 && s.signBox.right <= s.wide && (!s.lockBox || (s.lockBox.right <= s.wide && s.signBox.right <= s.lockBox.left)) && s.word === "Live", `link, ${at}: the word Live and the lock never give way to it (sign ${s.signBox.left}..${s.signBox.right}, lock ${s.lockBox ? `${s.lockBox.left}..${s.lockBox.right}` : "hidden"}, window ${s.wide})`);
+    ok((phone || s.cut) && s.head === head && s.below === below && s.toMatrix === toMatrix && s.over <= 0, `link, ${at}: a 255-byte name is cut; the header keeps its height, the tabs and the matrix their place below it, and the page its width (${head} then ${s.head} px; tabs ${below} then ${s.below}; matrix ${toMatrix} then ${s.toMatrix}; ${s.over} px too wide)`);
+    ok(s.signBox.w > 0 && s.signBox.right <= s.wide && (!s.lockBox || (s.lockBox.right <= s.wide && s.lockBox.left - s.signBox.right >= 8)) && s.word === "Live" && (phone ? s.whoBox.w === 0 : s.whoBox.w > 40), `link, ${at}: the word Live and the lock never give way to it, 8 px or more between them, and ${phone ? "under 480 px the name is not drawn" : "the name is drawn"} (name ${s.whoBox.w} px, sign ${s.signBox.left}..${s.signBox.right}, lock ${s.lockBox ? `${s.lockBox.left}..${s.lockBox.right}` : "hidden"}, window ${s.wide})`);
   }
 
   // The name opens that engine's page, as its name in the matrix does.
