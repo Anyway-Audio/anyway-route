@@ -343,15 +343,9 @@ pub(crate) mod tests {
         assert_eq!(feed.source_gaps(), 0);
     }
 
-    /// On the network: a packet of captured audio arrives with a timestamp within 2 ms of the
-    /// media clock then (1 ms of it is the packet itself), as one of a tone does, so that a
-    /// receiver with a short fixed delay can play it. On both paths of a stream sent twice the
-    /// same packet, bit for bit.
-    #[test]
-    fn a_captured_packet_arrives_within_2_ms_of_its_timestamp_on_both_paths() {
-        let Some(interface) = crate::discover::loopback() else {
-            return;
-        };
+    /// How far behind the media clock each of 100 packets of `feed` arrived, in ms, sent on two
+    /// paths. The two carry the same packet, bit for bit.
+    fn behind_the_media_clock(interface: Ipv4Addr, feed: &mut dyn SendFeed) -> Vec<f64> {
         let groups = [251, 252].map(|last| Ipv4Addr::new(239, 69, 251, last));
         let sockets = groups.map(|group| {
             let socket = net::open_receiver(group, 5251, interface, true).expect("a member");
@@ -360,8 +354,6 @@ pub(crate) mod tests {
                 .unwrap();
             socket
         });
-        let mic = Mic::start();
-        let mut feed = captured(mic.reader.clone(), 2, SAMPLE_RATE, &[0, 1]).unwrap();
         let mut config = SendConfig::new("anyway-route stamped as sent", 2);
         config.destination = Some(groups[0]);
         config.port = 5251;
@@ -375,7 +367,7 @@ pub(crate) mod tests {
             offset: session.stream().media_clock_offset.unwrap_or(0),
         };
         let mut behind = Vec::new();
-        for _ in 0..300 {
+        while behind.len() < 100 {
             if session.send_next(&mut *feed).resynced {
                 continue;
             }
@@ -392,14 +384,37 @@ pub(crate) mod tests {
             }
             assert_eq!(packets[0][..lengths[0]], packets[1][..lengths[1]]);
         }
+        behind
+    }
+
+    /// On the network: a packet of captured audio arrives as soon after its timestamp as one of
+    /// a tone does, so that a receiver with a short fixed delay can play it, and the same on both
+    /// paths of a stream sent twice. Weighed against the tone, not against a time of its own:
+    /// how late a computer wakes to send is its own (about 0.1 ms on most, over 1 ms on a rented
+    /// virtual Mac), and both are sent in turns, so that it is in both.
+    #[test]
+    fn a_captured_packet_arrives_as_soon_after_its_timestamp_as_a_tones_on_both_paths() {
+        let Some(interface) = crate::discover::loopback() else {
+            return;
+        };
+        let mic = Mic::start();
+        let mut from_card = captured(mic.reader.clone(), 2, SAMPLE_RATE, &[0, 1]).unwrap();
+        let mut from_tone = ToneSource::new(2).packet_source(&[0, 1]).unwrap();
+        let (mut tone, mut card) = (Vec::new(), Vec::new());
+        for _ in 0..3 {
+            tone.extend(behind_the_media_clock(interface, &mut *from_tone));
+            card.extend(behind_the_media_clock(interface, &mut *from_card));
+        }
         // The median: a machine that holds the test off makes single packets late.
-        behind.sort_by(f64::total_cmp);
-        let median = behind[behind.len() / 2];
-        eprintln!(
-            "behind the media clock: median {median:.2} ms of {}",
-            behind.len()
-        );
-        assert!((1.0..=2.0).contains(&median), "{median} ms behind");
+        let [tone, card] = [tone, card].map(|mut all| {
+            all.sort_by(f64::total_cmp);
+            all[all.len() / 2]
+        });
+        let said = format!("behind the media clock: a tone {tone:.2} ms, captured {card:.2} ms");
+        eprintln!("{said}");
+        assert!((card - tone).abs() < 0.5, "{said}");
+        // Stamped as captured it was 26 ms, whatever a tone's was.
+        assert!(card < 25.0, "{said}");
     }
 
     /// All three sound sources (a device, the PipeWire card, the Mac card) make their feeds

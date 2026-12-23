@@ -44,6 +44,8 @@ a_reopen_that_dies_before_announcing_leaves_the_old_announcement_to_withdraw | m
 a_rename_lets_the_old_announcement_go_only_once_the_new_one_is_up | macos=no-multicast windows=always | the engine sends to a multicast group out of loopback and the test hears it there
 a_send_carries_its_spec_and_reports_its_packets | macos=no-multicast windows=always | its send must leave for a multicast group at all, which fails with no route for multicast out of loopback
 a_panicking_send_thread_is_reported_died | macos=no-multicast windows=always | its send must leave for a multicast group at all, which fails with no route for multicast out of loopback
+the_same_activation_again_is_one_short_break | macos=no-multicast windows=always | its send must leave for a multicast group at all, which fails with no route for multicast out of loopback
+an_engines_levels_are_its_sends_its_received_channels_and_what_its_outputs_play | macos=no-multicast windows=always | its send must leave for a multicast group at all, which fails with no route for multicast out of loopback
 a_send_is_heard_in_its_channel_order | macos=no-multicast windows=always | the engine sends to a multicast group out of loopback and the test hears it there
 a_restarted_engine_sends_with_the_same_session_and_group | macos=no-multicast windows=always | the engine sends to a multicast group out of loopback and the test hears it there
 a_disabled_send_is_withdrawn | macos=no-multicast windows=always | the engine sends to a multicast group out of loopback and the test hears it there

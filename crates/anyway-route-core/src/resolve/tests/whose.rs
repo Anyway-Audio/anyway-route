@@ -485,7 +485,7 @@ fn one_stream_announced_under_two_names_two_ways_is_played() {
             sim.found_as(&vox, k);
         }
         on_air_for(&mut sim, 3_000, &[1]);
-        assert_eq!(state(&sim).taken.as_deref(), Some("Vox"), "{renamed}");
+        assert_eq!(state(&sim).taken.as_deref(), Some("Vox"));
     }
 }
 
@@ -567,6 +567,32 @@ fn a_unit_back_with_a_new_address_is_played_once_its_name_is_announced() {
     on_air_for(&mut sim, 500, &[7]);
     assert_eq!(plays(&sim), Some(host(7)));
     assert!(sim.flags(1).unit_replaced, "not told to be the same unit");
+}
+
+/// A known limit (CHANGELOG, 0.1.0-beta.4): the power of two devices of one name was pulled, and
+/// one comes back at another address. Which of the three addresses is its own is not told until
+/// the old announcements have timed out; a person who routes the stream says it at once.
+#[test]
+fn a_unit_back_elsewhere_waits_while_its_old_address_and_a_dead_namesake_are_announced() {
+    const THIRD: &str = "239.30.0.1";
+    let gone = || {
+        let mut sim = pulpit();
+        sim.found(&from("Pulpit", 2, 22, SECOND), 2);
+        on_air_for(&mut sim, 5_000, &[]);
+        sim.found(&from("Pulpit", 1, 12, THIRD), 1);
+        assert!(takes(&on_air_for(&mut sim, 60_000, &[])).is_empty());
+        assert_eq!(sim.fine(1), Fine::Conflict);
+        sim
+    };
+    let mut sim = gone();
+    sim.lost_as(&key(1, 11));
+    sim.lost_as(&key(2, 22));
+    on_air_for(&mut sim, 500, &[1]);
+    assert_eq!(plays(&sim), Some(host(1)));
+    let mut sim = gone();
+    sim.upsert(&sub(1, "Pulpit", Some(&from("Pulpit", 1, 12, THIRD))));
+    on_air_for(&mut sim, 500, &[1]);
+    assert_eq!(plays(&sim), Some(host(1)));
 }
 
 #[test]

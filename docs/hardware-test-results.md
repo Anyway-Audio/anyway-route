@@ -281,7 +281,7 @@ No test at all, on hardware or off it, covers:
 - the real input device and its gap counter: `DeviceSource` and the count of source gaps (a
   packet the capture margin fell below zero for, or of the wrong size) have never run. The
   capture delay and the timestamps have, on loopback, from a capture buffer a test fills in real
-  time (`a_captured_packet_arrives_within_2_ms_of_its_timestamp_on_both_paths`);
+  time (`a_captured_packet_arrives_as_soon_after_its_timestamp_as_a_tones_on_both_paths`);
 - the grandmaster-change path: a new grandmaster updating the description the engine reports
   (`StreamInfo::follow_grandmaster`) and the send machine's Slewed and Stepped handling in the
   engine (the machine's rules are tested alone, the engine's call of them is not);

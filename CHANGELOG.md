@@ -53,6 +53,14 @@ Known limits:
   place of a known one waits 35 s, and so does a device whose announcement does not give the address
   it sends from, at each engine start after another was announced at its address. Routing the
   stream again plays it at once.
+- **A device whose power was pulled, and that comes back at another multicast address**, stays
+  silent for up to 5 minutes while another device of the same name, gone too, is still announced
+  elsewhere: until the old announcements have timed out. Routing the stream again plays it at once.
+- **Linux, a sound card opened directly (ALSA) as an input, and several sends from it:** all of
+  them can fall silent for about a second, every few minutes, and come back by themselves; the log
+  does not say so. It needs an engine that is allowed real-time priority, as the installed service
+  is. Seen on a Raspberry Pi 5 with a virtual sound card and six sends; earlier versions have it
+  too. The next version mends it.
 - **Live levels are shown for at most 16 engines at a time**; the page says for how many.
 - **On sites of several hundred devices the page can still stand still for a moment**: with 500
   devices, 100 of them coming and going, for up to 1.3 s in Firefox 150, and 0.2 s in Chrome
