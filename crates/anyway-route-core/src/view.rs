@@ -1082,15 +1082,14 @@ pub fn address_host(address: &str) -> &str {
 /// The streams and routes of `engines` (in that order), as the page's `buildView` finds them.
 pub fn routing(engines: &[&Device]) -> Routing {
     let mut streams: Vec<KnownStream> = Vec::new();
-    fn stream<'a>(
-        streams: &'a mut Vec<KnownStream>,
-        name: &str,
-        destination: &str,
-    ) -> &'a mut KnownStream {
+    // Where each key is in it.
+    let mut at_key: sorted::SortedMap<String, usize> = sorted::SortedMap::new();
+    let mut stream = |streams: &mut Vec<KnownStream>, name: &str, destination: &str| -> usize {
         let key = stream_key(name, destination);
-        if let Some(i) = streams.iter().position(|s| s.key == key) {
-            return &mut streams[i];
+        if let Some(i) = at_key.get(&key) {
+            return *i;
         }
+        at_key.insert(key.clone(), streams.len());
         streams.push(KnownStream {
             key,
             name: name.to_string(),
@@ -1104,11 +1103,12 @@ pub fn routing(engines: &[&Device]) -> Routing {
             missing: false,
             used: 0,
         });
-        streams.last_mut().expect("just pushed")
-    }
+        streams.len() - 1
+    };
     for p in engines {
         for st in &p.streams_seen {
-            let s = stream(&mut streams, &st.name, &st.destination);
+            let i = stream(&mut streams, &st.name, &st.destination);
+            let s = &mut streams[i];
             if s.channels.is_none() {
                 s.channels = Some(st.channels);
                 s.encoding = st.encoding.clone();
@@ -1125,7 +1125,8 @@ pub fn routing(engines: &[&Device]) -> Routing {
             if send.destination.is_empty() {
                 continue;
             }
-            let s = stream(&mut streams, &send.name, &send.destination);
+            let at = stream(&mut streams, &send.name, &send.destination);
+            let s = &mut streams[at];
             s.send_of = Some(i);
             if s.channels.is_none() {
                 s.channels = Some(send.inputs.len() as u16);
@@ -1153,10 +1154,9 @@ pub fn routing(engines: &[&Device]) -> Routing {
                 }
             }
             if matched.is_empty() {
-                let s = stream(&mut streams, &sub.name, "");
-                s.missing = true;
-                let key = s.key.clone();
-                matched = vec![streams.iter().position(|s| s.key == key).expect("there")];
+                let at = stream(&mut streams, &sub.name, "");
+                streams[at].missing = true;
+                matched = vec![at];
             }
             sort_with(&mut matched, |&a, &b| {
                 streams[a].destination.cmp(&streams[b].destination)
