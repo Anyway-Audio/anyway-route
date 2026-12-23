@@ -215,7 +215,11 @@ impl Found {
     fn hear(&mut self, at: SocketAddr, name: String, now: Instant) {
         let id = at.to_string();
         if let Some(heard) = self.nearby.get_mut(&id) {
-            *heard = (name, now);
+            // A report with no name says nothing new of it: the last name stays.
+            if !name.is_empty() {
+                heard.0 = name;
+            }
+            heard.1 = now;
             return;
         }
         let ip = Some(at.ip().to_canonical());
@@ -2366,6 +2370,9 @@ mod tests {
             (d.engine, d.reachable, d.name) = (Some(true), true, "Amp".into());
         });
         control.found_nearby("192.0.2.41", 65000, "Desk".into());
+        assert_eq!(control.add_as_mine(id, "Amp"), Err(ADD_CHANGED));
+        // Heard again with no name: the name heard last still counts.
+        control.found_nearby("192.0.2.41", 65000, String::new());
         assert_eq!(control.add_as_mine(id, "Amp"), Err(ADD_CHANGED));
         control.found_nearby("192.0.2.41", 65000, "Amp".into());
         assert_eq!(
