@@ -9,6 +9,13 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: a registry that holds the node at another version
+
+- A registry that answered 409 (it holds the node at another API version, from another build, say)
+  was asked again about every second and never took the node. The node is now unregistered at the
+  version the registry names, then registered again, as IS-04 requires; and a registry that goes
+  on refusing is asked ever less often, once in 64 s at most.
+
 ### Added: NMOS channel mapping (IS-08) and system parameters (IS-09)
 
 - **An NMOS controller can route single channels** of an engine started with `--nmos`: the

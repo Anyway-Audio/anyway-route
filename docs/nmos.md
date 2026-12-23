@@ -74,7 +74,9 @@ A change made from the routing page or over AES70 shows within 250 ms.
 - **Registration** follows IS-04 "Behaviour: Registration" (Anyway Control's
   `registration::Registrar`): the Node, then Devices, Sources, Flows, Senders, Receivers; a
   heartbeat every 5 s; failover to the next registry with a heartbeat first; a backoff of 1 s
-  doubling to 64 s (with jitter) once every registry has failed. Each call is given up after the
+  doubling to 64 s (with jitter) once every registry has failed, until one has taken everything.
+  A registry that still holds the node at another API version (409) has it unregistered there
+  first, at the version it names, and then registered again. Each call is given up after the
   heartbeat interval. On stop, the node unregisters, children first, within 2 s: once stopping,
   each call is given up after 0.4 s (a call in flight too), and what is not deleted in time the
   registry's garbage collection removes when the heartbeats stop.

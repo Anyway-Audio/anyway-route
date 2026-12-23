@@ -496,17 +496,64 @@ async fn fake_registry(
             let status = answer(&method, &path);
             let json = serde_json::from_slice(&body).unwrap_or(Value::Null);
             log.lock().unwrap().push((method, path, json));
-            let _ = s
-                .write_all(
-                    format!(
-                        "HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    )
-                    .as_bytes(),
-                )
-                .await;
+            // What it holds at another version, it holds at v1.2.
+            let place = match status {
+                409 => "location:  /x-nmos/registration/v1.2/resource/nodes/x\r\n",
+                _ => "",
+            };
+            let head = format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\n{place}");
+            // In two parts, so that the head is not there at once.
+            let _ = s.write_all(head.as_bytes()).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let _ = s.write_all(b"Connection: close\r\n\r\n").await;
         }
     });
     (at, seen, task)
+}
+
+/// A registry that holds the node at another API version: it is unregistered there, then
+/// registered again, all of it (IS-04 "Node Encounters HTTP 409").
+#[tokio::test]
+async fn a_node_held_at_another_version_is_unregistered_there_first() {
+    let d = Dir::new("conflict");
+    let core = core(&d);
+    let held = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let old = held.clone();
+    let (at, seen, reg_task) = fake_registry(move |method, path| match (method, path) {
+        ("DELETE", p) if p.starts_with("/x-nmos/registration/v1.2/resource/nodes/") => {
+            old.store(false, Ordering::SeqCst);
+            204
+        }
+        _ if old.load(Ordering::SeqCst) => 409,
+        ("POST", p) if p.contains("/health/nodes/") => 200,
+        ("POST", _) => 201,
+        _ => 400,
+    })
+    .await;
+    let node = Arc::new(Mutex::new(Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        tai_now(),
+        Default::default(),
+    )));
+    let id = lock_node(&node).api.resources().node.core.id;
+    lock_node(&node).set_registries(vec![("given".to_string(), (at, 0))]);
+    let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
+    let start = Instant::now();
+    let task = tokio::spawn(register(node.clone(), start, say, watch::channel(false).1));
+    until("registered", || seen.lock().unwrap().len() >= 9).await;
+    let calls: Vec<String> = {
+        let seen = seen.lock().unwrap();
+        seen.iter().map(|(m, p, _)| format!("{m} {p}")).collect()
+    };
+    let post = "POST /x-nmos/registration/v1.3/resource";
+    let delete = format!("DELETE /x-nmos/registration/v1.2/resource/nodes/{id}");
+    assert_eq!(calls[..3], [post, delete.as_str(), post]);
+    assert!(calls[3..].iter().all(|c| c == post), "{calls:?}");
+    assert!(lock_node(&node).registrar.is_registered());
+    task.abort();
+    reg_task.abort();
 }
 
 async fn until(what: &str, f: impl Fn() -> bool) {
