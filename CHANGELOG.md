@@ -9,7 +9,9 @@ listed at its end.
 
 ## 0.1.0-beta.5 (2026-12-23)
 
-A small release, to take soon after beta.4 if a Linux computer sends from a sound card.
+**0.1.0-beta.4 is on crates.io only: its programs and packages never came out.** This is the first
+release whose programs have its changes too, so read what a user notices first there as well, with
+`MemoryHigh=` at the head of it.
 
 ### Fixed: all sends from a sound card could fall silent for about a second, on Linux
 
@@ -65,6 +67,8 @@ A small release, to take soon after beta.4 if a Linux computer sends from a soun
   when it was too short to be said.
 
 ## 0.1.0-beta.4 (2026-12-23)
+
+On crates.io only; its programs and packages are those of 0.1.0-beta.5.
 
 What a user notices first:
 
