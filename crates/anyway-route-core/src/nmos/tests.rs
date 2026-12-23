@@ -652,6 +652,7 @@ mod is05 {
                 },
                 tai: Arc::new(|| t(20)),
                 edits: self.edits.clone(),
+                known: Default::default(),
                 activated: self.activated.clone(),
                 who: CoreFace::source(Some("192.0.2.99:40000".parse().unwrap())),
                 find: self.find.clone(),
@@ -3684,17 +3685,11 @@ mod is08 {
         assert_eq!(took(&b, "took 1 route"), MAX_TOLD as usize);
         let logged = lock(&b.core).events().len() - events;
         assert!(logged <= MAX_TOLD as usize * 2, "{logged}");
-        assert_eq!(took(&b, "more channel map"), 0);
+        assert_eq!(took(&b, "more change"), 0);
         now.store(TOLD_MS, Ordering::SeqCst);
         b.map.tell_rest();
         b.map.tell_rest();
-        assert_eq!(
-            took(
-                &b,
-                "95 more channel maps or scheduled changes by 192.0.2.99 within a minute"
-            ),
-            1
-        );
+        assert_eq!(took(&b, "95 more changes by 192.0.2.99 within a minute"), 1);
         // The next minute's are told again.
         assert_eq!(b.make(&Action::new().with("out-3", 0, None)), Ok(()));
         assert_eq!(took(&b, "took 1 route"), MAX_TOLD as usize + 1);

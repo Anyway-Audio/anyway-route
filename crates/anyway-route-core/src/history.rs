@@ -213,6 +213,11 @@ impl History {
         Ok(())
     }
 
+    /// The number of the newest line; 0 with none.
+    pub fn last_seq(&self) -> u64 {
+        self.ring.lines().next_back().map_or(0, |l| l.seq)
+    }
+
     /// Newest first.
     pub fn newest(&self, count: usize) -> Vec<Event> {
         self.ring

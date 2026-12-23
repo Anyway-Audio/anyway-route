@@ -45,7 +45,7 @@ use anyway_control_nmos::is05::{
 use anyway_control_nmos::{TaiTime, Uuid};
 use anyway_stream_proto::sdp::{Sdp, StreamInfo};
 
-use super::mapping::Mapped;
+use super::mapping::{known_of, Mapped, SharedKnown};
 use super::{
     describe, holder, ids, receiver_firsts, receiver_id, receiver_label, Changes, NodeSettings,
     Versions, OTHER_APIS,
@@ -1030,6 +1030,8 @@ pub struct CoreFace {
     pub now: Now,
     pub tai: Tai,
     pub edits: Arc<AtomicU64>,
+    /// Shared with the channel map's face, which counts whose changes have their lines.
+    pub known: SharedKnown,
     /// The Receivers activated through this face, for [`settle`].
     pub activated: Activated,
     /// Who the history names: NMOS, and the peer (none for a scheduled activation).
@@ -1047,6 +1049,19 @@ impl CoreFace {
             Some(p) => grant.with_peer(p),
             None => grant,
         })
+    }
+
+    /// Makes `edit` as this face's peer. Of many in a minute from one address only the first
+    /// have their lines; the rest are counted, or a controller that switches a Receiver back and
+    /// forth would leave nothing else in the history.
+    fn made<T>(&self, core: &mut Core, now_ms: u64, edit: impl FnOnce(&mut Core) -> T) -> T {
+        let mut known = known_of(&self.known);
+        let told = known.tells(&self.who);
+        let (out, says) = core.made_by_telling(self.who.clone(), told, edit);
+        if says {
+            known.changed(now_ms, &self.who);
+        }
+        out
     }
 
     fn send_of(&self, core: &Core, id: Uuid) -> Option<u32> {
@@ -1246,7 +1261,7 @@ impl Face for CoreFace {
                 .send_of(&c, id)
                 .ok_or_else(|| NmosError::not_found("no such Sender"))?;
             let before = c.patch().send(send).cloned();
-            let after = c.made_by(self.who.clone(), |c| {
+            let after = self.made(&mut c, now.0, |c| {
                 activate_sender(c, now, send, params)?;
                 let after = c.patch().send(send).cloned();
                 // The same again: applied again (IS-05 "Re-Activating"), not only answered.
@@ -1287,7 +1302,7 @@ impl Face for CoreFace {
             let before = c.patch().subscriptions.clone();
             let outputs = pair(first, c.patch().outputs.len());
             let played: Vec<_> = outputs.iter().map(|o| plays(&c, *o)).collect();
-            let r = c.made_by(self.who.clone(), |c| {
+            let r = self.made(&mut c, now.0, |c| {
                 activate_receiver(c, now, first, params)?;
                 // As a channel map's: what was written over is named.
                 for (output, was) in outputs.iter().zip(&played) {

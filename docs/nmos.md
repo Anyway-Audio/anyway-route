@@ -270,6 +270,19 @@ a pair. It is the same patch: nothing is kept beside it.
 - A changed map, whoever changed it, gives the Device a new `version`, and the Source of each send
   whose inputs changed.
 
+## How many changes one address may make
+
+- **Over IS-05 a salvo passes whole**: from one address, as many changes at once as twice the
+  engine's Senders and Receivers, and never fewer than 64; after that 20 a second. Each entry of a
+  bulk request counts, and a scheduled change counts when it is asked for. Staging alone does not.
+- One more is answered 503 with `Retry-After`, the whole request, before anything is changed. A
+  bulk request that asks for more than fits at once is answered 400. The history says once a
+  minute that an address is refused.
+- **In the history** 5 changes a minute from one address have their lines, IS-05 and channel maps
+  together; the rest are counted in one line.
+- Each change is saved before it is answered (200), as before: a change that cannot be saved is
+  not made (500). So changes do not share a save, and the bound above is that of the saves too.
+
 ## System parameters (IS-09)
 
 At start the engine looks for a System API by multicast DNS (`_nmos-system._tcp`) and reads its

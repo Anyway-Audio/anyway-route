@@ -2494,9 +2494,12 @@ async fn start_nmos(
     let edits = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let query_apis = nmos::QueryApis::default();
     let activated = anyway_route::core::nmos::connection::Activated::default();
+    // The streams the channel map shows, and whose changes have had their lines.
+    let known = anyway_route::core::nmos::mapping::SharedKnown::default();
     let face: nmos::FaceFn = {
-        let (core, settings, edits, activated) = (
+        let (core, known, settings, edits, activated) = (
             core.clone(),
+            known.clone(),
             settings.clone(),
             edits.clone(),
             activated.clone(),
@@ -2514,6 +2517,7 @@ async fn start_nmos(
                 now: Arc::new(move || clock.now()),
                 tai: Arc::new(nmos::tai_now),
                 edits: edits.clone(),
+                known: known.clone(),
                 activated: activated.clone(),
                 who: anyway_route::core::nmos::connection::CoreFace::source(peer),
                 find: Some(find.clone()),
@@ -2521,7 +2525,6 @@ async fn start_nmos(
         })
     };
     // The Channel Mapping API's way to the engine, with the streams it shows.
-    let known = anyway_route::core::nmos::mapping::SharedKnown::default();
     let map: nmos::MapFn = {
         let (core, known, edits) = (core.clone(), known.clone(), edits.clone());
         Arc::new(move |peer| anyway_route::core::nmos::mapping::CoreMap {

@@ -39,7 +39,7 @@ use crate::patch::{MapLine, MapStream, Patch, SendStream, StreamKey, MAX_CHANNEL
 pub const CARD: &str = "card";
 /// The streams kept in [`Known`] that the patch no longer holds.
 pub const MAX_KNOWN: usize = 32;
-/// Of the map changes one address makes in [`TOLD_MS`], this many have their lines in the
+/// Of the changes one address makes over NMOS (IS-05 and IS-08) in [`TOLD_MS`], this many have their lines in the
 /// history; the rest are counted, and told in one line.
 pub const MAX_TOLD: u32 = 5;
 pub const TOLD_MS: u64 = 60_000;
@@ -301,12 +301,12 @@ impl Known {
     }
 
     /// Whether the next change by `who` has its lines in the history.
-    fn tells(&self, who: &FaceSource) -> bool {
+    pub(super) fn tells(&self, who: &FaceSource) -> bool {
         let made = self.tellers.get(&self.teller(who));
         made.is_none_or(|(_, n)| *n < MAX_TOLD)
     }
 
-    fn changed(&mut self, now_ms: u64, who: &FaceSource) {
+    pub(super) fn changed(&mut self, now_ms: u64, who: &FaceSource) {
         let teller = self.teller(who);
         self.tellers.entry(teller).or_insert((now_ms, 0)).1 += 1;
     }
@@ -320,7 +320,7 @@ impl Known {
                 let s = if more == 1 { "" } else { "s" };
                 let by = if who.is_empty() { "a schedule" } else { who };
                 lines.push(format!(
-                    "NMOS: {more} more channel map{s} or scheduled change{s} by {by} within a minute, not listed one by one"
+                    "NMOS: {more} more change{s} by {by} within a minute, not listed one by one"
                 ));
             }
             !over

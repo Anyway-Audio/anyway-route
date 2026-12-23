@@ -206,6 +206,7 @@ pub struct Node {
     /// Those of the Connection API's.
     changes: scheduled::Changes,
     map_rate: MapRate,
+    change_rate: rate::ChangeRate,
     /// The channel map as the last pass read it, for the versions it bumps.
     pub mapped: Mapped,
     /// The streams it shows as Inputs, shared with [`Node::map`]'s.
@@ -287,6 +288,7 @@ impl Node {
             scheduled: Default::default(),
             changes: Default::default(),
             map_rate: MapRate::default(),
+            change_rate: Default::default(),
             refused: Default::default(),
             rounds: Default::default(),
             mapped,
@@ -452,7 +454,8 @@ impl Node {
         if let Some(id) = id {
             let target = format!("/x-nmos/channelmapping/v1.0/map/activations/{id}");
             let mut delete = Request::new("DELETE", &target);
-            (delete.host, delete.origin) = (req.host, req.origin);
+            // Its own, so with no Origin to be refused for.
+            delete.host = req.host;
             self.channels.handle(&delete, now, map);
         }
         let error = format!("{}: nothing was scheduled", Refused::Pinned);
@@ -476,6 +479,42 @@ impl Node {
             _ => None,
         };
         say_as(map, line);
+    }
+
+    /// The answer to a request for more changes than its address may make now (see [`rate`]):
+    /// refused whole, before any is made. 503 with `Retry-After`, which IS-05 does not list
+    /// for a change, but a controller has to handle any 5xx (its "Controllers").
+    fn too_many_changes(&mut self, req: &Request<'_>, peer: SocketAddr) -> Option<HttpResponse> {
+        let all = self.api.resources();
+        let burst = rate::burst(all.senders.len() + all.receivers.len());
+        let n = rate::changes(req.method, req.body);
+        let over = self
+            .change_rate
+            .take(peer.ip(), n, burst, Instant::now())
+            .err()?;
+        let bound = format!(
+            "more than {burst} changes at once, or {} a second after that",
+            rate::PER_SECOND
+        );
+        if let Some(map) = self.map.clone().filter(|_| over.say) {
+            let line = format!(
+                "NMOS: changes by {} are refused for now: {bound}",
+                peer.ip()
+            );
+            say_as(&map(Some(peer)), [line]);
+        }
+        let (status, then) = match over.retry {
+            Some(s) => (503, format!("try again in {s} s")),
+            None => (400, "ask for fewer in one request".to_string()),
+        };
+        let error = format!("{bound}, from this address: nothing was changed, {then}");
+        let mut r = refusal(status);
+        if let Some(s) = over.retry {
+            r.headers.push(("Retry-After", s.to_string()));
+        }
+        let body = serde_json::json!({"code": status, "error": error, "debug": null});
+        r.body = serde_json::to_vec(&body).unwrap_or_default();
+        Some(r)
     }
 
     /// The sends and receivers with a scheduled change, and when it is due.
@@ -950,6 +989,10 @@ async fn serve_one(
                     // The listener's Host rule has decided, for this connection; the API's own
                     // check is given the name it let in, and no other.
                     n.api.set_host_names(crate::heads::host_name_of(&head.host));
+                    if let Some(answer) = n.too_many_changes(&req, peer) {
+                        REFUSED.fetch_add(1, Ordering::Relaxed);
+                        return answer;
+                    }
                     let before = n.waiting();
                     let answer = n.api.handle(&req, tai_now(), &mut face);
                     n.take_activated();
@@ -2060,6 +2103,7 @@ pub fn mac_of(name: &str) -> Option<[u8; 6]> {
     (out != [0; 6]).then_some(out)
 }
 
+pub mod rate;
 pub mod refused;
 mod scheduled;
 pub mod system;

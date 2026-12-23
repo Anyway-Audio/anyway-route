@@ -160,6 +160,8 @@ pub struct Core {
     save_failing: bool,
     /// When each subscription's remembered values were last saved (now_ms).
     remember_saved: BTreeMap<u32, u64>,
+    /// While an edit's lines are held back ([`Core::made_by_telling`]): whether it had any.
+    held_back: Option<bool>,
     /// Subscriptions and sends set again over NMOS with nothing changed ([`Core::set_again`]).
     set_again: BTreeMap<u32, SetAgain>,
     /// Subscriptions whose remembered values wait for a save, and when it is due.
@@ -655,6 +657,7 @@ impl Core {
             send_actions: Vec::new(),
             save_failing: false,
             remember_saved: BTreeMap::new(),
+            held_back: None,
             set_again: BTreeMap::new(),
             remember_waiting: BTreeSet::new(),
             remember_due_ms: None,
@@ -2362,6 +2365,10 @@ impl Core {
     }
 
     fn route(&mut self, unix_ms: u64, id: u32, source: Source, change: RouteChange, what: String) {
+        if let Some(any) = &mut self.held_back {
+            *any = true;
+            return;
+        }
         self.log(unix_ms, id, source, Kind::RouteChanged { change, what });
     }
 
@@ -2492,6 +2499,10 @@ impl Core {
 
     /// A history line; 0 is the engine.
     pub fn say(&mut self, unix_ms: u64, id: u32, line: impl Into<String>) {
+        if let Some(any) = &mut self.held_back {
+            *any = true;
+            return;
+        }
         if let Some(e) = self.history.add(unix_ms, id, line) {
             self.notices.push(Notice::History(e.seq));
         }
@@ -2923,6 +2934,22 @@ impl Core {
         self.who = FaceSource::device();
         self.history.set_source(FaceSource::device());
         out
+    }
+
+    /// As [`Core::made_by`], with its lines in the history and the event log only if `told`.
+    /// Also whether it had any to say.
+    pub fn made_by_telling<T>(
+        &mut self,
+        who: FaceSource,
+        told: bool,
+        edit: impl FnOnce(&mut Core) -> T,
+    ) -> (T, bool) {
+        let before = (self.history.last_seq(), self.events.last_seq());
+        self.held_back = (!told).then_some(false);
+        let out = self.made_by(who, edit);
+        let held = self.held_back.take() == Some(true);
+        let said = before != (self.history.last_seq(), self.events.last_seq());
+        (out, held || said)
     }
 
     /// The device states as the face reads them, in code order.

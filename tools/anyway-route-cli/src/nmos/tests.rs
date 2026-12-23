@@ -1381,6 +1381,15 @@ async fn a_running_node_dropped_without_stop_lets_its_port_go() {
 }
 
 fn core_face(core: &Shared, settings: &NodeSettings, edits: Arc<AtomicU64>) -> FaceFn {
+    core_face_with(core, settings, edits, Default::default())
+}
+
+fn core_face_with(
+    core: &Shared,
+    settings: &NodeSettings,
+    edits: Arc<AtomicU64>,
+    known: SharedKnown,
+) -> FaceFn {
     let (core, settings) = (core.clone(), settings.clone());
     Arc::new(move |peer| {
         Box::new(anyway_route::core::nmos::connection::CoreFace {
@@ -1389,6 +1398,7 @@ fn core_face(core: &Shared, settings: &NodeSettings, edits: Arc<AtomicU64>) -> F
             now: Arc::new(|| (0, 5_000)),
             tai: Arc::new(tai_now),
             edits: edits.clone(),
+            known: known.clone(),
             activated: Default::default(),
             who: anyway_route::core::nmos::connection::CoreFace::source(peer),
             find: None,
@@ -1900,6 +1910,197 @@ async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once()
     let (status, _) = http(at, &get("channelmapping/v1.0/map/active")).await;
     assert_eq!(status, 200);
     task.abort();
+}
+
+/// An engine of `outputs` outputs, served over HTTP, its two NMOS faces counting together.
+struct Served {
+    core: Shared,
+    node: Arc<Mutex<Node>>,
+    edits: Arc<AtomicU64>,
+    at: SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+    _dir: Dir,
+}
+
+async fn served(tag: &str, outputs: u16) -> Served {
+    use anyway_route::core::nmos::connection::CoreFace;
+    let d = Dir::new(tag);
+    let mut c = Core::open_with(
+        Store::at(d.0.join("patch.toml")),
+        None,
+        NewPatch {
+            card: Some(anyway_route::core::patch::CardKind::Virtual),
+            name: "Studio A".into(),
+            device: Some("Example Output".into()),
+            outputs: (1..=outputs).map(|n| format!("Out {n}")).collect(),
+            input_device: Some("Example Input".into()),
+            inputs: (1..=2).map(|n| format!("In {n}")).collect(),
+            send_name: "studio-a".into(),
+        },
+        SendRules::default(),
+        true,
+        0,
+        1_000,
+    );
+    c.set_identity(Identity {
+        aid: [0x5a; 16],
+        caps: 0,
+    });
+    let core = Arc::new(Mutex::new(c));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let mut s = settings(at.port());
+    s.connection_api = true;
+    let edits: Arc<AtomicU64> = Default::default();
+    let mut n = Node::new(
+        &lock(&core),
+        s.clone(),
+        Cors::default(),
+        t(1),
+        edits.clone(),
+    );
+    let (c, e, known) = (core.clone(), edits.clone(), n.known.clone());
+    let face = core_face_with(&core, &s, edits.clone(), known.clone());
+    n.map = Some(Arc::new(move |peer| CoreMap {
+        core: c.clone(),
+        known: known.clone(),
+        now: Arc::new(|| (0, 5_000)),
+        tai: Arc::new(tai_now),
+        edits: e.clone(),
+        who: CoreFace::source(peer),
+    }));
+    let node = Arc::new(Mutex::new(n));
+    let task = tokio::spawn(serve(listener, node.clone(), Options::default(), face));
+    let task = tokio::spawn(async move {
+        let _ = task.await;
+    });
+    Served {
+        core,
+        node,
+        edits,
+        at,
+        task,
+        _dir: d,
+    }
+}
+
+/// `PATCH` of Receiver `rx`: play stream `n`, now.
+fn play(rx: Uuid, n: usize) -> String {
+    let sdp = DESK_SDP
+        .replace("Desk A", &format!("Desk {n}"))
+        .replace("239.69.1.2", &format!("239.69.2.{}", n + 1));
+    let body = serde_json::json!({
+        "master_enable": true,
+        "activation": {"mode": "activate_immediate"},
+        "transport_file": {"data": sdp, "type": "application/sdp"},
+    })
+    .to_string();
+    format!(
+        "PATCH /x-nmos/connection/v1.1/single/receivers/{rx}/staged HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+#[tokio::test]
+async fn a_salvo_over_every_receiver_twice_passes_whole() {
+    let e = served("salvo", 64).await;
+    let rx: Vec<Uuid> = {
+        let n = lock_node(&e.node);
+        n.api
+            .resources()
+            .receivers
+            .iter()
+            .map(|r| r.core.id)
+            .collect()
+    };
+    assert_eq!(rx.len(), 32);
+    for round in 0..2 {
+        for (i, id) in rx.iter().enumerate() {
+            let (status, body) = http(e.at, &play(*id, (i + round) % 32)).await;
+            assert_eq!(
+                status,
+                200,
+                "{round} {i}: {}",
+                String::from_utf8_lossy(&body)
+            );
+        }
+    }
+    assert_eq!(e.edits.load(Ordering::SeqCst), 64);
+    let playing = |o| lock(&e.core).patch().plays(o).map(|(n, _)| n.to_string());
+    assert_eq!(playing(1).as_deref(), Some("Desk 1"));
+    assert_eq!(playing(63).as_deref(), Some("Desk 0"));
+    e.task.abort();
+}
+
+#[tokio::test]
+async fn a_flood_over_is05_leaves_the_history_and_the_disk_alone() {
+    let e = served("flood", 4).await;
+    let rx = lock_node(&e.node).api.resources().receivers[0].core.id;
+    lock(&e.core).say(1, 0, "what was there before");
+    let start = Instant::now();
+    let (mut taken, mut refused) = (0u64, 0u64);
+    while start.elapsed() < Duration::from_secs(5) {
+        match http(e.at, &play(rx, (taken % 2) as usize)).await {
+            (200, _) => taken += 1,
+            (503, body) => {
+                refused += 1;
+                assert!(String::from_utf8_lossy(&body).contains("nothing was changed"));
+            }
+            (s, b) => panic!("{s}: {}", String::from_utf8_lossy(&b)),
+        }
+    }
+    // One save a change: the burst, and 20 a second.
+    let most = 64 + 20 * (start.elapsed().as_secs() + 1);
+    let edits = e.edits.load(Ordering::SeqCst);
+    println!("taken {taken}, refused {refused}, saved {edits}");
+    assert_eq!(edits, taken);
+    assert!(
+        (64..=most).contains(&taken) && refused > 0,
+        "{taken} {refused}"
+    );
+    let c = lock(&e.core);
+    let all = c.history().since(0);
+    let of = |what: &str| all.iter().filter(|e| e.line.contains(what)).count();
+    println!("{} lines", all.len());
+    assert_eq!(of("what was there before"), 1);
+    assert_eq!(of("are refused for now: more than 64 changes at once"), 1);
+    // Five changes with their lines; the test's clock stands still, so no minute is over.
+    assert!(
+        all.len() < 30,
+        "{:#?}",
+        all.iter().map(|e| &e.line).collect::<Vec<_>>()
+    );
+    let c2 = c.events().newest(1_000).count();
+    assert!(c2 < 30, "{c2}");
+    drop(c);
+    e.task.abort();
+}
+
+#[tokio::test]
+async fn one_change_too_many_is_told_when_to_come_back() {
+    let e = served("too-many", 4).await;
+    let peer: SocketAddr = "192.0.2.9:4000".parse().unwrap();
+    let body = br#"{"activation":{"mode":"activate_immediate"}}"#;
+    let mut n = lock_node(&e.node);
+    let req =
+        Request::new("PATCH", "/x-nmos/connection/v1.1/single/receivers/x/staged").with_body(body);
+    for _ in 0..64 {
+        assert!(n.too_many_changes(&req, peer).is_none());
+    }
+    let r = n.too_many_changes(&req, peer).unwrap();
+    assert_eq!(r.status, 503);
+    assert!(r.headers.contains(&("Retry-After", "1".to_string())));
+    let item = r#"{"id":"x","params":{"activation":{"mode":"activate_immediate"}}}"#;
+    let bulk = format!("[{}]", vec![item; 65].join(","));
+    let req =
+        Request::new("POST", "/x-nmos/connection/v1.1/bulk/receivers").with_body(bulk.as_bytes());
+    let r = n
+        .too_many_changes(&req, "192.0.2.8:1".parse().unwrap())
+        .unwrap();
+    assert_eq!(r.status, 400);
+    assert!(r.headers.iter().all(|(k, _)| *k != "Retry-After"));
+    drop(n);
+    e.task.abort();
 }
 
 #[tokio::test]
