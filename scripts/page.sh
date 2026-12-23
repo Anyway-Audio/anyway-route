@@ -70,10 +70,12 @@ binaryen_version=133
 toolchain="${PAGE_TOOLCHAIN:-1.95}"
 embedded="$root/tools/anyway-route-cli/page"
 # The most the first load's module may weigh, gzipped (anyway_control_web_bg.wasm.gz as built
-# into the program): --check fails above it. Never over the 350,000 the owner set (B24,
-# 2026-12-21): moving that is the owner's decision, not a build's. Lowered to 327,000 on
-# 2026-12-23, when it went from 347,566 to 314,964: that and 12,000 to grow by, so that what was
-# won is not used up unseen.
+# into the program): --check fails above it. Two limits, and two who move them:
+# - 350,000 is the owner's (B24, 2026-12-21). This number never goes over it but by their word.
+# - The number below it is the maintainers' tripwire, so that room that was won is not used up
+#   unseen: the size when it was set, and 12,000. It moves with a feature that needs the room, by
+#   the project manager's word, and the commit says how much. 327,000 since 2026-12-23, when the
+#   first load went from 347,566 to 314,964.
 wasm_gzip_max=327000
 # The most both parts may weigh together, gzipped (the first load and
 # anyway_control_web_rest.wasm.gz): what an engine's binary carries and a browser that opens
