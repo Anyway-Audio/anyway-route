@@ -28,7 +28,7 @@ answer = "https://github.com/Anyway-Audio/anyway-route/issues"
 
 [[identification]]
 item = "Implementation and version"
-answer = "Anyway Route 0.1.0-beta.4: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.10"
+answer = "Anyway Route 0.1.0-beta.4: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.11"
 
 [[identification]]
 item = "Systems"
@@ -250,8 +250,12 @@ note = "Within 2 s"
 id = "4-RO-h"
 level = "shall"
 feature = "After a 409 it unregisters and registers again; after a 400 it does not repeat itself"
-answer = "no"
-note = "After a 400 it does not. After a 409 it does not unregister: it goes to the next registry, and with only one it registers there again and again, with no growing wait"
+answer = "yes"
+evidence = [
+  "test:a_node_held_at_another_version_is_unregistered_there_first",
+  "test:a_resource_the_registry_answers_400_is_not_sent_again_until_it_changes",
+]
+note = "It unregisters at the version that the 409 names; a registry that goes on refusing is asked ever less often. A resource refused with 400 is sent once more, unchanged, when everything is registered again: after a 404 to a heartbeat, after a 409, or at a registry that does not know the node. Tried against test registries only"
 
 [[section]]
 clause = "IS-04 Peer to peer"

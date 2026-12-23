@@ -8,10 +8,10 @@ Self-assessed: no outside body has tested or certified it. Clause numbers and st
 
 ## The claim
 
-- **As delivered:** Anyway Route implements AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, with these departures: the 7 in force below, and 13 open requirements, and no list here of all the standard asks.
+- **As delivered:** Anyway Route implements AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, with these departures: the 7 in force below, and 12 open requirements, and no list here of all the standard asks.
 - **Under strict:** no claim: this product does not read the setting yet.
-- **Answers, as delivered:** 51 in all: 10 No, 8 Partial, 29 Yes, 4 information only.
-- **Evidence, as delivered:** 21 distinct pieces (tests, CI steps, records). The most requirements that rest on one alone: 2; over 8 would leave them open.
+- **Answers, as delivered:** 51 in all: 9 No, 8 Partial, 30 Yes, 4 information only.
+- **Evidence, as delivered:** 23 distinct pieces (tests, CI steps, records). The most requirements that rest on one alone: 2; over 8 would leave them open.
 - **Checked for:** 0.1.0-beta.4
 - **Covers:** `anyway-route run --nmos`, the engine as an NMOS node. NMOS is off without that flag.
 - **Not built:** TLS (BCP-003-01) and authorization (IS-10): the rows at the end say no to both.
@@ -43,7 +43,7 @@ Not deliberate: not built yet, and no setting changes them.
 
 ## Open requirements
 
-- Requirements that bind as delivered and are not answered yes on evidence: 4-API-d (no), 4-API-f (no), 4-DM-b (partial), 4-DM-e (partial), 4-RO-h (no), 5-API-d (no), 5-BE-b (partial), 5-BE-d (partial), 5-RTP-a (partial), 5-RTP-b (partial), 5-RTP-f (partial), 3-01-a (no), 10-a (no).
+- Requirements that bind as delivered and are not answered yes on evidence: 4-API-d (no), 4-API-f (no), 4-DM-b (partial), 4-DM-e (partial), 5-API-d (no), 5-BE-b (partial), 5-BE-d (partial), 5-RTP-a (partial), 5-RTP-b (partial), 5-RTP-f (partial), 3-01-a (no), 10-a (no).
 
 ## Identification
 
@@ -51,7 +51,7 @@ Not deliberate: not built yet, and no setting changes them.
 |---|---|
 | Supplier | Anyway Audio |
 | Contact | https://github.com/Anyway-Audio/anyway-route/issues |
-| Implementation and version | Anyway Route 0.1.0-beta.4: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.10 |
+| Implementation and version | Anyway Route 0.1.0-beta.4: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.11 |
 | Systems | Linux and macOS; on Windows it has run only in tests. The AMWA tool was run on Linux only |
 | Protocol | AMWA IS-04 v1.3; IS-05 v1.1 and v1.2; BCP-002-01 and BCP-002-02 |
 
@@ -91,7 +91,7 @@ Not deliberate: not built yet, and no setting changes them.
 | 4-RO-e | After a 404 to a heartbeat, everything is registered again | shall | Yes | - | software run: two engines and the nmos-cpp registry in one network namespace (`docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware`) |  |
 | 4-RO-f | On a failure the next registry is tried, with a heartbeat first, then a growing wait | should | Yes | - | software run: AMWA nmos-testing, IS-04-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`); software run: two engines and the nmos-cpp registry in one network namespace (`docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware`) |  |
 | 4-RO-g | It unregisters when it stops, children first | should | Yes | - | software run: two engines and the nmos-cpp registry in one network namespace (`docs/hardware-test-results.md#2026-12-20-nmos-against-a-real-registry-software-only-no-hardware`); test `a_stop_ends_within_its_budget_when_the_registry_does_not_answer_deletes` | Within 2 s |
-| 4-RO-h | After a 409 it unregisters and registers again; after a 400 it does not repeat itself | shall | No | - |  | After a 400 it does not. After a 409 it does not unregister: it goes to the next registry, and with only one it registers there again and again, with no growing wait |
+| 4-RO-h | After a 409 it unregisters and registers again; after a 400 it does not repeat itself | shall | Yes | - | test `a_node_held_at_another_version_is_unregistered_there_first`; test `a_resource_the_registry_answers_400_is_not_sent_again_until_it_changes` | It unregisters at the version that the 409 names; a registry that goes on refusing is asked ever less often. A resource refused with 400 is sent once more, unchanged, when everything is registered again: after a 404 to a heartbeat, after a 409, or at a registry that does not know the node. Tried against test registries only |
 
 ### IS-04 Peer to peer With no registry
 
