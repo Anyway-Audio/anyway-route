@@ -2417,11 +2417,33 @@ async function asleep(browser) {
   for (const s of (process.env.E2E_SCENE ?? "").includes("asleep") ? [12, 22, 50] : [22]) {
     await watch();
     await stop(s * 1000);
-    await until("the page checks", async () => (await seen()).some((x) => x === "good Checking"), 15000);
+    await until("the page checks", async () => (await seen()).some((x) => x === "good Checking"), 15000).catch(async (e) => {
+      throw new Error(`${e.message} after a stop of ${s} s (${await browser.evaluate("JSON.stringify([window.__signs, Math.round(performance.now())])")})`);
+    });
     await until("and says Live again", async () => (await seen()).at(-1) === "good Live", 15000);
     await sleep(8000);
     const all = await seen();
     ok(all.every((x) => x === "good Live" || x === "good Checking") && all.at(-1) === "good Live", `asleep: stopped for ${s} s and woken, the page keeps the dot, says "Checking", then "Live" (${all.join(", ")})`);
+  }
+  // The network comes back 8 s after the page: the engines are held from just after the stop
+  // began until then. What they said in between the two is read after the wake and is no sign of
+  // life: the sign keeps checking until they are heard. Held for 20 s in all: an engine's own
+  // watchdog ends it after 30.
+  {
+    await watch();
+    const tree = processTree(browser.child.pid);
+    for (const p of tree) process.kill(p, "SIGSTOP");
+    await sleep(300);
+    for (const e of [A, B]) e.child.kill("SIGSTOP");
+    await sleep(12_000);
+    for (const p of tree.reverse()) process.kill(p, "SIGCONT");
+    await sleep(8000);
+    const held = await seen();
+    for (const e of [A, B]) e.child.kill("SIGCONT");
+    await until("Live once they are heard", async () => (await seen()).at(-1) === "good Live", 20000);
+    await sleep(5000);
+    const all = await seen();
+    ok(held.at(-1) === "good Checking" && all.every((x) => x === "good Live" || x === "good Checking") && all.at(-1) === "good Live", `asleep: with the network back only 8 s after the wake the page checks until then, and says no cross (${all.join(", ")})`);
   }
   // One that died meanwhile is told within 25 s of the page's running.
   await watch();

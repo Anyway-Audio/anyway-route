@@ -1914,7 +1914,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "da02b8b1dce3641f";
+export const PAGE_ID = "e98f9e82670d0692";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3241,7 +3241,9 @@ export class Network {
     return [...this.check.live].some(([key, failed]) => {
       const p = this.peers.get(key);
       if (!p || p.closedForGood) return false;
-      if (p.reachable && p.heardAt >= this.check.ms) return false;
+      // Not what was sent before the stop and read after it: its clock is asked every
+      // CLOCK_POLL_MS, so a living one has said something new by then.
+      if (p.reachable && p.heardAt >= this.check.ms + CLOCK_POLL_MS) return false;
       return since < FAILED_TELLS_MS || p.failedAttempts() <= failed;
     });
   }
@@ -3326,7 +3328,7 @@ export class Network {
     }
     for (const [key, p] of this.peers) {
       if (key === this.homeKey || this.extras.includes(key) || listed.has(key)) continue;
-      this.leave(p, found);
+      this.leave(p);
       p.close();
       this.peers.delete(key);
     }
@@ -3343,20 +3345,19 @@ export class Network {
   }
 
   /**
-   * A peer whose device is not in the list of those found (`found`) any more. An engine that was
+   * A peer whose device is not in the list of those found any more. An engine that was
    * live, went silent and left with no goodbye is kept, for the link sign to say, until it is
    * back or a person takes it away.
    */
-  leave(p, found) {
+  leave(p) {
     const id = engineId(p);
     if (p.isAnyway !== true || p.lastWord === null) return;
     const silent = this.now() - p.lastWord;
     // Just after a stop of the page itself its last word may have waited to be read since before:
     // whether it said goodbye is not known then, and it is kept.
     const slept = this.attention.wokeAt !== null && this.now() - this.attention.wokeAt < CHECKING_MS[1];
-    // Found at another address: it moved. The same entry without one is no move: an entry runs out
-    // piece by piece, its WebSocket address before the rest.
-    if ((silent <= GOODBYE_MS && !slept) || found.some((f) => f.wsUrl && f.aid && f.aid === id)) return;
+    // One found at another address is kept as well, until it is live there.
+    if (silent <= GOODBYE_MS && !slept) return;
     this.gone.delete(id);
     this.gone.set(id, { name: (p.identity && p.identity.name) || p.foundName || p.key, since: Math.round(Date.now() - silent) });
     while (this.gone.size > GONE_KEPT) this.gone.delete(this.gone.keys().next().value);
@@ -6946,11 +6947,17 @@ function start() {
   }
 
   let linkSum = null;
-  /** The details as last built: built again only when something in them changed. */
+  /** The details as last built, and when: built again only when something in them changed. */
   let linkSig = "";
+  let linkBuiltAt = -Infinity;
+  let linkKeys = "";
   function drawLinkPanel(sum) {
     const sig = JSON.stringify([sum.count, sum.devices]);
+    const keys = JSON.stringify(sum.devices.map((d) => [d.name, d.gone]));
     if (sig === linkSig && ui.linkPanel.childElementCount) return;
+    // Another line, not only another word in one: what stood under the pointer may be another now.
+    if (keys !== linkKeys) linkBuiltAt = performance.now();
+    linkKeys = keys;
     linkSig = sig;
     const list = el("ul");
     for (const d of sum.devices) {
@@ -6971,7 +6978,9 @@ function start() {
     const b = el("button", "text", words);
     b.type = "button";
     b.setAttribute("aria-label", label);
-    b.addEventListener("click", () => {
+    b.addEventListener("click", (ev) => {
+      // A line that came or went a moment ago has moved the others under the pointer.
+      if (ev.detail !== 0 && performance.now() - linkBuiltAt < PRESS_SETTLE_MS) return say(MOVED_PAGE);
       network.forget(id);
       // The button goes with its line.
       ui.linkSign.focus();

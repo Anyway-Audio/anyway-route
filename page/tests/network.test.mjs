@@ -718,14 +718,16 @@ test("after a stop the sign is held until each link that was live is heard again
   run(1000);
   assert.equal(net.checking, false);
   // Its connections time out after the wake: held while they are made again, past the 5 s.
+  // What was sent before the stop is read just after it, and is no sign of life.
   stop(50_000);
   assert.equal(net.checking, true, "before the first beat");
   net.beat();
+  hear(peer, a, b);
   run(1500);
-  hear(peer);
   set(a, false);
   set(b, false);
   run(5000);
+  hear(peer);
   assert.equal(net.checking, true);
   set(a, true);
   hear(a);
@@ -748,9 +750,10 @@ test("after a stop the sign is held until each link that was live is heard again
   // One that is gone: told once a new attempt has failed, from 10 s on.
   stop(50_000);
   net.beat();
-  hear(peer, a);
   set(b, false, 1);
-  run(9500);
+  run(3000);
+  hear(peer, a);
+  run(6500);
   assert.equal(net.checking, true);
   run(500);
   assert.equal(net.checking, false);
@@ -761,9 +764,9 @@ test("after a stop the sign is held until each link that was live is heard again
   const woke = now;
   set(b, false);
   run(6000);
+  hear(peer, a);
   now += 6000;
   net.beat();
-  hear(peer, a);
   run(20_000 - (now - woke) - BEAT_MS);
   assert.equal(net.checking, true);
   run(BEAT_MS);
@@ -802,13 +805,14 @@ test("an engine that goes with no goodbye is kept until it is back, by its ID, o
   draws = 0;
   net.forget(id(3));
   assert.deepEqual([gone(), draws], [[], 1]);
-  // Moved, not gone: its old address leaves the list as its new one comes.
+  // Found at another address: kept until it is live there, since it may have died on the way.
   now += 60_000;
   net.peer("ws://127.0.5.9:8080/").reachable = false;
   net.follow([at(1, 10)]);
+  assert.deepEqual(gone().map((g) => g[2]), [id(1)]);
+  live(1, 10);
   assert.deepEqual(gone(), []);
   // An entry runs out piece by piece: its address goes first, its name and ID a moment later.
-  live(1, 10);
   now += 60_000;
   net.peer("ws://127.0.5.10:8080/").reachable = false;
   net.follow([{ ...at(1, 10), wsUrl: "" }]);
@@ -830,7 +834,7 @@ test("an engine that goes with no goodbye is kept until it is back, by its ID, o
   assert.deepEqual(gone().map((g) => g[0]), ["Pi 2"]);
   net.forget();
   // Bounded, the newest kept; all at once by one press.
-  for (let i = 0; i < GONE_KEPT + 5; i++) net.leave({ key: `k${i}`, isAnyway: true, lastWord: 0, identity: { name: `Old ${i}` }, deviceInfo: { aid: id(1000 + i) } }, []);
+  for (let i = 0; i < GONE_KEPT + 5; i++) net.leave({ key: `k${i}`, isAnyway: true, lastWord: 0, identity: { name: `Old ${i}` }, deviceInfo: { aid: id(1000 + i) } });
   assert.equal(gone().length, GONE_KEPT);
   assert.equal(gone().at(-1)[0], `Old ${GONE_KEPT + 4}`);
   net.forget();
