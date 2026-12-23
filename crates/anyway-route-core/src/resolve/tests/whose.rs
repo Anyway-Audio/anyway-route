@@ -1778,6 +1778,9 @@ impl World {
                 let its = (host(u.host), u.session);
                 let mut told = self.dir.held.values();
                 let old = told.any(|(i, ..)| i.name == NAMES[0] && i.origin == host(u.host));
+                // Nor one that has played for the whole wait under an announcement of the name.
+                let long = |p: &Path| !p.own.is_empty() && self.now - p.since >= NEWCOMER_MS;
+                let old = old || self.s.paths.iter().any(long);
                 assert!(
                     old || self.s.paths.iter().any(|p| p.known || p.own.contains(&its))
                         || self.right_since.is_none_or(|t| self.now - t < 3_000),
@@ -1878,7 +1881,14 @@ fn audio_announced_under_another_name_is_never_played_whatever_happens() {
             }
             // From an address no announcement gives, it is not told from those of another name
             // there: once they have timed out.
-            let ms = if w.units[0].away.is_some() {
+            // And while a unit gone without a word is still announced under the name at another
+            // address, the entry may stay there (rule 6), as above.
+            let stale = w
+                .dir
+                .held
+                .values()
+                .any(|(i, ..)| i.name == NAMES[0] && i.origin != host(w.units[0].host));
+            let ms = if w.units[0].away.is_some() || stale {
                 380_000
             } else {
                 60_000

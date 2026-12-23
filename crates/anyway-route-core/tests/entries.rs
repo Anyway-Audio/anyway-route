@@ -504,6 +504,8 @@ impl W {
             };
             if own.iter().any(|(o, _)| several(*o)) {
                 self.vouched.insert(u.from);
+                // Its wait counts from when one of them is left.
+                self.on_since = self.now;
             } else {
                 self.confirmed.insert(u.from);
             }
