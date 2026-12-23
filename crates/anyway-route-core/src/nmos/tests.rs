@@ -1128,7 +1128,10 @@ mod is05 {
                             "transport_file": {"data": sdp, "type": "application/sdp"}})),
             );
                 assert_eq!(s, 200, "{body}");
-                receives(&n.api.receiver_active(rx).unwrap().params)
+                let active = n.api.receiver_active(rx).unwrap();
+                // The clock of these tests stands still, and the number is of the time.
+                assert!(taken(active).is_some());
+                receives(&active.params)
             };
         let first = activate(None, DESK);
         let id = "8d1d7b7c-0b3c-4d63-9f2c-6f9d5a0e1b11";
@@ -4022,6 +4025,8 @@ mod monitors {
     struct Bench {
         core: Core,
         reader: Reader,
+        /// The Sender's activation, as the Connection API has it.
+        take: Option<u64>,
         ms: u64,
         sent: u64,
     }
@@ -4036,6 +4041,7 @@ mod monitors {
             let b = Bench {
                 core,
                 reader: Reader::default(),
+                take: Some(1),
                 ms: 0,
                 sent: 0,
             };
@@ -4081,7 +4087,7 @@ mod monitors {
             let now = Duration::from_millis(self.ms);
             let (_, _, o) = self
                 .reader
-                .read(&self.core, &settings(), &up, now, &|_, _| 1)
+                .read(&self.core, &settings(), &up, now, &|_, _| (1, self.take))
                 .into_iter()
                 .find(|(d, _, _)| *d == Direction::Sender)
                 .unwrap();
@@ -4116,6 +4122,23 @@ mod monitors {
         assert_eq!(o.source, None);
         b.pass(250);
         assert_eq!(b.look().link, Reading::Healthy);
+    }
+
+    /// By this a monitor sees a take that changes nothing, which BCP-008 has as a new start
+    /// (and the row `nmos.monitor-new-start` holds back when it is repeated).
+    #[test]
+    fn a_take_that_changes_nothing_is_seen_and_a_change_elsewhere_is_none() {
+        let (_d, mut b) = Bench::new("takes");
+        let first = b.look();
+        b.take = Some(2);
+        let again = b.look();
+        assert_ne!(again.taken, first.taken);
+        assert_eq!(again.activation, first.activation);
+        // The page changes it: the Connection API then shows no activation.
+        b.take = None;
+        assert_eq!(b.look().taken, again.taken);
+        b.take = Some(3);
+        assert_ne!(b.look().taken, again.taken);
     }
 
     #[test]

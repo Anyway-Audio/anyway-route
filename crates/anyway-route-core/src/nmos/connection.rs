@@ -971,8 +971,8 @@ pub fn activate_sender(
 
 /// A number for what a Receiver receives: the groups, ports and sources of its legs, and the
 /// format of its stream. The same for an activation that changes none of these (another
-/// `sender_id`, another text of the same description), however often it is made: the status
-/// monitors take another number for a new start, which holds faults back for a while.
+/// `sender_id`, another text of the same description), however often it is made: by this the
+/// status monitors tell a repeated activation, which is a new start only once in 30 s.
 pub fn receives(p: &ReceiverStaged) -> u64 {
     let streams = (p.transport_file.data.as_deref())
         .and_then(|t| Sdp::parse(t).ok())
@@ -1002,6 +1002,12 @@ pub fn sends(p: &SenderStaged) -> u64 {
         .map(|l| (l.destination_ip, l.destination_port))
         .collect();
     number(&legs)
+}
+
+/// A number for the activation a Receiver or Sender is in: another one at each, also at one
+/// that changes nothing. None after a change made elsewhere, which is no activation.
+pub fn taken<P>(active: &anyway_control_nmos::is05::Response<P>) -> Option<u64> {
+    active.activation.activation_time.map(|t| number(&t))
 }
 
 fn number(what: &impl std::fmt::Debug) -> u64 {

@@ -370,6 +370,8 @@ pub struct Reader {
     /// How often packets were seen to come in or go out, by Receiver and Sender: rises only
     /// for what is on it now, whatever was before.
     alive: BTreeMap<Uuid, u64>,
+    /// Which activation each Receiver and Sender was last in.
+    taken: BTreeMap<Uuid, u64>,
     /// The engine's last health point, and when it was first seen here.
     pulse: Option<(u64, u64)>,
 }
@@ -385,37 +387,37 @@ fn count(name: &str, description: &str, value: u64, run: u64) -> Vec<Count> {
 
 impl Reader {
     /// Each Receiver and Sender as the engine has it at `now` (its monotonic time). `links`
-    /// are the node's interfaces in the order of `settings.interfaces`; `activation` gives the
-    /// number of a resource's last activation.
+    /// are the node's interfaces in the order of `settings.interfaces`; `activation` gives a
+    /// resource's numbers: what it is connected to ([`receives`](super::connection::receives),
+    /// [`sends`](super::connection::sends)), and which activation it is in
+    /// ([`taken`](super::connection::taken)).
     pub fn read(
         &mut self,
         core: &Core,
         settings: &NodeSettings,
         links: &[Link],
         now: Duration,
-        activation: &dyn Fn(Direction, Uuid) -> u64,
+        activation: &dyn Fn(Direction, Uuid) -> (u64, Option<u64>),
     ) -> Vec<(Direction, Uuid, Observation)> {
         let ids = ids(core);
         let patch = core.patch();
         let now_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
         let mut out = Vec::new();
+        let mut taken = BTreeMap::new();
         self.heard.retain(|id, _| patch.get(*id).is_some());
         for first in receiver_firsts(patch.outputs.len()) {
             let id = receiver_id(&ids, first);
             let held = holder(patch, first);
-            let o = self.receiver(
-                core,
-                id,
-                held,
-                links,
-                (now_ms, activation(Direction::Receiver, id)),
-            );
+            let (number, take) = activation(Direction::Receiver, id);
+            taken.insert(id, take);
+            let o = self.receiver(core, id, held, links, (now_ms, number));
             out.push((Direction::Receiver, id, o));
         }
         self.sends.retain(|id, _| patch.send(*id).is_some());
         for send in &patch.sends {
             let id = ids.sender(&send.uid);
-            let number = activation(Direction::Sender, id);
+            let (number, take) = activation(Direction::Sender, id);
+            taken.insert(id, take);
             let o = match core.send_state(send.id) {
                 Some(st) => {
                     let st = st.clone();
@@ -434,6 +436,13 @@ impl Reader {
         }
         self.alive
             .retain(|id, _| out.iter().any(|(_, seen, _)| seen == id));
+        self.taken.retain(|id, _| taken.contains_key(id));
+        for (_, id, o) in &mut out {
+            // A change made elsewhere (the page, say) is no activation: the last one stays.
+            let last = self.taken.entry(*id).or_default();
+            *last = taken.get(id).copied().flatten().unwrap_or(*last);
+            o.taken = *last;
+        }
         if !self.engine_looks(core, now_ms) {
             for (_, _, o) in &mut out {
                 let unknown = || Reading::NotMeasured("the engine has stopped looking".into());
@@ -507,6 +516,7 @@ impl Reader {
         Observation {
             active: held.is_some_and(|s| s.enabled),
             activation,
+            taken: 0,
             alive,
             link: link_reading(links, &heard),
             connection: state
@@ -588,6 +598,7 @@ impl Reader {
         Observation {
             active: enabled,
             activation,
+            taken: 0,
             alive,
             link: link_reading(&links[..links.len().min(1)], &[heard]),
             connection: transmission,
@@ -606,6 +617,7 @@ fn unread(active: bool, activation: u64, settings: &NodeSettings, links: &[Link]
     Observation {
         active,
         activation,
+        taken: 0,
         alive: 0,
         link: link_reading(&links[..links.len().min(1)], &[]),
         connection: unknown(),

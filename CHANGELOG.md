@@ -15,7 +15,8 @@ listed at its end.
   IS-12, with the monitors of BCP-008-01 and BCP-008-02: the link, the packets, the
   synchronisation, the stream or the input, and one overall status, told as it changes, with
   the cause in words and counts of lost and late packets. What the engine cannot measure is
-  never shown as healthy: it reads partially healthy, "Not measured: ...". See `docs/nmos.md`,
+  never shown as healthy: it reads partially healthy, "Not measured: ...". A take shows healthy
+  for 3 s, then what is true; the same take again within 30 s does not. See `docs/nmos.md`,
   "Status monitoring".
 
 ### Added: NMOS channel mapping (IS-08) and system parameters (IS-09)

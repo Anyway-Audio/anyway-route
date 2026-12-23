@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use anyway_control_net::device::IpPrefix;
 use anyway_route::core::core::{lock, Core, Refused, Shared};
 use anyway_route::core::nmos::connection::{
-    receives, sends, settle, snapshot, sync, Activated, Served, Snapshot, Synced,
+    receives, sends, settle, snapshot, sync, taken, Activated, Served, Snapshot, Synced,
 };
 use anyway_route::core::nmos::mapping::{known_of, CoreMap, Mapped, SharedKnown};
 use anyway_route::core::nmos::model::api::{
@@ -398,8 +398,12 @@ impl Node {
         };
         let api = &self.api;
         let activation = |direction, id| match direction {
-            Direction::Receiver => api.receiver_active(id).map_or(0, |a| receives(&a.params)),
-            Direction::Sender => api.sender_active(id).map_or(0, |a| sends(&a.params)),
+            Direction::Receiver => api
+                .receiver_active(id)
+                .map_or((0, None), |a| (receives(&a.params), taken(a))),
+            Direction::Sender => api
+                .sender_active(id)
+                .map_or((0, None), |a| (sends(&a.params), taken(a))),
         };
         let (name, (works, details), seen) = {
             let c = lock(&m.core);
