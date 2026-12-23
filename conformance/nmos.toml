@@ -10,11 +10,11 @@
 # Evidence is `kind:text`: test (runs with cargo test), run (a heading of
 # a record: a run of software alone), doc and code. A requirement that only the code shows is answered "unverified".
 standard = "nmos"
-form = "the pages of IS-04 v1.3, IS-05 v1.1 and v1.2, IS-08 v1.0, IS-09 v1.0 and BCP-002 that bind a node, as NMOS has no form of its own: the numbers are ours, and \"shall\" stands for its MUST"
+form = "the pages of IS-04 v1.3, IS-05 v1.1 and v1.2, IS-08 v1.0, IS-09 v1.0, IS-12 v1.0, MS-05-02 v1.0, BCP-002 and BCP-008 v1.0 that bind a node, as NMOS has no form of its own: the numbers are ours, and \"shall\" stands for its MUST"
 scope = [
   "**Covers:** `anyway-route run --nmos`, the engine as an NMOS node. NMOS is off without that flag.",
   "**Not built:** TLS (BCP-003-01) and authorization (IS-10): the rows at the end say no to both.",
-  "**Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22 (the last time on `5d47a414`), with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01 (in two runs of four one warned: 4-PP-c), IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). On another build of the same day no test failed in IS-08-01, IS-08-02 and IS-09-02. That is not JT-NM testing, and not a certificate.",
+  "**Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22 (the last time on `5d47a414`), with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01 (in two runs of four one warned: 4-PP-c), IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). On another build of the same day no test failed in IS-08-01, IS-08-02 and IS-09-02. On 2026-12-23 none failed in BCP-008-01-01 and BCP-008-02-01; 26 did in IS-12-01, all by the user labels a controller cannot set here (MS-NC-a). That is not JT-NM testing, and not a certificate.",
   "**Tried against:** the open-source `nmos-cpp` registry and a script acting as the controller. No commercial controller or registry has been tried, no second machine, and no send timed by PTP while NMOS ran.",
 ]
 
@@ -36,19 +36,7 @@ answer = "Linux and macOS; on Windows it has run only in tests. The AMWA tool wa
 
 [[identification]]
 item = "Protocol"
-answer = "AMWA IS-04 v1.3; IS-05 v1.1 and v1.2; IS-08 v1.0; IS-09 v1.0 (as a node reads it); BCP-002-01 and BCP-002-02"
-
-[[untied]]
-departure = "nmos.monitor-new-start"
-why = "Of IS-12 and BCP-008, which this release does not have (O-a)"
-
-[[untied]]
-departure = "nmos.monitor-not-measured"
-why = "Of IS-12 and BCP-008, which this release does not have (O-a)"
-
-[[untied]]
-departure = "nmos.labels-refused"
-why = "Of IS-12 and BCP-008, which this release does not have (O-a)"
+answer = "AMWA IS-04 v1.3; IS-05 v1.1 and v1.2; IS-08 v1.0; IS-09 v1.0 (as a node reads it); IS-12 v1.0; BCP-002-01 and BCP-002-02; BCP-008-01 and BCP-008-02 v1.0"
 
 [[section]]
 clause = "IS-04 APIs"
@@ -774,6 +762,370 @@ evidence = [
 note = "Not taken: nothing proves who runs a System API. A PTP domain that is not the engine's is shown as an alert"
 
 [[section]]
+clause = "IS-12, MS-05-02"
+title = "The Control Protocol and the device model, v1.0"
+
+[[section.statement]]
+id = "12-a"
+level = "shall"
+feature = "The Device names the address of the control endpoint, a WebSocket"
+answer = "yes"
+evidence = [
+  "test:a_controller_watches_a_receiver_over_is12_and_sees_its_activation",
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, IS-12-01",
+]
+
+[[section.statement]]
+id = "12-b"
+level = "shall"
+feature = "Commands, subscriptions, notifications and errors, as the schemas have them"
+answer = "yes"
+evidence = [
+  "test:a_controller_watches_a_receiver_over_is12_and_sees_its_activation",
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, IS-12-01",
+]
+note = "26 tests of the tool fail, all by the user label of MS-NC-a"
+
+[[section.statement]]
+id = "12-c"
+level = "shall"
+feature = "The connection is kept open until the controller closes it"
+answer = "partial"
+evidence = [
+  "doc:docs/nmos.md",
+]
+note = "In normal use. One is closed, with the reason, for a controller that falls behind, floods or no longer answers, and when places run out"
+
+[[section.statement]]
+id = "MS-a"
+level = "shall"
+feature = "A root block, a device manager and a class manager, with the standard classes and types as they are published"
+answer = "yes"
+evidence = [
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, IS-12-01",
+]
+
+[[section.statement]]
+id = "MS-NC-a"
+level = "information"
+feature = "A controller can set user labels"
+answer = "no"
+strict = "no"
+evidence = [
+  "test:a_controller_watches_a_receiver_over_is12_and_sees_its_activation",
+]
+departures = ["nmos.labels-refused"]
+note = "Refused with 401: an NMOS controller has an operator's rights, and a label needs an administrator"
+
+[[section.statement]]
+id = "MS-NC-b"
+level = "shall"
+feature = "Each change of a property is told to those subscribed to its object"
+answer = "yes"
+evidence = [
+  "test:a_controller_watches_a_receiver_over_is12_and_sees_its_activation",
+]
+
+[[section]]
+clause = "BCP-008-01"
+title = "Receiver status monitoring, v1.0"
+
+[[section.statement]]
+id = "8-01-a"
+level = "shall"
+feature = "After each activation it reads healthy, and what is worse is told only after the reporting delay"
+answer = "partial"
+evidence = [
+  "test:a_controller_watches_a_receiver_over_is12_and_sees_its_activation",
+  "test:a_take_that_changes_nothing_is_seen_and_a_change_elsewhere_is_none",
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-01-01",
+]
+departures = ["nmos.monitor-new-start"]
+note = "After each, but for one repeated within 30 s"
+
+[[section.statement]]
+id = "8-01-b"
+level = "shall"
+feature = "Each activation resets the counters"
+answer = "partial"
+evidence = [
+  "test:a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse",
+  "test:a_controller_watches_a_receiver_over_is12_and_sees_its_activation",
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-01-01",
+]
+departures = ["nmos.monitor-new-start"]
+note = "As the row before. Unless a controller turned that off, which the standard allows"
+
+[[section.statement]]
+id = "8-01-c"
+level = "shall"
+feature = "Each activation resets the messages"
+answer = "partial"
+evidence = [
+  "test:a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse",
+  "test:a_controller_watches_a_receiver_over_is12_and_sees_its_activation",
+]
+departures = ["nmos.monitor-new-start"]
+note = "As the row before"
+
+[[section.statement]]
+id = "8-01-d"
+level = "shall"
+feature = "The link: all, some or none of its interfaces up"
+answer = "partial"
+evidence = [
+  "test:a_link_is_up_only_when_the_system_says_so_or_packets_come_in_on_it",
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-01-01",
+]
+departures = ["nmos.monitor-not-measured"]
+note = "Read on Linux. On macOS and Windows it is known by packets that come in, or an address that has gone"
+
+[[section.statement]]
+id = "8-01-e"
+level = "shall"
+feature = "The connection: every packet comes, one path covers for the other, or packets are lost"
+answer = "partial"
+evidence = [
+  "test:a_connection_is_healthy_only_while_packets_come_whole_and_in_time",
+  "test:an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted",
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-01-01",
+]
+departures = ["nmos.monitor-not-measured"]
+note = "Not measured in the first second of packets, and when the engine has stopped looking"
+
+[[section.statement]]
+id = "8-01-f"
+level = "shall"
+feature = "The external synchronisation, and its source"
+answer = "partial"
+evidence = [
+  "test:a_receiver_is_synchronised_by_what_times_its_stream",
+  "test:an_engine_that_stops_looking_is_not_believed",
+  "test:a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse",
+]
+departures = ["nmos.monitor-not-measured"]
+note = "Not used for a stream or a send that PTP does not time. Not measured for a stream with no description yet"
+
+[[section.statement]]
+id = "8-01-g"
+level = "shall"
+feature = "The stream: it can be decoded, and is what was expected"
+answer = "partial"
+evidence = [
+  "test:a_connection_is_healthy_only_while_packets_come_whole_and_in_time",
+  "test:an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted",
+]
+departures = ["nmos.monitor-not-measured"]
+note = "Not measured with no packets to look at. A sound card that stands still while packets come is not seen: it reads healthy"
+
+[[section.statement]]
+id = "8-01-h"
+level = "shall"
+feature = "Worse is told at once, better only once it has held for the delay; steps to worse are counted, and those from or to inactive are not"
+answer = "yes"
+evidence = [
+  "test:a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse",
+]
+
+[[section.statement]]
+id = "8-01-i"
+level = "shall"
+feature = "A controller can set the delay, and take counters and messages away"
+answer = "yes"
+evidence = [
+  "test:a_controller_watches_a_receiver_over_is12_and_sees_its_activation",
+  "test:a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse",
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-01-01",
+]
+note = "0 to 10 s, for every controller, until the engine stops"
+
+[[section.statement]]
+id = "8-01-j"
+level = "shall"
+feature = "The overall status is made of the others by the rules"
+answer = "yes"
+evidence = [
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-01-01",
+]
+
+[[section.statement]]
+id = "8-01-k"
+level = "shall"
+feature = "Turned off, it is inactive at once, with nothing unhealthy between"
+answer = "yes"
+evidence = [
+  "test:a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse",
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-01-01",
+]
+
+[[section.statement]]
+id = "8-01-l"
+level = "shall"
+feature = "Each monitor names its IS-04 Receiver, and stays with it"
+answer = "yes"
+evidence = [
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-01-01",
+]
+
+[[section.statement]]
+id = "8-01-m"
+level = "shall"
+feature = "Counters of lost and late packets"
+answer = "yes"
+evidence = [
+  "test:a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse",
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-01-01",
+]
+
+[[section]]
+clause = "BCP-008-02"
+title = "Sender status monitoring, v1.0"
+
+[[section.statement]]
+id = "8-02-a"
+level = "shall"
+feature = "After each activation it reads healthy, and what is worse is told only after the reporting delay"
+answer = "partial"
+evidence = [
+  "test:a_controller_watches_a_receiver_over_is12_and_sees_its_activation",
+  "test:a_take_that_changes_nothing_is_seen_and_a_change_elsewhere_is_none",
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-02-01",
+]
+departures = ["nmos.monitor-new-start"]
+note = "After each, but for one repeated within 30 s"
+
+[[section.statement]]
+id = "8-02-b"
+level = "shall"
+feature = "Each activation resets the counters"
+answer = "partial"
+evidence = [
+  "test:a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse",
+  "test:a_controller_watches_a_receiver_over_is12_and_sees_its_activation",
+]
+departures = ["nmos.monitor-new-start"]
+note = "As the row before. Unless a controller turned that off, which the standard allows"
+
+[[section.statement]]
+id = "8-02-c"
+level = "shall"
+feature = "Each activation resets the messages"
+answer = "partial"
+evidence = [
+  "test:a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse",
+  "test:a_controller_watches_a_receiver_over_is12_and_sees_its_activation",
+]
+departures = ["nmos.monitor-new-start"]
+note = "As the row before"
+
+[[section.statement]]
+id = "8-02-d"
+level = "shall"
+feature = "The link: all, some or none of its interfaces up"
+answer = "partial"
+evidence = [
+  "test:a_link_is_up_only_when_the_system_says_so_or_packets_come_in_on_it",
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-02-01",
+]
+departures = ["nmos.monitor-not-measured"]
+note = "Read on Linux. On macOS and Windows it is known by packets that come in, or an address that has gone, so a Sender alone there reads some down"
+
+[[section.statement]]
+id = "8-02-e"
+level = "shall"
+feature = "The transmission: packets leave, or errors"
+answer = "partial"
+evidence = [
+  "test:a_send_is_healthy_only_while_its_packets_leave",
+  "test:a_send_whose_count_stands_still_is_not_healthy",
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-02-01",
+]
+departures = ["nmos.monitor-not-measured"]
+note = "Not measured when the engine has stopped looking"
+
+[[section.statement]]
+id = "8-02-f"
+level = "shall"
+feature = "The external synchronisation, and its source"
+answer = "partial"
+evidence = [
+  "test:the_engines_clock_is_healthy_only_when_locked_to_a_leader",
+  "test:an_engine_that_stops_looking_is_not_believed",
+  "test:a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse",
+]
+departures = ["nmos.monitor-not-measured"]
+note = "Not used for a stream or a send that PTP does not time. Not measured before the engine has looked at the send"
+
+[[section.statement]]
+id = "8-02-g"
+level = "shall"
+feature = "The essence: there is one, and it fits"
+answer = "partial"
+evidence = [
+  "test:a_send_is_healthy_only_while_its_packets_leave",
+]
+departures = ["nmos.monitor-not-measured"]
+note = "Not measured while nothing is sent. Silence is not looked for"
+
+[[section.statement]]
+id = "8-02-h"
+level = "shall"
+feature = "Worse is told at once, better only once it has held for the delay; steps to worse are counted, and those from or to inactive are not"
+answer = "yes"
+evidence = [
+  "test:a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse",
+]
+
+[[section.statement]]
+id = "8-02-i"
+level = "shall"
+feature = "A controller can set the delay, and take counters and messages away"
+answer = "yes"
+evidence = [
+  "test:a_controller_watches_a_receiver_over_is12_and_sees_its_activation",
+  "test:a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse",
+]
+note = "0 to 10 s, for every controller, until the engine stops"
+
+[[section.statement]]
+id = "8-02-j"
+level = "shall"
+feature = "The overall status is made of the others by the rules"
+answer = "yes"
+evidence = [
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-02-01",
+]
+
+[[section.statement]]
+id = "8-02-k"
+level = "shall"
+feature = "Turned off, it is inactive at once, with nothing unhealthy between"
+answer = "yes"
+evidence = [
+  "test:a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse",
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-02-01",
+]
+
+[[section.statement]]
+id = "8-02-l"
+level = "shall"
+feature = "Each monitor names its IS-04 Sender, and stays with it"
+answer = "yes"
+evidence = [
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-02-01",
+]
+
+[[section.statement]]
+id = "8-02-m"
+level = "shall"
+feature = "Counters of transmission errors"
+answer = "yes"
+evidence = [
+  "test:a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse",
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-02-01",
+]
+
+[[section]]
 clause = "BCP-002"
 title = "Grouping and asset information"
 
@@ -832,7 +1184,7 @@ title = "NMOS documents outside this statement"
 id = "O-a"
 level = "information"
 feature = "Not built"
-value = "BCP-004-01 receiver capabilities, IS-12 control, BCP-008 status"
+value = "BCP-004-01 receiver capabilities"
 
 [[section.statement]]
 id = "O-b"

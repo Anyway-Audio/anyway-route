@@ -4380,6 +4380,92 @@ mod monitors {
         assert_ne!(b.look().taken, again.taken);
     }
 
+    /// BCP-008-01 and -02, the rules AMWA's tool leaves to a person: worse at once and counted,
+    /// better after the delay; a new source; a reset; turned off, which counts nothing.
+    #[test]
+    fn a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse() {
+        use anyway_control_nmos::ncp::monitor::{Count, Monitor};
+        let (_d, mut b) = Bench::new("rules");
+        for _ in 0..12 {
+            b.pass(250);
+            b.look();
+        }
+        let good = b.look();
+        assert_eq!(good.connection, Reading::Healthy);
+        let mut m = Monitor::new();
+        let at = Duration::from_millis;
+        let mut look = |m: &mut Monitor, ms, o: Observation| {
+            m.observe(&o, at(ms));
+            let of = |i| m.property(4, i).unwrap();
+            // The connection, its count and its message; the synchronisation; the overall one.
+            (of(4), of(6), of(5), of(7), m.property(3, 1).unwrap())
+        };
+        let lost = |value| Count {
+            name: "Lost packets".into(),
+            description: String::new(),
+            value,
+            run: 1,
+        };
+        let well = |alive, lost_so_far| Observation {
+            alive,
+            synchronization: Reading::Healthy,
+            source: Some("A".into()),
+            lost: vec![lost(lost_so_far)],
+            ..good.clone()
+        };
+        let bad = |alive, lost_so_far| Observation {
+            connection: Reading::Unhealthy("packets lost".into()),
+            ..well(alive, lost_so_far)
+        };
+        look(&mut m, 0, well(1, 0));
+        assert_eq!(look(&mut m, 10_000, well(2, 0)).0, 1);
+        let worse = look(&mut m, 10_250, bad(3, 7));
+        assert_eq!((worse.0, worse.1, worse.4), (3.into(), 1.into(), 3.into()));
+        assert_eq!(worse.2, "packets lost");
+        // Well again: shown once it has held for 3 s, with what it was; no step to better counts.
+        assert_eq!(look(&mut m, 11_000, well(4, 7)).0, 3);
+        assert_eq!(look(&mut m, 13_900, well(5, 7)).0, 3);
+        let again = look(&mut m, 14_000, well(6, 7));
+        assert_eq!((again.0, again.1), (1.into(), 1.into()));
+        assert_eq!(again.2, "Previously: packets lost");
+        // Another leader: partially healthy for a while, though both were well.
+        let other = |alive| Observation {
+            source: Some("B".into()),
+            ..well(alive, 7)
+        };
+        assert_eq!(look(&mut m, 20_000, other(7)).3, 2);
+        assert_eq!(look(&mut m, 23_000, other(8)).3, 1);
+        // A reset takes counts and messages.
+        assert_eq!(m.lost()[0]["value"], 7);
+        m.reset();
+        let reset = look(&mut m, 23_250, other(9));
+        assert_eq!((reset.1, reset.2), (0.into(), Value::Null));
+        assert_eq!(m.lost()[0]["value"], 0);
+        // Turned off: inactive at once, and nothing counted.
+        let off = Observation {
+            active: false,
+            ..other(9)
+        };
+        let off = look(&mut m, 23_500, off);
+        assert_eq!((off.0, off.1, off.4), (0.into(), 0.into(), 0.into()));
+        // On again, and packets are lost. A take that changes nothing is a new start: healthy,
+        // count and message gone, and after the delay what is true. The next one is held back.
+        look(&mut m, 60_000, well(10, 7));
+        let take = |taken, alive| Observation {
+            taken,
+            ..bad(alive, 9)
+        };
+        let fault = |m: &mut Monitor, ms, o| {
+            let seen = look(m, ms, o);
+            (seen.0, seen.1, seen.2.is_null())
+        };
+        let (healthy, faulty) = ((1.into(), 0.into(), true), (3.into(), 1.into(), false));
+        assert_eq!(fault(&mut m, 70_000, take(good.taken, 11)), faulty);
+        assert_eq!(fault(&mut m, 91_000, take(good.taken + 1, 12)), healthy);
+        assert_eq!(fault(&mut m, 94_000, take(good.taken + 1, 13)), faulty);
+        assert_eq!(fault(&mut m, 95_000, take(good.taken + 2, 14)), faulty);
+    }
+
     #[test]
     fn a_send_whose_count_stands_still_is_not_healthy() {
         let (_d, mut b) = Bench::new("count");

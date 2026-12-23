@@ -1864,6 +1864,27 @@ async fn a_controller_watches_a_receiver_over_is12_and_sees_its_activation() {
     let subscribe = serde_json::json!({"messageType": 3, "subscriptions": [oid]}).to_string();
     c.write_all(&frame(&subscribe)).await.unwrap();
     assert_eq!(next_text(c).await["messageType"], 4);
+    // Each change that one message makes is told, in its order (MS-05-02).
+    let sets: Vec<Value> = [2, 3, 1]
+        .iter()
+        .map(|v| {
+            serde_json::json!({"handle": 1, "oid": oid, "methodId": {"level": 1, "index": 2},
+            "arguments": {"id": {"level": 3, "index": 3}, "value": v}})
+        })
+        .collect();
+    let sets = serde_json::json!({"messageType": 0, "commands": sets}).to_string();
+    c.write_all(&frame(&sets)).await.unwrap();
+    assert_eq!(next_text(c).await["messageType"], 1);
+    let mut told = Vec::new();
+    while told.len() < 3 {
+        for n in next_text(c).await["notifications"].as_array().unwrap() {
+            let e = &n["eventData"];
+            if e["propertyId"] == serde_json::json!({"level": 3, "index": 3}) {
+                told.push(e["value"].clone());
+            }
+        }
+    }
+    assert_eq!(told, [2, 3, 1]);
 
     let body = serde_json::json!({
         "master_enable": true,
