@@ -2169,6 +2169,175 @@ mod is05 {
         }
     }
 
+    /// Repeats what is set ten times, a second apart, while the stream plays; how many joins.
+    fn repeats(n: &mut Node, told: &mut Told, from_ms: u64, keys: &Value) -> usize {
+        told.take(n);
+        let mut joins = 0;
+        for i in 0..10 {
+            let ms = from_ms + i * 1_000;
+            n.at_ms(ms);
+            n.plays(ms);
+            assert_eq!(n.activate(keys.clone()).0, 200);
+            lock(&n.core).tick(ms + 500, ms + 2_500);
+            joins += told.take(n);
+        }
+        joins
+    }
+
+    #[test]
+    fn a_controller_that_repeats_itself_breaks_the_sound_once_whatever_the_filters_say() {
+        let from = Some(std::net::Ipv4Addr::new(192, 0, 2, 23));
+        let other = Some(std::net::Ipv4Addr::new(192, 0, 2, 24));
+        // The file's filter; the announcement's; and what it changes to while the stream plays.
+        for (file, announced, later) in [
+            (None, from, from),
+            (from, None, None),
+            (from, from, other),
+            (from, from, None),
+            (None, None, from),
+            (from, other, from),
+        ] {
+            for (with_file, by_page) in [(true, false), (false, false), (false, true)] {
+                let tag = format!("repeat{file:?}{announced:?}{later:?}{with_file}{by_page}");
+                let mut n = Node::new(&tag, 2);
+                let mut told = Told::default();
+                let mut stream = streams_of(&stream_sdp(3, false)).remove(0);
+                stream.source = file;
+                let sdp = stream.to_sdp();
+                let mut seen = sighting(3, false, false);
+                seen.stream.source = announced;
+                if by_page {
+                    // Subscribed by name: nothing a controller gave stands.
+                    let mut c = lock(&n.core);
+                    c.found(0, 2_000, seen.clone());
+                    let id = subscribe(&mut c, "Desk C", &[1, 2]);
+                    c.set_source(0, 2_000, id, "Desk C".into(), Some(sdp.clone()))
+                        .unwrap();
+                } else {
+                    let keys = json!({"transport_file": sdp_file(&sdp)});
+                    assert_eq!(n.activate(keys).0, 200);
+                }
+                n.plays(500);
+                lock(&n.core).found(600, 2_600, seen.clone());
+                n.plays(1_000);
+                seen.stream.source = later;
+                lock(&n.core).found(1_100, 3_100, seen);
+                n.sync(20);
+                let keys = if with_file {
+                    json!({"transport_file": sdp_file(&sdp)})
+                } else {
+                    json!({})
+                };
+                // Its first over NMOS may be a change: the page's subscription had no address
+                // given. What comes after it is a repeat.
+                n.at_ms(1_500);
+                assert_eq!(n.activate(keys.clone()).0, 200);
+                let joins = repeats(&mut n, &mut told, 2_000, &keys);
+                assert!(joins <= 1, "{tag}: {joins} joins");
+            }
+        }
+    }
+
+    /// Whatever filters are given and announced, on either leg, and whatever falls silent: a
+    /// controller that repeats itself ten times, a second apart, while the stream plays breaks it
+    /// for what it changes and for the one repeat the bound allows, not each time. Nearly always
+    /// that is twice at most; four times where the filters asked for and announced cross.
+    #[test]
+    fn repeats_each_second_are_bounded_whatever_the_filters_do() {
+        use crate::resolve::{PathState, SecondPath};
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut random = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let runs: u64 = std::env::var("ANYWAY_TEST_RUNS").map_or(60, |n| n.parse().unwrap());
+        let filters = [
+            None,
+            Some(std::net::Ipv4Addr::new(192, 0, 2, 81)),
+            Some(std::net::Ipv4Addr::new(192, 0, 2, 82)),
+        ];
+        let (mut most, mut sum, mut refused) = (0, 0, 0);
+        for run in 0..runs {
+            let mut n = two_legs(&format!("bounded{run}"));
+            let mut told = Told::default();
+            // The file, with a filter on each leg or none.
+            let mut sdp = stream_sdp(3, true);
+            let mut legs = streams_of(&sdp);
+            for l in &mut legs {
+                l.source = filters[random(3) as usize];
+                if let Some(a) = l.source {
+                    let c = format!("c=IN IP4 {}/32\r\n", l.destination);
+                    let f = format!("{c}a=source-filter: incl IN IP4 {} {a}\r\n", l.destination);
+                    sdp = sdp.replace(&c, &f);
+                }
+            }
+            assert_eq!(streams_of(&sdp)[1].source, legs[1].source);
+            let given = json!([{"source_ip": legs[0].source},
+                {"rtp_enabled": true, "source_ip": legs[1].source}]);
+            let file = json!({"transport_file": sdp_file(&sdp)});
+            // What is repeated: the file, the legs without it, neither, or nothing at all.
+            let none = json!({"data": null, "type": null});
+            let all = [
+                file.clone(),
+                json!({"transport_file": none, "transport_params": given}),
+                json!({"transport_file": none}),
+                json!({}),
+            ];
+            let keys = all[random(4) as usize].clone();
+            let (s, body) = n.activate(file);
+            assert_eq!(s, 200, "{body}");
+            let mut seen = sighting(3, true, false);
+            let (mut by_repeats, mut log) = (0, Vec::new());
+            for i in 0..40u64 {
+                let ms = 1_000 + i * 500;
+                n.at_ms(ms);
+                if random(3) != 0 {
+                    seen.stream.source = filters[random(3) as usize];
+                    seen.second.as_mut().unwrap().source = filters[random(3) as usize];
+                    lock(&n.core).found(ms, ms + 2_000, seen.clone());
+                }
+                // One path at least plays; the other for a while, or not.
+                let down = (run / 7 + i / 8) % 3;
+                let on = |p: u64| {
+                    if down == p {
+                        PathState::Silent
+                    } else {
+                        PathState::Active
+                    }
+                };
+                let paths = [on(0), on(1)];
+                n.plays_on(ms, SecondPath::Played { paths });
+                lock(&n.core).tick(ms, ms + 2_000);
+                let by_resolver = told.take(&n);
+                let mut asked = 0;
+                if i >= 20 && i % 2 == 0 {
+                    n.sync(20 + i);
+                    let (s, body) = n.activate(keys.clone());
+                    // 400: a file of two streams is not rewritten to what is joined by now.
+                    assert!(matches!(s, 200 | 400), "{body}");
+                    refused += usize::from(s == 400);
+                    asked = told.take(&n);
+                    by_repeats += asked;
+                }
+                log.push(format!(
+                    "{ms}: {by_resolver} {asked} {:?}",
+                    told.receiver(&n)
+                ));
+            }
+            most = most.max(by_repeats);
+            sum += by_repeats;
+            assert!(
+                by_repeats <= 4,
+                "run {run}, {by_repeats} joins, {keys}:\n{}",
+                log.join("\n")
+            );
+        }
+        println!("most {most}, {sum} in {runs} runs, {refused} refused");
+        assert!(sum > 0);
+    }
+
     #[test]
     fn a_name_tells_two_streams_apart_and_a_file_is_the_whole_description() {
         let a = sdp_file(&stream_sdp(0, true));
