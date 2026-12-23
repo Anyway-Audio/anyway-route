@@ -194,6 +194,13 @@ listed at its end.
   it, where one bad byte lost it all. None is ever dropped for another: past 256 the app says
   that a new one is not saved. `forget` lets go of a device; the app has no button for
   it yet.
+- **An address is not a device.** The phone saves which device each one a person added is (its
+  device ID and name) as it first answers. When another answers there one day, it is not shown
+  as the saved one: the row stays, off, and says "Another device answers here now (NAME); was
+  OLDNAME". Nothing is sent to the other until the person says that it is the one they mean
+  (`use_this_one`; the app has no button for it yet). A device saved by an earlier version is the
+  first that answers, said once. A device that is no Anyway device says no ID, so another of
+  that kind in its place is not told.
 - **No device takes another's place on the phone for what it says of itself.** One found that
   claims the device ID of one the person added is listed beside it, and a line says so; so are
   two of the person's own that answer at once with one ID (cards cloned from one image).

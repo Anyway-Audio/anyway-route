@@ -67,6 +67,8 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "func addAddress(host: String, port: UInt16)",
         "func forget(device: String) throws",
         "func deviceNote(device: String) -> String?",
+        "func otherDevice(device: String) -> OtherDevice?",
+        "func useThisOne(device: String) throws",
         "func foundNearby(host: String, port: UInt16, name: String)",
         "func streams() -> [StreamRow]",
         "func setListen(patch: ListenPatch) throws",

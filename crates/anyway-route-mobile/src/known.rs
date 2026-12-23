@@ -10,6 +10,10 @@
 //! it or a search found it is not kept: it is found again there, and judged again
 //! ([`crate::control`]).
 //!
+//! After a device's line, one that begins with `# id` says which device it is, as it said when it
+//! first answered: its device ID and its name. So another that answers at that address one day
+//! is not taken for it ([`crate::control`]). An earlier version passes over such a line.
+//!
 //! What can be read of a damaged file is kept: a line that is no device is passed over, and
 //! the others count.
 //!
@@ -55,6 +59,47 @@ pub struct Entry {
     pub id: String,
     /// The person added it or paired with it; false: from a list that did not say.
     pub own: bool,
+    /// Which device it is; None: it has not said yet.
+    pub who: Option<Who>,
+}
+
+/// Which device one is, as it says itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Who {
+    /// Its device ID, never zero.
+    pub aid: [u8; 16],
+    pub name: String,
+}
+
+/// What the line begins with that says which device the one on the line before is.
+const WHO: &str = "# id ";
+
+impl Who {
+    /// None for a device that says no ID.
+    pub fn new(aid: [u8; 16], name: &str) -> Option<Who> {
+        let name: String = name.chars().filter(|c| !c.is_control()).collect();
+        (aid != [0; 16]).then(|| Who {
+            aid,
+            name: name.trim().to_string(),
+        })
+    }
+
+    fn line(&self) -> String {
+        let hex: String = self.aid.iter().map(|b| format!("{b:02x}")).collect();
+        format!("{WHO}{hex} {}\n", self.name)
+    }
+
+    fn read(line: &str) -> Option<Who> {
+        let (hex, name) = line
+            .strip_prefix(WHO)?
+            .split_once(' ')
+            .unwrap_or((&line[WHO.len()..], ""));
+        if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let aid = u128::from_str_radix(hex, 16).ok()?.to_be_bytes();
+        Who::new(aid, name)
+    }
 }
 
 /// The list, and where it is kept.
@@ -88,7 +133,17 @@ impl Known {
         let text = String::from_utf8_lossy(&bytes);
         let says = text.lines().next().map(str::trim) == Some(HEAD);
         let mut entries: Vec<Entry> = Vec::new();
+        // Whether the line before was a device's.
+        let mut after_one = false;
         for line in text.lines().map(str::trim) {
+            if let Some(who) = Who::read(line) {
+                if let Some(e) = entries.last_mut().filter(|_| after_one) {
+                    e.who = Some(who);
+                }
+                after_one = false;
+                continue;
+            }
+            after_one = false;
             let (own, address) = match line.strip_prefix(UNSURE) {
                 Some(rest) => (false, rest.trim()),
                 None => (says, line),
@@ -98,7 +153,8 @@ impl Known {
                 // without the mark is theirs, though the first line be damaged.
                 let own = own || (!line.starts_with(UNSURE) && id.parse::<SocketAddrV4>().is_err());
                 entries.retain(|e| !e.id.eq_ignore_ascii_case(&id));
-                entries.push(Entry { id, own });
+                entries.push(Entry { id, own, who: None });
+                after_one = true;
             }
         }
         bound(&mut entries);
@@ -116,17 +172,28 @@ impl Known {
     /// given back, to be written once the lock `self` is held under is let go. None when `id`
     /// is no `host:port` (a Dante device's key) or is already the last one.
     pub fn note(&mut self, id: &str) -> Option<Note> {
-        let entry = Entry {
-            id: kept_as(id)?,
-            own: true,
-        };
-        if self.entries.last() == Some(&entry) || !self.keeps(&entry.id) && self.full() {
+        let id = kept_as(id)?;
+        let last = self.entries.last().is_some_and(|e| e.own && e.id == id);
+        if last || !self.keeps(&id) && self.full() {
             return None;
         }
-        self.entries
-            .retain(|e| !e.id.eq_ignore_ascii_case(&entry.id));
-        self.entries.push(entry);
+        let was = |e: &Entry| e.id.eq_ignore_ascii_case(&id);
+        let who = self.entries.iter().position(was);
+        let who = who.and_then(|i| self.entries.remove(i).who);
+        self.entries.push(Entry { id, own: true, who });
         bound(&mut self.entries);
+        Some(self.list())
+    }
+
+    /// Which device `id`, one of the person's own, is from now on; None: whichever answers
+    /// next. The list to write, as [`Known::note`] gives it; None when nothing changed.
+    pub fn is(&mut self, id: &str, who: Option<Who>) -> Option<Note> {
+        let same = |e: &&mut Entry| e.own && e.id.eq_ignore_ascii_case(id);
+        let entry = self.entries.iter_mut().find(same)?;
+        if entry.who == who {
+            return None;
+        }
+        entry.who = who;
         Some(self.list())
     }
 
@@ -169,6 +236,9 @@ impl Known {
             }
             text.push_str(&e.id);
             text.push('\n');
+            if let Some(who) = &e.who {
+                text.push_str(&who.line());
+            }
         }
         Note {
             file: self.file.clone(),
@@ -309,6 +379,45 @@ mod tests {
         let k = shown(&Known::load(path));
         assert_eq!(k[0], "?192.0.2.1:65000");
         assert_eq!((k[1].as_str(), k[3].as_str()), (want[1], want[3]));
+    }
+
+    #[test]
+    fn which_device_each_is_is_kept_beside_it() {
+        let path = temp("who");
+        let mut k = Known::load(path.clone());
+        let who = |n: u8, name: &str| Who::new([n; 16], name);
+        note(&mut k, "192.0.2.1:65000");
+        note(&mut k, "amp.example:65000");
+        note(&mut k, "192.0.2.3:65000");
+        k.is("192.0.2.1:65000", who(1, "Stage left \u{2014} 1\n# id"))
+            .unwrap()
+            .write();
+        k.is("AMP.example:65000", who(0xab, "")).unwrap().write();
+        assert!(
+            k.is("amp.example:65000", who(0xab, "")).is_none(),
+            "the same"
+        );
+        assert!(k.is("192.0.2.9:65000", who(1, "x")).is_none(), "not kept");
+        assert_eq!(Who::new([0; 16], "says none"), None);
+        // Reached again it moves to the end, and is who it was.
+        note(&mut k, "192.0.2.1:65000");
+        let of =
+            |k: &Known| -> Vec<Option<Who>> { k.entries().iter().map(|e| e.who.clone()).collect() };
+        let want = [who(0xab, ""), None, who(1, "Stage left \u{2014} 1# id")];
+        assert_eq!(of(&k), want);
+        assert_eq!(of(&Known::load(path.clone())), want);
+        // The addresses are lines of their own still, as an earlier version reads them.
+        let text = std::fs::read_to_string(&path).unwrap();
+        let earlier = text.lines().filter(|l| l.parse::<SocketAddrV4>().is_ok());
+        assert_eq!(earlier.count(), 2);
+        // Damaged, or after no device's line: that one is not known, the devices are.
+        let bad = text.replace("# id abab", "# id zbab").replace(
+            "192.0.2.3:65000",
+            "junk\n# id 00000000000000000000000000000001 x",
+        );
+        std::fs::write(&path, bad).unwrap();
+        let k = Known::load(path);
+        assert_eq!(of(&k), [None, who(1, "Stage left \u{2014} 1# id")]);
     }
 
     #[test]

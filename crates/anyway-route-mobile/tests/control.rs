@@ -54,6 +54,11 @@ struct Face {
 
 impl Face {
     fn serve(dir: &Folder, file: &str, name: &str, mode: Mode) -> Face {
+        Face::serve_at(dir, file, name, mode, 0)
+    }
+
+    /// [`Face::serve`] on `port`.
+    fn serve_at(dir: &Folder, file: &str, name: &str, mode: Mode, port: u16) -> Face {
         let core = Arc::new(Mutex::new(Core::open_with(
             Store::at(dir.0.join(file)).with_mode(mode),
             None,
@@ -87,7 +92,7 @@ impl Face {
             .block_on(control::serve_on(
                 face,
                 Listen {
-                    tcp: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                    tcp: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
                     web: None,
                     core_web: None,
                 },
@@ -1083,6 +1088,63 @@ fn the_last_streams_are_listed_stale_at_the_next_start() {
         .expect("kept from before");
     assert!(desk.stale);
     assert_eq!(desk.channels, 2);
+}
+
+/// An address given to another engine: it is not shown as the one the person added, nor
+/// patched, until they say it is the one they mean; and that holds after a restart.
+#[test]
+fn another_engine_at_a_saved_address_is_asked_about() {
+    use anyway_route::core::core::Identity;
+    let dir = Folder::new("another");
+    let named = |face: &Face, id: u8| {
+        lock(&face.core).set_identity(Identity {
+            aid: [id; 16],
+            caps: 0,
+        })
+    };
+    let row = |core: &MobileCore| core.devices().into_iter().next().unwrap();
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    named(&a, 1);
+    let (id, port) = (a.id(), a.port);
+    let core = phone(&dir);
+    core.add_address("127.0.0.1".into(), port);
+    until("Alpha is reached", || row(&core).reachable);
+    a.gone();
+    until("Alpha is gone", || !row(&core).reachable);
+    let b = Face::serve_at(&dir, "b.toml", "Bravo", Mode::Normal, port);
+    named(&b, 2);
+    until("Bravo answers there", || {
+        core.other_device(id.clone()).is_some()
+    });
+    let other = core.other_device(id.clone()).unwrap();
+    assert_eq!(
+        (other.name.as_str(), other.was.as_str()),
+        ("Bravo", "Alpha")
+    );
+    let line = "Another device answers here now (Bravo); was Alpha";
+    assert_eq!(core.device_note(id.clone()).as_deref(), Some(line));
+    assert_eq!(
+        (row(&core).name.as_str(), row(&core).reachable),
+        ("Alpha", false)
+    );
+    let refused = core.set_feed(id.clone(), 1, None);
+    let reason = line.to_string();
+    assert_eq!(refused, Err(CoreError::Refused { reason }));
+    drop(core);
+
+    let core = phone_elsewhere(&dir);
+    assert_eq!(row(&core).name, "Alpha");
+    until("asked again after a restart", || {
+        core.other_device(id.clone()).is_some()
+    });
+    core.use_this_one(id.clone()).unwrap();
+    until("Bravo is the one", || {
+        row(&core).reachable && row(&core).name == "Bravo"
+    });
+    assert_eq!(
+        (core.other_device(id.clone()), core.device_note(id)),
+        (None, None)
+    );
 }
 
 /// Listening goes on when the person adds, by its name, the very engine it plays from by the

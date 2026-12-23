@@ -39,6 +39,16 @@ pub use api::*;
 
 use anyway_route::core::view;
 
+/// Another device that answers where one the person added did
+/// ([`MobileCore::other_device`]).
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct OtherDevice {
+    /// The name of the one that answers now.
+    pub name: String,
+    /// The name of the one that did.
+    pub was: String,
+}
+
 /// What the core is started with.
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct CoreConfig {
@@ -470,6 +480,20 @@ impl MobileCore {
     /// saved and why, or that another says it is the same device. None when there is nothing.
     pub fn device_note(&self, device: String) -> Option<String> {
         self.control.note_of(&device)
+    }
+
+    /// When another device answers where one the person added did (its address was given to
+    /// another, or it has a new device ID after a reset): the names of both. The row stays the
+    /// old one's, off, and nothing is sent to the other until `use_this_one`. None otherwise.
+    pub fn other_device(&self, device: String) -> Option<OtherDevice> {
+        let (name, was) = self.control.other(&device)?;
+        Some(OtherDevice { name, was })
+    }
+
+    /// The person says that the device that answers at `device` now is the one they mean
+    /// (`other_device`): it is saved in the other's place. NotFound when no other answers.
+    pub fn use_this_one(&self, device: String) -> Result<(), CoreError> {
+        self.control.use_this(&device)
     }
 
     /// Lets go of a device the person added or paired with (`device`: its row's id), or of one
