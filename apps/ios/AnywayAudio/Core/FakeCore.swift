@@ -21,6 +21,11 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     private(set) var calls: [String] = []
     /// What the core was told of the phone's audio session, in order, for tests.
     private(set) var audio: [Bool] = []
+    /// The audio told ("audio on", "audio off") and the stops, with what a test marks (the
+    /// session's), in one order: for tests of what goes first.
+    var order: [String] { lock.withLock { ordered } }
+    private var ordered: [String] = []
+    func mark(_ what: String) { lock.withLock { ordered.append(what) } }
     /// While true, each listen waits (as the real core waits for an engine) until it is
     /// interrupted or this is set false again: for tests of quick picks.
     var holdListens: Bool {
@@ -213,7 +218,10 @@ final class FakeCore: RouteCore, @unchecked Sendable {
     func devicesNote() -> String? { note }
 
     func setAudioActive(_ active: Bool) {
-        lock.withLock { audio.append(active) }
+        lock.withLock {
+            audio.append(active)
+            ordered.append(active ? "audio on" : "audio off")
+        }
     }
 
     /// The core's line for an address typed that has not answered yet.
@@ -515,6 +523,7 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         lock.withLock {
             patch = ListenPatch()
             calls.append("stop")
+            ordered.append("stop")
         }
         notify()
     }

@@ -12,15 +12,26 @@ final class FakeSession: AudioSessionControl, @unchecked Sendable {
     var activations = 0
     var deactivations = 0
     var refuse: (any Error)?
+    /// Where what it is asked is marked, in one order with the core's audio and stops.
+    var marks: FakeCore?
 
     func activate() throws {
         if let refuse { throw refuse }
         activations += 1
+        marks?.mark("session on")
     }
 
     func deactivate() {
         deactivations += 1
+        marks?.mark("session off")
     }
+}
+
+/// A clock a test moves on by hand.
+@MainActor
+final class TestClock {
+    private(set) var now = ContinuousClock.now
+    func advance(_ d: Duration) { now += d }
 }
 
 struct Refused: Error, CustomStringConvertible {
@@ -33,8 +44,13 @@ struct AudioSessionTests {
     let session = FakeSession()
     let center = NotificationCenter()
 
+    /// The time the model reads (a test moves it on).
+    let clock = TestClock()
+
     func model() -> ListenModel {
-        ListenModel(core: core, session: session, notifications: center)
+        session.marks = core
+        let clock = self.clock
+        return ListenModel(core: core, session: session, notifications: center, now: { clock.now })
     }
 
     func stage(_ m: ListenModel) -> StreamRow {
@@ -73,7 +89,7 @@ struct AudioSessionTests {
     }
 
     /// A call, Siri or another app's audio pauses: the core stops (the engines' sends to the
-    /// phone end), the audio is let go, and the status line says so.
+    /// phone end) and the status line says so. The audio session is kept (review I2 of #138).
     @Test func interruptionPauses() async {
         let m = model()
         m.listen(stage(m), channel: 1)
@@ -84,7 +100,7 @@ struct AudioSessionTests {
         #expect(m.life == .paused)
         #expect(m.lastProblem == "paused: interrupted")
         #expect(core.calls.last == "stop")
-        #expect(session.deactivations == 1)
+        #expect(session.deactivations == 0)
     }
 
     /// The system hands the audio back and says to resume: what played plays again.
@@ -120,6 +136,8 @@ struct AudioSessionTests {
         #expect(m.lastProblem == "paused: interrupted; tap to listen again")
         #expect(core.calls.filter { $0.hasPrefix("setListen") }.count == 1)
         #expect(core.calls.last == "stop")
+        // Not to play again: the audio kept through the pause is let go now.
+        #expect(session.deactivations == 1)
         // A late resume finds nothing kept.
         ended(resume: true)
         await m.untilIdle()
@@ -157,6 +175,92 @@ struct AudioSessionTests {
         await m.untilIdle()
         #expect(core.calls.filter { $0.hasPrefix("setListen") }.count == 2)
         #expect(m.current?.patch.left?.channel == 2)
+    }
+
+    func outputGone() {
+        center.post(
+            name: AVAudioSession.routeChangeNotification, object: nil,
+            userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+    }
+
+    /// Review I1 of #138: the headphones pulled out, the phone goes silent first (the core's
+    /// output closed), then the core stops (it deletes the engines' sends after, itself), then
+    /// the audio is let go. It never plays on to the speaker.
+    @Test func outputGoneIsSilentFirst() async {
+        let m = model()
+        m.listen(stage(m), channel: 1)
+        await m.untilIdle()
+        outputGone()
+        await m.untilIdle()
+        #expect(Array(core.order.suffix(3)) == ["audio off", "stop", "session off"])
+        #expect(m.current == nil)
+        #expect(m.lastProblem == "stopped: output changed")
+    }
+
+    /// Silent at once, even while a pick is still starting (a slow engine): the output is closed
+    /// before the pick under way is cut short.
+    @Test func outputGoneIsSilentAtOnceWhileAPickStarts() async {
+        let m = model()
+        m.listen(stage(m), channel: 1)
+        await m.untilIdle()
+        core.holdListens = true
+        m.listen(stage(m), channel: 2)
+        try? await Task.sleep(for: .milliseconds(50))
+        outputGone()
+        // No wait: the main thread closed the output itself.
+        #expect(core.order.last == "audio off")
+        core.holdListens = false
+        await m.untilIdle()
+        #expect(m.current == nil)
+        #expect(Array(core.order.suffix(2)) == ["stop", "session off"])
+        #expect(m.lastProblem == "stopped: output changed")
+    }
+
+    /// Review I2 of #138: a pause is not a stop. The output is closed and the core stops, but
+    /// the audio session is not let go during the interruption, so that the system tells the
+    /// app when it ends.
+    @Test func aPauseKeepsTheAudioSession() async {
+        let m = model()
+        m.listen(stage(m), channel: 1)
+        await m.untilIdle()
+        began()
+        await m.untilIdle()
+        #expect(Array(core.order.suffix(2)) == ["audio off", "stop"])
+        #expect(session.deactivations == 0)
+        #expect(!core.order.contains("session off"))
+    }
+
+    /// Review m2 of #138: the system says to resume after an interruption of under 10 minutes:
+    /// it plays again by itself.
+    @Test func aShortInterruptionResumes() async {
+        let m = model()
+        m.listen(stage(m), channel: 1)
+        await m.untilIdle()
+        began()
+        await m.untilIdle()
+        clock.advance(.seconds(9 * 60 + 59))
+        ended(resume: true)
+        await m.untilIdle()
+        #expect(m.life == .playing)
+        #expect(core.calls.filter { $0.hasPrefix("setListen") }.count == 2)
+    }
+
+    /// Review m2 of #138: after 10 minutes or more, even when the system says to resume, it
+    /// waits for a tap, and lets the audio go.
+    @Test func aLongInterruptionWaitsForATap() async {
+        let m = model()
+        m.listen(stage(m), channel: 1)
+        await m.untilIdle()
+        began()
+        await m.untilIdle()
+        clock.advance(.seconds(10 * 60))
+        ended(resume: true)
+        await m.untilIdle()
+        #expect(m.life == .idle)
+        #expect(m.current == nil)
+        #expect(m.lastProblem == "paused: interrupted; tap to listen again")
+        #expect(core.calls.filter { $0.hasPrefix("setListen") }.count == 1)
+        #expect(session.deactivations == 1)
     }
 
     @Test func mediaServicesResetStops() async {

@@ -940,7 +940,9 @@ impl MobileCore {
     }
 
     /// Stops listening (both ears silent); nothing when idle. A `set_listen` under way is cut
-    /// short first, as by `interrupt`.
+    /// short first, as by `interrupt`. Silent first: the listener stops before the engines'
+    /// sends to the phone are deleted, which goes on in the background
+    /// ([`phone_send::Keeper::stop`]).
     pub fn stop(&self) {
         self.phone_send.cancel();
         let _turn = self

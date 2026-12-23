@@ -18,6 +18,8 @@ final class ListenModel {
 
     private let core: RouteCore
     private let session: AudioSessionControl
+    /// The time now, on a clock that counts while the phone sleeps (how long a pause lasted).
+    private let now: @MainActor () -> ContinuousClock.Instant
     private var observers: [NSObjectProtocol] = []
     private(set) var streams: [StreamRow] = []
     private(set) var current: Current?
@@ -27,6 +29,8 @@ final class ListenModel {
     var lastProblem: String?
     /// What played when an interruption paused it, to play again if the system says to resume.
     private(set) var paused: ListenPatch?
+    /// When the pause began, for how long it lasted (the core's rule resumes only a short one).
+    private var pausedAt: ContinuousClock.Instant?
     private var ticker: Task<Void, Never>?
     /// Events posted off the main thread, carried out by one main-actor task in the order posted.
     private let offMain: AsyncStream<ListenEvent>.Continuation
@@ -35,10 +39,12 @@ final class ListenModel {
     init(
         core: RouteCore, changes: CoreChanges? = nil,
         session: AudioSessionControl = AudioSession(),
-        notifications: NotificationCenter = .default
+        notifications: NotificationCenter = .default,
+        now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
         self.core = core
         self.session = session
+        self.now = now
         let (events, offMain) = AsyncStream.makeStream(of: ListenEvent.self)
         self.offMain = offMain
         changes?.add { [weak self] in self?.refreshStreams() }
@@ -75,19 +81,28 @@ final class ListenModel {
     /// What the system told: the core's rule says what it does, and the words; this only
     /// carries it out.
     func heard(_ event: ListenEvent) {
-        let step = CoreRules.listenStep(life, event)
+        let pausedFor = pausedAt.map { now() - $0 } ?? .zero
+        let step = CoreRules.listenStep(life, event, pausedFor: pausedFor)
         switch step.action {
         case .nothing:
             break
         case .pause:
+            // Silent at once, here on the main thread: the core's output is closed before any
+            // pick still under way is cut short (review I1 of #138).
+            core.setAudioActive(false)
             let kept = current?.patch
-            stop(reason: step.words)
+            want(.pause(step.words))
             paused = kept
+            pausedAt = now()
         case .resume:
             if let patch = paused { apply(patch) }
         case .forget:
             paused = nil
+            pausedAt = nil
+            // Not to play again: the audio session kept through the pause is let go now.
+            if current == nil { want(.stop(step.words)) }
         case .stop:
+            core.setAudioActive(false)
             stop(reason: step.words)
         }
         if let words = step.words { lastProblem = words }
@@ -194,13 +209,19 @@ final class ListenModel {
     private enum Want {
         case listen(Current)
         case stop(String?)
+        /// An interruption: the core stops as by a stop, and the audio session is kept (a
+        /// pause is not a stop: review I2 of #138), so that the system tells the app when the
+        /// interruption ends.
+        case pause(String?)
     }
 
     /// Asked for, not yet begun.
     private var wanted: Want?
     private var worker: Task<Void, Never>?
-    /// The audio session is held and the core may be playing (known to the worker's results).
+    /// The audio session is held: taken, and not let go (known to the worker's results).
     private var holding = false
+    /// The core was told the audio is up (its output open).
+    private var live = false
 
     private func want(_ w: Want) {
         // A pick or a stop replaces a pause (the core's rule).
@@ -210,13 +231,14 @@ final class ListenModel {
             current = c
             report = nil
             lastProblem = nil
-        case .stop(let reason):
+        case .stop(let reason), .pause(let reason):
             ticker?.cancel()
             ticker = nil
             current = nil
             report = nil
             lastProblem = reason
         }
+        if case .pause = w {} else { pausedAt = nil }
         wanted = w
         if worker != nil {
             // Returns at once: the core's listen under way gives up within a poll.
@@ -229,9 +251,12 @@ final class ListenModel {
     private func work() async {
         while let w = wanted {
             wanted = nil
-            let (core, session, holding) = (self.core, self.session, self.holding)
-            let done = await Task.detached { Self.carryOut(w, core: core, session: session, holding: holding) }.value
+            let (core, session, holding, live) = (self.core, self.session, self.holding, self.live)
+            let done = await Task.detached {
+                Self.carryOut(w, core: core, session: session, holding: holding, live: live)
+            }.value
             self.holding = done.holding
+            self.live = done.live
             // A newer pick waits: this one's result is not shown.
             if wanted == nil { show(w, done.result) }
         }
@@ -240,6 +265,7 @@ final class ListenModel {
 
     private struct Done: Sendable {
         let holding: Bool
+        var live = false
         let result: Result<Void, Problem>
     }
 
@@ -250,30 +276,42 @@ final class ListenModel {
         var kept = ListenPatch()
     }
 
-    /// Carries out `w`, off the main thread.
+    /// Carries out `w`, off the main thread. Silent first: the core's output is closed before
+    /// the core stops (it deletes the engines' sends after, in the background), and the audio
+    /// session is let go last (review I1 of #138).
     private nonisolated static func carryOut(
-        _ w: Want, core: RouteCore, session: AudioSessionControl, holding: Bool
+        _ w: Want, core: RouteCore, session: AudioSessionControl, holding: Bool, live: Bool
     ) -> Done {
         switch w {
         case .stop:
             if holding {
+                core.setAudioActive(false)
                 core.stop()
                 session.deactivate()
-                core.setAudioActive(false)
             }
             return Done(holding: false, result: .success(()))
+        case .pause:
+            // The session is kept: never setActive(false) on an interruption.
+            if holding {
+                core.setAudioActive(false)
+                core.stop()
+            }
+            return Done(holding: holding, result: .success(()))
         case .listen(let c):
-            if !holding {
+            if !holding || !live {
+                // After a pause the session is held, but the system took it for the
+                // interruption: it is made active again.
                 do {
                     try session.activate()
                 } catch {
+                    if holding { session.deactivate() }
                     return Done(holding: false, result: .failure(Problem(text: "could not start the audio: \(error)")))
                 }
                 core.setAudioActive(true)
             }
             do throws(CoreError) {
                 try core.setListen(c.patch)
-                return Done(holding: true, result: .success(()))
+                return Done(holding: true, live: true, result: .success(()))
             } catch {
                 let text = switch error {
                 case .refused(let why): why
@@ -283,18 +321,20 @@ final class ListenModel {
                 // One ear failed and the other plays on: keep the session.
                 let kept = core.listenPatch()
                 if !kept.isEmpty {
-                    return Done(holding: true, result: .failure(Problem(text: text, kept: kept)))
+                    return Done(holding: true, live: true, result: .failure(Problem(text: text, kept: kept)))
                 }
-                // The session was taken for this start, or held for one before: let it go.
+                // The session was taken for this start, or held for one before: let it go,
+                // silent first.
+                core.setAudioActive(false)
                 core.stop()
                 session.deactivate()
-                core.setAudioActive(false)
                 return Done(holding: false, result: .failure(Problem(text: text)))
             }
         }
     }
 
     private func show(_ w: Want, _ result: Result<Void, Problem>) {
+        // A pause or a stop shows what want() set.
         guard case .listen(var c) = w else { return }
         switch result {
         case .success:

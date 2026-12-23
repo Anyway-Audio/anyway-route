@@ -131,6 +131,8 @@ struct Inner<E> {
     /// the listener playing (the listen looks at the generation in its turn, after the stop's
     /// or before it), and a listening that saw itself ended can no longer stop a newer one's.
     turn: Mutex<()>,
+    /// Stops whose deletes are still under way in the background ([`Keeper::stop`]).
+    deleting: std::sync::atomic::AtomicUsize,
 }
 
 impl<E: Engines> Keeper<E> {
@@ -146,6 +148,7 @@ impl<E: Engines> Keeper<E> {
                 ended: Mutex::new(BTreeMap::new()),
                 starting: Mutex::new(std::collections::BTreeSet::new()),
                 turn: Mutex::new(()),
+                deleting: std::sync::atomic::AtomicUsize::new(0),
             }),
         }
     }
@@ -242,14 +245,53 @@ impl<E: Engines> Keeper<E> {
     /// Stops listening to every stream: ends every send held and its keeping, and stops the
     /// listener, in one turn (a [`Keeper::play`] under way plays either before, and is stopped,
     /// or after, and plays nothing).
+    ///
+    /// Silent first (review I1 of #138): the listener stops before any engine is asked anything,
+    /// and the sends are deleted after, on a thread of their own, so that a slow engine (an
+    /// AES70 call may wait seconds) never keeps the phone playing, to the speaker say, once the
+    /// headphones are pulled out. An engine whose delete never lands ends the send with the
+    /// phone's session anyway (docs/aes70.md, "A send to a phone").
     pub fn stop(&self) {
-        let _turn = self.turn();
-        self.end_all();
-        let held = std::mem::take(&mut *self.held());
-        for (_, held) in held {
-            self.delete(&held);
+        let held = {
+            let _turn = self.turn();
+            self.end_all();
+            self.inner.listener.stop();
+            std::mem::take(&mut *self.held())
+        };
+        self.delete_later(held.into_values().collect());
+    }
+
+    /// Deletes `held` on their engines, in the background (see [`Keeper::stop`]); here when no
+    /// thread can be started.
+    fn delete_later(&self, held: Vec<Held>) {
+        if held.is_empty() {
+            return;
         }
-        self.inner.listener.stop();
+        let this = self.clone();
+        let sends = held.clone();
+        self.inner.deleting.fetch_add(1, Ordering::SeqCst);
+        let spawned = std::thread::Builder::new()
+            .name("phone-send-end".into())
+            .spawn(move || {
+                for h in &sends {
+                    this.delete(h);
+                }
+                this.inner.deleting.fetch_sub(1, Ordering::SeqCst);
+            });
+        if spawned.is_err() {
+            for h in &held {
+                self.delete(h);
+            }
+            self.inner.deleting.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Waits until the deletes [`Keeper::stop`] left to the background are done (for tests).
+    #[cfg(test)]
+    fn until_deleted(&self) {
+        while self.inner.deleting.load(Ordering::SeqCst) > 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Plays `map` of `stream` from `info`, the listen of `generation`
@@ -885,6 +927,8 @@ mod tests {
         calls: Mutex<Vec<String>>,
         /// The connection up now (the tests reconnect it).
         conn: AtomicU64,
+        /// How long each delete takes, in ms (a slow engine).
+        slow_delete_ms: AtomicU64,
     }
 
     /// Stream "Booth"'s key (its sends are endpoint 8).
@@ -939,6 +983,9 @@ mod tests {
         }
 
         fn delete_endpoint(&self, engine: &str, endpoint: u32, _: u64) -> Result<(), CoreError> {
+            std::thread::sleep(Duration::from_millis(
+                self.slow_delete_ms.load(Ordering::SeqCst),
+            ));
             self.calls
                 .lock()
                 .unwrap()
@@ -970,6 +1017,7 @@ mod tests {
             to: Mutex::new(std::collections::BTreeMap::new()),
             calls: Mutex::new(Vec::new()),
             conn: AtomicU64::new(1),
+            slow_delete_ms: AtomicU64::new(0),
         });
         let dir = std::env::temp_dir().join(format!(
             "anyway-route-mobile-keeper-{}-{tag}",
@@ -1035,6 +1083,30 @@ mod tests {
         !k.inner.listener.report().is_empty()
     }
 
+    /// Review I1 of #138: a stop is silent at once. The listener stops first; the sends are
+    /// deleted on their engines after, in the background, however slow an engine is to answer.
+    #[test]
+    fn a_stop_is_silent_at_once_and_deletes_the_sends_after() {
+        let (k, fake, dir) = keeper_in(OcaMediaStreamCastMode::Unicast, true, "silent-first");
+        listen_to(&k, "Stage", vec![on(Ear::Left, 1)]).expect("Stage plays");
+        assert!(playing(&k));
+        // An engine that takes three seconds to answer a delete.
+        fake.slow_delete_ms.store(3_000, Ordering::SeqCst);
+        let began = Instant::now();
+        k.stop();
+        let took = began.elapsed();
+        assert!(!playing(&k), "silent once stop returns");
+        assert!(
+            took < Duration::from_millis(1_500),
+            "the stop waited {took:?} for the engine"
+        );
+        assert!(k.held().is_empty(), "nothing held after a stop");
+        assert_eq!(*fake.calls.lock().unwrap(), ["ask e"], "not deleted yet");
+        k.until_deleted();
+        assert_eq!(*fake.calls.lock().unwrap(), ["ask e", "delete e 7"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A send lives only as long as the connection it was made on: ended after a reconnect
     /// (another device may answer there now), no delete goes out, and nothing is held.
     #[test]
@@ -1071,6 +1143,7 @@ mod tests {
         );
         assert_eq!(k.inner.listener.streams(), ["Stage"]);
         k.stop();
+        k.until_deleted();
         assert_eq!(
             *fake.calls.lock().unwrap(),
             ["ask e", "ask e", "delete e 8", "delete e 7"]
@@ -1250,6 +1323,7 @@ mod tests {
         );
         assert!(played.is_err(), "refused");
         assert!(!playing(&k), "nothing plays");
+        k.until_deleted();
         assert_eq!(*fake.calls.lock().unwrap(), ["ask e", "delete e 7"]);
         // Nor by multicast.
         let generation = k.restart_stream("Stage");
@@ -1283,6 +1357,7 @@ mod tests {
         assert!(playing(&k));
         k.stop();
         assert!(!playing(&k));
+        k.until_deleted();
         assert_eq!(
             *fake.calls.lock().unwrap(),
             ["ask e", "delete e 7", "ask e", "delete e 7"]

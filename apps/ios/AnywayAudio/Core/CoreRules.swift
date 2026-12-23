@@ -48,8 +48,9 @@ enum CoreRules {
         AnywayRouteMobile.movedKeys(before: before, after: after, anchor: anchor)
     }
 
-    /// What `event` does to listening that is `life` (pause, resume, stop, and the words).
-    static func listenStep(_ life: ListenLife, _ event: ListenEvent) -> ListenStep {
+    /// What `event` does to listening that is `life` (pause, resume, stop, and the words);
+    /// `pausedFor`: how long the pause has lasted (a long one is not resumed by itself).
+    static func listenStep(_ life: ListenLife, _ event: ListenEvent, pausedFor: Duration = .zero) -> ListenStep {
         let rustLife: AnywayRouteMobile.ListenLife = switch life {
         case .idle: .idle
         case .playing: .playing
@@ -57,7 +58,8 @@ enum CoreRules {
         }
         let rustEvent: AnywayRouteMobile.ListenEvent = switch event {
         case .interruptionBegan: .interruptionBegan
-        case .interruptionEnded(let resume): .interruptionEnded(shouldResume: resume)
+        case .interruptionEnded(let resume):
+            .interruptionEnded(shouldResume: resume, pausedMs: Self.milliseconds(pausedFor))
         case .outputGone: .outputGone
         case .mediaReset: .mediaReset
         case .background: .background
@@ -73,6 +75,13 @@ enum CoreRules {
         case .stop: .stop
         }
         return ListenStep(action: action, words: s.words, refresh: s.refresh)
+    }
+
+    /// A duration in whole milliseconds, none below zero.
+    private static func milliseconds(_ d: Duration) -> UInt64 {
+        let (seconds, attoseconds) = d.components
+        guard seconds >= 0 else { return 0 }
+        return UInt64(seconds) * 1000 + UInt64(attoseconds / 1_000_000_000_000_000)
     }
 
     /// An engine's pairing code as the core reads it: its name and addresses; nil when it is

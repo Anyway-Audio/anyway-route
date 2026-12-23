@@ -9,7 +9,10 @@
 //! The background changes nothing: the app has the audio background mode, so Listen plays on
 //! with the screen locked. A pause stops the listening in the core (every send to the phone is
 //! deleted on its engine, as by a stop) and the app keeps the patch, to play again on a resume:
-//! a phone paused, and then suspended by the system, holds no send.
+//! a phone paused, and then suspended by the system, holds no send. A pause is not a stop for the
+//! audio session, though: the app keeps it active (it does not let it go during the
+//! interruption), so that the system tells it when the interruption ends. It plays again by itself
+//! only when the system says to and the interruption lasted under [`RESUME_WITHIN_MS`].
 
 /// Where the listening is, as the app knows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -27,8 +30,10 @@ pub enum ListenLife {
 pub enum ListenEvent {
     /// A call, Siri, or another app's audio that does not mix took the audio.
     InterruptionBegan,
-    /// The audio was handed back; `should_resume`: the system says to play again.
-    InterruptionEnded { should_resume: bool },
+    /// The audio was handed back; `should_resume`: the system says to play again;
+    /// `paused_ms`: how long the interruption lasted, on a clock that counts while the phone
+    /// sleeps.
+    InterruptionEnded { should_resume: bool, paused_ms: u64 },
     /// The output in use went away (headphones pulled out).
     OutputGone,
     /// The system's audio services restarted: the session is gone.
@@ -65,6 +70,10 @@ pub struct ListenStep {
     pub refresh: bool,
 }
 
+/// An interruption that lasted this long or longer is not resumed by itself (review m2 of #138):
+/// the person taps to listen again.
+pub const RESUME_WITHIN_MS: u64 = 10 * 60 * 1000;
+
 /// The status line's words.
 pub const PAUSED_INTERRUPTED: &str = "paused: interrupted";
 pub const PAUSED_NOT_RESUMED: &str = "paused: interrupted; tap to listen again";
@@ -83,14 +92,11 @@ pub fn listen_step(life: ListenLife, event: ListenEvent) -> ListenStep {
             Paused,
             InterruptionEnded {
                 should_resume: true,
+                paused_ms,
             },
-        ) => (Resume, None),
-        (
-            Paused,
-            InterruptionEnded {
-                should_resume: false,
-            },
-        ) => (Forget, Some(PAUSED_NOT_RESUMED)),
+        ) if paused_ms < RESUME_WITHIN_MS => (Resume, None),
+        // Not to resume, or paused too long to play again by itself: a tap plays again.
+        (Paused, InterruptionEnded { .. }) => (Forget, Some(PAUSED_NOT_RESUMED)),
         // Never played on to the speaker, nor resumed there.
         (Playing, OutputGone) => (Stop, Some(STOPPED_OUTPUT_GONE)),
         (Paused, OutputGone) => (Forget, Some(STOPPED_OUTPUT_GONE)),
@@ -139,7 +145,8 @@ mod tests {
             listen_step(
                 Paused,
                 InterruptionEnded {
-                    should_resume: true
+                    should_resume: true,
+                    paused_ms: 0,
                 }
             ),
             step(Resume, None, false)
@@ -154,7 +161,8 @@ mod tests {
             listen_step(
                 Paused,
                 InterruptionEnded {
-                    should_resume: false
+                    should_resume: false,
+                    paused_ms: 0,
                 }
             ),
             step(
@@ -163,6 +171,35 @@ mod tests {
                 false
             )
         );
+    }
+
+    /// Review m2 of #138: an interruption of 10 minutes or more is not resumed by itself, even
+    /// when the system says to resume: the status line says to tap. Under 10 minutes, it is.
+    #[test]
+    fn a_long_interruption_waits_for_a_tap() {
+        let ended = |paused_ms| InterruptionEnded {
+            should_resume: true,
+            paused_ms,
+        };
+        assert_eq!(
+            listen_step(Paused, ended(9 * 60 * 1000)),
+            step(Resume, None, false)
+        );
+        assert_eq!(
+            listen_step(Paused, ended(RESUME_WITHIN_MS - 1)),
+            step(Resume, None, false)
+        );
+        for long in [RESUME_WITHIN_MS, 60 * 60 * 1000] {
+            assert_eq!(
+                listen_step(Paused, ended(long)),
+                step(
+                    Forget,
+                    Some("paused: interrupted; tap to listen again"),
+                    false
+                )
+            );
+        }
+        assert_eq!(RESUME_WITHIN_MS, 10 * 60 * 1000);
     }
 
     /// Headphones pulled out: stopped, as a music app pauses, and never played to the speaker;
@@ -215,9 +252,11 @@ mod tests {
             InterruptionBegan,
             InterruptionEnded {
                 should_resume: true,
+                paused_ms: 0,
             },
             InterruptionEnded {
                 should_resume: false,
+                paused_ms: 0,
             },
             OutputGone,
         ] {
@@ -227,7 +266,8 @@ mod tests {
             listen_step(
                 Playing,
                 InterruptionEnded {
-                    should_resume: true
+                    should_resume: true,
+                    paused_ms: 0,
                 }
             ),
             step(Nothing, None, false)
