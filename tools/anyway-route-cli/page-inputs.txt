@@ -15,8 +15,8 @@ fnv64 626d42515aaaa7c4 crates/anyway-route-core/src/dropouts.rs
 fnv64 bab2f584b7a8cdba crates/anyway-route-core/src/dropouts/tests.rs
 fnv64 5290aacbfcb01d69 crates/anyway-route-core/src/event_log.rs
 fnv64 c56b42b3268aa47d crates/anyway-route-core/src/guards.rs
-fnv64 ce2dfb9371d4e804 crates/anyway-route-core/src/health.rs
-fnv64 4015ac39671e3458 crates/anyway-route-core/src/health/tests.rs
+fnv64 87bc1fe5fac98daa crates/anyway-route-core/src/health.rs
+fnv64 bd62f013743ffa1c crates/anyway-route-core/src/health/tests.rs
 fnv64 4c0ef5e1642a2f0a crates/anyway-route-core/src/history.rs
 fnv64 166a491c2f209d9e crates/anyway-route-core/src/ident.rs
 fnv64 05149c881d82129a crates/anyway-route-core/src/labels.rs

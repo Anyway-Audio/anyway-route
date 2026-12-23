@@ -294,8 +294,8 @@ impl AlertKind {
             AlertKind::PtpExcessTraffic => 20,
             AlertKind::StepHeld => 21,
             AlertKind::LeaderRefused => 22,
-            // 23 to 25 are given to alerts still on their way.
-            AlertKind::PatchOverProfile => 26,
+            // 23 to 28 are given to alerts still on their way.
+            AlertKind::PatchOverProfile => 29,
         }
     }
 
