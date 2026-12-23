@@ -13,7 +13,8 @@ listed at its end.
 
 The grid's lines stopped at a grey cell (a device's own sends on its own receives, a cell
 that cannot be routed, folded or not). They are now drawn over every cell alike, light and
-dark, on the desktop and the phone. No cell moves.
+dark, on the desktop and the phone. They are darker, too: black at 25 % (12 % before), in dark
+mode white at 30 % (16 %). No cell moves.
 
 ### Changed: sound is stamped when it is sent, so that a short fixed delay can play it
 
