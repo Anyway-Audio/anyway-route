@@ -16,16 +16,13 @@
 /// Locks what the program uses and will use. The line to say when it is not locked.
 #[cfg(target_os = "linux")]
 pub fn in_place() -> Option<String> {
-    let why = match limit() {
-        None => match lock_on_use() {
-            Ok(()) => return None,
-            Err(e) => e.to_string(),
-        },
-        Some(bytes) => format!("this user may lock {} MB", bytes / (1024 * 1024)),
-    };
-    Some(format!(
-        "memory: not locked ({why}); the sound may break up if this computer runs short of memory. docs/service.md says how to allow it"
-    ))
+    if may_lock_without_limit() && lock_on_use() {
+        return None;
+    }
+    Some(
+        "memory: not locked; the sound may break up if this computer runs short of memory (docs/service.md)"
+            .to_string(),
+    )
 }
 
 /// Elsewhere nothing is locked, nor said: no other system locks what is in use in one call.
@@ -34,12 +31,12 @@ pub fn in_place() -> Option<String> {
     None
 }
 
-/// How much this process may lock, in bytes; None: as much as it likes.
+/// Whether the system sets this process no limit for locked memory.
 #[cfg(target_os = "linux")]
-fn limit() -> Option<libc::rlim_t> {
+fn may_lock_without_limit() -> bool {
     let read = |file| std::fs::read_to_string(file).unwrap_or_default();
     if may_ignore_the_limit(&read("/proc/self/status"), &read("/proc/self/uid_map")) {
-        return None;
+        return true;
     }
     let mut l = libc::rlimit {
         rlim_cur: 0,
@@ -49,16 +46,16 @@ fn limit() -> Option<libc::rlim_t> {
     // the hard one is the user's own to raise.
     unsafe {
         if libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut l) != 0 {
-            return Some(0);
+            return false;
         }
         if l.rlim_max == libc::RLIM_INFINITY && l.rlim_cur != l.rlim_max {
             l.rlim_cur = l.rlim_max;
             if libc::setrlimit(libc::RLIMIT_MEMLOCK, &l) != 0 {
-                return Some(0);
+                return false;
             }
         }
     }
-    (l.rlim_cur != libc::RLIM_INFINITY).then_some(l.rlim_cur)
+    l.rlim_cur == libc::RLIM_INFINITY
 }
 
 /// Whether a process with this `/proc/self/status` and `/proc/self/uid_map` has `CAP_IPC_LOCK`,
@@ -75,14 +72,10 @@ fn may_ignore_the_limit(status: &str, uid_map: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn lock_on_use() -> std::io::Result<()> {
+fn lock_on_use() -> bool {
     // SAFETY: changes no memory's content or address, only that it stays. Linux 4.4 or newer
     // (an older one answers that the flag is not known).
-    let r = unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE | libc::MCL_ONFAULT) };
-    match r {
-        0 => Ok(()),
-        _ => Err(std::io::Error::last_os_error()),
-    }
+    unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE | libc::MCL_ONFAULT) == 0 }
 }
 
 #[cfg(all(test, target_os = "linux"))]

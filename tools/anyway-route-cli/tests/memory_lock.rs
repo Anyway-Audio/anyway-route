@@ -293,7 +293,6 @@ fn under_a_limit_it_says_once_that_its_memory_is_not_locked_and_runs() {
     std::thread::sleep(Duration::from_secs(1));
     let log = e.log();
     assert_eq!(log.matches(NOT_LOCKED).count(), 1, "{log}");
-    assert!(log.contains("this user may lock 1 MB"), "{log}");
     assert_eq!(e.mb("VmLck:"), 0.0);
 }
 

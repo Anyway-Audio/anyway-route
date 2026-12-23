@@ -155,9 +155,33 @@ A user service cannot be given capabilities. Two things then need the system's h
 - **Locked memory.** On a machine short of memory the kernel takes back parts of a program that
   it can read again from the disk, and an audio thread then waits for the disk. The engine locks
   the memory it uses against that, but only where the user has no limit for it: most systems
-  allow 8 MB, and the engine then says once at the start that its memory is not locked, and goes
-  on. To allow it, `@audio - memlock unlimited` in the same file. A number is not enough: the
+  allow 8 MB, and the engine then says in its history, once at each start, that its memory is not locked, and
+  goes on. To allow it, `@audio - memlock unlimited` in the same file. A number is not enough: the
   system counts what a program reserves, which is far more than it uses.
+
+## Memory (Linux)
+
+**What the lock keeps.** What the engine uses, no more, and the system cannot have it back while
+the engine runs. With 32 stereo streams received and 16 sent at once that is about 90 MB (measured
+on a Raspberry Pi 5), with 8 and 4 about 23 MB; streams of more channels take more. Can that
+starve the rest of a small board? With no swap hardly more than before: the engine's data, by far
+the most of it, could not be taken back anyway, and the lock adds the parts of the program and of
+its libraries in use, about 10 MB. With swap the lock keeps all of it out of the swap. If a board
+has too little memory for both, the system ends a program, often the one that uses the most:
+receive fewer streams there.
+
+**Raspberry Pi OS as it comes does not count the memory of a service**: `MemoryMax=` in the unit
+then has no effect at all. To see it:
+
+```sh
+cat /sys/fs/cgroup/cgroup.controllers   # counted only if "memory" is among these
+```
+
+To turn it on, add `cgroup_enable=memory` to the end of the one line in
+`/boot/firmware/cmdline.txt` (with a space before it, on the same line) and restart the computer.
+It is off by the kernel command line the Pi's firmware starts with, and what stands in that file
+comes later and wins ([the maintainers on it](https://github.com/raspberrypi/linux/issues/6980)).
+The memory lock works without it.
 
 ## launchd (macOS)
 
