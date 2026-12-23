@@ -927,7 +927,8 @@ async function main() {
   ok(fold.squares.ok, `folded, every cell is square and the same size (${JSON.stringify(fold.squares)})`);
 
   // 7b. Grouped by location: four header rows, the location's fold in the columns and in the rows
-  // (no engine here has a location: one group, "No location"), cells square when folded.
+  // (no engine here has a location: "This device", the engine that served the page, first and in
+  // that place only, then "No location"), cells square when folded.
   const place = await browser.evaluate(`(() => {
     const m = document.getElementById('matrix');
     const heads = [...m.tHead.rows].map((r) => r.className);
@@ -942,24 +943,29 @@ async function main() {
     row().click();
     const rowFolded = { rows: m.querySelectorAll('tbody tr').length, loc: m.querySelectorAll('tr.loc.folded').length, squares: ${SQUARES} };
     row().click();
-    return { heads, corners, kinds, open, colFolded, rowFolded, back: m.querySelectorAll('tr.group').length > 0 && m.querySelectorAll('th.device').length === 3 };
+    const first = { cols: [...m.querySelectorAll('tr.h-loc th:not(.corner)')].map((t) => t.title), rows: [...m.querySelectorAll('tr.loc th.rh')].map((t) => t.title), engines: [...m.querySelectorAll('tr.h-device th[data-engine]')].map((t) => t.dataset.engine), device: [...m.querySelectorAll('tbody tr')][1].querySelector('.fold-name')?.textContent };
+    return { heads, corners, kinds, open, colFolded, rowFolded, first, back: m.querySelectorAll('tr.group').length > 0 && m.querySelectorAll('th.device').length === 3 };
   })()`);
   ok(
     same(place.heads, ["h-loc", "h-device", "h-block", "h-channel"]) && same(place.corners, ["", "", "Receive →", "Send ↓"]) && place.kinds.length > 0 && place.kinds.every((k) => k === "JACK" || k === "APP" || k === "Out"),
     `four header rows, the corner's Receive → and Send ↓, a kind on each block (${JSON.stringify([place.heads, place.corners, place.kinds])})`,
   );
   ok(
-    place.open[0] === "true" && place.open[1].includes("▾") && place.open[2] === "true" && place.colFolded.loc === 1 && place.colFolded.name === 1 && place.colFolded.ch === place.colFolded.folded && place.colFolded.squares.ok,
+    place.open[0] === "true" && place.open[1].includes("▾") && place.open[2] === "true" && place.colFolded.loc === 1 && place.colFolded.name === 1 && place.colFolded.folded === 1 && place.colFolded.ch > 1 && place.colFolded.squares.ok,
     `a location folded in the columns is one column, named on end, its cells square (${JSON.stringify([place.open, place.colFolded])})`,
   );
-  ok(place.rowFolded.rows === 1 && place.rowFolded.loc === 1 && place.rowFolded.squares.ok && place.back, `a location folded in the rows is one row of summaries, and unfolds (${JSON.stringify(place.rowFolded)})`);
+  ok(place.rowFolded.rows > 1 && place.rowFolded.loc === 1 && place.rowFolded.squares.ok && place.back, `a location folded in the rows is one row of summaries, and unfolds (${JSON.stringify(place.rowFolded)})`);
+  ok(
+    same(place.first.cols, ["This device", "No location"]) && same(place.first.rows, place.first.cols) && place.first.engines[0] === keyA && place.first.engines.filter((k) => k === keyA).length === 1 && place.first.device === "Engine A",
+    `the device the page is connected to is the first column and the first rows, and is nowhere else (${JSON.stringify(place.first)})`,
+  );
 
   // 7c. A long location name (120 two-byte characters and a place) is cut, whole in its title,
-  // and widens nothing: the cells stay square. Engine A's, set over AES70 (SetDeviceRole).
+  // and widens nothing: the cells stay square. Engine B's, set over AES70 (SetDeviceRole).
   const LONG_7C = "\u00e9".repeat(120) + " / Rack B";
   const LONG_7C_TOP = "\u00e9".repeat(120);
-  await ca.setRole(LONG_7C);
-  const longName = await until("Engine A's long location in the matrix", () =>
+  await cb.setRole(LONG_7C);
+  const longName = await until("Engine B's long location in the matrix", () =>
     browser.evaluate(`(() => {
       const m = document.getElementById('matrix');
       const heads = [...m.querySelectorAll('tr.h-loc th:not(.corner), tr.loc th.rh')].filter((t) => t.title.startsWith(${JSON.stringify(LONG_7C_TOP)}));
@@ -993,8 +999,8 @@ async function main() {
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-location-focus.png`));
   ok(locRing && locRing.visible && locRing.offset === "-2px", `a focused location fold button's ring is drawn inside its heading (${JSON.stringify(locRing)})`);
   await browser.evaluate(`document.activeElement && document.activeElement.blur()`);
-  await ca.setRole("");
-  await until("Engine A's location cleared", () =>
+  await cb.setRole("");
+  await until("Engine B's location cleared", () =>
     browser.evaluate(`![...document.querySelectorAll('#matrix tr.h-loc th, #matrix tr.loc th.rh')].some((x) => x.title.startsWith(${JSON.stringify(LONG_7C_TOP)}))`),
   );
   await browser.evaluate(`document.querySelector('#matrix tr.loc button.fold').click(); document.querySelector('#matrix tr.loc button.fold').click();`);
@@ -1292,7 +1298,7 @@ async function main() {
   await typeLoc("  ");
   await enterLoc();
   ok(await until("A's location cleared", () => ca.role === ""), "a blank Location clears it (SetDeviceRole \"\")");
-  // The matrix (drawn behind the device page) has A's columns under No location.
+  // The matrix (drawn behind the device page) has A's columns under "This device", as before.
   const locOfA = () =>
     browser.evaluate(`(() => {
       const spans = (tr, pick) => { let at = 0; const out = []; for (const th of tr.cells) { if (!th.classList.contains('corner')) out.push([at, at + th.colSpan, pick(th)]); if (!th.classList.contains('corner')) at += th.colSpan; } return out; };
@@ -1301,8 +1307,8 @@ async function main() {
       const loc = dev && locs.find((l) => l[0] <= dev[0] && dev[1] <= l[1]);
       return loc ? loc[2] : null;
     })()`);
-  const aUnder = await until("A under No location in the matrix", async () => ((await locOfA()) === "No location" ? "No location" : null));
-  ok(aUnder === "No location", `the matrix shows A under No location once cleared (${aUnder})`);
+  const aUnder = await until("A in the matrix", locOfA);
+  ok(aUnder === "This device", `the matrix keeps A under "This device", whatever its location (${aUnder})`);
   await cb.setRole("");
   await until("B's location cleared", () => cb.role === "");
   // A send's name.
@@ -2261,7 +2267,7 @@ async function mockupScene(browser) {
   }, 30000).catch(() => redsNow());
   ok(reds.length === 2 && reds.every((l) => l.startsWith("Laptop play ")), `the scene: red only on the receive with no sound (${JSON.stringify(reds)})`);
   const places = await browser.evaluate(`[...document.querySelectorAll('#matrix tr.h-loc th:not(.corner)')].map((t) => t.title)`);
-  ok(same(places, ["FOH Booth", "Stage"]), `the scene: the columns grouped by location, in name order (${JSON.stringify(places)})`);
+  ok(same(places, ["This device", "FOH Booth", "Stage"]), `the scene: the columns grouped by location, the page's own device first (${JSON.stringify(places)})`);
   await until("the alert counted in its tab", () => browser.evaluate(`Boolean(document.querySelector('nav.tabs .count'))`), 30000);
   // Stage folded in the columns, as the mockups have it.
   await browser.evaluate(`[...document.querySelectorAll('#matrix tr.h-loc th')].find((t) => t.title === 'Stage').querySelector('button.fold').click()`);
