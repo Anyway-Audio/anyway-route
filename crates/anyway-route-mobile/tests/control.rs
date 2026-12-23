@@ -1223,6 +1223,9 @@ fn pairing_connects_to_the_first_address_in_the_code_that_answers() {
         face.port
     );
     assert_eq!(core.pair(code).unwrap(), face.id());
+    // Saved by the time it says so: an app ended now has it at the next start.
+    let kept = std::fs::read_to_string(dir.0.join("phone/known-devices.txt")).unwrap();
+    assert!(kept.lines().any(|l| l == face.id()), "{kept}");
     until("the engine is read", || {
         core.devices()
             .iter()

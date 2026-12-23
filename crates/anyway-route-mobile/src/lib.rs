@@ -529,9 +529,10 @@ impl MobileCore {
         view::rows(&self.control.snapshot())
     }
 
-    /// The line for the foot of the device list when the engines found more devices than
-    /// this app follows (64): how many are shown and how many are not. None when every
-    /// device found that may be followed is.
+    /// The line for the foot of the device list when devices were found that are not in it: how
+    /// many, and why (they have not answered, or wait for their turn to be tried: at most 64
+    /// at once, four at one address). A found device is listed once it has answered. None when
+    /// there is none.
     pub fn devices_note(&self) -> Option<String> {
         self.control.found_note()
     }
@@ -727,7 +728,8 @@ impl MobileCore {
     /// as `found_nearby` does it: on the phone's own subnets, **not saved**, and not the
     /// person's until they add it (`add_address`) or pair with it. After a restart the same
     /// engines are there once they are found anew on that network, by Bonjour, in an engine's
-    /// list or by another search, which the app starts by itself when it reaches no engine.
+    /// list or by another search: the app calls this at start, on coming to the front and on a
+    /// network change, while no engine answers.
     /// Nothing when a search is under way; the observer is told when it ends.
     pub fn search(&self) {
         use std::sync::atomic::Ordering;
@@ -760,8 +762,9 @@ impl MobileCore {
     }
 
     /// Pairs with an engine by the code its page shows (see [`pairing`]): tries the code's
-    /// addresses in order and mirrors the first that answers as an Anyway engine (which is
-    /// then remembered like any engine reached). Its id; refused for a code that is not an
+    /// addresses in order and mirrors the first that answers as an Anyway engine, which is
+    /// the person's from then on, saved before this returns (an IPv4 address).
+    /// Its id; refused for a code that is not an
     /// engine's or when no address answers. Blocks while it tries: call it off the main thread.
     pub fn pair(&self, code: String) -> Result<String, CoreError> {
         let c = pairing::parse_with(&code, &reach_now(self.pair_loopback))?;
@@ -788,7 +791,8 @@ impl MobileCore {
                 "{who} did not answer at any address in its code"
             )));
         };
-        self.control.add_address(&sa.ip().to_string(), sa.port());
+        // It answered, and the person said Connect: theirs, and saved now, not once it is read.
+        self.control.add_answered(&sa.ip().to_string(), sa.port());
         Ok(control::key(&sa.ip().to_string(), sa.port()))
     }
 
