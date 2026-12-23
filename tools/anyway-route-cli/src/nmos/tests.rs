@@ -1805,10 +1805,11 @@ async fn a_controller_watches_a_receiver_over_is12_and_sees_its_activation() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     });
-    let (receivers, device) = {
+    let (receivers, sender, device) = {
         let n = lock_node(&running.node);
         let r = n.api.resources();
-        (r.receivers.clone(), r.devices[0].clone())
+        let sender = r.senders[0].core.id;
+        (r.receivers.clone(), sender, r.devices[0].clone())
     };
     let href = format!("ws://127.0.0.1:{}/x-nmos/ncp/v1.0", at.port());
     assert!(device
@@ -1848,6 +1849,14 @@ async fn a_controller_watches_a_receiver_over_is12_and_sees_its_activation() {
             .to_string(),
         )
     };
+    // A monitor's role is made of the ID of its Receiver or Sender, so the two stay together.
+    let find = serde_json::json!({"path": ["senders", format!("sender-{sender}")]});
+    c.write_all(&command(&1.into(), 2, 2, find)).await.unwrap();
+    let r = next_text(c).await;
+    assert!(
+        r["responses"][0]["result"]["value"][0]["oid"].is_u64(),
+        "{r}"
+    );
     let role = format!("receiver-{}", receivers[0].core.id);
     let find = serde_json::json!({"path": ["receivers", role]});
     c.write_all(&command(&1.into(), 2, 2, find)).await.unwrap();

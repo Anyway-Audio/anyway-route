@@ -119,8 +119,9 @@ is BCP-008's, in Anyway Control's `docs/design/nmos-is12.md`.
   over AES70 that needs an administrator too.
   **Accepted for now**: the AMWA testing tool's suite IS-12-01 sets user labels, so against the
   engine it gives 26 Fail (98 Pass, 13 Could Not Test, 11 Test Disabled, 3 Not Applicable, of
-  151; `nmos-testing` commit `017b7d8`, 2026-12-22), all from that one refusal: an engine changed
-  to take labels, for one run, gave 118 Pass and 0 Fail. The suites of the monitors themselves have
+  151; `nmos-testing` commit `017b7d8`, 2026-12-23). Two of the tests set a label; the other 24
+  fail only after them, and by themselves none does (docs/hardware-test-results.md).
+  The suites of the monitors themselves have
   no Fail (BCP-008-01-01: 98 Pass, 4 Manual; BCP-008-02-01: 94 Pass, 7 Manual).
 - What waits for controllers that do not read is at most 4 MiB for one and 12 MiB for all: the one
   with the most is closed first. A session closed or refused is a line in the history. An answer

@@ -61,10 +61,21 @@ engine headless, a debug build of `475edbfd` with Anyway Control's code for 0.1.
 | BCP-008-02-01 Sender monitoring v1.0 | 94 | 0 | 7 left to a person, and the tool's own 3 steps |
 | IS-12-01 Control Protocol v1.0 | 98 | **26** | 13 Could Not Test, 11 Test Disabled, and the tool's own 3 steps |
 
-**The 26 failures have one cause:** the tool sets user labels, and the engine refuses them (401;
-`docs/nmos.md`). The first is test_11, "expected notifications not received in time"; 25 later tests
-that read the model repeat its message. An earlier build changed to take labels, for one run only,
-had no failure.
+**The 26 failures have one cause:** the engine refuses user labels (401; `docs/nmos.md`). Two tests
+set one: test_11 (subscriptions and notifications, which it tries with a label) and test_ms05_15 (Get
+and Set). After test_11 has failed, the tool waits in every later test for a notification that does
+not come, and 24 of them fail with its message, "expected notifications not received in time".
+
+**Each of the 26 by itself**, the same day on `f592574f`, in a tool started anew for each
+(`--selection`), one engine for all:
+
+| Tests | Result |
+|---|---|
+| test_ms05_01 to 04, 06, 09, 10, 12 to 14, 16 to 21, 27, 28: the root block, the model against the published classes, the managers, the class manager's methods, blocks and their searches, errors | 18 Pass |
+| test_ms05_05, 07, 22, 23, 25, 26 | 6 Could Not Test: the engine has no class of its own, nothing deprecated, and no constraint the tool finds |
+| test_11, test_ms05_15 | 2 Fail: the label |
+
+An earlier build changed to take labels, for one run only, had no failure.
 
 | Not run | What it would need |
 |---|---|

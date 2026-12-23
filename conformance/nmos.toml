@@ -14,7 +14,7 @@ form = "the pages of IS-04 v1.3, IS-05 v1.1 and v1.2, IS-08 v1.0, IS-09 v1.0, IS
 scope = [
   "**Covers:** `anyway-route run --nmos`, the engine as an NMOS node. NMOS is off without that flag.",
   "**Not built:** TLS (BCP-003-01) and authorization (IS-10): the rows at the end say no to both.",
-  "**Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22 (the last time on `5d47a414`), with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01 (in two runs of four one warned: 4-PP-c), IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). On another build of the same day no test failed in IS-08-01, IS-08-02 and IS-09-02. On 2026-12-23 none failed in BCP-008-01-01 and BCP-008-02-01; 26 did in IS-12-01, all by the user labels a controller cannot set here (MS-NC-a). That is not JT-NM testing, and not a certificate.",
+  "**Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22 (the last time on `5d47a414`), with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01 (in two runs of four one warned: 4-PP-c), IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). On another build of the same day no test failed in IS-08-01, IS-08-02 and IS-09-02. On 2026-12-23 none failed in BCP-008-01-01 and BCP-008-02-01; 26 did in IS-12-01, all for the user labels a controller cannot set here (MS-NC-a): two set one, and the others pass or find nothing to test when run by themselves. That is not JT-NM testing, and not a certificate.",
   "**Tried against:** the open-source `nmos-cpp` registry and a script acting as the controller. No commercial controller or registry has been tried, no second machine, and no send timed by PTP while NMOS ran.",
 ]
 
@@ -28,7 +28,7 @@ answer = "https://github.com/Anyway-Audio/anyway-route/issues"
 
 [[identification]]
 item = "Implementation and version"
-answer = "Anyway Route 0.1.0-beta.4: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.11"
+answer = "Anyway Route after 0.1.0-beta.4: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.12"
 
 [[identification]]
 item = "Systems"
@@ -784,7 +784,7 @@ evidence = [
   "test:a_controller_watches_a_receiver_over_is12_and_sees_its_activation",
   "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, IS-12-01",
 ]
-note = "26 tests of the tool fail, all by the user label of MS-NC-a"
+note = "26 tests of the tool fail for the user label of MS-NC-a. Its own test of subscriptions, test_11, is one of them, since it sets a label to be told of: our test shows them"
 
 [[section.statement]]
 id = "12-c"
@@ -792,9 +792,10 @@ level = "shall"
 feature = "The connection is kept open until the controller closes it"
 answer = "partial"
 evidence = [
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, IS-12-01",
   "doc:docs/nmos.md",
 ]
-note = "In normal use. One is closed, with the reason, for a controller that falls behind, floods or no longer answers, and when places run out"
+note = "In normal use. One is closed, with the reason, for a controller that falls behind, floods or no longer answers, and when all 16 places are taken and another address wants one"
 
 [[section.statement]]
 id = "MS-a"
@@ -802,8 +803,10 @@ level = "shall"
 feature = "A root block, a device manager and a class manager, with the standard classes and types as they are published"
 answer = "yes"
 evidence = [
+  "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, IS-12-01, each of the 26 by itself",
   "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, IS-12-01",
 ]
+note = "The classes and types pass in the whole suite. The tests of the blocks and managers fail there after the label of MS-NC-a, and pass when run by themselves"
 
 [[section.statement]]
 id = "MS-NC-a"
@@ -841,7 +844,7 @@ evidence = [
   "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-01-01",
 ]
 departures = ["nmos.monitor-new-start"]
-note = "After each, but for one repeated within 30 s"
+note = "After each, but that while it is on one new start in 30 s is made for activations that change nothing, or that come with no packet since the last: also for one that goes to another stream"
 
 [[section.statement]]
 id = "8-01-b"
@@ -964,6 +967,7 @@ level = "shall"
 feature = "Each monitor names its IS-04 Receiver, and stays with it"
 answer = "yes"
 evidence = [
+  "test:a_controller_watches_a_receiver_over_is12_and_sees_its_activation",
   "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-01-01",
 ]
 
@@ -992,7 +996,7 @@ evidence = [
   "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-02-01",
 ]
 departures = ["nmos.monitor-new-start"]
-note = "After each, but for one repeated within 30 s"
+note = "After each, but that while it is on one new start in 30 s is made for activations that change nothing, or that come with no packet since the last: also for one that goes to another stream"
 
 [[section.statement]]
 id = "8-02-b"
@@ -1112,6 +1116,7 @@ level = "shall"
 feature = "Each monitor names its IS-04 Sender, and stays with it"
 answer = "yes"
 evidence = [
+  "test:a_controller_watches_a_receiver_over_is12_and_sees_its_activation",
   "run:docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware AMWA nmos-testing, BCP-008-02-01",
 ]
 
