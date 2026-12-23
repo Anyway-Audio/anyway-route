@@ -63,6 +63,13 @@ Known limits:
 - **On an overloaded computer** an output can click or go silent for a moment; keep heavy work off
   a computer that plays. When some 30 streams all change ten times a second, the outputs that
   change can go silent together for up to 0.3 s (seen on a loaded machine; the cause is open).
+- **NMOS with more than one registry:** if a registry fails (a restart, say), the engine moves to the
+  next one; if that one then goes away, the engine may not return to the first, although it is up
+  again. The device is then missing at the registry; its sound, its streams and its own NMOS
+  connections go on. In the history the last NMOS line then says "advertised peer-to-peer as ...",
+  with no "registered with the registry ..." after it. It heals when a registry the engine does not
+  have in its list appears, one that was gone and is back included; restarting the engine clears it
+  at once.
 - When a device is found above the first row on the screen, the page scrolls to keep the
   crossings in their place, and at the top of the page the header slides out of the window.
 - A device's name written right to left can put the words of a whole sentence (the status
