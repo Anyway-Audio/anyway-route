@@ -198,7 +198,7 @@ jobs:
       - name: Build Anyway.driver at the pinned commit
         id: driver
         env:
-          # Anyway Stream's macos-driver/build.sh at v0.1.0-beta.12 (as it was at beta.7), whose lines the cross
+          # Anyway Stream's macos-driver/build.sh at v0.1.0-beta.13 (as it was at beta.7), whose lines the cross
           # build below follows.
           BUILD_SH_SHA256: ed372e5cfa08ae47c95740985cebe36b91b7af1d3349002b44af774b834f1844
         run: |
@@ -1691,12 +1691,35 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" -w /src -v "$RUNNER_TEMP/releases:/releases:ro" alpine:3.23 \
             sh packaging/musl/test-musl.sh /releases "$VERSION"
 
+  # Whether there is a release to make: every job named here passed. Asked in one place, and
+  # asked in the rehearsal too (a run by hand on `main`), where the job "release" itself never
+  # runs: 0.1.0-beta.4 had every job green and no release, as that job's own condition was false.
+  # It asks in a step, not in an `if`: there `needs.*` takes in the jobs further up as well, and
+  # one of those is skipped on every tag (the unsigned Mac package).
+  ready:
+    name: Would this be released
+    needs: [version, mac-sign, checksums, install-script, install-script-windows, msi, pkg, apt, rpm-test, card-test, upgrade-test, aur, pacman-test, musl-test]
+    if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.value.result)  \(.key)"' <<<"$NEEDS"
+          if jq -e 'length > 0 and all(.[]; .result == "success")' <<<"$NEEDS" >/dev/null; then
+            echo "would release: yes"
+          else
+            echo "::error::would release: no (each job above has to be a success)"
+            exit 1
+          fi
+
   release:
     name: GitHub release
-    needs: [version, mac-sign, checksums, install-script, install-script-windows, msi, pkg, apt, rpm-test, card-test, upgrade-test, aur, pacman-test, musl-test]
-    # On a tag push only, and only when every one of those jobs passed: the Mac files are then
-    # the job "mac-sign"'s, never the unsigned twin's.
-    if: ${{ !cancelled() && !failure() && needs.mac-sign.result == 'success' && !contains(needs.*.result, 'skipped') && github.event_name == 'push' && github.ref_type == 'tag' }}
+    needs: [version, ready]
+    # On a tag push only, and only when "ready" said yes. `!cancelled()` has to stand here:
+    # without it a job is skipped when one further up was.
+    if: ${{ !cancelled() && needs.ready.result == 'success' && github.event_name == 'push' && github.ref_type == 'tag' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the release and upload its files

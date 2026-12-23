@@ -235,6 +235,13 @@ release, a pre-release when the version has a pre-release part. A pull request t
 workflow, an install script, the notices script, `dist/` or `packaging/` runs the same dry run,
 with no release; so does a run by hand (`workflow_dispatch`).
 
+**The rehearsal says whether there would be a release.** The job "Would this be released" (`ready`)
+asks, on a tag and in a run by hand on `main` alike, whether every job a release needs passed, and
+fails when one did not or was skipped; the job that makes the release goes by its answer alone. So
+before a tag: a run by hand on `main`, and that job green, with "would release: yes" in its log.
+(The tag of 0.1.0-beta.4 had every job green and made no release: that condition had only ever been
+asked on a tag.)
+
 **A person approves each release.** The job "macOS signing and package" (`mac-sign`) runs under the
 environment `signing` ([packaging/macos-signing.md](packaging/macos-signing.md)), which has a
 required reviewer: after the tag is pushed the run waits there (GitHub sends a notice) until the
