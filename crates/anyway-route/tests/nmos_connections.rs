@@ -330,7 +330,7 @@ impl Heard {
 
 fn look(out: &[f32], level: f32) -> Heard {
     let mut h = Heard::default();
-    for ms in out.chunks_exact(MS) {
+    for ms in out.as_chunks::<MS>().0 {
         let peak = ms.iter().fold(0.0f32, |p, s| p.max(s.abs()));
         h.silent_ms += usize::from(peak < 0.001);
         h.off_level_ms += usize::from((peak / level - 1.0).abs() > 0.05);

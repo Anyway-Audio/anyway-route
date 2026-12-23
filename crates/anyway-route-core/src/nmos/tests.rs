@@ -1917,7 +1917,7 @@ mod is05 {
 
     #[test]
     fn a_receiver_moved_by_its_sender_id_stays_there_when_it_is_set_again() {
-        let mut n = two_legs("moved");
+        let mut n = two_legs("moved-again");
         n.find = Some(Arc::new(Files));
         let mut told = Told::default();
         let a = sdp_file(&stream_sdp(0, true));
@@ -1939,6 +1939,37 @@ mod is05 {
             assert_eq!(told.take(&n), 1);
             assert_eq!(told.receiver(&n).unwrap(), there);
         }
+    }
+
+    #[test]
+    fn a_receiver_whose_sender_moved_a_leg_still_goes_to_another_by_its_sender_id() {
+        let mut n = two_legs("moved-leg");
+        n.find = Some(Arc::new(Files));
+        let mut told = Told::default();
+        // Subscribed over AES70, on both paths; then the sender announces its second elsewhere.
+        let id = subscribe(&mut lock(&n.core), "Desk A", &[1, 2]);
+        {
+            let mut c = lock(&n.core);
+            let [one, two] = [true, false].map(|first| {
+                let mut s = streams_of(&stream_sdp(0, true));
+                s.swap_remove(usize::from(!first)).to_sdp()
+            });
+            c.set_source(0, 1_000, id, "Desk A".into(), Some(one))
+                .unwrap();
+            c.add_path(0, 1_000, id, Some(two)).unwrap();
+            c.found(0, 2_000, sighting(0, true, true));
+        }
+        n.restarted(n.settings.second_address);
+        told.take(&n);
+        assert_eq!(shown(&mut n)[1].unwrap().0.to_string(), "239.70.20.0");
+        let to = Uuid::new_v4([vec![0x44; 15], vec![6]].concat().try_into().unwrap());
+        let (s, body) = n.activate(json!({"sender_id": to,
+            "transport_file": {"data": null, "type": null}}));
+        assert_eq!(s, 200, "{body}");
+        told.take(&n);
+        let (one, second) = told.receiver(&n).unwrap();
+        let groups = (one.0.to_string(), second.unwrap().0.to_string());
+        assert_eq!(groups, ("239.69.10.2".into(), "239.70.10.2".into()));
     }
 
     #[test]

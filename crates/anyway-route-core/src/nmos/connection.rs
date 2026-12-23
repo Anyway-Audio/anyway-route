@@ -1056,14 +1056,11 @@ impl CoreFace {
                 .first_of(&c, id)
                 .ok_or_else(|| NmosError::not_found("no such Receiver"))?;
             let h = held_by(c.patch(), first);
-            let stream = h
-                .and_then(|s| s.paths.first())
-                .and_then(|p| p.sdp.as_deref())
-                .and_then(first_stream);
-            let second = h
-                .and_then(|s| s.paths.get(1))
-                .and_then(|p| p.sdp.as_deref())
-                .and_then(first_stream);
+            // As /active shows them: what is joined, else what the patch holds.
+            let joined = h.and_then(|s| c.joined(s.id));
+            let saved = |i: usize| first_stream(h?.paths.get(i)?.sdp.as_deref()?);
+            let stream = joined.map(|j| j.0.clone()).or_else(|| saved(0));
+            let second = joined.and_then(|j| j.1.cloned()).or_else(|| saved(1));
             (h.is_some(), stream, second)
         };
         if held && (params.sender_id.is_none() || self.find.is_none()) {
@@ -1092,17 +1089,18 @@ impl CoreFace {
             match find.sender_sdp(sender).map(|sdp| (first_stream(&sdp), sdp)) {
                 Ok((Some(s), sdp)) => match want.clash(&s) {
                     None => {
-                        return with_found(params, want, sdp, &s, [held_stream.as_ref(), held_second.as_ref()]).map(Some)
+                        let held = [held_stream.as_ref(), held_second.as_ref()];
+                        return with_found(params, want, sdp, &s, held).map(Some);
                     }
                     // The Sender is not where the parameters say: one of the two is wrong,
                     // and which cannot be told, so its format is not used for another stream.
                     Some(at) => {
- clashed = true;
- why.push(format!(
-                        "the registry's transport file for Sender {sender} is for {at}, not {} as given",
-                        want.place()
-                    ));
- }
+                        clashed = true;
+                        let given = want.place();
+                        why.push(format!(
+                            "the registry's transport file for Sender {sender} is for {at}, not {given} as given"
+                        ));
+                    }
                 },
                 Ok((None, _)) => why.push(format!(
                     "the registry's transport file for Sender {sender} is not an SDP the engine reads"
