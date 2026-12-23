@@ -30,8 +30,8 @@ const NOT_LOCKED: &str = "memory: not locked";
 
 /// An engine on loopback with a card of no hardware, that receives [`STREAMS`] streams and
 /// sends [`SENDS`]; ended whatever happens.
-struct Engine {
-    child: Child,
+pub struct Engine {
+    pub child: Child,
     dir: PathBuf,
     /// Its own copy of the program, if it has one.
     copy: Option<PathBuf>,
@@ -120,11 +120,20 @@ fn unread_copy(program: &Path, tag: &str) -> PathBuf {
 /// machine's own loopback. `may_lock`: with this test's own rights; else under a limit of 1 MB,
 /// and without the right to pass it.
 fn start(tag: &str, group: Option<&Path>, may_lock: bool) -> Engine {
+    start_with(tag, group, may_lock, group.is_some())
+}
+
+/// Starts the engine with all its streams, in no control group.
+pub fn start_playing(tag: &str) -> Engine {
+    start_with(tag, None, true, true)
+}
+
+fn start_with(tag: &str, group: Option<&Path>, may_lock: bool, streams: bool) -> Engine {
     let dir = std::env::temp_dir().join(format!("anyway-route-lock-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("patch.toml");
-    if group.is_some() {
+    if streams {
         std::fs::write(&file, patch()).unwrap();
     }
     let log = std::fs::File::create(dir.join("log")).unwrap();
@@ -181,7 +190,7 @@ fn give_up_locking() -> std::io::Result<()> {
 }
 
 impl Engine {
-    fn log(&self) -> String {
+    pub fn log(&self) -> String {
         std::fs::read_to_string(self.dir.join("log")).unwrap_or_default()
     }
 
@@ -197,13 +206,13 @@ impl Engine {
 }
 
 /// Sends the streams the engine receives, a packet of 1 ms each millisecond, until dropped.
-struct Sender {
+pub struct Sender {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Sender {
-    fn start() -> Sender {
+    pub fn start() -> Sender {
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
         let thread = std::thread::spawn(move || {
@@ -268,7 +277,7 @@ fn longest_silences(time: Duration) -> Vec<f64> {
 }
 
 /// Waits until the engine sends on all its groups.
-fn until_it_sends(e: &Engine) {
+pub fn until_it_sends(e: &Engine) {
     let began = Instant::now();
     while longest_silences(Duration::from_secs(1))
         .iter()

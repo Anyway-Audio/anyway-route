@@ -962,3 +962,185 @@ fn a_jump_after_packets_stopped_says_the_outage() {
         }
     }
 }
+
+// ---- Packets arrive, nothing of them is played: said while it lasts. ----
+
+impl Sim {
+    /// A pass's time passes: what is due is said.
+    fn tick(&mut self) {
+        let lines = self.d.tick(self.now, BASE + self.now);
+        self.said.extend(lines);
+    }
+
+    /// Packets for `ms`, and no block of the card finished (its thread is stuck in one).
+    fn stuck(&mut self, ms: u64) {
+        for _ in 0..ms / PASS {
+            self.pass(|s| {
+                s.packets += PASS;
+                s.margin_ms = None;
+            });
+            self.tick();
+        }
+    }
+
+    /// Packets for `ms`, each block played before its audio is there: silence.
+    fn behind(&mut self, ms: u64) {
+        for _ in 0..ms / PASS {
+            self.pass(|s| {
+                s.packets += PASS;
+                s.underrun_frames += PASS * 48 + OVERLAP;
+                s.margin_ms = Some(-300.0);
+            });
+            self.tick();
+        }
+    }
+
+    fn unplayed(&self) -> Vec<(u32, &str)> {
+        let all = self.said.iter().map(|(id, l)| (*id, l.as_str()));
+        all.filter(|(_, l)| l.contains("played")).collect()
+    }
+}
+
+#[test]
+fn what_arrives_and_is_not_played_is_said_after_2_s_and_when_it_ends() {
+    for how in [Sim::stuck, Sim::behind] {
+        let mut sim = sim();
+        sim.play(1_000);
+        how(&mut sim, 1_900);
+        assert!(sim.unplayed().is_empty(), "{:?}", sim.said);
+        how(&mut sim, 1_400);
+        let line = "nothing of it is played, though its packets arrive";
+        assert_eq!(sim.unplayed(), [(1, line)]);
+        sim.play(1_000);
+        assert_eq!(
+            sim.unplayed(),
+            [(1, line), (1, "played again, after 3.30 s")]
+        );
+        // Counted, and once.
+        let counts = sim.counters().since_receiving;
+        assert_eq!(counts.dropouts, 1, "{:?}", sim.said);
+        assert!((3_200..=3_400).contains(&counts.dropout_ms), "{counts:?}");
+    }
+}
+
+#[test]
+fn what_is_silent_for_another_reason_is_not_said() {
+    // No packets: that is its own state, and the dropout line's.
+    let mut a = sim();
+    a.play(1_000);
+    for _ in 0..200 {
+        a.outage(PASS);
+        a.tick();
+    }
+    assert!(a.unplayed().is_empty(), "{:?}", a.said);
+    // Losses all the time, and most of it played.
+    let mut b = sim();
+    for _ in 0..200 {
+        b.holes(5);
+        b.tick();
+    }
+    assert!(b.unplayed().is_empty(), "{:?}", b.said);
+    // Not receiving, by the engine's own word: off, waiting, disputed.
+    let mut c = sim();
+    c.play(1_000);
+    c.state(Fine::Conflict);
+    c.stuck(5_000);
+    assert!(c.unplayed().is_empty(), "{:?}", c.said);
+    // Passes with no block, one here and there, as a card with long blocks has.
+    let mut d = sim();
+    for _ in 0..100 {
+        d.stuck(PASS);
+        d.play(PASS);
+    }
+    assert!(d.unplayed().is_empty(), "{:?}", d.said);
+}
+
+#[test]
+fn a_stream_just_begun_has_5_s_to_be_heard_first() {
+    let mut sim = sim();
+    sim.stuck(4_900);
+    assert!(sim.unplayed().is_empty(), "{:?}", sim.said);
+    sim.stuck(200);
+    assert_eq!(sim.unplayed().len(), 1);
+    // It stops receiving before anything is played: closed with that.
+    sim.state(Fine::Missing);
+    assert_eq!(
+        sim.unplayed().last().unwrap().1,
+        "it stopped receiving; nothing of it was played for 5.10 s"
+    );
+}
+
+#[test]
+fn a_new_session_that_is_silent_too_goes_on_in_the_same_line() {
+    let mut sim = sim();
+    sim.play(1_000);
+    sim.stuck(2_500);
+    sim.pass(|s| (s.session, s.feed, s.packets) = (2, 2, 0));
+    sim.stuck(1_000);
+    assert_eq!(sim.unplayed().len(), 1, "{:?}", sim.said);
+    sim.play(500);
+    assert_eq!(
+        sim.unplayed().last().unwrap().1,
+        "played again, after 3.55 s"
+    );
+}
+
+#[test]
+fn one_that_comes_and_goes_is_said_at_most_every_10_s() {
+    let mut sim = sim();
+    sim.play(1_000);
+    for _ in 0..20 {
+        sim.stuck(2_500);
+        sim.play(500);
+    }
+    // 60 s of it.
+    let said = sim.unplayed().len();
+    assert!((8..=14).contains(&said), "{said}: {:?}", sim.unplayed());
+}
+
+#[test]
+fn many_at_once_are_one_line_of_the_engine() {
+    let mut d = Dropouts::new();
+    let mut said = Vec::new();
+    let sample = |k: u64, played: bool| Sample {
+        session: 1,
+        feed: 1,
+        packets: k * PASS,
+        margin_ms: played.then_some(2.0),
+        reach_frames: REACH,
+        rate: RATE,
+        packet_frames: 48,
+        ..Sample::default()
+    };
+    for id in 1..=32 {
+        d.sample(0, BASE, id, &sample(0, true));
+        d.state(0, BASE, id, Fine::Receiving);
+    }
+    // The card stands still from 1 s to 4 s; one stream comes back a second later than the rest,
+    // and one was last heard two passes before them.
+    for k in 1..=200u64 {
+        let now = k * PASS;
+        for id in 1..=32 {
+            let until = if id == 7 { 5_000 } else { 4_000 };
+            let last = if id == 3 { 900 } else { 1_000 };
+            let played = now <= last || now > until;
+            said.extend(
+                d.sample(now, BASE + now, id, &sample(k, played))
+                    .into_iter()
+                    .map(|l| (id, l)),
+            );
+        }
+        said.extend(d.tick(now, BASE + now));
+    }
+    let said: Vec<_> = said.iter().map(|(id, l)| (*id, l.as_str())).collect();
+    assert_eq!(
+        said,
+        [
+            (
+                0,
+                "nothing of 32 streams is played, though their packets arrive"
+            ),
+            (0, "all 32 streams are played again, after 4.00 s"),
+        ]
+    );
+}

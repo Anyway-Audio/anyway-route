@@ -9,6 +9,16 @@ listed at its end.
 
 ## Unreleased
 
+### Added: the engine says when sound stands still, while it does
+
+- **A stream whose packets arrive and of which nothing is played** has a line in the history after
+  2 s of it, and another when it ends; several at once share theirs. Before, such a gap was said
+  when it ended at the earliest, and one in which the sound card's thread stood still not at all:
+  the counts then said "no dropouts". It is counted as a dropout now. It goes by packets, never by
+  how loud they are, and leaves alone what is silent for a reason the engine knows.
+- **An audio thread that stands still** for 2 s, the sound card's or a send's, is said too. Only
+  said: nothing is ended or started again for it.
+
 ### Added: the engine's memory stays in place (Linux)
 
 - On a machine short of memory the kernel takes parts of a program back and reads them again from

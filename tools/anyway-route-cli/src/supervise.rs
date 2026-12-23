@@ -15,6 +15,9 @@
 //! engine (the program starting, or waiting for its address) nothing is judged: that wait has
 //! its own bound (`--wait-interface`), and systemd's `TimeoutStartSec=`.
 //!
+//! At each look it also sees whether the audio threads go round, and says in the history when one
+//! does not (see [`crate::sound_watch`]); nothing is ended for that.
+//!
 //! **systemd's notify protocol** (`sd_notify`): one datagram of `KEY=value` lines to the Unix
 //! socket `$NOTIFY_SOCKET` names (a path, or with a leading `@` a Linux abstract name), written
 //! here with the standard library rather than a library. `READY=1` once the engine first runs,
@@ -33,6 +36,9 @@ use std::time::Duration;
 
 use anyway_route::core::core::Shared;
 use anyway_route::engine::{Clock, Heartbeat};
+use anyway_route::levels::LevelHub;
+
+use crate::sound_watch::SoundWatch;
 
 /// The status the program ends with when the watchdog finds it hung (EX_SOFTWARE).
 pub const EXIT_HUNG: i32 = 70;
@@ -204,6 +210,8 @@ fn socket_addr(path: &std::ffi::OsStr) -> Option<std::os::unix::net::SocketAddr>
 struct Armed {
     heartbeat: Heartbeat,
     core: Shared,
+    /// Where the audio threads are.
+    hub: Arc<LevelHub>,
 }
 
 /// Where the program is, for the watchdog.
@@ -249,10 +257,15 @@ impl Watchdog {
         Ok(Watchdog { watched })
     }
 
-    /// Looks at `heartbeat` from now on; `core` is where a hang is said.
-    pub fn arm(&self, heartbeat: Heartbeat, core: Shared) {
+    /// Looks at `heartbeat` and at the audio threads of `hub` from now on; `core` is where a
+    /// hang is said.
+    pub fn arm(&self, heartbeat: Heartbeat, core: Shared, hub: Arc<LevelHub>) {
         self.beat();
-        *self.lock() = State::Armed(Armed { heartbeat, core });
+        *self.lock() = State::Armed(Armed {
+            heartbeat,
+            core,
+            hub,
+        });
     }
 
     /// Stops looking at the engine (before it is stopped): from now the time until the next
@@ -285,14 +298,42 @@ fn keep_alive_limit(keep_alive: Option<Duration>, limit_ms: Option<u64>) -> u64 
     keep_alive.map_or(limit_ms.unwrap_or(u64::MAX), |k| k.as_millis() as u64)
 }
 
+fn unix_ms() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_millis() as u64)
+}
+
 fn watch(w: &Watched, limit: Option<Duration>, notify: &Notify) {
     let look = notify.keep_alive().map_or(LOOK, |k| k.min(LOOK));
     let limit_ms = limit.map(|l| l.as_millis() as u64);
     let keep_alive_limit_ms = keep_alive_limit(notify.keep_alive(), limit_ms);
     let mut kept_alive_ms = 0u64;
+    let mut sound = SoundWatch::default();
+    // What it has to say, until the core is free to be told.
+    let mut lines: Vec<(u32, String)> = Vec::new();
     loop {
         std::thread::sleep(look);
         let now = w.clock.now_ms();
+        let audio = match &*w.state.lock().unwrap_or_else(|p| p.into_inner()) {
+            State::Armed(a) => Some((a.hub.clone(), a.core.clone())),
+            _ => None,
+        };
+        match audio {
+            Some((hub, core)) => {
+                let events = sound.look(now, look, &hub.threads());
+                lines.extend(events.into_iter().map(|e| e.line()));
+                // Never waited for: a hang may hold it.
+                if let Some(mut c) = core.try_lock().ok().filter(|_| !lines.is_empty()) {
+                    for (id, line) in lines.drain(..) {
+                        c.say(unix_ms(), id, line);
+                    }
+                }
+            }
+            None => {
+                sound.forget();
+                lines.clear();
+            }
+        }
         let main_age = now.saturating_sub(w.main_beat.load(Ordering::Relaxed));
         let (hung, healthy) = {
             let state = w.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -323,10 +364,7 @@ fn watch(w: &Watched, limit: Option<Duration>, notify: &Notify) {
             eprintln!("anyway-route: {line}");
             // Said in the history (and its log) only if the core is free: a hang may hold it.
             if let Ok(mut c) = core.try_lock() {
-                let unix_ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_millis() as u64);
-                c.say(unix_ms, 0, line);
+                c.say(unix_ms(), 0, line);
             }
             notify.send(&format!("STATUS=watchdog: {why}"));
             std::process::exit(EXIT_HUNG);

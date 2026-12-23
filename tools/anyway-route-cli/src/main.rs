@@ -48,6 +48,7 @@ mod metrics;
 mod nmos;
 mod page;
 mod pair;
+mod sound_watch;
 mod supervise;
 
 use interface::InterfaceArg;
@@ -2958,7 +2959,7 @@ fn session(
         // A pinned clock role is refused when no clock may serve.
         lock(&core).set_clock_servable(run.may_serve() && !run.own_clock());
         runner.set_second_interface(run.second_interface);
-        runner.set_level_hub(level_hub);
+        runner.set_level_hub(level_hub.clone());
         let engine = Engine::start_holding(
             core.clone(),
             runner,
@@ -2978,7 +2979,7 @@ fn session(
             store_held,
         )
         .map_err(|e| format!("cannot start the engine: {e}"))?;
-        watchdog.arm(engine.heartbeat(), core.clone());
+        watchdog.arm(engine.heartbeat(), core.clone(), level_hub);
         sd.send(&format!("READY=1\nSTATUS=running on {address}"));
         // A named interface is followed; an address given is not.
         let mut follow = match &run.interface {

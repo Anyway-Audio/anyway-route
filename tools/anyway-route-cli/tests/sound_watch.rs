@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The engine says when an audio thread stands still, while it does: one thread of a running
+//! engine is held from outside, as a tracer holds it (ptrace(2), which a process may do to its
+//! own child), and the others go on.
+//!
+//! Ignored by `cargo test`: it sends streams, so it runs in a network namespace of its own, by
+//! `scripts/test-sound-watch.sh`.
+
+#![cfg(target_os = "linux")]
+
+#[path = "memory_lock.rs"]
+#[allow(dead_code)]
+mod engine;
+
+use std::time::{Duration, Instant};
+
+use engine::{Engine, Sender};
+
+/// The thread of `e` whose name begins with `name`.
+fn thread(e: &Engine, name: &str) -> libc::pid_t {
+    let all = std::fs::read_dir(format!("/proc/{}/task", e.child.id())).unwrap();
+    let of = |t: std::fs::DirEntry| {
+        let comm = std::fs::read_to_string(t.path().join("comm")).ok()?;
+        let id = t.file_name().to_str()?.parse().ok()?;
+        comm.starts_with(name).then_some(id)
+    };
+    let found = all.filter_map(|t| of(t.ok()?)).next();
+    found.unwrap_or_else(|| panic!("no thread {name}:\n{}", e.log()))
+}
+
+/// Holds one thread of the engine for `time`; the others go on.
+fn hold(e: &Engine, name: &str, time: Duration) {
+    let id = thread(e, name);
+    let none = std::ptr::null_mut::<libc::c_void>();
+    // SAFETY: ptrace(2) and waitpid(2) on a thread of this process's own child; nothing of its
+    // memory is touched.
+    unsafe {
+        assert_eq!(libc::ptrace(libc::PTRACE_SEIZE, id, none, none), 0);
+        assert_eq!(libc::ptrace(libc::PTRACE_INTERRUPT, id, none, none), 0);
+        assert_eq!(libc::waitpid(id, std::ptr::null_mut(), libc::__WALL), id);
+    }
+    std::thread::sleep(time);
+    // SAFETY: as above.
+    unsafe { assert_eq!(libc::ptrace(libc::PTRACE_DETACH, id, none, none), 0) };
+}
+
+/// Waits for a history line that holds `what`; the lines since `from` bytes of the log.
+fn until_said(e: &Engine, from: usize, what: &str) -> String {
+    let began = Instant::now();
+    loop {
+        let log = e.log();
+        let since = log[from..].to_string();
+        if since.contains(what) {
+            return since;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(20),
+            "never said: {what}\n{log}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+#[ignore]
+fn a_thread_held_is_said_while_it_is_held() {
+    let _sender = Sender::start();
+    let e = engine::start_playing("watch");
+    engine::until_it_sends(&e);
+    until_said(&e, 0, "[8] receiving");
+    // Longer than a stream just begun has to be heard first.
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(!e.log().contains("stands still"), "{}", e.log());
+    assert!(!e.log().contains("played"), "{}", e.log());
+
+    // The sound card's.
+    let from = e.log().len();
+    std::thread::scope(|s| {
+        s.spawn(|| hold(&e, "anyway-null-car", Duration::from_secs(6)));
+        until_said(&e, from, "the sound card's thread stands still");
+        until_said(
+            &e,
+            from,
+            "nothing of 8 streams is played, though their packets arrive",
+        );
+        assert!(!e.log()[from..].contains("again"), "{}", e.log());
+    });
+    until_said(&e, from, "the sound card's thread goes round again");
+    until_said(&e, from, "all 8 streams are played again, after ");
+
+    // One send's; the others go on.
+    let from = e.log().len();
+    std::thread::scope(|s| {
+        s.spawn(|| hold(&e, "route-send-9", Duration::from_secs(6)));
+        until_said(&e, from, "[9] its thread stands still");
+        assert!(!e.log()[from..].contains("again, after"), "{}", e.log());
+    });
+    // By then the engine has closed it, as a send that sends nothing, or it goes on.
+    until_said(&e, from, ", after about");
+    let said = until_said(&e, from, "[9] sending again");
+    assert_eq!(said.matches("stands still").count(), 1, "{said}");
+}
