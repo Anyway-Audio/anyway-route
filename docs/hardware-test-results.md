@@ -48,7 +48,23 @@ changes nothing acted on.
 - IS-05-02 test_10 and test_11: a Sender told to send to a unicast address: refused (400), as its
   transport is `rtp.mcast`. They leave the Sender off, so test_13 finds no transport file.
 
-**Not done here.** A stream really sent twice over two networks, received by a Receiver's two legs.
+**The break of an activation repeated**, looked at millisecond by millisecond in the audio an
+engine renders (`crates/anyway-route/tests/nmos_connections.rs`, `ANYWAY_TEST_REPEATS=10`), two
+engines in one process on loopback, a 1 kHz tone, each send on its own clock (no PTP):
+
+| Set again | Silent | Not at the tone's level (the fades too) |
+|---|---|---|
+| The Receiver | 180 ms five times, 190 ms five times | 198 and 208 ms |
+| The Sender | 71 to 81 ms | 71 to 82 ms |
+
+**A stream sent twice, over two networks** (`scripts/test-two-networks.sh`): two pairs of virtual
+interfaces between two network namespaces, the Receiver's legs turned on by the sender's own
+description (`a=group:DUP`), and the sender's interface of each network taken down for 5 s in
+turn. Three runs: no millisecond off its level and no sample out of place in the 12 s captured. On
+one leg, its network down for 2 s: 2.0 s of silence, so the check hears a cut.
+
+**Not done here.** Two real networks, with switches; two sound devices' clocks (the audio is
+rendered by the test, at the machine's time); streams timed by PTP.
 
 ## 2026-12-20: NMOS against a real registry (software only, no hardware)
 

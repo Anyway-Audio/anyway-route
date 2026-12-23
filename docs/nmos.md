@@ -104,7 +104,9 @@ Times are TAI read from the system clock.
   first leg turned off alone, which the engine does not do. An engine on one interface has one
   leg, and takes the first of such a file. The leg's address belongs to its stream: when a
   Receiver goes to another stream, by a file with one leg or by a `sender_id`, the second leg is
-  that stream's own or off, never the one before's. Turning the leg on or off or moving it joins
+  that stream's own or off, never the one before's. Measured (2026-12-22, a stream sent twice over
+  two pairs of virtual interfaces): with either network down for 5 s nothing is lost or heard in
+  the captured audio, while on one leg the same cut is silence. Turning the leg on or off or moving it joins
   the whole stream again: a short break, as below.
 - **An address given stands.** The groups, ports and source filters a controller gives are what
   is joined, on both legs, also when the stream is announced (SAP, RAVENNA) at others, until the
@@ -158,6 +160,8 @@ Times are TAI read from the system clock.
   to come up. One held back is answered 200 all the same (the parameters are the active ones),
   and the first of a run is said in the history. It is an activation all the same: IS-04's
   `version` rises and `activation_time` is its time, whether or not the stream was joined again.
+  How long the break is, measured between two engines on loopback, on the stream's own clock, ten
+  times each: 180 to 190 ms of silence for a Receiver, 71 to 81 ms for a Sender.
   A Sender's is the same: its send is opened again on the same session and group. **The bound is
   for repeats only.** A request that changes something is always carried out, so a peer that may
   use the API and changes the port every second breaks the stream every second; it could as well
