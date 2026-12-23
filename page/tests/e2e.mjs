@@ -2915,6 +2915,17 @@ async function movedUnderThePointer(browser) {
   {
     await fresh(false);
     await aim();
+    // What stands on the page comes in more than one draw: its height is measured once it has
+    // been the same for 2 s.
+    const tall = () => browser.evaluate(`document.documentElement.scrollHeight + ' ' + [...document.querySelectorAll('#view-matrix > *, body > *, main > *')].filter((x) => x.offsetHeight).map((x) => (x.id || x.tagName) + ':' + x.offsetHeight).join(' ')`);
+    const heights = [await tall()];
+    for (let same = 0; same < 10; ) {
+      await sleep(200);
+      const now = await tall();
+      if (now === heights.at(-1)) same += 1;
+      else (heights.push(now), (same = 0));
+    }
+    if (heights.length > 1) console.log(`     the page's height came to rest: ${heights.join(" | ")}`);
     const added = await browser.evaluate(`(() => { ${HELPERS}; const r = __cell("Tree desk 1", ${JSON.stringify(outputColKey(keyA, 1))}).getBoundingClientRect(); const d = document.createElement('div'); d.id = 'e2e-below'; const h = Math.max(48, Math.round(r.top + window.scrollY - 100 + window.innerHeight - document.documentElement.scrollHeight)); d.style.height = h + 'px'; document.body.append(d); return h; })()`);
     // The page scrolls now and a scroll bar may have taken from its width: that is a change
     // of size, seen at the next look. No pointer has been heard since the page was opened,
