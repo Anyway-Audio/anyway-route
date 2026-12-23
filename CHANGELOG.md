@@ -25,6 +25,9 @@ listed at its end.
   changed source filter alone now joins the stream again; it was shown and not used.
 - A Receiver moved to another stream by `sender_id` alone, then set again, no longer goes to the
   address of the stream before.
+- **A stream whose announcements change only its source filter plays on.** Each change joined it
+  again, a short break each time, on every subscription; the new filter is now used once the
+  stream is silent, or when it is next joined.
 - **Said at start**: when the interfaces changed since the last start (`--interface` and
   `--second-interface` swapped, say) and a subscription has two paths, since each path is then
   received on the other network.

@@ -83,10 +83,16 @@
 //! - **Rule 19, an address a controller set.** NMOS IS-05 connects to an address, where the rules
 //!   above follow a name. So an address given that way (`upsert_set`: the first path's group,
 //!   port and source filter, the second path's) stands against an announcement of the name that
-//!   says another: only a source at that address is followed, with the filter given, and an
-//!   announced second path elsewhere is not taken. It stands until the announcement agrees with
-//!   it (from then on the sender is followed as ever), or until the address is changed another
-//!   way. It is not kept in the patch file: after a restart the name is followed again.
+//!   says another: only a source at that group and port is followed, and an announced second
+//!   path elsewhere is not taken. It stands until the stream is announced at that group and port
+//!   (from then on the sender is followed as ever, also when it moves), or until the address is
+//!   changed another way. The filter given stands apart from it, in the same way, until one like
+//!   it is announced. Neither is kept in the patch file: after a restart the name is followed
+//!   again.
+//! - **A changed source filter in an announcement** joins nothing again while the stream plays or
+//!   waits for its first packets: the session keeps the filter it has. A stream that is missing
+//!   is joined with the new one, once in [`MISSING_AFTER_MS`] at most, so that it has the time to
+//!   come up whatever is announced.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -387,6 +393,8 @@ struct Sub {
     stored: Option<StreamInfo>,
     /// Rule 19: the address of the first path, and of the second, is one a controller set.
     set: [bool; 2],
+    /// Rule 19: the same for their source filters.
+    filter_set: [bool; 2],
     joined: Option<Joined>,
     /// Rule 12: ptp_locked and ptp_usable in the last report, to see them become true.
     ptp_locked: bool,
@@ -444,6 +452,7 @@ impl Sub {
             stored_sdp: None,
             stored: None,
             set: [false; 2],
+            filter_set: [false; 2],
             joined: None,
             ptp_locked: false,
             ptp_usable: false,
@@ -487,6 +496,7 @@ impl Sub {
             self.streak = None;
             (self.stored_sdp, self.stored) = parse_stored(given, &s.name);
             self.set = [false; 2];
+            self.filter_set = [false; 2];
             self.state.flags.unit_replaced = false;
             self.state.flags.renamed = false;
             self.say(format!("now subscribed to {} (was {old})", s.name));
@@ -496,7 +506,7 @@ impl Sub {
             let (sdp, stream) = parse_stored(given, &s.name);
             if sdp != self.stored_sdp {
                 if !same_leg_opt(stream.as_ref(), self.stored.as_ref()) {
-                    self.set[0] = false;
+                    (self.set[0], self.filter_set[0]) = (false, false);
                 }
                 (self.stored_sdp, self.stored) = (sdp, stream);
                 self.misfit_seen = None;
@@ -515,6 +525,7 @@ impl Sub {
         };
         self.second_changed = !same_leg_opt(second.as_ref(), self.second.as_ref());
         self.set[1] &= !self.second_changed;
+        self.filter_set[1] &= !self.second_changed;
         self.second = second;
         if !self.two_paths {
             let f = &mut self.state.flags;
@@ -737,7 +748,11 @@ impl Sub {
         }
         // Rule 19.
         if let Some(a) = announced.filter(|_| !self.stands(1)) {
-            return Some(a.clone());
+            let mut a = a.clone();
+            if let (true, Some(set)) = (self.filter_set[1], &self.second) {
+                a.source = set.source;
+            }
+            return Some(a);
         }
         let stored = self.second.as_ref()?;
         Some(StreamInfo {
@@ -753,6 +768,16 @@ impl Sub {
     /// set, which no announcement has agreed with yet.
     fn stands(&self, path: usize) -> bool {
         self.set[path] && [&self.stored, &self.second][path].is_some()
+    }
+
+    /// Whether the session keeps the source filter it has when another is announced: while it
+    /// plays, and until it has been missing long enough to have come up with the one it has.
+    fn keeps_filter(&self, now: u64) -> bool {
+        self.state.fine != Fine::Missing
+            || self
+                .joined
+                .as_ref()
+                .is_some_and(|j| now.saturating_sub(j.at_ms) < MISSING_AFTER_MS)
     }
 
     /// Rule 19: whether a source may be followed: any, unless the first path's address was set;
@@ -1208,9 +1233,8 @@ fn holds_against(sub: &Sub, source: &Source, why: Why) -> bool {
         None => same_address(&j.stream, &source.stream),
     };
     let same_unit = sub.identity.is_some() && source.identity == sub.identity;
-    let changes = !same_address(&j.stream, &source.stream)
-        || !same_format(&j.stream, &source.stream)
-        || j.stream.source != source.stream.source;
+    let changes =
+        !same_address(&j.stream, &source.stream) || !same_format(&j.stream, &source.stream);
     changes && !followed && !same_unit
 }
 
@@ -1315,13 +1339,24 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
 /// Rules 2 to 8 for a sighted source.
 fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Action>) {
     let mut stream = source.stream.clone();
-    // Rule 19: the filter given stands too; an announcement that agrees is followed from now.
-    if let (true, Some(set)) = (sub.stands(0), &sub.stored) {
-        sub.set[0] = set.source != stream.source;
-        stream.source = set.source;
+    // Rule 19: it is announced where the controller said (`may_follow`): followed from now. The
+    // filter given stands until one like it is announced.
+    sub.set[0] = false;
+    sub.filter_set[0] &= sub
+        .stored
+        .as_ref()
+        .is_some_and(|s| s.source != stream.source);
+    if let (Some(set), Some(a)) = (&sub.second, &source.second) {
+        sub.set[1] &= !same_address(set, a);
+        sub.filter_set[1] &= set.source != a.source;
     }
-    if let (true, Some(set), Some(a)) = (sub.stands(1), &sub.second, &source.second) {
-        sub.set[1] = !same_address(set, a) || set.source != a.source;
+    match (&sub.stored, &sub.joined) {
+        (Some(set), _) if sub.filter_set[0] => stream.source = set.source,
+        // An announcement's new filter waits until the stream is silent.
+        (_, Some(j)) if same_address(&j.stream, &stream) && sub.keeps_filter(now) => {
+            stream.source = j.stream.source;
+        }
+        _ => {}
     }
     // Rule 8: a stream that does not fit is not played, and not remembered.
     if let Some(line) = misfit(&sub.map, &stream) {
@@ -1486,11 +1521,21 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
         Some(j) => {
             j.stream = stream;
             j.key = key;
-            // Only what changes how the second path is received joins again; a new version, origin
-            // or reference clock alone is kept without a restart.
-            let leg_changed = !same_leg_opt(j.announced_second.as_ref(), source.second.as_ref());
             j.announced_second = source.second.clone();
-            if leg_changed && sub.two_paths && !sub.stands(1) {
+            // Only what changes how the second path is received joins again; a new version, origin
+            // or reference clock alone is kept without a restart, and a new filter waits as the
+            // first path's does.
+            let had = j.second.clone();
+            let mut next = sub
+                .joined
+                .as_ref()
+                .and_then(|j| sub.leg_two(&j.stream, j.announced_second.as_ref()));
+            if let (Some(had), Some(next)) = (&had, &mut next) {
+                if same_address(had, next) && !sub.filter_set[1] && sub.keeps_filter(now) {
+                    next.source = had.source;
+                }
+            }
+            if !same_leg_opt(had.as_ref(), next.as_ref()) {
                 sub.restart(acts, now, false);
             }
         }
@@ -1911,7 +1956,7 @@ impl Resolver {
         if let Some(s) = self.subs.get_mut(&sub.id) {
             if set {
                 // Asked for now: no wait of rule 7.
-                s.set = [true; 2];
+                (s.set, s.filter_set) = ([true; 2], [true; 2]);
                 s.streak = None;
             }
             evaluate(s, &self.sources, self.device_present, now_ms, &mut acts);
