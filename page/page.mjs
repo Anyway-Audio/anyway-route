@@ -1477,7 +1477,7 @@ const TAB_WORDS = Object.freeze({ matrix: "Matrix", tree: "Tree", clocks: "Clock
 
 const LOCK_TITLES = Object.freeze({
   locked: "Locked: a tap looks; unlock to patch",
-  unlocked: "Unlocked: a click patches; lock to look",
+  unlocked: "Edit: a click patches at once; lock to look",
 });
 
 /**
@@ -3976,7 +3976,8 @@ function start() {
   function applyMode() {
     if (mode === null) return;
     document.body.classList.toggle("locked", mode === "locked");
-    text(ui.lock, mode === "locked" ? "Locked" : "Unlocked");
+    text(ui.lock, mode === "locked" ? "Locked" : "Edit");
+    attr(ui.lock, "aria-label", mode === "locked" ? "Locked" : "Edit, unlocked"); // it is the lock that is pressed or not
     attr(ui.lock, "aria-pressed", mode === "locked" ? "true" : "false");
     ui.focus.disabled = mode === "locked";
     ui.lock.title = LOCK_TITLES[mode];

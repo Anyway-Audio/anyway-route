@@ -1477,7 +1477,7 @@ const TAB_WORDS = Object.freeze({ matrix: "Matrix", tree: "Tree", clocks: "Clock
 
 const LOCK_TITLES = Object.freeze({
   locked: "Locked: a tap looks; unlock to patch",
-  unlocked: "Unlocked: a click patches; lock to look",
+  unlocked: "Edit: a click patches at once; lock to look",
 });
 
 /**
@@ -1943,7 +1943,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "d41f03e83561ae2e";
+export const PAGE_ID = "68adee72c449aba8";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3976,7 +3976,8 @@ function start() {
   function applyMode() {
     if (mode === null) return;
     document.body.classList.toggle("locked", mode === "locked");
-    text(ui.lock, mode === "locked" ? "Locked" : "Unlocked");
+    text(ui.lock, mode === "locked" ? "Locked" : "Edit");
+    attr(ui.lock, "aria-label", mode === "locked" ? "Locked" : "Edit, unlocked"); // it is the lock that is pressed or not
     attr(ui.lock, "aria-pressed", mode === "locked" ? "true" : "false");
     ui.focus.disabled = mode === "locked";
     ui.lock.title = LOCK_TITLES[mode];
