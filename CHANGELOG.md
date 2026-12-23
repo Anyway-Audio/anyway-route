@@ -16,7 +16,7 @@ listed at its end.
   uses, where the system sets no limit to that: as the system service (`LimitMEMLOCK=infinity`),
   and for a user who is allowed it (docs/service.md). It takes no more memory for that. Held 2 MB
   under what it uses, the engine sent nothing for 40 s; locked, it was never silent for longer
-  than 0.04 s (measured in a virtual machine with a disk as slow as an SD card).
+  than 0.13 s (measured in a virtual machine with a disk as slow as an SD card).
 - **Changed:** where it may not lock, which is so for most users, it says so once at the start.
 
 ### Added: a statement for AMWA NMOS

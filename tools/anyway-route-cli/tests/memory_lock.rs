@@ -314,10 +314,11 @@ fn may_lock_here() -> bool {
     let limits = std::fs::read_to_string("/proc/self/limits").unwrap();
     let limit = limits.lines().find(|l| l.starts_with("Max locked memory"));
     // The hard one, which the engine raises its own to. In a user namespace of the script's
-    // making root is not the system's root, whose rights alone pass the limit.
+    // making root is not the system's root, whose rights alone pass the limit (as the engine
+    // sees it).
     let unlimited = limit.unwrap().split_whitespace().nth(4) == Some("unlimited");
-    let real_root = std::fs::read_to_string("/proc/self/uid_map")
-        .is_ok_and(|m| m.split_whitespace().nth(2) == Some("4294967295"));
+    let real_root = std::fs::read_link("/proc/self/ns/user")
+        .is_ok_and(|n| n.as_os_str() == "user:[4026531837]");
     let may = unlimited || (real_root && caps >> 14 & 1 == 1);
     if !may {
         println!("NOT RUN with the lock: this user may not lock without a limit");

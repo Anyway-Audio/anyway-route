@@ -34,8 +34,9 @@ pub fn in_place() -> Option<String> {
 /// Whether the system sets this process no limit for locked memory.
 #[cfg(target_os = "linux")]
 fn may_lock_without_limit() -> bool {
-    let read = |file| std::fs::read_to_string(file).unwrap_or_default();
-    if may_ignore_the_limit(&read("/proc/self/status"), &read("/proc/self/uid_map")) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let namespace = std::fs::read_link("/proc/self/ns/user").unwrap_or_default();
+    if may_ignore_the_limit(&status, &namespace) {
         return true;
     }
     let mut l = libc::rlimit {
@@ -58,17 +59,18 @@ fn may_lock_without_limit() -> bool {
     l.rlim_cur == libc::RLIM_INFINITY
 }
 
-/// Whether a process with this `/proc/self/status` and `/proc/self/uid_map` has `CAP_IPC_LOCK`,
-/// for which there is no limit. The system's own only: in a user namespace (a container without
-/// root) a process shows the right and is held to the limit all the same.
+/// Whether a process with this `/proc/self/status`, in this user namespace (`/proc/self/ns/user`),
+/// has `CAP_IPC_LOCK`, for which there is no limit. In the system's own namespace only: in
+/// another (a container without root) a process shows the right and is held to the limit all the
+/// same. The system's own has a fixed number in the kernel (`PROC_USER_INIT_INO`); the user IDs a
+/// namespace maps do not tell, since one may map them all.
 #[cfg(target_os = "linux")]
-fn may_ignore_the_limit(status: &str, uid_map: &str) -> bool {
+fn may_ignore_the_limit(status: &str, namespace: &std::path::Path) -> bool {
+    const SYSTEM: &str = "user:[4026531837]";
     const CAP_IPC_LOCK: u64 = 14;
     let caps = status.lines().find_map(|l| l.strip_prefix("CapEff:"));
     let caps = caps.and_then(|c| u64::from_str_radix(c.trim(), 16).ok());
-    let everyone = u32::MAX.to_string();
-    let own = uid_map.split_whitespace().eq(["0", "0", everyone.as_str()]);
-    own && caps.is_some_and(|c| c >> CAP_IPC_LOCK & 1 == 1)
+    namespace.as_os_str() == SYSTEM && caps.is_some_and(|c| c >> CAP_IPC_LOCK & 1 == 1)
 }
 
 #[cfg(target_os = "linux")]
@@ -80,6 +82,8 @@ fn lock_on_use() -> bool {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    use std::path::Path;
+
     use super::may_ignore_the_limit;
 
     #[test]
@@ -93,13 +97,15 @@ mod tests {
             ("what", false),
         ] {
             let status = format!("Name:\tx\nCapPrm:\t{caps}\nCapEff:\t{caps}\nThreads:\t1\n");
-            let system = "         0          0 4294967295\n";
+            let system = Path::new("user:[4026531837]");
             assert_eq!(may_ignore_the_limit(&status, system), may, "{caps}");
-            // In a container without root.
-            let container = "         0       1000          1\n         1     524288      65536\n";
-            assert!(!may_ignore_the_limit(&status, container));
-            assert!(!may_ignore_the_limit(&status, ""));
+            // In a container without root, and where the namespace cannot be read.
+            assert!(!may_ignore_the_limit(
+                &status,
+                Path::new("user:[4026532617]")
+            ));
+            assert!(!may_ignore_the_limit(&status, Path::new("")));
         }
-        assert!(!may_ignore_the_limit("", "0 0 4294967295"));
+        assert!(!may_ignore_the_limit("", Path::new("user:[4026531837]")));
     }
 }
