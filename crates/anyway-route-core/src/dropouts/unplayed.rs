@@ -36,8 +36,10 @@ const NAMED: usize = 3;
 pub struct Period {
     pub since_ms: u64,
     pub ms: u64,
-    /// Packets came at each pass of it.
+    /// Packets came all along: never none for [`LATELY_MS`].
     pub arriving: bool,
+    /// Nothing was played before it since the subscription began receiving.
+    pub first: bool,
     /// It is, or was, in a line.
     pub said: bool,
 }
@@ -147,7 +149,10 @@ impl Unplayed {
                 arriving: true,
                 first,
             });
-            silent.arriving &= came;
+            // Not at each pass: what holds up the card may hold up the receiving too, a moment.
+            silent.arriving &= s
+                .packet_ms
+                .is_some_and(|at| now_ms.saturating_sub(at) < LATELY_MS);
             return (None, None);
         }
         s.heard = true;
@@ -296,6 +301,7 @@ impl Stream {
             since_ms: silent.since_ms,
             ms,
             arriving: silent.arriving,
+            first: silent.first,
             said: self.said.is_some(),
         })
     }
