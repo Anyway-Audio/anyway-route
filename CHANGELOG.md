@@ -33,6 +33,7 @@ listed at its end.
 - When two or more use a stream's address and nothing tells which is its own, none is played, and
   an alert says so. Give the stream an address of its own, or a source filter in its description;
   routing it again does not help.
+- **Two devices with one name:** the one that plays goes on. Give each its own name.
 - **"Unit replaced" is shown**: when a spare, or a unit that cannot be told to be the same, takes
   over a stream's name, it is played, with a flag and an alert that stay until a person accepts it.
 - A unit that is renamed is no longer kept under its new name by itself; it needs a person. The

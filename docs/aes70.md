@@ -1085,6 +1085,8 @@ routed the stream while it played, or once it has played for 35 s while its name
 there and no other was. Only the first two are kept in the patch file: after a restart of the
 engine, a sender that has only played for long is a new one.
 
+Two devices with one name: the one that plays goes on (flag 64). Give each its own name.
+
 So a device whose announcement does not give the address it sends from is not known until a person
 routes the stream once while it plays. Until then, after a silence because it could not be told
 who sends, it waits 35 s, with alert 24 while it plays, also at each start of the engine. And when
