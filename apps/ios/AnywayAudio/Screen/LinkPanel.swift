@@ -44,7 +44,7 @@ struct LinkPanel: View {
                             .accessibilityElement(children: .combine)
                             // Not the person's own: one tap makes it theirs, on any network.
                             if let add = row.add {
-                                Button { model.askAddAsMine(row) } label: {
+                                Button { Task { await model.askAddAsMine(row) } } label: {
                                     VStack(alignment: .leading, spacing: 0) {
                                         Text(verbatim: add).smallCaps(weight: .bold)
                                         if let line = row.addLine {

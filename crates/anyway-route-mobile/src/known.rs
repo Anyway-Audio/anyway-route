@@ -68,8 +68,8 @@ pub struct Entry {
     pub answered: Option<u64>,
     /// Of `answered`, what the file says.
     written: Option<u64>,
-    /// For one that says no device ID: the name it answered by first, which tells it from
-    /// another at its address. None with `who`.
+    /// For one that says no device ID: the name it answered by last, to show (never proof of
+    /// which device it is). None with `who`.
     pub name: Option<String>,
 }
 

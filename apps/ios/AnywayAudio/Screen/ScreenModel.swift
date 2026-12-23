@@ -129,9 +129,27 @@ final class ScreenModel {
 
     /// A tap on "Add as mine": asks first, naming the device and its address as the core reads
     /// them now.
-    func askAddAsMine(_ row: LinkRow) {
-        guard let add = row.add, let shown = core.shownDevice(device: row.id) else { return }
+    /// Who answers there is asked first, off the main thread: one that says no device ID is
+    /// acted on only by what the person read of it.
+    func askAddAsMine(_ row: LinkRow) async {
+        guard let add = row.add, let shown = await askedNow(row.id) else { return }
         addAsk = AddAsk(shown: shown, add: add, line: row.addLine)
+    }
+
+    /// Who answers at device `id` now (the core asks it); nil, and why on the status line, when
+    /// nothing does.
+    private func askedNow(_ id: String) async -> Shown? {
+        let core = self.core
+        let result: Result<Shown, CoreError> = await Task.detached {
+            do throws(CoreError) { return .success(try core.askDevice(device: id)) } catch { return .failure(error) }
+        }.value
+        switch result {
+        case .success(let shown): return shown
+        case .failure(let error):
+            lastSaid = ""
+            lastProblem = DevicesModel.words(error)
+            return nil
+        }
     }
 
     /// The question's message, a line each: the address first, on its own line (the device
@@ -139,7 +157,7 @@ final class ScreenModel {
     var addAskLines: [String] { addAsk.map(lines(of:)) ?? [] }
 
     func lines(of ask: AddAsk) -> [String] {
-        ["Address: \(ask.address)", "Name: \(ask.name)"] + (ask.line.map { ["", $0] } ?? [])
+        CoreRules.shownLines(ask.shown) + (ask.line.map { ["", $0] } ?? [])
     }
 
     /// Confirmed, the question `ask` (the alert's button holds it: the alert's own closing may
@@ -215,8 +233,8 @@ final class ScreenModel {
     }
 
     /// A tap on "Use this one": asks first, naming the device that answers there now.
-    func askUseThisOne(_ id: String) {
-        guard core.otherDevice(device: id) != nil, let shown = core.shownDevice(device: id) else { return }
+    func askUseThisOne(_ id: String) async {
+        guard core.otherDevice(device: id) != nil, let shown = await askedNow(id) else { return }
         trustAsk = TrustAsk(act: .useThisOne, shown: shown)
     }
 

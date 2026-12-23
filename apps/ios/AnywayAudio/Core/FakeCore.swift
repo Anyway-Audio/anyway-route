@@ -310,6 +310,13 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         notify()
     }
 
+    /// As the core: who answers there now, as the row shows it.
+    func askDevice(device: String) throws(CoreError) -> Shown {
+        lock.withLock { calls.append("askDevice \(device)") }
+        guard let shown = shownDevice(device: device) else { throw .notFound }
+        return shown
+    }
+
     func useThisOne(shown: Shown) throws(CoreError) {
         lock.withLock { calls.append("useThisOne \(shown.id)") }
         guard lock.withLock({ others[shown.id] }) != nil else { throw .notFound }

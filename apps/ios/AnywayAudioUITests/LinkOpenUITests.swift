@@ -37,4 +37,25 @@ final class LinkOpenUITests: XCTestCase {
         while contacts(app) != "contacts 2" && Date() < end { Thread.sleep(forTimeInterval: 0.2) }
         XCTAssertEqual(contacts(app), "contacts 2")
     }
+
+    /// A link whose engine answers by another name: after Connect, the question about what
+    /// answered really appears (raised once the first has gone), and its Connect pairs.
+    func testTheSecondQuestionAfterALinkAppears() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-fake-core", "YES", "-open-lock", "unlocked", "-fake-show-contacts", "YES",
+                               "-fake-answer-as", "Impostor"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["fake-contacts"].waitForExistence(timeout: 10))
+        app.open(try XCTUnwrap(URL(string: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")))
+        let alert = app.alerts["Connect to this engine?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 10))
+        alert.buttons["Connect"].tap()
+        let impostor = alert.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Impostor")).firstMatch
+        XCTAssertTrue(impostor.waitForExistence(timeout: 10), "the second question did not appear")
+        XCTAssertEqual(contacts(app), "contacts 1", "asked, not paired")
+        alert.buttons["Connect"].tap()
+        let end = Date().addingTimeInterval(10)
+        while contacts(app) != "contacts 2" && Date() < end { Thread.sleep(forTimeInterval: 0.2) }
+        XCTAssertEqual(contacts(app), "contacts 2")
+    }
 }

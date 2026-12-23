@@ -186,6 +186,10 @@ protocol RouteCore: AnyObject, Sendable {
     /// with which device it is. Refused, nothing done and the core's line, when another device or
     /// another address is there by now.
     func addAsMine(shown: Shown) throws(CoreError)
+    /// Asks who answers at device `device` now, for the question before "Add as mine" or "Use
+    /// this one": one that says no device ID is acted on only by this. Blocks: not on the main
+    /// thread.
+    func askDevice(device: String) throws(CoreError) -> Shown
     /// "Use this one": the other device that answers where one the person added did
     /// (`otherDevice`) is saved in its place. Refused when it is a third by now.
     func useThisOne(shown: Shown) throws(CoreError)
@@ -274,6 +278,10 @@ extension RouteCore {
     }
     func savedDevice(device: String) -> Shown? { shownDevice(device: device) }
     func addAsMine(shown: Shown) throws(CoreError) {}
+    func askDevice(device: String) throws(CoreError) -> Shown {
+        guard let shown = shownDevice(device: device) else { throw .notFound }
+        return shown
+    }
     func useThisOne(shown: Shown) throws(CoreError) { throw .notFound }
     func forget(shown: Shown) throws(CoreError) { throw .notFound }
     func otherDevice(device: String) -> OtherDevice? { nil }

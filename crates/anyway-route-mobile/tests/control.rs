@@ -1063,6 +1063,13 @@ fn add_as_mine_saves_the_one_tapped_and_no_other() {
     };
     assert_eq!(core.add_as_mine(gone), Err(CoreError::NotFound));
     assert!(!trust(&core, &a.id()).unwrap().own);
+    // It says no device ID: not by its row's name and address, only once asked who answers.
+    assert!(matches!(
+        core.add_as_mine(alpha),
+        Err(CoreError::Refused { .. })
+    ));
+    let alpha = core.ask_device(a.id()).unwrap();
+    assert_eq!(alpha.name, "Alpha");
     assert_eq!(core.add_as_mine(alpha), Ok(()));
     until("Alpha is the person's", || {
         trust(&core, &a.id()).is_some_and(|t| t.own)

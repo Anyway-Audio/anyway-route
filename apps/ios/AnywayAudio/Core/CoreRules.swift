@@ -55,6 +55,11 @@ enum CoreRules {
         AnywayRouteMobile.connectLines(codeName: codeName, addresses: addresses, shown: shown?.rust, replaces: replaces?.rust)
     }
 
+    /// What a question shows of a device as it answered (the core's `shown_lines`).
+    static func shownLines(_ shown: Shown) -> [String] {
+        AnywayRouteMobile.shownLines(shown: shown.rust)
+    }
+
     static func engineCode(_ text: String) -> (name: String, addresses: [String])? {
         guard let c = try? AnywayRouteMobile.engineCode(text: text) else { return nil }
         return (c.name, c.addresses)

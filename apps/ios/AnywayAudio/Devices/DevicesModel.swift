@@ -44,6 +44,73 @@ final class DevicesModel {
         searching = core.isSearching()
     }
 
+    /// Said of a code that came while an engine was being asked: it is not offered, so that a
+    /// yes cannot go to another than the one asked about.
+    static let busy = "Not offered: another engine is being asked. Open it again in a moment"
+    /// Said when a scan was closed before its engine answered.
+    static let scanGone = "Not asked: the scan was closed before the engine answered"
+    /// The Connect question is on screen (the alert's own state: SwiftUI sets it false as it
+    /// closes, after its button's action).
+    var questionUp = false {
+        didSet { if oldValue && !questionUp { questionGone() } }
+    }
+    /// The gap after a question has gone before the next is raised.
+    static let questionGap: Duration = .milliseconds(600)
+    /// A question about what answered, to raise once the one on screen has gone.
+    private var nextQuestion: OfferedCode?
+    /// When the last question went from the screen.
+    private var goneAt: ContinuousClock.Instant?
+    /// An engine is being asked or paired with: one request at a time.
+    private var busy = false
+    /// The scan whose engine is being asked was closed.
+    private var scanGoneWhileAsked = false
+
+    /// The scan sheet closed: an answer that comes after is dropped.
+    func scanClosed() { if busy { scanGoneWhileAsked = true } }
+
+    /// The devices menu was left: the line after an address was typed goes.
+    func menuLeft() { addedLine = nil }
+
+    /// Raises question `o` now.
+    private func raise(_ o: OfferedCode) {
+        offered = o
+        questionUp = true
+    }
+
+    /// Raises question `o` once the one on screen has gone, and a gap after.
+    private func raiseWhenClear(_ o: OfferedCode) {
+        if questionUp {
+            nextQuestion = o
+            return
+        }
+        let since = goneAt.map { now() - $0 } ?? Self.questionGap
+        guard since < Self.questionGap else { return raise(o) }
+        nextQuestion = o
+        later(Self.questionGap - since) { [weak self] in self?.raiseWaiting() }
+    }
+
+    private func raiseWaiting() {
+        guard let w = nextQuestion, !questionUp, offered == nil else { return }
+        nextQuestion = nil
+        raise(w)
+    }
+
+    /// The question went from the screen (answered or not): the one waiting comes after a gap.
+    private func questionGone() {
+        offered = nil
+        goneAt = now()
+        if nextQuestion != nil {
+            later(Self.questionGap) { [weak self] in self?.raiseWaiting() }
+        }
+    }
+
+    /// Whether a new request may be taken: none under way, and no question on screen or
+    /// waiting to be raised.
+    private var free: Bool { !busy && offered == nil && !questionUp && nextQuestion == nil }
+
+    /// Said when what an engine answered could not be asked about: another question was waiting.
+    static let dropped = "Not asked: another question was waiting"
+
     /// The Connect question's title: fixed, since any link can open it.
     static let connectTitle = "Connect to this engine?"
 
@@ -79,17 +146,24 @@ final class DevicesModel {
     /// app replaces a link's. Not an engine's code: why, in `lastProblem`.
     @discardableResult
     func offer(code: String, scanned: Bool = false) -> Bool {
-        guard offered == nil || scanned else { return false }
+        guard free else {
+            lastProblem = Self.busy
+            return false
+        }
         guard let c = CoreRules.engineCode(code) else {
             lastProblem = "not an Anyway engine code"
             return false
         }
         lastProblem = nil
-        offered = OfferedCode(text: code, name: c.name, addresses: c.addresses)
+        raise(OfferedCode(text: code, name: c.name, addresses: c.addresses))
         return true
     }
 
-    func declineOffered() { offered = nil }
+    /// Cancel: the question goes, and nothing is paired.
+    func declineOffered() {
+        offered = nil
+        questionUp = false
+    }
 
     /// A code the person scanned in the app: theirs to connect to, so the engine it leads to is
     /// asked its name (off the main thread) and offered **only once it answered**, as it
@@ -100,7 +174,14 @@ final class DevicesModel {
             lastProblem = "not an Anyway engine code"
             return false
         }
+        guard free else {
+            lastProblem = Self.busy
+            return false
+        }
         lastProblem = nil
+        busy = true
+        scanGoneWhileAsked = false
+        defer { busy = false }
         let core = self.core
         let result: Result<(Shown, Shown?), CoreError> = await Task.detached {
             do throws(CoreError) {
@@ -110,7 +191,15 @@ final class DevicesModel {
         }.value
         switch result {
         case .success(let (shown, replaces)):
-            offered = OfferedCode(text: code, name: c.name, addresses: c.addresses, shown: shown, replaces: replaces)
+            guard !scanGoneWhileAsked else {
+                lastProblem = Self.scanGone
+                return false
+            }
+            guard offered == nil, !questionUp else {
+                lastProblem = Self.dropped
+                return false
+            }
+            raise(OfferedCode(text: code, name: c.name, addresses: c.addresses, shown: shown, replaces: replaces))
             return true
         case .failure(let error):
             lastProblem = Self.words(error)
@@ -125,6 +214,12 @@ final class DevicesModel {
     /// person is asked again, about what answered: only that second yes pairs.
     func connect(_ code: OfferedCode) async -> Bool {
         if offered == code { offered = nil }
+        guard !busy else {
+            lastProblem = Self.busy
+            return false
+        }
+        busy = true
+        defer { busy = false }
         let core = self.core
         let shown: Shown
         let replaces: Shown?
@@ -146,9 +241,14 @@ final class DevicesModel {
                 // Another name, another address, no name in the link, or another device saved
                 // there: asked again about what answered (and what it replaces).
                 guard Self.isWhatTheLinkShowed(s, code), there == nil else {
+                    // Asked again, once the first question has gone; never over another.
+                    guard offered == nil, nextQuestion == nil else {
+                        lastProblem = Self.dropped
+                        return false
+                    }
                     lastProblem = nil
-                    offered = OfferedCode(text: code.text, name: code.name, addresses: code.addresses,
-                                          shown: s, replaces: there)
+                    raiseWhenClear(OfferedCode(text: code.text, name: code.name, addresses: code.addresses,
+                                               shown: s, replaces: there))
                     return false
                 }
                 (shown, replaces) = (s, nil)

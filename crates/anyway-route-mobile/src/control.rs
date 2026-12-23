@@ -547,21 +547,6 @@ fn listed_now(devices: &[Device]) -> Vec<(String, String)> {
     out
 }
 
-/// Every name an engine in reach lists device `id` by (`id` in its written form,
-/// [`canonical`]), from each engine's own list, blank ones and Dante ones left out.
-fn names_listed(devices: &[Device], id: &str) -> Vec<String> {
-    use anyway_control_face::numbers::caps;
-    let engines = devices
-        .iter()
-        .filter(|d| d.reachable && d.engine == Some(true));
-    let found = engines.flat_map(|d| d.devices_found.iter());
-    let aes70 = found.filter(|f| (f.caps >> caps::DANTE_FOUND) & 1 == 0 && !f.name.is_empty());
-    aes70
-        .filter(|f| canonical(&f.address).as_deref() == Some(id))
-        .map(|f| f.name.clone())
-        .collect()
-}
-
 /// Address `id` (`address:port`) in its one written form, as the phone's browser writes it;
 /// None for one that is not an address written out.
 fn canonical(id: &str) -> Option<String> {
@@ -572,16 +557,6 @@ fn canonical(id: &str) -> Option<String> {
 fn ip_of(id: &str) -> Option<std::net::IpAddr> {
     let at = anyway_route::core::reach::literal(id)?;
     Some(at.ip().to_canonical())
-}
-
-/// The refusal of an act on `shown`, a device that says no device ID (or `now` says none),
-/// when it cannot be told from here that it is the one the person read about: not reachable
-/// now, or answering with no name. An address is not a device.
-fn cannot_tell(shown: &Shown) -> CoreError {
-    CoreError::refused(format!(
-        "nothing was done: can't tell whether it's the same device as {} you read about. Look again",
-        model::short_name(&shown.name)
-    ))
 }
 
 /// The refusal of an act on `shown` when another device answers at its address now: by
@@ -606,8 +581,41 @@ fn saved_here(saved: &Shown, now: &Shown) -> CoreError {
     ))
 }
 
-/// What the app says when the person adds an address that has not answered yet.
-pub const TAKEN_FIRST: &str = "Added. The first device to answer at this address is taken for it.";
+/// The refusal of an act on a device that says no device ID before the person read who
+/// answers there now (`Control::note_asked`).
+fn ask_first(shown: &Shown) -> CoreError {
+    CoreError::refused(format!(
+        "nothing was done: {} says no device ID, so who answers at {} is asked and shown first. Look again",
+        if shown.name.trim().is_empty() {
+            "it".to_string()
+        } else {
+            model::short_name(&shown.name)
+        },
+        shown.at
+    ))
+}
+
+/// What a question shows of a device that gives no name.
+pub const GIVES_NO_NAME: &str = "Gives no name";
+
+/// What the app says when the person types an address: nothing is taken by its address.
+pub const ADDED_ASKS: &str =
+    "Added. Before it is paired with or replaced, the app shows who answers there and asks you.";
+
+/// What a question shows of a device as it answered (`ask_device`), a line each: its address,
+/// then its name, or that it gives none.
+pub fn shown_lines(shown: &Shown) -> Vec<String> {
+    vec![format!("Address: {}", shown.at), name_line(&shown.name)]
+}
+
+/// "Name: …", short and isolated, or that it gives none.
+fn name_line(name: &str) -> String {
+    if name.trim().is_empty() {
+        GIVES_NO_NAME.to_string()
+    } else {
+        format!("Name: {}", model::short_name(name))
+    }
+}
 
 /// The Connect question's lines, for an engine's code (`code_name`, what the code claims, and
 /// its `addresses`): before it is asked, what the code says; once `shown` answered, its name and
@@ -626,7 +634,10 @@ pub fn connect_lines(
         let at = format!("The code points to {}.", addresses.join(", "));
         return name.into_iter().chain([at]).collect();
     };
-    let mut lines = vec![format!("Name: {}", short(&s.name))];
+    let mut lines = vec![match s.name.trim().is_empty() {
+        true => format!("Name: {GIVES_NO_NAME}"),
+        false => format!("Name: {}", short(&s.name)),
+    }];
     if claims && model::display_name(code_name) != s.name {
         lines.push(format!(
             "The code says {}; the engine answers as {}",
@@ -753,6 +764,10 @@ struct Inner {
     /// The person's own that say no device ID: the name each answered by first (saved beside
     /// it). Another name there is another device.
     names: BTreeMap<String, String>,
+    /// By device: what answered when the person last had it asked who answers there
+    /// ([`Control::note_asked`]): what an act on one that says no device ID is done on.
+    asked: BTreeMap<String, Shown>,
+
     /// Those of a list from before it said which device each is: they take the first that
     /// answers, and say so for the rest of the run.
     unnamed: BTreeSet<String>,
@@ -957,8 +972,26 @@ impl Inner {
                 .address_of(id)
                 .map_or_else(String::new, |at| at.to_string()),
             aid: saved.or_else(|| device_id(d)),
-            name: model::display_name(&d.shown_name()),
+            // One known by its name: that name, whatever it answers by now.
+            name: model::display_name(
+                self.names
+                    .get(id)
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(&d.shown_name()),
+            ),
         })
+    }
+
+    /// [`Control::replaces`] in the caller's hold of the lock.
+    fn replaces(&self, shown: &Shown) -> Option<Shown> {
+        let id = shown.id.as_str();
+        // One of the person's own that says no ID: always, whatever either has; a name is
+        // no proof.
+        let another = match self.who.get(id) {
+            Some(saved) => Some(saved.aid) != shown.aid,
+            None => self.found.is_own(id) || self.names.contains_key(id),
+        };
+        another.then(|| self.saved_as(id)).flatten()
     }
 
     /// Whether the device the person read about is the one there now; else what is said.
@@ -975,37 +1008,19 @@ impl Inner {
         match (shown.aid, now.aid) {
             (Some(a), Some(b)) if a == b => Ok(()),
             (Some(_), Some(_)) => Err(changed_since(shown, &now.name)),
-            (None, None) => self.same_by_name(shown),
+            (None, None) => self.was_asked(shown),
             _ => Err(another_here(shown, &now.name)),
         }
     }
 
-    /// [`Inner::still`] for a device that says no device ID: by its name.
-    fn same_by_name(&self, shown: &Shown) -> Result<(), CoreError> {
-        let id = shown.id.as_str();
-        let d = self
-            .devices
-            .iter()
-            .find(|d| d.id == id)
-            .ok_or(CoreError::NotFound)?;
-        if let Some(other) = self.strangers.get(id) {
-            return Err(another_here(shown, &other.name));
+    /// [`Inner::still`] for a device that says no device ID: nothing tells it from another
+    /// at its address, so only what the person read when who answers there was asked just now
+    /// (`asked`), given back as it was read.
+    fn was_asked(&self, shown: &Shown) -> Result<(), CoreError> {
+        match self.asked.get(&shown.id) {
+            Some(asked) if asked == shown => Ok(()),
+            _ => Err(ask_first(shown)),
         }
-        if !d.reachable || d.name.trim().is_empty() {
-            return Err(cannot_tell(shown));
-        }
-        let heard = self.found.nearby.get(id).map(|(n, _)| n.clone());
-        let names = [Some(d.name.clone()), Some(d.found_name.clone()), heard]
-            .into_iter()
-            .flatten()
-            .chain(self.names.get(id).cloned())
-            .chain(names_listed(&self.devices, id));
-        for name in names.filter(|n| !n.trim().is_empty()) {
-            if model::display_name(&name) != shown.name {
-                return Err(another_here(shown, &name));
-            }
-        }
-        Ok(())
     }
 
     /// Where device `id` is: its address written out, or where its name last led.
@@ -1393,8 +1408,7 @@ impl Control {
     pub fn add_address(&self, host: &str, port: u16) -> Option<String> {
         let id = self.add(&key(host.trim(), port));
         let inner = lock(&self.inner);
-        let told = inner.who.contains_key(&id) || inner.names.contains_key(&id);
-        (!told).then(|| TAKEN_FIRST.to_string())
+        (!inner.who.contains_key(&id)).then(|| ADDED_ASKS.to_string())
     }
 
     /// Whether device `id` may be forgotten in the app: any mirrored that is not only found
@@ -1406,12 +1420,10 @@ impl Control {
 
     /// The device saved at `shown`'s place that pairing with `shown` would replace: another
     /// device ID (or one where `shown` says none). None when none is saved there, or the same.
+    /// One saved with no device ID, known by its name, is replaced by one that says an ID or
+    /// goes by another name.
     pub fn replaces(&self, shown: &Shown) -> Option<Shown> {
-        let inner = lock(&self.inner);
-        let saved = inner.who.get(&shown.id)?;
-        (Some(saved.aid) != shown.aid)
-            .then(|| inner.saved_as(&shown.id))
-            .flatten()
+        lock(&self.inner).replaces(shown)
     }
 
     /// As [`Control::add_address`], for `id` (`host:port`). The id it has here: an address in
@@ -1442,11 +1454,29 @@ impl Control {
             if let Some(shown) = shown {
                 guard.still(shown).map_err(|e| (id.clone(), e))?;
             }
-            let inner = &mut *guard;
-            let same = |d: &&Device| d.id.eq_ignore_ascii_case(&id);
+            self.add_in(&mut guard, &mut id, who)
+        };
+        if let Some(note) = note {
+            note.write();
+        }
+        (self.changed)();
+        Ok(id)
+    }
+
+    /// [`Control::add_who`] in the caller's hold of the lock, for `id` in its usual form (made
+    /// the form it is listed by): the list to write.
+    fn add_in(
+        &self,
+        inner: &mut Inner,
+        id: &mut String,
+        who: Option<crate::known::Who>,
+    ) -> Option<crate::known::Note> {
+        {
+            let same = |d: &&Device| d.id.eq_ignore_ascii_case(id);
             if let Some(d) = inner.devices.iter().find(same) {
-                id = d.id.clone();
+                *id = d.id.clone();
             }
+            let id = id.clone();
             inner.changed();
             let not_theirs = inner.found.taken_over(&id);
             let mut read = None;
@@ -1471,12 +1501,15 @@ impl Control {
                 let note = k.note(&id);
                 who.and_then(|who| k.is(&id, Some(who))).or(note)
             })
-        };
-        if let Some(note) = note {
-            note.write();
         }
-        (self.changed)();
-        Ok(id)
+    }
+
+    /// What answers at device `id` now, as `ask_device` read it for the person: an act on one
+    /// that says no device ID is done only on their yes to it.
+    pub fn note_asked(&self, shown: &Shown) {
+        lock(&self.inner)
+            .asked
+            .insert(shown.id.clone(), shown.clone());
     }
 
     /// Device `id` as the person reads about it now, for the act they are asked about.
@@ -1496,32 +1529,16 @@ impl Control {
     /// One that says no device ID was asked again who it is at the person's yes (`asked`; None:
     /// no answer): what said so 30 s ago may be another by now. Only as it answers by the very
     /// name shown, still with no ID; its name is then saved, to tell it by.
-    pub fn add_shown(&self, shown: &Shown, asked: Option<&Shown>) -> Result<(), CoreError> {
-        if lock(&self.inner).shown_now(&shown.id).is_none() {
-            return Err(CoreError::NotFound);
-        }
-        if shown.aid.is_none() {
-            let asked = asked.ok_or_else(|| cannot_tell(shown))?;
-            if asked.at != shown.at {
-                return Err(changed_since(shown, &asked.name));
-            }
-            if asked.aid.is_some() || asked.name != shown.name {
-                return Err(another_here(shown, &asked.name));
-            }
-        }
+    pub fn add_shown(&self, shown: &Shown) -> Result<(), CoreError> {
         let who = shown
             .aid
             .and_then(|aid| crate::known::Who::new(aid, &shown.name));
         let id = self
             .add_who_if(&shown.id, who, Some(shown))
             .map_err(|(_, e)| e)?;
-        let answered = {
-            let inner = lock(&self.inner);
-            let d = inner.devices.iter().find(|d| d.id == id);
-            d.map(|d| d.name.clone()).filter(|_| shown.aid.is_none())
-        };
-        if let Some(name) = answered {
-            self.name_it(&id, &name);
+        if shown.aid.is_none() {
+            lock(&self.inner).asked.remove(&id);
+            self.name_it(&id, &shown.name);
         }
         Ok(())
     }
@@ -1529,19 +1546,20 @@ impl Control {
     /// Device `id`, one of the person's own that says no device ID, is told by `name` from now
     /// on, saved beside it. Nothing for a blank name, or one that says an ID.
     fn name_it(&self, id: &str, name: &str) {
-        let note = {
-            let mut guard = lock(&self.inner);
-            let inner = &mut *guard;
-            let name = crate::known::kept_name(name);
-            if name.is_empty() || inner.who.contains_key(id) || !inner.found.is_own(id) {
-                return;
-            }
-            inner.names.insert(id.to_string(), name.clone());
-            inner.known.as_mut().and_then(|k| k.named(id, &name))
-        };
+        let note = Self::name_in(&mut lock(&self.inner), id, name);
         if let Some(note) = note {
             note.write();
         }
+    }
+
+    /// [`Control::name_it`] in the caller's hold of the lock: the list to write.
+    fn name_in(inner: &mut Inner, id: &str, name: &str) -> Option<crate::known::Note> {
+        let name = crate::known::kept_name(name);
+        if name.is_empty() || inner.who.contains_key(id) || !inner.found.is_own(id) {
+            return None;
+        }
+        inner.names.insert(id.to_string(), name.clone());
+        inner.known.as_mut().and_then(|k| k.named(id, &name))
     }
 
     /// The person paired with the engine they read about ([`who_is_at`]), which was asked again
@@ -1559,46 +1577,54 @@ impl Control {
         match (shown.aid, now.aid) {
             (Some(a), Some(b)) if a != b => return Err(changed_since(shown, &now.name)),
             (Some(_), Some(_)) => {}
-            (None, None) => {
-                // A blank name stands for itself by its address (`who_is_at`).
-                if now.name.trim().is_empty() || now.name == model::display_name(&now.at) {
-                    return Err(cannot_tell(shown));
-                }
-                if now.name != shown.name {
-                    return Err(another_here(shown, &now.name));
-                }
+            // As it answered when it was asked and shown, no name too.
+            (None, None) if now.name != shown.name => {
+                return Err(another_here(shown, &now.name));
             }
+            (None, None) => {}
             _ => return Err(another_here(shown, &now.name)),
-        }
-        // Another saved there: only on the person's word, with both names before them.
-        if let Some(saved) = self.replaces(&now) {
-            let read = |r: &Shown| (r.id.clone(), r.aid, r.name.clone());
-            if replaces.map(read) != Some(read(&saved)) {
-                return Err(saved_here(&saved, &now));
-            }
         }
         let who = now
             .aid
             .and_then(|aid| crate::known::Who::new(aid, &now.name));
-        let id = self.add_who(&shown.id, who.clone());
-        // Where another was saved, this one takes its place: the person read who it is.
+        let literal = anyway_route::core::reach::literal(&shown.id);
+        let mut id = literal.map_or_else(|| shown.id.clone(), |at| at.to_string());
+        // Judged and done in one hold of the lock: nothing is saved there in between.
         let note = {
             let mut guard = lock(&self.inner);
             let inner = &mut *guard;
-            let saved = inner.who.get(&id).map(|w| w.aid);
-            if saved == now.aid {
-                None
-            } else {
-                self.is_from_now_on(inner, &id, who, now.name.clone())
+            let same = |d: &&Device| d.id.eq_ignore_ascii_case(&id);
+            if let Some(d) = inner.devices.iter().find(same) {
+                id = d.id.clone();
             }
+            // Another saved there: only on the person's word, with both names before them.
+            let here = Shown {
+                id: id.clone(),
+                ..now.clone()
+            };
+            let replaced = inner.replaces(&here);
+            if let Some(saved) = &replaced {
+                let read = |r: &Shown| (r.id.clone(), r.aid, r.name.clone());
+                if replaces.map(read) != Some(read(saved)) {
+                    return Err(saved_here(saved, &now));
+                }
+            }
+            let mut note = self.add_in(inner, &mut id, who.clone());
+            // Where another was saved, this one takes its place: the person read who it is.
+            if replaced.is_some() {
+                note = self
+                    .is_from_now_on(inner, &id, who, now.name.clone())
+                    .or(note);
+            }
+            if now.aid.is_none() {
+                note = Self::name_in(inner, &id, &now.name).or(note);
+            }
+            note
         };
         if let Some(note) = note {
             note.write();
-            (self.changed)();
         }
-        if now.aid.is_none() {
-            self.name_it(&id, &now.name);
-        }
+        (self.changed)();
         Ok(id)
     }
 
@@ -1691,17 +1717,12 @@ impl Control {
             if !inner.is_task(id, number) || !inner.found.is_own(id) {
                 return inner.is_task(id, number);
             }
-            let saved_name = inner.names.get(id);
             let is = match (inner.who.get(id), &who) {
                 (Some(was), Some(now)) => was.aid == now.aid,
                 // It says no ID (another make of device, say), where one that did was.
                 (Some(_), None) => false,
-                // A device ID where one that said none was told by its name.
-                (None, Some(_)) => saved_name.is_none(),
-                (None, None) => saved_name.is_none_or(|n| {
-                    let name = crate::known::kept_name(name);
-                    !name.is_empty() && *n == name
-                }),
+                // None is saved: a name is no proof, so acts on it ask who answers.
+                (None, _) => true,
             };
             let mut named_now = None;
             if is {
@@ -1712,9 +1733,10 @@ impl Control {
                     }
                     inner.names.remove(id);
                     inner.who.insert(id.to_string(), who.clone());
-                } else if !inner.names.contains_key(id) {
+                } else {
+                    // Its name, to show (a rename too); never proof.
                     let name = crate::known::kept_name(name);
-                    if !name.is_empty() {
+                    if !name.is_empty() && inner.names.get(id) != Some(&name) {
                         inner.names.insert(id.to_string(), name.clone());
                         named_now = Some(name);
                     }
@@ -1792,8 +1814,15 @@ impl Control {
                 return Err(CoreError::NotFound);
             }
             inner.still(shown)?;
+            inner.asked.remove(id);
             let other = inner.strangers.remove(id).ok_or(CoreError::NotFound)?;
-            self.is_from_now_on(inner, id, other.who, other.name)
+            let no_id = other.who.is_none();
+            let note = self.is_from_now_on(inner, id, other.who, other.name);
+            if no_id {
+                Self::name_in(inner, id, &shown.name).or(note)
+            } else {
+                note
+            }
         };
         if let Some(note) = note {
             note.write();
@@ -2416,7 +2445,7 @@ pub async fn who_is_at(at: &str, wait: Duration) -> Option<Shown> {
         id: at.to_string(),
         at: at.to_string(),
         aid: who.map(|w| w.aid),
-        name: named(&name, at),
+        name: crate::known::kept_name(&name),
     })
 }
 
@@ -2432,7 +2461,7 @@ pub async fn who_answers_at(at: &str, wait: Duration) -> Option<Shown> {
         id: at.to_string(),
         at: at.to_string(),
         aid: who.map(|w| w.aid),
-        name: named(&name, at),
+        name: crate::known::kept_name(&name),
     })
 }
 
@@ -3682,12 +3711,10 @@ mod tests {
         control.update(id, |d| d.name = "Desk".into());
         let words = "nothing was done: 192.0.2.41:65000 has changed since you read about \u{2068}Amp\u{2069}; \u{2068}Desk\u{2069} is there now. Look again";
         let refused = Err(CoreError::refused(words));
-        assert_eq!(control.add_shown(&read_about, None), refused);
+        assert_eq!(control.add_shown(&read_about), refused);
         assert!(!lock(&control.inner).found.is_own(id));
         // The one read about: saved with its ID at once, though it was connected already.
-        control
-            .add_shown(&control.shown_now(id).unwrap(), None)
-            .unwrap();
+        control.add_shown(&control.shown_now(id).unwrap()).unwrap();
         let file = dir.join(crate::known::FILE);
         let line = format!("{id}\n# id {} Desk\n", crate::known::Who::hex(&[2; 16]));
         assert!(std::fs::read_to_string(&file).unwrap().ends_with(&line));
@@ -3728,7 +3755,7 @@ mod tests {
             .at
             .insert(name.into(), "192.0.2.77:65000".parse().unwrap());
         assert!(matches!(
-            control.add_shown(&before, None),
+            control.add_shown(&before),
             Err(CoreError::Refused { .. })
         ));
         control
@@ -4360,102 +4387,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// "Add as mine" of a device that says no device ID: an address is not a device, so only
-    /// while it is reachable now, answers by the very name the question showed, and says so
-    /// again when it is asked at the person's yes (`asked`). Never answered, no name, not
-    /// reachable, renamed, named otherwise by an engine or by the phone's browser: refused.
-    /// The interface (scope) of an IPv6 address is kept.
-    #[test]
-    fn a_device_without_an_id_is_added_only_as_it_answers_now_by_the_name_shown() {
-        let (_rt, control, _dir) = told();
-        let (id, bare) = (
-            format!("[{:x}::1%4]:65000", 0xfe80),
-            format!("[{:x}::1]:65000", 0xfe80),
-        );
-        let id = id.as_str();
-        control.mirror(&mut lock(&control.inner), id.into(), "Amp".into());
-        lock(&control.inner).stop(id);
-        let read = control.shown_now(id).unwrap();
-        assert_eq!((read.name.as_str(), read.aid), ("Amp", None));
-        let cannot = Err(cannot_tell(&read));
-        let asked = |name: &str, aid: Option<[u8; 16]>| Shown {
-            name: name.into(),
-            aid,
-            ..read.clone()
-        };
-        let amp = asked("Amp", None);
-        // Never answered: only heard of.
-        assert_eq!(control.add_shown(&read, Some(&amp)), cannot);
-        // Answered with no name.
-        control.update(id, |d| (d.engine, d.reachable) = (Some(true), true));
-        assert_eq!(control.add_shown(&read, Some(&amp)), cannot);
-        control.update(id, |d| d.name = "Amp".into());
-        // Not asked again, or asked and no answer.
-        assert_eq!(control.add_shown(&read, None), cannot);
-        // Asked again: another name, or a device ID now.
-        let other = |now: &str| Err(another_here(&read, now));
-        assert_eq!(
-            control.add_shown(&read, Some(&asked("Desk", None))),
-            other("Desk")
-        );
-        assert_eq!(
-            control.add_shown(&read, Some(&asked("Amp", Some([2; 16])))),
-            other("Amp")
-        );
-        // Not reachable now: what it answered before proves nothing.
-        control.update(id, |d| d.reachable = false);
-        assert_eq!(control.add_shown(&read, Some(&amp)), cannot);
-        // Renamed: another machine took the address.
-        control.update(id, |d| (d.reachable, d.name) = (true, "Desk".into()));
-        assert_eq!(control.add_shown(&read, Some(&amp)), other("Desk"));
-        assert!(!lock(&control.inner).found.is_own(id), "not added");
-        control.update(id, |d| d.name = "Amp".into());
-        // An engine in reach lists the address by another name; a blank one says nothing.
-        let engine = "192.0.2.9:65000";
-        control.mirror(&mut lock(&control.inner), engine.into(), String::new());
-        lock(&control.inner).stop(engine);
-        let list = |name: &str| {
-            control.update(engine, |d| {
-                (d.engine, d.reachable) = (Some(true), true);
-                d.devices_found = vec![FoundDeviceEntry {
-                    name: name.into(),
-                    ..found_entry(&format!("[{:X}::1%4]:65000", 0xFE80))
-                }];
-            });
-        };
-        let look = || control.look(&mut lock(&control.inner), Instant::now());
-        list("Desk");
-        assert_eq!(control.add_shown(&read, Some(&amp)), other("Desk"));
-        look();
-        // A blank one says nothing new: the name heard last still counts.
-        list("");
-        look();
-        assert_eq!(control.add_shown(&read, Some(&amp)), other("Desk"));
-        list("Amp");
-        look();
-        // The phone's browser heard another name there.
-        lock(&control.inner)
-            .found
-            .nearby
-            .insert(id.into(), ("Desk".into(), Instant::now()));
-        assert_eq!(control.add_shown(&read, Some(&amp)), other("Desk"));
-        lock(&control.inner).found.nearby.remove(id);
-        // Amp, as shown, answers now and says so again: added, at the address asked about.
-        assert_eq!(control.add_shown(&read, Some(&amp)), Ok(()));
-        assert!(lock(&control.inner).found.is_own(id));
-        assert!(
-            !lock(&control.inner).found.is_own(&bare),
-            "its interface kept"
-        );
-        assert!(!control.snapshot().iter().any(|d| d.id == bare));
-        // Its name is saved: it is told by it from now on.
-        assert_eq!(
-            lock(&control.inner).names.get(id).map(String::as_str),
-            Some("Amp")
-        );
-        control.shutdown();
-    }
-
     /// With a device ID, the ID decides: another ID is refused whatever the name, and the
     /// same one is added without being asked again.
     #[test]
@@ -4468,71 +4399,13 @@ mod tests {
         let read = control.shown_now(id).unwrap();
         says(&control, id, true, [2; 16]);
         control.update(id, |d| d.name = "Amp".into());
-        assert_eq!(
-            control.add_shown(&read, None),
-            Err(changed_since(&read, "Amp"))
-        );
+        assert_eq!(control.add_shown(&read), Err(changed_since(&read, "Amp")));
         // It says no ID now: an impostor says nothing.
         lock(&control.inner).stop(id);
         control.update(id, |d| d.info = None);
-        assert_eq!(
-            control.add_shown(&read, None),
-            Err(another_here(&read, "Amp"))
-        );
+        assert_eq!(control.add_shown(&read), Err(another_here(&read, "Amp")));
         says(&control, id, true, [1; 16]);
-        assert_eq!(control.add_shown(&read, None), Ok(()));
-        control.shutdown();
-    }
-
-    /// One of the person's own that says no device ID is known by the name it first answered
-    /// by, kept in the list: another name, or a device ID where it had none, is another device.
-    #[test]
-    fn a_saved_device_without_an_id_is_known_by_its_name() {
-        let (_rt, control, dir) = told();
-        let id = "192.0.2.41:65000";
-        let answers = |control: &Control, who: Option<crate::known::Who>, name: &str| {
-            let number = {
-                let mut inner = lock(&control.inner);
-                inner.stop(id);
-                inner.task_number += 1;
-                let number = inner.task_number;
-                let idle = control.rt.spawn(std::future::pending());
-                inner.tasks.insert(id.into(), (number, idle));
-                number
-            };
-            control.is_the_one(id, number, who, name)
-        };
-        let added = control.add_address("192.0.2.41", 65000);
-        assert_eq!(added.as_deref(), Some(TAKEN_FIRST));
-        assert!(
-            answers(&control, None, "Amp"),
-            "the first to answer is taken"
-        );
-        let file = dir.join(crate::known::FILE);
-        assert!(std::fs::read_to_string(&file)
-            .unwrap()
-            .contains("# name Amp\n"));
-        assert!(answers(&control, None, "Amp"));
-        assert!(!answers(&control, None, "Desk"));
-        assert!(!answers(&control, None, " "));
-        assert!(
-            !answers(&control, crate::known::Who::new([2; 16], "Amp"), "Amp"),
-            "a new ID"
-        );
-        assert!(answers(&control, None, "Amp"));
-        assert_eq!(
-            control.add_address("192.0.2.41", 65000),
-            None,
-            "it has answered"
-        );
-        control.shutdown();
-        // Kept across a restart.
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let reach: ReachNow = Arc::new(|| on("192.0.2.77"));
-        let known = crate::known::Known::load(file);
-        let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, reach);
-        assert!(!answers(&control, None, "Desk"));
-        assert!(answers(&control, None, "Amp"));
+        assert_eq!(control.add_shown(&read), Ok(()));
         control.shutdown();
     }
 
@@ -4573,61 +4446,6 @@ mod tests {
             Some([2; 16])
         );
         assert_eq!(control.replaces(&desk), None, "the same one now");
-        control.shutdown();
-    }
-
-    /// An engine that says no device ID is paired only as it answers by the very name shown;
-    /// one that said an ID and says none now is another.
-    #[test]
-    fn an_engine_without_an_id_is_paired_only_by_the_name_shown() {
-        let (_rt, control, _dir) = told();
-        let id = "192.0.2.41:65000";
-        let shown = Shown {
-            id: id.into(),
-            at: id.into(),
-            aid: None,
-            name: "Desk".into(),
-        };
-        let now = |name: &str, aid: Option<[u8; 16]>| {
-            Some(Shown {
-                name: name.into(),
-                aid,
-                ..shown.clone()
-            })
-        };
-        assert_eq!(
-            control.pair_shown(&shown, None, None),
-            Err(CoreError::Unreachable)
-        );
-        assert_eq!(
-            control.pair_shown(&shown, now("Bar", None), None),
-            Err(another_here(&shown, "Bar"))
-        );
-        assert_eq!(
-            control.pair_shown(&shown, now("Desk", Some([2; 16])), None),
-            Err(another_here(&shown, "Desk"))
-        );
-        // Blank: what answered stands for itself by its address.
-        assert_eq!(
-            control.pair_shown(&shown, now(id, None), None),
-            Err(cannot_tell(&shown))
-        );
-        let with_id = Shown {
-            aid: Some([1; 16]),
-            ..shown.clone()
-        };
-        assert_eq!(
-            control.pair_shown(&with_id, now("Desk", None), None),
-            Err(another_here(&with_id, "Desk"))
-        );
-        assert_eq!(
-            control.pair_shown(&shown, now("Desk", None), None),
-            Ok(id.to_string())
-        );
-        assert_eq!(
-            lock(&control.inner).names.get(id).map(String::as_str),
-            Some("Desk")
-        );
         control.shutdown();
     }
 
@@ -4682,6 +4500,245 @@ mod tests {
                 "Address: 192.0.2.10:65000".into(),
                 format!("In place of {}, saved at this address", i("Stage")),
             ]
+        );
+    }
+
+    /// An act on a device that says no device ID is done only on the person's yes to who
+    /// answers there now (`note_asked`, what `ask_device` read, given back): never by its name
+    /// or address alone. The interface (scope) of an IPv6 address is kept.
+    #[test]
+    fn an_act_on_a_device_without_an_id_needs_who_answers_now() {
+        let (_rt, control, _dir) = told();
+        let (id, bare) = (
+            format!("[{:x}::1%4]:65000", 0xfe80),
+            format!("[{:x}::1]:65000", 0xfe80),
+        );
+        let id = id.as_str();
+        control.mirror(&mut lock(&control.inner), id.into(), "Amp".into());
+        lock(&control.inner).stop(id);
+        control.update(id, |d| {
+            (d.engine, d.reachable, d.name) = (Some(true), true, "Amp".into())
+        });
+        let read = control.shown_now(id).unwrap();
+        assert_eq!(read.aid, None);
+        assert_eq!(control.add_shown(&read), Err(ask_first(&read)));
+        let asked = Shown {
+            name: "Desk".into(),
+            ..read.clone()
+        };
+        control.note_asked(&asked);
+        assert_eq!(
+            control.add_shown(&read),
+            Err(ask_first(&read)),
+            "not what was asked about"
+        );
+        assert_eq!(control.add_shown(&asked), Ok(()));
+        assert!(lock(&control.inner).found.is_own(id));
+        assert!(
+            !lock(&control.inner).found.is_own(&bare),
+            "its interface kept"
+        );
+        assert_eq!(
+            lock(&control.inner).names.get(id).map(String::as_str),
+            Some("Desk")
+        );
+        control.shutdown();
+    }
+
+    /// "Use this one" where another device that says no ID answers: only after the ask.
+    #[test]
+    fn use_this_one_on_a_device_without_an_id_works_after_the_ask() {
+        let (_rt, control, _dir) = told();
+        let id = "192.0.2.41:65000";
+        control.add(id);
+        lock(&control.inner).stop(id);
+        lock(&control.inner).strangers.insert(
+            id.into(),
+            Stranger {
+                who: None,
+                name: "Monitors".into(),
+            },
+        );
+        let read = control.shown_now(id).unwrap();
+        assert_eq!((read.name.as_str(), read.aid), ("Monitors", None));
+        assert_eq!(control.use_this(&read), Err(ask_first(&read)));
+        control.note_asked(&read);
+        assert_eq!(control.use_this(&read), Ok(()));
+        let inner = lock(&control.inner);
+        assert!(!inner.strangers.contains_key(id));
+        assert_eq!(inner.names.get(id).map(String::as_str), Some("Monitors"));
+        drop(inner);
+        control.shutdown();
+    }
+
+    /// Pairing where one of the person's own that says no ID is saved (also from an older list
+    /// with no name kept) always asks, naming the saved one and what answers now, whatever
+    /// either has: a name is no proof. With a device ID saved, the same ID goes through.
+    #[test]
+    fn pairing_over_a_saved_device_without_an_id_asks_whatever_either_has() {
+        let (_rt, control, dir) = told();
+        let id = "192.0.2.41:65000";
+        let shown = |name: &str, aid: Option<[u8; 16]>| Shown {
+            id: id.into(),
+            at: id.into(),
+            aid,
+            name: name.into(),
+        };
+        control.add(id);
+        lock(&control.inner).stop(id);
+        let asks = |control: &Control| {
+            for new in [
+                shown("Stage", Some([2; 16])),
+                shown("Desk", None),
+                shown("", None),
+            ] {
+                let saved = control.replaces(&new).expect("it asks");
+                assert_eq!(saved.aid, None);
+                assert_eq!(
+                    control.pair_shown(&new, Some(new.clone()), None),
+                    Err(saved_here(&saved, &new))
+                );
+            }
+        };
+        asks(&control);
+        // A list kept by an older version: no name beside it.
+        control.shutdown();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let reach: ReachNow = Arc::new(|| on("192.0.2.77"));
+        let known = crate::known::Known::load(dir.join(crate::known::FILE));
+        let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, reach);
+        lock(&control.inner).stop(id);
+        asks(&control);
+        let desk = shown("Desk", None);
+        let saved = control.replaces(&desk).unwrap();
+        assert_eq!(
+            control.pair_shown(&desk, Some(desk.clone()), Some(&saved)),
+            Ok(id.to_string())
+        );
+        assert_eq!(
+            lock(&control.inner).names.get(id).map(String::as_str),
+            Some("Desk")
+        );
+        let again = control
+            .replaces(&desk)
+            .expect("over itself too: a name is no proof");
+        assert_eq!(again.name, "Desk");
+        let stage = shown("Stage", Some([2; 16]));
+        let saved = control.replaces(&stage).unwrap();
+        assert_eq!(
+            control.pair_shown(&stage, Some(stage.clone()), Some(&saved)),
+            Ok(id.to_string())
+        );
+        assert_eq!(control.replaces(&stage), None, "the same ID");
+        assert!(!lock(&control.inner).names.contains_key(id));
+        control.shutdown();
+    }
+
+    /// An engine that says no ID is paired as it answered when asked: what answers at the
+    /// second ask must be what the first showed (no name, a name, no ID); else nothing is done.
+    #[test]
+    fn an_engine_without_an_id_is_paired_as_it_answered() {
+        let (_rt, control, _dir) = told();
+        let id = "192.0.2.41:65000";
+        let shown = |name: &str, aid: Option<[u8; 16]>| Shown {
+            id: id.into(),
+            at: id.into(),
+            aid,
+            name: name.into(),
+        };
+        let desk = shown("Desk", None);
+        assert_eq!(
+            control.pair_shown(&desk, None, None),
+            Err(CoreError::Unreachable)
+        );
+        let bar = shown("Bar", None);
+        assert_eq!(
+            control.pair_shown(&desk, Some(bar), None),
+            Err(another_here(&desk, "Bar"))
+        );
+        let with_id = shown("Desk", Some([2; 16]));
+        assert_eq!(
+            control.pair_shown(&desk, Some(with_id.clone()), None),
+            Err(another_here(&desk, "Desk"))
+        );
+        assert_eq!(
+            control.pair_shown(&with_id, Some(desk.clone()), None),
+            Err(another_here(&with_id, "Desk"))
+        );
+        // Neither an ID nor a name: shown so, and asked; paired as it answered.
+        let nameless = shown("", None);
+        assert_eq!(
+            control.pair_shown(&nameless, Some(nameless.clone()), None),
+            Ok(id.to_string())
+        );
+        control.shutdown();
+    }
+
+    /// One that says no ID and answers by a new name: the new name is saved, to show; a blank
+    /// one changes nothing.
+    #[test]
+    fn a_rename_of_a_device_without_an_id_saves_the_new_name() {
+        let (_rt, control, dir) = told();
+        let id = "192.0.2.41:65000";
+        let answers = |control: &Control, name: &str| {
+            let number = {
+                let mut inner = lock(&control.inner);
+                inner.stop(id);
+                inner.task_number += 1;
+                let number = inner.task_number;
+                let idle = control.rt.spawn(std::future::pending());
+                inner.tasks.insert(id.into(), (number, idle));
+                number
+            };
+            control.is_the_one(id, number, None, name)
+        };
+        assert_eq!(
+            control.add_address("192.0.2.41", 65000).as_deref(),
+            Some(ADDED_ASKS)
+        );
+        let file = dir.join(crate::known::FILE);
+        assert!(answers(&control, "Amp"));
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("# name Amp\n"));
+        assert!(answers(&control, "Desk"));
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("# name Desk\n"));
+        assert!(answers(&control, " "));
+        assert_eq!(
+            lock(&control.inner).names.get(id).map(String::as_str),
+            Some("Desk")
+        );
+        control.shutdown();
+    }
+
+    /// What a question shows of a device as it answered: its address, its name or that it gives
+    /// none.
+    #[test]
+    fn a_question_shows_a_device_with_no_name_so() {
+        let at = "192.0.2.10:65000".to_string();
+        let shown = |name: &str| Shown {
+            id: at.clone(),
+            at: at.clone(),
+            aid: None,
+            name: name.into(),
+        };
+        assert_eq!(
+            shown_lines(&shown("")),
+            [format!("Address: {at}"), GIVES_NO_NAME.to_string()]
+        );
+        assert_eq!(
+            shown_lines(&shown("Amp")),
+            [
+                format!("Address: {at}"),
+                "Name: \u{2068}Amp\u{2069}".to_string()
+            ]
+        );
+        let lines = connect_lines("", std::slice::from_ref(&at), Some(&shown("")), None);
+        assert_eq!(
+            lines,
+            [format!("Name: {GIVES_NO_NAME}"), format!("Address: {at}")]
         );
     }
 }

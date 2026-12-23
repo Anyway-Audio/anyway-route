@@ -365,6 +365,13 @@ pub fn connect_lines(
     control::connect_lines(&code_name, &addresses, shown.as_ref(), replaces.as_ref())
 }
 
+/// What a question shows of a device as it answered (`ask_device`), a line each: its address,
+/// then its name, or that it gives none.
+#[uniffi::export]
+pub fn shown_lines(shown: ShownDevice) -> Vec<String> {
+    control::shown_lines(&shown.into())
+}
+
 /// The core.
 #[derive(uniffi::Object)]
 pub struct MobileCore {
@@ -727,18 +734,27 @@ impl MobileCore {
     /// device it is and kept on any network. Refused, with a line and nothing done, when it is
     /// another by now than the one they read about.
     ///
-    /// One that says no device ID is asked again who it is first (an address is not a device,
-    /// and what answered a moment ago may be another by now): blocks while it asks, so call
-    /// it off the main thread.
+    /// For one that says no device ID, `shown` must be what `ask_device` gave: an address is not
+    /// a device, so only the person's yes to who answers there now is acted on.
     pub fn add_as_mine(&self, shown: ShownDevice) -> Result<(), CoreError> {
-        let shown = control::Shown::from(shown);
-        let asked = match (&shown.aid, self.runtime.as_ref()) {
-            (None, Some(rt)) if !shown.at.is_empty() => {
-                rt.block_on(control::who_answers_at(&shown.at, PAIR_WAIT))
-            }
-            _ => None,
-        };
-        self.control.add_shown(&shown, asked.as_ref())
+        self.control.add_shown(&shown.into())
+    }
+
+    /// Asks who answers at device `device` (its row's id) now, for the person to read before an
+    /// act on it ("Add as mine", "Use this one"): its address and name, or that it gives none
+    /// (`shown_lines`). For one that says no device ID, the act is done only on this, given
+    /// back. Unreachable when nothing answers. Blocks while it asks: call it off the main thread.
+    pub fn ask_device(&self, device: String) -> Result<ShownDevice, CoreError> {
+        let row = self.control.shown_now(&device).ok_or(CoreError::NotFound)?;
+        if row.at.is_empty() {
+            return Err(CoreError::Unreachable);
+        }
+        let rt = self.runtime.as_ref().ok_or(CoreError::Unreachable)?;
+        let now = rt.block_on(control::who_answers_at(&row.at, PAIR_WAIT));
+        let now = now.ok_or(CoreError::Unreachable)?;
+        let shown = control::Shown { id: device, ..now };
+        self.control.note_asked(&shown);
+        Ok(shown.into())
     }
 
     /// "Use this one": the other device that answers where one the person added did

@@ -68,6 +68,13 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func addAsMine(shown: Shown) throws(CoreError) { try mapped { try core.addAsMine(shown: shown.rust) } }
 
+    func askDevice(device: String) throws(CoreError) -> Shown {
+        var shown: AnywayRouteMobile.ShownDevice?
+        try mapped { shown = try core.askDevice(device: device) }
+        guard let shown else { throw .unreachable }
+        return Shown(shown)
+    }
+
     func useThisOne(shown: Shown) throws(CoreError) { try mapped { try core.useThisOne(shown: shown.rust) } }
 
     func forget(shown: Shown) throws(CoreError) { try mapped { try core.forget(shown: shown.rust) } }

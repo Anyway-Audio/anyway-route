@@ -102,7 +102,7 @@ struct DevicePageView: View {
                         .padding(.vertical, Style.unit)
                 }
                 if other != nil {
-                    trustButton("Use this one") { model.askUseThisOne(id) }
+                    trustButton("Use this one") { Task { await model.askUseThisOne(id) } }
                 }
                 if model.canForget(id) {
                     trustButton("Forget") { model.askForget(id) }

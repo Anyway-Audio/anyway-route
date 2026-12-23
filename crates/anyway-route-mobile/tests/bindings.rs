@@ -77,6 +77,8 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "public struct SilentDevice",
         "public var lastAnswered: UInt64?",
         "func addAsMine(shown: ShownDevice) throws",
+        "func askDevice(device: String) throws",
+        "public func shownLines(shown: ShownDevice) -> [String]",
         "func useThisOne(shown: ShownDevice) throws",
         "func askEngine(code: String) throws",
         "func pair(shown: ShownDevice, replaces: ShownDevice?) throws",

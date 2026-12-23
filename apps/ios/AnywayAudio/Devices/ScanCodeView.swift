@@ -37,6 +37,8 @@ struct ScanCodeView: View {
             .navigationTitle("Scan engine code")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Cancel") { dismiss() } }
+            // An answer after the scan closed is dropped, not raised over whatever is there.
+            .onDisappear { model.scanClosed() }
         }
     }
 }

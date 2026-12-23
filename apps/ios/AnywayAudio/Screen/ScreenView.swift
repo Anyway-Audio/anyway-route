@@ -63,7 +63,9 @@ struct ScreenView: View {
         .alert(
             // A fixed title (any link can open it): the name the code claims is in the message.
             Text(verbatim: DevicesModel.connectTitle),
-            isPresented: Binding(get: { devices.offered != nil }, set: { if !$0 { devices.declineOffered() } }),
+            // The alert's own state: a question about what answered is raised only once this
+            // one has gone (iOS drops an alert raised while another closes).
+            isPresented: Binding(get: { devices.questionUp }, set: { devices.questionUp = $0 }),
             presenting: devices.offered
         ) { shown in
             Button("Connect") {
@@ -168,6 +170,7 @@ struct ScreenView: View {
                 // After an address was typed: what is taken for it (the core's line).
                 if let added = devices.addedLine {
                     Text(added).foregroundStyle(.secondary)
+                        .onDisappear { devices.menuLeft() }
                 }
             }
         } label: {

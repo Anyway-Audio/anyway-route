@@ -1084,6 +1084,21 @@ struct ScreenModelTests {
         #expect(f.model.problem == nil)
     }
 
+    /// "Add as mine" and "Use this one" ask who answers now first (a device that says no ID is
+    /// acted on only by that), and the question shows it in the core's words.
+    @Test func theQuestionsAskWhoAnswersNow() async {
+        let f = Fixture()
+        f.core.judged = ["d-amp": DeviceTrust(id: "d-amp", own: false, reason: nil, add: "Add as mine", addLine: nil)]
+        await until { f.model.linkSummary.rows.contains { $0.add != nil } }
+        await f.model.askAddAsMine(f.model.linkSummary.rows.first { $0.id == "d-amp" }!)
+        #expect(f.core.calls.contains("askDevice d-amp"))
+        let ask = f.model.addAsk!
+        #expect(Array(f.model.lines(of: ask).prefix(2)) == CoreRules.shownLines(ask.shown))
+        f.core.otherAnswers("d-amp", name: "Monitors")
+        await f.model.askUseThisOne("d-amp")
+        #expect(f.core.calls.filter { $0 == "askDevice d-amp" }.count == 2)
+    }
+
     /// One kept from an earlier version's list (not said to be the person's) can be forgotten:
     /// the core says so, not the row's trust.
     @Test func oneKeptFromAnOldListCanBeForgotten() async {
@@ -1109,11 +1124,11 @@ struct ScreenModelTests {
     @Test func useThisOneAsksNamingTheOneThatAnswersNow() async {
         let f = Fixture()
         #expect(f.model.otherDevice("d-amp") == nil)
-        f.model.askUseThisOne("d-amp")
+        await f.model.askUseThisOne("d-amp")
         #expect(f.model.trustAsk == nil, "nothing to use: none other answers")
         f.core.otherAnswers("d-amp", name: "Monitors")
         #expect(f.model.deviceNote("d-amp")?.hasPrefix("Another device answers here now") == true)
-        f.model.askUseThisOne("d-amp")
+        await f.model.askUseThisOne("d-amp")
         let ask = f.model.trustAsk!
         #expect(ask.button == "Use this one")
         #expect(ask.title == "Use \(CoreRules.shortName("Monitors"))?")
@@ -1195,7 +1210,7 @@ struct ScreenModelTests {
         #expect(row("d-amp")?.add == add && row("d-amp")?.addLine == line)
         #expect(row("d-stage")?.add == nil, "the person's own")
         f.model.openLinkPanel()
-        f.model.askAddAsMine(row("d-amp")!)
+        await f.model.askAddAsMine(row("d-amp")!)
         await f.model.confirmAddAsMine(f.model.addAsk!)
         #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
         await until { row("d-amp")?.add == nil }
@@ -1216,7 +1231,7 @@ struct ScreenModelTests {
         f.model.openLinkPanel()
         let amp = f.model.linkRows.first { $0.id == "d-amp" }!
         #expect(amp.address == "192.0.2.5:65000")
-        f.model.askAddAsMine(amp)
+        await f.model.askAddAsMine(amp)
         #expect(f.model.addAsk?.name == CoreRules.shortName(amp.name) && f.model.addAsk?.address == "192.0.2.5:65000")
         // The rows change before the person answers.
         f.core.setReachable(id: "d-stage", false)
@@ -1226,7 +1241,7 @@ struct ScreenModelTests {
         #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
         // Cancel: nothing.
         let booth = f.model.linkRows.first { $0.id == "d-booth" }!
-        f.model.askAddAsMine(booth)
+        await f.model.askAddAsMine(booth)
         f.model.cancelAddAsMine()
         #expect(f.model.addAsk == nil)
         #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
@@ -1240,7 +1255,7 @@ struct ScreenModelTests {
                                                          addLine: nil, address: "192.0.2.5:65000")]
         await until { f.model.linkSummary.rows.contains { $0.add != nil } }
         f.model.openLinkPanel()
-        f.model.askAddAsMine(f.model.linkRows.first { $0.id == "d-amp" }!)
+        await f.model.askAddAsMine(f.model.linkRows.first { $0.id == "d-amp" }!)
         let ask = f.model.addAsk!
         #expect(ask.shown == f.core.shownDevice(device: "d-amp"), "the device as the core showed it, kept with the question")
         f.model.cancelAddAsMine()
@@ -1258,7 +1273,7 @@ struct ScreenModelTests {
                                                          addLine: nil, address: "192.0.2.5:65000")]
         await until { f.model.linkSummary.rows.contains { $0.add != nil } }
         f.model.openLinkPanel()
-        f.model.askAddAsMine(f.model.linkRows.first { $0.id == "d-amp" }!)
+        await f.model.askAddAsMine(f.model.linkRows.first { $0.id == "d-amp" }!)
         let ask = f.model.addAsk!
         f.core.swapDevice("d-amp")
         await f.model.confirmAddAsMine(ask)
@@ -1277,7 +1292,7 @@ struct ScreenModelTests {
                                                     address: "192.0.2.9:65000")]
         await until { f.model.linkSummary.rows.contains { $0.id == id && $0.add != nil } }
         f.model.openLinkPanel()
-        f.model.askAddAsMine(f.model.linkRows.first { $0.id == id }!)
+        await f.model.askAddAsMine(f.model.linkRows.first { $0.id == id }!)
         let lines = f.model.addAskLines
         #expect(lines.first == "Address: 192.0.2.9:65000")
         let name = f.model.addAsk!.name
