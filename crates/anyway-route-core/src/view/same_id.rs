@@ -47,14 +47,19 @@ fn host(id: &str) -> String {
     address_host(id).to_string()
 }
 
-/// The line for the devices `names` (two or more) that answer at the same time and state one
-/// device ID: two computers made from one disk image, or one device reached at two addresses.
-pub fn same_id_words(names: &[String]) -> String {
-    let list = match names {
+/// "A", "A and B", "A, B and C".
+pub fn and_list(names: &[String]) -> String {
+    match names {
         [] => String::new(),
         [one] => one.clone(),
         [first @ .., last] => format!("{} and {last}", first.join(", ")),
-    };
+    }
+}
+
+/// The line for the devices `names` (two or more) that answer at the same time and state one
+/// device ID: two computers made from one disk image, or one device reached at two addresses.
+pub fn same_id_words(names: &[String]) -> String {
+    let list = and_list(names);
     format!(
         "{list} state the same ID: the same device at two addresses, or two copies of one system"
     )

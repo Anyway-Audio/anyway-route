@@ -5413,7 +5413,7 @@ function start() {
   function alertItem(a, ended, list) {
     const li = el("li", "alert");
     li.dataset.level = a.level;
-    const when = ended ? `${formatHeard(a.since)}–${formatHeard(a.ended)}` : formatHeard(a.since);
+    const when = ended ? `${formatHeard(a.since)}–${formatHeard(a.ended)}` : a.since ? formatHeard(a.since) : "";
     const what = el("span", "what");
     if (a.opens) {
       const link = el("a", "ctx", a.text);
@@ -5439,6 +5439,7 @@ function start() {
     for (const p of network.snapshots()) if (p.isAnyway && p.reachable && Array.isArray(p.alerts)) out.add(engineId(p));
     // The page's own (the leader alarms) are read at every draw.
     out.add("clocks");
+    out.add("sends");
     return out;
   }
 

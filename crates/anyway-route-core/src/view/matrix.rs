@@ -76,6 +76,28 @@ pub fn row_key(name: &str, destination: &str, ch: u16) -> String {
     format!("s\u{1}{}\u{1}{ch}", group_key(name, destination))
 }
 
+/// The row key of the same stream's channel under another device that sends it too
+/// ([`other_senders`]): its own row, with the same routes.
+pub fn row_key_of(name: &str, destination: &str, ch: u16, device: &str) -> String {
+    format!("{}\u{1}{device}", row_key(name, destination, ch))
+}
+
+/// The other engines (by index) that send stream `s` too: two made from one disk image keep
+/// their sends' names and addresses.
+fn other_senders(s: &super::KnownStream, list: &[&Device]) -> Vec<usize> {
+    let Some(first) = s.send_of else {
+        return Vec::new();
+    };
+    let sends = |p: &Device| {
+        sends_of(p)
+            .iter()
+            .any(|x| x.name == s.name && x.destination == s.destination)
+    };
+    (0..list.len())
+        .filter(|i| *i != first && sends(list[*i]))
+        .collect()
+}
+
 /// A column's key: an engine's output (the page's `outputColKey`).
 pub fn col_key(device: &str, index: u16) -> String {
     format!("o\u{1}{device}\u{1}{index}")
@@ -518,7 +540,13 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     for s in r.streams.iter().filter(|s| !s.missing) {
         *named.or_default(s.name.as_str()) += 1;
     }
-    for s in &r.streams {
+    // Each stream under the device that sends it, and again under each other engine that sends
+    // it too.
+    let others: Vec<Vec<usize>> = r.streams.iter().map(|s| other_senders(s, &list)).collect();
+    let placed = r.streams.iter().zip(&others).flat_map(|(s, o)| {
+        std::iter::once((s, s.send_of, false)).chain(o.iter().map(move |i| (s, Some(*i), true)))
+    });
+    for (s, send_of, again) in placed {
         let at = if s.missing {
             device_at(&mut built, &mut at_key, || Building {
                 device: SendDevice {
@@ -536,13 +564,13 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                 order: n + 2,
                 location: Location::default(),
             })
-        } else if let Some(i) = s.send_of {
+        } else if let Some(i) = send_of {
             device_at(&mut built, &mut at_key, || engine_device(list[i], i))
         } else {
             let host = s.hosts.first().map(String::as_str).unwrap_or("");
             device_at(&mut built, &mut at_key, || host_device(host))
         };
-        let send = s.send_of.and_then(|i| {
+        let send = send_of.and_then(|i| {
             sends_of(list[i])
                 .into_iter()
                 .rfind(|x| x.name == s.name && x.destination == s.destination)
@@ -593,10 +621,13 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             title: title.join(" · "),
             missing: s.missing,
             shared,
-            sending: s.send_of.map(|_| send_words == "sending"),
+            sending: send_of.map(|_| send_words == "sending"),
             channels: (1..=s.count())
                 .map(|ch| RowChannel {
-                    key: row_key(&s.name, &s.destination, ch),
+                    key: match send_of {
+                        Some(i) if again => row_key_of(&s.name, &s.destination, ch, &list[i].id),
+                        _ => row_key(&s.name, &s.destination, ch),
+                    },
                     n: ch,
                     label: ch.to_string(),
                     input: send
@@ -697,10 +728,18 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                 if !super::is_output(port) {
                     continue;
                 }
+                let col = col_key(&p.id, port.index);
+                // On each row the stream has: which of the senders is heard cannot be told.
+                for i in other_senders(s, &list) {
+                    routes
+                        .entry(row_key_of(&s.name, &s.destination, *ch, &list[i].id))
+                        .or_default()
+                        .insert(col.clone(), st.clone());
+                }
                 routes
                     .entry(row_key(&s.name, &s.destination, *ch))
                     .or_default()
-                    .insert(col_key(&p.id, port.index), st.clone());
+                    .insert(col, st.clone());
             }
         }
         let orphans = orphan_ids(p);

@@ -332,3 +332,43 @@ fn alerts_alike_in_level_and_time_keep_the_engines_name_order() {
         ["Alpha", "Zulu"]
     );
 }
+
+#[test]
+fn two_engines_that_send_to_one_address_are_said_in_words() {
+    let to = "239.0.0.1:5004";
+    let mut a = sender("ws://192.0.2.7:65001/", "Laptop", to);
+    let mut b = sender("ws://192.0.2.8:65001/", "Laptop", to);
+    let words = |ds: &[Device]| -> Vec<String> {
+        let mut ds = ds.to_vec();
+        crate::view::same_id::set_apart(&mut ds);
+        let all = alerts(&ds, &ClockOptions::default());
+        all.into_iter()
+            .filter(|x| x.engine_id == SENDS_ID)
+            .map(|x| x.text)
+            .collect()
+    };
+    let said = "Laptop (192.0.2.7) and Laptop (192.0.2.8) send to the same address; receivers get both mixed up. Give one of them a new address.";
+    assert_eq!(words(&[a.clone(), b.clone()]), [said]);
+    // One device ID: perhaps one engine at two addresses. Said once two senders are announced.
+    let id = DeviceInfoEntry {
+        aid: [7; 16],
+        ..DeviceInfoEntry::default()
+    };
+    (a.info, b.info) = (Some(id.clone()), Some(id));
+    a.streams_seen = vec![seen("Laptop", to, 2, "192.0.2.7")];
+    assert!(words(&[a.clone(), b.clone()]).is_empty());
+    let mut other = seen("Laptop", to, 2, "192.0.2.8");
+    other.session_id += 1;
+    a.streams_seen.push(other);
+    assert_eq!(words(&[a.clone(), b.clone()]), [said]);
+    // Turned off, out of reach, or to another address: nothing to say.
+    let mut off = b.clone();
+    off.send_states[0].fine = 0;
+    assert!(words(&[a.clone(), off]).is_empty());
+    let mut gone = b.clone();
+    gone.reachable = false;
+    assert!(words(&[a.clone(), gone]).is_empty());
+    let mut moved = b;
+    moved.send_states[0].destination = "239.0.0.9:5004".into();
+    assert!(words(&[a, moved]).is_empty());
+}

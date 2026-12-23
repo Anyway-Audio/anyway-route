@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use super::clocks::{alarms, ClockOptions, LeaderAlarm};
 use super::lock::{Target, ValueOf};
+use super::sorted::SortedMap;
 use super::{alert_key, display_name, engines, sort_with, Device};
 
 /// One alert of one engine. `level` is "fail", "warn" or "info".
@@ -220,10 +221,76 @@ pub fn leader_alerts(raised: &[(LeaderAlarm, u64)]) -> Vec<AlertItem> {
         .collect()
 }
 
-/// Every alert a controller lists: the leader alarms raised (settled by `o`), then every
-/// reachable engine's (page.mjs `buildView`'s alerts).
+/// The engine ID of the alerts about sends that a controller raises itself ([`shared_address`]).
+pub const SENDS_ID: &str = "sends";
+
+/// Several engines that send to one address at once, as alerts the controller raises itself:
+/// a receiver of that address gets their packets mixed up. Engines that state one device ID may
+/// be one engine at two addresses: they are said only when the network's announcements show two
+/// senders.
+pub fn shared_address(devices: &[Device]) -> Vec<AlertItem> {
+    let list = engines(devices);
+    let mut at: SortedMap<String, Vec<&Device>> = SortedMap::new();
+    for d in list.iter().filter(|d| d.reachable) {
+        for s in super::sends_of(d) {
+            let to = at.or_default(s.destination.clone());
+            if !s.destination.is_empty() && s.fine != Some(0) && !to.iter().any(|x| x.id == d.id) {
+                to.push(d);
+            }
+        }
+    }
+    // The senders announced at an address: each announces from its own address or session.
+    let announced = |to: &str| {
+        let mut out: Vec<(&str, u64)> = Vec::new();
+        for s in list.iter().flat_map(|d| &d.streams_seen) {
+            let from = (s.origin.as_str(), s.session_id);
+            if s.destination == to && !out.contains(&from) {
+                out.push(from);
+            }
+        }
+        out.len()
+    };
+    let aid = |d: &Device| d.info.as_ref().map(|i| i.aid).filter(|a| *a != [0; 16]);
+    at.into_iter()
+        .filter(|(to, ds)| {
+            let known: Vec<_> = ds.iter().filter_map(|d| aid(d)).collect();
+            let one_id = known.iter().enumerate().any(|(i, a)| known[..i].contains(a));
+            ds.len() > 1 && (!one_id || announced(to) > 1)
+        })
+        .map(|(to, ds)| {
+            let names: Vec<String> = ds.iter().map(|d| d.shown_name()).collect();
+            let key = format!("{SENDS_ID}:{to}");
+            AlertItem {
+                seq: 0,
+                key: key.clone(),
+                id: key.clone(),
+                engine_id: SENDS_ID.into(),
+                engine_key: String::new(),
+                engine: "Sends".into(),
+                engine_keeps: false,
+                acked: false,
+                level: "fail".into(),
+                text: format!(
+                    "{} send to the same address; receivers get both mixed up. Give one of them a new address.",
+                    super::same_id::and_list(&names)
+                ),
+                since_ms: 0,
+                about: to,
+                subscription: None,
+                opens: Target::DeviceName {
+                    device: ds[ds.len() - 1].id.clone(),
+                },
+                accept: "",
+            }
+        })
+        .collect()
+}
+
+/// Every alert a controller lists: the leader alarms raised (settled by `o`), the addresses
+/// several engines send to, then every reachable engine's (page.mjs `buildView`'s alerts).
 pub fn alerts(devices: &[Device], o: &ClockOptions) -> Vec<AlertItem> {
     let mut out = leader_alerts(&alarms(devices, o).1.raised);
+    out.append(&mut shared_address(devices));
     out.append(&mut alert_list(devices));
     out
 }

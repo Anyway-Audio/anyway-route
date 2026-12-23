@@ -1385,6 +1385,27 @@ export function routePlan(peer, name, channel, output, on) {
 }
 
 /**
+ * The line for devices that state one device ID (view::same_id::same_id_words); `names` is a
+ * JSON list of their names.
+ * @param {string} names
+ * @returns {string}
+ */
+export function sameIdWords(names) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(names, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.sameIdWords(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * @param {string} peer
  * @returns {string}
  */
@@ -1830,4 +1851,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "cab0637f8556a7b6";
+export const PAGE_ID = "b889e1097fff38f8";

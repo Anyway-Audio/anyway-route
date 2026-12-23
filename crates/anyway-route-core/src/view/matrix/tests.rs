@@ -655,3 +655,52 @@ fn a_channel_row_says_the_input_it_carries() {
     assert_eq!(inputs[0], ("1", "Kick"));
     assert_eq!(inputs[7], ("8", "Vox"));
 }
+
+#[test]
+fn two_engines_that_send_one_stream_have_a_row_each() {
+    let to = "239.0.0.1:5004";
+    let ds = vec![
+        sender("ws://192.0.2.7:65001/", "Desk", to),
+        sender("ws://192.0.2.8:65001/", "Desk", to),
+        playing_on(
+            engine("ws://192.0.2.9:65001/", "Amp"),
+            2,
+            "Desk",
+            stereo(),
+            3,
+        ),
+    ];
+    let m = matrix(&ds, &MatrixOptions::default());
+    let rows: Vec<(&str, Vec<&str>)> = devices_of(&m)
+        .iter()
+        .map(|d| {
+            let keys = d.groups.iter().flat_map(|g| &g.channels);
+            (d.key.as_str(), keys.map(|c| c.key.as_str()).collect())
+        })
+        .collect();
+    let of = |id: &str| rows.iter().find(|r| r.0 == id).unwrap().1.clone();
+    let (a, b) = (of("ws://192.0.2.7:65001/"), of("ws://192.0.2.8:65001/"));
+    assert_eq!((a.len(), b.len()), (2, 2));
+    assert!(
+        a.iter().all(|k| !b.contains(k)),
+        "keys of their own: {a:?} {b:?}"
+    );
+    // The route is on for both: which of the two is heard cannot be told.
+    let col = |i| col_key("ws://192.0.2.9:65001/", i);
+    for keys in [&a, &b] {
+        assert!(m.route(keys[0], &col(1)).is_some() && m.route(keys[1], &col(2)).is_some());
+        assert!(m.route(keys[0], &col(2)).is_none());
+    }
+    // A press on either row is a press on the stream: it goes off, and comes on by its name.
+    for keys in [&a, &b] {
+        let t = crate::view::lock::Target::Cell {
+            row: keys[0].to_string(),
+            col: col(1),
+        };
+        let tap = crate::view::lock::tap(&m, &ds, crate::view::lock::Mode::Unlocked, &t);
+        assert!(
+            matches!(tap, crate::view::lock::Tap::Plan { ref device, plan: Ok(ref calls) } if device == "ws://192.0.2.9:65001/" && !calls.is_empty()),
+            "{tap:?}"
+        );
+    }
+}

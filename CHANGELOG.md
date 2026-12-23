@@ -106,16 +106,19 @@ and each device with its state, the missing ones first and since when. If anothe
 engine answers at the page's address after a break, the page says so once. The
 words come from the core (`view::link::link_summary`), for the phone too.
 
-### Fixed: two devices that state one device ID showed as one
+### Fixed: two computers made from one disk image showed as one device
 
-Two computers made from one disk image keep one device ID (the `device-id` file beside
-the patch file). The routing page opened a device found on the network once by its ID, so
-the second of them was never shown. It now opens every device found: two that answer at
-the same time are two devices, each with its own rows and columns, a route is made on the
-one pressed, and a line says "A and B state the same ID: the same device at two
-addresses, or two copies of one system". An entry that never answers while another with
-its ID does (a device's old address) is still not shown. To give a copy its own ID, stop
-it, delete its `device-id` file and start it.
+- Two devices that state one device ID (the `device-id` file, copied with the disk) are shown as
+  two, each with its own rows and columns, and a line at the foot of the page says that they
+  state the same ID. To give a copy its own, stop its engine, delete that file and start it.
+- Devices of one name, whatever their IDs, have their address behind the name everywhere on the
+  page: "Laptop (192.0.2.7)". They keep the order they were first shown in when one of them
+  changes its address.
+- A send that several devices have (a copied patch) stands under each of them, and an alert says
+  that they send to the same address, so that receivers get both mixed up, and to give one of
+  them a new address.
+- More devices found than the page opens at once (64): one that has not answered in 10 s gives
+  its place to one not tried yet, so that old entries never keep a living device out.
 
 ### Changed: the Mac files are signed on an Intel Mac
 

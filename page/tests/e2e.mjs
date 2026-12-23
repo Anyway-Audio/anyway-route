@@ -136,7 +136,7 @@ const BARE_PATCH = (label) =>
 
 /** The engines that ended without the test ending them, for the failure's report. */
 const gone = [];
-async function startEngine(label, extra = [], web = null, { sound = true, name = `Engine ${label}` } = {}) {
+async function startEngine(label, extra = [], web = null, { sound = true, name = `Engine ${label}`, host = "127.0.0.1" } = {}) {
   const port = await freeDynamicPort();
   mkdirSync(join(temp, label), { recursive: true });
   // No sound device: a device no computer has, and a patch that has none either.
@@ -146,7 +146,7 @@ async function startEngine(label, extra = [], web = null, { sound = true, name =
   const args = [
     "run",
     "--interface",
-    "127.0.0.1",
+    host,
     "--port",
     String(port),
     "--web",
@@ -171,13 +171,13 @@ async function startEngine(label, extra = [], web = null, { sound = true, name =
   let log = "";
   child.stdout.on("data", (d) => (log += d));
   child.stderr.on("data", (d) => (log += d));
-  const e = { label, port, web, child, ws: `ws://127.0.0.1:${web}/`, log: () => log };
+  const e = { label, port, web, child, ws: `ws://${host}:${web}/`, log: () => log };
   // An engine that goes by itself (not stopped by the test) is said when a step fails.
   child.on("exit", (code, signal) => {
     if (!child.stoppedByTest) gone.push(`engine ${label} went by itself (${signal ?? `exit ${code}`}): ${log.trim().split("\n").slice(-4).join(" | ").slice(-600)}`);
   });
   // With the page, or (--no-page) with its WebSocket alone.
-  await until(`engine ${label} serving`, () => log.includes(`web: http://127.0.0.1:${web}/`) || log.includes(`ws://127.0.0.1:${web}/ (no routing page here)`), 20000);
+  await until(`engine ${label} serving`, () => log.includes(`web: http://${host}:${web}/`) || log.includes(`ws://${host}:${web}/ (no routing page here)`), 20000);
   return e;
 }
 
@@ -2626,26 +2626,37 @@ async function sameId(browser) {
     writeFileSync(join(temp, l, "device-id"), `${ID}\n`);
   }
   const aWeb = await freePort();
-  const A = await startEngine("SA", ["--page", PAGE], aWeb);
-  const B = await startEngine("SB", ["--allow-page", `http://127.0.0.1:${aWeb}`]);
+  // As two computers from one image: one ID, one name, and the same patch, with its send; each
+  // at an address of its own.
+  const A = await startEngine("SA", ["--page", PAGE], aWeb, { name: "Laptop" });
   const ca = await checker(A);
-  const cb = await checker(B);
-  ok(ca.snapshot().deviceInfo.aid === ID && cb.snapshot().deviceInfo.aid === ID, `same ID: both engines state ${ID}`);
   for (const op of newSendPlan(ca, "Desk", [1, 2]).ops) await ca.call(op.method, op.args);
   await until("the send", () => sendsOf(ca.snapshot()).some((x) => x.name === "Desk"));
+  await until("the send in the patch file", () => readFileSync(join(temp, "SA", "patch.toml"), "utf8").includes("Desk"));
+  writeFileSync(join(temp, "SB", "patch.toml"), readFileSync(join(temp, "SA", "patch.toml")));
+  const B = await startEngine("SB", ["--allow-page", `http://127.0.0.1:${aWeb}`], null, { name: "Laptop", host: "127.0.0.2" });
+  const cb = await checker(B);
+  ok(ca.snapshot().deviceInfo.aid === ID && cb.snapshot().deviceInfo.aid === ID, `same ID: both engines state ${ID}`);
+  const to = (p) => sendsOf(p.snapshot()).find((x) => x.name === "Desk")?.destination;
+  await until("both send to one address", () => to(ca) && to(ca) === to(cb));
   await viewport(browser, false);
   await browser.navigate(`http://127.0.0.1:${A.web}/?engine=${encodeURIComponent(B.ws)}`);
   const keyB = normalUrl(B.ws);
+  const [a, b] = ["Laptop (127.0.0.1)", "Laptop (127.0.0.2)"];
   const seen = await until("both shown", async () => {
-    const v = JSON.parse(await browser.evaluate(`JSON.stringify({ heads: [...document.querySelectorAll('#matrix [data-fold^="c:ws"]')].map((b) => b.getAttribute('aria-label')), line: document.getElementById('skipped').textContent })`));
-    return v.heads.length === 2 && v.line ? v : null;
+    const v = JSON.parse(await browser.evaluate(`JSON.stringify({ heads: [...document.querySelectorAll('#matrix [data-fold^="c:ws"]')].map((b) => b.getAttribute('aria-label')), line: document.getElementById('skipped').textContent, rows: [...document.querySelectorAll('#matrix tbody th.rh[data-row] button.name')].filter((x) => x.dataset.send.includes('Desk')).length })`));
+    return v.heads.length === 2 && v.line && v.rows === 4 ? v : null;
   }, 30000);
-  ok(same(seen.heads.sort(), ["Fold Engine SA", "Fold Engine SB"]), `same ID: both are shown, each with its own columns (${JSON.stringify(seen.heads)})`);
-  ok(seen.line === "Engine SA and Engine SB state the same ID: the same device at two addresses, or two copies of one system", `same ID: a line says so ("${seen.line}")`);
+  ok(same(seen.heads.toSorted(), [`Fold ${a}`, `Fold ${b}`].toSorted()), `same ID: both are shown, each told by its address, with its own columns (${JSON.stringify(seen.heads)})`);
+  ok([`${a} and ${b}`, `${b} and ${a}`].some((x) => seen.line === `${x} state the same ID: the same device at two addresses, or two copies of one system`), `same ID: a line says so ("${seen.line}")`);
+  ok(seen.rows === 4, "same ID: the send each of them has stands under each");
+  const alert = await until("the alert", () => browser.evaluate(`[...document.querySelectorAll('#view-alerts li')].map((x) => x.textContent).find((t) => t.includes('send to the same address')) ?? null`), 40000);
+  ok(alert.includes(a) && alert.includes(b) && alert.includes("Give one of them a new address."), `same ID: an alert says that their sends mix ("${alert}")`);
   await click(browser, await cellAt(browser, "Desk 1", outputColKey(keyB, 2)));
   await until("the route on B", () => routesOf(cb).length === 1, 20000);
   await sleep(1000);
-  ok(same(routesOf(cb), ["Desk: 1>2"]) && routesOf(ca).length === 0, `same ID: a press in the second one's column makes the route on it and not on the first (${JSON.stringify([routesOf(ca), routesOf(cb)])})`);
+  const said = await browser.evaluate(`document.getElementById('status').textContent`);
+  ok(same(routesOf(cb), ["Desk: 1>2"]) && routesOf(ca).length === 0 && said.includes(b), `same ID: a press in the second one's column makes the route on it, not on the first, and says which (${JSON.stringify([routesOf(ca), routesOf(cb)])}; "${said}")`);
   for (const e of [A, B]) {
     e.child.stoppedByTest = true;
     e.child.kill("SIGINT");
