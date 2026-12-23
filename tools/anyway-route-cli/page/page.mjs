@@ -1914,7 +1914,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "7ff416b060ee6008";
+export const PAGE_ID = "593566bb727b8cb8";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3215,11 +3215,13 @@ export class Network {
   }
 
   beat() {
-    // A stop while one is checked begins no other check: a page stopped again and again would
-    // never say anything.
-    if (this.attention.beat() && !this.check) {
-      const live = [...this.peers.values()].filter((p) => p.reachable);
-      this.check = { at: this.attention.wokeAt, ms: this.attention.ms, live: new Map(live.map((p) => [p.key, p.failedAttempts()])) };
+    if (this.attention.beat()) {
+      // Each stop begins the check anew, with those still looked for: nothing was tried while the
+      // page stood. `first` is the page's own time at the first of stops in a row.
+      const was = this.check;
+      const live = [...this.peers.values()].filter((p) => p.reachable || was?.live.has(p.key));
+      const { wokeAt: at, ms } = this.attention;
+      this.check = { at, ms, first: was?.first ?? ms, live: new Map(live.map((p) => [p.key, p.failedAttempts()])) };
       this.onChange();
     }
     if (this.check && !this.stillChecking()) {
@@ -3241,7 +3243,8 @@ export class Network {
       for (const key of this.check.live.keys()) this.check.live.set(key, this.peers.get(key)?.failedAttempts() ?? 0);
     }
     if (since < CHECKING_MS[0]) return true;
-    if (since >= CHECKING_MS[1]) return false;
+    // Stops in a row cannot hold it for good: the page's own time from the first counts too.
+    if (Math.max(since, this.attention.ms - this.check.first) >= CHECKING_MS[1]) return false;
     return [...this.check.live].some(([key, failed]) => {
       const p = this.peers.get(key);
       if (!p || p.closedForGood) return false;

@@ -3215,11 +3215,13 @@ export class Network {
   }
 
   beat() {
-    // A stop while one is checked begins no other check: a page stopped again and again would
-    // never say anything.
-    if (this.attention.beat() && !this.check) {
-      const live = [...this.peers.values()].filter((p) => p.reachable);
-      this.check = { at: this.attention.wokeAt, ms: this.attention.ms, live: new Map(live.map((p) => [p.key, p.failedAttempts()])) };
+    if (this.attention.beat()) {
+      // Each stop begins the check anew, with those still looked for: nothing was tried while the
+      // page stood. `first` is the page's own time at the first of stops in a row.
+      const was = this.check;
+      const live = [...this.peers.values()].filter((p) => p.reachable || was?.live.has(p.key));
+      const { wokeAt: at, ms } = this.attention;
+      this.check = { at, ms, first: was?.first ?? ms, live: new Map(live.map((p) => [p.key, p.failedAttempts()])) };
       this.onChange();
     }
     if (this.check && !this.stillChecking()) {
@@ -3241,7 +3243,8 @@ export class Network {
       for (const key of this.check.live.keys()) this.check.live.set(key, this.peers.get(key)?.failedAttempts() ?? 0);
     }
     if (since < CHECKING_MS[0]) return true;
-    if (since >= CHECKING_MS[1]) return false;
+    // Stops in a row cannot hold it for good: the page's own time from the first counts too.
+    if (Math.max(since, this.attention.ms - this.check.first) >= CHECKING_MS[1]) return false;
     return [...this.check.live].some(([key, failed]) => {
       const p = this.peers.get(key);
       if (!p || p.closedForGood) return false;

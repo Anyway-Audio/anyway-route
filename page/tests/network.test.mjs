@@ -761,20 +761,44 @@ test("after a stop the sign is held until each link that was live is heard again
   set(b, false, 4);
   run(BEAT_MS);
   assert.equal(net.checking, false);
-  // One that neither comes back nor fails: 20 s, also when the page is stopped again meanwhile.
+  // Asleep, awake for 3 s, asleep again, and the network back only 8 s after that: the second
+  // sleep is no time in which anything was tried.
   stop(50_000);
   net.beat();
-  hear(peer, a);
-  const woke = now;
-  set(b, false);
-  run(6000);
-  hear(peer, a);
-  now += 6000;
+  run(3000);
+  set(a, false);
+  now += 50_000;
   net.beat();
-  run(20_000 - (now - woke) - BEAT_MS);
+  assert.equal(net.checking, true, "checked anew after the second stop");
+  run(8000);
+  assert.equal(net.checking, true);
+  set(a, true);
+  hear(peer, a, b);
+  run(BEAT_MS);
+  assert.equal(net.checking, false);
+  // One that neither comes back nor fails: 20 s.
+  stop(50_000);
+  net.beat();
+  set(b, false);
+  run(3000);
+  hear(peer, a);
+  run(17_000 - BEAT_MS);
   assert.equal(net.checking, true);
   run(BEAT_MS);
   assert.equal(net.checking, false);
+  // The page stopped again and again: 20 s of its running in all, then it says what it knows.
+  stop(50_000);
+  set(b, false);
+  net.beat();
+  let ran = 0;
+  for (; net.checking && ran < 60_000; ran += 6000) {
+    run(6000);
+    if (!net.checking) break;
+    now += 50_000;
+    net.beat();
+    hear(peer, a);
+  }
+  assert.ok(ran >= 12_000 && ran <= 18_000, `${ran} ms`);
   for (const p of net.peers.values()) p.close();
 });
 
