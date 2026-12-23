@@ -1079,10 +1079,10 @@ table {
   border-top: 1px solid var(--rule);
 }
 
+/* A fill only: the grid's lines are drawn over it as over a white cell (the same --line). */
 .matrix td.na,
 .matrix td.own {
   background: var(--hl);
-  border-color: transparent;
 }
 
 .matrix td.sum.on::after {
@@ -1126,7 +1126,6 @@ table {
 .matrix tr.device > td.na::before,
 .matrix tr.loc > td.na::before {
   background: var(--hl);
-  border-color: transparent;
 }
 
 /* A problem inside a folded group: a red dot, nothing else. */

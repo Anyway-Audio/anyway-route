@@ -159,6 +159,8 @@ pub struct Core {
     save_failing: bool,
     /// When each subscription's remembered values were last saved (now_ms).
     remember_saved: BTreeMap<u32, u64>,
+    /// Subscriptions and sends set again over NMOS with nothing changed ([`Core::set_again`]).
+    set_again: BTreeMap<u32, SetAgain>,
     /// Subscriptions whose remembered values wait for a save, and when it is due.
     remember_waiting: BTreeSet<u32>,
     remember_due_ms: Option<u64>,
@@ -238,6 +240,23 @@ pub const ENGINE_CAPS: u32 = {
         | 1 << caps::ENGINE_FACTS
         | 1 << caps::HOSTED
 };
+
+/// How long a controller that sets a stream again with nothing changed must have been quiet
+/// before a stream that plays is started again for it; and the least time between two such
+/// starts of one that does not play. Longer than a stream takes to come up.
+pub const SET_AGAIN_MS: u64 = 30_000;
+
+/// When a stream was set again over NMOS with nothing changed. Starting it again breaks it for
+/// a moment, so a controller that repeats itself must not do so each time: while the stream
+/// plays, only the first of a run of repeats less than [`SET_AGAIN_MS`] apart acts; while it
+/// does not play, at most one in [`SET_AGAIN_MS`], so that it has time to come up.
+#[derive(Clone, Copy, Debug)]
+struct SetAgain {
+    acted_ms: u64,
+    asked_ms: u64,
+    /// The last one did not act (said once in a run).
+    held: bool,
+}
 
 /// The SAP directory's sessions at most (anyway-stream's `discovery::MAX_SESSIONS`).
 pub const SAP_MAX_SESSIONS: usize = 1024;
@@ -635,6 +654,7 @@ impl Core {
             send_actions: Vec::new(),
             save_failing: false,
             remember_saved: BTreeMap::new(),
+            set_again: BTreeMap::new(),
             remember_waiting: BTreeSet::new(),
             remember_due_ms: None,
             random: pick_start,
@@ -793,6 +813,27 @@ impl Core {
         self.apply(now_ms, unix_ms, acts);
     }
 
+    /// The same, its addresses set by an NMOS controller (the resolver's rule 19).
+    fn upsert_set(&mut self, now_ms: u64, unix_ms: u64, id: u32) {
+        let Some(sub) = self.patch.get(id).cloned() else {
+            return;
+        };
+        let acts = self.resolver.upsert_set(now_ms, &sub);
+        self.apply(now_ms, unix_ms, acts);
+    }
+
+    /// The streams subscription `id` is joined on now: its first path's, and its second's if
+    /// it is joined on one; None while it has no session.
+    pub fn joined(
+        &self,
+        id: u32,
+    ) -> Option<(
+        &anyway_stream_proto::sdp::StreamInfo,
+        Option<&anyway_stream_proto::sdp::StreamInfo>,
+    )> {
+        self.resolver.joined(id)
+    }
+
     /// Takes what the resolver said: remembers, notes the changes, keeps Join, Leave and Refeed.
     fn apply(&mut self, now_ms: u64, unix_ms: u64, acts: Vec<Action>) {
         let mut remembered = Vec::new();
@@ -903,12 +944,32 @@ impl Core {
     /// Adds a subscription (its id must be `patch().next_id()`). Each subscription that lost an
     /// output to it is told.
     pub fn add(&mut self, now_ms: u64, unix_ms: u64, sub: Subscription) -> Result<u32, Refused> {
+        self.add_as(now_ms, unix_ms, sub, Core::upsert)
+    }
+
+    /// The same, from NMOS IS-05, which connects to an address: the resolver's rule 19.
+    pub fn add_set(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        sub: Subscription,
+    ) -> Result<u32, Refused> {
+        self.add_as(now_ms, unix_ms, sub, Core::upsert_set)
+    }
+
+    fn add_as(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        sub: Subscription,
+        upsert: fn(&mut Core, u64, u64, u32),
+    ) -> Result<u32, Refused> {
         let id = sub.id;
         let mut copy = self.patch.clone();
         let lost = copy.add(sub)?;
         self.commit(unix_ms, copy)?;
         self.route_sub(unix_ms, id, RouteChange::Added);
-        self.upsert(now_ms, unix_ms, id);
+        upsert(self, now_ms, unix_ms, id);
         for l in lost {
             self.upsert(now_ms, unix_ms, l);
         }
@@ -928,6 +989,7 @@ impl Core {
         }
         self.heard.remove(&id);
         self.remember_saved.remove(&id);
+        self.set_again.remove(&id);
         self.apply(now_ms, unix_ms, acts);
         self.notices.push(Notice::Endpoints);
         Ok(())
@@ -1122,6 +1184,7 @@ impl Core {
             self.commit(unix_ms, copy)?;
         }
         self.unicast_for.remove(&id);
+        self.set_again.remove(&id);
         self.route(unix_ms, id, source, RouteChange::Removed, what);
         let acts = self.sends.remove(now_ms, id);
         self.apply_sends(unix_ms, acts);
@@ -1266,11 +1329,73 @@ impl Core {
         })
     }
 
+    /// Subscription `id` was set again over NMOS with nothing changed, while it is on: it is
+    /// joined again as it is, which is a short break (IS-05: an activation of the same
+    /// parameters is applied again), within the bound of [`SET_AGAIN_MS`]. The history says so.
+    pub fn set_again(&mut self, now_ms: u64, unix_ms: u64, id: u32) {
+        if self.patch.get(id).is_none_or(|s| !s.enabled) {
+            return;
+        }
+        let plays = self
+            .state(id)
+            .is_some_and(|s| s.fine == crate::resolve::Fine::Receiving);
+        if self.act_again(now_ms, unix_ms, id, plays, "joined") {
+            let acts = self.resolver.join_again(now_ms, id);
+            self.apply(now_ms, unix_ms, acts);
+        }
+    }
+
+    /// The same for a send: opened again on the same session and group.
+    pub fn set_send_again(&mut self, now_ms: u64, unix_ms: u64, id: u32) {
+        if self.patch.send(id).is_none_or(|s| !s.enabled) {
+            return;
+        }
+        let plays = self.send_state(id).is_some_and(|s| {
+            s.fine == crate::send_state::SendFine::Sending && !s.flags.packets_failing
+        });
+        if self.act_again(now_ms, unix_ms, id, plays, "opened") {
+            let acts = self.sends.open_again(now_ms, id);
+            self.apply_sends(unix_ms, acts);
+        }
+    }
+
+    /// Whether a stream set again is started again now, and the history's line for it (the
+    /// first time one is not, only).
+    fn act_again(&mut self, now_ms: u64, unix_ms: u64, id: u32, plays: bool, done: &str) -> bool {
+        let last = self.set_again.get(&id).copied();
+        let acts = last.is_none_or(|l| {
+            let since = if plays { l.asked_ms } else { l.acted_ms };
+            now_ms.saturating_sub(since) >= SET_AGAIN_MS
+        });
+        let line = match last {
+            _ if acts => Some(format!(
+                "set again with nothing changed: {done} again (a short break)"
+            )),
+            Some(l) if !l.held => Some(format!(
+                "set again with nothing changed, {} s after the last time: not {done} again",
+                now_ms.saturating_sub(l.asked_ms) / 1000
+            )),
+            _ => None,
+        };
+        let acted_ms = last.filter(|_| !acts).map_or(now_ms, |l| l.acted_ms);
+        let next = SetAgain {
+            acted_ms,
+            asked_ms: now_ms,
+            held: !acts,
+        };
+        self.set_again.insert(id, next);
+        if let Some(line) = line {
+            self.say(unix_ms, id, line);
+        }
+        acts
+    }
+
     /// Replaces subscription `sub.id` by `sub` in one edit (set from NMOS IS-05: one save, one
     /// history line, all or nothing): its map takes the outputs it names from any other
-    /// subscription, which is told; its paths keep their endpoints (only their descriptions
-    /// may change); a new stream name forgets the unit the old one was on. Nothing happens if
-    /// it is the same.
+    /// subscription, which is told; its paths keep their endpoints; a second path may be added
+    /// (its endpoint `patch().next_id()`) or removed; a new stream name forgets the unit the old
+    /// one was on. The addresses in it stand against an announcement of the name that says
+    /// others (the resolver's rule 19). Nothing happens if it is the same.
     pub fn replace_subscription(
         &mut self,
         now_ms: u64,
@@ -1282,11 +1407,23 @@ impl Core {
         if old == sub {
             return Ok(());
         }
-        let endpoints = |s: &Subscription| s.paths.iter().map(|p| p.endpoint).collect::<Vec<_>>();
-        if endpoints(&old) != endpoints(&sub) {
+        let endpoint = |s: &Subscription, i: usize| s.paths.get(i).map(|p| p.endpoint);
+        let (had, has) = (endpoint(&old, 1), endpoint(&sub, 1));
+        let added = had.is_none().then_some(has).flatten();
+        if added.is_some() && self.patch.last_id == u32::MAX {
+            return Err(PatchError::TooMany.into());
+        }
+        let second_ok = has.is_none() || has == had || has == Some(self.patch.next_id());
+        if endpoint(&old, 0) != endpoint(&sub, 0) || sub.paths.len() > 2 || !second_ok {
             return Err(PatchError::BadId(id).into());
         }
-        let what = if old.name != sub.name || old.paths != sub.paths {
+        let what = if old.name != sub.name || old.paths.first() != sub.paths.first() {
+            RouteChange::SourceSet
+        } else if added.is_some() {
+            RouteChange::SecondPathAdded
+        } else if had.is_some() && has.is_none() {
+            RouteChange::SecondPathRemoved
+        } else if old.paths != sub.paths {
             RouteChange::SourceSet
         } else if old.map != sub.map {
             RouteChange::MapSet
@@ -1297,6 +1434,7 @@ impl Core {
         };
         let mut copy = self.patch.clone();
         let lost = copy.set_map(id, sub.map.clone())?;
+        copy.last_id = copy.last_id.max(added.unwrap_or(0));
         let s = copy.get_mut(id).expect("checked above");
         let identity = if old.name == sub.name {
             old.identity.clone()
@@ -1307,7 +1445,7 @@ impl Core {
         s.check_change(&old)?;
         self.commit(unix_ms, copy)?;
         self.route_sub(unix_ms, id, what);
-        self.upsert(now_ms, unix_ms, id);
+        self.upsert_set(now_ms, unix_ms, id);
         for l in lost {
             self.upsert(now_ms, unix_ms, l);
         }

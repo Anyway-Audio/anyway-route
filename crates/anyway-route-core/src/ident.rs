@@ -86,7 +86,7 @@ pub fn device_id(dir: &std::path::Path, write: bool) -> ([u8; 16], Option<String
 /// renamed over it, so a crash leaves the old file or the new one, never a part; and the folder
 /// is synced after the rename, as the patch store does, so that a power loss just after does
 /// not bring the old state back (no device ID: a new one, and a new identity to controllers).
-pub(crate) fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_whole(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut part = path.as_os_str().to_owned();
     part.push(".new");

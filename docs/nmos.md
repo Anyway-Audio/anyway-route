@@ -84,7 +84,7 @@ A change made from the routing page or over AES70 shows within 250 ms.
 ## Connection management (IS-05)
 
 An activation is one edit of the patch, all of it or none (saved, one line in the history as made
-over NMOS by its peer); an activation that changes nothing saves nothing. A change made from the
+over NMOS by its peer); an activation that changes nothing saves nothing, and starts the stream again (below). A change made from the
 page or over AES70 shows in `/active` within 250 ms; what a controller staged is left as it was.
 Times are TAI read from the system clock.
 
@@ -96,7 +96,33 @@ Times are TAI read from the system clock.
   subscription is made, which takes the pair's outputs from any other.
 - The first leg's `multicast_ip`, `destination_port` and `source_ip`, where they differ from the
   SDP, are written into it (its `c=`, `m=` port and `a=source-filter` lines only; an SDP of two
-  streams is not rewritten); the second leg (the `--second-interface`) is shown, not applied yet.
+  streams is not rewritten).
+- **The second leg** (with `--second-interface`) is the subscription's second path: the stream is
+  received on both and played as one (SMPTE ST 2022-7). A transport file that sends one stream
+  twice (`a=group:DUP`) turns it on; a controller can turn it on itself with `rtp_enabled` and
+  `multicast_ip`. Turned on with nothing that says where it is, it is refused (400); so is the
+  first leg turned off alone, which the engine does not do. An engine on one interface has one
+  leg, and takes the first of such a file. The leg's address belongs to its stream: when a
+  Receiver goes to another stream, by a file with one leg or by a `sender_id`, the second leg is
+  that stream's own or off, never the one before's. A transport file is the whole description:
+  with one that has no second stream, the second leg is where its parameters say, or refused.
+  Measured (2026-12-22, a stream sent twice over
+  two pairs of virtual interfaces): with either network down for 5 s nothing is lost or heard in
+  the captured audio, while on one leg the same cut is silence. Turning the leg on or off or moving it joins
+  the whole stream again: a short break, as below.
+- **An address given stands.** The groups, ports and source filters a controller gives are what
+  is joined, on both legs, also when the stream is announced (SAP, RAVENNA) at others, until the
+  announcement says the same or the subscription is changed another way. The group and port
+  decide that: once the stream is announced there, the Receiver follows its sender again, also
+  when it moves. A source filter given stands by itself, until the same one is announced. This is not kept over a
+  restart: the engine then follows the stream by its name again, as any subscription, and
+  `/active` shows it. `/active` shows the addresses that are joined.
+- **A source filter that changes in an announcement does not break a playing stream**, on any
+  subscription: the filter joined is kept. Once the stream has been silent for 2 s it is joined
+  with the filter announced, at most once in 2 s. With two legs, so is one that has been down for
+  2 s while the other plays, as when its sender got a new address; the whole stream is joined
+  again for it, so the leg that plays has a short break too, at most once in 30 s. A filter a
+  controller changes is joined at once.
 - A group the engine does not join (the control blocks 224.0.0.0/24 and 224.0.1.0/24, SAP's)
   or port 0, 319, 320 or 9875 is refused when staged (400).
 - With no transport file, the subscription's own SDP is used. With no
@@ -137,6 +163,19 @@ Times are TAI read from the system clock.
   again: a Receiver can always be turned off); if it also feeds other outputs, this pair's
   outputs are taken from it instead. Parked with a transport file and nothing held, a disabled
   subscription with no outputs keeps the file for the next activation.
+- **The same activation again** joins the stream again, as IS-05 asks ("Re-Activating Senders &
+  Receivers"): a short break, said in the history. A controller that repeats itself must not keep
+  a stream down, so there is a bound: while the stream plays, only the first of a run of repeats
+  less than 30 s apart does it; while it does not play, one in 30 s at most, so that it has time
+  to come up. One held back is answered 200 all the same (the parameters are the active ones),
+  and the first of a run is said in the history. It is an activation all the same: IS-04's
+  `version` rises and `activation_time` is its time, whether or not the stream was joined again.
+  How long the break is, measured between two engines on loopback, on the stream's own clock, ten
+  times each: 180 to 190 ms of silence for a Receiver, 71 to 81 ms for a Sender.
+  A Sender's is the same: its send is opened again on the same session and group. **The bound is
+  for repeats only.** A request that changes something is always carried out, so a peer that may
+  use the API and changes the port every second breaks the stream every second; it could as well
+  turn it off.
 - IS-04's `subscription.sender_id` is the `sender_id` IS-05 set, while it is active and nothing
   else has changed the subscription since.
 
@@ -205,7 +244,7 @@ Times are TAI read from the system clock.
   the NMOS node's lock is held, so other NMOS requests and the registration's next heartbeat
   wait up to 2 s (well inside the registry's 12 s expiry).
 - Not yet: unicast DNS-SD, IS-09, BCP-004-01 receiver capabilities, IS-08, BCP-008, IS-12; the
-  routing page as an NMOS controller; a Receiver's second leg applied; the `sender_id` kept in
+  routing page as an NMOS controller; the `sender_id` kept in
   the patch file (it is kept while the engine runs); a transport file for a send that is not
   sending.
 - Times are the system clock on the PTP timescale (UTC + 37 s), not the engine's PTP time.

@@ -41,7 +41,8 @@ its lock in `DIR` (`DIR/patch.toml`), in place of `--patch`; `--log-dir DIR` put
 log there. See [service.md](service.md).
 
 **Beside it.** A few small files live beside the patch file and are not part of it: `device-id`,
-the engine's device ID; `labels.toml`, the Labels a controller set over AES70 on the
+the engine's device ID; `path-interfaces`, the network interfaces the first and the second paths
+were last received on (at a start on others, the history says so); `labels.toml`, the Labels a controller set over AES70 on the
 engine's three objects ([aes70.md](aes70.md), "Labels"); and `ptp-guards.toml`, the
 trusted-leader list a controller set over AES70, there only once one was set
 ([aes70.md](aes70.md), "The PTP guards"). `firewall-noted` (Linux) keeps the one line about
