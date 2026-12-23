@@ -1984,6 +1984,67 @@ fn two_services_line(home: &Path) -> Option<String> {
     })
 }
 
+/// The file beside the patch file that keeps which interfaces the first and the second paths
+/// were received on: a name and an address a line.
+const PATH_INTERFACES_FILE: &str = "path-interfaces";
+
+/// The line for the history when the engine starts with other interfaces than the last time and
+/// the patch holds subscriptions with two paths (`paired`, their names): each path was saved
+/// for one network, and is joined on the interface it is given now (`--interface` and
+/// `--second-interface` swapped, say). The interfaces are kept for the next start, if `keep`.
+fn paths_moved_line(
+    dir: &Path,
+    keep: bool,
+    listed: &[(String, Ipv4Addr)],
+    interfaces: [Ipv4Addr; 2],
+    paired: &[String],
+) -> Option<String> {
+    let file = dir.join(PATH_INTERFACES_FILE);
+    let now = interfaces.map(|a| {
+        let name = listed.iter().find(|(_, i)| *i == a);
+        (name.map_or("-", |(n, _)| n.as_str()).to_string(), a)
+    });
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let was: Vec<(String, Ipv4Addr)> = text
+        .lines()
+        .filter_map(|l| {
+            let (name, addr) = l.rsplit_once(' ')?;
+            Some((name.to_string(), addr.parse().ok()?))
+        })
+        .collect();
+    // The same interface may have another address now, and an address may have moved.
+    let same = |a: &(String, Ipv4Addr), b: &(String, Ipv4Addr)| {
+        if a.0 == "-" || b.0 == "-" {
+            a.1 == b.1
+        } else {
+            a.0 == b.0
+        }
+    };
+    let moved: Vec<String> = ["first", "second"]
+        .iter()
+        .zip(was.iter().zip(&now))
+        .filter(|(_, (w, n))| !same(w, n))
+        .map(|(which, (w, n))| {
+            format!(
+                "the {which} path on {} ({}), last time on {} ({})",
+                n.0, n.1, w.0, w.1
+            )
+        })
+        .collect();
+    let next = now.map(|(n, a)| format!("{n} {a}\n")).concat();
+    if keep && next != text {
+        // Best effort: without it, the next start has nothing to compare with.
+        let _ = anyway_route::core::ident::write_whole(&file, next.as_bytes());
+    }
+    (!moved.is_empty() && !paired.is_empty()).then(|| {
+        format!(
+            "the interfaces changed since the last start: {}. Each subscription with two paths ({}) is now received so; if its networks did not change with them, swap --interface and --second-interface",
+            moved.join("; "),
+            paired.join(", ")
+        )
+    })
+}
+
 /// The start line for `--second-interface`, or why it is refused: 0.0.0.0 and the
 /// `--interface` address are refused; an address this machine does not have now is taken (the
 /// second network's interface may get its address later; second paths are tried again until
@@ -2408,8 +2469,14 @@ async fn start_nmos(
     };
     let edits = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let query_apis = nmos::QueryApis::default();
+    let activated = anyway_route::core::nmos::connection::Activated::default();
     let face: nmos::FaceFn = {
-        let (core, settings, edits) = (core.clone(), settings.clone(), edits.clone());
+        let (core, settings, edits, activated) = (
+            core.clone(),
+            settings.clone(),
+            edits.clone(),
+            activated.clone(),
+        );
         // A Receiver given only transport parameters: its Sender's file from the registry.
         let find: Arc<dyn anyway_route::core::nmos::connection::FindTransportFile> =
             Arc::new(nmos::RegistryFinder {
@@ -2423,6 +2490,7 @@ async fn start_nmos(
                 now: Arc::new(move || clock.now()),
                 tai: Arc::new(nmos::tai_now),
                 edits: edits.clone(),
+                activated: activated.clone(),
                 who: anyway_route::core::nmos::connection::CoreFace::source(peer),
                 find: Some(find.clone()),
             })
@@ -2430,6 +2498,7 @@ async fn start_nmos(
     };
     let start = nmos::Start {
         edits,
+        activated,
         settings,
         options,
         registries: run.nmos_registry.clone(),
@@ -2580,6 +2649,17 @@ fn session(
     described.extend(id_line);
     described.extend(legacy_note);
     described.push(second_line);
+    described.extend({
+        let c = lock(&core);
+        let two = c
+            .patch()
+            .subscriptions
+            .iter()
+            .filter(|s| s.paths.len() == 2);
+        let paired: Vec<String> = two.map(|s| format!("{:?}", s.name)).collect();
+        let interfaces = [address, run.second_interface.unwrap_or(address)];
+        paths_moved_line(dir, mode == Mode::Normal, &listed, interfaces, &paired)
+    });
     described.extend(same_network);
     described.extend(sound_lines(
         card,
@@ -3472,6 +3552,36 @@ mod tests {
                 "{refused}"
             );
         }
+    }
+
+    #[test]
+    fn paths_saved_on_other_interfaces_are_said_at_start() {
+        let dir = std::env::temp_dir().join(format!("anyway-route-paths-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ip = |n: u8| Ipv4Addr::new(192, 0, 2, n);
+        let listed = [("eth0".to_string(), ip(1)), ("eth1".to_string(), ip(2))];
+        let paired = ["\"Desk\"".to_string()];
+        let at = |a: u8, b: u8, paired: &[String]| {
+            paths_moved_line(&dir, true, &listed, [ip(a), ip(b)], paired)
+        };
+        assert_eq!(at(1, 2, &paired), None, "the first start");
+        assert_eq!(at(1, 2, &paired), None);
+        // Swapped: said, once.
+        let line = at(2, 1, &paired).unwrap();
+        assert!(line.contains("the first path on eth1 (192.0.2.2), last time on eth0"));
+        assert!(line.contains("the second path on eth0") && line.contains("Desk"));
+        assert_eq!(at(2, 1, &paired), None);
+        // No subscription has two paths: nothing to say. One interface for both: said.
+        assert_eq!(at(1, 2, &[]), None);
+        let line = at(1, 1, &paired).unwrap();
+        assert!(line.contains("second path on eth0") && !line.contains("first path on"));
+        // The same interface at another address is the same network.
+        let listed = [("eth0".to_string(), ip(9))];
+        assert_eq!(
+            paths_moved_line(&dir, true, &listed, [ip(9), ip(9)], &paired),
+            None
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

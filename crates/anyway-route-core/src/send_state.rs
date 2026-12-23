@@ -692,7 +692,6 @@ impl SendMachine {
         self.finish(acts)
     }
 
-    /// S7: a removed send is withdrawn and forgotten.
     /// Opens a send again as it is, on the same session and group (a controller set it again
     /// with nothing changed); one waiting to retry, at once. Nothing when something stops it.
     pub fn open_again(&mut self, now_ms: u64, id: u32) -> Vec<SendAction> {
@@ -707,6 +706,7 @@ impl SendMachine {
         self.finish(acts)
     }
 
+    /// S7: a removed send is withdrawn and forgotten.
     pub fn remove(&mut self, _now_ms: u64, id: u32) -> Vec<SendAction> {
         let mut acts = Vec::new();
         match self.sends.remove(&id) {

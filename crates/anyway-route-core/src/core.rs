@@ -817,6 +817,27 @@ impl Core {
         self.apply(now_ms, unix_ms, acts);
     }
 
+    /// The same, its addresses set by an NMOS controller (the resolver's rule 19).
+    fn upsert_set(&mut self, now_ms: u64, unix_ms: u64, id: u32) {
+        let Some(sub) = self.patch.get(id).cloned() else {
+            return;
+        };
+        let acts = self.resolver.upsert_set(now_ms, &sub);
+        self.apply(now_ms, unix_ms, acts);
+    }
+
+    /// The streams subscription `id` is joined on now: its first path's, and its second's if
+    /// it is joined on one; None while it has no session.
+    pub fn joined(
+        &self,
+        id: u32,
+    ) -> Option<(
+        &anyway_stream_proto::sdp::StreamInfo,
+        Option<&anyway_stream_proto::sdp::StreamInfo>,
+    )> {
+        self.resolver.joined(id)
+    }
+
     /// Takes what the resolver said: remembers, notes the changes, keeps Join, Leave and Refeed.
     fn apply(&mut self, now_ms: u64, unix_ms: u64, acts: Vec<Action>) {
         let mut remembered = Vec::new();
@@ -927,12 +948,32 @@ impl Core {
     /// Adds a subscription (its id must be `patch().next_id()`). Each subscription that lost an
     /// output to it is told.
     pub fn add(&mut self, now_ms: u64, unix_ms: u64, sub: Subscription) -> Result<u32, Refused> {
+        self.add_as(now_ms, unix_ms, sub, Core::upsert)
+    }
+
+    /// The same, from NMOS IS-05, which connects to an address: the resolver's rule 19.
+    pub fn add_set(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        sub: Subscription,
+    ) -> Result<u32, Refused> {
+        self.add_as(now_ms, unix_ms, sub, Core::upsert_set)
+    }
+
+    fn add_as(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        sub: Subscription,
+        upsert: fn(&mut Core, u64, u64, u32),
+    ) -> Result<u32, Refused> {
         let id = sub.id;
         let mut copy = self.patch.clone();
         let lost = copy.add(sub)?;
         self.commit(unix_ms, copy)?;
         self.route_sub(unix_ms, id, RouteChange::Added);
-        self.upsert(now_ms, unix_ms, id);
+        upsert(self, now_ms, unix_ms, id);
         for l in lost {
             self.upsert(now_ms, unix_ms, l);
         }
@@ -1355,8 +1396,9 @@ impl Core {
     /// Replaces subscription `sub.id` by `sub` in one edit (set from NMOS IS-05: one save, one
     /// history line, all or nothing): its map takes the outputs it names from any other
     /// subscription, which is told; its paths keep their endpoints; a second path may be added
-    /// (its endpoint `patch().next_id()`) or removed; a new stream name forgets the unit the old one was on. Nothing happens if
-    /// it is the same.
+    /// (its endpoint `patch().next_id()`) or removed; a new stream name forgets the unit the old
+    /// one was on. The addresses in it stand against an announcement of the name that says
+    /// others (the resolver's rule 19). Nothing happens if it is the same.
     pub fn replace_subscription(
         &mut self,
         now_ms: u64,
@@ -1406,7 +1448,7 @@ impl Core {
         s.check()?;
         self.commit(unix_ms, copy)?;
         self.route_sub(unix_ms, id, what);
-        self.upsert(now_ms, unix_ms, id);
+        self.upsert_set(now_ms, unix_ms, id);
         for l in lost {
             self.upsert(now_ms, unix_ms, l);
         }

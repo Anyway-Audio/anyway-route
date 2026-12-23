@@ -20,6 +20,14 @@ listed at its end.
   short break, and the history says so. Before, it was answered 200 and nothing happened, so a
   controller could not restart a stuck stream. A controller that repeats itself breaks a playing
   stream once, not each time (docs/nmos.md).
+- **An address a controller gives is joined**, also when the stream is announced at another one,
+  and `/active` shows what is joined. Before, the announced address was joined, with a 200. A
+  changed source filter alone now joins the stream again; it was shown and not used.
+- A Receiver moved to another stream by `sender_id` alone, then set again, no longer goes to the
+  address of the stream before.
+- **Said at start**: when the interfaces changed since the last start (`--interface` and
+  `--second-interface` swapped, say) and a subscription has two paths, since each path is then
+  received on the other network.
 
 ### Fixed: a press could make another route than the one aimed at
 
