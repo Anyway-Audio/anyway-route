@@ -79,6 +79,16 @@ since it was last opened, so a send that reopens looks like a counter reset, whi
 | `anyway_route_send_packets_late_total` | counter | Packets the source had too little audio for (late sends: the capture did not deliver in time) |
 | `anyway_route_send_resyncs_total` | counter | Times the send jumped its position to the clock's |
 
+### Sound devices
+
+A device opened directly (`--card device`); a virtual card counts none.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `anyway_route_input_device_stops_total` | counter | Times the sound device's input stopped for a moment (its buffer ran over): the sends have silence there. 0 for a virtual card |
+| `anyway_route_input_device_stopped_seconds_total` | counter | How long those stops were in all, about |
+| `anyway_route_output_device_errors_total` | counter | Errors the sound device's output got over (its buffer ran empty, most often). 0 for a virtual card |
+
 ### Clock
 
 | Metric | Type | Meaning |

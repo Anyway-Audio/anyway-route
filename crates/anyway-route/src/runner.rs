@@ -1926,6 +1926,11 @@ impl Runner {
         std::mem::take(&mut self.samples)
     }
 
+    /// How many errors the sink got over ([`Sink::passing_errors`]); None without one.
+    pub fn output_errors(&self) -> Option<u64> {
+        self.sink.as_ref().map(|s| s.passing_errors())
+    }
+
     /// The sink's notice ([`Sink::notice`]): not fatal, the sink is kept.
     pub fn notice(&self) -> Option<String> {
         self.sink.as_ref().and_then(|s| s.notice())

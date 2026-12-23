@@ -612,3 +612,24 @@ fn a_stated_interval_out_of_range_has_no_interval_series() {
         );
     }
 }
+
+#[test]
+fn a_sound_devices_interruptions_are_counted() {
+    let snap = Snapshot {
+        card: CardCounts {
+            input_stops: 3,
+            input_stopped_ms: 2_850,
+            output_errors: 7,
+        },
+        ..Snapshot::default()
+    };
+    let text = format(&snap);
+    check_format(&text);
+    for line in [
+        "anyway_route_input_device_stops_total 3",
+        "anyway_route_input_device_stopped_seconds_total 2.85",
+        "anyway_route_output_device_errors_total 7",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line}: {text}");
+    }
+}

@@ -177,6 +177,8 @@ pub struct Core {
     /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
     web_url: String,
     metrics_url: String,
+    /// What the sound devices opened directly count.
+    card: crate::metrics::CardCounts,
     /// How the engine is controlled, for the control network object: the OCP.1 port, the
     /// DNS-SD name announced and the interface served on, as the program last told.
     control_network: anyway_control_face::ControlNetworkFacts,
@@ -671,6 +673,7 @@ impl Core {
             engines: Vec::new(),
             web_url: String::new(),
             metrics_url: String::new(),
+            card: Default::default(),
             control_network: Default::default(),
             clock: ClockState::default(),
             ptp_counts: None,
@@ -2644,6 +2647,16 @@ impl Core {
     /// AnywayEngine's MetricsURL; empty when it serves none.
     pub fn set_metrics_url(&mut self, url: String) {
         self.metrics_url = url;
+    }
+
+    /// What the sound devices opened directly count.
+    pub fn card(&self) -> crate::metrics::CardCounts {
+        self.card
+    }
+
+    /// The sound devices' interruptions since the engine started.
+    pub fn card_counts(&mut self, counts: crate::metrics::CardCounts) {
+        self.card = counts;
     }
 
     /// The engine's metrics URL, empty when it serves none.

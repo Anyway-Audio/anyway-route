@@ -38,6 +38,7 @@ use anyway_stream::ptp_service::PtpService;
 use anyway_stream::realtime::promote_current_thread;
 use anyway_stream::send_session::{SendConfig, SendSession};
 
+use crate::input_gaps::InputGaps;
 use crate::levels::{Levels, MeteredFeed, Points};
 use crate::listing::Listing;
 use crate::source::{SendFeed, SoundSource, SourceOpener};
@@ -84,6 +85,10 @@ pub trait SendPath: Send {
     }
     /// Where the levels of the inputs and of each open send are read, into `points`.
     fn level_points(&self, _points: &mut Points) {}
+    /// How often the input device stopped for a moment, and for how long in all (ms).
+    fn input_gaps(&self) -> (u64, u64) {
+        (0, 0)
+    }
     /// Lines for the engine's history since the last call (the RAVENNA listing's).
     fn take_lines(&mut self) -> Vec<String> {
         Vec::new()
@@ -241,6 +246,9 @@ pub struct SessionSends {
     source_error: Option<String>,
     /// Counts the sources opened, to tell one's inputs from the next's.
     source_number: u64,
+    /// Whether it stopped for a moment, and what is to be said of that.
+    gaps: InputGaps,
+    gap_line: Option<String>,
     /// The source was let go of (release_source) and not opened since: an open opens it.
     released: bool,
     /// The source's inputs as probed at start (`set_known_inputs`).
@@ -263,6 +271,8 @@ impl SessionSends {
             source: None,
             source_error: None,
             source_number: 0,
+            gaps: InputGaps::default(),
+            gap_line: None,
             released: false,
             known_inputs: None,
             running: BTreeMap::new(),
@@ -327,6 +337,23 @@ impl SessionSends {
         if let Some(mut older) = self.parked.insert(id, session) {
             older.leave_announced();
         }
+    }
+
+    /// Looks whether the input device stopped for a moment.
+    fn look_for_gaps(&mut self) {
+        let device = self.source.as_ref().filter(|s| s.never_rests());
+        let at_ns = local_now_ns();
+        let point = device.and_then(|s| s.input_point());
+        let Some((p, at)) = point.and_then(|p| p.reader.position_at(at_ns).map(|at| (p, at)))
+        else {
+            self.gaps.none();
+            return;
+        };
+        let now_ms = (at_ns / 1_000_000).max(0) as u64;
+        let line = self
+            .gaps
+            .look(now_ms, self.source_number, at_ns, at, p.rate);
+        self.gap_line = self.gap_line.take().or(line);
     }
 
     /// Whether a send is open (for tests).
@@ -450,7 +477,12 @@ impl SendPath for SessionSends {
         }
     }
 
+    fn input_gaps(&self) -> (u64, u64) {
+        self.gaps.totals()
+    }
+
     fn reports(&mut self) -> Vec<(u32, SendReport)> {
+        self.look_for_gaps();
         let mut reports = Vec::with_capacity(self.running.len());
         for (id, r) in self.running.iter_mut() {
             r.settle();
@@ -544,10 +576,8 @@ impl SendPath for SessionSends {
     }
 
     fn take_lines(&mut self) -> Vec<String> {
-        self.listing
-            .as_mut()
-            .map(Listing::take_lines)
-            .unwrap_or_default()
+        let listing = self.listing.iter_mut().flat_map(Listing::take_lines);
+        self.gap_line.take().into_iter().chain(listing).collect()
     }
 
     fn check_source(&mut self, open: bool) -> SourceCheck {
