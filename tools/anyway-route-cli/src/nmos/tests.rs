@@ -1420,7 +1420,7 @@ async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once()
     // of them are taken.
     lock_node(&node).map_rate = MapRate::default();
     let one = |n: u32| {
-        let action = serde_json::json!({&send: {(n % 2).to_string(): {"input": CARD, "channel_index": n % 3}}});
+        let action = serde_json::json!({&send: {(n % 2).to_string(): {"input": CARD, "channel_index": n / 2 % 2}}});
         let body =
             serde_json::json!({"activation": {"mode": "activate_immediate"}, "action": action});
         let body = body.to_string();
@@ -1433,7 +1433,7 @@ async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once()
         let (status, body) = http(at, &one(n)).await;
         assert_eq!(status, 200, "{n}: {}", String::from_utf8_lossy(&body));
     }
-    assert_eq!(lock(&core).patch().sends[0].sources, [1, 2]);
+    assert_eq!(lock(&core).patch().sends[0].sources, [2, 2]);
     // One address asks for more than its share in a second: refused, and nothing changed.
     {
         let mut n = lock_node(&node);
@@ -1445,7 +1445,7 @@ async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once()
     let (status, body) = http(at, &one(20)).await;
     assert_eq!(status, 503);
     assert!(String::from_utf8_lossy(&body).contains("nothing was changed, try again"));
-    assert_eq!(lock(&core).patch().sends[0].sources, [1, 2]);
+    assert_eq!(lock(&core).patch().sends[0].sources, [2, 2]);
     // Reading is not limited.
     let (status, _) = http(at, &get("channelmapping/v1.0/map/active")).await;
     assert_eq!(status, 200);
