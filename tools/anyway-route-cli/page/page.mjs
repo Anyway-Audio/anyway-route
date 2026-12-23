@@ -301,12 +301,22 @@ const SOURCE_KINDS = Object.freeze({
   255: "other",
 });
 
-/** A source as the page says it: its name, else its kind in words. */
+/** The register's via "nmos". */
+const VIA_NMOS = 5;
+
+/**
+ * A source as the page says it: its name; else "NMOS" or its kind in words, and its address
+ * without the port. A change over NMOS from no address was scheduled before.
+ */
 export function sourceText(source) {
   if (!source) return "";
   if (typeof source === "string") return source;
   if (source.name) return source.name;
-  return SOURCE_KINDS[source.kind] ?? `source ${source.kind}`;
+  const peer = source.peer || "";
+  if (source.via === VIA_NMOS && !peer) return "NMOS, scheduled";
+  const what = source.via === VIA_NMOS ? "NMOS" : (SOURCE_KINDS[source.kind] ?? `source ${source.kind}`);
+  const host = peer.replace(/:[^:]*$/, "").replace(/^\[|\]$/g, "");
+  return host ? `${what} ${host}` : what;
 }
 
 /**
@@ -374,7 +384,9 @@ export function readClock(r) {
  * changed, 3 silence, 4 sync lost, 5 resyncing, 6 margin low, 7 patch recovered, 8 patch
  * unreadable, 9 changes not kept, 10 pinned, 11 patch edited, 12 streams seen full, 13 devices
  * found full, 14 keys not announced, 15 leader thrashing, 16 master contested, 17 leader stepped,
- * 18 path delay jumped, 19 clock role set from another host; level 0 info, 1 warn, 2 fail;
+ * 18 path delay jumped, 19 clock role set from another host, 26 another NMOS system, 27 the NMOS
+ * system's PTP domain, 28 the NMOS system's slow heartbeat, 31 the NMOS
+ * registry refuses the engine or some of it; level 0 info, 1 warn, 2 fail;
  * `since` in milliseconds since 1970 (0 not known).
  */
 export function readAlert(r) {
@@ -672,6 +684,23 @@ export function parseAdaptation(bytes) {
 export function formatHeard(ms) {
   if (typeof ms !== "number" || ms <= 0) return "never";
   return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+/**
+ * The engine's own line on what an NMOS controller scheduled, up to its time: what is scheduled
+ * (outputs by number, names in quotes), then the time. Read from the start, each name as a whole,
+ * so that nothing a name holds is taken for the time.
+ */
+const SCHEDULED = /^(NMOS: (?:a|the) (?:channel map for|change of) (?:[a-z0-9, -]|"(?:[^"\\]|\\.)*")*?scheduled (?:for|at) )(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)/;
+
+/** A history line with the engine's own time in it as the reader's; with its date when that is not today. */
+export function localTimes(line, now = Date.now()) {
+  return line.replace(SCHEDULED, (all, before, iso) => {
+    const at = new Date(iso);
+    if (Number.isNaN(at.getTime())) return all;
+    const today = at.toDateString() === new Date(now).toDateString();
+    return before + (today ? formatHeard(at.getTime()) : `${at.toLocaleDateString()} ${formatHeard(at.getTime())}`);
+  });
 }
 
 /**
@@ -1801,7 +1830,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "07e999dfd8ad00bd";
+export const PAGE_ID = "a7a72fcaa27ddc89";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -5339,7 +5368,7 @@ function start() {
   function drawEvents(v) {
     const parts = v.events.map((e) => {
       const li = el("li", "event");
-      li.append(el("span", "when", formatHeard(e.time)), el("span", "what", `${e.engine}: ${e.text}`), el("span", "who", e.source || ""));
+      li.append(el("span", "when", formatHeard(e.time)), el("span", "what", `${e.engine}: ${localTimes(e.text)}`), el("span", "who", e.source || ""));
       return li;
     });
     ui.events.replaceChildren(...parts);
@@ -5813,7 +5842,7 @@ function start() {
     hist.setAttribute("aria-label", "History, newest first");
     for (const h of d.history) {
       const li = el("li", "event");
-      li.append(el("span", "when", formatHeard(h.time)), el("span", "what", `${h.about}: ${h.text}`), el("span", "who", h.who));
+      li.append(el("span", "when", formatHeard(h.time)), el("span", "what", `${h.about}: ${localTimes(h.text)}`), el("span", "who", h.who));
       hist.append(li);
     }
     parts.push(block("History", d.history.length ? hist : el("p", "empty", NONE)));
