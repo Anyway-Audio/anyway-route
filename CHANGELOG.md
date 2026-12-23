@@ -114,6 +114,12 @@ listed at its end.
   nothing. Until now up to three changes waited for one another, and a correction could take 2 s.
   While changes go on without a pause, one is heard about every half second.
 
+### Added: the page says who runs an older version
+
+- In one line under the matrix ("2 of 5 computers run an older version"); **Show** lists each
+  computer with its version. It compares what the engines say of themselves; nothing on the
+  internet is asked.
+
 ### Changed: the page is lighter to load
 
 - The same page, packed better: a browser fetches 420 KB to open it, where it was 458 KB.
