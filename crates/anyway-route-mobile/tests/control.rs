@@ -1037,6 +1037,7 @@ fn add_as_mine_saves_the_one_tapped_and_no_other() {
             t.add_line.as_deref(),
             Some(anyway_route::core::view::ADD_AS_MINE_LINE)
         );
+        assert_eq!(t.address, id, "where it is reached, shown with its name");
     }
     core.add_as_mine(a.id());
     until("Alpha is the person's", || {

@@ -1127,11 +1127,55 @@ struct ScreenModelTests {
         #expect(row("d-amp")?.add == add && row("d-amp")?.addLine == line)
         #expect(row("d-stage")?.add == nil, "the person's own")
         f.model.openLinkPanel()
-        f.model.addAsMine("d-amp")
+        f.model.askAddAsMine(row("d-amp")!)
+        f.model.confirmAddAsMine()
         #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
         await until { row("d-amp")?.add == nil }
         #expect(row("d-amp")?.add == nil)
         #expect(row("d-booth")?.add == add, "not tapped")
+    }
+
+    /// "Add as mine" asks first, naming the device and its address; what is added is the device
+    /// asked about, though the rows change before the person confirms; Cancel adds nothing.
+    @Test func addAsMineConfirmsTheDeviceAskedAbout() async {
+        let f = Fixture()
+        let trust = { (id: String) -> AnywayAudio.DeviceTrust in
+            AnywayAudio.DeviceTrust(id: id, own: false, reason: nil, add: "Add as mine",
+                        addLine: "Keeps this device, on any network.", address: "192.0.2.\(id.count):65000")
+        }
+        f.core.judged = ["d-amp": trust("d-amp"), "d-booth": trust("d-booth")]
+        await until { f.model.linkSummary.rows.contains { $0.add != nil } }
+        f.model.openLinkPanel()
+        let amp = f.model.linkRows.first { $0.id == "d-amp" }!
+        #expect(amp.address == "192.0.2.5:65000")
+        f.model.askAddAsMine(amp)
+        #expect(f.model.addAsk?.name == amp.name && f.model.addAsk?.address == "192.0.2.5:65000")
+        // The rows change before the person answers.
+        f.core.setReachable(id: "d-stage", false)
+        f.core.setReachable(id: "d-booth", false)
+        await until { f.model.linkSummary.title == "3 of 5 live" }
+        f.model.confirmAddAsMine()
+        #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
+        // Cancel: nothing.
+        let booth = f.model.linkRows.first { $0.id == "d-booth" }!
+        f.model.askAddAsMine(booth)
+        f.model.cancelAddAsMine()
+        #expect(f.model.addAsk == nil)
+        #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
+    }
+
+    /// While the panel is out its rows keep their places: a device going missing does not move
+    /// to the top under a finger until the panel is closed.
+    @Test func thePanelsRowsKeepTheirPlacesWhileItIsOut() async {
+        let f = Fixture()
+        f.model.openLinkPanel()
+        let order = f.model.linkRows.map(\.id)
+        f.core.setReachable(id: "d-dante", false)
+        await until { f.model.linkSummary.state == .degraded }
+        #expect(f.model.linkSummary.rows.first?.id == "d-dante")
+        #expect(f.model.linkRows.map(\.id) == order)
+        f.model.closeLinkPanel()
+        #expect(f.model.linkRows.first?.id == "d-dante")
     }
 
     /// The panel: "3 of 5 live", then the missing devices first, each with when this phone last

@@ -275,6 +275,8 @@ struct DeviceTrust: Sendable, Equatable {
     /// "Add as mine" and the line under it, in the core's words; nil for the person's own.
     var add: String? = nil
     var addLine: String? = nil
+    /// Where the phone reaches it (`address:port`): shown with its name wherever it is offered.
+    var address: String? = nil
 }
 
 /// One device of the link's panel.
@@ -289,6 +291,8 @@ struct LinkRow: Identifiable, Sendable, Equatable {
     /// "Add as mine" and its line, for one not the person's own (the core's words).
     var add: String? = nil
     var addLine: String? = nil
+    /// Where the phone reaches it (the core's): a name is the device's to claim, this is not.
+    var address: String? = nil
 }
 
 /// The phone's link: the header's sign and word, and the panel it slides out. The shape of the
@@ -337,11 +341,12 @@ struct LinkSummary: Sendable, Equatable {
         let missing = devices.filter { !$0.reachable }.map { d in
             LinkRow(id: d.id, name: d.displayName,
                     words: since[d.id].map { "Not reachable since \($0)" } ?? "Not reachable", reachable: false,
-                    reason: judged[d.id]?.reason, add: judged[d.id]?.add, addLine: judged[d.id]?.addLine)
+                    reason: judged[d.id]?.reason, add: judged[d.id]?.add, addLine: judged[d.id]?.addLine,
+                    address: judged[d.id]?.address)
         }
         let reached = devices.filter(\.reachable).map {
             LinkRow(id: $0.id, name: $0.displayName, words: "Live", reachable: true,
-                    add: judged[$0.id]?.add, addLine: judged[$0.id]?.addLine)
+                    add: judged[$0.id]?.add, addLine: judged[$0.id]?.addLine, address: judged[$0.id]?.address)
         }
         return LinkSummary(state: state, header: state == .lost ? "Lost" : "Live", label: label,
                            title: "\(live) of \(total) live", rows: missing + reached)

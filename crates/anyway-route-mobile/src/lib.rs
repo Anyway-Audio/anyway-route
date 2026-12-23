@@ -552,11 +552,12 @@ impl MobileCore {
         let away = anyway_route::core::view::KEPT_AWAY;
         let all = self.control.trust().into_iter();
         all.map(|(id, own, kept)| api::DeviceTrust {
-            id,
+            id: id.clone(),
             own,
             reason: kept.then(|| away.to_string()),
             add: (!own).then(|| view::ADD_AS_MINE.to_string()),
             add_line: (!own).then(|| view::ADD_AS_MINE_LINE.to_string()),
+            address: id,
         })
         .collect()
     }

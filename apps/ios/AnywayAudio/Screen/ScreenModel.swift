@@ -87,6 +87,8 @@ final class ScreenModel {
 
     func openLinkPanel() {
         linkPanelOpen = true
+        // The rows keep their places while it is out: none moves under a finger.
+        panelOrder = linkSummary.rows.map(\.id)
         // A finger already down on the matrix acts on nothing now.
         callout = nil
         down = nil
@@ -94,13 +96,50 @@ final class ScreenModel {
 
     func closeLinkPanel() {
         linkPanelOpen = false
+        panelOrder = nil
+        addAsk = nil
     }
 
-    /// "Add as mine" in the link's panel: the device is the person's from now on.
-    func addAsMine(_ id: String) {
-        core.addAsMine(id: id)
+    /// The order of the panel's rows when it slid out.
+    @ObservationIgnored private var panelOrder: [String]?
+
+    /// The panel's rows: the core's, in the places they had when the panel slid out (one new
+    /// since goes last).
+    var linkRows: [LinkRow] {
+        let rows = linkSummary.rows
+        guard let order = panelOrder else { return rows }
+        let place = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        return rows.enumerated().sorted {
+            (place[$0.element.id] ?? order.count + $0.offset, $0.offset) < (place[$1.element.id] ?? order.count + $1.offset, $1.offset)
+        }.map(\.element)
+    }
+
+    /// "Add as mine" asked about, waiting for the person to confirm: the device, its name and
+    /// address as they were when asked. Confirmed, that device is added whatever the rows do.
+    struct AddAsk: Equatable {
+        let id: String
+        let name: String
+        let address: String
+        let add: String
+        let line: String?
+    }
+    private(set) var addAsk: AddAsk?
+
+    /// A tap on "Add as mine": asks first, naming the device and its address.
+    func askAddAsMine(_ row: LinkRow) {
+        guard let add = row.add else { return }
+        addAsk = AddAsk(id: row.id, name: row.name, address: row.address ?? "", add: add, line: row.addLine)
+    }
+
+    /// Confirmed: the device asked about is the person's from now on.
+    func confirmAddAsMine() {
+        guard let ask = addAsk else { return }
+        addAsk = nil
+        core.addAsMine(id: ask.id)
         refresh()
     }
+
+    func cancelAddAsMine() { addAsk = nil }
     private(set) var listenNote = ""
 
     init(core: RouteCore, listen: ListenModel, changes: CoreChanges? = nil, defaults: UserDefaults = .standard) {

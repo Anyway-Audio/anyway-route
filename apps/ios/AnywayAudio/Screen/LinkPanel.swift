@@ -27,11 +27,15 @@ struct LinkPanel: View {
                 Rectangle().fill(Style.ruleColor).frame(height: Style.line)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(s.rows) { row in
+                        ForEach(model.linkRows) { row in
                             VStack(alignment: .leading, spacing: 0) {
                                 Text(verbatim: "\(row.name) · \(row.words)")
                                     .foregroundStyle(row.reachable ? Color.primary : Style.attention)
                                 // Only when the rule keeps it away: the core's words.
+                                // The address with the name: a name is the device's to claim.
+                                if let address = row.address, row.add != nil {
+                                    Text(verbatim: address).font(.footnote.monospacedDigit()).foregroundStyle(Style.mute)
+                                }
                                 if let reason = row.reason {
                                     Text(verbatim: reason).font(.footnote).foregroundStyle(Style.mute)
                                 }
@@ -40,7 +44,7 @@ struct LinkPanel: View {
                             .accessibilityElement(children: .combine)
                             // Not the person's own: one tap makes it theirs, on any network.
                             if let add = row.add {
-                                Button { model.addAsMine(row.id) } label: {
+                                Button { model.askAddAsMine(row) } label: {
                                     VStack(alignment: .leading, spacing: 0) {
                                         Text(verbatim: add).smallCaps(weight: .bold)
                                         if let line = row.addLine {
@@ -73,6 +77,18 @@ struct LinkPanel: View {
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(.isModal)
             .accessibilityAction(.escape) { close() }
+            // Asked before it is done, naming the device and its address, as pairing does; the
+            // device is the one asked about, whatever the rows do meanwhile.
+            .alert(
+                Text(verbatim: model.addAsk.map { "\($0.add): \($0.name) at \($0.address)?" } ?? ""),
+                isPresented: Binding(get: { model.addAsk != nil }, set: { if !$0 { model.cancelAddAsMine() } }),
+                presenting: model.addAsk
+            ) { ask in
+                Button(ask.add) { model.confirmAddAsMine() }
+                Button("Cancel", role: .cancel) { model.cancelAddAsMine() }
+            } message: { ask in
+                Text(verbatim: ask.line ?? "")
+            }
             .transition(.move(edge: .trailing).combined(with: .opacity))
         }
     }
