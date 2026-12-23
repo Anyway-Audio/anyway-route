@@ -37,9 +37,10 @@
 //! default output (which may be the card's sink: what the engine received would be sent back
 //! to the network). When the pick changes (the default output changes, a sink comes or goes)
 //! the loopback is loaded again for the new one; with no real sink it is not loaded, and the
-//! log says so once. A person can move the stream to another output, as any program's sound
-//! (the engine sees the move and loads the loopback again for that output), but not into the
-//! card: such a move is undone, and the loopback loaded afresh. The loopback is loaded in a context of its own (see
+//! log says so once. The stream follows the default output a person chooses; the sound settings cannot
+//! move it by itself (PipeWire's PulseAudio server refuses that for a stream that says
+//! `node.dont-reconnect`). Moved in PipeWire's own metadata (`pw-metadata`) it goes to that output
+//! (the engine sees the move and loads the loopback again for it), but not into the card: such a move is undone, and the loopback loaded afresh. The loopback is loaded in a context of its own (see
 //! `Module`). It goes with the outputs' node (it is taken
 //! down first, so it never falls back to another source). Its capture side is at unity gain
 //! as the card's nodes are; its playing side's volume is a person's, which WirePlumber
