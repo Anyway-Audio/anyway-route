@@ -19,6 +19,13 @@ A small release, to take soon after beta.4 if a Linux computer sends from a soun
   service does. Now no send waits for the sound card's own thread, whatever the priority of
   either (Anyway Stream 0.1.0-beta.13).
 
+### Fixed: the speakers' sound could be sent back into the card, on Linux
+
+- **With the virtual sound card (PipeWire), the stream to the speakers, moved into the card
+  itself** by a person or a program, was moved back, but a link into the card could stay beside the
+  right one (WirePlumber 0.5): what the engine received could then go back out to the network, until
+  the stream was made again. The stream is no longer linked there, and is made afresh when somebody tries.
+
 ### Added: the engine says when a sound device was interrupted
 
 - **"the input device stopped for about 950 ms"**: a sound device whose buffer ran over is started
@@ -246,7 +253,6 @@ loading the page again brought it back. A device that could not be read whole is
 - Alert 25: "Another device has this device's ID: Laptop (2) at 192.0.2.7:65001", for two
   computers made from one disk image. To give the copy its own ID, stop its engine, delete
   the `device-id` file beside its patch file and start it.
-
 
 ### Fixed: the matrix's header keeps its lines when it is scrolled
 
