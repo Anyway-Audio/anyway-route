@@ -38,6 +38,8 @@ listed at its end.
 - **A stream whose announcements change only its source filter plays on.** Each change joined it
   again, a short break each time, on every subscription; the new filter is now used once the
   stream, or one path of two, has been silent for 2 s.
+- A Receiver that had followed its sender to another address, and was set to the one before with
+  no other change, stayed where it was, with a 200. It now goes there at once.
 - **Said at start**: when the interfaces changed since the last start (`--interface` and
   `--second-interface` swapped, say) and a subscription has two paths, since each path is then
   received on the other network.
