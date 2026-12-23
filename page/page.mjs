@@ -1608,6 +1608,15 @@ export function enablePlan(peer, id, on) {
   return { ops: [{ method: "ApplyEndpointCommand", args: [id, on ? "Start" : "Stop"] }] };
 }
 
+/**
+ * The call that settles subscription `id` (view::replaced::settle): it is pointed at the stream
+ * named `name`, its own again or the new name of its device, by name alone. No route changes.
+ */
+export function settlePlan(peer, id, name) {
+  if (!subscriptionsOf(peer).some((x) => x.id === id)) return { error: "that subscription is gone" };
+  return { ops: [{ method: "SetEndpointAdaptationData", args: [id, streamAdaptation(name)] }] };
+}
+
 // ---------------------------------------------------------------------
 // Alerts acknowledged and resolved, events cleared: kept by this browser (docs/design).
 
@@ -5359,6 +5368,16 @@ function start() {
   // --- alerts and events
 
   /** An alert as listed: its text opens what the core says it opens (its trace, its clock, or itself). */
+  /** The press that settles what the engine asks about a subscription, and what it accepts (the core's words: view::replaced). */
+  function settleNodes(key, id, about, settle) {
+    const b = el("button", "text", settle.words);
+    b.type = "button";
+    b.dataset.accept = `${key} ${id}`;
+    b.setAttribute("aria-label", [`${settle.words}: ${about}`, settle.says].filter(Boolean).join(". "));
+    b.addEventListener("click", () => act(`${about}: ${settle.words}`, network.edit(key, (p) => settlePlan(p, id, settle.name), settle.words), () => queueDraw()));
+    return settle.says ? [" ", b, " ", el("span", "detail", settle.says)] : [" ", b];
+  }
+
   function alertItem(a, ended, list) {
     const li = el("li", "alert");
     li.dataset.level = a.level;
@@ -5375,6 +5394,8 @@ function start() {
       });
       what.append(link);
     } else what.textContent = a.text;
+    // It changes the engine: not in Locked.
+    if (a.settle && !ended && mode === "unlocked") what.append(...settleNodes(a.engineKey, a.subscription, a.about, a.settle));
     li.append(el("span", "level", a.level.toUpperCase()), el("span", "who", `${a.engine} · ${a.about}`), what, el("span", "when", when));
     if (ended) li.title = `ended ${formatHeard(a.ended)}`;
     return li;
@@ -5395,7 +5416,7 @@ function start() {
     const s = alertSections(book, v.alerts);
     // Redrawn only when what is listed changed, and a focused link keeps the focus (by its
     // alert's id and list) when it is.
-    const sig = JSON.stringify(s);
+    const sig = JSON.stringify([s, mode]);
     if (sig !== alertsSig) {
       alertsSig = sig;
       const active = document.activeElement;
@@ -5899,10 +5920,20 @@ function start() {
       checkbox(x.on, `${x.name} on`, "sub-on", { id: String(x.id), name: x.name }, op),
       { text: x.words, problem: x.problem },
     ]);
+    // A receive that plays another unit than it is known by: the engine's sentence and, where
+    // it can be changed, the button that accepts it.
+    const replaced = d.receives
+      .filter((x) => x.settle)
+      .map((x) => {
+        const p = el("p", "problem", x.replaced || x.name);
+        if (!op) p.append(...settleNodes(d.id, x.id, x.name, x.settle));
+        return p;
+      });
     parts.push(
       block(
         "Receives",
         d.receives.length ? grid("Receives", ["Stream", "Label", "Outputs", "Path 2", "#Delay", "On", "State"], recRows) : el("p", "empty", NONE),
+        ...replaced,
       ),
     );
 

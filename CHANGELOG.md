@@ -65,6 +65,17 @@ busy, several hundred devices in Firefox, say), the page took the half-read engi
 that is no Anyway device and closed it for good, also the engine that served the page; only
 loading the page again brought it back. A device that could not be read whole is now read again.
 
+### Added: a replaced unit is accepted on the page; another device with this device's ID is said
+
+- When a subscription plays another unit than the one it is known by, the page says so with the
+  engine's sentence in Alerts, on the engine's page and in the trace of what it plays, and
+  **Accept this unit** (Unlocked, or on the engine's page) makes the new unit the known one. No
+  route changes. Where a stream fell silent and the engine says "Route it again to play it",
+  **Play it** does that.
+- Alert 25: "Another device has this device's ID: Laptop (2) at 192.0.2.7:65001", for two
+  computers made from one disk image. To give the copy its own ID, stop its engine, delete
+  the `device-id` file beside its patch file and start it.
+
 ### Fixed: the matrix's lines stand over its grey cells
 
 The grid's lines stopped at a grey cell (a device's own sends on its own receives, a cell

@@ -169,8 +169,118 @@ fn an_engine_opened_shows_its_facts_channels_sends_and_receives() {
             on: true,
             words: "Playing".into(),
             problem: false,
+            replaced: String::new(),
+            settle: None,
         }]
     );
+}
+
+#[test]
+fn what_an_engine_asks_about_a_subscription_is_settled_by_one_press() {
+    use crate::health::{ROUTE_AGAIN, SAME_DEVICE};
+    use crate::view::fixtures::seen;
+    let ask = |kind: u8, text: &str| crate::view::AlertEntry {
+        seq: 9,
+        kind,
+        level: 1,
+        endpoint: 2,
+        since: Default::default(),
+        text: text.into(),
+    };
+    // On the device page and on the alert alike: the button, the name it sends, what stands beside.
+    let of = |e: &Device| {
+        let d = page(e.clone());
+        let a = d.alerts.iter().find(|a| a.seq == 9);
+        let on_alert = a.and_then(|a| a.settle.clone());
+        if a.is_some() {
+            assert_eq!(on_alert, d.receives[0].settle);
+        }
+        d.receives[0]
+            .settle
+            .clone()
+            .map(|s| (s.words, s.name, s.says))
+    };
+    let flag = |e: &mut Device, on: bool| {
+        for s in e.states.iter_mut().filter(|s| s.endpoint == 2) {
+            s.flags = u16::from(on);
+        }
+    };
+    let own = |words| Some((words, "Stage".to_string(), String::new()));
+    let mut e = desk();
+    let text = "unit replaced: check that it is the right one: Stage was one unit, is another";
+    e.alerts = vec![ask(24, text)];
+    // The alert without the flag: said, nothing to press.
+    assert_eq!(of(&e), None);
+    assert_eq!(page(e.clone()).receives[0].replaced, text);
+    flag(&mut e, true);
+    assert_eq!(of(&e), own("Accept this unit"));
+    // The flag without the alert (its raising is on its way): the button all the same.
+    let mut early = e.clone();
+    early.alerts.clear();
+    assert_eq!(of(&early), own("Accept this unit"));
+    // Out of reach: nothing can be pressed.
+    let mut away = e.clone();
+    away.reachable = false;
+    assert_eq!(of(&away), None);
+    // Silent, and a person's word plays it.
+    flag(&mut e, false);
+    e.alerts = vec![ask(
+        23,
+        &format!("silent: which sends cannot be told. {ROUTE_AGAIN}"),
+    )];
+    assert_eq!(of(&e), own("Play it"));
+
+    // Its device goes by a new name: the press takes that name, and shows it.
+    let to = "239.69.1.9:5004";
+    let e2 = e
+        .endpoints
+        .as_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|x| x.id_internal == 2)
+        .unwrap();
+    e2.adaptation_data = format!(
+        "anyway-route-stream 1\nname: Stage\n\nv=0\nc=IN IP4 239.69.1.9/32\nm=audio 5004 RTP/AVP 97\n"
+    )
+    .into_bytes();
+    let gone = |other: &str, more: &str| {
+        ask(23, &format!("silent, not playing another device: Stage is gone; its address is now used by {other}{more}. {SAME_DEVICE}"))
+    };
+    let new = "Vox 3, left. B";
+    e.streams_seen = vec![
+        seen("Elsewhere", "239.69.1.8:5004", 2, "192.0.2.4"),
+        seen(new, to, 2, "192.0.2.4"),
+    ];
+    let renamed = Some((
+        "It's the same device: play it",
+        new.to_string(),
+        "Vox 3, left. B now uses this address.".to_string(),
+    ));
+    for more in [
+        "",
+        ", the same device by its ID",
+        ", announced as the same session",
+    ] {
+        e.alerts = vec![gone(new, more)];
+        assert_eq!(of(&e), renamed, "{more}");
+    }
+    // The list and the sentence of two moments: no button, rather than another name.
+    e.alerts = vec![gone("Vox 4", "")];
+    assert_eq!(of(&e), None);
+    e.alerts = vec![gone("Vox 3, left. B2", "")];
+    assert_eq!(of(&e), None);
+    // Two other names at the address: none, whatever the sentence says.
+    e.alerts = vec![gone(new, "")];
+    let mut two = e.clone();
+    two.streams_seen.push(seen("Third", to, 2, "192.0.2.5"));
+    assert_eq!(of(&two), None);
+    // One name seen from two senders is one name.
+    let mut twice = e.clone();
+    twice.streams_seen.push(seen(new, to, 2, "192.0.2.5"));
+    assert_eq!(of(&twice), renamed);
+    // The address is another device's, and the engine offers nothing.
+    e.alerts = vec![ask(23, "silent, not playing another device: Stage is gone; its address is now used by Vox 3, left. B")];
+    assert_eq!(of(&e), None);
 }
 
 #[test]

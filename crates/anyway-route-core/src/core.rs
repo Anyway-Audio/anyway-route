@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::dropouts::{Counters, Dropouts, Sample};
 use crate::event_log::{EventLog, Kind, RouteChange, Source};
 use crate::guards::{self, Guards};
-use crate::health::{identity_text, AlertKind, Change, ClockEvent, Health, LinkInput};
+use crate::health::{identity_text, AlertKind, Change, ClockEvent, Health, LinkInput, ROUTE_AGAIN};
 use crate::history::History;
 use crate::ident::{new_session_id, new_uid, random_u64};
 use crate::labels::{self, LabelOf, Labels};
@@ -2568,6 +2568,17 @@ impl Core {
         // Who is at each address, for the resolver's rules 21 and 22 (weighed at the next report).
         self.resolver
             .set_devices(crate::network::devices_by_address(&engines));
+        // Those that state this device's ID: the engine is never in its own list. Two systems
+        // from one image, which only a person can tell from one another.
+        let own = self.identity.aid;
+        let twins: Vec<String> = engines
+            .iter()
+            .filter(|e| own != [0; 16] && e.aid == own)
+            .map(|e| match (e.address.as_str(), e.ws_url.as_str()) {
+                ("", "") => e.name.clone(),
+                ("", at) | (at, _) => format!("{} at {at}", e.name),
+            })
+            .collect();
         engines.truncate(MAX_ENGINES);
         if engines != self.engines {
             self.engines = engines;
@@ -2586,6 +2597,15 @@ impl Core {
             unix_ms,
             detail,
         );
+        self.take_held(unix_ms, changes, moved);
+        let more = twins.len().saturating_sub(crate::network::TWINS_SAID);
+        let mut detail = twins[..twins.len() - more].join(", ");
+        if more > 0 {
+            detail.push_str(&format!(" and {more} more"));
+        }
+        let (changes, moved) =
+            self.health
+                .hold(AlertKind::SameDeviceId, !twins.is_empty(), unix_ms, detail);
         self.take_held(unix_ms, changes, moved);
     }
 
@@ -3087,7 +3107,7 @@ fn not_played(name: &str, state: &State) -> Option<String> {
     use crate::resolve::{Renamed, Stranger};
     if let Some(other) = &state.taken {
         return Some(match state.untold {
-            true => format!("{name} fell silent, and its address was {other}'s before: which of them sends there now cannot be told. Route it again to play it"),
+            true => format!("{name} fell silent, and its address was {other}'s before: which of them sends there now cannot be told. {ROUTE_AGAIN}"),
             false => {
                 let gone = format!("{name} is gone; its address is now used by {other}");
                 match state.renamed {
@@ -3104,7 +3124,7 @@ fn not_played(name: &str, state: &State) -> Option<String> {
         });
     }
     Some(match state.stranger.as_ref()? {
-        Stranger::NotYet(a) => format!("{a} sends to {name}'s address, and nothing says yet that it is {name}: not played yet. Route it again to play it"),
+        Stranger::NotYet(a) => format!("{a} sends to {name}'s address, and nothing says yet that it is {name}: not played yet. {ROUTE_AGAIN}"),
         Stranger::Elsewhere(a) => format!("{a} sends to {name}'s address, and nothing says that it is {name}: not played"),
         Stranger::Several(a) => format!("{a} and others send to {name}'s address, and nothing tells which of them is {name}: none is played"),
         Stranger::Contested(other) => format!("{name} and {other} are both announced at one address, and nothing tells which of them sends: not played"),

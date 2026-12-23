@@ -3765,6 +3765,44 @@ fn an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted() {
 }
 
 #[test]
+fn another_device_with_this_devices_id_is_said_while_it_is_found() {
+    let d = Dir::new("same-device-id");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    let own = [9; 16];
+    let id = lock(&core).identity();
+    lock(&core).set_identity(crate::core::Identity { aid: own, ..id });
+    let found = |name: &str, address: &str, aid| FoundEngine {
+        name: name.into(),
+        address: address.into(),
+        aid,
+        ..FoundEngine::default()
+    };
+    let other = found("Desk", "192.0.2.6:65001", [7; 16]);
+    let none = found("Old box", "192.0.2.5:65001", [0; 16]);
+    lock(&core).set_engines(1_000, vec![other.clone(), none.clone()]);
+    assert!(alerts_of(&mut p, &mut dev, e, AlertKind::SameDeviceId).is_empty());
+    let twin = found("Laptop (2)", "192.0.2.7:65001", own);
+    lock(&core).set_engines(2_000, vec![other.clone(), none, twin.clone()]);
+    let a = alerts_of(&mut p, &mut dev, e, AlertKind::SameDeviceId);
+    assert_eq!(a.len(), 1, "{a:?}");
+    assert_eq!((a[0].endpoint, a[0].level), (0, 1));
+    assert_eq!(
+        a[0].text,
+        "Another device has this device's ID: Laptop (2) at 192.0.2.7:65001"
+    );
+    // More of them: one alert still, which names four and counts the others.
+    lock(&core).set_engines(3_000, vec![twin; 6]);
+    let a = alerts_of(&mut p, &mut dev, e, AlertKind::SameDeviceId);
+    assert_eq!(a.len(), 1, "{a:?}");
+    assert!(a[0].text.ends_with(" and 2 more"), "{}", a[0].text);
+    assert_eq!(a[0].text.matches("Laptop (2) at").count(), 4);
+    lock(&core).set_engines(4_000, vec![other]);
+    assert!(alerts_of(&mut p, &mut dev, e, AlertKind::SameDeviceId).is_empty());
+}
+
+#[test]
 fn more_devices_found_than_are_listed_are_counted_and_said() {
     use crate::network::MAX_ENGINES;
     let d = Dir::new("engines-cap");

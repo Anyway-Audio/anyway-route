@@ -244,10 +244,17 @@ pub enum AlertKind {
     /// A subscription plays another unit than the one it is known by, or one that cannot be told
     /// to be the same (rule 22): until a person accepts it.
     UnitReplaced,
+    /// Another device states this device's ID: two systems made from one image. Controllers
+    /// that go by the ID may take one for the other.
+    SameDeviceId,
     /// Another name is announced at the address a subscription plays from: it plays on, since its
     /// sender was confirmed and has not stopped (rule 20).
     AddressShared,
 }
+
+/// How alert 23 ends when pointing the subscription at its stream again would play it: a screen
+/// offers a button for that then.
+pub const ROUTE_AGAIN: &str = "Route it again to play it";
 
 /// Ends alert 23 when pointing the subscription at the other name helps, if that is its own
 /// device's new one: exactly one other name is announced at its address (its first path's group
@@ -255,7 +262,7 @@ pub enum AlertKind {
 pub const SAME_DEVICE: &str = "If it is the same device, take its new name to play it";
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 25] = [
+    pub const ALL: [AlertKind; 26] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -280,6 +287,7 @@ impl AlertKind {
         AlertKind::LeaderRefused,
         AlertKind::AddressTaken,
         AlertKind::UnitReplaced,
+        AlertKind::SameDeviceId,
         AlertKind::AddressShared,
     ];
 
@@ -309,7 +317,8 @@ impl AlertKind {
             AlertKind::LeaderRefused => 22,
             AlertKind::AddressTaken => 23,
             AlertKind::UnitReplaced => 24,
-            // 25 to 28 are kept for alerts of other work.
+            AlertKind::SameDeviceId => 25,
+            // 26 to 28 are kept for alerts of other work.
             AlertKind::AddressShared => 29,
         }
     }
@@ -341,6 +350,7 @@ impl AlertKind {
             AlertKind::LeaderRefused => "leader_refused",
             AlertKind::AddressTaken => "address_taken",
             AlertKind::UnitReplaced => "unit_replaced",
+            AlertKind::SameDeviceId => "same_device_id",
             AlertKind::AddressShared => "address_shared",
         }
     }
@@ -405,6 +415,7 @@ impl AlertKind {
             }
             AlertKind::AddressTaken => "silent, not playing another device",
             AlertKind::UnitReplaced => "unit replaced: check that it is the right one",
+            AlertKind::SameDeviceId => "Another device has this device's ID",
             AlertKind::AddressShared => "two devices share an address",
         }
     }
