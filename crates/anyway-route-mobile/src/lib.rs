@@ -69,14 +69,14 @@ pub struct SilentDevice {
 /// The person's own devices that do not answer now (`silent_devices`).
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct SilentDevices {
-    /// Tried from here without an answer, on a network the phone is on, while another device
-    /// there answered; the longest silent first. "Not answered since" and the day.
+    /// Tried from here without an answer, on a network the phone is on, while another of the
+    /// person's own there answered, before the try and 45 s after it; the longest silent first. "Not answered since" and the day.
     pub silent: Vec<SilentDevice>,
     /// Likewise, but no answer of theirs was ever noted: added wrongly, or silent since before
     /// `noted_since`. "No answer noted since" and that day, or since it was added.
     pub not_noted: Vec<SilentDevice>,
-    /// "Can't tell from here": on a network the phone is not on, not tried yet, nothing else
-    /// there answers either, or known by a name, which may lead somewhere else today.
+    /// "Can't tell from here": on a network the phone is not on, not tried yet, none of
+    /// the person's others there answers either, or known by a name, which may lead somewhere else today.
     pub cannot_tell: Vec<SilentDevice>,
     /// Since when answers are noted, in seconds since 1970.
     pub noted_since: u64,

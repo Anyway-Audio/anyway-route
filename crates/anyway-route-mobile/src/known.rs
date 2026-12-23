@@ -240,6 +240,13 @@ impl Known {
         &self.entries
     }
 
+    /// No time noted is later than `now`: one that is was noted by a clock that was ahead.
+    pub fn none_after(&mut self, now: u64) {
+        for e in &mut self.entries {
+            e.answered = e.answered.map(|at| at.min(now));
+        }
+    }
+
     /// Since when the last answers are noted, in seconds since 1970: one without has not
     /// answered since then, or since it was added.
     pub fn noted_since(&self) -> u64 {

@@ -20,7 +20,7 @@
 //! endpoints are kept only if no read asked for later has been kept already and no write began
 //! after it was asked for: a slow read never puts older endpoints over newer ones.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -99,6 +99,15 @@ pub const FOUND_AT_ONE: usize = 4;
 /// (a slow one's first read). One that has answered keeps it for [`FOUND_KEEP`] from when it
 /// last did.
 pub const FOUND_TRY: Duration = Duration::from_secs(10);
+
+/// How long after a try that nothing answered another device that answers says something of it:
+/// longer than it takes to see that a connection is gone (three keep-alives), or a switch that
+/// has just failed would leave one device answering, as it seems, beside many that do not.
+const WITNESS_AFTER: Duration = Duration::from_secs(45);
+
+/// The tries kept of each device: with the waits between them ([`RETRY_FIRST`] doubling to
+/// [`RETRY_MOST`]) some of these are always older than [`WITNESS_AFTER`].
+const TRIES_KEPT: usize = 8;
 
 /// How often the phone's network is looked at, for the found devices a change of it refuses.
 pub const NETWORK_LOOK: Duration = Duration::from_secs(2);
@@ -625,9 +634,10 @@ struct Inner {
     /// By device: the address it was last connected to at, looked up anew for a host name at
     /// each connection.
     at: BTreeMap<String, SocketAddr>,
-    /// By device: when the last try to connect to it that nothing answered began. Of the
-    /// network the phone is on now: all are let go of when that changes.
-    tried: BTreeMap<String, Instant>,
+    /// By device: when the last tries to connect to it that nothing answered began, at most
+    /// [`TRIES_KEPT`], the oldest first. Of the network the phone is on now: all are let go of
+    /// when that changes.
+    tried: BTreeMap<String, VecDeque<Instant>>,
     /// The network [`Inner::tried`] is of.
     tried_on: Option<Reach>,
     /// By device: since when it answers.
@@ -877,13 +887,15 @@ impl Inner {
         self.known.as_mut()?.answered(ids, unix_s())
     }
 
-    /// Whether it can be told from here, on `reach`, that device `d` is silent: its address is
-    /// on a network the phone is on, a try to connect to it began there and nothing answered,
-    /// and another device on that network answered all the while. So a whole site that is out
-    /// of reach, or not tried yet, is never taken for silent.
-    fn silent_from_here(&self, d: &Device, reach: &Reach) -> bool {
+    /// Whether it can be told from here, on `reach`, that device `d` is silent at `now`: its
+    /// address is on a network the phone is on, a try to connect to it there was not answered,
+    /// and a witness was up before that try and is still, [`WITNESS_AFTER`] later. A witness is
+    /// another of the person's own on that network that answers as the device it is saved as:
+    /// a stranger would answer at any site numbered alike. So a whole site that is out of
+    /// reach, has just failed or was not tried yet is never taken for silent.
+    fn silent_from_here(&self, d: &Device, reach: &Reach, now: Instant) -> bool {
         let address = |id: &str| anyway_route::core::reach::literal(id).map(|at| at.ip());
-        let (Some(ip), Some(tried)) = (address(&d.id), self.tried.get(&d.id)) else {
+        let (Some(ip), Some(tries)) = (address(&d.id), self.tried.get(&d.id)) else {
             // A name may lead somewhere else today: it cannot be told.
             return false;
         };
@@ -895,21 +907,30 @@ impl Inner {
         let Some(&(own, bits)) = net.filter(|_| !d.reachable) else {
             return false;
         };
+        // The latest that is old enough: whoever was up before an earlier one was before it.
+        let old = |t: &&Instant| now.saturating_duration_since(**t) >= WITNESS_AFTER;
+        let Some(tried) = tries.iter().rev().find(old) else {
+            return false;
+        };
         self.devices.iter().any(|other| {
             let at = self.address_of(&other.id).map(|at| at.ip().to_canonical());
-            let since = self.up.get(&other.id);
+            let saved = self.who.get(&other.id).map(|w| w.aid);
             other.reachable
+                && self.found.is_own(&other.id)
+                && saved.is_some()
+                && saved == device_id(other)
                 && at.is_some_and(|at| at != ip && same_net(own, at, bits))
-                && since.is_some_and(|since| since <= tried)
+                && self.up.get(&other.id).is_some_and(|since| since <= tried)
         })
     }
 
     /// Those of the person's own that do not answer now ([`Control::silent`]).
-    fn silent(&self, reach: &Reach) -> Silent {
+    fn silent(&mut self, reach: &Reach, now: Instant) -> Silent {
         let mut out = Silent::default();
-        let Some(known) = self.known.as_ref() else {
+        let Some(known) = self.known.as_mut() else {
             return out;
         };
+        known.none_after(unix_s());
         out.noted_since = known.noted_since();
         let when: BTreeMap<String, u64> = known
             .entries()
@@ -925,7 +946,7 @@ impl Inner {
             };
             let at = when.get(&d.id.to_ascii_lowercase()).copied();
             let list = match at {
-                _ if !self.silent_from_here(d, reach) => &mut out.cannot_tell,
+                _ if !self.silent_from_here(d, reach, now) => &mut out.cannot_tell,
                 Some(_) => &mut out.silent,
                 None => &mut out.not_noted,
             };
@@ -942,8 +963,8 @@ impl Inner {
 /// in seconds since 1970, never later than now.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Silent {
-    /// Tried from here in vain while another on the same network answered: the longest silent
-    /// first. Only these can be picked together ([`Control::forget_silent`]).
+    /// Tried from here in vain while another of the person's own on the same network answered:
+    /// the longest silent first. Only these can be picked together ([`Control::forget_silent`]).
     pub silent: Vec<(Shown, Option<u64>)>,
     /// Likewise, but no answer was ever noted.
     pub not_noted: Vec<(Shown, Option<u64>)>,
@@ -1478,7 +1499,7 @@ impl Control {
     /// The person's own that do not answer now, and of which that can be told from here.
     pub fn silent(&self) -> Silent {
         let reach = self.reach();
-        lock(&self.inner).silent(&reach)
+        lock(&self.inner).silent(&reach, Instant::now())
     }
 
     /// [`Control::forget`] for several the person picked from [`Silent::silent`], each with the
@@ -1491,7 +1512,7 @@ impl Control {
         let note = {
             let mut guard = lock(&self.inner);
             let inner = &mut *guard;
-            let now = inner.silent(&reach);
+            let now = inner.silent(&reach, Instant::now());
             let mut note = None;
             for (shown, read) in picked {
                 if !inner.devices.iter().any(|d| d.id == shown.id) {
@@ -1905,7 +1926,11 @@ async fn run(control: Control, id: String, number: u64) {
                     inner.changed();
                 }
                 if may && inner.tried_on.as_ref() == Some(&on) {
-                    inner.tried.insert(id.clone(), began);
+                    let tries = inner.tried.entry(id.clone()).or_default();
+                    while tries.len() >= TRIES_KEPT {
+                        tries.pop_front();
+                    }
+                    tries.push_back(began);
                 }
             }
         }
@@ -2955,11 +2980,10 @@ mod tests {
     }
 
     /// Six of the person's own, `net`.1 to .4 and .9, and a name, all off; the times noted are
-    /// some days ago, none for .4. As after a start: nothing tried yet.
+    /// some minutes ago, none for .4. As after a start: nothing tried yet.
     fn grown() -> (tokio::runtime::Runtime, Control, std::path::PathBuf, u64) {
         let (rt, control, dir) = told();
-        let day = 86_400;
-        let now = unix_s().max(crate::known::NOTED_FROM_S + 500 * day);
+        let now = unix_s();
         for n in [1, 2, 3, 4, 9] {
             control.add(&at(n));
             says(&control, &at(n), false, [n; 16]);
@@ -2971,8 +2995,8 @@ mod tests {
             inner.tried.clear();
             inner.tried_on = Some(on("192.0.2.77"));
             let known = inner.known.as_mut().unwrap();
-            for (n, days) in [(1, 3), (2, 400), (3, 30), (9, 1)] {
-                known.answered([at(n).as_str()], now - days * day);
+            for (n, minutes) in [(1, 3), (2, 400), (3, 30), (9, 1)] {
+                known.answered([at(n).as_str()], now - minutes * 60);
             }
         }
         (rt, control, dir, now)
@@ -2982,14 +3006,23 @@ mod tests {
         format!("192.0.2.{n}:65000")
     }
 
-    /// Device `n` answers from now on; what is tried after now is tried beside it.
-    fn up(control: &Control, n: u8) {
-        says(control, &at(n), true, [n; 16]);
-        lock(&control.inner).up.insert(at(n), Instant::now());
+    fn ago(seconds: u64) -> Instant {
+        Instant::now() - Duration::from_secs(seconds)
     }
 
-    fn tried(control: &Control, n: u8) {
-        lock(&control.inner).tried.insert(at(n), Instant::now());
+    /// Device `n` answers, as the one it is saved as, since `seconds` ago.
+    fn up(control: &Control, n: u8, seconds: u64) {
+        says(control, &at(n), true, [n; 16]);
+        let mut inner = lock(&control.inner);
+        inner.up.insert(at(n), ago(seconds));
+        let who = crate::known::Who::new([n; 16], "Amp").unwrap();
+        inner.who.insert(at(n), who);
+    }
+
+    /// Device `n` was tried in vain so many seconds ago.
+    fn tried(control: &Control, n: u8, seconds: &[u64]) {
+        let tries = seconds.iter().map(|s| ago(*s)).collect();
+        lock(&control.inner).tried.insert(at(n), tries);
     }
 
     fn ids_of(list: &[(Shown, Option<u64>)]) -> Vec<&str> {
@@ -3013,15 +3046,32 @@ mod tests {
             assert_eq!(control.mirrors().len(), before, "{why}");
         };
         none(&control, "just started");
+        let long = [300, 200, 100, 10];
         for n in [1, 2, 3, 4, 9] {
-            tried(&control, n);
+            tried(&control, n, &long);
         }
         none(&control, "nothing there answers");
-        up(&control, 9);
-        none(&control, "tried before that one answered");
-        for n in [1, 2, 4] {
-            tried(&control, n);
+        up(&control, 9, 50);
+        none(&control, "tried before that one answered, and just now");
+        // A switch has just failed, and it is not seen yet that .9 is gone too.
+        up(&control, 9, 400);
+        for n in [1, 2, 3, 4] {
+            tried(&control, n, &[30, 28, 24, 16]);
         }
+        none(&control, "the witness may be gone");
+        // A stranger that was found is no witness, at a site numbered alike; nor is another
+        // device that answers where one of the person's own did.
+        for n in [1, 2, 4] {
+            tried(&control, n, &long);
+        }
+        let other = crate::known::Who::new([77; 16], "Other").unwrap();
+        let saved = lock(&control.inner).who.insert(at(9), other).unwrap();
+        none(&control, "not the one that was saved there");
+        lock(&control.inner).who.insert(at(9), saved);
+        lock(&control.inner).found.own.remove(&at(9));
+        none(&control, "a stranger");
+        lock(&control.inner).found.own.insert(at(9));
+        lock(&control.inner).tried.remove(&at(3));
         let s = control.silent();
         assert_eq!(ids_of(&s.silent), [at(2), at(1)]);
         assert_eq!(ids_of(&s.not_noted), [at(4)]);
@@ -3059,9 +3109,9 @@ mod tests {
             }
         };
         until("the try is noted", &|inner| inner.tried.contains_key(id));
-        let first = lock(&control.inner).tried[id];
+        let first = lock(&control.inner).tried[id][0];
         *net.lock().unwrap() = "198.51.100.77";
-        let fresh = |inner: &Inner| inner.tried.get(id).is_none_or(|t| *t > first);
+        let fresh = |inner: &Inner| inner.tried.get(id).is_none_or(|t| t[0] > first);
         until("not of the network before", &fresh);
         assert_eq!(lock(&control.inner).tried_on, Some(on("198.51.100.77")));
         control.shutdown();
@@ -3073,23 +3123,23 @@ mod tests {
     #[test]
     fn several_silent_ones_are_forgotten_together_but_none_that_answered_since() {
         let (_rt, control, dir, now) = grown();
-        up(&control, 9);
+        up(&control, 9, 400);
         for n in [1, 2, 3, 4] {
-            tried(&control, n);
+            tried(&control, n, &[100]);
         }
         let s = control.silent();
         assert_eq!(ids_of(&s.silent), [at(2), at(3), at(1)]);
-        assert_eq!(s.silent[0].1, Some(now - 400 * 86_400));
+        assert_eq!(s.silent[0].1, Some(now - 400 * 60));
         let picked = [s.silent.clone(), s.not_noted.clone()].concat();
         // Read, and before the press: .3 answers, and is off again.
-        up(&control, 3);
+        up(&control, 3, 1);
         lock(&control.inner).answering();
         says(&control, &at(3), false, [3; 16]);
         lock(&control.inner).up.remove(&at(3));
-        tried(&control, 3);
+        tried(&control, 3, &[100]);
         assert_eq!(control.silent().silent.len(), 3);
         // And .1 answers still.
-        up(&control, 1);
+        up(&control, 1, 1);
         let kept = control.forget_silent(&picked);
         let ends = |i: usize, with: &str| kept[i].ends_with(with);
         assert!(ends(0, "is kept: it has answered since"), "{kept:?}");
@@ -3100,11 +3150,25 @@ mod tests {
             control.forget_silent(&picked[..1]).is_empty(),
             "gone already"
         );
+        // Noted by a clock that was ahead and is put right: given as now, and the same when it
+        // is given back a moment later.
+        {
+            let mut inner = lock(&control.inner);
+            let known = inner.known.as_mut().unwrap();
+            known.answered([at(3).as_str()], now + 1_000_000);
+        }
+        let ahead = control.silent().silent;
+        assert!(ahead[0].1.unwrap() <= unix_s());
+        std::thread::sleep(Duration::from_millis(1_100));
+        assert!(
+            control.forget_silent(&ahead).is_empty(),
+            "not taken for an answer"
+        );
         control.shutdown();
         let again = crate::known::Known::load(dir.join(crate::known::FILE));
         let left: Vec<&str> = again.entries().iter().map(|e| e.id.as_str()).collect();
         assert!(
-            !left.contains(&at(2).as_str()) && left.len() == 5,
+            !left.contains(&at(2).as_str()) && left.len() == 4,
             "{left:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);

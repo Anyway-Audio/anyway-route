@@ -13,7 +13,8 @@ listed at its end.
 
 - The iPhone app's core notes when each device the person added last answered, to the hour,
   beside it in its list. `silent_devices` gives those that do not answer now. Only those
-  tried from here in vain, on a network the phone is on, while another device there answered,
+  tried from here in vain, on a network the phone is on, while another of the person's
+  own there answered,
   are offered to be forgotten together (`forget_silent`), the longest silent first; those with
   no answer noted, and those of which it cannot be told from here (a site the phone is not at,
   or just after the start), are listed apart. One that has answered since the person read the
