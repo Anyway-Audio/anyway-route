@@ -1,6 +1,6 @@
 [package]
 name = "page-gzip"
-description = "Gzips the routing page's files for scripts/page.sh: as dense as gzip can be, and the same bytes on every machine"
+description = "Gzips the routing page's files for scripts/page.sh: as dense as gzip can be, and the same bytes on every Linux machine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -70,10 +70,12 @@ binaryen_version=133
 toolchain="${PAGE_TOOLCHAIN:-1.95}"
 embedded="$root/tools/anyway-route-cli/page"
 # The most the first load's module may weigh, gzipped (anyway_control_web_bg.wasm.gz as built
-# into the program): --check fails above it. Never over the 350,000 the owner set (B24,
-# 2026-12-21): moving that is the owner's decision, not a build's. Lowered to 327,000 on
-# 2026-12-23, when it went from 347,566 to 314,964: that and 12,000 to grow by, so that what was
-# won is not used up unseen.
+# into the program): --check fails above it. Two limits, and two who move them:
+# - 350,000 is the owner's (B24, 2026-12-21). This number never goes over it but by their word.
+# - The number below it is the maintainers' tripwire, so that room that was won is not used up
+#   unseen: the size when it was set, and 12,000. It moves with a feature that needs the room, by
+#   the project manager's word, and the commit says how much. 327,000 since 2026-12-23, when the
+#   first load went from 347,566 to 314,964.
 wasm_gzip_max=327000
 # The most both parts may weigh together, gzipped (the first load and
 # anyway_control_web_rest.wasm.gz): what an engine's binary carries and a browser that opens
@@ -123,7 +125,7 @@ if [ "$mode" = check ]; then
             echo "differs: $shown/$n" >&2
             bad=1
         fi
-        # The gzip copy too: tools/page-gzip writes the same bytes on every machine (one member,
+        # The gzip copy too: tools/page-gzip writes the same bytes on every Linux machine (one member,
         # with no name and no time in its header).
         if ! cmp -s -- "$fresh_page/$n.gz" "$embedded/$n.gz"; then
             echo "differs: $shown/$n.gz" >&2
@@ -377,7 +379,9 @@ cp -- "$split/rest.wasm" "$out/anyway_control_web_rest.wasm"
     printf '\nexport const PAGE_ID = "%s";\n' "$page_id"
 } >"$out/anyway_control_web.js"
 size() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }
-# The gzip copies: the workspace's own tool, so that they are the same bytes on every machine.
+# The gzip copies: the workspace's own tool, so that they are the same bytes on every Linux
+# machine (tried with glibc and musl). Not tried on a Mac: zopfli weighs with the system's own
+# log2, which may differ in its last bit; --check on Linux is the reference.
 CARGO_TARGET_DIR="$target_dir" cargo "+$toolchain" build -q --locked --release -p page-gzip
 "$target_dir/release/page-gzip" "${NAMES[@]/#/$out/}"
 printf '%-28s %10s %10s\n' file raw gzip
