@@ -49,7 +49,7 @@ use anyway_route::core::reach::Reach;
 use anyway_route::core::view::location::Location;
 use anyway_route::core::view::{self as model, Device};
 
-use crate::known::unix_s;
+use crate::known::{given, unix_s};
 
 /// The keep-alive interval: a device silent for three of them is lost.
 pub const KEEP_ALIVE_MS: u32 = 10_000;
@@ -936,6 +936,10 @@ impl Inner {
             // A name may lead somewhere else today: it cannot be told.
             return false;
         };
+        if self.tried_on.as_ref() != Some(reach) {
+            // The phone has just moved: the tries are of the network before.
+            return false;
+        }
         let ip = ip.to_canonical();
         let net = reach
             .own
@@ -961,14 +965,23 @@ impl Inner {
         })
     }
 
+    /// Whether the time noted for device `id` is later than now: by a clock that was ahead,
+    /// and so before the person read it, for an answer since would be noted by this one.
+    fn ahead(&self, id: &str) -> bool {
+        let entries = self.known.iter().flat_map(|k| k.entries());
+        let mut own = entries.filter(|e| e.id.eq_ignore_ascii_case(id));
+        let now = unix_s();
+        own.any(|e| e.answered.is_some_and(|at| given(at, now) != at))
+    }
+
     /// Those of the person's own that do not answer now ([`Control::silent`]).
-    fn silent(&mut self, reach: &Reach, now: Instant) -> Silent {
+    fn silent(&self, reach: &Reach, now: Instant) -> Silent {
         let mut out = Silent::default();
-        let Some(known) = self.known.as_mut() else {
+        let Some(known) = self.known.as_ref() else {
             return out;
         };
-        known.none_after(unix_s());
-        out.noted_since = known.noted_since();
+        let clock = unix_s();
+        out.noted_since = given(known.noted_since(), clock);
         let when: BTreeMap<String, u64> = known
             .entries()
             .iter()
@@ -981,7 +994,8 @@ impl Inner {
             let Some(shown) = self.saved_as(&d.id) else {
                 continue;
             };
-            let at = when.get(&d.id.to_ascii_lowercase()).copied();
+            let at = when.get(&d.id.to_ascii_lowercase());
+            let at = at.map(|at| given(*at, clock));
             let list = match at {
                 _ if !self.silent_from_here(d, reach, now) => &mut out.cannot_tell,
                 Some(_) => &mut out.silent,
@@ -1598,13 +1612,15 @@ impl Control {
                 }
                 let silent = now.silent.iter().find(|(s, _)| s.id == shown.id);
                 let why = match silent {
-                    Some((_, at)) if at == read => match Self::forget_in(inner, shown) {
-                        Ok(list) => {
-                            note = list.or(note);
-                            continue;
+                    Some((_, at)) if at == read || inner.ahead(&shown.id) => {
+                        match Self::forget_in(inner, shown) {
+                            Ok(list) => {
+                                note = list.or(note);
+                                continue;
+                            }
+                            Err(why) => why.to_string(),
                         }
-                        Err(why) => why.to_string(),
-                    },
+                    }
                     Some(_) => "it has answered since".to_string(),
                     None if inner
                         .devices
@@ -3127,6 +3143,8 @@ mod tests {
         lock(&control.inner).stop("amp.invalid:65000");
         {
             let mut inner = lock(&control.inner);
+            // The network is what the test says, looked at by nothing else.
+            inner.watch.take().unwrap().abort();
             inner.tried.clear();
             inner.tried_on = Some(on("192.0.2.77"));
             let known = inner.known.as_mut().unwrap();
@@ -3211,6 +3229,10 @@ mod tests {
         assert_eq!(ids_of(&s.silent), [at(2), at(1)]);
         assert_eq!(ids_of(&s.not_noted), [at(4)]);
         assert_eq!(ids_of(&s.cannot_tell), ["amp.invalid:65000".into(), at(3)]);
+        // The phone has just moved, and the tries are still of the network before.
+        lock(&control.inner).tried_on = Some(on("203.0.113.77"));
+        none(&control, "tried on another network");
+        lock(&control.inner).tried_on = Some(on("192.0.2.77"));
         // The same addresses from another network.
         lock(&control.inner).reach = Some(Arc::new(|| on("198.51.100.77")));
         none(&control, "on another network");
