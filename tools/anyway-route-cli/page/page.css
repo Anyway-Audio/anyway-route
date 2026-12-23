@@ -159,6 +159,14 @@ header.top .right > button {
   line-height: 1.25em;
 }
 
+/* Under 480 px the logo, the sign and the lock fill the line: the name is then the tab's
+   title, the spoken text and the details' line marked "connected". */
+@media (max-width: 479px) {
+  .link .who {
+    display: none;
+  }
+}
+
 .link .who:hover,
 .link .who:focus-visible {
   text-decoration: underline;
