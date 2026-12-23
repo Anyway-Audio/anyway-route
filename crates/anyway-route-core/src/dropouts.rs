@@ -336,6 +336,8 @@ struct Watch {
     began_ms: u64,
     began_unix_ms: Option<u64>,
     gap: Option<Gap>,
+    /// Of the gaps ended since anything was last played: their length, counted already.
+    ended_ms: u64,
     /// When the last dropout line was said.
     line_ms: Option<u64>,
     /// Dropouts not said since, their length, and when the latest began.
@@ -440,6 +442,7 @@ impl Watch {
     fn end_gap(&mut self, now_ms: u64, end: End) -> Option<String> {
         let gap = self.gap.take()?;
         let ms = gap.length_ms(now_ms);
+        self.ended_ms += ms;
         if ms < DROPOUT_MS {
             return None;
         }
@@ -507,8 +510,21 @@ impl Watch {
     /// player counted nothing. The line, if it is in none for what arrives and is not played.
     fn unplayed(&mut self, now_ms: u64, unix_ms: u64, p: Period) -> Option<String> {
         if let Some(gap) = self.gap.as_mut() {
-            if p.arriving && p.ms >= UNCOUNTED_MS {
+            // Where packets stopped, the gap has its length from them, and knows it better, unless
+            // the silence went on well beyond it.
+            let beyond = p.ms >= gap.length_ms(now_ms) + UNCOUNTED_MS;
+            if beyond || p.arriving && p.ms >= UNCOUNTED_MS {
                 gap.least_ms = gap.least_ms.max(p.ms);
+            }
+            return None;
+        }
+        // The player had what was due next, and so ended its gap, before anything of it was
+        // heard: that much is counted, and the rest belongs to it.
+        let ended_ms = std::mem::take(&mut self.ended_ms);
+        if ended_ms >= DROPOUT_MS {
+            let rest_ms = p.ms.saturating_sub(ended_ms);
+            if rest_ms >= UNCOUNTED_MS {
+                self.dropout_ms += rest_ms;
             }
             return None;
         }
@@ -761,6 +777,9 @@ impl Dropouts {
             let (period, again) = self.unplayed.pass(id, (last_ms, now_ms), came, played);
             lines.extend(period.and_then(|p| watch.unplayed(now_ms, unix_ms, p)));
             lines.extend(watch.sample(now_ms, unix_ms, s));
+            if played {
+                watch.ended_ms = 0;
+            }
             lines.extend(again);
         } else {
             lines.extend(watch.sample(now_ms, unix_ms, s));
