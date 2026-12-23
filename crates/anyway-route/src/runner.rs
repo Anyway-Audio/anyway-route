@@ -1785,6 +1785,8 @@ pub(crate) mod tests {
         channels: usize,
         /// Everything rendered, interleaved.
         out: Vec<f32>,
+        /// The most blocks that were due at once.
+        latest: u64,
         /// How long each block took to render (us).
         took_us: Vec<u64>,
     }
@@ -1799,6 +1801,7 @@ pub(crate) mod tests {
                 blocks: 0,
                 channels,
                 out: Vec::new(),
+                latest: 0,
                 took_us: Vec::new(),
             }
         }
@@ -1810,6 +1813,7 @@ pub(crate) mod tests {
                 std::thread::sleep(Duration::from_millis(2));
                 return 0;
             }
+            self.latest = self.latest.max(due - self.blocks);
             let before = self.out.len();
             while self.blocks < due {
                 let began = Instant::now();
@@ -2160,51 +2164,94 @@ pub(crate) mod tests {
         sender.stop();
     }
 
-    /// Nothing missing and no click in a 1 kHz tone at LEVEL_DB: each millisecond (one period)
-    /// reaches near its peak, and no sample is further from the last than the tone goes.
-    fn whole(samples: &[f32], what: &str) {
+    /// What is missing from, or clicks in, a 1 kHz tone at LEVEL_DB: each millisecond (one
+    /// period) reaches near its peak, and no sample is further from the last than the tone goes
+    /// at 1.3 times its level: two feeds that start in one block swell to 1.25 for 10 ms (the
+    /// mixer fades the first in and out at once), which is no click.
+    fn broken(samples: &[f32]) -> Option<String> {
         let peak_level = 10f32.powf(LEVEL_DB as f32 / 20.0);
         let step = peak_level * std::f32::consts::TAU * 1000.0 / RATE as f32;
-        for (n, period) in samples.as_chunks::<48>().0.iter().enumerate() {
-            let p = peak(period);
-            assert!(
-                p > 0.9 * peak_level,
-                "{what}: {n} ms in, the tone is at {p} of {peak_level}"
-            );
+        let low = |period: &[f32; 48]| peak(period) <= 0.9 * peak_level;
+        let periods = samples.as_chunks::<48>().0;
+        if let Some(n) = periods.iter().position(low) {
+            let lasts = periods[n..].iter().take_while(|p| low(p)).count();
+            return Some(format!("{n} ms in, the tone is low for {lasts} ms"));
         }
-        for (n, pair) in samples.windows(2).enumerate() {
-            let moved = (pair[1] - pair[0]).abs();
-            assert!(
-                moved < 1.2 * step,
-                "{what}: a click of {moved} at frame {n}"
-            );
+        let moved = |pair: &[f32]| (pair[1] - pair[0]).abs();
+        let click = samples
+            .windows(2)
+            .position(|pair| moved(pair) >= 1.3 * step);
+        click.map(|n| format!("a click at frame {n}"))
+    }
+
+    fn whole(samples: &[f32], what: &str) {
+        if let Some(why) = broken(samples) {
+            panic!("{what}: {why}");
         }
     }
 
     /// Changes the map of a playing subscription `changes` times, `every_ms` apart, as the engine
     /// does (a pass each 10 ms). Output 1 is on every map; the change is on output 2, or on
     /// output 1 itself (its other channel, which carries the same tone). Output 1 never misses a
-    /// frame, the session stays, and the feeds held stay few.
+    /// frame, the session stays, and the feeds held stay few. A run in which the machine stood
+    /// still says nothing of that, and is made again.
     fn changes_under_a_playing_output(last: u8, port: u16, changes: u64, every_ms: u64, own: bool) {
-        let Some(interface) = interface() else { return };
+        for _ in 0..5 {
+            match steady_changes(last, port, changes, every_ms, own) {
+                Ok(()) => return,
+                Err(why) => println!("made again: {why}"),
+            }
+        }
+        panic!("the machine stood still in each of 5 runs");
+    }
+
+    /// One run of `changes_under_a_playing_output`. An Err when output 1 broke and the machine
+    /// stood still: the card came later than SOUNDED_MS allows for (a replaced feed then goes
+    /// before the next one sounds), or output 3 broke too, which another subscription plays
+    /// that nobody changes.
+    fn steady_changes(
+        last: u8,
+        port: u16,
+        changes: u64,
+        every_ms: u64,
+        own: bool,
+    ) -> Result<(), String> {
+        let Some(interface) = interface() else {
+            return Ok(());
+        };
         let mut sender = Sender::start(
             interface,
             &format!("anyway-route runner changes {last}"),
             Ipv4Addr::new(239, 69, 251, last),
             port,
         );
-        let sink = TestSink::new(2, RATE);
+        let sink = TestSink::new(3, RATE);
         let mut runner = Runner::new(interface, opener(&sink));
         let map = |n: u64| match (own, n % 2) {
-            (false, 0) => vec![Some(0), None],
-            (false, _) => vec![Some(0), Some(1)],
-            (true, 0) => vec![Some(0), None],
-            (true, _) => vec![Some(1), None],
+            (false, 0) => vec![Some(0), None, None],
+            (false, _) => vec![Some(0), Some(1), None],
+            (true, 0) => vec![Some(0), None, None],
+            (true, _) => vec![Some(1), None, None],
         };
         runner.apply(&join(&sender.stream), Some(map(0))).unwrap();
-        let mut card = Card::new(&sink, 2);
-        until_playing(&mut runner, &mut card);
+        let mut other = join(&sender.stream);
+        if let Action::Join { id, .. } = &mut other {
+            *id = 2;
+        }
+        let unchanged = Some(vec![None, None, Some(0)]);
+        runner.apply(&other, unchanged).unwrap();
+        let both = |runner: &mut Runner| -> Vec<Report> {
+            let reports = runner.reports(net::local_now_ns());
+            reports.into_iter().map(|(_, report)| report).collect()
+        };
+        let mut card = Card::new(&sink, 3);
+        let began = Instant::now();
+        while !both(&mut runner).iter().all(|r| r.playing) {
+            assert!(began.elapsed() < DEADLINE, "never played");
+            card.run();
+        }
         card.run_blocks(20);
+        card.latest = 0;
         let before = packets(&runner, 1);
 
         let from = card.out.len();
@@ -2220,7 +2267,7 @@ pub(crate) mod tests {
                     .unwrap_or_else(|e| panic!("change {made}: {e}"));
             }
             card.run_blocks(1);
-            let now = report(&mut runner);
+            let now = &both(&mut runner)[0];
             assert_eq!(now.failed, None, "after change {made}");
             assert!(now.joined, "the session was stopped by change {made}");
             runner.collect();
@@ -2235,32 +2282,46 @@ pub(crate) mod tests {
             println!("quarter {part}: a block of 10 ms took {median} us, {worst} at most");
         }
         println!("{made} changes, {most} feeds held at most");
-        // The last map is played once the changes stop, by one feed.
+        // The last map is played once the changes stop, by one feed (and one for output 3).
         let ended = Instant::now();
-        while sink.feeds() > 1 {
+        while sink.feeds() > 2 {
             assert!(
                 ended.elapsed() < DEADLINE,
                 "{} feeds are still held",
                 sink.feeds()
             );
             card.run_blocks(1);
-            report(&mut runner);
+            both(&mut runner);
             runner.collect();
         }
         card.run_blocks(20);
         let out = &card.out[from..];
-        whole(&Card::channel(out, 0, 2), "output 1");
-        let second = Card::channel(&out[out.len() - 10 * BLOCK * 2..], 1, 2);
+        if let Some(why) = broken(&Card::channel(out, 0, 3)) {
+            let late = card.latest * 10;
+            let unchanged = broken(&Card::channel(out, 2, 3));
+            runner.stop_all();
+            let said = format!("output 1: {why}; the card came {late} ms late at most");
+            assert!(
+                late > u64::from(SOUNDED_MS) || unchanged.is_some(),
+                "{said}"
+            );
+            return Err(format!("{said}; output 3: {unchanged:?}"));
+        }
+        let second = Card::channel(&out[out.len() - 10 * BLOCK * 3..], 1, 3);
         if !own && changes % 2 == 1 {
             whole(&second, "output 2");
         } else {
             assert!(second.iter().all(|s| *s == 0.0), "output 2 sounds");
         }
         // The feed that plays, those that wait, and those fading out.
-        assert!(most <= 2 * (MOST_OUTGOING + 1), "{most} feeds were held");
+        assert!(
+            most <= 2 * (MOST_OUTGOING + 1) + 1,
+            "{most} feeds were held"
+        );
         assert!(packets(&runner, 1) > before, "the session was restarted");
         runner.stop_all();
         sender.stop();
+        Ok(())
     }
 
     #[test]
@@ -2425,7 +2486,20 @@ pub(crate) mod tests {
     /// how often in one more when it is over.
     #[test]
     fn a_new_subscription_waits_for_room_and_plays_under_changes_that_go_on() {
-        let Some(interface) = interface() else { return };
+        for _ in 0..5 {
+            match steady_new_subscription() {
+                Ok(()) => return,
+                Err(why) => println!("made again: {why}"),
+            }
+        }
+        panic!("the machine stood still in each of 5 runs");
+    }
+
+    /// One run of it. An Err as `steady_changes` gives one.
+    fn steady_new_subscription() -> Result<(), String> {
+        let Some(interface) = interface() else {
+            return Ok(());
+        };
         let mut sender = Sender::start(
             interface,
             "anyway-route runner no room",
@@ -2474,6 +2548,7 @@ pub(crate) mod tests {
         }
         card.run_blocks(20);
         let from = card.out.len();
+        card.latest = 0;
         let change = |runner: &mut Runner, card: &mut Card, n: usize| {
             for id in 1..=2 {
                 runner.apply(&Action::Refeed { id }, map(id, n)).unwrap();
@@ -2486,7 +2561,9 @@ pub(crate) mod tests {
         for n in 1..=100 {
             change(&mut runner, &mut card, n);
         }
+        let began = Instant::now();
         while sink.feeds() < 5 {
+            assert!(began.elapsed() < DEADLINE, "the mixer never filled");
             change(&mut runner, &mut card, 1);
         }
         runner.apply(&joined(3), map(3, 0)).unwrap();
@@ -2500,12 +2577,16 @@ pub(crate) mod tests {
             change(&mut runner, &mut card, n);
         }
         let out = &card.out[from..];
-        whole(&Card::channel(out, 0, 4), "output 1");
-        whole(&Card::channel(out, 1, 4), "output 2");
-        whole(
-            &Card::channel(&out[out.len() - 100 * BLOCK * 4..], 2, 4),
-            "output 3",
-        );
+        let last = &out[out.len() - 100 * BLOCK * 4..];
+        let late = card.latest * 10;
+        for (n, samples) in [out, out, last].into_iter().enumerate() {
+            if let Some(why) = broken(&Card::channel(samples, n, 4)) {
+                runner.stop_all();
+                let said = format!("output {}: {why}; the card came {late} ms late", n + 1);
+                assert!(late > u64::from(SOUNDED_MS), "{said}");
+                return Err(said);
+            }
+        }
         let waits = |notes: &[(u32, String)], id: u32, what: &str| {
             let lines = notes.iter().filter(|(of, l)| *of == id && l.contains(what));
             lines.count()
@@ -2534,6 +2615,7 @@ pub(crate) mod tests {
         assert!(runner.waits.is_empty());
         runner.stop_all();
         sender.stop();
+        Ok(())
     }
 
     #[test]
