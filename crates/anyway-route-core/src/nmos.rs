@@ -30,6 +30,7 @@ use anyway_control_nmos::is04::{
     TRANSPORT_RTP, TRANSPORT_RTP_MCAST,
 };
 use anyway_control_nmos::is08::CONTROL_CM_CTRL_V1_0;
+use anyway_control_nmos::ncp;
 use anyway_control_nmos::{IdScheme, TaiTime, Uuid};
 use serde_json::Map;
 
@@ -93,6 +94,8 @@ pub struct NodeSettings {
     /// The IS-05 Connection API and the IS-08 Channel Mapping API are served (their controls
     /// are listed).
     pub connection_api: bool,
+    /// The status monitors are served over IS-12 on the same port (their control is listed).
+    pub ncp: bool,
     /// The `--second-interface` address, when one is given: a Receiver's second leg.
     pub second_address: Option<Ipv4Addr>,
 }
@@ -100,6 +103,11 @@ pub struct NodeSettings {
 impl NodeSettings {
     fn base(&self) -> String {
         format!("http://{}:{}", self.address, self.port)
+    }
+
+    /// The URL of the IS-12 endpoint.
+    pub fn ncp_href(&self) -> String {
+        format!("ws://{}:{}{}", self.address, self.port, ncp::PATH)
     }
 
     /// The URL of the Connection API at `version` (`v1.1` or `v1.2`), with its trailing slash.
@@ -395,6 +403,9 @@ pub fn describe(core: &Core, settings: &NodeSettings) -> NodeResources {
             format!("{}/x-nmos/channelmapping/v1.0/", settings.base()),
         ));
     }
+    if settings.ncp {
+        controls.push(Endpointed::new(ncp::CONTROL_NCP_V1_0, settings.ncp_href()));
+    }
     if let Some(port) = settings.aes70_tcp {
         controls.push(Endpointed::new(
             CONTROL_AES70_TCP,
@@ -585,6 +596,7 @@ pub fn stand_in_mac(aid: &[u8; 16]) -> [u8; 6] {
 
 pub mod connection;
 pub mod mapping;
+pub mod monitor;
 
 /// The APIs served beside `api::Api`'s own two, as `/x-nmos/` lists them.
 pub const OTHER_APIS: [&str; 1] = ["channelmapping/"];

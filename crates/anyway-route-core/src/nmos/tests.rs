@@ -172,6 +172,7 @@ fn settings() -> NodeSettings {
         aes70_tcp: Some(65000),
         aes70_ws: Some(65001),
         connection_api: true,
+        ncp: true,
         second_address: None,
     }
 }
@@ -625,7 +626,7 @@ mod is05 {
             let snap = snapshot(&lock(&core), &settings);
             let mut api = Api::new(snap.resources.clone(), Cors::default());
             let mut served = Served::default();
-            sync(&mut api, &mut served, &Cors::default(), snap, t(10));
+            sync(&mut api, &mut served, snap, t(10));
             Node {
                 core,
                 settings,
@@ -675,13 +676,7 @@ mod is05 {
 
         fn sync(&mut self, at: u64) -> Synced {
             let snap = snapshot(&lock(&self.core), &self.settings);
-            sync(
-                &mut self.api,
-                &mut self.served,
-                &Cors::default(),
-                snap,
-                t(at),
-            )
+            sync(&mut self.api, &mut self.served, snap, t(at))
         }
 
         fn receiver(&self, i: usize) -> Uuid {
@@ -1121,6 +1116,70 @@ mod is05 {
     }
 
     #[test]
+    fn only_a_change_of_what_is_received_is_another_activation() {
+        let mut n = Node::new("receives", 2);
+        let rx = n.receiver(0);
+        let mut activate =
+            |sender: Option<&str>, sdp: &str| {
+                let (s, body) = n.call(
+                "PATCH",
+                &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged"),
+                Some(json!({"master_enable": true, "sender_id": sender, "activation": immediate(),
+                            "transport_file": {"data": sdp, "type": "application/sdp"}})),
+            );
+                assert_eq!(s, 200, "{body}");
+                receives(&n.api.receiver_active(rx).unwrap().params)
+            };
+        let first = activate(None, DESK);
+        let id = "8d1d7b7c-0b3c-4d63-9f2c-6f9d5a0e1b11";
+        let origin = DESK.lines().find(|l| l.starts_with("o=")).unwrap();
+        let moved_on = DESK.replace(origin, "o=- 1 99 IN IP4 192.0.2.20");
+        let more_text = format!("{DESK}a=x-anything:1\r\n");
+        assert_ne!(moved_on, DESK);
+        for (sender, sdp) in [
+            (None, DESK),
+            (Some(id), DESK),
+            (None, moved_on.as_str()),
+            (None, more_text.as_str()),
+        ] {
+            assert_eq!(activate(sender, sdp), first, "{sender:?} {sdp}");
+        }
+        for (from, to) in [
+            ("239.69.1.2", "239.69.1.3"),
+            ("audio 5004", "audio 5006"),
+            ("L24/48000/2", "L24/48000/1"),
+            ("L24/48000/2", "L16/48000/2"),
+        ] {
+            let sdp = DESK.replace(from, to);
+            assert_ne!(sdp, DESK, "{from}");
+            assert_ne!(activate(None, &sdp), first, "{to}");
+        }
+    }
+
+    #[test]
+    fn a_leg_that_is_off_is_not_received() {
+        use anyway_control_nmos::is05::{PortOrAuto, ReceiverLeg, ReceiverStaged, TransportFile};
+        let leg = |on: bool, port: u16| ReceiverLeg {
+            multicast_ip: Some(Some("239.69.1.2".parse().unwrap())),
+            destination_port: Some(PortOrAuto::Port(port)),
+            rtp_enabled: Some(on),
+            ..ReceiverLeg::default()
+        };
+        let of = |first: ReceiverLeg, second: ReceiverLeg| {
+            receives(&ReceiverStaged {
+                sender_id: None,
+                master_enable: true,
+                transport_file: TransportFile::default(),
+                transport_params: vec![first, second],
+            })
+        };
+        let one = of(leg(true, 5004), leg(false, 5004));
+        assert_eq!(of(leg(true, 5004), leg(false, 5006)), one);
+        assert_ne!(of(leg(true, 5006), leg(false, 5004)), one);
+        assert_ne!(of(leg(true, 5004), leg(true, 5004)), one);
+    }
+
+    #[test]
     fn an_activation_is_one_edit_and_one_history_line() {
         let mut n = Node::new("one", 2);
         let rx = n.receiver(0);
@@ -1133,6 +1192,17 @@ mod is05 {
         );
         assert_eq!(s, 200, "{body}");
         assert_eq!(history_len(&n), at + 1);
+        // Turned off and on again: a line for each, whoever does it to win time.
+        for on in [false, true] {
+            let at = history_len(&n);
+            let (s, body) = n.call(
+                "PATCH",
+                &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged"),
+                Some(json!({"master_enable": on, "activation": immediate()})),
+            );
+            assert_eq!(s, 200, "{body}");
+            assert_eq!(history_len(&n), at + 1);
+        }
         // A send moved and disabled at once: one line too.
         let tx = n.sender(0);
         let at = history_len(&n);
@@ -1847,13 +1917,7 @@ mod is05 {
             let snap = snapshot(&lock(&self.core), &self.settings);
             self.api = Api::new(snap.resources.clone(), Cors::default());
             self.served = Served::default();
-            sync(
-                &mut self.api,
-                &mut self.served,
-                &Cors::default(),
-                snap,
-                t(30),
-            );
+            sync(&mut self.api, &mut self.served, snap, t(30));
         }
     }
 
@@ -3941,5 +4005,139 @@ mod is08 {
             200,
             "again: nothing to do, and no error"
         );
+    }
+}
+
+/// The readings of a running core, as the monitors take them.
+mod monitors {
+    use std::time::Duration;
+
+    use anyway_control_nmos::ncp::monitor::{Observation, Reading};
+    use anyway_control_nmos::ncp::Direction;
+
+    use super::*;
+    use crate::nmos::monitor::{Link, Reader};
+    use crate::send_state::{LinkKind, PtpState, SendAction, SendReport};
+
+    struct Bench {
+        core: Core,
+        reader: Reader,
+        ms: u64,
+        sent: u64,
+    }
+
+    impl Bench {
+        fn new(tag: &str) -> (Dir, Bench) {
+            let d = Dir::new(tag);
+            let mut core = open(&d, 2);
+            core.send_link(0, 1_000, LinkKind::Wired);
+            core.send_clock(0, 1_000, PtpState::Following);
+            core.send_source(0, 1_000, Some(4));
+            let b = Bench {
+                core,
+                reader: Reader::default(),
+                ms: 0,
+                sent: 0,
+            };
+            (d, b)
+        }
+
+        /// One pass of the engine, 250 ms on: the send reports `more` packets.
+        fn pass(&mut self, more: u64) {
+            self.ms += 250;
+            self.sent += more;
+            for a in self.core.take_send_actions() {
+                if let SendAction::Open { spec } = a {
+                    self.sent = more;
+                    self.report(spec.id, spec.generation);
+                }
+            }
+            let send = self.core.patch().sends[0].id;
+            let generation = self.core.send_state(send).unwrap().generation;
+            self.report(send, generation);
+            self.core.tick(self.ms, 1_000 + self.ms);
+        }
+
+        fn report(&mut self, id: u32, generation: u64) {
+            let report = SendReport {
+                open: true,
+                sent: self.sent,
+                failed: 0,
+                resyncs: 0,
+                source_gaps: 0,
+                sdp: None,
+                died: None,
+                generation,
+            };
+            self.core.send_report(self.ms, 1_000 + self.ms, id, report);
+        }
+
+        /// The Sender as read now, the engine having had a pass or not.
+        fn look(&mut self) -> Observation {
+            let up = [Link {
+                name: "en0".into(),
+                up: Some(true),
+            }];
+            let now = Duration::from_millis(self.ms);
+            let (_, _, o) = self
+                .reader
+                .read(&self.core, &settings(), &up, now, &|_, _| 1)
+                .into_iter()
+                .find(|(d, _, _)| *d == Direction::Sender)
+                .unwrap();
+            o
+        }
+    }
+
+    #[test]
+    fn an_engine_that_stops_looking_is_not_believed() {
+        let (_d, mut b) = Bench::new("pulse");
+        assert!(matches!(b.look().link, Reading::NotMeasured(_)), "not yet");
+        for _ in 0..12 {
+            b.pass(250);
+            b.look();
+        }
+        let o = b.look();
+        assert_eq!(
+            (&o.connection, &o.link),
+            (&Reading::Healthy, &Reading::Healthy)
+        );
+        // The passes stop; every state stays as it was.
+        let mut healthy = 0;
+        for _ in 0..12 {
+            b.ms += 250;
+            healthy += u32::from(b.look().link == Reading::Healthy);
+        }
+        assert!(healthy <= 8, "{healthy} looks");
+        let o = b.look();
+        for r in [&o.link, &o.connection, &o.synchronization, &o.stream] {
+            assert!(matches!(r, Reading::NotMeasured(_)), "{r:?}");
+        }
+        assert_eq!(o.source, None);
+        b.pass(250);
+        assert_eq!(b.look().link, Reading::Healthy);
+    }
+
+    #[test]
+    fn a_send_whose_count_stands_still_is_not_healthy() {
+        let (_d, mut b) = Bench::new("count");
+        for _ in 0..12 {
+            b.pass(250);
+            b.look();
+        }
+        let before = b.look();
+        assert_eq!(before.connection, Reading::Healthy);
+        // The engine's passes go on and hear nothing of the send: no report at all.
+        for _ in 0..9 {
+            b.ms += 250;
+            b.core.tick(b.ms, 1_000 + b.ms);
+            b.look();
+        }
+        let o = b.look();
+        assert_ne!(o.connection, Reading::Healthy);
+        assert_ne!(o.stream, Reading::Healthy);
+        assert_eq!(o.alive, before.alive, "nothing left");
+        b.pass(250);
+        assert_eq!(b.look().alive, before.alive + 1);
     }
 }

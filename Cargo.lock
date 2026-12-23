@@ -218,9 +218,13 @@ version = "0.1.0-beta.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e83db8cd964e89290719e06399d99db21365b26a376b805f0b8dfd7a39d5b2cf"
 dependencies = [
+ "anyway-http",
+ "futures-util",
  "serde",
  "serde_json",
  "sha1",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]
@@ -252,6 +256,18 @@ dependencies = [
  "libc",
  "socket2 0.6.7",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "anyway-http"
+version = "0.1.0-beta.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d24ec815a98c4987e4eddf5bd990aef36f743f6a75d07952bd78ea37a4c32800"
+dependencies = [
+ "httparse",
+ "if-addrs 0.16.0",
+ "socket2 0.6.7",
+ "tokio",
 ]
 
 [[package]]
@@ -287,6 +303,7 @@ version = "0.1.0-beta.3"
 dependencies = [
  "anyway-control-discovery",
  "anyway-control-net",
+ "anyway-control-nmos",
  "anyway-dns",
  "anyway-route",
  "anyway-stream",

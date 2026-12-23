@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use anyway_control_net::device::IpPrefix;
 use anyway_route::core::core::{lock, Core, Refused, Shared};
 use anyway_route::core::nmos::connection::{
-    settle, snapshot, sync, Activated, Served, Snapshot, Synced,
+    receives, sends, settle, snapshot, sync, Activated, Served, Snapshot, Synced,
 };
 use anyway_route::core::nmos::mapping::{known_of, CoreMap, Mapped, SharedKnown};
 use anyway_route::core::nmos::model::api::{
@@ -50,11 +50,15 @@ use anyway_route::core::nmos::model::is05::{
     NmosError, ReceiverLeg, ReceiverStaged, SenderStaged, TransportFile,
 };
 use anyway_route::core::nmos::model::is08::{is_channel_mapping, ChannelMapping};
+use anyway_route::core::nmos::model::ncp::net::{
+    Ncp, Options as NcpOptions, Pieces, UncheckedRequest,
+};
+use anyway_route::core::nmos::model::ncp::{Access, Config, Device, Direction, Host, NoLabels};
 use anyway_route::core::nmos::model::registration::{
     Answer, Call, Event, Registrar, Registry, Skipped,
 };
 use anyway_route::core::nmos::model::{TaiTime, Uuid};
-use anyway_route::core::nmos::{NodeSettings, Versions, OTHER_APIS};
+use anyway_route::core::nmos::{monitor, NodeSettings, Versions, OTHER_APIS};
 use anyway_route::core::store::Mode;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -155,8 +159,7 @@ impl Options {
     fn origin_allowed(&self, origin: &str) -> bool {
         match &self.cors {
             Cors::Any => true,
-            Cors::Listed(l) => l.iter().any(|o| o.eq_ignore_ascii_case(origin)),
-            _ => false,
+            cors => cors.allows_write(origin),
         }
     }
 }
@@ -178,8 +181,6 @@ pub struct Node {
     pub said: Vec<String>,
     /// The Senders and Receivers on the Connection API.
     pub served: Served,
-    /// The CORS policy (the handler is made anew when a Sender or Receiver goes).
-    pub cors: Cors,
     /// Moves with each change the Connection API's face applies.
     pub edits: Arc<AtomicU64>,
     /// The Receivers the face activated, whose staged legs are brought in line.
@@ -203,6 +204,108 @@ pub struct Node {
     pub mapped: Mapped,
     /// The streams it shows as Inputs, shared with [`Node::map`]'s.
     pub known: SharedKnown,
+    /// The status monitors, when they are served.
+    pub monitors: Option<Monitors>,
+}
+
+/// The status monitors (BCP-008-01 and BCP-008-02) and what they are read from.
+pub struct Monitors {
+    pub ncp: Ncp,
+    core: Shared,
+    reader: monitor::Reader,
+    /// The interfaces as last read (see [`read_links`]).
+    links: Vec<monitor::Link>,
+    start: Instant,
+}
+
+impl Monitors {
+    /// The monitors of the engine `core`, for sessions let in by `options`.
+    /// `say` writes a line in the history: what a controller changed of one.
+    pub fn new(
+        core: Shared,
+        settings: &NodeSettings,
+        options: &Options,
+        say: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Monitors {
+        let c = lock(&core);
+        let device = Device::new(
+            Config {
+                manufacturer: anyway_route::core::nmos::MANUFACTURER.into(),
+                website: Some("https://anyway.audio".into()),
+                product: anyway_route::core::nmos::PRODUCT.into(),
+                product_key: "anyway-route".into(),
+                revision: env!("CARGO_PKG_VERSION").into(),
+                serial: anyway_route::core::nmos::ids(&c).node().to_string(),
+            },
+            c.patch().name.clone(),
+        );
+        drop(c);
+        let mut o = NcpOptions::default();
+        o.cors = options.cors.clone();
+        Monitors {
+            ncp: Ncp::new(device, Box::new(Record { say }), o),
+            core,
+            reader: monitor::Reader::default(),
+            links: read_links(settings),
+            start: Instant::now(),
+        }
+    }
+}
+
+/// What the monitors ask of the engine: a line in the history for what a controller changed (a
+/// reset takes a fault's message from every controller). No label is kept: over AES70 that
+/// needs an administrator, which an NMOS peer is not.
+struct Record {
+    say: Arc<dyn Fn(String) + Send + Sync>,
+}
+
+impl Host for Record {
+    fn keep_label(&mut self, path: &[String], label: Option<&str>) -> Result<(), String> {
+        NoLabels.keep_label(path, label)
+    }
+
+    fn note(&mut self, peer: IpAddr, what: &str) {
+        (self.say)(format!("NMOS: {what}, by {peer}"));
+    }
+}
+
+/// Whether each of the node's interfaces is up. On Linux the system says (`carrier`); elsewhere
+/// only that an interface is gone, with its address, is known. Reads files: not for a thread
+/// that must not wait.
+pub fn read_links(settings: &NodeSettings) -> Vec<monitor::Link> {
+    let addresses = [Some(settings.address), settings.second_address];
+    settings
+        .interfaces
+        .iter()
+        .zip(addresses.into_iter().flatten())
+        .map(|(i, address)| {
+            let there = anyway_stream::link::interface_present(address);
+            monitor::Link {
+                name: i.name.clone(),
+                up: match there {
+                    false => Some(false),
+                    // This computer itself: no cable, no radio.
+                    true if address.is_loopback() => Some(true),
+                    true => carrier(&i.name),
+                },
+            }
+        })
+        .collect()
+}
+
+/// Linux's `carrier` of an interface; none where there is no such file. The file of an
+/// interface that was turned off does not read: that is down.
+fn carrier(name: &str) -> Option<bool> {
+    if name.is_empty() || name.contains(['/', '.']) {
+        return None;
+    }
+    let file = std::path::Path::new("/sys/class/net")
+        .join(name)
+        .join("carrier");
+    if !file.exists() {
+        return None;
+    }
+    Some(std::fs::read_to_string(file).is_ok_and(|t| t.trim() == "1"))
 }
 
 /// How many snapshots in a row a refresh pass lets go as stale before it applies one anyway.
@@ -259,7 +362,7 @@ impl Node {
         api.set_other_apis(OTHER_APIS.to_vec());
         let mut served = Served::default();
         // The same resources again: their versions stay; the Connection API is filled.
-        let _ = sync(&mut api, &mut served, &cors, snap, now);
+        let _ = sync(&mut api, &mut served, snap, now);
         let _ = api.take_changed();
         Node {
             api,
@@ -269,7 +372,6 @@ impl Node {
             registries: BTreeMap::new(),
             said: Vec::new(),
             served,
-            cors,
             edits,
             activated: Activated::default(),
             wake: Default::default(),
@@ -284,7 +386,40 @@ impl Node {
             rounds: Default::default(),
             mapped,
             known: Default::default(),
+            monitors: None,
         }
+    }
+
+    /// Reads the engine for the status monitors, and tells their sessions what changed. Takes
+    /// the core's lock with the node's held: the listener's order.
+    pub fn look(&mut self) {
+        let Some(m) = self.monitors.as_mut() else {
+            return;
+        };
+        let api = &self.api;
+        let activation = |direction, id| match direction {
+            Direction::Receiver => api.receiver_active(id).map_or(0, |a| receives(&a.params)),
+            Direction::Sender => api.sender_active(id).map_or(0, |a| sends(&a.params)),
+        };
+        let (name, (works, details), seen) = {
+            let c = lock(&m.core);
+            let now = m.start.elapsed();
+            (
+                c.patch().name.clone(),
+                monitor::operational_state(&c),
+                m.reader
+                    .read(&c, &self.settings, &m.links, now, &activation),
+            )
+        };
+        let there = monitor::monitored(api.resources());
+        m.ncp.with_device(|d, now| {
+            d.set_name(&name);
+            d.set_state(Some(works), details, now);
+            d.set_monitors(&there);
+            for (direction, id, o) in &seen {
+                d.observe(*direction, *id, o, now);
+            }
+        });
     }
 
     /// Brings [`Node::query_apis`] in line with the registration: the Query APIs of the
@@ -340,8 +475,7 @@ impl Node {
     /// whether anything changed.
     pub fn apply_now(&mut self, snap: Snapshot, now: TaiTime) -> bool {
         let mapped = snap.mapped.clone();
-        let Synced { changes, queued } =
-            sync(&mut self.api, &mut self.served, &self.cors, snap, now);
+        let Synced { changes, queued } = sync(&mut self.api, &mut self.served, snap, now);
         // The channel map's changes, whoever made them (IS-08 "Version Increments").
         let remapped = self.remapped(mapped, now);
         let mut changed = !changes.is_empty();
@@ -900,6 +1034,8 @@ async fn read_request(
 /// Requests refused by the listener's rules (peer, Host, Origin, bounds), counted.
 pub static REFUSED: AtomicU64 = AtomicU64::new(0);
 
+/// Answers one request; or gives back a request for the status monitors' WebSocket, with its
+/// connection, for a session that does not hold a place among the short requests.
 async fn serve_one(
     mut stream: TcpStream,
     node: Shared_,
@@ -907,11 +1043,14 @@ async fn serve_one(
     face: FaceFn,
     peer: SocketAddr,
     reached: Reached,
-) {
+) -> Option<(TcpStream, Head)> {
     let answer =
         match tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream, &options, &reached))
             .await
         {
+            Ok(Ok((head, body))) if body.is_empty() && Ncp::is_for(&head.target) => {
+                return Some((stream, head));
+            }
             Ok(Ok((head, body))) => {
                 // Off the runtime's threads: the face may save the patch (a file write).
                 let node = node.clone();
@@ -960,6 +1099,8 @@ async fn serve_one(
                     let before = n.waiting();
                     let answer = n.api.handle(&req, tai_now(), &mut face);
                     n.take_activated();
+                    // An activation shows in its monitor at once.
+                    n.look();
                     if let Some(map) = n
                         .map
                         .clone()
@@ -979,11 +1120,11 @@ async fn serve_one(
                 }
             }
             // The connection closed or failed: nothing to answer, nothing refused.
-            Ok(Err(0)) => return,
+            Ok(Err(0)) => return None,
             // Too slow: a bound.
             Err(_) => {
                 REFUSED.fetch_add(1, Ordering::Relaxed);
-                return;
+                return None;
             }
             Ok(Err(status)) => {
                 REFUSED.fetch_add(1, Ordering::Relaxed);
@@ -996,6 +1137,33 @@ async fn serve_one(
         stream.shutdown().await
     })
     .await;
+    None
+}
+
+/// Serves a session of the status monitors (IS-12) until either side ends it. Its own limits
+/// hold it ([`Ncp`]). It may do what an NMOS peer may do by the engine's rule, which is what an
+/// operator may (`CoreFace::source`): the settings of a monitor, not a label.
+async fn monitor_session(stream: TcpStream, head: Head, node: &Shared_, peer: SocketAddr) {
+    let ncp = lock_node(node).monitors.as_ref().map(|m| m.ncp.clone());
+    let Some(ncp) = ncp else {
+        let mut stream = stream;
+        let bytes = write_answer(&refusal(404));
+        let _ = tokio::time::timeout(WRITE_TIMEOUT, stream.write_all(&bytes)).await;
+        return;
+    };
+    let stream = Pieces::new(stream);
+    let request = UncheckedRequest {
+        method: head.method,
+        target: head.target,
+        // The listener's Host rule has decided, for this connection; the sessions' own is given a
+        // name it always lets in.
+        host: Some("localhost".into()),
+        origin: head.origin,
+        websocket_key: head.websocket_key,
+        ..UncheckedRequest::default()
+    };
+    ncp.upgrade(stream, &request, peer.ip(), Access::Operate)
+        .await;
 }
 
 /// This computer's own `.local` names, asked of the system again when older than
@@ -1053,6 +1221,9 @@ pub async fn serve(listener: TcpListener, node: Shared_, options: Options, face:
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         };
+        // An answer in more than one piece does not wait for the peer to
+        // confirm the first.
+        let _ = stream.set_nodelay(true);
         let Ok(local) = stream.local_addr() else {
             continue;
         };
@@ -1097,9 +1268,12 @@ pub async fn serve(listener: TcpListener, node: Shared_, options: Options, face:
             network: !local.ip().is_loopback(),
         };
         tokio::spawn(async move {
-            serve_one(stream, node, options, face, peer, reached).await;
+            let session = serve_one(stream, node.clone(), options, face, peer, reached).await;
             drop(place);
             leave(&per_peer, peer.ip());
+            if let Some((stream, head)) = session {
+                monitor_session(stream, head, &node, peer).await;
+            }
         });
     }
 }
@@ -1841,6 +2015,14 @@ pub async fn refresh(
                     n.tell_rate(may, Instant::now());
                     n.make_scheduled(&map, now);
                 }
+                let settings = n.monitors.is_some().then(|| n.settings.clone());
+                drop(n);
+                // Files are read with no lock held.
+                if let Some(links) = settings.map(|s| read_links(&s)) {
+                    if let Some(m) = lock_node(&node).monitors.as_mut() {
+                        m.links = links;
+                    }
+                }
                 lines
             })
         };
@@ -1865,6 +2047,7 @@ pub async fn refresh(
                 n.apply_now(snap, tai_now());
                 n
             };
+            n.look();
             lines.extend(discovery.step(&mut n, mdns.as_ref()));
             break;
         }
@@ -1938,6 +2121,7 @@ pub struct Running {
 /// port is let go and nothing goes on heartbeating; nothing is unregistered.
 impl Drop for Running {
     fn drop(&mut self) {
+        self.close_sessions();
         for t in [
             &mut self.serving,
             &mut self.refreshing,
@@ -1982,6 +2166,15 @@ pub async fn start(
         n.known = known;
     }
     n.activated = start.activated.clone();
+    if n.settings.ncp {
+        n.monitors = Some(Monitors::new(
+            core.clone(),
+            &n.settings,
+            &start.options,
+            say.clone(),
+        ));
+        n.look();
+    }
     let node = Arc::new(Mutex::new(n));
     let discovery = Discovery::new(&start.registries, start.development, &name);
     let (stop, stopping) = watch::channel(false);
@@ -2027,10 +2220,18 @@ pub async fn start(
 }
 
 impl Running {
+    /// Ends the status monitors' sessions: once the refresh stops, what they show is old.
+    fn close_sessions(&self) {
+        if let Some(m) = &lock_node(&self.node).monitors {
+            m.ncp.close();
+        }
+    }
+
     /// Unregisters (children first, the node last; at most [`UNREGISTER_WAIT`]), withdraws
     /// the advertisement and stops serving.
     pub async fn stop(mut self) {
         let _ = self.stop.send(true);
+        self.close_sessions();
         // The refresh ends its pass and withdraws the advertisement.
         if let Some(mut t) = self.refreshing.take() {
             if tokio::time::timeout(STOPPING_CALL, &mut t).await.is_err() {

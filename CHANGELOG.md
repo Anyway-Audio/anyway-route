@@ -9,6 +9,15 @@ listed at its end.
 
 ## Unreleased
 
+### Added: status monitoring for NMOS controllers
+
+- **Any NMOS controller can see whether each Receiver and Sender works** (with `--nmos`):
+  IS-12, with the monitors of BCP-008-01 and BCP-008-02: the link, the packets, the
+  synchronisation, the stream or the input, and one overall status, told as it changes, with
+  the cause in words and counts of lost and late packets. What the engine cannot measure is
+  never shown as healthy: it reads partially healthy, "Not measured: ...". See `docs/nmos.md`,
+  "Status monitoring".
+
 ### Added: NMOS channel mapping (IS-08) and system parameters (IS-09)
 
 - **An NMOS controller can route single channels** of an engine started with `--nmos`: the

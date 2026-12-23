@@ -1,8 +1,9 @@
 # NMOS
 
-An engine started with `--nmos` is an AMWA NMOS node: it serves the IS-04 v1.3 Node API,
-the IS-05 Connection API (v1.1 and v1.2) and the IS-08 Channel Mapping API (v1.0), registers with an NMOS registry, and advertises
-itself peer-to-peer while no registry is found. NMOS is **off unless `--nmos` is given**.
+An engine started with `--nmos` is an AMWA NMOS node: it serves the IS-04 v1.3 Node API, the
+IS-05 Connection API (v1.1 and v1.2), the IS-08 Channel Mapping API (v1.0) and the status of each
+Receiver and Sender (IS-12, BCP-008), registers with an NMOS registry, and advertises itself
+peer-to-peer while no registry is found. NMOS is **off unless `--nmos` is given**.
 
 What this version does and does not do, and the rules it follows. The design is the
 coordination note "Anyway and NMOS: IS-04 and IS-05 design" (approved 2026-12-19).
@@ -35,6 +36,7 @@ advertisement made and withdrawn.
 | `/x-nmos/node/v1.3/` | The IS-04 v1.3 Node API: `self`, `devices`, `sources`, `flows`, `senders`, `receivers`, each by ID. `PUT /receivers/{id}/target` (deprecated) answers 501. |
 | `/x-nmos/connection/v1.1/`, `/x-nmos/connection/v1.2/` | The IS-05 Connection API: each Sender and Receiver's `constraints`, `staged`, `active`, `transporttype`, a Sender's `transportfile`; `bulk`. Immediate and scheduled (relative, absolute) activations. See "Connection management" below. |
 | `/x-nmos/channelmapping/v1.0/` | The IS-08 Channel Mapping API: `inputs`, `outputs`, `io`, `map/active`, `map/activations` (immediate, relative and absolute). See "Channel mapping" below. |
+| `/x-nmos/ncp/v1.0` | The IS-12 control protocol (WebSocket): the status monitors. See "Status monitoring" below. |
 
 Every path answers with or without a trailing slash. The answers are those of Anyway Control's
 `anyway-control-nmos`, the NMOS model with no I/O.
@@ -47,7 +49,7 @@ keeps no copy of the patch of its own.
 | IS-04 | Anyway Route |
 |---|---|
 | Node | The engine. Its ID is the device core's NMOS node ID of the engine's device ID (the `device-id` file beside the patch file): kept across restarts and upgrades. `href` and the API endpoint are the `--interface` address and the NMOS port. `clocks`: `clk0`, PTP while a grandmaster is known (its identity, locked, traceable when its clock class is 6), else internal; `clk1`, internal (the engine's own clock). `interfaces`: the `--interface` and the `--second-interface`, with their hardware addresses where the system shows them (Linux), else a stand-in, locally administered address made from the device ID (said at start). |
-| Device | One, labelled with the engine's name. Its controls: the AES70 endpoints (`urn:x-anyway:control:aes70-tcp`, and `urn:x-anyway:control:aes70-ws` while the device core's WebSocket listener runs). |
+| Device | One, labelled with the engine's name. Its controls: IS-05 and IS-12 (`urn:x-nmos:control:ncp/v1.0`), and the AES70 endpoints (`urn:x-anyway:control:aes70-tcp`, and `urn:x-anyway:control:aes70-ws` while the device core's WebSocket listener runs). |
 | Source, Flow, Sender | One each per send of L16 or L24 (a send of another encoding is left out). IDs from the send's uid: a rename or a format change keeps them. The Source's channels are named after the inputs they carry; its clock is `clk0`, or `clk1` with `--send-own-clock`. The Flow is raw audio, L24 or L16, at the send's rate. The Sender is `urn:x-nmos:transport:rtp.mcast`, bound to the first interface; `subscription.active` is the send's being enabled; `manifest_href` is its Connection API `transportfile`. |
 | Receiver | One per output pair of the sound device ("Out 1-2", "Out 3-4", ...; an odd last output is a one-channel Receiver). It is whichever subscription holds the pair's first output, else the one holding its second (a mono subscription on an even output): `subscription.active` is that subscription's being enabled. Bound to each interface the engine has (a subscription may take a second path on the second interface). |
 
@@ -59,6 +61,67 @@ each send's Source, Flow and Sender (`<send name>:Audio`) and on each Receiver
 Versions: a resource keeps its `version` while it is unchanged, and takes the next TAI time
 (strictly later than the one it had) when it changes; the changed resource is registered again.
 A change made from the routing page or over AES70 shows within 250 ms.
+
+## Status monitoring (IS-12, BCP-008-01 and BCP-008-02)
+
+Each Receiver and each Sender has a monitor that any NMOS controller can read and subscribe to,
+over a WebSocket at `ws://<address>:<port>/x-nmos/ncp/v1.0` (the Device lists it as
+`urn:x-nmos:control:ncp/v1.0`). The statuses are read from the engine 4 times a second and at each
+IS-05 activation. How they change with time (the reporting delay of 3 s, the counters, the messages)
+is BCP-008's, in Anyway Control's `docs/design/nmos-is12.md`.
+
+| Status | Healthy | Partially healthy | Unhealthy |
+|---|---|---|---|
+| Link | Every interface used is up: Linux says so, or packets come in on it | One of two is down; **or it cannot be told** (macOS and Windows, until packets come in) | Down, or its address has gone |
+| Connection (Receiver) | Packets come, none lost or late in the last second, and the sound has not dropped out | One of the two paths brings nothing | No packets for half a second; packets lost or too late to play; not received at all, and why |
+| Stream (Receiver) | It plays as described | The playout jumps again and again; **or no packets, so it cannot be told** | A format the engine cannot play |
+| Transmission (Sender) | Packets leave | | None leave, or the network refused some in the last second, and why |
+| Essence (Sender) | The input gives audio | It gave too little in time; **or nothing is sent, so it cannot be told** | No input device, or too few inputs |
+| Synchronisation | Locked to a PTP leader | The leader changed a moment ago; PTP is locked, but the stream is timed by its own packets; **or it cannot be told** | No lock, or it was lost |
+
+- **What is not measured is never healthy.** NMOS has no value for "not known", so it reads
+  partially healthy, with a message that starts "Not measured:". The one exception is
+  BCP-008's own rule: for the reporting delay after it is turned on, the connection and the
+  stream read healthy, whatever is known. Until a packet comes, the message beside it says
+  "Just switched on: no packets yet".
+- **A dead stream cannot be kept healthy by activating it again.** An activation that changes
+  nothing of what is received (groups, ports, sources, format) gives no new delay and resets
+  nothing; one that does gives a new delay
+  only if a packet has come since the last. Turned off for a second or more and on again, it is a
+  new start, as BCP-008 asks: it reads inactive, which everybody watching sees, then healthy for
+  the delay. Each turn is a line in the history, with the address it came from.
+- **What is old is not shown.** If the engine's passes stop for 2 s, or the count of a send that
+  should be sending stands still for 2 s, or the node itself stops looking, every status it
+  touches reads "Not measured". When the engine stops, the sessions are closed.
+- **On macOS and Windows the link is not read yet.** A Receiver that packets come in on reads up. An
+  idle one reads "Not measured", with its overall status still inactive. A Sender that is on reads
+  partially healthy, link and overall, for as long as it is on, unless the engine is locked to a
+  PTP leader (its packets show that the interface hears). An interface whose address has gone
+  reads down everywhere.
+- Synchronisation is **not used** for a stream whose SDP names no PTP clock, for a send on the
+  engine's own clock, and while this engine is the PTP leader.
+- **Silence is not looked for**: a Sender with an input that is silent is healthy.
+- Lost and late packets, and packets the network refused, are counted from the last activation or
+  reset.
+- A controller may change how a monitor reports (`statusReportingDelay`,
+  `autoResetCountersAndMessages`, `ResetCountersAndMessages`), as it may make a connection: an
+  NMOS peer has an operator's rights. The change holds until the engine stops, and the delay is at
+  most 10 s. What a controller changes or resets is a line in the history, with its address and
+  what the monitor said (one line of a sort for an address, the next after 10 s, 1 min, 10 min and
+  then an hour; a reset never waits more than a minute). It may **not** set a user label (401):
+  over AES70 that needs an administrator too.
+  **Accepted for now**: the AMWA testing tool's suite IS-12-01 sets user labels, so against the
+  engine it gives 26 Fail (98 Pass, 13 Could Not Test, 11 Test Disabled, 3 Not Applicable, of
+  151; `nmos-testing` commit `017b7d8`, 2026-12-22), all from that one refusal: an engine changed
+  to take labels, for one run, gave 118 Pass and 0 Fail. The suites of the monitors themselves have
+  no Fail (BCP-008-01-01: 98 Pass, 4 Manual; BCP-008-02-01: 94 Pass, 7 Manual).
+- What waits for controllers that do not read is at most 4 MiB for one and 12 MiB for all: the one
+  with the most is closed first. A session closed or refused is a line in the history. An answer
+  holds 256 KiB; a command past it is told to be sent again in a message of its own.
+- At most 16 sessions, 4 from one address (when all are taken, a new address gets the place of the
+  oldest session of the address with the most). The last 2 are for this computer. So 14 addresses
+  with one session each do keep every other address out. Sessions do not take the places of the
+  other APIs' requests.
 
 ## Registration and discovery
 
@@ -353,7 +416,7 @@ With `--no-announce` or `--discovery sap` none is looked for.
   addresses, IPv4-mapped ones included), and a `_nmos-query._tcp` on the registry's host is believed. While it fetches,
   the NMOS node's lock is held, so other NMOS requests and the registration's next heartbeat
   wait up to 2 s (well inside the registry's 12 s expiry).
-- Not yet: unicast DNS-SD, BCP-004-01 receiver capabilities, BCP-008, IS-12; the
+- Not yet: unicast DNS-SD, BCP-004-01 receiver capabilities; the
   routing page as an NMOS controller; the `sender_id` kept in
   the patch file (it is kept while the engine runs); a transport file for a send that is not
   sending.

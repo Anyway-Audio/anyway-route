@@ -156,12 +156,13 @@ impl Node {
             aes70_tcp: None,
             aes70_ws: None,
             connection_api: true,
+            ncp: false,
             second_address: second,
         };
         let snap = snapshot(&lock(&core), &settings);
         let mut api = Api::new(snap.resources.clone(), Cors::default());
         let at = TaiTime::new(1, 0).unwrap();
-        sync(&mut api, &mut Served::default(), &Cors::default(), snap, at);
+        sync(&mut api, &mut Served::default(), snap, at);
         Node {
             core,
             engine: Some(engine),
