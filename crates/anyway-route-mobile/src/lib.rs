@@ -539,6 +539,13 @@ impl MobileCore {
         self.control.shown_now(&device).map(ShownDevice::from)
     }
 
+    /// Device `device` as it is saved, to ask the person about before `forget`: while another
+    /// device answers there (`other_device`), it is the saved one's name that the question must
+    /// show. None when there is no such row.
+    pub fn saved_device(&self, device: String) -> Option<ShownDevice> {
+        self.control.saved_as(&device).map(ShownDevice::from)
+    }
+
     /// "Add as mine": the device found on the network becomes the person's own, saved with which
     /// device it is and kept on any network. Refused, with a line and nothing done, when it is
     /// another by now than the one they read about.
@@ -557,8 +564,8 @@ impl MobileCore {
     /// version: not saved, and not listed unless it is found on the network again. What a
     /// person mistyped stays listed, unreachable, until this. A paired device is forgotten
     /// whole: this version keeps no keys, and one that does forgets them here too. NotFound
-    /// when there is no such device; refused, with the reason, for one only found, or when it
-    /// has changed since they read about it.
+    /// when there is no such device; refused, with the reason, for one only found, or when
+    /// another is saved there than the one they read about (`saved_device`).
     pub fn forget(&self, shown: ShownDevice) -> Result<(), CoreError> {
         self.control.forget(&shown.into())
     }
@@ -803,6 +810,11 @@ impl MobileCore {
     /// they pair: the first of the code's addresses, in order, that answers as an Anyway engine,
     /// asked its name. Refused for a code that is not an engine's or when no address answers.
     /// Nothing is saved. Blocks while it asks: call it off the main thread.
+    ///
+    /// **It connects, so only at the person's word.** A code they scanned in the app is theirs. An
+    /// `anyway://` link is not: any web page can open one, and would have the phone connect to
+    /// addresses of its choice. For a link, show what the code itself says first
+    /// (`engine_code`, which connects to nothing), and call this once they have agreed.
     pub fn ask_engine(&self, code: String) -> Result<ShownDevice, CoreError> {
         let c = pairing::parse_with(&code, &reach_now(self.pair_loopback))?;
         let rt = self.runtime.as_ref().ok_or(CoreError::Unreachable)?;
@@ -825,7 +837,8 @@ impl MobileCore {
     }
 
     /// Pairs with the engine the person read about (`ask_engine`): it is asked once more who it
-    /// is, and is theirs from then on, saved with which device it is before this returns. Its
+    /// is, and is theirs from then on, saved with which device it is before this returns, in the place of
+    /// another that was saved at that address. Its
     /// id; Unreachable when it does not answer any more, refused when another does. Blocks while
     /// it asks: call it off the main thread.
     pub fn pair(&self, shown: ShownDevice) -> Result<String, CoreError> {

@@ -791,6 +791,20 @@ impl Inner {
         })
     }
 
+    /// Device `id` as it is saved, whoever answers there now: what the person lets go of.
+    fn saved_as(&self, id: &str) -> Option<Shown> {
+        let d = self.devices.iter().find(|d| d.id == id)?;
+        let saved = self.who.get(id).map(|w| w.aid);
+        Some(Shown {
+            id: id.to_string(),
+            at: self
+                .address_of(id)
+                .map_or_else(String::new, |at| at.to_string()),
+            aid: saved.or_else(|| device_id(d)),
+            name: model::display_name(&d.shown_name()),
+        })
+    }
+
     /// Whether the device the person read about is the one there now; else what is said.
     fn still(&self, shown: &Shown) -> Result<(), CoreError> {
         let now = self.shown_now(&shown.id).ok_or(CoreError::NotFound)?;
@@ -1083,6 +1097,11 @@ impl Control {
         lock(&self.inner).shown_now(id)
     }
 
+    /// Device `id` as it is saved, for the person to read about before they forget it.
+    pub fn saved_as(&self, id: &str) -> Option<Shown> {
+        lock(&self.inner).saved_as(id)
+    }
+
     /// The person makes the device they read about, one found, their own: saved, with which
     /// device it is, and kept on any network ([`Control::add_address`]). Refused when it has
     /// changed since.
@@ -1105,14 +1124,31 @@ impl Control {
         let who = now
             .aid
             .and_then(|aid| crate::known::Who::new(aid, &now.name));
-        Ok(self.add_who(&shown.id, who))
+        let id = self.add_who(&shown.id, who.clone());
+        // Where another was saved, this one takes its place: the person read who it is.
+        let note = {
+            let mut guard = lock(&self.inner);
+            let inner = &mut *guard;
+            let saved = inner.who.get(&id).map(|w| w.aid);
+            if saved == now.aid {
+                None
+            } else {
+                self.is_from_now_on(inner, &id, who, now.name)
+            }
+        };
+        if let Some(note) = note {
+            note.write();
+            (self.changed)();
+        }
+        Ok(id)
     }
 
     /// Device `id` is the person's no more: not saved and not mirrored, unless it is found
     /// again ([`Control::found_nearby`], or an engine's list). NotFound when there is no such
     /// device; refused for one only found, which is not the person's to forget. This version
     /// keeps no keys for a device; one that does forgets them here.
-    /// Refused too when it has changed since the person read about it.
+    /// Refused too when another device is saved there than the one the person read about
+    /// ([`Control::saved_as`]); where it answers makes no difference.
     pub fn forget(&self, shown: &Shown) -> Result<(), CoreError> {
         let id = shown.id.as_str();
         let note = {
@@ -1126,7 +1162,10 @@ impl Control {
             if !inner.devices.iter().any(|d| d.id == id) {
                 return Err(CoreError::NotFound);
             }
-            inner.still(shown)?;
+            let saved = inner.saved_as(id).ok_or(CoreError::NotFound)?;
+            if shown.aid.is_some() && shown.aid != saved.aid {
+                return Err(changed_since(shown, &saved.name));
+            }
             inner.found.own.remove(id);
             inner.who.remove(id);
             inner.strangers.remove(id);
@@ -1222,6 +1261,36 @@ impl Control {
         is
     }
 
+    /// Device `id`, one of the person's own, is another from now on, by their word: `who`, called
+    /// `name`. The list to write.
+    fn is_from_now_on(
+        &self,
+        inner: &mut Inner,
+        id: &str,
+        who: Option<crate::known::Who>,
+        name: String,
+    ) -> Option<crate::known::Note> {
+        inner.strangers.remove(id);
+        inner.taken.remove(id);
+        inner.unnamed.remove(id);
+        match &who {
+            Some(who) => inner.who.insert(id.to_string(), who.clone()),
+            None => inner.who.remove(id),
+        };
+        // Nothing of what the one before it said is left on its row.
+        inner.stop(id);
+        if let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) {
+            *d = Device {
+                id: id.to_string(),
+                found_name: name,
+                ..Device::default()
+            };
+        }
+        inner.changed();
+        self.start_task(inner, id.to_string());
+        inner.known.as_mut().and_then(|k| k.is(id, who))
+    }
+
     /// The name of the other device that answers now where `id`, one of the person's own, did,
     /// and the name of the one that did; None when none does.
     pub fn other(&self, id: &str) -> Option<(String, String)> {
@@ -1244,23 +1313,7 @@ impl Control {
             }
             inner.still(shown)?;
             let other = inner.strangers.remove(id).ok_or(CoreError::NotFound)?;
-            inner.taken.remove(id);
-            match &other.who {
-                Some(who) => inner.who.insert(id.to_string(), who.clone()),
-                None => inner.who.remove(id),
-            };
-            // Nothing of what the one before it said is left on its row.
-            inner.stop(id);
-            if let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) {
-                *d = Device {
-                    id: id.to_string(),
-                    found_name: other.name,
-                    ..Device::default()
-                };
-            }
-            inner.changed();
-            self.start_task(inner, id.to_string());
-            inner.known.as_mut().and_then(|k| k.is(id, other.who))
+            self.is_from_now_on(inner, id, other.who, other.name)
         };
         if let Some(note) = note {
             note.write();
@@ -2841,10 +2894,26 @@ mod tests {
             .at
             .insert(name.into(), "192.0.2.77:65000".parse().unwrap());
         assert!(matches!(
-            control.forget(&before),
+            control.add_shown(&before),
             Err(CoreError::Refused { .. })
         ));
-        control.forget(&control.shown_now(name).unwrap()).unwrap();
+        control
+            .forget(&before)
+            .expect("where it answers makes no difference to that");
+        // While another answers there, it is the saved one that is let go of.
+        lock(&control.inner)
+            .strangers
+            .insert(id.into(), third(5, "Lobby"));
+        let (saved, there) = (
+            control.saved_as(id).unwrap(),
+            control.shown_now(id).unwrap(),
+        );
+        assert_eq!((saved.name.as_str(), there.name.as_str()), ("Bar", "Lobby"));
+        assert!(matches!(
+            control.forget(&there),
+            Err(CoreError::Refused { .. })
+        ));
+        control.forget(&saved).unwrap();
         control.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }

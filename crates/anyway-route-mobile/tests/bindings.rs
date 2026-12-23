@@ -69,6 +69,7 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "func deviceNote(device: String) -> String?",
         "func otherDevice(device: String) -> OtherDevice?",
         "func shownDevice(device: String) -> ShownDevice?",
+        "func savedDevice(device: String) -> ShownDevice?",
         "func addAsMine(shown: ShownDevice) throws",
         "func useThisOne(shown: ShownDevice) throws",
         "func askEngine(code: String) throws",

@@ -1196,7 +1196,11 @@ fn an_engine_added_while_connected_is_known_again() {
         core.pair(alpha.clone()),
         Err(CoreError::Refused { .. })
     ));
-    assert!(matches!(core.forget(alpha), Err(CoreError::Refused { .. })));
+    let bravo = core.shown_device(id.clone()).unwrap();
+    assert!(
+        matches!(core.forget(bravo), Err(CoreError::Refused { .. })),
+        "it is Alpha that is saved"
+    );
     // Bravo goes: nobody else answers there any more.
     b.gone();
     until("no other device answers", || {
@@ -1207,7 +1211,8 @@ fn an_engine_added_while_connected_is_known_again() {
     until("Charlie is asked about", || {
         core.other_device(id.clone()).is_some()
     });
-    core.forget(core.shown_device(id.clone()).unwrap()).unwrap();
+    // Forget is about the saved one.
+    assert_eq!(core.saved_device(id.clone()).unwrap().name, "Alpha");
     let code = format!("anyway://engine?v=1&name=Charlie&a=127.0.0.1:{port}");
     let shown = core.ask_engine(code).unwrap();
     assert_eq!(
@@ -1221,6 +1226,13 @@ fn an_engine_added_while_connected_is_known_again() {
     .unwrap();
     let kept = std::fs::read_to_string(dir.0.join("phone/known-devices.txt")).unwrap();
     assert!(kept.contains(&"03".repeat(16)), "saved at once: {kept}");
+    assert!(!kept.contains(&"01".repeat(16)), "in Alpha's place: {kept}");
+    until("the row is Charlie's", || {
+        let row = &core.devices()[0];
+        row.reachable && row.name == "Charlie"
+    });
+    assert_eq!(core.other_device(id.clone()), None);
+    core.forget(core.saved_device(id).unwrap()).unwrap();
 }
 
 /// Listening goes on when the person adds, by its name, the very engine it plays from by the
@@ -1305,9 +1317,9 @@ fn a_device_added_comes_back_by_its_name_or_never_reached_until_it_is_forgotten(
     let core = phone_elsewhere(&dir);
     assert_eq!(ids(&core), want, "all three, before any answers");
     until("reached by its name again", || reached(&core));
-    core.forget(core.shown_device("192.0.2.1:65000".into()).unwrap())
+    core.forget(core.saved_device("192.0.2.1:65000".into()).unwrap())
         .unwrap();
-    core.forget(core.shown_device("[2001:db8::1]:65000".into()).unwrap())
+    core.forget(core.saved_device("[2001:db8::1]:65000".into()).unwrap())
         .unwrap();
     assert_eq!(ids(&core), [by_name.as_str()]);
     drop(core);
