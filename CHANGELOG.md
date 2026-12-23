@@ -9,6 +9,13 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: a registry that holds the node at another version
+
+- A registry that answered 409 (it holds the node at another API version, from another build, say)
+  was asked again about every second and never took the node. The node is now unregistered at the
+  version the registry names, then registered again, as IS-04 requires; and a registry that goes
+  on refusing is asked ever less often, once in 64 s at most.
+
 ### Changed: the page rests when nothing changes, and is faster again on a large network
 
 The page drew everything again at each read of an engine's clock, health and events, every 2 s
@@ -206,10 +213,10 @@ words come from the core (`view::link::link_summary`), for the phone too.
 
 ### Changed: on Anyway Control 0.1.0-beta.11
 
-- Every Anyway Control pin is `=0.1.0-beta.10`, whose `anyway-control-face` has the level meters.
+- Every Anyway Control pin is `=0.1.0-beta.11`, whose `anyway-control-face` has the level meters.
+
 - An NMOS controller's request that would take more than 8 MiB of memory to read is refused (413).
-- A registry that goes on refusing is asked ever less often, up to 64 s apart, and what changed
-  while a registry was away is registered again.
+- What changed while a registry was away is registered again when it is back.
 
 ### Changed: on Anyway Stream 0.1.0-beta.10 and Anyway Base 0.1.0-beta.12
 

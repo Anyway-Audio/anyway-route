@@ -780,8 +780,16 @@ fn status_of(line: &str) -> Option<u16> {
     parts.next()?.parse::<u16>().ok()
 }
 
-/// Makes one registration call to the registry at `to`: its status, or `Failed`.
-pub async fn call_registry(to: SocketAddr, call: &Call) -> Answer {
+/// The first `Location` of an answer's head.
+fn location_of(head: &str) -> Option<String> {
+    let mut fields = head.lines().skip(1).map_while(|l| l.split_once(':'));
+    let (_, value) = fields.find(|(name, _)| name.eq_ignore_ascii_case("location"))?;
+    Some(value.trim().to_string())
+}
+
+/// Makes one registration call to the registry at `to`: its status, or `Failed`; and, of a 409,
+/// the `Location` that says where the registry holds the resource (another API version).
+pub async fn call_registry(to: SocketAddr, call: &Call) -> (Answer, Option<String>) {
     let work = async {
         let mut s = TcpStream::connect(to).await.ok()?;
         let body = call.body.as_deref().unwrap_or(b"");
@@ -795,19 +803,33 @@ pub async fn call_registry(to: SocketAddr, call: &Call) -> Answer {
         s.write_all(body).await.ok()?;
         let mut buf = Vec::with_capacity(256);
         let mut chunk = [0u8; 1024];
-        // The status line is all that is used.
-        while !buf.windows(2).any(|w| w == b"\r\n") {
+        // The status line is all that is used; of a 409, the head.
+        let mut end: &[u8] = b"\r\n";
+        loop {
+            if buf.windows(end.len()).any(|w| w == end) {
+                let text = std::str::from_utf8(&buf).ok()?;
+                let status = status_of(text.lines().next()?)?;
+                if status != 409 {
+                    return Some((status, None));
+                }
+                if end.len() == 4 {
+                    return Some((status, location_of(text)));
+                }
+                end = b"\r\n\r\n";
+                continue;
+            }
             let n = s.read(&mut chunk).await.ok()?;
             if n == 0 || buf.len() > MAX_ANSWER_BYTES {
-                break;
+                // No whole head: a 409 all the same, if it said so.
+                let line = std::str::from_utf8(&buf).ok()?.lines().next()?;
+                return Some((status_of(line)?, None));
             }
             buf.extend_from_slice(&chunk[..n]);
         }
-        status_of(std::str::from_utf8(&buf).ok()?.lines().next()?)
     };
     match tokio::time::timeout(call.timeout, work).await {
-        Ok(Some(status)) => Answer::Status(status),
-        _ => Answer::Failed,
+        Ok(Some((status, location))) => (Answer::Status(status), location),
+        _ => (Answer::Failed, None),
     }
 }
 
@@ -830,13 +852,14 @@ pub async fn register(
         };
         match call {
             Some((to, call)) => {
-                let answer = match to {
+                let (answer, location) = match to {
                     Some(to) => call_stopping(to, call, stop.clone()).await,
-                    None => Answer::Failed,
+                    None => (Answer::Failed, None),
                 };
                 let lines = {
                     let mut n = lock_node(&node);
-                    n.registrar.answer(start.elapsed(), answer);
+                    let now = start.elapsed();
+                    n.registrar.answer_at(now, answer, location.as_deref());
                     n.update_query_apis();
                     n.take_lines()
                 };
@@ -871,7 +894,11 @@ pub async fn register(
 pub const STOPPING_CALL: Duration = Duration::from_millis(400);
 
 /// Makes a call, cut to [`STOPPING_CALL`] once `stop` is set (also while it is in flight).
-async fn call_stopping(to: SocketAddr, mut call: Call, mut stop: watch::Receiver<bool>) -> Answer {
+async fn call_stopping(
+    to: SocketAddr,
+    mut call: Call,
+    mut stop: watch::Receiver<bool>,
+) -> (Answer, Option<String>) {
     if *stop.borrow() {
         call.timeout = call.timeout.min(STOPPING_CALL);
         return call_registry(to, &call).await;
@@ -882,7 +909,7 @@ async fn call_stopping(to: SocketAddr, mut call: Call, mut stop: watch::Receiver
     };
     tokio::select! {
         a = call_registry(to, &call) => a,
-        _ = cut => Answer::Failed,
+        _ = cut => (Answer::Failed, None),
     }
 }
 
