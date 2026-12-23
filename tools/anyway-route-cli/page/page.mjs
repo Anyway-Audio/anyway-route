@@ -1782,7 +1782,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "0ffb08356fb550d1";
+export const PAGE_ID = "b3ad967a954a1e60";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3244,6 +3244,8 @@ export const PLACE_SAMPLE_MS = 100;
  * in ms; each scroll that is theirs extends it (a scroll that glides on).
  */
 export const USER_SCROLL_MS = 250;
+/** How long after a pointer was last heard the page goes on looking every PLACE_SAMPLE_MS, in ms. */
+export const ATTENDED_MS = 5000;
 
 /** `moves` (each `{ at, ... }`, oldest first) without those older than PRESS_SETTLE_MS at `now`. */
 export function recentMoves(moves, now) {
@@ -4071,6 +4073,8 @@ function start() {
     }
     return { x, y };
   };
+  /** A pointer was heard: somebody is there (set below, with the timer it keeps). */
+  let attend = () => {};
   /** `strict`: around a draw, where no scroll is the user's. */
   function look(strict = false) {
     const now = performance.now();
@@ -4144,6 +4148,7 @@ function start() {
   document.addEventListener(
     "pointerdown",
     (ev) => {
+      attend(ev);
       if (!ev.isPrimary) return;
       // Where everything stands now, before this press counts as the user's doing.
       look();
@@ -4166,6 +4171,7 @@ function start() {
   document.addEventListener(
     "pointermove",
     (ev) => {
+      attend(ev);
       if (ev.isPrimary) pointerAt = { x: ev.clientX, y: ev.clientY };
       // A button let go where the page did not hear it.
       if (held && ev.pointerType === "mouse" && ev.buttons === 0) held = false;
@@ -4175,6 +4181,7 @@ function start() {
   document.addEventListener(
     "pointerup",
     (ev) => {
+      attend(ev);
       if (ev.pointerType === "touch") pointerAt = null;
       if (held) {
         look();
@@ -4251,9 +4258,30 @@ function start() {
   );
   window.addEventListener("resize", () => look());
   document.addEventListener("visibilitychange", () => look());
-  setInterval(() => {
-    if (!document.hidden) look();
-  }, PLACE_SAMPLE_MS);
+  // The look every PLACE_SAMPLE_MS runs only while somebody is there: the page is visible
+  // and a pointer is in the window or was used less than ATTENDED_MS ago. A page left open
+  // looks only when something happens (a draw, a scroll, a resize). When a pointer comes
+  // back the page looks at once, and so it does at every press: what moved with no event
+  // while nobody was there is dated then, and holds back only a press on what moved.
+  let pointerIn = false;
+  let pointerSeen = -Infinity;
+  let lookTimer = 0;
+  const attended = () => !document.hidden && (pointerIn || performance.now() - pointerSeen < ATTENDED_MS);
+  attend = (ev) => {
+    pointerSeen = performance.now();
+    if (ev.pointerType === "mouse") pointerIn = ev.type !== "pointerleave";
+    if (lookTimer || !attended()) return;
+    look();
+    document.documentElement.dataset.looking = "1";
+    lookTimer = setInterval(() => {
+      if (attended()) return look();
+      clearInterval(lookTimer);
+      lookTimer = 0;
+      delete document.documentElement.dataset.looking;
+    }, PLACE_SAMPLE_MS);
+  };
+  // The mouse left the window.
+  document.documentElement.addEventListener("pointerleave", (ev) => attend(ev));
 
   /**
    * Before the matrix is drawn anew: the crosspoint to keep where it is (the one under the
