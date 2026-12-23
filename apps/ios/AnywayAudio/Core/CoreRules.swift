@@ -48,6 +48,33 @@ enum CoreRules {
         AnywayRouteMobile.movedKeys(before: before, after: after, anchor: anchor)
     }
 
+    /// What `event` does to listening that is `life` (pause, resume, stop, and the words).
+    static func listenStep(_ life: ListenLife, _ event: ListenEvent) -> ListenStep {
+        let rustLife: AnywayRouteMobile.ListenLife = switch life {
+        case .idle: .idle
+        case .playing: .playing
+        case .paused: .paused
+        }
+        let rustEvent: AnywayRouteMobile.ListenEvent = switch event {
+        case .interruptionBegan: .interruptionBegan
+        case .interruptionEnded(let resume): .interruptionEnded(shouldResume: resume)
+        case .outputGone: .outputGone
+        case .mediaReset: .mediaReset
+        case .background: .background
+        case .foreground: .foreground
+        case .picked: .picked
+        }
+        let s = AnywayRouteMobile.listenStep(life: rustLife, event: rustEvent)
+        let action: ListenStep.Action = switch s.action {
+        case .nothing: .nothing
+        case .pause: .pause
+        case .resume: .resume
+        case .forget: .forget
+        case .stop: .stop
+        }
+        return ListenStep(action: action, words: s.words, refresh: s.refresh)
+    }
+
     /// An engine's pairing code as the core reads it: its name and addresses; nil when it is
     /// not one.
     /// The Connect question's lines (the core's `connect_lines`).

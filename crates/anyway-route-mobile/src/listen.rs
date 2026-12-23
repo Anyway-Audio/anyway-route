@@ -440,6 +440,8 @@ struct Running {
     pairing: Paired,
     /// In the order added.
     receives: Mutex<Vec<Receive>>,
+    /// The listener's: whether the app can receive multicast.
+    can_multicast: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     writer: Mutex<Option<JoinHandle<()>>>,
     /// Keeps the shared lateness and the pairing up to date, every [`LATE_EVERY`].
@@ -628,7 +630,12 @@ impl Running {
         let unheard = c.received == 0 && r.began.elapsed() >= NOT_HEARD_AFTER;
         ListenStats {
             state: if unheard {
-                not_heard_word(r.multicast, r.sent).to_string()
+                not_heard_word(
+                    r.multicast,
+                    r.sent,
+                    self.can_multicast.load(Ordering::Relaxed),
+                )
+                .to_string()
             } else {
                 state_word(state.as_ref().map(|s| s.fine))
             },
@@ -660,12 +667,16 @@ pub const NOT_HEARD_AFTER: Duration = Duration::from_secs(4);
 
 /// What is said when nothing has arrived. A stream the core knows is not being sent (its
 /// engine no longer answers, its send is off, its announcement went) is said to be so. A
-/// multicast stream that is sent and does not reach the phone is most often a Wi-Fi that keeps
-/// multicast off the air (or an app without the multicast entitlement), which the person can do
-/// nothing about from here but should know.
-fn not_heard_word(multicast: bool, sent: bool) -> &'static str {
+/// multicast stream that is sent and does not reach an app that cannot receive multicast
+/// (`app_multicast` false: its build does not claim the multicast entitlement yet) is said to
+/// be the app's, so that no one looks at the Wi-Fi for it. Else a multicast stream that does
+/// not reach the phone is most often a Wi-Fi that keeps multicast off the air, which the
+/// person can do nothing about from here but should know.
+fn not_heard_word(multicast: bool, sent: bool, app_multicast: bool) -> &'static str {
     if !sent {
         "not heard: the stream is not being sent"
+    } else if multicast && !app_multicast {
+        "not heard: this app does not have multicast access yet"
     } else if multicast {
         "not heard: this Wi-Fi does not pass multicast to the phone"
     } else {
@@ -733,6 +744,8 @@ pub struct Listener {
     here: crate::Here,
     audio: OpenAudio,
     active: Arc<AtomicBool>,
+    /// Whether the app can receive multicast ([`Listener::set_can_multicast`]).
+    can_multicast: Arc<AtomicBool>,
     running: Mutex<Option<Arc<Running>>>,
     /// One change at a time: two at once could both start an engine.
     turn: Mutex<()>,
@@ -751,6 +764,7 @@ impl Listener {
             here,
             audio,
             active: Arc::new(AtomicBool::new(true)),
+            can_multicast: Arc::new(AtomicBool::new(true)),
             running: Mutex::new(None),
             turn: Mutex::new(()),
             changed,
@@ -976,6 +990,7 @@ impl Listener {
             clock,
             pairing: paired,
             receives: Mutex::new(vec![Receive::new(sub, stream, info)]),
+            can_multicast: self.can_multicast.clone(),
             stop: stop.clone(),
             writer: Mutex::new(None),
             pairer: Mutex::new(None),
@@ -1107,6 +1122,17 @@ impl Listener {
         self.running().map_or(ListenTiming::Silent, |r| r.timing())
     }
 
+    /// Whether the app can receive multicast at all (true until told): an iPhone app needs
+    /// Apple's multicast entitlement, and one built without it hears no multicast on any
+    /// network, which is what a multicast stream not heard is then said to be.
+    pub fn set_can_multicast(&self, can: bool) {
+        self.can_multicast.store(can, Ordering::Relaxed);
+    }
+
+    pub fn can_multicast(&self) -> bool {
+        self.can_multicast.load(Ordering::Relaxed)
+    }
+
     /// The app's audio session is up or down: while down the output is closed, and the engine
     /// opens it again once it is up.
     pub fn set_audio_active(&self, active: bool) {
@@ -1193,22 +1219,50 @@ mod tests {
 
     #[test]
     fn a_stream_not_sent_is_said_so_not_blamed_on_the_wifi() {
+        for app in [true, false] {
+            assert_eq!(
+                not_heard_word(true, false, app),
+                "not heard: the stream is not being sent"
+            );
+            assert_eq!(
+                not_heard_word(false, false, app),
+                "not heard: the stream is not being sent"
+            );
+            assert_eq!(
+                not_heard_word(false, true, app),
+                "not heard: nothing has arrived from the stream"
+            );
+        }
         assert_eq!(
-            not_heard_word(true, false),
-            "not heard: the stream is not being sent"
-        );
-        assert_eq!(
-            not_heard_word(false, false),
-            "not heard: the stream is not being sent"
-        );
-        assert_eq!(
-            not_heard_word(true, true),
+            not_heard_word(true, true, true),
             "not heard: this Wi-Fi does not pass multicast to the phone"
         );
+    }
+
+    /// An app without multicast access (the entitlement not granted yet, the build switched
+    /// off) cannot hear a multicast stream on any network: that is said, and the Wi-Fi is not
+    /// blamed.
+    #[test]
+    fn an_app_without_multicast_access_says_so_and_does_not_blame_the_wifi() {
+        let words = not_heard_word(true, true, false);
         assert_eq!(
-            not_heard_word(false, true),
-            "not heard: nothing has arrived from the stream"
+            words,
+            "not heard: this app does not have multicast access yet"
         );
+        assert!(!words.contains("Wi-Fi"));
+    }
+
+    #[test]
+    fn the_listener_can_receive_multicast_unless_told_otherwise() {
+        let l = Listener::new(
+            std::env::temp_dir(),
+            Arc::new(|| std::net::Ipv4Addr::LOCALHOST),
+            Arc::new(|| Err("no output".to_string())),
+            Arc::new(|| {}),
+        );
+        assert!(l.can_multicast());
+        l.set_can_multicast(false);
+        assert!(!l.can_multicast());
     }
 
     #[test]

@@ -233,6 +233,10 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         lock.withLock { calls.append("search") }
     }
 
+    func networkChanged() {
+        lock.withLock { calls.append("networkChanged") }
+    }
+
     /// Whether a search is under way (tests of the header's "Searching").
     var searching: Bool {
         get { lock.withLock { searchingNow } }

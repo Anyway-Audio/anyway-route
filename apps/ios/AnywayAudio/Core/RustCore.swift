@@ -13,8 +13,24 @@ final class RustCore: RouteCore, @unchecked Sendable {
     private var observer: Relay?
 
     init(stateDir: String) {
-        core = MobileCore(config: CoreConfig(stateDir: stateDir))
+        core = MobileCore(config: Self.config(stateDir: stateDir, info: Bundle.main.infoDictionary))
     }
+
+    /// The core's start, with whether this build can receive multicast: its Info.plist's
+    /// `AnywayMulticast`, which the build setting MULTICAST_ENTITLEMENT writes (YES only once
+    /// Apple grants the entitlement and the build claims it; see the README). The Simulator
+    /// does not enforce the entitlement, so there it always can.
+    static func config(stateDir: String, info: [String: Any]?, simulator: Bool = isSimulator) -> CoreConfig {
+        CoreConfig(
+            stateDir: stateDir, interface: nil,
+            multicast: simulator || info?["AnywayMulticast"] as? String == "YES")
+    }
+
+    #if targetEnvironment(simulator)
+    static let isSimulator = true
+    #else
+    static let isSimulator = false
+    #endif
 
     func screen() -> ScreenData { RustScreenData(core.routeView()) }
 
@@ -126,6 +142,8 @@ final class RustCore: RouteCore, @unchecked Sendable {
     func exportFiles() throws(CoreError) -> [URL] { core.exportFiles().map { URL(fileURLWithPath: $0) } }
 
     func setAudioActive(_ active: Bool) { core.setAudioActive(active: active) }
+
+    func networkChanged() { core.networkChanged() }
 
     func setObserver(_ observer: CoreObserver?) {
         let relay = observer.map(Relay.init)

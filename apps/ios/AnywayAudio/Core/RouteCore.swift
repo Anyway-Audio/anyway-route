@@ -261,6 +261,9 @@ protocol RouteCore: AnyObject, Sendable {
     func exportFiles() throws(CoreError) -> [URL]
     /// The phone's audio session is had (true) or was taken or let go (false).
     func setAudioActive(_ active: Bool)
+    /// The network may have changed (back in the foreground): SAP is joined again on the
+    /// phone's interface now. Waits for the browse before to end: not on the main thread.
+    func networkChanged()
     func setObserver(_ observer: CoreObserver?)
 }
 
@@ -292,6 +295,8 @@ extension RouteCore {
 
     /// A core whose listen never waits has nothing to cut short.
     func interrupt() {}
+    /// A core with no SAP has nothing to join again.
+    func networkChanged() {}
 
     /// A core that follows every device found (the tests' stand-ins) has no note.
     func devicesNote() -> String? { nil }
