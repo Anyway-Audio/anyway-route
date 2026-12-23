@@ -46,10 +46,10 @@ anyway-route = { path = "../../crates/anyway-route", version = "=0.1.0-beta.3" }
 anyway-stream = "=0.1.0-beta.9"
 anyway-stream-audio = "=0.1.0-beta.9"
 # The web listener's options (--web, --page); the same version anyway-route-core serves with.
-anyway-control-net = { version = "=0.1.0-beta.8", features = ["web"] }
+anyway-control-net = { version = "=0.1.0-beta.9", features = ["web"] }
 # DNS-SD: the engine announces its listeners and browses for the other AES70 devices
 # (gate C-B-05); feature server-web announces the web listener as _ocaws._tcp too.
-anyway-control-discovery = { version = "=0.1.0-beta.8", features = ["server-web"] }
+anyway-control-discovery = { version = "=0.1.0-beta.9", features = ["server-web"] }
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 tokio = { version = "1", features = ["rt", "time", "macros", "sync", "net", "io-util"] }

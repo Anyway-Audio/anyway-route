@@ -175,11 +175,12 @@ announce a stream and send one (see the README).
 |---|---|---|---|
 | 1 | DeviceManager | OcaDeviceManager | The engine's name (the patch's `name`), model "Anyway Route engine", manufacturer "Anyway Audio", version; the operational state (below) |
 | 4 | SubscriptionManager | OcaSubscriptionManager | Subscriptions to change notifications |
-| 100 | (empty) | OcaBlock | The four objects below |
+| 100 | (empty) | OcaBlock | The five objects below |
 | 4096 | Streams | OcaMediaTransportApplication | The subscriptions, as input endpoints; the sends, as output endpoints; the outputs and inputs, as ports; a counter set per endpoint |
 | 4097 | Anyway Device | AnywayDevice (class index 2, below) | The device's identity and limits, fine states of subscriptions and sends, device states, the re-pick of a send's address, the PTP clock, the history, the session's access |
 | 4098 | Anyway Engine | AnywayEngine (class index 3, below) | What the engine sees on the network (streams seen, devices found), its page's address, alerts, health, the clock's history, the event log |
 | 4099 | Control Network | OcaControlNetwork (class ID 1.4.1, deprecated in AES70-2-2024) | How the engine is controlled: the OCP.1 protocol, the DNS-SD name it is announced under, the control port and the interface it is on; read-only (below) |
+| 4100 | Meters | OcaBlock | The live levels: OcaAudioLevelSensor objects, and the OcaNumericObserverList objects that tell them ([Levels](#levels)) |
 
 The objects, roles and numbers are the device core's register: anyway-control's
 `crates/anyway-control-face/NUMBERS.md`, with its constants in `src/numbers.rs` and
@@ -1273,6 +1274,34 @@ holds at most 32 and 16, so the start stays in the log behind them. The metrics 
 
 With `--metrics <port>` the engine serves Prometheus metrics at `/metrics`, on a port of its own. What it serves, its
 rules and example alert rules are in [metrics.md](metrics.md).
+
+### Levels
+
+The block `Meters` holds, by role:
+
+| Role | Class | What it tells |
+|---|---|---|
+| `Input Levels` | OcaNumericObserverList | The card's inputs, by input |
+| `Output Levels` | OcaNumericObserverList | What the card's outputs play, by output (a virtual card's; a sound device's own are not measured) |
+| `Receive Levels` | OcaNumericObserverList | The received channel routed to each output, by output, before the card |
+| `Send Levels` | OcaNumericObserverList | What each send's channels send: the sends in the order of GetEndpoints' output endpoints, each with its channels in order |
+| `Input 1 Peak`, `Input 1 RMS`, `Send 2 Channel 1 Peak`, ... | OcaAudioLevelSensor | One value each: law Peak or law RMS, range -144 to 0 dBFS |
+
+Each list's Observation (event 3.1) holds two values a channel, the peak and then the RMS of the
+last 100 ms, in dBFS; GetObservedProperties names the sensor of each. The peak is of the samples
+(not a true peak); the RMS is unweighted, a full-scale sine reading -3.01. An Observation comes ten
+times a second for each list subscribed to, whatever the number of channels.
+
+- **Not measured is NaN** in a list, and state Unknown on a sensor: an output nothing is routed to,
+  a stream with no packets, a send that is off, the inputs while no send takes them. Silence is a
+  reading: -144 in a list, and Underrange on a sensor. A peak that reached full scale is Overrange.
+- **Only while somebody watches.** The engine measures while a session is subscribed to a list or
+  a sensor, and for 5 s after one was read. The first read after a pause finds Unknown.
+- **The order holds.** A list's channels are by position; when the sends change, the endpoints
+  are raised before the first levels in the new order, and a period in between is told as not
+  measured or left out.
+- Nothing of the lists or the sensors can be set. A controller that subscribes to every sensor is
+  told at most about 100 readings a second in all, each the highest peak since its last.
 
 ### Resyncing
 

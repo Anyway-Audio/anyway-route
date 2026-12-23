@@ -119,7 +119,17 @@ fn from_a_send_each_receive_is_a_numbered_section() {
     assert_eq!(laptop[0].lines[0].mark, Some(StatusKind::Playing));
     assert!(!laptop[0].lines[0].problem);
     assert_eq!(words(&laptop[0].lines[1].parts), "clock Follower");
-    assert_eq!(words(&laptop[1].lines[0].parts), "level —");
+    // Each step's level is of its own channel, and says not measured until the screen has it.
+    let of = |s: &StepView| {
+        let said = &s.lines.last().unwrap().parts[0];
+        assert_eq!(said.words, "level not measured");
+        said.level_of.clone().unwrap()
+    };
+    assert_eq!(of(&laptop[1]), output_key("l", 1));
+    assert_eq!(of(&laptop[0]), col_key("l", 1));
+    let start = &v.sections[0].steps;
+    assert_eq!(of(&start[0]), input_key("c", 1));
+    assert_eq!(of(&start[1]), row_key("Console mix", &dest_of(&ds, "c"), 1));
     assert_eq!(laptop[1].kind, "App");
     // An app's channel is said by its block's word, a jack's in or out (as the mockups).
     assert_eq!(words(&laptop[1].what), "Laptop app 1 · Rec 1");
@@ -163,7 +173,7 @@ fn a_value_opens_what_it_comes_from() {
         (input.kind.as_str(), words(&input.what).as_str()),
         ("Jack", "Console in 1 · Main L")
     );
-    assert_eq!(words(&input.lines[0].parts), "level —");
+    assert_eq!(words(&input.lines[0].parts), "level not measured");
     assert_eq!(
         input.what[0].opens,
         Some(Target::DeviceName { device: "c".into() })
@@ -199,7 +209,7 @@ fn on_the_phone_the_first_step_says_where_and_there_is_no_title() {
     assert_eq!(v.sections[0].heading, "");
     assert_eq!(
         words(&v.sections[0].steps[0].lines[0].parts),
-        "Stage · level —"
+        "Stage · level not measured"
     );
 }
 
@@ -487,8 +497,9 @@ fn a_send_that_is_the_problem_has_its_clock_on_a_line_of_its_own() {
     let (m, ds) = mockup_system();
     let ok = trace_view(&m, &ds, &amp_out1(), &TraceViewOptions::default());
     let send = &ok.sections[0].steps[1];
-    assert_eq!(send.lines.len(), 1);
+    assert_eq!(send.lines.len(), 2);
     assert_eq!(words(&send.lines[0].parts), "sending · clock Follower");
+    assert_eq!(words(&send.lines[1].parts), "level not measured");
 }
 
 /// A playing receive's lost and late are the last read's; not read yet, a dash each (as the

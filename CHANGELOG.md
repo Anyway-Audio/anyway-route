@@ -9,6 +9,22 @@ listed at its end.
 
 ## Unreleased
 
+### Added: live levels over AES70 (docs/design/live-levels.md)
+
+- The engine measures a sample peak and an RMS (over 100 ms, in dBFS) of each input of the card,
+  each channel it sends, what it receives for each output, and what a virtual card's outputs
+  play, and tells them by the standard's classes: a new block `Meters` with
+  OcaAudioLevelSensor objects and four OcaNumericObserverList objects, one a group, each told in
+  one notification ten times a second whatever the number of channels.
+- It measures only while a controller is subscribed (or has read a meter in the last 5 s). On the
+  audio threads that costs no allocation, no lock and no system call.
+- A channel that is not measured says so (state Unknown, NaN in a list), never silence: nothing
+  received, a send that is off, inputs no send takes. **The outputs of a sound device opened
+  directly (not a virtual card) are not measured yet**; what is received for them is.
+- The page shows them: a mark by each send channel and each output (what is received for it,
+  before the card), with a line under the matrix that says what the marks mean; and in words at
+  each step of an open trace, where the card's input and output said "level —" before.
+
 ### Changed: the Mac files are signed on an Intel Mac
 
 - The release workflow signs, packs and notarizes the Mac files on GitHub's Intel Mac
@@ -16,6 +32,10 @@ listed at its end.
   either (`mac_sign_runner`). The program is still for Apple silicon, and the package is still
   installed and run on an Apple silicon Mac before a release
   (`docs/packaging/macos-signing.md`, "Which Mac signs").
+
+### Changed: on Anyway Control 0.1.0-beta.9
+
+- Every Anyway Control pin is `=0.1.0-beta.9`, whose `anyway-control-face` has the level meters.
 
 ### Changed: on Anyway Stream 0.1.0-beta.9
 
