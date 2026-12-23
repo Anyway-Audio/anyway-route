@@ -2043,7 +2043,7 @@ async function virtualCard(browser) {
   await browser.evaluate(`localStorage.removeItem(${JSON.stringify(keyOf)}); localStorage.removeItem('anyway-route-lock-phone')`);
   await reload();
   const before = await lock();
-  ok(before === "Unlocked|false|Unlocked: a click patches; lock to look|false", `a fresh profile opens Unlocked at 1280 px (${before})`);
+  ok(before === "Edit|false|Edit: a click patches at once; lock to look|false", `a fresh profile opens for editing at 1280 px (${before})`);
   await browser.evaluate(`document.getElementById('lock').click()`);
   const after = await lock();
   ok(

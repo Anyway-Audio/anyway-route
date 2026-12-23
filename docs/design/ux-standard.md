@@ -154,7 +154,7 @@ security work)**.
 | Fields and pickers | shown, not editable | editable |
 
 - The toggle is in the same place on every screen: top right of the header, by the link state.
-  The mode is said in a word, "Locked" or "Unlocked", not by colour.
+  The mode is said in a word, "Locked" or "Edit" (unlocked), not by colour.
 - **Defaults (proposal):** the phone (app and page below 700 px) opens Locked; the desktop page
   opens Unlocked. Each screen remembers the last choice.
 - In Locked mode every value can be followed to its context: this is where "click a link to get
