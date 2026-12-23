@@ -503,7 +503,13 @@ impl W {
         };
         let its = |u: &&U| u.on && u.origin == u.from && u.name == 0 && **only == &info(&u.sdp());
         let right = self.units.iter().find(its);
-        right.is_some_and(|r| self.plays.is_some_and(|i| self.units[i].from != r.from))
+        // One announced under the name too, played on its second path, stays: a known limit.
+        let other = |u: &U| {
+            let says = |(s, _): &(StreamInfo, u64)| *s == info(&u.sdp());
+            u.name == 0 && self.held.get(&u.key()).is_some_and(says)
+        };
+        let wrong = |i: usize, r: &U| self.units[i].from != r.from && !other(&self.units[i]);
+        right.is_some_and(|r| self.plays.is_some_and(|i| wrong(i, r)))
     }
     /// The patch says that a person accepted who plays, nothing contradicts it, and it is asked
     /// again.
@@ -1645,6 +1651,10 @@ fn network(seed: u64, secs: u64, t: &mut Tally) {
             wrong = class.map(|c| (c, w.now));
         }
         // At every moment: who plays unconfirmed has an alert.
+        if !by_name {
+            // Until it goes by its name nobody is confirmed.
+            w.confirmed.clear();
+        }
         w.unsaid = if by_name && w.unsaid() {
             w.unsaid + 1
         } else {

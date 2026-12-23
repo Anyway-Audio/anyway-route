@@ -2904,9 +2904,13 @@ fn weigh_unit(
     let sure =
         |p: usize| sub.certain[p] && at[p].is_some_and(|at| sub.known_at(p, at) == j.from[p]);
     let multicast = j.stream.destination.is_multicast();
-    // The second path alone: confirmed by an announcement of its name that gives it there.
+    // The second path alone: an announcement of its name gives it there, or it is the address the
+    // unit known sends from. Never the time it has played.
     let second = j.from[1].filter(|_| from.is_none());
-    let given = second.is_some() && sub.confirmed[1].map(|(a, _)| a) == second;
+    let given = second.zip(at[1]).is_some_and(|(b, at)| {
+        let (own, _) = announced_at(sub, sources, at);
+        own.iter().any(|s| claims(s).any(|c| c == b)) || sub.known_unit() == Some(b)
+    });
     let told = j.from[0].is_some() && sure(0) || j.from[1].is_some() && sure(1) || given;
     // Where what plays is sent: the first path's address, or the second's while that plays alone.
     let here = at[1].filter(|_| from.is_none()).unwrap_or(first);
@@ -2939,13 +2943,10 @@ fn weigh_unit(
             .last
             .is_some_and(|l| Some(l.from.0) == unit.from && l.from.1 == Some(b));
         let (own, _) = at[1].map_or_else(Default::default, |at| announced_at(sub, sources, at));
-        // By the announcement that gives it, when one does.
+        // By the announcement that gives it.
         let gives = |s: &&&Source| claims(s).any(|c| c == b);
         let given = own.iter().find(gives).map(|s| session(&s.stream));
-        let its = match given {
-            Some(of) => unit.session == Some(of),
-            None => own.iter().any(|s| unit.session == Some(session(&s.stream))),
-        };
+        let its = given.is_some() && unit.session == given;
         let device = devices.get(&b).cloned().flatten();
         let same = device.is_some() && device == unit.device;
         let same = same || sub.known_unit() == Some(b);
