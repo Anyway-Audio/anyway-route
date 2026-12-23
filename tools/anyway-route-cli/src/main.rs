@@ -418,9 +418,9 @@ fn allow_page_lines(allowed: &[String]) -> Vec<String> {
 }
 
 /// The most origins of engine pages the web listener lets in: the known ones (`known_origins`,
-/// three) and, for 84 engines found, their three forms each (address, host, computer name). The
-/// page itself opens at most 64.
-const ORIGIN_LIMIT: usize = 256;
+/// three) and three forms (address, host, computer name) of each device the engine counts, so
+/// that a page is not left out for want of room here.
+const ORIGIN_LIMIT: usize = 3 + 3 * anyway_route::core::network::MAX_ENGINES_COUNTED;
 
 /// The origins let in whatever DNS-SD finds, first in the list: `anyway.local` on port 8080
 /// while it is `held` (by this engine, or by an engine found that announces itself as its

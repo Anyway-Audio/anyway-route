@@ -62,6 +62,21 @@ listed at its end.
   replaced Booth mic 1" when the output played another channel. The made route's row and
   column are outlined for a moment.
 
+### Fixed: a large site's devices were left out of the list, and nothing said so
+
+- **The engine lists 1,024 devices, as it says it does.** Its browse of multicast DNS held 256
+  services, and an AES70 or a Dante device announces two: past about 128 devices of a kind new
+  ones were not listed, with no alert. It now holds every service of 1,024 devices of each
+  kind, and is told of as many that go at once (past 1,024 services some stayed listed that were
+  gone). A test ties the two limits together.
+- Devices that lose their power without a goodbye hold their places in the browse for up to 75
+  minutes. When they and those found may fill it, the history says so.
+- The list is told once for a burst of changes (100 ms of quiet, 1 s at most), not once for each
+  service, and the history names the first 20 devices that come or go at once and counts the
+  rest.
+- The web listener lets in the pages of every engine counted, not of the first 85 or so.
+- The history says when 256 RAVENNA sessions are found, the most Anyway Stream's browse holds.
+
 ### Fixed: small faults
 
 - **`anyway.local` answers again within seconds after two parts of a network join.** Each part
