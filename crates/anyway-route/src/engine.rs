@@ -577,6 +577,8 @@ struct Pass {
     link_of: LinkOf,
     /// When to look at the link next.
     send_at_ms: u64,
+    /// When the level hub was last told where the audio threads are.
+    points_ms: u64,
     /// When to open a missing input device next, and how long to wait after the next miss.
     source_at_ms: u64,
     source_backoff: Backoff,
@@ -1443,8 +1445,11 @@ impl Pass {
             }
         }
 
-        // Where the levels are read now, while somebody watches them.
-        if let Some(hub) = self.runner.level_hub().filter(|h| h.watched()) {
+        // Where the levels are read now, while somebody watches them; and each second for the
+        // watchdog, which sees by them that the audio threads go round.
+        let due = now.saturating_sub(self.points_ms) >= 1_000;
+        if let Some(hub) = self.runner.level_hub().filter(|h| due || h.watched()) {
+            self.points_ms = now;
             let mut points = crate::levels::Points::default();
             self.runner.level_points(&mut points);
             self.sends.level_points(&mut points);
@@ -1544,6 +1549,7 @@ impl Pass {
             notify,
             link_of: Box::new(net::link_kind),
             send_at_ms: 0,
+            points_ms: 0,
             source_at_ms: 0,
             source_backoff: Backoff::new(),
             link_told: None,

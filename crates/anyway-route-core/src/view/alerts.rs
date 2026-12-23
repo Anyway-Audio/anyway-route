@@ -90,6 +90,7 @@ fn engine_alert_about(kind: u8) -> &'static str {
     match kind {
         7..=11 => "patch file",
         12..=14 | 25 => "network",
+        32 => "sound",
         _ => "clock",
     }
 }

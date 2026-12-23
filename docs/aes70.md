@@ -1058,6 +1058,7 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 24 unit replaced | warn | a subscription plays another unit than the one it is known by, or one that cannot be told to be the same (flag 1 of its state), or one that nothing says is its own: that holds while it plays, after a restart too. The text names both, by device ID, address and session. Cleared when a person points the subscription at its stream again (below), or when the unit turns out to be the known one |
 | 25 same device ID | warn | a device found by DNS-SD states this device's ID ("Another device has this device's ID: Laptop (2) at 192.0.2.7:65001"; at most 4 are named): two computers made from one disk image. A controller that goes by the ID may take one for the other. To give the copy its own, stop its engine, delete the `device-id` file beside its patch file and start it | none found does |
 | 29 address shared | warn | a subscription plays on from an address where another name is announced too. The text names both. Cleared when the other goes, or when the audio stops (then alert 23 says what holds). 26 to 28 are not used yet |
+| 32 sound given up | fail | with `--watchdog-sound` (off by default): the engine was ended 3 times because its sound stood still, with no 10 good minutes since, and it did again. It goes on without being ended for that. The alert stands after a restart too | the sound card's thread has gone round for 10 minutes without standing still |
 
 **Whose audio is played.** Each path of a subscription takes the packets of one sender, by source
 address. Before a session starts the engine listens to the address for 0.1 s at a time, and what
@@ -1589,6 +1590,19 @@ nothing of 5 streams is played, though their packets arrive: Stage 1, Stage 2, S
 the last 2 of 5 streams are played again, after 45.00 s: Stage 4, Stage 5
 dropout: 1.30 s without audio from 2026-12-13T14:47:00.000Z, while its packets arrived
 ```
+
+**A thread that stands still.** The engine's watchdog says so when the sound card's thread does for
+2 s: "the sound card has stopped taking sound: nothing was played for 2 s (its thread stands
+still)", and when that ends. It only says so, unless the engine was started with `--watchdog-sound`
+([service.md](service.md)). A sound device opened directly (not a virtual card) is not seen this way.
+
+A send that sends nothing for 1 s has failed, and is opened again 5 s later. If its thread does not
+end within 0.5 s it is left behind, and the send goes on with a new one: "Stage 1: its thread did not
+end within 500 ms and was left behind; the send can go on without it", and later "Stage 1: the thread
+left behind has ended, after 4.4 s". The other sends and the received streams go on meanwhile. Of a
+send switched off while its thread is held, the SAP announcement is withdrawn only once that thread
+ends; until then receivers drop it by its age. Two are left behind at most: a third holds up the
+engine until it ends, or until the watchdog ends the program.
 
 ## Provisional
 

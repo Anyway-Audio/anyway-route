@@ -7,6 +7,36 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+### Added: the engine says when an audio thread stands still
+
+- The sound card's, for 2 s: said in the history while it lasts, and when it ends. Only said:
+  nothing is ended or started again for it.
+
+### Added: `--watchdog-sound`: a sound that stands still can start the engine again
+
+- Off by default. With it the engine ends when the sound card's thread has stood still for so many
+  seconds, so that its supervisor (systemd, launchd) starts it again. After 3 times it goes on
+  without, and an alert says so, until the sound has gone well for 10 minutes.
+
+### Fixed: one send that hangs no longer holds up the engine
+
+- A send whose thread was held by its input or by the system was closed after a second, as one that
+  sends nothing, and the engine waited for that thread for as long as it took. Now it waits half a
+  second at most, leaves the thread behind and says so, and the send goes on with a new one. Two
+  are left behind at most.
+
+### Added: the engine's memory stays in place (Linux)
+
+- On a machine short of memory the kernel takes parts of a program back and reads them again from
+  the disk, and an audio thread that needs one waits for it. The engine now locks the memory it
+  uses, where the system sets no limit to that: as the system service (`LimitMEMLOCK=infinity`),
+  and for a user who is allowed it (docs/service.md). It takes no more memory for that. Held 2 MB
+  under what it uses, the engine sent nothing for 40 s; locked, it was never silent for longer
+  than 0.13 s (measured in a virtual machine with a disk as slow as an SD card).
+- **Changed:** where it may not lock, which is so for most users, it says so once at the start.
+
 ## 0.1.0-beta.5 (2026-12-23)
 
 A small release, to take soon after beta.4 if a Linux computer sends from a sound card.

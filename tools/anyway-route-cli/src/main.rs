@@ -43,10 +43,13 @@ mod dnssd;
 mod firewall;
 mod heads;
 mod interface;
+mod memory_lock;
 mod metrics;
 mod nmos;
 mod page;
 mod pair;
+mod sound_ends;
+mod sound_watch;
 mod supervise;
 
 use interface::InterfaceArg;
@@ -183,6 +186,11 @@ struct Run {
     /// not gone round for this long, so that a supervisor starts it again. 0: no watchdog
     #[arg(long, value_name = "SECONDS", default_value_t = 30)]
     watchdog: u64,
+    /// End the program (status 70) also when the sound card's thread has stood still for this long
+    /// (5 at least), so that a supervisor starts it again. After 3 such ends it goes on without, and
+    /// an alert says so, until the sound has gone well for 10 minutes. 0: never
+    #[arg(long, value_name = "SECONDS", default_value_t = 0)]
+    watchdog_sound: u64,
     /// The address of the network interface a subscription's second path (SMPTE ST 2022-7)
     /// comes in on, normally on a second network; the --interface address when not given. Not
     /// saved: only for this run
@@ -591,6 +599,11 @@ impl Run {
             None => None,
         };
         Storage { patch, log, mode }
+    }
+
+    /// How long the sound may stand still; None for `--watchdog-sound 0`.
+    fn sound_limit(&self) -> Option<Duration> {
+        (self.watchdog_sound > 0).then(|| Duration::from_secs(self.watchdog_sound.max(5)))
     }
 
     /// The watchdog's limit; None for `--watchdog 0`.
@@ -2243,11 +2256,18 @@ fn run(mut run: Run) -> Result<(), String> {
             "pinned (--pinned): the patch file decides; changes from controllers are refused, and nothing is written beside it".to_string(),
         ),
     }
+    // Before any thread starts, the watchdog's among them.
+    first_lines.extend(memory_lock::in_place());
     let clock = Clock::new();
     let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
     let notify = supervise::Notify::from_env();
-    let watchdog = supervise::Watchdog::start(run.watchdog_limit(), notify.clone(), clock)
-        .map_err(|e| format!("cannot start the watchdog: {e}"))?;
+    // Counted beside the history log: where that may be written, this may.
+    let for_sound = run
+        .sound_limit()
+        .map(|limit| (limit, sound_ends::Ends::read(storage.log.as_deref())));
+    let watchdog =
+        supervise::Watchdog::start(run.watchdog_limit(), for_sound, notify.clone(), clock)
+            .map_err(|e| format!("cannot start the watchdog: {e}"))?;
     let mut program = Program {
         storage,
         clock,
@@ -2955,7 +2975,7 @@ fn session(
         // A pinned clock role is refused when no clock may serve.
         lock(&core).set_clock_servable(run.may_serve() && !run.own_clock());
         runner.set_second_interface(run.second_interface);
-        runner.set_level_hub(level_hub);
+        runner.set_level_hub(level_hub.clone());
         let engine = Engine::start_holding(
             core.clone(),
             runner,
@@ -2975,7 +2995,7 @@ fn session(
             store_held,
         )
         .map_err(|e| format!("cannot start the engine: {e}"))?;
-        watchdog.arm(engine.heartbeat(), core.clone());
+        watchdog.arm(engine.heartbeat(), core.clone(), level_hub);
         sd.send(&format!("READY=1\nSTATUS=running on {address}"));
         // A named interface is followed; an address given is not.
         let mut follow = match &run.interface {
