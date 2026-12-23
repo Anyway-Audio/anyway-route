@@ -935,6 +935,39 @@ export function shown(value) {
 }
 
 /**
+ * Each engine's long lists (the streams and the devices it sees), kept in the core from draw to
+ * draw: with hundreds of devices, reading them again at each draw was most of its work. An
+ * engine's list is a new array when it is read anew (Peer.took), never changed in place.
+ */
+export class ListCache {
+  constructor() {
+    this.core = new core.Lists();
+    this.held = new Map();
+  }
+
+  /** The snapshots of `peers` for the core, without the lists it holds; a list that is another than last time is given to it. */
+  light(peers) {
+    for (const p of peers) {
+      const was = this.held.get(p.key);
+      if (was && was[0] === p.streamsSeen && was[1] === p.devicesFound) continue;
+      this.held.set(p.key, [p.streamsSeen, p.devicesFound]);
+      this.core.set(JSON.stringify({ id: p.key, streamsSeen: p.streamsSeen ?? undefined, devicesFound: p.devicesFound ?? undefined }));
+    }
+    if (this.held.size > peers.length) {
+      const keys = peers.map((p) => p.key);
+      for (const k of [...this.held.keys()]) if (!keys.includes(k)) this.held.delete(k);
+      this.core.keep(JSON.stringify(keys));
+    }
+    return peers.map((p) => {
+      const s = peerSnapshot(p);
+      delete s.streamsSeen;
+      delete s.devicesFound;
+      return s;
+    });
+  }
+}
+
+/**
  * The view, from the peers (each a device as the page knows it: `{key, url, served,
  * reachable, identity, isAnyway, hasEngine, ports, endpoints, statuses, states, sendStates,
  * streamsSeen, clock, pending, error}`; `isAnyway`: it has AnywayDevice; `hasEngine`: it has
@@ -959,7 +992,7 @@ export function shown(value) {
  */
 export function buildView(
   peers,
-  { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0, byLocation = true, splitKind = true } = {},
+  { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0, byLocation = true, splitKind = true, lists = null } = {},
 ) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
@@ -968,7 +1001,8 @@ export function buildView(
   // The matrix is the core's (view::matrix), built once a draw: its sends, receives and routes
   // as the draw code reads them, with what only the page's peers hold (served, pending, error,
   // links) attached by key. `core` is the view itself, for rows, columns, summary and tap.
-  const routeView = new core.RouteView(JSON.stringify(list.map(peerSnapshot)), JSON.stringify({ byLocation, splitKind }));
+  const options = JSON.stringify({ byLocation, splitKind });
+  const routeView = lists ? core.RouteView.withLists(JSON.stringify(lists.light(list)), options, lists.core) : new core.RouteView(JSON.stringify(list.map(peerSnapshot)), options);
   const m = JSON.parse(routeView.matrix());
   const peerOf = new Map(engines.map((p) => [p.key, p]));
   const sends = m.sends
@@ -1048,6 +1082,8 @@ export function buildView(
     receiveLocations: locationsOf(m.receives),
     byLocation: m.byLocation,
     routes,
+    /** The routes as text: the same text, the same routes and words. */
+    routesText: JSON.stringify(m.routes),
     core: routeView,
     clocks: tab.items,
     leadersNow: tab.leadersNow,
@@ -1846,7 +1882,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "cab0637f8556a7b6";
+export const PAGE_ID = "6d863ca9108f66c1";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -2176,6 +2212,16 @@ export class LevelBook {
   }
 }
 
+/**
+ * Read on a timer, and moving all the time on a healthy device: a new value of one of these is
+ * drawn with the next draw, SLOW_DRAW_MS after the last at the latest. Anything else (a route, a
+ * device lost, an alert) is drawn at once.
+ */
+const SLOW = new Set(["clock", "health", "events", "clockHistory", "deviceInfo"]);
+export const SLOW_DRAW_MS = 1000;
+/** What a change asks for: no draw, one soon (SLOW), one now. */
+const [NO_DRAW, SOON, NOW] = [0, 1, 2];
+
 const MEMBERS = Object.freeze({
   ...Object.fromEntries(Object.entries(DEVICE).map(([k, m]) => [k, { ...m, on: "device" }])),
   ...Object.fromEntries(Object.entries(ENGINE).map(([k, m]) => [k, { ...m, on: "engine" }])),
@@ -2227,6 +2273,9 @@ export class Peer {
     this.statuses = null;
     this.deviceInfo = null;
     this.infoBefore = null;
+    /** Each member's bytes as last read: the same again are no change (readMember). */
+    this.readBytes = new Map();
+    this.changedSoon = false;
     this.states = null;
     this.sendStates = null;
     this.streamsSeen = null;
@@ -2310,12 +2359,12 @@ export class Peer {
     }
     if (want !== undefined && !this.sock) this.openSocket(want);
     this.send();
-    let changed = false;
+    let changed = NO_DRAW;
     // A read asked while the changes are applied (the next page of a list) is sent after
     // them, so that no change is applied out of its batch's order (see kick).
     this.driving = true;
     try {
-      for (const c of e.takeChanges()) changed = this.change(c) || changed;
+      for (const c of e.takeChanges()) changed = Math.max(changed, this.change(c) ? (this.changedSoon ? SOON : NOW) : NO_DRAW);
     } finally {
       this.driving = false;
     }
@@ -2334,7 +2383,7 @@ export class Peer {
         Math.min(Math.max(0, due - this.now()), MAX_DELAY),
       );
     }
-    if (changed) this.onChange(this);
+    if (changed) this.onChange(this, changed === SOON);
   }
 
   /** After a call is made: drive now, or, while the changes are applied, send it after them. */
@@ -2381,6 +2430,8 @@ export class Peer {
 
   /** One change from the engine; true when what this peer shows changed. */
   change(c) {
+    // Set by a read of a member in SLOW (readMember).
+    this.changedSoon = false;
     switch (c.type) {
       case "state": {
         this.link = this.engine.state();
@@ -2435,6 +2486,7 @@ export class Peer {
             return false;
           }
           this[d.key] = d.value;
+          this.readBytes.delete(d.key);
           if (d.key === "deviceStates" && this.wantDetail) this.readOperational();
           return true;
         } catch {
@@ -2475,6 +2527,7 @@ export class Peer {
     this.unsupported.clear();
     this.generations.clear();
     this.paging.clear();
+    this.readBytes.clear();
     // Until it is read again, the device ID held is that of the connection before.
     this.infoBefore = this.deviceInfo;
     this.identity = e.identity();
@@ -2702,7 +2755,7 @@ export class Peer {
         if (r.status === "fulfilled") entries.push(readCounterSet(ids[i], (r.value.outputs ?? [])[0]));
       });
       this.takeCounters(entries, at);
-      this.onChange(this);
+      this.onChange(this, true);
     });
   }
 
@@ -2738,10 +2791,7 @@ export class Peer {
       return;
     }
     const params = m.params ?? new Uint8Array(0);
-    this.ask(ono, m, m.params ? 1 : 0, params, key, (v) => {
-      this[key] = v;
-      return true;
-    });
+    this.ask(ono, m, m.params ? 1 : 0, params, key, (v, bytes) => this.took(key, v, [bytes]));
   }
 
   /**
@@ -2749,9 +2799,9 @@ export class Peer {
    * total is read, all from one generation; a page of another generation
    * starts it again; a newer read of the same list (`token`) drops this one.
    */
-  readPage(key, ono, m, token, items, generation, pages) {
+  readPage(key, ono, m, token, items, generation, pages, read = []) {
     const size = m.pageSize ?? PAGE_MAX;
-    this.ask(ono, { ...m, read: readPage(m.read) }, 2, pageParams(items.length, size), key, (page) => {
+    this.ask(ono, { ...m, read: readPage(m.read) }, 2, pageParams(items.length, size), key, (page, bytes) => {
       if (this.paging.get(key) !== token) return false;
       if (generation !== null && page.generation !== generation) {
         this.readPage(key, ono, m, token, [], null, 0);
@@ -2760,14 +2810,25 @@ export class Peer {
       const all = items.concat(page.items);
       const more = all.length < page.total && page.items.length > 0 && (m.pages === undefined || pages + 1 < m.pages);
       if (more) {
-        this.readPage(key, ono, m, token, all, page.generation, pages + 1);
+        this.readPage(key, ono, m, token, all, page.generation, pages + 1, [...read, bytes]);
         return false;
       }
       this.paging.delete(key);
       this.generations.set(key, page.generation);
-      this[key] = all;
-      return true;
+      return this.took(key, all, [...read, bytes]);
     });
+  }
+
+  /** Member `key` read as `value`, from `bytes` (each answer's): whether that changed anything. */
+  took(key, value, bytes) {
+    const was = this.readBytes.get(key);
+    const same = was && was.length === bytes.length && was.every((b, i) => b.length === bytes[i].length && b.every((x, n) => x === bytes[i][n]));
+    if (same) return false;
+    // The first value is waited for; the next ones may come with the next draw.
+    this.changedSoon = SLOW.has(key) && this[key] != null;
+    this.readBytes.set(key, bytes);
+    this[key] = value;
+    return true;
   }
 
   /** Asks method `m` of object `ono` with raw inputs; `take(value)` gets the answer read. */
@@ -2786,12 +2847,13 @@ export class Peer {
         } catch {
           return false; // a value this page cannot read: left as it was
         }
-        return take(v);
+        return take(v, c.bytes);
       },
       refused: (c) => {
         if (!memberMissing(c.error)) return false;
         this.unsupported.add(key);
         this.paging.delete(key);
+        this.readBytes.delete(key);
         this[key] = null;
         return true;
       },
@@ -2939,6 +3001,7 @@ export class Peer {
           // An engine that reads the member but has no call for it: the browser keeps it.
           if (memberMissing(err && err.message)) {
             this.unsupported.add(kept);
+            this.readBytes.delete(kept);
             this[kept] = null;
             this.onChange(this);
           }
@@ -3120,7 +3183,7 @@ export class Network {
       served,
       foundName,
       roleMs: this.roleMs,
-      onChange: (p) => this.changed(p),
+      onChange: (p, soon) => this.changed(p, soon),
       onLevels: this.onLevels,
     });
     this.peers.set(key, peer);
@@ -3128,12 +3191,12 @@ export class Network {
     peer.start();
   }
 
-  changed(peer) {
+  changed(peer, soon = false) {
     if (peer.key === this.homeKey) this.follow(peer.devicesFound, peer.deviceInfo ? peer.deviceInfo.aid : "");
     // A device that is no Anyway device is closed once it has said where it is (its role).
     if (peer.isAnyway === false && peer.roleRead && !peer.closedForGood) peer.close();
     this.shareLevels();
-    this.onChange();
+    this.onChange(soon);
   }
 
   /**
@@ -3780,7 +3843,16 @@ function start() {
     return e;
   };
 
+  /** A draw for what may wait (SLOW): with the next one, or SLOW_DRAW_MS after the last. */
+  let soonTimer = 0;
+  let drawnAt = -Infinity;
+  function queueSoon() {
+    if (drawQueued || soonTimer) return;
+    soonTimer = setTimeout(queueDraw, Math.max(0, drawnAt + SLOW_DRAW_MS - performance.now()));
+  }
   function queueDraw() {
+    clearTimeout(soonTimer);
+    soonTimer = 0;
     if (drawQueued) return;
     drawQueued = true;
     requestAnimationFrame(() => {
@@ -4230,19 +4302,56 @@ function start() {
     if (press) press.redrawn = true;
   }
 
+  /** The table and what its cells showed at the last draw (updateMatrix). */
+  let cellsDrawn = { cells: null, shows: "" };
   function updateMatrix(columns, rowList) {
-    const nowOn = new Map();
     const at = performance.now();
     for (const [k, m] of mine) if (m.until < at) mine.delete(k);
     for (const [k, when] of flipped) if (at - when >= PRESS_SETTLE_MS) flipped.delete(k);
     for (const [k, when] of ownSeen) if (at - when >= 60_000) ownSeen.delete(k);
+    const engines = new Map(columns.filter((c) => c.device).map((c) => [c.key, deviceOf(c)]));
+    // What the cells show is all in this: the rows and columns as drawn, with their names
+    // (`shape`), what stands under the folded ones, the routes, and which engines take a press.
+    // The same as at the last draw, in the same table: nothing of them is touched, and no
+    // crossing went on or off.
+    const usable = (d) => d.ready && !d.pending;
+    const under = (list) => JSON.stringify(list.filter((x) => x.fold).map((x) => x.fold.map((c) => c.key)));
+    const shows = [shape, under(rowList), under(columns), view.routesText, [...engines.values()].map(usable).join()].join("\u0002");
+    if (cells !== cellsDrawn.cells || shows !== cellsDrawn.shows) {
+      drawCells(columns, rowList, engines, usable, at);
+      cellsDrawn = { cells, shows };
+    }
+    // The route just made, on its row and its column.
+    for (const th of ui.matrix.querySelectorAll("th.made")) th.classList.remove("made");
+    if (madeAt) {
+      for (const th of ui.matrix.querySelectorAll("th.rh[data-row], th.ch[data-col]")) {
+        if (th.dataset.row === madeAt.row || th.dataset.col === madeAt.col) th.classList.add("made");
+      }
+    }
+    for (const th of ui.matrix.querySelectorAll("th.device")) {
+      const d = view.receives.find((x) => x.key === th.dataset.engine);
+      if (!d) continue;
+      th.classList.toggle("busy", Boolean(d.pending));
+      th.classList.toggle("lost", !d.reachable);
+      const facts = [`${d.located} / ${d.name}`];
+      if (!d.reachable) facts.push("not reachable");
+      else if (!d.ready) facts.push("being read");
+      if (d.pending) facts.push(`${d.pending}…`);
+      if (d.error) facts.push(`not done: ${d.error}`);
+      for (const l of d.links) facts.push(`${l.words} ${l.name}: ${l.detail}`);
+      th.title = facts.join("\n");
+    }
+  }
+
+  /** Every crossing's state and words, and the folded cells' dots (updateMatrix). */
+  function drawCells(columns, rowList, engines, usable, at) {
+    const nowOn = new Map();
     // The words of every crossing drawn and the cells of what is folded, each asked of the core
     // once a draw: asked cell by cell, a large matrix took seconds.
     const places = (list) => new Map(list.map((x, i) => [x.key, i]));
     const [rowAt, colAt] = [places(rowList), places(columns)];
     const channelKeys = (list) => JSON.stringify(list.map((x) => (x.ch ? x.key : "")));
     const labels = JSON.parse(view.core.labels(channelKeys(rowList), channelKeys(columns)));
-    const engines = new Map(columns.filter((c) => c.device).map((c) => [c.key, deviceOf(c)]));
     for (const [b, { rk, ck }] of cells) {
       const route = routeAt(rk, ck);
       // A route that went on or off since the last draw, by another's doing: a press aimed at
@@ -4263,8 +4372,7 @@ function start() {
       const d = engines.get(ck);
       attr(b, "data-kind", route ? route.kind : null);
       attr(b, "aria-pressed", route ? "true" : "false");
-      const usable = d.ready && !d.pending;
-      attr(b, "aria-disabled", usable ? null : "true");
+      attr(b, "aria-disabled", usable(d) ? null : "true");
       // The words are the core's (view::lock::labels): v2's aria-label, and the cell's title.
       const x = labels[rowAt.get(rk)]?.[colAt.get(ck)];
       if (x) {
@@ -4275,13 +4383,6 @@ function start() {
       }
     }
     cellOn = nowOn;
-    // The route just made, on its row and its column.
-    for (const th of ui.matrix.querySelectorAll("th.made")) th.classList.remove("made");
-    if (madeAt) {
-      for (const th of ui.matrix.querySelectorAll("th.rh[data-row], th.ch[data-col]")) {
-        if (th.dataset.row === madeAt.row || th.dataset.col === madeAt.col) th.classList.add("made");
-      }
-    }
     // Folded blocks: a dot where any route inside is on.
     const under = (list) => JSON.stringify(list.map((x) => (x.ch ? [x.ch] : (x.fold ?? [])).map((c) => c.key)));
     const sums = new Map();
@@ -4290,19 +4391,6 @@ function start() {
       const problem = sums.get(crossKey(td.dataset.rows, td.dataset.col));
       td.classList.toggle("on", problem !== undefined);
       td.classList.toggle("prob", problem === true);
-    }
-    for (const th of ui.matrix.querySelectorAll("th.device")) {
-      const d = view.receives.find((x) => x.key === th.dataset.engine);
-      if (!d) continue;
-      th.classList.toggle("busy", Boolean(d.pending));
-      th.classList.toggle("lost", !d.reachable);
-      const facts = [`${d.located} / ${d.name}`];
-      if (!d.reachable) facts.push("not reachable");
-      else if (!d.ready) facts.push("being read");
-      if (d.pending) facts.push(`${d.pending}…`);
-      if (d.error) facts.push(`not done: ${d.error}`);
-      for (const l of d.links) facts.push(`${l.words} ${l.name}: ${l.detail}`);
-      th.title = facts.join("\n");
     }
   }
 
@@ -6652,12 +6740,15 @@ function start() {
     look();
     drawAll();
     look(true);
+    drawnAt = performance.now();
   }
 
+  /** Kept from draw to draw (ListCache). */
+  let listCache = null;
   function drawAll() {
     // The last draw's core view is freed: nothing holds it past its draw.
     const last = view;
-    view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000 });
+    view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000, lists: (listCache ??= new ListCache()) });
     if (last && last.core) last.core.free();
     if (lastFocused) lastFocused.free();
     lastFocused = null;
@@ -6918,7 +7009,7 @@ function start() {
         glue,
         WebSocketImpl: WebSocket,
         now,
-        onChange: queueDraw,
+        onChange: (soon) => (soon ? queueSoon() : queueDraw()),
         onLevels: levelsTold,
       });
       followLevels();

@@ -935,6 +935,39 @@ export function shown(value) {
 }
 
 /**
+ * Each engine's long lists (the streams and the devices it sees), kept in the core from draw to
+ * draw: with hundreds of devices, reading them again at each draw was most of its work. An
+ * engine's list is a new array when it is read anew (Peer.took), never changed in place.
+ */
+export class ListCache {
+  constructor() {
+    this.core = new core.Lists();
+    this.held = new Map();
+  }
+
+  /** The snapshots of `peers` for the core, without the lists it holds; a list that is another than last time is given to it. */
+  light(peers) {
+    for (const p of peers) {
+      const was = this.held.get(p.key);
+      if (was && was[0] === p.streamsSeen && was[1] === p.devicesFound) continue;
+      this.held.set(p.key, [p.streamsSeen, p.devicesFound]);
+      this.core.set(JSON.stringify({ id: p.key, streamsSeen: p.streamsSeen ?? undefined, devicesFound: p.devicesFound ?? undefined }));
+    }
+    if (this.held.size > peers.length) {
+      const keys = peers.map((p) => p.key);
+      for (const k of [...this.held.keys()]) if (!keys.includes(k)) this.held.delete(k);
+      this.core.keep(JSON.stringify(keys));
+    }
+    return peers.map((p) => {
+      const s = peerSnapshot(p);
+      delete s.streamsSeen;
+      delete s.devicesFound;
+      return s;
+    });
+  }
+}
+
+/**
  * The view, from the peers (each a device as the page knows it: `{key, url, served,
  * reachable, identity, isAnyway, hasEngine, ports, endpoints, statuses, states, sendStates,
  * streamsSeen, clock, pending, error}`; `isAnyway`: it has AnywayDevice; `hasEngine`: it has
@@ -959,7 +992,7 @@ export function shown(value) {
  */
 export function buildView(
   peers,
-  { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0, byLocation = true, splitKind = true } = {},
+  { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0, byLocation = true, splitKind = true, lists = null } = {},
 ) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
@@ -968,7 +1001,8 @@ export function buildView(
   // The matrix is the core's (view::matrix), built once a draw: its sends, receives and routes
   // as the draw code reads them, with what only the page's peers hold (served, pending, error,
   // links) attached by key. `core` is the view itself, for rows, columns, summary and tap.
-  const routeView = new core.RouteView(JSON.stringify(list.map(peerSnapshot)), JSON.stringify({ byLocation, splitKind }));
+  const options = JSON.stringify({ byLocation, splitKind });
+  const routeView = lists ? core.RouteView.withLists(JSON.stringify(lists.light(list)), options, lists.core) : new core.RouteView(JSON.stringify(list.map(peerSnapshot)), options);
   const m = JSON.parse(routeView.matrix());
   const peerOf = new Map(engines.map((p) => [p.key, p]));
   const sends = m.sends
@@ -1048,6 +1082,8 @@ export function buildView(
     receiveLocations: locationsOf(m.receives),
     byLocation: m.byLocation,
     routes,
+    /** The routes as text: the same text, the same routes and words. */
+    routesText: JSON.stringify(m.routes),
     core: routeView,
     clocks: tab.items,
     leadersNow: tab.leadersNow,
@@ -4266,19 +4302,56 @@ function start() {
     if (press) press.redrawn = true;
   }
 
+  /** The table and what its cells showed at the last draw (updateMatrix). */
+  let cellsDrawn = { cells: null, shows: "" };
   function updateMatrix(columns, rowList) {
-    const nowOn = new Map();
     const at = performance.now();
     for (const [k, m] of mine) if (m.until < at) mine.delete(k);
     for (const [k, when] of flipped) if (at - when >= PRESS_SETTLE_MS) flipped.delete(k);
     for (const [k, when] of ownSeen) if (at - when >= 60_000) ownSeen.delete(k);
+    const engines = new Map(columns.filter((c) => c.device).map((c) => [c.key, deviceOf(c)]));
+    // What the cells show is all in this: the rows and columns as drawn, with their names
+    // (`shape`), what stands under the folded ones, the routes, and which engines take a press.
+    // The same as at the last draw, in the same table: nothing of them is touched, and no
+    // crossing went on or off.
+    const usable = (d) => d.ready && !d.pending;
+    const under = (list) => JSON.stringify(list.filter((x) => x.fold).map((x) => x.fold.map((c) => c.key)));
+    const shows = [shape, under(rowList), under(columns), view.routesText, [...engines.values()].map(usable).join()].join("\u0002");
+    if (cells !== cellsDrawn.cells || shows !== cellsDrawn.shows) {
+      drawCells(columns, rowList, engines, usable, at);
+      cellsDrawn = { cells, shows };
+    }
+    // The route just made, on its row and its column.
+    for (const th of ui.matrix.querySelectorAll("th.made")) th.classList.remove("made");
+    if (madeAt) {
+      for (const th of ui.matrix.querySelectorAll("th.rh[data-row], th.ch[data-col]")) {
+        if (th.dataset.row === madeAt.row || th.dataset.col === madeAt.col) th.classList.add("made");
+      }
+    }
+    for (const th of ui.matrix.querySelectorAll("th.device")) {
+      const d = view.receives.find((x) => x.key === th.dataset.engine);
+      if (!d) continue;
+      th.classList.toggle("busy", Boolean(d.pending));
+      th.classList.toggle("lost", !d.reachable);
+      const facts = [`${d.located} / ${d.name}`];
+      if (!d.reachable) facts.push("not reachable");
+      else if (!d.ready) facts.push("being read");
+      if (d.pending) facts.push(`${d.pending}…`);
+      if (d.error) facts.push(`not done: ${d.error}`);
+      for (const l of d.links) facts.push(`${l.words} ${l.name}: ${l.detail}`);
+      th.title = facts.join("\n");
+    }
+  }
+
+  /** Every crossing's state and words, and the folded cells' dots (updateMatrix). */
+  function drawCells(columns, rowList, engines, usable, at) {
+    const nowOn = new Map();
     // The words of every crossing drawn and the cells of what is folded, each asked of the core
     // once a draw: asked cell by cell, a large matrix took seconds.
     const places = (list) => new Map(list.map((x, i) => [x.key, i]));
     const [rowAt, colAt] = [places(rowList), places(columns)];
     const channelKeys = (list) => JSON.stringify(list.map((x) => (x.ch ? x.key : "")));
     const labels = JSON.parse(view.core.labels(channelKeys(rowList), channelKeys(columns)));
-    const engines = new Map(columns.filter((c) => c.device).map((c) => [c.key, deviceOf(c)]));
     for (const [b, { rk, ck }] of cells) {
       const route = routeAt(rk, ck);
       // A route that went on or off since the last draw, by another's doing: a press aimed at
@@ -4299,8 +4372,7 @@ function start() {
       const d = engines.get(ck);
       attr(b, "data-kind", route ? route.kind : null);
       attr(b, "aria-pressed", route ? "true" : "false");
-      const usable = d.ready && !d.pending;
-      attr(b, "aria-disabled", usable ? null : "true");
+      attr(b, "aria-disabled", usable(d) ? null : "true");
       // The words are the core's (view::lock::labels): v2's aria-label, and the cell's title.
       const x = labels[rowAt.get(rk)]?.[colAt.get(ck)];
       if (x) {
@@ -4311,13 +4383,6 @@ function start() {
       }
     }
     cellOn = nowOn;
-    // The route just made, on its row and its column.
-    for (const th of ui.matrix.querySelectorAll("th.made")) th.classList.remove("made");
-    if (madeAt) {
-      for (const th of ui.matrix.querySelectorAll("th.rh[data-row], th.ch[data-col]")) {
-        if (th.dataset.row === madeAt.row || th.dataset.col === madeAt.col) th.classList.add("made");
-      }
-    }
     // Folded blocks: a dot where any route inside is on.
     const under = (list) => JSON.stringify(list.map((x) => (x.ch ? [x.ch] : (x.fold ?? [])).map((c) => c.key)));
     const sums = new Map();
@@ -4326,19 +4391,6 @@ function start() {
       const problem = sums.get(crossKey(td.dataset.rows, td.dataset.col));
       td.classList.toggle("on", problem !== undefined);
       td.classList.toggle("prob", problem === true);
-    }
-    for (const th of ui.matrix.querySelectorAll("th.device")) {
-      const d = view.receives.find((x) => x.key === th.dataset.engine);
-      if (!d) continue;
-      th.classList.toggle("busy", Boolean(d.pending));
-      th.classList.toggle("lost", !d.reachable);
-      const facts = [`${d.located} / ${d.name}`];
-      if (!d.reachable) facts.push("not reachable");
-      else if (!d.ready) facts.push("being read");
-      if (d.pending) facts.push(`${d.pending}…`);
-      if (d.error) facts.push(`not done: ${d.error}`);
-      for (const l of d.links) facts.push(`${l.words} ${l.name}: ${l.detail}`);
-      th.title = facts.join("\n");
     }
   }
 
@@ -6691,10 +6743,12 @@ function start() {
     drawnAt = performance.now();
   }
 
+  /** Kept from draw to draw (ListCache). */
+  let listCache = null;
   function drawAll() {
     // The last draw's core view is freed: nothing holds it past its draw.
     const last = view;
-    view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000 });
+    view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000, lists: (listCache ??= new ListCache()) });
     if (last && last.core) last.core.free();
     if (lastFocused) lastFocused.free();
     lastFocused = null;

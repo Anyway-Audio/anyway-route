@@ -8,6 +8,7 @@
 //! Each export wraps a plain `…_json` function, which the native tests call.
 
 use anyway_control_device::model::{OcaMediaStreamEndpoint, OcaPortID, OcaStatus};
+use anyway_control_face::wire::{FoundDeviceEntry, StreamSeenEntry};
 use anyway_route_core::levels;
 use anyway_route_core::view::clocks::ClockOptions;
 use anyway_route_core::view::matrix::MatrixOptions;
@@ -618,6 +619,40 @@ pub struct RouteView {
     matrix: Result<matrix::Matrix, String>,
 }
 
+/// The long lists every engine gives (the streams and the devices it sees), read once and kept
+/// by engine until the page gives them anew: on a large network they are nearly all of what the
+/// engines say, and hardly ever change from one draw to the next.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct Lists {
+    of: Vec<(String, Vec<StreamSeenEntry>, Vec<FoundDeviceEntry>)>,
+}
+
+#[wasm_bindgen]
+impl Lists {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Lists {
+        Lists::default()
+    }
+
+    /// Engine `peer`'s lists (a snapshot with its `id`, `streamsSeen` and `devicesFound`).
+    /// What is not an engine's snapshot leaves them as they were.
+    pub fn set(&mut self, peer: &str) {
+        let Ok(d) = peer::device(peer) else {
+            return;
+        };
+        self.of.retain(|x| x.0 != d.id);
+        self.of.push((d.id, d.streams_seen, d.devices_found));
+    }
+
+    /// Drops those of engines not in `ids` (a JSON list).
+    pub fn keep(&mut self, ids: &str) {
+        if let Ok(ids) = keys(ids) {
+            self.of.retain(|x| ids.contains(&x.0));
+        }
+    }
+}
+
 // The options the page gives, read by hand as their serde form reads them (pinned by
 // `options_read_as_the_core_reads_them`).
 peer::members!(strict MatrixOptions {
@@ -666,7 +701,22 @@ fn keys(json: &str) -> Result<Vec<String>, String> {
 impl RouteView {
     /// The view of `peers` (snapshots) with `options` (MatrixOptions).
     pub(crate) fn build(peers: &str, options: &str) -> Result<RouteView, String> {
-        let devices = peer::devices(peers)?;
+        RouteView::build_with(peers, options, &Lists::default())
+    }
+
+    /// The same, each engine's long lists from `lists` where it holds them.
+    pub(crate) fn build_with(
+        peers: &str,
+        options: &str,
+        lists: &Lists,
+    ) -> Result<RouteView, String> {
+        let mut devices = peer::devices(peers)?;
+        for (id, seen, found) in &lists.of {
+            if let Some(d) = devices.iter_mut().find(|d| d.id == *id) {
+                d.streams_seen.clone_from(seen);
+                d.devices_found.clone_from(found);
+            }
+        }
         let o = peer::read_with(options, peer::record::<MatrixOptions>)?;
         let m = matrix::matrix(&devices, &o);
         Ok(RouteView {
@@ -809,6 +859,15 @@ impl RouteView {
     #[wasm_bindgen(constructor)]
     pub fn new(peers: &str, options: &str) -> RouteView {
         RouteView::build(peers, options).unwrap_or_else(|e| RouteView {
+            devices: Rc::default(),
+            matrix: Err(e),
+        })
+    }
+
+    /// The same, each engine's long lists from `lists` where it holds them (left out of `peers`).
+    #[wasm_bindgen(js_name = withLists)]
+    pub fn with_lists(peers: &str, options: &str, lists: &Lists) -> RouteView {
+        RouteView::build_with(peers, options, lists).unwrap_or_else(|e| RouteView {
             devices: Rc::default(),
             matrix: Err(e),
         })
