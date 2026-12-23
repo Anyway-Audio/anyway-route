@@ -298,7 +298,8 @@ Measured on 0.1.0-beta.5's page; gzipped, first load.
   `scripts/page.sh` has Binaryen's `wasm-opt` do it before the split. Not `-O` or `-Oz`: they make
   the module 11 % smaller, and its gzipped copy 38,000 bytes heavier, as they inline.
 - **zopfli** (`tools/page-gzip`, the crate's version and checksum in `Cargo.lock`) writes gzip as
-  any other, 4 % smaller than `gzip -9`, and the same bytes on every machine. So `--check` compares
+  any other, 4 % smaller than `gzip -9`, and the same bytes on every Linux machine (glibc and musl; a Mac is
+  not tried: zopfli weighs with the system's own `log2`). So `--check` compares
   the gzipped copies byte for byte too.
 - **Tried, and not better:** `opt-level = "s"` (35,500 heavier); moving more screens to the second
   part (at most 39,400 less at first, 1,200 more in all, and each press would wait for it).

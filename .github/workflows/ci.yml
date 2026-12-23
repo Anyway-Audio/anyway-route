@@ -207,7 +207,7 @@ jobs:
   # the pinned toolchain (the workspace's rust-version) and wasm-bindgen of the
   # version in Cargo.lock, in Fedora as on the laptop it was built on, and
   # compares every byte of each file and of each gzip copy (tools/page-gzip
-  # writes the same on every machine); it also fails if the
+  # writes the same on every Linux machine); it also fails if the
   # module's first load built in is heavier, gzipped, than scripts/page.sh
   # allows (wasm_gzip_max), or both its parts together (wasm_total_gzip_max).
   # The module is split with Binaryen, of the release page.sh names, fetched by

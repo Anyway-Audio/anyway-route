@@ -125,7 +125,7 @@ if [ "$mode" = check ]; then
             echo "differs: $shown/$n" >&2
             bad=1
         fi
-        # The gzip copy too: tools/page-gzip writes the same bytes on every machine (one member,
+        # The gzip copy too: tools/page-gzip writes the same bytes on every Linux machine (one member,
         # with no name and no time in its header).
         if ! cmp -s -- "$fresh_page/$n.gz" "$embedded/$n.gz"; then
             echo "differs: $shown/$n.gz" >&2
@@ -379,7 +379,9 @@ cp -- "$split/rest.wasm" "$out/anyway_control_web_rest.wasm"
     printf '\nexport const PAGE_ID = "%s";\n' "$page_id"
 } >"$out/anyway_control_web.js"
 size() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }
-# The gzip copies: the workspace's own tool, so that they are the same bytes on every machine.
+# The gzip copies: the workspace's own tool, so that they are the same bytes on every Linux
+# machine (tried with glibc and musl). Not tried on a Mac: zopfli weighs with the system's own
+# log2, which may differ in its last bit; --check on Linux is the reference.
 CARGO_TARGET_DIR="$target_dir" cargo "+$toolchain" build -q --locked --release -p page-gzip
 "$target_dir/release/page-gzip" "${NAMES[@]/#/$out/}"
 printf '%-28s %10s %10s\n' file raw gzip

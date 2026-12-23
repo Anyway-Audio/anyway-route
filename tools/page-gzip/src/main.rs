@@ -3,7 +3,8 @@
 
 //! `page-gzip FILE...`: writes each file's `FILE.gz` beside it, with zopfli: gzip like any
 //! other to a browser, some 4 % smaller than `gzip -9`. No name and no time in it, and the same
-//! bytes on every machine, which the gzip programs of Linux and macOS do not give.
+//! bytes on every Linux machine (tried with glibc and musl; not on a Mac: zopfli weighs with the
+//! system's own log2).
 
 use std::process::ExitCode;
 
