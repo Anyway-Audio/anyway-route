@@ -393,6 +393,8 @@ impl SessionSends {
         shared.stop.store(true, Ordering::Relaxed);
         self.settle_left();
         while !thread.is_finished() && (Instant::now() < by || self.left.len() >= most) {
+            // One that ends makes room for this one.
+            self.settle_left();
             std::thread::sleep(Duration::from_millis(1));
         }
         let ended = match thread.is_finished() {
@@ -608,10 +610,10 @@ impl SendPath for SessionSends {
         self.settle_left();
         match how {
             Close::Withdraw => {
+                // Also one that was to be let go for a newer: that is withdrawn now, and it may
+                // announce once more when it wakes.
                 for l in self.left.iter_mut().filter(|l| l.id == id) {
-                    if l.then == Then::Stands {
-                        l.then = Then::Withdraw;
-                    }
+                    l.then = Then::Withdraw;
                 }
                 for mut s in session.into_iter().chain(self.parked.remove(&id)) {
                     s.withdraw();
@@ -774,7 +776,7 @@ impl SendPath for SessionSends {
         for (_, mut session) in std::mem::take(&mut self.parked) {
             session.withdraw();
         }
-        for l in self.left.iter_mut().filter(|l| l.then == Then::Stands) {
+        for l in &mut self.left {
             l.then = Then::Withdraw;
         }
         self.settle_left();
@@ -1260,6 +1262,80 @@ mod tests {
         sends.open(&spec(1, 4_000_023, 23, 2), None).unwrap();
         until_sent(&mut sends, 1);
         until_announced(&mut sends, 1);
+    }
+
+    #[test]
+    fn a_third_waits_no_longer_than_until_there_is_room() {
+        let Some(interface) = interface() else { return };
+        let (first, third) = (Gate::default(), Gate::default());
+        // The sends of input 1 go through the first gate, those of input 2 through the other.
+        let mut sends = first.sends(interface);
+        for id in 1..=2 {
+            let s = gated(id, 4_000_050 + u64::from(id), 50 + id as u8, 1);
+            sends.open(&s, None).unwrap();
+        }
+        let other = third.clone();
+        sends.open_source = Box::new(move || Ok(Box::new(other.clone()) as Box<dyn SoundSource>));
+        sends.reopen_source();
+        sends.check_source(true);
+        sends.open(&gated(3, 4_000_053, 53, 1), None).unwrap();
+        for id in 1..=3 {
+            until_sent(&mut sends, id);
+        }
+        first.shut(true);
+        third.shut(true);
+        first.until_waiting(2);
+        third.until_waiting(1);
+        sends.close(1, Close::LeaveAnnounced);
+        sends.close(2, Close::LeaveAnnounced);
+        assert_eq!(sends.left_behind(), LEFT_MAX);
+        let opener = first.clone();
+        let opens = std::thread::spawn(move || {
+            std::thread::sleep(2 * STOP_WAIT);
+            opener.shut(false);
+        });
+        let began = Instant::now();
+        // The third stays held: with the two gone there is room to leave it behind.
+        let third_opens = third.clone();
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(10 * STOP_WAIT);
+            third_opens.shut(false);
+        });
+        sends.close(3, Close::LeaveAnnounced);
+        assert!(began.elapsed() < 5 * STOP_WAIT, "{:?}", began.elapsed());
+        assert_eq!(sends.left_behind(), 1);
+        opens.join().unwrap();
+        late.join().unwrap();
+        until_none_left(&mut sends);
+    }
+
+    #[test]
+    fn a_send_switched_off_takes_down_what_an_older_thread_may_announce_yet() {
+        let Some(interface) = interface() else { return };
+        let gate = Gate::default();
+        let mut sends = gate.sends(interface);
+        sends.open(&gated(1, 4_000_054, 54, 1), None).unwrap();
+        until_sent(&mut sends, 1);
+        gate.shut(true);
+        gate.until_waiting(1);
+        sends.close(1, Close::LeaveAnnounced);
+        // A new one has announced itself, so the old one is to be let go.
+        sends.open(&spec(1, 4_000_054, 54, 2), None).unwrap();
+        until_sent(&mut sends, 1);
+        let began = Instant::now();
+        while sends.left[0].then != Then::LetGo {
+            sends.reports();
+            assert!(began.elapsed() < DEADLINE);
+        }
+        // Switched off: nobody stands for it any more. Opened again: somebody will.
+        sends.close(1, Close::Withdraw);
+        assert!(sends.left[0].then == Then::Withdraw);
+        sends.open(&spec(1, 4_000_054, 54, 3), None).unwrap();
+        assert!(sends.left[0].then == Then::Stands);
+        sends.stop_all();
+        assert!(sends.left[0].then == Then::Withdraw);
+        gate.shut(false);
+        until_none_left(&mut sends);
     }
 
     #[test]
