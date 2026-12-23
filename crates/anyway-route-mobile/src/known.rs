@@ -8,8 +8,8 @@
 //! it or a search found it is not kept: it is found again there, and judged again ([`crate::control`]).
 //!
 //! **Lists saved by an earlier version** kept every device reached and did not say which were
-//! only found. They have no [`HEAD`] line. None of theirs is lost: each is kept, marked with a
-//! `?`, listed, and connected to only where a found device may be, until the person adds it
+//! only found, or could be wrong about it. They have no [`HEAD`] line. None of theirs is lost:
+//! each is kept, marked with a `?`, listed, and connected to only where a found device may be, until the person adds it
 //! again. An earlier version reads a list written now as it read its own, without the marked
 //! ones.
 
@@ -22,8 +22,10 @@ use crate::files::Kept;
 /// The file in the core's state directory.
 pub const FILE: &str = "known-devices.txt";
 
-/// The first line of a list that says whose each device is.
-pub const HEAD: &str = "# the person's own; a line that begins with ? is not known to be";
+/// The first line of a list that says whose each device is. Not the line of the builds before
+/// a search and a device let go stopped counting as the person's ("# the person's own; ..."),
+/// which could save a stranger as theirs: a list of theirs does not say.
+pub const HEAD: &str = "# chosen by the person; a line that begins with ? is not known to be";
 
 /// What a line begins with whose device is not known to be the person's own.
 const UNSURE: char = '?';
@@ -186,6 +188,24 @@ mod tests {
         let want = ["?192.0.2.2:65000", "192.0.2.3:65000", "192.0.2.1:65000"];
         assert_eq!(shown(&k), want);
         assert_eq!(shown(&Known::load(path)), want, "and read back the same");
+    }
+
+    #[test]
+    fn a_list_of_a_build_that_could_save_a_stranger_as_the_persons_is_unsure() {
+        let path = temp("wrong");
+        let head = "# the person's own; a line that begins with ? is not known to be";
+        assert_ne!(head, HEAD);
+        std::fs::write(
+            &path,
+            format!("{head}\n192.0.2.1:65000\n? 192.0.2.2:65000\n"),
+        )
+        .unwrap();
+        let mut k = Known::load(path.clone());
+        assert_eq!(shown(&k), ["?192.0.2.1:65000", "?192.0.2.2:65000"]);
+        // Added again, one is theirs, and the list says so from then on.
+        assert!(note(&mut k, "192.0.2.1:65000"));
+        let want = ["?192.0.2.2:65000", "192.0.2.1:65000"];
+        assert_eq!(shown(&Known::load(path)), want);
     }
 
     #[test]

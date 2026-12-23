@@ -112,21 +112,26 @@ pub fn own_zones(interfaces: &[(String, Option<u32>)]) -> Vec<u32> {
 }
 
 /// Each of `hosts` that takes a connection on `port` within [`TRY_WAIT`], [`AT_ONCE`] at a
-/// time, handed to `found` as it does; ends when all that `found` started has.
+/// time, handed to `found` as it does; ends when all that `found` started has. `may` is asked
+/// for each right before it is connected to.
 pub async fn sweep<F: Future<Output = ()> + Send>(
     hosts: Vec<Ipv4Addr>,
     port: u16,
+    may: impl Fn(Ipv4Addr) -> bool + Send + Sync + 'static,
     found: impl Fn(Ipv4Addr) -> F + Send + Sync + 'static,
 ) {
-    let found = std::sync::Arc::new(found);
+    let (may, found) = (std::sync::Arc::new(may), std::sync::Arc::new(found));
     let room = std::sync::Arc::new(tokio::sync::Semaphore::new(AT_ONCE));
     let mut tries = tokio::task::JoinSet::new();
     for host in hosts {
         let Ok(permit) = room.clone().acquire_owned().await else {
             break;
         };
-        let found = found.clone();
+        let (may, found) = (may.clone(), found.clone());
         tries.spawn(async move {
+            if !may(host) {
+                return;
+            }
             let open =
                 tokio::time::timeout(TRY_WAIT, tokio::net::TcpStream::connect((host, port))).await;
             if let Ok(Ok(stream)) = open {
@@ -141,15 +146,17 @@ pub async fn sweep<F: Future<Output = ()> + Send>(
 
 /// Tries `hosts` on `port` and mirrors each that answers as an Anyway engine, as a device
 /// found ([`Control::found_nearby`]). A host the rule for found devices refuses is not
-/// connected to at all: [`WELL_KNOWN`] is a name, and DNS may answer it with anything.
-pub async fn find(control: Control, mut hosts: Vec<Ipv4Addr>, port: u16) {
-    let rule = control.reach();
-    hosts.retain(|h| rule.takes_found(SocketAddr::from((*h, port))));
-    sweep(hosts, port, move |h| {
-        let control = control.clone();
+/// connected to at all, by the network the phone is on as its turn comes: [`WELL_KNOWN`] is a
+/// name, and DNS may answer it with anything.
+pub async fn find(control: Control, hosts: Vec<Ipv4Addr>, port: u16) {
+    let asks = control.clone();
+    let may = move |h: Ipv4Addr| asks.reach().takes_found(SocketAddr::from((h, port)));
+    let again = may.clone();
+    sweep(hosts, port, may, move |h| {
+        let (control, may) = (control.clone(), again.clone());
         async move {
             let host = h.to_string();
-            if answers_as_engine(&key(&host, port), ENGINE_WAIT).await {
+            if may(h) && answers_as_engine(&key(&host, port), ENGINE_WAIT).await {
                 control.found_nearby(&host, port, String::new());
             }
         }
@@ -320,6 +327,7 @@ mod tests {
             sweep(
                 vec![Ipv4Addr::new(127, 0, 0, 1), Ipv4Addr::new(192, 0, 2, 1)],
                 port,
+                |_| true,
                 move |h| {
                     into.lock().unwrap().push(h);
                     std::future::ready(())
