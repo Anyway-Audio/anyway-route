@@ -3737,6 +3737,28 @@ fn an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted() {
     };
     let replaced =
         |s: &StateEntry| s.flags & anyway_control_face::numbers::flags::UNIT_REPLACED != 0;
+    use crate::nmos::monitor::Reader;
+    use anyway_control_nmos::ncp::monitor::Reading;
+    // The first Receiver's connection and stream, as the NMOS status monitors have them.
+    let monitored = |ms: u64| {
+        let settings = crate::nmos::NodeSettings {
+            address: "192.0.2.10".parse().unwrap(),
+            port: 3212,
+            hostname: None,
+            interfaces: vec![],
+            own_clock: false,
+            aes70_tcp: None,
+            aes70_ws: None,
+            connection_api: true,
+            ncp: true,
+            second_address: None,
+        };
+        let now = std::time::Duration::from_millis(ms);
+        let mut c = lock(&core);
+        c.tick(ms, ms);
+        let all = Reader::default().read(&c, &settings, &[], now, &|_, _| 1);
+        (all[0].2.connection.clone(), all[0].2.stream.clone())
+    };
     {
         let mut c = lock(&core);
         c.add(1, 1, sub(1, "Pulpit", &[(1, 1)], None)).unwrap();
@@ -3755,6 +3777,11 @@ fn an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted() {
         "silent, not playing another device: Pulpit is gone; its address is now used by Dressing room. If it is the same device, take its new name to play it"
     );
     assert!(!replaced(&of(&mut p, &mut dev)));
+    let (connection, _) = monitored(4_001);
+    assert!(
+        matches!(&connection, Reading::Unhealthy(why) if why.contains("another device")),
+        "{connection:?}"
+    );
 
     // A spare with the name, elsewhere: played, and flagged.
     let spare = StreamInfo {
@@ -3772,6 +3799,11 @@ fn an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted() {
     assert_eq!((told[0].endpoint, told[0].level), (1, 1));
     assert!(told[0].text.contains("192.0.2.2") && told[0].text.contains("192.0.2.1"));
     assert!(replaced(&of(&mut p, &mut dev)));
+    let (_, stream) = monitored(5_102);
+    assert!(
+        matches!(&stream, Reading::PartiallyHealthy(why) if why.contains("another device")),
+        "{stream:?}"
+    );
     // It outlives the engine.
     let known = saved(&d).subscriptions[0].identity.clone().unwrap();
     assert!(known.contains("192.0.2.1/11"), "{known}");

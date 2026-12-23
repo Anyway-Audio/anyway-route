@@ -99,6 +99,9 @@ pub enum Trouble {
     Dropout,
 }
 
+/// Silent since what is at its address is not its own (the resolver's rules 20 and 21).
+const OTHER_THERE: &str = "not received: another device is at its address, and is not played";
+
 /// The `connectionStatus` of an enabled subscription: do its packets come, whole and in time.
 /// `last` is the newest second of its history; `trouble` is what the packets themselves show
 /// before, or without, a change of its state.
@@ -152,6 +155,9 @@ pub fn stream_reading(fine: Fine, flags: Flags) -> Reading {
         Fine::FormatMismatch => Reading::Unhealthy("a format the engine cannot play".into()),
         Fine::Receiving if flags.resyncing => Reading::PartiallyHealthy(
             "the playout jumps again and again: the stream's timing is not steady".into(),
+        ),
+        Fine::Receiving if flags.unit_replaced => Reading::PartiallyHealthy(
+            "it plays, from another device than the one it is known by".into(),
         ),
         Fine::Receiving => Reading::Healthy,
         _ => Reading::NotMeasured("no packets to look at".into()),
@@ -504,13 +510,18 @@ impl Reader {
         let last = held.and_then(|s| core.health().link_newest(s.id));
         let unknown = || Reading::NotMeasured("the engine has not looked at it yet".into());
         let run = held.map_or(0, |s| u64::from(s.id));
+        let other = held
+            .and_then(|s| core.state(s.id))
+            .is_some_and(|st| st.taken.is_some() || st.stranger.is_some());
         Observation {
             active: held.is_some_and(|s| s.enabled),
             activation,
             alive,
             link: link_reading(links, &heard),
-            connection: state
-                .map_or_else(unknown, |(_, f, g)| connection_reading(f, g, last, trouble)),
+            connection: state.map_or_else(unknown, |(_, f, g)| match f {
+                Fine::Missing if other => Reading::Unhealthy(OTHER_THERE.into()),
+                _ => connection_reading(f, g, last, trouble),
+            }),
             synchronization,
             source,
             stream: state.map_or_else(unknown, |(_, f, g)| match trouble {

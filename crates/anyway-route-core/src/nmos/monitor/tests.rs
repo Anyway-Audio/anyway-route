@@ -132,6 +132,12 @@ fn a_connection_is_healthy_only_while_packets_come_whole_and_in_time() {
         ..none
     };
     assert_eq!(level(&stream_reading(Fine::Receiving, resyncing)), 2);
+    // Another unit's audio is not what was asked for, however well it comes.
+    let replaced = Flags {
+        unit_replaced: true,
+        ..none
+    };
+    assert_eq!(level(&stream_reading(Fine::Receiving, replaced)), 2);
     assert_eq!(level(&stream_reading(Fine::FormatMismatch, none)), 3);
     assert_eq!(level(&stream_reading(Fine::Missing, none)), 9);
 }
