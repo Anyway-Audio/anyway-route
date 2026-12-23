@@ -20,10 +20,6 @@ listed at its end.
   for one of them (2 s at most), then the map as it is by then is played. So when many come
   at once, the page and an NMOS controller may be told "done" up to about 2 s before a change
   is heard.
-- A mixer with no room left never stops a subscription that plays. It plays on by its old map,
-  the engine says that the change waits for room, and the change is made once there is some.
-
-  for one of them (2 s at most), then the map as it is by then is played.
 - A mixer with no room left never stops or refuses a subscription. One that plays goes on by its
   old map until there is room; a new one waits, and has the room that comes before any change.
   The history says "waits for room" once for each subscription, and how often it waited in one
