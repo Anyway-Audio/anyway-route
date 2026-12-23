@@ -10,6 +10,8 @@
 //! there stays. A small device lists fewer of its neighbours; an ordinary
 //! engine always lists 1,024.
 
+use std::collections::BTreeSet;
+
 use crate::network::{MAX_ENGINES, MAX_ENGINES_COUNTED};
 use crate::patch::{MAX_SENDS, MAX_SUBSCRIPTIONS};
 use crate::send_state::MAX_ANNOUNCED;
@@ -68,9 +70,39 @@ impl Profile {
     }
 }
 
+/// Those of `on` (the ones switched on, in the patch's order) that run, of at most `most`: those
+/// `running` keep their place, so that none is cut off for another; the first of the others
+/// take what is left.
+pub(crate) fn that_run(on: &[u32], most: usize, running: &BTreeSet<u32>) -> BTreeSet<u32> {
+    let kept = on.iter().filter(|id| running.contains(id));
+    let others = on.iter().filter(|id| !running.contains(id));
+    kept.chain(others).take(most).copied().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_runs_keeps_its_place_and_the_first_of_the_others_take_the_rest() {
+        let run = |on: &[u32], running: &[u32]| -> Vec<u32> {
+            let running = running.iter().copied().collect();
+            that_run(on, 3, &running).into_iter().collect()
+        };
+        assert_eq!(
+            run(&[5, 1, 4, 2], &[]),
+            [1, 4, 5],
+            "the first three, in the patch's order"
+        );
+        assert_eq!(run(&[5, 1, 4, 2], &[1, 4, 5]), [1, 4, 5]);
+        assert_eq!(
+            run(&[1, 4, 2], &[1, 4, 5]),
+            [1, 2, 4],
+            "one went: the next has room"
+        );
+        assert_eq!(run(&[5, 1, 4, 2], &[1, 2, 4]), [1, 2, 4], "back, it waits");
+        assert_eq!(run(&[2], &[]), [2]);
+    }
 
     /// The ordinary limits are the ones the patch file's format allows; a small device has less
     /// of everything.

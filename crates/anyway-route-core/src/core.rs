@@ -22,7 +22,7 @@ use crate::patch::{
     check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Format, MapEntry,
     Patch, PatchError, SendStream, Subscription, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, SEND_PORT,
 };
-use crate::profile::Profile;
+use crate::profile::that_run;
 use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
 use crate::send_state::{
     Announced, ClockChange, DeviceState, LinkKind, PtpState, SendAction, SendMachine, SendReport,
@@ -170,6 +170,8 @@ pub struct Core {
     /// Every stream seen announced, by announcement, for a controller to draw (not the
     /// resolver's: it is never acted on).
     seen: StreamsSeen,
+    /// What of the patch runs, where it holds more than the engine takes.
+    running: Running,
     /// The other AES70 devices found by DNS-SD, as the browser last said.
     engines: Vec<FoundEngine>,
     /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
@@ -239,6 +241,71 @@ pub const ENGINE_CAPS: u32 = {
         | 1 << caps::ENGINE_FACTS
         | 1 << caps::HOSTED
 };
+
+/// The most streams, and sends, named in the alert that says what does not run.
+const NAMED_NOT_RUNNING: usize = 8;
+
+/// Which of the patch's streams and sends that are on run: all, unless the patch holds more
+/// than the engine's profile takes (it was made on a larger one, say). An engine that would not
+/// start for that would be a device in a rack that is silent for one stream too many.
+#[derive(Clone, Debug, Default)]
+struct Running {
+    subs: BTreeSet<u32>,
+    sends: BTreeSet<u32>,
+    /// Those that are on and do not run.
+    subs_out: BTreeSet<u32>,
+    sends_out: BTreeSet<u32>,
+}
+
+impl Running {
+    /// Of `patch`, when `was` was before.
+    fn of(patch: &Patch, was: &Running) -> Running {
+        let on = |all: Vec<(u32, bool)>| -> Vec<u32> {
+            let on = all.into_iter().filter(|(_, on)| *on);
+            on.map(|(id, _)| id).collect()
+        };
+        let subs = on(patch
+            .subscriptions
+            .iter()
+            .map(|s| (s.id, s.enabled))
+            .collect());
+        let sends = on(patch.sends.iter().map(|s| (s.id, s.enabled)).collect());
+        let run = |on: &[u32], most: usize, was: &BTreeSet<u32>| {
+            let run = that_run(on, most, was);
+            let out = on.iter().filter(|id| !run.contains(id)).copied().collect();
+            (run, out)
+        };
+        let (subs, subs_out) = run(&subs, patch.profile.subscriptions(), &was.subs);
+        let (sends, sends_out) = run(&sends, patch.profile.sends(), &was.sends);
+        Running {
+            subs,
+            sends,
+            subs_out,
+            sends_out,
+        }
+    }
+
+    /// Those that run now and did not, though they were on, and those cut off.
+    fn changed(&self, now: &Running) -> Vec<u32> {
+        let subs = self.subs_out.symmetric_difference(&now.subs_out);
+        let sends = self.sends_out.symmetric_difference(&now.sends_out);
+        subs.chain(sends).copied().collect()
+    }
+
+    /// `sub` as the resolver is told of it: off when there is no room for it.
+    fn sub(&self, sub: &Subscription) -> Subscription {
+        let mut told = sub.clone();
+        told.enabled &= !self.subs_out.contains(&sub.id);
+        told
+    }
+
+    /// `send` as the send machine is told of it.
+    fn send(&self, send: &SendStream) -> SendStream {
+        let mut told = send.clone();
+        told.enabled &= !self.sends_out.contains(&send.id);
+        told
+    }
+}
 
 /// How long a controller that sets a stream again with nothing changed must have been quiet
 /// before a stream that plays is started again for it; and the least time between two such
@@ -621,8 +688,17 @@ impl Core {
             }
             !s.is_unicast()
         });
-        let (resolver, acts) = Resolver::new(&patch.subscriptions, device_present, now_ms);
-        let (sends, send_acts) = SendMachine::new(&patch.sends, rules, now_ms);
+        patch.profile = store.profile();
+        // Of a patch with more than this engine runs, the first that fit.
+        let running = Running::of(&patch, &Running::default());
+        let subs: Vec<Subscription> = patch.subscriptions.iter().map(|s| running.sub(s)).collect();
+        let sent: Vec<SendStream> = patch.sends.iter().map(|s| running.send(s)).collect();
+        let (mut resolver, acts) = Resolver::new(&subs, device_present, now_ms);
+        let (mut sends, send_acts) = SendMachine::new(&sent, rules, now_ms);
+        let mut seen = StreamsSeen::default();
+        resolver.set_most(patch.profile.announced());
+        sends.set_most_announced(patch.profile.announced());
+        seen.set_most(patch.profile.announced());
         let labels_path = labels::path_beside(store.path());
         let (labels, labels_unread) = labels::load(&labels_path);
         if let Some(line) = labels_unread {
@@ -658,7 +734,8 @@ impl Core {
             remember_due_ms: None,
             random: pick_start,
             dropouts: Dropouts::new(),
-            seen: StreamsSeen::default(),
+            seen,
+            running,
             engines: Vec::new(),
             web_url: String::new(),
             metrics_url: String::new(),
@@ -711,6 +788,7 @@ impl Core {
         }
         core.apply(now_ms, unix_ms, acts);
         core.apply_sends(unix_ms, send_acts);
+        core.say_not_running(unix_ms);
         core.face_states = face_states(core.sends.device_states());
         core
     }
@@ -774,8 +852,81 @@ impl Core {
         let Some(s) = self.patch.send(id).cloned() else {
             return;
         };
-        let acts = self.sends.upsert(now_ms, &s);
+        let waiting = self.make_room();
+        let acts = self.sends.upsert(now_ms, &self.running.send(&s));
         self.apply_sends(unix_ms, acts);
+        self.run_others(now_ms, unix_ms, waiting);
+    }
+
+    /// The patch changed: works out anew what of it runs. Whose turn came, or went.
+    fn make_room(&mut self) -> Vec<u32> {
+        let now = Running::of(&self.patch, &self.running);
+        let was = std::mem::replace(&mut self.running, now);
+        was.changed(&self.running)
+    }
+
+    /// Tells the machines of those in `ids`, whose turn came or went, and says what does not
+    /// run.
+    fn run_others(&mut self, now_ms: u64, unix_ms: u64, ids: Vec<u32>) {
+        for id in ids {
+            if let Some(sub) = self.patch.get(id).map(|s| self.running.sub(s)) {
+                let acts = self.resolver.upsert(now_ms, &sub);
+                self.apply(now_ms, unix_ms, acts);
+            }
+            if let Some(s) = self.patch.send(id).map(|s| self.running.send(s)) {
+                let acts = self.sends.upsert(now_ms, &s);
+                self.apply_sends(unix_ms, acts);
+            }
+        }
+        self.say_not_running(unix_ms);
+    }
+
+    /// Raises, renews or clears the alert that says what of the patch does not run, by name,
+    /// and what to do. The patch itself is never cut.
+    fn say_not_running(&mut self, unix_ms: u64) {
+        let of = |ids: &BTreeSet<u32>| -> Vec<String> {
+            let subs = self
+                .patch
+                .subscriptions
+                .iter()
+                .map(|s| (s.id, s.enabled, &s.name));
+            let sends = self.patch.sends.iter().map(|s| (s.id, s.enabled, &s.name));
+            let mine = subs
+                .chain(sends)
+                .filter(|(id, on, _)| *on && ids.contains(id));
+            mine.map(|(_, _, name)| format!("\"{name}\"")).collect()
+        };
+        let named = |names: &[String]| match names.len() {
+            n if n > NAMED_NOT_RUNNING => {
+                let first = names[..NAMED_NOT_RUNNING].join(", ");
+                format!("{first} and {} more", n - NAMED_NOT_RUNNING)
+            }
+            _ => names.join(", "),
+        };
+        let profile = self.patch.profile;
+        let (played, sent) = (of(&self.running.subs_out), of(&self.running.sends_out));
+        let mut parts = Vec::new();
+        if !played.is_empty() {
+            parts.push(format!(
+                "not played: {} (it plays {} streams: switch off or remove {} for them to play)",
+                named(&played),
+                profile.subscriptions(),
+                played.len()
+            ));
+        }
+        if !sent.is_empty() {
+            parts.push(format!(
+                "not sent: {} (it sends {}: switch off or remove {} for them to be sent)",
+                named(&sent),
+                profile.sends(),
+                sent.len()
+            ));
+        }
+        let detail = format!("{}; or start it with --profile ordinary", parts.join("; "));
+        let on = !parts.is_empty();
+        let kind = AlertKind::PatchOverProfile;
+        let (changes, moved) = self.health.hold(kind, on, unix_ms, detail);
+        self.take_held(unix_ms, changes, moved);
     }
 
     /// Saves a changed copy of the patch; only if that works does it replace the patch.
@@ -808,8 +959,10 @@ impl Core {
         let Some(sub) = self.patch.get(id).cloned() else {
             return;
         };
-        let acts = self.resolver.upsert(now_ms, &sub);
+        let waiting = self.make_room();
+        let acts = self.resolver.upsert(now_ms, &self.running.sub(&sub));
         self.apply(now_ms, unix_ms, acts);
+        self.run_others(now_ms, unix_ms, waiting);
     }
 
     /// The same, its addresses set by an NMOS controller (the resolver's rule 19).
@@ -817,8 +970,10 @@ impl Core {
         let Some(sub) = self.patch.get(id).cloned() else {
             return;
         };
-        let acts = self.resolver.upsert_set(now_ms, &sub);
+        let waiting = self.make_room();
+        let acts = self.resolver.upsert_set(now_ms, &self.running.sub(&sub));
         self.apply(now_ms, unix_ms, acts);
+        self.run_others(now_ms, unix_ms, waiting);
     }
 
     /// The streams subscription `id` is joined on now: its first path's, and its second's if
@@ -990,6 +1145,8 @@ impl Core {
         self.remember_saved.remove(&id);
         self.set_again.remove(&id);
         self.apply(now_ms, unix_ms, acts);
+        let waiting = self.make_room();
+        self.run_others(now_ms, unix_ms, waiting);
         self.notices.push(Notice::Endpoints);
         Ok(())
     }
@@ -1187,6 +1344,8 @@ impl Core {
         self.route(unix_ms, id, source, RouteChange::Removed, what);
         let acts = self.sends.remove(now_ms, id);
         self.apply_sends(unix_ms, acts);
+        let waiting = self.make_room();
+        self.run_others(now_ms, unix_ms, waiting);
         self.sends_changed();
         Ok(())
     }
@@ -2456,31 +2615,6 @@ impl Core {
             .map(|s| (s.clone(), s.is_one_of(&self.patch.sends)))
             .collect();
         (page, total)
-    }
-
-    /// The engine holds as much as `profile` says from now on: called once, before it runs.
-    /// An error, and nothing changed, when the patch has more streams or sends than that: none
-    /// is left out in silence, and none is deleted.
-    pub fn set_profile(&mut self, profile: Profile) -> Result<(), String> {
-        let (streams, sends) = (self.patch.subscriptions.len(), self.patch.sends.len());
-        let of = [
-            (streams, profile.subscriptions(), "streams played"),
-            (sends, profile.sends(), "sends"),
-        ];
-        for (has, most, what) in of {
-            if has > most {
-                return Err(format!(
-                    "the patch has {has} {what}, and this profile takes {most}: remove {} first, \
-                     or start without the profile",
-                    has - most
-                ));
-            }
-        }
-        self.patch.profile = profile;
-        self.resolver.set_most(profile.announced());
-        self.sends.set_most_announced(profile.announced());
-        self.seen.set_most(profile.announced());
-        Ok(())
     }
 
     /// The other AES70 devices found by DNS-SD, as the browser says them now (in name order).

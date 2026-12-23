@@ -238,10 +238,13 @@ pub enum AlertKind {
     /// The trusted-leader list (off by default) refused a grandmaster heard: it is not followed
     /// (ER 1009 5.2).
     LeaderRefused,
+    /// The patch holds more streams or sends that are on than this engine's profile takes:
+    /// some do not run.
+    PatchOverProfile,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 22] = [
+    pub const ALL: [AlertKind; 23] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -264,6 +267,7 @@ impl AlertKind {
         AlertKind::PtpExcessTraffic,
         AlertKind::StepHeld,
         AlertKind::LeaderRefused,
+        AlertKind::PatchOverProfile,
     ];
 
     pub fn number(self) -> u8 {
@@ -290,6 +294,8 @@ impl AlertKind {
             AlertKind::PtpExcessTraffic => 20,
             AlertKind::StepHeld => 21,
             AlertKind::LeaderRefused => 22,
+            // 23 to 25 are given to alerts still on their way.
+            AlertKind::PatchOverProfile => 26,
         }
     }
 
@@ -318,6 +324,7 @@ impl AlertKind {
             AlertKind::PtpExcessTraffic => "ptp_excess_traffic",
             AlertKind::StepHeld => "step_held",
             AlertKind::LeaderRefused => "leader_refused",
+            AlertKind::PatchOverProfile => "patch_over_profile",
         }
     }
 
@@ -328,7 +335,8 @@ impl AlertKind {
             | AlertKind::PatchUnreadable
             | AlertKind::LeaderThrashing
             | AlertKind::MasterContested
-            | AlertKind::StepHeld => Level::Fail,
+            | AlertKind::StepHeld
+            | AlertKind::PatchOverProfile => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned => Level::Info,
             _ => Level::Warn,
@@ -377,6 +385,9 @@ impl AlertKind {
             }
             AlertKind::LeaderRefused => {
                 "PTP leader refused: not in the trusted-leader list, so it is not followed"
+            }
+            AlertKind::PatchOverProfile => {
+                "the patch holds more than this device runs (--profile small): some of it is not running"
             }
         }
     }

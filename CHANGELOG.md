@@ -14,9 +14,11 @@ listed at its end.
 - `anyway-route run --profile small`: one switch for how much the engine holds. Up to 8
   streams played and 4 sent (32 and 16 ordinarily), 256 announcements (1,024), 128 devices
   listed (1,024), and 6 controllers at once with 256 KiB waiting for each (16, 1 MiB). What
-  is past a limit is refused with the number, and controllers are told the limits. A patch
-  that has more is not started and not changed: it says what to remove. Without the switch
-  nothing changes. The memory of the received audio itself is not bounded yet.
+  is past a limit is refused with the number, and controllers are told the limits. Of a
+  patch that has more (made on a larger engine, say) the first streams and sends that fit
+  run; an alert (26) names the others and says what to switch off, in the log, on the page
+  and over AES70, and the patch file is left as it is. One that is switched off lets the next
+  one run, and nothing that runs is cut off for another. Without the switch nothing changes. The memory of the received audio itself is not bounded yet.
 
 ### Fixed: the matrix's lines stand over its grey cells
 

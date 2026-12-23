@@ -363,7 +363,8 @@ struct Run {
     discovery: DiscoveryArg,
     /// How much the engine holds. `small`, for a device with little memory: up to 8 streams
     /// played and 4 sent, 256 announcements and 128 devices, 6 controllers at once; what is
-    /// past that is refused, with the number. A patch that has more is not started
+    /// past that is refused, with the number. Of a patch that has more, the first that fit
+    /// run, and an alert names the others; the patch file is left as it is
     #[arg(long, value_enum, default_value_t = ProfileArg::Ordinary)]
     profile: ProfileArg,
     /// The engine's name, for a new patch [default: the computer's name, as the default send's]
@@ -1177,18 +1178,15 @@ fn open_core(
             .map_or(Vec::new(), |i| input_names(i.channels)),
         send_name: default_send_name(run.name.as_deref(), &send_name(), run.port),
     };
-    let mut core = Core::open_with(
-        store,
+    Ok(Arc::new(Mutex::new(Core::open_with(
+        store.with_profile(run.profile.profile()),
         log,
         new,
         run.send_rules(),
         sound.is_ok(),
         now_ms,
         unix_ms,
-    );
-    core.set_profile(run.profile.profile())
-        .map_err(|why| format!("--profile small: {why}"))?;
-    Ok(Arc::new(Mutex::new(core)))
+    ))))
 }
 
 /// The lines that say where the patch is, what the AES70 address is and what is stored; the

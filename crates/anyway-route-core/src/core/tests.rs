@@ -1193,15 +1193,28 @@ fn renaming_the_engine_leaves_send_names_alone() {
     assert_eq!(saved(&d).sends[0].name, "example-host");
 }
 
+/// A start on the patch in `d` as a device with little memory.
+fn open_small(d: &Dir) -> Core {
+    Core::open_with(
+        Store::at(d.file()).with_profile(crate::profile::Profile::Small),
+        None,
+        NewPatch {
+            card: Some(CardKind::Virtual),
+            ..new_patch(2)
+        },
+        SendRules::default(),
+        true,
+        0,
+        1_000,
+    )
+}
+
 /// A small device takes 8 streams and 4 sends, says so when it refuses one more, and tells
-/// controllers these are its limits. A patch that has more is not cut to fit: nothing is
-/// changed, and what is to be removed is said.
+/// controllers these are its limits.
 #[test]
-fn a_small_profile_refuses_with_its_own_numbers_and_never_cuts_a_patch() {
-    use crate::profile::Profile;
+fn a_small_profile_refuses_with_its_own_numbers() {
     let d = Dir::new("small");
-    let mut c = open_sends(&d, 2);
-    c.set_profile(Profile::Small).unwrap();
+    let mut c = open_small(&d);
     for id in 2..=4 {
         c.add_send(1, 1_000, new_send(&format!("s{id}"), &[1]))
             .unwrap();
@@ -1219,20 +1232,83 @@ fn a_small_profile_refuses_with_its_own_numbers_and_never_cuts_a_patch() {
     assert_eq!(*c.patch(), before);
     let limits = crate::control::host::engine_limits(c.patch().profile);
     assert_eq!((limits.max_receivers, limits.max_senders), (8, 4));
-    // The file holds no profile: the same patch at an ordinary start takes more.
-    drop(c);
+    assert!(not_running(&c).is_none(), "all of it runs");
     assert!(!fs::read_to_string(d.file()).unwrap().contains("profile"));
+}
+
+/// What the alert about a patch with more than the engine runs says.
+fn not_running(c: &Core) -> Option<String> {
+    let kind = crate::health::AlertKind::PatchOverProfile;
+    let mut alerts = c.health().alerts().iter();
+    alerts.find(|a| a.kind == kind).map(|a| a.text.clone())
+}
+
+/// A patch made on a larger engine: a small device starts all the same, runs the first that fit
+/// in the patch's order, leaves the file as it is, and says by name what does not run and what
+/// to do. A place that comes free is taken by the next one, and nothing that runs is cut off
+/// for another.
+#[test]
+fn a_patch_with_more_than_the_profile_starts_with_the_first_and_names_the_others() {
+    let d = Dir::new("over");
     let mut c = open_sends(&d, 2);
-    c.add(1, 1_000, sub(13, "Stream 13", &[], None)).unwrap();
-    c.add_send(1, 1_000, new_send("s14", &[1])).unwrap();
-    let before = c.patch().clone();
-    let why = c.set_profile(Profile::Small).unwrap_err();
-    assert!(
-        why.contains("9 streams") && why.contains("remove 1 first"),
-        "{why}"
+    for id in 2..=6 {
+        c.add_send(1, 1_000, new_send(&format!("Send {id}"), &[1]))
+            .unwrap();
+    }
+    for id in 7..=16 {
+        c.add(1, 1_000, sub(id, &format!("Stream {id}"), &[], None))
+            .unwrap();
+    }
+    c.set_enabled(1, 1_000, 8, false).unwrap();
+    drop(c);
+    let file = fs::read_to_string(d.file()).unwrap();
+    let mut c = open_small(&d);
+    assert_eq!(
+        fs::read_to_string(d.file()).unwrap(),
+        file,
+        "the file is untouched"
     );
-    assert_eq!(*c.patch(), before);
-    assert_eq!(saved(&d), before);
+    assert_eq!(
+        (c.patch().subscriptions.len(), c.patch().sends.len()),
+        (10, 6)
+    );
+    let off = |c: &Core| -> Vec<u32> {
+        let subs = c.patch().subscriptions.iter().map(|s| s.id);
+        let off = |id: &u32| c.state(*id).unwrap().fine == Fine::Disabled;
+        subs.filter(off).collect()
+    };
+    // 8 is switched off and takes no place: 7 and 9 to 15 run, 16 has none left.
+    assert_eq!(off(&c), [8, 16]);
+    let text = not_running(&c).expect("it is said");
+    for part in [
+        "--profile small",
+        "not played: \"Stream 16\" (it plays 8 streams: switch off or remove 1",
+        "not sent: \"Send 5\", \"Send 6\" (it sends 4: switch off or remove 2",
+        "--profile ordinary",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(history_lines(&c).iter().any(|l| l.contains("Stream 16")));
+    // One is switched off: the next has its place, and keeps it when the first is on again.
+    c.set_enabled(1, 1_000, 9, false).unwrap();
+    assert_eq!(off(&c), [8, 9]);
+    assert!(!not_running(&c).unwrap().contains("not played"));
+    c.set_enabled(1, 1_000, 9, true).unwrap();
+    assert_eq!(off(&c), [8, 9], "none that plays is cut off");
+    assert!(not_running(&c)
+        .unwrap()
+        .contains("not played: \"Stream 9\""));
+    // One removed, and two sends: all of it runs, and the alert goes.
+    c.remove(1, 1_000, 7).unwrap();
+    assert_eq!(off(&c), [8]);
+    c.remove_send(1, 1_000, 1).unwrap();
+    assert!(not_running(&c).unwrap().contains("not sent"));
+    c.remove_send(1, 1_000, 2).unwrap();
+    assert_eq!(not_running(&c), None);
+    // On an ordinary engine the same patch ran whole.
+    fs::write(d.file(), file).unwrap();
+    let c = open_sends(&d, 2);
+    assert_eq!((off(&c), not_running(&c)), (vec![8], None));
 }
 
 #[test]

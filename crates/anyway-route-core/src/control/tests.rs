@@ -3526,6 +3526,37 @@ fn alerts_of(p: &mut Peer, dev: &mut Device, e: u32, kind: AlertKind) -> Vec<Ale
         .collect()
 }
 
+/// A small device that starts on a patch of a larger one tells a controller what does not run,
+/// from the first question on.
+#[test]
+fn a_controller_reads_what_of_the_patch_does_not_run() {
+    use crate::profile::Profile;
+    let d = Dir::new("over-profile");
+    let full = open(&d);
+    for id in 1..=9 {
+        let stream = sub(id, &format!("Stream {id}"), &[], None);
+        lock(&full).add(1, 1_000, stream).unwrap();
+    }
+    drop(full);
+    let small = Store::at(d.file()).with_profile(Profile::Small);
+    let core = Core::open(small, None, "Small", None, Vec::new(), true, 0, 1_000);
+    let core: Shared = Arc::new(Mutex::new(core));
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let alerts = alerts_of(
+        &mut p,
+        &mut dev,
+        engine_ono(&h),
+        AlertKind::PatchOverProfile,
+    );
+    assert_eq!(alerts.len(), 1);
+    assert!(
+        alerts[0].text.contains("not played: \"Stream 9\""),
+        "{:?}",
+        alerts[0]
+    );
+    assert_eq!(saved(&d).subscriptions.len(), 9);
+}
+
 #[test]
 fn more_devices_found_than_are_listed_are_counted_and_said() {
     use crate::network::MAX_ENGINES;
