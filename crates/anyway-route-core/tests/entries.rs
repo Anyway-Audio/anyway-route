@@ -477,6 +477,10 @@ impl W {
                 .then(|| (s.origin, self.heard.get(k).copied().unwrap_or(0)))
         };
         let own: Vec<(Ipv4Addr, u64)> = self.held.iter().filter_map(its).collect();
+        if Some(group(u.group, false)) != at {
+            // Played on the second path alone: the first's announcements say nothing of it.
+            return;
+        }
         // While another name is announced at the address too, nobody is confirmed.
         if self
             .held

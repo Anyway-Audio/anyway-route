@@ -791,6 +791,30 @@ fn both_paths_of_a_pair_have_their_own_sender() {
 
 // Rule 22
 
+/// A unit that only its second path ever brought, given there by its announcement, is known by
+/// that announcement: another in its place is flagged.
+#[test]
+fn a_unit_known_by_its_second_path_alone_is_missed_when_another_plays() {
+    let mut sim = pair();
+    let own = Sighting {
+        stream: from("Pulpit", 7, 77, "239.10.0.9"),
+        key: key(7, 77),
+        heard_from: Some(host(7)),
+        second: Some(from("Pulpit", 7, 77, SECOND)),
+        addresses: Vec::new(),
+    };
+    sim.call(|r, now| r.found(now, own));
+    announce_pair(&mut sim);
+    let acts = on_air_both_for(&mut sim, 1_000, &[], &[(7, 7)]);
+    assert_eq!(both_from(&sim), [None, Some(host(7))]);
+    assert!(!sim.flags(1).unit_replaced);
+    assert_eq!(kept(&acts).and_then(|u| u.session), Some((host(7), 77)));
+    on_air_both_for(&mut sim, 3_000, &[], &[]);
+    on_air_both_for(&mut sim, 60_000, &[9], &[]);
+    assert_eq!(plays(&sim), Some(host(9)));
+    assert!(sim.flags(1).unit_replaced);
+}
+
 /// The unit known is off, and another of its name is heard on the second path alone.
 #[test]
 fn another_unit_on_the_second_path_alone_is_flagged() {
