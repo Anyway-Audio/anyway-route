@@ -2492,6 +2492,16 @@ async function movedUnderThePointer(browser) {
     for (const x of sendsOf(ca.snapshot())) if (x.name === L1 || x.name === L2) await ca.call("DeleteEndpoint", [x.id]);
   }
 
+  // The page's timers run at their real pace in the test's browser, and the page counts as
+  // visible: else the look every 100 ms is not what is tested. Measured 2026-12-22: 20 times
+  // in 2 s in headless Chrome 159 with no flag for it, and in Firefox.
+  {
+    await fresh(false);
+    const pace = await browser.evaluate(`new Promise((done) => { let n = 0; const t = setInterval(() => n++, 100); setTimeout(() => { clearInterval(t); done([n, document.hidden, document.visibilityState].join()); }, 2050); })`);
+    const [ticks, hidden] = pace.split(",");
+    ok(Number(ticks) >= 15 && hidden === "false", `moved: a 100 ms timer ran ${ticks} times in 2 s in the test's browser and the page is ${hidden === "false" ? "visible" : "HIDDEN"} (${pace})`);
+  }
+
   // Only the place in the window counts. The page is scrolled to its end; the user's own
   // scroll holds no press back; then something below the matrix gets shorter with no draw,
   // the browser scrolls by itself, and the rows slide under the pointer.
@@ -2500,8 +2510,8 @@ async function movedUnderThePointer(browser) {
     await aim();
     const added = await browser.evaluate(`(() => { ${HELPERS}; const r = __cell("Tree desk 1", ${JSON.stringify(outputColKey(keyA, 1))}).getBoundingClientRect(); const d = document.createElement('div'); d.id = 'e2e-below'; const h = Math.max(48, Math.round(r.top + window.scrollY - 100 + window.innerHeight - document.documentElement.scrollHeight)); d.style.height = h + 'px'; document.body.append(d); return h; })()`);
     // The page scrolls now and a scroll bar may have taken from its width: that is a change
-    // of size, seen at the next look (a headless browser slows the page's timers, so the
-    // test has the page look, as a resize does).
+    // of size, seen at the next look. No pointer has been heard since the page was opened,
+    // so it does not look ten times a second yet: the test has it look, as a resize does.
     await sleep(600);
     await browser.evaluate(`window.dispatchEvent(new Event('resize'))`);
     await sleep(600);
