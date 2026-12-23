@@ -312,6 +312,11 @@ async function startChrome() {
     errors,
     close: () => ws.close(),
     navigate: (url) => page("Page.navigate", { url }),
+    /** Runs `source` in each page opened from now on, before its own scripts; answers how to stop. */
+    async before(source) {
+      const { identifier } = await page("Page.addScriptToEvaluateOnNewDocument", { source });
+      return () => page("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    },
     async click({ x, y }) {
       await page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
       await page("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
@@ -472,6 +477,10 @@ async function startFirefox() {
     evaluate,
     errors,
     close: () => ws.close(),
+    async before(source) {
+      const { script } = await send("script.addPreloadScript", { functionDeclaration: `() => { ${source} }`, contexts: [context] });
+      return () => send("script.removePreloadScript", { script });
+    },
     navigate: (url) => {
       errors.length = 0; // only the page's own count
       return send("browsingContext.navigate", { context, url, wait: "complete" });
@@ -2793,6 +2802,87 @@ async function linkSign(browser) {
   D3.child.kill("SIGINT");
 }
 
+/**
+ * The page's own device is read after the others: its section comes in as the first column and the
+ * first rows, and everything moves. A press at that moment makes the route aimed at or none. And
+ * renamed or moved, it stands where it stood.
+ */
+async function homeComesLate(browser) {
+  const aWeb = await freePort();
+  const A = await startEngine("HA", ["--page", PAGE], aWeb);
+  const B = await startEngine("HB", ["--allow-page", `http://127.0.0.1:${aWeb}`]);
+  const ca = await checker(A);
+  const cb = await checker(B);
+  for (const name of ["Choir", "Organ"]) {
+    for (const op of newSendPlan(ca, name, [1, 2]).ops) await ca.call(op.method, op.args);
+    await until(`the send ${name}`, () => sendsOf(ca.snapshot()).find((x) => x.name === name));
+  }
+  await until("B sees both", () => ["Choir", "Organ"].every((n) => (cb.snapshot().streamsSeen ?? []).some((s) => s.Name === n || s.name === n)), 40000).catch(() => {});
+  const col = outputColKey(normalUrl(`ws://127.0.0.1:${B.web}/`), 1);
+  const at = () => browser.evaluate(`(() => { ${HELPERS}; const c = __cell("Organ 1", ${JSON.stringify(col)}); if (!c) return null; const r = c.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const sections = () => browser.evaluate(`[...document.querySelectorAll('#matrix tr.h-loc th:not(.corner)')].map((t) => t.title)`);
+  const status = () => browser.evaluate(`document.getElementById('status').textContent`);
+  const press = async (p) => {
+    await browser.mouseDown(p);
+    await browser.mouseUp(p);
+    await sleep(1500);
+  };
+  const clear = async () => {
+    for (const p of [ca, cb]) for (const s of subscriptionsOf(p.snapshot())) await p.call("DeleteEndpoint", [s.id]);
+    await until("no routes", () => routesOf(ca).length + routesOf(cb).length === 0);
+  };
+  // What the page asks its own engine is held back until __go(): it reads B first.
+  const stop = await browser.before(`
+    const real = WebSocket.prototype.send;
+    const held = [];
+    let hold = true;
+    WebSocket.prototype.send = function (d) { if (hold && this.url.includes(':${aWeb}/')) held.push([this, d]); else real.call(this, d); };
+    window.__go = () => { hold = false; for (const [w, d] of held) real.call(w, d); };
+  `);
+  const said = [];
+  for (const wait of [0, 40, 80, 150, 300, 700]) {
+    await clear();
+    await viewport(browser, false);
+    await browser.evaluate(`localStorage.clear()`).catch(() => {});
+    await browser.navigate(`http://127.0.0.1:${aWeb}/?engine=${encodeURIComponent(B.ws)}`);
+    await until("B alone, with A's sends", at, 40000);
+    await browser.evaluate(`document.body.classList.contains('locked') && document.getElementById('lock').click()`);
+    if ((await sections()).includes("This device")) throw new Error("the page's own device was read, and should not have been");
+    await sleep(1000);
+    const p = await at();
+    await browser.move(p);
+    await sleep(1000);
+    await browser.evaluate(`window.__go()`);
+    await sleep(wait);
+    await press(p);
+    const [a, b] = [routesOf(ca), routesOf(cb)];
+    said.push([wait, a, b, await status()]);
+    const right = a.length === 0 && (b.length === 0 || same(b, ["Organ: 1>1"]));
+    ok(right, `home: a press ${wait} ms after the page's own device began to answer makes the route aimed at or none (A ${JSON.stringify(a)}, B ${JSON.stringify(b)}; "${said.at(-1)[3]}")`);
+    await until("This device first", async () => (await sections())[0] === "This device", 20000);
+    const now = await at();
+    if (wait === 0) ok(now.x > p.x, `home: its columns came in before the others (the crossing went from ${Math.round(p.x)} to ${Math.round(now.x)})`);
+  }
+  await stop();
+
+  // Renamed, and told another location: the same section, and nothing moves under the pointer.
+  await clear();
+  await sleep(1500);
+  const p = await at();
+  await browser.move(p);
+  await sleep(1000);
+  await ca.rename("Zebra");
+  await until("the new name in the matrix", () => browser.evaluate(`[...document.querySelectorAll('#matrix th.device')].some((t) => t.title.includes('Zebra'))`));
+  await press(p);
+  const renamed = [await sections(), await at(), routesOf(ca), routesOf(cb), await status()];
+  ok(renamed[0][0] === "This device" && renamed[1].x === p.x && renamed[2].length === 0 && (renamed[3].length === 0 || same(renamed[3], ["Organ: 1>1"])), `home: renamed, it is first as before, and a press as the name changes makes the route aimed at or none (${JSON.stringify(renamed)}; aimed at ${JSON.stringify(p)})`);
+  await clear();
+  await ca.setRole("Zoo / Cage 1");
+  await sleep(2500);
+  const moved = [await sections(), await at()];
+  ok(moved[0][0] === "This device" && !moved[0].includes("Zoo") && moved[1].x === p.x && moved[1].y === renamed[1].y, `home: told another location it stays where it is, and that location is not listed (${JSON.stringify(moved)})`);
+}
+
 async function movedUnderThePointer(browser) {
   const aWeb = await freePort();
   const A = await startEngine("MA", ["--page", PAGE], aWeb);
@@ -3246,7 +3336,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit };
+    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate };
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3261,6 +3351,7 @@ try {
   await virtualCard(browser);
   await mockupScene(browser);
   await movedUnderThePointer(browser);
+  await homeComesLate(browser);
   await linkSign(browser);
   await asleep(browser);
   await replacedUnit(browser);
