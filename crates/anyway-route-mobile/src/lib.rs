@@ -536,6 +536,15 @@ impl MobileCore {
         self.control.found_note()
     }
 
+    /// "Add as mine": device `id` (as in [`DeviceTrust::id`]) becomes the person's own, as
+    /// [`MobileCore::add_address`] makes what they type: saved once reached, and connected to on
+    /// any network. Nothing for an id that is not a device's address.
+    pub fn add_as_mine(&self, id: String) {
+        if let Ok(at) = id.parse::<std::net::SocketAddr>() {
+            self.control.add_address(&at.ip().to_string(), at.port());
+        }
+    }
+
     /// Whose each device is, and why one is not connected when the rule keeps it away: for the
     /// Live panel (a device of no row here, a Dante one, is not the phone's to judge).
     pub fn trust(&self) -> Vec<api::DeviceTrust> {
@@ -545,6 +554,8 @@ impl MobileCore {
             id,
             own,
             reason: kept.then(|| away.to_string()),
+            add: (!own).then(|| view::ADD_AS_MINE.to_string()),
+            add_line: (!own).then(|| view::ADD_AS_MINE_LINE.to_string()),
         })
         .collect()
     }

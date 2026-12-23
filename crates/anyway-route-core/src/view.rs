@@ -1526,6 +1526,11 @@ pub fn found_not_shown_line(passed_over: usize, most: usize) -> Option<String> {
 /// the person's own, and not on a network the phone is on), for the phone's list of devices.
 pub const KEPT_AWAY: &str = "Kept away: not added as yours, and not on a network this phone is on";
 
+/// The button on a device that is not the person's own (found by Bonjour, in an engine's list
+/// or by a search), and the line under it: a tap makes it theirs.
+pub const ADD_AS_MINE: &str = "Add as mine";
+pub const ADD_AS_MINE_LINE: &str = "Keeps this device, on any network.";
+
 /// The row of a Dante device found.
 pub fn dante_row(x: &Dante) -> DeviceRow {
     let name = [&x.name, &x.host, &x.id]

@@ -176,6 +176,9 @@ protocol RouteCore: AnyObject, Sendable {
     func linkSummary() -> LinkSummary
     /// Whose each device is, and why one is not connected when the rule keeps it away.
     func trust() -> [DeviceTrust]
+    /// "Add as mine": the device becomes the person's own (saved, on any network), as an address
+    /// they type does.
+    func addAsMine(id: String)
     /// How the two ears are timed, in a sentence; "" with fewer than two.
     func listenNote() -> String
     /// The three edits wait for the engine: not on the main thread.
@@ -233,6 +236,9 @@ extension RouteCore {
     /// A core that judges no device (the tests' stand-ins) gives no reasons.
     func trust() -> [DeviceTrust] { [] }
 
+    /// A core with nothing to add (the tests' stand-ins) does nothing.
+    func addAsMine(id: String) {}
+
     /// A core whose listen never waits has nothing to cut short.
     func interrupt() {}
 
@@ -266,6 +272,9 @@ struct DeviceTrust: Sendable, Equatable {
     let own: Bool
     /// The core's words, only when the rule keeps it away; nil for one simply switched off.
     let reason: String?
+    /// "Add as mine" and the line under it, in the core's words; nil for the person's own.
+    var add: String? = nil
+    var addLine: String? = nil
 }
 
 /// One device of the link's panel.
@@ -277,6 +286,9 @@ struct LinkRow: Identifiable, Sendable, Equatable {
     let reachable: Bool
     /// Why it is not connected, only when the rule keeps it away (the core's words).
     var reason: String? = nil
+    /// "Add as mine" and its line, for one not the person's own (the core's words).
+    var add: String? = nil
+    var addLine: String? = nil
 }
 
 /// The phone's link: the header's sign and word, and the panel it slides out. The shape of the
@@ -325,10 +337,11 @@ struct LinkSummary: Sendable, Equatable {
         let missing = devices.filter { !$0.reachable }.map { d in
             LinkRow(id: d.id, name: d.displayName,
                     words: since[d.id].map { "Not reachable since \($0)" } ?? "Not reachable", reachable: false,
-                    reason: judged[d.id]?.reason)
+                    reason: judged[d.id]?.reason, add: judged[d.id]?.add, addLine: judged[d.id]?.addLine)
         }
         let reached = devices.filter(\.reachable).map {
-            LinkRow(id: $0.id, name: $0.displayName, words: "Live", reachable: true)
+            LinkRow(id: $0.id, name: $0.displayName, words: "Live", reachable: true,
+                    add: judged[$0.id]?.add, addLine: judged[$0.id]?.addLine)
         }
         return LinkSummary(state: state, header: state == .lost ? "Lost" : "Live", label: label,
                            title: "\(live) of \(total) live", rows: missing + reached)

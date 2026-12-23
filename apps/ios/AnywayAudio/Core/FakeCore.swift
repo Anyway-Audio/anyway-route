@@ -248,6 +248,15 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         set { lock.withLock { judgedRows = newValue }; notify() }
     }
     private var judgedRows: [String: DeviceTrust] = [:]
+    /// As the core: the device becomes the person's own.
+    func addAsMine(id: String) {
+        lock.withLock {
+            calls.append("addAsMine \(id)")
+            judgedRows[id] = DeviceTrust(id: id, own: true, reason: nil)
+        }
+        notify()
+    }
+
     func trust() -> [DeviceTrust] {
         lock.withLock { rows.map { judgedRows[$0.id] ?? DeviceTrust(id: $0.id, own: true, reason: nil) } }
     }

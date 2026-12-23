@@ -38,6 +38,23 @@ struct LinkPanel: View {
                             }
                             .frame(maxWidth: .infinity, minHeight: Style.target, alignment: .leading)
                             .accessibilityElement(children: .combine)
+                            // Not the person's own: one tap makes it theirs, on any network.
+                            if let add = row.add {
+                                Button { model.addAsMine(row.id) } label: {
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        Text(verbatim: add).smallCaps(weight: .bold)
+                                        if let line = row.addLine {
+                                            Text(verbatim: line).font(.footnote).foregroundStyle(Style.mute)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: Style.target, alignment: .leading)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityElement(children: .combine)
+                                .accessibilityLabel(Text(verbatim: "\(add), \(row.name)"))
+                                .accessibilityHint(Text(verbatim: row.addLine ?? ""))
+                            }
                         }
                     }
                 }

@@ -1009,6 +1009,56 @@ fn the_reason_is_given_only_when_the_rule_keeps_a_device_away() {
     assert!(!t.own && t.reason.is_none(), "{t:?}");
 }
 
+/// "Add as mine" on a device only heard makes it the person's: saved, and reached after a
+/// restart on a network where a found device is refused. One not added is not saved.
+#[test]
+fn add_as_mine_saves_the_one_tapped_and_no_other() {
+    let dir = Folder::new("as-mine");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let b = Face::serve(&dir, "b.toml", "Bravo", Mode::Normal);
+    let reached =
+        |core: &MobileCore, id: &str| core.devices().iter().any(|r| r.id == id && r.reachable);
+    let trust = |core: &MobileCore, id: &str| core.trust().into_iter().find(|t| t.id == id);
+    let core = phone(&dir);
+    core.found_nearby("127.0.0.1".into(), a.port, "Alpha".into());
+    core.found_nearby("127.0.0.1".into(), b.port, "Bravo".into());
+    until("both are reached", || {
+        reached(&core, &a.id()) && reached(&core, &b.id())
+    });
+    // Neither is the person's: each offers to be added, in the core's words.
+    for id in [a.id(), b.id()] {
+        let t = trust(&core, &id).unwrap();
+        assert!(!t.own);
+        assert_eq!(
+            t.add.as_deref(),
+            Some(anyway_route::core::view::ADD_AS_MINE)
+        );
+        assert_eq!(
+            t.add_line.as_deref(),
+            Some(anyway_route::core::view::ADD_AS_MINE_LINE)
+        );
+    }
+    core.add_as_mine(a.id());
+    until("Alpha is the person's", || {
+        trust(&core, &a.id()).is_some_and(|t| t.own)
+    });
+    let t = trust(&core, &a.id()).unwrap();
+    assert!(t.add.is_none() && t.add_line.is_none());
+    assert!(!trust(&core, &b.id()).unwrap().own, "not tapped");
+    drop(core);
+
+    let core = phone_elsewhere(&dir);
+    until("Alpha comes back on any network", || {
+        reached(&core, &a.id())
+    });
+    assert!(trust(&core, &a.id()).unwrap().own);
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(
+        !core.devices().iter().any(|r| r.id == b.id()),
+        "Bravo was not added: not saved"
+    );
+}
+
 fn found_at(name: &str, address: String) -> FoundEngine {
     FoundEngine {
         name: name.into(),

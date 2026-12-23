@@ -1113,6 +1113,27 @@ struct ScreenModelTests {
         #expect(rows.filter(\.reachable).allSatisfy { $0.reason == nil })
     }
 
+    /// "Add as mine" on a device that is not the person's own: the core is asked for that one
+    /// only, and it then offers it no more; a device not tapped still offers it.
+    @Test func addAsMineAsksTheCoreForTheOneTapped() async {
+        let f = Fixture()
+        let (add, line) = ("Add as mine", "Keeps this device, on any network.")
+        f.core.judged = [
+            "d-amp": DeviceTrust(id: "d-amp", own: false, reason: nil, add: add, addLine: line),
+            "d-booth": DeviceTrust(id: "d-booth", own: false, reason: nil, add: add, addLine: line),
+        ]
+        await until { f.model.linkSummary.rows.contains { $0.add != nil } }
+        let row = { (id: String) in f.model.linkSummary.rows.first { $0.id == id } }
+        #expect(row("d-amp")?.add == add && row("d-amp")?.addLine == line)
+        #expect(row("d-stage")?.add == nil, "the person's own")
+        f.model.openLinkPanel()
+        f.model.addAsMine("d-amp")
+        #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
+        await until { row("d-amp")?.add == nil }
+        #expect(row("d-amp")?.add == nil)
+        #expect(row("d-booth")?.add == add, "not tapped")
+    }
+
     /// The panel: "3 of 5 live", then the missing devices first, each with when this phone last
     /// reached it, then the live ones.
     @Test func thePanelListsTheMissingFirst() async {

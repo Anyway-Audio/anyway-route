@@ -95,6 +95,12 @@ final class ScreenModel {
     func closeLinkPanel() {
         linkPanelOpen = false
     }
+
+    /// "Add as mine" in the link's panel: the device is the person's from now on.
+    func addAsMine(_ id: String) {
+        core.addAsMine(id: id)
+        refresh()
+    }
     private(set) var listenNote = ""
 
     init(core: RouteCore, listen: ListenModel, changes: CoreChanges? = nil, defaults: UserDefaults = .standard) {

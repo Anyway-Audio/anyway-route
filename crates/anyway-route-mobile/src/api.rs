@@ -228,6 +228,11 @@ pub struct DeviceTrust {
     /// Why it is not connected, only when the rule keeps it away (`view::KEPT_AWAY`): None for
     /// one reached, for the person's own, and for one the rule takes that simply does not answer.
     pub reason: Option<String>,
+    /// The button that makes it the person's (`view::ADD_AS_MINE`), and the line under it
+    /// (`view::ADD_AS_MINE_LINE`); None for the person's own. It calls
+    /// [`crate::MobileCore::add_as_mine`].
+    pub add: Option<String>,
+    pub add_line: Option<String>,
 }
 
 /// A name from the network as shown (one the rows do not carry already): the whole name, or
