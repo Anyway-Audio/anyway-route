@@ -771,12 +771,14 @@ table {
 }
 
 .matrix thead th.bl-loc,
+.matrix thead th.locname,
 .matrix .h-loc th:not(.corner) {
   --edge: var(--rule);
   --edge-width: 2px;
 }
 
 .matrix thead th.bl-loc::before,
+.matrix thead th.locname::before,
 .matrix .h-loc th:not(.corner)::before {
   left: -2px;
 }
@@ -1105,9 +1107,10 @@ table {
   border-left: 1px solid var(--rule) !important;
 }
 
+/* The mark lies on the page's own colour: what passes below must not show through a cell that sticks. */
 .matrix th.hl,
 .matrix tr:hover > th.rh {
-  background: var(--hl);
+  background: linear-gradient(var(--hl) 0 0), var(--bg);
 }
 
 .matrix th.ch.hl .v,
@@ -1117,7 +1120,7 @@ table {
 
 /* The route just made or taken away: its row and its column, for a moment. */
 .matrix th.made {
-  background: var(--hl);
+  background: linear-gradient(var(--hl) 0 0), var(--bg);
   box-shadow: inset 0 0 0 2px var(--fg);
 }
 
