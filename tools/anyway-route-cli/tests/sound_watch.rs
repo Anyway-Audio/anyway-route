@@ -128,19 +128,10 @@ fn a_send_whose_thread_is_held_goes_on_without_it() {
     assert!(!after.contains("stopped sending"), "{after}");
 }
 
-/// Ends of the engine some seconds ago, as it keeps them.
-fn ended_before(times: u64) -> impl FnOnce(&std::path::Path) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
-    let now = now.unwrap().as_millis() as u64;
-    let all: Vec<String> = (1..=times)
-        .map(|n| (now - n * 30_000).to_string())
-        .collect();
+/// So many ends of the engine before, as it keeps them.
+fn ended_before(times: u32) -> impl FnOnce(&std::path::Path) {
     move |dir| {
-        std::fs::write(
-            dir.join("watchdog-sound"),
-            format!("ends {}\n", all.join(" ")),
-        )
-        .unwrap()
+        std::fs::write(dir.join("patch.watchdog-sound"), format!("ends {times}\n")).unwrap();
     }
 }
 
@@ -149,14 +140,14 @@ fn ended_before(times: u64) -> impl FnOnce(&std::path::Path) {
 fn a_sound_that_stands_still_ends_the_program_when_asked_but_not_for_ever() {
     let _sender = Sender::start();
     let args = ["--watchdog-sound", "5"];
-    // The third time within ten minutes: ended, for a supervisor to start it again.
+    // The third time: ended, for a supervisor to start it again.
     let mut e = engine::start_playing_with("ends", &args, ended_before(2));
     until_said(&e, 0, "[8] receiving");
     std::thread::sleep(Duration::from_secs(2));
     hold(&e, "anyway-null-car", Duration::from_secs(9));
     let status = e.child.wait().unwrap();
     assert_eq!(status.code(), Some(70), "{}", e.log());
-    let why = "the sound card's thread has stood still for 5 s (3 of 3 in 10 minutes); ending";
+    let why = "the sound card's thread has stood still for 5 s (time 3 of 3); ending";
     assert!(e.log().contains(why), "{}", e.log());
     drop(e);
 

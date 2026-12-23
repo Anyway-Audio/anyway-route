@@ -30,8 +30,8 @@ listed at its end.
 ### Added: `--watchdog-sound`: a sound that stands still can start the engine again
 
 - Off by default. With it the engine ends when the sound card's thread has stood still for so many
-  seconds, so that its supervisor (systemd, launchd) starts it again. After 3 times within 10
-  minutes it goes on without, and an alert says so.
+  seconds, so that its supervisor (systemd, launchd) starts it again. After 3 times it goes on
+  without, and an alert says so, until the sound has gone well for 10 minutes.
 
 ### Fixed: one send that hangs no longer holds up the engine
 

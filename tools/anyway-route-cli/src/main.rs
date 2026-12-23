@@ -186,9 +186,9 @@ struct Run {
     /// not gone round for this long, so that a supervisor starts it again. 0: no watchdog
     #[arg(long, value_name = "SECONDS", default_value_t = 30)]
     watchdog: u64,
-    /// End the program (status 70) also when the sound card's thread, or a send's that the engine
-    /// waits for, has stood still for this long (5 at least), so that a supervisor starts it
-    /// again. After 3 such ends in 10 minutes it goes on without, and an alert says so. 0: never
+    /// End the program (status 70) also when the sound card's thread has stood still for this long
+    /// (5 at least), so that a supervisor starts it again. After 3 such ends it goes on without, and
+    /// an alert says so, until the sound has gone well for 10 minutes. 0: never
     #[arg(long, value_name = "SECONDS", default_value_t = 0)]
     watchdog_sound: u64,
     /// The address of the network interface a subscription's second path (SMPTE ST 2022-7)
@@ -2262,10 +2262,9 @@ fn run(mut run: Run) -> Result<(), String> {
     let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
     let notify = supervise::Notify::from_env();
     // Counted beside the history log: where that may be written, this may.
-    let folder = storage.log.as_deref().and_then(Path::parent);
     let for_sound = run
         .sound_limit()
-        .map(|limit| (limit, sound_ends::Ends::read(folder)));
+        .map(|limit| (limit, sound_ends::Ends::read(storage.log.as_deref())));
     let watchdog =
         supervise::Watchdog::start(run.watchdog_limit(), for_sound, notify.clone(), clock)
             .map_err(|e| format!("cannot start the watchdog: {e}"))?;

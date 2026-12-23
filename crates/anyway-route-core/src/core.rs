@@ -2818,7 +2818,7 @@ impl Core {
     /// The engine was ended so often for a sound that stands still that it is ended for it no
     /// more (alert 32), until that has gone well for a while.
     pub fn sound_given_up(&mut self, unix_ms: u64, given_up: bool) {
-        let what = "the engine was started again for it 3 times within 10 minutes, which did not help; it goes on without that. Look at the sound device, or at what keeps this computer busy";
+        let what = "the engine was ended for it 3 times, which did not help; it goes on without that. Look at the sound device, or at what keeps this computer busy";
         let (changes, moved) =
             self.health
                 .hold(AlertKind::SoundGivenUp, given_up, unix_ms, what.into());

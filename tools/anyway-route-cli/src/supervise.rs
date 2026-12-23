@@ -40,7 +40,7 @@ use anyway_route::engine::{Clock, Heartbeat};
 use anyway_route::levels::LevelHub;
 
 use crate::sound_ends::{Ends, Verdict};
-use crate::sound_watch::SoundWatch;
+use crate::sound_watch::{SoundWatch, STILL_MS};
 
 /// The status the program ends with when the watchdog finds it hung (EX_SOFTWARE).
 pub const EXIT_HUNG: i32 = 70;
@@ -321,42 +321,67 @@ fn end(why: &str, core: &Shared, notify: &Notify) -> ! {
     std::process::exit(EXIT_HUNG);
 }
 
-/// Ends the program when an audio thread has stood still for the limit, unless that was done too
-/// often; lines for the history go to `lines`.
-fn end_for_sound(
-    (limit, ends): &mut (Duration, Ends),
-    sound: &SoundWatch,
-    look: Duration,
-    core: &Shared,
-    notify: &Notify,
-    lines: &mut Vec<(u32, String)>,
-) {
-    let given_up = ends.given_up();
-    match sound.stillest() {
-        Some((thread, ms)) if ms >= limit.as_millis() as u64 => {
-            let who = match thread {
-                None => "the sound card's thread".to_string(),
-                Some(id) => format!("the thread of send {id}"),
-            };
-            let why = format!("{who} has stood still for {} s", ms / 1000);
-            match ends.stands_still(unix_ms()) {
-                Verdict::End(n) => end(&format!("{why} ({n} of 3 in 10 minutes)"), core, notify),
-                Verdict::CannotCount(cannot) => lines.push((
-                    0,
-                    format!("watchdog: {why}; the program is not ended for it, since the ends cannot be counted: {cannot}"),
-                )),
-                Verdict::GiveUp | Verdict::LetBe => {}
+/// The engine's pass is taken to go round while its heartbeat is no older than this.
+const PASS_FRESH_MS: u64 = 1_000;
+/// The pass must have gone round for this long before a thread is judged: it says each second
+/// which threads there are, so while it is held up (a card being opened takes seconds), one that
+/// is closed already still counts as there.
+const FRESH_FOR_MS: u64 = 3_000;
+
+/// Ending the program for a sound that stands still.
+struct ForSound {
+    limit_ms: u64,
+    ends: Ends,
+    /// How long the engine's pass has gone round without a break.
+    fresh_ms: u64,
+    /// The alert is up in this engine's core.
+    told: bool,
+}
+
+impl ForSound {
+    /// A look, `look` after the last: ends the program when an audio thread has stood still for
+    /// the limit, unless that was done too often. A pass that is held up is not judged here:
+    /// that is `--watchdog`'s. Lines for the history go to `lines`.
+    fn look(
+        &mut self,
+        sound: &SoundWatch,
+        pass_age_ms: u64,
+        look: Duration,
+        core: &Shared,
+        notify: &Notify,
+        lines: &mut Vec<(u32, String)>,
+    ) {
+        let look_ms = look.as_millis() as u64;
+        self.fresh_ms = match pass_age_ms <= PASS_FRESH_MS {
+            true => self.fresh_ms.saturating_add(look_ms),
+            false => 0,
+        };
+        match sound.stillest() {
+            Some((thread, ms)) if ms >= self.limit_ms && self.fresh_ms >= FRESH_FOR_MS => {
+                let who = match thread {
+                    None => "the sound card's thread".to_string(),
+                    Some(id) => format!("the thread of send {id}"),
+                };
+                let why = format!("{who} has stood still for {} s", ms / 1000);
+                match self.ends.stands_still() {
+                    Verdict::End(n) => end(&format!("{why} (time {n} of 3)"), core, notify),
+                    Verdict::CannotCount(cannot) => lines.push((
+                        0,
+                        format!("watchdog: {why}; the program is not ended for it, since the ends cannot be counted: {cannot}"),
+                    )),
+                    Verdict::LetBe => {}
+                }
             }
+            Some((_, ms)) if ms >= STILL_MS => self.ends.not_well(),
+            None if sound.card_goes_round() => self.ends.goes_round(look_ms),
+            _ => {}
         }
-        None if sound.card_goes_round() => {
-            ends.goes_round(look.as_millis() as u64);
-        }
-        _ => {}
-    }
-    // Told to each engine anew, and never waited for.
-    if ends.given_up() || given_up {
-        if let Ok(mut c) = core.try_lock() {
-            c.sound_given_up(unix_ms(), ends.given_up());
+        // Never waited for: tried again at the next look.
+        if self.told != self.ends.given_up() {
+            if let Ok(mut c) = core.try_lock() {
+                self.told = self.ends.given_up();
+                c.sound_given_up(unix_ms(), self.told);
+            }
         }
     }
 }
@@ -364,9 +389,15 @@ fn end_for_sound(
 fn watch(
     w: &Watched,
     limit: Option<Duration>,
-    mut for_sound: Option<(Duration, Ends)>,
+    for_sound: Option<(Duration, Ends)>,
     notify: &Notify,
 ) {
+    let mut for_sound = for_sound.map(|(limit, ends)| ForSound {
+        limit_ms: limit.as_millis() as u64,
+        ends,
+        fresh_ms: 0,
+        told: false,
+    });
     let look = notify.keep_alive().map_or(LOOK, |k| k.min(LOOK));
     let limit_ms = limit.map(|l| l.as_millis() as u64);
     let keep_alive_limit_ms = keep_alive_limit(notify.keep_alive(), limit_ms);
@@ -378,15 +409,15 @@ fn watch(
         std::thread::sleep(look);
         let now = w.clock.now_ms();
         let audio = match &*w.state.lock().unwrap_or_else(|p| p.into_inner()) {
-            State::Armed(a) => Some((a.hub.clone(), a.core.clone())),
+            State::Armed(a) => Some((a.hub.clone(), a.core.clone(), a.heartbeat.age_ms())),
             _ => None,
         };
         match audio {
-            Some((hub, core)) => {
+            Some((hub, core, pass_age_ms)) => {
                 let events = sound.look(now, look, &hub.threads());
                 lines.extend(events.into_iter().map(|e| e.line()));
                 if let Some(s) = for_sound.as_mut() {
-                    end_for_sound(s, &sound, look, &core, notify, &mut lines);
+                    s.look(&sound, pass_age_ms, look, &core, notify, &mut lines);
                 }
                 // Never waited for: a hang may hold it.
                 if let Some(mut c) = core.try_lock().ok().filter(|_| !lines.is_empty()) {
@@ -398,6 +429,10 @@ fn watch(
             None => {
                 sound.forget();
                 lines.clear();
+                // The next engine has a core of its own, to be told anew.
+                if let Some(s) = for_sound.as_mut() {
+                    (s.fresh_ms, s.told) = (0, false);
+                }
             }
         }
         let main_age = now.saturating_sub(w.main_beat.load(Ordering::Relaxed));
