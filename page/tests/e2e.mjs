@@ -2404,9 +2404,16 @@ async function linkSign(browser) {
       };
     })()`);
   const state = (what, test) => until(what, async () => { const s = await sign(); return test(s) ? s : null; }, 40000);
-  const open = async () => {
+  // The header scrolls with the page: a press on it is made where a person makes it, at the top.
+  const atTop = async () => {
+    await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 0); })()`);
+    await settled(browser);
     const s = await sign();
-    await click(browser, s.signBox);
+    if (s.signBox.y < 0) throw new Error(`the sign is above the window (${s.signBox.y})`);
+    return s;
+  };
+  const open = async () => {
+    await browser.click((await atTop()).signBox);
     return state("the details open", (x) => x.open);
   };
   const shot = async (name) => { if (SHOTS) await screenshot(browser, join(SHOTS, `live-sign-${name}.png`)); };
@@ -2425,6 +2432,7 @@ async function linkSign(browser) {
     let s = await state("all live", (x) => x.sign === "good" && x.who === "Laptop" && x.spoken.includes("2 of 2"));
     ok(s.word === "Live" && s.tab === "Laptop \u00b7 Anyway Route" && s.spoken === "Connected to Laptop, Live, 2 of 2 devices live", `link, ${at}: the connected engine's name left of the sign, "Live", the tab's title and the spoken text (${JSON.stringify([s.who, s.word, s.tab, s.spoken])})`);
     ok(s.whoBox.right <= s.signBox.left && s.lamp.startsWith("50%"), `link, ${at}: the name stands left of a round dot (${s.whoBox.right} <= ${s.signBox.left}, radius ${s.lamp})`);
+    s = await atTop();
     const head = s.head;
     const top = s.matrixTop;
     const below = s.below;
@@ -2435,8 +2443,8 @@ async function linkSign(browser) {
     ok(same(s.panel, ["2 of 2 live", "Laptop \u00b7 Live \u00b7 connected", "Stage box \u00b7 Live"]) && s.matrixTop === top && s.head === head, `link, ${at}: the details say the count and each device, the connected one marked, and move nothing (${JSON.stringify(s.panel)}; matrix ${top} then ${s.matrixTop})`);
     await key(browser, "Escape", "Escape", 27);
     s = await state("closed by Escape", (x) => !x.open);
-    s = await open();
-    await click(browser, s.signBox);
+    await open();
+    await browser.click((await atTop()).signBox);
     await state("closed by the sign", (x) => !x.open);
     ok(true, `link, ${at}: Escape closes the details, and so does the sign`);
     // A press outside, on a crosspoint that would make a route: by the mouse, and by a finger.
@@ -2486,7 +2494,8 @@ async function linkSign(browser) {
   await ca.rename("Laptop");
   await viewport(browser, false);
   let s = await state("named again", (x) => x.who === "Laptop");
-  await click(browser, s.whoBox);
+  s = await atTop();
+  await browser.click(s.whoBox);
   const hash = await until("the device page", () => browser.evaluate(`location.hash.startsWith('#device=') ? location.hash : null`));
   ok(hash === s.href, `link: the name opens the connected engine's page (${hash})`);
   await browser.evaluate(`location.hash = ''`);
