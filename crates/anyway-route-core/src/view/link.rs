@@ -8,7 +8,11 @@
 //!
 //! A device's name is what the device chose: it is text, never markup, to whoever draws it.
 
+use std::cmp::Ordering;
+
 use serde::{Deserialize, Serialize};
+
+use super::version::compare;
 
 /// A device's link, as the controller holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,7 +47,15 @@ pub struct LinkDevice {
     /// found, with no goodbye. What the controller takes it away by; "" for any other.
     #[serde(default)]
     pub gone: String,
+    /// What it is and the version it runs, as its device manager says them; "" while not read.
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub version: String,
 }
+
+/// The button beside [`LinkSummary::behind`]: opens the list, which has each version.
+pub const SHOW: &str = "Show";
 
 /// The button that takes one gone device away, and the one for all of them.
 pub const REMOVE: &str = "Remove";
@@ -114,6 +126,9 @@ pub struct LinkSummary {
     pub count: String,
     /// The words of the button for all gone devices, "" with fewer than two.
     pub remove_all: &'static str,
+    /// "2 of 5 computers run an older version", with the button [`SHOW`]; "" when all of a kind
+    /// run the same one. Only those that answer count, and each is held against its own model.
+    pub behind: String,
     /// Those that do not answer first, then those being asked, then the live ones; by name.
     pub devices: Vec<LinkLine>,
 }
@@ -136,6 +151,17 @@ pub fn time_of_day(unix_ms: u64, utc_offset_min: i32) -> String {
     let minutes = (unix_ms / 60_000) as i64 + i64::from(utc_offset_min);
     let of_day = minutes.rem_euclid(24 * 60);
     format!("{:02}:{:02}", of_day / 60, of_day % 60)
+}
+
+/// Whether each of `devices` runs an older version than another of its model; nothing is said of
+/// one that does not answer, or whose version is not known.
+fn older(devices: &[LinkDevice]) -> Vec<bool> {
+    let live = |d: &&LinkDevice| d.counted().0 == LinkState::Live;
+    let before = |a: &LinkDevice, b: &LinkDevice| {
+        a.model == b.model && compare(&a.version, &b.version) == Some(Ordering::Less)
+    };
+    let is_older = |d| live(&d) && devices.iter().filter(live).any(|o| before(d, o));
+    devices.iter().map(is_older).collect()
 }
 
 /// The link sign for `devices`, with times of day said at `utc_offset_min` east of UTC.
@@ -196,14 +222,28 @@ pub fn link_summary(devices: &[LinkDevice], utc_offset_min: i32) -> LinkSummary 
         LinkState::Connecting => 1,
         LinkState::Live => 2,
     };
+    let old = older(devices);
+    let behind = match old.iter().filter(|o| **o).count() {
+        0 => String::new(),
+        1 => format!("1 of {live} computers runs an older version"),
+        n => format!("{n} of {live} computers run an older version"),
+    };
     let mut lines: Vec<LinkLine> = devices
         .iter()
-        .map(|d| {
+        .zip(old)
+        .map(|(d, old)| {
             let (state, answered) = d.counted();
             let since_ms = d.since_ms.filter(|_| state == LinkState::Lost && answered);
             let mut said = state_words(state).to_string();
             if let Some(at) = since_ms {
                 said.push_str(&format!(" since {}", time_of_day(at, utc_offset_min)));
+            }
+            // The versions stand there only when they differ.
+            if !behind.is_empty() && state == LinkState::Live && !d.version.is_empty() {
+                said.push_str(&format!(" \u{b7} {}", d.version));
+                if old {
+                    said.push_str(", older");
+                }
             }
             LinkLine {
                 name: d.name.clone(),
@@ -235,6 +275,7 @@ pub fn link_summary(devices: &[LinkDevice], utc_offset_min: i32) -> LinkSummary 
         } else {
             ""
         },
+        behind,
         devices: lines,
     }
 }
@@ -261,6 +302,14 @@ mod tests {
             waited_ms: 0,
             connected,
             gone: String::new(),
+            model: "Anyway Route engine".into(),
+            version: String::new(),
+        }
+    }
+    fn on(version: &str, d: LinkDevice) -> LinkDevice {
+        LinkDevice {
+            version: version.into(),
+            ..d
         }
     }
     use LinkState::{Connecting, Live, Lost};
@@ -341,6 +390,70 @@ mod tests {
         assert_eq!((s.devices[1].gone.as_str(), s.remove_all), ("", ""));
         let s = link_summary(&[dev("Laptop", Live, true), gone("Pi 1"), gone("Pi 2")], 0);
         assert_eq!(s.remove_all, "Remove all");
+    }
+
+    #[test]
+    fn who_runs_an_older_version_is_said_in_one_line_and_each_version_in_the_list() {
+        let b9 = "0.1.0-beta.9";
+        let b10 = "0.1.0-beta.10";
+        let all = [
+            on(b10, dev("Laptop", Live, true)),
+            on(b9, dev("Pi 1", Live, false)),
+            on(b10, dev("Pi 2", Live, false)),
+        ];
+        let s = link_summary(&all, 0);
+        assert_eq!(s.behind, "1 of 3 computers runs an older version");
+        let said: Vec<_> = s.devices.iter().map(|d| d.text.as_str()).collect();
+        assert_eq!(
+            said,
+            [
+                "Laptop \u{b7} Live \u{b7} 0.1.0-beta.10",
+                "Pi 1 \u{b7} Live \u{b7} 0.1.0-beta.9, older",
+                "Pi 2 \u{b7} Live \u{b7} 0.1.0-beta.10",
+            ]
+        );
+        // It is no fault: the sign stays as it is.
+        assert_eq!((s.state, s.word), (LinkSign::Good, "Live"));
+        let two = [
+            all[0].clone(),
+            all[1].clone(),
+            on(b9, dev("Pi 2", Live, false)),
+        ];
+        let s = link_summary(&two, 0);
+        assert_eq!(s.behind, "2 of 3 computers run an older version");
+    }
+
+    #[test]
+    fn nothing_is_said_of_versions_that_agree_or_are_not_known() {
+        let new = || on("0.1.0-beta.10", dev("Laptop", Live, true));
+        let old = |d| on("0.1.0-beta.9", d);
+        let other_model = LinkDevice {
+            model: "Another".into(),
+            ..old(dev("Box", Live, false))
+        };
+        let quiet = LinkDevice {
+            waited_ms: HEARD_LIMIT_MS,
+            ..old(dev("Pi 1", Live, false))
+        };
+        for (why, d) in [
+            (
+                "the same",
+                LinkDevice {
+                    connected: false,
+                    ..new()
+                },
+            ),
+            ("not read", dev("Pi 1", Live, false)),
+            ("no version", on("?", dev("Pi 1", Live, false))),
+            ("another model", other_model),
+            // It may have been updated since it was last heard.
+            ("not reachable", old(dev("Pi 1", Lost, false))),
+            ("not heard", quiet),
+        ] {
+            let s = link_summary(&[new(), d], 0);
+            assert_eq!(s.behind, "", "{why}");
+            assert!(s.devices.iter().all(|d| !d.said.contains("beta")), "{why}");
+        }
     }
 
     #[test]

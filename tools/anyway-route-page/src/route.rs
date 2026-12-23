@@ -437,6 +437,8 @@ pub(crate) fn link_summary_json(devices: &str, utc_offset_min: f64) -> String {
             waited_ms: v["waited_ms"].as_u64().unwrap_or(0),
             connected: v["connected"].as_bool().unwrap_or(false),
             gone: v["gone"].as_str().unwrap_or("").to_string(),
+            model: v["model"].as_str().unwrap_or("").to_string(),
+            version: v["version"].as_str().unwrap_or("").to_string(),
         });
     }
     let words = |s: LinkState| match s {
@@ -462,7 +464,8 @@ pub(crate) fn link_summary_json(devices: &str, utc_offset_min: f64) -> String {
     };
     json!({ "state": sign, "name": sum.name, "word": sum.word, "text": sum.text,
         "spoken": sum.spoken, "count": sum.count, "remove": view::link::REMOVE,
-        "removeAll": sum.remove_all, "devices": lines })
+        "removeAll": sum.remove_all, "behind": sum.behind, "show": view::link::SHOW,
+        "devices": lines })
     .to_string()
 }
 
@@ -480,7 +483,8 @@ pub fn handed_on_words(now: &str, was: &str) -> String {
 }
 
 /// The link sign: its state, words and list (view::link::link_summary). `devices` is a JSON
-/// list of `{ name, state: "live"|"connecting"|"lost", since_ms, waited_ms, connected }`.
+/// list of `{ name, state: "live"|"connecting"|"lost", since_ms, waited_ms, connected, model,
+/// version }`.
 #[wasm_bindgen(js_name = linkSummary)]
 pub fn link_summary(devices: &str, utc_offset_min: f64) -> String {
     link_summary_json(devices, utc_offset_min)

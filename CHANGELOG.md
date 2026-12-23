@@ -7,6 +7,12 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+- **New: the page says who runs an older version**, in one line under the matrix ("2 of 5
+  computers run an older version"); **Show** lists each computer with its version. It compares
+  what the engines say of themselves; nothing on the internet is asked.
+
 ## 0.1.0-beta.4 (2026-12-23)
 
 What a user notices first:

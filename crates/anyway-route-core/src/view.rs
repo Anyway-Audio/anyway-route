@@ -45,6 +45,7 @@ pub mod streams;
 pub mod trace;
 pub mod trace_view;
 pub mod tree;
+pub mod version;
 
 /// `collect` into a `BTreeMap` or `BTreeSet` by inserting each item in turn (`Extend`): the same
 /// map or set (a later value over an earlier one), without the sort `collect` runs first, which

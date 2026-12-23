@@ -944,7 +944,7 @@ export function counterRises(before, after, ms) {
 /**
  * The link sign, from the core (view::link::link_summary): `{ state: "good" | "degraded" |
  * "lost" | "searching" | "none", name, word, text, spoken, count, devices: [{ name, state,
- * since_ms, connected, text }] }`. The page writes none of these words itself.
+ * since_ms, connected, text }], behind, show }`. The page writes none of these words itself.
  */
 export function linkSummary(devices, utcOffsetMin = -new Date().getTimezoneOffset()) {
   return JSON.parse(core.linkSummary(JSON.stringify(devices), utcOffsetMin));
@@ -973,7 +973,7 @@ export function linkDevices(peers, homeKey, names, seen, now, listened = now) {
     const name = names.get(p.key) ?? (isBlank(own) ? p.key.replace(/^wss?:\/\//, "").replace(/\/$/, "") : own);
     const quiet = Math.max(0, Math.round(p.quietMs ?? 0));
     const waited = live ? quiet : s.live ? 0 : Math.max(0, Math.round(listened - s.asked));
-    return { name, state: live ? "live" : s.live ? "lost" : "connecting", since_ms: live ? now - quiet : s.since, waited_ms: waited, connected: p.key === homeKey };
+    return { name, state: live ? "live" : s.live ? "lost" : "connecting", since_ms: live ? now - quiet : s.since, waited_ms: waited, connected: p.key === homeKey, model: p.identity?.model, version: p.identity?.version };
   });
 }
 
@@ -1943,7 +1943,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "a35e6ee3e80bb9ce";
+export const PAGE_ID = "404f648e5f41ecdd";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3878,6 +3878,9 @@ function start() {
     events: $("events"),
     eventsCount: $("events-count"),
     emptyEvents: $("empty-events"),
+    behind: $("behind"),
+    behindText: $("behind-text"),
+    behindShow: $("behind-show"),
     others: $("others"),
     skipped: $("skipped"),
     stale: $("stale"),
@@ -7143,6 +7146,9 @@ function start() {
     text(ui.linkText, link.state === "closed" ? LINK_WORDS.closed : checking ? core.linkChecking() : sum.word || LINK_WORDS.connecting);
     attr(ui.linkSign, "title", sum.count);
     text(ui.linkSpoken, sum.spoken);
+    ui.behind.hidden = !sum.behind;
+    text(ui.behindText, sum.behind);
+    text(ui.behindShow, sum.show);
     const title = sum.name ? `${sum.name} \u00b7 Anyway Route` : "Anyway Route";
     if (document.title !== title) document.title = title;
     // Another engine answers at the page's address (a name handed on), whatever it is called:
@@ -7211,6 +7217,10 @@ function start() {
     if (open && linkSum) drawLinkPanel(linkSum);
   }
   ui.linkSign.addEventListener("click", () => openLinkPanel(ui.linkPanel.hidden));
+  ui.behindShow.addEventListener("click", () => {
+    openLinkPanel(true);
+    ui.linkSign.focus();
+  });
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && !ui.linkPanel.hidden) {
       openLinkPanel(false);
