@@ -945,14 +945,32 @@ export class ListCache {
     this.held = new Map();
   }
 
-  /** The snapshots of `peers` for the core, without the lists it holds; a list that is another than last time is given to it. */
-  light(peers) {
+  /** Whether the core holds `p`'s lists as they are now. */
+  holds(p) {
+    const was = this.held.get(p.key);
+    return Boolean(was) && was[0] === p.streamsSeen && was[1] === p.devicesFound;
+  }
+
+  /** Gives the core `p`'s lists. */
+  give(p) {
+    this.held.set(p.key, [p.streamsSeen, p.devicesFound]);
+    this.core.set(JSON.stringify({ id: p.key, streamsSeen: p.streamsSeen ?? undefined, devicesFound: p.devicesFound ?? undefined }));
+  }
+
+  /**
+   * The snapshots of `peers` for the core, without the lists it holds. The lists of an engine
+   * new to it are given now. Newer ones of an engine it holds are given one engine at a time
+   * with `later` (the page: between the frames), else now: until then the last ones stand, whole,
+   * as that engine gave them a moment ago.
+   */
+  light(peers, later = null) {
+    const wait = [];
     for (const p of peers) {
-      const was = this.held.get(p.key);
-      if (was && was[0] === p.streamsSeen && was[1] === p.devicesFound) continue;
-      this.held.set(p.key, [p.streamsSeen, p.devicesFound]);
-      this.core.set(JSON.stringify({ id: p.key, streamsSeen: p.streamsSeen ?? undefined, devicesFound: p.devicesFound ?? undefined }));
+      if (this.holds(p)) continue;
+      if (later && this.held.has(p.key) && p.reachable) wait.push(p);
+      else this.give(p);
     }
+    if (wait.length) later(wait);
     if (this.held.size > peers.length) {
       const keys = peers.map((p) => p.key);
       for (const k of [...this.held.keys()]) if (!keys.includes(k)) this.held.delete(k);
@@ -992,7 +1010,7 @@ export class ListCache {
  */
 export function buildView(
   peers,
-  { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0, byLocation = true, splitKind = true, lists = null } = {},
+  { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0, byLocation = true, splitKind = true, lists = null, later = null } = {},
 ) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
@@ -1002,7 +1020,7 @@ export function buildView(
   // as the draw code reads them, with what only the page's peers hold (served, pending, error,
   // links) attached by key. `core` is the view itself, for rows, columns, summary and tap.
   const options = JSON.stringify({ byLocation, splitKind });
-  const routeView = lists ? core.RouteView.withLists(JSON.stringify(lists.light(list)), options, lists.core) : new core.RouteView(JSON.stringify(list.map(peerSnapshot)), options);
+  const routeView = lists ? core.RouteView.withLists(JSON.stringify(lists.light(list, later)), options, lists.core) : new core.RouteView(JSON.stringify(list.map(peerSnapshot)), options);
   const m = JSON.parse(routeView.matrix());
   const peerOf = new Map(engines.map((p) => [p.key, p]));
   const sends = m.sends
@@ -1882,7 +1900,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "dc1ec8d904a42634";
+export const PAGE_ID = "ee84f70abceaa4ee";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3521,10 +3539,15 @@ export const PRESS_SETTLE_MS = 800;
  * row's top by its key, each channel column's left by its key. `null` when the table is not
  * drawn at all (another tab is shown), which is no place to have moved from.
  */
-export function gridPlaces(table) {
+export function gridPlaces(table, of = null) {
   if (table.getClientRects().length === 0) return null;
   const rows = new Map();
   const cols = new Map();
+  if (of) {
+    for (const [key, tr] of of.rows) rows.set(key, Math.round(tr.getBoundingClientRect().top));
+    for (const [key, th] of of.cols) cols.set(key, Math.round(th.getBoundingClientRect().left));
+    return { rows, cols };
+  }
   for (const th of table.querySelectorAll("tbody th.rh[data-row]")) rows.set(th.dataset.row, Math.round(th.parentElement.getBoundingClientRect().top));
   for (const th of table.querySelectorAll("thead th.ch[data-col]")) cols.set(th.dataset.col, Math.round(th.getBoundingClientRect().left));
   return { rows, cols };
@@ -4109,6 +4132,10 @@ function start() {
    * coming or going is a few rows of thousands.
    */
   let table = { head: "", rows: new Map() };
+  /** The elements whose places the press guard reads (gridPlaces): each channel's row and each column's foot, by key. */
+  let placedRows = new Map();
+  let placedCols = new Map();
+  const gridOf = () => ({ rows: placedRows, cols: placedCols });
 
   function buildMatrix(v, columns, rowList) {
     const head = JSON.stringify([
@@ -4148,6 +4175,8 @@ function start() {
       else tbody.insertBefore(tr, at);
     }
     table = { head, rows: now };
+    placedRows = new Map([...now].filter(([key]) => rows.has(key)).map(([key, row]) => [key, row.tr]));
+    if (!same) placedCols = new Map([...ui.matrix.querySelectorAll("thead th.ch[data-col]")].map((th) => [th.dataset.col, th]));
     if (press) press.redrawn = true;
   }
 
@@ -4390,7 +4419,8 @@ function start() {
     }
     if (changed.length) drawCells(columns, changed, engines, usable, at);
     // The route just made, on its row and its column.
-    for (const th of ui.matrix.querySelectorAll("th.made")) th.classList.remove("made");
+    if (madeShown) for (const th of ui.matrix.querySelectorAll("th.made")) th.classList.remove("made");
+    madeShown = madeAt !== null;
     if (madeAt) {
       for (const th of ui.matrix.querySelectorAll("th.rh[data-row], th.ch[data-col]")) {
         if (th.dataset.row === madeAt.row || th.dataset.col === madeAt.col) th.classList.add("made");
@@ -4537,6 +4567,8 @@ function start() {
   /** How long a made route's row and column stay marked, so that a wrong one is noticed. */
   const MADE_MS = 2500;
   let madeAt = null;
+  /** Whether the last draw marked any (updateMatrix). */
+  let madeShown = false;
   function showMade(row, col) {
     if (madeAt) clearTimeout(madeAt.timer);
     madeAt = {
@@ -4597,7 +4629,7 @@ function start() {
     const was = stood;
     const root = document.documentElement;
     // The window's size, without what a phone's address bar takes or gives while one scrolls.
-    stood = { grid: gridPlaces(ui.matrix), controls: controlPlaces(mainEl), at: scrolledBy(), view: `${root.clientWidth}x${root.clientHeight}` };
+    stood = { grid: gridPlaces(ui.matrix, gridOf()), controls: controlPlaces(mainEl), at: scrolledBy(), view: `${root.clientWidth}x${root.clientHeight}` };
     gridMoves = recentMoves(gridMoves, now);
     pageMoves = recentMoves(pageMoves, now);
     if (!was) return;
@@ -4844,14 +4876,15 @@ function start() {
 
   /** After the matrix is drawn anew: scrolled so that the anchor is where it was, as far as it scrolls. */
   function keepAnchor(anchor) {
-    const now = anchor && gridPlaces(ui.matrix);
-    if (!now) return;
-    const delta = (list, map) => {
-      const kept = list.find(([k]) => map.has(k));
-      return kept ? map.get(kept[0]) - kept[1] : 0;
+    if (!anchor || ui.matrix.getClientRects().length === 0) return;
+    const now = gridOf();
+    // The first of them still there: its place now, against the one it had.
+    const delta = (list, elements, edge) => {
+      const kept = list.find(([k]) => elements.has(k));
+      return kept ? Math.round(elements.get(kept[0]).getBoundingClientRect()[edge]) - kept[1] : 0;
     };
-    let dy = delta(anchor.rows, now.rows);
-    let dx = delta(anchor.cols, now.cols);
+    let dy = delta(anchor.rows, now.rows, "top");
+    let dx = delta(anchor.cols, now.cols, "left");
     if (!dx && !dy) return;
     const wrap = ui.matrix.parentElement;
     const [x0, y0] = [wrap.scrollLeft, wrap.scrollTop];
@@ -5001,8 +5034,12 @@ function start() {
     return out;
   }
   let litOf = { rows: new Set(), cols: new Set() };
+  /** Whether anything in the matrix is lit (applyLit): with nothing to light or to take away, a table of thousands of cells is not searched. */
+  let litShown = false;
   /** The path in the matrix: its cells lit, its headers marked, the cell that opened it. */
   function applyLit() {
+    if (traced === null && !litShown) return outlinePress();
+    litShown = traced !== null;
     for (const n of ui.matrix.querySelectorAll("td.lit, td.tapped, th.hl[data-trace]")) {
       n.classList.remove("lit", "tapped");
       if (n.dataset.trace) {
@@ -6815,10 +6852,24 @@ function start() {
 
   /** Kept from draw to draw (ListCache). */
   let listCache = null;
+  /** The engines whose newer lists the core is given, one between two frames; then a draw. */
+  let toGive = [];
+  function giveLists(peers) {
+    const idle = toGive.length === 0;
+    toGive = peers.map((p) => p.key);
+    if (idle) setTimeout(giveNext, 0);
+  }
+  function giveNext() {
+    const key = toGive.shift();
+    const p = key === undefined ? null : network.peer(key);
+    if (p && listCache && !listCache.holds(p)) listCache.give(p);
+    if (toGive.length) setTimeout(giveNext, 0);
+    else queueSoon();
+  }
   function drawAll() {
     // The last draw's core view is freed: nothing holds it past its draw.
     const last = view;
-    view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000, lists: (listCache ??= new ListCache()) });
+    view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000, lists: (listCache ??= new ListCache()), later: giveLists });
     if (last && last.core) last.core.free();
     if (lastFocused) lastFocused.free();
     lastFocused = null;
@@ -6855,7 +6906,8 @@ function start() {
         active && active.dataset
           ? { row: active.dataset.row, col: active.dataset.col, fold: active.dataset.fold }
           : null;
-      const anchor = anchorNow(gridPlaces(ui.matrix));
+      // Where it stood when this draw began (draw's first look).
+      const anchor = anchorNow(stood ? stood.grid : gridPlaces(ui.matrix, gridOf()));
       buildMatrix(view, columns, rowList);
       keepAnchor(anchor);
       shape = sig;
