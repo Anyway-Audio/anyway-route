@@ -163,9 +163,11 @@ Times are TAI read from the system clock.
   again: a Receiver can always be turned off); if it also feeds other outputs, this pair's
   outputs are taken from it instead. Parked with a transport file and nothing held, a disabled
   subscription with no outputs keeps the file for the next activation.
-- **The same activation again** joins the stream again, as IS-05 asks ("Re-Activating Senders &
-  Receivers"): a short break, said in the history. A controller that repeats itself must not keep
-  a stream down, so there is a bound: while the stream plays, only the first of a run of repeats
+- **The same activation again** joins the stream again, a short break, said in the history: at
+  most once in 30 s. **This departs from IS-05**, which says that an activation must be applied
+  again each time, whether or not anything changed ("Re-Activating Senders & Receivers"). It is
+  on purpose: each one breaks the stream (the figures are below), and a controller that repeats
+  itself would keep it broken. While the stream plays, only the first of a run of repeats
   less than 30 s apart does it; while it does not play, one in 30 s at most, so that it has time
   to come up. Only a repeat of what is received or sent now is held back: set to A, B and A again
   at once, it ends at A, and a Receiver that followed its sender elsewhere goes back to the
