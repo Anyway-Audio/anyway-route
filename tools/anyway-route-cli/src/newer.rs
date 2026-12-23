@@ -223,6 +223,7 @@ fn lines(engines: &[Runs]) -> Vec<String> {
 }
 
 /// The version and the rest of a status line of the engine's ([`status_text`]).
+#[cfg(any(target_os = "linux", test))]
 fn from_status(text: &str) -> (Option<String>, String) {
     match text.split_once(", ") {
         Some((v, says)) if is_version(v) => (
@@ -243,6 +244,7 @@ pub fn status_text(does: &str, ready: Option<&str>) -> String {
 }
 
 /// `systemctl show`'s answer for a service that is up, as an engine.
+#[cfg(any(target_os = "linux", test))]
 fn from_systemd(answer: &str, again: &str) -> Option<Runs> {
     let of = |key: &str| {
         let line = answer.lines().find_map(|l| l.strip_prefix(key));

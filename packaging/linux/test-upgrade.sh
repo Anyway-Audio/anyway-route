@@ -7,9 +7,9 @@
 # and as the system service, installs NEW over it, and checks that the engine is the same
 # process, that the package says what to type, and that typing it runs the new one. Then, with
 # the new engine: another version put in its place is told in its status; and a library it uses
-# is replaced, as the distribution's own updates do, and needrestart is run as apt runs it: on
-# Ubuntu, which starts services again without asking, the engine has to be left alone, and it is
-# checked first that it would not be without our file.
+# is replaced, as the distribution's own updates do, and needrestart is run as Ubuntu's apt runs
+# it, which starts services again without asking: the engine has to be left alone, and it is
+# checked too that it would not be without our file.
 # Usage: sh packaging/linux/test-upgrade.sh IMAGE OLD NEW VERSION
 #   IMAGE: ubuntu:24.04, ubuntu:26.04, debian:12, fedora:latest, archlinux:latest. OLD, NEW:
 #   two packages of anyway-route for it. VERSION: NEW's.
@@ -121,20 +121,22 @@ echo "test-upgrade.sh: $image: the system's engine went on, and says that anothe
 if in_it 'command -v needrestart >/dev/null'; then
   # As dpkg and rpm replace a file: another one takes its name.
   renew='f=$(readlink -f "$(ldd /usr/bin/anyway-route | sed -n "s/.*libc\.so\.6 => \([^ ]*\).*/\1/p")"); cp -p "$f" "$f.new" && mv -f "$f.new" "$f"'
-  look='DEBIAN_FRONTEND=noninteractive needrestart -m u </dev/null 2>&1'
+  # On Ubuntu as its apt runs it; elsewhere it asks or only lists, unless told to start all again.
+  case "$image" in
+    *ubuntu*) look='DEBIAN_FRONTEND=noninteractive needrestart -m u </dev/null 2>&1' ;;
+    *) look='needrestart -r a </dev/null 2>&1' ;;
+  esac
   before=$(pid_system)
   out=$(in_it "$renew; $look")
   sleep 2
   [ "$(pid_system)" = "$before" ] || { echo "$out"; fail "needrestart started the engine again"; }
   has "$out" "systemctl restart anyway-route.service"
   echo "test-upgrade.sh: $image: a library's update left the engine running"
-  case "$image" in *ubuntu*)
-    in_it 'mv /etc/needrestart/conf.d/anyway-route.conf /root/'
-    in_it "$look" >/dev/null
-    sleep 2
-    [ "$(pid_system)" != "$before" ] || fail "needrestart leaves the engine alone without our file: this test shows nothing"
-    in_it 'mv /root/anyway-route.conf /etc/needrestart/conf.d/'
-    echo "test-upgrade.sh: $image: without our file it was started again, as Ubuntu does" ;;
-  esac
+  in_it 'mv /etc/needrestart/conf.d/anyway-route.conf /root/'
+  in_it "$look" >/dev/null
+  sleep 2
+  [ "$(pid_system)" != "$before" ] || fail "needrestart leaves the engine alone without our file: this test shows nothing"
+  in_it 'mv /root/anyway-route.conf /etc/needrestart/conf.d/'
+  echo "test-upgrade.sh: $image: without our file it is started again"
 fi
 echo "test-upgrade.sh: $image: passed"

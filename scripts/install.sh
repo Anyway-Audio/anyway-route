@@ -851,6 +851,10 @@ fi
 started=no
 card_waits=no
 say_ready() {
+  if [ "$card_waits" != yes ] && "$bin" status 2>/dev/null | grep -qF "Anyway Route $version runs"; then
+    return 0
+  fi
+  say ""
   say "Anyway Route $version is ready. Nothing was stopped: the engine that runs goes on as it is."
   if [ "$card_waits" = yes ]; then say "  The sound card chosen above is taken up with it."; fi
   say "  To change over (its sound stops for a few seconds): $1"
@@ -915,7 +919,7 @@ if [ "$service" = yes ] && [ "$os" = Linux ]; then
     esac
   fi
   if [ "$started" = left ]; then
-    say_ready "systemctl --user restart anyway-route"
+    change_over="systemctl --user restart anyway-route"
   elif [ -f "${unit_dir:-}/anyway-route.service" ] && [ -n "${log_since:-}" ]; then
     systemctl --user restart --no-block anyway-route.service || die "the service did not start: journalctl --user -u anyway-route"
     i=0
@@ -964,7 +968,7 @@ if [ "$service" = yes ] && [ "$os" = Darwin ]; then
     fi
   fi
   if [ "$started" = left ]; then
-    say_ready "launchctl bootout gui/$(id -u)/$label; sleep 3; launchctl bootstrap gui/$(id -u) $(shell_quote "$plist")"
+    change_over="launchctl bootout gui/$(id -u)/$label; sleep 3; launchctl bootstrap gui/$(id -u) $(shell_quote "$plist")"
   elif [ -f "$plist_src" ]; then
     launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
     # The log is appended to: only the lines after these are this run's.
@@ -1023,6 +1027,8 @@ else
   fi
 fi
 say "Remove it with: curl -fsSL https://raw.githubusercontent.com/$repo/main/scripts/install.sh | sh -s -- --uninstall"
+# Last, so that it is seen.
+if [ "${started:-}" = left ]; then say_ready "$change_over"; fi
 }
 
 main "$@"
