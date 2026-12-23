@@ -557,7 +557,9 @@ impl Watch {
         let elapsed_ms = now_ms.saturating_sub(last.now_ms) as f64;
         let played_ms = s.played_ms - last.sample.played_ms;
         let played = played_ms > 0.0 && played_ms >= elapsed_ms / 10.0;
-        Some((last.now_ms, s.packets > before, played))
+        // Nothing is silent from before it received.
+        let since_ms = last.now_ms.max(self.began_ms);
+        Some((since_ms, s.packets > before, played))
     }
 }
 
@@ -693,6 +695,7 @@ impl Watch {
     fn begin(&mut self, now_ms: u64, unix_ms: u64) {
         self.receiving = true;
         self.gap = None;
+        self.ended_ms = 0;
         self.run_began = self.total();
         self.run_ended = None;
         self.began_ms = now_ms;

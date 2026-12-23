@@ -1576,3 +1576,23 @@ fn a_silence_of_several_causes_is_one_dropout_of_its_length() {
         );
     }
 }
+
+#[test]
+fn a_gap_before_it_received_again_is_no_part_of_the_next_silence() {
+    // An outage that ran into missing; received again, and the card is stuck from the first pass.
+    let again = |ms: u64| {
+        let mut sim = sim();
+        sim.play(1_000);
+        sim.outage(1_900);
+        sim.state(Fine::Missing);
+        sim.now += 5_000;
+        sim.state(Fine::Receiving);
+        sim.stuck(ms);
+        sim.play(1_000);
+        let c = sim.counters().since_receiving;
+        (c.dropouts, c.dropout_ms)
+    };
+    assert_eq!(again(6_000), (1, 6_000));
+    // Its first 5 s are none, as for any stream that begins.
+    assert_eq!(again(3_000), (0, 0));
+}
