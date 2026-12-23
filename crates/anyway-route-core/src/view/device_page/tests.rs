@@ -239,10 +239,9 @@ fn what_an_engine_asks_about_a_subscription_is_settled_by_one_press() {
         .iter_mut()
         .find(|x| x.id_internal == 2)
         .unwrap();
-    e2.adaptation_data = format!(
-        "anyway-route-stream 1\nname: Stage\n\nv=0\nc=IN IP4 239.69.1.9/32\nm=audio 5004 RTP/AVP 97\n"
-    )
-    .into_bytes();
+    e2.adaptation_data =
+        b"anyway-route-stream 1\nname: Stage\n\nv=0\nc=IN IP4 239.69.1.9/32\nm=audio 5004 RTP/AVP 97\n"
+            .to_vec();
     let gone = |other: &str, more: &str| {
         ask(23, &format!("silent, not playing another device: Stage is gone; its address is now used by {other}{more}. {SAME_DEVICE}"))
     };

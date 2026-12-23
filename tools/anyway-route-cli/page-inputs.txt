@@ -44,7 +44,7 @@ fnv64 3cfec9fd580fb484 crates/anyway-route-core/src/view/alerts/tests.rs
 fnv64 981d71c0cfdca6b2 crates/anyway-route-core/src/view/clocks.rs
 fnv64 a3537bffe4c32844 crates/anyway-route-core/src/view/clocks/tests.rs
 fnv64 a22555d19a2cf78c crates/anyway-route-core/src/view/device_page.rs
-fnv64 00137a924d1c0335 crates/anyway-route-core/src/view/device_page/tests.rs
+fnv64 2bc0568496bcea58 crates/anyway-route-core/src/view/device_page/tests.rs
 fnv64 2d23e5c1f8aad283 crates/anyway-route-core/src/view/fixtures.rs
 fnv64 fb58b4e95f4ba479 crates/anyway-route-core/src/view/fold.rs
 fnv64 73a910519c4b5831 crates/anyway-route-core/src/view/fold/tests.rs
