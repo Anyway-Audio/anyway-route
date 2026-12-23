@@ -122,6 +122,11 @@ loading the page again brought it back. A device that could not be read whole is
   the `device-id` file beside its patch file and start it.
 
 
+### Fixed: the matrix's header keeps its lines when it is scrolled
+
+With the matrix scrolled, the lines between devices and channels in its header stood in pieces
+and at the wrong heights, on an iPhone above all. They run through now, wherever it is scrolled.
+
 ### Fixed: the matrix's lines stand over its grey cells
 
 The grid's lines stopped at a grey cell (a device's own sends on its own receives, a cell

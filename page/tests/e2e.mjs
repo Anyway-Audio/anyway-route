@@ -361,6 +361,12 @@ async function startChrome() {
         await page("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
       }
     },
+    /** A part of the window as it is painted now: equal text, equal picture. */
+    async clip(r) {
+      // Its clip counts from the document's corner, not the window's.
+      const { cssVisualViewport: v } = await page("Page.getLayoutMetrics");
+      return (await page("Page.captureScreenshot", { format: "png", clip: { ...r, x: r.x + v.pageX, y: r.y + v.pageY, scale: 1 } })).data;
+    },
     async screenshot() {
       const { data } = await page("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
       return data;
@@ -498,6 +504,9 @@ async function startFirefox() {
         viewport: phone ? { width: 390, height: 844 } : { width, height },
         devicePixelRatio: phone ? 2 : 1,
       }),
+    async clip(r) {
+      return (await send("browsingContext.captureScreenshot", { context, origin: "viewport", clip: { type: "box", ...r } })).data;
+    },
     async screenshot() {
       const { data } = await send("browsingContext.captureScreenshot", { context, origin: "document" });
       return data;
@@ -590,6 +599,45 @@ const key = (b, k, code = k, keyCode = 0) => b.key(k, code, keyCode);
 async function viewport(browser, phone, width = 1280) {
   await browser.viewport(phone, width);
   await sleep(400);
+}
+
+/**
+ * What sticks in the phone's grid looks the same wherever the grid is scrolled to, lines and all:
+ * the header over the rows, the names beside the columns. (Lines of the rows passing below showed
+ * at the header's edges, in pieces, and its own were gone.)
+ */
+async function headerStands(browser) {
+  const at = (top, left) =>
+    browser.evaluate(`(async () => {
+      document.activeElement?.blur();
+      const g = document.querySelector('.phone-grid'); document.dispatchEvent(new WheelEvent('wheel'));
+      g.scrollIntoView({ block: 'start' }); g.scrollTop = ${top}; g.scrollLeft = ${left};
+      await new Promise((r) => setTimeout(r, 1200));
+      const box = g.getBoundingClientRect(), corner = g.querySelector('th.corner').getBoundingClientRect(), foot = g.querySelector('.h-channel th').getBoundingClientRect();
+      const up = Math.ceil(foot.bottom) + 1, right = Math.min(box.right, innerWidth) - 14;
+      return JSON.stringify({ top: g.scrollTop, left: g.scrollLeft, farTop: g.scrollHeight - g.clientHeight, farLeft: g.scrollWidth - g.clientWidth,
+        head: { x: Math.ceil(box.left), y: Math.ceil(box.top), width: Math.floor(right - box.left), height: up - Math.ceil(box.top) },
+        names: { x: Math.ceil(box.left), y: up, width: Math.floor(corner.right - box.left) - 2, height: Math.floor(Math.min(box.bottom, innerHeight) - up) - 14 } });
+    })()`).then(JSON.parse);
+  // A narrower grid, so that it scrolls sideways too.
+  await browser.evaluate(`(() => { const g = document.querySelector('.phone-grid'); g.style.width = Math.round(g.querySelector('th.corner').getBoundingClientRect().width + 90) + 'px'; })()`);
+  const { farTop, farLeft } = await at(0, 0);
+  const seen = [];
+  for (const left of [0, Math.min(farLeft, 40)]) {
+    const rest = await at(0, left);
+    const was = await browser.clip(rest.head);
+    for (const top of [13, 60, Math.round(farTop / 2)]) {
+      const now = await at(top, left);
+      seen.push([now.top, now.left, (await browser.clip(now.head)) === was]);
+    }
+  }
+  ok(farTop > 60 && seen.every(([top, , same]) => top > 0 && same), `phone: the header's lines stand still while the rows pass below, at each place scrolled to (${JSON.stringify(seen)})`);
+  const names = await browser.clip((await at(60, 0)).names);
+  const aside = [];
+  for (const left of [7, farLeft]) aside.push([left, (await browser.clip((await at(60, left)).names)) === names]);
+  ok(farLeft > 7 && aside.every(([, same]) => same), `phone: the names' lines stand still while the columns pass beside them (${JSON.stringify(aside)}; ${farLeft} px to scroll)`);
+  await at(0, 0);
+  await browser.evaluate(`document.querySelector('.phone-grid').style.width = ''`);
 }
 
 async function screenshot(browser, file) {
@@ -1445,6 +1493,7 @@ async function main() {
   if (SHOTS) await screenshot(browser, join(SHOTS, `${SHOT_NAME}-device-phone.png`));
   await browser.evaluate(`location.hash = ''`);
   await until("the phone grid again", () => browser.evaluate(`!document.getElementById('overview').hidden`));
+  await headerStands(browser);
   await browser.evaluate(`(() => { const b = document.getElementById('lock'); if (b.getAttribute('aria-pressed') === 'true') b.click(); })()`);
   await until("Unlocked", () => browser.evaluate(`!document.body.classList.contains('locked')`));
   const kitchenC2 = outputColKey(keyC, 2);
