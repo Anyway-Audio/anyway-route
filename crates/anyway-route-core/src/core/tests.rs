@@ -1592,7 +1592,7 @@ fn a_quiet_stream_counts_by_what_it_keeps() {
     c.set_map(2_500, 3_500, 8, entries(16)).unwrap();
 }
 
-/// A change of map that found no room: the stream plays as before, and the alert says so
+/// A change of map that found no room: the stream plays in part, and the alert says so
 /// until the change is done.
 #[test]
 fn a_change_that_waits_for_room_is_said() {
@@ -1609,7 +1609,7 @@ fn a_change_that_waits_for_room_is_said() {
     assert_eq!(c.state(2).unwrap().fine, Fine::Receiving);
     let alert = not_running(&c).unwrap();
     let said =
-        "playing as before, with no room for the audio of the channels chosen since: \"Stream 2\"";
+        "playing in part, with no room for the audio of all the channels chosen:  \"Stream 2\"";
     assert!(alert.contains(said), "{alert}");
     c.report(3, 1_000, 2, waits(false));
     assert_eq!(not_running(&c), None);

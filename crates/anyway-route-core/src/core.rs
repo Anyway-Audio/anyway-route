@@ -220,7 +220,7 @@ pub struct Core {
     running: Running,
     /// Those that would run and find no room for their audio, as the runner says.
     no_room: BTreeSet<u32>,
-    /// Those whose change of map waits for room, playing as before; and as last said.
+    /// Those whose change of map waits for room, playing as much of it as fits; and as last said.
     change_waits: BTreeSet<u32>,
     waits_said: BTreeSet<u32>,
     /// What the received audio of each takes, in bytes, as last reported.
@@ -1043,7 +1043,7 @@ impl Core {
         }
         if !self.change_waits.is_empty() {
             parts.push(format!(
-                "playing as before, with no room for the audio of the channels chosen since: {}",
+                "playing in part, with no room for the audio of all the channels chosen: {}",
                 named(&of(&self.change_waits))
             ));
         }

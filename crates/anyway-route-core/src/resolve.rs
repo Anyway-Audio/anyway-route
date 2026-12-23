@@ -267,7 +267,7 @@ pub struct Report {
     /// There is no room for its audio: how many of its channels are used here. The runner starts
     /// it by itself once there is.
     pub no_room: Option<u16>,
-    /// A change of its map waits for room; it plays as it did before.
+    /// Part of its map waits for room; what fits plays.
     pub change_waits: bool,
     /// What its received audio takes, in bytes, as Anyway Stream says; 0 with no session.
     pub audio_bytes: u64,

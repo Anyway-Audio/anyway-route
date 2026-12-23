@@ -28,8 +28,9 @@ listed at its end.
   stream that finds no room when it is joined is held ("no room for its audio: 64 channels are
   used here"), and plays by itself once there is some.
 - A change never takes away sound it does not ask to. Where a stream's new channels find no
-  room, what the change takes away stops at once, what it adds waits, and the rest plays on; an
-  alert says so, and the history again after 30 s. With all the memory taken, a change that
+  room for all, the outputs that keep their channel play on, those that are given another or
+  none stop at once, and of what the change adds as much plays as fits; the rest waits, an alert
+  says so, and the history again after 30 s. With all the memory taken, a change that
   fits in what the stream has is made there: the outputs that keep their channel play on
   without a break; one given another channel stops without a fade and is silent for about
   0.2 s.
