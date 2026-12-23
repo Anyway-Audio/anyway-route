@@ -670,12 +670,14 @@ fn paths_with(
 }
 
 /// Applies a Receiver's parameters to the patch in one edit (see the module's notes): all of
-/// it, or (refused) none of it.
+/// it, or (refused) none of it. `by_address`: the controller named no device (see
+/// [`Core::add_set`]).
 pub fn activate_receiver(
     core: &mut Core,
     (now_ms, unix_ms): (u64, u64),
     first: u16,
     params: &ReceiverStaged,
+    by_address: bool,
 ) -> Result<(), NmosError> {
     let outputs = core.patch().outputs.len();
     let pair = pair(first, outputs);
@@ -715,7 +717,7 @@ pub fn activate_receiver(
                 {
                     sub.paths.truncate(1);
                 }
-                core.replace_subscription(now_ms, unix_ms, sub)
+                core.replace_subscription(now_ms, unix_ms, sub, by_address)
                     .map_err(refused)
             }
             // Parked with a file: kept by a disabled subscription that takes no output.
@@ -739,6 +741,7 @@ pub fn activate_receiver(
                         map: Vec::new(),
                         paths: paths_with(vec![new_path(id)], Some(sdp), second, id + 1),
                     },
+                    by_address,
                 )
                 .map(|_| ())
                 .map_err(refused)
@@ -784,6 +787,7 @@ pub fn activate_receiver(
                     paths,
                     ..s
                 },
+                by_address,
             )
             .map_err(refused)
         }
@@ -803,6 +807,7 @@ pub fn activate_receiver(
                     map,
                     paths: paths_with(vec![new_path(id)], Some(sdp), second, id + 1),
                 },
+                by_address,
             )
             .map(|_| ())
             .map_err(refused)
@@ -1250,6 +1255,9 @@ impl Face for CoreFace {
         params: &ReceiverStaged,
         _due: TaiTime,
     ) -> Result<Applied<ReceiverStaged>, NmosError> {
+        // As staged, before a file found by discovery is filled in: a file or a Sender names a
+        // device; an address alone is played by its address (the resolver's rule 21).
+        let by_address = params.transport_file.data.is_none() && params.sender_id.is_none();
         let found = self.find_file(id, params)?;
         let params = found.as_ref().unwrap_or(params);
         let now = (self.now)();
@@ -1260,7 +1268,7 @@ impl Face for CoreFace {
                 .ok_or_else(|| NmosError::not_found("no such Receiver"))?;
             let before = c.patch().subscriptions.clone();
             let r = c.made_by(self.who.clone(), |c| {
-                activate_receiver(c, now, first, params)?;
+                activate_receiver(c, now, first, params, by_address)?;
                 // As for a Sender.
                 if params.master_enable && c.patch().subscriptions == before {
                     if let Some(id) = held_by(c.patch(), first).map(|s| s.id) {

@@ -41,6 +41,32 @@ pub struct FoundEngine {
     pub caps: u32,
 }
 
+/// The device ID (hexadecimal) of the device found at each IPv4 address; None for an address with
+/// two devices of different IDs, which cannot both be there. A device with no ID is left out.
+pub fn devices_by_address(found: &[FoundEngine]) -> BTreeMap<Ipv4Addr, Option<String>> {
+    let mut out: BTreeMap<Ipv4Addr, Option<String>> = BTreeMap::new();
+    for f in found.iter().filter(|f| f.aid != [0; 16]) {
+        let ws_host = f.ws_url.strip_prefix("ws://").unwrap_or_default();
+        let host = |s: &str| {
+            s.split([':', '/'])
+                .next()
+                .and_then(|h| h.parse::<Ipv4Addr>().ok())
+        };
+        let Some(at) = host(&f.address).or_else(|| host(ws_host)) else {
+            continue;
+        };
+        let id: String = f.aid.iter().map(|b| format!("{b:02x}")).collect();
+        out.entry(at)
+            .and_modify(|held| {
+                if held.as_ref() != Some(&id) {
+                    *held = None;
+                }
+            })
+            .or_insert(Some(id));
+    }
+    out
+}
+
 /// At most this many announcements are held (the send machine's bound, `MAX_ANNOUNCED`); a new
 /// one past it is not held until one held goes, and is counted (`StreamsSeen::refused`), so
 /// that the list never stops short unsaid. Every stream of the announcements held is listed.
@@ -317,6 +343,30 @@ mod tests {
         };
         assert!(a.changed_from(&new_leader));
         assert!(ClockState::none(0).changed_from(&ClockState::none(1)));
+    }
+
+    #[test]
+    fn devices_are_told_by_address_and_two_at_one_address_are_not_told() {
+        let found = |address: &str, ws_url: &str, id: u8| FoundEngine {
+            address: address.into(),
+            ws_url: ws_url.into(),
+            aid: [id; 16],
+            ..FoundEngine::default()
+        };
+        let at = |n: u8| Ipv4Addr::new(192, 0, 2, n);
+        let told = devices_by_address(&[
+            found("192.0.2.1", "", 1),
+            found("192.0.2.2:65000", "ws://192.0.2.2:65001/", 2),
+            found("", "ws://192.0.2.3:65001/", 3),
+            found("192.0.2.4", "", 0),
+            found("192.0.2.5", "", 5),
+            found("192.0.2.5:65000", "", 6),
+        ]);
+        assert_eq!(told[&at(1)], Some("01".repeat(16)));
+        assert_eq!(told[&at(2)], Some("02".repeat(16)));
+        assert_eq!(told[&at(3)], Some("03".repeat(16)));
+        assert!(!told.contains_key(&at(4)), "no ID");
+        assert_eq!(told[&at(5)], None, "two devices at one address");
     }
 
     fn stream(name: &str, host: [u8; 4], group: [u8; 4], session: u64) -> SeenStream {

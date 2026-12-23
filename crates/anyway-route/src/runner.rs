@@ -6,7 +6,7 @@
 //! and says what it sees (reports); it never decides to join again by itself.
 
 use std::collections::BTreeMap;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,9 +14,12 @@ use std::time::Duration;
 use anyway_route_core::control::host::ENGINE_PRIORITY1;
 use anyway_route_core::dropouts::Sample;
 use anyway_route_core::patch::ClockPin;
-use anyway_route_core::resolve::{Action, PathState, Report, SecondPath, StreamClockWhy};
+use anyway_route_core::resolve::{
+    choose_sender, Action, PathState, Report, SecondPath, Senders, StreamClockWhy, TakeFrom,
+    LISTEN_MS, LOOK_EVERY_MS,
+};
 use anyway_stream::follower::LockState;
-use anyway_stream::net::local_now_ns;
+use anyway_stream::net::{self, local_now_ns};
 use anyway_stream::ordinary_clock::{AllowedGrandmasters, NotServing, Role};
 use anyway_stream::playout::Playout;
 use anyway_stream::playout::{LinkOffset, MAX_OFFSET_MS};
@@ -180,6 +183,15 @@ struct Held {
     stream: StreamInfo,
     /// The second path's stream, received with the first as one (SMPTE ST 2022-7).
     second: Option<StreamInfo>,
+    /// Whose packets each path takes, as the resolver says (its rule 21).
+    take: [TakeFrom; 2],
+    /// The sender each path's packets are taken from; None: not found yet, or any (unicast).
+    from: [Option<Ipv4Addr>; 2],
+    /// No session yet: listening for its sender.
+    finding: bool,
+    /// Who sends to the session's paths: listened to before a session starts, and looked at now
+    /// and then while it runs.
+    look: Look,
     /// Why the session runs on one path, when a second was asked for and both could not be
     /// taken; it is tried again on both at `retry_at_ns`.
     second_refused: Option<String>,
@@ -294,9 +306,13 @@ fn open_both(
     ptp: Option<Arc<PtpService>>,
     options: ReceiveOptions,
 ) -> std::io::Result<ReceiveSession> {
+    let leg = |interface, stream, only: Option<Ipv4Addr>| match only {
+        Some(sender) => Leg::new(interface, stream).only_from(sender),
+        None => Leg::new(interface, stream),
+    };
     let legs = [
-        Leg::new(interfaces.first, &held.stream),
-        Leg::new(interfaces.second, second),
+        leg(interfaces.first, &held.stream, held.from[0]),
+        leg(interfaces.second, second, held.from[1]),
     ];
     ReceiveSession::start_redundant(
         &legs,
@@ -305,6 +321,160 @@ fn open_both(
         RedundancyOptions::default(),
         StreamDescription::of(&held.stream),
     )
+}
+
+/// Opens a session on one path, for packets from `only` alone when it is given.
+fn open_one(
+    interface: Ipv4Addr,
+    stream: &StreamInfo,
+    only: Option<Ipv4Addr>,
+    ptp: Option<Arc<PtpService>>,
+    options: ReceiveOptions,
+) -> std::io::Result<ReceiveSession> {
+    match only {
+        Some(sender) => ReceiveSession::start_from(interface, stream, ptp, options, sender),
+        None => ReceiveSession::start(interface, stream, ptp, options),
+    }
+}
+
+/// The most senders a look tells apart, and the most packets it reads of one path in one pass:
+/// two passes' worth of the densest stream (a packet each 0.125 ms).
+const LOOK_SENDERS: usize = 8;
+const LOOK_PACKETS: usize = 1_000;
+
+/// Which addresses send to a session's multicast paths: a second socket on each group, since a
+/// session does not say whom it hears. A unicast path is not looked at: a second socket there
+/// would take the session's packets.
+#[derive(Default)]
+struct Look {
+    sockets: [Option<UdpSocket>; 2],
+    heard: [Vec<Ipv4Addr>; 2],
+    /// When the first packet was heard, when the look ends and when the next one starts
+    /// (Paradiso's local clock).
+    first_ns: Option<i64>,
+    until_ns: i64,
+    next_ns: i64,
+    /// The last whole look.
+    done: Senders,
+}
+
+impl Look {
+    fn open(&mut self, paths: [Option<(Ipv4Addr, &StreamInfo)>; 2]) {
+        self.sockets = paths.map(|p| {
+            let (interface, stream) = p.filter(|(_, s)| s.destination.is_multicast())?;
+            let socket =
+                net::open_receiver(stream.destination, stream.port, interface, true).ok()?;
+            socket.set_nonblocking(true).ok()?;
+            Some(socket)
+        });
+    }
+
+    fn is_open(&self) -> bool {
+        self.sockets.iter().any(Option::is_some)
+    }
+
+    fn read(&mut self, now_ns: i64) {
+        // A whole packet: Windows gives no sender for one longer than the buffer.
+        let mut packet = [0u8; 2048];
+        for (socket, heard) in self.sockets.iter().zip(&mut self.heard) {
+            let Some(socket) = socket else { continue };
+            for _ in 0..LOOK_PACKETS {
+                let from = match socket.recv_from(&mut packet) {
+                    Ok((_, from)) => from,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                if let std::net::IpAddr::V4(a) = from.ip() {
+                    self.first_ns.get_or_insert(now_ns);
+                    if !heard.contains(&a) && heard.len() < LOOK_SENDERS {
+                        heard.push(a);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ends a look: what it heard is the newest there is.
+    fn end(&mut self) {
+        self.sockets = [None, None];
+        self.first_ns = None;
+        self.done = Senders {
+            look: self.done.look + 1,
+            paths: std::mem::take(&mut self.heard),
+        };
+    }
+
+    /// While a session runs: goes on with the look under way, or starts one that is due.
+    fn go_on(&mut self, paths: [Option<(Ipv4Addr, &StreamInfo)>; 2], now_ns: i64) {
+        if self.is_open() {
+            self.read(now_ns);
+            if now_ns >= self.until_ns {
+                self.end();
+            }
+        } else if now_ns >= self.next_ns {
+            self.next_ns = now_ns.saturating_add(LOOK_EVERY_MS as i64 * 1_000_000);
+            self.until_ns = now_ns.saturating_add(LISTEN_MS as i64 * 1_000_000);
+            self.open(paths);
+        }
+    }
+}
+
+impl Held {
+    /// Finds the sender of each path before the session starts (the resolver's rule 21), so that
+    /// no packet of another is ever played: true once it can start. While nobody it may take
+    /// sends, there is nothing to play, and it goes on listening.
+    fn find_senders(&mut self, interfaces: Interfaces, now_ns: i64) -> bool {
+        let first = (interfaces.first, &self.stream);
+        let second = self.second.as_ref().map(|s| (interfaces.second, s));
+        let mut paths = [Some(first), second];
+        for ((path, take), from) in paths.iter_mut().zip(&self.take).zip(&mut self.from) {
+            match take {
+                TakeFrom::Only(a) => {
+                    *from = Some(*a);
+                    *path = None;
+                }
+                TakeFrom::Find { .. } => *from = None,
+            }
+        }
+        let to_find = paths.map(|p| p.is_some_and(|(_, s)| s.destination.is_multicast()));
+        if to_find == [false; 2] {
+            return true;
+        }
+        if !self.finding {
+            self.look.open(paths);
+            self.finding = true;
+        }
+        if !self.look.is_open() {
+            // The groups cannot be joined: starting the session says why.
+            return true;
+        }
+        self.look.read(now_ns);
+        let since = self.look.first_ns.map_or(0, |t| now_ns.saturating_sub(t));
+        let listened = since >= LISTEN_MS as i64 * 1_000_000;
+        for (path, take) in self.take.iter().enumerate() {
+            if let (TakeFrom::Find { own, others }, true) = (take, to_find[path]) {
+                self.from[path] = choose_sender(&self.look.heard[path], own, others, listened);
+            }
+        }
+        let missing = [0, 1].map(|p: usize| to_find[p] && self.from[p].is_none());
+        if self.second.is_none() {
+            return !missing[0];
+        }
+        // Of two paths, one that brings nothing does not hold the other up; its session takes the
+        // sender its announcement gives, or, with none, the other path's.
+        if missing == [true; 2] || (missing != [false; 2] && !listened) {
+            return false;
+        }
+        for path in 0..2 {
+            if missing[path] {
+                let TakeFrom::Find { own, .. } = &self.take[path] else {
+                    continue;
+                };
+                self.from[path] = own.first().copied().or(self.from[1 - path]);
+            }
+        }
+        true
+    }
 }
 
 /// Whether a second path can be played in place of the first by the first's player.
@@ -327,6 +497,13 @@ fn start(
     retry_ns: (i64, i64),
 ) -> Result<(), String> {
     held.wait_until_ns = None;
+    if !held.find_senders(interfaces, now_ns) {
+        return Ok(());
+    }
+    held.finding = false;
+    if held.look.is_open() {
+        held.look.end();
+    }
     held.second_refused = None;
     held.only_second = false;
     held.retry_at_ns = None;
@@ -334,17 +511,18 @@ fn start(
     let mut options = ReceiveOptions::default();
     options.stream_clock = held.stream_clock;
     let started = match held.second.clone() {
-        None => ReceiveSession::start(interfaces.first, &held.stream, ptp, options),
+        None => open_one(interfaces.first, &held.stream, held.from[0], ptp, options),
         Some(second) => match open_both(interfaces, held, &second, ptp.clone(), options) {
             Ok(session) => Ok(session),
             Err(both) => {
                 held.second_refused = Some(both.to_string());
                 held.retry_wait_ns = retry_ns.0;
                 held.retry_at_ns = Some(now_ns.saturating_add(retry_ns.0));
-                match ReceiveSession::start(interfaces.first, &held.stream, ptp.clone(), options) {
+                let (first, only) = (interfaces.first, held.from);
+                match open_one(first, &held.stream, only[0], ptp.clone(), options) {
                     Ok(session) => Ok(session),
                     Err(first) if plays_as(&second, &held.stream) => {
-                        let alone = ReceiveSession::start(interfaces.second, &second, ptp, options);
+                        let alone = open_one(interfaces.second, &second, only[1], ptp, options);
                         held.only_second = alone.is_ok();
                         alone.map_err(|_| first)
                     }
@@ -708,7 +886,8 @@ fn report(
         offset_ms: player.and_then(|p| p.offset()).map(|(ms, _)| ms),
     };
     let report = Report {
-        joined: session.is_some(),
+        // Listening for its sender, it is joined: nothing to play has come.
+        joined: session.is_some() || held.finding,
         packet_age_ms,
         playing,
         ptp: session.map(|s| !s.stream_timed()),
@@ -726,6 +905,8 @@ fn report(
         ],
         player: sample.feed,
         second_path,
+        senders: held.look.done.clone(),
+        from: held.from,
     };
     (report, sample)
 }
@@ -777,6 +958,10 @@ impl Held {
         Held {
             stream: stream.clone(),
             second: None,
+            take: Default::default(),
+            from: [None; 2],
+            finding: false,
+            look: Look::default(),
             second_refused: None,
             only_second: false,
             retry_at_ns: None,
@@ -1222,14 +1407,22 @@ impl Runner {
         action: &Action,
         feed_map: Option<Vec<Option<u16>>>,
     ) -> Result<(), String> {
-        let (id, stream, second, wait_for_ptp_ms, stream_clock) = match action {
+        let (id, stream, second, wait_for_ptp_ms, stream_clock, take) = match action {
             Action::Join {
                 id,
                 stream,
                 second,
                 wait_for_ptp_ms,
                 stream_clock,
-            } => (*id, stream, second, *wait_for_ptp_ms, *stream_clock),
+                from,
+            } => (
+                *id,
+                stream,
+                second,
+                *wait_for_ptp_ms,
+                *stream_clock,
+                from.clone(),
+            ),
             Action::Leave { id } => {
                 self.leave(*id);
                 return Ok(());
@@ -1257,6 +1450,7 @@ impl Runner {
         let stream_clock = stream_clock || never;
         let mut held = Held::new(stream, map, domain, stream_clock);
         held.second = second.clone();
+        held.take = take;
         let (ptp, ptp_error) = match held.domain.map(|d| self.ptp_service(d)) {
             Some(Ok(service)) => (Some(service), None),
             Some(Err(e)) => (None, Some(format!("{e}; timed by the stream's clock"))),
@@ -1351,6 +1545,9 @@ impl Runner {
                     let started = start(interfaces, sink, ptp.clone(), held, now_ns, retry);
                     note(&mut self.notes, *id, held, started);
                 }
+            } else if let (true, Some(sink)) = (held.finding, self.sink.as_deref_mut()) {
+                let started = start(interfaces, sink, ptp.clone(), held, now_ns, retry);
+                note(&mut self.notes, *id, held, started);
             }
             if let Some(sink) = self.sink.as_deref_mut() {
                 let retried = retry_both(interfaces, sink, ptp.clone(), held, now_ns, retry);
@@ -1362,6 +1559,11 @@ impl Runner {
             }
             if let Some(sink) = self.sink.as_deref_mut() {
                 settle_outgoing(sink, held, now_ns);
+            }
+            if held.session.is_some() {
+                let first = (interfaces.first, &held.stream);
+                let second = held.second.as_ref().map(|s| (interfaces.second, s));
+                held.look.go_on([Some(first), second], now_ns);
             }
             let (report, sample) = report(held, ptp.as_deref(), now_ns, device_rate);
             reports.push((*id, report));
@@ -1668,6 +1870,12 @@ pub(crate) mod tests {
         Box::new(move || Ok(Box::new(sink.clone()) as Box<dyn Sink>))
     }
 
+    /// Each path's packets from this machine's own loopback address, where every test's senders
+    /// are: a session starts at the join, with no listening first.
+    fn known() -> [TakeFrom; 2] {
+        [Ipv4Addr::LOCALHOST; 2].map(TakeFrom::Only)
+    }
+
     fn join(stream: &StreamInfo) -> Action {
         Action::Join {
             id: 1,
@@ -1675,6 +1883,7 @@ pub(crate) mod tests {
             second: None,
             wait_for_ptp_ms: 0,
             stream_clock: true,
+            from: known(),
         }
     }
 
@@ -1692,6 +1901,77 @@ pub(crate) mod tests {
             assert!(began.elapsed() < DEADLINE, "never played");
             card.run();
         }
+    }
+
+    /// The resolver's rule 21 on real sockets: a look tells who sends, without a packet lost to
+    /// the session; a join for one sender leaves another's packets out. (127.0.0.2 is an
+    /// address of loopback on Linux only.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_look_tells_who_sends_and_a_join_for_one_sender_hears_only_that_one() {
+        let Some(interface) = interface() else { return };
+        let group = Ipv4Addr::new(239, 69, 251, 9);
+        let mut sender = Sender::start(interface, "anyway-route runner looked at", group, 5119);
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let map = Some(vec![Some(0), None]);
+        // Found first, among nobody else.
+        let mut found = join(&sender.stream);
+        if let Action::Join { from, .. } = &mut found {
+            *from = Default::default();
+        }
+        runner.apply(&found, map.clone()).unwrap();
+        assert!(report(&mut runner).joined, "listening counts as joined");
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        let look = |runner: &mut Runner, card: &mut Card, n: u64| {
+            let began = Instant::now();
+            loop {
+                let r = report(runner);
+                if r.senders.look >= n {
+                    return r;
+                }
+                assert!(began.elapsed() < DEADLINE, "no look {n}: {r:?}");
+                card.run();
+            }
+        };
+        let three = look(&mut runner, &mut card, 3);
+        assert_eq!(three.senders.paths, [vec![interface], vec![]]);
+        assert_eq!(three.from, [Some(interface), None]);
+        assert_eq!(three.counters[0], 0, "a look lost packets: {three:?}");
+
+        // For another sender alone: this one's packets are left out, and still told of.
+        let other = Ipv4Addr::new(127, 0, 0, 2);
+        let mut only = join(&sender.stream);
+        if let Action::Join { from, .. } = &mut only {
+            from[0] = TakeFrom::Only(other);
+        }
+        runner.apply(&only, map.clone()).unwrap();
+        let r = look(&mut runner, &mut card, 2);
+        assert_eq!(r.packet_age_ms, None, "{r:?}");
+        assert!(!r.playing);
+        assert_eq!(r.senders.paths[0], [interface]);
+        // That other sends too: heard, and both are told.
+        let socket = std::net::UdpSocket::bind((other, 0)).unwrap();
+        let mut packet = [0u8; 12 + 48 * 6];
+        (packet[0], packet[1]) = (0x80, sender.stream.payload_type);
+        let began = Instant::now();
+        let mut n = 0u16;
+        let both = loop {
+            packet[2..4].copy_from_slice(&n.to_be_bytes());
+            packet[4..8].copy_from_slice(&(u32::from(n) * 48).to_be_bytes());
+            socket.send_to(&packet, (group, 5119)).unwrap();
+            n += 1;
+            std::thread::sleep(Duration::from_millis(1));
+            let r = report(&mut runner);
+            if r.packet_age_ms.is_some() && r.senders.paths[0].len() == 2 {
+                break r;
+            }
+            assert!(began.elapsed() < DEADLINE, "{r:?}");
+        };
+        assert!(both.senders.paths[0].contains(&other));
+        sender.stop();
+        runner.stop_all();
     }
 
     #[test]
@@ -2012,6 +2292,7 @@ pub(crate) mod tests {
             second: None,
             wait_for_ptp_ms: 300,
             stream_clock: false,
+            from: known(),
         };
         if let Err(e) = runner.apply(&wait, Some(vec![Some(0), None])) {
             eprintln!("{e}: skipped");
@@ -2153,6 +2434,7 @@ pub(crate) mod tests {
             second: None,
             wait_for_ptp_ms: 0,
             stream_clock: true,
+            from: known(),
         };
         runner
             .apply(&other, Some(vec![None, None, Some(0), None]))
@@ -2364,6 +2646,7 @@ pub(crate) mod tests {
             second: Some(second.clone()),
             wait_for_ptp_ms: 0,
             stream_clock: true,
+            from: known(),
         }
     }
 
@@ -2632,6 +2915,7 @@ pub(crate) mod tests {
             second: None,
             wait_for_ptp_ms: 300,
             stream_clock: false,
+            from: known(),
         };
         if let Err(e) = runner.apply(&wait, Some(vec![Some(0), None, Some(0)])) {
             eprintln!("{e}: skipped");
@@ -2883,6 +3167,7 @@ pub(crate) mod tests {
             second: None,
             wait_for_ptp_ms: 50,
             stream_clock: false,
+            from: known(),
         };
         if let Err(e) = runner.apply(&wait, Some(vec![Some(0), None])) {
             eprintln!("{e}: skipped");
@@ -3781,6 +4066,7 @@ pub(crate) mod tests {
                 // As the resolver asks for a stream that names PTP: wait for a lock.
                 wait_for_ptp_ms: 300,
                 stream_clock: false,
+                from: known(),
             };
             let mut map = vec![None, None];
             map[output] = Some(0);

@@ -120,6 +120,10 @@ Times are TAI read from the system clock.
 - **A source filter that changes in an announcement does not break a playing stream**, on any
   subscription: the filter joined is kept. Once the stream has been silent for 2 s it is joined
   with the filter announced, at most once in 2 s. A filter a controller changes is joined at once.
+- **What is played there.** With a transport file or a `sender_id`, the stream it names: when
+  another name is announced at its address, the Receiver is silent and an alert says so. An
+  address given alone is played whoever sends there, one sender until that one falls silent;
+  which device it is cannot be checked. After a restart of the engine both follow the name.
 - A group the engine does not join (the control blocks 224.0.0.0/24 and 224.0.1.0/24, SAP's)
   or port 0, 319, 320 or 9875 is refused when staged (400).
 - With no transport file, the subscription's own SDP is used. With no

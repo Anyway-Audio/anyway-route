@@ -94,9 +94,10 @@ A receiver stores, per subscription, in permanent storage:
 | Found on the network | Receiver does |
 |---|---|
 | Same name, same unit | Connects. |
-| Same name, different unit (a spare) | Connects at once; flags "unit replaced"; stores the new identity. |
-| Same unit, new name | Stays connected; updates the stored name. |
-| Old unit renamed and a new unit has the name | Follows the name; flags it. |
+| Same name, different unit (a spare), or one that cannot be told | Connects at once; flags "unit replaced" until a person accepts it. |
+| Same unit, new name | Leaves it: silent, with an alert that names both (decided 2026-12-22: never a device that announces another name). |
+| Another name at the stream's address, its own not announced | Silent, with the same alert. |
+| Another sender at the stream's address, nothing announced | Not played: each session takes one sender's packets, by source address. |
 | Two units claim the name | Stays with the unit it knew; flags the conflict. |
 | Nothing | "Missing"; keeps looking for ever; tries the last address directly. |
 
@@ -181,8 +182,10 @@ here because it is the sender's side); own sound card drivers.
 - **One machine, one engine.** The controller uses the machine's service when one is
   running and starts its own engine only when none is. Click-to-listen is a temporary
   subscription: not stored unless the person says keep.
-- **Sources that are not engines (Dante devices)** have no identity we can trust, so they are
-  followed by name alone and "unit replaced" is not reported for them.
+- **What a unit is told by:** the device ID in its DNS-SD announcement (AES70 `aid=`, Dante's cmc
+  `id=`), else its description's origin and session id. Not the PTP clock in the description: that
+  names the grandmaster, which every unit shares. A box with neither ID that starts again with a
+  new session id cannot be told, and is flagged.
 - **Known unit gone and two new units claim its name:** silence and "conflict". Wrong audio
   in a show is worse than none.
 - **Channels:** one engine drives one sound device in the first version. A receive channel

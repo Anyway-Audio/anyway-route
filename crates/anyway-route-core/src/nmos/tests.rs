@@ -1619,6 +1619,8 @@ mod is05 {
                 counters: [0; 4],
                 second_path: crate::resolve::SecondPath::None,
                 player: 0,
+                senders: Default::default(),
+                from: [None; 2],
             };
             let mut c = lock(&self.core);
             let id = c.patch().subscriptions[0].id;
@@ -1757,9 +1759,86 @@ mod is05 {
         crate::resolve::Sighting {
             stream,
             key: format!("sap 192.0.2.2{n} 7{n}"),
-            identity: None,
+            heard_from: None,
+            addresses: Vec::new(),
             second,
         }
+    }
+
+    /// The resolver's rules 20 to 22 as IS-05 sets them.
+    #[test]
+    fn a_stream_named_is_left_when_another_has_its_address_and_an_address_alone_is_not() {
+        use crate::resolve::Sighting;
+        let named = |n: &Node| {
+            let c = lock(&n.core);
+            let id = c.patch().subscriptions[0].id;
+            c.state(id).unwrap().taken.clone()
+        };
+        let other = |at: &Sighting| {
+            let mut s = at.clone();
+            (s.stream.name, s.stream.session_id) = ("Dressing room".into(), 99);
+            s.stream.origin = "192.0.2.99".parse().unwrap();
+            s.key = "sap 192.0.2.99 99".into();
+            s
+        };
+        let was = sighting(1, false, false);
+        let (group, port) = (was.stream.destination, was.stream.port);
+        let address = json!({"transport_params": [{"multicast_ip": group.to_string(), "destination_port": port}]});
+        for (what, params, left) in [
+            (
+                "sdp",
+                json!({"transport_file": sdp_file(&stream_sdp(1, false))}),
+                true,
+            ),
+            ("address", address, false),
+        ] {
+            let mut n = Node::new(&format!("whose-{what}"), 2);
+            lock(&n.core).found(1, 1, was.clone());
+            let (s, body) = n.activate(params);
+            assert_eq!(s, 200, "{body}");
+            assert_eq!(n.joins().len(), 1);
+            {
+                let mut c = lock(&n.core);
+                c.lost(2, 2, &was.key);
+                c.found(3, 3, other(&was));
+            }
+            assert_eq!(
+                named(&n).as_deref(),
+                left.then_some("Dressing room"),
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn another_devices_stream_of_the_same_name_a_controller_chose_is_no_unit_replaced() {
+        let mut n = Node::new("chosen", 2);
+        let give = |n: &mut Node, origin: &str| {
+            let sdp = stream_sdp(1, false).replace("192.0.2.21", origin);
+            assert!(sdp.contains(origin));
+            assert_eq!(n.activate(json!({"transport_file": sdp_file(&sdp)})).0, 200);
+        };
+        give(&mut n, "192.0.2.21");
+        n.plays(1_000);
+        let unit = |n: &Node| lock(&n.core).patch().subscriptions[0].identity.clone();
+        let replaced = |n: &Node| {
+            let c = lock(&n.core);
+            let id = c.patch().subscriptions[0].id;
+            c.state(id).unwrap().flags.unit_replaced
+        };
+        // Known by what announces it, as any unit.
+        lock(&n.core).found(1_100, 1_100, sighting(1, false, false));
+        n.plays(1_200);
+        assert!(unit(&n).unwrap().contains("192.0.2.21/"), "{:?}", unit(&n));
+        give(&mut n, "192.0.2.77");
+        let mut other = sighting(1, false, false);
+        other.stream.origin = "192.0.2.77".parse().unwrap();
+        other.key = "sap 192.0.2.77 1".into();
+        lock(&n.core).lost(1_300, 1_300, &sighting(1, false, false).key);
+        lock(&n.core).found(1_400, 1_400, other);
+        n.plays(1_500);
+        assert!(!replaced(&n));
+        assert!(unit(&n).unwrap().contains("192.0.2.77/"), "{:?}", unit(&n));
     }
 
     /// A leg as /active writes one: its group, port and source filter.
@@ -2172,7 +2251,8 @@ mod is05 {
         crate::resolve::Sighting {
             stream,
             key: format!("sap {n}"),
-            identity: None,
+            heard_from: None,
+            addresses: Vec::new(),
             second,
         }
     }
@@ -2457,7 +2537,7 @@ mod is05 {
             let mut c = lock(&n.core);
             let mut sub = c.patch().get(id).unwrap().clone();
             sub.paths[0].sdp = Some(bad);
-            c.replace_subscription(0, 1_500, sub).unwrap();
+            c.replace_subscription(0, 1_500, sub, false).unwrap();
         }
         n.sync(15);
         let rx = n.receiver(0);
@@ -2544,8 +2624,9 @@ mod is05 {
             crate::resolve::Sighting {
                 stream,
                 key: key.into(),
-                identity: None,
+                heard_from: None,
                 second: None,
+                addresses: Vec::new(),
             },
         );
     }

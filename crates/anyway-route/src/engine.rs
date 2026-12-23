@@ -298,6 +298,10 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
         match event {
             StreamEvent::Found { stream, from, .. } => {
                 seen.push(seen_stream(&stream, from));
+                let at = (stream.destination, stream.port);
+                if let Some(s) = sighting.as_mut().filter(|s| !s.addresses.contains(&at)) {
+                    s.addresses.push(at);
+                }
                 streams.push(Announced {
                     key: key.clone(),
                     session_id: stream.session_id,
@@ -309,8 +313,12 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
                         sighting = Some(Sighting {
                             stream,
                             key,
-                            identity: None,
+                            heard_from: match from {
+                                IpAddr::V4(a) => Some(a),
+                                IpAddr::V6(_) => None,
+                            },
                             second: None,
+                            addresses: vec![at],
                         })
                     }
                     Some(first)
@@ -1817,6 +1825,8 @@ mod tests {
             counters: [0; 4],
             player: 1,
             second_path: anyway_route_core::resolve::SecondPath::None,
+            senders: Default::default(),
+            from: [None; 2],
         }
     }
 

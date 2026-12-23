@@ -9,6 +9,22 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: a subscription never plays another device's stream
+
+- **A device that got the multicast address of one that is gone was played under the old name**,
+  with no word of it. Now a subscription whose name is no longer announced, while another name is
+  at its address, is silent, with an alert that names both: "Pulpit is gone; its address is now
+  used by Dressing room".
+- **Each session takes the packets of one sender**, by source address, from the first packet on:
+  what another sends to the same address is not heard. A unit back with a new address is played
+  again once its name is announced; a device that sends from another address than its description
+  says is recognised at the join.
+- **"Unit replaced" is shown**: when a spare, or a unit that cannot be told to be the same, takes
+  over a stream's name, it is played, with a flag and an alert that stay until a person accepts it.
+- A unit that is renamed is no longer kept under its new name by itself; it needs a person.
+- An address an NMOS controller sets with neither an SDP nor a `sender_id` is played by its
+  address, whoever sends there.
+
 ### Fixed: two faults of the NMOS connection API (IS-05)
 
 - **A Receiver's second leg is received.** With `--second-interface` a Receiver showed two legs
