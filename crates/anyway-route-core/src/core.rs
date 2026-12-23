@@ -22,8 +22,8 @@ use crate::patch::{
     check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Format, MapEntry,
     Patch, PatchError, SendStream, Subscription, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, SEND_PORT,
 };
-use crate::profile::that_run;
 use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
+use crate::running::{NewlyHeld, Running};
 use crate::send_state::{
     Announced, ClockChange, DeviceState, LinkKind, PtpState, SendAction, SendMachine, SendReport,
     SendRules, SendState,
@@ -46,6 +46,13 @@ pub enum Refused {
     /// A trusted-leader list the engine cannot keep (the reason): text that is no clock
     /// identity, or more clocks than the list holds; nothing was changed.
     BadLeaders(String),
+    /// The stream (`played`) or send of this name is on, or would be, and cannot run: the
+    /// engine already runs the `most` it takes. Nothing was changed.
+    Held {
+        name: String,
+        played: bool,
+        most: usize,
+    },
 }
 
 impl std::fmt::Display for Refused {
@@ -58,6 +65,11 @@ impl std::fmt::Display for Refused {
                 "this engine serves no PTP clock (--no-serve or --send-own-clock), so its clock cannot be pinned"
             ),
             Refused::BadLeaders(why) => write!(f, "the trusted-leader list is refused: {why}"),
+            Refused::Held { name, played, most } => write!(
+                f,
+                "\"{name}\" is held: over this device's limit, it {} {most} at once (switch one off first)",
+                if *played { "plays" } else { "sends" }
+            ),
             Refused::Pinned => write!(
                 f,
                 "the patch is pinned (--pinned): the patch file decides, and changes are refused"
@@ -172,6 +184,7 @@ pub struct Core {
     seen: StreamsSeen,
     /// What of the patch runs, where it holds more than the engine takes.
     running: Running,
+
     /// The other AES70 devices found by DNS-SD, as the browser last said.
     engines: Vec<FoundEngine>,
     /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
@@ -244,68 +257,6 @@ pub const ENGINE_CAPS: u32 = {
 
 /// The most streams, and sends, named in the alert that says what does not run.
 const NAMED_NOT_RUNNING: usize = 8;
-
-/// Which of the patch's streams and sends that are on run: all, unless the patch holds more
-/// than the engine's profile takes (it was made on a larger one, say). An engine that would not
-/// start for that would be a device in a rack that is silent for one stream too many.
-#[derive(Clone, Debug, Default)]
-struct Running {
-    subs: BTreeSet<u32>,
-    sends: BTreeSet<u32>,
-    /// Those that are on and do not run.
-    subs_out: BTreeSet<u32>,
-    sends_out: BTreeSet<u32>,
-}
-
-impl Running {
-    /// Of `patch`, when `was` was before.
-    fn of(patch: &Patch, was: &Running) -> Running {
-        let on = |all: Vec<(u32, bool)>| -> Vec<u32> {
-            let on = all.into_iter().filter(|(_, on)| *on);
-            on.map(|(id, _)| id).collect()
-        };
-        let subs = on(patch
-            .subscriptions
-            .iter()
-            .map(|s| (s.id, s.enabled))
-            .collect());
-        let sends = on(patch.sends.iter().map(|s| (s.id, s.enabled)).collect());
-        let run = |on: &[u32], most: usize, was: &BTreeSet<u32>| {
-            let run = that_run(on, most, was);
-            let out = on.iter().filter(|id| !run.contains(id)).copied().collect();
-            (run, out)
-        };
-        let (subs, subs_out) = run(&subs, patch.profile.subscriptions(), &was.subs);
-        let (sends, sends_out) = run(&sends, patch.profile.sends(), &was.sends);
-        Running {
-            subs,
-            sends,
-            subs_out,
-            sends_out,
-        }
-    }
-
-    /// Those that run now and did not, though they were on, and those cut off.
-    fn changed(&self, now: &Running) -> Vec<u32> {
-        let subs = self.subs_out.symmetric_difference(&now.subs_out);
-        let sends = self.sends_out.symmetric_difference(&now.sends_out);
-        subs.chain(sends).copied().collect()
-    }
-
-    /// `sub` as the resolver is told of it: off when there is no room for it.
-    fn sub(&self, sub: &Subscription) -> Subscription {
-        let mut told = sub.clone();
-        told.enabled &= !self.subs_out.contains(&sub.id);
-        told
-    }
-
-    /// `send` as the send machine is told of it.
-    fn send(&self, send: &SendStream) -> SendStream {
-        let mut told = send.clone();
-        told.enabled &= !self.sends_out.contains(&send.id);
-        told
-    }
-}
 
 /// How long a controller that sets a stream again with nothing changed must have been quiet
 /// before a stream that plays is started again for it; and the least time between two such
@@ -691,10 +642,11 @@ impl Core {
         patch.profile = store.profile();
         // Of a patch with more than this engine runs, the first that fit.
         let running = Running::of(&patch, &Running::default());
-        let subs: Vec<Subscription> = patch.subscriptions.iter().map(|s| running.sub(s)).collect();
-        let sent: Vec<SendStream> = patch.sends.iter().map(|s| running.send(s)).collect();
-        let (mut resolver, acts) = Resolver::new(&subs, device_present, now_ms);
-        let (mut sends, send_acts) = SendMachine::new(&sent, rules, now_ms);
+        let held = running.subs_held.clone();
+        let (mut resolver, acts) =
+            Resolver::new_holding(&patch.subscriptions, held, device_present, now_ms);
+        let held = running.sends_held.clone();
+        let (mut sends, send_acts) = SendMachine::new_holding(&patch.sends, held, rules, now_ms);
         let mut seen = StreamsSeen::default();
         resolver.set_most(patch.profile.announced());
         sends.set_most_announced(patch.profile.announced());
@@ -736,6 +688,7 @@ impl Core {
             dropouts: Dropouts::new(),
             seen,
             running,
+
             engines: Vec::new(),
             web_url: String::new(),
             metrics_url: String::new(),
@@ -789,6 +742,7 @@ impl Core {
         core.apply(now_ms, unix_ms, acts);
         core.apply_sends(unix_ms, send_acts);
         core.say_not_running(unix_ms);
+
         core.face_states = face_states(core.sends.device_states());
         core
     }
@@ -853,7 +807,7 @@ impl Core {
             return;
         };
         let waiting = self.make_room();
-        let acts = self.sends.upsert(now_ms, &self.running.send(&s));
+        let acts = self.sends.upsert(now_ms, &s);
         self.apply_sends(unix_ms, acts);
         self.run_others(now_ms, unix_ms, waiting);
     }
@@ -862,18 +816,75 @@ impl Core {
     fn make_room(&mut self) -> Vec<u32> {
         let now = Running::of(&self.patch, &self.running);
         let was = std::mem::replace(&mut self.running, now);
-        was.changed(&self.running)
+        let changed = was.changed(&self.running);
+        if !changed.is_empty() {
+            self.resolver.set_held(self.running.subs_held.clone());
+            self.sends.set_held(self.running.sends_held.clone());
+        }
+        changed
+    }
+
+    /// Whether `id`, a stream or a send, is on and does not run: the engine's limit is reached.
+    pub fn is_held(&self, id: u32) -> bool {
+        self.running.holds(id)
+    }
+
+    /// Refused where `copy` switches on, or adds, one that would not run.
+    fn check_runs(&self, copy: &Patch) -> Result<(), Refused> {
+        let next = Running::of(copy, &self.running);
+        match next.newly_held(copy, &self.patch) {
+            Some(NewlyHeld::Subscription(s)) => Err(self.held(&s.name, true)),
+            Some(NewlyHeld::Send(s)) => Err(self.held(&s.name, false)),
+            None => Ok(()),
+        }
+    }
+
+    fn held(&self, name: &str, played: bool) -> Refused {
+        Refused::Held {
+            name: name.to_string(),
+            played,
+            most: if played {
+                self.patch.profile.subscriptions()
+            } else {
+                self.patch.profile.sends()
+            },
+        }
+    }
+
+    /// Refuses to set one that is held as it already is: nothing changes, and the history says
+    /// why, at most once in [`SET_AGAIN_MS`] however often it is asked.
+    fn still_held(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Refused {
+        let refused = match (self.patch.get(id), self.patch.send(id)) {
+            (Some(s), _) => self.held(&s.name, true),
+            (None, s) => self.held(s.map_or("", |s| s.name.as_str()), false),
+        };
+        let last = self.set_again.get(&id).copied();
+        if last.is_none_or(|l| now_ms.saturating_sub(l.acted_ms) >= SET_AGAIN_MS) {
+            let said = SetAgain {
+                acted_ms: now_ms,
+                asked_ms: now_ms,
+                held: true,
+            };
+            self.set_again.insert(id, said);
+            self.say(
+                unix_ms,
+                id,
+                format!("set again, nothing changed: {refused}"),
+            );
+        }
+        refused
     }
 
     /// Tells the machines of those in `ids`, whose turn came or went, and says what does not
     /// run.
     fn run_others(&mut self, now_ms: u64, unix_ms: u64, ids: Vec<u32>) {
         for id in ids {
-            if let Some(sub) = self.patch.get(id).map(|s| self.running.sub(s)) {
+            self.set_again.remove(&id);
+            if let Some(sub) = self.patch.get(id).cloned() {
                 let acts = self.resolver.upsert(now_ms, &sub);
                 self.apply(now_ms, unix_ms, acts);
             }
-            if let Some(s) = self.patch.send(id).map(|s| self.running.send(s)) {
+            if let Some(s) = self.patch.send(id).cloned() {
                 let acts = self.sends.upsert(now_ms, &s);
                 self.apply_sends(unix_ms, acts);
             }
@@ -904,7 +915,7 @@ impl Core {
             _ => names.join(", "),
         };
         let profile = self.patch.profile;
-        let (played, sent) = (of(&self.running.subs_out), of(&self.running.sends_out));
+        let (played, sent) = (of(&self.running.subs_held), of(&self.running.sends_held));
         let mut parts = Vec::new();
         if !played.is_empty() {
             parts.push(format!(
@@ -934,6 +945,7 @@ impl Core {
         if self.store.store_mode() == Mode::Pinned {
             return Err(Refused::Pinned);
         }
+        self.check_runs(&copy)?;
         // A person's change: once saved, the previous copy an empty start left alone is replaced.
         self.store
             .save_change(&copy)
@@ -960,7 +972,7 @@ impl Core {
             return;
         };
         let waiting = self.make_room();
-        let acts = self.resolver.upsert(now_ms, &self.running.sub(&sub));
+        let acts = self.resolver.upsert(now_ms, &sub);
         self.apply(now_ms, unix_ms, acts);
         self.run_others(now_ms, unix_ms, waiting);
     }
@@ -971,7 +983,7 @@ impl Core {
             return;
         };
         let waiting = self.make_room();
-        let acts = self.resolver.upsert_set(now_ms, &self.running.sub(&sub));
+        let acts = self.resolver.upsert_set(now_ms, &sub);
         self.apply(now_ms, unix_ms, acts);
         self.run_others(now_ms, unix_ms, waiting);
     }
@@ -1375,6 +1387,7 @@ impl Core {
             if self.store.store_mode() == Mode::Pinned {
                 return Err(Refused::Pinned);
             }
+            self.check_runs(&copy)?;
             self.patch = copy;
         } else {
             self.commit(unix_ms, copy)?;
@@ -1392,6 +1405,9 @@ impl Core {
         id: u32,
         on: bool,
     ) -> Result<(), Refused> {
+        if on && self.is_held(id) {
+            return Err(self.still_held(now_ms, unix_ms, id));
+        }
         let what = if on {
             RouteChange::Enabled
         } else {
@@ -1458,6 +1474,9 @@ impl Core {
         if current.is_unicast() {
             return Err(PatchError::UnknownId(id).into());
         }
+        if enabled && self.is_held(id) {
+            return Err(self.still_held(now_ms, unix_ms, id));
+        }
         if (current.group, current.port, current.enabled) == (group, port, enabled) {
             return Ok(());
         }
@@ -1494,6 +1513,10 @@ impl Core {
         if self.patch.get(id).is_none_or(|s| !s.enabled) {
             return;
         }
+        if self.is_held(id) {
+            self.still_held(now_ms, unix_ms, id);
+            return;
+        }
         let plays = self
             .state(id)
             .is_some_and(|s| s.fine == crate::resolve::Fine::Receiving);
@@ -1506,6 +1529,10 @@ impl Core {
     /// The same for a send: opened again on the same session and group.
     pub fn set_send_again(&mut self, now_ms: u64, unix_ms: u64, id: u32) {
         if self.patch.send(id).is_none_or(|s| !s.enabled) {
+            return;
+        }
+        if self.is_held(id) {
+            self.still_held(now_ms, unix_ms, id);
             return;
         }
         let plays = self.send_state(id).is_some_and(|s| {
@@ -1552,7 +1579,7 @@ impl Core {
     /// history line, all or nothing): its map takes the outputs it names from any other
     /// subscription, which is told; its paths keep their endpoints; a second path may be added
     /// (its endpoint `patch().next_id()`) or removed; a new stream name forgets the unit the old
-    /// one was on. The addresses in it stand against an announcement of the name that says
+    /// one was on. One that is held, and would still be on, is refused. The addresses in it stand against an announcement of the name that says
     /// others (the resolver's rule 19). Nothing happens if it is the same.
     pub fn replace_subscription(
         &mut self,
@@ -1562,6 +1589,9 @@ impl Core {
     ) -> Result<(), Refused> {
         let id = sub.id;
         let old = self.patch.get(id).ok_or(PatchError::UnknownId(id))?.clone();
+        if sub.enabled && self.is_held(id) {
+            return Err(self.still_held(now_ms, unix_ms, id));
+        }
         if old == sub {
             return Ok(());
         }
@@ -1653,6 +1683,9 @@ impl Core {
         id: u32,
         enabled: bool,
     ) -> Result<(), Refused> {
+        if enabled && self.is_held(id) {
+            return Err(self.still_held(now_ms, unix_ms, id));
+        }
         let what = if enabled {
             RouteChange::Enabled
         } else {

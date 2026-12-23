@@ -295,7 +295,7 @@ impl AlertKind {
             AlertKind::StepHeld => 21,
             AlertKind::LeaderRefused => 22,
             // 23 to 28 are given to alerts still on their way.
-            AlertKind::PatchOverProfile => 29,
+            AlertKind::PatchOverProfile => 30,
         }
     }
 
@@ -1537,7 +1537,8 @@ impl Health {
                 | Fine::Conflict
                 | Fine::FormatMismatch
                 | Fine::NoOutputDevice
-                | Fine::NoOutputs,
+                | Fine::NoOutputs
+                | Fine::Held,
             ) => Grade::Fail,
             (Some(Level::Warn), _) | (_, Fine::Found) => Grade::Warn,
             _ if recent_counts > 0 => Grade::Warn,

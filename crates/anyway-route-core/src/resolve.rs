@@ -97,7 +97,7 @@
 //!   plays (its sender may have a new address); since that breaks the other for a moment, once
 //!   in [`FILTER_AGAIN_MS`] at most.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use anyway_stream_proto::sdp::{RefClock, Sdp, StreamInfo};
 
@@ -179,6 +179,8 @@ pub enum Fine {
     FormatMismatch,
     NoOutputDevice,
     NoOutputs,
+    /// On, and not run: the engine's limit is reached (see [`crate::running`]).
+    Held,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -387,6 +389,7 @@ struct Sub {
     name: String,
     identity: Option<String>,
     enabled: bool,
+    held: bool,
     last_ptp: bool,
     map: Vec<MapEntry>,
     two_paths: bool,
@@ -454,6 +457,7 @@ impl Sub {
             name: String::new(),
             identity: None,
             enabled: false,
+            held: false,
             last_ptp: false,
             map: Vec::new(),
             two_paths: false,
@@ -1283,6 +1287,11 @@ fn holds_against(sub: &Sub, source: &Source, why: Why) -> bool {
 
 /// Decides what one subscription should do now, from the sources sighted and the device.
 fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mut Vec<Action>) {
+    if sub.enabled && sub.held {
+        sub.drop_out(acts);
+        sub.set_conflict(false);
+        return sub.set_fine(Fine::Held, "held: over this device's limit");
+    }
     // Rule 13.
     if !device {
         sub.drop_out(acts);
@@ -1595,6 +1604,8 @@ fn follow(sub: &mut Sub, source: &Source, why: Why, now: u64, acts: &mut Vec<Act
 
 pub struct Resolver {
     subs: BTreeMap<u32, Sub>,
+    /// Those that are on and do not run.
+    held: BTreeSet<u32>,
     /// Every source sighted, one per announcement (key).
     sources: Vec<Source>,
     /// Rule 17: each source replaced by a newer session, with the key of the one that replaced
@@ -1616,8 +1627,19 @@ impl Resolver {
         device_present: bool,
         now_ms: u64,
     ) -> (Resolver, Vec<Action>) {
+        Resolver::new_holding(subs, BTreeSet::new(), device_present, now_ms)
+    }
+
+    /// The same, `held` on and not run.
+    pub fn new_holding(
+        subs: &[Subscription],
+        held: BTreeSet<u32>,
+        device_present: bool,
+        now_ms: u64,
+    ) -> (Resolver, Vec<Action>) {
         let mut r = Resolver {
             subs: subs.iter().map(|s| (s.id, Sub::new(s))).collect(),
+            held: BTreeSet::new(),
             sources: Vec::new(),
             retired: Vec::new(),
             device_present,
@@ -1625,8 +1647,17 @@ impl Resolver {
             full_said: false,
             most: MAX_SOURCES,
         };
+        r.set_held(held);
         let acts = r.evaluate_all(now_ms, Vec::new());
         (r, acts)
+    }
+
+    /// The subscriptions that are on and do not run; each one that changes is to be upserted.
+    pub fn set_held(&mut self, held: BTreeSet<u32>) {
+        for (id, sub) in &mut self.subs {
+            sub.held = held.contains(id);
+        }
+        self.held = held;
     }
 
     /// Holds at most `most` announcements, [`MAX_SOURCES`] at the most.
@@ -1726,6 +1757,7 @@ impl Resolver {
                 .stored_now()
                 .is_some_and(|st| st.name == s.stream.name && same_address(st, &s.stream));
             sub.enabled
+                && !sub.held
                 && matches!(sub.state.fine, Fine::Found | Fine::Receiving)
                 && (joined || stored)
         };
@@ -2009,7 +2041,14 @@ impl Resolver {
                 }
             }
             None => {
-                self.subs.insert(sub.id, Sub::new(sub));
+                let held = self.held.contains(&sub.id);
+                self.subs.insert(
+                    sub.id,
+                    Sub {
+                        held,
+                        ..Sub::new(sub)
+                    },
+                );
             }
         }
         if let Some(s) = self.subs.get_mut(&sub.id) {

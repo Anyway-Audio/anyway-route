@@ -77,6 +77,7 @@ fn fine_name(f: Fine) -> &'static str {
         Fine::FormatMismatch => "format_mismatch",
         Fine::NoOutputDevice => "no_output_device",
         Fine::NoOutputs => "no_outputs",
+        Fine::Held => "held",
     }
 }
 

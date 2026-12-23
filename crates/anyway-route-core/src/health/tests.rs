@@ -305,7 +305,7 @@ fn alerts_are_counted_by_kind_and_numbered() {
     assert_eq!(seqs, [1, 2]);
     // The numbers are the wire's (docs/aes70.md): 23 to 28 are given to alerts on their way.
     let numbers: Vec<u8> = AlertKind::ALL.iter().map(|k| k.number()).collect();
-    assert_eq!(numbers, (1..=22).chain([29]).collect::<Vec<u8>>());
+    assert_eq!(numbers, (1..=22).chain([30]).collect::<Vec<u8>>());
 }
 
 #[test]

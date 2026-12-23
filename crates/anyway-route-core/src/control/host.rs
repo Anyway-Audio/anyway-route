@@ -102,7 +102,8 @@ pub fn refused(e: Refused) -> FaceRefused {
         // A hardware device's ports (the face answers InvalidRequest before this: the device
         // does not say its ports are settable).
         Refused::Patch(PatchError::PortsFixed) => FaceRefused::NotImplemented,
-        Refused::Patch(PatchError::TooMany(_) | PatchError::TooManySends(_)) => {
+        Refused::Held { .. }
+        | Refused::Patch(PatchError::TooMany(_) | PatchError::TooManySends(_)) => {
             FaceRefused::TooMany
         }
         Refused::Patch(
@@ -164,6 +165,7 @@ fn face_fine(f: Fine) -> FaceFine {
         Fine::FormatMismatch => FaceFine::FormatMismatch,
         Fine::NoOutputDevice => FaceFine::NoOutputDevice,
         Fine::NoOutputs => FaceFine::NoOutputs,
+        Fine::Held => FaceFine::Held,
     }
 }
 
@@ -212,6 +214,7 @@ fn face_send_fine(f: SendFine) -> FaceSendFine {
         SendFine::Unsupported => FaceSendFine::Unsupported,
         SendFine::Conflict => FaceSendFine::Conflict,
         SendFine::NameConflict => FaceSendFine::NameConflict,
+        SendFine::Held => FaceSendFine::Held,
     }
 }
 

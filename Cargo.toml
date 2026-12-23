@@ -24,3 +24,16 @@ opt-level = 2
 
 [profile.dev.package.anyway-stream-audio]
 opt-level = 2
+
+# Until Anyway Control is released with the state "held" (its feat/held-state): that change alone
+# on 0.1.0-beta.9. Goes, with deny.toml's allow-git, when Control's release is taken.
+[patch.crates-io]
+anyway-control-client = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
+anyway-control-device = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
+anyway-control-discovery = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
+anyway-control-face = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
+anyway-control-model = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
+anyway-control-net = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
+anyway-control-nmos = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
+anyway-control-ocp1 = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }
+anyway-control-web = { git = "https://github.com/Anyway-Audio/anyway-control", rev = "05562291211d0419593dfeac67dd70505da7df1c" }

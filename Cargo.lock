@@ -149,8 +149,7 @@ checksum = "c6128fd2f3d50818ffae877ebd9ac5d0ab03d18afa5fa2f79e37faf0127de934"
 [[package]]
 name = "anyway-control-client"
 version = "0.1.0-beta.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "693eb5fc383e945b5c3c6994044d24ab8628df029559e66d2a2fccb7d0deccfb"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=05562291211d0419593dfeac67dd70505da7df1c#05562291211d0419593dfeac67dd70505da7df1c"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -159,8 +158,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-device"
 version = "0.1.0-beta.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15e105140ae007954570a3cb397147ebd88732558a1b7b700fa0c7fde8788427"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=05562291211d0419593dfeac67dd70505da7df1c#05562291211d0419593dfeac67dd70505da7df1c"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -169,8 +167,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-discovery"
 version = "0.1.0-beta.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cafaaf373fd461234c21ed84e594bdeb7268af4175b5d93a84fb43cf582fa3f"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=05562291211d0419593dfeac67dd70505da7df1c#05562291211d0419593dfeac67dd70505da7df1c"
 dependencies = [
  "anyway-control-device",
  "anyway-control-model",
@@ -182,8 +179,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-face"
 version = "0.1.0-beta.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7c99b5773616addd1e0c8e042ef8a57696e4126182335d3c39b46a6f9645f5e"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=05562291211d0419593dfeac67dd70505da7df1c#05562291211d0419593dfeac67dd70505da7df1c"
 dependencies = [
  "anyway-control-device",
  "anyway-control-discovery",
@@ -193,14 +189,12 @@ dependencies = [
 [[package]]
 name = "anyway-control-model"
 version = "0.1.0-beta.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa441c9e8b53456cfb3f622cdb428dd24b14e0c784e98d03ca4e986d8574e06a"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=05562291211d0419593dfeac67dd70505da7df1c#05562291211d0419593dfeac67dd70505da7df1c"
 
 [[package]]
 name = "anyway-control-net"
 version = "0.1.0-beta.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a9248a160569a57695936a28c3de38f448e0d32bfe22add0c41232c1401a68d"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=05562291211d0419593dfeac67dd70505da7df1c#05562291211d0419593dfeac67dd70505da7df1c"
 dependencies = [
  "anyway-control-client",
  "anyway-control-device",
@@ -215,8 +209,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-nmos"
 version = "0.1.0-beta.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c68576175c2f15f602892214858998c4e99e814ce2103060ae3dfcb1f3eb91b"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=05562291211d0419593dfeac67dd70505da7df1c#05562291211d0419593dfeac67dd70505da7df1c"
 dependencies = [
  "serde",
  "serde_json",
@@ -226,8 +219,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-ocp1"
 version = "0.1.0-beta.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8bba3b9f42e4cd6dd963b6a83b36454608120940961ec20f1166ebbb42188ace"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=05562291211d0419593dfeac67dd70505da7df1c#05562291211d0419593dfeac67dd70505da7df1c"
 dependencies = [
  "anyway-control-model",
 ]
@@ -235,8 +227,7 @@ dependencies = [
 [[package]]
 name = "anyway-control-web"
 version = "0.1.0-beta.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ce818c3414b82db439cba8c5291b2305fc57399755b9492a3d9ca1d6102bcd5"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=05562291211d0419593dfeac67dd70505da7df1c#05562291211d0419593dfeac67dd70505da7df1c"
 dependencies = [
  "anyway-control-client",
  "wasm-bindgen",

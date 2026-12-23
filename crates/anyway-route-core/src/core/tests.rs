@@ -1277,8 +1277,12 @@ fn a_patch_with_more_than_the_profile_starts_with_the_first_and_names_the_others
         let off = |id: &u32| c.state(*id).unwrap().fine == Fine::Disabled;
         subs.filter(off).collect()
     };
-    // 8 is switched off and takes no place: 7 and 9 to 15 run, 16 has none left.
-    assert_eq!(off(&c), [8, 16]);
+    // 8 is switched off and takes no place: 7 and 9 to 15 run, 16 has none left. It is held,
+    // never "disabled", and so are the two sends past the fourth.
+    assert_eq!((off(&c), held(&c)), (vec![8], vec![16, 5, 6]));
+    let lines = history_lines(&c);
+    assert!(lines.contains(&"held: over this device's limit".to_string()));
+    assert_eq!(lines.iter().filter(|l| *l == "disabled").count(), 1, "8");
     let text = not_running(&c).expect("it is said");
     for part in [
         "--profile small",
@@ -1289,17 +1293,20 @@ fn a_patch_with_more_than_the_profile_starts_with_the_first_and_names_the_others
         assert!(text.contains(part), "{part}: {text}");
     }
     assert!(history_lines(&c).iter().any(|l| l.contains("Stream 16")));
-    // One is switched off: the next has its place, and keeps it when the first is on again.
+    // One is switched off: the next has its place, and keeps it.
     c.set_enabled(1, 1_000, 9, false).unwrap();
-    assert_eq!(off(&c), [8, 9]);
+    assert_eq!((off(&c), held(&c)), (vec![8, 9], vec![5, 6]));
     assert!(!not_running(&c).unwrap().contains("not played"));
-    c.set_enabled(1, 1_000, 9, true).unwrap();
-    assert_eq!(off(&c), [8, 9], "none that plays is cut off");
-    assert!(not_running(&c)
-        .unwrap()
-        .contains("not played: \"Stream 9\""));
+    // None that plays is cut off for it: refused, with the limit, and nothing is changed.
+    let before = c.patch().clone();
+    let refused = c.set_enabled(1, 1_000, 9, true).unwrap_err();
+    assert!(refused
+        .to_string()
+        .contains("\"Stream 9\" is held: over this device's limit, it plays 8"));
+    assert_eq!(*c.patch(), before);
     // One removed, and two sends: all of it runs, and the alert goes.
     c.remove(1, 1_000, 7).unwrap();
+    c.set_enabled(1, 1_000, 9, true).unwrap();
     assert_eq!(off(&c), [8]);
     c.remove_send(1, 1_000, 1).unwrap();
     assert!(not_running(&c).unwrap().contains("not sent"));
@@ -1309,6 +1316,119 @@ fn a_patch_with_more_than_the_profile_starts_with_the_first_and_names_the_others
     fs::write(d.file(), file).unwrap();
     let c = open_sends(&d, 2);
     assert_eq!((off(&c), not_running(&c)), (vec![8], None));
+}
+
+/// The streams, then the sends, that are held.
+fn held(c: &Core) -> Vec<u32> {
+    let subs = c.patch().subscriptions.iter().map(|s| s.id);
+    let subs = subs.filter(|id| c.state(*id).unwrap().fine == Fine::Held);
+    let sends = c.patch().sends.iter().map(|s| s.id);
+    let sends = sends.filter(|id| c.send_state(*id).unwrap().fine == SendFine::Held);
+    let held: Vec<u32> = subs.chain(sends).collect();
+    assert!(held.iter().all(|id| c.is_held(*id)));
+    held
+}
+
+/// A patch of 10 streams (6 to 15) and 5 sends (1 to 5), all on, made on an ordinary engine.
+fn over_the_small_profile(d: &Dir) {
+    let mut c = open_sends(d, 2);
+    for id in 2..=5 {
+        c.add_send(1, 1_000, new_send(&format!("Send {id}"), &[1]))
+            .unwrap();
+    }
+    for id in 6..=15 {
+        c.add(1, 1_000, sub(id, &format!("Stream {id}"), &[], None))
+            .unwrap();
+    }
+}
+
+/// Edits at random, on a small device with too much in its patch, the power cut after each:
+/// all that ran runs again. A send to a phone's address, which no file keeps, is the exception.
+#[test]
+fn after_any_edit_a_power_cut_starts_what_ran() {
+    let (mut some_held, mut seed) = (0, 0x9E37_79B9_7F4A_7C15u64);
+    let mut random = move |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    for round in 0..40 {
+        let d = Dir::new("ran-random");
+
+        over_the_small_profile(&d);
+        let mut c = open_small(&d);
+        for step in 0..12 {
+            let subs: Vec<u32> = c.patch().subscriptions.iter().map(|s| s.id).collect();
+            let sends: Vec<u32> = c.patch().sends.iter().map(|s| s.id).collect();
+            let on = random(2) == 0;
+            // Some are refused, and then nothing changes: that is well too.
+            let _ = match random(9) {
+                0..=3 => c.set_enabled(1, 1_000, subs[random(subs.len())], on),
+                4..=6 => c.set_send_enabled(1, 1_000, sends[random(sends.len())], on),
+                7 if subs.len() > 9 => c.remove(1, 1_000, subs[random(subs.len())]),
+                _ => {
+                    let to = format!("192.0.2.50:{}", 5_004 + 2 * step);
+                    let from = "192.0.2.50:40000".parse().unwrap();
+                    c.add_unicast_send(
+                        1,
+                        1_000,
+                        new_send(&format!("To {step}"), &[1]),
+                        to.parse().unwrap(),
+                        from,
+                    )
+                    .map(|_| ())
+                }
+            };
+            // Those that run, a phone's apart: what is on and not held.
+            let runs = |c: &Core| -> Vec<u32> {
+                let subs = c.patch().subscriptions.iter().map(|s| (s.id, s.enabled));
+                let sends = c.patch().sends.iter().filter(|s| !s.is_unicast());
+                let all = subs.chain(sends.map(|s| (s.id, s.enabled)));
+                all.filter(|(id, on)| *on && !c.is_held(*id))
+                    .map(|(id, _)| id)
+                    .collect()
+            };
+            some_held += u32::from(!held(&c).is_empty());
+            let again = open_small(&d);
+            assert_eq!(runs(&again), runs(&c), "{round}, {step}");
+            if random(4) == 0 {
+                c = again;
+            }
+        }
+    }
+    assert!(some_held > 100, "{some_held}");
+}
+
+/// One that is held, set again as it is: refused, said once in ten seconds or so, and never
+/// "joined again"; it still takes edits that do not ask it to run.
+#[test]
+fn one_that_is_held_set_again_changes_nothing_and_says_so() {
+    let d = Dir::new("held-again");
+    over_the_small_profile(&d);
+    let mut c = open_small(&d);
+    let before = c.patch().clone();
+    let at = c.history().since(0).len();
+    let send = c.patch().send(5).unwrap().clone();
+    let stream = c.patch().get(15).unwrap().clone();
+    for now in 0..5 {
+        c.set_enabled(now, 1_000, 15, true).unwrap_err();
+        c.replace_subscription(now, 1_000, stream.clone())
+            .unwrap_err();
+        c.set_again(now, 1_000, 15);
+        c.set_send_enabled(now, 1_000, 5, true).unwrap_err();
+        c.route_send_to(now, 1_000, 5, (send.group, send.port), true)
+            .unwrap_err();
+        c.set_send_again(now, 1_000, 5);
+    }
+    assert_eq!(*c.patch(), before);
+    let lines = history_lines(&c)[at..].to_vec();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("set again, nothing changed: \"Stream 15\" is held"));
+    assert!(lines[1].contains("it sends 4 at once"));
+    c.set_label(1, 1_000, 15, "Balcony".into()).unwrap();
+    c.set_enabled(1, 1_000, 15, false).unwrap();
+    assert_eq!(held(&c), [14, 5]);
 }
 
 #[test]

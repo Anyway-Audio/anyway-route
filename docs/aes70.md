@@ -390,6 +390,7 @@ of two paths each at these limits, GetEndpoints answers about 550 KB.
 | Playing | Running | 0 |
 | Two sources on the network carry its name | ErrorHalt | 1 |
 | A format the engine cannot play | ErrorHalt | 2 |
+| On, and held: over the engine's limit | ErrorHalt | 6 |
 
 A stream the receive library will not take because it is over one of its limits (a sample rate
 above 384 kHz, or a receive buffer that would pass 64 MiB) is not a stream found: it is not
@@ -438,6 +439,7 @@ The state of a send:
 | A stored format the engine cannot send | ErrorHalt | 3 |
 | Another origin announces its address | ErrorHalt | 4 |
 | Another origin announces a stream of its name, on a host asked for strict names (the sound card; never Anyway Route's engine) | ErrorHalt | 5 |
+| On, and held: over the engine's limit | ErrorHalt | 6 |
 | Anything else (no network, needs a wired network, no clock, no input device, an input picked beyond the device's, failed and retrying) | Ready | 0 |
 
 AnywayDevice tells these apart (see "A send's state").
@@ -794,7 +796,7 @@ A state (one entry of GetStates, and of the States property):
 | Field | Type | Meaning |
 |---|---|---|
 | Endpoint ID | u32 | The subscription |
-| Fine state | u8 | 0 disabled, 1 missing, 2 found, 3 receiving, 4 conflict, 5 format mismatch, 6 no output device, 7 no outputs |
+| Fine state | u8 | 0 disabled, 1 missing, 2 found, 3 receiving, 4 conflict, 5 format mismatch, 6 no output device, 7 no outputs, 8 held: it is on, and not played, since the engine's limit is reached (alert 30) |
 | Flags | u16 | 1 unit replaced, 2 renamed, 4 clock holdover, 8 clock changed, 16 on the stream's own clock, 32 second path not played, 64 another source carries its name (the engine stays with the stream it receives), 128 first path down, 256 second path down, 512 resyncing: receiving, but the playout jumped 3 times or more in the last 10 s, held until none in the last 10 s (see "Resyncing", below) |
 | Stream name | string | |
 | Identity | string | Empty when not known |
@@ -806,7 +808,7 @@ A send's state:
 | Field | Type | Meaning |
 |---|---|---|
 | Endpoint ID | u32 | The send |
-| Fine state | u8 | 0 disabled, 1 sending, 2 opening, 3 needs a wired network, 4 no network, 5 no PTP clock, 6 no input device, 7 an input picked is beyond the device's, 8 failed (retried every 5 s), 9 a format the engine cannot send, 10 conflict: another origin announces its address (re-pick it), 11 halted: another origin announces a stream of its name (the sound card with strict names; never Anyway Route's engine) |
+| Fine state | u8 | 0 disabled, 1 sending, 2 opening, 3 needs a wired network, 4 no network, 5 no PTP clock, 6 no input device, 7 an input picked is beyond the device's, 8 failed (retried every 5 s), 9 a format the engine cannot send, 10 conflict: another origin announces its address (re-pick it), 11 halted: another origin announces a stream of its name (the sound card with strict names; never Anyway Route's engine), 12 held: it is on, and not sent, since the engine's limit is reached (alert 30) |
 | Flags | u16 | 1 high latency (sent on a network that is not wired, which the engine was started to allow), 2 on its own clock, 4 packets are failing to leave, 8 the engine serves as the PTP master (no other is on the network), 16 another origin announces a stream of its name and the send goes on (the sound card; never Anyway Route's engine) |
 | Stream name | string | |
 | Uid | string | 32 hexadecimal digits |
@@ -1054,7 +1056,7 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 20 PTP excess traffic | warn | over a 10 s window, the Syncs from the port of the master followed come at more than 1.5 times the rate its Syncs state (logMessageInterval), or a PTP management message was refused for its rate (ER 1009 5.4, 5.5, 5.8, 5.9; the text says the rates, or how many were refused). Only a stated interval of -7 (128 a second) to 4 (one each 16 s) is a rate: 127 says none is stated, and any other value is out of what any profile uses (perhaps forged) and is suspect: neither is judged. A change of the master followed, or of the interval it states, starts the window again with no verdict on the one it cut | 60 s of windows within; at once when no clock runs |
 | 21 step held | fail | with `--ptp-max-step` (off by default), the step guard of a clock holds a step of the leader's time beyond the limit while the grandmaster stayed the same: that clock keeps its old time (ER 1009 5.12, 5.13). One alert for each PTP domain whose clock holds one (the engine's, or one a stream or a send names); the text says by how much and the domain | the step is no longer held: accepted, gone back, or the guard let it go (a sleep); at once when no clock runs |
 | 22 leader refused | warn | the trusted-leader list is on (off by default) and a clock of this engine heard Announces naming a grandmaster the list does not hold: it is not followed, and does not hold the engine's clock back from serving (ER 1009 5.2). One alert; its text names the grandmasters refused in the last minute (at most 8 a clock), and follows them | none was heard for a minute, the list now holds them, or the list is turned off |
-| 29 patch over profile | fail | the patch holds more streams or sends that are on than this engine runs (`--profile small`: 8 played, 4 sent), as when it was made on a larger one. The first in the patch's order run; the text names those that do not (at most 8 of each, then how many more) and says how many to switch off or remove. The patch and its file are not changed, and each one held back reads as disabled in its state while its configuration says enabled | enough are switched off or removed, or the engine is started with `--profile ordinary` |
+| 30 patch over profile | fail | the patch holds more streams or sends that are on than this engine runs (`--profile small`: 8 played, 4 sent), as when it was made on a larger one. The first in the patch's order run; the text names those that do not (at most 8 of each, then how many more) and says how many to switch off or remove. The patch and its file are not changed, and each one held back says so in its state (held, never disabled). Switching one on, or adding one, that would be held is refused (BufferOverflow), so the ones that run are the same after a restart | enough are switched off or removed, or the engine is started with `--profile ordinary` |
 
 Kind 21 needs the operator: the held step is followed once it is accepted, with AnywayEngine's
 AcceptHeldStep (see "The PTP guards", below). Starting the engine again follows it too (a

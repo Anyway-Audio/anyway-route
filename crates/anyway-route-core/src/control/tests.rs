@@ -3541,7 +3541,7 @@ fn a_controller_reads_what_of_the_patch_does_not_run() {
     let small = Store::at(d.file()).with_profile(Profile::Small);
     let core = Core::open(small, None, "Small", None, Vec::new(), true, 0, 1_000);
     let core: Shared = Arc::new(Mutex::new(core));
-    let (mut dev, _, _, mut p, h) = rig(&core);
+    let (mut dev, t, x, mut p, h) = rig(&core);
     let alerts = alerts_of(
         &mut p,
         &mut dev,
@@ -3555,6 +3555,18 @@ fn a_controller_reads_what_of_the_patch_does_not_run() {
         alerts[0]
     );
     assert_eq!(saved(&d).subscriptions.len(), 9);
+    // The ninth is told as held, in both faces, and switching it on is refused.
+
+    let (states,): (Vec<StateEntry>,) = p.call(&mut dev, x, dv::GET_STATES, &()).unwrap();
+    let fine: Vec<u8> = states.iter().map(|s| s.fine).collect();
+    assert_eq!(fine, [7, 7, 7, 7, 7, 7, 7, 7, 8]);
+
+    let (s,): (OcaMediaStreamEndpointStatus,) = p
+        .call(&mut dev, t, mta::GET_ENDPOINT_STATUS, &(9u32,))
+        .unwrap();
+    assert_eq!((s.state, s.error_code), (EpState::ErrorHalt, 6));
+    let on = command(&mut p, &mut dev, t, 9, Command::ConnectAndStart);
+    assert_eq!(on, Err(OcaStatus::BufferOverflow));
 }
 
 #[test]

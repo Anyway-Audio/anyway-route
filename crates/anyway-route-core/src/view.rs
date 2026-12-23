@@ -189,6 +189,7 @@ pub fn fine_text(fine: crate::resolve::Fine) -> &'static str {
         Fine::FormatMismatch => "its format cannot be played here",
         Fine::NoOutputDevice => "this computer has no sound device",
         Fine::NoOutputs => "no outputs are given to it",
+        Fine::Held => "held: over this device's limit",
     }
 }
 

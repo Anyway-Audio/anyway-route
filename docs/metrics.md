@@ -66,7 +66,7 @@ since it was last opened, so a send that reopens looks like a counter reset, whi
 | `anyway_route_subscription_headroom_seconds` | gauge | The tightest margin over the last 10 s: how much later packets could have come before silence was played. Negative or near 0 means late packets. Left out until a block has played |
 | `anyway_route_subscription_silent` | gauge | 1 while the silence alert stands (enabled, no packet for 2 s, held 5 s) |
 | `anyway_route_subscription_enabled` | gauge | 1 when enabled |
-| `anyway_route_subscription_state` | gauge | Label `state`: 1 for the fine state now (disabled, missing, found, receiving, conflict, format_mismatch, no_output_device, no_outputs) |
+| `anyway_route_subscription_state` | gauge | Label `state`: 1 for the fine state now (disabled, missing, found, receiving, conflict, format_mismatch, no_output_device, no_outputs, held) |
 | `anyway_route_subscription_grade` | gauge | 0 off, 1 OK, 2 warn, 3 fail (the page's grade) |
 
 ### Per send (label `send`)

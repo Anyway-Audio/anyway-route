@@ -245,6 +245,7 @@ pub fn fine_words(fine: u8) -> Option<&'static str> {
         5 => "its format cannot be played here",
         6 => "this computer has no sound device",
         7 => "no outputs are given to it",
+        8 => "held: over this device's limit",
         _ => return None,
     })
 }
@@ -264,6 +265,7 @@ pub fn send_text(fine: u8) -> String {
         9 => "a format it cannot send",
         10 => "another device announces its address",
         11 => "another device announces its name",
+        12 => "held: over this device's limit",
         n => return format!("state {n}"),
     };
     words.to_string()
@@ -373,6 +375,7 @@ pub fn status_of(
                 let why = match st.error_code {
                     1 => fine_words(4).unwrap_or_default().to_string(),
                     2 => fine_words(5).unwrap_or_default().to_string(),
+                    6 => fine_words(8).unwrap_or_default().to_string(),
                     n => format!("error {n}"),
                 };
                 status(NoSound, "No sound arriving", why)

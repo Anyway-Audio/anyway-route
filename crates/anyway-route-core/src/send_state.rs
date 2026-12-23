@@ -168,6 +168,8 @@ pub enum SendFine {
     /// Another origin announces a stream of this send's name, and the host was asked to halt
     /// on that (strict names; the sound card's rule). Anyway Route's engine never sets it.
     NameConflict,
+    /// On, and not sent: the engine's limit is reached (see [`crate::running`]).
+    Held,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -325,6 +327,7 @@ struct Opened {
 /// Per send: the stored facts, the current state and its timers.
 struct Send {
     stream: SendStream,
+    held: bool,
     open: Option<Opened>,
     /// S6: within a failing streak, when to open again (None while a retry is open).
     failing: Option<Option<u64>>,
@@ -364,6 +367,7 @@ impl Send {
     fn new(stream: &SendStream) -> Send {
         Send {
             stream: stream.clone(),
+            held: false,
             open: None,
             failing: None,
             announced: None,
@@ -441,6 +445,9 @@ impl Send {
         let f = &s.format;
         if !s.enabled {
             return Some((SendFine::Disabled, "disabled".to_string()));
+        }
+        if self.held {
+            return Some((SendFine::Held, "held: over this device's limit".to_string()));
         }
         if !supported(f) {
             return Some((
@@ -642,6 +649,8 @@ fn evaluate(send: &mut Send, world: &World, now: u64, acts: &mut Vec<SendAction>
 
 pub struct SendMachine {
     sends: BTreeMap<u32, Send>,
+    /// Those that are on and do not run.
+    held: BTreeSet<u32>,
     world: World,
     /// S8: the device states last announced.
     device: Vec<DeviceState>,
@@ -657,8 +666,19 @@ impl SendMachine {
         rules: SendRules,
         now_ms: u64,
     ) -> (SendMachine, Vec<SendAction>) {
+        SendMachine::new_holding(sends, BTreeSet::new(), rules, now_ms)
+    }
+
+    /// The same, `held` on and not sent.
+    pub fn new_holding(
+        sends: &[SendStream],
+        held: BTreeSet<u32>,
+        rules: SendRules,
+        now_ms: u64,
+    ) -> (SendMachine, Vec<SendAction>) {
         let mut m = SendMachine {
             sends: sends.iter().map(|s| (s.id, Send::new(s))).collect(),
+            held: BTreeSet::new(),
             world: World {
                 rules,
                 link: LinkKind::Absent,
@@ -670,8 +690,17 @@ impl SendMachine {
             device: Vec::new(),
             slew_said: false,
         };
+        m.set_held(held);
         let acts = m.evaluate_all(now_ms, Vec::new());
         (m, acts)
+    }
+
+    /// The sends that are on and do not run; each one that changes is to be upserted.
+    pub fn set_held(&mut self, held: BTreeSet<u32>) {
+        for (id, send) in &mut self.sends {
+            send.held = held.contains(id);
+        }
+        self.held = held;
     }
 
     /// Holds at most `most` announcements, [`MAX_ANNOUNCED`] at the most.
@@ -683,6 +712,7 @@ impl SendMachine {
     pub fn upsert(&mut self, now_ms: u64, s: &SendStream) -> Vec<SendAction> {
         let mut acts = Vec::new();
         let send = self.sends.entry(s.id).or_insert_with(|| Send::new(s));
+        send.held = self.held.contains(&s.id);
         let old = std::mem::replace(&mut send.stream, s.clone());
         if old.name != s.name {
             send.say(format!("renamed \"{}\" (was \"{}\")", s.name, old.name));
@@ -972,12 +1002,10 @@ impl SendMachine {
 
     /// S8: the device states as they are now.
     fn device_now(&self) -> Vec<DeviceState> {
-        let enabled = self.sends.values().any(|s| s.stream.enabled);
+        let on = |s: &Send| s.stream.enabled && !s.held;
+        let enabled = self.sends.values().any(on);
         // A send to a unicast address needs no wired network (S2).
-        let needs_wired = self
-            .sends
-            .values()
-            .any(|s| s.stream.enabled && !s.stream.is_unicast());
+        let needs_wired = self.sends.values().any(|s| on(s) && !s.stream.is_unicast());
         let w = &self.world;
         let mut states = Vec::new();
         if needs_wired && !w.wired() && w.link != LinkKind::Absent && !w.rules.allow_wifi {

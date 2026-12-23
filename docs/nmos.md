@@ -176,6 +176,10 @@ Times are TAI read from the system clock.
   for repeats only.** A request that changes something is always carried out, so a peer that may
   use the API and changes the port every second breaks the stream every second; it could as well
   turn it off.
+- **One held over the engine's limit** (`--profile small` on a patch with more than it runs;
+  [aes70.md](aes70.md), alert 30) is not active: `/active` says `master_enable` false, and IS-04
+  `active` false, though the patch has it on. An activation that would have it run is answered
+  500 with the limit, and changes nothing. A Sender's is the same.
 - IS-04's `subscription.sender_id` is the `sender_id` IS-05 set, while it is active and nothing
   else has changed the subscription since.
 

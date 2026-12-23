@@ -96,7 +96,7 @@ pub fn snapshot(core: &Core, settings: &NodeSettings) -> Snapshot {
                 .find(|x| ids.sender(&x.uid) == s.core.id)?;
             Some((
                 s.core.id,
-                sender_active(settings, send),
+                sender_active(core, settings, send),
                 sender_constraints(settings, send),
             ))
         })
@@ -120,8 +120,8 @@ pub fn snapshot(core: &Core, settings: &NodeSettings) -> Snapshot {
 
 // ---- Senders. ----
 
-/// A send's parameters as active now.
-pub fn sender_active(settings: &NodeSettings, send: &SendStream) -> SenderStaged {
+/// A send's parameters as active now. One held over the engine's limit is not active.
+pub fn sender_active(core: &Core, settings: &NodeSettings, send: &SendStream) -> SenderStaged {
     let leg = SenderLeg {
         source_ip: Some(IpOrAuto::Ip(IpAddr::V4(settings.address))),
         destination_ip: Some(IpOrAuto::Ip(IpAddr::V4(send.group))),
@@ -134,7 +134,7 @@ pub fn sender_active(settings: &NodeSettings, send: &SendStream) -> SenderStaged
     };
     SenderStaged {
         receiver_id: None,
-        master_enable: send.enabled,
+        master_enable: send.enabled && !core.is_held(send.id),
         transport_params: vec![leg],
     }
 }
@@ -266,7 +266,7 @@ pub fn receiver_active(core: &Core, settings: &NodeSettings, first: u16) -> Rece
         .collect();
     ReceiverStaged {
         sender_id: None,
-        master_enable: held.is_some_and(|s| s.enabled),
+        master_enable: held.is_some_and(|s| s.enabled && !core.is_held(s.id)),
         transport_file: match sdp {
             Some(d) => TransportFile::sdp(d),
             None => TransportFile::default(),
@@ -1233,7 +1233,7 @@ impl Face for CoreFace {
                 // Moved before the core's lock goes: a snapshot taken after this sees it.
                 self.edits.fetch_add(1, Ordering::SeqCst);
             }
-            after.map(|s| sender_active(&self.settings, &s))
+            after.map(|s| sender_active(&c, &self.settings, &s))
         };
         let mut params_now = applied.ok_or_else(|| NmosError::not_found("no such Sender"))?;
         wait_reopened(&self.core, id, self);

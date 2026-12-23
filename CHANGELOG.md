@@ -16,9 +16,11 @@ listed at its end.
   listed (1,024), and 6 controllers at once with 256 KiB waiting for each (16, 1 MiB). What
   is past a limit is refused with the number, and controllers are told the limits. Of a
   patch that has more (made on a larger engine, say) the first streams and sends that fit
-  run; an alert (29) names the others and says what to switch off, in the log, on the page
-  and over AES70, and the patch file is left as it is. One that is switched off lets the next
-  one run, and nothing that runs is cut off for another. Without the switch nothing changes. The memory of the received audio itself is not bounded yet.
+  run; an alert (30) names the others and says what to switch off, in the log, on the page
+  and over AES70, and the patch file is left as it is. Those are "held", a state of their own
+  (never "disabled"), and over NMOS not active. One that is switched off lets the next one
+  run; nothing that runs is cut off for another, and switching on one that cannot run is
+  refused with the limit, so a restart runs the same ones. Without the switch nothing changes. The memory of the received audio itself is not bounded yet.
 
 ### Fixed: the matrix's lines stand over its grey cells
 
