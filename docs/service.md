@@ -34,6 +34,12 @@ program does for that, and how to put it under each system's supervisor. The uni
   begins: a pass that faults every time (and recovers) does not beat, and is ended too. Between two engines (an address changed) the time with none counts against
   the same limit, so a stop or a start that hangs is caught as well. Before the first engine (the
   program starting, or waiting for its address) nothing is judged: that wait has its own bound.
+  With `--watchdog-sound SECONDS` (off by default; 5 at least) it ends the program also when the
+  sound card's thread has stood still for that long, or a send's that the engine waits for. After 3
+  such ends within 10 minutes it goes on without, and alert 32 says so, also after a restart, until
+  the sound has gone round for 10 minutes. The ends are counted in the file `watchdog-sound`
+  beside the history log; where that cannot be written (`--read-only` or `--pinned` with no
+  `--log-dir`) the program is never ended for this. A sound device opened directly is not watched.
   With no supervisor (a program started by hand) a watchdog that trips just ends the program;
   give `--watchdog 0` there if that is not wanted.
   *Not verified:* on Windows, whether the clock the watchdog reads (`Instant`) goes on counting

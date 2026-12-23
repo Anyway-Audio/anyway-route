@@ -2815,6 +2815,16 @@ impl Core {
         self.identity
     }
 
+    /// The engine was ended so often for a sound that stands still that it is ended for it no
+    /// more (alert 32), until that has gone well for a while.
+    pub fn sound_given_up(&mut self, unix_ms: u64, given_up: bool) {
+        let what = "the engine was started again for it 3 times within 10 minutes, which did not help; it goes on without that. Look at the sound device, or at what keeps this computer busy";
+        let (changes, moved) =
+            self.health
+                .hold(AlertKind::SoundGivenUp, given_up, unix_ms, what.into());
+        self.take_held(unix_ms, changes, moved);
+    }
+
     /// Why the device core's TXT keys announced are not this engine's (refused, or a record
     /// the announcer could not write), or None when they are: alert 14 stands while they are not.
     pub fn keys_refused(&mut self, unix_ms: u64, why: Option<String>) {

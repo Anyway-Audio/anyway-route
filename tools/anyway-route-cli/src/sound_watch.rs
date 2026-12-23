@@ -6,7 +6,8 @@
 //! stands still also while the engine's pass waits for it.
 //!
 //! **It only says so**, in the history: a line once a thread has stood still for [`STILL_MS`],
-//! and another when it goes round again. Nothing is ended or begun again for it.
+//! and another when it goes round again. The program is ended for it only when asked to
+//! (`--watchdog-sound`, see [`crate::sound_ends`]).
 //!
 //! Each thread counts the blocks it comes to ([`Levels::blocks`]); a count that does not move is a
 //! thread that does not. An open send always has a packet to send, each millisecond or few, so
@@ -92,6 +93,19 @@ impl SoundWatch {
             }
         }
         events
+    }
+
+    /// The thread that has stood still for longest, and for how long; None while all go round.
+    pub fn stillest(&self) -> Option<(Thread, u64)> {
+        let still = self.seen.iter().filter(|(_, s)| s.still_ms > 0);
+        still
+            .map(|(t, s)| (*t, s.still_ms))
+            .max_by_key(|(_, ms)| *ms)
+    }
+
+    /// Whether the sound card's thread is there and goes round.
+    pub fn card_goes_round(&self) -> bool {
+        self.seen.get(&None).is_some_and(|s| s.still_ms == 0)
     }
 
     /// Between two engines there is nothing to watch.

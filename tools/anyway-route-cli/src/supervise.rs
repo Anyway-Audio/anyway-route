@@ -16,7 +16,8 @@
 //! its own bound (`--wait-interface`), and systemd's `TimeoutStartSec=`.
 //!
 //! At each look it also sees whether the audio threads go round, and says in the history when one
-//! does not (see [`crate::sound_watch`]); nothing is ended for that.
+//! does not (see [`crate::sound_watch`]). With `--watchdog-sound` it ends the program for one that
+//! has not for that long, the same way, but not in a circle (see [`crate::sound_ends`]).
 //!
 //! **systemd's notify protocol** (`sd_notify`): one datagram of `KEY=value` lines to the Unix
 //! socket `$NOTIFY_SOCKET` names (a path, or with a leading `@` a Linux abstract name), written
@@ -38,6 +39,7 @@ use anyway_route::core::core::Shared;
 use anyway_route::engine::{Clock, Heartbeat};
 use anyway_route::levels::LevelHub;
 
+use crate::sound_ends::{Ends, Verdict};
 use crate::sound_watch::SoundWatch;
 
 /// The status the program ends with when the watchdog finds it hung (EX_SOFTWARE).
@@ -237,9 +239,11 @@ pub struct Watchdog {
 
 impl Watchdog {
     /// Starts the thread, when there is something to do: a limit to hold (`limit`, None for
-    /// `--watchdog 0`), or systemd's keep-alives to send.
+    /// `--watchdog 0`), or systemd's keep-alives to send. `sound`: end the program for an audio
+    /// thread that stands still for so long, and what is kept of the ends before.
     pub fn start(
         limit: Option<Duration>,
+        sound: Option<(Duration, Ends)>,
         notify: Notify,
         clock: Clock,
     ) -> std::io::Result<Watchdog> {
@@ -248,11 +252,11 @@ impl Watchdog {
             main_beat: AtomicU64::new(clock.now_ms()),
             clock,
         });
-        if limit.is_some() || notify.keep_alive().is_some() {
+        if limit.is_some() || sound.is_some() || notify.keep_alive().is_some() {
             let w = watched.clone();
             std::thread::Builder::new()
                 .name("route-watchdog".into())
-                .spawn(move || watch(&w, limit, &notify))?;
+                .spawn(move || watch(&w, limit, sound, &notify))?;
         }
         Ok(Watchdog { watched })
     }
@@ -303,7 +307,66 @@ fn unix_ms() -> u64 {
     now.map_or(0, |d| d.as_millis() as u64)
 }
 
-fn watch(w: &Watched, limit: Option<Duration>, notify: &Notify) {
+/// Says why and ends the program, for its supervisor to start it again.
+fn end(why: &str, core: &Shared, notify: &Notify) -> ! {
+    let line = format!(
+        "watchdog: {why}; ending the program (status {EXIT_HUNG}) so that its supervisor starts it again"
+    );
+    eprintln!("anyway-route: {line}");
+    // Said in the history (and its log) only if the core is free: a hang may hold it.
+    if let Ok(mut c) = core.try_lock() {
+        c.say(unix_ms(), 0, line);
+    }
+    notify.send(&format!("STATUS=watchdog: {why}"));
+    std::process::exit(EXIT_HUNG);
+}
+
+/// Ends the program when an audio thread has stood still for the limit, unless that was done too
+/// often; lines for the history go to `lines`.
+fn end_for_sound(
+    (limit, ends): &mut (Duration, Ends),
+    sound: &SoundWatch,
+    look: Duration,
+    core: &Shared,
+    notify: &Notify,
+    lines: &mut Vec<(u32, String)>,
+) {
+    let given_up = ends.given_up();
+    match sound.stillest() {
+        Some((thread, ms)) if ms >= limit.as_millis() as u64 => {
+            let who = match thread {
+                None => "the sound card's thread".to_string(),
+                Some(id) => format!("the thread of send {id}"),
+            };
+            let why = format!("{who} has stood still for {} s", ms / 1000);
+            match ends.stands_still(unix_ms()) {
+                Verdict::End(n) => end(&format!("{why} ({n} of 3 in 10 minutes)"), core, notify),
+                Verdict::CannotCount(cannot) => lines.push((
+                    0,
+                    format!("watchdog: {why}; the program is not ended for it, since the ends cannot be counted: {cannot}"),
+                )),
+                Verdict::GiveUp | Verdict::LetBe => {}
+            }
+        }
+        None if sound.card_goes_round() => {
+            ends.goes_round(look.as_millis() as u64);
+        }
+        _ => {}
+    }
+    // Told to each engine anew, and never waited for.
+    if ends.given_up() || given_up {
+        if let Ok(mut c) = core.try_lock() {
+            c.sound_given_up(unix_ms(), ends.given_up());
+        }
+    }
+}
+
+fn watch(
+    w: &Watched,
+    limit: Option<Duration>,
+    mut for_sound: Option<(Duration, Ends)>,
+    notify: &Notify,
+) {
     let look = notify.keep_alive().map_or(LOOK, |k| k.min(LOOK));
     let limit_ms = limit.map(|l| l.as_millis() as u64);
     let keep_alive_limit_ms = keep_alive_limit(notify.keep_alive(), limit_ms);
@@ -322,6 +385,9 @@ fn watch(w: &Watched, limit: Option<Duration>, notify: &Notify) {
             Some((hub, core)) => {
                 let events = sound.look(now, look, &hub.threads());
                 lines.extend(events.into_iter().map(|e| e.line()));
+                if let Some(s) = for_sound.as_mut() {
+                    end_for_sound(s, &sound, look, &core, notify, &mut lines);
+                }
                 // Never waited for: a hang may hold it.
                 if let Some(mut c) = core.try_lock().ok().filter(|_| !lines.is_empty()) {
                     for (id, line) in lines.drain(..) {
@@ -358,16 +424,7 @@ fn watch(w: &Watched, limit: Option<Duration>, notify: &Notify) {
             (hung.zip(core), healthy)
         };
         if let Some((why, core)) = hung {
-            let line = format!(
-                "watchdog: {why}; ending the program (status {EXIT_HUNG}) so that its supervisor starts it again"
-            );
-            eprintln!("anyway-route: {line}");
-            // Said in the history (and its log) only if the core is free: a hang may hold it.
-            if let Ok(mut c) = core.try_lock() {
-                c.say(unix_ms(), 0, line);
-            }
-            notify.send(&format!("STATUS=watchdog: {why}"));
-            std::process::exit(EXIT_HUNG);
+            end(&why, &core, notify);
         }
         if let Some(k) = notify.keep_alive() {
             if healthy && now.saturating_sub(kept_alive_ms) >= k.as_millis() as u64 {

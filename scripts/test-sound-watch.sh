@@ -16,4 +16,4 @@ exec $wrap sh -euc '
   ip link set lo up
   ip link set lo multicast on
   ip route add 224.0.0.0/4 dev lo
-  exec "$1" --ignored --nocapture --test-threads=1 a_thread_held a_send_whose' sh "$bin"
+  exec "$1" --ignored --nocapture --test-threads=1 a_thread_held a_send_whose a_sound_that' sh "$bin"

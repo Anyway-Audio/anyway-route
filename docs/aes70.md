@@ -1054,6 +1054,7 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 20 PTP excess traffic | warn | over a 10 s window, the Syncs from the port of the master followed come at more than 1.5 times the rate its Syncs state (logMessageInterval), or a PTP management message was refused for its rate (ER 1009 5.4, 5.5, 5.8, 5.9; the text says the rates, or how many were refused). Only a stated interval of -7 (128 a second) to 4 (one each 16 s) is a rate: 127 says none is stated, and any other value is out of what any profile uses (perhaps forged) and is suspect: neither is judged. A change of the master followed, or of the interval it states, starts the window again with no verdict on the one it cut | 60 s of windows within; at once when no clock runs |
 | 21 step held | fail | with `--ptp-max-step` (off by default), the step guard of a clock holds a step of the leader's time beyond the limit while the grandmaster stayed the same: that clock keeps its old time (ER 1009 5.12, 5.13). One alert for each PTP domain whose clock holds one (the engine's, or one a stream or a send names); the text says by how much and the domain | the step is no longer held: accepted, gone back, or the guard let it go (a sleep); at once when no clock runs |
 | 22 leader refused | warn | the trusted-leader list is on (off by default) and a clock of this engine heard Announces naming a grandmaster the list does not hold: it is not followed, and does not hold the engine's clock back from serving (ER 1009 5.2). One alert; its text names the grandmasters refused in the last minute (at most 8 a clock), and follows them | none was heard for a minute, the list now holds them, or the list is turned off |
+| 32 sound given up | fail | with `--watchdog-sound` (off by default): the engine was ended 3 times within 10 minutes because its sound stood still, and it did again. It goes on without being ended for that. It stands after a restart too | the sound card's thread has gone round for 10 minutes without standing still |
 
 Kind 21 needs the operator: the held step is followed once it is accepted, with AnywayEngine's
 AcceptHeldStep (see "The PTP guards", below). Starting the engine again follows it too (a
@@ -1548,8 +1549,8 @@ dropout: 1.30 s without audio from 2026-12-13T14:47:00.000Z, while its packets a
 
 **A thread that stands still.** The engine's watchdog says so when the sound card's thread does for
 2 s: "the sound card has stopped taking sound: nothing was played for 2 s (its thread stands
-still)", and when that ends. It only says so. A sound device opened directly (not a virtual card)
-is not seen this way.
+still)", and when that ends. It only says so, unless the engine was started with `--watchdog-sound`
+([service.md](service.md)). A sound device opened directly (not a virtual card) is not seen this way.
 
 A send that sends nothing for 1 s has failed, and is opened again 5 s later. If its thread does not
 end within 0.5 s it is left behind, and the send goes on with a new one: "Stage 1: its thread did not

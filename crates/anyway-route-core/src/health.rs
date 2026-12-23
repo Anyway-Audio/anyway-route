@@ -238,10 +238,13 @@ pub enum AlertKind {
     /// The trusted-leader list (off by default) refused a grandmaster heard: it is not followed
     /// (ER 1009 5.2).
     LeaderRefused,
+    /// The engine was ended for a sound that stands still so often (`--watchdog-sound`) that it
+    /// is not any more.
+    SoundGivenUp,
 }
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 22] = [
+    pub const ALL: [AlertKind; 23] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -264,6 +267,7 @@ impl AlertKind {
         AlertKind::PtpExcessTraffic,
         AlertKind::StepHeld,
         AlertKind::LeaderRefused,
+        AlertKind::SoundGivenUp,
     ];
 
     pub fn number(self) -> u8 {
@@ -290,6 +294,8 @@ impl AlertKind {
             AlertKind::PtpExcessTraffic => 20,
             AlertKind::StepHeld => 21,
             AlertKind::LeaderRefused => 22,
+            // 23 to 29 and 31 are other branches', 30 is kept for one.
+            AlertKind::SoundGivenUp => 32,
         }
     }
 
@@ -318,6 +324,7 @@ impl AlertKind {
             AlertKind::PtpExcessTraffic => "ptp_excess_traffic",
             AlertKind::StepHeld => "step_held",
             AlertKind::LeaderRefused => "leader_refused",
+            AlertKind::SoundGivenUp => "sound_given_up",
         }
     }
 
@@ -328,7 +335,8 @@ impl AlertKind {
             | AlertKind::PatchUnreadable
             | AlertKind::LeaderThrashing
             | AlertKind::MasterContested
-            | AlertKind::StepHeld => Level::Fail,
+            | AlertKind::StepHeld
+            | AlertKind::SoundGivenUp => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned => Level::Info,
             _ => Level::Warn,
@@ -378,6 +386,7 @@ impl AlertKind {
             AlertKind::LeaderRefused => {
                 "PTP leader refused: not in the trusted-leader list, so it is not followed"
             }
+            AlertKind::SoundGivenUp => "the sound keeps standing still",
         }
     }
 }

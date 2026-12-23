@@ -48,6 +48,7 @@ mod metrics;
 mod nmos;
 mod page;
 mod pair;
+mod sound_ends;
 mod sound_watch;
 mod supervise;
 
@@ -185,6 +186,11 @@ struct Run {
     /// not gone round for this long, so that a supervisor starts it again. 0: no watchdog
     #[arg(long, value_name = "SECONDS", default_value_t = 30)]
     watchdog: u64,
+    /// End the program (status 70) also when the sound card's thread, or a send's that the engine
+    /// waits for, has stood still for this long (5 at least), so that a supervisor starts it
+    /// again. After 3 such ends in 10 minutes it goes on without, and an alert says so. 0: never
+    #[arg(long, value_name = "SECONDS", default_value_t = 0)]
+    watchdog_sound: u64,
     /// The address of the network interface a subscription's second path (SMPTE ST 2022-7)
     /// comes in on, normally on a second network; the --interface address when not given. Not
     /// saved: only for this run
@@ -593,6 +599,11 @@ impl Run {
             None => None,
         };
         Storage { patch, log, mode }
+    }
+
+    /// How long the sound may stand still; None for `--watchdog-sound 0`.
+    fn sound_limit(&self) -> Option<Duration> {
+        (self.watchdog_sound > 0).then(|| Duration::from_secs(self.watchdog_sound.max(5)))
     }
 
     /// The watchdog's limit; None for `--watchdog 0`.
@@ -2250,8 +2261,14 @@ fn run(mut run: Run) -> Result<(), String> {
     let clock = Clock::new();
     let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
     let notify = supervise::Notify::from_env();
-    let watchdog = supervise::Watchdog::start(run.watchdog_limit(), notify.clone(), clock)
-        .map_err(|e| format!("cannot start the watchdog: {e}"))?;
+    // Counted beside the history log: where that may be written, this may.
+    let folder = storage.log.as_deref().and_then(Path::parent);
+    let for_sound = run
+        .sound_limit()
+        .map(|limit| (limit, sound_ends::Ends::read(folder)));
+    let watchdog =
+        supervise::Watchdog::start(run.watchdog_limit(), for_sound, notify.clone(), clock)
+            .map_err(|e| format!("cannot start the watchdog: {e}"))?;
     let mut program = Program {
         storage,
         clock,

@@ -120,15 +120,27 @@ fn unread_copy(program: &Path, tag: &str) -> PathBuf {
 /// machine's own loopback. `may_lock`: with this test's own rights; else under a limit of 1 MB,
 /// and without the right to pass it.
 fn start(tag: &str, group: Option<&Path>, may_lock: bool) -> Engine {
-    start_with(tag, group, may_lock, group.is_some())
+    start_with(tag, group, may_lock, group.is_some(), &[], |_| ())
 }
 
 /// Starts the engine with all its streams, in no control group.
 pub fn start_playing(tag: &str) -> Engine {
-    start_with(tag, None, true, true)
+    start_with(tag, None, true, true, &[], |_| ())
 }
 
-fn start_with(tag: &str, group: Option<&Path>, may_lock: bool, streams: bool) -> Engine {
+/// The same with these arguments more, in a folder that `prepare` has filled before.
+pub fn start_playing_with(tag: &str, args: &[&str], prepare: impl FnOnce(&Path)) -> Engine {
+    start_with(tag, None, true, true, args, prepare)
+}
+
+fn start_with(
+    tag: &str,
+    group: Option<&Path>,
+    may_lock: bool,
+    streams: bool,
+    args: &[&str],
+    prepare: impl FnOnce(&Path),
+) -> Engine {
     let dir = std::env::temp_dir().join(format!("anyway-route-lock-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -136,6 +148,7 @@ fn start_with(tag: &str, group: Option<&Path>, may_lock: bool, streams: bool) ->
     if streams {
         std::fs::write(&file, patch()).unwrap();
     }
+    prepare(&dir);
     let log = std::fs::File::create(dir.join("log")).unwrap();
     // Another program than cargo's, on another machine.
     let program = std::env::var("ANYWAY_ROUTE_BIN")
@@ -147,6 +160,7 @@ fn start_with(tag: &str, group: Option<&Path>, may_lock: bool, streams: bool) ->
         .args(["--no-announce", "--discovery", "sap", "--no-web"])
         .args(["--port", &free_port().to_string()])
         .args(["--patch", file.to_str().unwrap()])
+        .args(args)
         .stdout(Stdio::from(log.try_clone().unwrap()))
         .stderr(Stdio::from(log));
     let procs = group.map(|g| g.join("cgroup.procs"));

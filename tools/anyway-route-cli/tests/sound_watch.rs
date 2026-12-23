@@ -43,7 +43,15 @@ fn hold(e: &Engine, name: &str, time: Duration) {
     }
     std::thread::sleep(time);
     // SAFETY: as above.
-    unsafe { assert_eq!(libc::ptrace(libc::PTRACE_DETACH, id, none, none), 0) };
+    let let_go = unsafe { libc::ptrace(libc::PTRACE_DETACH, id, none, none) };
+    if let_go != 0 {
+        // The engine was ended meanwhile, by its own watchdog; the thread is this tracer's to
+        // take leave of, and the program is not gone before that.
+        let why = std::io::Error::last_os_error();
+        assert_eq!(why.raw_os_error(), Some(libc::ESRCH));
+        // SAFETY: as above.
+        unsafe { libc::waitpid(id, std::ptr::null_mut(), libc::__WALL) };
+    }
 }
 
 /// Waits for a history line that holds `what`; the lines since `from` bytes of the log.
@@ -118,4 +126,46 @@ fn a_send_whose_thread_is_held_goes_on_without_it() {
     let after = e.log()[sends_again..].to_string();
     assert!(!after.contains("[9] failed"), "{after}");
     assert!(!after.contains("stopped sending"), "{after}");
+}
+
+/// Ends of the engine some seconds ago, as it keeps them.
+fn ended_before(times: u64) -> impl FnOnce(&std::path::Path) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let now = now.unwrap().as_millis() as u64;
+    let all: Vec<String> = (1..=times)
+        .map(|n| (now - n * 30_000).to_string())
+        .collect();
+    move |dir| {
+        std::fs::write(
+            dir.join("watchdog-sound"),
+            format!("ends {}\n", all.join(" ")),
+        )
+        .unwrap()
+    }
+}
+
+#[test]
+#[ignore]
+fn a_sound_that_stands_still_ends_the_program_when_asked_but_not_for_ever() {
+    let _sender = Sender::start();
+    let args = ["--watchdog-sound", "5"];
+    // The third time within ten minutes: ended, for a supervisor to start it again.
+    let mut e = engine::start_playing_with("ends", &args, ended_before(2));
+    until_said(&e, 0, "[8] receiving");
+    std::thread::sleep(Duration::from_secs(2));
+    hold(&e, "anyway-null-car", Duration::from_secs(9));
+    let status = e.child.wait().unwrap();
+    assert_eq!(status.code(), Some(70), "{}", e.log());
+    let why = "the sound card's thread has stood still for 5 s (3 of 3 in 10 minutes); ending";
+    assert!(e.log().contains(why), "{}", e.log());
+    drop(e);
+
+    // The fourth: it goes on, and the alert says so.
+    let mut e = engine::start_playing_with("goes-on", &args, ended_before(3));
+    until_said(&e, 0, "[8] receiving");
+    std::thread::sleep(Duration::from_secs(2));
+    hold(&e, "anyway-null-car", Duration::from_secs(9));
+    until_said(&e, 0, "alert: the sound keeps standing still");
+    until_said(&e, 0, "the sound card takes sound again, after about");
+    assert!(e.child.try_wait().unwrap().is_none(), "{}", e.log());
 }
