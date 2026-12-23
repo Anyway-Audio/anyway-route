@@ -9,6 +9,18 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: many map changes in a row no longer cut an output that plays
+
+- Changes of a subscription's map in quick succession (from the page or by NMOS, 150 ms apart or
+  less) could stop a subscription that played, with "the output already holds 64 feeds". What a
+  change replaces now goes as soon as something after it is heard, and at most 2 s after it was
+  replaced, each by its own time.
+- **Changed**: changes made faster than they can be heard come down to the newest: a
+  subscription has at most three replaced feeds waiting to go, and a change beyond that waits
+  for one of them (2 s at most), then the map as it is by then is played.
+- A mixer with no room left never stops a subscription that plays. It plays on by its old map,
+  the engine says that the change waits for room, and the change is made once there is some.
+
 ### Fixed: the matrix's lines stand over its grey cells
 
 The grid's lines stopped at a grey cell (a device's own sends on its own receives, a cell
