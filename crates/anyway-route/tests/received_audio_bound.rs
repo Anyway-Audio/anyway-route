@@ -1138,13 +1138,15 @@ fn new_maps_for_eight_streams_at_the_limit_leave_what_stays_whole() {
         std::thread::sleep(std::time::Duration::from_millis(5));
         feeds
     };
-    let mut quiet = Vec::new();
-    let settled = std::time::Instant::now();
-    while settled.elapsed().as_millis() < 2_000 {
-        pass(&mut runner, &mut quiet);
-    }
     for every_ms in [200, 100, 30] {
+        // The feeds begin, and the card catches up: going through the storm before held it off,
+        // and a change on a card more than 40 ms late may be heard.
         let mut blocks = Vec::new();
+        let settled = std::time::Instant::now();
+        while settled.elapsed().as_millis() < 2_000 {
+            pass(&mut runner, &mut blocks);
+        }
+        blocks.clear();
         let (mut most, mut rounds) = (0, 0);
         let waited = waits();
         let storm = std::time::Instant::now();
