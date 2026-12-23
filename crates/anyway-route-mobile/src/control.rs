@@ -961,6 +961,29 @@ impl Control {
         inner.tasks.insert(id, (number, task));
     }
 
+    /// Task `number` of device `id` has no connection: the mirror is off. False, and nothing
+    /// changed, when the task is the device's no more: another's connection is not its to end.
+    fn lost(&self, id: &str, number: u64) -> bool {
+        {
+            let mut guard = lock(&self.inner);
+            let inner = &mut *guard;
+            if !inner.is_task(id, number) {
+                return false;
+            }
+            let Some(d) = inner.devices.iter_mut().find(|d| d.id == id) else {
+                return false;
+            };
+            let was = std::mem::replace(&mut d.reachable, false);
+            d.endpoints_stale = false;
+            let now = Instant::now();
+            if inner.found.due(was, now) {
+                self.look(inner, now);
+            }
+        }
+        (self.changed)();
+        true
+    }
+
     /// Changes what device `id`'s mirror holds, and says so.
     fn update(&self, id: &str, f: impl FnOnce(&mut Device)) {
         self.update_with_reads(id, |d, _| f(d));
@@ -1347,10 +1370,9 @@ async fn run(control: Control, id: String, number: u64) {
             }
             inner.clients.remove(&id);
         }
-        control.update(&id, |d| {
-            d.reachable = false;
-            d.endpoints_stale = false;
-        });
+        if !control.lost(&id, number) {
+            return;
+        }
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(RETRY_MOST);
     }
@@ -2139,6 +2161,29 @@ mod tests {
         assert_eq!(found.left_out, 1);
     }
 
+    /// A task that was replaced, running on to its next wait, does not take its successor's
+    /// connection for lost.
+    #[test]
+    fn a_replaced_task_does_not_mark_the_device_off() {
+        let (_rt, control, dir) = told();
+        let id = "192.0.2.41:65000";
+        control.add(id);
+        let old = lock(&control.inner).tasks[id].0;
+        {
+            let mut inner = lock(&control.inner);
+            inner.stop(id);
+            control.start_task(&mut inner, id.into());
+        }
+        let new = lock(&control.inner).tasks[id].0;
+        control.update(id, |d| d.reachable = true);
+        assert!(!control.lost(id, old));
+        assert!(control.mirrors()[0].reachable);
+        assert!(control.lost(id, new));
+        assert!(!control.mirrors()[0].reachable);
+        control.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The rows do not move for a device that has not answered: it is only counted. One that
     /// did stays listed when it stops, for as long as it is mirrored.
     #[test]
@@ -2211,7 +2256,9 @@ mod tests {
         (rt, control, dir)
     }
 
+    /// What device `id` says from now on, its own task ended: nothing else changes it.
     fn says(control: &Control, id: &str, reachable: bool, aid: [u8; 16]) {
+        lock(&control.inner).stop(id);
         control.update(id, |d| {
             (d.engine, d.reachable) = (Some(true), reachable);
             d.info = Some(DeviceInfoEntry {
