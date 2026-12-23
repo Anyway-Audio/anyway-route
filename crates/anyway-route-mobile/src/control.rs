@@ -35,7 +35,7 @@ use anyway_control_client::model::{
 };
 use anyway_control_client::ocp1::{Decode, Encode, Params};
 use anyway_control_client::{generic, Call, Caller, Error, Limits};
-use anyway_control_face::numbers::{device as dv, engine as en, objects, roles};
+use anyway_control_face::numbers::{caps, device as dv, engine as en, objects, roles};
 use anyway_control_face::wire::{
     AlertEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry, FoundDeviceEntry, HealthEntry,
     SendStateEntry, StateEntry, StreamSeenEntry,
@@ -473,13 +473,17 @@ fn listed_now(devices: &[Device]) -> Vec<(String, String)> {
     out
 }
 
-/// Every name an engine in reach lists device `id` by (`id` in its written form, [`canonical`]),
-/// blank ones left out.
+/// Every name an engine in reach lists device `id` by (`id` in its written form,
+/// [`canonical`]), from each engine's own list, blank ones and Dante ones left out.
 fn names_listed(devices: &[Device], id: &str) -> Vec<String> {
-    let in_reach = devices.iter().filter(|d| d.reachable);
-    let each = in_reach.flat_map(|d| listed_now(std::slice::from_ref(d)));
-    each.filter(|(a, n)| a == id && !n.is_empty())
-        .map(|(_, n)| n)
+    let engines = devices
+        .iter()
+        .filter(|d| d.reachable && d.engine == Some(true));
+    let found = engines.flat_map(|d| d.devices_found.iter());
+    let aes70 = found.filter(|f| (f.caps >> caps::DANTE_FOUND) & 1 == 0 && !f.name.is_empty());
+    aes70
+        .filter(|f| canonical(&f.address).as_deref() == Some(id))
+        .map(|f| f.name.clone())
         .collect()
 }
 
@@ -586,41 +590,16 @@ fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
 }
 
 /// A device's key from what the app gives: `host:port`.
-/// Who device `d` says it is, as "Add as mine" compares it ([`Control::add_as_mine`]): the
-/// name and model it answered with, or, before it has answered, the name it was found by
-/// ([`heard_as`]). Each part is written with its length, so that no two devices differ only
-/// in where one part ends. Not for showing.
+/// The name device `d` answers by now, as "Add as mine" keeps it with its question
+/// ([`Control::add_as_mine`]): its device manager's name, read and reachable now; "" else
+/// (nothing then can be added by it). Not for showing.
 pub fn answered_as(d: &Device) -> String {
-    if d.engine.is_none() {
-        heard_as(d)
+    let answers = d.reachable && d.engine.is_some();
+    if answers {
+        d.name.clone()
     } else {
-        let (n, m) = (&d.name, &d.model);
-        format!("a{}:{n}{}:{m}", n.len(), m.len())
+        String::new()
     }
-}
-
-/// The name device `d` was found by, as [`answered_as`] writes it.
-fn heard_as(d: &Device) -> String {
-    format!("h{}:{}", d.found_name.len(), d.found_name)
-}
-
-/// Whether device `d` is the one asked about when it was `answered` ([`answered_as`]). Once
-/// it has answered (its device manager read: `engine` is said, blank name and model or not),
-/// only the same name and model pass; a question asked before it answered passes only when
-/// it is still heard by that name and answers by it too (a machine that took the address
-/// answers by its own). Where the phone's browser and an engine's list name it differently
-/// (`names_disagree`), nothing passes. Anything else fails: the person is asked again.
-fn same_device(answered: &str, d: &Device, names_disagree: bool) -> bool {
-    // Not reachable now: nothing it answered before proves who is there.
-    if names_disagree || !d.reachable {
-        return false;
-    }
-    if d.engine.is_none() {
-        return answered == heard_as(d);
-    }
-    let heard_and_answers_so =
-        !d.found_name.is_empty() && d.name == d.found_name && answered == heard_as(d);
-    answered == answered_as(d) || heard_and_answers_so
 }
 
 pub fn key(host: &str, port: u16) -> String {
@@ -776,23 +755,24 @@ impl Control {
         self.choose(key(host, port), false);
     }
 
-    /// "Add as mine" on device `id`, asked about when it was `answered` ([`answered_as`], as
-    /// [`Control::trust`] gave it): it becomes the person's own, as an address they type does,
-    /// at that very address (an IPv6 one's interface too). Nothing is added when the device
-    /// there now is another (it answers as another, or is heard by another name: a machine
-    /// took the address before the person confirmed), [`model::ADD_CHANGED`], or is no longer
-    /// listed, [`model::ADD_GONE`]. Judged in the same hold of the lock as it is added.
+    /// "Add as mine" on device `id`, asked about when it answered by the name `answered`
+    /// ([`answered_as`], as [`Control::trust`] gave it): it becomes the person's own, as an
+    /// address they type does, at that very address (an IPv6 one's interface too). Added only
+    /// when it is reachable now, answers by that name (not blank), and no engine in reach
+    /// names the address otherwise; else nothing, [`model::ADD_CHANGED`], and the person is
+    /// asked again; or, no longer listed, [`model::ADD_GONE`]. Judged in the same hold of the
+    /// lock as it is added: a refused add is cheap, a wrong one is not.
     pub fn add_as_mine(&self, id: &str, answered: &str) -> Result<(), &'static str> {
         self.choose_if(id.to_string(), false, |inner| {
             let d = inner.devices.iter().find(|d| d.id == id);
             let d = d.ok_or(model::ADD_GONE)?;
-            // Every name it is known by now: the engines' and the phone's own browser's.
             let at = canonical(id).unwrap_or_else(|| id.to_string());
-            let mut names = names_listed(&inner.devices, &at);
-            let heard = inner.found.nearby.get(&at).map(|(n, _)| n.clone());
-            names.extend(heard.filter(|n| !n.is_empty()));
-            let disagree = names.iter().any(|n| *n != names[0]);
-            let same = same_device(answered, d, disagree);
+            let listed = names_listed(&inner.devices, &at);
+            // Reachable now, answering by the name the question showed, and named so by every
+            // engine that names it.
+            let name = answered_as(d);
+            let same =
+                !model::is_blank(&name) && name == answered && listed.iter().all(|n| *n == name);
             same.then_some(()).ok_or(model::ADD_CHANGED)
         })
     }
@@ -2258,9 +2238,9 @@ mod tests {
     }
 
     /// "Add as mine" adds the address asked about, its interface (scope) and all, and only
-    /// while the device there is the one asked about: heard by that name, or answering as it
-    /// did. Another machine that took the address meanwhile, or a device no longer listed, is
-    /// not added, and the line says why.
+    /// while the device there is reachable now and answers by the name the question showed.
+    /// Not answered yet, answered with no name, not reachable, renamed (another machine took
+    /// the address), or no longer listed: nothing is added, and the line says why.
     #[test]
     fn add_as_mine_adds_the_address_asked_about_and_only_the_device_asked_about() {
         use anyway_route::core::view::{ADD_CHANGED, ADD_GONE};
@@ -2281,57 +2261,42 @@ mod tests {
         lock(&control.inner).stop(id);
         let asked = |c: &Control| c.trust().into_iter().find(|t| t.0 == id).unwrap().3;
         let own = |c: &Control, id: &str| lock(&c.inner).found.is_own(id);
-        let heard = asked(&control);
-        // Another machine took the address and answers as itself; nothing has told the phone
-        // a new name for the address yet.
-        control.update(id, |d| {
-            (d.engine, d.reachable) = (Some(true), true);
-            (d.name, d.model) = ("Desk".into(), "X1".into());
-        });
-        assert_ne!(asked(&control), heard);
-        assert_eq!(control.add_as_mine(id, &heard), Err(ADD_CHANGED));
-        assert!(!own(&control, id), "not added");
-        // Heard by the new name as well: still not the one asked about.
-        control.update(id, |d| d.found_name = "Desk".into());
-        assert_eq!(control.add_as_mine(id, &heard), Err(ADD_CHANGED));
-        // The one heard as Amp, answering as Amp: added, at the address asked about.
-        // It answered with no name and no model: not the one heard as Amp either, and its
-        // answer is no question taken before it answered.
-        control.update(id, |d| {
-            (d.name, d.model, d.found_name) = (String::new(), String::new(), "Amp".into());
-        });
-        assert_eq!(control.add_as_mine(id, &heard), Err(ADD_CHANGED));
-        assert_ne!(asked(&control), heard, "answered, though blank");
-        control.update(id, |d| {
-            (d.name, d.model, d.found_name) = ("Amp".into(), "A2".into(), "Amp".into());
-        });
-        let answered = asked(&control);
+        let refused = |c: &Control, answered: &str| c.add_as_mine(id, answered) == Err(ADD_CHANGED);
+        // Only heard: nothing to add by.
+        assert_eq!(asked(&control), "");
+        assert!(refused(&control, "") && refused(&control, "Amp"));
+        // Answered with no name: nothing either.
+        control.update(id, |d| (d.engine, d.reachable) = (Some(true), true));
+        assert_eq!(asked(&control), "");
+        assert!(refused(&control, "") && refused(&control, "Amp"));
+        // Answered as Amp: the question holds that name.
+        control.update(id, |d| (d.name, d.model) = ("Amp".into(), "A2".into()));
+        assert_eq!(asked(&control), "Amp");
         // Not reachable now: what it answered before proves nothing.
         control.update(id, |d| d.reachable = false);
-        assert_eq!(control.add_as_mine(id, &answered), Err(ADD_CHANGED));
-        assert_eq!(control.add_as_mine(id, &heard), Err(ADD_CHANGED));
-        control.update(id, |d| d.reachable = true);
-        assert_eq!(control.add_as_mine(id, &heard), Ok(()));
+        assert!(refused(&control, "Amp"));
+        // Another machine took the address and answers by its own name.
+        control.update(id, |d| (d.reachable, d.name) = (true, "Desk".into()));
+        assert!(refused(&control, "Amp"));
+        assert!(!own(&control, id), "not added");
+        // Amp again: added, at the address asked about.
+        control.update(id, |d| d.name = "Amp".into());
+        assert_eq!(control.add_as_mine(id, "Amp"), Ok(()));
         assert!(own(&control, id));
         assert!(!own(&control, &bare), "its interface kept");
         assert!(!control.snapshot().iter().any(|d| d.id == bare));
         assert_eq!(
-            control.add_as_mine("192.0.2.200:65000", &answered),
+            control.add_as_mine("192.0.2.200:65000", "Amp"),
             Err(ADD_GONE)
         );
-        // Answered with a name and a model: another pair, however written, is another device.
-        control.update(id, |d| (d.name, d.model) = ("Amp".into(), "A2x".into()));
-        assert_eq!(control.add_as_mine(id, &answered), Err(ADD_CHANGED));
-        control.update(id, |d| (d.name, d.model) = ("AmpA".into(), "2".into()));
-        assert_eq!(control.add_as_mine(id, &answered), Err(ADD_CHANGED));
         control.shutdown();
     }
 
-    /// What the engines list is read at each address's one written form, the phone's own, and
-    /// every name any of them gives an address counts: two names for one address, and "Add as
+    /// What the engines list is read at each address's one written form, the phone's own; any
+    /// engine in reach that names the address otherwise than the device answers, and "Add as
     /// mine" asks again.
     #[test]
-    fn an_engines_list_is_read_at_one_form_of_each_address_with_every_name() {
+    fn an_engine_naming_the_address_otherwise_makes_add_as_mine_ask_again() {
         use anyway_route::core::view::ADD_CHANGED;
         let upper = format!("[{:X}:{:X}::41]:65000", 0x2001, 0xdb8);
         let canonical = format!("[{:x}:{:x}::41]:65000", 0x2001, 0xdb8);
@@ -2350,26 +2315,34 @@ mod tests {
         let known = crate::known::Known::load(dir.join("none"));
         let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, reach);
         let id = "192.0.2.41:65000";
-        for (at, name) in [
-            (id, "Amp"),
-            ("192.0.2.9:65000", ""),
-            ("192.0.2.10:65000", ""),
-        ] {
-            control.mirror(&mut lock(&control.inner), at.into(), name.into());
+        let engines = ["192.0.2.9:65000", "192.0.2.10:65000"];
+        for at in [id].into_iter().chain(engines) {
+            control.mirror(&mut lock(&control.inner), at.into(), String::new());
             lock(&control.inner).stop(at);
+            control.update(at, |d| (d.engine, d.reachable) = (Some(true), true));
         }
-        control.update(id, |d| d.reachable = true);
-        let heard = control.trust().into_iter().find(|t| t.0 == id).unwrap().3;
-        for (at, name) in [("192.0.2.9:65000", "Amp"), ("192.0.2.10:65000", "Desk")] {
-            control.update(at, |d| {
-                (d.engine, d.reachable) = (Some(true), true);
+        control.update(id, |d| d.name = "Amp".into());
+        let list = |c: &Control, at: &str, name: &str| {
+            c.update(at, |d| {
                 d.devices_found = vec![FoundDeviceEntry {
                     name: name.into(),
                     ..found_entry(id)
                 }];
             });
-        }
-        assert_eq!(control.add_as_mine(id, &heard), Err(ADD_CHANGED));
+        };
+        list(&control, engines[0], "Amp");
+        list(&control, engines[1], "Desk");
+        assert_eq!(
+            control.add_as_mine(id, "Amp"),
+            Err(ADD_CHANGED),
+            "the second disagrees"
+        );
+        list(&control, engines[1], "");
+        assert_eq!(
+            control.add_as_mine(id, "Amp"),
+            Ok(()),
+            "no name says nothing"
+        );
         control.shutdown();
     }
 
