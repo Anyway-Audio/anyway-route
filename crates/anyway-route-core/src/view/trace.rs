@@ -45,7 +45,8 @@ pub enum Mark {
     Off,
     /// The controller cannot tell: never red.
     Unknown,
-    /// Nothing is measured here (no level meters).
+    /// It has no state of its own: a card's channel, of which only the level is known (the
+    /// screen says it live, `trace_view::Said::level_of`).
     #[default]
     NotMeasured,
 }

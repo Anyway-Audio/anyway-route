@@ -26,6 +26,7 @@ use anyway_route::core::store::{
     adopt_legacy_patch, default_path, legacy_default_path, Loaded, Mode, Store,
 };
 use anyway_route::engine::{Clock, Engine, EngineOptions};
+use anyway_route::levels::{LevelHub, LevelReader};
 use anyway_route::runner::{PtpPolicy, Runner, SinkOpener};
 use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::{DeviceSink, Sink};
@@ -1571,6 +1572,8 @@ struct Listening {
     core_web_hosts: Vec<String>,
     /// Where the routing page is: on the web listener, nowhere, or on another machine.
     page: Page,
+    /// The engine's levels, which each server started serves in turn.
+    levels: Arc<LevelHub>,
 }
 
 impl Listening {
@@ -1743,7 +1746,8 @@ async fn start_server(
     slot: &NotifySlot,
     dnssd: Option<&dnssd::Dnssd>,
 ) -> std::io::Result<(Running, Bound)> {
-    let face = control::build(core.clone(), Arc::new(move || clock.now()));
+    let face = control::build(core.clone(), Arc::new(move || clock.now()))
+        .with_levels(Box::new(LevelReader::new(listening.levels.clone())));
     let sdp_core = core.clone();
     let sdp = SdpSource::new(move |endpoint| control::send_sdp(&sdp_core, endpoint));
     let listen = control::Listen {
@@ -2686,6 +2690,7 @@ fn session(
                 .filter_map(|o| origin_host(o))
                 .collect(),
             page: run.page_where(),
+            levels: Arc::default(),
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let host = local_name(host_name().as_deref());
@@ -2799,6 +2804,7 @@ fn session(
                 }
             })
         };
+        let level_hub = listening.levels.clone();
         let serving = {
             let (core, slot) = (core.clone(), slot.clone());
             let say = {
@@ -2869,6 +2875,7 @@ fn session(
         // A pinned clock role is refused when no clock may serve.
         lock(&core).set_clock_servable(run.may_serve() && !run.own_clock());
         runner.set_second_interface(run.second_interface);
+        runner.set_level_hub(level_hub);
         let engine = Engine::start_holding(
             core.clone(),
             runner,
@@ -3891,6 +3898,7 @@ mod tests {
                     core_web_optional: false,
                     core_web_hosts: Vec::new(),
                     page: Page::Here,
+                    levels: Arc::default(),
                 },
                 &path,
                 vec!["device: \"Example\"".to_string()],
@@ -4072,6 +4080,7 @@ mod tests {
             core_web_optional: false,
             core_web_hosts: Vec::new(),
             page: Page::Here,
+            levels: Arc::default(),
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -4170,6 +4179,7 @@ mod tests {
                 core_web_optional: false,
                 core_web_hosts: Vec::new(),
                 page: run.page_where(),
+                levels: Arc::default(),
             };
             let slot: NotifySlot = Arc::new(Mutex::new(None));
             rt.block_on(async {
@@ -4255,6 +4265,7 @@ mod tests {
             core_web_optional: false,
             core_web_hosts: Vec::new(),
             page: run.page_where(),
+            levels: Arc::default(),
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -4408,6 +4419,7 @@ mod tests {
                 .filter_map(|o| origin_host(o))
                 .collect(),
             page: Page::Here,
+            levels: Arc::default(),
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -4459,6 +4471,7 @@ mod tests {
             core_web_optional: false,
             core_web_hosts: Vec::new(),
             page: Page::Here,
+            levels: Arc::default(),
         };
         let slot: NotifySlot = Arc::new(Mutex::new(None));
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -5000,6 +5013,7 @@ mod tests {
                 core_web_optional: false,
             core_web_hosts: Vec::new(),
             page: Page::Here,
+                levels: Arc::default(),
             };
             let slot: NotifySlot = Arc::new(Mutex::new(None));
             let (mut out, mut err) = (Vec::new(), Vec::new());

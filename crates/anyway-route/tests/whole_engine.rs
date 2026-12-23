@@ -2916,3 +2916,96 @@ fn a_subscription_by_name_alone_keeps_looking_until_its_stream_is_announced() {
     engine.stop();
     sender.stop();
 }
+
+#[test]
+fn an_engines_levels_are_its_sends_its_received_channels_and_what_its_outputs_play() {
+    use anyway_route::core::levels::{Level, LevelPlan, LevelSource, MeterFrame};
+    use anyway_route::levels::{LevelHub, LevelReader};
+    let Some(interface) = interface() else { return };
+    let dir = Dir::new("levels");
+    let core = send_core(&dir);
+    let sender = Sender::start(
+        interface,
+        "Anyway Route levels",
+        Ipv4Addr::new(239, 69, 255, 71),
+        5071,
+    );
+    let sink = TestSink::new(OUTPUTS, RATE);
+    let mut card = Card::new(&sink);
+    let hub = Arc::new(LevelHub::default());
+    let mut runner = Runner::new(interface, opener(&sink));
+    runner.set_level_hub(hub.clone());
+    lock(&core)
+        .add(
+            0,
+            unix_ms(),
+            sub("Anyway Route levels", Some(sender.stream.to_sdp())),
+        )
+        .unwrap();
+    let engine = Engine::start(
+        core.clone(),
+        runner,
+        tone_sends(interface),
+        EngineOptions {
+            sends: ANY_LINK,
+            ..options(interface, Lookup::Multicast)
+        },
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let (id, _, _) = add_send(&core, engine.now_ms(), "Levels out", vec![1, 3]);
+    let plan = LevelPlan::of(lock(&core).patch());
+    assert_eq!(plan.receives, [None, None, Some((1, 0)), None]);
+    assert_eq!(plan.sends, [(id, 2)]);
+
+    let mut reader = LevelReader::new(hub.clone());
+    card.until(DEADLINE, "plays and sends", || {
+        fine(&core) == Some(Fine::Receiving) && send_fine(&core, id) == Some(SendFine::Sending)
+    });
+    // Nobody watches: the engine says no points, and nothing is measured.
+    assert!(!hub.watched());
+    reader.watch(true);
+    let (mut frame, mut read_at) = (MeterFrame::default(), Instant::now());
+    let near = |l: Option<Level>, peak: f64| {
+        l.is_some_and(|l| {
+            (f64::from(l.peak_db) - peak).abs() < 0.3
+                && (f64::from(l.rms_db) - (peak - 3.01)).abs() < 0.3
+        })
+    };
+    card.until(DEADLINE, "the levels", || {
+        if read_at.elapsed() < Duration::from_millis(100) {
+            return false;
+        }
+        read_at = Instant::now();
+        frame = reader.read(&plan);
+        near(frame.receives[2], LEVEL_DB)
+            && near(frame.outputs[2], LEVEL_DB)
+            && near(frame.sends[0][0], tone_level_db(0))
+            && near(frame.sends[0][1], tone_level_db(2))
+    });
+    assert_eq!(frame.receives[0], None, "nothing is routed to output 1");
+    assert_eq!(
+        frame.outputs[0].map(|l| l.peak_db),
+        Some(f32::NEG_INFINITY),
+        "the card is given silence there"
+    );
+    // The tone source captures nothing: its inputs are not measured, and not silent.
+    assert_eq!(frame.inputs, [None; INPUTS]);
+
+    // The send goes off: not measured.
+    lock(&core)
+        .set_send_enabled(engine.now_ms(), unix_ms(), id, false)
+        .unwrap();
+    card.until(DEADLINE, "the send's levels end", || {
+        std::thread::sleep(Duration::from_millis(20));
+        reader.read(&plan).sends[0] == [None, None]
+    });
+    // The stream ends: not measured, though its output is given silence.
+    drop(sender);
+    card.until(DEADLINE, "the receive's levels end", || {
+        std::thread::sleep(Duration::from_millis(100));
+        let f = reader.read(&plan);
+        f.receives[2].is_none() && f.outputs[2].map(|l| l.peak_db) == Some(f32::NEG_INFINITY)
+    });
+    engine.stop();
+}

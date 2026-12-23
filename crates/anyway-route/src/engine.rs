@@ -1379,6 +1379,14 @@ impl Pass {
             }
         }
 
+        // Where the levels are read now, while somebody watches them.
+        if let Some(hub) = self.runner.level_hub().filter(|h| h.watched()) {
+            let mut points = crate::levels::Points::default();
+            self.runner.level_points(&mut points);
+            self.sends.level_points(&mut points);
+            hub.set_points(points);
+        }
+
         self.at(Part::Notify);
         let waiting = lock(&self.core).has_notices();
         if waiting {
