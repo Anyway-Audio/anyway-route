@@ -1655,6 +1655,9 @@ mod is05 {
                 stream_clock_why: None,
                 grandmaster_changed: false,
                 failed: None,
+                no_room: None,
+                change_waits: false,
+                audio_bytes: 0,
                 delay_ms: None,
                 counters: [0; 4],
                 second_path,
@@ -1720,6 +1723,96 @@ mod is05 {
             tries += n.joins().len();
         }
         assert_eq!(tries, 2, "at 5 s and at 35 s");
+    }
+
+    /// A Receiver, and a Sender, held over the device's limit: `/active` and IS-04 never say it
+    /// is active, and an activation that would have it run is an error and changes nothing.
+    #[test]
+    fn one_held_over_the_limit_is_not_active_and_cannot_be_activated() {
+        use crate::profile::Profile;
+        let mut n = Node::new("held", 20);
+        {
+            // Ten streams, a pair of outputs each, and five sends: a small device plays 8 and
+            // sends 4.
+            let mut c = lock(&n.core);
+            for id in 2..=5 {
+                let send = crate::core::NewSend {
+                    name: format!("Send {id}"),
+                    sources: vec![1],
+                    enabled: true,
+                };
+                c.add_send(0, 1_500, send).unwrap();
+            }
+        }
+        for i in 0..10 {
+            let rx = n.receiver(i);
+            let (s, body) = n.call(
+                "PATCH",
+                &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged"),
+                Some(json!({"master_enable": true, "activation": immediate(),
+                            "transport_file": sdp_file(DESK)})),
+            );
+            assert_eq!(s, 200, "{body}");
+        }
+        let small = Core::open_with(
+            Store::at(n._dir.file()).with_profile(Profile::Small),
+            None,
+            NewPatch {
+                card: None,
+                name: String::new(),
+                device: None,
+                outputs: Vec::new(),
+                input_device: None,
+                inputs: Vec::new(),
+                send_name: String::new(),
+            },
+            SendRules::default(),
+            true,
+            0,
+            2_000,
+        );
+        *lock(&n.core) = small;
+        n.sync(30);
+        let active = |r: &crate::nmos::NodeResources| -> (Vec<bool>, Vec<bool>) {
+            let rx = r.receivers.iter().map(|r| r.subscription.active);
+            (
+                rx.collect(),
+                r.senders.iter().map(|s| s.subscription.active).collect(),
+            )
+        };
+        let mut eight = vec![true; 10];
+        eight[8..].fill(false);
+        let four = vec![true, true, true, true, false];
+        assert_eq!(active(n.api.resources()), (eight, four));
+        let patch = lock(&n.core).patch().clone();
+        for (kind, id) in [("receivers", n.receiver(9)), ("senders", n.sender(4))] {
+            let at = format!("/x-nmos/connection/v1.1/single/{kind}/{id}");
+            let (_, now) = n.call("GET", &format!("{at}/active"), None);
+            assert_eq!(now["master_enable"], false, "{kind}");
+            let on = json!({"master_enable": true, "activation": immediate()});
+            for _ in 0..2 {
+                let (status, body) = n.call("PATCH", &format!("{at}/staged"), Some(on.clone()));
+                assert_eq!(status, 500, "{body}");
+                assert!(
+                    body.to_string().contains("over this device's limit"),
+                    "{body}"
+                );
+            }
+            let (_, now) = n.call("GET", &format!("{at}/active"), None);
+            assert_eq!(now["master_enable"], false, "{kind}");
+        }
+        assert_eq!(*lock(&n.core).patch(), patch);
+        // One that plays is switched off: the next has its place, and is active.
+        let rx = n.receiver(0);
+        let (s, _) = n.call(
+            "PATCH",
+            &format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged"),
+            Some(json!({"master_enable": false, "activation": immediate()})),
+        );
+        assert_eq!(s, 200);
+        n.sync(40);
+        let (rx, _) = active(n.api.resources());
+        assert_eq!((rx[0], rx[8], rx[9]), (false, true, false));
     }
 
     #[test]

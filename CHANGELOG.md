@@ -7,6 +7,51 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+### Added: a profile for devices with little memory
+
+- `anyway-route run --profile small`: one switch for how much the engine holds. Up to 8
+  streams played and 4 sent (32 and 16 ordinarily), 256 announcements (1,024), 128 devices
+  listed (1,024), and 6 controllers at once with 256 KiB waiting for each (16, 1 MiB). What
+  is past a limit is refused with the number, and controllers are told the limits. Of a
+  patch that has more (made on a larger engine, say) the first streams and sends that fit
+  run; an alert (30) names the others and says what to switch off, in the log, on the page
+  and over AES70, and the patch file is left as it is. Those are "held", a state of their own
+  (never "disabled"), and over NMOS not active. One that is switched off lets the next one
+  run; nothing that runs is cut off for another, and switching on one that cannot run is
+  refused with the limit, so a restart runs the same ones. Without the switch nothing changes but the bound below.
+- The memory of received audio is bounded: 8 MB with `--profile small`, 128 MB ordinarily, all
+  streams together. What counts is the channels used here, not those a stream announces: a
+  stream takes 0.5 MB and 0.25 MB for each channel used, so eight stereo streams fit a small
+  device, also where each has 64 channels. What would take more is refused, with the numbers; a
+  stream that finds no room when it is joined is held ("no room for its audio: 64 channels are
+  used here"), and plays by itself once there is some.
+- A change never takes away sound it does not ask to. Where a stream's new channels find no
+  room for all, the outputs that keep their channel play on, those that are given another or
+  none stop at once, and of what the change adds as much plays as fits; the rest waits, an alert
+  says so, and the history again after 30 s. With all the memory taken, a change that
+  fits in what the stream has is made there: the outputs that keep their channel play on
+  without a break; one given another channel stops without a fade and is silent for about
+  0.2 s.
+- A stream whose packets have stopped for 5 s keeps its memory only until another needs it.
+  When its packets come back it takes it again, or is held if there is none left.
+- **Changed**: a stream's channels that no output plays take no memory and no time any more. A
+  stream of 64 channels of which one is played took 21 MB and takes 1.
+- With everything it holds at its limit (every stream and send, more streams and devices
+  announced than are held, long names and texts, controllers that never read) the program
+  takes 30 to 31 MB on a PC and 30 MB on a Raspberry Pi 5 with `--profile small`; its budget is
+  32. Ordinarily: 213 to 221 MB and 213 MB, of 256. `scripts/test-memory.sh` measures it.
+- `/metrics`: the memory of received audio, the streams announced and the devices found, each
+  with its limit.
+
+### Changed: a quick correction is heard as soon as a first change
+
+- A change that comes before the last one was heard takes its place at once, so a correction is
+  heard 0.2 to 0.4 s after it, mostly as soon as a first change, and going straight back changes
+  nothing. Until now up to three changes waited for one another, and a correction could take 2 s.
+  While changes go on without a pause, one is heard about every half second.
+
 ## 0.1.0-beta.5 (2026-12-23)
 
 A small release, to take soon after beta.4 if a Linux computer sends from a sound card.

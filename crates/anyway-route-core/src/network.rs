@@ -108,8 +108,10 @@ impl SeenStream {
 }
 
 /// The streams seen, by announcement (discovery's key).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct StreamsSeen {
+    /// Announcements held at most, and as many waiting.
+    most: usize,
     by_key: BTreeMap<String, Vec<SeenStream>>,
     /// The announcements heard and not held for want of room, with their streams (at most
     /// `MAX_ANNOUNCEMENTS_SEEN`): discovery tells an announcement once, not at each repeat, so
@@ -120,7 +122,23 @@ pub struct StreamsSeen {
     lost_some: bool,
 }
 
+impl Default for StreamsSeen {
+    fn default() -> StreamsSeen {
+        StreamsSeen {
+            most: MAX_ANNOUNCEMENTS_SEEN,
+            by_key: BTreeMap::new(),
+            waiting: BTreeMap::new(),
+            lost_some: false,
+        }
+    }
+}
+
 impl StreamsSeen {
+    /// Holds at most `most` announcements, [`MAX_ANNOUNCEMENTS_SEEN`] at the most.
+    pub fn set_most(&mut self, most: usize) {
+        self.most = most.min(MAX_ANNOUNCEMENTS_SEEN);
+    }
+
     /// The streams of the announcement under `key` replace those held under it; a stream of a
     /// name already among them (the same stream's second path, `a=group:DUP`) is not kept.
     /// With no room, it waits (`counts`). Returns whether the list changed.
@@ -134,8 +152,8 @@ impl StreamsSeen {
         if self.by_key.get(key) == Some(&kept) {
             return false;
         }
-        if !self.by_key.contains_key(key) && self.by_key.len() >= MAX_ANNOUNCEMENTS_SEEN {
-            if self.waiting.contains_key(key) || self.waiting.len() < MAX_ANNOUNCEMENTS_SEEN {
+        if !self.by_key.contains_key(key) && self.by_key.len() >= self.most {
+            if self.waiting.contains_key(key) || self.waiting.len() < self.most {
                 self.waiting.insert(key.to_string(), kept);
             } else {
                 self.lost_some = true;

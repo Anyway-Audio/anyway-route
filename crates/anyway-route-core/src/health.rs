@@ -250,6 +250,9 @@ pub enum AlertKind {
     /// Another name is announced at the address a subscription plays from: it plays on, since its
     /// sender was confirmed and has not stopped (rule 20).
     AddressShared,
+    /// The patch holds more streams or sends that are on than this engine's profile takes:
+    /// some do not run.
+    PatchOverProfile,
 }
 
 /// How alert 23 ends when pointing the subscription at its stream again would play it: a screen
@@ -267,7 +270,7 @@ pub const SAME_BY_ID: &str = ", the same device by its ID";
 pub const SAME_BY_SESSION: &str = ", announced as the same session";
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 26] = [
+    pub const ALL: [AlertKind; 27] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -294,6 +297,7 @@ impl AlertKind {
         AlertKind::UnitReplaced,
         AlertKind::SameDeviceId,
         AlertKind::AddressShared,
+        AlertKind::PatchOverProfile,
     ];
 
     pub fn number(self) -> u8 {
@@ -325,6 +329,7 @@ impl AlertKind {
             AlertKind::SameDeviceId => 25,
             // 26 to 28 are kept for alerts of other work.
             AlertKind::AddressShared => 29,
+            AlertKind::PatchOverProfile => 30,
         }
     }
 
@@ -357,6 +362,7 @@ impl AlertKind {
             AlertKind::UnitReplaced => "unit_replaced",
             AlertKind::SameDeviceId => "same_device_id",
             AlertKind::AddressShared => "address_shared",
+            AlertKind::PatchOverProfile => "patch_over_profile",
         }
     }
 
@@ -368,7 +374,8 @@ impl AlertKind {
             | AlertKind::LeaderThrashing
             | AlertKind::MasterContested
             | AlertKind::StepHeld
-            | AlertKind::AddressTaken => Level::Fail,
+            | AlertKind::AddressTaken
+            | AlertKind::PatchOverProfile => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned => Level::Info,
             _ => Level::Warn,
@@ -422,6 +429,9 @@ impl AlertKind {
             AlertKind::UnitReplaced => "unit replaced: check that it is the right one",
             AlertKind::SameDeviceId => "Another device has this device's ID",
             AlertKind::AddressShared => "two devices share an address",
+            AlertKind::PatchOverProfile => {
+                "the patch holds more than this device runs: some of it is not running"
+            }
         }
     }
 }
@@ -1582,7 +1592,8 @@ impl Health {
                 | Fine::Conflict
                 | Fine::FormatMismatch
                 | Fine::NoOutputDevice
-                | Fine::NoOutputs,
+                | Fine::NoOutputs
+                | Fine::Held,
             ) => Grade::Fail,
             (Some(Level::Warn), _) | (_, Fine::Found) => Grade::Warn,
             _ if recent_counts > 0 => Grade::Warn,

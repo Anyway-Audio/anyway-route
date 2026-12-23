@@ -337,7 +337,7 @@ pub fn describe(core: &Core, settings: &NodeSettings) -> NodeResources {
             interface_bindings: first_interface.iter().cloned().collect(),
             subscription: SenderSubscription {
                 receiver_id: None,
-                active: send.enabled,
+                active: send.enabled && !core.is_held(send.id),
             },
         });
     }
@@ -367,7 +367,7 @@ pub fn describe(core: &Core, settings: &NodeSettings) -> NodeResources {
                 interface_bindings: bindings.clone(),
                 subscription: ReceiverSubscription {
                     sender_id: None,
-                    active: held.is_some_and(|s| s.enabled),
+                    active: held.is_some_and(|s| s.enabled && !core.is_held(s.id)),
                 },
                 format: Format::Audio,
                 caps: ReceiverCaps {

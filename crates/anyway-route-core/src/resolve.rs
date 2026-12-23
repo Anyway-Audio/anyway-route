@@ -132,7 +132,7 @@
 //!   is kept. A person's word is for what plays when it is given, or, given in a silence, for who
 //!   plays next.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
@@ -228,6 +228,8 @@ pub enum Fine {
     FormatMismatch,
     NoOutputDevice,
     NoOutputs,
+    /// On, and not run: the engine's limit is reached (see [`crate::running`]).
+    Held,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -364,6 +366,13 @@ pub struct Report {
     pub grandmaster_changed: bool,
     /// Health::Failing's error, or "stopped".
     pub failed: Option<String>,
+    /// There is no room for its audio: how many of its channels are used here. The runner starts
+    /// it by itself once there is.
+    pub no_room: Option<u16>,
+    /// Part of its map waits for room; what fits plays.
+    pub change_waits: bool,
+    /// What its received audio takes, in bytes, as Anyway Stream says; 0 with no session.
+    pub audio_bytes: u64,
     pub delay_ms: Option<f32>,
     /// Lost packets, late packets, gaps played, resyncs.
     pub counters: [u64; 4],
@@ -629,6 +638,7 @@ struct Sub {
     /// the one it is known by.
     accept_next: bool,
     enabled: bool,
+    held: bool,
     last_ptp: bool,
     map: Vec<MapEntry>,
     two_paths: bool,
@@ -691,6 +701,21 @@ fn parse_stored(sdp: Option<&str>, name: &str) -> (Option<String>, Option<Stream
     }
 }
 
+/// Why a stream is held that finds no room for its audio, as the history says it.
+fn held_no_room(used: u16) -> String {
+    format!("held: {}", no_room(used))
+}
+
+/// The reason alone.
+pub fn no_room(used: u16) -> String {
+    let are = if used == 1 {
+        "channel is"
+    } else {
+        "channels are"
+    };
+    format!("no room for its audio: {used} {are} used here")
+}
+
 impl Sub {
     fn new(s: &Subscription) -> Sub {
         let mut sub = Sub {
@@ -724,6 +749,7 @@ impl Sub {
             unannounced_since: None,
             accept_next: false,
             enabled: false,
+            held: false,
             last_ptp: false,
             map: Vec::new(),
             two_paths: false,
@@ -1219,6 +1245,7 @@ impl Sub {
             now.is_some_and(|st| st.name == s.stream.name && same_address(st, &s.stream))
         };
         self.enabled
+            && !self.held
             && matches!(self.state.fine, Fine::Found | Fine::Receiving)
             && (joined || stored())
     }
@@ -1658,10 +1685,15 @@ fn holds_against(sub: &Sub, source: &Source) -> bool {
 /// Decides what one subscription should do now, from the sources sighted and the device.
 fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mut Vec<Action>) {
     sub.now_ms = now;
-    if !device || !sub.enabled || sub.map.is_empty() {
+    if !device || !sub.enabled || sub.map.is_empty() || sub.held {
         sub.state.taken = None;
         sub.state.stranger = None;
         sub.state.shared = None;
+    }
+    if sub.enabled && sub.held {
+        sub.drop_out(acts);
+        sub.set_conflict(false);
+        return sub.set_fine(Fine::Held, "held: over this device's limit");
     }
     // Rule 13.
     if !device {
@@ -3085,6 +3117,8 @@ fn remember_unit(sub: &mut Sub, unit: Unit, acts: &mut Vec<Action>) {
 
 pub struct Resolver {
     subs: BTreeMap<u32, Sub>,
+    /// Those that are on and do not run.
+    not_run: BTreeSet<u32>,
     /// Those in front (rules 17 and 20), drawn from `held` at every change of it.
     sources: Vec<Source>,
     /// Every announcement held, by its key.
@@ -3097,6 +3131,8 @@ pub struct Resolver {
     sightings: u64,
     /// Rule 16: that sources were turned away has been said.
     full_said: bool,
+    /// Announcements held at most.
+    most: usize,
 }
 
 impl Resolver {
@@ -3106,17 +3142,43 @@ impl Resolver {
         device_present: bool,
         now_ms: u64,
     ) -> (Resolver, Vec<Action>) {
+        Resolver::new_holding(subs, BTreeSet::new(), device_present, now_ms)
+    }
+
+    /// The same, `held` on and not run.
+    pub fn new_holding(
+        subs: &[Subscription],
+        held: BTreeSet<u32>,
+        device_present: bool,
+        now_ms: u64,
+    ) -> (Resolver, Vec<Action>) {
         let mut r = Resolver {
             subs: subs.iter().map(|s| (s.id, Sub::new(s))).collect(),
+            not_run: BTreeSet::new(),
             sources: Vec::new(),
             held: Vec::new(),
             device_present,
             devices: BTreeMap::new(),
             sightings: 0,
             full_said: false,
+            most: MAX_SOURCES,
         };
+        r.set_held(held);
         let acts = r.evaluate_all(now_ms, Vec::new());
         (r, acts)
+    }
+
+    /// The subscriptions that are on and do not run; each one that changes is to be upserted.
+    pub fn set_held(&mut self, held: BTreeSet<u32>) {
+        for (id, sub) in &mut self.subs {
+            sub.held = held.contains(id);
+        }
+        self.not_run = held;
+    }
+
+    /// Holds at most `most` announcements, [`MAX_SOURCES`] at the most.
+    pub fn set_most(&mut self, most: usize) {
+        self.most = most.min(MAX_SOURCES);
     }
 
     /// The stream sighted most recently at `group`, and at `port` and from `source` where
@@ -3142,7 +3204,7 @@ impl Resolver {
     }
 
     /// A sighting replaces the earlier one under its key, wherever that was sent; each
-    /// announcement keeps its own description. Rule 16: past MAX_SOURCES a new key is turned
+    /// announcement keeps its own description. Rule 16: past `most` a new key is turned
     /// away (said once, at the first), and nothing is evaluated for it.
     pub fn found(&mut self, now_ms: u64, sighting: Sighting) -> Vec<Action> {
         let Sighting {
@@ -3155,7 +3217,7 @@ impl Resolver {
         self.sightings += 1;
         let seen = self.sightings;
         let i = self.held.iter().position(|s| s.key == key);
-        if i.is_none() && self.held.len() >= MAX_SOURCES {
+        if i.is_none() && self.held.len() >= self.most {
             if self.full_said {
                 return Vec::new();
             }
@@ -3163,7 +3225,8 @@ impl Resolver {
             return vec![Action::Say {
                 id: 0,
                 line: format!(
-                    "{MAX_SOURCES} announcements are held: new ones are not looked at until some go"
+                    "{} announcements are held: new ones are not looked at until some go",
+                    self.most
                 ),
             }];
         }
@@ -3389,6 +3452,15 @@ impl Resolver {
             RefClock::Ptp { .. } | RefClock::PtpTraceable
         );
 
+        // No room for its audio: held, until the runner has started it.
+        if let Some(used) = report.no_room {
+            sub.streak = None;
+            sub.set_fine(Fine::Held, held_no_room(used));
+        } else if sub.state.fine == Fine::Held && report.joined {
+            sub.set_fine(Fine::Found, "there is room for its audio now");
+        }
+        let j = sub.joined.as_mut().expect("joined above");
+
         // Rule 11: say the error once; tick joins again every RETRY_MS until healthy.
         match &report.failed {
             Some(e) if j.retry_at_ms.is_none() => {
@@ -3576,6 +3648,7 @@ impl Resolver {
             None => {
                 let mut new = Sub::new(sub);
                 new.accepted_ms = Some(now_ms);
+                new.held = self.not_run.contains(&sub.id);
                 self.subs.insert(sub.id, new);
             }
         }

@@ -20,6 +20,7 @@ use anyway_control_net::web::{OriginList, SdpSource, WebOptions};
 use anyway_route::core::control;
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
 use anyway_route::core::patch::{CardKind, Patch};
+use anyway_route::core::profile::Profile;
 use anyway_route::core::resolve::RETRY_MS;
 use anyway_route::core::send_state::{SendClock, SendRules};
 use anyway_route::core::store::{
@@ -136,6 +137,25 @@ enum DiscoveryArg {
     All,
     /// SAP only; nothing on multicast DNS.
     Sap,
+}
+
+/// `--profile`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+enum ProfileArg {
+    /// A computer: up to 32 streams played and 16 sent, 1,024 devices listed.
+    #[default]
+    Ordinary,
+    /// A device with little memory: up to 8 streams played and 4 sent, 128 devices listed.
+    Small,
+}
+
+impl ProfileArg {
+    fn profile(self) -> Profile {
+        match self {
+            ProfileArg::Ordinary => Profile::Ordinary,
+            ProfileArg::Small => Profile::Small,
+        }
+    }
 }
 
 /// `--ptp`.
@@ -341,6 +361,12 @@ struct Run {
     /// but the DNS-SD and the listing
     #[arg(long, value_enum, default_value_t = DiscoveryArg::All)]
     discovery: DiscoveryArg,
+    /// How much the engine holds. `small`, for a device with little memory: up to 8 streams
+    /// played and 4 sent, 256 announcements and 128 devices, 6 controllers at once; what is
+    /// past that is refused, with the number. Of a patch that has more, the first that fit
+    /// run, and an alert names the others; the patch file is left as it is
+    #[arg(long, value_enum, default_value_t = ProfileArg::Ordinary)]
+    profile: ProfileArg,
     /// The engine's name, for a new patch [default: the computer's name, as the default send's]
     #[arg(long)]
     name: Option<String>,
@@ -1153,7 +1179,7 @@ fn open_core(
         send_name: default_send_name(run.name.as_deref(), &send_name(), run.port),
     };
     Ok(Arc::new(Mutex::new(Core::open_with(
-        store,
+        store.with_profile(run.profile.profile()),
         log,
         new,
         run.send_rules(),
@@ -2729,7 +2755,7 @@ fn session(
             let core = core.clone();
             Arc::new(move |line: String| lock(&core).say(clock.now().1, 0, line))
         };
-        match dnssd::Dnssd::start(address, say) {
+        match dnssd::Dnssd::start(address, run.profile.profile(), say) {
             Ok(d) => Some(Arc::new(d)),
             Err(e) => {
                 described.push(format!(

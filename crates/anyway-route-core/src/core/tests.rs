@@ -120,6 +120,9 @@ fn heard(age: u64) -> Report {
         stream_clock_why: None,
         grandmaster_changed: false,
         failed: None,
+        no_room: None,
+        change_waits: false,
+        audio_bytes: 0,
         delay_ms: Some(2.0),
         counters: [0; 4],
         player: 1,
@@ -1196,6 +1199,472 @@ fn renaming_the_engine_leaves_send_names_alone() {
     assert_eq!(saved(&d).sends[0].name, "example-host");
 }
 
+/// A start on the patch in `d` as a device with little memory.
+fn open_small(d: &Dir) -> Core {
+    Core::open_with(
+        Store::at(d.file()).with_profile(crate::profile::Profile::Small),
+        None,
+        NewPatch {
+            card: Some(CardKind::Virtual),
+            ..new_patch(2)
+        },
+        SendRules::default(),
+        true,
+        0,
+        1_000,
+    )
+}
+
+/// A small device takes 8 streams and 4 sends, says so when it refuses one more, and tells
+/// controllers these are its limits.
+#[test]
+fn a_small_profile_refuses_with_its_own_numbers() {
+    let d = Dir::new("small");
+    let mut c = open_small(&d);
+    for id in 2..=4 {
+        c.add_send(1, 1_000, new_send(&format!("s{id}"), &[1]))
+            .unwrap();
+    }
+    let full = c.add_send(1, 1_000, new_send("s5", &[1])).unwrap_err();
+    assert_eq!(full, Refused::Patch(PatchError::TooManySends(4)));
+    assert!(format!("{}", PatchError::TooManySends(4)).contains("at most 4"));
+    for id in 5..=12 {
+        c.add(1, 1_000, sub(id, &format!("Stream {id}"), &[], None))
+            .unwrap();
+    }
+    let before = c.patch().clone();
+    let full = c.add(1, 1_000, sub(13, "Stream 13", &[], None));
+    assert_eq!(full, Err(Refused::Patch(PatchError::TooMany(8))));
+    assert_eq!(*c.patch(), before);
+    let limits = crate::control::host::engine_limits(c.patch().profile);
+    assert_eq!((limits.max_receivers, limits.max_senders), (8, 4));
+    assert!(not_running(&c).is_none(), "all of it runs");
+    assert!(!fs::read_to_string(d.file()).unwrap().contains("profile"));
+}
+
+/// What the alert about a patch with more than the engine runs says.
+fn not_running(c: &Core) -> Option<String> {
+    let kind = crate::health::AlertKind::PatchOverProfile;
+    let mut alerts = c.health().alerts().iter();
+    alerts.find(|a| a.kind == kind).map(|a| a.text.clone())
+}
+
+/// A patch made on a larger engine: a small device starts all the same, runs the first that fit
+/// in the patch's order, leaves the file as it is, and says by name what does not run and what
+/// to do. A place that comes free is taken by the next one, and nothing that runs is cut off
+/// for another.
+#[test]
+fn a_patch_with_more_than_the_profile_starts_with_the_first_and_names_the_others() {
+    let d = Dir::new("over");
+    let mut c = open_sends(&d, 2);
+    for id in 2..=6 {
+        c.add_send(1, 1_000, new_send(&format!("Send {id}"), &[1]))
+            .unwrap();
+    }
+    for id in 7..=16 {
+        c.add(1, 1_000, sub(id, &format!("Stream {id}"), &[], None))
+            .unwrap();
+    }
+    c.set_enabled(1, 1_000, 8, false).unwrap();
+    drop(c);
+    let file = fs::read_to_string(d.file()).unwrap();
+    let mut c = open_small(&d);
+    assert_eq!(
+        fs::read_to_string(d.file()).unwrap(),
+        file,
+        "the file is untouched"
+    );
+    assert_eq!(
+        (c.patch().subscriptions.len(), c.patch().sends.len()),
+        (10, 6)
+    );
+    let off = |c: &Core| -> Vec<u32> {
+        let subs = c.patch().subscriptions.iter().map(|s| s.id);
+        let off = |id: &u32| c.state(*id).unwrap().fine == Fine::Disabled;
+        subs.filter(off).collect()
+    };
+    // 8 is switched off and takes no place: 7 and 9 to 15 run, 16 has none left. It is held,
+    // never "disabled", and so are the two sends past the fourth.
+    assert_eq!((off(&c), held(&c)), (vec![8], vec![16, 5, 6]));
+    let lines = history_lines(&c);
+    assert!(lines.contains(&"held: over this device's limit".to_string()));
+    assert_eq!(lines.iter().filter(|l| *l == "disabled").count(), 1, "8");
+    let text = not_running(&c).expect("it is said");
+    for part in [
+        "not played: \"Stream 16\" (it plays 8 streams: switch off or remove 1",
+        "not sent: \"Send 5\", \"Send 6\" (it sends 4: switch off or remove 2",
+        "--profile ordinary",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(history_lines(&c).iter().any(|l| l.contains("Stream 16")));
+    // One is switched off: the next has its place, and keeps it.
+    c.set_enabled(1, 1_000, 9, false).unwrap();
+    assert_eq!((off(&c), held(&c)), (vec![8, 9], vec![5, 6]));
+    assert!(!not_running(&c).unwrap().contains("not played"));
+    // None that plays is cut off for it: refused, with the limit, and nothing is changed.
+    let before = c.patch().clone();
+    let refused = c.set_enabled(1, 1_000, 9, true).unwrap_err();
+    assert!(refused
+        .to_string()
+        .contains("\"Stream 9\" is over this device's limit. This device runs 8 streams and 8 are on: switch 1 off first"));
+    assert_eq!(*c.patch(), before);
+    let last = history_lines(&c).pop().unwrap();
+    assert!(last.contains("not switched on: \"Stream 9\""), "{last}");
+    // One removed, and two sends: all of it runs, and the alert goes.
+    c.remove(1, 1_000, 7).unwrap();
+    c.set_enabled(1, 1_000, 9, true).unwrap();
+    assert_eq!(off(&c), [8]);
+    c.remove_send(1, 1_000, 1).unwrap();
+    assert!(not_running(&c).unwrap().contains("not sent"));
+    c.remove_send(1, 1_000, 2).unwrap();
+    assert_eq!(not_running(&c), None);
+    // On an ordinary engine the same patch ran whole.
+    fs::write(d.file(), file).unwrap();
+    let c = open_sends(&d, 2);
+    assert_eq!((off(&c), not_running(&c)), (vec![8], None));
+}
+
+/// The streams, then the sends, that are held.
+fn held(c: &Core) -> Vec<u32> {
+    let subs = c.patch().subscriptions.iter().map(|s| s.id);
+    let subs = subs.filter(|id| c.state(*id).unwrap().fine == Fine::Held);
+    let sends = c.patch().sends.iter().map(|s| s.id);
+    let sends = sends.filter(|id| c.send_state(*id).unwrap().fine == SendFine::Held);
+    let held: Vec<u32> = subs.chain(sends).collect();
+    assert!(held.iter().all(|id| c.is_held(*id)));
+    held
+}
+
+/// A patch of 10 streams (6 to 15) and 5 sends (1 to 5), all on, made on an ordinary engine.
+fn over_the_small_profile(d: &Dir) {
+    let mut c = open_sends(d, 2);
+    for id in 2..=5 {
+        c.add_send(1, 1_000, new_send(&format!("Send {id}"), &[1]))
+            .unwrap();
+    }
+    for id in 6..=15 {
+        c.add(1, 1_000, sub(id, &format!("Stream {id}"), &[], None))
+            .unwrap();
+    }
+}
+
+/// Edits at random, on a small device with too much in its patch, the power cut after each:
+/// all that ran runs again. A send to a phone's address, which no file keeps, is the exception.
+#[test]
+fn after_any_edit_a_power_cut_starts_what_ran() {
+    let (mut some_held, mut seed) = (0, 0x9E37_79B9_7F4A_7C15u64);
+    let mut random = move |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    for round in 0..40 {
+        let d = Dir::new("ran-random");
+
+        over_the_small_profile(&d);
+        let mut c = open_small(&d);
+        for step in 0..12 {
+            let subs: Vec<u32> = c.patch().subscriptions.iter().map(|s| s.id).collect();
+            let sends: Vec<u32> = c.patch().sends.iter().map(|s| s.id).collect();
+            let on = random(2) == 0;
+            // Some are refused, and then nothing changes: that is well too.
+            let _ = match random(9) {
+                0..=3 => c.set_enabled(1, 1_000, subs[random(subs.len())], on),
+                4..=6 => c.set_send_enabled(1, 1_000, sends[random(sends.len())], on),
+                7 if subs.len() > 9 => c.remove(1, 1_000, subs[random(subs.len())]),
+                _ => {
+                    let to = format!("192.0.2.50:{}", 5_004 + 2 * step);
+                    let from = "192.0.2.50:40000".parse().unwrap();
+                    c.add_unicast_send(
+                        1,
+                        1_000,
+                        new_send(&format!("To {step}"), &[1]),
+                        to.parse().unwrap(),
+                        from,
+                    )
+                    .map(|_| ())
+                }
+            };
+            // Those that run, a phone's apart: what is on and not held.
+            let runs = |c: &Core| -> Vec<u32> {
+                let subs = c.patch().subscriptions.iter().map(|s| (s.id, s.enabled));
+                let sends = c.patch().sends.iter().filter(|s| !s.is_unicast());
+                let all = subs.chain(sends.map(|s| (s.id, s.enabled)));
+                all.filter(|(id, on)| *on && !c.is_held(*id))
+                    .map(|(id, _)| id)
+                    .collect()
+            };
+            some_held += u32::from(!held(&c).is_empty());
+            let again = open_small(&d);
+            assert_eq!(runs(&again), runs(&c), "{round}, {step}");
+            if random(4) == 0 {
+                c = again;
+            }
+        }
+    }
+    assert!(some_held > 100, "{some_held}");
+}
+
+/// The refusal says how many to switch off, and that many are enough, no fewer.
+#[test]
+fn a_refusal_says_how_many_to_switch_off() {
+    let d = Dir::new("how-many");
+    over_the_small_profile(&d);
+    let mut c = open_small(&d);
+    assert_eq!(held(&c), [14, 15, 5]);
+    let says = |c: &mut Core, id| c.set_enabled(1, 1_000, id, true).unwrap_err().to_string();
+    assert!(says(&mut c, 14).contains("switch 1 off first"));
+    assert!(says(&mut c, 15).contains("runs 8 streams and 10 are on: switch 2 off first"));
+    c.set_enabled(1, 1_000, 7, false).unwrap();
+    assert_eq!(held(&c), [15, 5]);
+    assert!(says(&mut c, 15).contains("switch 1 off first"));
+    // 7 stands before 15, so one more switched off is its place.
+    assert!(says(&mut c, 7).contains("switch 1 off first"));
+    c.set_enabled(1, 1_000, 6, false).unwrap();
+    assert_eq!(held(&c), [5]);
+    let send = c.set_send_enabled(1, 1_000, 5, true).unwrap_err();
+    assert!(send
+        .to_string()
+        .contains("runs 4 sends and 5 are on: switch 1 off first"));
+}
+
+/// One that is held, set again as it is: refused, said once in ten seconds or so, and never
+/// "joined again"; it still takes edits that do not ask it to run.
+#[test]
+fn one_that_is_held_set_again_changes_nothing_and_says_so() {
+    let d = Dir::new("held-again");
+    over_the_small_profile(&d);
+    let mut c = open_small(&d);
+    let before = c.patch().clone();
+    let at = c.history().since(0).len();
+    let send = c.patch().send(5).unwrap().clone();
+    let stream = c.patch().get(15).unwrap().clone();
+    for now in 0..5 {
+        c.set_enabled(now, 1_000, 15, true).unwrap_err();
+        c.replace_subscription(now, 1_000, stream.clone())
+            .unwrap_err();
+        c.set_again(now, 1_000, 15);
+        c.set_send_enabled(now, 1_000, 5, true).unwrap_err();
+        c.route_send_to(now, 1_000, 5, (send.group, send.port), true)
+            .unwrap_err();
+        c.set_send_again(now, 1_000, 5);
+    }
+    assert_eq!(*c.patch(), before);
+    let lines = history_lines(&c)[at..].to_vec();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("not switched on: \"Stream 15\" is over this device's limit"));
+    assert!(lines[1].contains("runs 4 sends and 5 are on"));
+    c.set_label(1, 1_000, 15, "Balcony".into()).unwrap();
+    c.set_enabled(1, 1_000, 15, false).unwrap();
+    assert_eq!(held(&c), [14, 5]);
+}
+
+/// A small device with 40 outputs, and streams 1 to 3, each of `used` channels on outputs of its
+/// own.
+fn with_audio(d: &Dir, profile: crate::profile::Profile, used: [u16; 3]) -> Core {
+    let mut c = Core::open_with(
+        Store::at(d.file()).with_profile(profile),
+        None,
+        NewPatch {
+            outputs: (1..=40).map(|n| format!("Out {n}")).collect(),
+            ..new_patch(0)
+        },
+        SendRules::default(),
+        true,
+        0,
+        1_000,
+    );
+    for (i, used) in used.into_iter().enumerate() {
+        let id = c.patch().next_id();
+        let map: Vec<(u16, u16)> = (1..=used).map(|n| (i as u16 * 12 + n, n)).collect();
+        c.add(1, 1_000, sub(id, &format!("Stream {id}"), &map, None))
+            .unwrap();
+    }
+    c
+}
+
+/// The bound on received audio counts the channels used here: 12, 8 and 6 of them at 48 kHz are
+/// 3.5, 2.5 and 2 MB, all of a small device's 8.
+#[test]
+fn what_would_take_too_much_memory_is_refused_and_changes_nothing() {
+    use crate::profile::Profile;
+    let d = Dir::new("audio");
+    let mut c = with_audio(&d, Profile::Small, [12, 8, 6]);
+    // Until packets of them come they take nothing, and a map as large as any is taken.
+    let entries = |n: u16| -> Vec<MapEntry> {
+        (1..=n)
+            .map(|n| MapEntry {
+                output: 24 + n,
+                channel: n,
+            })
+            .collect()
+    };
+    c.set_map(1, 1_000, 3, entries(16)).unwrap();
+    c.set_map(1, 1_000, 3, entries(6)).unwrap();
+    let plays = |c: &mut Core, id: u32, audio: u64| {
+        let mut seen = sighting(&format!("Stream {id}"));
+        seen.key = format!("sap 192.0.2.{id} 1");
+        seen.stream.destination = Ipv4Addr::new(239, 69, 9, id as u8);
+        seen.stream.channels = 64;
+        c.found(1, 1_000, seen);
+        let audio_bytes = audio << 18;
+        c.report(
+            2,
+            1_000,
+            id,
+            Report {
+                audio_bytes,
+                ..heard(0)
+            },
+        );
+        assert_eq!(c.state(id).unwrap().fine, Fine::Receiving);
+    };
+    // In quarters of a MB: 14, 10 and 8 of 32.
+    for (id, audio) in [(1, 14), (2, 10), (3, 8)] {
+        plays(&mut c, id, audio);
+    }
+    let before = c.patch().clone();
+    let id = c.patch().next_id();
+    let fourth = sub(id, "Stream 4", &[(40, 1)], None);
+    let refused = c.add(1, 1_000, fourth.clone()).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "\"Stream 4\" is over this device's limit: no room for its audio: 1 channel is used \
+         here, which take 0.8 MB, and 0 of its 8 MB for received audio are free"
+    );
+    c.set_map(1, 1_000, 3, entries(7)).unwrap_err();
+    assert_eq!(*c.patch(), before);
+    assert!(history_lines(&c).pop().unwrap().contains("not switched on"));
+    // Less is always taken; what it frees is room for another once the engine has given it
+    // back, and not before.
+    c.set_map(1, 1_000, 3, entries(3)).unwrap();
+    let small = |audio: u64| Report {
+        audio_bytes: audio << 18,
+        ..heard(0)
+    };
+    c.report(3, 1_000, 3, small(8));
+    c.add(1, 1_000, fourth.clone()).unwrap_err();
+    c.report(4, 1_000, 3, small(5));
+    c.add(1, 1_000, fourth).unwrap();
+    // What is held for a change that waits counts by what it asks for.
+    plays(&mut c, 4, 3);
+    c.set_map(1, 1_000, 4, vec![]).unwrap();
+    // A stream whose packets stopped takes nothing from one that is there.
+    c.set_map(1, 1_000, 3, entries(9)).unwrap_err();
+    c.tick(2_500, 3_500);
+    assert_eq!(c.state(1).unwrap().fine, Fine::Missing);
+    c.set_map(2_500, 3_500, 3, entries(9)).unwrap();
+}
+
+/// A session listens on with nothing coming, and keeps 0.5 MB for its marks: with eight of them
+/// half of a small device's 8 MB is there for others, and no more.
+#[test]
+fn a_quiet_stream_counts_by_what_it_keeps() {
+    let d = Dir::new("quiet");
+    let mut c = with_audio(&d, crate::profile::Profile::Small, [2, 2, 2]);
+    for id in 4..=8 {
+        let quiet = sub(id, &format!("Stream {id}"), &[(id as u16 + 32, 1)], None);
+        c.add(1, 1_000, quiet).unwrap();
+    }
+    for id in 1..=8u32 {
+        let mut seen = sighting(&format!("Stream {id}"));
+        seen.key = format!("sap 192.0.2.{id} 1");
+        seen.stream.destination = Ipv4Addr::new(239, 69, 9, id as u8);
+        seen.stream.channels = 64;
+        c.found(1, 1_000, seen);
+        let quiet = Report {
+            packet_age_ms: None,
+            playing: false,
+            audio_bytes: 1 << 20,
+            ..heard(0)
+        };
+        c.report(2, 1_000, id, quiet);
+    }
+    c.tick(2_500, 3_500);
+    assert_eq!(c.state(8).unwrap().fine, Fine::Missing);
+    // Seven keep 3.5 MB; one of 16 channels takes 4.5, one of 17 a quarter more.
+    let entries = |n: u16| -> Vec<MapEntry> {
+        // Outputs no other stream has.
+        let free = (3..=12).chain(15..=24).zip(1..=n);
+        free.map(|(output, channel)| MapEntry { output, channel })
+            .collect()
+    };
+    c.set_map(2_500, 3_500, 8, entries(17)).unwrap_err();
+    c.set_map(2_500, 3_500, 8, entries(16)).unwrap();
+}
+
+/// A change of map that found no room: the stream plays in part, and the alert says so
+/// until the change is done.
+#[test]
+fn a_change_that_waits_for_room_is_said() {
+    let d = Dir::new("change-waits");
+    let mut c = with_audio(&d, crate::profile::Profile::Small, [2, 4, 6]);
+    let mut seen = sighting("Stream 2");
+    seen.stream.channels = 4;
+    c.found(1, 1_000, seen);
+    let waits = |change_waits| Report {
+        change_waits,
+        ..heard(0)
+    };
+    c.report(2, 1_000, 2, waits(true));
+    assert_eq!(c.state(2).unwrap().fine, Fine::Receiving);
+    let alert = not_running(&c).unwrap();
+    let said =
+        "playing in part, with no room for the audio of all the channels chosen: \"Stream 2\"";
+    assert!(alert.contains(said), "{alert}");
+    c.report(3, 1_000, 2, waits(false));
+    assert_eq!(not_running(&c), None);
+}
+
+/// The runner found no room for a stream's audio: it is held, with that reason, in the history,
+/// the alert and to controllers, until it plays.
+#[test]
+fn a_stream_with_no_room_for_its_audio_is_held_and_says_why() {
+    let d = Dir::new("no-room");
+    let mut c = with_audio(&d, crate::profile::Profile::Small, [2, 4, 6]);
+    let mut seen = sighting("Stream 2");
+    seen.stream.channels = 4;
+    c.found(1, 1_000, seen);
+    let none = Report {
+        joined: false,
+        packet_age_ms: None,
+        playing: false,
+        no_room: Some(4),
+        ..heard(0)
+    };
+    for now in 2..5 {
+        c.report(now, 1_000, 2, none.clone());
+    }
+    assert_eq!(held(&c), [2]);
+    let said = history_lines(&c);
+    let why = "held: no room for its audio: 4 channels are used here";
+    assert_eq!(said.iter().filter(|l| *l == why).count(), 1, "{said:?}");
+    let alert = not_running(&c).unwrap();
+    assert!(
+        alert.contains("not played, with no room for their audio: \"Stream 2\" (all streams together may take 8 MB"),
+        "{alert}"
+    );
+    // It is not for time to join it again: the runner does.
+    c.tick(60_000, 61_000);
+    assert!(!c
+        .take_actions()
+        .iter()
+        .skip(1)
+        .any(|a| matches!(a, Action::Join { .. })));
+    // Set again as it is: refused. Set to take less: taken.
+    c.set_enabled(60_000, 61_000, 2, true).unwrap_err();
+    let mut less = c.patch().get(2).unwrap().clone();
+    c.replace_subscription(60_000, 61_000, less.clone())
+        .unwrap_err();
+    less.map.truncate(2);
+    c.replace_subscription(60_000, 61_000, less).unwrap();
+    c.report(60_100, 61_100, 2, heard(0));
+    assert_eq!((held(&c), not_running(&c)), (vec![], None));
+    assert_eq!(c.state(2).unwrap().fine, Fine::Receiving);
+}
+
 #[test]
 fn a_seventeenth_send_is_refused() {
     let d = Dir::new("seventeen");
@@ -1209,7 +1678,9 @@ fn a_seventeenth_send_is_refused() {
     let before = c.patch().clone();
     assert_eq!(
         c.add_send(1, 1_000, new_send("s17", &[1])),
-        Err(Refused::Patch(PatchError::TooManySends))
+        Err(Refused::Patch(PatchError::TooManySends(
+            crate::patch::MAX_SENDS
+        )))
     );
     assert_eq!(*c.patch(), before);
     assert_eq!(saved(&d), before);
