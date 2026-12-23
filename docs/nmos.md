@@ -266,6 +266,10 @@ a pair. It is the same patch: nothing is kept beside it.
   session number is new (its device was started again, say), or a route made by name got its first
   description, the ID is new too and `/io` lists that one, but the old one still stands for the
   stream, until the engine stops.
+- **Routing a stream again by a map counts as routing it again on the page.** A stream that is
+  silent because its sender gave it another name (alert 23) plays again when a map takes it off its
+  outputs and puts it back, if the sender's address and session are the ones it had. With another
+  session or another sender it stays silent, so no other device is played.
 - A subscription turned off plays nothing and is shown so.
 - A scheduled activation locks its Outputs (423) until it is made or deleted; at most 64 wait. It
   is checked again when it is due: if it no longer fits (a stream gone, an output removed),
