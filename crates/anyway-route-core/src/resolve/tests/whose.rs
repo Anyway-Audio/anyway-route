@@ -147,7 +147,9 @@ fn state(sim: &Sim) -> &State {
 fn pulpit_from(n: u8) -> Sim {
     let mut sim = sim(&[sub(1, "Pulpit", None)]);
     sim.found(&from("Pulpit", 1, 11, GROUP), 1);
-    let acts = on_air_for(&mut sim, 1_000, &[n]);
+    // One that its announcement does not give is known once it has sent for a while.
+    let ms = if n == 1 { 1_000 } else { NEWCOMER_MS + 1_000 };
+    let acts = on_air_for(&mut sim, ms, &[n]);
     assert_eq!(plays(&sim), Some(host(n)));
     let unit = kept(&acts).expect("the unit is remembered");
     assert_eq!(unit.from, Some(host(n)));
@@ -192,11 +194,15 @@ fn an_address_taken_by_another_name_is_left_and_both_are_named() {
     // It stays silent, whatever time passes and whoever sends.
     assert!(joins(&on_air_for(&mut sim, 120_000, &[3])).is_empty());
     assert_eq!(sim.fine(1), Fine::Missing);
-    // The other goes: the stored address is listened to again, and its own is known.
+    // The other goes: the stored address is listened to again. Who sent there was not to be told:
+    // a lone sender waits, whoever it is, until its own name is announced.
     assert_eq!(takes(&sim.lost_as(&key(3, 33))), [None]);
     assert_eq!(state(&sim).taken, None);
     on_air_for(&mut sim, 1_000, &[3]);
     assert_eq!(state(&sim).stranger, Some(Stranger::NotYet(host(3))));
+    on_air_for(&mut sim, 3_000, &[1]);
+    assert_eq!(state(&sim).stranger, Some(Stranger::NotYet(host(1))));
+    sim.found(&from("Pulpit", 1, 12, GROUP), 1);
     on_air_for(&mut sim, 300, &[1]);
     assert_eq!(plays(&sim), Some(host(1)));
 }
@@ -380,6 +386,33 @@ fn a_renamed_unit_is_offered_and_another_device_or_two_names_are_not() {
         Some(Renamed::Unknown)
     );
     assert_eq!(offered(same, &["Vox 3", "Drums"]), None);
+    // Another stream, known from another address before, that moved in: this device's or not.
+    for n in [1, 3] {
+        let mut sim = pulpit();
+        sim.found(&from("Drums", n, 33, "239.10.0.7"), n);
+        sim.found(&from("Drums", n, 33, GROUP), n);
+        if n == 3 {
+            sim.lost_as(&key(1, 11));
+            falls_silent(&mut sim);
+            sim.found_as(&from("Drums", n, 33, GROUP), &key(n, 33));
+        }
+        assert_eq!(state(&sim).taken.as_deref(), Some("Drums"), "{n}");
+        assert_eq!(state(&sim).renamed, None, "{n}");
+        // Its own name at its new group is followed at once.
+        let moved = from("Pulpit", 1, 11, "239.10.0.7");
+        assert_eq!(joins(&sim.found(&moved, 1)), [&moved]);
+    }
+    // One that another entry of the patch plays.
+    let mut sim = sim(&[sub(1, "Pulpit", None), sub(2, "Drums", None)]);
+    sim.found(&from("Pulpit", 1, 11, GROUP), 1);
+    on_air_for(&mut sim, 1_000, &[1]);
+    sim.lost_as(&key(1, 11));
+    falls_silent(&mut sim);
+    sim.found(&from("Drums", 3, 33, GROUP), 3);
+    assert_eq!(
+        (state(&sim).taken.as_deref(), state(&sim).renamed),
+        (Some("Drums"), None)
+    );
     // In place: the same session.
     let mut sim = pulpit();
     sim.found_as(&from("Vox 3", 1, 11, GROUP), &key(1, 11));
@@ -459,7 +492,13 @@ fn a_newcomer_in_the_place_of_the_one_known_waits_and_a_person_can_play_it_now()
         falls_silent(&mut sim);
         on_air_for(&mut sim, NEWCOMER_MS + 500, &[4]);
         assert_eq!(plays(&sim), Some(host(4)));
-        assert!(sim.flags(1).unit_replaced || lost);
+        assert!(!sim.flags(1).unit_replaced, "in doubt");
+        // Under an announcement that may be the old one's it stays so, until one is made anew.
+        on_air_for(&mut sim, 2 * NEWCOMER_MS, &[4]);
+        assert!(!sim.flags(1).unit_replaced, "in doubt");
+        sim.found(&from("Pulpit", 1, 12, GROUP), 1);
+        on_air_for(&mut sim, NEWCOMER_MS + 500, &[4]);
+        assert!(sim.flags(1).unit_replaced);
         // Or as soon as a person says so.
         falls_silent(&mut sim);
         on_air_for(&mut sim, 1_000, &[5]);
@@ -898,6 +937,8 @@ struct Path {
     /// The sessions that announced its own name there since it is that unit, without a gap of
     /// 2 s.
     own: Vec<(Ipv4Addr, u64)>,
+    /// Since when it has been that unit so.
+    since: u64,
     /// It is the sender, or the device, that was played before.
     known: bool,
 }
@@ -950,6 +991,8 @@ struct World {
     own_ms: u64,
     /// And both paths of one.
     both_ms: u64,
+    /// Since when somebody sends to its address, and nobody is played, and no reason is given.
+    mute_since: Option<u64>,
     /// Since when a unit of its own name, told of, sends where the first path is joined.
     right_since: Option<u64>,
     /// Nothing more happens to the units, and no announcement is lost.
@@ -991,6 +1034,7 @@ impl World {
             log: Vec::new(),
             own_ms: 0,
             both_ms: 0,
+            mute_since: None,
             right_since: None,
             quiet: false,
         };
@@ -1283,7 +1327,7 @@ impl World {
     /// What happens to the network.
     fn happen(&mut self) {
         let i = self.rng.below(self.units.len() as u64) as usize;
-        let what = self.rng.below(12);
+        let what = self.rng.below(14);
         if what == 0 {
             self.start_again();
             return;
@@ -1291,6 +1335,22 @@ impl World {
         if what == 11 && self.rng.one_in(3) {
             let two = self.patch.paths.len() == 2;
             return self.enter(two);
+        }
+        if what >= 12 {
+            // Streams change their groups in place: new versions of the same sessions. One moves,
+            // or two change round, and one of the two may be heard long after the other.
+            let j = self.rng.below(self.units.len() as u64) as usize;
+            let (a, b) = (self.units[i].group, self.units[j].group);
+            if what == 12 {
+                self.units[i].group = self.rng.below(3) as usize;
+            } else {
+                (self.units[i].group, self.units[j].group) = (b, a);
+            }
+            for i in [i, j] {
+                let u = self.units[i].clone();
+                self.note(format!("unit {i} moved: {u:?}"));
+            }
+            return;
         }
         let was = self.units[i].clone();
         if was.on {
@@ -1515,6 +1575,7 @@ impl World {
             }
             if path.sender != Some(i) || path.last_packet.is_none_or(|t| now - t > 2_000) {
                 path.own.clear();
+                path.since = now;
             }
             // The session stayed with it through its silence.
             path.known |= path.last_packet.is_some_and(|t| now - t > 2_000);
@@ -1573,14 +1634,39 @@ impl World {
         self.apply(acts);
     }
 
+    /// Every silence says why, unless nobody sends there.
+    fn check_silence(&mut self) {
+        let stored = self.r.subs[&1].stored.as_ref().map(address);
+        let at = self.s.paths[0].at.or(stored);
+        let sent = self.units.iter().filter_map(|u| Self::sends(u, 0));
+        let there = sent.filter(|(to, _)| Some(*to) == at).count() > 0;
+        let plays = self.s.paths.iter().any(|p| p.last_packet == Some(self.now));
+        let state = self.r.state(1).unwrap();
+        let said = state.taken.is_some()
+            || state.stranger.is_some()
+            || state.announced_at.is_some()
+            || matches!(state.fine, Fine::Conflict | Fine::FormatMismatch);
+        let mute = there && !plays && !said;
+        self.mute_since = mute.then(|| self.mute_since.unwrap_or(self.now));
+        assert!(
+            // Its gap is noticed after 2 s; and after 2 s more when the one found then stops at once.
+            self.mute_since.is_none_or(|t| self.now - t <= 4_500),
+            "silent with no reason given, {state:?}:\n{}",
+            self.log.join("\n")
+        );
+    }
+
     fn check(&mut self) {
+        self.check_silence();
         let first_at = self.s.paths[0].at;
         let right = self.units.iter().any(|u| {
             let told = self.dir.held.get(&key(u.host, u.session));
             // From an address its announcement does not give, it is not told from others.
             u.name == 0
                 && u.away.is_none()
-                && told.is_some_and(|(i, ..)| i.name == NAMES[0])
+                && told.is_some_and(|(i, ..)| {
+                    i.name == NAMES[0] && address(i) == address(&Self::info(u))
+                })
                 && Self::sends(u, 0).is_some_and(|(to, _)| Some(to) == first_at)
         });
         self.right_since = right.then(|| self.right_since.unwrap_or(self.now));
@@ -1608,7 +1694,9 @@ impl World {
                 continue; // whoever sends there is right, or that one
             }
             let held = self.dir.held.get(&key(u.host, u.session));
-            let Some((_, told, _)) = held.filter(|(i, ..)| i.name == NAMES[u.name]) else {
+            let Some((_, told, _)) = held
+                .filter(|(i, ..)| i.name == NAMES[u.name] && address(i) == address(&Self::info(u)))
+            else {
                 // Nothing announced says whose it is; but its own is there to be played.
                 // The one known before is not told apart from it, nor one renamed whose new name
                 // was not heard yet: in place, or while the old one is held.
@@ -1639,11 +1727,17 @@ impl World {
             }
             // Taken under its own name's announcement and playing since, from an address that
             // the other's does not give: nothing ties it to that one.
+            // Its own name came later than the engine waits.
+            // (The second path goes by the first, which has played the same unit on.)
+            let same = |q: &usize| heard[*q] == *i;
+            let since = [0, p].into_iter().filter(same);
+            let since = since.map(|q| self.s.paths[q].since).min();
+            let late = since.is_some_and(|t| *told >= t + NEWCOMER_MS);
             let given = p == 0 && u.away.is_none();
             let kept = &self.s.paths[p].own;
             let renamed = *kept == [(host(u.host), u.session)];
             assert!(
-                !kept.is_empty() && !given && !renamed,
+                late && !kept.is_empty() && !given && !renamed,
                 "{} is played as {} though announced since {told}:\n{}",
                 NAMES[u.name],
                 NAMES[0],

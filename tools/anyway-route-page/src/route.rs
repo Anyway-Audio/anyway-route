@@ -435,6 +435,7 @@ pub(crate) fn link_summary_json(devices: &str, utc_offset_min: f64) -> String {
             since_ms: v["since_ms"].as_u64(),
             waited_ms: v["waited_ms"].as_u64().unwrap_or(0),
             connected: v["connected"].as_bool().unwrap_or(false),
+            gone: v["gone"].as_str().unwrap_or("").to_string(),
         });
     }
     let words = |s: LinkState| match s {
@@ -448,7 +449,7 @@ pub(crate) fn link_summary_json(devices: &str, utc_offset_min: f64) -> String {
         .iter()
         .map(|l| {
             json!({ "name": l.name, "state": words(l.state), "since_ms": l.since_ms,
-                "connected": l.connected, "said": l.said, "text": l.text })
+                "connected": l.connected, "gone": l.gone, "said": l.said, "text": l.text })
         })
         .collect();
     let sign = match sum.state {
@@ -459,7 +460,8 @@ pub(crate) fn link_summary_json(devices: &str, utc_offset_min: f64) -> String {
         LinkSign::None => "none",
     };
     json!({ "state": sign, "name": sum.name, "word": sum.word, "text": sum.text,
-        "spoken": sum.spoken, "count": sum.count, "devices": lines })
+        "spoken": sum.spoken, "count": sum.count, "remove": view::link::REMOVE,
+        "removeAll": sum.remove_all, "devices": lines })
     .to_string()
 }
 

@@ -8,6 +8,8 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  GONE_KEPT,
+  BEAT_MS,
   HALF_READS,
   DEVICE_ROLE,
   ENGINE_ROLE,
@@ -701,6 +703,170 @@ test("a device that could not be read whole is read again, and is never called n
   other.drive();
   assert.equal(other.isAnyway, false);
   other.close();
+  for (const p of net.peers.values()) p.close();
+});
+
+test("after a stop the sign is held until each link that was live is heard again or has failed anew, 5 s at least and 20 s at most", () => {
+  let now = 0;
+  const { net, peer } = liveNetwork({ now: () => now });
+  net.follow([1, 2].map((n) => ({ name: `E${n}`, wsUrl: `ws://127.0.4.${n}:8080/`, address: "" })));
+  const [a, b] = [1, 2].map((n) => net.peer(`ws://127.0.4.${n}:8080/`));
+  const set = (p, reachable, failed = 0) => { p.reachable = reachable; p.failedAttempts = () => failed; };
+  const hear = (...ps) => { for (const p of ps) { p.heardAt = net.attention.ms; p.lastWord = now; } };
+  const run = (ms) => { for (const end = now + ms; now < end; ) { now += BEAT_MS; net.beat(); } };
+  const stop = (ms) => { for (const p of [peer, a, b]) set(p, true); hear(peer, a, b); now += ms; };
+  run(1000);
+  assert.equal(net.checking, false);
+  // Its connections time out after the wake: held while they are made again, past the 5 s.
+  // What was sent before the stop is read just after it, and is no sign of life.
+  stop(50_000);
+  assert.equal(net.checking, true, "before the first beat");
+  net.beat();
+  hear(peer, a, b);
+  run(1500);
+  set(a, false);
+  set(b, false);
+  run(5000);
+  hear(peer);
+  assert.equal(net.checking, true);
+  set(a, true);
+  hear(a);
+  run(500);
+  assert.equal(net.checking, true, "one is not back yet");
+  set(b, true);
+  run(500);
+  assert.equal(net.checking, true, "connected is not heard");
+  hear(b);
+  run(BEAT_MS);
+  assert.equal(net.checking, false);
+  // Still "live" from before the stop, and nothing heard (no network yet): not judged by it.
+  stop(50_000);
+  net.beat();
+  run(8000);
+  assert.equal(net.checking, true);
+  hear(peer, a, b);
+  run(BEAT_MS);
+  assert.equal(net.checking, false);
+  // One that is gone: told once a new attempt has failed, from 10 s on. Those that failed before
+  // say nothing: the computer's own network was away.
+  stop(50_000);
+  net.beat();
+  set(b, false, 1);
+  run(3000);
+  hear(peer, a);
+  run(5000);
+  set(b, false, 3);
+  run(4000);
+  assert.equal(net.checking, true, "12 s after the wake, and none has failed since the 10th");
+  set(b, false, 4);
+  run(BEAT_MS);
+  assert.equal(net.checking, false);
+  // Asleep, awake for 3 s, asleep again, and the network back only 8 s after that: the second
+  // sleep is no time in which anything was tried.
+  stop(50_000);
+  net.beat();
+  run(3000);
+  set(a, false);
+  now += 50_000;
+  net.beat();
+  assert.equal(net.checking, true, "checked anew after the second stop");
+  run(8000);
+  assert.equal(net.checking, true);
+  set(a, true);
+  hear(peer, a, b);
+  run(BEAT_MS);
+  assert.equal(net.checking, false);
+  // One that neither comes back nor fails: 20 s.
+  stop(50_000);
+  net.beat();
+  set(b, false);
+  run(3000);
+  hear(peer, a);
+  run(17_000 - BEAT_MS);
+  assert.equal(net.checking, true);
+  run(BEAT_MS);
+  assert.equal(net.checking, false);
+  // The page stopped again and again: 20 s of its running in all, then it says what it knows.
+  stop(50_000);
+  set(b, false);
+  net.beat();
+  let ran = 0;
+  for (; net.checking && ran < 60_000; ran += 6000) {
+    run(6000);
+    if (!net.checking) break;
+    now += 50_000;
+    net.beat();
+    hear(peer, a);
+  }
+  assert.ok(ran >= 12_000 && ran <= 18_000, `${ran} ms`);
+  for (const p of net.peers.values()) p.close();
+});
+
+test("an engine that goes with no goodbye is kept until it is back, by its ID, or taken away; one that says goodbye is not", () => {
+  let now = 1_000_000;
+  let draws = 0;
+  const { net } = liveNetwork({ now: () => now, onChange: () => (draws += 1) });
+  const id = (n) => String(n).padStart(32, "0");
+  const at = (n, host = n) => ({ name: `Pi ${n}`, wsUrl: `ws://127.0.5.${host}:8080/`, address: "", aid: id(n) });
+  const live = (n, host = n) => Object.assign(net.peer(`ws://127.0.5.${host}:8080/`), { isAnyway: true, reachable: true, identity: { name: `Pi ${n}` }, deviceInfo: { aid: id(n) }, lastWord: now });
+  const gone = () => net.goneDevices().map((g) => [g.name, g.state, g.gone]);
+  net.follow([at(1), at(2), at(3), at(4)]);
+  for (const n of [1, 2, 3]) live(n);
+  // 2 was stopped as it should be: heard a moment before it left. 4 was never live.
+  now += 1500;
+  net.follow([at(1), at(3)]);
+  assert.deepEqual(gone(), []);
+  // 1 and 3 died: silent for a minute, then their entries ran out.
+  now += 60_000;
+  for (const n of [1, 3]) net.peer(`ws://127.0.5.${n}:8080/`).reachable = false;
+  net.follow([at(3)]);
+  assert.deepEqual(gone(), [["Pi 1", "lost", id(1)]]);
+  assert.ok(Math.abs(Date.now() - 61_500 - net.goneDevices()[0].since_ms) < 1000, "since its last word");
+  net.follow([]);
+  assert.deepEqual(gone().map((g) => g[0]), ["Pi 1", "Pi 3"]);
+  // 1 is back under another name and address: found is not enough, live is.
+  net.follow([at(1, 9)]);
+  assert.equal(gone().length, 2);
+  Object.assign(live(1, 9), { identity: { name: "Stage" } });
+  assert.deepEqual(gone().map((g) => g[0]), ["Pi 3"]);
+  // Taken away by a person.
+  draws = 0;
+  net.forget(id(3));
+  assert.deepEqual([gone(), draws], [[], 1]);
+  // Found at another address: kept until it is live there, since it may have died on the way.
+  now += 60_000;
+  net.peer("ws://127.0.5.9:8080/").reachable = false;
+  net.follow([at(1, 10)]);
+  assert.deepEqual(gone().map((g) => g[2]), [id(1)]);
+  live(1, 10);
+  assert.deepEqual(gone(), []);
+  // An entry runs out piece by piece: its address goes first, its name and ID a moment later.
+  now += 60_000;
+  net.peer("ws://127.0.5.10:8080/").reachable = false;
+  net.follow([{ ...at(1, 10), wsUrl: "" }]);
+  assert.deepEqual(gone().map((g) => g[0]), ["Pi 1"]);
+  net.follow([]);
+  assert.deepEqual(gone().map((g) => g[0]), ["Pi 1"]);
+  net.follow([at(1, 10)]);
+  live(1, 10);
+  assert.deepEqual(gone(), []);
+  // The page slept 50 s: 2 died meanwhile, its last words are read after the wake, then it leaves.
+  net.follow([at(1, 10), at(2)]);
+  live(2);
+  net.beat();
+  now += 50_000;
+  net.beat();
+  live(2);
+  now += 6000;
+  net.follow([at(1, 10)]);
+  assert.deepEqual(gone().map((g) => g[0]), ["Pi 2"]);
+  net.forget();
+  // Bounded, the newest kept; all at once by one press.
+  for (let i = 0; i < GONE_KEPT + 5; i++) net.leave({ key: `k${i}`, isAnyway: true, lastWord: 0, identity: { name: `Old ${i}` }, deviceInfo: { aid: id(1000 + i) } });
+  assert.equal(gone().length, GONE_KEPT);
+  assert.equal(gone().at(-1)[0], `Old ${GONE_KEPT + 4}`);
+  net.forget();
+  assert.deepEqual(gone(), []);
   for (const p of net.peers.values()) p.close();
 });
 

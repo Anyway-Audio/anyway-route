@@ -1054,7 +1054,7 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 20 PTP excess traffic | warn | over a 10 s window, the Syncs from the port of the master followed come at more than 1.5 times the rate its Syncs state (logMessageInterval), or a PTP management message was refused for its rate (ER 1009 5.4, 5.5, 5.8, 5.9; the text says the rates, or how many were refused). Only a stated interval of -7 (128 a second) to 4 (one each 16 s) is a rate: 127 says none is stated, and any other value is out of what any profile uses (perhaps forged) and is suspect: neither is judged. A change of the master followed, or of the interval it states, starts the window again with no verdict on the one it cut | 60 s of windows within; at once when no clock runs |
 | 21 step held | fail | with `--ptp-max-step` (off by default), the step guard of a clock holds a step of the leader's time beyond the limit while the grandmaster stayed the same: that clock keeps its old time (ER 1009 5.12, 5.13). One alert for each PTP domain whose clock holds one (the engine's, or one a stream or a send names); the text says by how much and the domain | the step is no longer held: accepted, gone back, or the guard let it go (a sleep); at once when no clock runs |
 | 22 leader refused | warn | the trusted-leader list is on (off by default) and a clock of this engine heard Announces naming a grandmaster the list does not hold: it is not followed, and does not hold the engine's clock back from serving (ER 1009 5.2). One alert; its text names the grandmasters refused in the last minute (at most 8 a clock), and follows them | none was heard for a minute, the list now holds them, or the list is turned off |
-| 23 address taken | fail | a subscription's stream is gone and another name is announced at its address: it is silent, not playing that device. Also while somebody sends to its address who is not told to be its own (below), with what a person can do. The text ends with "Route it again to play it" when pointing the subscription at its stream again plays it, and with "If it is the same device, take its new name to play it" when exactly one other name is announced at the first path's group and port and the device IDs do not say that it is another device: pointing the subscription at that name (SetEndpointAdaptationData, no description needed) keeps its outputs and plays it. The text names both: "Pulpit is gone; its address is now used by Dressing room". About the subscription; cleared when its own name is announced again, or the other goes. When its unit gave the address another name before (renamed, with no withdrawal heard) and it fell silent since, which name sends cannot be told: the text says so, and a person who points the subscription at its stream again plays it; else it waits until the old name times out, 300 s at most |
+| 23 address taken | fail | a subscription's stream is gone and another name is announced at its address: it is silent, not playing that device. Also while somebody sends to its address who is not told to be its own (below), with what a person can do. The text ends with "Route it again to play it" when pointing the subscription at its stream again plays it, and with "If it is the same device, take its new name to play it" when exactly one other name is announced at the first path's group and port, no other subscription plays that stream, it was not announced at another address before, and the device IDs do not say that it is another device: pointing the subscription at that name (SetEndpointAdaptationData, no description needed) keeps its outputs and plays it. The text names both: "Pulpit is gone; its address is now used by Dressing room". About the subscription; cleared when its own name is announced again, or the other goes. When its unit gave the address another name before (renamed, with no withdrawal heard) and it fell silent since, which name sends cannot be told: the text says so, and a person who points the subscription at its stream again plays it; else it waits until the old name times out, 300 s at most |
 | 24 unit replaced | warn | a subscription plays another unit than the one it is known by, or one that cannot be told to be the same (flag 1 of its state). The text names both, by device ID, address and session. Cleared when a person points the subscription at its stream again (below), or when the unit turns out to be the known one |
 | 25 same device ID | warn | a device found by DNS-SD states this device's ID ("Another device has this device's ID: Laptop (2) at 192.0.2.7:65001"; at most 4 are named): two computers made from one disk image. A controller that goes by the ID may take one for the other. To give the copy its own, stop its engine, delete the `device-id` file beside its patch file and start it | none found does |
 | 29 address shared | warn | a subscription plays on from an address where another name is announced too. The text names both. Cleared when the other goes, or when the audio stops (then alert 23 says what holds). 26 to 28 are not used yet |
@@ -1065,21 +1065,28 @@ is announced there decides:
 
 | Announced at the address | Played |
 |---|---|
-| its name alone | a sender its announcement gives (origin, source filter, announcer), or the one known from before, or the only one that sends there. When its announcer gave the address another name before and that has not timed out, only one its announcement gives |
+| its name alone | a sender its announcement gives (origin, source filter, announcer), or the one known from before, or the only one that sends there. When its announcer gave the address another name too and that has not timed out, only one its announcement gives |
 | another name alone | nobody (alert 23) |
 | both | a sender that only its own announcement gives; else nobody (alert 23) |
 | nothing | the one known from before; another only when nothing says where its unit is |
 
 In the place of a sender known from before, one that no announcement gives is played only after
-it has sent for 35 s, unless its name is announced anew meanwhile; alert 23 says who it is, and pointing the subscription at its stream again
-plays it at once. Audio confirmed as its own (given by its announcement, or played for 35 s while that stood), with no gap of 2 s since, plays on when another name
-comes to the address (alert 29), unless that announcement gives its sender, or is the same
-device's under another name. When two or more send and nothing tells which is right, none is
-played: the stream needs an address of its own, or its description a source filter
-(`a=source-filter`). A second path is taken only from a sender whose RTP packets are the first's.
-A subscription kept as an address alone, or by an SDP that nothing has announced yet (`follow` in
-the [patch file](patch-file.md)), plays whoever sends there. While it is silent and its name is
-announced at another address, alert 23 says where; pointing it at its stream again takes it there. A unicast stream takes any sender.
+it has sent for 35 s, unless its name is announced anew meanwhile; alert 23 says who it is, and
+pointing the subscription at its stream again plays it at once. After a silence because it could
+not be told who sends, no sender is known, also after a restart of the engine: a lone one waits
+like a new one. When two or more send and nothing tells which is right, none is played: the stream
+needs an address of its own, or its description a source filter (`a=source-filter`).
+
+Audio confirmed as its own, with no gap of 2 s since, plays on when another name comes to the
+address (alert 29), unless that announcement gives its sender, or is the same device's under
+another name. It is confirmed when its announcement gives the sender, or once it has played for
+35 s while its name was announced there and no other was.
+
+A second path is taken only from a sender whose RTP packets are the first's. A subscription kept
+as an address alone, or by an SDP that nothing has announced yet (`follow` in the
+[patch file](patch-file.md)), plays whoever sends there. While it is silent and its name is
+announced at another address, alert 23 says where; pointing it at its stream again takes it there.
+A unicast stream takes any sender.
 
 Kind 21 needs the operator: the held step is followed once it is accepted, with AnywayEngine's
 AcceptHeldStep (see "The PTP guards", below). Starting the engine again follows it too (a

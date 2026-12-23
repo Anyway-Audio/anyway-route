@@ -190,22 +190,22 @@ test("a page that is seen subscribes to the levels, a hidden one does not, and n
   peer.drive();
   assert.deepEqual(levels(), [], "not asked for yet");
   peer.wantLevels(MATRIX_LEVELS);
-  assert.deepEqual(levels(), ["71/3.1", "72/3.1"]);
-  // A trace opened, and closed: the card's too, for as long.
+  assert.deepEqual(levels(), ["71/3.1"]);
+  // A trace opened, and closed: what is received and the card's too, for as long.
   peer.wantLevels(TRACE_LEVELS);
   assert.deepEqual(levels(), ["71/3.1", "72/3.1", "73/3.1", "74/3.1"]);
   peer.wantLevels(MATRIX_LEVELS);
-  assert.deepEqual(levels(), ["71/3.1", "72/3.1"]);
+  assert.deepEqual(levels(), ["71/3.1"]);
   drawn = 0;
-  engine.queue.push({ type: "notification", ono: 72, event: "3.1", name: "Observation", value: { Reading: [-6, -9] } });
+  engine.queue.push({ type: "notification", ono: 71, event: "3.1", name: "Observation", value: { Reading: [-6, -9] } });
   peer.drive();
-  assert.deepEqual(told, [["receives", [-6, -9]]]);
+  assert.deepEqual(told, [["sends", [-6, -9]]]);
   assert.equal(drawn, 0);
   // The engine starts again, its lists under other numbers.
   FakeEngine.roles[LEVEL_LISTS.sends] = 81;
   engine.queue.push({ type: "state", state: "live" });
   peer.drive();
-  assert.deepEqual(levels(), ["72/3.1", "81/3.1"]);
+  assert.deepEqual(levels(), ["81/3.1"]);
   peer.wantLevels([]);
   assert.deepEqual(levels(), []);
   // An engine that measures nothing.
@@ -221,7 +221,7 @@ test("a page follows the levels of sixteen engines at most, its own first, and k
   const net = new Network({ homeUrl: "ws://127.0.0.1:1/", extraUrls, glue: { Engine: FakeEngine }, WebSocketImpl: class {}, now: () => 0, onChange: () => {} });
   const peers = [...net.peers.values()];
   t.after(() => peers.forEach((p) => p.close()));
-  const followed = () => peers.map((p) => p.engine.on.has("71/3.1") && p.engine.on.has("72/3.1"));
+  const followed = () => peers.map((p) => p.engine.on.has("71/3.1") && !p.engine.on.has("72/3.1"));
   const say = (p, state) => {
     p.engine.queue.push({ type: "state", state });
     p.drive();

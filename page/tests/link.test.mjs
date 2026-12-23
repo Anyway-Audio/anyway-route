@@ -7,7 +7,7 @@ import "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { Attention, BEAT_MS, CHECKING_MS, linkDevices, linkSummary } from "../page.mjs";
+import { Attention, BEAT_MS, BUSY_MS, linkDevices, linkSummary } from "../page.mjs";
 
 const peer = (key, state, name, more = {}) => ({ key, link: { state }, identity: name === null ? null : { name }, foundName: "", isAnyway: true, ...more });
 /** The core's limit (view::link::HEARD_LIMIT_MS). */
@@ -62,26 +62,21 @@ test("a page that was stopped or too busy to read does not take its own silence 
   const drain = () => { for (const f of queue.splice(0)) f(); };
   const run = (ms, every = BEAT_MS) => { for (const end = now + ms; now < end; ) { now += every; a.beat(); drain(); } };
   run(1000);
-  assert.deepEqual([a.listened, a.checking], [1000, false]);
-  for (const stop of [12_000, 22_000, 50_000]) {
+  assert.deepEqual([a.listened, a.stopped], [1000, false]);
+  // However long the stop, it counts for 2 s at most.
+  for (const stop of [12_000, 22_000, 50_000, 3_600_000]) {
     const before = a.listened;
     now += stop;
-    assert.equal(a.checking, true, "before any beat has told of the stop");
-    a.beat();
+    assert.equal(a.stopped, true, "before any beat has told of the stop");
+    assert.equal(a.beat(), true);
     drain();
-    assert.deepEqual([a.listened, a.checking], [before, true]);
-    run(CHECKING_MS - BEAT_MS);
-    assert.equal(a.checking, true);
-    run(BEAT_MS);
-    assert.equal(a.checking, false);
+    assert.deepEqual([a.listened - before, a.stopped, a.wokeAt], [BUSY_MS, false, now]);
+    run(1000);
   }
-  // A long draw: its time is not counted, and nothing is said of it.
-  const then = a.listened;
+  // A long draw is no stop.
   now += 4000;
-  assert.equal(a.checking, false);
-  a.beat();
+  assert.equal(a.beat(), false);
   drain();
-  assert.deepEqual([a.listened, a.checking], [then, false]);
   // Busy: the beats come, and what is posted behind them does not. No time was listened.
   const before = a.listened;
   for (let i = 0; i < 80; i++) { now += BEAT_MS; a.beat(); }
@@ -95,6 +90,10 @@ test("a page that was stopped or too busy to read does not take its own silence 
   assert.ok(a.listened - heardAt < HEARD);
   run(250);
   assert.ok(a.listened - heardAt >= HEARD);
+  // Also where every beat comes 3 s after the last: ten of them.
+  const slow = a.listened;
+  run(30_000, 3000);
+  assert.equal(a.listened - slow, HEARD);
   // Asked by that clock too.
   const seen = new Map();
   const sum = (listened) => linkSummary(linkDevices([peer(HOME, "live", "Laptop"), peer("ws://192.0.2.11:8080/", "connecting", null, { isAnyway: null })], HOME, new Map(), seen, 60_000 + listened * 10, listened), 0).state;

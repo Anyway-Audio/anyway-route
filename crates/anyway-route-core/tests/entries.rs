@@ -123,6 +123,18 @@ struct W {
     last: Option<u64>,
     look: u64,
     plays: Option<usize>,
+    /// When each announcement was first heard as it is held now.
+    heard: BTreeMap<String, u64>,
+    /// Who is played since when, with no gap of 2 s but one with the entry turned off (its
+    /// announcements are heard meanwhile), and when last; and whether it has had the
+    /// address that an announcement of the name "Pulpit" gives meanwhile.
+    began: Option<(usize, u64, u64)>,
+    /// The sender's address that plays, since when and until when, with no gap: one device may
+    /// send one stream after another from it.
+    sender: Option<(u8, u64, u64)>,
+    /// The entry is turned off; the group its unit sent to then.
+    off: Option<usize>,
+    given: bool,
     id: u32,
 }
 impl Drop for W {
@@ -165,6 +177,11 @@ impl W {
             last: None,
             look: 0,
             plays: None,
+            heard: BTreeMap::new(),
+            began: None,
+            sender: None,
+            off: None,
+            given: false,
             id: 0,
         }
     }
@@ -190,6 +207,7 @@ impl W {
         self.base = self.now;
         self.core = W::open(&self.dir, 0);
         self.held.clear();
+        (self.began, self.sender) = (None, None);
         (self.at, self.from, self.last, self.plays, self.listen) =
             (None, [None; 2], None, None, false);
         self.note("ENGINE again".into());
@@ -357,6 +375,7 @@ impl W {
                 }
             }
             self.held.insert(u.key(), (s.clone(), self.now));
+            self.heard.insert(u.key(), self.now);
             self.note(format!(
                 "heard {} at {} origin .{} session {}",
                 s.name, s.destination, u.origin, u.session
@@ -392,8 +411,50 @@ impl W {
             self.forget(&k);
         }
         self.air();
+        self.track();
         lock(&self.core).tick(m, x);
         self.act();
+    }
+    fn track(&mut self) {
+        if let (Some(g), Some((i, _, last))) = (self.off, self.began.as_mut()) {
+            if self.units[*i].group == g {
+                *last = self.now;
+                if let Some((.., last)) = self.sender.as_mut() {
+                    *last = self.now;
+                }
+            }
+        }
+        let Some(i) = self.plays else { return };
+        let u = &self.units[i];
+        let start = self
+            .began
+            .filter(|(p, _, last)| *p == i && self.now - last <= 2_000);
+        let gives = |s: &StreamInfo| s.name == "Pulpit" && s.origin == host(u.from);
+        let given = u.from != u.origin && self.held.values().any(|(s, _)| gives(s));
+        self.given = given || (self.given && start.is_some());
+        self.began = Some((i, start.map_or(self.now, |(_, t, _)| t), self.now));
+        let same = |(a, _, last): &(u8, u64, u64)| *a == u.from && self.now - last <= 2_000;
+        let since = self.sender.filter(same).map_or(self.now, |(_, t, _)| t);
+        self.sender = Some((u.from, since, self.now));
+    }
+    /// Why what is played cannot be known to be another's, from what the engine has heard.
+    fn unheard(&self, i: usize) -> Option<&'static str> {
+        let u = &self.units[i];
+        let says = |(s, _): &(StreamInfo, u64)| *s == info(&u.sdp());
+        if !self.held.get(&u.key()).is_some_and(says) {
+            return Some("not announced");
+        }
+        let start = self.began.map_or(self.now, |(_, t, _)| t);
+        let late = self.heard.get(&u.key());
+        if late.is_some_and(|t| *t >= start + 35_000) {
+            return Some("announced later than the engine waits");
+        }
+        // Its address has played for longer, with another stream of the device before this one.
+        let start = self.sender.map_or(self.now, |(_, t, _)| t);
+        if u.from != u.origin && late.is_some_and(|t| *t >= start + 35_000) {
+            return Some("took the place of its device's other stream with no gap");
+        }
+        (self.given).then_some("has the address an announcement of the name gives")
     }
     fn forget(&mut self, k: &str) {
         let (m, x) = self.t();
@@ -857,4 +918,589 @@ fn a_name_announced_elsewhere_is_said_and_followed_when_routed_again() {
     }
     println!("announced elsewhere: {bad} bad");
     assert_eq!(bad, 0);
+}
+
+/// How long a sender has played counts for one stream: routed to another that the same device
+/// sends, the wait for another unit's announcement starts anew.
+#[test]
+fn the_wait_for_an_announcement_starts_anew_for_another_stream() {
+    let mut w = W::new("anew");
+    // One device sends both; its Drums are announced, by a computer.
+    let drums = w.unit(2, 0, 200, 11, true);
+    // Pulpit is announced and silent; what the device sends there is Dressing, announced late.
+    let pulpit = w.unit(0, 1, 201, 12, true);
+    let dressing = w.unit(1, 1, 13, 11, true);
+    w.units[dressing].told = false;
+    w.run(3_000);
+    w.units[pulpit].on = false;
+    let u = w.units[drums].clone();
+    w.enter(Click, &u, false);
+    w.run(60_000);
+    let id = EndpointId(w.id);
+    w.change(Change::SetSource {
+        id,
+        stream: StreamRef {
+            name: "Pulpit".into(),
+            identity: None,
+            sdp: None,
+        },
+    });
+    w.run(3_000);
+    w.change(Change::SetEnabled { id, on: false });
+    w.run(1_000);
+    w.change(Change::SetEnabled { id, on: true });
+    w.run(5_000);
+    w.units[dressing].told = true;
+    w.units[dressing].next = w.now + 100;
+    w.run(3_000);
+    let r = w.run(20_000);
+    assert_eq!(r[dressing].0, 0, "{}", w.log.join("\n"));
+}
+
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) % n
+    }
+    fn one_in(&mut self, n: u64) -> bool {
+        self.below(n) == 0
+    }
+}
+
+#[derive(Default)]
+struct Tally(BTreeMap<String, (u64, u64, u64, u64, String)>);
+impl Tally {
+    fn add(&mut self, class: String, ms: u64, seed: u64, at: u64, log: &[String], end: &str) {
+        let e = self.0.entry(class).or_default();
+        e.0 += 1;
+        if ms > e.1 {
+            let mut l: Vec<String> = log.iter().rev().take(40).rev().cloned().collect();
+            l.push(end.into());
+            (e.1, e.2, e.3, e.4) = (ms, seed, at, l.join("\n"));
+        }
+    }
+}
+
+/// A class of fault, and since when.
+type Since = Option<(String, u64)>;
+
+/// One network of `secs`; the last 420 s are quiet.
+fn network(seed: u64, secs: u64, t: &mut Tally) {
+    let mut g = Rng(seed.wrapping_mul(0xa076_1d64_78bd_642f) | 1);
+    let way = WAYS[g.below(12) as usize];
+    let two = g.one_in(3);
+    let proxy = g.one_in(4);
+    let mut w = W::new(&format!("net{seed}"));
+    let mut n = 10u8;
+    let mut addr = move || {
+        n = if n >= 190 { 10 } else { n + 1 };
+        n
+    };
+    for i in 0..4 {
+        let from = addr();
+        let origin = if proxy {
+            200
+        } else if g.one_in(3) {
+            addr()
+        } else {
+            from
+        };
+        let (name, gr) = if i == 0 {
+            (0, 0)
+        } else {
+            (g.below(3) as usize, g.below(3) as usize)
+        };
+        let on = i == 0 || g.one_in(2);
+        let u = w.unit(name, gr, origin, from, on);
+        w.units[u].twice = two && g.one_in(2);
+        w.units[u].period = [2_000, 30_000, 30_000, 60_000][g.below(4) as usize];
+        w.units[u].next = 100 + g.below(4_000);
+    }
+    // Two streams of one device: one address sends both, to two groups.
+    let twins = g.one_in(3);
+    if twins {
+        let (origin, from) = (w.units[0].origin, w.units[0].from);
+        let v = &mut w.units[1];
+        (v.origin, v.from, v.group) = (origin, from, 1);
+    }
+    let u = w.units[0].clone();
+    if !way.first() {
+        w.run(5_000);
+    }
+    w.enter(way, &u, two);
+    let mut session = 5_000u64;
+    let (mut wrong, mut mute): (Since, Since) = (None, None);
+    let mut lone: Option<u64> = None;
+    let end = w.now + secs * 1_000;
+    let mut at_last = w.now;
+    while w.now < end {
+        if w.now + 420_000 < end && g.one_in(130) {
+            let i = g.below(4) as usize;
+            let new = addr();
+            let u = w.units[i].clone();
+            let k = u.key();
+            let what = g.below(15);
+            match what {
+                0 => w.units[i].on = false,
+                1 => {
+                    if u.on {
+                        w.units[i].on = false;
+                        w.forget(&k);
+                    }
+                }
+                2..=4 => {
+                    if !u.on {
+                        let v = &mut w.units[i];
+                        v.on = true;
+                        v.next = w.now + [100, 1_000, 10_000, 45_000][g.below(4) as usize];
+                        if g.one_in(2) {
+                            session += 1;
+                            v.session = session;
+                        }
+                        if g.one_in(3) {
+                            v.name = g.below(3) as usize;
+                            v.group = g.below(3) as usize;
+                            session += 1;
+                            v.session = session;
+                        }
+                    }
+                }
+                // Two units change names, or groups, with one another.
+                5 | 6 => {
+                    let j = (i + 1 + g.below(3) as usize) % 4;
+                    let (a, b) = (w.units[i].clone(), w.units[j].clone());
+                    if what == 5 {
+                        (w.units[i].name, w.units[j].name) = (b.name, a.name);
+                    } else {
+                        (w.units[i].group, w.units[j].group) = (b.group, a.group);
+                    }
+                    w.units[i].next = w.now + 100;
+                    w.units[j].next = w.now + [100, 100, 8_000][g.below(3) as usize];
+                }
+                7 => {
+                    if u.on {
+                        w.units[i].name = g.below(3) as usize;
+                        w.units[i].next = w.now + 100;
+                        if g.one_in(2) {
+                            w.forget(&k);
+                            session += 1;
+                            w.units[i].session = session;
+                        }
+                    }
+                }
+                8 => {
+                    if u.origin != u.from {
+                        w.units[i].from = new;
+                    }
+                }
+                9 => {
+                    if u.origin == u.from {
+                        w.units[i].on = false;
+                        (w.units[i].from, w.units[i].origin) = (new, new);
+                        w.run(4_000);
+                        w.units[i].on = true;
+                        w.units[i].next = w.now + 300;
+                    }
+                }
+                10 => w.units[i].told = !u.told,
+                11 => w.restart(),
+                // A person routes it again; turns it off and on; a controller sets it again.
+                12 => {
+                    let id = EndpointId(w.id);
+                    w.note("PERSON routes it again".into());
+                    w.change(Change::SetSource {
+                        id,
+                        stream: StreamRef {
+                            name: "Pulpit".into(),
+                            identity: None,
+                            sdp: None,
+                        },
+                    });
+                }
+                13 => {
+                    let id = EndpointId(w.id);
+                    w.off = w.plays.map(|i| w.units[i].group);
+                    w.change(Change::SetEnabled { id, on: false });
+                    w.run(1_000 + g.below(20_000));
+                    w.change(Change::SetEnabled { id, on: true });
+                    w.off = None;
+                }
+                _ => {
+                    let (a, b) = w.t();
+                    let id = w.id;
+                    lock(&w.core).set_again(a, b, id);
+                    w.note("set again".into());
+                    w.act();
+                }
+            }
+            if twins {
+                // One device: one address, and never both streams at one group.
+                let (from, origin) = (w.units[i.min(1)].from, w.units[i.min(1)].origin);
+                for v in &mut w.units[..2] {
+                    (v.from, v.origin) = (from, origin);
+                }
+                if w.units[0].group == w.units[1].group {
+                    w.units[1].group = (w.units[0].group + 1 + g.below(2) as usize) % 3;
+                    w.units[1].next = w.now + 100;
+                }
+            }
+            if what < 11 {
+                let u = &w.units[i];
+                let s = format!("event {what}: unit {i} {u:?}");
+                w.note(s);
+            }
+        }
+        if w.now > at_last + 100 {
+            // The event ran on by itself: nothing was looked at meanwhile.
+            (wrong, mute, lone) = (None, None, None);
+        }
+        w.step();
+        at_last = w.now;
+        let (state, follow, at, alerts) = {
+            let c = lock(&w.core);
+            let s = c.patch().get(w.id).unwrap();
+            let at =
+                w.at.as_ref()
+                    .map(|(a, _)| a.destination)
+                    .or_else(|| s.paths[0].sdp.as_deref().map(|t| info(t).destination));
+            (
+                c.state(w.id).cloned(),
+                s.follow,
+                at,
+                c.health()
+                    .alerts()
+                    .iter()
+                    .filter(|a| a.endpoint == w.id)
+                    .map(|a| format!("{}: {}", a.kind.number(), a.text))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let state = state.unwrap();
+        let tail = format!("   now {} follow {follow:?} state {:?} taken {:?} stranger {:?} announced_at {:?} alerts {alerts:?}\n   units {:#?}", w.now, state.fine, state.taken, state.stranger, state.announced_at, w.units.iter().map(|u| format!("{u:?}")).collect::<Vec<_>>());
+        let told = |u: &U| {
+            w.held
+                .get(&u.key())
+                .is_some_and(|(s, _)| *s == info(&u.sdp()))
+        };
+        let by_name = follow == Some(anyway_route_core::patch::Follow::Name);
+        // Another unit, whose own announcement says so.
+        let class = w.plays.filter(|i| w.units[*i].name != 0 && by_name).map(|i| {
+            let u = &w.units[i];
+            let first = w.held.values().any(|(s, _)| s.name == "Pulpit" && Some(s.destination) == at);
+            let right = w.units.iter().any(|v| v.on && v.name == 0 && told(v) && Some(group(v.group, false)) == at);
+            let person = w.log.iter().any(|l| l.contains("PERSON"));
+            let alerts: Vec<&String> = alerts.iter().filter(|a| !a.starts_with("3:")).collect();
+            format!("WRONG right one there too {right} | a person pressed before {person} | {} | gives its address {} | Pulpit announced there {first} | alert {:?}", w.unheard(i).unwrap_or("ANNOUNCED"), u.from == u.origin, alerts.iter().map(|a| a[..2].to_string()).collect::<Vec<_>>())
+        });
+        if wrong.as_ref().map(|(c, _)| c) != class.as_ref() {
+            if let Some((c, s)) = wrong.take() {
+                t.add(c, w.now - s, seed, s, &w.log, &tail);
+            }
+            wrong = class.map(|c| (c, w.now));
+        }
+        // Silent though somebody sends to its address, and no word of why.
+        let there: Vec<&U> = w
+            .units
+            .iter()
+            .filter(|u| u.on && Some(group(u.group, false)) == at)
+            .collect();
+        let said = state.taken.is_some()
+            || state.stranger.is_some()
+            || state.announced_at.is_some()
+            || matches!(
+                state.fine,
+                Fine::Conflict | Fine::Disabled | Fine::NoOutputs | Fine::FormatMismatch
+            );
+        let class = (w.plays.is_none() && !there.is_empty() && !said).then(|| {
+            format!(
+                "SILENT, no reason said: {} send there, its own among them {}",
+                there.len(),
+                there.iter().any(|u| u.name == 0)
+            )
+        });
+        if mute.as_ref().map(|(c, _)| c) != class.as_ref() {
+            if let Some((c, s)) = mute.take() {
+                if w.now - s > 4_500 {
+                    t.add(c, w.now - s, seed, s, &w.log, &tail);
+                }
+            }
+            mute = class.map(|c| (c, w.now));
+        }
+        // Its own there, announced, alone in every way.
+        let own: Vec<&U> = w.units.iter().filter(|u| u.on && u.name == 0).collect();
+        let clear = by_name && own.len() == 1 && told(own[0]) && state.fine != Fine::Disabled && {
+            let g0 = group(own[0].group, false);
+            !w.units
+                .iter()
+                .any(|u| u.on && u.name != 0 && u.group == own[0].group)
+                && w.held
+                    .values()
+                    .all(|(s, _)| (s.name == "Pulpit") == (s.destination == g0))
+        };
+        if clear && w.plays.is_none() && !said {
+            lone.get_or_insert(w.now);
+        } else if let Some(s) = lone.take() {
+            // Rule 7 tries the addresses of a name in turn, one in 30 s.
+            if w.now - s > 31_000 {
+                t.add(
+                    "LATE: its own alone and announced, not played".into(),
+                    w.now - s,
+                    seed,
+                    s,
+                    &w.log,
+                    &tail,
+                );
+            }
+        }
+    }
+    // As above, with the same limits.
+    let mute = mute.filter(|(_, s)| w.now - s > 4_500);
+    let lone = lone.filter(|s| w.now - s > 31_000);
+    let lone = lone.map(|s| ("LATE to the very end".to_string(), s));
+    for (c, s) in wrong.into_iter().chain(mute).chain(lone) {
+        t.add(format!("END {c}"), w.now - s, seed, s, &w.log, "");
+    }
+}
+
+#[test]
+fn nobody_is_played_against_an_announcement_and_every_silence_says_why() {
+    let of = |n: &str, d| {
+        std::env::var(n)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let mut t = Tally::default();
+    let from: u64 = of("RV_FROM", 1);
+    for seed in from..from + of("RV_SEEDS", 40) {
+        network(seed, 1_500, &mut t);
+    }
+    for (c, m) in &t.0 {
+        println!(
+            "RV {:>5} times, longest {:>7} ms (seed {}, at {}): {c}",
+            m.0, m.1, m.2, m.3
+        );
+    }
+    // An announcement heard is never played against, whatever alert is up. Only what the engine
+    // could not know is told apart (`unheard`). No silence is without a reason while somebody sends there.
+    let mut bad = 0;
+    for (c, m) in &t.0 {
+        let failed = c.contains("| ANNOUNCED |") || !c.contains("WRONG");
+        bad += usize::from(failed);
+        if failed || std::env::var_os("RV_ALL").is_some() {
+            println!("\n#### {c}\n{}", m.4);
+        }
+    }
+    assert_eq!(bad, 0, "classes of faults, above");
+}
+
+impl W {
+    fn tell(&self, what: &str) {
+        let c = lock(&self.core);
+        let s = c.state(self.id).unwrap();
+        println!(
+            "{:>7} {what}: plays {:?} | {:?} taken {:?} untold {} stranger {:?} announced_at {:?}",
+            self.now,
+            self.plays
+                .map(|i| (NAMES[self.units[i].name], self.units[i].from)),
+            s.fine,
+            s.taken,
+            s.untold,
+            s.stranger,
+            s.announced_at
+        );
+        for a in c.health().alerts().iter().filter(|a| a.endpoint == self.id) {
+            println!("           alert {} {}", a.kind.number(), a.text);
+        }
+        println!(
+            "           identity {:?} follow {:?}",
+            c.patch().get(self.id).unwrap().identity,
+            c.patch().get(self.id).unwrap().follow
+        );
+    }
+}
+
+/// Correctly silent, then the engine starts again.
+#[test]
+fn an_engine_started_again_is_as_silent_as_it_was() {
+    for (way, away, order) in [
+        (SdpFirst, false, 0),
+        (SdpFirst, false, 1),
+        (SdpFirst, true, 0),
+        (NameFirst, false, 0),
+        (FileName, false, 0),
+        (Click, false, 0),
+        (NmosSdp, false, 0),
+    ] {
+        println!("== {way:?}, Pulpit's own sender away {away}, order {order}");
+        let mut w = W::new(&format!("x01{way:?}{away}{order}"));
+        // The other sends from an address its announcement does not give, and is not announced yet.
+        let o = w.unit(1, 0, 12, 22, true);
+        w.units[o].told = false;
+        let a = w.unit(0, 0, 11, if away { 21 } else { 11 }, false);
+        let u = w.units[a].clone();
+        // Its own is off, or is announced and does not send (its audio is stopped).
+        if !way.first() {
+            w.held.clear();
+            let s = info(&u.sdp());
+            let (m, x) = w.t();
+            w.held.insert(u.key(), (s.clone(), 0));
+            lock(&w.core).found(
+                m,
+                x,
+                Sighting {
+                    addresses: vec![(s.destination, s.port)],
+                    stream: s,
+                    key: u.key(),
+                    heard_from: Some(host(11)),
+                    second: None,
+                },
+            );
+        }
+        w.enter(way, &u, false);
+        w.run(2_000);
+        w.tell("only the other sends, nothing said of it");
+        if way.first() {
+            let s = info(&u.sdp());
+            let (m, x) = w.t();
+            w.held.insert(u.key(), (s.clone(), w.now));
+            lock(&w.core).found(
+                m,
+                x,
+                Sighting {
+                    addresses: vec![(s.destination, s.port)],
+                    stream: s,
+                    key: u.key(),
+                    heard_from: Some(host(11)),
+                    second: None,
+                },
+            );
+            w.act();
+        }
+        w.run(10_000);
+        w.tell("Pulpit announced");
+        (w.units[o].told, w.units[o].next) = (true, w.now + 100);
+        w.run(5_000);
+        w.tell("Dressing announced");
+        w.units[a].on = true;
+        w.run(20_000);
+        w.tell("Pulpit sends too");
+        w.restart();
+        w.units[a].next = w.now + if order == 0 { 300 } else { 2_000 };
+        w.units[o].next = w.now + if order == 0 { 2_000 } else { 300 };
+        w.run(60_000);
+        w.tell("60 s after the engine started again");
+        assert_ne!(w.plays, Some(o), "Dressing as Pulpit");
+        if way == SdpFirst && order == 0 {
+            println!("{}", w.log.join("\n"));
+        }
+    }
+}
+
+/// One device with two streams changes their groups round.
+#[test]
+fn a_device_that_moves_its_streams_round_is_followed() {
+    for (gap, moved) in [
+        (0u64, false),
+        (0, true),
+        (300, false),
+        (5_000, false),
+        (5_000, true),
+    ] {
+        let mut w = W::new(&format!("x02{gap}{moved}"));
+        let a = w.unit(0, 0, 11, 11, true);
+        let b = w.unit(2, 1, 11, 11, true);
+        w.run(3_000);
+        let u = w.units[a].clone();
+        w.enter(Click, &u, false);
+        w.run(20_000);
+        (w.units[a].group, w.units[b].group) = (1, 0);
+        // Which announcement is heard first.
+        let (first, second) = if moved { (b, a) } else { (a, b) };
+        (w.units[first].next, w.units[second].next) = (w.now + 100, w.now + 200 + gap);
+        let r = w.run(290_000);
+        println!("== gap {gap}, the other's first {moved}: Pulpit played {} of 290000, first after {:?}; the other {}", r[a].0, r[a].1, r[b].0);
+        w.tell("after");
+        assert!(r[a].0 >= 284_000 && r[b].0 == 0, "{r:?}");
+        println!(
+            "{}",
+            w.log
+                .iter()
+                .rev()
+                .take(14)
+                .rev()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+}
+
+/// x02 (its own first): what gets it out.
+#[test]
+fn a_stream_moved_to_where_another_was_is_played_whatever_a_person_does() {
+    for how in [
+        "route again",
+        "engine again",
+        "the page's advice: take the new name",
+        "two devices, not one",
+        "only Pulpit moves, Drums is withdrawn first",
+        "a stream moves to where another of the device was, that one moves on",
+    ] {
+        let mut w = W::new(&format!("x03{}", how.len()));
+        let two = how.starts_with("two devices");
+        let a = w.unit(0, 0, 11, 11, true);
+        let o = if two { 12 } else { 11 };
+        let b = w.unit(2, 1, o, o, true);
+        w.run(3_000);
+        let u = w.units[a].clone();
+        w.enter(Click, &u, false);
+        w.run(20_000);
+        let k = w.units[b].key();
+        if how.starts_with("only") {
+            w.units[b].on = false;
+            w.forget(&k);
+            w.run(100);
+            w.units[a].group = 1;
+            w.units[a].next = w.now + 100;
+        } else if how.starts_with("a stream") {
+            w.units[a].group = 1;
+            w.units[a].next = w.now + 100;
+            w.units[b].group = 2;
+            w.units[b].next = w.now + 400;
+        } else {
+            (w.units[a].group, w.units[b].group) = (1, 0);
+            (w.units[a].next, w.units[b].next) = (w.now + 100, w.now + 200);
+        }
+        w.run(20_000);
+        let name = if how.starts_with("the page") {
+            "Drums"
+        } else {
+            "Pulpit"
+        };
+        if how == "engine again" {
+            w.restart();
+        }
+        if how == "route again" || name == "Drums" {
+            w.change(Change::SetSource {
+                id: EndpointId(w.id),
+                stream: StreamRef {
+                    name: name.into(),
+                    identity: None,
+                    sdp: None,
+                },
+            });
+        }
+        let r = w.run(60_000);
+        let right = if name == "Drums" { b } else { a };
+        assert!(r[right].0 >= 59_000, "{how}: {r:?}\n{}", w.log.join("\n"));
+        println!(
+            "== {how}: then Pulpit {} of 60000, the other {}",
+            r[a].0, r[b].0
+        );
+        w.tell("after");
+    }
 }

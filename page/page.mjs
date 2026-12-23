@@ -36,8 +36,8 @@ export const DEVICE_MANAGER = 1;
 
 /**
  * The engine's lists of levels (OcaNumericObserverList objects), by role path: what each send's
- * channels send and what is received for each output, which the matrix shows; and the card's
- * inputs and what its outputs play, which an open trace shows.
+ * channels send, which the matrix shows; and what is received for each output, the card's inputs
+ * and what its outputs play, which an open trace shows.
  */
 export const LEVEL_LISTS = Object.freeze({
   sends: "Meters/Send Levels",
@@ -48,15 +48,16 @@ export const LEVEL_LISTS = Object.freeze({
 /** The most engines whose levels one page follows. */
 export const MAX_LEVEL_ENGINES = 16;
 /** The lists the matrix needs, and those an open trace does too. */
-export const MATRIX_LEVELS = Object.freeze(["sends", "receives"]);
+export const MATRIX_LEVELS = Object.freeze(["sends"]);
 export const TRACE_LEVELS = Object.freeze(["sends", "receives", "inputs", "outputs"]);
 
 /**
  * The time the page itself was running and reading, by a beat every BEAT_MS. A page that was
  * stopped (its computer asleep, its tab frozen) or too busy to read its sockets did not listen in
  * that time, and must not take its own silence for a device's:
- * - a gap of more than BUSY_MS between two beats counts for nothing; one of more than STOPPED_MS
- *   is a stop, not a busy page, and starts CHECKING_MS in which nothing is judged (`checking`);
+ * - a gap between two beats counts for BUSY_MS at most;
+ * - one of more than STOPPED_MS is a stop, not a busy page (`wokeAt`): Network.checking then holds
+ *   the sign while the page reads its links again;
  * - `listened`, the time silence is counted by, moves only once what waited to be read when the
  *   beat came has had its turn: each beat posts a message behind it (`post`), and the time is
  *   the beat's when that message comes.
@@ -64,7 +65,13 @@ export const TRACE_LEVELS = Object.freeze(["sends", "receives", "inputs", "outpu
 export const BEAT_MS = 250;
 export const BUSY_MS = 2000;
 export const STOPPED_MS = 5000;
-export const CHECKING_MS = 5000;
+/**
+ * After a stop the sign is held this long at least, and at most (Network.checking); and from when
+ * on a failed attempt to reach an engine tells anything: a computer's own network needs a few
+ * seconds after a sleep.
+ */
+export const CHECKING_MS = [5000, 20_000];
+export const FAILED_TELLS_MS = 10_000;
 export class Attention {
   constructor(now, post = (f) => f()) {
     this.now = now;
@@ -72,25 +79,28 @@ export class Attention {
     this.ms = 0;
     this.listened = 0;
     this.last = now();
-    this.checkingUntil = 0;
+    /** When the page last went on after a stop; null before the first. */
+    this.wokeAt = null;
   }
 
+  /** Whether this beat ended a stop. */
   beat() {
     const at = this.now();
     const gap = Math.max(0, at - this.last);
     this.last = at;
-    if (gap > STOPPED_MS) this.checkingUntil = this.ms + CHECKING_MS;
-    if (gap <= BUSY_MS) this.ms += gap;
+    const woke = gap > STOPPED_MS;
+    if (woke) this.wokeAt = at;
+    this.ms += Math.min(gap, BUSY_MS);
     const ms = this.ms;
     this.post(() => {
       this.listened = Math.max(this.listened, ms);
     });
+    return woke;
   }
 
-  /** The page was stopped a moment ago: what it knows of its links is not judged yet. */
-  get checking() {
-    // A stop that no beat has told of yet counts as well.
-    return this.ms < this.checkingUntil || this.now() - this.last > STOPPED_MS;
+  /** Stopped, and no beat has told of it yet. */
+  get stopped() {
+    return this.now() - this.last > STOPPED_MS;
   }
 }
 
@@ -108,6 +118,14 @@ function postBehind() {
   };
 }
 
+/**
+ * A device that leaves the list of those found within this time of its last word has said
+ * goodbye (it was stopped as it should be). One that died is silent long before its entry in the
+ * list runs out.
+ */
+export const GOODBYE_MS = 10_000;
+/** The most devices kept that went without a goodbye, the newest. */
+export const GONE_KEPT = 64;
 /** How often in a row a device that could not be read whole is read again. */
 export const HALF_READS = 3;
 /** The AES70 keep-alive the page asks of each device (AES70-3 6.4): 10 s. */
@@ -2267,6 +2285,8 @@ export class Peer {
     this.link = { state: "connecting" };
     /** When anything was last heard from it, in the page's own running time (Attention); null before. */
     this.heardAt = null;
+    /** The same by the clock on the wall, a stopped page's time and all (Network.leave). */
+    this.lastWord = null;
     this.reachable = false;
     this.identity = null;
     this.isAnyway = null;
@@ -2430,6 +2450,7 @@ export class Peer {
     socket.onmessage = (ev) => {
       if (!(ev.data instanceof ArrayBuffer)) return;
       this.heardAt = this.attention.ms;
+      this.lastWord = this.now();
       this.engine.receive(id, ev.data, this.now());
       this.drive();
     };
@@ -2542,6 +2563,11 @@ export class Peer {
     const found = [DEVICE_ROLE, STREAMS_ROLE, ENGINE_ROLE].filter((r) => this.findRole(r) !== null);
     if (found.length === 3) return false;
     return Boolean(this.engine.state().truncated) || (this.isAnyway === true && !found.includes(DEVICE_ROLE));
+  }
+
+  /** Attempts to connect that failed since the connection last held. */
+  failedAttempts() {
+    return this.engine.state().failedAttempts ?? 0;
   }
 
   /** Drops the connection; the engine makes another after its wait. */
@@ -3171,7 +3197,11 @@ export class Network {
     this.levelEngines = { followed: 0, of: 0 };
     this.peers = new Map();
     this.attention = new Attention(now, postBehind());
-    const beating = setInterval(() => this.attention.beat(), BEAT_MS);
+    /** Engines that were live and went without a goodbye, by their ID (engineId): `{ name, since }`. */
+    this.gone = new Map();
+    /** The check after a stop: since when, and the engines that were live then, each with its failed attempts. */
+    this.check = null;
+    const beating = setInterval(() => this.beat(), BEAT_MS);
     // In Node (the tests) it holds nothing open.
     beating.unref?.();
     this.homeKey = normalUrl(homeUrl);
@@ -3191,6 +3221,52 @@ export class Network {
     const engines = [...this.peers.values()].filter((p) => p.isAnyway && p.reachable);
     this.levelEngines = { followed: Math.min(engines.length, MAX_LEVEL_ENGINES), of: engines.length };
     engines.forEach((p, i) => p.wantLevels(i < MAX_LEVEL_ENGINES ? this.levelsWanted : []));
+  }
+
+  beat() {
+    if (this.attention.beat()) {
+      // Each stop begins the check anew, with those still looked for: nothing was tried while the
+      // page stood. `first` is the page's own time at the first of stops in a row.
+      const was = this.check;
+      const live = [...this.peers.values()].filter((p) => p.reachable || was?.live.has(p.key));
+      const { wokeAt: at, ms } = this.attention;
+      this.check = { at, ms, first: was?.first ?? ms, live: new Map(live.map((p) => [p.key, p.failedAttempts()])) };
+      this.onChange();
+    }
+    if (this.check && !this.stillChecking()) {
+      this.check = null;
+      this.onChange();
+    }
+  }
+
+  /**
+   * After a stop the page's own connections may have timed out, and it makes and reads them again.
+   * Until each engine that was live before was heard after the wake (that its connection still
+   * counts as live says nothing: it is left over from before), or a new attempt to reach it has
+   * failed, what the page knows of its links is not judged: CHECKING_MS, at least and at most.
+   */
+  stillChecking() {
+    const since = this.attention.now() - this.check.at;
+    // What fails before FAILED_TELLS_MS says nothing, neither then nor later.
+    if (since < FAILED_TELLS_MS) {
+      for (const key of this.check.live.keys()) this.check.live.set(key, this.peers.get(key)?.failedAttempts() ?? 0);
+    }
+    if (since < CHECKING_MS[0]) return true;
+    // Stops in a row cannot hold it for good: the page's own time from the first counts too.
+    if (Math.max(since, this.attention.ms - this.check.first) >= CHECKING_MS[1]) return false;
+    return [...this.check.live].some(([key, failed]) => {
+      const p = this.peers.get(key);
+      if (!p || p.closedForGood) return false;
+      // Not what was sent before the stop and read after it: its clock is asked every
+      // CLOCK_POLL_MS, so a living one has said something new by then.
+      if (p.reachable && p.heardAt >= this.check.ms + CLOCK_POLL_MS) return false;
+      return since < FAILED_TELLS_MS || p.failedAttempts() <= failed;
+    });
+  }
+
+  /** The page was stopped a moment ago and reads its links again: the sign says so. */
+  get checking() {
+    return this.check !== null || this.attention.stopped;
   }
 
   /** The kinds of levels the page shows (Peer.wantLevels), now and for engines to come. */
@@ -3268,6 +3344,7 @@ export class Network {
     }
     for (const [key, p] of this.peers) {
       if (key === this.homeKey || this.extras.includes(key) || listed.has(key)) continue;
+      this.leave(p);
       p.close();
       this.peers.delete(key);
     }
@@ -3281,6 +3358,38 @@ export class Network {
   /** What the page says about devices it did not open: `{ignored: [url], notOpened: n}`. */
   notes() {
     return { ignored: [...new Set([...this.ignoredExtras, ...this.ignoredFound])], notOpened: this.notOpened.size };
+  }
+
+  /**
+   * A peer whose device is not in the list of those found any more. An engine that was
+   * live, went silent and left with no goodbye is kept, for the link sign to say, until it is
+   * back or a person takes it away.
+   */
+  leave(p) {
+    const id = engineId(p);
+    if (p.isAnyway !== true || p.lastWord === null) return;
+    const silent = this.now() - p.lastWord;
+    // Just after a stop of the page itself its last word may have waited to be read since before:
+    // whether it said goodbye is not known then, and it is kept.
+    const slept = this.attention.wokeAt !== null && this.now() - this.attention.wokeAt < CHECKING_MS[1];
+    // One found at another address is kept as well, until it is live there.
+    if (silent <= GOODBYE_MS && !slept) return;
+    this.gone.delete(id);
+    this.gone.set(id, { name: (p.identity && p.identity.name) || p.foundName || p.key, since: Math.round(Date.now() - silent) });
+    while (this.gone.size > GONE_KEPT) this.gone.delete(this.gone.keys().next().value);
+  }
+
+  /** Those gone, for the link sign (linkDevices), without any that is back: by its ID, whatever its name or address. */
+  goneDevices() {
+    for (const p of this.peers.values()) if (p.reachable) this.gone.delete(engineId(p));
+    return [...this.gone].map(([id, g]) => ({ name: g.name, state: "lost", since_ms: g.since, waited_ms: 0, connected: false, gone: id }));
+  }
+
+  /** Takes one gone device away, or all (`id` null). */
+  forget(id = null) {
+    if (id === null) this.gone.clear();
+    else this.gone.delete(id);
+    this.onChange();
   }
 
   snapshots() {
@@ -4048,11 +4157,11 @@ function start() {
   /** Watches the matrix's header rows' heights, for the rows that stick under them. */
   let headSizes = null;
 
-  // --- levels: one mark in each send channel's header and each output's. A level sets an
+  // --- levels: one mark in each send channel's header. A level sets an
   // attribute on its mark and nothing else: the matrix is not drawn for it, and nothing moves.
 
   const levels = new LevelBook();
-  /** The marks as last built, by row or column key. */
+  /** The marks as last built, by row key. */
   let meters = new Map();
 
   function meter(key) {
@@ -4076,7 +4185,7 @@ function start() {
     for (const n of document.querySelectorAll("[data-level-of]")) text(n, `level ${levels.words(n.dataset.levelOf)}`);
   }
 
-  /** The levels the page shows now: none while hidden, the card's too while a trace is open. */
+  /** The levels the page shows now: none while hidden, all of them while a trace is open. */
   function followLevels() {
     if (network) network.wantLevels(document.hidden ? [] : traced !== null ? TRACE_LEVELS : MATRIX_LEVELS);
   }
@@ -4087,7 +4196,7 @@ function start() {
    * faster, and never of the one in focus: a name that changes there is read out again.
    */
   function nameLevel(b) {
-    attr(b, "aria-label", `${b.dataset.called}, ${b.dataset.send ? "sends" : "receives, before the card"}: ${levels.words(b.dataset.levelName)}`);
+    attr(b, "aria-label", `${b.dataset.called}, sends: ${levels.words(b.dataset.levelName)}`);
   }
   ui.matrix.addEventListener("focusin", (ev) => {
     const b = ev.target.closest("button[data-level-name]");
@@ -4123,13 +4232,13 @@ function start() {
     if (traced !== null) paintTraceLevels();
   }, LEVELS_STALE_MS / 2);
 
-  // A header's title says its level in words, as it is when the pointer comes to it.
+  // A send channel's title says its level in words, as it is when the pointer comes to it.
   ui.matrix.addEventListener("pointerover", (ev) => {
-    const th = ev.target.closest("th.rh[data-row], th.ch[data-col]");
+    const th = ev.target.closest("th.rh[data-row]");
     const b = th?.querySelector("button[data-level-name]");
     if (!b) return;
     th.dataset.said ??= th.title;
-    th.title = `${th.dataset.said}\n${b.dataset.send ? "Sends" : "Receives, before the card"}: ${levels.words(b.dataset.levelName)}`;
+    th.title = `${th.dataset.said}\nSends: ${levels.words(b.dataset.levelName)}`;
   });
 
   function buildMatrix(v, columns, rowList) {
@@ -4242,9 +4351,7 @@ function start() {
             const nm = el("button", "name v", c.ch.label);
             nm.type = "button";
             nm.dataset.receive = c.key;
-            nm.dataset.levelName = c.ch.key;
-            nm.dataset.called = c.ch.label;
-            th3.append(nm, meter(c.ch.key));
+            th3.append(nm);
             h3.append(th3);
           }
         }
@@ -6843,8 +6950,8 @@ function start() {
   function drawLink(v, link) {
     const names = new Map(v.receives.map((d) => [d.key, d.place ? `${d.place} / ${d.name}` : d.name]));
     // Just stopped or asleep: the sign keeps what it last said, and says that it checks.
-    const checking = network.attention.checking && linkSum !== null;
-    const sum = checking ? linkSum : linkSummary(linkDevices(network.snapshots(), network.homeKey, names, linkSeen, Date.now(), network.attention.listened));
+    const checking = network.checking && linkSum !== null;
+    const sum = checking ? linkSum : linkSummary([...linkDevices(network.snapshots(), network.homeKey, names, linkSeen, Date.now(), network.attention.listened), ...network.goneDevices()]);
     // A name is text, as the device chose it: never markup.
     const name = sum.name || location.host;
     ui.link.dataset.sign = sum.state;
@@ -6876,11 +6983,17 @@ function start() {
   }
 
   let linkSum = null;
-  /** The details as last built: built again only when something in them changed. */
+  /** The details as last built, and when: built again only when something in them changed. */
   let linkSig = "";
+  let linkBuiltAt = -Infinity;
+  let linkKeys = "";
   function drawLinkPanel(sum) {
     const sig = JSON.stringify([sum.count, sum.devices]);
+    const keys = JSON.stringify(sum.devices.map((d) => [d.name, d.gone]));
     if (sig === linkSig && ui.linkPanel.childElementCount) return;
+    // Another line, not only another word in one: what stood under the pointer may be another now.
+    if (keys !== linkKeys) linkBuiltAt = performance.now();
+    linkKeys = keys;
     linkSig = sig;
     const list = el("ul");
     for (const d of sum.devices) {
@@ -6889,9 +7002,26 @@ function start() {
       li.title = d.text;
       // The name gives way, never its state.
       li.append(el("bdi", "", d.name), el("span", "", ` \u00b7 ${d.said}${d.connected ? " \u00b7 connected" : ""}`));
+      if (d.gone) li.append(removeButton(sum.remove, `${sum.remove}: ${d.name}`, d.gone));
       list.append(li);
     }
-    ui.linkPanel.replaceChildren(el("p", "", sum.count), list);
+    const head = el("p", "", sum.count);
+    if (sum.removeAll) head.append(removeButton(sum.removeAll, sum.removeAll, null));
+    ui.linkPanel.replaceChildren(head, list);
+  }
+  /** Takes a device that is gone off the list, or all of them; the words are the core's. */
+  function removeButton(words, label, id) {
+    const b = el("button", "text", words);
+    b.type = "button";
+    b.setAttribute("aria-label", label);
+    b.addEventListener("click", (ev) => {
+      // A line that came or went a moment ago has moved the others under the pointer.
+      if (ev.detail !== 0 && performance.now() - linkBuiltAt < PRESS_SETTLE_MS) return say(MOVED_PAGE);
+      network.forget(id);
+      // The button goes with its line.
+      ui.linkSign.focus();
+    });
+    return b;
   }
   function openLinkPanel(open) {
     ui.linkPanel.hidden = !open;

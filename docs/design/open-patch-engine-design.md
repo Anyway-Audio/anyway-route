@@ -104,6 +104,35 @@ A receiver stores, per subscription, in permanent storage:
 A replacement whose format does not fit (channel count, sample rate, encoding) is reported as
 "format mismatch" and not played.
 
+### What is remembered about whose audio plays, on what it rests, and when it ends (2026-12-23)
+Who is played is decided anew at every change by one table (`resolve/who.rs`), from what is
+announced now and who is heard now. Everything else it uses is remembered, and each such fact has
+an end. A new one comes with its line here.
+
+| Fact | Rests on | Ends |
+|---|---|---|
+| This announcement replaced that one (one announcer: a newer session of a name, or a newer name at an address) | both, as they are announced now | drawn again from all that is announced at every announcement, withdrawal and time-out: nothing is kept |
+| An announcement under another name is its own stream's too | both live at once, one origin and session, found two ways | with that announcement, or a new version of it that says something else |
+| The sender known, in the patch | played with no doubt: its announcement gives it, or it is the known device, or its name was announced there for 35 s while it played; no other name at the address | another name comes to the address; a person routes the entry; the entry is made for another stream |
+| In dispute, in the patch: the entry fell silent because it could not be told who sends | the table's answer | it plays with no doubt; a person routes it. Until then no sender is known, and a lone one waits, also after a restart |
+| The unit it is known by, in the patch (for "unit replaced") | the same as the known sender | a person accepts another; the entry is made for another stream |
+| What plays is confirmed as its own | as the known sender, now | its first gap of 2 s; another sender; its announcement or device under another name |
+| What plays is in doubt | no announcement gives the sender | one does; it goes silent; it is left |
+| Who has played, and since when (the 35 s) | its packets at one address | a gap of 2 s; another sender or address; a person routes the entry. Turning the entry off and on does not end it: announcements are heard meanwhile |
+| A newcomer has been heard since | its packets, alone | 2 s without them; another beside or instead of it; it plays |
+| A person's word (routed again) | the call | a later announcement at the address. It clears everything above; it does not outweigh two names that are there now |
+| The address a controller set stands | the call | its stream is announced there; another name has it; a person routes the entry; a restart |
+| An entry goes by its SDP (`follow`) | how it was made | its name announced at that address, or by that session; the entry is made for another stream |
+
+Nothing in doubt is written to the patch, and an engine started again is as silent as it was: it
+knows less than before, never more.
+
+Another device can still be heard in the name's place, because nothing on the network tells it
+apart, when its own name is not announced; when its name is announced more than 35 s after it
+began, and the announcement does not give the address it sends from; when it sends from the address
+that a live announcement of the name gives; or when a device that is not announced by its own
+address sends another of its streams there with no gap after the one that played.
+
 ### Redundancy
 One subscription, up to two paths carrying identical packets (SMPTE ST 2022-7 style: the
 receiver takes whichever copy of each packet arrives first). Losing one path is inaudible and

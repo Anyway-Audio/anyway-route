@@ -908,15 +908,30 @@ mod is05 {
                 ("239.70.1.1".to_string(), 5010)
             );
         }
-        n.sync(30);
-        let s4 = &n.api.resources().senders[0];
-        assert_eq!(
-            s4.subscription
-                .receiver_id
-                .map(|u| u.to_string())
-                .as_deref(),
-            Some("8d1d7b7c-0b3c-4d63-9f2c-6f9d5a0e1b11")
+        // IS-05 shows the receiver_id a controller gave. IS-04 has null, whatever was given
+        // ("Behaviour: Nodes": only a unicast Sender names its Receiver, and the engine's NMOS
+        // Senders are multicast): in what is registered at once, and after each pass.
+        let given = "8d1d7b7c-0b3c-4d63-9f2c-6f9d5a0e1b11";
+        let path = format!("/x-nmos/connection/v1.1/single/senders/{tx}/active");
+        let registered = take_changed(&mut n.api);
+        assert!(
+            !registered.is_empty(),
+            "registered again: its port is another"
         );
+        for r in &registered {
+            if let Registration::Sender(s) = r {
+                assert_eq!(s.subscription.receiver_id, None);
+                assert!(s.subscription.active);
+            }
+        }
+        for pass in 0..2 {
+            let s4 = &n.api.resources().senders[0];
+            assert_eq!(s4.subscription.receiver_id, None, "pass {pass}");
+            assert!(s4.subscription.active);
+            let (_, active) = n.call("GET", &path, None);
+            assert_eq!(active["receiver_id"], given, "pass {pass}");
+            n.sync(30 + pass);
+        }
         let (_, c) = n.call(
             "GET",
             &format!("/x-nmos/connection/v1.1/single/senders/{tx}/constraints"),
@@ -1870,6 +1885,7 @@ mod is05 {
         };
         // Known by what announces it, as any unit.
         lock(&n.core).found(1_100, 1_100, sighting(1, false, false));
+        n.hears(1_150, [Some("192.0.2.21".parse().unwrap()), None]);
         n.plays(1_200);
         assert!(unit(&n).unwrap().contains("192.0.2.21/"), "{:?}", unit(&n));
         give(&mut n, "192.0.2.77");
@@ -1878,6 +1894,7 @@ mod is05 {
         other.key = "sap 192.0.2.77 1".into();
         lock(&n.core).lost(1_300, 1_300, &sighting(1, false, false).key);
         lock(&n.core).found(1_400, 1_400, other);
+        n.hears(1_450, [Some("192.0.2.77".parse().unwrap()), None]);
         n.plays(1_500);
         assert!(!replaced(&n));
         assert!(unit(&n).unwrap().contains("192.0.2.77/"), "{:?}", unit(&n));
