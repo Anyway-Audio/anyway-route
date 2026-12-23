@@ -9,6 +9,13 @@ listed at its end.
 
 ## Unreleased
 
+### Changed: on Anyway Stream 0.1.0-beta.9
+
+- Every Anyway Stream pin is `=0.1.0-beta.9` (`anyway-stream`, `anyway-stream-audio`,
+  `anyway-card-bridge`); `anyway-stream-proto`, `anyway-ptp-servo` and `anyway-dns` come
+  from Anyway Base at 0.1.0-beta.10. The macOS package's Anyway Card driver is built from
+  Anyway Stream's `v0.1.0-beta.9` (`packaging/macos/anyway-stream.pin`).
+
 ### Changed: a name or label holds at most 255 bytes
 
 - **Changed: the limit for a stream's name, a label, an identity and an output's or input's

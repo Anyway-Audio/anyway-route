@@ -13,8 +13,8 @@ categories = ["multimedia::audio", "network-programming"]
 
 [dependencies]
 anyway-route-core = { path = "../anyway-route-core", version = "=0.1.0-beta.3" }
-anyway-stream = "=0.1.0-beta.7"
-anyway-stream-audio = "=0.1.0-beta.7"
+anyway-stream = "=0.1.0-beta.9"
+anyway-stream-audio = "=0.1.0-beta.9"
 # The multicast DNS driver the sends are listed with (src/listing.rs). From Anyway Base: an
 # ordinary requirement, so it is the one copy anyway-stream's describe server is built on,
 # whichever release each names.
@@ -32,7 +32,7 @@ pipewire = { version = "0.10", features = ["v0_3_49"], optional = true }
 # The system's virtual sound card on macOS: the Anyway Card (Anyway Stream's Core Audio plug-in),
 # owned through the card bridge (see src/mac_card.rs). The bridge release built on the same
 # anyway-stream as above.
-anyway-card-bridge = "=0.1.0-beta.7"
+anyway-card-bridge = "=0.1.0-beta.9"
 
 [features]
 default = ["ptp"]
@@ -47,11 +47,11 @@ pipewire = ["dep:pipewire"]
 [dev-dependencies]
 anyway-control-device = "=0.1.0-beta.8"
 # For SendSession::drop_next_packet_for_tests: a loopback sender that loses known packets.
-anyway-stream = { version = "=0.1.0-beta.7", features = ["test-hooks"] }
+anyway-stream = { version = "=0.1.0-beta.9", features = ["test-hooks"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 # Mdns::start_for_test: the listing's tests run multicast DNS on loopback, off port 5353.
 anyway-dns = { version = "0.1.0-beta.4", features = ["test-hooks"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # Its fake card (feature test-support), for the Mac card's tests.
-anyway-card-bridge = { version = "=0.1.0-beta.7", features = ["test-support"] }
+anyway-card-bridge = { version = "=0.1.0-beta.9", features = ["test-support"] }

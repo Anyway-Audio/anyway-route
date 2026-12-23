@@ -43,8 +43,8 @@ doc = false
 
 [dependencies]
 anyway-route = { path = "../../crates/anyway-route", version = "=0.1.0-beta.3" }
-anyway-stream = "=0.1.0-beta.7"
-anyway-stream-audio = "=0.1.0-beta.7"
+anyway-stream = "=0.1.0-beta.9"
+anyway-stream-audio = "=0.1.0-beta.9"
 # The web listener's options (--web, --page); the same version anyway-route-core serves with.
 anyway-control-net = { version = "=0.1.0-beta.8", features = ["web"] }
 # DNS-SD: the engine announces its listeners and browses for the other AES70 devices

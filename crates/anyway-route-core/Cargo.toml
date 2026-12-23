@@ -24,7 +24,7 @@ engine = ["dep:tokio", "dep:anyway-control-net"]
 # From Anyway Base (https://github.com/Anyway-Audio/anyway-base), whose crates are taken by an
 # ordinary requirement, never `=`: their API only grows within 0.1 (its CI checks it), so this
 # crate, Anyway Stream and Anyway Control can each be built against any release of them.
-anyway-stream-proto = "0.1.0-beta.7"
+anyway-stream-proto = "0.1.0-beta.9"
 
 serde = { version = "1", features = ["derive"] }
 toml = "1"

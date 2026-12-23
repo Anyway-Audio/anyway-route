@@ -33,8 +33,8 @@ bindgen = ["uniffi/cli"]
 # without its feature `ptp` the code that starts a PTP clock is not built in, and
 # PtpPolicy::Never is the only policy (see src/listen.rs, ptp_never).
 anyway-route = { path = "../anyway-route", default-features = false }
-anyway-stream = "=0.1.0-beta.7"
-anyway-stream-audio = "=0.1.0-beta.7"
+anyway-stream = "=0.1.0-beta.9"
+anyway-stream-audio = "=0.1.0-beta.9"
 # AES70: the controller over OCP.1 on TCP, and the device core's wire layouts and numbers (the
 # same versions anyway-route-core serves the face with).
 anyway-control-client = "=0.1.0-beta.8"
