@@ -45,6 +45,8 @@ export const LEVEL_LISTS = Object.freeze({
   inputs: "Meters/Input Levels",
   outputs: "Meters/Output Levels",
 });
+/** The most engines whose levels one page follows. */
+export const MAX_LEVEL_ENGINES = 16;
 /** The lists the matrix needs, and those an open trace does too. */
 export const MATRIX_LEVELS = Object.freeze(["sends", "receives"]);
 export const TRACE_LEVELS = Object.freeze(["sends", "receives", "inputs", "outputs"]);
@@ -3016,6 +3018,7 @@ export class Network {
     this.onChange = onChange;
     this.onLevels = onLevels;
     this.levelsWanted = [];
+    this.levelEngines = { followed: 0, of: 0 };
     this.peers = new Map();
     this.homeKey = normalUrl(homeUrl);
     this.extras = extraUrls.map(normalUrl);
@@ -3026,10 +3029,20 @@ export class Network {
     for (const u of extraUrls) this.add(u, false, "");
   }
 
-  /** The kinds of levels the page shows (Peer.wantLevels), for every engine, now and to come. */
+  /**
+   * Follows the levels of the first MAX_LEVEL_ENGINES engines, the one that serves the page
+   * first, then in list order: each costs the page work ten times a second.
+   */
+  shareLevels() {
+    const engines = [...this.peers.values()].filter((p) => p.isAnyway && p.reachable);
+    this.levelEngines = { followed: Math.min(engines.length, MAX_LEVEL_ENGINES), of: engines.length };
+    engines.forEach((p, i) => p.wantLevels(i < MAX_LEVEL_ENGINES ? this.levelsWanted : []));
+  }
+
+  /** The kinds of levels the page shows (Peer.wantLevels), now and for engines to come. */
   wantLevels(kinds) {
     this.levelsWanted = kinds;
-    for (const p of this.peers.values()) p.wantLevels(kinds);
+    this.shareLevels();
   }
 
   /** Peers open, or opening: a device closed because it is not an engine does not count. */
@@ -3057,7 +3070,6 @@ export class Network {
       onChange: (p) => this.changed(p),
       onLevels: this.onLevels,
     });
-    peer.wantLevels(this.levelsWanted);
     this.peers.set(key, peer);
     if (this.detailKey && key === normalUrl(this.detailKey)) peer.wantDetail = true;
     peer.start();
@@ -3067,6 +3079,7 @@ export class Network {
     if (peer.key === this.homeKey) this.follow(peer.devicesFound, peer.deviceInfo ? peer.deviceInfo.aid : "");
     // A device that is no Anyway device is closed once it has said where it is (its role).
     if (peer.isAnyway === false && peer.roleRead && !peer.closedForGood) peer.close();
+    this.shareLevels();
     this.onChange();
   }
 
@@ -6581,6 +6594,8 @@ function start() {
     ui.emptyRouting.hidden = !empty;
     ui.matrix.hidden = empty;
     $("levels-key").hidden = empty;
+    const { followed, of } = network.levelEngines;
+    text($("levels-of"), followed < of ? `Levels of ${followed} of ${of} devices` : "");
     ui.matrix.parentElement.classList.toggle("phone-grid", small);
     const sig = JSON.stringify([
       columns.map(

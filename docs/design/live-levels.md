@@ -89,3 +89,13 @@ release with levels; Anyway Control's `NUMBERS.md` has them for every device.
 One fixed-size mark in each row's header (what that send channel sends) and each column's (what is
 received for that output). An update sets one attribute on it: no matrix is drawn again, and no row
 or column moves. A page that hears no levels for 1 s shows "not measured".
+
+A line under the matrix says what the marks mean, and that a column's is what is **received** for
+its output, before the card: not what the card plays. Its header's title says so too. An open
+trace says each step's own level in words: the card's input, the send, the receive, and the card's
+output. The page subscribes to the card's two lists only while a trace is open.
+
+A page follows the levels of at most 16 engines (`MAX_LEVEL_ENGINES`), the one that serves it
+first, then in list order, and says so under the matrix ("Levels of 16 of 40 devices"). One engine
+of 64 channels costs it about 10 ms a second (measured in Node); later it is to follow only what is
+open and in view.

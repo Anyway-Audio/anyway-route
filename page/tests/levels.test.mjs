@@ -12,6 +12,8 @@ import {
   LEVEL_LISTS,
   LEVELS_STALE_MS,
   MATRIX_LEVELS,
+  MAX_LEVEL_ENGINES,
+  Network,
   TRACE_LEVELS,
   LevelBook,
   levelKeys,
@@ -211,6 +213,31 @@ test("a page that is seen subscribes to the levels, a hidden one does not, and n
   delete FakeEngine.roles[LEVEL_LISTS.receives];
   peer.wantLevels(MATRIX_LEVELS);
   assert.deepEqual(levels(), []);
+});
+
+test("a page follows the levels of sixteen engines at most, its own first, and knows of how many", (t) => {
+  FakeEngine.roles = { [STREAMS_ROLE]: 1, [DEVICE_ROLE]: 2, [LEVEL_LISTS.sends]: 71, [LEVEL_LISTS.receives]: 72 };
+  const extraUrls = Array.from({ length: 19 }, (_, i) => `ws://127.0.0.1:${100 + i}/`);
+  const net = new Network({ homeUrl: "ws://127.0.0.1:1/", extraUrls, glue: { Engine: FakeEngine }, WebSocketImpl: class {}, now: () => 0, onChange: () => {} });
+  const peers = [...net.peers.values()];
+  t.after(() => peers.forEach((p) => p.close()));
+  const followed = () => peers.map((p) => p.engine.on.has("71/3.1") && p.engine.on.has("72/3.1"));
+  const say = (p, state) => {
+    p.engine.queue.push({ type: "state", state });
+    p.drive();
+  };
+  net.wantLevels(MATRIX_LEVELS);
+  assert.ok(followed().every((on) => !on), "none is there yet");
+  // They come in any order; the page's own last.
+  for (const p of [...peers].reverse()) say(p, "live");
+  assert.deepEqual(followed(), peers.map((_, i) => i < MAX_LEVEL_ENGINES));
+  assert.deepEqual(net.levelEngines, { followed: 16, of: 20 });
+  // One goes: the next in the list takes its place.
+  say(peers[3], "waiting");
+  assert.equal(followed()[MAX_LEVEL_ENGINES], true);
+  assert.deepEqual(net.levelEngines, { followed: 16, of: 19 });
+  net.wantLevels([]);
+  assert.ok(peers.every((p, i) => i === 3 || !followed()[i]), "a hidden page follows none");
 });
 
 test("a meter has one size in every state, and is no control", async () => {
