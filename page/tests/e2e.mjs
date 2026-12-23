@@ -3036,10 +3036,20 @@ async function movedUnderThePointer(browser) {
     ok(same(r0, ["Tree desk: 1>1"]), `moved: a press right after the user's own wheel (${wheeled} px, on a page ${added} px longer) acts at once (${JSON.stringify(r0)}; "${said0}")`);
     for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
     await until("no routes", () => routes().length === 0);
-    // To the page's end, as a user would.
-    await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, document.documentElement.scrollHeight); })()`);
-    await sleep(1200);
-    await settled(browser);
+    // To the page's end, as a user would. The row aimed at stands well inside the window there,
+    // whatever is above it: under the page's own head a press would be on no crossing.
+    const toTheEnd = async () => {
+      for (let tries = 0; ; tries += 1) {
+        await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, document.documentElement.scrollHeight); })()`);
+        await sleep(1200);
+        await settled(browser);
+        const { y } = await where("Tree desk 2");
+        if (y >= 140) return;
+        if (tries === 3) throw new Error(`the row aimed at stands at ${y} px at the page's end`);
+        await browser.evaluate(`(() => { const d = document.getElementById('e2e-below'); d.style.height = Math.max(48, parseFloat(d.style.height) - ${Math.ceil(160 - y)}) + 'px'; })()`);
+      }
+    };
+    await toTheEnd();
     q = await where("Tree desk 2");
     await browser.move(q);
     const slid = await browser.evaluate(`(() => { ${HELPERS}; const c = __cell("Tree desk 2", ${JSON.stringify(outputColKey(keyA, 1))}); const y0 = c.getBoundingClientRect().top; const d = document.getElementById('e2e-below'); d.style.height = (parseFloat(d.style.height) - 24) + 'px'; return Math.round(c.getBoundingClientRect().top - y0); })()`);
@@ -3065,9 +3075,7 @@ async function movedUnderThePointer(browser) {
     // A scroll that comes with a change of the window's size is not the user's.
     for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
     await until("no routes", () => routes().length === 0);
-    await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, document.documentElement.scrollHeight); })()`);
-    await sleep(1200);
-    await settled(browser);
+    await toTheEnd();
     q = await where("Tree desk 2");
     await browser.move(q);
     // A real wheel at the page's end (it scrolls nothing, and the page hears it), and the
