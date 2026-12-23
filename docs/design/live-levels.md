@@ -22,7 +22,8 @@ system call (`crates/anyway-route/tests/levels_no_alloc.rs`).
 
 A sample below -200 dBFS is taken as zero: its square would be a denormal number, which costs
 several times an ordinary one. A channel with a sample that is not a finite number is not measured
-for that period, neither silent nor a little lower.
+for that period, neither silent nor a little lower; an infinite sample too, which is
+no clip: what the level was is not known.
 
 Outputs of a sound device opened directly wait for a release of Anyway Stream with
 `Output::levels`: the same measuring (`anyway_stream::levels`), inside its callback. Then this
