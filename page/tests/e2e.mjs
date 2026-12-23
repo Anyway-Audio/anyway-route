@@ -747,40 +747,35 @@ async function main() {
   });
   ok(shown, `the page shows the route on: ${shown.label}`);
 
-  // Levels: the devices here give silence, so what is sent and received is silent, and an
-  // output with no route is not measured. A mark moves nothing and draws nothing.
-  const marks = () =>
-    browser.evaluate(`(() => {
-      const l = (th) => th.querySelector('.lv')?.dataset.l;
-      const cols = Object.fromEntries([...document.querySelectorAll('#matrix th.ch[data-col]')].map((t) => [t.dataset.col, l(t)]));
-      const rows = [...document.querySelectorAll('#matrix th.rh[data-row]')].map(l);
-      const sizes = new Set([...document.querySelectorAll('#matrix th.ch .lv')].map((m) => m.getBoundingClientRect().width + 'x' + m.getBoundingClientRect().height));
-      return { cols, rows, sizes: [...sizes] };
-    })()`);
+  // Levels: the devices here give silence, so what is sent is silent, in its row's header; a
+  // column has no mark and no level. A mark moves nothing and draws nothing.
   const lit = await until("levels on the page", async () => {
-    const m = await marks();
-    return m.cols[outA(1)] === "silent" && m.rows.includes("silent") && m;
+    const m = await browser.evaluate(`(() => {
+      const all = (q) => [...document.querySelectorAll(q)];
+      return {
+        rows: all('#matrix th.rh[data-row]').map((th) => th.querySelector('.lv')?.dataset.l),
+        cols: all('#matrix th.ch .lv').length,
+        sizes: [...new Set(all('#matrix th.rh .lv').map((m) => m.getBoundingClientRect().width + 'x' + m.getBoundingClientRect().height))],
+        key: document.getElementById('levels-key').textContent.replace(/\\s+/g, ' ').trim(),
+      };
+    })()`);
+    return m.rows.includes("silent") && m;
   });
-  ok(lit.cols[outA(2)] === "none", `an output with no route is not measured, not silent (${JSON.stringify(lit)})`);
-  // A column that begins a location, a device or a block has its rule in its width.
-  const wide = lit.sizes.map((x) => x.split("x").map(Number));
-  ok(wide.every(([w, h]) => h === 4 && w >= 21 && w <= 22), `every output's mark has its column's size, measured or not (${lit.sizes})`);
-  // Who does not see the marks hears them: a channel's name says its level as the focus comes
-  // to it (and every 10 s), and a header's title as the pointer does.
+  ok(lit.cols === 0 && lit.rows.every(Boolean) && lit.sizes.length === 1 && lit.key.startsWith("Level sent:") && !/received/.test(lit.key), `each send channel's row has a mark of one size, no column has one, and the line under the matrix says "Level sent" (${JSON.stringify(lit)})`);
+  // Who does not see the marks hears them: a send channel's name says its level as the focus
+  // comes to it (and every 10 s), and its header's title as the pointer does. A column says none.
   const named = await browser.evaluate(`(() => {
-    const th = [...document.querySelectorAll('#matrix th.ch[data-col]')].find((t) => t.dataset.col === ${JSON.stringify(outA(1))});
-    const b = th.querySelector('button.name');
+    const over = (b) => b.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+    const say = (x) => { x.focus(); const l = x.getAttribute('aria-label') ?? x.textContent; x.blur(); over(x); return [l, x.closest('th').title]; };
     const was = document.activeElement;
-    b.focus();
-    const label = b.getAttribute('aria-label');
-    was && was.focus ? was.focus() : b.blur();
-    b.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
-    const row = [...document.querySelectorAll('#matrix th.rh[data-row] button.name')].map((x) => { x.focus(); const l = x.getAttribute('aria-label'); x.blur(); return l; });
-    return { label, title: th.title, row };
+    const out = { row: [...document.querySelectorAll('#matrix th.rh[data-row] button.name')].map(say), col: [...document.querySelectorAll('#matrix th.ch[data-col] button.name')].map(say) };
+    was && was.focus && was.focus();
+    return out;
   })()`);
   ok(
-    named.label.endsWith(", receives, before the card: silent") && named.title.endsWith("\nReceives, before the card: silent") && named.row.some((l) => /^1 .*, sends: silent$/.test(l ?? "")) && named.row.every((l) => /, sends: /.test(l ?? "")),
-    `a channel's accessible name and its title say its level (${JSON.stringify(named)})`,
+    named.row.some(([l, t]) => /^1 .*, sends: silent$/.test(l) && t.endsWith("\nSends: silent")) && named.row.every(([l]) => /, sends: /.test(l)) &&
+      named.col.length > 0 && named.col.every(([l, t]) => l !== "" && !/receives|silent|measured|dBFS/.test(l + t)),
+    `a send channel's accessible name and its title say its level, an output's say none (${JSON.stringify(named)})`,
   );
   const still = await browser.evaluate(`(async () => {
     const m = document.getElementById('matrix');

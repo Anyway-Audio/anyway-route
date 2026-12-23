@@ -36,8 +36,8 @@ export const DEVICE_MANAGER = 1;
 
 /**
  * The engine's lists of levels (OcaNumericObserverList objects), by role path: what each send's
- * channels send and what is received for each output, which the matrix shows; and the card's
- * inputs and what its outputs play, which an open trace shows.
+ * channels send, which the matrix shows; and what is received for each output, the card's inputs
+ * and what its outputs play, which an open trace shows.
  */
 export const LEVEL_LISTS = Object.freeze({
   sends: "Meters/Send Levels",
@@ -48,7 +48,7 @@ export const LEVEL_LISTS = Object.freeze({
 /** The most engines whose levels one page follows. */
 export const MAX_LEVEL_ENGINES = 16;
 /** The lists the matrix needs, and those an open trace does too. */
-export const MATRIX_LEVELS = Object.freeze(["sends", "receives"]);
+export const MATRIX_LEVELS = Object.freeze(["sends"]);
 export const TRACE_LEVELS = Object.freeze(["sends", "receives", "inputs", "outputs"]);
 
 /**
@@ -1896,7 +1896,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "e863df1b60a60d86";
+export const PAGE_ID = "c53e7888ae84378c";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -4039,11 +4039,11 @@ function start() {
   /** Watches the matrix's header rows' heights, for the rows that stick under them. */
   let headSizes = null;
 
-  // --- levels: one mark in each send channel's header and each output's. A level sets an
+  // --- levels: one mark in each send channel's header. A level sets an
   // attribute on its mark and nothing else: the matrix is not drawn for it, and nothing moves.
 
   const levels = new LevelBook();
-  /** The marks as last built, by row or column key. */
+  /** The marks as last built, by row key. */
   let meters = new Map();
 
   function meter(key) {
@@ -4067,7 +4067,7 @@ function start() {
     for (const n of document.querySelectorAll("[data-level-of]")) text(n, `level ${levels.words(n.dataset.levelOf)}`);
   }
 
-  /** The levels the page shows now: none while hidden, the card's too while a trace is open. */
+  /** The levels the page shows now: none while hidden, all of them while a trace is open. */
   function followLevels() {
     if (network) network.wantLevels(document.hidden ? [] : traced !== null ? TRACE_LEVELS : MATRIX_LEVELS);
   }
@@ -4078,7 +4078,7 @@ function start() {
    * faster, and never of the one in focus: a name that changes there is read out again.
    */
   function nameLevel(b) {
-    attr(b, "aria-label", `${b.dataset.called}, ${b.dataset.send ? "sends" : "receives, before the card"}: ${levels.words(b.dataset.levelName)}`);
+    attr(b, "aria-label", `${b.dataset.called}, sends: ${levels.words(b.dataset.levelName)}`);
   }
   ui.matrix.addEventListener("focusin", (ev) => {
     const b = ev.target.closest("button[data-level-name]");
@@ -4114,13 +4114,13 @@ function start() {
     if (traced !== null) paintTraceLevels();
   }, LEVELS_STALE_MS / 2);
 
-  // A header's title says its level in words, as it is when the pointer comes to it.
+  // A send channel's title says its level in words, as it is when the pointer comes to it.
   ui.matrix.addEventListener("pointerover", (ev) => {
-    const th = ev.target.closest("th.rh[data-row], th.ch[data-col]");
+    const th = ev.target.closest("th.rh[data-row]");
     const b = th?.querySelector("button[data-level-name]");
     if (!b) return;
     th.dataset.said ??= th.title;
-    th.title = `${th.dataset.said}\n${b.dataset.send ? "Sends" : "Receives, before the card"}: ${levels.words(b.dataset.levelName)}`;
+    th.title = `${th.dataset.said}\nSends: ${levels.words(b.dataset.levelName)}`;
   });
 
   function buildMatrix(v, columns, rowList) {
@@ -4233,9 +4233,7 @@ function start() {
             const nm = el("button", "name v", c.ch.label);
             nm.type = "button";
             nm.dataset.receive = c.key;
-            nm.dataset.levelName = c.ch.key;
-            nm.dataset.called = c.ch.label;
-            th3.append(nm, meter(c.ch.key));
+            th3.append(nm);
             h3.append(th3);
           }
         }
