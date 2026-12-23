@@ -781,8 +781,7 @@ fn drop_unheard(sink: &mut dyn Sink, held: &mut Held, now_ns: i64) {
     let Some((feed, stats)) = held.feed.as_ref() else {
         return;
     };
-    let had_ms = stats.delivery().delivered_frames * 1_000 / u64::from(sink.rate().max(1));
-    if stats.offset().is_some() || had_ms + UNHEARD_MS >= SETTLES_MS {
+    if stats.offset().is_some() || !still_silent(stats.delivery().delivered_frames, sink.rate()) {
         return;
     }
     let feed = *feed;
@@ -790,6 +789,12 @@ fn drop_unheard(sink: &mut dyn Sink, held: &mut Held, now_ns: i64) {
         sink.remove(feed);
         goes_on(held, heard);
     }
+}
+
+/// Whether the mixer plays silence for a feed it has played `frames` device frames for, now and
+/// in the block after: the card may play one between this look and what follows from it.
+fn still_silent(frames: u64, rate: u32) -> bool {
+    frames * 1_000 / u64::from(rate.max(1)) + UNHEARD_MS < SETTLES_MS
 }
 
 /// For how long changes may each drop the one before unheard.
@@ -800,7 +805,7 @@ const DROPS_FOR_NS: i64 = 400_000_000;
 const UNHEARD_MS: u64 = 40;
 
 /// For how long the mixer plays silence for a new feed, learning the card's delay (Anyway
-/// Stream's `LinkOffset`).
+/// Stream's `LinkOffset`; that it is so is tested, at every rate and block).
 const SETTLES_MS: u64 = 200;
 
 /// Gives a session's memory for audio back where another needs it and it has had no packet for
@@ -2937,6 +2942,70 @@ pub(crate) mod tests {
     #[test]
     fn a_burst_of_changes_on_a_playing_output_leaves_it_whole() {
         changes_under_a_playing_output(143, 5243, 71, 10, true);
+    }
+
+    /// What [`still_silent`] says of a new feed holds in the mixer, and in one block more, at
+    /// every rate and block a card has: if Anyway Stream's mixer ever lets a feed sound sooner,
+    /// this fails, and SETTLES_MS has to follow.
+    #[test]
+    fn a_feed_said_to_be_silent_yet_is_silent_for_one_block_more() {
+        struct Fixed(ClockModel);
+        impl anyway_stream::clock::ClockSource for Fixed {
+            fn clock(&self) -> Option<ClockModel> {
+                Some(self.0)
+            }
+            fn try_clock(&self) -> Option<Option<ClockModel>> {
+                Some(Some(self.0))
+            }
+        }
+        for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
+            for block in [48, 480, 512, 1_024, 2_048, 4_096] {
+                let sink = TestSink::new(1, rate);
+                let (mut writer, reader) = anyway_stream::ring::ring(1, 262_144);
+                let model = ClockModel::fixed(net::local_now_ns(), 1_000_000_000_000);
+                let media = anyway_stream::clock::MediaClock {
+                    sample_rate: RATE,
+                    offset: 0,
+                };
+                // A second of audio when the feed begins, and more as it plays.
+                let (now, _) = media.position(model.ptp_ns(net::local_now_ns()));
+                let first = media.timestamp(now).wrapping_sub(RATE);
+                writer.put(first, &vec![0.5; RATE as usize]);
+                let mut sent = u64::from(RATE);
+                let clock = Arc::new(Fixed(model));
+                let offset = LinkOffset::told(RATE, 480);
+                let config = FeedConfig::new(reader, clock, media, offset, 1, vec![Some(0)]);
+                let mut adds: Box<dyn Sink> = Box::new(sink.clone());
+                let (_, stats) = adds.add(config).unwrap();
+                let what = format!("{rate} Hz, blocks of {block}");
+                let mut said_silent = 0;
+                let sounded = loop {
+                    let played = stats.delivery().delivered_frames;
+                    if stats.offset().is_none() && still_silent(played, rate) {
+                        said_silent = played;
+                    }
+                    let ahead = (played + 2 * block as u64) * u64::from(RATE) / u64::from(rate);
+                    let due = u64::from(RATE) + ahead;
+                    writer.put(
+                        first.wrapping_add(sent as u32),
+                        &vec![0.5; (due - sent) as usize],
+                    );
+                    sent = due;
+                    if sink.render(block).iter().any(|s| *s != 0.0) {
+                        break played;
+                    }
+                    assert!(played < 2 * u64::from(rate), "{what}: it never sounds");
+                };
+                println!("measured: {what}: silent at {said_silent}, sounds from {sounded}");
+                assert!(
+                    said_silent + block as u64 <= sounded,
+                    "{what}: said to be silent at {said_silent} frames, and sounds at {sounded}"
+                );
+                // Nor so careful that a press 100 ms on would have to wait.
+                let had_100_ms = (u64::from(rate) / 10).div_ceil(block as u64) * block as u64;
+                assert!(still_silent(had_100_ms, rate) || block == 4_096, "{what}");
+            }
+        }
     }
 
     /// A sink that refuses every add while `refuse` holds an error.
