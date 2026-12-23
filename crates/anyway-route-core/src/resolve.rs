@@ -1851,6 +1851,17 @@ impl Resolver {
         self.finish(acts)
     }
 
+    /// Joins what a subscription is joined on once more, as it is (a controller set it again
+    /// with nothing changed: the runner fades out and in). Nothing when it has no session: it
+    /// is looked for all the time.
+    pub fn join_again(&mut self, now_ms: u64, id: u32) -> Vec<Action> {
+        let mut acts = Vec::new();
+        if let Some(s) = self.subs.get_mut(&id) {
+            s.restart(&mut acts, now_ms, false);
+        }
+        self.finish(acts)
+    }
+
     pub fn remove(&mut self, _now_ms: u64, id: u32) -> Vec<Action> {
         let mut acts = Vec::new();
         if let Some(mut sub) = self.subs.remove(&id) {

@@ -608,6 +608,8 @@ mod is05 {
         served: Served,
         edits: Arc<AtomicU64>,
         find: Option<Arc<dyn FindTransportFile>>,
+        /// The engine's clock, in milliseconds.
+        now_ms: Arc<AtomicU64>,
         _dir: Dir,
     }
 
@@ -630,6 +632,7 @@ mod is05 {
                 served,
                 edits: Arc::new(AtomicU64::new(0)),
                 find: None,
+                now_ms: Arc::new(AtomicU64::new(0)),
                 _dir: d,
             }
         }
@@ -638,7 +641,13 @@ mod is05 {
             CoreFace {
                 core: self.core.clone(),
                 settings: self.settings.clone(),
-                now: Arc::new(|| (0, 2_000)),
+                now: {
+                    let now_ms = self.now_ms.clone();
+                    Arc::new(move || {
+                        let now = now_ms.load(std::sync::atomic::Ordering::SeqCst);
+                        (now, now + 2_000)
+                    })
+                },
                 tai: Arc::new(|| t(20)),
                 edits: self.edits.clone(),
                 who: CoreFace::source(Some("192.0.2.99:40000".parse().unwrap())),
@@ -1435,6 +1444,272 @@ mod is05 {
         assert_eq!(legs.len(), 2);
         assert_eq!(legs[1]["rtp_enabled"], false);
         Validator::new("is-05-v1.1.2").check("receiver-response-schema.json", &body);
+    }
+
+    /// One stream sent twice (`a=group:DUP`), to a group on each of two networks.
+    const TWICE: &str = "v=0\r\no=- 9 9 IN IP4 192.0.2.20\r\ns=Desk A\r\nt=0 0\r\na=group:DUP one two\r\nm=audio 5004 RTP/AVP 98\r\nc=IN IP4 239.69.1.2/32\r\na=rtpmap:98 L24/48000/2\r\na=ptime:1\r\na=ts-refclk:ptp=IEEE1588-2008:traceable\r\na=mediaclk:direct=0\r\na=mid:one\r\nm=audio 5006 RTP/AVP 98\r\nc=IN IP4 239.70.1.2/32\r\na=rtpmap:98 L24/48000/2\r\na=ptime:1\r\na=ts-refclk:ptp=IEEE1588-2008:traceable\r\na=mediaclk:direct=0\r\na=mid:two\r\n";
+
+    fn two_legs(name: &str) -> Node {
+        let second_address = Some("198.51.100.10".parse().unwrap());
+        Node::with(
+            name,
+            2,
+            NodeSettings {
+                second_address,
+                ..settings()
+            },
+        )
+    }
+
+    impl Node {
+        /// Activates Receiver 0 at once with these keys.
+        fn activate(&mut self, keys: Value) -> (u16, Value) {
+            let rx = self.receiver(0);
+            let mut body = json!({"master_enable": true, "activation": immediate()});
+            for (k, v) in keys.as_object().unwrap() {
+                body[k] = v.clone();
+            }
+            let target = format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged");
+            self.call("PATCH", &target, Some(body))
+        }
+        fn active(&mut self) -> Value {
+            let rx = self.receiver(0);
+            let target = format!("/x-nmos/connection/v1.1/single/receivers/{rx}/active");
+            let (s, body) = self.call("GET", &target, None);
+            assert_eq!(s, 200);
+            Validator::new("is-05-v1.1.2").check("receiver-response-schema.json", &body);
+            body
+        }
+        /// The address of each path of the one subscription.
+        fn paths(&self) -> Vec<String> {
+            let c = lock(&self.core);
+            let s = &c.patch().subscriptions[0];
+            s.paths
+                .iter()
+                .map(|p| {
+                    let i = anyway_stream_proto::sdp::Sdp::parse(p.sdp.as_deref().unwrap())
+                        .unwrap()
+                        .streams()
+                        .remove(0);
+                    format!("{}:{}", i.destination, i.port)
+                })
+                .collect()
+        }
+        /// The joins asked of the runner since the last call: whether each has a second path.
+        fn joins(&self) -> Vec<bool> {
+            let acts = lock(&self.core).take_actions();
+            acts.iter()
+                .filter_map(|a| match a {
+                    crate::resolve::Action::Join { second, .. } => Some(second.is_some()),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    fn sdp_file(sdp: &str) -> Value {
+        json!({"data": sdp, "type": "application/sdp"})
+    }
+
+    #[test]
+    fn a_second_leg_is_received_as_the_subscriptions_second_path() {
+        let mut n = two_legs("second-leg");
+        let (s, body) = n.activate(json!({"transport_file": sdp_file(TWICE)}));
+        assert_eq!(s, 200, "{body}");
+        assert_eq!(n.paths(), ["239.69.1.2:5004", "239.70.1.2:5006"]);
+        assert_eq!(n.joins().last(), Some(&true), "joined on both");
+        let legs = n.active()["transport_params"].clone();
+        assert_eq!(legs[1]["rtp_enabled"], true);
+        assert_eq!(legs[1]["multicast_ip"], "239.70.1.2");
+        assert_eq!(legs[1]["destination_port"], 5006);
+        assert_eq!(legs[1]["interface_ip"], "198.51.100.10");
+        // Moved by its parameters: the path keeps its endpoint.
+        let endpoint = |n: &Node| lock(&n.core).patch().subscriptions[0].paths[1].endpoint;
+        let was = endpoint(&n);
+        let (s, body) =
+            n.activate(json!({"transport_params": [{}, {"multicast_ip": "239.70.1.9"}]}));
+        assert_eq!(s, 200, "{body}");
+        assert_eq!(n.paths(), ["239.69.1.2:5004", "239.70.1.9:5006"]);
+        assert_eq!((endpoint(&n), n.joins().last()), (was, Some(&true)));
+        // Turned off: one edit, one event, and received on the first alone.
+        let at = lock(&n.core).events().len();
+        let (s, body) = n.activate(json!({"transport_params": [{}, {"rtp_enabled": false}]}));
+        assert_eq!(s, 200, "{body}");
+        assert_eq!(n.paths(), ["239.69.1.2:5004"]);
+        assert_eq!(n.joins(), [false]);
+        {
+            let c = lock(&n.core);
+            assert_eq!(c.events().len(), at + 1);
+            let last = c.events().newest(1).next().unwrap().kind.text();
+            assert!(last.contains("second path removed"), "{last}");
+        }
+        assert_eq!(n.active()["transport_params"][1]["rtp_enabled"], false);
+    }
+
+    #[test]
+    fn a_second_leg_is_given_by_its_parameters_or_refused() {
+        let mut n = two_legs("leg-params");
+        let file = sdp_file(DESK);
+        // Turned on, and nothing says where it is: refused, and nothing is received.
+        let (s, body) = n.activate(json!({"transport_file": file,
+            "transport_params": [{}, {"rtp_enabled": true}]}));
+        assert_eq!(s, 400, "{body}");
+        assert!(lock(&n.core).patch().subscriptions.is_empty());
+        // The first leg off with the second on is not something the engine does: said.
+        let (s, _) = n.activate(json!({"transport_file": file,
+            "transport_params": [{"rtp_enabled": false}, {}]}));
+        assert_eq!(s, 400);
+        // A group the engine does not join.
+        let (s, _) = n.activate(json!({"transport_file": file,
+            "transport_params": [{}, {"rtp_enabled": true, "multicast_ip": "224.0.1.129"}]}));
+        assert_eq!(s, 400);
+        let (s, body) = n.activate(json!({"transport_file": file,
+            "transport_params": [{}, {"rtp_enabled": true, "multicast_ip": "239.70.1.2",
+                "destination_port": 5008, "source_ip": null}]}));
+        assert_eq!(s, 200, "{body}");
+        assert_eq!(n.paths(), ["239.69.1.2:5004", "239.70.1.2:5008"]);
+        assert_eq!(n.joins(), [true]);
+        // Turned off and on again: both paths are kept, as the map is.
+        let rx = n.receiver(0);
+        let target = format!("/x-nmos/connection/v1.1/single/receivers/{rx}/staged");
+        for on in [false, true] {
+            let body = json!({"master_enable": on, "activation": immediate()});
+            assert_eq!(n.call("PATCH", &target, Some(body)).0, 200);
+            assert_eq!(n.paths().len(), 2, "{on}");
+        }
+    }
+
+    #[test]
+    fn two_streams_that_are_not_one_sent_twice_are_not_two_legs() {
+        let mut n = two_legs("not-dup");
+        let two = TWICE.replace("a=group:DUP one two\r\n", "");
+        let (s, body) = n.activate(json!({"transport_file": sdp_file(&two)}));
+        assert_eq!(s, 200, "{body}");
+        assert_eq!(n.paths(), ["239.69.1.2:5004"]);
+        assert_eq!(n.active()["transport_params"][1]["rtp_enabled"], false);
+        // An engine on one network has one leg, and takes the first.
+        let mut n = Node::new("one-net", 2);
+        let (s, body) = n.activate(json!({"transport_file": sdp_file(TWICE)}));
+        assert_eq!(s, 200, "{body}");
+        assert_eq!(body["transport_params"].as_array().unwrap().len(), 1);
+        assert_eq!(n.paths(), ["239.69.1.2:5004"]);
+    }
+
+    impl Node {
+        fn at_ms(&self, ms: u64) {
+            self.now_ms.store(ms, std::sync::atomic::Ordering::SeqCst);
+        }
+        /// The runner says subscription 1 plays.
+        fn plays(&self, ms: u64) {
+            let report = crate::resolve::Report {
+                joined: true,
+                packet_age_ms: Some(0),
+                playing: true,
+                ptp: Some(false),
+                ptp_locked: false,
+                ptp_usable: false,
+                stream_clock_why: None,
+                grandmaster_changed: false,
+                failed: None,
+                delay_ms: None,
+                counters: [0; 4],
+                second_path: crate::resolve::SecondPath::None,
+            };
+            let mut c = lock(&self.core);
+            let id = c.patch().subscriptions[0].id;
+            c.report(ms, ms + 2_000, id, report);
+        }
+    }
+
+    #[test]
+    fn the_same_activation_again_joins_the_stream_again_and_says_so() {
+        let mut n = Node::new("again", 2);
+        assert_eq!(n.activate(json!({"transport_file": sdp_file(DESK)})).0, 200);
+        assert_eq!(n.joins(), [false]);
+        n.plays(1_000);
+        n.at_ms(10_000);
+        let (at, patch) = (history_len(&n), lock(&n.core).patch().clone());
+        assert_eq!(n.activate(json!({})).0, 200);
+        assert_eq!(n.joins(), [false], "joined again");
+        assert!(history_len(&n) > at);
+        assert_eq!(lock(&n.core).patch(), &patch, "nothing else changes");
+        // Off, and off again: nothing to join.
+        for _ in 0..2 {
+            assert_eq!(n.activate(json!({"master_enable": false})).0, 200);
+        }
+        assert!(n.joins().is_empty());
+    }
+
+    #[test]
+    fn a_controller_that_repeats_itself_cannot_keep_a_stream_down() {
+        let mut n = Node::new("repeats", 2);
+        assert_eq!(n.activate(json!({"transport_file": sdp_file(DESK)})).0, 200);
+        n.plays(500);
+        n.joins();
+        let at = history_len(&n);
+        // Every 5 s for ten minutes, on a stream that plays: one break, at the first.
+        let mut breaks = 0;
+        for i in 1..=120 {
+            n.at_ms(i * 5_000);
+            assert_eq!(n.activate(json!({})).0, 200);
+            breaks += n.joins().len();
+            n.plays(i * 5_000 + 1_000);
+        }
+        assert_eq!(breaks, 1);
+        assert!(history_len(&n) <= at + 6, "and the history is not filled");
+        // Quiet for 30 s, then once: it acts again.
+        n.at_ms(600_000 + 30_000);
+        assert_eq!(n.activate(json!({})).0, 200);
+        assert_eq!(n.joins().len(), 1);
+        // A stream that does not play: again at most every 30 s, so it has time to come up.
+        let mut n = Node::new("repeats-stuck", 2);
+        assert_eq!(n.activate(json!({"transport_file": sdp_file(DESK)})).0, 200);
+        n.joins();
+        let mut tries = 0;
+        for i in 1..=12 {
+            n.at_ms(i * 5_000);
+            assert_eq!(n.activate(json!({})).0, 200);
+            tries += n.joins().len();
+        }
+        assert_eq!(tries, 2, "at 5 s and at 35 s");
+    }
+
+    #[test]
+    fn a_senders_same_activation_again_opens_its_send_again() {
+        use crate::send_state::{Close, LinkKind, PtpState, SendAction};
+        let mut n = Node::new("send-again", 2);
+        {
+            let mut c = lock(&n.core);
+            c.send_link(0, 2_000, LinkKind::Wired);
+            c.send_source(0, 2_000, Some(4));
+            c.send_clock(0, 2_000, PtpState::Following);
+            c.take_send_actions();
+        }
+        let tx = n.sender(0);
+        let target = format!("/x-nmos/connection/v1.1/single/senders/{tx}/staged");
+        let again = |n: &mut Node, ms: u64| {
+            n.at_ms(ms);
+            let body = json!({"master_enable": true, "activation": immediate()});
+            assert_eq!(n.call("PATCH", &target, Some(body)).0, 200);
+            let acts = lock(&n.core).take_send_actions();
+            let closed = |a: &SendAction| {
+                matches!(
+                    a,
+                    SendAction::Close {
+                        how: Close::LeaveAnnounced,
+                        ..
+                    }
+                )
+            };
+            let opened = |a: &SendAction| matches!(a, SendAction::Open { .. });
+            assert_eq!(acts.iter().any(closed), acts.iter().any(opened));
+            acts.iter().filter(|a| opened(a)).count()
+        };
+        // Its first: the send is on already, on the session and group it has.
+        let first = again(&mut n, 1_000);
+        assert_eq!(first, 1);
+        assert_eq!(again(&mut n, 6_000), 0);
+        assert_eq!(again(&mut n, 40_000), 1);
     }
 
     #[test]

@@ -58,6 +58,26 @@ Every test the tool ran passed. The last column is what it did not run: none of 
 **Not done here.** Another maker's controller; a sending or playing sound device; a sample-exact
 look at when a scheduled map is made.
 
+## 2026-12-22: AMWA nmos-testing, IS-05 after two fixes (software only, no hardware)
+
+**Setup.** As on 2026-12-19 and 20: a network namespace holding only loopback, the engine headless
+(`--card null --send-own-clock --no-serve --nmos 3299 --nmos-allow-origin '*'`), `nmos-testing` at
+commit `017b7d8`; the engine with a Receiver's second leg received, and with an activation that
+changes nothing acted on.
+
+| Suite | Pass | Fail | Other |
+|---|---|---|---|
+| IS-05-01, v1.1 and v1.2 each | 61 | 0 | Test Disabled 8, Not Applicable 12 |
+| IS-05-01 v1.1, the engine with `--second-interface` (two legs) | 61 | 0 | Test Disabled 8, Not Applicable 12 |
+| IS-05-02, v1.1 and v1.2 each | 51 | 4 | Could Not Test 1, Test Disabled 14, Not Applicable 3 |
+
+- IS-05-02 test_07 and test_08: a Receiver given an address and no transport file, for a stream
+  that nothing on the network announces: 500, since only an SDP gives a stream's format.
+- IS-05-02 test_10 and test_11: a Sender told to send to a unicast address: refused (400), as its
+  transport is `rtp.mcast`. They leave the Sender off, so test_13 finds no transport file.
+
+**Not done here.** A stream really sent twice over two networks, received by a Receiver's two legs.
+
 ## 2026-12-20: NMOS against a real registry (software only, no hardware)
 
 **Setup.** One Linux machine. A rootless network namespace holding loopback and one dummy
