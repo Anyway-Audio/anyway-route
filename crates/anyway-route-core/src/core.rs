@@ -1397,7 +1397,7 @@ impl Core {
 
     /// Subscription `id` was set again over NMOS with nothing changed, while it is on: it is
     /// joined again as it is, which is a short break (IS-05: an activation of the same
-    /// parameters is applied again), within the bound of [`SetAgain`]. The history says so.
+    /// parameters is applied again), within the bound of [`SET_AGAIN_MS`]. The history says so.
     pub fn set_again(&mut self, now_ms: u64, unix_ms: u64, id: u32) {
         if self.patch.get(id).is_none_or(|s| !s.enabled) {
             return;
