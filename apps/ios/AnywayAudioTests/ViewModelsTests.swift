@@ -26,7 +26,10 @@ private struct Sample {
     var left: String { cols[0] }
     /// The row of Stage 1-8 channel 8.
     var vox: String {
-        rows.first { data.crossing(.locked, row: $0, col: left)?.from == "Stagebox A · Stage 1-8 · 8 Vox" } ?? ""
+        // Each name isolated (the core's: a right-to-left one cannot reorder the line).
+        rows.first {
+            data.crossing(.locked, row: $0, col: left)?.from == "\u{2068}Stagebox A\u{2069} · \u{2068}Stage 1-8\u{2069} · 8 \u{2068}Vox\u{2069}"
+        } ?? ""
     }
     /// The first engine column of the Lobby speaker.
     var lobby: String {
@@ -68,7 +71,7 @@ struct ViewModelsTests {
         let own = s.rows.flatMap { row in laptop.compactMap { s.data.crossing(.unlocked, row: row, col: $0) } }
             .filter(\.own)
         #expect(!own.isEmpty)
-        #expect(own.allSatisfy { $0.from.hasPrefix("Laptop · ") })
+        #expect(own.allSatisfy { $0.from.hasPrefix("\u{2068}Laptop\u{2069} · ") })
         #expect(s.data.crossing(.locked, row: s.vox, col: s.left)?.own == false)
     }
 

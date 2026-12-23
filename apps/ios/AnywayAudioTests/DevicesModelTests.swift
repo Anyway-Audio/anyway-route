@@ -57,9 +57,10 @@ struct DevicesModelTests {
         #expect(model.displayName(long) == long)
         #expect(model.displayName("") == "(no name)")
         #expect(model.displayName("   ") == "(no name)")
-        // The core's blank, as the routing page's: U+FEFF is blank, U+0085 is not.
+        // The core's blank, as the routing page's: U+FEFF is blank, U+0085 is not (a control,
+        // it is shown replaced).
         #expect(model.displayName("\u{FEFF}") == "(no name)")
-        #expect(model.displayName("\u{85}") == "\u{85}")
+        #expect(model.displayName("\u{85}") == "\u{FFFD}")
     }
 
     @Test func aBlankRowNameIsShownAsTheCoreSays() async {

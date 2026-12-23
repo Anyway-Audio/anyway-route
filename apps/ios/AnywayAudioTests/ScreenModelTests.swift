@@ -1149,7 +1149,7 @@ struct ScreenModelTests {
         let amp = f.model.linkRows.first { $0.id == "d-amp" }!
         #expect(amp.address == "192.0.2.5:65000")
         f.model.askAddAsMine(amp)
-        #expect(f.model.addAsk?.name == amp.name && f.model.addAsk?.address == "192.0.2.5:65000")
+        #expect(f.model.addAsk?.name == CoreRules.shortName(amp.name) && f.model.addAsk?.address == "192.0.2.5:65000")
         // The rows change before the person answers.
         f.core.setReachable(id: "d-stage", false)
         f.core.setReachable(id: "d-booth", false)
