@@ -747,15 +747,19 @@ test("after a stop the sign is held until each link that was live is heard again
   hear(peer, a, b);
   run(BEAT_MS);
   assert.equal(net.checking, false);
-  // One that is gone: told once a new attempt has failed, from 10 s on.
+  // One that is gone: told once a new attempt has failed, from 10 s on. Those that failed before
+  // say nothing: the computer's own network was away.
   stop(50_000);
   net.beat();
   set(b, false, 1);
   run(3000);
   hear(peer, a);
-  run(6500);
-  assert.equal(net.checking, true);
-  run(500);
+  run(5000);
+  set(b, false, 3);
+  run(4000);
+  assert.equal(net.checking, true, "12 s after the wake, and none has failed since the 10th");
+  set(b, false, 4);
+  run(BEAT_MS);
   assert.equal(net.checking, false);
   // One that neither comes back nor fails: 20 s, also when the page is stopped again meanwhile.
   stop(50_000);

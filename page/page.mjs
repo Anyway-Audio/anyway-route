@@ -3236,6 +3236,10 @@ export class Network {
    */
   stillChecking() {
     const since = this.attention.now() - this.check.at;
+    // What fails before FAILED_TELLS_MS says nothing, neither then nor later.
+    if (since < FAILED_TELLS_MS) {
+      for (const key of this.check.live.keys()) this.check.live.set(key, this.peers.get(key)?.failedAttempts() ?? 0);
+    }
     if (since < CHECKING_MS[0]) return true;
     if (since >= CHECKING_MS[1]) return false;
     return [...this.check.live].some(([key, failed]) => {

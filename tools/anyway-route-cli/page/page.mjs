@@ -1914,7 +1914,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "e98f9e82670d0692";
+export const PAGE_ID = "7ff416b060ee6008";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3236,6 +3236,10 @@ export class Network {
    */
   stillChecking() {
     const since = this.attention.now() - this.check.at;
+    // What fails before FAILED_TELLS_MS says nothing, neither then nor later.
+    if (since < FAILED_TELLS_MS) {
+      for (const key of this.check.live.keys()) this.check.live.set(key, this.peers.get(key)?.failedAttempts() ?? 0);
+    }
     if (since < CHECKING_MS[0]) return true;
     if (since >= CHECKING_MS[1]) return false;
     return [...this.check.live].some(([key, failed]) => {
