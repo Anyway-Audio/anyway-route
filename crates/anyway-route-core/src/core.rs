@@ -17,13 +17,12 @@ use crate::health::{identity_text, AlertKind, Change, ClockEvent, Health, LinkIn
 use crate::history::History;
 use crate::ident::{new_session_id, new_uid, random_u64};
 use crate::labels::{self, LabelOf, Labels};
-use crate::network::{
-    ClockState, FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES, MAX_ENGINES_COUNTED,
-};
+use crate::network::{ClockState, FoundEngine, SeenStream, StreamsSeen};
 use crate::patch::{
     check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Format, MapEntry,
     Patch, PatchError, SendStream, Subscription, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, SEND_PORT,
 };
+use crate::profile::Profile;
 use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
 use crate::send_state::{
     Announced, ClockChange, DeviceState, LinkKind, PtpState, SendAction, SendMachine, SendReport,
@@ -1411,7 +1410,7 @@ impl Core {
         let (had, has) = (endpoint(&old, 1), endpoint(&sub, 1));
         let added = had.is_none().then_some(has).flatten();
         if added.is_some() && self.patch.last_id == u32::MAX {
-            return Err(PatchError::TooMany.into());
+            return Err(PatchError::TooMany(self.patch.profile.subscriptions()).into());
         }
         let second_ok = has.is_none() || has == had || has == Some(self.patch.next_id());
         if endpoint(&old, 0) != endpoint(&sub, 0) || sub.paths.len() > 2 || !second_ok {
@@ -1875,7 +1874,7 @@ impl Core {
             ("input", card.inputs)
         };
         if count >= MAX_CARD_PORTS {
-            return Err(PatchError::TooMany.into());
+            return Err(PatchError::TooMany(usize::from(MAX_CARD_PORTS)).into());
         }
         if !name.is_empty() {
             if name.trim().is_empty() {
@@ -2459,29 +2458,53 @@ impl Core {
         (page, total)
     }
 
+    /// The engine holds as much as `profile` says from now on: called once, before it runs.
+    /// An error, and nothing changed, when the patch has more streams or sends than that: none
+    /// is left out in silence, and none is deleted.
+    pub fn set_profile(&mut self, profile: Profile) -> Result<(), String> {
+        let (streams, sends) = (self.patch.subscriptions.len(), self.patch.sends.len());
+        let of = [
+            (streams, profile.subscriptions(), "streams played"),
+            (sends, profile.sends(), "sends"),
+        ];
+        for (has, most, what) in of {
+            if has > most {
+                return Err(format!(
+                    "the patch has {has} {what}, and this profile takes {most}: remove {} first, \
+                     or start without the profile",
+                    has - most
+                ));
+            }
+        }
+        self.patch.profile = profile;
+        self.resolver.set_most(profile.announced());
+        self.sends.set_most_announced(profile.announced());
+        self.seen.set_most(profile.announced());
+        Ok(())
+    }
+
     /// The other AES70 devices found by DNS-SD, as the browser says them now (in name order).
-    /// The first `network::MAX_ENGINES` are listed; while more are found, an alert says how
+    /// The first [`Profile::engines`] are listed; while more are found, an alert says how
     /// many (at least, when the browser's table is full too).
     pub fn set_engines(&mut self, unix_ms: u64, mut engines: Vec<FoundEngine>) {
+        let profile = self.patch.profile;
+        let most = profile.engines();
         let found = engines.len();
-        engines.truncate(MAX_ENGINES);
+        engines.truncate(most);
         if engines != self.engines {
             self.engines = engines;
             self.found_generation = self.found_generation.wrapping_add(1);
             self.notices.push(Notice::Engines);
         }
-        let at_least = if found + 1 >= MAX_ENGINES_COUNTED {
+        let at_least = if found + 1 >= profile.engines_counted() {
             "at least "
         } else {
             ""
         };
-        let detail = format!("{at_least}{found} found, the first {MAX_ENGINES} listed");
-        let (changes, moved) = self.health.hold(
-            AlertKind::DevicesFoundFull,
-            found > MAX_ENGINES,
-            unix_ms,
-            detail,
-        );
+        let detail = format!("{at_least}{found} found, the first {most} listed");
+        let (changes, moved) =
+            self.health
+                .hold(AlertKind::DevicesFoundFull, found > most, unix_ms, detail);
         self.take_held(unix_ms, changes, moved);
     }
 

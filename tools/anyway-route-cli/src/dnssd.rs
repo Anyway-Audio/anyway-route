@@ -21,7 +21,8 @@ use anyway_control_discovery::net::{
 };
 pub use anyway_control_discovery::AnywayKeys;
 use anyway_control_discovery::{DeviceRecord, Transport};
-use anyway_route::core::network::{FoundEngine, MAX_ENGINES, MAX_ENGINES_COUNTED};
+use anyway_route::core::network::FoundEngine;
+use anyway_route::core::profile::Profile;
 use tokio::sync::watch;
 
 /// How often the names announced are read again.
@@ -42,6 +43,8 @@ pub struct Dnssd {
     pub engine: AnywayEngine,
     /// The engine's own interface address, by which a Dante device's addresses are ranked.
     pub near: std::sync::Mutex<Option<Ipv4Addr>>,
+    /// How many devices are listed.
+    pub profile: Profile,
     own: Arc<watch::Sender<Own>>,
     say: Say,
 }
@@ -49,9 +52,11 @@ pub struct Dnssd {
 impl Dnssd {
     /// Starts multicast DNS (anyway-dns, beside the system's responder) on the interface holding
     /// `address`, the engine's own ([`mdns_config`]); the error says why it could not.
-    pub fn start(address: Ipv4Addr, say: Say) -> Result<Dnssd, String> {
-        let engine = AnywayEngine::start(mdns_config(address)).map_err(|e| e.to_string())?;
-        let d = Dnssd::on(engine, say);
+    pub fn start(address: Ipv4Addr, profile: Profile, say: Say) -> Result<Dnssd, String> {
+        let engine =
+            AnywayEngine::start(mdns_config(address, profile)).map_err(|e| e.to_string())?;
+        let mut d = Dnssd::on(engine, say);
+        d.profile = profile;
         // A Dante device on two networks is listed at its address nearest this one.
         *d.near.lock().unwrap_or_else(|p| p.into_inner()) = Some(address);
         Ok(d)
@@ -62,6 +67,7 @@ impl Dnssd {
         Dnssd {
             engine,
             near: std::sync::Mutex::new(None),
+            profile: Profile::default(),
             own: Arc::new(watch::channel(None).0),
             say,
         }
@@ -155,15 +161,17 @@ impl Dnssd {
     ) -> tokio::task::JoinHandle<()> {
         // Room for more than are listed, so that the alert can say how many are not.
         let mut options = BrowseOptions::default();
-        options.limits.max_devices = MAX_ENGINES_COUNTED;
+        options.limits.max_devices = self.profile.engines_counted();
         let browser = DeviceBrowser::start(&self.engine, options);
         // And the Dante devices, by Dante's own DNS-SD (browse and resolve only).
         let dante = crate::dante::start(
             self.engine.mdns(),
+            self.profile,
             *self.near.lock().unwrap_or_else(|p| p.into_inner()),
             self.say.clone(),
         );
         tokio::spawn(browse(
+            Room::new("AES70 devices", self.profile),
             browser,
             self.own.subscribe(),
             dante,
@@ -187,9 +195,9 @@ impl Dnssd {
 /// interface (`--interface 0.0.0.0`) has it on every interface, as before.
 ///
 /// Its browsers hold what the engine counts ([`browse_limits`]).
-pub fn mdns_config(address: Ipv4Addr) -> MdnsConfig {
+pub fn mdns_config(address: Ipv4Addr, profile: Profile) -> MdnsConfig {
     let mut config = MdnsConfig::default();
-    config.browse_limits = browse_limits();
+    config.browse_limits = browse_limits(profile);
     if !address.is_unspecified() {
         config.interfaces = InterfaceChoice::Addresses(vec![address]);
     }
@@ -198,9 +206,9 @@ pub fn mdns_config(address: Ipv4Addr) -> MdnsConfig {
 
 /// What a browse of multicast DNS holds, made from what the engine lists so that it never runs
 /// out first: anyway-dns drops what is past it and tells nobody. Every service of
-/// [`MAX_ENGINES`] devices in each of the two browses (AES70 and Dante): an AES70 device has at
+/// [`Profile::engines`] devices in each of the two browses (AES70 and Dante): an AES70 device has at
 /// most one of each type browsed. Two is usual, as for a Dante device, so of those as many are
-/// held as the engine counts ([`MAX_ENGINES_COUNTED`]). On more than one interface
+/// held as the engine counts ([`Profile::engines_counted`]). On more than one interface
 /// (`--interface 0.0.0.0`) a service counts once on each it is seen on. As many are told to be
 /// gone at once: one past that would stay listed for good. What may be left out is said
 /// ([`Room`]).
@@ -214,10 +222,10 @@ pub fn mdns_config(address: Ipv4Addr) -> MdnsConfig {
 /// its default of four and eight, so a browse holds at most some 26 MB, and the two of an
 /// engine 51 MB. A real device takes about 3 KB a service. (No more than this until anyway-dns
 /// has a cap in bytes.)
-fn browse_limits() -> BrowseLimits {
+fn browse_limits(profile: Profile) -> BrowseLimits {
     let services = Transport::ALL.len().max(crate::dante::SERVICES);
     let mut limits = BrowseLimits::default();
-    limits.max_instances = MAX_ENGINES * services;
+    limits.max_instances = profile.engines() * services;
     limits.max_events = limits.max_instances;
     limits.max_records_per_set = 2;
     limits.max_addresses_per_host = 4;
@@ -263,11 +271,11 @@ pub struct Room {
 }
 
 impl Room {
-    /// For the browse for `what`.
-    pub fn new(what: &'static str) -> Room {
+    /// For the browse for `what` that holds what `profile` says.
+    pub fn new(what: &'static str, profile: Profile) -> Room {
         Room {
             what,
-            most: browse_limits().max_instances,
+            most: browse_limits(profile).max_instances,
             gone: VecDeque::new(),
             full: false,
         }
@@ -412,6 +420,7 @@ impl Events for DeviceBrowser {
 /// told in the same list, in the order of name. When the browse ends, an empty list is told:
 /// nothing found is kept that would not be kept up to date.
 async fn browse(
+    mut room: Room,
     mut events: impl Events,
     mut own: watch::Receiver<Own>,
     mut dante: watch::Receiver<Vec<FoundEngine>>,
@@ -425,7 +434,7 @@ async fn browse(
     let mut last_origins = Origins::default();
     // Whether the Dante browse may still change its list (its sender not dropped).
     let mut dante_open = true;
-    let mut room = Room::new("AES70 devices");
+
     loop {
         tokio::select! {
             event = events.next() => {
@@ -520,7 +529,7 @@ fn comings_and_goings(before: &[FoundEngine], after: &[FoundEngine]) -> Vec<Stri
 
 /// The devices held, in the order of name, but this engine's own instance (names that differ
 /// only in ASCII case are one, as anyway-control-discovery holds them): all of them; the core
-/// lists the first `MAX_ENGINES` and says how many more there are.
+/// lists the first of them ([`Profile::engines`]) and says how many more there are.
 pub fn engines(held: &BTreeMap<String, DeviceRecord>, own: Option<&str>) -> Vec<FoundEngine> {
     let mut list: Vec<FoundEngine> = held
         .values()
@@ -764,16 +773,20 @@ mod tests {
         let aes70: Vec<&str> = Transport::ALL.iter().map(|t| t.service_type()).collect();
         let usual = vec!["_oca._tcp", "_ocaws._tcp"];
         let dante = vec![crate::dante::SERVICE, crate::dante::SERVICE_CMC];
-        for (devices, types) in [
-            (MAX_ENGINES, aes70),
-            (MAX_ENGINES_COUNTED, usual),
-            (MAX_ENGINES_COUNTED, dante),
-        ] {
+        let of = |profile: Profile| {
+            [
+                (profile, profile.engines(), aes70.clone()),
+                (profile, profile.engines_counted(), usual.clone()),
+                (profile, profile.engines_counted(), dante.clone()),
+            ]
+        };
+        let all = of(Profile::Ordinary).into_iter().chain(of(Profile::Small));
+        for (profile, devices, types) in all {
             let services = types
                 .iter()
                 .map(|t| ServiceType::new(t, "local").unwrap())
                 .collect();
-            let config = mdns_config(Ipv4Addr::LOCALHOST);
+            let config = mdns_config(Ipv4Addr::LOCALHOST, profile);
             let mut browser = Browser::new(services, config.browse_limits);
             let on = IfIndex(1);
             browser.interface_up(on, &[Ipv4Addr::new(198, 19, 255, 1)], 0);
@@ -1105,9 +1118,14 @@ mod tests {
         let (say, lines) = sayer();
         let lists: Arc<std::sync::Mutex<Vec<Vec<FoundEngine>>>> = Arc::default();
         let l = lists.clone();
-        let _task = tokio::spawn(browse(Fake(rx), own_rx, dante_rx, say, move |list, _| {
-            l.lock().unwrap().push(list)
-        }));
+        let _task = tokio::spawn(browse(
+            Room::new("AES70 devices", Profile::default()),
+            Fake(rx),
+            own_rx,
+            dante_rx,
+            say,
+            move |list, _| l.lock().unwrap().push(list),
+        ));
         events.send(DeviceEvent::Found(tcp("Kitchen", 11))).unwrap();
         settle().await;
         let avio = |name: &str, last: u8| FoundEngine {
@@ -1145,7 +1163,7 @@ mod tests {
     /// they and those found may fill it, that is said, once.
     #[tokio::test]
     async fn a_browse_that_may_be_full_of_devices_gone_is_said() {
-        let mut room = Room::new("Dante devices");
+        let mut room = Room::new("Dante devices", Profile::default());
         let most = room.most;
         assert_eq!(room.said(most - 1), None);
         room.lost(most / 2);
@@ -1172,9 +1190,14 @@ mod tests {
         let (say, lines) = sayer();
         let told: Arc<std::sync::Mutex<Vec<usize>>> = Arc::default();
         let t = told.clone();
-        let _task = tokio::spawn(browse(Fake(rx), own_rx, no_dante(), say, move |list, _| {
-            t.lock().unwrap().push(list.len())
-        }));
+        let _task = tokio::spawn(browse(
+            Room::new("AES70 devices", Profile::default()),
+            Fake(rx),
+            own_rx,
+            no_dante(),
+            say,
+            move |list, _| t.lock().unwrap().push(list.len()),
+        ));
         for i in 0..200u8 {
             let e = DeviceEvent::Found(tcp(&format!("Device {i:03}"), i));
             events.send(e).unwrap();
@@ -1236,11 +1259,18 @@ mod tests {
         let (say, lines) = sayer();
         let lists: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
         let l = lists.clone();
-        let task = tokio::spawn(browse(Fake(rx), own_rx, no_dante(), say, move |list, _| {
-            l.lock()
-                .unwrap()
-                .push(list.into_iter().map(|e| e.name).collect())
-        }));
+        let task = tokio::spawn(browse(
+            Room::new("AES70 devices", Profile::default()),
+            Fake(rx),
+            own_rx,
+            no_dante(),
+            say,
+            move |list, _| {
+                l.lock()
+                    .unwrap()
+                    .push(list.into_iter().map(|e| e.name).collect())
+            },
+        ));
         let names = || lists.lock().unwrap().clone();
 
         events.send(DeviceEvent::Found(tcp("Studio", 10))).unwrap();
@@ -1406,11 +1436,18 @@ mod tests {
         let lists: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
         let l = lists.clone();
         let (say, _) = sayer();
-        let _task = tokio::spawn(browse(Fake(rx), own_rx, no_dante(), say, move |list, _| {
-            l.lock()
-                .unwrap()
-                .push(list.into_iter().map(|e| e.name).collect())
-        }));
+        let _task = tokio::spawn(browse(
+            Room::new("AES70 devices", Profile::default()),
+            Fake(rx),
+            own_rx,
+            no_dante(),
+            say,
+            move |list, _| {
+                l.lock()
+                    .unwrap()
+                    .push(list.into_iter().map(|e| e.name).collect())
+            },
+        ));
         events.send(DeviceEvent::Found(tcp("Kitchen", 11))).unwrap();
         settle().await;
         own.send_replace(panicked);
@@ -1422,13 +1459,13 @@ mod tests {
     #[test]
     fn multicast_dns_runs_on_the_engines_interface_only() {
         let address = Ipv4Addr::new(192, 0, 2, 10);
-        let config = mdns_config(address);
+        let config = mdns_config(address, Profile::default());
         assert_eq!(config.interfaces, InterfaceChoice::Addresses(vec![address]));
         // The host name stays anyway-dns's own (from the computer's), never the system's.
         assert_eq!(config.host, None);
         // On every interface: every interface, as anyway-dns's default.
         assert_eq!(
-            mdns_config(Ipv4Addr::UNSPECIFIED).interfaces,
+            mdns_config(Ipv4Addr::UNSPECIFIED, Profile::default()).interfaces,
             InterfaceChoice::AllMulticast
         );
     }
@@ -1438,7 +1475,7 @@ mod tests {
         let (say, _) = sayer();
         // Needs a multicast DNS socket (port 5353, shared); where none can be had, nothing to
         // test.
-        let Ok(d) = Dnssd::start(Ipv4Addr::LOCALHOST, say) else {
+        let Ok(d) = Dnssd::start(Ipv4Addr::LOCALHOST, Profile::default(), say) else {
             eprintln!("multicast DNS could not start here: not tested");
             return;
         };
@@ -1479,7 +1516,7 @@ mod tests {
         let tcp = std::net::TcpListener::bind((served, 0)).unwrap();
         let ws = std::net::TcpListener::bind((served, 0)).unwrap();
         let (say, _) = sayer();
-        let engine = Dnssd::start(served, say).expect("multicast DNS");
+        let engine = Dnssd::start(served, Profile::default(), say).expect("multicast DNS");
         let listeners = [
             Listener::tcp(tcp.local_addr().unwrap()),
             Listener::websocket(ws.local_addr().unwrap(), None),

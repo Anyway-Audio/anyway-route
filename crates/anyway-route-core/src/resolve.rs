@@ -1605,6 +1605,8 @@ pub struct Resolver {
     sightings: u64,
     /// Rule 16: that sources were turned away has been said.
     full_said: bool,
+    /// Announcements held at most.
+    most: usize,
 }
 
 impl Resolver {
@@ -1621,9 +1623,15 @@ impl Resolver {
             device_present,
             sightings: 0,
             full_said: false,
+            most: MAX_SOURCES,
         };
         let acts = r.evaluate_all(now_ms, Vec::new());
         (r, acts)
+    }
+
+    /// Holds at most `most` announcements, [`MAX_SOURCES`] at the most.
+    pub fn set_most(&mut self, most: usize) {
+        self.most = most.min(MAX_SOURCES);
     }
 
     /// The stream sighted most recently at `group`, and at `port` and from `source` where
@@ -1649,7 +1657,7 @@ impl Resolver {
     }
 
     /// A sighting replaces the earlier one under its key, wherever that was sent; each
-    /// announcement keeps its own description. Rule 16: past MAX_SOURCES a new key is turned
+    /// announcement keeps its own description. Rule 16: past `most` a new key is turned
     /// away (said once, at the first), and nothing is evaluated for it.
     pub fn found(&mut self, now_ms: u64, sighting: Sighting) -> Vec<Action> {
         let Sighting {
@@ -1667,7 +1675,7 @@ impl Resolver {
             let (source, _) = self.retired.remove(i);
             self.sources.push(source);
         }
-        let full = self.sources.len() + self.retired.len() >= MAX_SOURCES;
+        let full = self.sources.len() + self.retired.len() >= self.most;
         match self.sources.iter_mut().find(|s| s.key == key) {
             Some(s) => {
                 s.stream = stream;
@@ -1683,7 +1691,8 @@ impl Resolver {
                 return vec![Action::Say {
                     id: 0,
                     line: format!(
-                        "{MAX_SOURCES} announcements are held: new ones are not looked at until some go"
+                        "{} announcements are held: new ones are not looked at until some go",
+                        self.most
                     ),
                 }];
             }

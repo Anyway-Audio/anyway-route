@@ -297,6 +297,8 @@ struct World {
     ptp: PtpState,
     source: Option<usize>,
     announced: Vec<Announced>,
+    /// Of those held at most.
+    most_announced: usize,
 }
 
 impl World {
@@ -663,12 +665,18 @@ impl SendMachine {
                 ptp: PtpState::Unlocked,
                 source: None,
                 announced: Vec::new(),
+                most_announced: MAX_ANNOUNCED,
             },
             device: Vec::new(),
             slew_said: false,
         };
         let acts = m.evaluate_all(now_ms, Vec::new());
         (m, acts)
+    }
+
+    /// Holds at most `most` announcements, [`MAX_ANNOUNCED`] at the most.
+    pub fn set_most_announced(&mut self, most: usize) {
+        self.world.most_announced = most.min(MAX_ANNOUNCED);
     }
 
     /// Added, enabled, disabled, renamed, given new sources, a new address or a new format.
@@ -867,6 +875,7 @@ impl SendMachine {
         streams: Vec<Announced>,
     ) -> Vec<SendAction> {
         let streams: Vec<Announced> = streams.into_iter().filter(|a| a.key == key).collect();
+        let most = self.world.most_announced;
         let list = &mut self.world.announced;
         let held: Vec<&Announced> = list.iter().filter(|x| x.key == key).collect();
         if held.len() == streams.len() && held.iter().zip(&streams).all(|(x, a)| *x == a) {
@@ -880,7 +889,7 @@ impl SendMachine {
         let at_a_send = |x: &Announced| addresses.contains(&(x.group, x.port));
         list.retain(|x| x.key != key);
         for a in streams {
-            if list.len() < MAX_ANNOUNCED {
+            if list.len() < most {
                 list.push(a);
                 continue;
             }

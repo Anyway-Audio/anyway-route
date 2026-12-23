@@ -1193,6 +1193,48 @@ fn renaming_the_engine_leaves_send_names_alone() {
     assert_eq!(saved(&d).sends[0].name, "example-host");
 }
 
+/// A small device takes 8 streams and 4 sends, says so when it refuses one more, and tells
+/// controllers these are its limits. A patch that has more is not cut to fit: nothing is
+/// changed, and what is to be removed is said.
+#[test]
+fn a_small_profile_refuses_with_its_own_numbers_and_never_cuts_a_patch() {
+    use crate::profile::Profile;
+    let d = Dir::new("small");
+    let mut c = open_sends(&d, 2);
+    c.set_profile(Profile::Small).unwrap();
+    for id in 2..=4 {
+        c.add_send(1, 1_000, new_send(&format!("s{id}"), &[1]))
+            .unwrap();
+    }
+    let full = c.add_send(1, 1_000, new_send("s5", &[1])).unwrap_err();
+    assert_eq!(full, Refused::Patch(PatchError::TooManySends(4)));
+    assert!(format!("{}", PatchError::TooManySends(4)).contains("at most 4"));
+    for id in 5..=12 {
+        c.add(1, 1_000, sub(id, &format!("Stream {id}"), &[], None))
+            .unwrap();
+    }
+    let before = c.patch().clone();
+    let full = c.add(1, 1_000, sub(13, "Stream 13", &[], None));
+    assert_eq!(full, Err(Refused::Patch(PatchError::TooMany(8))));
+    assert_eq!(*c.patch(), before);
+    let limits = crate::control::host::engine_limits(c.patch().profile);
+    assert_eq!((limits.max_receivers, limits.max_senders), (8, 4));
+    // The file holds no profile: the same patch at an ordinary start takes more.
+    drop(c);
+    assert!(!fs::read_to_string(d.file()).unwrap().contains("profile"));
+    let mut c = open_sends(&d, 2);
+    c.add(1, 1_000, sub(13, "Stream 13", &[], None)).unwrap();
+    c.add_send(1, 1_000, new_send("s14", &[1])).unwrap();
+    let before = c.patch().clone();
+    let why = c.set_profile(Profile::Small).unwrap_err();
+    assert!(
+        why.contains("9 streams") && why.contains("remove 1 first"),
+        "{why}"
+    );
+    assert_eq!(*c.patch(), before);
+    assert_eq!(saved(&d), before);
+}
+
 #[test]
 fn a_seventeenth_send_is_refused() {
     let d = Dir::new("seventeen");
@@ -1206,7 +1248,9 @@ fn a_seventeenth_send_is_refused() {
     let before = c.patch().clone();
     assert_eq!(
         c.add_send(1, 1_000, new_send("s17", &[1])),
-        Err(Refused::Patch(PatchError::TooManySends))
+        Err(Refused::Patch(PatchError::TooManySends(
+            crate::patch::MAX_SENDS
+        )))
     );
     assert_eq!(*c.patch(), before);
     assert_eq!(saved(&d), before);

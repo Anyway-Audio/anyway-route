@@ -3,6 +3,7 @@
 
 //! The patch: which streams the engine receives and which output each channel goes to.
 
+use crate::profile::Profile;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
@@ -115,6 +116,9 @@ pub struct Patch {
     pub subscriptions: Vec<Subscription>,
     #[serde(default, rename = "send")]
     pub sends: Vec<SendStream>,
+    /// How many of both it takes: the engine's, never in the file.
+    #[serde(skip)]
+    pub profile: Profile,
 }
 
 fn decided_by_default() -> bool {
@@ -327,7 +331,8 @@ pub struct PathEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PatchError {
-    TooMany,
+    /// As many streams as the engine takes are already there: so many.
+    TooMany(usize),
     UnknownOutput(u16),
     UnknownId(u32),
     EmptyName,
@@ -341,8 +346,8 @@ pub enum PatchError {
     TooLong(&'static str),
     /// This field holds a control character (a newline, a tab, ...).
     BadText(&'static str),
-    /// MAX_SENDS sends are already there.
-    TooManySends,
+    /// As many sends as the engine takes are already there: so many.
+    TooManySends(usize),
     /// A send's source that is not an input of the device.
     UnknownSource(u16),
     /// A send picks no source, or more than MAX_SEND_CHANNELS.
@@ -366,8 +371,8 @@ pub enum PatchError {
 impl std::fmt::Display for PatchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PatchError::TooMany => {
-                write!(f, "too many subscriptions (at most {MAX_SUBSCRIPTIONS})")
+            PatchError::TooMany(most) => {
+                write!(f, "too many subscriptions (at most {most})")
             }
             PatchError::UnknownOutput(o) => write!(f, "no output {o}"),
             PatchError::UnknownId(i) => write!(f, "no subscription or send {i}"),
@@ -389,9 +394,9 @@ impl std::fmt::Display for PatchError {
                 write!(f, "the {field} is longer than {MAX_TEXT} bytes")
             }
             PatchError::BadText(field) => write!(f, "the {field} holds a control character"),
-            PatchError::TooManySends => write!(
+            PatchError::TooManySends(most) => write!(
                 f,
-                "too many sends (at most {MAX_SENDS}, {MAX_UNICAST_SENDS} of them to unicast addresses)"
+                "too many sends (at most {most}, {MAX_UNICAST_SENDS} of them to unicast addresses)"
             ),
             PatchError::UnknownSource(s) => write!(f, "no input {s}"),
             PatchError::BadSources => write!(f, "a send takes 1 to {MAX_SEND_CHANNELS} sources"),
@@ -649,6 +654,7 @@ impl Patch {
             sends_on_card: Some(false),
             subscriptions: Vec::new(),
             sends: Vec::new(),
+            profile: Profile::default(),
         }
     }
 
@@ -886,12 +892,13 @@ impl Patch {
     /// must be ones no other send has.
     pub fn add_send(&mut self, s: SendStream) -> Result<(), PatchError> {
         s.check()?;
-        if self.sends.len() >= MAX_SENDS || self.last_id == u32::MAX {
-            return Err(PatchError::TooManySends);
+        let most = self.profile.sends();
+        if self.sends.len() >= most || self.last_id == u32::MAX {
+            return Err(PatchError::TooManySends(most));
         }
         let unicast = self.sends.iter().filter(|o| o.is_unicast()).count();
         if s.is_unicast() && unicast >= MAX_UNICAST_SENDS {
-            return Err(PatchError::TooManySends);
+            return Err(PatchError::TooManySends(most));
         }
         // A group is one send's; a unicast address may take several sends, each to its own port.
         let same_place =
@@ -966,8 +973,9 @@ impl Patch {
             return Err(PatchError::EmptyName);
         }
         sub.check()?;
-        if self.subscriptions.len() >= MAX_SUBSCRIPTIONS || self.last_id == u32::MAX {
-            return Err(PatchError::TooMany);
+        let most = self.profile.subscriptions();
+        if self.subscriptions.len() >= most || self.last_id == u32::MAX {
+            return Err(PatchError::TooMany(most));
         }
         let first_ok = sub.paths.first().is_some_and(|p| p.endpoint == sub.id);
         if sub.id <= self.last_id || !first_ok {
@@ -1007,7 +1015,7 @@ impl Patch {
         let top = self.last_id == u32::MAX;
         let s = self.get_mut(id).ok_or(PatchError::UnknownId(id))?;
         if s.paths.len() >= 2 || top {
-            return Err(PatchError::TooMany);
+            return Err(PatchError::TooMany(self.profile.subscriptions()));
         }
         s.paths.push(PathEntry { endpoint, sdp });
         self.last_id = endpoint;
@@ -1195,7 +1203,10 @@ mod tests {
             p.add(sub(id, "s", &[])).unwrap();
         }
         let id = p.next_id();
-        assert_eq!(p.add(sub(id, "s", &[])), Err(PatchError::TooMany));
+        assert_eq!(
+            p.add(sub(id, "s", &[])),
+            Err(PatchError::TooMany(MAX_SUBSCRIPTIONS))
+        );
     }
 
     #[test]
@@ -1215,7 +1226,10 @@ mod tests {
         let mut p = patch();
         p.last_id = u32::MAX;
         assert_eq!(p.next_id(), u32::MAX);
-        assert_eq!(p.add(sub(u32::MAX, "a", &[])), Err(PatchError::TooMany));
+        assert_eq!(
+            p.add(sub(u32::MAX, "a", &[])),
+            Err(PatchError::TooMany(MAX_SUBSCRIPTIONS))
+        );
         assert!(p.subscriptions.is_empty());
     }
 
@@ -1253,7 +1267,10 @@ mod tests {
         assert_eq!(p.get(1).unwrap().paths[1].sdp.as_deref(), Some("v=0"));
         assert_eq!(p.next_id(), 4);
         // A third path, or a path for a subscription that does not exist, is refused.
-        assert_eq!(p.add_path(1, None), Err(PatchError::TooMany));
+        assert_eq!(
+            p.add_path(1, None),
+            Err(PatchError::TooMany(MAX_SUBSCRIPTIONS))
+        );
         assert_eq!(p.add_path(9, None), Err(PatchError::UnknownId(9)));
         // Path 1's endpoint is not a second path.
         assert_eq!(p.remove_path(1), Err(PatchError::UnknownId(1)));
@@ -1479,7 +1496,7 @@ mod tests {
         let uid = format!("{:032x}", 17);
         assert_eq!(
             p.add_send(send(17, "s17", &uid, 17, 17)),
-            Err(PatchError::TooManySends)
+            Err(PatchError::TooManySends(MAX_SENDS))
         );
         assert_eq!(p.sends.len(), 16);
     }
