@@ -18,6 +18,10 @@ const REACH_MS: f64 = 32.0 / 48.0;
 /// What one 50 ms pass of blocks reads beyond the frames it plays: five blocks' reach.
 const OVERLAP: u64 = 5 * 64;
 
+fn stage(id: u32) -> String {
+    format!("Stage {id}")
+}
+
 struct Sim {
     d: Dropouts,
     now: u64,
@@ -800,10 +804,10 @@ fn a_stop_not_said_is_said_when_its_ten_seconds_are_up_if_it_did_not_come_back()
     };
     assert_eq!(stops(&sim), 1);
     sim.play(7_000);
-    let early = sim.d.tick(sim.now, BASE + sim.now);
+    let early = sim.d.tick(sim.now, BASE + sim.now, &stage);
     assert!(early.is_empty(), "{early:?}");
     sim.play(1_000);
-    let due = sim.d.tick(sim.now, BASE + sim.now);
+    let due = sim.d.tick(sim.now, BASE + sim.now, &stage);
     assert_eq!(
         due,
         [(
@@ -815,7 +819,7 @@ fn a_stop_not_said_is_said_when_its_ten_seconds_are_up_if_it_did_not_come_back()
     );
     assert!(sim
         .d
-        .tick(sim.now + 20_000, BASE + sim.now + 20_000)
+        .tick(sim.now + 20_000, BASE + sim.now + 20_000, &stage)
         .is_empty());
 }
 
@@ -968,7 +972,7 @@ fn a_jump_after_packets_stopped_says_the_outage() {
 impl Sim {
     /// A pass's time passes: what is due is said.
     fn tick(&mut self) {
-        let lines = self.d.tick(self.now, BASE + self.now);
+        let lines = self.d.tick(self.now, BASE + self.now, &stage);
         self.said.extend(lines);
     }
 
@@ -1088,16 +1092,18 @@ fn a_new_session_that_is_silent_too_goes_on_in_the_same_line() {
 }
 
 #[test]
-fn one_that_comes_and_goes_is_said_at_most_every_10_s() {
+fn one_that_comes_and_goes_does_not_turn_the_history_over() {
     let mut sim = sim();
     sim.play(1_000);
     for _ in 0..20 {
         sim.stuck(2_500);
         sim.play(500);
     }
-    // 60 s of it.
-    let said = sim.unplayed().len();
-    assert!((8..=14).contains(&said), "{said}: {:?}", sim.unplayed());
+    // 60 s of it: said, ended, said once more, and that stands until it is played steadily.
+    assert_eq!(sim.unplayed().len(), 3, "{:?}", sim.unplayed());
+    sim.play(10_000);
+    let last = sim.unplayed().last().unwrap().1.to_string();
+    assert_eq!(last, "played again, after 47.50 s in 19 times");
 }
 
 #[test]
@@ -1132,7 +1138,7 @@ fn many_at_once_are_one_line_of_the_engine() {
                     .map(|l| (id, l)),
             );
         }
-        said.extend(d.tick(now, BASE + now));
+        said.extend(d.tick(now, BASE + now, &stage));
     }
     let said: Vec<_> = said.iter().map(|(id, l)| (*id, l.as_str())).collect();
     assert_eq!(
@@ -1140,9 +1146,10 @@ fn many_at_once_are_one_line_of_the_engine() {
         [
             (
                 0,
-                "nothing of 32 streams is played, though their packets arrive"
+                "nothing of 32 streams is played, though their packets arrive: Stage 1, Stage 2, Stage 3 and 29 more"
             ),
-            (0, "all 32 streams are played again, after 4.00 s"),
+            (0, "31 of 32 streams are played again; 1 is not: Stage 7"),
+            (0, "the last of 32 streams is played again, after 4.00 s: Stage 7"),
         ]
     );
 }
@@ -1219,7 +1226,7 @@ fn many(
             );
         }
         said.extend(
-            d.tick(now, BASE + now)
+            d.tick(now, BASE + now, &stage)
                 .into_iter()
                 .map(|(id, l)| (now, id, l)),
         );
@@ -1239,13 +1246,16 @@ fn one_that_stays_silent_hides_no_later_one() {
     assert_eq!(of_3.len(), 2, "{said:?}");
     assert_eq!(of_3[0].0, 32_000);
     assert_eq!(of_3[1].2, "played again, after 15.00 s");
-    // And 2, which was said together with 1, is back: that is said too, while 1 is not.
+    // And 2, which was said together with 1, is back: that is said too, and that 1 is not.
     let of_all: Vec<_> = said.iter().filter(|(_, id, _)| *id == 0).collect();
+    let of_all: Vec<_> = of_all.iter().map(|(_, _, l)| l.as_str()).collect();
     assert_eq!(
-        of_all[0].2,
-        "nothing of 2 streams is played, though their packets arrive"
+        of_all,
+        [
+            "nothing of 2 streams is played, though their packets arrive: Stage 1, Stage 2",
+            "1 of 2 streams is played again; 1 is not: Stage 1",
+        ]
     );
-    assert_eq!(of_all.len(), 1, "1 is stuck still: {of_all:?}");
 }
 
 #[test]
@@ -1268,7 +1278,7 @@ fn one_that_fails_twice_while_another_stays_silent_is_not_two_streams() {
     );
     let last = &said.last().unwrap().2;
     assert_eq!(
-        last, "all 2 streams are played again, after 45.00 s",
+        last, "the last of 2 streams is played again, after 45.00 s: Stage 1",
         "{said:?}"
     );
 }
@@ -1304,4 +1314,22 @@ fn it_is_counted_once_however_it_ends() {
             "{lines:?}"
         );
     }
+}
+
+#[test]
+fn one_too_short_to_be_said_while_it_lasts_has_a_dropout_line() {
+    let mut sim = sim();
+    sim.play(1_000);
+    sim.stuck(1_300);
+    sim.play(1_000);
+    assert_eq!(
+        sim.dropouts(),
+        ["dropout: 1.30 s without audio from 2026-12-13T14:00:01.000Z, while its packets arrived"]
+    );
+    let c = sim.counters().since_start;
+    assert_eq!((c.dropouts, c.dropout_ms), (1, 1_300));
+    // Shorter still, it may be the time between two blocks of a card.
+    sim.stuck(400);
+    sim.play(1_000);
+    assert_eq!(sim.counters().since_start.dropouts, 1);
 }
