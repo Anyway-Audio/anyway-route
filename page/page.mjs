@@ -4063,6 +4063,9 @@ function start() {
   /** When the user last did what scrolls: a wheel, a finger's drag, a key, a mouse button. */
   let userAt = -Infinity;
   let held = false;
+  /** When the window's size last changed, and when a scroll was last taken for the user's. */
+  let viewAt = -Infinity;
+  let theirsAt = -Infinity;
   /** How far the matrix is scrolled, by the window and by every box around it. */
   const scrolledBy = () => {
     let x = window.scrollX;
@@ -4079,15 +4082,32 @@ function start() {
   function look(strict = false) {
     const now = performance.now();
     const was = stood;
-    stood = { grid: gridPlaces(ui.matrix), controls: controlPlaces(mainEl), at: scrolledBy() };
+    const root = document.documentElement;
+    // The window's size, without what a phone's address bar takes or gives while one scrolls.
+    stood = { grid: gridPlaces(ui.matrix), controls: controlPlaces(mainEl), at: scrolledBy(), view: `${root.clientWidth}x${root.clientHeight}` };
     gridMoves = recentMoves(gridMoves, now);
     pageMoves = recentMoves(pageMoves, now);
     if (!was) return;
     const dx = stood.at.x - was.at.x;
     const dy = stood.at.y - was.at.y;
-    // Scrolled, and the user did something that scrolls a moment ago: theirs.
-    const users = !strict && (dx !== 0 || dy !== 0) && (held || now - userAt < USER_SCROLL_MS);
+    // Scrolled, and the user did something that scrolls a moment ago: theirs. Not when the
+    // window's size changed with it (made full screen or tiled by a key, the browser then
+    // scrolls by itself): that is no scroll of theirs, whatever key or wheel came before.
+    // The two may be seen in either order and a look apart, so a scroll within USER_SCROLL_MS
+    // after a change of size is not theirs either, and one taken for theirs within
+    // USER_SCROLL_MS before it is taken back: everything has moved.
+    const resized = stood.view !== was.view;
+    if (resized) viewAt = now;
+    const users = !strict && now - viewAt >= USER_SCROLL_MS && (dx !== 0 || dy !== 0) && (held || now - userAt < USER_SCROLL_MS);
     let moved = false;
+    if (users) theirsAt = now;
+    if (resized && now - theirsAt < USER_SCROLL_MS) {
+      theirsAt = -Infinity;
+      gridMoves.push({ at: now, all: true, rows: new Set(), cols: new Set() });
+      pageMoves.push({ at: now, was: was.controls });
+      if (down) down.moved = true;
+      moved = true;
+    }
     const m = gridMoved(was.grid, stood.grid, users ? { dx, dy } : null);
     if (m.rows.size || m.cols.size) {
       gridMoves.push({ at: now, all: false, ...m });

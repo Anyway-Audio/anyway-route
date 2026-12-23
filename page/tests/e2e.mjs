@@ -352,13 +352,13 @@ async function startChrome() {
       if (k === "Enter") await page("Input.dispatchKeyEvent", { type: "char", text: "\r", ...base });
       await page("Input.dispatchKeyEvent", { type: "keyUp", ...base });
     },
-    async viewport(phone, width = 1280) {
+    async viewport(phone, width = 1280, height = 1000) {
       if (phone) {
         await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
         await page("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
       } else {
         await page("Emulation.setTouchEmulationEnabled", { enabled: false });
-        await page("Emulation.setDeviceMetricsOverride", { width, height: 1000, deviceScaleFactor: 1, mobile: false });
+        await page("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
       }
     },
     async screenshot() {
@@ -492,10 +492,10 @@ async function startFirefox() {
         context,
         actions: [{ type: "key", id: "keyboard", actions: [{ type: "keyDown", value: KEYS[k] ?? k }, { type: "keyUp", value: KEYS[k] ?? k }] }],
       }),
-    viewport: (phone, width = 1280) =>
+    viewport: (phone, width = 1280, height = 1000) =>
       send("browsingContext.setViewport", {
         context,
-        viewport: phone ? { width: 390, height: 844 } : { width, height: 1000 },
+        viewport: phone ? { width: 390, height: 844 } : { width, height },
         devicePixelRatio: phone ? 2 : 1,
       }),
     async screenshot() {
@@ -2499,7 +2499,12 @@ async function movedUnderThePointer(browser) {
     await fresh(false);
     await aim();
     const added = await browser.evaluate(`(() => { ${HELPERS}; const r = __cell("Tree desk 1", ${JSON.stringify(outputColKey(keyA, 1))}).getBoundingClientRect(); const d = document.createElement('div'); d.id = 'e2e-below'; const h = Math.max(48, Math.round(r.top + window.scrollY - 100 + window.innerHeight - document.documentElement.scrollHeight)); d.style.height = h + 'px'; document.body.append(d); return h; })()`);
-    await sleep(1200);
+    // The page scrolls now and a scroll bar may have taken from its width: that is a change
+    // of size, seen at the next look (a headless browser slows the page's timers, so the
+    // test has the page look, as a resize does).
+    await sleep(600);
+    await browser.evaluate(`window.dispatchEvent(new Event('resize'))`);
+    await sleep(600);
     // A real wheel, as the browser hears a user's: down, by whichever box scrolls under the
     // pointer (the window, or the matrix's own box in a low window).
     const scrollY = () => browser.evaluate(`Math.round(window.scrollY + document.getElementById('matrix').parentElement.scrollTop)`);
@@ -2547,6 +2552,59 @@ async function movedUnderThePointer(browser) {
     await browser.mouseUp(q);
     await until("the route once at rest", () => same(routes(), ["Tree desk: 2>1"]));
     ok(true, "moved: the press after it, once the page is at rest, makes the route aimed at");
+
+    // The window gets taller while the user's wheel turns (full screen or tiling by a key,
+    // found by a9976ed888e1a06db): at the page's end the browser slides the rows by itself.
+    // A scroll that comes with a change of the window's size is not the user's.
+    for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
+    await until("no routes", () => routes().length === 0);
+    await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, document.documentElement.scrollHeight); })()`);
+    await sleep(1200);
+    await settled(browser);
+    q = await where("Tree desk 2");
+    await browser.move(q);
+    // A real wheel at the page's end (it scrolls nothing, and the page hears it), and the
+    // window's size at once after it.
+    await browser.wheel(q, 120);
+    await browser.viewport(false, 1280, 1024);
+    const now3 = await where("Tree desk 2");
+    await browser.mouseDown(q);
+    await browser.mouseUp(q);
+    await sleep(1500);
+    const [r3, said3] = [routes(), await status()];
+    ok(Math.round(now3.y - q.y) !== 0, `moved: the window 24 px taller slid the rows by ${Math.round(now3.y - q.y)} px with no draw, right after a wheel`);
+    ok(r3.length === 0 && said3 === MOVED, `moved: a press as the window's size changed right after a wheel makes no route and the page says so (${r3.length ? `ANOTHER ROUTE ${JSON.stringify(r3)}` : "[]"}; "${said3}")`);
+    // The other order: the user's wheel scrolls the rows, and the window's size changes in
+    // the same moment (now with nothing for the browser to scroll). Which of the two the
+    // page sees first is the browser's affair; the press is held back either way.
+    for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
+    await until("no routes", () => routes().length === 0);
+    await sleep(1200);
+    await settled(browser);
+    q = await where("Tree desk 2");
+    await browser.move(q);
+    const w2 = browser.wheel(q, -48);
+    const v2 = browser.viewport(false, 1280, 1048);
+    await Promise.all([w2, v2]);
+    await until("the wheel's scroll, the other order", async () => Math.round((await where("Tree desk 2")).y - q.y) !== 0);
+    const now4 = await where("Tree desk 2");
+    await browser.mouseDown(q);
+    await browser.mouseUp(q);
+    await sleep(1500);
+    const [r4, said4] = [routes(), await status()];
+    ok(r4.length === 0 && (said4 === MOVED || said4 === said3), `moved: a press as a wheel scrolled the rows (${Math.round(now4.y - q.y)} px) and the window's size changed in the same moment makes no route (${r4.length ? `ANOTHER ROUTE ${JSON.stringify(r4)}` : "[]"}; "${said4}")`);
+    for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
+    await until("no routes", () => routes().length === 0);
+    await viewport(browser, false);
+    await sleep(1200);
+    await settled(browser);
+    q = await where("Tree desk 2");
+    await browser.move(q);
+    await browser.mouseDown(q);
+    await browser.mouseUp(q);
+    await until("a route for the next step", () => same(routes(), ["Tree desk: 2>1"]));
+    // Until the made route's marks are gone: their end is a draw, and a draw looks.
+    await sleep(3500);
 
     // Left alone: with no pointer for 5 s the page stops looking ten times a second. What
     // moves then with no draw is seen when somebody comes back: at the press itself, for a
