@@ -2493,6 +2493,7 @@ pub(crate) mod tests {
     #[cfg(feature = "ptp")]
     fn a_join_waits_for_a_ptp_lock_then_takes_the_streams_clock() {
         let Some(interface) = interface() else { return };
+        let _real = REAL_CLOCKS.read().unwrap_or_else(|e| e.into_inner());
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(interface, opener(&sink));
         let stream = StreamInfo {
@@ -3299,6 +3300,7 @@ pub(crate) mod tests {
     #[test]
     fn a_held_join_says_the_outputs_the_device_lacks_when_it_starts() {
         let Some(interface) = interface() else { return };
+        let _real = REAL_CLOCKS.read().unwrap_or_else(|e| e.into_inner());
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(interface, opener(&sink));
         let wait = Action::Join {
@@ -3552,6 +3554,7 @@ pub(crate) mod tests {
     #[cfg(feature = "ptp")]
     fn the_last_counts_on_the_way_down_start_no_held_join() {
         let Some(interface) = interface() else { return };
+        let _real = REAL_CLOCKS.read().unwrap_or_else(|e| e.into_inner());
         let sink = TestSink::new(2, RATE);
         let mut runner = Runner::new(interface, opener(&sink));
         let wait = Action::Join {
@@ -4466,6 +4469,11 @@ pub(crate) mod tests {
         ports
     }
 
+    /// Held for reading by each test whose runner starts a real clock (`PtpService::start_with`,
+    /// on UDP 319 and 320 where the process may bind them, as root of a network namespace), and
+    /// for writing by the one that finds no such socket in the whole process.
+    static REAL_CLOCKS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
     /// The PTP ports (IEEE 1588 annex C: event 319, general 320) among this process's UDP
     /// sockets; where the system does not list them, none. A second guard only: it can see a
     /// clock started by mistake only where the process may bind 319 (root, as in the Linux CI
@@ -4537,6 +4545,13 @@ pub(crate) mod tests {
             return;
         }
         let Some(interface) = interface() else { return };
+        let _alone = REAL_CLOCKS.write().unwrap_or_else(|e| e.into_inner());
+        // A clock another test stopped closes its sockets a moment later.
+        let began = Instant::now();
+        while !ptp_ports_held().is_empty() {
+            assert!(began.elapsed() < DEADLINE, "another test's clock is open");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let mut named = Sender::start(
             interface,
             "anyway-route runner never named",

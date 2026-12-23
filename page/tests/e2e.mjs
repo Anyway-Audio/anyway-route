@@ -2454,14 +2454,16 @@ async function linkSign(browser) {
       };
     })()`);
   const state = (what, test) => until(what, async () => { const s = await sign(); return test(s) ? s : null; }, 40000);
-  // The header scrolls with the page: a press on it is made where a person makes it, at the top.
-  const atTop = async () => {
-    await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 0); })()`);
-    await settled(browser);
-    const s = await sign();
-    if (s.signBox.y < 0) throw new Error(`the sign is above the window (${s.signBox.y})`);
-    return s;
-  };
+  // The header scrolls with the page, and the page scrolls by itself when rows arrive above the
+  // matrix's first one (another scene's sends, announced still): the crossings keep their place
+  // and the header goes. A person scrolls up again; so does this, until the page is at rest.
+  const atTop = () =>
+    until("the page's top at rest", async () => {
+      await browser.evaluate(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 0); })()`);
+      await settled(browser);
+      const s = await sign();
+      return s.signBox.y > 0 ? s : null;
+    });
   const open = async () => {
     await browser.click((await atTop()).signBox);
     return state("the details open", (x) => x.open);
