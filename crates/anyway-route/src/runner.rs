@@ -1634,15 +1634,16 @@ impl Runner {
             Action::Refeed { id } => return self.refeed(*id, feed_map),
             _ => return Ok(()),
         };
-        // What plays on until the new session sounds: the session that ran, with its feed, while
-        // it has audio to give.
-        let mut old = None;
-        if over && feed_map.is_some() {
-            old = self
-                .held
-                .remove(&id)
-                .filter(|h| h.session.is_some() && h.feed.is_some());
-        }
+        // What plays on until the new session sounds: the session that ran, with its feed (or,
+        // while that waits for room in the mixer, those before it). Anything else leaves below,
+        // which removes its feeds: a feed whose Held is only dropped plays on for good.
+        let fits = |(map, channels): (&Vec<_>, usize)| fit_map(map, channels).is_ok();
+        let goes_on = over && feed_map.as_ref().zip(self.outputs()).is_some_and(fits);
+        let plays = |h: &Held| h.session.is_some() && (h.feed.is_some() || !h.outgoing.is_empty());
+        let old = match self.held.get(&id) {
+            Some(h) if goes_on && plays(h) => self.held.remove(&id),
+            _ => None,
+        };
         self.leave(id);
         let Some(map) = feed_map else {
             return Ok(());
@@ -1796,12 +1797,13 @@ impl Runner {
         reports
     }
 
-    /// Whether a session with nothing playing waits for the mixer: the room that comes is its
-    /// before any change's, or changes that go on would keep it silent.
+    /// Whether a new session's feed waits for the mixer: the room that comes is its before any
+    /// change's, or changes that go on would keep it silent (or, in place of another session,
+    /// on that one, which may have nothing more to play).
     fn silent_waits(&self) -> bool {
         self.held
             .values()
-            .any(|h| h.add_pending && h.feed.is_none() && h.outgoing.is_empty())
+            .any(|h| h.add_pending && h.feed.is_none())
     }
 
     /// Says that a subscription waits for room in the mixer: the first time in a line, and how
