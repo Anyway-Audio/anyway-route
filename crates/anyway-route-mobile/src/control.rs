@@ -88,7 +88,8 @@ pub const FOUND_MOST: usize = crate::known::MOST;
 /// the connection and then does not answer. A place whose device answers is not given up, so
 /// this holds while none of the three does: with four devices there that answer, a fifth is only
 /// counted. Nor does it hold while all [`FOUND_MOST`] places are taken: then the turns are among
-/// every address's.
+/// every address's. And a device on another port that is only heard does not wait at all while
+/// [`HEARD_AT_ONE`] others at its address are: the count then says "more than".
 pub const FOUND_AT_ONE: usize = 4;
 
 /// How long a found device that has never answered keeps its place when another waits for it
@@ -400,14 +401,21 @@ impl Found {
 /// The line for `n` devices found and not shown ([`Control::found_note`]); `more`: and others
 /// that were not counted.
 fn not_shown_line(n: usize, more: bool) -> Option<String> {
-    let over = if more { "more than " } else { "" };
-    let what = match n {
-        0 if !more => return None,
-        1 => "device found is not shown: it has not answered, or waits for its turn",
+    let what = match (n, more) {
+        (0, false) => return None,
+        (0 | 1, true) => {
+            "some devices found are not shown: they have not answered, or wait for their turn"
+        }
+        (1, false) => "1 device found is not shown: it has not answered, or waits for its turn",
         _ => "devices found are not shown: they have not answered, or wait for their turn",
     };
+    let count = match (n, more) {
+        (0 | 1, _) => String::new(),
+        (_, true) => format!("more than {n} "),
+        (_, false) => format!("{n} "),
+    };
     Some(format!(
-        "{over}{n} {what} (at most {FOUND_MOST} are tried at once, {FOUND_AT_ONE} at one address)"
+        "{count}{what} (at most {FOUND_MOST} are tried at once, {FOUND_AT_ONE} at one address)"
     ))
 }
 
@@ -476,6 +484,8 @@ struct Inner {
     found: Found,
     /// What the phone may connect to of what the person did not choose; None: nothing.
     reach: Option<ReachNow>,
+    /// What the last look left to be seen: the devices shown and the line under them.
+    seen: (Vec<String>, Option<String>),
     /// Looks at the phone's network ([`NETWORK_LOOK`]).
     watch: Option<tokio::task::JoinHandle<()>>,
 }
@@ -485,6 +495,13 @@ impl Inner {
     /// another task has taken its place. An aborted task runs on to its next wait.
     fn is_task(&self, id: &str, number: u64) -> bool {
         self.tasks.get(id).is_some_and(|(n, _)| *n == number)
+    }
+
+    /// The devices shown ([`Control::snapshot`]).
+    fn shown(&self) -> impl Iterator<Item = &Device> {
+        let places = &self.found.places;
+        let shown = |d: &&Device| d.engine.is_some() || !places.contains_key(&d.id);
+        self.devices.iter().filter(shown)
     }
 
     /// Ends device `id`'s task and its connection.
@@ -576,9 +593,7 @@ impl Control {
     /// so that those that take turns ([`FOUND_AT_ONE`]) move no row; they are only counted
     /// ([`Control::found_note`]). One that answered stays until it is dropped.
     pub fn snapshot(&self) -> Vec<Device> {
-        let inner = lock(&self.inner);
-        let shown = |d: &&Device| d.engine.is_some() || !inner.found.places.contains_key(&d.id);
-        inner.devices.iter().filter(shown).cloned().collect()
+        lock(&self.inner).shown().cloned().collect()
     }
 
     /// The line to show when devices were found that are not shown: they have not answered, or
@@ -626,7 +641,8 @@ impl Control {
 
     /// Judges what the engines list and the phone hears now ([`Found::judge`]), and drops and
     /// starts mirrors as judged, all in the caller's hold of the lock: no mirror is ever there
-    /// whose entry is gone, nor the other way round. Whether any was dropped or started.
+    /// whose entry is gone, nor the other way round. Whether there is something new to see: not
+    /// when only devices that are not shown took turns.
     fn look(&self, inner: &mut Inner, now: Instant) -> bool {
         for (id, place) in &mut inner.found.places {
             place.connected = inner.clients.contains_key(id);
@@ -635,14 +651,17 @@ impl Control {
         let reach = inner.reach.clone();
         let reach = || reach.as_ref().map_or_else(Reach::default, |r| r());
         let (add, drop) = inner.found.judge(&listed, &inner.devices, &reach, now);
-        let moved = !add.is_empty() || !drop.is_empty();
         for id in drop {
             inner.drop_mirror(&id);
         }
         for (address, name) in add {
             self.mirror(inner, address, name);
         }
-        moved
+        let ids = inner.shown().map(|d| d.id.clone()).collect();
+        let seen = (ids, inner.found.note(now));
+        let news = seen != inner.seen;
+        inner.seen = seen;
+        news
     }
 
     /// Starts mirroring `host:port`, a device the person chose (typed; never
@@ -1714,6 +1733,10 @@ mod tests {
             "1 device found is not shown: it has not answered, or waits for its turn (at most 64 are tried at once, 4 at one address)"
         );
         assert_eq!(not_shown_line(0, false), None);
+        for n in [0, 1] {
+            let line = not_shown_line(n, true).unwrap();
+            assert!(line.starts_with("some devices found are not shown: they"));
+        }
     }
 
     /// A phone's looks at one engine's list every 10 s, `list(i)` at the `i`th, where only
@@ -1845,6 +1868,14 @@ mod tests {
         let ago = Instant::now().checked_sub(FOUND_TRY).unwrap();
         lock(&control.inner).found.places.get_mut(id).unwrap().since = ago;
         assert_eq!(control.found_note(), not_shown_line(1, false));
+        // The app is told when there is something to see, not when others take turns.
+        let look = || control.look(&mut lock(&control.inner), Instant::now());
+        assert!(look(), "the line under the list");
+        assert!(!look());
+        for port in 1..=4 {
+            control.found_nearby("192.0.2.42", port, String::new());
+        }
+        assert!(!look(), "tried for the first time");
         control.update(id, |d| (d.engine, d.reachable) = (Some(true), true));
         assert_eq!(shown(), [own, id]);
         control.update(id, |d| d.reachable = false);
@@ -1994,7 +2025,7 @@ mod tests {
         *rule.lock().unwrap() = on("198.51.100.77");
         {
             let mut inner = lock(&control.inner);
-            assert!(control.look(&mut inner, Instant::now()));
+            control.look(&mut inner, Instant::now());
             assert!(!inner.found.places.contains_key(id) && !inner.tasks.contains_key(id));
             assert!(!inner.devices.iter().any(|d| d.id == id));
             // Its task, still running to its next wait, saves nothing.
