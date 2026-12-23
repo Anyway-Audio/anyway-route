@@ -9,7 +9,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::matrix::{Matrix, RowKind};
-use super::status::StatusKind;
+use super::sorted::SortedMap;
+use super::status::{Status, StatusKind};
 use super::trace::{cols_of, input_step, rows_of, TraceFrom};
 use super::{
     display_name, ports_of, route_plan, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
@@ -181,17 +182,7 @@ pub fn crossing(
 ) -> Option<Crossing> {
     let r = rows_of(m).into_iter().find(|r| r.key == row)?;
     let (_, device, output) = cols_of(m, devices).into_iter().find(|(k, _, _)| k == col)?;
-    let receiver = devices.iter().find(|d| d.id == device);
-    let receiver_name = receiver.map(|d| d.name.clone()).unwrap_or_default();
-    let out_name = receiver
-        .and_then(|d| {
-            ports_of(d)
-                .0
-                .into_iter()
-                .find(|p| p.index == output)
-                .map(|p| p.name)
-        })
-        .unwrap_or_else(|| format!("Out {output}"));
+    let to = receive_words(devices, &device, output);
     let route = m.route(row, col);
     let send = display_name(&r.name);
     let n = r.channel;
@@ -213,11 +204,39 @@ pub fn crossing(
         Tap::Plan { plan: Ok(_), .. } => "let go to connect".to_string(),
         Tap::Plan { plan: Err(why), .. } | Tap::Nothing { why } => format!("cannot route: {why}"),
     };
-    let to = format!("{receiver_name} {out_name}");
     let short = format!("{send} {n} → {to}");
-    // v2's cell aria-label: the short words, then on with the route's words (and its reason
-    // when it is not playing), or off.
-    let label = match route {
+    let label = label_words(&short, route);
+    Some(Crossing {
+        from: format!("{} · {send} · {channel}", r.device_name),
+        to: format!("→ {to}"),
+        state: route.map_or_else(|| "Off".to_string(), |s| s.words.clone()),
+        then,
+        label,
+        short,
+        own: r.kind == RowKind::Engine && r.device == device,
+    })
+}
+
+/// A receive in words: "{receiver} {output}".
+fn receive_words(devices: &[Device], device: &str, output: u16) -> String {
+    let receiver = devices.iter().find(|d| d.id == device);
+    let name = receiver.map(|d| d.name.clone()).unwrap_or_default();
+    let out_name = receiver
+        .and_then(|d| {
+            ports_of(d)
+                .0
+                .into_iter()
+                .find(|p| p.index == output)
+                .map(|p| p.name)
+        })
+        .unwrap_or_else(|| format!("Out {output}"));
+    format!("{name} {out_name}")
+}
+
+/// v2's cell aria-label: the short words, then on with the route's words (and its reason when
+/// it is not playing), or off.
+fn label_words(short: &str, route: Option<&Status>) -> String {
+    match route {
         Some(s) => format!(
             "{short}: on, {}{}",
             s.words.to_lowercase(),
@@ -228,16 +247,52 @@ pub fn crossing(
             }
         ),
         None => format!("{short}: off"),
-    };
-    Some(Crossing {
-        from: format!("{} · {send} · {channel}", r.device_name),
-        to: format!("→ {to}"),
-        state: route.map_or_else(|| "Off".to_string(), |s| s.words.clone()),
-        then,
-        label,
-        short,
-        own: r.kind == RowKind::Engine && r.device == device,
-    })
+    }
+}
+
+/// What a draw shows of each crossing of `rows` by `cols` (row and column keys): [`Crossing`]'s
+/// `label` and `own`, row by row; none where either key is no longer there. Each row and column
+/// is looked up once, not once a crossing, and nothing is planned: a matrix of thousands of
+/// crossings is drawn from this, and [`crossing`] is asked for the one pressed.
+pub fn labels(
+    m: &Matrix,
+    devices: &[Device],
+    rows: &[String],
+    cols: &[String],
+) -> Vec<Vec<Option<(String, bool)>>> {
+    let all_rows = rows_of(m);
+    let mut row_at = SortedMap::new();
+    for (i, r) in all_rows.iter().enumerate() {
+        row_at.or_insert(r.key.as_str(), i);
+    }
+    let all_cols = cols_of(m, devices);
+    let mut col_at = SortedMap::new();
+    for (i, (key, _, _)) in all_cols.iter().enumerate() {
+        col_at.or_insert(key.as_str(), i);
+    }
+    let to: Vec<Option<(&str, String)>> = cols
+        .iter()
+        .map(|c| {
+            let (_, device, output) = &all_cols[*col_at.get(c.as_str())?];
+            Some((device.as_str(), receive_words(devices, device, *output)))
+        })
+        .collect();
+    rows.iter()
+        .map(|row| {
+            let r = row_at.get(row.as_str()).map(|i| &all_rows[*i]);
+            let from = r.map(|r| format!("{} {}", display_name(&r.name), r.channel));
+            let routes = m.routes.get(row);
+            cols.iter()
+                .zip(&to)
+                .map(|(col, to)| {
+                    let (r, from, (device, to)) = (r?, from.as_ref()?, to.as_ref()?);
+                    let route = routes.and_then(|cs| cs.get(col));
+                    let own = r.kind == RowKind::Engine && r.device == *device;
+                    Some((label_words(&format!("{from} → {to}"), route), own))
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// A crossing's locked tap: its receive's trace when on, else its send channel's.

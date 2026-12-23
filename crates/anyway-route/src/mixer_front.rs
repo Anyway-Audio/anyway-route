@@ -13,6 +13,7 @@ use anyway_stream_audio::mixer::{feed_state, FeedState, Mixer, MixerCommand, MAX
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
 use crate::declick::{Guard, GuardHandle};
+use crate::levels::{Levels, Tap};
 
 /// Room in the channels to and from the rendering thread.
 const CHANNEL_CAPACITY: usize = 128;
@@ -27,20 +28,24 @@ pub struct MixerFront {
     channels: usize,
     rate: u32,
     guard: Option<GuardHandle>,
+    levels: Arc<Levels>,
 }
 
 impl MixerFront {
     /// A mixer of `channels` outputs at `rate`, its guard (blocks of up to `most_frames`), and
     /// the engine's side of both. The mixer and the guard go to the thread that renders.
     pub fn new(channels: usize, rate: u32, most_frames: usize) -> (MixerFront, Box<Mixer>, Guard) {
-        let (mut front, mixer) = MixerFront::unguarded(channels, rate);
-        let (guard, handle) = Guard::new(channels, rate, most_frames);
+        let (mut front, mixer, tap) = MixerFront::unguarded(channels, rate);
+        let (mut guard, handle) = Guard::new(channels, rate, most_frames);
+        guard.measure_with(tap);
         front.guard = Some(handle);
         (front, mixer, guard)
     }
 
-    /// [`MixerFront::new`] with no guard: for a card nobody hears.
-    pub fn unguarded(channels: usize, rate: u32) -> (MixerFront, Box<Mixer>) {
+    /// [`MixerFront::new`] with no guard: for a card nobody hears. The tap goes with the mixer,
+    /// to measure each block it renders.
+    pub fn unguarded(channels: usize, rate: u32) -> (MixerFront, Box<Mixer>, Tap) {
+        let (levels, tap) = Levels::new(channels);
         let (commands, command_rx) = sync_channel(CHANNEL_CAPACITY);
         let (retired_tx, retired) = sync_channel(CHANNEL_CAPACITY);
         let mixer = Box::new(Mixer::new(channels, rate, command_rx, retired_tx));
@@ -53,8 +58,14 @@ impl MixerFront {
             channels,
             rate,
             guard: None,
+            levels,
         };
-        (front, mixer)
+        (front, mixer, tap)
+    }
+
+    /// The levels of what the card is given.
+    pub fn levels(&self) -> Arc<Levels> {
+        self.levels.clone()
     }
 
     pub fn channels(&self) -> usize {

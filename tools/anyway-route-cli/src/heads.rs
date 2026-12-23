@@ -159,15 +159,18 @@ pub struct Head {
     pub origin: Option<String>,
     pub request_headers: Option<String>,
     pub content_length: usize,
+    pub host: String,
+    pub content_type: Option<String>,
 }
 
-/// Reads an NMOS request head (without its final blank line) under the Host rule (`names`:
-/// the names allowed beyond addresses, `localhost` and `.local`) and the Origin rule
-/// (`origin_allowed`), with a body of at most `max_body` bytes: the request, or the status to
-/// refuse it with.
+/// Reads an NMOS request head (without its final blank line) under the Host rule (`hosts`)
+/// and the Origin rule (`origin_allowed`), with a body of at most `max_body` bytes: the
+/// request, or the status to refuse it with. A head with no Host, or with two, is refused
+/// (400): none of two is picked. The Host and the Content-Type are kept as received, for the
+/// NMOS API's own checks.
 pub fn read_nmos_head(
     head: &str,
-    names: &[String],
+    hosts: Hosts,
     max_body: usize,
     origin_allowed: &dyn Fn(&str) -> bool,
 ) -> Result<Head, u16> {
@@ -184,6 +187,7 @@ pub fn read_nmos_head(
         return Err(400);
     }
     let (mut host, mut origin, mut acrh, mut length) = (Vec::new(), None, None, None);
+    let mut content_type = None;
     for line in lines {
         // A bare CR or LF, or another control byte, inside a line is refused, not taken
         // into a value.
@@ -207,6 +211,11 @@ pub fn read_nmos_head(
                 }
             }
             "access-control-request-headers" => acrh = Some(value.to_string()),
+            "content-type" => {
+                if content_type.replace(value.to_string()).is_some() {
+                    return Err(400);
+                }
+            }
             "content-length" => {
                 if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
                     return Err(400);
@@ -223,7 +232,7 @@ pub fn read_nmos_head(
     let [host] = host[..] else {
         return Err(400);
     };
-    if !nmos_host_allowed(host, names) {
+    if !nmos_host_allowed(host, hosts) {
         return Err(403);
     }
     if origin.as_deref().is_some_and(|o| !origin_allowed(o)) {
@@ -239,6 +248,8 @@ pub fn read_nmos_head(
         origin,
         request_headers: acrh,
         content_length,
+        host: host.to_string(),
+        content_type,
     })
 }
 
@@ -247,9 +258,64 @@ fn is_token(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 
+/// The names an NMOS listener answers to on one connection.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Hosts<'a> {
+    /// Names listed by the user, served as written (ASCII case ignored).
+    pub names: &'a [String],
+    /// This computer's own `.local` names, each without the `.local`, in lower case
+    /// ([`own_local_names`]).
+    pub own_local: &'a [String],
+    /// Whether the connection came in on an address open to the network (not loopback):
+    /// only there is a `.local` name served.
+    pub network: bool,
+}
+
+/// This computer's `.local` names, without the `.local`, from what the system calls it
+/// (`raw`: its host name; the first label counts): the system's own name for it and the
+/// name anyway-dns answers for it (`<name>-mdns`). Empty when the name cannot be a `.local`
+/// name as written (letters, digits and inner hyphens, at most 63 bytes).
+pub fn own_local_names(raw: &str) -> Vec<String> {
+    let label = raw
+        .trim()
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let ok = !label.is_empty()
+        && label.len() <= 63
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !label.starts_with('-')
+        && !label.ends_with('-');
+    if !ok {
+        return Vec::new();
+    }
+    vec![format!("{label}-mdns"), label]
+}
+
+/// Whether `label` is `own`, or `own` as a responder renames it after a name conflict
+/// (RFC 6762 section 9: `own-2`, `own-3`, ...).
+fn is_own_local(label: &str, own: &str) -> bool {
+    match label.strip_prefix(own) {
+        Some("") => true,
+        Some(rest) => rest.strip_prefix('-').is_some_and(|n| {
+            !n.is_empty()
+                && n.len() <= 4
+                && !n.starts_with('0')
+                && n.bytes().all(|b| b.is_ascii_digit())
+                && n != "1"
+        }),
+        None => false,
+    }
+}
+
 /// The Host rule against DNS rebinding: an IP literal (a rebinding attack needs a name),
-/// `localhost`, a `.local` name, or one of `names`; with or without a port.
-pub fn nmos_host_allowed(host: &str, names: &[String]) -> bool {
+/// `localhost`, one of `hosts.names`, or, on a connection open to the network, one of this
+/// computer's own `.local` names; with or without a port. Another computer's `.local` name is
+/// refused: any host of the network can answer for a `.local` name of its choosing.
+pub fn nmos_host_allowed(host: &str, hosts: Hosts) -> bool {
     let host = host.trim().to_ascii_lowercase();
     if let Some(rest) = host.strip_prefix('[') {
         let Some((inner, after)) = rest.split_once(']') else {
@@ -269,10 +335,34 @@ pub fn nmos_host_allowed(host: &str, names: &[String]) -> bool {
     }
     let label_ok =
         |l: &str| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    if let Some(label) = name.strip_suffix(".local") {
-        return label.split('.').all(label_ok);
+    let name = name.strip_suffix('.').unwrap_or(name);
+    if hosts.names.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+        return true;
     }
-    names.iter().any(|n| n.eq_ignore_ascii_case(name))
+    match name.strip_suffix(".local") {
+        Some(label) => {
+            hosts.network
+                && label_ok(label)
+                && hosts.own_local.iter().any(|o| is_own_local(label, o))
+        }
+        None => false,
+    }
+}
+
+/// The name in a Host the rule let in, without its port, when it is a name: what the NMOS
+/// API's own Host check is told to serve. None for an IP literal and for `localhost`, which
+/// that check serves by itself.
+pub fn host_name_of(host: &str) -> Vec<String> {
+    let host = host.trim();
+    if host.starts_with('[') {
+        return Vec::new();
+    }
+    let name = host.rfind(':').map_or(host, |i| &host[..i]);
+    let name = name.strip_suffix('.').unwrap_or(name);
+    if strict_v4(name).is_some() || name.eq_ignore_ascii_case("localhost") {
+        return Vec::new();
+    }
+    vec![name.to_string()]
 }
 
 /// `""` or `":<port>"` with a port of 1 to 65535 and no leading zero.
@@ -307,7 +397,7 @@ mod tests {
         ] {
             let head = format!("{line}\r\nHost: localhost");
             assert_eq!(
-                read_nmos_head(&head, &[], 1024, &|_| true),
+                read_nmos_head(&head, Hosts::default(), 1024, &|_| true),
                 Err(400),
                 "{line:?}"
             );
@@ -319,7 +409,7 @@ mod tests {
             );
         }
         let ok = "GET /x HTTP/1.1\r\nHost: localhost";
-        assert!(read_nmos_head(ok, &[], 1024, &|_| true).is_ok());
+        assert!(read_nmos_head(ok, Hosts::default(), 1024, &|_| true).is_ok());
         assert_eq!(
             read_request("GET /metrics HTTP/1.1\r\nHost: localhost"),
             Asked::Metrics { head: false }
@@ -345,7 +435,7 @@ mod tests {
         ] {
             let head = format!("GET /x HTTP/1.1\r\nHost: localhost\r\n{bad}");
             assert_eq!(
-                read_nmos_head(&head, &[], 1024, &|_| true),
+                read_nmos_head(&head, Hosts::default(), 1024, &|_| true),
                 Err(400),
                 "{bad:?}"
             );
@@ -360,7 +450,7 @@ mod tests {
         }
         // A tab as a header's white space is taken, as before.
         let ok = "GET /x HTTP/1.1\r\nHost:\tlocalhost\r\nAccept: a,\tb";
-        assert!(read_nmos_head(ok, &[], 1024, &|_| true).is_ok());
+        assert!(read_nmos_head(ok, Hosts::default(), 1024, &|_| true).is_ok());
         assert_eq!(
             read_request("GET /metrics HTTP/1.1\r\nHost:\tlocalhost\r\nAccept: a,\tb"),
             Asked::Metrics { head: false }

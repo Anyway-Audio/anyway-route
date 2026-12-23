@@ -12,6 +12,7 @@ import {
   controlKey,
   controlPlaces,
   gridMoved,
+  scrollJudge,
   gridPlaces,
   lockAfterResize,
   lockKey,
@@ -136,6 +137,50 @@ test("a row added before others moves them, and the rows and columns that stayed
   assert.deepEqual([...last.cols], ["B1"]);
 });
 
+test("the user's own scroll moves nothing; what is not where that scroll puts it has moved", () => {
+  const places = (rows, cols) => ({ rows: new Map(rows), cols: new Map(cols) });
+  const before = places([["a", 100], ["b", 124]], [["x", 200], ["y", 224]]);
+  // Scrolled down by 30 and right by 10: everything is 30 higher and 10 further left.
+  const scrolled = places([["a", 70], ["b", 94]], [["x", 190], ["y", 214]]);
+  let m = gridMoved(before, scrolled, { dx: 10, dy: 30 });
+  assert.equal(m.rows.size + m.cols.size, 0);
+  // The same places with no scroll of the user's: all moved.
+  m = gridMoved(before, scrolled);
+  assert.deepEqual([[...m.rows].sort(), [...m.cols].sort()], [["a", "b"], ["x", "y"]]);
+  // A px of rounding is the scroll's; a row drawn anew 24 px lower during the scroll is not.
+  m = gridMoved(before, places([["a", 71], ["b", 118]], [["x", 190], ["y", 214], ["z", 238]]), { dx: 10, dy: 30 });
+  assert.deepEqual([[...m.rows], [...m.cols]], [["b"], ["z"]]);
+});
+
+test("a scroll that comes with a change of the window's size is never the user's, in either order", () => {
+  const none = { viewAt: -Infinity, theirsAt: -Infinity };
+  const at = (now, o = {}) => ({ now, resized: false, scrolled: false, input: false, strict: false, ...o });
+  // The user's wheel, then its scroll: theirs.
+  let j = scrollJudge(none, at(1000, { scrolled: true, input: true }));
+  assert.deepEqual([j.users, j.takenBack, j.theirsAt], [true, false, 1000]);
+  // A scroll nobody asked for, and one around a draw: not theirs.
+  assert.equal(scrollJudge(none, at(1000, { scrolled: true })).users, false);
+  assert.equal(scrollJudge(none, at(1000, { scrolled: true, input: true, strict: true })).users, false);
+  // The size and the scroll in one look, right after a key: not theirs.
+  j = scrollJudge(none, at(1000, { resized: true, scrolled: true, input: true }));
+  assert.deepEqual([j.users, j.takenBack, j.viewAt], [false, false, 1000]);
+  // The size first, the scroll a look later (100 ms), the key still fresh: not theirs.
+  j = scrollJudge(j, at(1100, { scrolled: true, input: true }));
+  assert.deepEqual([j.users, j.takenBack], [false, false]);
+  // 250 ms after the size changed a scroll is the user's again.
+  assert.equal(scrollJudge(j, at(1250, { scrolled: true, input: true })).users, true);
+  assert.equal(scrollJudge(j, at(1249, { scrolled: true, input: true })).users, false);
+  // The other order: the scroll first, taken for theirs, and the size a look later: taken back, once.
+  j = scrollJudge(none, at(2000, { scrolled: true, input: true }));
+  assert.equal(j.users, true);
+  j = scrollJudge(j, at(2100, { resized: true }));
+  assert.deepEqual([j.users, j.takenBack, j.theirsAt], [false, true, -Infinity]);
+  assert.equal(scrollJudge(j, at(2200, { resized: true })).takenBack, false);
+  // A size that changes 250 ms or more after the user's scroll takes nothing back.
+  j = scrollJudge(scrollJudge(none, at(3000, { scrolled: true, input: true })), at(3250, { resized: true }));
+  assert.deepEqual([j.takenBack, j.theirsAt], [false, 3000]);
+});
+
 test("a matrix not drawn before has moved under nothing", () => {
   assert.equal(gridPlaces(fakeGrid(["a"], ["b"], false)), null);
   const m = gridMoved(null, gridPlaces(fakeGrid(["a"], ["b"])));
@@ -161,6 +206,8 @@ const control = (tag, data, text, r, attrs = {}) => ({
   classList: { contains: (c) => c === attrs.class },
   getAttribute: (n) => attrs[n] ?? null,
   getBoundingClientRect: () => r,
+  // Inside the matrix (`attrs.matrix`): not measured.
+  closest: (q) => (attrs.matrix && q === "table.matrix" ? {} : null),
 });
 
 test("a control is the same control wherever it is drawn, and another is another", () => {
@@ -177,8 +224,9 @@ test("a press where another control was a moment ago is known, and one where non
   const cell = control("BUTTON", { row: "r", col: "c" }, "", rect(200, 10, 20, 20), { class: "x" });
   const hidden = control("BUTTON", {}, "Clear", rect(0, 0, 0, 0));
   const root = (list) => ({ querySelectorAll: () => list });
-  const was = controlPlaces(root([ack7, ack8, cell, hidden]));
-  assert.deepEqual(was.map((p) => p.top), [10, 40], "no crosspoints, nothing not drawn");
+  const fold = control("BUTTON", { fold: "g" }, "Tree desk", rect(100, 10, 80, 20), { class: "fold", matrix: true });
+  const was = controlPlaces(root([ack7, ack8, cell, hidden, fold]));
+  assert.deepEqual(was.map((p) => p.top), [10, 40], "no crosspoints, nothing not drawn, nothing of the matrix's own");
   // Alert 7 ends: alert 8's link is drawn where 7's was.
   const up = control("A", { alert: "8" }, "Acknowledge", rect(10, 10, 80, 20));
   const now = controlPlaces(root([up]));

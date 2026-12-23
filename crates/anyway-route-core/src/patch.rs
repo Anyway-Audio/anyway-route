@@ -298,6 +298,14 @@ pub struct Subscription {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
     pub enabled: bool,
+    /// What it goes by. None (as an older file): its name once that has ever been announced (it
+    /// has an `identity`), its address until.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_follow"
+    )]
+    pub follow: Option<Follow>,
     /// Whether it was last timed by PTP.
     pub last_ptp: bool,
     /// 0 = none.
@@ -307,6 +315,34 @@ pub struct Subscription {
     /// 1 or 2; the engine runs the first.
     #[serde(default, rename = "path")]
     pub paths: Vec<PathEntry>,
+}
+
+/// What a subscription goes by, to tell whose audio is its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Follow {
+    /// Its stream's name, as the network announces it.
+    Name,
+    /// Its address, whoever sends there: set by an NMOS controller that named no device.
+    Address,
+    /// The SDP it was made with: its address, until its name is announced as the same stream's,
+    /// which makes it [`Follow::Name`]: at the SDP's group and port, or from its origin with its
+    /// session. The name announced otherwise may be another stream's.
+    Sdp,
+}
+
+/// A `follow` that is none of these is none, not a damaged file.
+fn lenient_follow<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Follow>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given {
+        Follow(Follow),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Given::deserialize(d)? {
+        Given::Follow(f) => Some(f),
+        Given::Other(_) => None,
+    })
 }
 
 /// Both numbers are 1-based.
@@ -386,7 +422,7 @@ impl std::fmt::Display for PatchError {
             }
             PatchError::EmptyText("location") => write!(f, "the location is only spaces"),
             PatchError::TooLong(field) => {
-                write!(f, "the {field} is longer than {MAX_TEXT} characters")
+                write!(f, "the {field} is longer than {MAX_TEXT} bytes")
             }
             PatchError::BadText(field) => write!(f, "the {field} holds a control character"),
             PatchError::TooManySends => write!(
@@ -412,13 +448,32 @@ impl std::fmt::Display for PatchError {
 impl std::error::Error for PatchError {}
 
 impl Subscription {
-    /// Checks its text against the limits: MAX_TEXT characters and no control characters in
+    /// Checks its text against the limits: MAX_TEXT bytes and no control characters in
     /// the name, label and identity, MAX_SDP bytes in each path's description.
     pub fn check(&self) -> Result<(), PatchError> {
-        check_text("name", &self.name)?;
-        check_text("label", &self.label)?;
+        self.check_from(None)
+    }
+
+    /// As [`Subscription::check`], for one changed from `old`: a name, label or identity that
+    /// is as it was is held to the file's rule only ([`check_text_change`]).
+    pub fn check_change(&self, old: &Subscription) -> Result<(), PatchError> {
+        self.check_from(Some(old))
+    }
+
+    /// As a file may hold it ([`check_text_saved`]).
+    pub fn check_saved(&self) -> Result<(), PatchError> {
+        self.check_from(Some(self))
+    }
+
+    fn check_from(&self, old: Option<&Subscription>) -> Result<(), PatchError> {
+        let text = |field, now: &str, was: Option<&str>| match was {
+            Some(was) => check_text_change(field, now, was),
+            None => check_text(field, now),
+        };
+        text("name", &self.name, old.map(|o| o.name.as_str()))?;
+        text("label", &self.label, old.map(|o| o.label.as_str()))?;
         if let Some(id) = &self.identity {
-            check_text("identity", id)?;
+            text("identity", id, old.and_then(|o| o.identity.as_deref()))?;
         }
         for p in &self.paths {
             check_sdp(p.sdp.as_deref())?;
@@ -434,14 +489,32 @@ impl SendStream {
         !self.group.is_multicast()
     }
 
-    /// Checks its name against the limits (not empty, MAX_TEXT characters at most, no control
+    /// Checks its name against the limits (not empty, MAX_TEXT bytes at most, no control
     /// characters), its group (multicast, or a unicast address a stream may go to) and its port
     /// (not 0).
     pub fn check(&self) -> Result<(), PatchError> {
+        self.check_from(None)
+    }
+
+    /// As [`SendStream::check`], for one changed from `old`: a name that is as it was is held
+    /// to the file's rule only ([`check_text_change`]).
+    pub fn check_change(&self, old: &SendStream) -> Result<(), PatchError> {
+        self.check_from(Some(&old.name))
+    }
+
+    /// As a file may hold it ([`check_text_saved`]).
+    pub fn check_saved(&self) -> Result<(), PatchError> {
+        self.check_from(Some(&self.name))
+    }
+
+    fn check_from(&self, old_name: Option<&str>) -> Result<(), PatchError> {
         if self.name.is_empty() {
             return Err(PatchError::EmptyName);
         }
-        check_text("name", &self.name)?;
+        match old_name {
+            Some(old) => check_text_change("name", &self.name, old)?,
+            None => check_text("name", &self.name)?,
+        }
         check_text("encoding", &self.format.encoding)?;
         let unicast_ok = anyway_control_face::adaptation::unicast_destination(self.group);
         if !self.group.is_multicast() && !unicast_ok {
@@ -454,8 +527,22 @@ impl SendStream {
     }
 }
 
-/// MAX_TEXT characters at most, and no control characters.
+/// Text as it may be set: MAX_TEXT **bytes** of UTF-8 at most (the AES70 face's limit for a
+/// name or a label, so one limit everywhere), and no control characters.
 pub fn check_text(field: &'static str, text: &str) -> Result<(), PatchError> {
+    if text.len() > MAX_TEXT {
+        return Err(PatchError::TooLong(field));
+    }
+    if text.chars().any(char::is_control) {
+        return Err(PatchError::BadText(field));
+    }
+    Ok(())
+}
+
+/// Text as a file may hold it: what was saved while the limit was MAX_TEXT characters still
+/// loads and is shown as it is (up to four times MAX_TEXT bytes); it meets [`check_text`]
+/// when it is next changed.
+pub fn check_text_saved(field: &'static str, text: &str) -> Result<(), PatchError> {
     if text.chars().nth(MAX_TEXT).is_some() {
         return Err(PatchError::TooLong(field));
     }
@@ -463,6 +550,26 @@ pub fn check_text(field: &'static str, text: &str) -> Result<(), PatchError> {
         return Err(PatchError::BadText(field));
     }
     Ok(())
+}
+
+/// Text that is being changed from `old`: the same text is kept by the file's rule
+/// ([`check_text_saved`]), so that a longer name saved before does not refuse a change of
+/// something else; another text meets [`check_text`].
+pub fn check_text_change(field: &'static str, text: &str, old: &str) -> Result<(), PatchError> {
+    if text == old {
+        check_text_saved(field, text)
+    } else {
+        check_text(field, text)
+    }
+}
+
+/// The longest start of `text` that is at most MAX_TEXT bytes, cut between characters.
+pub fn cut_text(text: &str) -> &str {
+    let mut end = text.len().min(MAX_TEXT);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// A location (the engine's DeviceRole): empty is allowed (no location); else at most MAX_TEXT
@@ -566,7 +673,7 @@ impl Patch {
             // A device's output names are cut to the limit, so the file can always be read.
             outputs: outputs
                 .into_iter()
-                .map(|o| o.chars().take(MAX_TEXT).collect())
+                .map(|o| cut_text(&o).to_string())
                 .collect(),
             input_device: None,
             inputs: Vec::new(),
@@ -695,7 +802,7 @@ impl Patch {
             if s.name.is_empty() {
                 return Err(format!("subscription {} has an empty name", s.id));
             }
-            if let Err(e) = s.check() {
+            if let Err(e) = s.check_saved() {
                 return Err(format!("subscription {}: {e}", s.id));
             }
             if s.paths.is_empty() || s.paths.len() > 2 {
@@ -741,7 +848,7 @@ impl Patch {
             if endpoints.contains(&s.id) {
                 return Err(format!("send id {} is also a subscription's", s.id));
             }
-            if let Err(e) = s.check() {
+            if let Err(e) = s.check_saved() {
                 return Err(format!("send {}: {e}", s.id));
             }
             if !is_uid(&s.uid) {
@@ -993,6 +1100,7 @@ mod tests {
             label: format!("label {id}"),
             name: name.to_string(),
             identity: None,
+            follow: None,
             enabled: true,
             last_ptp: false,
             redundant_set: 0,
@@ -1197,7 +1305,9 @@ mod tests {
     #[test]
     fn text_past_the_limits_or_with_control_characters_is_refused() {
         let long = "x".repeat(MAX_TEXT + 1);
-        let most = "\u{e9}".repeat(MAX_TEXT);
+        // 255 bytes: 127 two-byte characters and one more byte.
+        let most = format!("{}x", "\u{e9}".repeat(MAX_TEXT / 2));
+        assert_eq!(most.len(), MAX_TEXT);
         let mut p = patch();
         type Set = fn(&mut Subscription, &str);
         let cases: [(Set, PatchError, PatchError); 3] = [
@@ -1252,9 +1362,72 @@ mod tests {
         let mut p = patch();
         p.outputs[1] = "x".repeat(MAX_TEXT + 1);
         assert!(p.validate().unwrap_err().contains("output 2"));
-        // A device's long output names are cut when a patch is made.
+        // A device's long output names are cut when a patch is made, between characters.
         let p = Patch::new("a", None, vec!["x".repeat(MAX_TEXT + 9)]);
-        assert_eq!(p.outputs[0].chars().count(), MAX_TEXT);
+        assert_eq!(p.outputs[0].len(), MAX_TEXT);
+        let p = Patch::new("a", None, vec![format!("xx{}", "\u{1F3B5}".repeat(64))]);
+        assert_eq!(p.outputs[0], format!("xx{}", "\u{1F3B5}".repeat(63)));
+    }
+
+    #[test]
+    fn text_is_limited_to_255_bytes_at_a_change() {
+        assert_eq!(MAX_TEXT, 255);
+        assert_eq!(check_text("name", &"x".repeat(255)), Ok(()));
+        assert_eq!(
+            check_text("name", &"x".repeat(256)),
+            Err(PatchError::TooLong("name"))
+        );
+        // A four-byte character across the limit: bytes 253 to 256.
+        let across = format!("{}\u{1F3B5}", "x".repeat(252));
+        assert_eq!(across.len(), 256);
+        assert_eq!(
+            check_text("name", &across),
+            Err(PatchError::TooLong("name"))
+        );
+        // The same character ending on the limit.
+        let fits = format!("{}\u{1F3B5}", "x".repeat(251));
+        assert_eq!(fits.len(), 255);
+        assert_eq!(check_text("name", &fits), Ok(()));
+        // Cut between characters, never inside one.
+        assert_eq!(cut_text(&across), "x".repeat(252));
+        assert_eq!(cut_text(&fits), fits);
+        assert_eq!(cut_text("short"), "short");
+        assert_eq!(cut_text(""), "");
+    }
+
+    #[test]
+    fn a_longer_name_saved_before_still_loads_and_is_kept_until_it_is_changed() {
+        // Saved while the limit was 255 characters: 255 four-byte characters, 1,020 bytes.
+        let old = "\u{1F3B5}".repeat(MAX_TEXT);
+        let mut p = patch();
+        p.subscriptions.push(sub(1, &old, &[]));
+        p.subscriptions[0].label = old.clone();
+        assert_eq!(p.validate(), Ok(()));
+        // From a file, as it is: read, checked, and the name and label whole.
+        let text = format!(
+            "version = 2\nname = \"n\"\noutputs = [\"o\"]\nlast_id = 1\n[[subscription]]\nid = 1\nlabel = \"{old}\"\nname = \"{old}\"\nenabled = true\nlast_ptp = false\nredundant_set = 0\n[[subscription.path]]\nendpoint = 1\n"
+        );
+        let (again, _) = Patch::parse_file(&text).unwrap();
+        assert_eq!(again.subscriptions[0].name, old);
+        assert_eq!(again.subscriptions[0].label, old);
+        // More than 255 characters never loaded, and still does not.
+        let mut p = patch();
+        p.subscriptions
+            .push(sub(1, &"\u{1F3B5}".repeat(MAX_TEXT + 1), &[]));
+        assert!(p.validate().unwrap_err().contains("name"));
+        // As it was, it passes a change of something else; changed, it meets the limit.
+        let was = sub(1, &old, &[]);
+        let mut now = was.clone();
+        now.enabled = false;
+        assert_eq!(now.check_change(&was), Ok(()));
+        now.name = format!("{old}x");
+        assert_eq!(now.check_change(&was), Err(PatchError::TooLong("name")));
+        now.name = "\u{1F3B5}".repeat(64);
+        assert_eq!(now.check_change(&was), Err(PatchError::TooLong("name")));
+        now.name = "\u{1F3B5}".repeat(63);
+        assert_eq!(now.check_change(&was), Ok(()));
+        // A new one never takes it.
+        assert_eq!(was.check(), Err(PatchError::TooLong("name")));
     }
 
     #[test]

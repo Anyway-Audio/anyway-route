@@ -27,6 +27,7 @@
 //! both run it. The plug-in has 2 to 256 channels a side, so a side the patch gives fewer is
 //! sized 2, the rest silent.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -42,6 +43,7 @@ use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
 use crate::card::{Count, NO_OUTPUTS};
 use crate::declick::Guard;
+use crate::levels::{InputPoint, Levels};
 use crate::mixer_front::MixerFront;
 use crate::runner::SinkOpener;
 use crate::sink::Sink;
@@ -55,8 +57,11 @@ pub const PASS: Duration = Duration::from_millis(2);
 pub const CONTROL: Duration = Duration::from_millis(100);
 /// How long a refused resize waits before it is asked again.
 pub const RESIZE_RETRY: Duration = Duration::from_secs(1);
+/// How long the card's thread may go without a pass before it is said to hang; and how long the
+/// line that it runs again stands, for the engine's pass to find.
+const HUNG_AFTER: Duration = Duration::from_secs(1);
 /// How far beyond the card's input lead the engine's outputs are written: room for a late
-/// pass (10 ms; the card's ring holds 170 ms).
+/// pass (10 ms and the lead's 3 ms; the card's ring holds 170 ms).
 pub const AHEAD_FRAMES: u64 = 480;
 /// The most frames read or written at once.
 const MOST_FRAMES: usize = 2048;
@@ -145,14 +150,18 @@ enum Handed<Io> {
 /// What the openers, sinks and sources share with the card's threads.
 #[derive(Default)]
 struct Shared {
-    /// To the card's thread, while it runs.
-    commands: Mutex<Option<SyncSender<Command>>>,
+    /// To the card's thread, while it runs, and what waits for room there.
+    commands: Mutex<Commands>,
     /// The card's (inputs, outputs) the engine wants.
     want: Mutex<(usize, usize)>,
     /// Why the card stopped; `None` while it runs.
     trouble: Mutex<Option<String>>,
     /// A resize the card refused (asked again): not fatal.
     notice: Mutex<Option<String>>,
+    /// The passes the card's thread has made, and what was last seen of them: a thread that
+    /// hangs while alive makes none, and nothing else tells of it.
+    passes: AtomicU64,
+    rounds: Mutex<Rounds>,
     /// Counts the times the card was taken: a sink or source of an earlier run is failed.
     generation: AtomicU64,
     /// Why the last run stopped, for the sinks and sources of earlier runs.
@@ -161,13 +170,93 @@ struct Shared {
     next_id: AtomicU64,
 }
 
-impl Shared {
-    /// Sends to the card's thread, waiting (not holding the lock) when its channel is full.
-    fn send(&self, command: Command) {
-        let tx = lock(&self.commands).clone();
-        if let Some(tx) = tx {
-            let _ = tx.send(command);
+/// The way to the card's thread. The engine never waits for that thread: a command its full
+/// channel has no room for waits here, in order, for the next command or the control thread.
+#[derive(Default)]
+struct Commands {
+    tx: Option<SyncSender<Command>>,
+    waiting: VecDeque<Command>,
+}
+
+impl Commands {
+    fn send(&mut self, command: Command) {
+        if self.tx.is_none() {
+            return;
         }
+        // What the card's thread would only take and give back is not kept, so what waits stays
+        // small however long the thread takes nothing: a side opened or let go replaces the one
+        // that still waits, and letting go of one that waits is done here.
+        let before = self.waiting.len();
+        match &command {
+            Command::Render(_) => self.waiting.retain(|c| !matches!(c, Command::Render(_))),
+            Command::Capture(_) => self.waiting.retain(|c| !matches!(c, Command::Capture(_))),
+            Command::LetGoRender(id) => self
+                .waiting
+                .retain(|c| !matches!(c, Command::Render(r) if r.id == *id)),
+            Command::LetGoCapture(id) => self
+                .waiting
+                .retain(|c| !matches!(c, Command::Capture(w) if w.id == *id)),
+        }
+        let done_here = matches!(command, Command::LetGoRender(_) | Command::LetGoCapture(_))
+            && self.waiting.len() < before;
+        if !done_here {
+            self.waiting.push_back(command);
+        }
+        self.pass_on();
+    }
+
+    /// Gives the card's thread what waits, as far as its channel has room.
+    fn pass_on(&mut self) {
+        let Some(tx) = &self.tx else { return };
+        while let Some(command) = self.waiting.pop_front() {
+            match tx.try_send(command) {
+                Ok(()) => {}
+                Err(TrySendError::Full(command)) => {
+                    self.waiting.push_front(command);
+                    return;
+                }
+                Err(TrySendError::Disconnected(_)) => return self.waiting.clear(),
+            }
+        }
+    }
+}
+
+/// Whether the card's thread goes round, as the engine's passes see its count.
+#[derive(Default)]
+struct Rounds {
+    seen: Option<(u64, Instant)>,
+    hung: bool,
+    moved: Option<Instant>,
+}
+
+impl Rounds {
+    /// What to say at `now`, the thread having made `passes`: that it hangs, for as long as it
+    /// does; that it runs again, for [`HUNG_AFTER`]; else nothing.
+    fn look(&mut self, passes: u64, now: Instant) -> Option<&'static str> {
+        match self.seen {
+            Some((seen, at)) if seen == passes => {
+                self.hung |= now.saturating_duration_since(at) >= HUNG_AFTER;
+            }
+            _ => {
+                self.seen = Some((passes, now));
+                if std::mem::take(&mut self.hung) {
+                    self.moved = Some(now);
+                }
+            }
+        }
+        if self.hung {
+            return Some("the Anyway Card's audio thread hangs: nothing is played or captured until it runs again");
+        }
+        self.moved
+            .is_some_and(|at| now.saturating_duration_since(at) < HUNG_AFTER)
+            .then_some("the Anyway Card's audio thread runs again")
+    }
+}
+
+impl Shared {
+    /// Sends to the card's thread, never waiting for it.
+    fn send(&self, command: Command) {
+        lock(&self.commands).send(command);
     }
 
     fn say(&self, trouble: Option<String>) {
@@ -229,7 +318,10 @@ impl Card {
             let (commands_tx, commands) = sync_channel(CHANNEL_ROOM);
             let (handed_tx, handed) = sync_channel(CHANNEL_ROOM);
             let (back_tx, back) = sync_channel(1);
-            *lock(&shared.commands) = Some(commands_tx);
+            *lock(&shared.commands) = Commands {
+                tx: Some(commands_tx),
+                waiting: VecDeque::new(),
+            };
             let rt_shared = shared.clone();
             let card = std::thread::Builder::new()
                 .name("anyway-mac-card".into())
@@ -271,7 +363,7 @@ impl Card {
         for t in threads.drain(..) {
             let _ = t.join();
         }
-        *lock(&self.shared.commands) = None;
+        *lock(&self.shared.commands) = Commands::default();
         self.shared.stop.store(false, Ordering::Relaxed);
         match (lock(&self.own))(want, self.shared.clone()) {
             Ok(started) => {
@@ -312,7 +404,15 @@ impl Card {
         lock(&self.shared.trouble).clone()
     }
 
+    /// Said, not fatal: the card's thread hangs, or runs again; else a resize refused.
     fn notice(&self) -> Option<String> {
+        // Stopped: `failed` says why.
+        if !self.shared.stop.load(Ordering::Relaxed) {
+            let passes = self.shared.passes.load(Ordering::Relaxed);
+            if let Some(line) = lock(&self.shared.rounds).look(passes, Instant::now()) {
+                return Some(line.to_string());
+            }
+        }
         lock(&self.shared.notice).clone()
     }
 
@@ -369,7 +469,7 @@ impl Card {
 impl Drop for Card {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
-        *lock(&self.shared.commands) = None;
+        *lock(&self.shared.commands) = Commands::default();
         for t in lock(&self.threads).drain(..) {
             let _ = t.join();
         }
@@ -425,6 +525,7 @@ fn card_thread<H: CardHost>(
         Err(TrySendError::Full(what)) => drop(what),
     };
     while !shared.stop.load(Ordering::Relaxed) {
+        shared.passes.fetch_add(1, Ordering::Relaxed);
         while let Some(what) = held.pop() {
             match handed.try_send(what) {
                 Ok(()) | Err(TrySendError::Disconnected(_)) => {}
@@ -489,7 +590,7 @@ fn card_thread<H: CardHost>(
     }
 }
 
-/// The control thread: every [`CONTROL`], drops what the card's thread is done with,
+/// The control thread: every [`CONTROL`], passes on the commands that waited for room, drops what the card's thread is done with,
 /// attaches a stale card again and hands it back, and asks for the size the engine wants
 /// (again after [`RESIZE_RETRY`] when refused, the refusal said meanwhile).
 fn control_thread<H: CardHost>(
@@ -512,6 +613,7 @@ fn control_thread<H: CardHost>(
                 done => drop(done),
             }
         }
+        lock(&shared.commands).pass_on();
         if let Some(mut card) = stale.take() {
             match card.reattach() {
                 Reattached::Counts(..) => {
@@ -549,6 +651,12 @@ fn control_thread<H: CardHost>(
         }
         std::thread::sleep(CONTROL);
     }
+    // The card's real-time side goes first, then the host (the bridge's rule for a card). This
+    // thread may end before the audio thread's last pass has: it tells it to end, then waits
+    // for its channel to close, which that thread does after it has let the card go.
+    drop(_ending);
+    drop(stale);
+    while handed.recv().is_ok() {}
 }
 
 /// Where the card's thread is in the card's frames, and its buffers.
@@ -602,8 +710,11 @@ impl Pass {
 
         let first = present + u64::from(io.input_lead());
         let last = first + AHEAD_FRAMES;
+        // Written on from where it was, also when this pass came late and that is less than the
+        // lead ahead: the card has not read it yet. Once the card is there, what is past cannot
+        // be delivered, and it begins again at the lead (as Anyway Stream's own engine does).
         let mut from = match self.written {
-            Some(w) if (first..=last).contains(&w) => w,
+            Some(w) if w > present && w <= last => w,
             _ => first,
         };
         while from < last && card_inputs > 0 {
@@ -681,6 +792,9 @@ impl Sink for MacSink {
     fn feeds(&self) -> usize {
         self.front.feeds()
     }
+    fn levels(&self) -> Option<Arc<Levels>> {
+        Some(self.front.levels())
+    }
 }
 
 impl Drop for MacSink {
@@ -710,6 +824,13 @@ impl SoundSource for MacSource {
             return Err("the card has no inputs".into());
         };
         crate::source::captured(reader.clone(), self.channels, RATE, pick)
+    }
+    fn input_point(&self) -> Option<InputPoint> {
+        Some(InputPoint {
+            reader: self.reader.clone()?,
+            channels: self.channels,
+            rate: RATE,
+        })
     }
 }
 
@@ -836,20 +957,85 @@ mod tests {
         assert_eq!(handle.channels(), (4, 2));
     }
 
+    /// The card's passes at the times given (local time in ms, the card at frame 1 000 000 at 0):
+    /// each stretch of the card's inputs written, as (first frame, frames).
+    fn written_at(passes_ms: impl IntoIterator<Item = f64>) -> Vec<(u64, u64)> {
+        let (mut host, handle) = FakeHost::new();
+        let io = host.io().unwrap();
+        io.publish_line(0, 1_000_000.0, 1.0);
+        let mut pass = Pass::new();
+        for ms in passes_ms {
+            assert!(pass.run(&io, None, None, (ms * 1e6) as i64).is_ok());
+        }
+        let wide = io.channels().0;
+        let writes = handle.written_inputs().into_iter();
+        writes
+            .map(|(frame, samples)| (frame, (samples.len() / wide) as u64))
+            .collect()
+    }
+
+    /// The holes between stretches written, as (first frame missed, frames missed); what is
+    /// written goes forward only, each frame once.
+    fn holes(writes: &[(u64, u64)]) -> Vec<(u64, u64)> {
+        let ends = writes.iter().map(|(frame, n)| frame + n);
+        ends.zip(&writes[1..])
+            .filter(|(end, (next, _))| {
+                assert!(next >= end, "written twice from {next}");
+                next > end
+            })
+            .map(|(end, (next, _))| (end, next - end))
+            .collect()
+    }
+
     #[test]
     fn outputs_are_written_without_a_gap_ahead_of_the_lead() {
+        // A pass each 2 ms: the first writes from the lead (3 ms) on, 10 ms of it.
+        let writes = written_at((0..500).map(|n| f64::from(n) * 2.0));
+        assert_eq!(writes[0], (1_000_000 + 144, AHEAD_FRAMES));
+        assert_eq!(holes(&writes), []);
+        // The last one held off, to when the card has all but come to where it stopped (13 ms
+        // after the last pass): written on from there, late but before the card reads it.
+        for held in [3.0, 9.0, 10.5, 12.9] {
+            let times = (0..=50).map(|n| f64::from(n) * 2.0);
+            let after = (0..50).map(|n| 100.0 + held + f64::from(n) * 2.0);
+            let writes = written_at(times.chain(after));
+            assert_eq!(holes(&writes), [], "a pass {held} ms after the last");
+        }
+    }
+
+    #[test]
+    fn a_pass_held_past_what_was_written_begins_again_at_the_lead() {
+        // At 100 ms the card is at frame 1 004 800, and written to 1 005 424. The next pass
+        // comes 20 ms on, at 1 005 760: what lies before it is past.
+        let times = (0..=50).map(|n| f64::from(n) * 2.0);
+        let after = (0..50).map(|n| 120.0 + f64::from(n) * 2.0);
+        let again = 1_005_760 + 144;
+        assert_eq!(
+            holes(&written_at(times.chain(after))),
+            [(1_005_424, again - 1_005_424)],
+            "one hole, and none after it"
+        );
+    }
+
+    /// The card's own thread, in real time: how often it comes is the machine's, so holes are
+    /// not judged here (see the two tests above).
+    #[test]
+    fn the_cards_thread_writes_silence_forward_while_nothing_plays() {
         let (card, handle) = fake(2, 2);
         let _sink = card.open_sink(2).unwrap();
-        // (Taking the writes clears the fake's record of them.)
-        std::thread::sleep(Duration::from_millis(100));
-        let writes = handle.written_inputs();
-        assert!(writes.len() >= 10, "{} writes", writes.len());
-        for pair in writes.windows(2) {
-            let (frame, samples) = &pair[0];
-            assert_eq!(pair[1].0, frame + (samples.len() / 2) as u64);
-        }
-        // Nothing playing: silence.
+        let writes = Mutex::new(Vec::new());
+        wait_for(|| {
+            // (Taking the writes clears the fake's record of them.)
+            lock(&writes).extend(handle.written_inputs());
+            lock(&writes).len() >= 10
+        });
+        let writes = writes.into_inner().unwrap();
         assert!(writes.iter().all(|(_, s)| s.iter().all(|x| *x == 0.0)));
+        let stretches: Vec<_> = writes
+            .iter()
+            .map(|(frame, s)| (*frame, (s.len() / 2) as u64))
+            .collect();
+        holes(&stretches);
     }
 
     #[test]
@@ -871,6 +1057,54 @@ mod tests {
         assert!(sink.failed().unwrap().contains("process 42"));
     }
 
+    /// The engine's pass opens and lets go of sides: a card thread that hangs, its channel full,
+    /// must not hold it up.
+    #[test]
+    fn a_card_thread_that_takes_nothing_never_holds_the_engine_up() {
+        let (tx, rx) = sync_channel(CHANNEL_ROOM);
+        let shared = Arc::new(Shared::default());
+        lock(&shared.commands).tx = Some(tx);
+        let render = |id| {
+            let (_front, mixer, guard) = MixerFront::new(2, RATE, MOST_FRAMES);
+            Command::Render(Box::new(Render {
+                mixer,
+                guard,
+                channels: 2,
+                id,
+            }))
+        };
+        let last = 2 * CHANNEL_ROOM as u64;
+        let (done_tx, done) = sync_channel(1);
+        let engine = shared.clone();
+        std::thread::spawn(move || {
+            for id in 0..last {
+                engine.send(render(id));
+                engine.send(Command::LetGoRender(id));
+            }
+            engine.send(render(last));
+            let _ = done_tx.send(());
+        });
+        // A guard against a hang, not a measure: nothing here waits.
+        done.recv_timeout(Duration::from_secs(60))
+            .expect("the engine is not held up");
+        assert!(lock(&shared.commands).waiting.len() <= 2, "it stays small");
+        // The thread goes on: it has every command that still matters, in order, the last side
+        // opened in place.
+        let mut in_place = None;
+        for _ in 0..4 {
+            while let Ok(command) = rx.try_recv() {
+                match command {
+                    Command::Render(r) => in_place = Some(r.id),
+                    Command::LetGoRender(id) if in_place == Some(id) => in_place = None,
+                    _ => {}
+                }
+            }
+            lock(&shared.commands).pass_on();
+        }
+        assert_eq!(in_place, Some(last));
+        assert!(lock(&shared.commands).waiting.is_empty());
+    }
+
     #[test]
     fn letting_go_of_the_card_releases_it() {
         let (card, handle) = fake(2, 2);
@@ -886,6 +1120,11 @@ mod tests {
     struct Watch {
         reattaches: Mutex<Vec<(String, Instant)>>,
         panic: AtomicBool,
+        /// The real-time side's next pass takes 300 ms, and says when it has begun.
+        slow: AtomicBool,
+        in_slow_pass: AtomicBool,
+        /// The audio thread hangs in its pass while set.
+        hang: AtomicBool,
     }
 
     /// A fake card that is watched ([`Watch`]).
@@ -950,6 +1189,13 @@ mod tests {
                 !self.watch.panic.load(Ordering::Relaxed),
                 "the card's side panicked"
             );
+            while self.watch.hang.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if self.watch.slow.swap(false, Ordering::Relaxed) {
+                self.watch.in_slow_pass.store(true, Ordering::Relaxed);
+                std::thread::sleep(3 * CONTROL);
+            }
             self.inner.tick(now_local_ns);
         }
         fn frame_at(&self, local_ns: i64) -> f64 {
@@ -988,6 +1234,72 @@ mod tests {
                 .map(|(inner, watch)| Watched { inner, watch })
                 .ok_or(OwnError::Missing)
         })
+    }
+
+    /// The bridge's rule for a card (`CardHost`, "Stop"): the real-time side goes first, then
+    /// the host, however long the audio thread's last pass takes.
+    #[test]
+    fn the_host_is_let_go_after_an_audio_thread_that_is_slow_to_end() {
+        let (host, handle) = FakeHost::new();
+        let watch = Arc::new(Watch::default());
+        let card = watched(
+            Arc::new(std::sync::atomic::AtomicUsize::new(2)),
+            vec![(host, watch.clone())],
+        );
+        let sink = sink_opener(card.clone())().unwrap();
+        watch.slow.store(true, Ordering::Relaxed);
+        wait_for(|| watch.in_slow_pass.load(Ordering::Relaxed));
+        drop((sink, card));
+        assert_eq!(handle.release_order(), ["io", "host"]);
+    }
+
+    #[test]
+    fn a_thread_that_makes_no_pass_for_a_second_is_said_to_hang_and_once_to_run_again() {
+        let mut rounds = Rounds::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        // Each pass of the engine's, 100 ms apart: the thread stands still from 300 to 2000 ms.
+        let said: Vec<(u64, &str)> = (0..50u64)
+            .filter_map(|i| {
+                let ms = i * 100;
+                let passes = if ms < 300 {
+                    ms
+                } else {
+                    300 + ms.saturating_sub(2_000)
+                };
+                rounds.look(passes, at(ms)).map(|line| (ms, line))
+            })
+            .collect();
+        let of = |word: &str| -> Vec<u64> {
+            let with = said.iter().filter(|(_, l)| l.contains(word));
+            with.map(|(ms, _)| *ms).collect()
+        };
+        let (hangs, again) = (of("hangs"), of("thread runs again"));
+        assert_eq!((hangs[0], hangs[hangs.len() - 1]), (1_300, 2_000));
+        assert_eq!((again[0], again[again.len() - 1]), (2_100, 3_000));
+        assert_eq!(hangs.len() + again.len(), said.len());
+        // An engine that did not look for long, the thread running: nothing to say.
+        assert_eq!(rounds.look(9_000, at(60_000)), None);
+    }
+
+    #[test]
+    fn an_audio_thread_that_hangs_is_a_notice_and_not_a_failure() {
+        let (host, _handle) = FakeHost::new();
+        let watch = Arc::new(Watch::default());
+        let card = watched(
+            Arc::new(std::sync::atomic::AtomicUsize::new(2)),
+            vec![(host, watch.clone())],
+        );
+        let sink = sink_opener(card)().unwrap();
+        watch.hang.store(true, Ordering::Relaxed);
+        wait_for(|| sink.notice().is_some_and(|l| l.contains("hangs")));
+        assert_eq!(sink.failed(), None);
+        watch.hang.store(false, Ordering::Relaxed);
+        wait_for(|| {
+            sink.notice()
+                .is_some_and(|l| l.contains("thread runs again"))
+        });
+        wait_for(|| sink.notice().is_none());
     }
 
     #[test]

@@ -37,7 +37,9 @@ use std::time::{Duration, Instant};
 
 use anyway_control_net::device::IpPrefix;
 use anyway_route::core::core::{lock, Core, Shared};
-use anyway_route::core::nmos::connection::{snapshot, sync, Served, Snapshot, Synced};
+use anyway_route::core::nmos::connection::{
+    settle, snapshot, sync, take_changed, Activated, Served, Snapshot, Synced,
+};
 use anyway_route::core::nmos::model::api::{
     Api, Applied, HttpResponse, Request, TransportFileAnswer,
 };
@@ -130,8 +132,13 @@ pub struct Options {
     pub allow: Vec<IpPrefix>,
     /// The browser pages that may use the API.
     pub cors: Cors,
-    /// Host names the node answers to besides IP literals, `localhost` and `.local` names.
+    /// Host names the node answers to besides IP literals, `localhost` and this computer's
+    /// own `.local` names.
     pub names: Vec<String>,
+    /// What the system calls this computer now (asked again while running: the name can be
+    /// changed), from which its own `.local` names are made. None: no `.local` name is
+    /// served.
+    pub host_name: Option<fn() -> Option<String>>,
 }
 
 impl Options {
@@ -139,6 +146,7 @@ impl Options {
         match &self.cors {
             Cors::Any => true,
             Cors::Listed(l) => l.iter().any(|o| o.eq_ignore_ascii_case(origin)),
+            _ => false,
         }
     }
 }
@@ -161,6 +169,8 @@ pub struct Node {
     pub cors: Cors,
     /// Moves with each change the Connection API's face applies.
     pub edits: Arc<AtomicU64>,
+    /// The Receivers the face activated, whose staged legs are brought in line.
+    pub activated: Activated,
     /// Wakes the refresh (after a request: an activation may be scheduled sooner).
     pub wake: Arc<tokio::sync::Notify>,
     /// The Query APIs found by DNS-SD (`_nmos-query._tcp`), by name.
@@ -215,7 +225,7 @@ impl Node {
         let mut served = Served::default();
         // The same resources again: their versions stay; the Connection API is filled.
         let _ = sync(&mut api, &mut served, &cors, snap, now);
-        let _ = api.take_changed();
+        let _ = take_changed(&mut api);
         Node {
             api,
             registrar,
@@ -226,6 +236,7 @@ impl Node {
             served,
             cors,
             edits,
+            activated: Activated::default(),
             wake: Default::default(),
             query_found: BTreeMap::new(),
             query_apis: Default::default(),
@@ -295,7 +306,7 @@ impl Node {
                 *v = v.wrapping_add(1);
             }
         }
-        let from_is05 = queued.into_iter().chain(self.api.take_changed());
+        let from_is05 = queued.into_iter().chain(take_changed(&mut self.api));
         for r in changes.changed.into_iter().chain(from_is05) {
             changed = true;
             let k = kind_index(&r);
@@ -308,7 +319,8 @@ impl Node {
     /// Registers again what the Connection API changed (an activation), without waiting for
     /// the next pass.
     pub fn take_activated(&mut self) {
-        for r in self.api.take_changed() {
+        settle(&mut self.api, &self.activated);
+        for r in take_changed(&mut self.api) {
             let k = kind_index(&r);
             self.ver[k] = self.ver[k].wrapping_add(1);
             self.registrar.set(r);
@@ -333,7 +345,7 @@ impl Node {
     /// (priority 0), then those found. The registrar's sort by priority is stable, so a found
     /// registry that also announces priority 0 still comes after the given ones.
     pub fn set_registries(&mut self, registries: Vec<(String, (SocketAddr, u32))>) {
-        let list = registries
+        let list: Vec<Registry> = registries
             .iter()
             .map(|(name, (_, pri))| Registry {
                 name: name.clone(),
@@ -341,6 +353,18 @@ impl Node {
             })
             .collect();
         self.registries = registries.into_iter().collect();
+        // The one in use is gone while others are listed: those that failed before it are to be
+        // asked again, and the registrar (Anyway Control 0.1.0-beta.11) would ask none of them.
+        // Given no list for a moment, it forgets which failed; its word about that is dropped.
+        let gone = self.registrar.registry().is_some_and(|r| {
+            let listed = |x: &Registry| x.name == r.name;
+            !list.is_empty() && !list.iter().any(listed)
+        });
+        if gone {
+            self.said = self.take_lines();
+            self.registrar.set_registries(Vec::new());
+            self.registrar.take_events();
+        }
         self.registrar.set_registries(list);
         self.update_query_apis();
     }
@@ -461,10 +485,28 @@ pub use crate::heads::Head;
 
 /// Reads a request head (without its final blank line) under the Host and Origin rules: the
 /// request, or the status to refuse it with.
+#[cfg(test)]
 pub fn read_head(head: &str, options: &Options) -> Result<Head, u16> {
-    crate::heads::read_nmos_head(head, &options.names, MAX_BODY_BYTES, &|o| {
-        options.origin_allowed(o)
-    })
+    read_head_on(head, options, &Reached::default())
+}
+
+/// How a connection reached the listener: what decides the `.local` names it is served by.
+#[derive(Clone, Debug, Default)]
+pub struct Reached {
+    /// This computer's own `.local` names when the connection came (without `.local`).
+    pub own_local: Vec<String>,
+    /// Whether it came in on an address open to the network (not loopback).
+    pub network: bool,
+}
+
+/// As `read_head`, for a connection that reached the listener as `reached` says.
+pub fn read_head_on(head: &str, options: &Options, reached: &Reached) -> Result<Head, u16> {
+    let hosts = crate::heads::Hosts {
+        names: &options.names,
+        own_local: &reached.own_local,
+        network: reached.network,
+    };
+    crate::heads::read_nmos_head(head, hosts, MAX_BODY_BYTES, &|o| options.origin_allowed(o))
 }
 
 fn reason(status: u16) -> &'static str {
@@ -513,7 +555,11 @@ fn refusal(status: u16) -> HttpResponse {
     }
 }
 
-async fn read_request(stream: &mut TcpStream, options: &Options) -> Result<(Head, Vec<u8>), u16> {
+async fn read_request(
+    stream: &mut TcpStream,
+    options: &Options,
+    reached: &Reached,
+) -> Result<(Head, Vec<u8>), u16> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 2048];
     let end = loop {
@@ -530,7 +576,7 @@ async fn read_request(stream: &mut TcpStream, options: &Options) -> Result<(Head
         buf.extend_from_slice(&chunk[..n]);
     };
     let text = std::str::from_utf8(&buf[..end]).map_err(|_| 400u16)?;
-    let head = read_head(text, options)?;
+    let head = read_head_on(text, options, reached)?;
     let mut body = buf.split_off(end + 4);
     if body.len() > head.content_length {
         return Err(400);
@@ -557,53 +603,92 @@ async fn serve_one(
     options: Arc<Options>,
     face: FaceFn,
     peer: SocketAddr,
+    reached: Reached,
 ) {
-    let answer = match tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream, &options)).await
-    {
-        Ok(Ok((head, body))) => {
-            // Off the runtime's threads: the face may save the patch (a file write).
-            let node = node.clone();
-            let work = tokio::task::spawn_blocking(move || {
-                let req = Request {
-                    method: &head.method,
-                    target: &head.target,
-                    origin: head.origin.as_deref(),
-                    request_headers: head.request_headers.as_deref(),
-                    body: &body,
-                };
-                let mut face = DynFace(face(Some(peer)));
-                let mut n = lock_node(&node);
-                let answer = n.api.handle(&req, tai_now(), &mut face);
-                n.take_activated();
-                // A scheduled activation (202) may be due before the refresh's next pass.
-                if answer.status == 202 {
-                    n.wake.notify_one();
+    let answer =
+        match tokio::time::timeout(READ_TIMEOUT, read_request(&mut stream, &options, &reached))
+            .await
+        {
+            Ok(Ok((head, body))) => {
+                // Off the runtime's threads: the face may save the patch (a file write).
+                let node = node.clone();
+                let work = tokio::task::spawn_blocking(move || {
+                    let mut req = Request::new(&head.method, &head.target)
+                        .with_body(&body)
+                        .with_host(&head.host);
+                    if let Some(o) = head.origin.as_deref() {
+                        req = req.with_origin(o);
+                    }
+                    if let Some(t) = head.content_type.as_deref() {
+                        req = req.with_content_type(t);
+                    }
+                    req.request_headers = head.request_headers.as_deref();
+                    let mut face = DynFace(face(Some(peer)));
+                    let mut n = lock_node(&node);
+                    // The listener's Host rule has decided, for this connection; the API's own
+                    // check is given the name it let in, and no other.
+                    n.api.set_host_names(crate::heads::host_name_of(&head.host));
+                    let answer = n.api.handle(&req, tai_now(), &mut face);
+                    n.take_activated();
+                    // A scheduled activation (202) may be due before the refresh's next pass.
+                    if answer.status == 202 {
+                        n.wake.notify_one();
+                    }
+                    answer
+                });
+                match work.await {
+                    Ok(a) => a,
+                    Err(_) => refusal(500),
                 }
-                answer
-            });
-            match work.await {
-                Ok(a) => a,
-                Err(_) => refusal(500),
             }
-        }
-        // The connection closed or failed: nothing to answer, nothing refused.
-        Ok(Err(0)) => return,
-        // Too slow: a bound.
-        Err(_) => {
-            REFUSED.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-        Ok(Err(status)) => {
-            REFUSED.fetch_add(1, Ordering::Relaxed);
-            refusal(status)
-        }
-    };
+            // The connection closed or failed: nothing to answer, nothing refused.
+            Ok(Err(0)) => return,
+            // Too slow: a bound.
+            Err(_) => {
+                REFUSED.fetch_add(1, Ordering::Relaxed);
+                return;
+            }
+            Ok(Err(status)) => {
+                REFUSED.fetch_add(1, Ordering::Relaxed);
+                refusal(status)
+            }
+        };
     let bytes = write_answer(&answer);
     let _ = tokio::time::timeout(WRITE_TIMEOUT, async {
         stream.write_all(&bytes).await?;
         stream.shutdown().await
     })
     .await;
+}
+
+/// This computer's own `.local` names, asked of the system again when older than
+/// [`OWN_NAMES_FOR`]: the name can be changed while the engine runs, and on macOS asking
+/// starts a program.
+#[derive(Default)]
+struct OwnNames {
+    read: Option<(tokio::time::Instant, Vec<String>)>,
+}
+
+/// How long the computer's name is taken as read.
+const OWN_NAMES_FOR: Duration = Duration::from_secs(5);
+
+impl OwnNames {
+    fn now(&mut self, ask: Option<fn() -> Option<String>>) -> Vec<String> {
+        let Some(ask) = ask else {
+            return Vec::new();
+        };
+        let at = tokio::time::Instant::now();
+        match &self.read {
+            Some((read, names)) if at.duration_since(*read) < OWN_NAMES_FOR => names.clone(),
+            _ => {
+                let names = ask()
+                    .map(|raw| crate::heads::own_local_names(&raw))
+                    .unwrap_or_default();
+                self.read = Some((at, names.clone()));
+                names
+            }
+        }
+    }
 }
 
 type PerPeer = Arc<Mutex<std::collections::HashMap<IpAddr, usize>>>;
@@ -625,6 +710,7 @@ pub async fn serve(listener: TcpListener, node: Shared_, options: Options, face:
     let per_peer: PerPeer = Arc::new(Mutex::new(std::collections::HashMap::new()));
     let subnets = Arc::new(Mutex::new(Subnets::new()));
     let options = Arc::new(options);
+    let mut own = OwnNames::default();
     loop {
         let Ok((stream, peer)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -667,8 +753,14 @@ pub async fn serve(listener: TcpListener, node: Shared_, options: Options, face:
             face.clone(),
             per_peer.clone(),
         );
+        // Decided for this connection: the address it came in on, and what the computer is
+        // called now.
+        let reached = Reached {
+            own_local: own.now(options.host_name),
+            network: !local.ip().is_loopback(),
+        };
         tokio::spawn(async move {
-            serve_one(stream, node, options, face, peer).await;
+            serve_one(stream, node, options, face, peer, reached).await;
             drop(place);
             leave(&per_peer, peer.ip());
         });
@@ -700,8 +792,16 @@ fn status_of(line: &str) -> Option<u16> {
     parts.next()?.parse::<u16>().ok()
 }
 
-/// Makes one registration call to the registry at `to`: its status, or `Failed`.
-pub async fn call_registry(to: SocketAddr, call: &Call) -> Answer {
+/// The first `Location` of an answer's head.
+fn location_of(head: &str) -> Option<String> {
+    let mut fields = head.lines().skip(1).map_while(|l| l.split_once(':'));
+    let (_, value) = fields.find(|(name, _)| name.eq_ignore_ascii_case("location"))?;
+    Some(value.trim().to_string())
+}
+
+/// Makes one registration call to the registry at `to`: its status, or `Failed`; and, of a 409,
+/// the `Location` that says where the registry holds the resource (another API version).
+pub async fn call_registry(to: SocketAddr, call: &Call) -> (Answer, Option<String>) {
     let work = async {
         let mut s = TcpStream::connect(to).await.ok()?;
         let body = call.body.as_deref().unwrap_or(b"");
@@ -715,19 +815,33 @@ pub async fn call_registry(to: SocketAddr, call: &Call) -> Answer {
         s.write_all(body).await.ok()?;
         let mut buf = Vec::with_capacity(256);
         let mut chunk = [0u8; 1024];
-        // The status line is all that is used.
-        while !buf.windows(2).any(|w| w == b"\r\n") {
+        // The status line is all that is used; of a 409, the head.
+        let mut end: &[u8] = b"\r\n";
+        loop {
+            if buf.windows(end.len()).any(|w| w == end) {
+                let text = std::str::from_utf8(&buf).ok()?;
+                let status = status_of(text.lines().next()?)?;
+                if status != 409 {
+                    return Some((status, None));
+                }
+                if end.len() == 4 {
+                    return Some((status, location_of(text)));
+                }
+                end = b"\r\n\r\n";
+                continue;
+            }
             let n = s.read(&mut chunk).await.ok()?;
             if n == 0 || buf.len() > MAX_ANSWER_BYTES {
-                break;
+                // No whole head: a 409 all the same, if it said so.
+                let line = std::str::from_utf8(&buf).ok()?.lines().next()?;
+                return Some((status_of(line)?, None));
             }
             buf.extend_from_slice(&chunk[..n]);
         }
-        status_of(std::str::from_utf8(&buf).ok()?.lines().next()?)
     };
     match tokio::time::timeout(call.timeout, work).await {
-        Ok(Some(status)) => Answer::Status(status),
-        _ => Answer::Failed,
+        Ok(Some((status, location))) => (Answer::Status(status), location),
+        _ => (Answer::Failed, None),
     }
 }
 
@@ -750,13 +864,14 @@ pub async fn register(
         };
         match call {
             Some((to, call)) => {
-                let answer = match to {
+                let (answer, location) = match to {
                     Some(to) => call_stopping(to, call, stop.clone()).await,
-                    None => Answer::Failed,
+                    None => (Answer::Failed, None),
                 };
                 let lines = {
                     let mut n = lock_node(&node);
-                    n.registrar.answer(start.elapsed(), answer);
+                    let now = start.elapsed();
+                    n.registrar.answer_at(now, answer, location.as_deref());
                     n.update_query_apis();
                     n.take_lines()
                 };
@@ -791,7 +906,11 @@ pub async fn register(
 pub const STOPPING_CALL: Duration = Duration::from_millis(400);
 
 /// Makes a call, cut to [`STOPPING_CALL`] once `stop` is set (also while it is in flight).
-async fn call_stopping(to: SocketAddr, mut call: Call, mut stop: watch::Receiver<bool>) -> Answer {
+async fn call_stopping(
+    to: SocketAddr,
+    mut call: Call,
+    mut stop: watch::Receiver<bool>,
+) -> (Answer, Option<String>) {
     if *stop.borrow() {
         call.timeout = call.timeout.min(STOPPING_CALL);
         return call_registry(to, &call).await;
@@ -802,7 +921,7 @@ async fn call_stopping(to: SocketAddr, mut call: Call, mut stop: watch::Receiver
     };
     tokio::select! {
         a = call_registry(to, &call) => a,
-        _ = cut => Answer::Failed,
+        _ = cut => (Answer::Failed, None),
     }
 }
 
@@ -1465,6 +1584,8 @@ pub struct Start {
     pub settings: NodeSettings,
     /// Shared with the Connection API's face: moves with each change it applies.
     pub edits: Arc<AtomicU64>,
+    /// Shared with it too: the Receivers it activated.
+    pub activated: Activated,
     pub options: Options,
     pub registries: Vec<SocketAddr>,
     pub development: bool,
@@ -1524,6 +1645,7 @@ pub async fn start(
         start.edits.clone(),
     );
     n.query_apis = start.query_apis.clone();
+    n.activated = start.activated.clone();
     let node = Arc::new(Mutex::new(n));
     let discovery = Discovery::new(&start.registries, start.development, &name);
     let (stop, stopping) = watch::channel(false);

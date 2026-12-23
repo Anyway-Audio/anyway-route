@@ -59,6 +59,13 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      mac_sign_runner:
+        description: "The Mac that signs and packs: GitHub's Intel one, or its Apple silicon one when no Intel Mac starts"
+        required: true
+        type: choice
+        options: ["macos-26-intel", "macos-26"]
+        default: "macos-26-intel"
   # A pull request that changes the release machinery runs the same dry
   # run, so it is tried before it is merged (workflow_dispatch works only
   # once the file is on the default branch).
@@ -86,6 +93,23 @@ env:
   # The Rust toolchain every released program is built with (docs/RELEASING.md, "Pinned build
   # inputs"). The RPMs are built with the distribution's own Rust, as COPR builds them.
   RUST_TOOLCHAIN: "1.100.1"
+  # The Macs that build and test, named here and nowhere else (the job "version" hands the
+  # names on, since `runs-on` cannot read `env`).
+  # MAC_BUILD_RUNNER builds the Mac files (the driver and the program): one of GitHub's own
+  # machines, named by its version. THE SWITCH is this one line: `macos-26` is an Apple silicon Mac,
+  # `macos-26-intel` an Intel one that builds for Apple silicon (aarch64-apple-darwin)
+  # across, for when GitHub starts no Apple silicon Mac for this repository (2026-12-22).
+  # Every step that depends on the machine asks `uname -m`.
+  # The Mac that signs and packs (the jobs "mac-sign" and "mac-unsigned") is not named here:
+  # it is GitHub's Intel one, or in a run by hand the one the input `mac_sign_runner` picks.
+  # The Mac that only tests what was built (it installs it and runs it) is MAC_TEST_RUNNER.
+  # An Intel Mac cannot run an Apple silicon program, so with an Intel MAC_BUILD_RUNNER the
+  # tests go to MAC_TEST_RUNNER_FOR_INTEL_BUILD instead: an Apple silicon Mac that is not
+  # GitHub's, thrown away after the job. It builds nothing that is released and reads no
+  # secret.
+  MAC_BUILD_RUNNER: macos-26
+  MAC_TEST_RUNNER: macos-latest
+  MAC_TEST_RUNNER_FOR_INTEL_BUILD: warp-macos-26-arm64-6x
 
 jobs:
   version:
@@ -96,6 +120,8 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       prerelease: ${{ steps.v.outputs.prerelease }}
+      mac_build_runner: ${{ steps.v.outputs.mac_build_runner }}
+      mac_test_runner: ${{ steps.v.outputs.mac_test_runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -129,6 +155,14 @@ jobs:
           if [[ "$core" == *-* ]]; then prerelease=true; else prerelease=false; fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >>"$GITHUB_OUTPUT"
+          # The Macs (the workflow's env, above), for the jobs' `runs-on`.
+          echo "mac_build_runner=$MAC_BUILD_RUNNER" >>"$GITHUB_OUTPUT"
+          case "$MAC_BUILD_RUNNER" in
+            *-intel) mac_test_runner=$MAC_TEST_RUNNER_FOR_INTEL_BUILD ;;
+            *) mac_test_runner=$MAC_TEST_RUNNER ;;
+          esac
+          echo "mac_test_runner=$mac_test_runner" >>"$GITHUB_OUTPUT"
+          echo "the Mac files are built on $MAC_BUILD_RUNNER and tried on $mac_test_runner"
           echo "version $version, pre-release $prerelease, event $EVENT"
 
   # The Anyway Card's driver for the macOS package: Anyway Stream's Core Audio plug-in, built
@@ -139,13 +173,19 @@ jobs:
   # the build runs is near the signing identity; the job "mac-sign" signs it (ad-hoc here).
   # The archive's SHA-256 is this job's output, and the build job refuses an archive that does
   # not have it.
+  #
+  # On an Intel Mac (MAC_BUILD_RUNNER) the plug-in is built across, for aarch64-apple-darwin.
+  # Stream's build.sh builds for the machine it runs on and takes no target, so its lines are
+  # followed here instead: the same cargo build with `--target`, the same bundle, its own
+  # check (`build.sh --check`), the same ad-hoc signature. They are followed for one build.sh
+  # only, the one with the SHA-256 below: another one fails the job, to be read again.
   mac-driver:
     name: Anyway Card driver
-    runs-on: macos-26
+    needs: version
+    runs-on: ${{ needs.version.outputs.mac_build_runner }}
     permissions:
       contents: read # the checkout
-    # 45, not 30: the Anyway Card step waits for Core Audio (not on a tag push).
-    timeout-minutes: 45
+    timeout-minutes: 30
     outputs:
       sha256: ${{ steps.driver.outputs.sha256 }}
     steps:
@@ -157,6 +197,10 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: Build Anyway.driver at the pinned commit
         id: driver
+        env:
+          # Anyway Stream's macos-driver/build.sh at v0.1.0-beta.12 (as it was at beta.7), whose lines the cross
+          # build below follows.
+          BUILD_SH_SHA256: ed372e5cfa08ae47c95740985cebe36b91b7af1d3349002b44af774b834f1844
         run: |
           set -euo pipefail
           bridge=$(awk '/^name = "anyway-card-bridge"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)
@@ -173,7 +217,35 @@ jobs:
           # with its own Cargo.lock): check first that its lock is complete, and after that the
           # build changed nothing tracked.
           cargo fetch --locked --manifest-path "$src/macos-driver/Cargo.toml"
-          (cd "$src/macos-driver" && sh build.sh)
+          if [ "$(uname -m)" = arm64 ]; then
+            (cd "$src/macos-driver" && sh build.sh)
+          else
+            echo "$BUILD_SH_SHA256  $src/macos-driver/build.sh" | shasum -a 256 -c ||
+              { echo "::error::Anyway Stream's macos-driver/build.sh is not the one this job's cross build follows: read it again, bring the lines below in step, and record its SHA-256"; exit 1; }
+            (
+              cd "$src/macos-driver"
+              # In Stream's folder, so for the toolchain its rust-toolchain.toml names: the
+              # one build.sh's own cargo runs.
+              rustup target add aarch64-apple-darwin
+              CARGO_TARGET_DIR=target/bundle cargo build --release -p anyway-card-plugin --target aarch64-apple-darwin
+              b=build/Anyway.driver
+              rm -rf build
+              mkdir -p "$b/Contents/MacOS"
+              cp Info.plist "$b/Contents/Info.plist"
+              cp target/bundle/aarch64-apple-darwin/release/libanyway_card_plugin.dylib "$b/Contents/MacOS/Anyway"
+              sh build.sh --check "$b/Contents/MacOS/Anyway" || { rm -rf "$b"; exit 1; }
+              /usr/bin/codesign --force --sign - "$b"
+              /usr/bin/codesign --verify --verbose "$b"
+            )
+          fi
+          # What built it and what it is: an Apple silicon plug-in, whatever Mac built it.
+          (cd "$src/macos-driver" && rustc -Vv)
+          xcodebuild -version; xcrun --show-sdk-version
+          made="$src/macos-driver/build/Anyway.driver/Contents/MacOS/Anyway"
+          archs=$(lipo -archs "$made")
+          [ "$archs" = arm64 ] || { echo "::error::the plug-in is built for '$archs', not arm64"; exit 1; }
+          otool -l "$made" | grep -A5 -E 'LC_BUILD_VERSION|LC_VERSION_MIN' | grep -E 'cmd|platform|minos|sdk|version'
+          otool -L "$made"
           [ -z "$(git -C "$src" status --porcelain --untracked-files=no)" ] || { git -C "$src" status --porcelain; echo "::error::building the driver changed Anyway Stream's tracked files"; exit 1; }
           codesign --verify --strict --verbose=2 "$src/macos-driver/build/Anyway.driver"
           mkdir -p out
@@ -186,21 +258,59 @@ jobs:
           name: anyway-card-driver
           path: out/Anyway.driver.tar.gz
           if-no-files-found: error
-      # The card itself, as far as a hosted runner has one: the driver just built is put where
-      # Core Audio loads plug-ins from, Core Audio is started again, and the engine's own
-      # code takes the card, sizes it and opens both its sides (the test
-      # the_installed_anyway_card_is_taken_sized_and_opened_on_both_sides, which is left
-      # out everywhere else: it needs the driver). A runner whose Core Audio does not list
-      # the card within a minute says so in a warning and the test is not run: whether
-      # that is the runner or the driver cannot be told from here, and the package's own
-      # job (pkg on macos-latest) and a Mac at a desk still check the install.
-      # Not on a tag push: a runner's Core Audio must not be able to fail a release.
-      - name: The Anyway Card, loaded by Core Audio and taken by the engine
-        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+  # The card itself, as far as a hosted Mac has one: the driver just built is put where Core
+  # Audio loads plug-ins from, Core Audio is started again, and the engine's own code takes
+  # the card, sizes it and opens both its sides (the test
+  # the_installed_anyway_card_is_taken_sized_and_opened_on_both_sides, which is left out
+  # everywhere else: it needs the driver). An Apple silicon plug-in loads only on an Apple
+  # silicon Mac, so this is a job of its own on the Mac that tests, not a step of the driver's
+  # build; on another Mac it fails and says NOT RUN, so it is never green without having
+  # run. A Mac whose Core Audio does not list the card within a minute says so in a warning
+  # and in the summary, and the test is not run: whether that is the machine or the driver
+  # cannot be told from here, and the job "pkg on macOS" and a Mac at a desk still check the
+  # install.
+  # Not on a tag push, and no job waits for it: a runner's Core Audio must not be able to
+  # fail or hold a release. It reads no secret and makes nothing that is released.
+  mac-card:
+    name: The Anyway Card in Core Audio
+    needs: [version, mac-driver]
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ${{ needs.version.outputs.mac_test_runner }}
+    permissions:
+      contents: read # the checkout
+    timeout-minutes: 45
+    steps:
+      - name: An Apple silicon Mac, or NOT RUN
         run: |
           set -euo pipefail
+          if [ "$(uname -m)" != arm64 ]; then
+            echo "### The Anyway Card: NOT RUN" >>"$GITHUB_STEP_SUMMARY"
+            echo "This Mac is $(uname -m): it cannot load the Apple silicon plug-in. Nothing here says whether the card works." >>"$GITHUB_STEP_SUMMARY"
+            echo "::error::NOT RUN: the Anyway Card's plug-in is for Apple silicon and this Mac is $(uname -m)"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: anyway-card-driver
+          path: ${{ runner.temp }}/anyway-card-driver
+      - name: The Anyway Card, loaded by Core Audio and taken by the engine
+        env:
+          DRIVER_SHA256: ${{ needs.mac-driver.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [ "${#DRIVER_SHA256}" = 64 ] || { echo "::error::the driver job gave no SHA-256"; exit 1; }
+          echo "$DRIVER_SHA256  $RUNNER_TEMP/anyway-card-driver/Anyway.driver.tar.gz" | shasum -a 256 -c
+          tar -xzf "$RUNNER_TEMP/anyway-card-driver/Anyway.driver.tar.gz" -C "$RUNNER_TEMP/anyway-card-driver"
+          codesign --verify --strict --verbose=2 "$RUNNER_TEMP/anyway-card-driver/Anyway.driver"
           sudo mkdir -p /Library/Audio/Plug-Ins/HAL
-          sudo cp -R "$RUNNER_TEMP/anyway-stream/macos-driver/build/Anyway.driver" /Library/Audio/Plug-Ins/HAL/
+          sudo cp -R "$RUNNER_TEMP/anyway-card-driver/Anyway.driver" /Library/Audio/Plug-Ins/HAL/
           sudo chown -R root:wheel /Library/Audio/Plug-Ins/HAL/Anyway.driver
           sudo killall coreaudiod || sudo launchctl kickstart -k system/com.apple.audio.coreaudiod
           listed=no
@@ -242,11 +352,12 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-22.04-arm
             archive: tar.gz
-          # Apple silicon. Intel Macs: build from source (no runner here). The runner is named
-          # by its version, not macos-latest: a release is not built on an image that changed
-          # by itself (docs/RELEASING.md, "Pinned build inputs").
+          # Apple silicon; for Intel Macs, build from source. Built on MAC_BUILD_RUNNER (the
+          # workflow's env), which is named by its version, not macos-latest: a release is not
+          # built on an image that changed by itself (docs/RELEASING.md, "Pinned build
+          # inputs"). On an Intel Mac it is built across, with `--target`, as on any.
           - target: aarch64-apple-darwin
-            os: macos-26
+            os: ${{ needs.version.outputs.mac_build_runner }}
             archive: tar.gz
           # Built and run on loopback in CI, never on a real network:
           # "not supported yet" (README, Platforms). The C runtime is linked
@@ -283,6 +394,17 @@ jobs:
           set -euo pipefail
           exe=""; [ "$RUNNER_OS" = Windows ] && exe=".exe"
           bin="target/$TARGET/release/anyway-route$exe"
+          # Built across on an Intel Mac, the Apple silicon program cannot run here. It is
+          # checked to be one, and it is run, and its version read, by the jobs "install.sh on
+          # ..." and "pkg on macOS" on an Apple silicon Mac, which a release waits for.
+          if [ "$RUNNER_OS" = macOS ] && [ "$(uname -m)" != arm64 ]; then
+            archs=$(lipo -archs "$bin")
+            [ "$archs" = arm64 ] || { echo "::error::$bin is built for '$archs', not arm64"; exit 1; }
+            otool -l "$bin" | grep -A5 -E 'LC_BUILD_VERSION|LC_VERSION_MIN' | grep -E 'cmd|platform|minos|sdk|version'
+            echo "::notice::$bin is for arm64 and this Mac is $(uname -m): NOT RUN here; the jobs 'install.sh on ...' and 'pkg on macOS' run it"
+            echo "The Apple silicon program was built on an Intel Mac and NOT RUN in the build job; the jobs \"install.sh on ...\" and \"pkg on macOS\" run it." >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           out=$("$bin" --version)
           echo "$out"
           if [ "$out" != "anyway-route $VERSION" ]; then
@@ -449,6 +571,17 @@ jobs:
   # fails, saying which, so nothing is released (a fork with no Developer ID sets the
   # repository variable MACOS_UNSIGNED_RELEASE to `true`, and it then packs unsigned).
   #
+  # The Mac: GitHub's Intel one (`macos-26-intel`), on a tag push, which has no inputs, and by
+  # default by hand. The job builds nothing and runs nothing it signs, so the processor does
+  # not matter to it, and GitHub's Apple silicon Macs are the ones that run out: on 2026-12-22
+  # this job, already approved, waited 15 minutes for one and was cancelled ("The job was not
+  # acquired by Runner of type hosted"), and each new try needs a new approval. By hand,
+  # `mac_sign_runner` can pick `macos-26` (Apple silicon) instead. `runs-on` does not take the
+  # input's text: it names one of the two labels written in the line, both GitHub's own
+  # machines, so no value of the input can send the keys to another. Re-running a job keeps the
+  # run's input. What only an Apple silicon Mac can show, that the signed program runs and
+  # the package installs, is the job "pkg on macOS"'s, which a release waits for.
+  #
   # One of the two is always skipped, so every job after them says for itself when it runs
   # (`!cancelled() && !failure()`: none before it failed), since a job is otherwise skipped
   # when any job before it was.
@@ -463,7 +596,8 @@ jobs:
     name: macOS signing and package
     needs: [version, build]
     if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
-    runs-on: macos-26
+    # One of the two labels written here, whatever the input holds; the Intel Mac without one.
+    runs-on: ${{ inputs.mac_sign_runner == 'macos-26' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 60
     environment: signing
     permissions: {}
@@ -653,14 +787,15 @@ jobs:
 
   # The unsigned twin of "mac-sign", for every run that job is not for (a pull request, a run
   # by hand on a branch other than main): the same kit, packed as it is, and the installer
-  # package unsigned, which is a run artifact for the "pkg on macos-latest" job only, never
+  # package unsigned, which is a run artifact for the "pkg on macOS" job only, never
   # released (macOS refuses an unsigned package downloaded by a browser). No environment, no
   # secret, nothing checked out.
   mac-unsigned:
     name: macOS package, unsigned
     needs: [version, build]
     if: ${{ !((github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
-    runs-on: macos-26
+    # The machine "mac-sign" would have: the two lines are the same.
+    runs-on: ${{ inputs.mac_sign_runner == 'macos-26' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 30
     permissions: {}
     env:
@@ -700,7 +835,7 @@ jobs:
           path: out/${{ steps.pack.outputs.file }}
           if-no-files-found: error
       # The installer package, unsigned: the pkgbuild line of the job "mac-sign" (and of
-      # packaging/macos/build-pkg.sh: keep the three in step), for the "pkg on macos-latest" job.
+      # packaging/macos/build-pkg.sh: keep the three in step), for the "pkg on macOS" job.
       - name: macOS package
         id: pkg
         run: |
@@ -1075,7 +1210,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest]
+        # The Mac is the one that tests (the workflow's env): an Apple silicon one, since the
+        # program is for Apple silicon.
+        os: [ubuntu-22.04, ubuntu-22.04-arm, "${{ needs.version.outputs.mac_test_runner }}"]
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -1215,11 +1352,17 @@ jobs:
   # The macOS package installed and removed on a macOS runner: the program in /usr/local/bin
   # with its embedded Info.plist, the launchd agent of the runner's user (started, then
   # stopped by the uninstaller), /usr/local/share/anyway-route/uninstall.sh leaving nothing.
+  #
+  # On the Mac that tests (the workflow's env), an Apple silicon Mac: the package's program does
+  # not run on an Intel one, where this job fails, saying NOT RUN, and never passes without
+  # having run. This job and "install.sh on ..." are where the Mac program is run at all when
+  # it was built on an Intel Mac. It reads no secret; the package it is handed is a copy, and
+  # the one released is the signing job's own upload.
   pkg:
-    name: pkg on macos-latest
+    name: pkg on macOS
     needs: [version, mac-sign, mac-unsigned]
     if: ${{ !cancelled() && !failure() && (needs.mac-sign.result == 'success' || needs.mac-unsigned.result == 'success') }}
-    runs-on: macos-latest
+    runs-on: ${{ needs.version.outputs.mac_test_runner }}
     permissions: {}
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -1232,6 +1375,12 @@ jobs:
         run: |
           set -euo pipefail
           pkg="$RUNNER_TEMP/pkg/anyway-route-$VERSION-aarch64-apple-darwin.pkg"
+          if [ "$(uname -m)" != arm64 ]; then
+            echo "### pkg on macOS: NOT RUN" >>"$GITHUB_STEP_SUMMARY"
+            echo "This Mac is $(uname -m): it cannot run the Apple silicon program the package installs." >>"$GITHUB_STEP_SUMMARY"
+            echo "::error::NOT RUN: the package is for Apple silicon and this Mac is $(uname -m)"
+            exit 1
+          fi
           pkgutil --check-signature "$pkg" || echo "(not signed: a pull request, or no signing secrets)"
           sudo installer -pkg "$pkg" -target /
           out=$(/usr/local/bin/anyway-route --version)

@@ -2,6 +2,23 @@
 
 What has been run against real hardware, and what has not. Each entry says what was done and what was seen; nothing here is a guarantee for other networks.
 
+## 2026-12-22: 0.1.0-beta.1, two engines, wired, an hour with nothing lost
+
+**Setup.** Three engines, all 0.1.0-beta.1, all wired and following a Dante AVIO adapter as PTP
+grandmaster: a Linux laptop (`--card virtual`) and two Raspberry Pis (one a Raspberry Pi 5). Two
+streams at once, 62 minutes, read with `scripts/bench.py` every 60 s, and the engines' histories.
+
+| From | To | Packets lost | Dropouts said |
+|---|---|---|---|
+| The laptop's virtual card | A Raspberry Pi 5 | 0 of about 3.6 million | 0 |
+| The same Raspberry Pi, the looped file of the run below as its input | The other Raspberry Pi | 379 of 3,631,204 sent | 4 (121, 129 and 129 ms with loss, 63 ms with none) |
+
+So an hour of two engines with no dropout has been seen, from a laptop to a Raspberry Pi. The
+second stream's losses fall in the same minutes as its sender's own resyncs, as in the run
+below; the first stream crossed the same network in the same hour and lost nothing. That
+points at the looped file on the system clock, not the network or the receiver, but a send
+from a Pi fed on the PTP clock has not been run.
+
 ## 2026-12-21: two engines, wired, about an hour; the sender restarted
 
 **Setup.** An engine on a Raspberry Pi 5 (0.1.0-alpha.4) sending its two-channel test signal
@@ -9,7 +26,7 @@ What has been run against real hardware, and what has not. Each entry says what 
 ALSA loopback device, the engine's input device), timed by PTP from a Dante AVIO adapter as
 grandmaster; an engine on a Linux laptop (0.1.0-alpha.5, `--card virtual`) subscribed to it,
 both wired. Read with `scripts/bench.py` (states and counters every 60 s) and the
-engines' histories. Pre-beta builds: not yet run again on 0.1.0-beta.1.
+engines' histories. Pre-beta builds; run again on 0.1.0-beta.1 the next day (above).
 
 **About an hour.** The laptop's engine received the stream for 58.6 min; the run ended when a
 controller on the network (the iPhone app) removed the subscription, not at the hour.
@@ -23,12 +40,76 @@ controller on the network (the iPhone app) removed the subscription, not at the 
 The likely cause is the sender's own feed (the looped file on the system clock, into a send
 timed by PTP: the Pi's send has about one resync every 21 min over its uptime), not the
 network or the receiver, but that is **not confirmed**. A run from a send with no such feed
-would settle it. So an hour of two engines with no dropout has not been seen yet.
+would settle it (the next day's run, above, had one: nothing lost).
 
 **Sender restart.** With the laptop receiving, the Pi's engine (its service) was restarted
 once. The laptop's engine said the stream missing, then "receiving again after 3 s", and played
 again 3.4 s after the restart command, with no command sent to it. One run; the Pi itself was
 not rebooted, and the laptop's engine was not restarted.
+
+## 2026-12-22: AMWA nmos-testing on the code of main (software only, no hardware)
+
+**Setup.** One Linux machine, a network namespace holding only loopback, so nothing reached any
+network. The engine built from main at `ae62d26` (Anyway Stream and Anyway Control
+0.1.0-beta.7), a debug build: `anyway-route run --interface 127.0.0.1 --card null --no-web
+--ptp-domain 110 --send-own-clock --send-on-wifi --nmos 3299 --nmos-allow-origin '*'`, a fresh
+one for each suite, its one send sending on the engine's own clock. AMWA `nmos-testing` at
+commit `017b7d8`, multicast DNS-SD on loopback, its own mock registries; no HTTPS and no
+authorization.
+
+| Suite | Pass | Fail | Other |
+|---|---|---|---|
+| IS-04-01 Node API | 49 | 0 | Not Implemented 11 (test_13, 14: the deprecated `/target`; test_19_01: no LLDP; test_27_1 to 27_8: BCP-004-01). Test Disabled 10 (authorization, unicast DNS-SD, test_12). Manual 1: test_22 |
+| IS-04-03 Node API (Peer to Peer) | 17 | 0 | Test Disabled 7 (authorization). Manual 1: test_02 |
+| IS-05-01 Connection API, v1.1 and v1.2 | 61 | 0 | Test Disabled 8 (authorization; test_41, SDPoker). The four failures of 2026-12-20 are gone: a description now has `c=` in its media section, where the tool looks |
+| IS-05-02 Connection API and Node API, v1.1 / v1.2 | 51 / 51 | 4 / 4 | Could Not Test 1 / 1 (from test_13: test_10 and 11 leave the Sender off, so its transport file is 404). test_07, 08: a Receiver given a `sender_id` the registry does not know and a group nothing is announced on, no SDP: 500. test_10, 11: unicast on the multicast Sender: 400 |
+
+**Run again the same day** on `a5c7b763` and on `5d47a414` (Anyway Stream 0.1.0-beta.9, Anyway Control
+0.1.0-beta.9; the second with a Receiver's second leg received), all six suites in the same way: the same
+figures, and the same tests failed. On `5d47a414` also IS-05-01, v1.1 and v1.2, on an engine with
+`--second-interface`: 61 pass, 0 fail each. IS-04-01 was run four times on it: twice 49 pass, and twice 48
+pass and one warning, test_12_01, that the node still advertised itself peer-to-peer after registering. The
+tool starts to look at the moment of the registration, and the node's advertisement goes just after it, so we
+think the two cross; that was not looked into further.
+
+**Not done here.** A send timed by PTP, a second machine, a controller program, SDPoker through
+the tool.
+
+## 2026-12-22: AMWA nmos-testing, IS-05 after two fixes (software only, no hardware)
+
+**Setup.** As on 2026-12-19 and 20: a network namespace holding only loopback, the engine headless
+(`--card null --send-own-clock --no-serve --nmos 3299 --nmos-allow-origin '*'`), `nmos-testing` at
+commit `017b7d8`; the engine with a Receiver's second leg received, and with an activation that
+changes nothing acted on.
+
+| Suite | Pass | Fail | Other |
+|---|---|---|---|
+| IS-05-01, v1.1 and v1.2 each | 61 | 0 | Test Disabled 8, Not Applicable 12 |
+| IS-05-01 v1.1, the engine with `--second-interface` (two legs) | 61 | 0 | Test Disabled 8, Not Applicable 12 |
+| IS-05-02, v1.1 and v1.2 each | 51 | 4 | Could Not Test 1, Test Disabled 14, Not Applicable 3 |
+
+- IS-05-02 test_07 and test_08: a Receiver given an address and no transport file, for a stream
+  that nothing on the network announces: 500, since only an SDP gives a stream's format.
+- IS-05-02 test_10 and test_11: a Sender told to send to a unicast address: refused (400), as its
+  transport is `rtp.mcast`. They leave the Sender off, so test_13 finds no transport file.
+
+**The break of an activation repeated**, looked at millisecond by millisecond in the audio an
+engine renders (`crates/anyway-route/tests/nmos_connections.rs`, `ANYWAY_TEST_REPEATS=10`), two
+engines in one process on loopback, a 1 kHz tone, each send on its own clock (no PTP):
+
+| Set again | Silent | Not at the tone's level (the fades too) |
+|---|---|---|
+| The Receiver | 180 ms five times, 190 ms five times | 198 and 208 ms |
+| The Sender | 71 to 81 ms | 71 to 82 ms |
+
+**A stream sent twice, over two networks** (`scripts/test-two-networks.sh`): two pairs of virtual
+interfaces between two network namespaces, the Receiver's legs turned on by the sender's own
+description (`a=group:DUP`), and the sender's interface of each network taken down for 5 s in
+turn. Three runs: no millisecond off its level and no sample out of place in the 12 s captured. On
+one leg, its network down for 2 s: 2.0 s of silence, so the check hears a cut.
+
+**Not done here.** Two real networks, with switches; two sound devices' clocks (the audio is
+rendered by the test, at the machine's time); streams timed by PTP.
 
 ## 2026-12-20: NMOS against a real registry (software only, no hardware)
 
@@ -197,9 +278,10 @@ interface, with a test tone and a second engine on the same machine. Not yet run
 
 No test at all, on hardware or off it, covers:
 
-- the real input device and its gap counter: every test sends a tone, so `DeviceSource`, the
-  capture delay and the count of source gaps (a packet the capture margin fell below zero for, or
-  of the wrong size) have never run;
+- the real input device and its gap counter: `DeviceSource` and the count of source gaps (a
+  packet the capture margin fell below zero for, or of the wrong size) have never run. The
+  capture delay and the timestamps have, on loopback, from a capture buffer a test fills in real
+  time (`a_captured_packet_arrives_as_soon_after_its_timestamp_as_a_tones_on_both_paths`);
 - the grandmaster-change path: a new grandmaster updating the description the engine reports
   (`StreamInfo::follow_grandmaster`) and the send machine's Slewed and Stepped handling in the
   engine (the machine's rules are tested alone, the engine's call of them is not);
