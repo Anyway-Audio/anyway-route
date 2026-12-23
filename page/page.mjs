@@ -65,8 +65,13 @@ export const TRACE_LEVELS = Object.freeze(["sends", "receives", "inputs", "outpu
 export const BEAT_MS = 250;
 export const BUSY_MS = 2000;
 export const STOPPED_MS = 5000;
-/** After a stop the sign is held this long at least, and at most (Network.checking). */
+/**
+ * After a stop the sign is held this long at least, and at most (Network.checking); and from when
+ * on a failed attempt to reach an engine tells anything: a computer's own network needs a few
+ * seconds after a sleep.
+ */
 export const CHECKING_MS = [5000, 20_000];
+export const FAILED_TELLS_MS = 10_000;
 export class Attention {
   constructor(now, post = (f) => f()) {
     this.now = now;
@@ -3214,7 +3219,7 @@ export class Network {
     // never say anything.
     if (this.attention.beat() && !this.check) {
       const live = [...this.peers.values()].filter((p) => p.reachable);
-      this.check = { at: this.attention.wokeAt, live: new Map(live.map((p) => [p.key, p.failedAttempts()])) };
+      this.check = { at: this.attention.wokeAt, ms: this.attention.ms, live: new Map(live.map((p) => [p.key, p.failedAttempts()])) };
       this.onChange();
     }
     if (this.check && !this.stillChecking()) {
@@ -3225,8 +3230,9 @@ export class Network {
 
   /**
    * After a stop the page's own connections may have timed out, and it makes and reads them again.
-   * Until each engine that was live before is live again, or a new attempt to reach it has failed,
-   * what the page knows of its links is not judged: CHECKING_MS, at least and at most.
+   * Until each engine that was live before was heard after the wake (that its connection still
+   * counts as live says nothing: it is left over from before), or a new attempt to reach it has
+   * failed, what the page knows of its links is not judged: CHECKING_MS, at least and at most.
    */
   stillChecking() {
     const since = this.attention.now() - this.check.at;
@@ -3234,7 +3240,9 @@ export class Network {
     if (since >= CHECKING_MS[1]) return false;
     return [...this.check.live].some(([key, failed]) => {
       const p = this.peers.get(key);
-      return Boolean(p) && !p.closedForGood && !p.reachable && p.failedAttempts() <= failed;
+      if (!p || p.closedForGood) return false;
+      if (p.reachable && p.heardAt >= this.check.ms) return false;
+      return since < FAILED_TELLS_MS || p.failedAttempts() <= failed;
     });
   }
 
@@ -3343,10 +3351,13 @@ export class Network {
     const id = engineId(p);
     if (p.isAnyway !== true || p.lastWord === null) return;
     const silent = this.now() - p.lastWord;
+    // Just after a stop of the page itself its last word may have waited to be read since before:
+    // whether it said goodbye is not known then, and it is kept.
+    const slept = this.attention.wokeAt !== null && this.now() - this.attention.wokeAt < CHECKING_MS[1];
     // Found at another address: it moved.
-    if (silent <= GOODBYE_MS || found.some((f) => f.aid && f.aid === id)) return;
+    if ((silent <= GOODBYE_MS && !slept) || found.some((f) => f.aid && f.aid === id)) return;
     this.gone.delete(id);
-    this.gone.set(id, { name: (p.identity && p.identity.name) || p.foundName || p.key, since: Date.now() - silent });
+    this.gone.set(id, { name: (p.identity && p.identity.name) || p.foundName || p.key, since: Math.round(Date.now() - silent) });
     while (this.gone.size > GONE_KEPT) this.gone.delete(this.gone.keys().next().value);
   }
 
