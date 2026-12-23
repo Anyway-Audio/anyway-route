@@ -1,0 +1,13 @@
+[package]
+name = "page-gzip"
+description = "Gzips the routing page's files for scripts/page.sh: as dense as gzip can be, and the same bytes on every machine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# One version and no other: another may write other bytes for the same file (page.sh --check).
+zopfli = { version = "=0.8.4", default-features = false, features = ["gzip", "std"] }

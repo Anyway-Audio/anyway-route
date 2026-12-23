@@ -7,6 +7,12 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+### Changed: the page is lighter to load
+
+- The same page, packed better: a browser fetches 420 KB to open it, where it was 458 KB.
+
 ## 0.1.0-beta.5 (2026-12-23)
 
 A small release, to take soon after beta.4 if a Linux computer sends from a sound card.

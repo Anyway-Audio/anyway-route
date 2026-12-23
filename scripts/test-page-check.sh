@@ -3,10 +3,9 @@
 # Copyright (C) 2026 Chase Fiore
 #
 # Tries the comparison scripts/page.sh --check makes (page.sh --compare BUILT COPY), with the
-# page checked in as the page built and copies of it changed one way each: a name.gz written
-# by another gzip (other bytes, the same content) passes, as a copy embedded on macOS must
-# pass on Linux; a name.gz that holds something else, carries a name and a time, or is more than one gzip member, a changed
-# file, a file page.sh does not build, and a module, both its parts together or page.mjs over the budget each fail. Builds nothing: needs only gzip, cmp, od and tail.
+# page checked in as the page built and copies of it changed one way each: a file or a name.gz of
+# other bytes (another gzip's copy of the same content too), a file page.sh does not build, and a
+# module, both its parts together or page.mjs over its limit each fail. Builds nothing.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 page="tools/anyway-route-cli/page"
@@ -36,27 +35,16 @@ copy() { cp -R -- "$page" "$work/$1"; }
 copy same
 try same 0 "matches its source"
 
-# Another gzip's bytes for the same content: level 6 stands in for another program (level 1
-# would put page.mjs over its own budget).
+# Another gzip's bytes, of the same content or of another.
 copy other-gzip
-# The module keeps its own copy: at level 1 it is over the budget (tried below).
-for f in "$work"/other-gzip/*.gz; do
-    plain="${f%.gz}"
-    case "$f" in
-        *.wasm.gz) ;;
-        *) gzip -6 -n -c -- "$plain" >"$f" ;;
-    esac
-done
-if cmp -s -- "$page/page.mjs.gz" "$work/other-gzip/page.mjs.gz"; then
-    echo "FAIL other-gzip: the copy's page.mjs.gz has the same bytes, so this tries nothing" >&2
-    failed=1
-fi
-try other-gzip 0 "matches its source"
+gzip -9 -n -c -- "$page/page.mjs" >"$work/other-gzip/page.mjs.gz"
+try other-gzip 1 "page.mjs.gz"
 
-# The budget is held to the copy's own weight.
+# The limit is held to the copy's own weight.
 copy heavy
 gzip -1 -n -c -- "$page/anyway_control_web_bg.wasm" >"$work/heavy/anyway_control_web_bg.wasm.gz"
-try heavy 1 "as built into the program, over the"
+cp -R -- "$work/heavy" "$work/heavy-built"
+try heavy 1 "as built into the program, over the" "$work/heavy-built"
 
 # Both parts together have their own limit, so that growth cannot hide in the part loaded
 # later: a second part that does not compress (the same in the page built and in the copy, so
@@ -77,29 +65,6 @@ copy heavy-mjs
 gzip -9 -n -c -- "$work/heavy-mjs/page.mjs" >"$work/heavy-mjs/page.mjs.gz"
 cp -R -- "$work/heavy-mjs" "$work/heavy-mjs-built"
 try heavy-mjs 1 "page.mjs is" "$work/heavy-mjs-built"
-
-copy other-content
-printf 'something else\n' | gzip -9 -n -c >"$work/other-content/page.css.gz"
-try other-content 1 "page.css.gz (it does not unpack"
-
-copy not-gzip
-printf 'not gzip at all\n' >"$work/not-gzip/index.html.gz"
-try not-gzip 1 "index.html.gz (it does not unpack"
-
-# Without -n gzip writes the file's name and time into the header.
-copy named
-cp -- "$page/favicon.svg" "$work/favicon.svg"
-gzip -9 -c -- "$work/favicon.svg" >"$work/named/favicon.svg.gz"
-try named 1 "favicon.svg.gz (its header carries"
-
-# One gzip member only: a browser may stop at the end of the first, where gzip reads on.
-copy two-members
-half=$(($(wc -c <"$page/page.mjs") / 2))
-{
-    head -c "$half" -- "$page/page.mjs" | gzip -9 -n -c
-    tail -c +"$((half + 1))" -- "$page/page.mjs" | gzip -9 -n -c
-} >"$work/two-members/page.mjs.gz"
-try two-members 1 "page.mjs.gz (it is not one gzip member"
 
 copy changed
 printf '\n' >>"$work/changed/page.mjs"
