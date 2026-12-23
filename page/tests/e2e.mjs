@@ -2711,6 +2711,9 @@ async function linkSign(browser) {
   } finally {
     D3.child.kill("SIGCONT");
   }
+  const t1 = Date.now();
+  await state("the frozen engine heard again", (x) => x.sign !== "lost" && x.word === "Live");
+  ok(Date.now() - t1 < 2000, `link: it goes on, and is said to be live again after ${Date.now() - t1} ms`);
   D3.child.stoppedByTest = true;
   D3.child.kill("SIGINT");
 }
@@ -2920,6 +2923,7 @@ async function movedUnderThePointer(browser) {
     const tall = () => browser.evaluate(`document.documentElement.scrollHeight + ' ' + [...document.querySelectorAll('#view-matrix > *, body > *, main > *')].filter((x) => x.offsetHeight).map((x) => (x.id || x.tagName) + ':' + x.offsetHeight).join(' ')`);
     const heights = [await tall()];
     for (let same = 0; same < 10; ) {
+      if (heights.length > 60) throw new Error(`the page's height never came to rest: ${heights.slice(-4).join(" | ")}`);
       await sleep(200);
       const now = await tall();
       if (now === heights.at(-1)) same += 1;

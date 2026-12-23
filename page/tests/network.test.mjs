@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 
 import {
   GONE_KEPT,
+  Attention,
   BEAT_MS,
   HALF_READS,
   DEVICE_ROLE,
@@ -704,6 +705,26 @@ test("a device that could not be read whole is read again, and is never called n
   assert.equal(other.isAnyway, false);
   other.close();
   for (const p of net.peers.values()) p.close();
+});
+
+test("an engine heard again after a silence is drawn at once, though it says nothing new", (tc) => {
+  let now = 0;
+  let sock = null;
+  let draws = 0;
+  const attention = new Attention(() => now);
+  const p = new Peer({ url: "ws://127.0.0.9:1/", glue, WebSocketImpl: class { constructor() { sock = this; } close() {} send() {} }, now: () => now, onChange: () => (draws += 1), attention });
+  tc.after(() => p.close());
+  p.engine.receive = () => {};
+  p.drive = () => {}; // what it says is nothing new
+  p.openSocket(1);
+  const run = (ms) => { for (const end = now + ms; now < end; ) { now += BEAT_MS; attention.beat(); } };
+  const word = () => { draws = 0; sock.onmessage({ data: new ArrayBuffer(0) }); return draws; };
+  word();
+  run(2000);
+  assert.equal(word(), 0, "its clock's answer as every 2 s: nothing to draw");
+  run(22_000);
+  assert.equal(word(), 1, "heard again");
+  assert.equal(word(), 0);
 });
 
 test("after a stop the sign is held until each link that was live is heard again or has failed anew, 5 s at least and 20 s at most", () => {
