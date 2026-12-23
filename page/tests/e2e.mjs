@@ -2329,6 +2329,7 @@ async function linkSign(browser) {
         panel: p.hidden ? [] : [...p.querySelectorAll('p, li')].map((x) => x.textContent),
         kids: w.children.length + p.querySelectorAll('img, b, script').length, ran: window.__x === 1,
         head: Math.round(document.querySelector('header.top').getBoundingClientRect().height), matrixTop: Math.round(m.top),
+        below: document.querySelector('nav').getBoundingClientRect().top - document.querySelector('header.top').getBoundingClientRect().top, toMatrix: m.top - document.querySelector('header.top').getBoundingClientRect().top, over: document.documentElement.scrollWidth - document.documentElement.clientWidth,
         whoBox: box(w), signBox: box(b), lockBox: k.hidden ? null : box(k), cut: w.scrollWidth > w.clientWidth, wide: window.innerWidth,
         lamp: getComputedStyle(l.querySelector('.lamp')).borderRadius,
       };
@@ -2339,38 +2340,60 @@ async function linkSign(browser) {
     await click(browser, s.signBox);
     return state("the details open", (x) => x.open);
   };
+  const shot = async (name) => { if (SHOTS) await screenshot(browser, join(SHOTS, `live-sign-${name}.png`)); };
+  await cb.rename("Stage box");
+  // Something to route, so that a press outside the details has a crosspoint to land on.
+  for (const op of newSendPlan(ca, "Desk", [1, 2]).ops) await ca.call(op.method, op.args);
+  await until("the send", () => sendsOf(ca.snapshot()).some((x) => x.name === "Desk"));
   const MARKUP = `<img src=x onerror="window.__x=1"> <b>Desk</b>`;
   const LONG = `${"\u{1F3B5}".repeat(63)}abc`;
 
   for (const phone of [false, true]) {
     const at = phone ? "phone" : "desktop";
-    await ca.rename("Engine LA");
+    await ca.rename("Laptop");
     await viewport(browser, phone);
     await browser.navigate(`http://127.0.0.1:${A.web}/?engine=${encodeURIComponent(B.ws)}`);
-    let s = await state("all live", (x) => x.sign === "good" && x.who === "Engine LA" && x.spoken.includes("2 of 2"));
-    ok(s.word === "Live" && s.tab === "Engine LA \u00b7 Anyway Route" && s.spoken === "Connected to Engine LA, Live, 2 of 2 devices live", `link, ${at}: the connected engine's name left of the sign, "Live", the tab's title and the spoken text (${JSON.stringify([s.who, s.word, s.tab, s.spoken])})`);
+    let s = await state("all live", (x) => x.sign === "good" && x.who === "Laptop" && x.spoken.includes("2 of 2"));
+    ok(s.word === "Live" && s.tab === "Laptop \u00b7 Anyway Route" && s.spoken === "Connected to Laptop, Live, 2 of 2 devices live", `link, ${at}: the connected engine's name left of the sign, "Live", the tab's title and the spoken text (${JSON.stringify([s.who, s.word, s.tab, s.spoken])})`);
     ok(s.whoBox.right <= s.signBox.left && s.lamp.startsWith("50%"), `link, ${at}: the name stands left of a round dot (${s.whoBox.right} <= ${s.signBox.left}, radius ${s.lamp})`);
     const head = s.head;
     const top = s.matrixTop;
+    const below = s.below;
+    const toMatrix = s.toMatrix;
 
     // The details: over the matrix, moving nothing; closed by Escape, by the sign, by a press outside.
     s = await open();
-    ok(same(s.panel, ["2 of 2 live", "Engine LA \u00b7 Live \u00b7 connected", "Engine LB \u00b7 Live"]) && s.matrixTop === top && s.head === head, `link, ${at}: the details say the count and each device, the connected one marked, and move nothing (${JSON.stringify(s.panel)}; matrix ${top} then ${s.matrixTop})`);
+    ok(same(s.panel, ["2 of 2 live", "Laptop \u00b7 Live \u00b7 connected", "Stage box \u00b7 Live"]) && s.matrixTop === top && s.head === head, `link, ${at}: the details say the count and each device, the connected one marked, and move nothing (${JSON.stringify(s.panel)}; matrix ${top} then ${s.matrixTop})`);
     await key(browser, "Escape", "Escape", 27);
     s = await state("closed by Escape", (x) => !x.open);
     s = await open();
     await click(browser, s.signBox);
     await state("closed by the sign", (x) => !x.open);
     ok(true, `link, ${at}: Escape closes the details, and so does the sign`);
-    if (!phone) {
+    // A press outside, on a crosspoint that would make a route: by the mouse, and by a finger.
+    s = await open();
+    if (phone) await shot("good-phone-open");
+    else {
+      await key(browser, "Escape", "Escape", 27);
+      await state("closed", (x) => !x.open);
+      await browser.evaluate(`document.activeElement.blur()`);
+      await shot("good-desktop");
       s = await open();
-      const cell = await cellAt(browser, "Tree mic 1", outputColKey(normalUrl(`ws://127.0.0.1:${A.web}/`), 1)).catch(() => null);
-      const p = cell ?? { x: s.wide / 2, y: s.matrixTop + 200 };
-      await browser.click(p);
-      s = await state("closed by a press outside", (x) => !x.open);
-      await sleep(800);
-      ok(routes().length === 0, `link, ${at}: a press outside closes the details and does nothing else (${JSON.stringify(routes())})`);
     }
+    const p = await browser.evaluate(`(() => { const b = [...document.querySelectorAll('#matrix button.x')].find((x) => { const r = x.getBoundingClientRect(); const pr = document.getElementById('link-panel').getBoundingClientRect(); return !x.disabled && r.width > 0 && r.top > pr.bottom + 4 && r.bottom < innerHeight && r.left > 0 && r.right < innerWidth && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === x; }); if (!b) return null; const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    if (!p) throw new Error(`link, ${at}: no crosspoint to press outside the details`);
+    if (phone && browser.tap) await browser.tap(p);
+    else await browser.click(p);
+    s = await state("closed by a press outside", (x) => !x.open);
+    await sleep(800);
+    ok(routes().length === 0, `link, ${at}: a ${phone && browser.tap ? "tap" : "press"} outside, on a crosspoint, closes the details and does nothing else (${JSON.stringify(routes())})`);
+    // And the same crosspoint takes the next press: nothing was left swallowing.
+    if (phone && browser.tap) await tap(browser, p);
+    else await click(browser, p);
+    await until("the route by the next press", () => routes().length === 1);
+    for (const pr of [ca, cb]) for (const x of subscriptionsOf(pr.snapshot())) await pr.call("DeleteEndpoint", [x.id]);
+    await until("no routes", () => routes().length === 0);
+    ok(true, `link, ${at}: the press after it makes its route`);
 
     // A name with markup in it is text.
     await ca.rename(MARKUP);
@@ -2384,14 +2407,15 @@ async function linkSign(browser) {
     // 255 bytes of name: cut with an ellipsis, whole in the title; the sign and the lock keep their place, the header its height.
     await ca.rename(LONG);
     s = await state("the long name", (x) => x.title === LONG);
-    ok(s.cut && s.head === head && s.matrixTop === top, `link, ${at}: a 255-byte name is cut, the header keeps its height and the matrix its place (${head} then ${s.head} px; ${top} then ${s.matrixTop})`);
+    // Measured from the header's own top: a scroll of the page is no move of the layout.
+    ok(s.cut && s.head === head && s.below === below && s.toMatrix === toMatrix && s.over <= 0, `link, ${at}: a 255-byte name is cut; the header keeps its height, the tabs and the matrix their place below it, and the page its width (${head} then ${s.head} px; tabs ${below} then ${s.below}; matrix ${toMatrix} then ${s.toMatrix}; ${s.over} px too wide)`);
     ok(s.signBox.w > 0 && s.signBox.right <= s.wide && (!s.lockBox || (s.lockBox.right <= s.wide && s.signBox.right <= s.lockBox.left)) && s.word === "Live", `link, ${at}: the word Live and the lock never give way to it (sign ${s.signBox.left}..${s.signBox.right}, lock ${s.lockBox ? `${s.lockBox.left}..${s.lockBox.right}` : "hidden"}, window ${s.wide})`);
   }
 
   // The name opens that engine's page, as its name in the matrix does.
-  await ca.rename("Engine LA");
+  await ca.rename("Laptop");
   await viewport(browser, false);
-  let s = await state("named again", (x) => x.who === "Engine LA");
+  let s = await state("named again", (x) => x.who === "Laptop");
   await click(browser, s.whoBox);
   const hash = await until("the device page", () => browser.evaluate(`location.hash.startsWith('#device=') ? location.hash : null`));
   ok(hash === s.href, `link: the name opens the connected engine's page (${hash})`);
@@ -2402,24 +2426,33 @@ async function linkSign(browser) {
   B.child.stoppedByTest = true;
   B.child.kill("SIGINT");
   s = await state("degraded", (x) => x.sign === "degraded");
-  ok(s.word === "Live" && !s.lamp.startsWith("50%") && s.who === "Engine LA", `link: a device gone makes the sign a cross, the word stays Live (${s.sign}, radius ${s.lamp})`);
+  ok(s.word === "Live" && !s.lamp.startsWith("50%") && s.who === "Laptop", `link: a device gone makes the sign a cross, the word stays Live (${s.sign}, radius ${s.lamp})`);
   s = await open();
-  ok(s.panel[0] === "1 of 2 live" && /^Engine LB \u00b7 Not reachable since \d\d:\d\d$/.test(s.panel[1]) && s.panel[2] === "Engine LA \u00b7 Live \u00b7 connected", `link: the details put the missing device first, with since when (${JSON.stringify(s.panel)})`);
+  ok(s.panel[0] === "1 of 2 live" && /^Stage box \u00b7 Not reachable since \d\d:\d\d$/.test(s.panel[1]) && s.panel[2] === "Laptop \u00b7 Live \u00b7 connected", `link: the details put the missing device first, with since when (${JSON.stringify(s.panel)})`);
+  await shot("degraded-desktop-open");
   await key(browser, "Escape", "Escape", 27);
+  await state("closed", (x) => !x.open);
+  if (SHOTS) {
+    await viewport(browser, true);
+    await state("degraded at phone width", (x) => x.sign === "degraded" && x.wide < 700);
+    await browser.evaluate(`document.activeElement.blur()`);
+    await shot("degraded-phone");
+    await viewport(browser, false);
+  }
 
   // The page's own link gone: Lost, and the name stays so that one sees what was lost.
   ca.close();
   A.child.stoppedByTest = true;
   A.child.kill("SIGINT");
   s = await state("lost", (x) => x.sign === "lost");
-  ok(s.word === "Lost" && s.who === "Engine LA" && s.spoken === "Connection to Engine LA lost", `link: the page's own link gone says Lost and keeps the name (${JSON.stringify([s.who, s.word, s.spoken])})`);
+  ok(s.word === "Lost" && s.who === "Laptop" && s.spoken === "Connection to Laptop lost", `link: the page's own link gone says Lost and keeps the name (${JSON.stringify([s.who, s.word, s.spoken])})`);
 
   // Another engine answers at the page's address: the name changes, and the status line says so once.
   await until("A gone", () => A.child.exitCode !== null, 20000);
   const C = await startEngine("LC", ["--page", PAGE], aWeb);
   s = await state("handed on", (x) => x.who === "Engine LC" && x.word === "Live");
   const said = await until("the handover said", async () => { const t = await status(); return t.includes("Engine LC") ? t : null; });
-  ok(said === "Connected to Engine LC now (was Engine LA)." && s.tab === "Engine LC \u00b7 Anyway Route", `link: another engine at the page's address: the name follows and the page says so ("${said}"; tab "${s.tab}")`);
+  ok(said === "Connected to Engine LC now (was Laptop)." && s.tab === "Engine LC \u00b7 Anyway Route", `link: another engine at the page's address: the name follows and the page says so ("${said}"; tab "${s.tab}")`);
   C.child.stoppedByTest = true;
   C.child.kill("SIGINT");
 }
