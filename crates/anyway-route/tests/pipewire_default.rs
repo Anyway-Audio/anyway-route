@@ -532,8 +532,10 @@ fn ids(name: &str) -> (String, String) {
 #[ignore = "needs the private PipeWire of scripts/test-pipewire-card.sh"]
 fn the_speakers_stream_is_not_moved_by_the_session_manager() {
     on_the_private_pipewire();
-    // The name of the card's own sink, which the engine is not there to make.
+    // The card's own nodes, which the engine is not there to make.
     const CARDS: &str = "anyway_route.inputs";
+    const OUTPUTS: &str = "anyway_route.outputs";
+    ordinary(OUTPUTS, "Audio/Source/Virtual");
     ordinary(SPEAKERS, "Audio/Sink");
     ordinary(CARDS, "Audio/Sink");
     let args = speakers_args(CARD, 2, SPEAKERS);
@@ -558,6 +560,7 @@ fn the_speakers_stream_is_not_moved_by_the_session_manager() {
     drop(loopback);
     gone(SPEAKERS);
     gone(CARDS);
+    gone(OUTPUTS);
 }
 
 /// A program that ends with the test.
