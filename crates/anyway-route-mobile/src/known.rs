@@ -144,6 +144,12 @@ impl Known {
         self.entries.iter().any(same)
     }
 
+    /// The person's own that are kept, in lower case.
+    pub fn own(&self) -> std::collections::BTreeSet<String> {
+        let own = self.entries.iter().filter(|e| e.own);
+        own.map(|e| e.id.to_ascii_lowercase()).collect()
+    }
+
     /// Whether as many of the person's own are kept as may be.
     pub fn full(&self) -> bool {
         self.entries.iter().filter(|e| e.own).count() >= OWN_MOST
