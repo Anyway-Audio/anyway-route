@@ -987,10 +987,12 @@ A device found (one entry of GetDevicesFound):
   its own TXT does not keep it: the bit is the engine's. The TXT's `mf=`, `model=` and arc's `router_vers=` have no field: the engine says
   them in its history line when it finds the device (`found by DNS-SD: Dante device "Name"
   (Audinate DIOUSBC, version 4.0.2) at a.b.c.d`). A controller that does not know bit 16 sees a
-  device with no way to open it, as the register's rule (unknown bits ignored) has it. A limit:
-  the browse holds 256 instances (anyway-dns's default) over both services and every
-  interface, about 128 Dante devices on one interface; past it new ones are not listed, and
-  nothing says so yet. Dante devices count toward the 1024 listed and alert 13.
+  device with no way to open it, as the register's rule (unknown bits ignored) has it. The
+  browse holds both services of 4096 such devices on one interface (as the AES70 one holds 2048
+  devices with four services each), so that it never runs out before the list does. A device that
+  loses its power holds its place there for up to 75 minutes; the history says when those and the
+  ones found may fill it. A service whose TXT is over 1300 bytes, or that has no address, is
+  never listed, and nothing says so. Dante devices count toward the 1024 listed and alert 13.
 - A limit: the engine browses on every IPv4 multicast interface of its computer, not only the
   `--interface` one, so a device's address may be on another network of that computer (a
   second interface, a VPN) that the page's browser cannot reach.

@@ -6,11 +6,13 @@
 //! `_ocaws._tcp`) under its device name, and browses for the other AES70 devices on the
 //! network. `--no-announce` turns both off. The page's own listener (8080) is not announced.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
+use anyway_control_discovery::net::anyway_dns::browser::{BrowseEvent, BrowseLimits};
 use anyway_control_discovery::net::anyway_dns::driver::{InterfaceChoice, MdnsConfig};
 pub use anyway_control_discovery::net::Listener;
 use anyway_control_discovery::net::{
@@ -183,12 +185,120 @@ impl Dnssd {
 /// and nor are a Dante device's secondary network nor any other network reached only through
 /// another interface. A loopback engine has multicast DNS on loopback only. An engine on every
 /// interface (`--interface 0.0.0.0`) has it on every interface, as before.
+///
+/// Its browsers hold what the engine counts ([`browse_limits`]).
 pub fn mdns_config(address: Ipv4Addr) -> MdnsConfig {
     let mut config = MdnsConfig::default();
+    config.browse_limits = browse_limits();
     if !address.is_unspecified() {
         config.interfaces = InterfaceChoice::Addresses(vec![address]);
     }
     config
+}
+
+/// What a browse of multicast DNS holds, made from what the engine counts so that it never runs
+/// out first: anyway-dns drops what is past it and tells nobody, where the engine says how many
+/// devices it does not list. Every service of [`MAX_ENGINES_COUNTED`] devices: an AES70 device
+/// has at most one of each type browsed (two is usual), a Dante device two. On more than one
+/// interface (`--interface 0.0.0.0`) a service counts once on each it is seen on, so 1,024
+/// devices with two services each are held on four. As many are told to be gone at once: one
+/// past that would stay listed for good.
+///
+/// A service whose TXT is over 1,300 bytes, or that has no address, is never found, and
+/// anyway-dns does not tell of it either.
+fn browse_limits() -> BrowseLimits {
+    let services = Transport::ALL.len().max(crate::dante::SERVICES);
+    let mut limits = BrowseLimits::default();
+    limits.max_instances = MAX_ENGINES_COUNTED * services;
+    limits.max_events = limits.max_instances;
+    limits
+}
+
+/// A change is told once no other has come for this long, so that a burst of them (a site
+/// that powers up) is one change, and not one for each service.
+pub const BURST_QUIET: Duration = Duration::from_millis(100);
+/// But not later than this after the first.
+pub const BURST_MOST: Duration = Duration::from_secs(1);
+
+/// The most devices that come, move or go at once and are each named in the history: past it
+/// the first ones are, and how many more there are.
+const NAMED_AT_ONCE: usize = 20;
+
+/// `lines` as they are said at once: past [`NAMED_AT_ONCE`] the rest are a count, so that a
+/// thousand devices powered up together do not push everything else out of the history.
+pub fn said_at_once(mut lines: Vec<String>) -> Vec<String> {
+    if lines.len() > NAMED_AT_ONCE {
+        let more = lines.len() - NAMED_AT_ONCE;
+        lines.truncate(NAMED_AT_ONCE);
+        lines.push(format!(
+            "DNS-SD: and {more} more devices that came, moved or went at the same time"
+        ));
+    }
+    lines
+}
+
+/// How long multicast DNS keeps a service that went without a word (its power cut): its PTR
+/// and TXT live 75 minutes (RFC 6762, section 10), and it holds its place in the browse as long.
+const GONE_KEPT: Duration = Duration::from_secs(75 * 60);
+
+/// How full a browse of multicast DNS is, as far as can be told from outside: it says nothing
+/// of what it drops. The services found, and those lost within [`GONE_KEPT`], which may hold
+/// their places still.
+pub struct Room {
+    what: &'static str,
+    most: usize,
+    gone: VecDeque<tokio::time::Instant>,
+    full: bool,
+}
+
+impl Room {
+    /// For the browse for `what`.
+    pub fn new(what: &'static str) -> Room {
+        Room {
+            what,
+            most: browse_limits().max_instances,
+            gone: VecDeque::new(),
+            full: false,
+        }
+    }
+
+    /// Takes one event of the browse.
+    pub fn take(&mut self, event: &BrowseEvent) {
+        if matches!(event, BrowseEvent::Lost { .. }) {
+            self.lost(1);
+        }
+    }
+
+    /// `n` services were lost now.
+    pub fn lost(&mut self, n: usize) {
+        let now = tokio::time::Instant::now();
+        self.gone.extend(std::iter::repeat_n(now, n));
+        let over = self.gone.len().saturating_sub(self.most);
+        self.gone.drain(..over);
+    }
+
+    /// What is said when the browse, with `held` services found, may have become full, and when
+    /// it has room again.
+    pub fn said(&mut self, held: usize) -> Option<String> {
+        while self.gone.front().is_some_and(|at| at.elapsed() > GONE_KEPT) {
+            self.gone.pop_front();
+        }
+        let gone = self.gone.len();
+        let full = held + gone >= self.most;
+        if full == std::mem::replace(&mut self.full, full) {
+            return None;
+        }
+        let what = self.what;
+        Some(if full {
+            format!(
+                "DNS-SD: the browse for {what} may be full ({held} services found and {gone} gone in the last {} minutes, of {} it holds): new ones may not be listed until some of those run out",
+                GONE_KEPT.as_secs() / 60,
+                self.most
+            )
+        } else {
+            format!("DNS-SD: the browse for {what} has room again")
+        })
+    }
 }
 
 /// The announcement's and the browse's threads hold clones of the multicast DNS engine and end
@@ -304,28 +414,40 @@ async fn browse(
     let mut last_origins = Origins::default();
     // Whether the Dante browse may still change its list (its sender not dropped).
     let mut dante_open = true;
+    let mut room = Room::new("AES70 devices");
     loop {
         tokio::select! {
-            event = events.next() => match event {
-                Ok(DeviceEvent::Found(r) | DeviceEvent::Updated(r)) => {
-                    held.insert(r.instance().to_string(), r);
-                }
-                Ok(DeviceEvent::Lost { instance }) => {
-                    held.remove(&instance);
-                }
-                // An event this version does not know: nothing to do.
-                Ok(_) => continue,
-                Err(e) => {
-                    say(format!("DNS-SD: no longer browsing: {e}"));
-                    if !last.is_empty() {
-                        for line in comings_and_goings(&last, &[]) {
-                            say(line);
+            event = events.next() => {
+                let since = tokio::time::Instant::now();
+                let mut next = Some(event);
+                while let Some(event) = next.take() {
+                    match event {
+                        Ok(DeviceEvent::Found(r) | DeviceEvent::Updated(r)) => {
+                            held.insert(r.instance().to_string(), r);
+                        }
+                        Ok(DeviceEvent::Lost { instance }) => {
+                            let ways = held.remove(&instance).map_or(1, |r| r.ways().len());
+                            room.lost(ways);
+                        }
+                        // An event this version does not know: nothing to do.
+                        Ok(_) => {}
+                        Err(e) => {
+                            say(format!("DNS-SD: no longer browsing: {e}"));
+                            for line in said_at_once(comings_and_goings(&last, &[])) {
+                                say(line);
+                            }
+                            if !last_told.is_empty() || last_origins != Origins::default() {
+                                told(Vec::new(), Origins::default());
+                            }
+                            return;
                         }
                     }
-                    if !last_told.is_empty() || last_origins != Origins::default() {
-                        told(Vec::new(), Origins::default());
+                    // The rest of a burst, if this is one; what comes after it is the next.
+                    let left = BURST_MOST.saturating_sub(since.elapsed());
+                    if left.is_zero() {
+                        break;
                     }
-                    return;
+                    next = tokio::time::timeout(BURST_QUIET.min(left), events.next()).await.ok();
                 }
             },
             changed = own.changed() => if changed.is_err() {
@@ -334,6 +456,9 @@ async fn browse(
             changed = dante.changed(), if dante_open => if changed.is_err() {
                 dante_open = false;
             },
+        }
+        if let Some(line) = room.said(held.values().map(|r| r.ways().len()).sum()) {
+            say(line);
         }
         let Some(me) = own.borrow().clone() else {
             continue;
@@ -344,7 +469,7 @@ async fn browse(
         whole.extend(dante.borrow_and_update().iter().cloned());
         whole.sort();
         if whole != last_told || found_origins != last_origins {
-            for line in comings_and_goings(&last, &list) {
+            for line in said_at_once(comings_and_goings(&last, &list)) {
                 say(line);
             }
             told(whole.clone(), found_origins.clone());
@@ -358,26 +483,26 @@ async fn browse(
 /// What is said when the list changes: each device found, each found before that is now at
 /// other addresses (a service added or withdrawn, or moved), and each gone.
 fn comings_and_goings(before: &[FoundEngine], after: &[FoundEngine]) -> Vec<String> {
+    let names = |list: &[FoundEngine]| -> BTreeSet<String> {
+        list.iter().map(|e| e.name.clone()).collect()
+    };
+    let (were, are) = (names(before), names(after));
+    let same: BTreeSet<&FoundEngine> = before.iter().collect();
     let mut lines = Vec::new();
-    for e in after {
-        if before.contains(e) {
-            continue;
-        }
+    for e in after.iter().filter(|e| !same.contains(e)) {
         let at = [e.ws_url.as_str(), e.address.as_str()]
             .into_iter()
             .filter(|a| !a.is_empty())
             .collect::<Vec<_>>()
             .join(" and ");
-        if before.iter().any(|b| b.name == e.name) {
+        if were.contains(&e.name) {
             lines.push(format!("DNS-SD: \"{}\" is now at {at}", e.name));
         } else {
             lines.push(format!("found by DNS-SD: \"{}\" at {at}", e.name));
         }
     }
-    for e in before {
-        if !after.iter().any(|a| a.name == e.name) {
-            lines.push(format!("gone from DNS-SD: \"{}\"", e.name));
-        }
+    for e in before.iter().filter(|e| !are.contains(&e.name)) {
+        lines.push(format!("gone from DNS-SD: \"{}\"", e.name));
     }
     lines
 }
@@ -408,8 +533,9 @@ pub fn engines(held: &BTreeMap<String, DeviceRecord>, own: Option<&str>) -> Vec<
 /// is not an engine's on the local network.
 pub fn origins(held: &BTreeMap<String, DeviceRecord>, own: Option<&str>) -> Origins {
     let mut out = Origins::default();
-    let push = |o: String, out: &mut Origins| {
-        if !out.list.contains(&o) {
+    let mut listed = BTreeSet::new();
+    let mut push = |o: String, out: &mut Origins| {
+        if listed.insert(o.clone()) {
             out.list.push(o);
         }
     };
@@ -566,6 +692,91 @@ pub fn found_engine(record: &DeviceRecord) -> FoundEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name on the wire, from its labels (the first may hold spaces).
+    fn wire_name(labels: &[&str]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for l in labels {
+            out.push(l.len() as u8);
+            out.extend(l.as_bytes());
+        }
+        out.push(0);
+        out
+    }
+
+    fn wire_record(name: &[u8], kind: u16, class: u16, data: &[u8]) -> Vec<u8> {
+        let mut out = name.to_vec();
+        out.extend(kind.to_be_bytes());
+        out.extend(class.to_be_bytes());
+        out.extend(120u32.to_be_bytes());
+        out.extend((data.len() as u16).to_be_bytes());
+        out.extend(data);
+        out
+    }
+
+    /// What device `i` multicasts as it powers up: each of `types` (`_oca._tcp`) with its PTR,
+    /// SRV and TXT, and its address.
+    fn announced(i: u16, types: &[&str]) -> Vec<u8> {
+        let host = format!("device-{i}");
+        let host = wire_name(&[&host, "local"]);
+        let mut records = Vec::new();
+        for t in types {
+            let (service, proto) = t.split_once('.').unwrap();
+            let named = format!("Device {i}");
+            let instance = wire_name(&[&named, service, proto, "local"]);
+            let ptr = wire_name(&[service, proto, "local"]);
+            let mut srv = vec![0, 0, 0, 0, 0xfd, 0xe8];
+            srv.extend(&host);
+            records.push(wire_record(&ptr, 12, 1, &instance));
+            records.push(wire_record(&instance, 33, 0x8001, &srv));
+            records.push(wire_record(&instance, 16, 0x8001, b"\x09txtvers=1"));
+        }
+        let [a, b] = i.to_be_bytes();
+        records.push(wire_record(&host, 1, 0x8001, &[198, 18, a, b]));
+        let mut out = vec![0, 0, 0x84, 0, 0, 0];
+        out.extend((records.len() as u16).to_be_bytes());
+        out.extend([0; 4]);
+        out.extend(records.concat());
+        out
+    }
+
+    /// The browser of multicast DNS never runs out before the engine does: as many devices as
+    /// the engine counts, each with every service of its kind, are all found, and all said to
+    /// be gone when they go at once. (Its default held 256 services, so of a site of hundreds
+    /// of devices the engine listed 128, and nothing said so.)
+    #[test]
+    fn the_browser_holds_every_service_of_as_many_devices_as_the_engine_counts() {
+        use anyway_control_discovery::net::anyway_dns::browser::{BrowseEvent, Browser, Dropped};
+        use anyway_control_discovery::net::anyway_dns::sd::{IfIndex, ServiceType};
+        let aes70: Vec<&str> = Transport::ALL.iter().map(|t| t.service_type()).collect();
+        for types in [
+            aes70,
+            vec![crate::dante::SERVICE, crate::dante::SERVICE_CMC],
+        ] {
+            let services = types
+                .iter()
+                .map(|t| ServiceType::new(t, "local").unwrap())
+                .collect();
+            let config = mdns_config(Ipv4Addr::LOCALHOST);
+            let mut browser = Browser::new(services, config.browse_limits);
+            let on = IfIndex(1);
+            browser.interface_up(on, &[Ipv4Addr::new(198, 19, 255, 1)], 0);
+            let all = MAX_ENGINES_COUNTED * types.len();
+            let from = SocketAddr::from((Ipv4Addr::new(198, 18, 0, 1), 5353));
+            for i in 0..MAX_ENGINES_COUNTED as u16 {
+                browser.handle(on, from, &announced(i, &types), 1);
+            }
+            assert_eq!(browser.instances().count(), all, "{types:?}");
+            assert_eq!(browser.dropped(), Dropped::default());
+            let found = std::iter::from_fn(|| browser.poll_event());
+            assert_eq!(found.count(), all);
+            // All at once, before any of it is read: a site that is powered down.
+            browser.interface_down(on, 2);
+            let lost = std::iter::from_fn(|| browser.poll_event());
+            let lost = lost.filter(|e| matches!(e, BrowseEvent::Lost { .. }));
+            assert_eq!(lost.count(), all, "none stays listed that is gone");
+        }
+    }
     use anyway_control_discovery::{DeviceTable, Seen, TableLimits, Txt};
     use std::net::Ipv4Addr;
 
@@ -844,6 +1055,8 @@ mod tests {
         for _ in 0..50 {
             tokio::task::yield_now().await;
         }
+        // And the browse has told what came together.
+        tokio::time::sleep(BURST_QUIET * 2).await;
     }
 
     #[test]
@@ -910,6 +1123,86 @@ mod tests {
         settle().await;
         let last = lists.lock().unwrap().last().cloned().unwrap();
         assert_eq!(last.len(), 2);
+    }
+
+    /// Devices that lose power hold their places in the browse until their records run out: when
+    /// they and those found may fill it, that is said, once.
+    #[tokio::test]
+    async fn a_browse_that_may_be_full_of_devices_gone_is_said() {
+        let mut room = Room::new("Dante devices");
+        let most = room.most;
+        assert_eq!(room.said(most - 1), None);
+        room.lost(most / 2);
+        assert_eq!(room.said(most / 2 - 1), None);
+        room.lost(1);
+        let line = room.said(most / 2 - 1).unwrap();
+        assert!(
+            line.contains("may be full") && line.contains("75 minutes"),
+            "{line}"
+        );
+        assert_eq!(room.said(most / 2), None, "once");
+        let line = room.said(0).unwrap();
+        assert!(line.contains("has room again"), "{line}");
+        room.lost(3 * most);
+        assert_eq!(room.gone.len(), most, "what is kept of them is bounded");
+    }
+
+    /// A site that powers up is one change (or a few, a second apart), not one for each
+    /// service; the history names the first of them and counts the rest.
+    #[tokio::test]
+    async fn many_devices_at_once_are_told_together() {
+        let (events, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (_own, own_rx) = watch::channel::<Own>(Some(None));
+        let (say, lines) = sayer();
+        let told: Arc<std::sync::Mutex<Vec<usize>>> = Arc::default();
+        let t = told.clone();
+        let _task = tokio::spawn(browse(Fake(rx), own_rx, no_dante(), say, move |list, _| {
+            t.lock().unwrap().push(list.len())
+        }));
+        for i in 0..200u8 {
+            let e = DeviceEvent::Found(tcp(&format!("Device {i:03}"), i));
+            events.send(e).unwrap();
+        }
+        settle().await;
+        assert_eq!(*told.lock().unwrap(), [200]);
+        let said = lines.lock().unwrap().clone();
+        assert_eq!(said.len(), NAMED_AT_ONCE + 1, "{said:?}");
+        assert_eq!(
+            said[NAMED_AT_ONCE],
+            "DNS-SD: and 180 more devices that came, moved or went at the same time"
+        );
+        // A flood that never pauses does not hold the list back: it is told all the same.
+        let flood = tokio::spawn({
+            let events = events.clone();
+            async move {
+                for n in 0u32.. {
+                    let e = DeviceEvent::Updated(tcp("Device 000", n as u8));
+                    if events.send(e).is_err() {
+                        return;
+                    }
+                    if n % 64 == 0 {
+                        tokio::task::yield_now().await;
+                    }
+                }
+            }
+        });
+        let began = tokio::time::Instant::now();
+        while told.lock().unwrap().len() < 2 {
+            assert!(began.elapsed() < BURST_MOST * 5, "never told in a flood");
+            tokio::time::sleep(BURST_QUIET).await;
+        }
+        flood.abort();
+        let told_by_now = told.lock().unwrap().len();
+        // Nor does one that keeps changing.
+        let began = tokio::time::Instant::now();
+        let mut n = 0u8;
+        while told.lock().unwrap().len() <= told_by_now {
+            assert!(began.elapsed() < BURST_MOST * 5, "never told");
+            n = n.wrapping_add(1);
+            let e = DeviceEvent::Updated(tcp("Device 000", n));
+            events.send(e).unwrap();
+            tokio::time::sleep(BURST_QUIET / 4).await;
+        }
     }
 
     fn tcp(name: &str, last: u8) -> DeviceRecord {

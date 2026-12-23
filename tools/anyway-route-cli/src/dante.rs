@@ -29,15 +29,21 @@ use anyway_control_discovery::net::anyway_dns::Txt;
 use anyway_route::core::network::{FoundEngine, CAP_DANTE_FOUND};
 use tokio::sync::watch;
 
-use crate::dnssd::Say;
+use crate::dnssd::{Room, Say, BURST_MOST, BURST_QUIET};
 
 /// Dante's own services, which every Dante device announces (their ports are Dante's, never
 /// used here): arc and cmc.
 pub const SERVICE: &str = "_netaudio-arc._udp";
 pub const SERVICE_CMC: &str = "_netaudio-cmc._udp";
 
+/// How many services a Dante device announces, of those browsed here.
+pub const SERVICES: usize = 2;
+
 /// How often the browse's events are read.
 const POLL: Duration = Duration::from_millis(500);
+
+/// How often they are read while they keep coming.
+const BURST_READ: Duration = Duration::from_millis(10);
 
 /// The longest TXT value kept, in characters; longer ones are cut.
 const VALUE_MAX: usize = 64;
@@ -173,14 +179,14 @@ impl Held {
             .iter()
             .filter_map(|((n, i, _), s)| s.id.map(|id| ((n.as_str(), *i), id)))
             .collect();
-        let mut out: Vec<(String, Seen)> = Vec::new();
+        let mut out: BTreeMap<String, Seen> = BTreeMap::new();
         for ((folded, interface, _), s) in &self.records {
             let key = match ids.get(&(folded.as_str(), *interface)) {
                 Some(id) => format!("id:{id:02x?}"),
                 None => format!("name:{folded}"),
             };
-            match out.iter_mut().find(|(f, _)| *f == key) {
-                Some((_, d)) => {
+            match out.get_mut(&key) {
+                Some(d) => {
                     for a in &s.addresses {
                         if !d.addresses.contains(a) {
                             d.addresses.push(*a);
@@ -197,12 +203,14 @@ impl Held {
                     }
                     d.id = d.id.or(s.id);
                 }
-                None => out.push((key, s.clone())),
+                None => {
+                    out.insert(key, s.clone());
+                }
             }
         }
         let mut devices: Vec<Seen> = out
-            .into_iter()
-            .map(|(_, mut d)| {
+            .into_values()
+            .map(|mut d| {
                 d.addresses.retain(|a| !is_v6_link_local(*a));
                 d.addresses.sort_by_key(|a| address_rank(*a, self.near));
                 d
@@ -257,6 +265,13 @@ pub fn found(d: &Seen) -> Option<FoundEngine> {
 
 /// What is said when a Dante device is found, moves or goes.
 pub fn comings_and_goings(before: &[Seen], after: &[Seen]) -> Vec<String> {
+    let by_name = |list: &[Seen]| -> BTreeMap<String, String> {
+        let at = |d: &Seen| d.addresses.first().map(IpAddr::to_string);
+        let each = list.iter().rev();
+        each.map(|d| (d.name.to_ascii_lowercase(), at(d).unwrap_or_default()))
+            .collect()
+    };
+    let (were, are) = (by_name(before), by_name(after));
     let mut lines = Vec::new();
     let at = |d: &Seen| {
         d.addresses
@@ -264,8 +279,8 @@ pub fn comings_and_goings(before: &[Seen], after: &[Seen]) -> Vec<String> {
             .map_or_else(String::new, |a| a.to_string())
     };
     for d in after {
-        match before.iter().find(|b| b.name.eq_ignore_ascii_case(&d.name)) {
-            Some(b) if at(b) == at(d) => {}
+        match were.get(&d.name.to_ascii_lowercase()) {
+            Some(was) if *was == at(d) => {}
             Some(_) => lines.push(format!("Dante device \"{}\" is now at {}", d.name, at(d))),
             None => {
                 let what: Vec<&str> = [d.maker.as_str(), d.model.as_str()]
@@ -294,7 +309,7 @@ pub fn comings_and_goings(before: &[Seen], after: &[Seen]) -> Vec<String> {
         }
     }
     for b in before {
-        if !after.iter().any(|d| d.name.eq_ignore_ascii_case(&b.name)) {
+        if !are.contains_key(&b.name.to_ascii_lowercase()) {
             lines.push(format!("gone from DNS-SD: Dante device \"{}\"", b.name));
         }
     }
@@ -306,8 +321,8 @@ pub fn comings_and_goings(before: &[Seen], after: &[Seen]) -> Vec<String> {
 /// receiver then reads an empty list that never changes).
 ///
 /// `near` is the engine's own interface address, by which a device's addresses are ranked.
-/// A limit: the browse holds anyway-dns's default 256 instances over both services and every
-/// interface, so about 128 Dante devices on one interface; past it new ones are not listed.
+/// The browse holds both services of as many devices as the engine counts
+/// (`dnssd::mdns_config`), so past what it lists the engine says how many there are.
 pub fn start(mdns: &Mdns, near: Option<Ipv4Addr>, say: Say) -> watch::Receiver<Vec<FoundEngine>> {
     let (tx, rx) = watch::channel(Vec::new());
     match mdns.browse(vec![service_type(), cmc_type()]) {
@@ -334,14 +349,30 @@ async fn follow(
         ..Held::default()
     };
     let mut last: Vec<Seen> = Vec::new();
+    let mut room = Room::new("Dante devices");
     while !tx.is_closed() {
+        // A burst (a site that powers up) is read as it comes and told once: the browse hands
+        // over a few events at a time, so one read each POLL would take long for thousands.
         let mut changed = false;
-        while let Some(event) = handle.next_event() {
-            changed |= held.take(event);
+        let since = tokio::time::Instant::now();
+        let mut last_event = since;
+        loop {
+            while let Some(event) = handle.next_event() {
+                room.take(&event);
+                changed |= held.take(event);
+                last_event = tokio::time::Instant::now();
+            }
+            if !changed || last_event.elapsed() >= BURST_QUIET || since.elapsed() >= BURST_MOST {
+                break;
+            }
+            tokio::time::sleep(BURST_READ).await;
+        }
+        if let Some(line) = room.said(held.records.len()) {
+            say(line);
         }
         if changed {
             let now = held.devices();
-            for line in comings_and_goings(&last, &now) {
+            for line in crate::dnssd::said_at_once(comings_and_goings(&last, &now)) {
                 say(line);
             }
             tx.send_if_modified(|list| {
