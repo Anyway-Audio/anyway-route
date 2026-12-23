@@ -15,6 +15,7 @@ struct ScreenView: View {
     @State private var adding = false
     @State private var scanning = false
     @State private var connecting = false
+    @State private var licence = false
     /// The header's height, so that the link's panel starts under it.
     @State private var headerHeight: CGFloat = 0
 
@@ -60,6 +61,7 @@ struct ScreenView: View {
         .sheet(isPresented: $model.alertsShown) { AlertsSheet(model: model) }
         .sheet(isPresented: $scanning) { ScanCodeView(model: devices) }
         .sheet(isPresented: $adding) { AddAddressView(model: devices) }
+        .sheet(isPresented: $licence) { LicenceView() }
         .alert(
             // A fixed title (any link can open it): the name the code claims is in the message.
             Text(verbatim: DevicesModel.connectTitle),
@@ -88,7 +90,7 @@ struct ScreenView: View {
 
     /// A sheet or another question is on screen.
     private var covered: Bool {
-        model.alertsShown || scanning || adding || model.traced != nil || model.trustAsk != nil || model.addAsk != nil
+        model.alertsShown || scanning || adding || licence || model.traced != nil || model.trustAsk != nil || model.addAsk != nil
     }
 
     private var traced: Binding<TraceShown?> {
@@ -179,6 +181,9 @@ struct ScreenView: View {
                     Text(added).foregroundStyle(.secondary)
                         .onDisappear { devices.menuLeft() }
                 }
+            }
+            Section {
+                Button("Licence", systemImage: "doc.plaintext") { licence = true }
             }
         } label: {
             Text("Devices").foregroundStyle(Style.mute).switchWord()

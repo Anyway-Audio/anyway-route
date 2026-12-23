@@ -3,12 +3,15 @@
 
 """Writes the licence notices of the crates linked into the `anyway-route` program.
 
-Usage: python3 scripts/third-party-notices.py --target TRIPLE [--features LIST] [-o FILE]
+Usage: python3 scripts/third-party-notices.py --target TRIPLE [--features LIST]
+       [--package NAME] [-o FILE]
 
 Run from the repository (it runs `cargo metadata --locked --filter-platform
 TRIPLE`, with `--features LIST` when given, e.g. `anyway-route-cli/pipewire`,
 which downloads the crates' sources if they are not there yet).
-It walks the normal dependencies of `anyway-route-cli` for that target (not dev
+It walks the normal dependencies of `anyway-route-cli` (or of the workspace
+package --package names: `anyway-route-mobile` for the iPhone app, whose
+licence screen shows the result) for that target (not dev
 or build dependencies, and not proc-macro crates or their dependencies,
 which run in the compiler and are not linked), and for each crate from a
 registry writes its name, version, licence expression and repository, then
@@ -78,6 +81,52 @@ LICENCE_OVERRIDES = {
 }
 
 
+# Texts kept beside this script (scripts/licence-texts), for crates whose packages carry none.
+TEXTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "licence-texts")
+
+
+def kept_text(name):
+    with open(os.path.join(TEXTS, name), encoding="utf-8") as f:
+        return f.read()
+
+
+# The objc2 crates (https://github.com/madsmtm/objc2), which the iPhone app's core links:
+# MIT, or Zlib OR Apache-2.0 OR MIT, of which MIT is taken. The text is LICENSE-MIT.txt of
+# the upstream repository, which the packages do not include.
+for _name, _version in [
+    ("block2", "0.6.2"),
+    ("dispatch2", "0.3.1"),
+    ("objc2", "0.6.5"),
+    ("objc2-audio-toolbox", "0.3.2"),
+    ("objc2-avf-audio", "0.3.2"),
+    ("objc2-core-audio", "0.3.2"),
+    ("objc2-core-audio-types", "0.3.2"),
+    ("objc2-core-foundation", "0.3.2"),
+    ("objc2-encode", "4.1.0"),
+    ("objc2-foundation", "0.3.2"),
+]:
+    LICENCE_OVERRIDES[(_name, _version)] = [(
+        "MIT, LICENSE-MIT.txt of https://github.com/madsmtm/objc2",
+        kept_text("objc2-LICENSE-MIT.txt"),
+    )]
+
+# UniFFI (https://github.com/mozilla/uniffi-rs), MPL-2.0: the text is LICENSE of the
+# upstream repository, which the packages do not include.
+for _name, _version in [
+    ("uniffi", "0.33.0"),
+    ("uniffi_bindgen", "0.33.0"),
+    ("uniffi_core", "0.33.0"),
+    ("uniffi_meta", "0.33.0"),
+    ("uniffi_parse_rs", "0.33.0"),
+    ("uniffi_pipeline", "0.33.0"),
+    ("uniffi_udl", "0.33.0"),
+]:
+    LICENCE_OVERRIDES[(_name, _version)] = [(
+        "MPL-2.0, LICENSE of https://github.com/mozilla/uniffi-rs",
+        kept_text("MPL-2.0.txt"),
+    )]
+
+
 def metadata(target, features=None):
     extra = ["--features", features] if features else []
     out = subprocess.run(
@@ -90,12 +139,12 @@ def metadata(target, features=None):
     return json.loads(out)
 
 
-def linked_packages(meta):
+def linked_packages(meta, root=ROOT_PACKAGE):
     packages = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-    roots = [p["id"] for p in meta["packages"] if p["name"] == ROOT_PACKAGE and p["source"] is None]
+    roots = [p["id"] for p in meta["packages"] if p["name"] == root and p["source"] is None]
     if len(roots) != 1:
-        raise SystemExit(f"third-party-notices: {ROOT_PACKAGE} not found once in cargo metadata")
+        raise SystemExit(f"third-party-notices: {root} not found once in cargo metadata")
     seen = set()
     stack = list(roots)
     while stack:
@@ -138,6 +187,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--target", required=True)
     ap.add_argument("--features", default=None)
+    ap.add_argument("--package", default=ROOT_PACKAGE)
     ap.add_argument("-o", "--output", default="-")
     args = ap.parse_args()
 
@@ -146,14 +196,15 @@ def main():
     except subprocess.CalledProcessError as e:
         print(f"third-party-notices: cargo metadata failed ({e.returncode})", file=sys.stderr)
         return 1
-    crates = sorted(linked_packages(meta), key=lambda p: (p["name"], p["version"]))
+    crates = sorted(linked_packages(meta, args.package), key=lambda p: (p["name"], p["version"]))
 
+    what = "the `anyway-route` program" if args.package == ROOT_PACKAGE else f"`{args.package}`"
     lines = [
-        "Third-party software in the `anyway-route` program",
+        f"Third-party software in {what}",
         "",
         f"Target: {args.target}"
         + (f", features {args.features}" if args.features else "")
-        + ". The `anyway-route` program is under the GNU",
+        + f". {what[0].upper() + what[1:]} is under the GNU",
         "Affero General Public License, version 3 or later (LICENSE). It is linked",
         "with the crates below, each under its own licence. Each crate's licence",
         "expression is as its manifest gives it; the texts follow the list,",

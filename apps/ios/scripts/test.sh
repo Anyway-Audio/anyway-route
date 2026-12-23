@@ -11,6 +11,14 @@ set -eu
 cd "$(dirname "$0")/.."
 ./scripts/gen.sh
 mkdir -p build
+# The licence screen's notices are those of the app's core as it is built now.
+python3 ../../scripts/third-party-notices.py --target aarch64-apple-ios --package anyway-route-mobile \
+  -o build/ThirdPartyNotices.txt > /dev/null
+if ! cmp -s build/ThirdPartyNotices.txt AnywayAudio/ThirdPartyNotices.txt; then
+  echo "test: AnywayAudio/ThirdPartyNotices.txt is not current; write it again with" >&2
+  echo "  python3 scripts/third-party-notices.py --target aarch64-apple-ios --package anyway-route-mobile -o apps/ios/AnywayAudio/ThirdPartyNotices.txt" >&2
+  exit 1
+fi
 # The multicast entitlement is claimed only when MULTICAST_ENTITLEMENT is YES (Base.xcconfig):
 # a build that claims it without Apple's grant fails to sign.
 settings=$(xcodebuild -showBuildSettings -project AnywayAudio.xcodeproj -target AnywayAudio 2>/dev/null)
