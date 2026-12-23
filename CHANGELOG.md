@@ -108,9 +108,10 @@ words come from the core (`view::link::link_summary`), for the phone too.
   installed and run on an Apple silicon Mac before a release
   (`docs/packaging/macos-signing.md`, "Which Mac signs").
 
-### Changed: on Anyway Control 0.1.0-beta.9
+### Changed: on Anyway Control 0.1.0-beta.10
 
 - Every Anyway Control pin is `=0.1.0-beta.9`, whose `anyway-control-face` has the level meters.
+- An NMOS controller's request that would take more than 8 MiB of memory to read is refused (413).
 
 ### Changed: on Anyway Stream 0.1.0-beta.10
 
