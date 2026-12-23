@@ -209,22 +209,13 @@ dependencies = [
 [[package]]
 name = "anyway-control-nmos"
 version = "0.1.0-beta.7"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=3e6a9e8d0911117fac253b9a1ea24142531d9169#3e6a9e8d0911117fac253b9a1ea24142531d9169"
+source = "git+https://github.com/Anyway-Audio/anyway-control?rev=10dbac9c15f1835d110780c9d8716b34c3da4762#10dbac9c15f1835d110780c9d8716b34c3da4762"
 dependencies = [
+ "anyway-http",
+ "futures-util",
  "serde",
  "serde_json",
  "sha1",
-]
-
-[[package]]
-name = "anyway-control-nmos-net"
-version = "0.1.0-beta.7"
-source = "git+https://github.com/Anyway-Audio/anyway-control?rev=3e6a9e8d0911117fac253b9a1ea24142531d9169#3e6a9e8d0911117fac253b9a1ea24142531d9169"
-dependencies = [
- "anyway-control-nmos",
- "futures-util",
- "httparse",
- "if-addrs 0.16.0",
  "tokio",
  "tokio-tungstenite",
 ]
@@ -261,6 +252,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "anyway-http"
+version = "0.1.0-beta.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3d81002d1c6de87504759fd9ac08ee728961e984beec72a1c4684571843499eb"
+dependencies = [
+ "httparse",
+ "if-addrs 0.16.0",
+ "tokio",
+]
+
+[[package]]
 name = "anyway-ptp-servo"
 version = "0.1.0-beta.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -287,7 +289,7 @@ version = "0.1.0-beta.3"
 dependencies = [
  "anyway-control-discovery",
  "anyway-control-net",
- "anyway-control-nmos-net",
+ "anyway-control-nmos",
  "anyway-dns",
  "anyway-route",
  "anyway-stream",

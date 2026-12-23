@@ -36,8 +36,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyway_control_net::device::IpPrefix;
-use anyway_control_nmos_net::http;
-use anyway_control_nmos_net::ncp::{Ncp, Options as NcpOptions};
 use anyway_route::core::core::{lock, Core, Shared};
 use anyway_route::core::nmos::connection::{snapshot, sync, Served, Snapshot, Synced};
 use anyway_route::core::nmos::model::api::{
@@ -46,6 +44,9 @@ use anyway_route::core::nmos::model::api::{
 pub use anyway_route::core::nmos::model::api::{Cors, Face};
 use anyway_route::core::nmos::model::is05::{
     NmosError, ReceiverLeg, ReceiverStaged, SenderStaged, TransportFile,
+};
+use anyway_route::core::nmos::model::ncp::net::{
+    Ncp, Options as NcpOptions, Pieces, UncheckedRequest,
 };
 use anyway_route::core::nmos::model::ncp::{Access, Config, Device, Direction, NoLabels};
 use anyway_route::core::nmos::model::registration::{
@@ -756,18 +757,20 @@ async fn serve_one(
 /// operator may (`CoreFace::source`): the settings of a monitor, not a label.
 async fn monitor_session(stream: TcpStream, head: Head, node: &Shared_, peer: SocketAddr) {
     let ncp = lock_node(node).monitors.as_ref().map(|m| m.ncp.clone());
-    let mut stream = http::Pieces::new(stream);
     let Some(ncp) = ncp else {
-        let _ = http::write_all(&mut stream, &http::refusal(404)).await;
+        let mut stream = stream;
+        let bytes = write_answer(&refusal(404));
+        let _ = tokio::time::timeout(WRITE_TIMEOUT, stream.write_all(&bytes)).await;
         return;
     };
-    let request = http::Request {
+    let stream = Pieces::new(stream);
+    let request = UncheckedRequest {
         method: head.method,
         target: head.target,
         host: Some(head.host),
         origin: head.origin,
         websocket_key: head.websocket_key,
-        ..http::Request::default()
+        ..UncheckedRequest::default()
     };
     ncp.upgrade(stream, &request, peer.ip(), Access::Operate)
         .await;

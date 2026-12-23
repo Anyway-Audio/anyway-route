@@ -60,7 +60,7 @@ qrcodegen = "1.8"
 # Anyway Stream).
 if-addrs = "0.13"
 # The IS-12 sessions on the NMOS listener (WebSocket).
-anyway-control-nmos-net = { version = "=0.1.0-beta.7", features = ["is12"] }
+anyway-control-nmos = { version = "=0.1.0-beta.7", features = ["is12-net"] }
 # The NMOS listener's error bodies (the version anyway-control-nmos writes JSON with).
 serde_json = "1"
 
