@@ -17,6 +17,13 @@ enum Style {
     static let line: CGFloat = 1
     static let rule: CGFloat = 2
     static let lineColor = Color.primary.opacity(0.12)
+    /// The matrix's grid lines, over every crossing, white or shaded (the owner's choice, as the
+    /// page's): 25 % black in light, 30 % white in dark. The rules between devices and the other
+    /// hairlines keep their own.
+    static let gridLine = Color(UIColor {
+        $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.30) : UIColor(white: 0, alpha: 0.25)
+    })
+    static let gridLineAlpha: (light: CGFloat, dark: CGFloat) = (0.25, 0.30)
     static let ruleColor = Color.primary.opacity(0.85)
     static let mute = Color.primary.opacity(0.5)
     /// The page's `--hl` (a lit path, a crossing that routes nothing) and `--bg`.

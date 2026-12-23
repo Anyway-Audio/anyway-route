@@ -126,7 +126,7 @@ struct MatrixGrid: View {
             }
         }
         context.fill(shade, with: .color(Style.highlight))
-        context.fill(lines, with: .color(Style.lineColor))
+        context.fill(lines, with: .color(Style.gridLine))
         context.fill(rules, with: .color(Style.ruleColor))
         context.fill(ink, with: .color(.primary))
         context.fill(grey, with: .color(Style.mute))
