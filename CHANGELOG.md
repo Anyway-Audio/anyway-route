@@ -21,11 +21,12 @@ listed at its end.
 - What it costs: a stream says when a sound was sent, no longer when it was captured. Inputs of
   several engines stay in step with each other, as all are late by the same 25 ms, once all of
   them run this release; an engine of an earlier one is 25 ms out of step with them.
-- An engine that receives such a send, timed by PTP, plays it at the delay it starts with (26 ms
-  in our test). It used to raise its delay twice in the first seconds, with a gap each time, to
-  36 ms after the capture. **From capture to output is therefore longer now: 51 ms in the
-  same test, not 36.** The phone and any receiver without PTP time a stream by its arrivals:
-  nothing changes for them.
+- An engine that receives such a send, timed by PTP, plays it at the delay it starts with. It
+  used to raise its delay once or twice in the first seconds, with a gap each time. **From
+  capture to output it takes a little longer now**: 51 ms where it was 47 with an output that
+  takes 10 ms at a time, 46 where it was 39 with one that takes 5.3 ms (one short run of each,
+  on loopback). The phone and any receiver without PTP time a stream by its arrivals: nothing
+  changes for them.
 
 ### Added: live levels over AES70 (docs/design/live-levels.md)
 
