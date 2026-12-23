@@ -418,6 +418,7 @@ fn subscription(id: u32, info: &StreamInfo, map: Vec<MapEntry>) -> Subscription 
         label: info.name.clone(),
         name: info.name.clone(),
         identity: None,
+        follow: None,
         enabled: true,
         last_ptp: false,
         redundant_set: 0,

@@ -9,6 +9,39 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: a subscription never plays another device's stream
+
+- **A device that got the multicast address of one that is gone was played under the old name**,
+  with no word of it. Now the announcements for an address say first whose audio it is. While only
+  another name is announced there the subscription is silent, with an alert that names both:
+  "Pulpit is gone; its address is now used by Dressing room".
+- **Each session takes the packets of one sender**, by source address, from the first packet on:
+  what another sends to the same address is not heard. A device that sends from another address
+  than its description says is recognised, and known again after a restart of it or of the engine.
+- **A sender that is new in the place of the known one waits 35 s**, with an alert that says who
+  sends, unless an announcement gives it: a unit whose power was pulled stays announced for up to
+  5 minutes, and another device in its place announces itself within 30 s. Routing the stream
+  again plays it at once.
+- **What plays is not cut by another device's announcement.** Audio confirmed as the stream's own
+  plays on, with the alert "two devices share an address", unless that announcement gives its
+  very address, or it is the same device renamed.
+- **Two devices are never joined as one stream**: a second path (SMPTE ST 2022-7) is taken only
+  from a sender whose packets are the first path's. One that starts late, by seconds or hours, or
+  from an address its description does not give, is found and joined with no break of the other.
+- When two or more use a stream's address and nothing tells which is its own, none is played, and
+  an alert says so. Give the stream an address of its own, or a source filter in its description;
+  routing it again does not help.
+- **"Unit replaced" is shown**: when a spare, or a unit that cannot be told to be the same, takes
+  over a stream's name, it is played, with a flag and an alert that stay until a person accepts it.
+- A unit that is renamed is no longer kept under its new name by itself; it needs a person. The
+  alert says when the other name may be the same device's: taking that name keeps the outputs.
+- **The price:** a unit given another name without withdrawing the old one is played, but after a
+  break of more than 2 s it stays silent until the old name has timed out, 5 minutes at most. The
+  alert says so, and routing it again plays it at once.
+- A stream typed in while nothing announces its name, and an address an NMOS controller sets with
+  neither an SDP nor a `sender_id`, are played by their address, whoever sends there. The patch
+  file keeps it (`follow`, an optional field of version 3, which an older Anyway Route drops).
+
 ### Fixed: many map changes in a row no longer cut an output that plays
 
 - Changes of a subscription's map in quick succession (from the page or by NMOS, 150 ms apart or

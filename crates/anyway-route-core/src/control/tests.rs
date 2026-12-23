@@ -35,7 +35,7 @@ use crate::core::{lock, Core, NewPatch, Shared};
 use crate::health::AlertKind;
 use crate::network::{FoundEngine, SeenStream};
 use crate::patch::{
-    Card, CardKind, MapEntry, Patch, PatchError, PathEntry, Subscription, SEND_PORT,
+    Card, CardKind, Follow, MapEntry, Patch, PatchError, PathEntry, Subscription, SEND_PORT,
 };
 use crate::resolve::{Report, SecondPath, Sighting};
 use crate::send_state::{Announced, LinkKind, PtpState, SendReport, SendRules};
@@ -219,6 +219,7 @@ fn sub(id: u32, name: &str, map: &[(u16, u16)], sdp: Option<String>) -> Subscrip
         label: format!("label {id}"),
         name: name.to_string(),
         identity: None,
+        follow: None,
         enabled: true,
         last_ptp: false,
         redundant_set: 0,
@@ -516,6 +517,44 @@ fn an_endpoint_on_an_unknown_port_is_refused_and_not_stored() {
     }
     assert!(saved(&d).subscriptions.is_empty());
     assert!(get_endpoints(&mut p, &mut dev, t).is_empty());
+}
+
+/// The resolver's rule 21: a stream typed in that nothing announces is an address; one that is
+/// announced is followed by its name.
+#[test]
+fn an_endpoint_is_followed_by_its_name_when_that_is_announced_else_by_its_address() {
+    let d = Dir::new("follow");
+    let core = open(&d);
+    let (mut dev, t, _, mut p, _) = rig(&core);
+    let sighting = Sighting {
+        stream: stream("Stream A"),
+        key: "sap a".into(),
+        heard_from: None,
+        second: None,
+        addresses: Vec::new(),
+    };
+    lock(&core).found(1, 1, sighting);
+    for (i, name) in ["Stream A", "Truck feed"].into_iter().enumerate() {
+        let mut ep = endpoint(name, &[(1, 1 + i as u16)], 0);
+        ep.adaptation_data = adaptation::write(&Adaptation {
+            name: name.into(),
+            identity: None,
+            sdp: Some(stream(name).to_sdp()),
+        });
+        add(&mut p, &mut dev, t, &ep, EpState::Running).unwrap();
+    }
+    let follow = |id| saved(&d).get(id).unwrap().follow;
+    assert_eq!(follow(1), Some(Follow::Name));
+    assert_eq!(follow(2), Some(Follow::Address));
+    // Routed again while nothing announces it: still by its name.
+    lock(&core).lost(2, 2, "sap a");
+    let route = |id, name: &str| {
+        let sdp = Some(stream(name).to_sdp());
+        lock(&core).set_source(3, 3, id, name.into(), sdp).unwrap();
+        follow(id)
+    };
+    assert_eq!(route(1, "Stream A"), Some(Follow::Name));
+    assert_eq!(route(1, "Stream B"), Some(Follow::Address));
 }
 
 #[test]
@@ -864,6 +903,7 @@ fn report(counters: [u64; 4]) -> Report {
         counters,
         player: 1,
         second_path: SecondPath::None,
+        look: Default::default(),
     }
 }
 
@@ -994,8 +1034,9 @@ fn subscribers_are_told_of_endpoints_statuses_and_history() {
         Sighting {
             stream: stream("Stream A"),
             key: "sap 192.0.2.10 1".to_string(),
-            identity: None,
+            heard_from: None,
             second: None,
+            addresses: Vec::new(),
         },
     );
     assert!(lock(&core).has_notices());
@@ -2030,9 +2071,15 @@ fn state_with(flags: crate::resolve::Flags, counters: [u64; 4]) -> crate::resolv
     crate::resolve::State {
         fine: crate::resolve::Fine::Receiving,
         flags,
+        renamed: None,
+        stranger: None,
+        shared: None,
         last_heard_unix_ms: None,
         delay_ms: None,
         counters,
+        taken: None,
+        untold: false,
+        replaced: None,
     }
 }
 
@@ -3524,6 +3571,197 @@ fn alerts_of(p: &mut Peer, dev: &mut Device, e: u32, kind: AlertKind) -> Vec<Ale
         .into_iter()
         .filter(|a| a.kind == kind.number())
         .collect()
+}
+
+/// A device renamed in place is silent until a person takes its new name into the subscription:
+/// one press, one save, the map kept. When another name has come to the address meanwhile, the
+/// one the person saw is waited for, and nobody is played.
+#[test]
+fn a_renamed_device_is_taken_over_by_the_name_a_person_saw() {
+    use crate::resolve::{Action, Fine};
+    for gone in [false, true] {
+        let d = Dir::new("renamed");
+        let core = open(&d);
+        let named = |name: &str, session| StreamInfo {
+            session_id: session,
+            ..stream(name)
+        };
+        let seen = |s: &StreamInfo| Sighting {
+            stream: s.clone(),
+            key: format!("sap {}", s.session_id),
+            heard_from: Some(s.origin),
+            second: None,
+            addresses: Vec::new(),
+        };
+        let mut number = 0;
+        let mut on_air = |c: &mut Core, ms: u64| {
+            for ms in [ms, ms + 100] {
+                number += 1;
+                let mut r = Report {
+                    joined: true,
+                    ..report([0; 4])
+                };
+                r.look.number = number;
+                r.look.paths[0] = vec![crate::resolve::Heard {
+                    from: stream("").origin,
+                    packets: 100,
+                    ssrc: 1,
+                    sequence: number as u16,
+                    timestamp: number as u32 * 48,
+                }];
+                let acts = c.take_actions();
+                let takes = |a: &Action| matches!(a, Action::Join { listen: false, .. });
+                r.playing = acts.iter().any(takes);
+                r.packet_age_ms = r.playing.then_some(0);
+                c.report(ms, ms, 1, r);
+            }
+            c.state(1).unwrap().fine
+        };
+        let mut c = lock(&core);
+        c.add(1, 1, sub(1, "Pulpit", &[(1, 1), (2, 2)], None))
+            .unwrap();
+        c.found(1, 1, seen(&named("Pulpit", 7)));
+        assert_eq!(on_air(&mut c, 100), Fine::Receiving);
+        // The same session under another name.
+        let vox = named("Vox 3", 7);
+        c.found(1_000, 1_000, seen(&vox));
+        let state = c.state(1).unwrap();
+        assert_eq!(state.taken.as_deref(), Some("Vox 3"));
+        assert_eq!(state.renamed, Some(crate::resolve::Renamed::SameSession));
+        let text = c.health().alerts().last().unwrap().text.clone();
+        assert!(text.ends_with(crate::health::SAME_DEVICE), "{text}");
+        if gone {
+            c.lost(1_500, 1_500, "sap 7");
+            c.found(1_500, 1_500, seen(&named("Drums", 8)));
+        }
+        let before = c.patch().get(1).unwrap().clone();
+        c.set_source(2_000, 2_000, 1, "Vox 3".into(), None).unwrap();
+        let after = saved(&d).get(1).unwrap().clone();
+        assert_eq!((&after.map, after.name.as_str()), (&before.map, "Vox 3"));
+        assert_eq!(after.follow, Some(Follow::Name));
+        let fine = on_air(&mut c, 2_100);
+        let state = c.state(1).unwrap();
+        if gone {
+            assert_eq!(fine, Fine::Missing);
+        } else {
+            assert_eq!((fine, &state.taken), (Fine::Receiving, &None));
+        }
+    }
+}
+
+/// The resolver's rules 20 and 22 as a controller sees them: the alert that names both devices,
+/// the flag and the alert of a unit replaced, and a person's acceptance.
+#[test]
+fn an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted() {
+    let d = Dir::new("whose");
+    let core = open(&d);
+    let (mut dev, t, x, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    let from = |name: &str, n: u8, session: u64| StreamInfo {
+        origin: Ipv4Addr::new(192, 0, 2, n),
+        session_id: session,
+        ..stream(name)
+    };
+    let sighted = |s: &StreamInfo| Sighting {
+        stream: s.clone(),
+        key: format!("sap {} {}", s.origin, s.session_id),
+        heard_from: Some(s.origin),
+        second: None,
+        addresses: Vec::new(),
+    };
+    let playing = || Report {
+        joined: true,
+        packet_age_ms: Some(0),
+        playing: true,
+        ..report([0; 4])
+    };
+    // Host `n` is heard, and played.
+    let mut number = 0;
+    let mut hears = |c: &mut Core, ms: u64, n: u8| {
+        number += 1;
+        let mut heard = Report {
+            joined: true,
+            ..report([0; 4])
+        };
+        heard.look.number = number;
+        heard.look.paths[0] = vec![crate::resolve::Heard {
+            from: Ipv4Addr::new(192, 0, 2, n),
+            packets: 100,
+            ssrc: 1,
+            sequence: 1,
+            timestamp: 48,
+        }];
+        c.report(ms, ms, 1, heard);
+        c.report(ms + 1, ms + 1, 1, playing());
+    };
+    let silent = || Report {
+        joined: true,
+        packet_age_ms: Some(2_500),
+        ..report([0; 4])
+    };
+    let of = |p: &mut Peer, dev: &mut Device| -> StateEntry {
+        let (states,): (Vec<StateEntry>,) = p.call(dev, x, dv::GET_STATES, &()).unwrap();
+        states.into_iter().next().unwrap()
+    };
+    let replaced =
+        |s: &StateEntry| s.flags & anyway_control_face::numbers::flags::UNIT_REPLACED != 0;
+    {
+        let mut c = lock(&core);
+        c.add(1, 1, sub(1, "Pulpit", &[(1, 1)], None)).unwrap();
+        c.found(1, 1, sighted(&from("Pulpit", 1, 11)));
+        hears(&mut c, 10, 1);
+        // Its box goes, and another device takes the address.
+        c.lost(20, 20, "sap 192.0.2.1 11");
+        c.report(3_000, 3_000, 1, silent());
+        c.found(4_000, 4_000, sighted(&from("Dressing room", 3, 33)));
+    }
+    let taken = alerts_of(&mut p, &mut dev, e, AlertKind::AddressTaken);
+    assert_eq!(taken.len(), 1);
+    assert_eq!((taken[0].endpoint, taken[0].level), (1, 2));
+    assert_eq!(
+        taken[0].text,
+        "silent, not playing another device: Pulpit is gone; its address is now used by Dressing room. If it is the same device, take its new name to play it"
+    );
+    assert!(!replaced(&of(&mut p, &mut dev)));
+
+    // A spare with the name, elsewhere: played, and flagged.
+    let spare = StreamInfo {
+        destination: "239.69.1.9".parse().unwrap(),
+        ..from("Pulpit", 2, 22)
+    };
+    {
+        let mut c = lock(&core);
+        c.found(5_000, 5_000, sighted(&spare));
+        hears(&mut c, 5_100, 2);
+    }
+    assert!(alerts_of(&mut p, &mut dev, e, AlertKind::AddressTaken).is_empty());
+    let told = alerts_of(&mut p, &mut dev, e, AlertKind::UnitReplaced);
+    assert_eq!(told.len(), 1);
+    assert_eq!((told[0].endpoint, told[0].level), (1, 1));
+    assert!(told[0].text.contains("192.0.2.2") && told[0].text.contains("192.0.2.1"));
+    assert!(replaced(&of(&mut p, &mut dev)));
+    // It outlives the engine.
+    let known = saved(&d).subscriptions[0].identity.clone().unwrap();
+    assert!(known.contains("192.0.2.1/11"), "{known}");
+
+    // Accepted: the subscription is pointed at its own stream again.
+    let data = adaptation::write(&Adaptation {
+        name: "Pulpit".into(),
+        identity: None,
+        sdp: None,
+    });
+    let () = p
+        .call(
+            &mut dev,
+            t,
+            mta::SET_ENDPOINT_ADAPTATION_DATA,
+            &(1u32, data),
+        )
+        .unwrap();
+    assert!(!replaced(&of(&mut p, &mut dev)));
+    assert!(alerts_of(&mut p, &mut dev, e, AlertKind::UnitReplaced).is_empty());
+    lock(&core).report(5_200, 5_200, 1, playing());
+    assert!(!replaced(&of(&mut p, &mut dev)), "it stays accepted");
 }
 
 #[test]

@@ -50,7 +50,7 @@ use super::{
     Versions,
 };
 use crate::core::{lock, Core, Refused, Shared};
-use crate::patch::{MapEntry, PathEntry, SendStream, Subscription, MAX_SDP};
+use crate::patch::{Follow, MapEntry, PathEntry, SendStream, Subscription, MAX_SDP};
 use crate::send_state::SendFine;
 
 /// The RTP port a Receiver shows when nothing is received (RFC 3551's default for RTP).
@@ -670,16 +670,29 @@ fn paths_with(
 }
 
 /// Applies a Receiver's parameters to the patch in one edit (see the module's notes): all of
-/// it, or (refused) none of it.
+/// it, or (refused) none of it. `by_address`: the controller gave neither an SDP nor a Sender, so
+/// no device is named and it is played by its address (the resolver's rule 21).
 pub fn activate_receiver(
     core: &mut Core,
     (now_ms, unix_ms): (u64, u64),
     first: u16,
     params: &ReceiverStaged,
+    by_address: bool,
 ) -> Result<(), NmosError> {
     let outputs = core.patch().outputs.len();
     let pair = pair(first, outputs);
     let held = held_by(core.patch(), first).cloned();
+    // What a Receiver held by its address shows as its file is what the engine made of it.
+    let shown = held.as_ref().is_some_and(|s| {
+        let file = s.paths.first().and_then(|p| p.sdp.as_ref());
+        s.follow == Some(Follow::Address)
+            && params.sender_id.is_none()
+            && params.transport_file.data.as_ref() == file
+    });
+    let follow = Some(match by_address || shown {
+        true => Follow::Address,
+        false => Follow::Name,
+    });
     let only_this = |s: &Subscription| s.map.iter().all(|m| pair.contains(&m.output));
     if !params.master_enable {
         // Off: nothing is received here. The map is kept, no output is taken from anyone, and
@@ -710,6 +723,7 @@ pub fn activate_receiver(
                         .name;
                     let second = second_path(core, first, params, &sdp)?;
                     let next = core.patch().next_id();
+                    sub.follow = follow;
                     sub.paths = paths_with(sub.paths, Some(sdp), second, next);
                 } else if params.transport_params.get(1).and_then(|l| l.rtp_enabled) == Some(false)
                 {
@@ -734,6 +748,7 @@ pub fn activate_receiver(
                         name,
                         identity: None,
                         enabled: false,
+                        follow,
                         last_ptp: false,
                         redundant_set: 0,
                         map: Vec::new(),
@@ -780,6 +795,7 @@ pub fn activate_receiver(
                 Subscription {
                     name: stream.name.clone(),
                     enabled: true,
+                    follow,
                     map,
                     paths,
                     ..s
@@ -798,6 +814,7 @@ pub fn activate_receiver(
                     name: stream.name.clone(),
                     identity: None,
                     enabled: true,
+                    follow,
                     last_ptp: false,
                     redundant_set: 0,
                     map,
@@ -1250,6 +1267,9 @@ impl Face for CoreFace {
         params: &ReceiverStaged,
         _due: TaiTime,
     ) -> Result<Applied<ReceiverStaged>, NmosError> {
+        // As staged, before a file found by discovery is filled in: a file or a Sender names a
+        // device; an address alone is played by its address (the resolver's rule 21).
+        let by_address = params.transport_file.data.is_none() && params.sender_id.is_none();
         let found = self.find_file(id, params)?;
         let params = found.as_ref().unwrap_or(params);
         let now = (self.now)();
@@ -1260,7 +1280,7 @@ impl Face for CoreFace {
                 .ok_or_else(|| NmosError::not_found("no such Receiver"))?;
             let before = c.patch().subscriptions.clone();
             let r = c.made_by(self.who.clone(), |c| {
-                activate_receiver(c, now, first, params)?;
+                activate_receiver(c, now, first, params, by_address)?;
                 // As for a Sender.
                 if params.master_enable && c.patch().subscriptions == before {
                     if let Some(id) = held_by(c.patch(), first).map(|s| s.id) {

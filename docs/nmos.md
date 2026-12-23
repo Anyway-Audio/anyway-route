@@ -120,9 +120,19 @@ Times are TAI read from the system clock.
 - **A source filter that changes in an announcement does not break a playing stream**, on any
   subscription: the filter joined is kept. Once the stream has been silent for 2 s it is joined
   with the filter announced, at most once in 2 s. With two legs, so is one that has been down for
-  2 s while the other plays, as when its sender got a new address; the whole stream is joined
-  again for it, so the leg that plays has a short break too, at most once in 30 s. A filter a
+  2 s while the other plays, as when its sender got a new address, at most once in 30 s, with no
+  break of the leg that plays. A filter a
   controller changes is joined at once.
+- **A second leg is opened for its own stream only.** It is joined once its sender is heard and
+  sends the first leg's packets (SMPTE ST 2022-7: the same RTP packets); until then it is closed
+  and the first plays alone. `/active` shows the leg as on in both cases, since that is what was
+  asked for; whether it plays is in the subscription's state (flag 256, second path down) and in
+  the history ("path 2 down", "path 2 back").
+- **What is played there.** With a transport file or a `sender_id`, the stream it names: when
+  another name is announced at its address, the Receiver is silent and an alert says so. An
+  address given alone is played whoever sends there, one sender until that one falls silent;
+  which device it is cannot be checked. The patch file keeps which of the two it is, over
+  restarts of the engine.
 - A group the engine does not join (the control blocks 224.0.0.0/24 and 224.0.1.0/24, SAP's)
   or port 0, 319, 320 or 9875 is refused when staged (400).
 - With no transport file, the subscription's own SDP is used. With no

@@ -21,8 +21,9 @@ use crate::network::{
     ClockState, FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES, MAX_ENGINES_COUNTED,
 };
 use crate::patch::{
-    check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Format, MapEntry,
-    Patch, PatchError, SendStream, Subscription, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, SEND_PORT,
+    check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Follow, Format,
+    MapEntry, Patch, PatchError, SendStream, Subscription, DEFAULT_CARD_PORTS, MAX_CARD_PORTS,
+    SEND_PORT,
 };
 use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
 use crate::send_state::{
@@ -256,6 +257,13 @@ struct SetAgain {
     asked_ms: u64,
     /// The last one did not act (said once in a run).
     held: bool,
+}
+
+/// The origin and session id of the stream a subscription's description is of, when it has one.
+fn session_of(s: &Subscription) -> Option<(std::net::Ipv4Addr, u64)> {
+    let sdp = anyway_stream_proto::sdp::Sdp::parse(s.paths.first()?.sdp.as_deref()?).ok()?;
+    let stream = sdp.streams().into_iter().next()?;
+    Some((stream.origin, stream.session_id))
 }
 
 /// The SAP directory's sessions at most (anyway-stream's `discovery::MAX_SESSIONS`).
@@ -881,6 +889,12 @@ impl Core {
                         remembered.push(id);
                     }
                 }
+                Action::FollowName { id } => {
+                    if let Some(s) = self.patch.get_mut(id) {
+                        s.follow = Some(Follow::Name);
+                        remembered.push(id);
+                    }
+                }
                 Action::Changed { id, state } => {
                     shown.push((id, state.fine));
                     self.notices.push(Notice::Status(id));
@@ -908,6 +922,37 @@ impl Core {
             }
         }
         self.refresh();
+        self.whose_audio(unix_ms);
+    }
+
+    /// Raises and clears the alerts of the resolver's rules 20 to 22: a subscription silent
+    /// because whoever sends to its address is not told to be its own, one that shares its address,
+    /// and one that plays another unit.
+    fn whose_audio(&mut self, unix_ms: u64) {
+        let mut told = Vec::new();
+        for s in &self.patch.subscriptions {
+            let state = self.states.get(&s.id);
+            let taken = state.and_then(|st| not_played(&s.name, st));
+            let replaced = state.and_then(|st| st.replaced.clone());
+            let shared = state.and_then(|st| st.shared.as_ref()).map(|other| {
+                let name = &s.name;
+                format!("{other} is announced at the address {name} plays from; if {name} stops, it is not played again until one of them has another address")
+            });
+            for (kind, detail) in [
+                (AlertKind::AddressTaken, taken),
+                (AlertKind::UnitReplaced, replaced),
+                (AlertKind::AddressShared, shared),
+            ] {
+                let on = detail.is_some();
+                told.push(
+                    self.health
+                        .hold_at(kind, s.id, on, unix_ms, detail.unwrap_or_default()),
+                );
+            }
+        }
+        for (changes, moved) in told {
+            self.take_held(unix_ms, changes, moved);
+        }
     }
 
     /// Saves the patch for the remembered values waiting.
@@ -944,7 +989,7 @@ impl Core {
     /// Adds a subscription (its id must be `patch().next_id()`). Each subscription that lost an
     /// output to it is told.
     pub fn add(&mut self, now_ms: u64, unix_ms: u64, sub: Subscription) -> Result<u32, Refused> {
-        self.add_as(now_ms, unix_ms, sub, Core::upsert)
+        self.add_as(now_ms, unix_ms, sub, false)
     }
 
     /// The same, from NMOS IS-05, which connects to an address: the resolver's rule 19.
@@ -954,7 +999,7 @@ impl Core {
         unix_ms: u64,
         sub: Subscription,
     ) -> Result<u32, Refused> {
-        self.add_as(now_ms, unix_ms, sub, Core::upsert_set)
+        self.add_as(now_ms, unix_ms, sub, true)
     }
 
     fn add_as(
@@ -962,14 +1007,17 @@ impl Core {
         now_ms: u64,
         unix_ms: u64,
         sub: Subscription,
-        upsert: fn(&mut Core, u64, u64, u32),
+        set: bool,
     ) -> Result<u32, Refused> {
         let id = sub.id;
         let mut copy = self.patch.clone();
         let lost = copy.add(sub)?;
         self.commit(unix_ms, copy)?;
         self.route_sub(unix_ms, id, RouteChange::Added);
-        upsert(self, now_ms, unix_ms, id);
+        match set {
+            true => self.upsert_set(now_ms, unix_ms, id),
+            false => self.upsert(now_ms, unix_ms, id),
+        }
         for l in lost {
             self.upsert(now_ms, unix_ms, l);
         }
@@ -1422,7 +1470,8 @@ impl Core {
     /// subscription, which is told; its paths keep their endpoints; a second path may be added
     /// (its endpoint `patch().next_id()`) or removed; a new stream name forgets the unit the old
     /// one was on. The addresses in it stand against an announcement of the name that says
-    /// others (the resolver's rule 19). Nothing happens if it is the same.
+    /// others (the resolver's rule 19). A description of another session of the same name is another unit the
+    /// controller chose, and forgets the old one too (rule 22). Nothing happens if it is the same.
     pub fn replace_subscription(
         &mut self,
         now_ms: u64,
@@ -1463,7 +1512,7 @@ impl Core {
         let lost = copy.set_map(id, sub.map.clone())?;
         copy.last_id = copy.last_id.max(added.unwrap_or(0));
         let s = copy.get_mut(id).expect("checked above");
-        let identity = if old.name == sub.name {
+        let identity = if old.name == sub.name && session_of(&old) == session_of(&sub) {
             old.identity.clone()
         } else {
             None
@@ -1542,6 +1591,15 @@ impl Core {
         })
     }
 
+    /// What a stream a person chose is followed by (the resolver's rule 21): its name when the
+    /// network announces it, else (an SDP or an address typed in) its address.
+    pub fn follow_of(&self, name: &str) -> Follow {
+        match self.resolver.is_announced(name) {
+            true => Follow::Name,
+            false => Follow::Address,
+        }
+    }
+
     /// Re-points a subscription at a stream name, with a description of it if one is known. A
     /// new name forgets the unit the old one was on.
     pub fn set_source(
@@ -1555,17 +1613,33 @@ impl Core {
         if name.is_empty() {
             return Err(PatchError::EmptyName.into());
         }
+        // One silent because of another name at its address stays by a name: the one a person saw
+        // there may have gone meanwhile, and another come.
+        let taken = self.state(id).is_some_and(|s| s.taken.is_some());
+        let follow = match taken {
+            true => Follow::Name,
+            false => self.follow_of(&name),
+        };
         self.edit(now_ms, unix_ms, (id, RouteChange::SourceSet), true, |s| {
             let same = s.name == name;
-            if !same {
-                s.identity = None;
+            let was = session_of(s);
+            // Routed again while it is silent, it is what it was.
+            if !same || s.follow != Some(Follow::Name) {
+                s.follow = Some(follow);
             }
             s.name = name;
             // The same name with no description keeps the one stored.
             if let Some(p) = s.paths.first_mut().filter(|_| sdp.is_some() || !same) {
                 p.sdp = sdp;
             }
-        })
+            if !same || session_of(s) != was {
+                s.identity = None;
+            }
+        })?;
+        // A person chose this stream: whichever unit it comes from now is the right one.
+        let acts = self.resolver.accept(now_ms, id);
+        self.apply(now_ms, unix_ms, acts);
+        Ok(())
     }
 
     /// Renames the engine (the patch's name, which is the AES70 device name): saved, with a
@@ -2491,6 +2565,9 @@ impl Core {
     /// many (at least, when the browser's table is full too).
     pub fn set_engines(&mut self, unix_ms: u64, mut engines: Vec<FoundEngine>) {
         let found = engines.len();
+        // Who is at each address, for the resolver's rules 21 and 22 (weighed at the next report).
+        self.resolver
+            .set_devices(crate::network::devices_by_address(&engines));
         engines.truncate(MAX_ENGINES);
         if engines != self.engines {
             self.engines = engines;
@@ -3001,6 +3078,37 @@ fn make_send(
         sources: s.sources,
         format: Format::default(),
     }
+}
+
+/// Why a subscription is silent though somebody sends to its address, or has it (the resolver's
+/// rules 20 and 21). What a person can do about it ends the text.
+fn not_played(name: &str, state: &State) -> Option<String> {
+    use crate::health::SAME_DEVICE;
+    use crate::resolve::{Renamed, Stranger};
+    if let Some(other) = &state.taken {
+        return Some(match state.untold {
+            true => format!("{name} fell silent, and its address was {other}'s before: which of them sends there now cannot be told. Route it again to play it"),
+            false => {
+                let gone = format!("{name} is gone; its address is now used by {other}");
+                match state.renamed {
+                    None => gone,
+                    Some(Renamed::SameDevice) => {
+                        format!("{gone}, the same device by its ID. {SAME_DEVICE}")
+                    }
+                    Some(Renamed::SameSession) => {
+                        format!("{gone}, announced as the same session. {SAME_DEVICE}")
+                    }
+                    Some(Renamed::Unknown) => format!("{gone}. {SAME_DEVICE}"),
+                }
+            }
+        });
+    }
+    Some(match state.stranger.as_ref()? {
+        Stranger::NotYet(a) => format!("{a} sends to {name}'s address, and nothing says yet that it is {name}: not played yet. Route it again to play it"),
+        Stranger::Elsewhere(a) => format!("{a} sends to {name}'s address, and nothing says that it is {name}: not played"),
+        Stranger::Several(a) => format!("{a} and others send to {name}'s address, and nothing tells which of them is {name}: none is played"),
+        Stranger::Contested(other) => format!("{name} and {other} are both announced at one address, and nothing tells which of them sends: not played"),
+    })
 }
 
 #[cfg(test)]
