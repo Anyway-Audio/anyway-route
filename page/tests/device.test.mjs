@@ -20,7 +20,9 @@ import {
   clearEvents,
   deviceRoute,
   deviceHash,
+  acceptUnitPlan,
   enablePlan,
+  streamAdaptation,
   eventList,
   fromInput,
   hostDetail,
@@ -35,7 +37,6 @@ import {
   pickPlan,
   sendChannelsPlan,
   sendNamePlan,
-  streamAdaptation,
   toOutput,
 } from "../page.mjs";
 
@@ -182,6 +183,14 @@ test("turning a send or a receive on and off", () => {
   assert.deepEqual(enablePlan(p, 1, false), { ops: [{ method: "ApplyEndpointCommand", args: [1, "Stop"] }] });
   assert.deepEqual(enablePlan(p, 2, true), { ops: [{ method: "ApplyEndpointCommand", args: [2, "Start"] }] });
   assert.match(enablePlan(p, 7, true).error, /gone/);
+  // A replaced unit accepted: the subscription pointed at its own stream, by name alone; it is
+  // done once the engine still shows that name.
+  const accept = acceptUnitPlan(p, 2);
+  const name = subscriptionsOf(p).find((s) => s.id === 2).name;
+  assert.ok(name !== "");
+  assert.deepEqual(accept, { ops: [{ method: "SetEndpointAdaptationData", args: [2, streamAdaptation(name)] }] });
+  assert.equal(planShown(p.endpoints, accept.ops, new Set()), true);
+  assert.match(acceptUnitPlan(p, 1).error, /gone/);
 });
 
 test("a rename is shown once the endpoints carry the new label", () => {

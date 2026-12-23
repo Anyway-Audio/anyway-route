@@ -120,9 +120,18 @@ Times are TAI read from the system clock.
 - **A source filter that changes in an announcement does not break a playing stream**, on any
   subscription: the filter joined is kept. Once the stream has been silent for 2 s it is joined
   with the filter announced, at most once in 2 s. With two legs, so is one that has been down for
-  2 s while the other plays, as when its sender got a new address; the whole stream is joined
-  again for it, so the leg that plays has a short break too, at most once in 30 s. A filter a
+  2 s while the other plays, as when its sender got a new address, at most once in 30 s, with no
+  break of the leg that plays. A filter a
   controller changes is joined at once.
+- **A second leg is opened for its own stream only.** It is joined once its sender is heard and
+  sends the first leg's packets (SMPTE ST 2022-7: the same RTP packets); until then it is closed
+  and the first plays alone. `/active` shows the leg as on in both cases, since that is what was
+  asked for; whether it plays is in the subscription's state (flag 256, second path down) and in
+  the history ("path 2 down", "path 2 back").
+- **What is played there.** With a transport file or a `sender_id`, the stream it names: when
+  another name is announced at its address, the Receiver is silent and an alert says so. An
+  address given alone is played whoever sends there, one sender until that one falls silent;
+  which device it is cannot be checked. After a restart of the engine both follow the name.
 - A group the engine does not join (the control blocks 224.0.0.0/24 and 224.0.1.0/24, SAP's)
   or port 0, 319, 320 or 9875 is refused when staged (400).
 - With no transport file, the subscription's own SDP is used. With no
@@ -167,7 +176,9 @@ Times are TAI read from the system clock.
   Receivers"): a short break, said in the history. A controller that repeats itself must not keep
   a stream down, so there is a bound: while the stream plays, only the first of a run of repeats
   less than 30 s apart does it; while it does not play, one in 30 s at most, so that it has time
-  to come up. One held back is answered 200 all the same (the parameters are the active ones),
+  to come up. Only a repeat of what is received or sent now is held back: set to A, B and A again
+  at once, it ends at A, and a Receiver that followed its sender elsewhere goes back to the
+  address given. One held back is answered 200 all the same (the parameters are the active ones),
   and the first of a run is said in the history. It is an activation all the same: IS-04's
   `version` rises and `activation_time` is its time, whether or not the stream was joined again.
   How long the break is, measured between two engines on loopback, on the stream's own clock, ten

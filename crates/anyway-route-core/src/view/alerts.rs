@@ -50,6 +50,9 @@ pub struct AlertItem {
     /// What a tap on it opens: the trace of the subscription it is about, the clock's view for
     /// an alert about a clock, else the alert itself.
     pub opens: Target,
+    /// A button that points its subscription at its stream again, in words; "" for none
+    /// ([`super::replaced::alert_accept`]).
+    pub accept: &'static str,
 }
 
 /// page.mjs `TAI_UTC_S`: TAI is ahead of UTC by 37 s.
@@ -83,11 +86,11 @@ pub fn engine_id(d: &Device) -> String {
 
 /// What an alert of the engine itself (endpoint 0) is about (page.mjs `engineAlertAbout`,
 /// `PATCH_FILE_ALERTS` and `NETWORK_ALERTS`): its patch file (kinds 7 to 11), the network (its
-/// lists of it full, 12 and 13; its DNS-SD keys not announced, 14), else the clock.
+/// lists of it full, 12 and 13; its DNS-SD keys not announced, 14; another with its ID, 25), else the clock.
 fn engine_alert_about(kind: u8) -> &'static str {
     match kind {
         7..=11 => "patch file",
-        12..=14 => "network",
+        12..=14 | 25 => "network",
         _ => "clock",
     }
 }
@@ -160,6 +163,7 @@ fn alerts_of_device(d: &Device) -> Vec<AlertItem> {
                 text: a.text.clone(),
                 since_ms: since,
                 about,
+                accept: super::replaced::alert_accept(d, a),
                 subscription,
                 opens: Target::Value { of },
                 key,
@@ -209,6 +213,7 @@ pub fn leader_alerts(raised: &[(LeaderAlarm, u64)]) -> Vec<AlertItem> {
                         device: a.clock.clone(),
                     },
                 },
+                accept: "",
             }
         })
         .collect()

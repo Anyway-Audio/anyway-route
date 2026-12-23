@@ -864,6 +864,8 @@ fn report(counters: [u64; 4]) -> Report {
         counters,
         player: 1,
         second_path: SecondPath::None,
+        senders: Default::default(),
+        from: [None; 2],
     }
 }
 
@@ -994,8 +996,9 @@ fn subscribers_are_told_of_endpoints_statuses_and_history() {
         Sighting {
             stream: stream("Stream A"),
             key: "sap 192.0.2.10 1".to_string(),
-            identity: None,
+            heard_from: None,
             second: None,
+            addresses: Vec::new(),
         },
     );
     assert!(lock(&core).has_notices());
@@ -2033,6 +2036,9 @@ fn state_with(flags: crate::resolve::Flags, counters: [u64; 4]) -> crate::resolv
         last_heard_unix_ms: None,
         delay_ms: None,
         counters,
+        taken: None,
+        untold: false,
+        replaced: None,
     }
 }
 
@@ -3524,6 +3530,141 @@ fn alerts_of(p: &mut Peer, dev: &mut Device, e: u32, kind: AlertKind) -> Vec<Ale
         .into_iter()
         .filter(|a| a.kind == kind.number())
         .collect()
+}
+
+/// The resolver's rules 20 and 22 as a controller sees them: the alert that names both devices,
+/// the flag and the alert of a unit replaced, and a person's acceptance.
+#[test]
+fn an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted() {
+    let d = Dir::new("whose");
+    let core = open(&d);
+    let (mut dev, t, x, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    let from = |name: &str, n: u8, session: u64| StreamInfo {
+        origin: Ipv4Addr::new(192, 0, 2, n),
+        session_id: session,
+        ..stream(name)
+    };
+    let sighted = |s: &StreamInfo| Sighting {
+        stream: s.clone(),
+        key: format!("sap {} {}", s.origin, s.session_id),
+        heard_from: Some(s.origin),
+        second: None,
+        addresses: Vec::new(),
+    };
+    let playing = |n: u8| Report {
+        joined: true,
+        packet_age_ms: Some(0),
+        playing: true,
+        from: [Some(Ipv4Addr::new(192, 0, 2, n)), None],
+        ..report([0; 4])
+    };
+    let silent = || Report {
+        joined: true,
+        packet_age_ms: Some(2_500),
+        ..report([0; 4])
+    };
+    let of = |p: &mut Peer, dev: &mut Device| -> StateEntry {
+        let (states,): (Vec<StateEntry>,) = p.call(dev, x, dv::GET_STATES, &()).unwrap();
+        states.into_iter().next().unwrap()
+    };
+    let replaced =
+        |s: &StateEntry| s.flags & anyway_control_face::numbers::flags::UNIT_REPLACED != 0;
+    {
+        let mut c = lock(&core);
+        c.add(1, 1, sub(1, "Pulpit", &[(1, 1)], None)).unwrap();
+        c.found(1, 1, sighted(&from("Pulpit", 1, 11)));
+        c.report(10, 10, 1, playing(1));
+        // Its box goes, and another device takes the address.
+        c.lost(20, 20, "sap 192.0.2.1 11");
+        c.report(3_000, 3_000, 1, silent());
+        c.found(4_000, 4_000, sighted(&from("Dressing room", 3, 33)));
+    }
+    let taken = alerts_of(&mut p, &mut dev, e, AlertKind::AddressTaken);
+    assert_eq!(taken.len(), 1);
+    assert_eq!((taken[0].endpoint, taken[0].level), (1, 2));
+    assert_eq!(
+        taken[0].text,
+        "silent, not playing another device: Pulpit is gone; its address is now used by Dressing room"
+    );
+    assert!(!replaced(&of(&mut p, &mut dev)));
+
+    // A spare with the name, elsewhere: played, and flagged.
+    let spare = StreamInfo {
+        destination: "239.69.1.9".parse().unwrap(),
+        ..from("Pulpit", 2, 22)
+    };
+    {
+        let mut c = lock(&core);
+        c.found(5_000, 5_000, sighted(&spare));
+        c.report(5_100, 5_100, 1, playing(2));
+    }
+    assert!(alerts_of(&mut p, &mut dev, e, AlertKind::AddressTaken).is_empty());
+    let told = alerts_of(&mut p, &mut dev, e, AlertKind::UnitReplaced);
+    assert_eq!(told.len(), 1);
+    assert_eq!((told[0].endpoint, told[0].level), (1, 1));
+    assert!(told[0].text.contains("192.0.2.2") && told[0].text.contains("192.0.2.1"));
+    assert!(replaced(&of(&mut p, &mut dev)));
+    // It outlives the engine.
+    let known = saved(&d).subscriptions[0].identity.clone().unwrap();
+    assert!(known.contains("192.0.2.1/11"), "{known}");
+
+    // Accepted: the subscription is pointed at its own stream again.
+    let data = adaptation::write(&Adaptation {
+        name: "Pulpit".into(),
+        identity: None,
+        sdp: None,
+    });
+    let () = p
+        .call(
+            &mut dev,
+            t,
+            mta::SET_ENDPOINT_ADAPTATION_DATA,
+            &(1u32, data),
+        )
+        .unwrap();
+    assert!(!replaced(&of(&mut p, &mut dev)));
+    assert!(alerts_of(&mut p, &mut dev, e, AlertKind::UnitReplaced).is_empty());
+    lock(&core).report(5_200, 5_200, 1, playing(2));
+    assert!(!replaced(&of(&mut p, &mut dev)), "it stays accepted");
+}
+
+#[test]
+fn another_device_with_this_devices_id_is_said_while_it_is_found() {
+    let d = Dir::new("same-device-id");
+    let core = open(&d);
+    let (mut dev, _, _, mut p, h) = rig(&core);
+    let e = engine_ono(&h);
+    let own = [9; 16];
+    let id = lock(&core).identity();
+    lock(&core).set_identity(crate::core::Identity { aid: own, ..id });
+    let found = |name: &str, address: &str, aid| FoundEngine {
+        name: name.into(),
+        address: address.into(),
+        aid,
+        ..FoundEngine::default()
+    };
+    let other = found("Desk", "192.0.2.6:65001", [7; 16]);
+    let none = found("Old box", "192.0.2.5:65001", [0; 16]);
+    lock(&core).set_engines(1_000, vec![other.clone(), none.clone()]);
+    assert!(alerts_of(&mut p, &mut dev, e, AlertKind::SameDeviceId).is_empty());
+    let twin = found("Laptop (2)", "192.0.2.7:65001", own);
+    lock(&core).set_engines(2_000, vec![other.clone(), none, twin.clone()]);
+    let a = alerts_of(&mut p, &mut dev, e, AlertKind::SameDeviceId);
+    assert_eq!(a.len(), 1, "{a:?}");
+    assert_eq!((a[0].endpoint, a[0].level), (0, 1));
+    assert_eq!(
+        a[0].text,
+        "Another device has this device's ID: Laptop (2) at 192.0.2.7:65001"
+    );
+    // More of them: one alert still, which names four and counts the others.
+    lock(&core).set_engines(3_000, vec![twin; 6]);
+    let a = alerts_of(&mut p, &mut dev, e, AlertKind::SameDeviceId);
+    assert_eq!(a.len(), 1, "{a:?}");
+    assert!(a[0].text.ends_with(" and 2 more"), "{}", a[0].text);
+    assert_eq!(a[0].text.matches("Laptop (2) at").count(), 4);
+    lock(&core).set_engines(4_000, vec![other]);
+    assert!(alerts_of(&mut p, &mut dev, e, AlertKind::SameDeviceId).is_empty());
 }
 
 #[test]

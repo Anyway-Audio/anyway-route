@@ -307,7 +307,7 @@ as taking an input the device does not have). Only the last channel is taken awa
 | `id` | 1 and up. The AES70 endpoint ID of path 1. |
 | `label` | A name for people. |
 | `name` | The stream's session name (the SDP `s=` line), matched exactly. |
-| `identity` | Optional. Extra identity of the stream's sender. |
+| `identity` | Optional. The unit the stream is known to come from, written by the engine once it plays: `device=<device ID>;from=<address>;second=<address>;session=<origin>/<session id>`, each part when known. Another unit under the name is played and flagged until a person accepts it. Any other text counts as none. |
 | `enabled` | Whether the engine should receive it. |
 | `last_ptp` | Whether it was last timed by PTP. |
 | `redundant_set` | 0 = none; subscriptions sharing a number are one redundant stream. |

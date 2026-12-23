@@ -104,6 +104,10 @@ pub struct PageReceive {
     pub on: bool,
     pub words: String,
     pub problem: bool,
+    /// The engine is not sure of its device ([`super::replaced`]): the engine's sentence ("" when
+    /// it raises none), and the words of the button that settles it ("" when there is none).
+    pub replaced: String,
+    pub accept: &'static str,
 }
 
 /// An engine opened.
@@ -504,6 +508,8 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
             on: s.on,
             words: status.words,
             problem: status.kind.is_problem(),
+            replaced: super::replaced::asked_text(d, s.id).to_string(),
+            accept: super::replaced::accept_words(d, s.id),
         });
     }
     sort_with(&mut receive_lines, |a, b| name_order(&a.name, &b.name));

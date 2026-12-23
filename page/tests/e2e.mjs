@@ -28,7 +28,7 @@ import net from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, normalUrl, outputColKey, portCountPlan, portsOf, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
+import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, newSubscription, normalUrl, outputColKey, portCountPlan, portsOf, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
 // namespace, loopback only), so that nothing on this computer's networks, an engine running here
@@ -2370,6 +2370,56 @@ async function mockupScene(browser) {
   for (const p of [cc, cs, cl]) p.close();
 }
 
+// A sender is replaced by another unit that sends a stream of the same name: the receiver plays
+// it and asks. The page says so in Alerts, on the engine's page and in the trace; the button
+// makes the new unit the known one, and no route changes.
+async function replacedUnit(browser) {
+  const aWeb = await freePort();
+  const A = await startEngine("UA", ["--page", PAGE], aWeb);
+  const ca = await checker(A);
+  const sender = async (label) => {
+    const e = await startEngine(label);
+    const p = await checker(e);
+    for (const op of newSendPlan(p, "Pulpit", [1, 2]).ops) await p.call(op.method, op.args);
+    await until(`${label} sends`, () => sendsOf(p.snapshot()).some((x) => x.name === "Pulpit" && x.fine === 1));
+    return { e, p };
+  };
+  const stop = async ({ e, p }) => {
+    p.close();
+    e.child.stoppedByTest = true;
+    e.child.kill("SIGINT");
+    await until("it stopped", () => e.child.exitCode !== null, 20000);
+  };
+  const one = await sender("UB");
+  await ca.call("AddEndpoint", [newSubscription("Pulpit", [[1, { Direction: 2, Index: 1 }]]), "Running"]);
+  const state = () => (ca.states ?? []).find((x) => x.name === "Pulpit") ?? { fine: -1, flags: 0 };
+  await until("Pulpit plays", () => state().fine === 3, 30000);
+  ok((state().flags & 1) === 0, "unit: the first unit is the known one");
+  await stop(one);
+  const two = await sender("UC");
+  await until("the new unit plays and the engine asks", () => state().fine === 3 && (state().flags & 1) === 1, 90000);
+  await viewport(browser, false);
+  await browser.navigate(`http://127.0.0.1:${A.web}/#alerts`);
+  const seen = await until("the button in Alerts", () => browser.evaluate(`(() => { const b = document.querySelector('#view-alerts button[data-accept]'); return b ? { words: b.textContent, line: b.parentElement.textContent } : null; })()`), 30000);
+  ok(seen.words === "Accept this unit" && seen.line.includes("unit replaced"), `unit: Alerts gives the engine's sentence and the button (${JSON.stringify(seen)})`);
+  // Locked: said, not changed.
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await until("no button while Locked", () => browser.evaluate(`!document.querySelector('#view-alerts button[data-accept]') && document.querySelector('#view-alerts').textContent.includes('unit replaced')`));
+  ok(true, "unit: Locked, the sentence stays and the button goes");
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  const before = routesOf(ca);
+  await until("the button again", () => browser.evaluate(`Boolean(document.querySelector('#view-alerts button[data-accept]'))`));
+  await click(browser, await browser.evaluate(`(() => { const r = document.querySelector('#view-alerts button[data-accept]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`));
+  await until("accepted", () => (state().flags & 1) === 0, 20000);
+  await until("the button gone", () => browser.evaluate(`!document.querySelector('#view-alerts button[data-accept]')`), 20000);
+  await sleep(1500);
+  ok(same(routesOf(ca), before) && state().fine === 3, `unit: accepted by one press; it plays on and no route changed (${JSON.stringify([before, routesOf(ca)])})`);
+  await stop(two);
+  ca.close();
+  A.child.stoppedByTest = true;
+  A.child.kill("SIGINT");
+}
+
 /**
  * A press never makes another route than the one aimed at. The page is drawn anew while the
  * pointer is aimed (another controller makes the send "Aux", whose rows are drawn before the
@@ -2999,7 +3049,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign };
+    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, unit: replacedUnit };
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3015,6 +3065,7 @@ try {
   await mockupScene(browser);
   await movedUnderThePointer(browser);
   await linkSign(browser);
+  await replacedUnit(browser);
   browser.close();
 } catch (e) {
   if (e !== null) failures += 1;
