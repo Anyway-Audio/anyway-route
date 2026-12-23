@@ -440,17 +440,26 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     }
     // The other devices found, by address: a Dante device's name wins at its address.
     let mut host_names: Vec<(String, String)> = Vec::new();
+    // Where each host is in that list: with hundreds of devices, each found by every engine,
+    // walking the list for each was most of a draw.
+    let mut host_at: SortedMap<String, usize> = SortedMap::new();
     let mut dante_hosts: SortedSet<String> = SortedSet::new();
     for f in found_devices(devices, &list) {
-        let named = host_names.iter().position(|(h, _)| *h == f.host);
+        let named = host_at.get(&f.host).copied();
         if f.dante && !is_blank(&f.name) && !dante_hosts.contains(&f.host) {
             match named {
                 Some(i) => host_names[i].1 = f.name.clone(),
-                None => host_names.push((f.host.clone(), f.name.clone())),
+                None => {
+                    host_at.insert(f.host.clone(), host_names.len());
+                    host_names.push((f.host.clone(), f.name.clone()));
+                }
             }
         } else {
             match named {
-                None => host_names.push((f.host.clone(), f.name.clone())),
+                None => {
+                    host_at.insert(f.host.clone(), host_names.len());
+                    host_names.push((f.host.clone(), f.name.clone()));
+                }
                 Some(i) if is_blank(&host_names[i].1) && !is_blank(&f.name) => {
                     host_names[i].1 = f.name.clone()
                 }
@@ -463,11 +472,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
     }
     let engine_hosts: SortedSet<&str> = list.iter().map(|p| address_host(&p.id)).inserted();
     let host_device = |host: &str| {
-        let found = host_names
-            .iter()
-            .find(|(h, _)| h == host)
-            .map(|(_, n)| n.as_str())
-            .unwrap_or("");
+        let found = host_at.get(host).map_or("", |i| host_names[*i].1.as_str());
         let dante = dante_hosts.contains(host) && !engine_hosts.contains(host);
         let location = if dante || host.is_empty() {
             Location::default()

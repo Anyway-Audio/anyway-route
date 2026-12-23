@@ -2213,11 +2213,12 @@ export class LevelBook {
 }
 
 /**
- * Read on a timer, and moving all the time on a healthy device: a new value of one of these is
- * drawn with the next draw, SLOW_DRAW_MS after the last at the latest. Anything else (a route, a
- * device lost, an alert) is drawn at once.
+ * What may wait for the next draw, SLOW_DRAW_MS after the last at the latest: what is read on a
+ * timer and moves all the time on a healthy device, and the lists of what is found, of which a
+ * crew loading in changes dozens a second. Anything else (a route, a device lost, an alert) is
+ * drawn at once, and with it what waited.
  */
-const SLOW = new Set(["clock", "health", "events", "clockHistory", "deviceInfo"]);
+const SLOW = new Set(["clock", "health", "events", "clockHistory", "deviceInfo", "devicesFound", "streamsSeen"]);
 export const SLOW_DRAW_MS = 1000;
 /** What a change asks for: no draw, one soon (SLOW), one now. */
 const [NO_DRAW, SOON, NOW] = [0, 1, 2];
