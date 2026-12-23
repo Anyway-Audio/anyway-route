@@ -27,13 +27,29 @@ fn count(n: Option<u64>) -> String {
 }
 
 /// A piece of a line: its words and what a tap on it opens. With `at_ms` the screen draws that
-/// time (ms since 1970) in its own clock format in place of `words`.
+/// time (ms since 1970) in its own clock format in place of `words`. With `level_of` it draws that
+/// channel's level as it is now (`crate::levels::words`) in place of `words`, which say that it
+/// is not measured: a screen with no levels says so.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Said {
     pub words: String,
     pub opens: Option<Target>,
     pub at_ms: Option<u64>,
+    /// Whose level: a row's or a column's key, or [`input_key`] or [`output_key`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level_of: Option<String>,
+}
+
+/// The key of the level of an engine's input.
+pub fn input_key(device: &str, index: u16) -> String {
+    format!("i\u{1}{device}\u{1}{index}")
+}
+
+/// The key of the level of what an engine's output plays (a column's key is of what is received
+/// for it).
+pub fn output_key(device: &str, index: u16) -> String {
+    format!("p\u{1}{device}\u{1}{index}")
 }
 
 /// One line of a step: its parts, the state's square before the first part, and whether it is
@@ -90,6 +106,7 @@ fn plain(words: impl Into<String>) -> Said {
         words: words.into(),
         opens: None,
         at_ms: None,
+        level_of: None,
     }
 }
 
@@ -98,6 +115,7 @@ fn link(words: impl Into<String>, opens: Target) -> Said {
         words: words.into(),
         opens: Some(opens),
         at_ms: None,
+        level_of: None,
     }
 }
 
@@ -111,6 +129,16 @@ fn line(parts: Vec<Said>, mark: Option<StatusKind>, problem: bool) -> Line {
         mark,
         problem,
     }
+}
+
+/// A step's level, as it is now.
+fn level(key: String) -> Line {
+    let words = format!("level {}", crate::levels::words(f64::NAN, f64::NAN));
+    let said = Said {
+        level_of: Some(key),
+        ..plain(words)
+    };
+    line(vec![said], None, false)
 }
 
 fn say(text: impl Into<String>) -> Line {
@@ -253,7 +281,7 @@ impl View<'_> {
 
     fn input(&self, s: &Step) -> StepView {
         let line = if s.mark == Mark::NotMeasured {
-            say("level —")
+            level(input_key(&s.device, s.index))
         } else {
             self::line(vec![plain(s.words.clone())], None, s.mark == Mark::Problem)
         };
@@ -285,6 +313,7 @@ impl View<'_> {
             words: s.words.to_lowercase(),
             opens,
             at_ms: None,
+            level_of: None,
         }];
         let mut clock = Vec::new();
         if !s.clock.is_empty() {
@@ -304,6 +333,10 @@ impl View<'_> {
             parts.append(&mut clock);
         }
         lines.insert(0, line(parts, Some(send_kind(s.mark)), problem));
+        // Only an engine measures what it sends.
+        if let (Some(r), Some(_)) = (&row, find(self.devices, &s.device)) {
+            lines.push(level(r.key.clone()));
+        }
         StepView {
             kind: "Send".into(),
             what: vec![name_said, plain(format!(" · channel {channel}"))],
@@ -377,11 +410,13 @@ impl View<'_> {
                         words: "—".into(),
                         opens: Some(opens),
                         at_ms: ms.or(heard),
+                        level_of: None,
                     },
                     (None, Some(ms)) => Said {
                         words: "—".into(),
                         opens: None,
                         at_ms: Some(ms),
+                        level_of: None,
                     },
                     (None, None) => plain("—"),
                 });
@@ -421,6 +456,7 @@ impl View<'_> {
                 }
             }
         }
+        lines.push(level(col_key(&s.device, s.index)));
         StepView {
             kind: "Receive".into(),
             what,
@@ -432,7 +468,7 @@ impl View<'_> {
     fn output(&self, s: &Step) -> StepView {
         let line = match s.mark {
             Mark::AfterProblem => say("after a problem"),
-            Mark::NotMeasured => say("level —"),
+            Mark::NotMeasured => level(output_key(&s.device, s.index)),
             m => line(vec![plain(s.words.clone())], None, m == Mark::Problem),
         };
         StepView {

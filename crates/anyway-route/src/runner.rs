@@ -31,6 +31,7 @@ use anyway_stream::receiver::ReceiveCounts;
 use anyway_stream::resample::TAPS;
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
+use crate::levels::{LevelHub, Points, ReceivePoint};
 use crate::sink::Sink;
 
 /// Whether the engine may run PTP at all. A runner option, set before the engine starts.
@@ -263,6 +264,8 @@ pub struct Runner {
     notes: Vec<(u32, String)>,
     /// What the last `reports` counted; see take_samples.
     samples: Vec<(u32, Sample)>,
+    /// Where the levels are said, when they are read (see set_level_hub).
+    level_hub: Option<Arc<LevelHub>>,
 }
 
 /// The PTP domain a stream is timed in, if it names PTP; a stream that names traceable time
@@ -856,6 +859,7 @@ impl Runner {
             },
             notes: Vec::new(),
             samples: Vec::new(),
+            level_hub: None,
         };
         runner.open();
         runner
@@ -869,6 +873,33 @@ impl Runner {
             }
             Err(e) => self.device_error = Some(e),
         }
+    }
+
+    /// Says through `hub`, while somebody watches, where the engine's levels are read.
+    pub fn set_level_hub(&mut self, hub: Arc<LevelHub>) {
+        self.level_hub = Some(hub);
+    }
+
+    pub(crate) fn level_hub(&self) -> Option<&Arc<LevelHub>> {
+        self.level_hub.as_ref()
+    }
+
+    /// Where the levels of the device's outputs and of each session are read, into `points`.
+    pub(crate) fn level_points(&self, points: &mut Points) {
+        points.outputs = self.sink.as_ref().and_then(|s| s.levels());
+        points.receives = self
+            .held
+            .iter()
+            .filter_map(|(id, h)| {
+                let session = h.session.as_ref()?;
+                let point = ReceivePoint {
+                    reader: session.reader(),
+                    channels: usize::from(h.stream.channels),
+                    rate: h.stream.sample_rate,
+                };
+                Some((*id, h.session_number, point))
+            })
+            .collect();
     }
 
     pub fn device_present(&self) -> bool {

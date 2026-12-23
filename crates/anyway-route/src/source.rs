@@ -10,6 +10,8 @@ use anyway_stream::clock::{ClockModel, MediaClock};
 use anyway_stream::send_session::{PacketSource, SAMPLE_RATE};
 use anyway_stream_audio::{Input, InputProbe};
 
+use crate::levels::InputPoint;
+
 /// One send's audio: the packets, and how many of them had to be sent without the audio they
 /// should have carried (a source gap).
 pub trait SendFeed: PacketSource + Send {
@@ -27,6 +29,10 @@ pub trait SoundSource: Send {
     fn failed(&self) -> Option<String>;
     /// A feed of the inputs in `pick` (numbered from 0), in that order, one stream channel each.
     fn packet_source(&mut self, pick: &[u16]) -> Result<Box<dyn SendFeed>, String>;
+    /// Its captured inputs, to read their levels from; None for one that captures nothing.
+    fn input_point(&self) -> Option<InputPoint> {
+        None
+    }
 }
 
 /// Opens the input device; called at start and again while it is missing.
@@ -103,6 +109,14 @@ impl SoundSource for DeviceSource {
 
     fn packet_source(&mut self, pick: &[u16]) -> Result<Box<dyn SendFeed>, String> {
         captured(self.0.reader(), self.0.channels(), self.0.rate(), pick)
+    }
+
+    fn input_point(&self) -> Option<InputPoint> {
+        Some(InputPoint {
+            reader: self.0.reader(),
+            channels: self.0.channels(),
+            rate: self.0.rate(),
+        })
     }
 }
 
