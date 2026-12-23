@@ -45,13 +45,15 @@ use anyway_control_nmos::is05::{
 use anyway_control_nmos::{TaiTime, Uuid};
 use anyway_stream_proto::sdp::{Sdp, StreamInfo};
 
+use super::mapping::{known_of, Mapped, SharedKnown};
 use super::{
     describe, holder, ids, receiver_firsts, receiver_id, receiver_label, Changes, NodeSettings,
-    Versions,
+    Versions, OTHER_APIS,
 };
 use crate::core::{lock, Core, Refused, Shared};
-use crate::patch::{Follow, MapEntry, PathEntry, SendStream, Subscription, MAX_SDP};
+use crate::patch::{Follow, MapEntry, PathEntry, Played, SendStream, Subscription, MAX_SDP};
 use crate::send_state::SendFine;
+use crate::store::Mode;
 
 /// The RTP port a Receiver shows when nothing is received (RFC 3551's default for RTP).
 pub const DEFAULT_RTP_PORT: u16 = 5004;
@@ -64,6 +66,9 @@ pub struct Snapshot {
     pub resources: NodeResources,
     pub senders: Vec<(Uuid, SenderStaged, Constraints)>,
     pub receivers: Vec<(Uuid, ReceiverStaged, Constraints)>,
+    /// What each Output of the Channel Mapping API carries (IS-08), and the streams it shows
+    /// as Inputs.
+    pub mapped: Mapped,
 }
 
 /// The addresses of a Receiver's legs: the `--interface`, and the `--second-interface`.
@@ -82,6 +87,7 @@ pub fn snapshot(core: &Core, settings: &NodeSettings) -> Snapshot {
             resources,
             senders: Vec::new(),
             receivers: Vec::new(),
+            mapped: Mapped::default(),
         };
     }
     let ids = ids(core);
@@ -115,6 +121,7 @@ pub fn snapshot(core: &Core, settings: &NodeSettings) -> Snapshot {
         resources,
         senders,
         receivers,
+        mapped: Mapped::of(core),
     }
 }
 
@@ -212,7 +219,7 @@ fn second_of(sdp: &str, first: &StreamInfo) -> Option<StreamInfo> {
 }
 
 /// The first stream an SDP describes, if it reads.
-fn first_stream(sdp: &str) -> Option<StreamInfo> {
+pub(super) fn first_stream(sdp: &str) -> Option<StreamInfo> {
     Sdp::parse(sdp).ok()?.streams().into_iter().next()
 }
 
@@ -466,11 +473,28 @@ pub fn receiver_stands(core: &ReceiverStaged, api: &ReceiverStaged) -> bool {
             && api.transport_file.data.is_none())
 }
 
-fn refused(e: Refused) -> NmosError {
+pub(super) fn refused(e: Refused) -> NmosError {
     match e {
         Refused::Patch(p) => NmosError::bad_request(p.to_string()),
+        // Not a fault of the engine: it is locked, as it reads over AES70.
+        Refused::Pinned => NmosError::new(423, e.to_string()),
         other => NmosError::internal(other.to_string()),
     }
+}
+
+/// A pinned engine takes no change as long as it runs (`--pinned`), so none is staged either, to
+/// be refused only when it is due.
+fn not_pinned(core: &Core) -> Result<(), NmosError> {
+    match core.store_mode() {
+        Mode::Pinned => Err(refused(Refused::Pinned)),
+        _ => Ok(()),
+    }
+}
+
+/// What `output` plays, kept past the next change.
+fn plays(core: &Core, output: u16) -> Played {
+    let now = core.patch().plays(output);
+    now.map(|(name, channel)| (name.to_string(), channel))
 }
 
 /// The outputs of the pair starting at `first`, of `outputs`.
@@ -1023,6 +1047,8 @@ pub struct CoreFace {
     pub now: Now,
     pub tai: Tai,
     pub edits: Arc<AtomicU64>,
+    /// Shared with the channel map's face, which counts whose changes have their lines.
+    pub known: SharedKnown,
     /// The Receivers activated through this face, for [`settle`].
     pub activated: Activated,
     /// Who the history names: NMOS, and the peer (none for a scheduled activation).
@@ -1040,6 +1066,19 @@ impl CoreFace {
             Some(p) => grant.with_peer(p),
             None => grant,
         })
+    }
+
+    /// Makes `edit` as this face's peer. Of many in a minute from one address only the first
+    /// have their lines; the rest are counted, or a controller that switches a Receiver back and
+    /// forth would leave nothing else in the history.
+    fn made<T>(&self, core: &mut Core, now_ms: u64, edit: impl FnOnce(&mut Core) -> T) -> T {
+        let mut known = known_of(&self.known);
+        let told = known.tells(&self.who);
+        let (out, says) = core.made_by_telling(self.who.clone(), told, edit);
+        if says {
+            known.changed(now_ms, &self.who);
+        }
+        out
     }
 
     fn send_of(&self, core: &Core, id: Uuid) -> Option<u32> {
@@ -1165,6 +1204,7 @@ impl CoreFace {
 impl Face for CoreFace {
     fn check_sender(&mut self, id: Uuid, staged: &SenderStaged) -> Result<(), NmosError> {
         let c = lock(&self.core);
+        not_pinned(&c)?;
         let send = self
             .send_of(&c, id)
             .and_then(|s| c.patch().send(s).cloned())
@@ -1177,6 +1217,7 @@ impl Face for CoreFace {
     /// scheduled activation comes due).
     fn check_receiver(&mut self, id: Uuid, staged: &ReceiverStaged) -> Result<(), NmosError> {
         let c = lock(&self.core);
+        not_pinned(&c)?;
         let first = self
             .first_of(&c, id)
             .ok_or_else(|| NmosError::not_found("no such Receiver"))?;
@@ -1237,7 +1278,7 @@ impl Face for CoreFace {
                 .send_of(&c, id)
                 .ok_or_else(|| NmosError::not_found("no such Sender"))?;
             let before = c.patch().send(send).cloned();
-            let after = c.made_by(self.who.clone(), |c| {
+            let after = self.made(&mut c, now.0, |c| {
                 activate_sender(c, now, send, params)?;
                 let after = c.patch().send(send).cloned();
                 // The same again: applied again (IS-05 "Re-Activating"), not only answered.
@@ -1279,8 +1320,17 @@ impl Face for CoreFace {
                 .first_of(&c, id)
                 .ok_or_else(|| NmosError::not_found("no such Receiver"))?;
             let before = c.patch().subscriptions.clone();
-            let r = c.made_by(self.who.clone(), |c| {
+            let outputs = pair(first, c.patch().outputs.len());
+            let played: Vec<_> = outputs.iter().map(|o| plays(&c, *o)).collect();
+            let r = self.made(&mut c, now.0, |c| {
                 activate_receiver(c, now, first, params, by_address)?;
+                // As a channel map's: what was written over is named.
+                for (output, was) in outputs.iter().zip(&played) {
+                    let now_plays = plays(c, *output);
+                    if now_plays != *was {
+                        c.say_output(now.1, *output, was, &now_plays);
+                    }
+                }
                 // As for a Sender.
                 if params.master_enable && c.patch().subscriptions == before {
                     if let Some(id) = held_by(c.patch(), first).map(|s| s.id) {
@@ -1423,6 +1473,7 @@ pub fn sync(
         mut resources,
         senders,
         receivers,
+        mapped: _,
     } = snap;
     for (id, active, _) in &receivers {
         if let Some(a) = api
@@ -1443,6 +1494,7 @@ pub fn sync(
     if !(served.senders.is_subset(&next.senders) && served.receivers.is_subset(&next.receivers)) {
         queued = take_changed(api);
         let mut fresh = Api::new(resources.clone(), cors.clone());
+        fresh.set_other_apis(OTHER_APIS.to_vec());
         for (id, _, _) in &senders {
             if let (Some(c), Some(a)) = (api.sender(*id), api.sender_active(*id)) {
                 let _ = fresh.add_sender(*id, c.clone(), a.params.clone());

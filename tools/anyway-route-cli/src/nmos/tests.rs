@@ -491,14 +491,20 @@ async fn the_node_api_is_served_on_loopback_under_the_listeners_rules() {
     task.abort();
 }
 
+/// What a [`fake_registry`] was sent: the method, the path and the body.
+type Seen = Arc<Mutex<Vec<(String, String, Value)>>>;
+
 /// A registry on loopback that answers every call as `answer` says and records it.
 async fn fake_registry(
     answer: impl Fn(&str, &str) -> u16 + Send + Sync + 'static,
-) -> (
-    SocketAddr,
-    Arc<Mutex<Vec<(String, String, Value)>>>,
-    tokio::task::JoinHandle<()>,
-) {
+) -> (SocketAddr, Seen, tokio::task::JoinHandle<()>) {
+    fake_registry_that(move |method, path, _| answer(method, path)).await
+}
+
+/// The same, by the body too.
+async fn fake_registry_that(
+    answer: impl Fn(&str, &str, &Value) -> u16 + Send + Sync + 'static,
+) -> (SocketAddr, Seen, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let at = listener.local_addr().unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -529,8 +535,8 @@ async fn fake_registry(
                 first.next().unwrap().to_string(),
                 first.next().unwrap().to_string(),
             );
-            let status = answer(&method, &path);
             let json = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let status = answer(&method, &path, &json);
             log.lock().unwrap().push((method, path, json));
             // What it holds at another version, it holds at v1.2.
             let place = match status {
@@ -545,6 +551,338 @@ async fn fake_registry(
         }
     });
     (at, seen, task)
+}
+
+/// What the registry refuses stands as an alert, in words, until it is taken; the history names
+/// it the same way.
+#[tokio::test]
+async fn what_the_registry_refuses_is_an_alert_until_it_is_taken() {
+    let d = Dir::new("refuses");
+    let core = core(&d);
+    let refuses = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let no = refuses.clone();
+    let (at, _seen, reg_task) =
+        fake_registry_that(move |method, path, body| match (method, path) {
+            ("POST", p) if p.contains("/health/nodes/") => 200,
+            ("POST", _) if body["type"] == "sender" && no.load(Ordering::SeqCst) => 400,
+            ("POST", _) => 201,
+            _ => 204,
+        })
+        .await;
+    let node = Arc::new(Mutex::new(Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        tai_now(),
+        Default::default(),
+    )));
+    // By the name the discovery gives it, so that the first pass does not change it.
+    lock_node(&node).set_registries(vec![(format!("http://{at}"), (at, 0))]);
+    let say: Arc<dyn Fn(String) + Send + Sync> = {
+        let core = core.clone();
+        Arc::new(move |l| lock(&core).say(1_000, 0, l))
+    };
+    let (stop, stopping) = watch::channel(false);
+    let start = Instant::now();
+    let task = tokio::spawn(register(node.clone(), start, say.clone(), stopping.clone()));
+    let face = core_face(&core, &settings(DEFAULT_PORT), Default::default());
+    let found = Discovery::new(&[at], false, "Studio A");
+    let passes = tokio::spawn(refresh(
+        node.clone(),
+        core.clone(),
+        found,
+        None,
+        say,
+        stopping,
+        face,
+    ));
+    let alerts = || -> Vec<(u8, String)> {
+        let c = lock(&core);
+        let all = c.health().alerts().iter();
+        all.map(|a| (a.kind.number(), a.text.clone())).collect()
+    };
+    let why = "The registry's own log says why.";
+    let want = format!(
+        "NMOS: the registry {at} refuses 1 of 7 entries: send studio-a (400). Controllers there do not see it. {why}"
+    );
+    until("the alert", || !alerts().is_empty()).await;
+    assert_eq!(alerts(), [(31, want)]);
+    let line = format!("NMOS: the registry {at} refuses send studio-a (400). Controllers there do not see it. {why} It is sent again when it changes");
+    let said = |line: &str| {
+        let c = lock(&core);
+        let all = c.history().since(0);
+        all.iter().filter(|e| e.line == line).count()
+    };
+    assert_eq!(said(&line), 1);
+    // It has changed, and is taken: the alert goes.
+    refuses.store(false, Ordering::SeqCst);
+    let rename = |to: &str| {
+        let mut c = lock(&core);
+        let id = c.patch().sends[0].id;
+        c.rename_send(0, 1_000, id, to.into()).unwrap();
+    };
+    rename("Stage left");
+    until("no alert", || alerts().is_empty()).await;
+    // A change of what the registry holds is refused: it is seen, but not as it is.
+    refuses.store(true, Ordering::SeqCst);
+    rename("Stage right");
+    until("the alert again", || !alerts().is_empty()).await;
+    let want = format!(
+        "NMOS: the registry {at} refuses 1 of 7 entries: send Stage right (400). Controllers there see it as it was before. {why}"
+    );
+    assert_eq!(alerts(), [(31, want)]);
+    let _ = stop.send(true);
+    task.abort();
+    passes.abort();
+    reg_task.abort();
+}
+
+#[test]
+fn what_is_refused_is_named_three_at_most_and_the_engine_as_itself() {
+    use super::refused::Refused;
+    let d = Dir::new("refused-words");
+    let core = core(&d);
+    let n = Node::new(
+        &lock(&core),
+        settings(DEFAULT_PORT),
+        Cors::default(),
+        t(1),
+        Default::default(),
+    );
+    let all = n.api.resources();
+    let (reg, why) = ("192.0.2.5:8010", "The registry's own log says why.");
+    let alert = |r: &Refused| r.alert(all, Some(reg));
+    let mut r = Refused::default();
+    assert_eq!(alert(&r), None);
+    let (send, source, flow) = (
+        all.senders[0].core.id,
+        all.sources[0].core.id,
+        all.flows[0].core.id,
+    );
+    // As they come: sends and receivers are named first.
+    for id in [source, flow] {
+        assert!(r.refuse(all, reg, (id, 400), false).is_some());
+    }
+    let two = "the registry 192.0.2.5:8010 refuses 2 of 7 entries: source studio-a, flow studio-a (400). Controllers there do not see them.";
+    assert_eq!(alert(&r), Some(format!("{two} {why}")));
+    r.refuse(all, reg, (send, 403), false);
+    for x in &all.receivers {
+        r.refuse(all, reg, (x.core.id, 400), false);
+    }
+    let five = "the registry 192.0.2.5:8010 refuses 5 of 7 entries: send studio-a, receiver Out 1-2, receiver Out 3-4 and 2 more (400, 403). Controllers there do not see them.";
+    assert_eq!(alert(&r), Some(format!("{five} {why}")));
+    let elsewhere = r.alert(all, Some("192.0.2.6:8010")).unwrap();
+    assert!(elsewhere.ends_with("now, and has not sent them there either."));
+    // One of them it holds as it was.
+    r.took(send);
+    r.refuse(all, reg, (send, 400), false);
+    assert!(alert(&r)
+        .unwrap()
+        .contains("do not see them, or see them as they were before."));
+    // The device refused: the engine as a whole, and nothing below it by itself.
+    let mut r = Refused::default();
+    let device = all.devices[0].core.id;
+    let line = r.refuse(all, reg, (device, 400), false).unwrap();
+    let engine = format!(
+        "the registry {reg} refuses this engine (400). Controllers there do not see it. {why}"
+    );
+    assert_eq!(
+        line,
+        format!("NMOS: {engine} It is sent again when it changes")
+    );
+    assert_eq!(r.refuse(all, reg, (send, 400), false), None);
+    assert_eq!(alert(&r), Some(engine));
+    r.took(device);
+    assert!(alert(&r)
+        .unwrap()
+        .contains("refuses 1 of 7 entries: send studio-a"));
+    // Everything is sent afresh; and one that is no entry any more says nothing.
+    r.afresh();
+    assert_eq!(alert(&r), None);
+    assert_eq!(
+        r.refuse(all, reg, (Uuid::new_v4([7; 16]), 400), false),
+        None
+    );
+    assert_eq!(alert(&r), None);
+}
+
+/// A node with these registries, and its calls answered at a time of the test's own: the status
+/// for the registry's name, `HB` or the kind of the entry.
+struct Timed {
+    node: Node,
+    _dir: Dir,
+    core: Shared,
+    start: Instant,
+    lines: Vec<String>,
+}
+
+impl Timed {
+    fn new(tag: &str, registries: &[&str]) -> Timed {
+        let dir = Dir::new(tag);
+        let core = core(&dir);
+        let mut node = Node::new(
+            &lock(&core),
+            settings(DEFAULT_PORT),
+            Cors::default(),
+            t(1),
+            Default::default(),
+        );
+        let at = |n: usize| SocketAddr::from(([192, 0, 2, n as u8 + 1], 8010));
+        let all = registries.iter().enumerate();
+        node.set_registries(
+            all.map(|(n, r)| (r.to_string(), (at(n), n as u32)))
+                .collect(),
+        );
+        Timed {
+            node,
+            _dir: dir,
+            core,
+            start: Instant::now(),
+            lines: Vec::new(),
+        }
+    }
+
+    /// Every call due in these seconds, as [`register`] makes them.
+    fn run(
+        &mut self,
+        secs: std::ops::RangeInclusive<u64>,
+        mut answer: impl FnMut(&str, &str) -> Answer,
+    ) {
+        for now in secs.map(Duration::from_secs) {
+            while let Some(call) = self.node.registrar.poll(now) {
+                let kind = match &call.body {
+                    None => "HB".to_string(),
+                    Some(b) => {
+                        let v: Value = serde_json::from_slice(b).unwrap();
+                        v["type"].as_str().unwrap().to_string()
+                    }
+                };
+                let a = answer(&call.registry, &kind);
+                self.node.registrar.answer(now, a);
+                if let (Some(id), Answer::Status(200 | 201)) = (entry_of(&call), a) {
+                    self.node.refused.took(id);
+                }
+                self.lines.extend(self.node.take_lines_at(self.start + now));
+            }
+            self.lines.extend(self.node.take_lines_at(self.start + now));
+        }
+    }
+}
+
+#[test]
+fn a_registry_that_forgets_at_every_heartbeat_does_not_fill_the_history() {
+    let mut n = Timed::new("forgetful", &["a"]);
+    let mut beats = 0;
+    n.run(0..=3_600, |_, kind| match kind {
+        "HB" => {
+            beats += 1;
+            Answer::Status(404)
+        }
+        "sender" => Answer::Status(400),
+        _ => Answer::Status(201),
+    });
+    assert!(beats > 600, "{beats}");
+    let count = |n: &Timed, what: &str| n.lines.iter().filter(|l| l.contains(what)).count();
+    let up = "registered with the registry a";
+    // At the start, and in the first round, before it is known to go on.
+    assert_eq!(count(&n, up), 2);
+    assert_eq!(count(&n, "refuses send studio-a"), 2);
+    assert_eq!(count(&n, "a forgot this node"), 1);
+    let more = "NMOS: the registry a had to be sent everything";
+    assert!((5..=6).contains(&count(&n, more)), "every ten minutes");
+    assert!(n.lines.len() <= 10, "{:#?}", n.lines);
+    assert!(n.node.refused_now().is_some(), "the alert stands");
+    // It fails, and comes back: that is said, each time, and the rounds not told of yet.
+    for hour in [2, 3] {
+        let from = hour * 3_600;
+        let (told, ups) = (count(&n, more), count(&n, up));
+        n.run(from..=from, |_, _| Answer::Failed);
+        n.run(from + 1..=from + 90, |_, kind| match kind {
+            "HB" => Answer::Status(200),
+            _ => Answer::Status(201),
+        });
+        assert_eq!(count(&n, "a did not answer"), hour as usize - 1);
+        assert_eq!(count(&n, up), ups + 1);
+        assert_eq!(count(&n, more), told + usize::from(hour == 2));
+    }
+}
+
+#[test]
+fn a_move_from_a_registry_that_forgets_to_another_is_said() {
+    let mut n = Timed::new("moved", &["a", "b"]);
+    let answers = |registry: &str, kind: &str| match (registry, kind) {
+        ("a", "HB") => Answer::Status(404),
+        (_, "HB") => Answer::Status(200),
+        _ => Answer::Status(201),
+    };
+    n.run(0..=20, answers);
+    // Its advertisement goes, with no failure; the other still held the engine.
+    let b = SocketAddr::from(([192, 0, 2, 2], 8010));
+    n.node.set_registries(vec![("b".to_string(), (b, 1))]);
+    let before = n.lines.len();
+    n.run(21..=400, answers);
+    let said = &n.lines[before..];
+    let count = |what: &str| said.iter().filter(|l| l.contains(what)).count();
+    assert_eq!(count("registered with the registry b"), 1, "{said:#?}");
+    assert_eq!(
+        count("the registry a had to be sent everything"),
+        1,
+        "{said:#?}"
+    );
+}
+
+#[test]
+fn after_a_failover_the_alert_says_which_registry_is_in_use() {
+    let mut n = Timed::new("failover-words", &["a", "b"]);
+    let answers = |a_fails: bool| {
+        move |registry: &str, kind: &str| match (registry, kind) {
+            ("a", _) if a_fails => Answer::Failed,
+            (_, "HB") => Answer::Status(200),
+            (_, "sender") => Answer::Status(400),
+            _ => Answer::Status(201),
+        }
+    };
+    n.run(0..=4, answers(false));
+    let first = "the registry 192.0.2.1:8010 refuses 1 of 7 entries: send studio-a (400). Controllers there do not see it. The registry's own log says why.";
+    assert_eq!(n.node.refused_now().as_deref(), Some(first));
+    // Another takes over, which still held the engine (200 to the first heartbeat).
+    n.run(5..=6, answers(true));
+    assert_eq!(n.node.registrar.registry().unwrap().name, "b");
+    let now = format!(
+        "{first} The engine is registered with 192.0.2.2:8010 now, and has not sent it there either."
+    );
+    assert_eq!(n.node.refused_now(), Some(now));
+}
+
+#[test]
+fn the_entries_of_sends_that_are_gone_are_not_kept() {
+    let mut n = Timed::new("gone", &["a"]);
+    let refuse = |_: &str, kind: &str| match kind {
+        "HB" => Answer::Status(200),
+        "sender" => Answer::Status(400),
+        _ => Answer::Status(201),
+    };
+    n.run(0..=1, refuse);
+    let kept = n.node.refused.kept();
+    assert_eq!(kept, 7);
+    for i in 0..20u64 {
+        let id = {
+            let mut c = lock(&n.core);
+            let send = anyway_route::core::core::NewSend {
+                name: format!("more {i}"),
+                sources: vec![1, 2],
+                enabled: true,
+            };
+            c.add_send(0, 1_000, send).unwrap()
+        };
+        n.node.refresh(&lock(&n.core), t(10 + 2 * i));
+        n.run(0..=1, refuse);
+        assert!(n.node.refused_now().unwrap().contains("refuses 2 of 10"));
+        lock(&n.core).remove_send(0, 1_000, id).unwrap();
+        n.node.refresh(&lock(&n.core), t(11 + 2 * i));
+        n.node.refused_now();
+        assert_eq!(n.node.refused.kept(), kept, "{i}");
+    }
 }
 
 /// A registry that holds the node at another API version: it is unregistered there, then
@@ -893,7 +1231,7 @@ async fn a_resource_the_registry_answers_400_is_not_sent_again_until_it_changes(
         let lines = lines.lock().unwrap();
         lines
             .iter()
-            .any(|l| l.contains("refused resource") && l.contains("(400)"))
+            .any(|l| l.contains("refuses send") && l.contains("(400)"))
     })
     .await;
     // The order the listener needs: the core's lock alone, then the node's.
@@ -1250,6 +1588,8 @@ async fn a_stop_ends_within_its_budget_when_the_registry_does_not_answer_deletes
         registries: vec![registry],
         development: false,
         query_apis: query_apis.clone(),
+        map: None,
+        ours: None,
     };
     let mut start = start;
     start.settings.address = Ipv4Addr::LOCALHOST;
@@ -1286,6 +1626,8 @@ async fn a_running_node_dropped_without_stop_lets_its_port_go() {
         registries: Vec::new(),
         development: false,
         query_apis: Default::default(),
+        map: None,
+        ours: None,
     };
     start.settings.address = Ipv4Addr::LOCALHOST;
     let say: Arc<dyn Fn(String) + Send + Sync> = Arc::new(|_| {});
@@ -1304,6 +1646,15 @@ async fn a_running_node_dropped_without_stop_lets_its_port_go() {
 }
 
 fn core_face(core: &Shared, settings: &NodeSettings, edits: Arc<AtomicU64>) -> FaceFn {
+    core_face_with(core, settings, edits, Default::default())
+}
+
+fn core_face_with(
+    core: &Shared,
+    settings: &NodeSettings,
+    edits: Arc<AtomicU64>,
+    known: SharedKnown,
+) -> FaceFn {
     let (core, settings) = (core.clone(), settings.clone());
     Arc::new(move |peer| {
         Box::new(anyway_route::core::nmos::connection::CoreFace {
@@ -1312,6 +1663,7 @@ fn core_face(core: &Shared, settings: &NodeSettings, edits: Arc<AtomicU64>) -> F
             now: Arc::new(|| (0, 5_000)),
             tai: Arc::new(tai_now),
             edits: edits.clone(),
+            known: known.clone(),
             activated: Default::default(),
             who: anyway_route::core::nmos::connection::CoreFace::source(peer),
             find: None,
@@ -1361,6 +1713,10 @@ async fn a_receiver_is_patched_over_http_and_the_change_is_registered_and_kept()
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&answer));
     assert_eq!(lock(&core).patch().subscriptions[0].name, "Desk A");
     assert_eq!(edits.load(Ordering::SeqCst), 1);
+    let of_output = |e: &anyway_route::core::history::Event| {
+        e.line.starts_with("output 1 (") && e.line.ends_with("): \"Desk A\" channel 1, was nothing")
+    };
+    assert!(lock(&core).history().since(0).iter().any(of_output));
     // The history says NMOS made it, from the peer (via 5 is NMOS in the device core's numbers:
     // anyway_control_face::numbers::via::NMOS).
     {
@@ -1590,4 +1946,653 @@ fn a_hostile_chunk_size_is_refused_not_a_panic() {
     assert!(dechunk(b"+5\r\nabcde\r\n0\r\n\r\n").is_err());
     assert_eq!(dechunk(b"3\r\nabc\r\n0\r\n\r\n").unwrap().unwrap(), b"abc");
     assert_eq!(dechunk(b"3\r\nab").unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once() {
+    use anyway_route::core::nmos::connection::CoreFace;
+    use anyway_route::core::nmos::mapping::CARD;
+    let d = Dir::new("is08http");
+    let core = core(&d);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let mut s = settings(at.port());
+    s.connection_api = true;
+    let edits: Arc<AtomicU64> = Default::default();
+    let mut n = Node::new(
+        &lock(&core),
+        s.clone(),
+        Cors::default(),
+        t(1),
+        edits.clone(),
+    );
+    let (c, e, known) = (core.clone(), edits.clone(), n.known.clone());
+    n.map = Some(Arc::new(move |peer| CoreMap {
+        core: c.clone(),
+        known: known.clone(),
+        now: Arc::new(|| (0, 5_000)),
+        tai: Arc::new(tai_now),
+        edits: e.clone(),
+        who: CoreFace::source(peer),
+    }));
+    let node = Arc::new(Mutex::new(n));
+    let task = tokio::spawn(serve(
+        listener,
+        node.clone(),
+        Options::default(),
+        core_face(&core, &s, edits.clone()),
+    ));
+    let get = |path: &str| format!("GET /x-nmos/{path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    let (status, body) = http(at, &get("")).await;
+    assert_eq!(status, 200);
+    assert!(String::from_utf8_lossy(&body).contains("channelmapping/"));
+    let (status, body) = http(at, &get("channelmapping/v1.0/map/active")).await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    let send = v["map"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .find(|k| k.starts_with("send-"))
+        .unwrap()
+        .clone();
+    let post = |mode: Value| {
+        let body = serde_json::json!({"activation": mode, "action": {
+            &send: {"0": {"input": CARD, "channel_index": 1}, "1": {"input": CARD, "channel_index": 0}},
+        }})
+        .to_string();
+        format!(
+            "POST /x-nmos/channelmapping/v1.0/map/activations HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let version = |n: &Node| n.api.resources().sources[0].core.version;
+    let before = version(&lock_node(&node));
+    let (status, answer) = http(at, &post(serde_json::json!({"mode": "activate_immediate"}))).await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&answer));
+    assert_eq!(lock(&core).patch().sends[0].sources, [2, 1]);
+    assert!(version(&lock_node(&node)) > before);
+    // A pass that finds nothing new bumps nothing.
+    let after = version(&lock_node(&node));
+    lock_node(&node).refresh(&lock(&core), t(2));
+    lock_node(&node).refresh(&lock(&core), t(3));
+    let settled = version(&lock_node(&node));
+    lock_node(&node).refresh(&lock(&core), t(4));
+    assert_eq!(version(&lock_node(&node)), settled);
+    assert!(settled >= after);
+    // Scheduled, then cancelled: each is said, by whom.
+    let nmos = |c: &Core| -> Vec<(String, bool)> {
+        let all = c.history().since(0);
+        let of = |e: &anyway_route::core::history::Event| {
+            (e.line.clone(), e.source.peer.starts_with("127.0.0.1:"))
+        };
+        let all = all.iter().filter(|e| {
+            e.line.contains("a channel map for") || e.line.contains("the channel map for")
+        });
+        all.map(of).collect()
+    };
+    let later =
+        serde_json::json!({"mode": "activate_scheduled_relative", "requested_time": "60:0"});
+    let (status, body) = http(at, &post(later)).await;
+    assert_eq!(status, 202);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    let id = v.as_object().unwrap().keys().next().unwrap();
+    let (status, body) = http(
+        at,
+        &format!("DELETE /x-nmos/channelmapping/v1.0/map/activations/{id} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"),
+    )
+    .await;
+    assert_eq!((status, body.len()), (204, 0));
+    let name = lock(&core).patch().sends[0].name.clone();
+    let due = "1970-01-01T00:01:05Z";
+    let of = format!("channel map for send {name:?}");
+    let mut said = vec![
+        (format!("NMOS: a {of} is scheduled for {due}"), true),
+        (
+            format!("NMOS: the {of} scheduled for {due} is deleted"),
+            true,
+        ),
+    ];
+    assert_eq!(nmos(&lock(&core)), said);
+    // Scheduled, and due when a request comes (nothing polls here): made by the schedule, not
+    // by the one who asks, and who scheduled it is said.
+    let seen = lock(&core).history().since(0).last().unwrap().seq;
+    let soon =
+        serde_json::json!({"mode": "activate_scheduled_relative", "requested_time": "0:1000000"});
+    let (status, _) = http(at, &post(soon)).await;
+    assert_eq!(status, 202);
+    lock(&core)
+        .set_send_sources(0, 5_000, 1, vec![1, 2])
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let (status, _) = http(at, &get("channelmapping/v1.0/map/active")).await;
+    assert_eq!(status, 200);
+    assert_eq!(lock(&core).patch().sends[0].sources, [2, 1]);
+    said.push((
+        format!("NMOS: a {of} is scheduled for 1970-01-01T00:00:05Z"),
+        true,
+    ));
+    said.push((
+        format!("NMOS: the {of}, scheduled at 1970-01-01T00:00:05Z by 127.0.0.1, is made"),
+        false,
+    ));
+    assert_eq!(nmos(&lock(&core)), said);
+    // What it wrote over is named.
+    let over = |e: &anyway_route::core::history::Event| e.line == "inputs 2, 1, was 1, 2";
+    assert!(lock(&core).history().since(seen).iter().any(over));
+    let made = lock(&core).history().since(seen);
+    let of_schedule = CoreFace::source(None);
+    assert!(made.iter().filter(|e| e.source == of_schedule).count() >= 2);
+    // The same for a send and receivers over IS-05: one by one, and in a bulk request.
+    let (tx, rx) = {
+        let n = lock_node(&node);
+        let all = n.api.resources();
+        let ids = all.receivers.iter().map(|r| r.core.id).collect::<Vec<_>>();
+        (all.senders[0].core.id, ids)
+    };
+    let is05 = |how: &str, path: &str, body: Value| {
+        let body = body.to_string();
+        format!(
+            "{how} /x-nmos/connection/v1.1/{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let staged = format!("single/senders/{tx}/staged");
+    let at_60 = serde_json::json!({"master_enable": false, "activation":
+        {"mode": "activate_scheduled_relative", "requested_time": "60:0"}});
+    let seen = lock(&core).history().since(0).last().unwrap().seq;
+    let (status, _) = http(at, &is05("PATCH", &staged, at_60.clone())).await;
+    assert_eq!(status, 202);
+    // Refused, as it is locked: nothing is said.
+    let (status, _) = http(at, &is05("PATCH", &staged, at_60.clone())).await;
+    assert_eq!(status, 423);
+    let none = serde_json::json!({"activation": {"mode": null}});
+    let (status, _) = http(at, &is05("PATCH", &staged, none)).await;
+    assert_eq!(status, 200);
+    let all: Vec<Value> = rx[..2]
+        .iter()
+        .map(|id| serde_json::json!({"id": id, "params": at_60}))
+        .collect();
+    let (status, _) = http(at, &is05("POST", "bulk/receivers", all.into())).await;
+    assert_eq!(status, 200);
+    let mut face = DynFace(core_face(&core, &s, edits.clone())(None));
+    let left = lock_node(&node).make_changes(tai_now().checked_add(t(61)).unwrap(), &mut face);
+    assert_eq!(left, Vec::<String>::new());
+    let outs = {
+        let n = lock_node(&node);
+        let mut names = [n.name_of(rx[0]), n.name_of(rx[1])];
+        names.sort();
+        assert_eq!(names[0], "receiver \"Out 1-2\"");
+        names.join(", ")
+    };
+    let said: Vec<_> = lock(&core)
+        .history()
+        .since(seen)
+        .into_iter()
+        .filter(|e| e.line.contains("change of "))
+        .map(|e| (e.line, e.source.peer.is_empty()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (format!("NMOS: a change of send {name:?} is scheduled for {due}"), false),
+            (format!("NMOS: the change of send {name:?} scheduled for {due} is deleted"), false),
+            (format!("NMOS: a change of {outs} is scheduled for {due}"), false),
+            (format!("NMOS: the change of {outs}, scheduled at 1970-01-01T00:00:05Z by 127.0.0.1, is made"), true),
+        ]
+    );
+    // A salvo of 20, each of one output, as a controller makes that posts them one by one: all
+    // of them are taken.
+    lock_node(&node).change_rate = Default::default();
+    let one = |n: u32| {
+        let action = serde_json::json!({&send: {(n % 2).to_string(): {"input": CARD, "channel_index": n / 2 % 2}}});
+        let body =
+            serde_json::json!({"activation": {"mode": "activate_immediate"}, "action": action});
+        let body = body.to_string();
+        format!(
+            "POST /x-nmos/channelmapping/v1.0/map/activations HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    for n in 0..20 {
+        let (status, body) = http(at, &one(n)).await;
+        assert_eq!(status, 200, "{n}: {}", String::from_utf8_lossy(&body));
+    }
+    assert_eq!(lock(&core).patch().sends[0].sources, [2, 2]);
+    // One address asks for more than its share in a second: refused, and nothing changed.
+    {
+        let mut n = lock_node(&node);
+        let may = n.limits();
+        let peer = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        while n.change_rate.take(peer, 1, may, Instant::now()).is_ok() {}
+    }
+    let (status, body) = http(at, &one(20)).await;
+    assert_eq!(status, 503);
+    assert!(String::from_utf8_lossy(&body).contains("nothing was changed, try again"));
+    assert_eq!(lock(&core).patch().sends[0].sources, [2, 2]);
+    // Reading is not limited.
+    let (status, _) = http(at, &get("channelmapping/v1.0/map/active")).await;
+    assert_eq!(status, 200);
+    task.abort();
+}
+
+/// An engine of `outputs` outputs, served over HTTP, its two NMOS faces counting together.
+struct Served {
+    core: Shared,
+    node: Arc<Mutex<Node>>,
+    edits: Arc<AtomicU64>,
+    at: SocketAddr,
+    task: tokio::task::JoinHandle<()>,
+    _dir: Dir,
+}
+
+async fn served(tag: &str, outputs: u16) -> Served {
+    use anyway_route::core::nmos::connection::CoreFace;
+    let d = Dir::new(tag);
+    let mut c = Core::open_with(
+        Store::at(d.0.join("patch.toml")),
+        None,
+        NewPatch {
+            card: Some(anyway_route::core::patch::CardKind::Virtual),
+            name: "Studio A".into(),
+            device: Some("Example Output".into()),
+            outputs: (1..=outputs).map(|n| format!("Out {n}")).collect(),
+            input_device: Some("Example Input".into()),
+            inputs: (1..=2).map(|n| format!("In {n}")).collect(),
+            send_name: "studio-a".into(),
+        },
+        SendRules::default(),
+        true,
+        0,
+        1_000,
+    );
+    c.set_identity(Identity {
+        aid: [0x5a; 16],
+        caps: 0,
+    });
+    let core = Arc::new(Mutex::new(c));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let mut s = settings(at.port());
+    s.connection_api = true;
+    let edits: Arc<AtomicU64> = Default::default();
+    let mut n = Node::new(
+        &lock(&core),
+        s.clone(),
+        Cors::default(),
+        t(1),
+        edits.clone(),
+    );
+    let (c, e, known) = (core.clone(), edits.clone(), n.known.clone());
+    let face = core_face_with(&core, &s, edits.clone(), known.clone());
+    n.map = Some(Arc::new(move |peer| CoreMap {
+        core: c.clone(),
+        known: known.clone(),
+        now: Arc::new(|| (0, 5_000)),
+        tai: Arc::new(tai_now),
+        edits: e.clone(),
+        who: CoreFace::source(peer),
+    }));
+    let node = Arc::new(Mutex::new(n));
+    let task = tokio::spawn(serve(listener, node.clone(), Options::default(), face));
+    let task = tokio::spawn(async move {
+        let _ = task.await;
+    });
+    Served {
+        core,
+        node,
+        edits,
+        at,
+        task,
+        _dir: d,
+    }
+}
+
+/// `PATCH` of Receiver `rx`: play stream `n`, now.
+fn play(rx: Uuid, n: usize) -> String {
+    let sdp = DESK_SDP
+        .replace("Desk A", &format!("Desk {n}"))
+        .replace("239.69.1.2", &format!("239.69.2.{}", n + 1));
+    let body = serde_json::json!({
+        "master_enable": true,
+        "activation": {"mode": "activate_immediate"},
+        "transport_file": {"data": sdp, "type": "application/sdp"},
+    })
+    .to_string();
+    format!(
+        "PATCH /x-nmos/connection/v1.1/single/receivers/{rx}/staged HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+#[tokio::test]
+async fn a_salvo_over_every_receiver_and_output_twice_passes_whole() {
+    let e = served("salvo", 64).await;
+    let rx: Vec<Uuid> = {
+        let n = lock_node(&e.node);
+        n.api
+            .resources()
+            .receivers
+            .iter()
+            .map(|r| r.core.id)
+            .collect()
+    };
+    assert_eq!(rx.len(), 32);
+    for round in 0..2 {
+        for (i, id) in rx.iter().enumerate() {
+            let (status, body) = http(e.at, &play(*id, (i + round) % 32)).await;
+            assert_eq!(
+                status,
+                200,
+                "{round} {i}: {}",
+                String::from_utf8_lossy(&body)
+            );
+        }
+    }
+    assert_eq!(e.edits.load(Ordering::SeqCst), 64);
+    // And a map for each output pair in the same go, twice: its two channels off, one by one.
+    for channel in 0..2 {
+        for first in (1..=64).step_by(2) {
+            if first == 1 || first == 63 {
+                continue;
+            }
+            let body = serde_json::json!({"activation": {"mode": "activate_immediate"}, "action":
+                {format!("out-{first}"): {channel.to_string(): {"input": null, "channel_index": null}}}})
+            .to_string();
+            let ask = format!(
+                "POST /x-nmos/channelmapping/v1.0/map/activations HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let (status, body) = http(e.at, &ask).await;
+            assert_eq!(status, 200, "{first}: {}", String::from_utf8_lossy(&body));
+        }
+    }
+    assert_eq!(e.edits.load(Ordering::SeqCst), 124);
+    let playing = |o| lock(&e.core).patch().plays(o).map(|(n, _)| n.to_string());
+    assert_eq!(playing(1).as_deref(), Some("Desk 1"));
+    assert_eq!(playing(63).as_deref(), Some("Desk 0"));
+    e.task.abort();
+}
+
+#[tokio::test]
+async fn a_flood_over_is05_leaves_the_history_and_the_disk_alone() {
+    let e = served("flood", 4).await;
+    let rx = lock_node(&e.node).api.resources().receivers[0].core.id;
+    lock(&e.core).say(1, 0, "what was there before");
+    let start = Instant::now();
+    let (mut taken, mut refused) = (0u64, 0u64);
+    while start.elapsed() < Duration::from_secs(5) {
+        match http(e.at, &play(rx, (taken % 2) as usize)).await {
+            (200, _) => taken += 1,
+            (503, body) => {
+                refused += 1;
+                assert!(String::from_utf8_lossy(&body).contains("nothing was changed"));
+            }
+            (s, b) => panic!("{s}: {}", String::from_utf8_lossy(&b)),
+        }
+    }
+    // One save a change: the burst, and 20 a second.
+    let most = 64 + 20 * (start.elapsed().as_secs() + 1);
+    let edits = e.edits.load(Ordering::SeqCst);
+    println!("taken {taken}, refused {refused}, saved {edits}");
+    assert_eq!(edits, taken);
+    assert!(
+        (64..=most).contains(&taken) && refused > 0,
+        "{taken} {refused}"
+    );
+    let c = lock(&e.core);
+    let all = c.history().since(0);
+    let of = |what: &str| all.iter().filter(|e| e.line.contains(what)).count();
+    println!("{} lines", all.len());
+    assert_eq!(of("what was there before"), 1);
+    assert_eq!(of("are refused for now: more than 64 changes at once"), 1);
+    // Five changes with their lines; the test's clock stands still, so no minute is over.
+    assert!(
+        all.len() < 30,
+        "{:#?}",
+        all.iter().map(|e| &e.line).collect::<Vec<_>>()
+    );
+    let c2 = c.events().newest(1_000).count();
+    assert!(c2 < 30, "{c2}");
+    drop(c);
+    e.task.abort();
+}
+
+/// Every form of a request the APIs take as a change is counted as one, by asking them: each is
+/// sent to both, and what is made or waits must have been counted. The forms are the schema's and
+/// those serde reads beyond it: a list for an object, an object for a name, a key twice or
+/// escaped, at each level.
+#[tokio::test]
+async fn whatever_the_apis_take_as_a_change_is_counted() {
+    let e = served("forms", 4).await;
+    let mut n = lock_node(&e.node);
+    let map = n.map.clone().unwrap();
+    let tx = n.api.resources().senders[0].core.id;
+    let (send, uid) = {
+        let c = lock(&e.core);
+        (c.patch().sends[0].id, c.patch().sends[0].uid.clone())
+    };
+    let mode = "activate_immediate";
+    let mut activations = vec!["null".to_string(), "{}".into(), "[]".into(), "7".into()];
+    for m in [
+        format!("\"{mode}\""),
+        format!("{{\"{mode}\":null}}"),
+        format!("{{\"{mode}\":[]}}"),
+        format!("[\"{mode}\"]"),
+        "\"activ\\u0061te_immediate\"".into(),
+        "null".into(),
+        "0".into(),
+        "true".into(),
+    ] {
+        for a in [
+            format!("{{\"mode\":{m}}}"),
+            format!("{{\"m\\u006fde\":{m},\"requested_time\":null}}"),
+            format!("{{\"mode\":null,\"mode\":{m}}}"),
+            format!("{{\"mode\":{m},\"mode\":null}}"),
+            format!("[{m}]"),
+            format!("[{m},null]"),
+        ] {
+            activations.push(a);
+        }
+    }
+    let (mut made, mut kinds) = (0, [0usize; 3]);
+    let mut on = false;
+    for a in &activations {
+        // Each says something else than is there, so that it is a change when it is taken.
+        let bodies = |on: bool| {
+            let action = format!(
+                "{{\"send-{uid}\":{{\"0\":{{\"input\":\"card\",\"channel_index\":{}}}}}}}",
+                usize::from(on)
+            );
+            let params = [
+                format!("{{\"master_enable\":{on},\"activation\":{a}}}"),
+                format!("{{\"activation\":null,\"master_enable\":{on},\"\\u0061ctivation\":{a}}}"),
+                format!("[null,{on},{a},null]"),
+                format!("[null,{on},{a}]"),
+            ];
+            let mut all = Vec::new();
+            for p in params {
+                all.push((
+                    0,
+                    "PATCH",
+                    format!("connection/v1.1/single/senders/{tx}/staged"),
+                    p.clone(),
+                ));
+                for item in [
+                    format!("[{{\"id\":\"{tx}\",\"params\":{p}}}]"),
+                    format!("[{{\"id\":\"{tx}\",\"params\":null,\"params\":{p}}}]"),
+                    format!("[[\"{tx}\",{p}]]"),
+                    format!("{{\"id\":\"{tx}\",\"params\":{p}}}"),
+                ] {
+                    all.push((1, "POST", "connection/v1.1/bulk/senders".to_string(), item));
+                }
+            }
+            for m in [
+                format!("{{\"activation\":{a},\"action\":{action}}}"),
+                format!("{{\"activation\":null,\"activation\":{a},\"action\":{action}}}"),
+                format!("[{a},{action}]"),
+            ] {
+                all.push((
+                    2,
+                    "POST",
+                    "channelmapping/v1.0/map/activations".to_string(),
+                    m,
+                ));
+            }
+            all
+        };
+        for i in 0..bodies(on).len() {
+            let (kind, how, path, body) = bodies(!on).swap_remove(i);
+            on = !on;
+            // The other way about first, so that this one is a change.
+            {
+                let mut c = lock(&e.core);
+                let _ = c.set_send_enabled(0, 1, send, !on);
+                let _ = c.set_send_sources(0, 1, send, vec![if on { 1 } else { 2 }, 1]);
+            }
+            let target = format!("/x-nmos/{path}");
+            let req = Request::new(how, &target)
+                .with_host("127.0.0.1")
+                .with_content_type("application/json")
+                .with_body(body.as_bytes());
+            let before = e.edits.load(Ordering::SeqCst);
+            if kind == 2 {
+                n.channels.handle(&req, tai_now(), &mut map(None));
+            } else {
+                let s = n.settings.clone();
+                let mut face = DynFace(core_face(&e.core, &s, e.edits.clone())(None));
+                n.api.handle(&req, tai_now(), &mut face);
+            }
+            if e.edits.load(Ordering::SeqCst) != before {
+                made += 1;
+                kinds[kind] += 1;
+                assert!(
+                    rate::changes(kind == 2, how, body.as_bytes()) >= 1,
+                    "{body}"
+                );
+            }
+        }
+    }
+    println!("{made} forms taken {kinds:?}");
+    assert!(kinds.iter().all(|k| *k >= 4), "{kinds:?}");
+    drop(n);
+    e.task.abort();
+}
+
+#[tokio::test]
+async fn one_change_too_many_is_told_when_to_come_back() {
+    let e = served("too-many", 4).await;
+    let peer: SocketAddr = "192.0.2.9:4000".parse().unwrap();
+    let body = br#"{"activation":{"mode":"activate_immediate"}}"#;
+    let mut n = lock_node(&e.node);
+    let req =
+        Request::new("PATCH", "/x-nmos/connection/v1.1/single/receivers/x/staged").with_body(body);
+    for _ in 0..64 {
+        assert!(n.too_many_changes(&req, peer).is_none());
+    }
+    let r = n.too_many_changes(&req, peer).unwrap();
+    assert_eq!(r.status, 503);
+    assert!(r.headers.contains(&("Retry-After", "1".to_string())));
+    let item = r#"{"id":"x","params":{"activation":{"mode":"activate_immediate"}}}"#;
+    let bulk = format!("[{}]", vec![item; 65].join(","));
+    let req =
+        Request::new("POST", "/x-nmos/connection/v1.1/bulk/receivers").with_body(bulk.as_bytes());
+    let r = n
+        .too_many_changes(&req, "192.0.2.8:1".parse().unwrap())
+        .unwrap();
+    assert_eq!(r.status, 400);
+    assert!(r.headers.iter().all(|(k, _)| *k != "Retry-After"));
+    drop(n);
+    e.task.abort();
+}
+
+#[tokio::test]
+async fn a_pinned_engine_refuses_what_is_scheduled_at_once() {
+    use anyway_route::core::nmos::connection::CoreFace;
+    use anyway_route::core::store::{Mode, Store};
+    let d = Dir::new("pinned-schedule");
+    let shared = core(&d);
+    let file = lock(&shared).store_path().to_path_buf();
+    let identity = lock(&shared).identity();
+    *lock(&shared) = Core::open(
+        Store::at(file).with_mode(Mode::Pinned),
+        None,
+        "Studio A",
+        None,
+        Vec::new(),
+        true,
+        0,
+        1_000,
+    );
+    lock(&shared).set_identity(identity);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let at = listener.local_addr().unwrap();
+    let mut s = settings(at.port());
+    s.connection_api = true;
+    let edits: Arc<AtomicU64> = Default::default();
+    let mut n = Node::new(
+        &lock(&shared),
+        s.clone(),
+        Cors::default(),
+        t(1),
+        edits.clone(),
+    );
+    let (c, e, known) = (shared.clone(), edits.clone(), n.known.clone());
+    n.map = Some(Arc::new(move |peer| CoreMap {
+        core: c.clone(),
+        known: known.clone(),
+        now: Arc::new(|| (0, 5_000)),
+        tai: Arc::new(tai_now),
+        edits: e.clone(),
+        who: CoreFace::source(peer),
+    }));
+    let (tx, rx) = {
+        let all = n.api.resources();
+        (all.senders[0].core.id, all.receivers[0].core.id)
+    };
+    let node = Arc::new(Mutex::new(n));
+    let face = core_face(&shared, &s, edits.clone());
+    let task = tokio::spawn(serve(listener, node.clone(), Options::default(), face));
+    let ask = |how: &str, path: String, body: Value| {
+        let body = body.to_string();
+        format!(
+            "{how} /x-nmos/{path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    };
+    let later =
+        serde_json::json!({"mode": "activate_scheduled_relative", "requested_time": "60:0"});
+    let seen = lock(&shared).history().since(0).last().map_or(0, |e| e.seq);
+    let map = |output: &str| serde_json::json!({"activation": later, "action": {output: {"0": {"input": null, "channel_index": null}}}});
+    let maps = "channelmapping/v1.0/map/activations".to_string();
+    let (status, body) = http(at, &ask("POST", maps.clone(), map("out-1"))).await;
+    let body = String::from_utf8_lossy(&body).to_string();
+    assert_eq!(status, 423, "{body}");
+    assert!(
+        body.contains("--pinned") && body.contains("nothing was scheduled"),
+        "{body}"
+    );
+    assert_eq!(lock_node(&node).channels.pending(), 0);
+    // What is wrong in itself is still said so.
+    assert_eq!(http(at, &ask("POST", maps, map("out-99"))).await.0, 400);
+    // Over IS-05 as well, in a bulk request too.
+    let change = serde_json::json!({"master_enable": false, "activation": later});
+    for path in [format!("senders/{tx}"), format!("receivers/{rx}")] {
+        let path = format!("connection/v1.1/single/{path}/staged");
+        let (status, body) = http(at, &ask("PATCH", path, change.clone())).await;
+        assert_eq!(status, 423);
+        assert!(String::from_utf8_lossy(&body).contains("--pinned"));
+    }
+    let all = serde_json::json!([{"id": rx, "params": change}]);
+    let (status, body) = http(
+        at,
+        &ask("POST", "connection/v1.1/bulk/receivers".into(), all),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let v: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v[0]["code"], 423);
+    assert!(lock_node(&node).waiting().is_empty());
+    assert!(lock(&shared).history().since(seen).is_empty());
+    task.abort();
 }

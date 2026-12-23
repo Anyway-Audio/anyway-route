@@ -10,11 +10,11 @@
 # Evidence is `kind:text`: test (runs with cargo test), run (a heading of
 # a record: a run of software alone), doc and code. A requirement that only the code shows is answered "unverified".
 standard = "nmos"
-form = "the pages of IS-04 v1.3, IS-05 v1.1 and v1.2 and BCP-002 that bind a node, as NMOS has no form of its own: the numbers are ours, and \"shall\" stands for its MUST"
+form = "the pages of IS-04 v1.3, IS-05 v1.1 and v1.2, IS-08 v1.0, IS-09 v1.0 and BCP-002 that bind a node, as NMOS has no form of its own: the numbers are ours, and \"shall\" stands for its MUST"
 scope = [
   "**Covers:** `anyway-route run --nmos`, the engine as an NMOS node. NMOS is off without that flag.",
   "**Not built:** TLS (BCP-003-01) and authorization (IS-10): the rows at the end say no to both.",
-  "**Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22 (the last time on `5d47a414`), with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01 (in two runs of four one warned: 4-PP-c), IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). That is not JT-NM testing, and not a certificate.",
+  "**Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22 (the last time on `5d47a414`), with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01 (in two runs of four one warned: 4-PP-c), IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). On another build of the same day no test failed in IS-08-01, IS-08-02 and IS-09-02. That is not JT-NM testing, and not a certificate.",
   "**Tried against:** the open-source `nmos-cpp` registry and a script acting as the controller. No commercial controller or registry has been tried, no second machine, and no send timed by PTP while NMOS ran.",
 ]
 
@@ -36,7 +36,19 @@ answer = "Linux and macOS; on Windows it has run only in tests. The AMWA tool wa
 
 [[identification]]
 item = "Protocol"
-answer = "AMWA IS-04 v1.3; IS-05 v1.1 and v1.2; BCP-002-01 and BCP-002-02"
+answer = "AMWA IS-04 v1.3; IS-05 v1.1 and v1.2; IS-08 v1.0; IS-09 v1.0 (as a node reads it); BCP-002-01 and BCP-002-02"
+
+[[untied]]
+departure = "nmos.monitor-new-start"
+why = "Of IS-12 and BCP-008, which this release does not have (O-a)"
+
+[[untied]]
+departure = "nmos.monitor-not-measured"
+why = "Of IS-12 and BCP-008, which this release does not have (O-a)"
+
+[[untied]]
+departure = "nmos.labels-refused"
+why = "Of IS-12 and BCP-008, which this release does not have (O-a)"
 
 [[section]]
 clause = "IS-04 APIs"
@@ -494,6 +506,274 @@ answer = "no"
 note = "Not built"
 
 [[section]]
+clause = "IS-08 APIs"
+title = "The Channel Mapping API, v1.0"
+
+[[section.statement]]
+id = "8-API-a"
+level = "shall"
+feature = "The API is served, at one version"
+answer = "yes"
+value = "v1.0 only; one instance for the engine's one Device"
+evidence = [
+  "test:a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware AMWA nmos-testing, IS-08-01",
+]
+
+[[section.statement]]
+id = "8-API-b"
+level = "shall"
+feature = "What is served fits that version's schemas"
+answer = "yes"
+evidence = [
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware AMWA nmos-testing, IS-08-01",
+]
+
+[[section.statement]]
+id = "8-API-c"
+level = "shall"
+feature = "Paths with and without a trailing slash; errors as JSON"
+answer = "yes"
+evidence = [
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware AMWA nmos-testing, IS-08-01",
+]
+
+[[section.statement]]
+id = "8-API-d"
+level = "shall"
+feature = "CORS headers on every answer"
+answer = "no"
+strict = "no"
+evidence = [
+  "test:a_head_is_read_under_the_host_origin_and_size_rules",
+]
+departures = ["nmos.cors-listed"]
+note = "As 4-API-d. The tool's run had every page listed"
+
+[[section]]
+clause = "IS-08 Behaviour"
+title = "Inputs, outputs, the map and its activations"
+
+[[section.statement]]
+id = "8-IO-a"
+level = "shall"
+feature = "A change made by another way is seen in the API"
+answer = "yes"
+evidence = [
+  "test:the_patch_is_the_channel_map",
+]
+note = "There is one patch: the page, AES70, IS-05 and this API show and change the same one"
+
+[[section.statement]]
+id = "8-IO-b"
+level = "shall"
+feature = "Identifiers never change, and no two Inputs or Outputs share one"
+answer = "yes"
+evidence = [
+  "test:two_devices_that_send_one_name_are_two_inputs",
+  "test:a_map_a_controller_saved_fits_after_a_restart",
+  "test:an_old_identifier_stands_for_the_stream_while_its_sender_is_the_same",
+]
+note = "A stream whose device started a new session, or got another address, is another Input with another identifier"
+
+[[section.statement]]
+id = "8-IO-c"
+level = "shall"
+feature = "Each has a name and a description a person can read"
+answer = "yes"
+evidence = [
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware AMWA nmos-testing, IS-08-01",
+]
+note = "The tool leaves the judgement to a person; what they read is in the record"
+
+[[section.statement]]
+id = "8-IO-d"
+level = "should"
+feature = "An Input names its parent, the Receiver or the Source it comes from"
+answer = "yes"
+evidence = [
+  "test:the_patch_is_the_channel_map",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware AMWA nmos-testing, IS-08-02",
+]
+note = "The Receiver: a stream does not say its Source ID"
+
+[[section.statement]]
+id = "8-IO-e"
+level = "should"
+feature = "An Output that makes a Source names it"
+answer = "yes"
+evidence = [
+  "test:the_patch_is_the_channel_map",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware AMWA nmos-testing, IS-08-02",
+]
+note = "A send's Output. The sound device's outputs make no Source, and say null"
+
+[[section.statement]]
+id = "8-IO-f"
+level = "shall"
+feature = "Limits of an Input or an Output are stated"
+answer = "yes"
+evidence = [
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware AMWA nmos-testing, IS-08-01",
+]
+note = "Any channel of a stream goes to any output, in any order and alone. The sound device's inputs go to sends only, as `routable_inputs` says"
+
+[[section.statement]]
+id = "8-BE-a"
+level = "should"
+feature = "The channels of a new Output start unrouted"
+answer = "no"
+evidence = [
+  "test:the_patch_is_the_channel_map",
+]
+departures = ["nmos.map-sends-routed"]
+note = "The sound device's outputs do; a send's do not"
+
+[[section.statement]]
+id = "8-BE-d"
+level = "shall"
+feature = "An output with nothing routed to it is silent"
+answer = "yes"
+evidence = [
+  "test:a_join_plays_the_tone_on_the_mapped_output_only",
+]
+
+[[section.statement]]
+id = "8-BE-e"
+level = "shall"
+feature = "What a request does not name stays as it is, and one with an error changes nothing"
+answer = "yes"
+evidence = [
+  "test:any_change_makes_what_it_names_and_leaves_the_rest",
+  "test:a_map_starts_and_stops_nothing_it_does_not_name",
+  "test:a_change_that_cannot_be_saved_changes_nothing",
+]
+
+[[section.statement]]
+id = "8-BE-f"
+level = "shall"
+feature = "An output with a change scheduled for it is locked: 423"
+answer = "yes"
+evidence = [
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware AMWA nmos-testing, IS-08-01",
+]
+note = "Also every output of an engine started with `--pinned`"
+
+[[section.statement]]
+id = "8-BE-g"
+level = "shall"
+feature = "A scheduled change waits for its time and is made as near to it as can be"
+answer = "yes"
+evidence = [
+  "test:a_scheduled_activation_reaches_the_engine_when_it_is_due",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware AMWA nmos-testing, IS-08-01",
+]
+note = "By the system's clock, and not at that very sample; how near was not measured. One that waits is lost when the engine stops, and one that no longer fits when it is due is not made: the history says so"
+
+[[section.statement]]
+id = "8-BE-b"
+level = "should"
+feature = "An immediate change is answered once it is applied to the audio"
+answer = "no"
+evidence = [
+  "test:a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once",
+]
+departures = ["nmos.map-answered-early"]
+note = "Once it is saved; the sound follows"
+
+[[section.statement]]
+id = "8-BE-c"
+level = "shall"
+feature = "A device that takes its time from UTC knows of leap seconds"
+answer = "partial"
+evidence = [
+  "doc:docs/nmos.md",
+]
+departures = ["nmos.leap-seconds-built-in"]
+note = "On Linux yes, where the kernel or the system's list has the offset"
+
+[[section]]
+clause = "IS-08 Interoperability"
+title = "With IS-04"
+
+[[section.statement]]
+id = "8-04-a"
+level = "shall"
+feature = "The Device names the API's address, and the IDs are IS-04's"
+answer = "yes"
+evidence = [
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware AMWA nmos-testing, IS-08-02",
+]
+
+[[section.statement]]
+id = "8-04-b"
+level = "shall"
+feature = "A changed map gives the Source of the Output, and the Device, a new version"
+answer = "yes"
+evidence = [
+  "test:a_changed_map_bumps_the_device_and_the_sends_source",
+  "test:a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once",
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware AMWA nmos-testing, IS-08-02",
+]
+
+[[section]]
+clause = "IS-09 Discovery"
+title = "Finding a System API"
+
+[[section.statement]]
+id = "9-DI-a"
+level = "should"
+feature = "It looks by unicast DNS too, the standard's preferred way"
+answer = "no"
+departures = ["nmos.unicast-dns-sd"]
+note = "As 4-RO-b. A System API cannot be given by hand"
+
+[[section.statement]]
+id = "9-DI-b"
+level = "shall"
+feature = "It takes one of its own version and protocol, by priority, and the next when that fails"
+answer = "yes"
+evidence = [
+  "run:docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware AMWA nmos-testing, IS-09-02",
+  "test:systems_that_fail_are_one_line_a_minute",
+]
+note = "HTTP only: one that asks for HTTPS or authorization is left out"
+
+[[section]]
+clause = "IS-09 Behaviour"
+title = "What the node does with it"
+
+[[section.statement]]
+id = "9-BE-a"
+level = "should"
+feature = "It tells another system, or a newer version, from the last start's"
+answer = "yes"
+evidence = [
+  "test:a_system_is_said_and_kept_and_changes_nothing_a_person_set",
+]
+note = "It says so, on the page and in the history; what it plays and sends stays as it was"
+
+[[section.statement]]
+id = "9-BE-b"
+level = "information"
+feature = "The heartbeat interval"
+answer = "yes"
+evidence = [
+  "test:a_system_is_said_and_kept_and_changes_nothing_a_person_set",
+]
+note = "Taken as given, 1 to 1000 s; 5 s again once a registry has dropped the node"
+
+[[section.statement]]
+id = "9-BE-c"
+level = "information"
+feature = "The PTP domain, the announce timeout and the syslog servers"
+answer = "no"
+evidence = [
+  "test:a_system_is_said_and_kept_and_changes_nothing_a_person_set",
+]
+note = "Not taken: nothing proves who runs a System API. A PTP domain that is not the engine's is shown as an alert"
+
+[[section]]
 clause = "BCP-002"
 title = "Grouping and asset information"
 
@@ -552,7 +832,7 @@ title = "NMOS documents outside this statement"
 id = "O-a"
 level = "information"
 feature = "Not built"
-value = "BCP-004-01 receiver capabilities, IS-08 channel mapping, IS-09 system parameters, IS-12 control, BCP-008 status"
+value = "BCP-004-01 receiver capabilities, IS-12 control, BCP-008 status"
 
 [[section.statement]]
 id = "O-b"

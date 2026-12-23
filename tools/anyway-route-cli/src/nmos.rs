@@ -36,22 +36,26 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyway_control_net::device::IpPrefix;
-use anyway_route::core::core::{lock, Core, Shared};
+use anyway_route::core::core::{lock, Core, Refused, Shared};
 use anyway_route::core::nmos::connection::{
     settle, snapshot, sync, take_changed, Activated, Served, Snapshot, Synced,
 };
+use anyway_route::core::nmos::mapping::{known_of, CoreMap, Mapped, SharedKnown};
 use anyway_route::core::nmos::model::api::{
     Api, Applied, HttpResponse, Request, TransportFileAnswer,
 };
 pub use anyway_route::core::nmos::model::api::{Cors, Face};
+use anyway_route::core::nmos::model::is04::Registration;
 use anyway_route::core::nmos::model::is05::{
     NmosError, ReceiverLeg, ReceiverStaged, SenderStaged, TransportFile,
 };
+use anyway_route::core::nmos::model::is08::{is_channel_mapping, ChannelMapping};
 use anyway_route::core::nmos::model::registration::{
     Answer, Call, Event, Registrar, Registry, Skipped,
 };
 use anyway_route::core::nmos::model::{TaiTime, Uuid};
-use anyway_route::core::nmos::{NodeSettings, Versions};
+use anyway_route::core::nmos::{NodeSettings, Versions, OTHER_APIS};
+use anyway_route::core::store::Mode;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
@@ -76,6 +80,12 @@ const MAX_ANSWER_BYTES: usize = 16 * 1024;
 pub fn tai_now() -> TaiTime {
     let ns = anyway_stream::net::system_tai_ns().max(0) as u64;
     TaiTime::from_duration(Duration::from_nanos(ns))
+}
+
+/// The wall clock, in milliseconds since 1970, as the history has it.
+fn unix_now_ms() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_millis() as u64)
 }
 
 /// `--nmos-allow`: an address prefix, `a.b.c.d/len` (or one address).
@@ -159,6 +169,9 @@ pub struct Node {
     pub settings: NodeSettings,
     /// The peer-to-peer `ver_` counters: self, sources, flows, devices, senders, receivers.
     pub ver: [u8; 6],
+    /// What the registry refuses.
+    refused: refused::Refused,
+    rounds: refused::Rounds,
     /// The registries known: those given and those found, by name.
     pub registries: BTreeMap<String, (SocketAddr, u32)>,
     /// What [`Node::apply_now`] last told: lines for the history.
@@ -177,6 +190,19 @@ pub struct Node {
     pub query_found: BTreeMap<String, SocketAddr>,
     /// The registry's Query APIs, for the face (see [`Node::update_query_apis`]).
     pub query_apis: QueryApis,
+    /// The Channel Mapping API's pending activations (IS-08); the map is the core's.
+    pub channels: ChannelMapping,
+    /// Its way to the engine; none: not served.
+    pub map: Option<MapFn>,
+    /// Those of its changes that wait, in words.
+    scheduled: scheduled::Scheduled,
+    /// Those of the Connection API's.
+    changes: scheduled::Changes,
+    change_rate: rate::ChangeRate,
+    /// The channel map as the last pass read it, for the versions it bumps.
+    pub mapped: Mapped,
+    /// The streams it shows as Inputs, shared with [`Node::map`]'s.
+    pub known: SharedKnown,
 }
 
 /// How many snapshots in a row a refresh pass lets go as stale before it applies one anyway.
@@ -184,6 +210,10 @@ pub const STALE_TRIES: usize = 3;
 
 /// Makes the Connection API's face for a request from a peer (none: a scheduled activation).
 pub type FaceFn = Arc<dyn Fn(Option<SocketAddr>) -> Box<dyn Face + Send> + Send + Sync>;
+
+/// Makes the Channel Mapping API's way to the engine, for a request from a peer (none: a
+/// scheduled activation).
+pub type MapFn = Arc<dyn Fn(Option<SocketAddr>) -> CoreMap + Send + Sync>;
 
 /// The node, shared by the listener, the refresh and the registration.
 pub type Shared_ = Arc<Mutex<Node>>;
@@ -215,13 +245,18 @@ impl Node {
         edits: Arc<AtomicU64>,
     ) -> Node {
         let snap = snapshot(core, &settings);
+        let cors_of_channels = cors.clone();
         let mut resources = snap.resources.clone();
         let changes = Versions::carry(None, &mut resources, now);
         let mut registrar = Registrar::new(resources.node.clone());
         for r in changes.changed.into_iter().skip(1) {
             registrar.set(r);
         }
+        let mapped = snap.mapped.clone();
+        // Differs at every start: activation identifiers are made from it.
+        let seed = Uuid::new_v5(&resources.node.core.id, format!("run:{now}").as_bytes());
         let mut api = Api::new(resources, cors.clone());
+        api.set_other_apis(OTHER_APIS.to_vec());
         let mut served = Served::default();
         // The same resources again: their versions stay; the Connection API is filled.
         let _ = sync(&mut api, &mut served, &cors, snap, now);
@@ -240,6 +275,15 @@ impl Node {
             wake: Default::default(),
             query_found: BTreeMap::new(),
             query_apis: Default::default(),
+            channels: ChannelMapping::new(seed, cors_of_channels),
+            map: None,
+            scheduled: Default::default(),
+            changes: Default::default(),
+            change_rate: Default::default(),
+            refused: Default::default(),
+            rounds: Default::default(),
+            mapped,
+            known: Default::default(),
         }
     }
 
@@ -295,8 +339,11 @@ impl Node {
     /// ones in a row, under the node's lock then the core's, when it cannot be stale. Returns
     /// whether anything changed.
     pub fn apply_now(&mut self, snap: Snapshot, now: TaiTime) -> bool {
+        let mapped = snap.mapped.clone();
         let Synced { changes, queued } =
             sync(&mut self.api, &mut self.served, &self.cors, snap, now);
+        // The channel map's changes, whoever made them (IS-08 "Version Increments").
+        let remapped = self.remapped(mapped, now);
         let mut changed = !changes.is_empty();
         for id in changes.removed {
             self.registrar.remove(id);
@@ -307,13 +354,223 @@ impl Node {
             }
         }
         let from_is05 = queued.into_iter().chain(take_changed(&mut self.api));
-        for r in changes.changed.into_iter().chain(from_is05) {
+        // After the others: a resource changed twice is registered as it is last.
+        for r in changes.changed.into_iter().chain(from_is05).chain(remapped) {
             changed = true;
             let k = kind_index(&r);
             self.ver[k] = self.ver[k].wrapping_add(1);
             self.registrar.set(r);
         }
         changed
+    }
+
+    /// The channel map as it is now: what changed with it since the last gets a new version.
+    fn remapped(&mut self, mapped: Mapped, now: TaiTime) -> Vec<Registration> {
+        self.known
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .see(&mapped);
+        let changed = mapped.bump(&self.mapped, &mut self.api, now);
+        self.mapped = mapped;
+        changed
+    }
+
+    /// Registers again what the Channel Mapping API changed (the map read again from the
+    /// engine), without waiting for the next pass.
+    fn take_mapped(&mut self, map: &CoreMap, now: TaiTime) {
+        let mapped = Mapped::of(&lock(&map.core));
+        for r in self.remapped(mapped, now) {
+            let k = kind_index(&r);
+            self.ver[k] = self.ver[k].wrapping_add(1);
+            self.registrar.set(r);
+        }
+    }
+
+    /// Makes the scheduled channel maps that are due, and says so. Before a request is answered
+    /// too, or the history would name its peer for them.
+    fn make_scheduled(&mut self, map: &MapFn, now: TaiTime) {
+        let mut map = map(None);
+        let done = self.channels.poll(now, &mut map);
+        if done.is_empty() {
+            return;
+        }
+        self.take_mapped(&map, now);
+        let lines: Vec<String> = done
+            .into_iter()
+            .filter_map(|a| {
+                let failed = a.result.err().map(|e| e.error);
+                self.scheduled.ended(&a.id, failed.as_deref())
+            })
+            .collect();
+        say_as(&map, lines);
+    }
+
+    /// Makes the scheduled changes of sends and receivers that are due, and says so. Returns
+    /// what it could not say as the schedule's (no channel map).
+    fn make_changes(&mut self, now: TaiTime, face: &mut DynFace) -> Vec<String> {
+        let done = self.api.poll(now, face).into_iter();
+        let done: Vec<_> = done
+            .map(|a| (a.id, a.result.err().map(|e| e.error)))
+            .collect();
+        let names: BTreeMap<Uuid, String> = done
+            .iter()
+            .map(|(id, _)| (*id, self.name_of(*id)))
+            .collect();
+        let lines = self.changes.ended(done, |id| names[&id].clone());
+        match &self.map {
+            Some(map) if !lines.is_empty() => {
+                say_as(&map(None), lines);
+                Vec::new()
+            }
+            _ => lines,
+        }
+    }
+
+    /// A map scheduled on a pinned engine is refused at once, not when it is due: the pin is
+    /// `--pinned`'s, so it lasts as long as the engine runs, and no schedule outlives that. The
+    /// API has taken it, checked as any other; it is taken out again.
+    fn refuse_pinned(
+        &mut self,
+        map: &mut CoreMap,
+        req: &Request<'_>,
+        now: TaiTime,
+        answer: &mut HttpResponse,
+    ) {
+        let pinned = lock(&map.core).store_mode() == Mode::Pinned;
+        if !pinned || (req.method, answer.status) != ("POST", 202) {
+            return;
+        }
+        let body: Option<serde_json::Value> = serde_json::from_slice(&answer.body).ok();
+        let id = body.and_then(|v| Some(v.as_object()?.keys().next()?.clone()));
+        if let Some(id) = id {
+            let target = format!("/x-nmos/channelmapping/v1.0/map/activations/{id}");
+            let mut delete = Request::new("DELETE", &target);
+            // Its own, so with no Origin to be refused for.
+            delete.host = req.host;
+            self.channels.handle(&delete, now, map);
+        }
+        let error = format!("{}: nothing was scheduled", Refused::Pinned);
+        let body = serde_json::json!({"code": 423, "error": error, "debug": null});
+        (answer.status, answer.body) = (423, body.to_string().into_bytes());
+    }
+
+    /// Says that a request scheduled a channel map, or deleted one.
+    fn tell_scheduled(&mut self, map: &CoreMap, req: &Request<'_>, answer: &HttpResponse) {
+        let line = match (req.method, answer.status) {
+            ("POST", 202) => {
+                let now = (map.now)();
+                let c = lock(&map.core);
+                if !known_of(&map.known).tell_scheduled(now.0, &map.who) {
+                    return;
+                }
+                let now = (now.1, (map.tai)());
+                self.scheduled.taken(&c, &answer.body, now, &map.who.peer)
+            }
+            ("DELETE", 204) => self.scheduled.deleted(req.target),
+            _ => None,
+        };
+        say_as(map, line);
+    }
+
+    fn limits(&self) -> rate::Limits {
+        let all = self.api.resources();
+        rate::Limits::of(all.senders.len() + all.receivers.len())
+    }
+
+    /// The answer to a request for more changes than its address may make now (see [`rate`]):
+    /// refused whole, before any is made. 503 with `Retry-After`, which neither API lists for a
+    /// change, but a controller has to handle any 5xx.
+    fn too_many_changes(&mut self, req: &Request<'_>, peer: SocketAddr) -> Option<HttpResponse> {
+        let (may, now) = (self.limits(), Instant::now());
+        let n = rate::changes(is_channel_mapping(req.target), req.method, req.body);
+        let over = self.change_rate.take(peer.ip(), n, may, now).err();
+        self.tell_rate(may, now);
+        let over = over?;
+        let (status, then) = match over.retry {
+            Some(s) => (503, format!("try again in {s} s")),
+            None => (400, "ask for fewer in one request".to_string()),
+        };
+        let bound = over.bound;
+        let error = format!("{bound}, from this address: nothing was changed, {then}");
+        let mut r = refusal(status);
+        if let Some(s) = over.retry {
+            r.headers.push(("Retry-After", s.to_string()));
+        }
+        let body = serde_json::json!({"code": status, "error": error, "debug": null});
+        r.body = serde_json::to_vec(&body).unwrap_or_default();
+        Some(r)
+    }
+
+    /// Says which addresses are refused or held, and which no more.
+    fn tell_rate(&mut self, may: rate::Limits, now: Instant) {
+        let lines = self.change_rate.take_lines(may, now);
+        if let Some(map) = self.map.as_ref().filter(|_| !lines.is_empty()) {
+            let map = map(None);
+            let at = (map.now)().1;
+            let mut c = lock(&map.core);
+            for line in lines {
+                c.say(at, 0, line);
+            }
+        }
+    }
+
+    /// The sends and receivers with a scheduled change, and when it is due.
+    fn waiting(&self) -> BTreeMap<Uuid, TaiTime> {
+        let all = self.api.resources();
+        let sends = all.senders.iter().filter_map(|s| {
+            let due = self.api.sender(s.core.id)?.deadline()?;
+            Some((s.core.id, due))
+        });
+        let receivers = all.receivers.iter().filter_map(|r| {
+            let due = self.api.receiver(r.core.id)?.deadline()?;
+            Some((r.core.id, due))
+        });
+        sends.chain(receivers).collect()
+    }
+
+    fn name_of(&self, id: Uuid) -> String {
+        let name = refused::name_of(self.api.resources(), id);
+        // The name in quotes, after its kind ("send").
+        let name = name.map(|(_, name)| match name.split_once(' ') {
+            Some((kind, name)) => format!("{kind} {name:?}"),
+            None => name,
+        });
+        name.unwrap_or_else(|| id.to_string())
+    }
+
+    /// Says what a request to the Connection API scheduled or deleted: `before` is what waited
+    /// before it.
+    fn tell_changes(&mut self, map: &CoreMap, before: &BTreeMap<Uuid, TaiTime>) {
+        let after = self.waiting();
+        self.changes.keep(|id| before.contains_key(&id));
+        let gone: Vec<Uuid> = before
+            .keys()
+            .filter(|id| !after.contains_key(id))
+            .copied()
+            .collect();
+        let mut lines = self.changes.deleted(&gone);
+        let tai = (map.tai)();
+        let new: Vec<_> = after
+            .into_iter()
+            .filter(|(id, due)| before.get(id) != Some(due))
+            .map(|(id, due)| {
+                let left = due
+                    .checked_sub(tai)
+                    .map_or(0, |d| d.as_duration().as_millis());
+                (
+                    id,
+                    self.name_of(id),
+                    u64::try_from(left).unwrap_or(u64::MAX),
+                )
+            })
+            .collect();
+        let now = (map.now)();
+        if !new.is_empty() && known_of(&map.known).tell_scheduled(now.0, &map.who) {
+            lines.extend(self.changes.taken(new, now.1, &map.who.peer));
+        }
+        if !lines.is_empty() {
+            say_as(map, lines);
+        }
     }
 
     /// Registers again what the Connection API changed (an activation), without waiting for
@@ -369,21 +626,66 @@ impl Node {
         self.update_query_apis();
     }
 
+    /// The address of the registry in use, or tried now.
+    fn registry_at(&self) -> Option<String> {
+        let r = self.registrar.registry()?;
+        self.registries.get(&r.name).map(|(at, _)| at.to_string())
+    }
+
+    /// What the registry refuses, in words for the alert.
+    fn refused_now(&mut self) -> Option<String> {
+        self.refused.keep(self.api.resources());
+        let in_use = self
+            .registry_at()
+            .filter(|_| self.registrar.is_registered());
+        self.refused.alert(self.api.resources(), in_use.as_deref())
+    }
+
     /// The registration's events as history lines.
     pub fn take_lines(&mut self) -> Vec<String> {
+        self.take_lines_at(Instant::now())
+    }
+
+    fn take_lines_at(&mut self, now: Instant) -> Vec<String> {
         let mut lines = std::mem::take(&mut self.said);
+        lines.extend(self.rounds.idle(now));
+        let at = self.registry_at().unwrap_or_default();
         for e in self.registrar.take_events() {
+            // A registry that forgets the engine again and again is said once, then counted.
+            match &e {
+                Event::StaleRecord(r) | Event::Forgotten(r) => {
+                    self.refused.afresh();
+                    let line = match e {
+                        Event::Forgotten(_) => format!(
+                            "NMOS: the registry {r} forgot this node: registering everything again"
+                        ),
+                        _ => format!(
+                            "NMOS: the registry {r} still held this node from before: registering it again"
+                        ),
+                    };
+                    lines.extend(self.rounds.begin(now, r, line));
+                    continue;
+                }
+                Event::Rejected { id, status } => {
+                    let (all, again) = (self.api.resources(), self.rounds.again());
+                    lines.extend(self.refused.refuse(all, &at, (*id, *status), again));
+                    continue;
+                }
+                // At another registry than the one that forgets, the rounds are over.
+                Event::Registered(r) if self.rounds.at(r) => {
+                    if self.rounds.again() {
+                        continue;
+                    }
+                }
+                _ => lines.extend(self.rounds.end()),
+            }
+            if matches!(e, Event::NoRegistry) {
+                self.refused.afresh();
+            }
             lines.push(match e {
                 Event::Registered(r) => format!("NMOS: registered with the registry {r}"),
-                Event::Rejected { id, status } => {
-                    format!("NMOS: the registry refused resource {id} ({status}); it is tried again when it changes")
-                }
-                Event::StaleRecord(r) => format!(
-                    "NMOS: the registry {r} still held this node from before: registering it again"
-                ),
-                Event::Forgotten(r) => {
-                    format!("NMOS: the registry {r} forgot this node: registering everything again")
-                }
+                // Said above.
+                Event::Rejected { .. } | Event::StaleRecord(_) | Event::Forgotten(_) => continue,
                 Event::Failed { registry, answer } => match answer {
                     Answer::Status(s) => {
                         format!("NMOS: the registry {registry} answered {s}: trying the next")
@@ -513,6 +815,7 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         202 => "Accepted",
+        204 => "No Content",
         307 => "Temporary Redirect",
         400 => "Bad Request",
         403 => "Forbidden",
@@ -520,6 +823,7 @@ fn reason(status: u16) -> &'static str {
         405 => "Method Not Allowed",
         411 => "Length Required",
         413 => "Content Too Large",
+        415 => "Unsupported Media Type",
         423 => "Locked",
         500 => "Internal Server Error",
         501 => "Not Implemented",
@@ -534,10 +838,11 @@ pub fn write_answer(r: &HttpResponse) -> Vec<u8> {
     for (k, v) in &r.headers {
         out.push_str(&format!("{k}: {v}\r\n"));
     }
-    out.push_str(&format!(
-        "Content-Length: {}\r\nConnection: close\r\n\r\n",
-        r.body.len()
-    ));
+    // A 204 has no body, and says no length (RFC 9110 section 8.6).
+    if r.status != 204 {
+        out.push_str(&format!("Content-Length: {}\r\n", r.body.len()));
+    }
+    out.push_str("Connection: close\r\n\r\n");
     let mut out = out.into_bytes();
     if r.send_body {
         out.extend_from_slice(&r.body);
@@ -553,6 +858,16 @@ fn refusal(status: u16) -> HttpResponse {
         body: serde_json::to_vec(&body).unwrap_or_default(),
         send_body: true,
     }
+}
+
+/// History lines as made by whoever `map` is for.
+fn say_as(map: &CoreMap, lines: impl IntoIterator<Item = String>) {
+    let at = (map.now)().1;
+    lock(&map.core).made_by(map.who.clone(), |c| {
+        for line in lines {
+            c.say(at, 0, line);
+        }
+    });
 }
 
 async fn read_request(
@@ -623,13 +938,47 @@ async fn serve_one(
                         req = req.with_content_type(t);
                     }
                     req.request_headers = head.request_headers.as_deref();
-                    let mut face = DynFace(face(Some(peer)));
                     let mut n = lock_node(&node);
+                    if let Some(map) = n.map.clone().filter(|_| is_channel_mapping(req.target)) {
+                        n.channels
+                            .set_host_names(crate::heads::host_name_of(&head.host));
+                        if let Some(answer) = n.too_many_changes(&req, peer) {
+                            REFUSED.fetch_add(1, Ordering::Relaxed);
+                            return answer;
+                        }
+                        let now = tai_now();
+                        n.make_scheduled(&map, now);
+                        let mut map = map(Some(peer));
+                        let mut answer = n.channels.handle(&req, now, &mut map);
+                        n.refuse_pinned(&mut map, &req, now, &mut answer);
+                        n.tell_scheduled(&map, &req, &answer);
+                        if req.method == "POST" && answer.status == 200 {
+                            n.take_mapped(&map, now);
+                        }
+                        // As below.
+                        if answer.status == 202 {
+                            n.wake.notify_one();
+                        }
+                        return answer;
+                    }
+                    let mut face = DynFace(face(Some(peer)));
                     // The listener's Host rule has decided, for this connection; the API's own
                     // check is given the name it let in, and no other.
                     n.api.set_host_names(crate::heads::host_name_of(&head.host));
+                    if let Some(answer) = n.too_many_changes(&req, peer) {
+                        REFUSED.fetch_add(1, Ordering::Relaxed);
+                        return answer;
+                    }
+                    let before = n.waiting();
                     let answer = n.api.handle(&req, tai_now(), &mut face);
                     n.take_activated();
+                    if let Some(map) = n
+                        .map
+                        .clone()
+                        .filter(|_| !matches!(req.method, "GET" | "HEAD"))
+                    {
+                        n.tell_changes(&map(Some(peer)), &before);
+                    }
                     // A scheduled activation (202) may be due before the refresh's next pass.
                     if answer.status == 202 {
                         n.wake.notify_one();
@@ -845,6 +1194,12 @@ pub async fn call_registry(to: SocketAddr, call: &Call) -> (Answer, Option<Strin
     }
 }
 
+/// The entry a call registers, if it is one that does.
+fn entry_of(call: &Call) -> Option<Uuid> {
+    let v: serde_json::Value = serde_json::from_slice(call.body.as_deref()?).ok()?;
+    v["data"]["id"].as_str()?.parse().ok()
+}
+
 /// Drives the registration: makes each call the registrar asks for, and waits until its next
 /// wake or a short while. Lines for the history go to `say`. Runs until the task is dropped,
 /// or, once the registrar is shut down, until it has unregistered.
@@ -864,6 +1219,7 @@ pub async fn register(
         };
         match call {
             Some((to, call)) => {
+                let entry = entry_of(&call);
                 let (answer, location) = match to {
                     Some(to) => call_stopping(to, call, stop.clone()).await,
                     None => (Answer::Failed, None),
@@ -872,6 +1228,9 @@ pub async fn register(
                     let mut n = lock_node(&node);
                     let now = start.elapsed();
                     n.registrar.answer_at(now, answer, location.as_deref());
+                    if let (Some(id), Answer::Status(200 | 201)) = (entry, answer) {
+                        n.refused.took(id);
+                    }
                     n.update_query_apis();
                     n.take_lines()
                 };
@@ -1501,6 +1860,8 @@ pub async fn refresh(
         let n = lock_node(&node);
         (n.settings.clone(), n.edits.clone(), n.wake.clone())
     };
+    // What the registry refuses, as last told.
+    let mut refused: Option<String> = None;
     while !*stop.borrow() {
         // Scheduled activations that are due (the face takes the core's lock: node, then
         // core, as the listener does). Off the runtime's thread, as the listener's are: the
@@ -1511,20 +1872,14 @@ pub async fn refresh(
                 let mut n = lock_node(&node);
                 let now = tai_now();
                 let mut scheduled = DynFace(face(None));
-                let lines: Vec<String> = n
-                    .api
-                    .poll(now, &mut scheduled)
-                    .into_iter()
-                    .filter_map(|a| {
-                        a.result.err().map(|e| {
-                            format!(
-                                "NMOS: the scheduled activation of {} failed: {}",
-                                a.id, e.error
-                            )
-                        })
-                    })
-                    .collect();
+                let lines = n.make_changes(now, &mut scheduled);
                 n.take_activated();
+                if let Some(map) = n.map.clone() {
+                    map(None).tell_rest();
+                    let may = n.limits();
+                    n.tell_rate(may, Instant::now());
+                    n.make_scheduled(&map, now);
+                }
                 lines
             })
         };
@@ -1555,10 +1910,18 @@ pub async fn refresh(
         for l in lines {
             say(l);
         }
+        // The node's lock, then the core's, each alone.
+        let now_refused = lock_node(&node).refused_now();
+        if now_refused != refused {
+            lock(&core).nmos_refused(unix_now_ms(), now_refused.clone());
+            refused = now_refused;
+        }
         // Until the next pass, or a scheduled activation due sooner.
         let wait = {
             let n = lock_node(&node);
-            n.api.next_deadline().map_or(REFRESH, |d| {
+            let due = n.api.next_deadline().into_iter();
+            let due = due.chain(n.channels.next_deadline()).min();
+            due.map_or(REFRESH, |d| {
                 // Past already: at once.
                 d.checked_sub(tai_now())
                     .map_or(Duration::ZERO, |d| d.as_duration())
@@ -1579,7 +1942,7 @@ pub async fn refresh(
 // ---- Start and stop. ----
 
 /// What `--nmos` and its flags ask for.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Start {
     pub settings: NodeSettings,
     /// Shared with the Connection API's face: moves with each change it applies.
@@ -1591,6 +1954,11 @@ pub struct Start {
     pub development: bool,
     /// Shared with the face's [`RegistryFinder`]: the registry's Query APIs.
     pub query_apis: QueryApis,
+    /// The Channel Mapping API's way to the engine, and the streams it shows, which are the
+    /// same ones; none: it is not served.
+    pub map: Option<(MapFn, SharedKnown)>,
+    /// What an IS-09 System API's parameters are compared with; none: none is looked for.
+    pub ours: Option<system::Ours>,
 }
 
 /// A node being served: its tasks.
@@ -1601,6 +1969,8 @@ pub struct Running {
     serving: Option<tokio::task::JoinHandle<()>>,
     refreshing: Option<tokio::task::JoinHandle<()>>,
     registering: Option<tokio::task::JoinHandle<()>>,
+    /// The IS-09 read; ends by itself.
+    system: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// Dropped without [`Running::stop`] (an early return): every task is ended at once, so the
@@ -1611,6 +1981,7 @@ impl Drop for Running {
             &mut self.serving,
             &mut self.refreshing,
             &mut self.registering,
+            &mut self.system,
         ] {
             if let Some(t) = t.take() {
                 t.abort();
@@ -1645,10 +2016,33 @@ pub async fn start(
         start.edits.clone(),
     );
     n.query_apis = start.query_apis.clone();
+    if let Some((map, known)) = start.map {
+        n.map = Some(map);
+        n.known = known;
+    }
     n.activated = start.activated.clone();
     let node = Arc::new(Mutex::new(n));
     let discovery = Discovery::new(&start.registries, start.development, &name);
     let (stop, stopping) = watch::channel(false);
+    let system = mdns.clone().zip(start.ours).map(|(mdns, ours)| {
+        let (node, say, stopping) = (node.clone(), say.clone(), stopping.clone());
+        let (core, said) = (core.clone(), say.clone());
+        let tell = move |told: system::Told| {
+            for line in told.lines {
+                said(line);
+            }
+            lock(&core).nmos_system(unix_now_ms(), told.other, told.domain, told.slow);
+        };
+        tokio::spawn(system::read(
+            node,
+            mdns,
+            start.development,
+            ours,
+            say,
+            tell,
+            stopping,
+        ))
+    });
     let serving = tokio::spawn(serve(listener, node.clone(), start.options, face.clone()));
     let refreshing = tokio::spawn(refresh(
         node.clone(),
@@ -1667,6 +2061,7 @@ pub async fn start(
         serving: Some(serving),
         refreshing: Some(refreshing),
         registering: Some(registering),
+        system,
     })
 }
 
@@ -1713,5 +2108,9 @@ pub fn mac_of(name: &str) -> Option<[u8; 6]> {
     (out != [0; 6]).then_some(out)
 }
 
+pub mod rate;
+pub mod refused;
+mod scheduled;
+pub mod system;
 #[cfg(test)]
 mod tests;

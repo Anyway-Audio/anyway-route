@@ -196,6 +196,7 @@ impl Node {
             now: Arc::new(move || clock.now()),
             tai: Arc::new(|| TaiTime::new(2, 0).unwrap()),
             edits: Arc::new(AtomicU64::new(0)),
+            known: Default::default(),
             activated: Default::default(),
             who: CoreFace::source(None),
             find: None,

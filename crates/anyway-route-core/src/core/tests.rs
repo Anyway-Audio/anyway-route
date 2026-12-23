@@ -497,6 +497,47 @@ fn a_read_only_patch_takes_changes_in_memory_only() {
 }
 
 #[test]
+fn another_nmos_system_or_ptp_domain_is_an_alert_and_changes_nothing() {
+    let d = Dir::new("nmos-system");
+    let mut c = open(&d);
+    c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    let before = c.patch().clone();
+    c.nmos_system(2_000, None, None, None);
+    assert!(c.health().alerts().is_empty());
+    c.nmos_system(
+        3_000,
+        Some("now B, before A".into()),
+        Some("127, not 0".into()),
+        Some("every 600 s".into()),
+    );
+    let alerts: Vec<_> = c
+        .health()
+        .alerts()
+        .iter()
+        .map(|a| (a.kind, a.text.as_str()))
+        .collect();
+    assert_eq!(
+        alerts,
+        [
+            (
+                AlertKind::OtherSystem,
+                "another NMOS system than the last time: now B, before A"
+            ),
+            (
+                AlertKind::SystemDomain,
+                "the NMOS system uses another PTP domain: 127, not 0"
+            ),
+            (
+                AlertKind::SlowHeartbeat,
+                "NMOS controllers may lose sight of this engine: every 600 s"
+            ),
+        ]
+    );
+    assert_eq!(c.patch(), &before);
+}
+
+#[test]
 fn a_pinned_engine_with_only_the_previous_copy_runs_on_it() {
     let d = Dir::new("pinned-prev");
     {
@@ -2772,6 +2813,291 @@ fn a_wandering_path_delay_does_not_fill_the_event_log() {
     assert_eq!(after, logged + 1);
 }
 
+// --- a take: many routes in one edit
+
+fn line(output: u16, to: Option<(&str, u16)>) -> RouteLine {
+    RouteLine {
+        output,
+        to: to.map(|(n, c)| (n.to_string(), c)),
+        expects: None,
+    }
+}
+
+/// Outputs 1 to 4; A on 1 and 2, B on 3.
+fn routed(d: &Dir) -> Core {
+    let mut c = open(d);
+    c.add(1, 1_000, sub(1, "A", &[(1, 1), (2, 2)], None))
+        .unwrap();
+    c.add(1, 1_000, sub(2, "B", &[(3, 1)], None)).unwrap();
+    c.take_notices();
+    c.take_actions();
+    c
+}
+
+fn lines_said(c: &Core) -> Vec<String> {
+    c.history().since(0).into_iter().map(|e| e.line).collect()
+}
+
+#[test]
+fn a_take_saves_the_file_once_and_tells_once() {
+    let d = Dir::new("take-once");
+    let mut c = routed(&d);
+    let before = c.patch().clone();
+    let said = lines_said(&c).len();
+    let edit = c
+        .take(
+            2,
+            2_000,
+            &[
+                line(1, Some(("B", 2))),
+                line(3, Some(("New", 1))),
+                line(4, Some(("A", 1))),
+            ],
+            Some("Show open"),
+        )
+        .unwrap();
+    assert_eq!(saved(&d), *c.patch());
+    assert_eq!(c.patch().plays(1), Some(("B", 2)));
+    assert_eq!(c.patch().plays(3), Some(("New", 1)));
+    assert_eq!(c.patch().plays(4), Some(("A", 1)));
+    assert_eq!(edit.outputs.len(), 3);
+    // One save: the copy kept from before the last save is the patch before the take, not a
+    // patch part of the way through it.
+    let mut previous = Store::at(d.0.join("patch.toml.previous"));
+    let Loaded::Patch(p) = previous.load() else {
+        panic!("no previous copy");
+    };
+    assert_eq!(p.subscriptions, before.subscriptions);
+    let notices = c.take_notices();
+    let endpoints = notices.iter().filter(|n| **n == Notice::Endpoints).count();
+    assert_eq!(endpoints, 1, "{notices:?}");
+    let new = lines_said(&c)[said..].to_vec();
+    assert_eq!(new[0], "took 3 routes (Show open)");
+    assert_eq!(
+        new[1..4],
+        [
+            "output 1 (Out 1): \"B\" channel 2, was \"A\" channel 1",
+            "output 3 (Out 3): \"New\" channel 1, was \"B\" channel 1",
+            "output 4 (Out 4): \"A\" channel 1, was nothing",
+        ]
+    );
+    // The resolver knows the added subscription.
+    assert!(c.state(3).is_some());
+}
+
+#[test]
+fn a_take_that_cannot_be_saved_changes_nothing() {
+    let d = Dir::new("take-fail");
+    let mut c = routed(&d);
+    let before = c.patch().clone();
+    let said = lines_said(&c).len();
+    break_folder(&d);
+    let got = c.take(
+        2,
+        2_000,
+        &[line(1, Some(("B", 2))), line(4, Some(("New", 1)))],
+        None,
+    );
+    assert!(matches!(got, Err(Refused::NotSaved(_))), "{got:?}");
+    assert_eq!(*c.patch(), before);
+    assert!(c.take_actions().is_empty());
+    assert!(c.take_notices().is_empty());
+    assert!(c.state(3).is_none());
+    assert_eq!(lines_said(&c).len(), said);
+}
+
+#[test]
+fn one_unexpected_output_refuses_the_whole_take_in_the_core() {
+    let d = Dir::new("take-changed");
+    let mut c = routed(&d);
+    let before = c.patch().clone();
+    let mut second = line(3, Some(("A", 3)));
+    // Output 3 plays B's channel 1; the take was made up when it played nothing.
+    second.expects = Some(None);
+    let got = c.take(2, 2_000, &[line(1, Some(("B", 2))), second], None);
+    assert_eq!(got, Err(Refused::Patch(PatchError::Changed(3))));
+    assert_eq!(*c.patch(), before);
+    assert_eq!(saved(&d), before);
+    assert!(c.take_notices().is_empty());
+}
+
+#[test]
+fn an_empty_take_and_one_that_changes_nothing_save_and_say_nothing() {
+    let d = Dir::new("take-nothing");
+    let mut c = routed(&d);
+    let said = lines_said(&c).len();
+    // Nothing can be saved: a take that changes nothing does not try.
+    break_folder(&d);
+    assert!(c.take(2, 2_000, &[], None).unwrap().is_empty());
+    let same = [
+        line(1, Some(("A", 1))),
+        line(3, Some(("B", 1))),
+        line(4, None),
+    ];
+    assert!(c.take(2, 2_000, &same, Some("Same")).unwrap().is_empty());
+    assert!(c.take_notices().is_empty());
+    assert!(c.take_actions().is_empty());
+    assert_eq!(lines_said(&c).len(), said);
+}
+
+#[test]
+fn a_pinned_engine_refuses_a_take() {
+    let d = Dir::new("take-pinned");
+    drop(routed(&d));
+    let mut c = open_in(&d, Mode::Pinned);
+    let before = c.patch().clone();
+    let got = c.take(2, 2_000, &[line(4, Some(("A", 1)))], None);
+    assert_eq!(got, Err(Refused::Pinned));
+    assert_eq!(*c.patch(), before);
+}
+
+/// A click on the page, as the engine is asked for it today: `view::route_plan`'s calls on
+/// the engine's endpoints as the page reads them, made one by one.
+fn click(c: &mut Core, name: &str, channel: u16, output: u16, on: bool) {
+    use crate::view::fixtures::{engine, out, state, sub_in_set, with, with_ports};
+    use crate::view::{route_plan, to_output, Call};
+    let p = c.patch().clone();
+    let endpoints = p
+        .subscriptions
+        .iter()
+        .map(|s| {
+            let map = s
+                .map
+                .iter()
+                .map(|m| to_output(m.channel, m.output))
+                .collect();
+            sub_in_set(s.id, &s.name, map, s.redundant_set)
+        })
+        .collect();
+    let ports = (1..=p.outputs.len() as u16).map(out).collect();
+    let mut dev = with_ports(with(engine("e", "Engine"), endpoints), ports);
+    dev.states = p
+        .subscriptions
+        .iter()
+        .map(|s| state(s.id, u8::from(s.enabled), &s.name))
+        .collect();
+    for call in route_plan(&dev, name, channel, output, on).unwrap() {
+        match call {
+            Call::Add { endpoint } => {
+                let id = c.patch().next_id();
+                let mut new = sub(id, name, &[], None);
+                new.label = String::new();
+                new.last_ptp = false;
+                // As the face adds one that is named and not described.
+                new.follow = Some(c.follow_of(name, None));
+                new.redundant_set = endpoint.redundant_set_id;
+                new.map = endpoint
+                    .channel_map
+                    .0
+                    .iter()
+                    .map(|(channel, port)| MapEntry {
+                        output: port.index,
+                        channel: *channel,
+                    })
+                    .collect();
+                c.add(1, 1_000, new).unwrap();
+            }
+            Call::SetMap { id, map, .. } => {
+                let map = map
+                    .iter()
+                    .map(|(channel, port)| MapEntry {
+                        output: port.index,
+                        channel: *channel,
+                    })
+                    .collect();
+                c.set_map(1, 1_000, id, map).unwrap();
+            }
+            Call::Start { id } => c.set_enabled(1, 1_000, id, true).unwrap(),
+            Call::Delete { id } => c.remove(1, 1_000, id).unwrap(),
+        }
+    }
+}
+
+/// The key test of a take: whatever the patch and the lines, it leaves the patch that the
+/// page's clicks, one a line in the lines' order, would have left.
+#[test]
+fn a_take_is_what_the_clicks_would_have_made() {
+    // A small generator of its own (no dependency): the same patches and lines every run.
+    let mut seed = 0x2026_1222_u64;
+    let mut next = move |n: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    const NAMES: [&str; 5] = ["A", "B", "C", "D", "E"];
+    const OUTPUTS: u16 = 6;
+    for round in 0..300 {
+        let (da, db) = (Dir::new("take-clicks-a"), Dir::new("take-clicks-b"));
+        let make = |d: &Dir| {
+            Core::open(
+                Store::at(d.file()),
+                None,
+                "Anyway Route test",
+                None,
+                (1..=OUTPUTS).map(|n| format!("Out {n}")).collect(),
+                true,
+                0,
+                1_000,
+            )
+        };
+        let (mut a, mut b) = (make(&da), make(&db));
+        // Up to four subscriptions, to names that may repeat, some turned off, some on no
+        // output; no output in two maps.
+        let mut free: Vec<u16> = (1..=OUTPUTS).collect();
+        for _ in 0..next(5) {
+            let mut map = Vec::new();
+            for _ in 0..next(3) {
+                if free.is_empty() {
+                    break;
+                }
+                let output = free.remove(next(free.len() as u64) as usize);
+                map.push((output, next(3) as u16 + 1));
+            }
+            let id = a.patch().next_id();
+            let mut s = sub(id, NAMES[next(4) as usize], &map, None);
+            s.redundant_set = id as u16;
+            s.enabled = next(4) != 0;
+            a.add(1, 1_000, s.clone()).unwrap();
+            b.add(1, 1_000, s).unwrap();
+        }
+        // Lines on outputs each named once: to a stream's channel, or to nothing.
+        let mut outputs: Vec<u16> = (1..=OUTPUTS).collect();
+        let mut lines = Vec::new();
+        for _ in 0..=next(u64::from(OUTPUTS)) {
+            let output = outputs.remove(next(outputs.len() as u64) as usize);
+            let to = (next(4) != 0).then(|| (NAMES[next(5) as usize], next(3) as u16 + 1));
+            lines.push(line(output, to));
+        }
+        let start = a.patch().clone();
+        a.take(2, 2_000, &lines, None).unwrap();
+        for l in &lines {
+            match &l.to {
+                Some((name, channel)) => click(&mut b, name, *channel, l.output, true),
+                None => {
+                    // A click turns off the route that is there, whatever subscription has
+                    // it, turned on or not.
+                    let held = b.patch().subscriptions.iter().find_map(|s| {
+                        let e = s.map.iter().find(|e| e.output == l.output)?;
+                        Some((s.name.clone(), e.channel))
+                    });
+                    if let Some((name, channel)) = held {
+                        click(&mut b, &name, channel, l.output, false);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            a.patch().subscriptions,
+            b.patch().subscriptions,
+            "round {round}: from {:?} with {lines:?}",
+            start.subscriptions
+        );
+        assert_eq!(a.patch().next_id(), b.patch().next_id(), "round {round}");
+        assert_eq!(saved(&da), *a.patch(), "round {round}");
+    }
+}
+
 /// A name saved while the limit was 255 characters (here 1,020 bytes) is loaded, shown and
 /// kept through changes of other things; it meets the 255 bytes when it is itself changed.
 #[test]
@@ -2832,4 +3158,56 @@ fn a_longer_saved_name_is_kept_until_it_is_changed() {
     assert_eq!(c.patch().get(1).unwrap().name, old);
     c.set_source(2, 2_000, 1, "x".repeat(255), None).unwrap();
     assert_eq!(c.patch().get(1).unwrap().name.len(), 255);
+}
+
+#[test]
+fn an_edit_held_back_hides_its_own_lines_and_no_others() {
+    use anyway_control_face::Source as Who;
+    let d = Dir::new("held-back");
+    let mut c = open_sends(&d, 2);
+    let send = c
+        .add_send(
+            0,
+            1_000,
+            NewSend {
+                name: "Stage".into(),
+                sources: vec![1],
+                enabled: false,
+            },
+        )
+        .unwrap();
+    // Saving failed before; this edit saves, and that is news of the engine's own.
+    c.save_failing = true;
+    let seen = c.history().since(0).last().map_or(0, |e| e.seq);
+    let events = c.events().last_seq();
+    let peer = Who::device();
+    let ((), says) = c.made_by_telling(peer.clone(), false, |c| {
+        c.set_send_sources(0, 2_000, send, vec![2]).unwrap();
+        c.say(2_000, send, "of this send");
+        c.say(2_000, 77, "of another stream");
+        c.say_output(2_000, 1, &None, &Some(("Desk".into(), 1)));
+    });
+    assert!(says);
+    let said: Vec<String> = c
+        .history()
+        .since(seen)
+        .into_iter()
+        .map(|e| e.line)
+        .collect();
+    assert_eq!(
+        said,
+        ["the patch file is being saved again", "of another stream"]
+    );
+    assert_eq!(c.events().last_seq(), events);
+    // Nothing of its own: it had nothing to say.
+    let ((), says) = c.made_by_telling(peer.clone(), false, |c| c.say(2_000, 77, "again"));
+    assert!(!says);
+    // One that panics leaves the history speaking, as the engine.
+    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        c.made_by_telling(peer, false, |_| panic!("on purpose"))
+    }));
+    assert!(gone.is_err());
+    let seen = c.history().last_seq();
+    c.say(3_000, 0, "still here");
+    assert_eq!(c.history().since(seen).len(), 1);
 }

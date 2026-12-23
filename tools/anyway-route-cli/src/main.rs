@@ -2514,9 +2514,12 @@ async fn start_nmos(
     let edits = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let query_apis = nmos::QueryApis::default();
     let activated = anyway_route::core::nmos::connection::Activated::default();
+    // The streams the channel map shows, and whose changes have had their lines.
+    let known = anyway_route::core::nmos::mapping::SharedKnown::default();
     let face: nmos::FaceFn = {
-        let (core, settings, edits, activated) = (
+        let (core, known, settings, edits, activated) = (
             core.clone(),
+            known.clone(),
             settings.clone(),
             edits.clone(),
             activated.clone(),
@@ -2534,11 +2537,32 @@ async fn start_nmos(
                 now: Arc::new(move || clock.now()),
                 tai: Arc::new(nmos::tai_now),
                 edits: edits.clone(),
+                known: known.clone(),
                 activated: activated.clone(),
                 who: anyway_route::core::nmos::connection::CoreFace::source(peer),
                 find: Some(find.clone()),
             })
         })
+    };
+    // The Channel Mapping API's way to the engine, with the streams it shows.
+    let map: nmos::MapFn = {
+        let (core, known, edits) = (core.clone(), known.clone(), edits.clone());
+        Arc::new(move |peer| anyway_route::core::nmos::mapping::CoreMap {
+            core: core.clone(),
+            known: known.clone(),
+            now: Arc::new(move || clock.now()),
+            tai: Arc::new(nmos::tai_now),
+            edits: edits.clone(),
+            who: anyway_route::core::nmos::connection::CoreFace::source(peer),
+        })
+    };
+    let system_file = {
+        let c = lock(core);
+        // Beside the patch file, and only when the store may write there (as the device ID).
+        let keeps = c.store_mode() == Mode::Normal;
+        let dir = c.store_path().parent().map(std::path::Path::to_path_buf);
+        dir.filter(|_| keeps)
+            .map(|d| d.join(nmos::system::SYSTEM_FILE))
     };
     let start = nmos::Start {
         edits,
@@ -2548,6 +2572,11 @@ async fn start_nmos(
         registries: run.nmos_registry.clone(),
         development: run.nmos_dev,
         query_apis,
+        map: Some((map, known)),
+        ours: Some(nmos::system::Ours {
+            domain: (!run.own_clock()).then_some(run.domain),
+            file: system_file,
+        }),
     };
     // Multicast DNS for NMOS: the engine's own (the AES70 announcements'), so one responder
     // runs; on loopback, which that one leaves out, or when it did not start, one of its own on

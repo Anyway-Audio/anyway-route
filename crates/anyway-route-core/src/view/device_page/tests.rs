@@ -645,6 +645,24 @@ fn at(ms: u64) -> anyway_control_face::wire::WireTime {
 }
 
 #[test]
+fn who_made_a_change_is_said_with_how_it_came_and_from_where() {
+    use anyway_control_face::wire::SourceEntry;
+    let said = |kind, via, peer: &str| {
+        super::source_text(&SourceEntry {
+            kind,
+            via,
+            peer: peer.into(),
+            ..SourceEntry::default()
+        })
+    };
+    assert_eq!(said(2, 2, "192.0.2.7:4000"), "anonymous 192.0.2.7");
+    assert_eq!(said(2, 1, "[2001:db8::9]:4000"), "anonymous 2001:db8::9");
+    assert_eq!(said(2, 5, "192.0.2.99:4000"), "NMOS 192.0.2.99");
+    assert_eq!(said(2, 5, ""), "NMOS, scheduled");
+    assert_eq!(said(0, 0, ""), "the device");
+}
+
+#[test]
 fn the_devices_history_is_listed_newest_first_each_line_about_its_endpoint() {
     use anyway_control_face::wire::{HistoryEntry, SourceEntry};
     let src = SourceEntry {
@@ -695,8 +713,8 @@ fn the_devices_history_is_listed_newest_first_each_line_about_its_endpoint() {
             .map(|h| (h.about.as_str(), h.text.as_str(), h.who.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("Desk", "renamed", "anonymous"),
-            ("Stage", "added", "anonymous"),
+            ("Desk", "renamed", "anonymous 192.0.2.50"),
+            ("Stage", "added", "anonymous 192.0.2.50"),
             ("engine", "engine started", "the device"),
             ("endpoint 7", "removed", "Console"),
             ("engine", "x", "source 9"),

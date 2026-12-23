@@ -1,7 +1,7 @@
 # NMOS
 
-An engine started with `--nmos` is an AMWA NMOS node: it serves the IS-04 v1.3 Node API and
-the IS-05 Connection API (v1.1 and v1.2), registers with an NMOS registry, and advertises
+An engine started with `--nmos` is an AMWA NMOS node: it serves the IS-04 v1.3 Node API,
+the IS-05 Connection API (v1.1 and v1.2) and the IS-08 Channel Mapping API (v1.0), registers with an NMOS registry, and advertises
 itself peer-to-peer while no registry is found. NMOS is **off unless `--nmos` is given**.
 
 What is claimed, requirement by requirement, is in [conformance/nmos.md](conformance/nmos.md): our
@@ -35,6 +35,7 @@ advertisement made and withdrawn.
 |---|---|
 | `/x-nmos/node/v1.3/` | The IS-04 v1.3 Node API: `self`, `devices`, `sources`, `flows`, `senders`, `receivers`, each by ID. `PUT /receivers/{id}/target` (deprecated) answers 501. |
 | `/x-nmos/connection/v1.1/`, `/x-nmos/connection/v1.2/` | The IS-05 Connection API: each Sender and Receiver's `constraints`, `staged`, `active`, `transporttype`, a Sender's `transportfile`; `bulk`. Immediate and scheduled (relative, absolute) activations. See "Connection management" below. |
+| `/x-nmos/channelmapping/v1.0/` | The IS-08 Channel Mapping API: `inputs`, `outputs`, `io`, `map/active`, `map/activations` (immediate, relative and absolute). See "Channel mapping" below. |
 
 Every path answers with or without a trailing slash. The answers are those of Anyway Control's
 `anyway-control-nmos`, the NMOS model with no I/O.
@@ -80,6 +81,15 @@ A change made from the routing page or over AES70 shows within 250 ms.
   heartbeat interval. On stop, the node unregisters, children first, within 2 s: once stopping,
   each call is given up after 0.4 s (a call in flight too), and what is not deleted in time the
   registry's garbage collection removes when the heartbeats stop.
+- **Refused by the registry**: an entry it answers with a 4xx is not sent again until it changes.
+  Controllers of that registry do not see it (or see it as it was before the change), so it is an
+  alert on the page, under the network, while it lasts: "NMOS: the registry 192.0.2.5:8010 refuses
+  2 of 9 entries: send Stage left, receiver Out 1-2 (400). Controllers there do not see them. The
+  registry's own log says why." The history names each entry once in the same way. When the node or
+  the device is refused, it says "refuses this engine", and nothing of what is below it.
+  After a failover to a registry that still held the engine, the alert stays and says which one is
+  in use now. A registry that forgets the engine at every heartbeat is said once, then counted in
+  the history every 10 minutes.
 - **Peer-to-peer**: while no registry holds the node, it advertises `_nmos-node._tcp` (on the
   same responder) with `api_proto`, `api_ver`, `api_auth` and the six `ver_` records; withdrawn
   once registered, and at stop.
@@ -219,6 +229,102 @@ Times are TAI read from the system clock.
   send opens. A description made up before then would be wrong: its clock reference (the
   grandmaster's identity) and its media clock offset are only known once the send opens.
 
+## Channel mapping (IS-08)
+
+The patch, channel by channel, for a controller that routes single channels where IS-05 connects
+a pair. It is the same patch: nothing is kept beside it.
+
+| IS-08 | The engine |
+|---|---|
+| Output `out-1`, `out-3`, ... | A pair of the sound device's outputs, the one of a Receiver. Takes any stream's channels, or nothing. |
+| Output `send-<uid>` | A send: each of its channels carries one of the sound device's inputs, never nothing. Its `sourceid` is the send's IS-04 Source. |
+| Input `stream-<uuid>` | A stream the engine receives: one device's (the origin and the session number of its description, and its session name). Its `parent` is the first Receiver that plays it. Two devices that send one name are two Inputs, each named with its device: "Stage (Desk A)", or its address when the device is not found by DNS-SD. |
+| Input `card` | The sound device's inputs. They go to sends only. |
+
+- **An activation is one edit of the patch**, all of it or none: saved once, with a line in the
+  history for the change and one for each output, as made over NMOS by its peer. What it asks for
+  that is there already is left alone.
+- **What it does not name stays as it is.** A click on the page turns a subscription on with all
+  its routes; a map does not, since that would start outputs it does not name. A stream whose
+  subscription is off gets a subscription of its own for the outputs named.
+- **A bound for each address**, shared with IS-05: see "How many changes one address may make".
+  A map over it is refused whole, and not joined with the next, since a controller would then be
+  told that a map took effect when another took its place.
+- On a pinned engine (`--pinned`) every change over NMOS is answered 423, over IS-05 too. That
+  holds for a scheduled one, and for one that is only staged: the pin lasts as long as the engine
+  runs, and nothing that waits outlives that.
+- To play a stream, connect a Receiver to it over IS-05; its channels are then an Input, and any
+  output can take any of them.
+- A stream no output plays any more leaves the patch, as on the page. It stays listed as an Input,
+  so that a controller can route it again: the last 32, until the engine stops.
+- **After a restart** every stream that has a route, also one turned off, is the Input it was, with
+  the same ID, so a map a controller saved still fits. An Input with no route left is forgotten:
+  connect a Receiver to its stream over IS-05 and it is back, with the same ID. The ID is made from
+  the engine's device ID and what makes the stream that device's. A stream whose new name a person
+  took, or whose device has a new address, is another Input, and so is another device that takes its name
+  over: a map saved before is then refused (400), and never plays another device. When only the
+  session number is new (its device was started again, say), or a route made by name got its first
+  description, the ID is new too and `/io` lists that one, but the old one still stands for the
+  stream, until the engine stops.
+- A subscription turned off plays nothing and is shown so.
+- A scheduled activation locks its Outputs (423) until it is made or deleted; at most 64 wait. It
+  is checked again when it is due: if it no longer fits (a stream gone, an output removed),
+  nothing of it is made, and the history says so. Waiting activations are lost when the engine
+  stops. The time is the system clock's, and the change is made at that time, not at that sample.
+- The history says when a channel map is scheduled, for which outputs and when, when it is
+  deleted, and when it is made or fails, with who scheduled it and when. Times in these lines are
+  UTC; the page shows them as the reader's own. A scheduled map past the 5 a minute from one
+  address has only its changes in the history, and a line if it fails. Scheduled changes over
+  IS-05 have the same lines; those of one bulk request share theirs.
+- A scheduled change is made whatever was changed on the page meanwhile. The history names what it
+  wrote over: "output 3 (Out 3): ..., was ...", or "inputs 2, 1, was 1, 2" for a send whose inputs
+  a channel map changed.
+- A changed map, whoever changed it, gives the Device a new `version`, and the Source of each send
+  whose inputs changed.
+
+## How many changes one address may make
+
+For IS-05 and IS-08 together, with N the engine's Senders and Receivers:
+
+| | From one address |
+|---|---|
+| At once | 4 x N changes, at least 64: every Sender and Receiver connected and mapped, twice |
+| After that | 20 a second |
+| Within 10 minutes | 10 x N changes, at least 600; then it is held to 2 a second, until it made fewer than half of that in 10 minutes |
+
+- **What counts**: each activation, immediate or scheduled (when it is asked for): one for a
+  `PATCH` of `/staged`, one for each entry of a bulk request, one for a channel map, whatever it
+  holds. Staging alone, cancelling and reading do not count.
+- **One too many is answered 503** with `Retry-After` in seconds; the whole request, before
+  anything is changed. A bulk request with more entries than fit at once is answered 400: waiting
+  does not help, ask in parts.
+- **64 addresses** have a bound of their own; while all of them go on, the others share one more
+  of the same size. An address that has been quiet long enough gives its place to a new one.
+- **In the history**: once a minute that an address is refused, once that it is held, and once
+  that it is no more. Of the changes themselves 5 a minute from one address have their lines, and
+  the rest are counted in one line.
+- **Each change is one save.** A 200 says that the change is on the disk; one that cannot be saved
+  is not made, and is answered 500. So changes do not share a save, and the bounds above are those
+  of the saves too. The entries of a bulk request are saved one by one as well: were they saved
+  together and that save failed, all of them would be heard already, and none could be answered
+  truly.
+
+## System parameters (IS-09)
+
+At start the engine looks for a System API by multicast DNS (`_nmos-system._tcp`) and reads its
+`global` resource once; if none answers it tries the next, then all again after 1 s, doubling to
+64 s. Nothing proves who runs a System API found this way, so **nothing it says changes what a
+person has set**:
+
+| It says | The engine |
+|---|---|
+| `is04.heartbeat_interval` | uses it for its heartbeats to the registry, as given (1 to 1000 s). Above 60 s an alert says that a registry may drop the engine in between; once one has, the engine sends a heartbeat every 5 s again. No call to a registry is waited for longer than 5 s |
+| `ptp.domain_number` | shows an alert when it is not the engine's (`--ptp-domain`), naming both, and stays where it is |
+| another system `id` than last time (kept in `nmos-system` beside the patch file) | shows an alert that names the new and the old system, until the engine is started again; routes and sends stay as they are |
+| `ptp.announce_receipt_timeout`, `syslog`, `syslogv2` | nothing |
+
+With `--no-announce` or `--discovery sap` none is looked for.
+
 ## The listener's rules
 
 - **Peers**: loopback and the local subnets (the rule of the AES70 and metrics listeners), and
@@ -260,11 +366,13 @@ Times are TAI read from the system clock.
   addresses, IPv4-mapped ones included), and a `_nmos-query._tcp` on the registry's host is believed. While it fetches,
   the NMOS node's lock is held, so other NMOS requests and the registration's next heartbeat
   wait up to 2 s (well inside the registry's 12 s expiry).
-- Not yet: unicast DNS-SD, IS-09, BCP-004-01 receiver capabilities, IS-08, BCP-008, IS-12; the
+- Not yet: unicast DNS-SD, BCP-004-01 receiver capabilities, BCP-008, IS-12; the
   routing page as an NMOS controller; the `sender_id` kept in
   the patch file (it is kept while the engine runs); a transport file for a send that is not
   sending.
-- Times are the system clock on the PTP timescale (UTC + 37 s), not the engine's PTP time.
+- Times are the system clock on the PTP timescale (UTC and the leap seconds, 37 s today), not the
+  engine's PTP time. The leap seconds come from the kernel or the system's list on Linux; on
+  Windows, and mostly on macOS, they are built in.
 
 ## Tested
 

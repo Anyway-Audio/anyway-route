@@ -653,6 +653,7 @@ mod is05 {
                 },
                 tai: Arc::new(|| t(20)),
                 edits: self.edits.clone(),
+                known: Default::default(),
                 activated: self.activated.clone(),
                 who: CoreFace::source(Some("192.0.2.99:40000".parse().unwrap())),
                 find: self.find.clone(),
@@ -3384,6 +3385,800 @@ mod is05 {
         assert_eq!(
             c.patch().subscriptions[0].paths[0].sdp.as_deref(),
             Some(desk_b.as_str())
+        );
+    }
+}
+
+/// IS-08: the patch as a channel map, and a change to it as one edit.
+mod is08 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use anyway_control_nmos::api::{Api, Cors, HttpResponse, Request};
+    use anyway_control_nmos::is05::Activation;
+    use anyway_control_nmos::is08::{Action, ChannelMapping, Io, MapFace, Parent, Route};
+
+    use super::*;
+    use crate::core::{lock, Shared};
+    use crate::nmos::connection::{snapshot, CoreFace};
+    use crate::nmos::mapping::*;
+
+    const SDP: &str = "v=0\r\no=- 7 7 IN IP4 192.0.2.20\r\ns=Stage\r\nc=IN IP4 239.69.7.7/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\na=ptime:1\r\na=ts-refclk:ptp=IEEE1588-2008:02-00-00-FF-FE-00-00-01:0\r\na=mediaclk:direct=0\r\n";
+
+    struct Bench {
+        _d: Dir,
+        core: Shared,
+        map: CoreMap,
+        edits: Arc<AtomicU64>,
+    }
+
+    /// Six outputs: "Stage" (8 channels, described) on 1 and 2, "Talk" on 5; a send of Mic 1
+    /// and Mic 2.
+    fn bench(tag: &str) -> Bench {
+        let d = Dir::new(&format!("is08-{tag}"));
+        let mut c = open(&d, 6);
+        let stage = subscribe(&mut c, "Stage", &[1, 2]);
+        c.set_source(0, 1_000, stage, "Stage".into(), Some(SDP.into()))
+            .unwrap();
+        subscribe(&mut c, "Talk", &[5]);
+        c.take_notices();
+        let core: Shared = Arc::new(Mutex::new(c));
+        let edits = Arc::new(AtomicU64::new(0));
+        let map = CoreMap {
+            core: core.clone(),
+            known: Default::default(),
+            now: Arc::new(|| (0, 2_000)),
+            tai: Arc::new(|| t(50)),
+            edits: edits.clone(),
+            who: CoreFace::source(Some("192.0.2.99:4000".parse().unwrap())),
+        };
+        Bench {
+            _d: d,
+            core,
+            map,
+            edits,
+        }
+    }
+
+    impl Bench {
+        fn stream(&self, name: &str) -> String {
+            let c = lock(&self.core);
+            let mut all = c.patch().subscriptions.iter();
+            let s = all.find(|s| s.name == name).unwrap();
+            stream_id(&ids(&c), &s.stream_key())
+        }
+        fn send(&self) -> String {
+            send_id(&lock(&self.core).patch().sends[0])
+        }
+        fn patch(&self) -> Patch {
+            lock(&self.core).patch().clone()
+        }
+        fn plays(&self, output: u16) -> Option<(String, u16)> {
+            let p = self.patch();
+            p.plays(output).map(|(n, c)| (n.to_string(), c))
+        }
+        /// Checked and applied, as the API does.
+        fn make(&mut self, a: &Action) -> Result<(), u16> {
+            let a = &self.map.renamed(a.clone());
+            self.map.io().check(a).map_err(|e| e.code)?;
+            self.map.apply(a, t(1)).map(|_| ()).map_err(|e| e.code)
+        }
+    }
+
+    fn whole(io: &Io) -> Action {
+        io.outputs.iter().fold(Action::new(), |a, (id, o)| {
+            o.map
+                .iter()
+                .enumerate()
+                .fold(a, |a, (c, e)| a.with(id, c as u32, e.clone()))
+        })
+    }
+
+    #[test]
+    fn the_patch_is_the_channel_map() {
+        let mut b = bench("shape");
+        let io = b.map.io();
+        let ids = ids(&lock(&b.core));
+        let (stage, talk, send) = (b.stream("Stage"), b.stream("Talk"), b.send());
+        let outputs: Vec<&str> = io.outputs.keys().map(String::as_str).collect();
+        assert_eq!(outputs, ["out-1", "out-3", "out-5", send.as_str()]);
+        assert_eq!(io.inputs.len(), 3);
+        let one = &io.outputs["out-1"];
+        assert_eq!(one.name, "Out 1-2");
+        assert_eq!(one.source_id, None);
+        assert_eq!(
+            one.map,
+            [Some(Route::new(&stage, 0)), Some(Route::new(&stage, 1))]
+        );
+        assert_eq!(io.outputs["out-5"].map, [Some(Route::new(&talk, 0)), None]);
+        let s = &io.outputs[&send];
+        assert_eq!(
+            s.map,
+            [Some(Route::new(CARD, 0)), Some(Route::new(CARD, 1))]
+        );
+        let uid = b.patch().sends[0].uid.clone();
+        assert_eq!(s.source_id, Some(ids.source(&uid)));
+        // A stream has the channels of its description, and the Receiver that plays it.
+        assert_eq!(io.inputs[&stage].channels.len(), 8);
+        assert_eq!(io.inputs[&stage].parent, Parent::Receiver(ids.receiver(1)));
+        assert_eq!(io.inputs[&talk].parent, Parent::Receiver(ids.receiver(5)));
+        assert_eq!(io.inputs[CARD].channels[3], "Mic 4");
+        // Streams go to outputs, the card's inputs to sends; a send's channel is never empty.
+        for bad in [
+            Action::new().with("out-1", 0, Some(Route::new(CARD, 0))),
+            Action::new().with(&send, 0, Some(Route::new(&stage, 0))),
+            Action::new().with(&send, 0, None),
+        ] {
+            assert_eq!(b.make(&bad), Err(400));
+        }
+        assert_eq!(b.edits.load(Ordering::SeqCst), 0);
+        // Listed as a control of the Device.
+        let r = describe(&lock(&b.core), &settings());
+        assert!(r.devices[0].controls.iter().any(|c| {
+            c.kind == "urn:x-nmos:control:cm-ctrl/v1.0"
+                && c.href == "http://192.0.2.10:3212/x-nmos/channelmapping/v1.0/"
+        }));
+    }
+
+    /// The engine stopped and started again: the patch file and the device ID are kept, what is
+    /// in memory is not.
+    fn restarted(b: Bench) -> Bench {
+        let Bench {
+            _d,
+            core,
+            map,
+            edits,
+        } = b;
+        let path = lock(&core).store_path().parent().unwrap().to_path_buf();
+        assert!(path.starts_with(&_d.0));
+        drop((core, map));
+        let core: Shared = Arc::new(Mutex::new(open(&_d, 6)));
+        let map = CoreMap {
+            core: core.clone(),
+            known: Default::default(),
+            now: Arc::new(|| (0, 2_000)),
+            tai: Arc::new(|| t(50)),
+            edits: edits.clone(),
+            who: CoreFace::source(None),
+        };
+        Bench {
+            _d,
+            core,
+            map,
+            edits,
+        }
+    }
+
+    #[test]
+    fn a_map_a_controller_saved_fits_after_a_restart() {
+        let mut b = bench("restart");
+        let stage = b.stream("Stage");
+        // A third stream, off: its route is in the patch too.
+        let off = subscribe(&mut lock(&b.core), "Spare", &[6]);
+        lock(&b.core).set_enabled(0, 1_000, off, false).unwrap();
+        let before = b.map.io();
+        let saved = whole(&before);
+        let mut b = restarted(b);
+        let after = b.map.io();
+        assert_eq!(
+            after.inputs, before.inputs,
+            "each with its ID, name and channels"
+        );
+        assert_eq!(after.outputs, before.outputs);
+        // Something else is routed over one of the outputs, then the saved map is made again.
+        let other = Action::new().with("out-1", 0, Some(Route::new(&stage, 5)));
+        assert_eq!(b.make(&other), Ok(()));
+        assert_eq!(b.make(&saved), Ok(()));
+        assert_eq!(b.map.io().outputs, before.outputs);
+        // One whose last route went is listed until the engine stops, and no longer.
+        let talk = b.stream("Talk");
+        assert_eq!(b.make(&Action::new().with("out-5", 0, None)), Ok(()));
+        assert!(b.map.io().inputs.contains_key(&talk));
+        let mut b = restarted(b);
+        assert!(!b.map.io().inputs.contains_key(&talk));
+    }
+
+    #[test]
+    fn a_map_starts_and_stops_nothing_it_does_not_name() {
+        let mut b = bench("named");
+        let stage = b.stream("Stage");
+        let id = b.patch().subscriptions[0].id;
+        lock(&b.core).set_enabled(0, 1_000, id, false).unwrap();
+        assert_eq!((b.plays(1), b.plays(2)), (None, None));
+        let off = b.patch().subscriptions[0].clone();
+        // Output 3 is named, 1 is named with nothing, 2 is not named.
+        let a = Action::new()
+            .with("out-3", 0, Some(Route::new(&stage, 4)))
+            .with("out-1", 0, None);
+        assert_eq!(b.make(&a), Ok(()));
+        assert_eq!(b.plays(3), Some(("Stage".into(), 5)));
+        assert_eq!((b.plays(1), b.plays(2)), (None, None));
+        assert_eq!(b.patch().subscriptions[0], off, "off, and with its routes");
+        // The one it plays by is its own: turned on again, the first is as it was.
+        lock(&b.core).set_enabled(0, 1_000, id, true).unwrap();
+        assert_eq!(b.plays(1), Some(("Stage".into(), 1)));
+        assert_eq!(b.plays(3), Some(("Stage".into(), 5)));
+        // Its description goes with the stream: the same Input, not a second.
+        assert_eq!(b.map.io().inputs.len(), 3);
+        // Named, an output is taken from the one that is off; the rest of that stays.
+        lock(&b.core).set_enabled(0, 1_000, id, false).unwrap();
+        let a = Action::new().with("out-1", 1, Some(Route::new(&stage, 7)));
+        assert_eq!(b.make(&a), Ok(()));
+        assert_eq!((b.plays(1), b.plays(2)), (None, Some(("Stage".into(), 8))));
+        lock(&b.core).set_enabled(0, 1_000, id, true).unwrap();
+        assert_eq!(b.plays(1), Some(("Stage".into(), 1)));
+        assert_eq!(b.plays(2), Some(("Stage".into(), 8)));
+    }
+
+    #[test]
+    fn two_devices_that_send_one_name_are_two_inputs() {
+        let mut b = bench("two-devices");
+        // Another device's "Stage", on output 6.
+        let other = SDP
+            .replace("o=- 7 7 IN IP4 192.0.2.20", "o=- 7 7 IN IP4 192.0.2.30")
+            .replace("239.69.7.7", "239.69.8.8");
+        let origin = |b: &Bench, output: u16| {
+            let p = b.patch();
+            let key = p.playing(output).map(|(s, _)| s.stream_key());
+            key.map(|k| k.origin.unwrap().0.to_string())
+        };
+        {
+            let mut c = lock(&b.core);
+            let id = subscribe(&mut c, "Second", &[6]);
+            c.set_source(0, 1_000, id, "Stage".into(), Some(other))
+                .unwrap();
+        }
+        let io = b.map.io();
+        let names: Vec<&str> = io.inputs.values().map(|i| i.name.as_str()).collect();
+        for name in ["Stage (192.0.2.20)", "Stage (192.0.2.30)", "Talk"] {
+            assert!(names.contains(&name), "{names:?}");
+        }
+        let saved = whole(&io);
+        // The second one's only route cleared, then the saved map written back.
+        assert_eq!(b.make(&Action::new().with("out-5", 1, None)), Ok(()));
+        assert_eq!(origin(&b, 6), None);
+        assert_eq!(b.make(&saved), Ok(()));
+        assert_eq!(
+            origin(&b, 6).as_deref(),
+            Some("192.0.2.30"),
+            "the second one"
+        );
+        assert_eq!(origin(&b, 1).as_deref(), Some("192.0.2.20"));
+        assert_eq!(b.map.io(), io, "and it reads as it did");
+        // It is received at its own address, though the other has its name.
+        use crate::resolve::Action as Act;
+        let joined: Vec<_> = lock(&b.core)
+            .take_actions()
+            .into_iter()
+            .filter_map(|a| match a {
+                Act::Join { stream, .. } => Some(stream.destination.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(joined.last().map(String::as_str), Some("239.69.8.8"));
+        // An output goes from one to the other, by name the same.
+        let first = b.stream("Stage");
+        let a = Action::new().with("out-5", 1, Some(Route::new(&first, 0)));
+        assert_eq!(b.make(&a), Ok(()));
+        assert_eq!(origin(&b, 6).as_deref(), Some("192.0.2.20"));
+        let lines = lock(&b.core).history().newest(3);
+        let said = "\"Stage (192.0.2.20)\" channel 1, was \"Stage (192.0.2.30)\" channel 1";
+        assert!(lines.iter().any(|e| e.line.contains(said)), "{lines:?}");
+    }
+
+    #[test]
+    fn an_old_identifier_stands_for_the_stream_while_its_sender_is_the_same() {
+        use crate::resolve::{Action as Act, Sighting};
+        let stream = |sdp: &str| {
+            let sdp = anyway_stream_proto::sdp::Sdp::parse(sdp).unwrap();
+            sdp.streams().remove(0)
+        };
+        let again = SDP.replace("o=- 7 7", "o=- 8 1");
+        let moved = again.replace("239.69.7.7", "239.69.7.9");
+        let spare = SDP.replace("o=- 7 7 IN IP4 192.0.2.20", "o=- 9 1 IN IP4 192.0.2.30");
+        let talk = SDP
+            .replace("s=Stage", "s=Talk")
+            .replace("239.69.7.7", "239.69.9.9");
+        for (tag, name, sdp, same) in [
+            // Its device numbers its session anew; and sends it elsewhere at once.
+            ("again", "Stage", &again, true),
+            ("moved", "Stage", &moved, true),
+            // Known by its name alone, and now described.
+            ("first", "Talk", &talk, true),
+            // Another device takes the name over.
+            ("spare", "Stage", &spare, false),
+        ] {
+            let mut b = bench(&format!("became-{tag}"));
+            let saved = whole(&b.map.io());
+            let old = b.stream(name);
+            let found = |b: &Bench, sdp: &str, key: &str| {
+                let seen = Sighting {
+                    stream: stream(sdp),
+                    key: key.into(),
+                    heard_from: None,
+                    second: None,
+                    addresses: Vec::new(),
+                };
+                // Long enough after for a move to be followed.
+                for ms in [10, 40_000] {
+                    lock(&b.core).found(ms, ms + 1_000, seen.clone());
+                    lock(&b.core).tick(ms + 1, ms + 1_001);
+                }
+            };
+            if tag == "moved" {
+                // Followed there: a move waits for its time, which is the resolver's to test.
+                let id = b.patch().subscriptions[0].id;
+                lock(&b.core)
+                    .set_source(0, 1_000, id, name.into(), Some(sdp.clone()))
+                    .unwrap();
+            } else {
+                found(&b, sdp, "sap 1");
+            }
+            let new = b.stream(name);
+            assert_ne!(new, old, "{tag}: followed, and saved so");
+            let io = b.map.io();
+            assert!(!io.inputs.contains_key(&old) && io.inputs.contains_key(&new));
+            assert_eq!(io.inputs.len(), 3, "{tag}: listed once");
+            assert!(
+                io.inputs.values().any(|i| i.name == name),
+                "{tag}: by its name"
+            );
+            let before = b.patch();
+            lock(&b.core).take_actions();
+            let edits = b.edits.load(Ordering::SeqCst);
+            assert_eq!(
+                b.make(&saved),
+                if same { Ok(()) } else { Err(400) },
+                "{tag}"
+            );
+            // Either way what plays is let be: nothing is joined, and nothing saved.
+            assert_eq!(b.patch(), before, "{tag}");
+            assert_eq!(b.edits.load(Ordering::SeqCst), edits);
+            let joins = |a: &Act| matches!(a, Act::Join { .. } | Act::Leave { .. });
+            assert!(!lock(&b.core).take_actions().iter().any(joins), "{tag}");
+            // And it can be routed by the old one, to the stream as it is now.
+            let a = Action::new().with("out-3", 0, Some(Route::new(&old, 0)));
+            assert_eq!(b.make(&a), if same { Ok(()) } else { Err(400) }, "{tag}");
+            let now = b.map.io().outputs["out-3"].map[0].clone();
+            assert_eq!(now, same.then(|| Route::new(&new, 0)), "{tag}");
+        }
+        // Numbered anew twice, and back again: each one it had stands for the last.
+        let mut b = bench("became-twice");
+        let first = b.stream("Stage");
+        let id = b.patch().subscriptions[0].id;
+        let mut had = vec![first.clone()];
+        for sdp in [&again, &SDP.replace("o=- 7 7", "o=- 9 1"), &SDP.to_string()] {
+            b.map.io();
+            lock(&b.core)
+                .set_source(0, 1_000, id, "Stage".into(), Some(sdp.clone()))
+                .unwrap();
+            let now = b.stream("Stage");
+            for old in &had {
+                let a = Action::new().with("out-3", 1, Some(Route::new(old, 2)));
+                assert_eq!(b.make(&a), Ok(()));
+                let to = b.map.io().outputs["out-3"].map[1].clone();
+                assert_eq!(to, Some(Route::new(&now, 2)));
+            }
+            had.push(now);
+        }
+        assert_eq!(had[0], had[3]);
+        // Unrouted when that happened, and connected again: the same.
+        let mut b = bench("became-later");
+        let old = b.stream("Stage");
+        let clear = Action::new().with("out-1", 0, None).with("out-1", 1, None);
+        assert_eq!(b.make(&clear), Ok(()));
+        assert!(b.map.io().inputs.contains_key(&old));
+        let id = subscribe(&mut lock(&b.core), "Later", &[3]);
+        lock(&b.core)
+            .set_source(0, 1_000, id, "Stage".into(), Some(again.clone()))
+            .unwrap();
+        assert!(!b.map.io().inputs.contains_key(&old));
+        let a = Action::new().with("out-1", 0, Some(Route::new(&old, 0)));
+        assert_eq!(b.make(&a), Ok(()));
+        assert_eq!(b.map.io().inputs.len(), 3);
+        // Two streams of one device with one name are two, also when one is cleared.
+        let mut b = bench("became-two");
+        let id = subscribe(&mut lock(&b.core), "Second", &[6]);
+        lock(&b.core)
+            .set_source(0, 1_000, id, "Stage".into(), Some(moved.clone()))
+            .unwrap();
+        let saved = whole(&b.map.io());
+        assert_eq!(b.make(&Action::new().with("out-5", 1, None)), Ok(()));
+        assert_eq!(b.make(&saved), Ok(()));
+        let p = b.patch();
+        let sdp = p.playing(6).unwrap().0.paths[0].sdp.clone().unwrap();
+        assert!(sdp.contains("239.69.7.9"), "the second one: {sdp}");
+        // Pointed at a stream of another name, a subscription leaves the first to be routed.
+        let mut b = bench("became-other");
+        let old = b.stream("Stage");
+        let id = b.patch().subscriptions[0].id;
+        b.map.io();
+        lock(&b.core)
+            .set_source(0, 1_000, id, "Other".into(), None)
+            .unwrap();
+        assert!(b.map.io().inputs.contains_key(&old));
+    }
+
+    #[test]
+    fn a_stream_routed_again_by_a_map_goes_by_what_it_went_by() {
+        use crate::patch::Follow;
+        for follow in [Follow::Address, Follow::Sdp, Follow::Name] {
+            let mut b = bench(&format!("follow-{follow:?}"));
+            let mut s = b.patch().subscriptions[0].clone();
+            s.follow = Some(follow);
+            {
+                let mut c = lock(&b.core);
+                c.remove(0, 1_000, s.id).unwrap();
+                s.id = c.patch().next_id();
+                s.paths[0].endpoint = s.id;
+                c.add(0, 1_000, s.clone()).unwrap();
+            }
+            let id = s.id;
+            let saved = whole(&b.map.io());
+            let outputs: Vec<u16> = b
+                .patch()
+                .get(id)
+                .unwrap()
+                .map
+                .iter()
+                .map(|m| m.output)
+                .collect();
+            let none = outputs.iter().fold(Action::new(), |a, o| {
+                a.with(
+                    format!("out-{}", (o - 1) / 2 * 2 + 1),
+                    u32::from((o - 1) % 2),
+                    None,
+                )
+            });
+            assert_eq!(b.make(&none), Ok(()));
+            assert!(
+                b.patch().get(id).is_none(),
+                "no output plays it: it is gone"
+            );
+            assert_eq!(b.make(&saved), Ok(()));
+            let p = b.patch();
+            let again = p.playing(outputs[0]).unwrap().0;
+            assert_eq!((again.name.as_str(), again.follow), ("Stage", Some(follow)));
+        }
+    }
+
+    #[test]
+    fn a_map_read_before_a_stream_was_renamed_is_refused() {
+        use crate::resolve::Sighting;
+        let stream = |sdp: &str| {
+            let sdp = anyway_stream_proto::sdp::Sdp::parse(sdp).unwrap();
+            sdp.streams().remove(0)
+        };
+        let named = SDP.replace("s=Stage", "s=Stage left");
+        let anew = named.replace("o=- 7 7", "o=- 8 1");
+        for (tag, sdp, by_sender) in [
+            // By a person, who takes the stream's new name.
+            ("person", &named, false),
+            // By the sender itself, in the same session or with a new one: that is no word of
+            // whose stream it is now, and the subscription keeps its name.
+            ("sender", &named, true),
+            ("sender-anew", &anew, true),
+        ] {
+            let mut b = bench(&format!("renamed-{tag}"));
+            let id = b.patch().subscriptions[0].id;
+            let found = |b: &Bench, sdp: &str, ms: u64| {
+                let seen = Sighting {
+                    stream: stream(sdp),
+                    key: "sap 1".into(),
+                    heard_from: None,
+                    second: None,
+                    addresses: Vec::new(),
+                };
+                lock(&b.core).found(ms, ms + 1_000, seen);
+            };
+            found(&b, SDP, 10);
+            let saved = whole(&b.map.io());
+            let old = b.stream("Stage");
+            if by_sender {
+                found(&b, sdp, 20);
+                let before = b.patch();
+                assert_eq!(before.get(id).unwrap().name, "Stage", "{tag}");
+                assert_eq!(b.make(&saved), Ok(()), "{tag}: it means the same");
+                assert_eq!(b.patch(), before, "{tag}");
+                continue;
+            }
+            lock(&b.core)
+                .set_source(20, 1_020, id, "Stage left".into(), Some(sdp.clone()))
+                .unwrap();
+            let before = b.patch();
+            assert_eq!(before.get(id).unwrap().name, "Stage left", "{tag}");
+            let io = b.map.io();
+            assert!(!io.inputs.contains_key(&old), "{tag}: not there any more");
+            assert_eq!(io.inputs.len(), 3, "{tag}");
+            assert_eq!(b.make(&saved), Err(400), "{tag}");
+            assert_eq!(b.patch(), before, "{tag}: what plays is let be");
+            assert_eq!(b.make(&whole(&io)), Ok(()), "{tag}: as it reads now");
+            assert_eq!(b.patch(), before);
+        }
+    }
+
+    #[test]
+    fn many_changes_a_minute_are_counted_in_the_history() {
+        let mut b = bench("many");
+        let stage = b.stream("Stage");
+        let now = Arc::new(AtomicU64::new(0));
+        let clock = now.clone();
+        b.map.now = Arc::new(move || {
+            let ms = clock.load(Ordering::SeqCst);
+            (ms, ms + 2_000)
+        });
+        let seen = lock(&b.core).history().newest(1)[0].seq;
+        let events = lock(&b.core).events().len();
+        for n in 0..100 {
+            now.store(n * 100, Ordering::SeqCst);
+            let a = Action::new().with("out-3", 0, Some(Route::new(&stage, (n % 8) as u32)));
+            assert_eq!(b.make(&a), Ok(()));
+            b.map.tell_rest();
+        }
+        assert_eq!(b.plays(3), Some(("Stage".into(), 4)), "each is made");
+        let took = |b: &Bench, what: &str| {
+            let c = lock(&b.core);
+            let all = c.history().since(seen);
+            all.iter().filter(|e| e.line.contains(what)).count()
+        };
+        assert_eq!(took(&b, "took 1 route"), MAX_TOLD as usize);
+        let logged = lock(&b.core).events().len() - events;
+        assert!(logged <= MAX_TOLD as usize * 2, "{logged}");
+        assert_eq!(took(&b, "more change"), 0);
+        now.store(TOLD_MS, Ordering::SeqCst);
+        b.map.tell_rest();
+        b.map.tell_rest();
+        assert_eq!(took(&b, "95 more changes by 192.0.2.99 within a minute"), 1);
+        // The next minute's are told again.
+        assert_eq!(b.make(&Action::new().with("out-3", 0, None)), Ok(()));
+        assert_eq!(took(&b, "took 1 route"), MAX_TOLD as usize + 1);
+    }
+
+    #[test]
+    fn a_pinned_engine_is_locked_not_broken() {
+        let mut b = bench("pinned");
+        let a = Action::new().with("out-1", 0, None);
+        let before = b.patch();
+        *lock(&b.core) = Core::open(
+            Store::at(b._d.file()).with_mode(crate::store::Mode::Pinned),
+            None,
+            "Studio A",
+            None,
+            Vec::new(),
+            true,
+            0,
+            1_000,
+        );
+        lock(&b.core).set_identity(Identity { aid: AID, caps: 0 });
+        assert_eq!(b.plays(1), Some(("Stage".into(), 1)));
+        assert_eq!(b.make(&a), Err(423));
+        assert_eq!(b.patch(), before);
+    }
+
+    #[test]
+    fn a_change_is_one_edit_with_the_history_of_a_take() {
+        let mut b = bench("edit");
+        let (stage, send) = (b.stream("Stage"), b.send());
+        let a = Action::new()
+            .with("out-3", 0, Some(Route::new(&stage, 6)))
+            .with("out-3", 1, Some(Route::new(&stage, 7)))
+            .with("out-5", 0, None)
+            .with(&send, 1, Some(Route::new(CARD, 3)));
+        let seen = lock(&b.core).history().newest(1)[0].seq;
+        assert_eq!(b.make(&a), Ok(()));
+        assert_eq!(b.plays(3), Some(("Stage".into(), 7)));
+        assert_eq!(b.plays(4), Some(("Stage".into(), 8)));
+        assert_eq!(
+            b.plays(1),
+            Some(("Stage".into(), 1)),
+            "not named: as it was"
+        );
+        assert_eq!(b.plays(5), None);
+        assert_eq!(b.patch().sends[0].sources, [1, 4]);
+        assert_eq!(b.edits.load(Ordering::SeqCst), 1);
+        // Saved as it is.
+        let c = lock(&b.core);
+        let text = fs::read_to_string(c.store_path()).unwrap();
+        assert_eq!(&Patch::parse_file(&text).unwrap().0, c.patch());
+        let said = c.history().since(seen);
+        assert!(said
+            .iter()
+            .any(|e| e.line.contains("took 3 routes (NMOS channel map)")));
+        // Each line names NMOS and the controller's address, as a change over IS-05 does.
+        assert!(!said.is_empty() && said.iter().all(|e| e.source == CoreFace::source(Some("192.0.2.99:4000".parse().unwrap()))));
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_saved_changes_nothing() {
+        let mut b = bench("unsaved");
+        let before = b.patch();
+        let (stage, send) = (b.stream("Stage"), b.send());
+        let a = Action::new()
+            .with("out-3", 0, Some(Route::new(&stage, 6)))
+            .with(&send, 1, Some(Route::new(CARD, 3)));
+        // The folder goes, and a file takes its place.
+        let dir = lock(&b.core).store_path().parent().unwrap().to_path_buf();
+        fs::remove_dir_all(&dir).unwrap();
+        fs::write(&dir, "x").unwrap();
+        assert_eq!(b.make(&a), Err(500));
+        fs::remove_file(&dir).unwrap();
+        assert_eq!(b.patch(), before);
+        assert_eq!(b.edits.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_map_written_back_as_it_is_changes_nothing() {
+        let mut b = bench("same");
+        // One turned off plays nothing: its outputs read null, and null leaves it alone.
+        let talk = b.patch().subscriptions[1].id;
+        lock(&b.core).set_enabled(0, 1_000, talk, false).unwrap();
+        let before = b.patch();
+        let io = b.map.io();
+        assert_eq!(io.outputs["out-5"].map, [None, None]);
+        assert_eq!(b.make(&whole(&io)), Ok(()));
+        assert_eq!(b.patch(), before);
+        assert_eq!(b.edits.load(Ordering::SeqCst), 0);
+        // Routed again, it plays there by a subscription of its own; the one off stays off.
+        let a = Action::new().with("out-5", 1, Some(Route::new(b.stream("Talk"), 0)));
+        assert_eq!(b.make(&a), Ok(()));
+        assert!(!b.patch().get(talk).unwrap().enabled);
+        assert_eq!((b.plays(5), b.plays(6)), (None, Some(("Talk".into(), 1))));
+    }
+
+    #[test]
+    fn a_stream_cleared_everywhere_can_be_routed_again() {
+        let mut b = bench("again");
+        let stage = b.stream("Stage");
+        let clear = Action::new().with("out-1", 0, None).with("out-1", 1, None);
+        assert_eq!(b.make(&clear), Ok(()));
+        assert!(b.patch().subscriptions.iter().all(|s| s.name != "Stage"));
+        let io = b.map.io();
+        assert_eq!(io.inputs[&stage].channels.len(), 8);
+        assert_eq!(io.inputs[&stage].parent, Parent::None);
+        let a = Action::new().with("out-3", 0, Some(Route::new(&stage, 5)));
+        assert_eq!(b.make(&a), Ok(()));
+        assert_eq!(b.plays(3), Some(("Stage".into(), 6)));
+        let p = b.patch();
+        let s = p.subscriptions.iter().find(|s| s.name == "Stage").unwrap();
+        assert_eq!(s.paths[0].sdp.as_deref(), Some(SDP), "its description too");
+        // Removed on the page: the same. Only so many are kept, the oldest let go first.
+        for n in 0..=MAX_KNOWN {
+            let id = subscribe(&mut lock(&b.core), &format!("S{n}"), &[6]);
+            b.map.io();
+            lock(&b.core).remove(0, 1_000, id).unwrap();
+        }
+        let io = b.map.io();
+        // Never described, so known by their names alone.
+        let named = |name: &str| {
+            let name = name.to_string();
+            let key = crate::patch::StreamKey { name, origin: None };
+            stream_id(&ids(&lock(&b.core)), &key)
+        };
+        assert!(!io.inputs.contains_key(&named("S0")));
+        assert!(io.inputs.contains_key(&named("S1")));
+        // The card, Stage and Talk beside them.
+        assert_eq!(io.inputs.len(), MAX_KNOWN + 3);
+    }
+
+    #[test]
+    fn any_change_makes_what_it_names_and_leaves_the_rest() {
+        let mut b = bench("random");
+        // With another device's "Stage", and subscriptions turned off and on in between.
+        let names = {
+            let mut names = vec![b.stream("Stage"), b.stream("Talk")];
+            let other = SDP.replace("192.0.2.20", "192.0.2.30");
+            let mut c = lock(&b.core);
+            let id = subscribe(&mut c, "Second", &[6]);
+            c.set_source(0, 1_000, id, "Stage".into(), Some(other))
+                .unwrap();
+            let key = c.patch().get(id).unwrap().stream_key();
+            names.push(stream_id(&ids(&c), &key));
+            names
+        };
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut random = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let send = b.send();
+        for _ in 0..400 {
+            if random(3) == 0 {
+                let subs = b.patch().subscriptions;
+                if let Some(s) = subs.get(random(6) as usize) {
+                    let mut c = lock(&b.core);
+                    c.set_enabled(0, 1_000, s.id, !s.enabled).unwrap();
+                }
+            }
+            let before = b.map.io();
+            let mut a = Action::new();
+            for _ in 0..random(5) {
+                let output = ["out-1", "out-3", "out-5"][random(3) as usize];
+                let to = match random(4) {
+                    0 => None,
+                    n => {
+                        let id = &names[n as usize - 1];
+                        let most = before.inputs[id].channels.len() as u64;
+                        Some(Route::new(id, random(most) as u32))
+                    }
+                };
+                a = a.with(output, random(2) as u32, to);
+            }
+            if random(3) == 0 {
+                a = a.with(
+                    &send,
+                    random(2) as u32,
+                    Some(Route::new(CARD, random(4) as u32)),
+                );
+            }
+            assert_eq!(b.make(&a), Ok(()));
+            let after = b.map.io();
+            for (id, o) in &after.outputs {
+                for (c, now) in o.map.iter().enumerate() {
+                    let asked = a.entries().find(|(o, at, _)| o == id && *at as usize == c);
+                    let want = match asked {
+                        Some((_, _, to)) => to,
+                        None => before.outputs[id].map[c].as_ref(),
+                    };
+                    assert_eq!(now.as_ref(), want, "{id} {c}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_changed_map_bumps_the_device_and_the_sends_source() {
+        let mut b = bench("versions");
+        let s = settings();
+        let snap = |b: &Bench| snapshot(&lock(&b.core), &s);
+        let first = snap(&b);
+        let mut api = Api::new(first.resources.clone(), Cors::default());
+        assert!(first.mapped.bump(&first.mapped, &mut api, t(9)).is_empty());
+        let a = Action::new().with("out-5", 0, None);
+        assert_eq!(b.make(&a), Ok(()));
+        let second = snap(&b);
+        let out = second.mapped.bump(&first.mapped, &mut api, t(9));
+        assert_eq!(out.len(), 1);
+        assert_eq!(api.resources().devices[0].core.version, t(9));
+        // A send's inputs, changed over AES70: its Source as well.
+        let id = b.patch().sends[0].id;
+        lock(&b.core)
+            .set_send_sources(0, 1_000, id, vec![2, 1])
+            .unwrap();
+        let out = snap(&b).mapped.bump(&second.mapped, &mut api, t(10));
+        assert!(matches!(
+            out[..],
+            [Registration::Device(_), Registration::Source(_)]
+        ));
+        assert_eq!(api.resources().sources[0].core.version, t(10));
+    }
+
+    #[test]
+    fn a_scheduled_activation_reaches_the_engine_when_it_is_due() {
+        let mut b = bench("api");
+        let mut api = ChannelMapping::new(Uuid::new_v4([4; 16]), Cors::default());
+        let a = Action::new().with("out-3", 1, Some(Route::new(b.stream("Talk"), 0)));
+        let post = |api: &mut ChannelMapping, b: &mut Bench, body: Value| -> HttpResponse {
+            let body = body.to_string();
+            let req = Request::new("POST", "/x-nmos/channelmapping/v1.0/map/activations")
+                .with_host("192.0.2.10:3212")
+                .with_json(body.as_bytes());
+            api.handle(&req, t(20), &mut b.map)
+        };
+        let body = json!({"activation": {"mode": "activate_scheduled_relative", "requested_time": "3:0"},
+            "action": a.json()});
+        assert_eq!(post(&mut api, &mut b, body).status, 202);
+        assert_eq!(b.plays(4), None);
+        assert_eq!(api.next_deadline(), Some(t(23)));
+        // The page changes the same outputs meanwhile: what the activation names is made then.
+        assert!(api.poll(t(23), &mut b.map)[0].result.is_ok());
+        assert_eq!(b.plays(4), Some(("Talk".into(), 1)));
+        let now = a.request(Activation::IMMEDIATE);
+        assert_eq!(
+            post(&mut api, &mut b, now).status,
+            200,
+            "again: nothing to do, and no error"
         );
     }
 }

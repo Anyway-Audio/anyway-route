@@ -22,8 +22,8 @@ use crate::network::{
 };
 use crate::patch::{
     check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Follow, Format,
-    MapEntry, Patch, PatchError, SendStream, Subscription, DEFAULT_CARD_PORTS, MAX_CARD_PORTS,
-    SEND_PORT,
+    MapEntry, MapLine, Patch, PatchError, Played, RouteLine, RoutesEdit, SendStream, Subscription,
+    DEFAULT_CARD_PORTS, MAX_CARD_PORTS, SEND_PORT,
 };
 use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
 use crate::send_state::{
@@ -139,6 +139,17 @@ pub struct NewSend {
     pub enabled: bool,
 }
 
+/// What an edit said while its lines are held back.
+#[derive(Default)]
+struct HeldBack {
+    /// Whether it had lines of its own that are dropped already.
+    any: bool,
+    /// What it touched though nothing of it changed.
+    own: BTreeSet<u32>,
+    /// The other lines: its own, or not, by what changed.
+    lines: Vec<(u64, u32, String)>,
+}
+
 pub struct Core {
     patch: Patch,
     /// The name the default send will take (see NewPatch::send_name); empty = not known.
@@ -160,6 +171,8 @@ pub struct Core {
     save_failing: bool,
     /// When each subscription's remembered values were last saved (now_ms).
     remember_saved: BTreeMap<u32, u64>,
+    /// While an edit's lines are held back ([`Core::made_by_telling`]).
+    held_back: Option<HeldBack>,
     /// Subscriptions and sends set again over NMOS with nothing changed ([`Core::set_again`]).
     set_again: BTreeMap<u32, SetAgain>,
     /// Subscriptions whose remembered values wait for a save, and when it is due.
@@ -664,6 +677,7 @@ impl Core {
             send_actions: Vec::new(),
             save_failing: false,
             remember_saved: BTreeMap::new(),
+            held_back: None,
             set_again: BTreeMap::new(),
             remember_waiting: BTreeSet::new(),
             remember_due_ms: None,
@@ -1027,6 +1041,121 @@ impl Core {
         }
         self.notices.push(Notice::Endpoints);
         Ok(id)
+    }
+
+    /// Makes every route in `lines` as one edit ([`Patch::with_routes`]: Hold and Take, a saved
+    /// set recalled; `set` is the set's name, for the history). One line's `expects` that no
+    /// longer holds refuses all of it (`PatchError::Changed`). The patch is saved once; if it
+    /// cannot be, nothing changes. Then the resolver is told of each subscription changed,
+    /// added and removed, and the endpoints notice is raised once. A take that asks for what
+    /// is there already saves nothing and says nothing. Returns what changed.
+    pub fn take(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        lines: &[RouteLine],
+        set: Option<&str>,
+    ) -> Result<RoutesEdit, Refused> {
+        let of = set.map_or(String::new(), |s| format!(" ({s})"));
+        let edit = self.patch.with_routes(lines)?;
+        self.take_edit(now_ms, unix_ms, edit, &[], &of, Core::upsert, true)
+    }
+
+    /// A channel map from NMOS IS-08 as one edit, like [`Core::take`]: `lines` by
+    /// [`Patch::with_map`], and `sends`, a send's id and its new sources. All of it is made, or
+    /// none; one save. A stream it subscribes to stands at its own address, so that another
+    /// device's of the same name is not followed (the resolver's rule 19). `told`: with lines in
+    /// the history and the event log.
+    pub fn take_map(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        lines: &[MapLine],
+        sends: &[(u32, Vec<u16>)],
+        told: bool,
+    ) -> Result<RoutesEdit, Refused> {
+        let edit = self.patch.with_map(lines)?;
+        let of = " (NMOS channel map)";
+        self.take_edit(now_ms, unix_ms, edit, sends, of, Core::upsert_set, told)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn take_edit(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        mut edit: RoutesEdit,
+        sends: &[(u32, Vec<u16>)],
+        of: &str,
+        add: fn(&mut Core, u64, u64, u32),
+        told: bool,
+    ) -> Result<RoutesEdit, Refused> {
+        let mut resourced = Vec::new();
+        for (id, sources) in sends {
+            edit.patch.check_sources(sources)?;
+            let send = edit.patch.send_mut(*id).ok_or(PatchError::UnknownId(*id))?;
+            if send.sources != *sources {
+                let was = std::mem::replace(&mut send.sources, sources.clone());
+                resourced.push((*id, was));
+            }
+        }
+        if edit.is_empty() && resourced.is_empty() {
+            return Ok(edit);
+        }
+        self.commit(unix_ms, edit.patch.clone())?;
+        for &(id, ref was) in &resourced {
+            if told {
+                self.route_send(unix_ms, id, RouteChange::MapSet);
+                let list = |s: &[u16]| s.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+                let now = self
+                    .patch
+                    .send(id)
+                    .map_or(String::new(), |s| list(&s.sources));
+                self.say(unix_ms, id, format!("inputs {now}, was {}", list(was)));
+            }
+            self.upsert_send(now_ms, unix_ms, id);
+        }
+        if !resourced.is_empty() {
+            self.sends_changed();
+        }
+        if edit.is_empty() {
+            return Ok(edit);
+        }
+        let n = edit.outputs.len();
+        let routes = if n == 1 { "route" } else { "routes" };
+        if told {
+            self.say(unix_ms, 0, format!("took {n} {routes}{of}"));
+        }
+        for (output, was, now) in edit.outputs.iter().filter(|_| told) {
+            self.say_output(unix_ms, *output, was, now);
+        }
+        for gone in &edit.removed {
+            if told {
+                let what = subscription_words(&gone.name);
+                self.route(unix_ms, gone.id, Source::Aes70, RouteChange::Removed, what);
+            }
+            let acts = self.resolver.remove(now_ms, gone.id);
+            for line in self.dropouts.remove(now_ms, unix_ms, gone.id) {
+                self.say(unix_ms, gone.id, line);
+            }
+            self.heard.remove(&gone.id);
+            self.remember_saved.remove(&gone.id);
+            self.apply(now_ms, unix_ms, acts);
+        }
+        for &id in &edit.added {
+            if told {
+                self.route_sub(unix_ms, id, RouteChange::Added);
+            }
+            add(self, now_ms, unix_ms, id);
+        }
+        for &id in &edit.changed {
+            if told {
+                self.route_sub(unix_ms, id, RouteChange::MapSet);
+            }
+            self.upsert(now_ms, unix_ms, id);
+        }
+        self.notices.push(Notice::Endpoints);
+        Ok(edit)
     }
 
     pub fn remove(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {
@@ -1441,6 +1570,9 @@ impl Core {
     /// Whether a stream set again is started again now, and the history's line for it (the
     /// first time one is not, only).
     fn act_again(&mut self, now_ms: u64, unix_ms: u64, id: u32, plays: bool, done: &str) -> bool {
+        if let Some(held) = &mut self.held_back {
+            held.own.insert(id);
+        }
         let last = self.set_again.get(&id).copied();
         let acts = last.is_none_or(|l| {
             let since = if plays { l.asked_ms } else { l.acted_ms };
@@ -2336,6 +2468,10 @@ impl Core {
     }
 
     fn route(&mut self, unix_ms: u64, id: u32, source: Source, change: RouteChange, what: String) {
+        if let Some(held) = &mut self.held_back {
+            held.any = true;
+            return;
+        }
         self.log(unix_ms, id, source, Kind::RouteChanged { change, what });
     }
 
@@ -2449,8 +2585,31 @@ impl Core {
         }
     }
 
+    /// Says what `output` plays now, and what it played.
+    pub(crate) fn say_output(&mut self, unix_ms: u64, output: u16, was: &Played, now: &Played) {
+        let said = |p: &Played| match p {
+            Some((name, channel)) => format!("{name:?} channel {channel}"),
+            None => "nothing".to_string(),
+        };
+        let name = usize::from(output)
+            .checked_sub(1)
+            .and_then(|i| self.patch.outputs.get(i))
+            .cloned()
+            .unwrap_or_default();
+        let line = format!("output {output} ({name}): {}, was {}", said(now), said(was));
+        if let Some(held) = &mut self.held_back {
+            held.any = true;
+            return;
+        }
+        self.say(unix_ms, 0, line);
+    }
+
     /// A history line; 0 is the engine.
     pub fn say(&mut self, unix_ms: u64, id: u32, line: impl Into<String>) {
+        if let Some(held) = &mut self.held_back {
+            held.lines.push((unix_ms, id, line.into()));
+            return;
+        }
         if let Some(e) = self.history.add(unix_ms, id, line) {
             self.notices.push(Notice::History(e.seq));
         }
@@ -2909,12 +3068,57 @@ impl Core {
     /// Runs `edit` as made by `who` (a session's, from the face): its history lines and events
     /// carry it. The engine's own changes are made by the engine.
     pub fn made_by<T>(&mut self, who: FaceSource, edit: impl FnOnce(&mut Core) -> T) -> T {
+        /// Ends the edit, also one that panics: the core is used on, and must not go on in the
+        /// name of a controller, nor with its lines held back.
+        struct Made<'a>(&'a mut Core);
+        impl Drop for Made<'_> {
+            fn drop(&mut self) {
+                self.0.who = FaceSource::device();
+                self.0.history.set_source(FaceSource::device());
+                if std::thread::panicking() {
+                    self.0.held_back = None;
+                }
+            }
+        }
         self.who = who.clone();
         self.history.set_source(who);
-        let out = edit(self);
-        self.who = FaceSource::device();
-        self.history.set_source(FaceSource::device());
-        out
+        let made = Made(self);
+        edit(&mut *made.0)
+    }
+
+    /// As [`Core::made_by`], with its lines in the history and the event log only if `told`:
+    /// else what it says of what it changed is held back. What comes up meanwhile and is not of
+    /// its making (another stream failing, the patch file saved again) is said all the same, by
+    /// the engine. Also whether it had any to say.
+    pub fn made_by_telling<T>(
+        &mut self,
+        who: FaceSource,
+        told: bool,
+        edit: impl FnOnce(&mut Core) -> T,
+    ) -> (T, bool) {
+        if told {
+            let before = (self.history.last_seq(), self.events.last_seq());
+            let out = self.made_by(who, edit);
+            let says = before != (self.history.last_seq(), self.events.last_seq());
+            return (out, says);
+        }
+        let (subs, sends) = (self.patch.subscriptions.clone(), self.patch.sends.clone());
+        self.held_back = Some(HeldBack::default());
+        let out = self.made_by(who, edit);
+        let held = self.held_back.take().unwrap_or_default();
+        let mut any = held.any;
+        for (unix_ms, id, line) in held.lines {
+            let sub = |all: &[Subscription]| all.iter().find(|s| s.id == id).cloned();
+            let send = |all: &[SendStream]| all.iter().find(|s| s.id == id).cloned();
+            let own = held.own.contains(&id)
+                || sub(&subs) != sub(&self.patch.subscriptions)
+                || send(&sends) != send(&self.patch.sends);
+            any |= own;
+            if !own {
+                self.say(unix_ms, id, line);
+            }
+        }
+        (out, any)
     }
 
     /// The device states as the face reads them, in code order.
@@ -2939,6 +3143,40 @@ impl Core {
         let (changes, moved) =
             self.health
                 .hold(AlertKind::SoundGivenUp, given_up, unix_ms, what.into());
+        self.take_held(unix_ms, changes, moved);
+    }
+
+    /// What the NMOS System API read at start (IS-09) says that a person should know: another
+    /// system than the last time, another PTP domain, heartbeats very far apart. Told by an
+    /// alert each, which stands until the engine stops; nothing a person set is changed for it.
+    pub fn nmos_system(
+        &mut self,
+        unix_ms: u64,
+        other: Option<String>,
+        domain: Option<String>,
+        slow: Option<String>,
+    ) {
+        for (kind, detail) in [
+            (AlertKind::OtherSystem, other),
+            (AlertKind::SystemDomain, domain),
+            (AlertKind::SlowHeartbeat, slow),
+        ] {
+            let on = detail.is_some();
+            let (changes, moved) = self
+                .health
+                .hold(kind, on, unix_ms, detail.unwrap_or_default());
+            self.take_held(unix_ms, changes, moved);
+        }
+    }
+
+    /// What the NMOS registry refuses of the engine now, in words; None when it refuses nothing.
+    /// The alert stands while it does.
+    pub fn nmos_refused(&mut self, unix_ms: u64, what: Option<String>) {
+        let on = what.is_some();
+        let what = what.unwrap_or_default();
+        let (changes, moved) = self
+            .health
+            .hold(AlertKind::RegistryRefuses, on, unix_ms, what);
         self.take_held(unix_ms, changes, moved);
     }
 

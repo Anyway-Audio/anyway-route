@@ -37,6 +37,40 @@ listed at its end.
   than 0.13 s (measured in a virtual machine with a disk as slow as an SD card).
 - **Changed:** where it may not lock, which is so for most users, it says so once at the start.
 
+### Added: NMOS channel mapping (IS-08) and system parameters (IS-09)
+
+- **An NMOS controller can route single channels** of an engine started with `--nmos`: the
+  Channel Mapping API v1.0, a view of the same patch the page shows. A change is one edit of the
+  patch, all of it or none, with its lines in the history; scheduled changes wait for their time.
+- The engine reads an NMOS System API once at start, if one is found. It takes the heartbeat
+  interval from it. A PTP domain that differs, another system than last time (named, new and old)
+  and a heartbeat interval above 60 s are alerts on the page. Nothing a person has set is changed
+  by it. See docs/nmos.md.
+
+### Changed: the page says who made a change, and from where
+
+- A change over NMOS is "NMOS 192.0.2.99" in the history and the events, and one a controller
+  scheduled is "NMOS, scheduled"; a person with no name is "anonymous 192.0.2.7". Before, all
+  three were "anonymous".
+- The history says when an NMOS controller schedules a change (IS-05 or IS-08), of what and for
+  when, when it is deleted, and, when it is made, who had scheduled it. A change of a Receiver
+  names what its outputs played before, and a channel map the inputs a send had.
+- **Changed:** the changes one address may make over NMOS (IS-05 and IS-08) are bounded: enough at
+  once to connect and map every Sender and Receiver twice (at least 64), then 20 a second; one
+  more is answered 503 with `Retry-After`. After 600 in ten minutes, or ten for each Sender and
+  Receiver if that is more, 2 a second. Of a minute's changes from one address 5 have their lines
+  in the history, the rest are counted. Before, one controller could empty the history in a
+  second, and write the patch file over a thousand times a second. The numbers are in
+  docs/nmos.md.
+- **Changed:** an engine started with `--pinned` answers 423 to an NMOS change that is scheduled or
+  staged. Before, it took it, and it failed when it was due.
+
+### Added: what an NMOS registry refuses is an alert
+
+- When a registry refuses the engine or one of its entries, the page says so while it lasts, by
+  name and with what it means: controllers there do not see it. Before, only a line in the history
+  said it, with an ID nobody could place.
+
 ## 0.1.0-beta.5 (2026-12-23)
 
 A small release, to take soon after beta.4 if a Linux computer sends from a sound card.
