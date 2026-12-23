@@ -56,7 +56,12 @@ private final class Announced: @unchecked Sendable {
     var connections: Int { lock.withLock { opened } }
 
     init() throws {
-        listener = try NWListener(using: .tcp, on: .any)
+        // On loopback only (127.0.0.1): another controller on the network that hears it cannot
+        // connect to it (one did, and the count was its).
+        let parameters = NWParameters.tcp
+        parameters.requiredInterfaceType = .loopback
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+        listener = try NWListener(using: parameters)
         listener.service = NWListener.Service(name: name, type: "_oca._tcp")
         listener.newConnectionHandler = { [weak self] connection in
             self?.lock.withLock { self?.opened += 1 }
