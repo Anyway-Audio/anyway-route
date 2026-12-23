@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use anyway_control_device::{Grant, Principal, Role, Via};
 use anyway_control_face::Source as FaceSource;
-use anyway_control_nmos::api::{Api, Applied, Cors, Face, NodeResources, TransportFileAnswer};
+use anyway_control_nmos::api::{Api, Applied, Face, NodeResources, TransportFileAnswer};
 use anyway_control_nmos::is04::Registration;
 use anyway_control_nmos::is05::{
     Connection, Constraint, Constraints, IpOrAuto, NmosError, PortOrAuto, ReceiverLeg,
@@ -1083,7 +1083,7 @@ pub struct Served {
 }
 
 /// What [`sync`] did: the resources whose versions moved (to register again), and the
-/// registrations the handler had queued, when the handler was made anew.
+/// registrations the handler had queued, when one was dropped.
 #[derive(Debug, Default)]
 pub struct Synced {
     pub changes: Changes,
@@ -1093,16 +1093,9 @@ pub struct Synced {
 /// Brings `api` in line with a snapshot at TAI time `now`: the IS-04 resources (versions
 /// carried; `receiver_id` and `sender_id` kept while what IS-05 set is still what is active),
 /// and the Connection API (a Sender or Receiver added; its `/active` set again when it was
-/// changed from elsewhere, its staging left alone). When a Sender or Receiver is gone, the
-/// handler is made anew (it has no way to drop one), keeping the others' staging; the
-/// registrations it had queued are returned.
-pub fn sync(
-    api: &mut Api,
-    served: &mut Served,
-    cors: &Cors,
-    snap: Snapshot,
-    now: TaiTime,
-) -> Synced {
+/// changed from elsewhere, its staging left alone). One that is gone is dropped; the registrations
+/// queued by then are returned, without its own.
+pub fn sync(api: &mut Api, served: &mut Served, snap: Snapshot, now: TaiTime) -> Synced {
     let Snapshot {
         mut resources,
         senders,
@@ -1136,26 +1129,25 @@ pub fn sync(
         senders: senders.iter().map(|s| s.0).collect(),
         receivers: receivers.iter().map(|r| r.0).collect(),
     };
+    // One that is gone is dropped alone: the others keep their staging and the activation they
+    // are in.
     let mut queued = Vec::new();
-    if !(served.senders.is_subset(&next.senders) && served.receivers.is_subset(&next.receivers)) {
+    let gone: Vec<Uuid> = (served.senders.difference(&next.senders))
+        .chain(served.receivers.difference(&next.receivers))
+        .copied()
+        .collect();
+    if !gone.is_empty() {
+        for id in &gone {
+            api.remove_sender(*id);
+            api.remove_receiver(*id);
+        }
+        // What was waiting to be registered, but for what is gone.
         queued = api.take_changed();
-        let mut fresh = Api::new(resources.clone(), cors.clone());
-        for (id, _, _) in &senders {
-            if let (Some(c), Some(a)) = (api.sender(*id), api.sender_active(*id)) {
-                let _ = fresh.add_sender(*id, c.clone(), a.params.clone());
-            }
-        }
-        for (id, _, _) in &receivers {
-            if let (Some(c), Some(a)) = (api.receiver(*id), api.receiver_active(*id)) {
-                let _ = fresh.add_receiver(*id, c.clone(), a.params.clone());
-            }
-        }
-        *api = fresh;
+        queued.retain(|r| !gone.contains(&r.core().id));
         served.senders.retain(|id| next.senders.contains(id));
         served.receivers.retain(|id| next.receivers.contains(id));
-    } else {
-        *api.resources_mut() = resources;
     }
+    *api.resources_mut() = resources;
     for (id, active, constraints) in senders {
         if !served.senders.contains(&id) {
             if let Ok(c) = Connection::new(active.clone(), constraints) {

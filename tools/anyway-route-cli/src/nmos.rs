@@ -48,7 +48,7 @@ use anyway_route::core::nmos::model::is05::{
 use anyway_route::core::nmos::model::ncp::net::{
     Ncp, Options as NcpOptions, Pieces, UncheckedRequest,
 };
-use anyway_route::core::nmos::model::ncp::{Access, Config, Device, Direction, NoLabels};
+use anyway_route::core::nmos::model::ncp::{Access, Config, Device, Direction, Host, NoLabels};
 use anyway_route::core::nmos::model::registration::{
     Answer, Call, Event, Registrar, Registry, Skipped,
 };
@@ -161,8 +161,6 @@ pub struct Node {
     pub said: Vec<String>,
     /// The Senders and Receivers on the Connection API.
     pub served: Served,
-    /// The CORS policy (the handler is made anew when a Sender or Receiver goes).
-    pub cors: Cors,
     /// Moves with each change the Connection API's face applies.
     pub edits: Arc<AtomicU64>,
     /// Wakes the refresh (after a request: an activation may be scheduled sooner).
@@ -187,7 +185,13 @@ pub struct Monitors {
 
 impl Monitors {
     /// The monitors of the engine `core`, for sessions let in by `options`.
-    pub fn new(core: Shared, settings: &NodeSettings, options: &Options) -> Monitors {
+    /// `say` writes a line in the history: what a controller changed of one.
+    pub fn new(
+        core: Shared,
+        settings: &NodeSettings,
+        options: &Options,
+        say: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Monitors {
         let c = lock(&core);
         let device = Device::new(
             Config {
@@ -205,12 +209,29 @@ impl Monitors {
         o.cors = options.cors.clone();
         o.host_names = host_names(&options.names);
         Monitors {
-            ncp: Ncp::new(device, Box::new(NoLabels), o),
+            ncp: Ncp::new(device, Box::new(Record { say }), o),
             core,
             reader: monitor::Reader::default(),
             links: read_links(settings),
             start: Instant::now(),
         }
+    }
+}
+
+/// What the monitors ask of the engine: a line in the history for what a controller changed (a
+/// reset takes a fault's message from every controller). No label is kept: over AES70 that
+/// needs an administrator, which an NMOS peer is not.
+struct Record {
+    say: Arc<dyn Fn(String) + Send + Sync>,
+}
+
+impl Host for Record {
+    fn keep_label(&mut self, path: &[String], label: Option<&str>) -> Result<(), String> {
+        NoLabels.keep_label(path, label)
+    }
+
+    fn note(&mut self, peer: IpAddr, what: &str) {
+        (self.say)(format!("NMOS: {what}, by {peer}"));
     }
 }
 
@@ -261,19 +282,23 @@ fn carrier(name: &str) -> Option<bool> {
     Some(std::fs::read_to_string(file).is_ok_and(|t| t.trim() == "1"))
 }
 
-/// A number for the activation a Sender or Receiver is in: the time of its last IS-05
-/// activation, or, for a change made elsewhere (which has none), one of its parameters.
-fn activation_of<E: std::fmt::Debug>(
-    active: Option<&anyway_route::core::nmos::model::is05::Response<E>>,
-) -> u64 {
+/// A number for what a Sender or Receiver was last activated with: the same for an activation
+/// that changes nothing, however often it is made. `about` is its parameters.
+fn activation_of(about: Option<impl std::fmt::Debug>) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
-    let Some(a) = active else { return 0 };
-    if let Some(at) = a.activation.activation_time {
-        return u64::try_from(at.as_duration().as_nanos()).unwrap_or(u64::MAX);
-    }
+    let Some(about) = about else { return 0 };
     let mut h = DefaultHasher::new();
-    format!("{:?}", a.params).hash(&mut h);
+    format!("{about:?}").hash(&mut h);
     h.finish()
+}
+
+/// What of a Receiver's parameters makes another connection: all but the origin line of its
+/// transport file, which its sender moves on each time it announces.
+fn receiver_about(p: &ReceiverStaged) -> impl std::fmt::Debug + '_ {
+    let file: Vec<&str> = (p.transport_file.data.as_deref().unwrap_or("").lines())
+        .filter(|l| !l.starts_with("o="))
+        .collect();
+    (p.sender_id, p.master_enable, &p.transport_params, file)
 }
 
 /// How many snapshots in a row a refresh pass lets go as stale before it applies one anyway.
@@ -318,10 +343,10 @@ impl Node {
         for r in changes.changed.into_iter().skip(1) {
             registrar.set(r);
         }
-        let mut api = Api::new(resources, cors.clone());
+        let mut api = Api::new(resources, cors);
         let mut served = Served::default();
         // The same resources again: their versions stay; the Connection API is filled.
-        let _ = sync(&mut api, &mut served, &cors, snap, now);
+        let _ = sync(&mut api, &mut served, snap, now);
         let _ = api.take_changed();
         Node {
             api,
@@ -331,7 +356,6 @@ impl Node {
             registries: BTreeMap::new(),
             said: Vec::new(),
             served,
-            cors,
             edits,
             wake: Default::default(),
             query_found: BTreeMap::new(),
@@ -348,8 +372,10 @@ impl Node {
         };
         let api = &self.api;
         let activation = |direction, id| match direction {
-            Direction::Receiver => activation_of(api.receiver_active(id)),
-            Direction::Sender => activation_of(api.sender_active(id)),
+            Direction::Receiver => {
+                activation_of(api.receiver_active(id).map(|a| receiver_about(&a.params)))
+            }
+            Direction::Sender => activation_of(api.sender_active(id).map(|a| &a.params)),
         };
         let (name, (works, details), seen) = {
             let c = lock(&m.core);
@@ -364,7 +390,7 @@ impl Node {
         let there = monitor::monitored(api.resources());
         m.ncp.with_device(|d, now| {
             d.set_name(&name);
-            d.set_state(Some(works), details);
+            d.set_state(Some(works), details, now);
             d.set_monitors(&there);
             for (direction, id, o) in &seen {
                 d.observe(*direction, *id, o, now);
@@ -424,8 +450,7 @@ impl Node {
     /// ones in a row, under the node's lock then the core's, when it cannot be stale. Returns
     /// whether anything changed.
     pub fn apply_now(&mut self, snap: Snapshot, now: TaiTime) -> bool {
-        let Synced { changes, queued } =
-            sync(&mut self.api, &mut self.served, &self.cors, snap, now);
+        let Synced { changes, queued } = sync(&mut self.api, &mut self.served, snap, now);
         let mut changed = !changes.is_empty();
         for id in changes.removed {
             self.registrar.remove(id);
@@ -1668,6 +1693,7 @@ pub struct Running {
 /// port is let go and nothing goes on heartbeating; nothing is unregistered.
 impl Drop for Running {
     fn drop(&mut self) {
+        self.close_sessions();
         for t in [
             &mut self.serving,
             &mut self.refreshing,
@@ -1708,7 +1734,12 @@ pub async fn start(
     n.query_apis = start.query_apis.clone();
     n.api.set_host_names(host_names(&start.options.names));
     if n.settings.ncp {
-        n.monitors = Some(Monitors::new(core.clone(), &n.settings, &start.options));
+        n.monitors = Some(Monitors::new(
+            core.clone(),
+            &n.settings,
+            &start.options,
+            say.clone(),
+        ));
         n.look();
     }
     let node = Arc::new(Mutex::new(n));
@@ -1736,10 +1767,18 @@ pub async fn start(
 }
 
 impl Running {
+    /// Ends the status monitors' sessions: once the refresh stops, what they show is old.
+    fn close_sessions(&self) {
+        if let Some(m) = &lock_node(&self.node).monitors {
+            m.ncp.close();
+        }
+    }
+
     /// Unregisters (children first, the node last; at most [`UNREGISTER_WAIT`]), withdraws
     /// the advertisement and stops serving.
     pub async fn stop(mut self) {
         let _ = self.stop.send(true);
+        self.close_sessions();
         // The refresh ends its pass and withdraws the advertisement.
         if let Some(mut t) = self.refreshing.take() {
             if tokio::time::timeout(STOPPING_CALL, &mut t).await.is_err() {

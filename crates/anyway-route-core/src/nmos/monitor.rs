@@ -31,6 +31,13 @@ use crate::send_state::{SendFine, SendFlags, SendState};
 /// How long a subscription said to be receiving may go with no packet before its connection is
 /// said to have none: the engine itself waits 2 s before it says missing.
 pub const NO_PACKETS_MS: u64 = 500;
+/// How long a send said to be sending may go with no packet more counted before what is said of
+/// it is not known: the engine calls one that stalls failed after 1 s, so this is the engine
+/// itself not looking.
+pub const COUNT_STOPPED_MS: u64 = 2_000;
+/// How long the engine's passes may show nothing (its health takes a point a second) before
+/// nothing it says is taken for true any more.
+pub const ENGINE_SILENT_MS: u64 = 2_000;
 /// How long a connection is said to be bad after a dropout ended.
 pub const DROPOUT_SAID_MS: u64 = 1_000;
 /// How long a send that failed to put a packet out, or ran short of audio, is said to have,
@@ -310,6 +317,8 @@ pub fn operational_state(core: &Core) -> (bool, Option<String>) {
 #[derive(Clone, Copy, Debug, Default)]
 struct Seen {
     generation: u64,
+    sent: u64,
+    moved_ms: u64,
     failed: u64,
     short: u64,
     failed_ms: Option<u64>,
@@ -326,9 +335,14 @@ struct Heard {
 }
 
 impl Heard {
+    /// Whether packets came since the last look, by these counts.
+    fn came(&self, counts: &Counts) -> bool {
+        counts.received != self.received
+    }
+
     /// Takes the counts at `now_ms`: what they show.
     fn read(&mut self, counts: &Counts, now_ms: u64) -> Trouble {
-        if counts.received != self.received {
+        if self.came(counts) {
             (self.received, self.moved_ms) = (counts.received, now_ms);
         }
         if counts.dropouts > self.dropouts {
@@ -353,6 +367,11 @@ impl Heard {
 pub struct Reader {
     sends: BTreeMap<u32, Seen>,
     heard: BTreeMap<u32, Heard>,
+    /// How often packets were seen to come in or go out, by Receiver and Sender: rises only
+    /// for what is on it now, whatever was before.
+    alive: BTreeMap<Uuid, u64>,
+    /// The engine's last health point, and when it was first seen here.
+    pulse: Option<(u64, u64)>,
 }
 
 fn count(name: &str, description: &str, value: u64, run: u64) -> Vec<Count> {
@@ -386,10 +405,10 @@ impl Reader {
             let held = holder(patch, first);
             let o = self.receiver(
                 core,
+                id,
                 held,
                 links,
-                now_ms,
-                activation(Direction::Receiver, id),
+                (now_ms, activation(Direction::Receiver, id)),
             );
             out.push((Direction::Receiver, id, o));
         }
@@ -400,22 +419,60 @@ impl Reader {
             let o = match core.send_state(send.id) {
                 Some(st) => {
                     let st = st.clone();
-                    self.sender(core, (send.id, send.enabled), &st, links, now_ms, number)
+                    self.sender(
+                        core,
+                        id,
+                        (send.id, send.enabled),
+                        &st,
+                        links,
+                        (now_ms, number),
+                    )
                 }
                 None => unread(send.enabled, number, settings, links),
             };
             out.push((Direction::Sender, id, o));
         }
+        self.alive
+            .retain(|id, _| out.iter().any(|(_, seen, _)| seen == id));
+        if !self.engine_looks(core, now_ms) {
+            for (_, _, o) in &mut out {
+                let unknown = || Reading::NotMeasured("the engine has stopped looking".into());
+                (o.link, o.connection) = (unknown(), unknown());
+                (o.synchronization, o.stream) = (unknown(), unknown());
+                o.source = None;
+            }
+        }
         out
+    }
+
+    /// Whether the engine's passes go on: a health point is taken in them once a second. An
+    /// engine that hangs leaves every state as it last was.
+    fn engine_looks(&mut self, core: &Core, now_ms: u64) -> bool {
+        let point = core.health().clock_history().next().map(|p| p.at_ms);
+        match (point, self.pulse) {
+            (Some(at), Some((last, since))) if at == last => now_ms < since + ENGINE_SILENT_MS,
+            (Some(at), _) => {
+                self.pulse = Some((at, now_ms));
+                true
+            }
+            (None, _) => false,
+        }
+    }
+
+    /// Counts that packets were seen, for the resource `id`; the count.
+    fn alive(&mut self, id: Uuid, moved: bool) -> u64 {
+        let n = self.alive.entry(id).or_default();
+        *n += u64::from(moved);
+        *n
     }
 
     fn receiver(
         &mut self,
         core: &Core,
+        resource: Uuid,
         held: Option<&Subscription>,
         links: &[Link],
-        now_ms: u64,
-        activation: u64,
+        (now_ms, activation): (u64, u64),
     ) -> Observation {
         let state = held.and_then(|s| core.state(s.id).map(|st| (s, st.fine, st.flags)));
         let receiving = state.is_some_and(|(_, f, _)| f == Fine::Receiving);
@@ -424,17 +481,17 @@ impl Reader {
             .and_then(|s| core.counters(s.id))
             .unwrap_or_default()
             .since_start;
-        let trouble = held.map_or(Trouble::None, |s| {
-            self.heard
-                .entry(s.id)
-                .or_insert(Heard {
-                    received: counts.received,
-                    moved_ms: now_ms,
-                    dropouts: counts.dropouts,
-                    dropped_ms: None,
-                })
-                .read(&counts, now_ms)
+        let (trouble, came) = held.map_or((Trouble::None, false), |s| {
+            let heard = self.heard.entry(s.id).or_insert(Heard {
+                received: counts.received,
+                moved_ms: now_ms,
+                dropouts: counts.dropouts,
+                dropped_ms: None,
+            });
+            let came = heard.came(&counts);
+            (heard.read(&counts, now_ms), came)
         });
+        let alive = self.alive(resource, came);
         let receiving = receiving && trouble != Trouble::NoPackets;
         let two = held.is_some_and(|s| s.paths.len() > 1);
         let heard = state.map_or([false; 2], |(_, _, f)| {
@@ -450,6 +507,7 @@ impl Reader {
         Observation {
             active: held.is_some_and(|s| s.enabled),
             activation,
+            alive,
             link: link_reading(links, &heard),
             connection: state
                 .map_or_else(unknown, |(_, f, g)| connection_reading(f, g, last, trouble)),
@@ -472,19 +530,26 @@ impl Reader {
     fn sender(
         &mut self,
         core: &Core,
+        resource: Uuid,
         (id, enabled): (u32, bool),
         st: &SendState,
         links: &[Link],
-        now_ms: u64,
-        activation: u64,
+        (now_ms, activation): (u64, u64),
     ) -> Observation {
-        let [_, failed, _, short] = st.counters;
+        let [sent, failed, _, short] = st.counters;
         let first = !self.sends.contains_key(&id);
         let seen = self.sends.entry(id).or_default();
         if seen.generation != st.generation {
             // The counts of a new open start from zero.
             (seen.generation, seen.failed, seen.short) = (st.generation, 0, 0);
+            (seen.sent, seen.moved_ms) = (0, now_ms);
         }
+        let went = !first && sent > seen.sent;
+        if first || went {
+            seen.moved_ms = now_ms;
+        }
+        seen.sent = sent;
+        let stopped = st.fine == SendFine::Sending && now_ms >= seen.moved_ms + COUNT_STOPPED_MS;
         if !first && failed > seen.failed {
             seen.failed_ms = Some(now_ms);
         }
@@ -493,13 +558,18 @@ impl Reader {
         }
         (seen.failed, seen.short) = (failed, short);
         let lately = |at: Option<u64>| at.is_some_and(|t| now_ms < t + SEND_TROUBLE_MS);
-        let (transmission, essence, (synchronization, source)) = send_readings(
+        let (mut transmission, mut essence, (synchronization, source)) = send_readings(
             st.fine,
             st.flags,
             lately(seen.failed_ms),
             lately(seen.short_ms),
             core.clock(),
         );
+        if stopped {
+            let unknown = || Reading::NotMeasured("the count of packets sent has stopped".into());
+            (transmission, essence) = (unknown(), unknown());
+        }
+        let alive = self.alive(resource, went);
         // A send goes out on the first interface only. A lock to a leader is packets heard.
         let clock = core.clock();
         let heard = clock.role == ClockRole::Following && clock.locked;
@@ -518,6 +588,7 @@ impl Reader {
         Observation {
             active: enabled,
             activation,
+            alive,
             link: link_reading(&links[..links.len().min(1)], &[heard]),
             connection: transmission,
             synchronization,
@@ -535,6 +606,7 @@ fn unread(active: bool, activation: u64, settings: &NodeSettings, links: &[Link]
     Observation {
         active,
         activation,
+        alive: 0,
         link: link_reading(&links[..links.len().min(1)], &[]),
         connection: unknown(),
         synchronization: if settings.own_clock {

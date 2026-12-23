@@ -1036,10 +1036,21 @@ async fn a_controller_watches_a_receiver_over_is12_and_sees_its_activation() {
         query_apis: Default::default(),
     };
     let face = core_face(&core, &s, edits);
-    let running = super::start(&core, start, None, face, Arc::new(|_| {}))
-        .await
-        .unwrap();
+    let said: Arc<Mutex<Vec<String>>> = Default::default();
+    let say = said.clone();
+    let say = Arc::new(move |line: String| say.lock().unwrap().push(line));
+    let running = super::start(&core, start, None, face, say).await.unwrap();
     let at = running.at;
+    // The engine's passes: with none, nothing it says is believed.
+    let passing = core.clone();
+    let passes = tokio::spawn(async move {
+        let begun = Instant::now();
+        loop {
+            let ms = begun.elapsed().as_millis() as u64;
+            lock(&passing).tick(ms, 1_000 + ms);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
     let (receivers, device) = {
         let n = lock_node(&running.node);
         let r = n.api.resources();
@@ -1106,16 +1117,12 @@ async fn a_controller_watches_a_receiver_over_is12_and_sees_its_activation() {
         "transport_file": {"data": DESK_SDP, "type": "application/sdp"},
     })
     .to_string();
-    let (status, _) = http(
-        at,
-        &format!(
-            "PATCH /x-nmos/connection/v1.1/single/receivers/{}/staged HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            receivers[0].core.id,
-            body.len()
-        ),
-    )
-    .await;
-    assert_eq!(status, 200);
+    let patch = format!(
+        "PATCH /x-nmos/connection/v1.1/single/receivers/{}/staged HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        receivers[0].core.id,
+        body.len()
+    );
+    assert_eq!(http(at, &patch).await.0, 200);
     // connectionStatus: healthy with the activation, as BCP-008-01 has it, then, no packet
     // coming in the 1 s set above, unhealthy.
     let mut seen = Vec::new();
@@ -1128,7 +1135,62 @@ async fn a_controller_watches_a_receiver_over_is12_and_sees_its_activation() {
         }
     }
     assert_eq!(seen, [1, 3]);
+
+    // Activated again as it is, again and again, and an unrelated send removed: the dead
+    // Receiver stays unhealthy, with its count, and /active keeps its activation.
+    let monitor = |n: &Shared_| {
+        let n = lock_node(n);
+        n.monitors.as_ref().unwrap().ncp.with_device(|d, _| {
+            let m = d
+                .monitor(Direction::Receiver, receivers[0].core.id)
+                .unwrap();
+            (m.overall(), m.property(4, 6).unwrap())
+        })
+    };
+    assert_eq!(monitor(&running.node), (3, 1.into()));
+    for _ in 0..3 {
+        assert_eq!(http(at, &patch).await.0, 200);
+        assert_eq!(monitor(&running.node), (3, 1.into()));
+    }
+    let activated = |n: &Shared_| {
+        let n = lock_node(n);
+        let a = n.api.receiver_active(receivers[0].core.id).unwrap();
+        a.activation.activation_time
+    };
+    let before = activated(&running.node);
+    assert!(before.is_some());
+    let send = lock(&core).patch().sends[0].id;
+    lock(&core).remove_send(0, 1_000, send).unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while !lock_node(&running.node).api.resources().senders.is_empty() {
+        assert!(Instant::now() < until, "the send is gone from the node");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(monitor(&running.node), (3, 1.into()));
+    assert_eq!(activated(&running.node), before);
+
+    // A reset takes the fault's message from everybody: the history keeps it.
+    let c = &mut open[1];
+    let nothing = serde_json::json!({});
+    c.write_all(&command(&oid, 4, 3, nothing)).await.unwrap();
+    assert_eq!(next_text(c).await["responses"][0]["result"]["status"], 200);
+    let line = said
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|l| l.contains("reset (it said: Connection: ") && l.ends_with("by 127.0.0.1"));
+    assert!(line, "{:?}", said.lock().unwrap());
+
+    // The node stops: so do its sessions.
     running.stop().await;
+    passes.abort();
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut rest = Vec::new();
+        for c in &mut open {
+            c.read_to_end(&mut rest).await.unwrap();
+        }
+    });
+    ended.await.expect("every session is closed");
 }
 
 // ---- The Query API: a Sender's transport file for a Receiver given none. ----

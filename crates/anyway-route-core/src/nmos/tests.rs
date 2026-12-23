@@ -623,7 +623,7 @@ mod is05 {
             let snap = snapshot(&lock(&core), &settings);
             let mut api = Api::new(snap.resources.clone(), Cors::default());
             let mut served = Served::default();
-            sync(&mut api, &mut served, &Cors::default(), snap, t(10));
+            sync(&mut api, &mut served, snap, t(10));
             Node {
                 core,
                 settings,
@@ -660,13 +660,7 @@ mod is05 {
 
         fn sync(&mut self, at: u64) -> Synced {
             let snap = snapshot(&lock(&self.core), &self.settings);
-            sync(
-                &mut self.api,
-                &mut self.served,
-                &Cors::default(),
-                snap,
-                t(at),
-            )
+            sync(&mut self.api, &mut self.served, snap, t(at))
         }
 
         fn receiver(&self, i: usize) -> Uuid {
@@ -1884,5 +1878,139 @@ mod is05 {
             c.patch().subscriptions[0].paths[0].sdp.as_deref(),
             Some(desk_b.as_str())
         );
+    }
+}
+
+/// The readings of a running core, as the monitors take them.
+mod monitors {
+    use std::time::Duration;
+
+    use anyway_control_nmos::ncp::monitor::{Observation, Reading};
+    use anyway_control_nmos::ncp::Direction;
+
+    use super::*;
+    use crate::nmos::monitor::{Link, Reader};
+    use crate::send_state::{LinkKind, PtpState, SendAction, SendReport};
+
+    struct Bench {
+        core: Core,
+        reader: Reader,
+        ms: u64,
+        sent: u64,
+    }
+
+    impl Bench {
+        fn new(tag: &str) -> (Dir, Bench) {
+            let d = Dir::new(tag);
+            let mut core = open(&d, 2);
+            core.send_link(0, 1_000, LinkKind::Wired);
+            core.send_clock(0, 1_000, PtpState::Following);
+            core.send_source(0, 1_000, Some(4));
+            let b = Bench {
+                core,
+                reader: Reader::default(),
+                ms: 0,
+                sent: 0,
+            };
+            (d, b)
+        }
+
+        /// One pass of the engine, 250 ms on: the send reports `more` packets.
+        fn pass(&mut self, more: u64) {
+            self.ms += 250;
+            self.sent += more;
+            for a in self.core.take_send_actions() {
+                if let SendAction::Open { spec } = a {
+                    self.sent = more;
+                    self.report(spec.id, spec.generation);
+                }
+            }
+            let send = self.core.patch().sends[0].id;
+            let generation = self.core.send_state(send).unwrap().generation;
+            self.report(send, generation);
+            self.core.tick(self.ms, 1_000 + self.ms);
+        }
+
+        fn report(&mut self, id: u32, generation: u64) {
+            let report = SendReport {
+                open: true,
+                sent: self.sent,
+                failed: 0,
+                resyncs: 0,
+                source_gaps: 0,
+                sdp: None,
+                died: None,
+                generation,
+            };
+            self.core.send_report(self.ms, 1_000 + self.ms, id, report);
+        }
+
+        /// The Sender as read now, the engine having had a pass or not.
+        fn look(&mut self) -> Observation {
+            let up = [Link {
+                name: "en0".into(),
+                up: Some(true),
+            }];
+            let now = Duration::from_millis(self.ms);
+            let (_, _, o) = self
+                .reader
+                .read(&self.core, &settings(), &up, now, &|_, _| 1)
+                .into_iter()
+                .find(|(d, _, _)| *d == Direction::Sender)
+                .unwrap();
+            o
+        }
+    }
+
+    #[test]
+    fn an_engine_that_stops_looking_is_not_believed() {
+        let (_d, mut b) = Bench::new("pulse");
+        assert!(matches!(b.look().link, Reading::NotMeasured(_)), "not yet");
+        for _ in 0..12 {
+            b.pass(250);
+            b.look();
+        }
+        let o = b.look();
+        assert_eq!(
+            (&o.connection, &o.link),
+            (&Reading::Healthy, &Reading::Healthy)
+        );
+        // The passes stop; every state stays as it was.
+        let mut healthy = 0;
+        for _ in 0..12 {
+            b.ms += 250;
+            healthy += u32::from(b.look().link == Reading::Healthy);
+        }
+        assert!(healthy <= 8, "{healthy} looks");
+        let o = b.look();
+        for r in [&o.link, &o.connection, &o.synchronization, &o.stream] {
+            assert!(matches!(r, Reading::NotMeasured(_)), "{r:?}");
+        }
+        assert_eq!(o.source, None);
+        b.pass(250);
+        assert_eq!(b.look().link, Reading::Healthy);
+    }
+
+    #[test]
+    fn a_send_whose_count_stands_still_is_not_healthy() {
+        let (_d, mut b) = Bench::new("count");
+        for _ in 0..12 {
+            b.pass(250);
+            b.look();
+        }
+        let before = b.look();
+        assert_eq!(before.connection, Reading::Healthy);
+        // The engine's passes go on and hear nothing of the send: no report at all.
+        for _ in 0..9 {
+            b.ms += 250;
+            b.core.tick(b.ms, 1_000 + b.ms);
+            b.look();
+        }
+        let o = b.look();
+        assert_ne!(o.connection, Reading::Healthy);
+        assert_ne!(o.stream, Reading::Healthy);
+        assert_eq!(o.alive, before.alive, "nothing left");
+        b.pass(250);
+        assert_eq!(b.look().alive, before.alive + 1);
     }
 }

@@ -80,8 +80,15 @@ is BCP-008's, in Anyway Control's `docs/design/nmos-is12.md`.
 
 - **What is not measured is never healthy.** NMOS has no value for "not known", so it reads
   partially healthy, with a message that starts "Not measured:". The one exception is
-  BCP-008's own rule: for the reporting delay after an activation the connection and the stream
-  read healthy, whatever is known.
+  BCP-008's own rule: for the reporting delay after it is turned on, the connection and the
+  stream read healthy, whatever is known.
+- **A dead stream cannot be kept healthy by activating it again.** An activation that changes
+  nothing gives no new delay and resets nothing; one that changes something gives a new delay
+  only if a packet has come since the last. Turned off for a second or more and on again, it is a
+  new start.
+- **What is old is not shown.** If the engine's passes stop for 2 s, or the count of a send that
+  should be sending stands still for 2 s, or the node itself stops looking, every status it
+  touches reads "Not measured". When the engine stops, the sessions are closed.
 - **On macOS and Windows the link is not read yet.** A Receiver that packets come in on reads up. An
   idle one reads "Not measured", with its overall status still inactive. A Sender that is on reads
   partially healthy, link and overall, for as long as it is on, unless the engine is locked to a
@@ -94,14 +101,17 @@ is BCP-008's, in Anyway Control's `docs/design/nmos-is12.md`.
   reset.
 - A controller may change how a monitor reports (`statusReportingDelay`,
   `autoResetCountersAndMessages`, `ResetCountersAndMessages`), as it may make a connection: an NMOS
-  peer has an operator's rights. The change holds until the engine stops. It may **not** set a user
+  peer has an operator's rights. The change holds until the engine stops, and the delay is at most 10 s. What a
+  controller changes or resets is a line in the history, with its address and what the monitor
+  said (at most one line in 10 s from one session). It may **not** set a user
   label (401): over AES70 that needs an administrator too.
   **Accepted for now**: the AMWA testing tool's suite IS-12-01 sets user labels, so against the
   engine it gives 26 Fail (98 Pass, 13 Could Not Test, 11 Test Disabled, 3 Not Applicable, of
   151; `nmos-testing` commit `017b7d8`, 2026-12-22), all from that one refusal: an engine changed
   to take labels, for one run, gave 118 Pass and 0 Fail. The suites of the monitors themselves have
   no Fail (BCP-008-01-01: 98 Pass, 4 Manual; BCP-008-02-01: 94 Pass, 7 Manual).
-- At most 16 sessions, 4 from one address; they do not take the places of the other APIs' requests.
+- At most 16 sessions, 4 from one address (when all are taken, a new address gets the place of the
+  oldest session of the address with the most); they do not take the places of the other APIs' requests.
 
 ## Registration and discovery
 
