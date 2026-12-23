@@ -1084,6 +1084,12 @@ routed the stream while it played, or once it has played for 35 s while its name
 there and no other was. Only the first two are kept in the patch file: after a restart of the
 engine, a sender that has only played for long is a new one.
 
+So a device whose announcement does not give the address it sends from is not known until a person
+routes the stream once while it plays. Until then, after a silence because it could not be told
+who sends, it waits 35 s, with alert 24 while it plays, also at each start of the engine. And when
+nothing was known, alert 24 for another device in its place is not raised again after a restart of
+the engine: there is nothing to compare it with.
+
 A second path is taken only from a sender whose RTP packets are the first's. A subscription kept
 as an address alone, or by an SDP that nothing has announced yet (`follow` in the
 [patch file](patch-file.md)), plays whoever sends there. While it is silent and its name is

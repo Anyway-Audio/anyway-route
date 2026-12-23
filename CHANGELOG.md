@@ -39,7 +39,11 @@ listed at its end.
   alert says when the other name may be the same device's: taking that name keeps the outputs.
 - **The price:** a unit given another name without withdrawing the old one is played, but after a
   break of more than 2 s it stays silent until the old name has timed out, 5 minutes at most. The
-  alert says so, and routing it again plays it at once.
+  alert says so, and routing it again plays it at once. A device whose announcement does not give
+  the address it sends from is known only once a person has routed the stream while it plays; until
+  then, after another device was announced at its address, it waits 35 s at each engine start. And
+  the device announced under the name plays as soon as it sends, also in the place of one that a
+  person accepted.
 - An address an NMOS controller sets with neither an SDP nor a `sender_id` is played by its
   address, whoever sends there, and stays there. A stream given with an SDP is played by its
   address until its name is announced there or by the same session, and from then on by its name;
