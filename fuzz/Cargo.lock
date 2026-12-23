@@ -68,15 +68,15 @@ checksum = "294c388ba22cb0bce0b232a5059b62f792a9a326084b4f668ab38ae29843eb4b"
 
 [[package]]
 name = "anyway-conformance"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e810bb3698daf3dd2a7129c964f81030ce838eb0384f166393e1951fb2718d"
+checksum = "05bbff2b8e6ef93fa738b14cb77b6e1b776087a22922ab7943009c5e2df42e4d"
 
 [[package]]
 name = "anyway-control-client"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0dce7b45f76cb2d23bd01577677167ffee93dcee8a651d0bd0e7875452a9da2"
+checksum = "3d532884f5103f40c765883ab7910914cf323d1ec5283a379e19083e4b8f4032"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -84,9 +84,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-device"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "692091265478da0eccfb35fa94587df99cfc5594b0df13fc006f07b9eff5ad9e"
+checksum = "6a78a3d2a04dd393689d4789ed25c4c094cf3a82f0abafe2b3ce3f80371b44ae"
 dependencies = [
  "anyway-control-model",
  "anyway-control-ocp1",
@@ -94,18 +94,18 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-discovery"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70087fca22a3425a3b99b1669be4876db24045c0d1e5b04e881c1fdd8eb6194b"
+checksum = "740f177bc5110c6134827009a2010ae7f2e251289f7ea22fb46a04d9293f06f0"
 dependencies = [
  "anyway-control-model",
 ]
 
 [[package]]
 name = "anyway-control-face"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "780904bfcafa4fd60ec1412ed6e0f0899f71d308f50f234d8f91270b00d358f1"
+checksum = "031ecf6915c2fc5f835c0a8d823e737657d31837736cf1dc335e9ac16b6c4c1b"
 dependencies = [
  "anyway-control-device",
  "anyway-control-discovery",
@@ -114,15 +114,15 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-model"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee855c1c172b915f073ed5eb85932e11e5d33ed8b77b98dc504c35e8f4d54d58"
+checksum = "80509b1a55bb2f0a520f3c4a3a00cd5da963c643d3a8db99787f64bb5edc6c45"
 
 [[package]]
 name = "anyway-control-net"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "052ddc478e56b875094ab0de359a354ed630e57bdfc4611bbaab45a27380993e"
+checksum = "332a441d9987a9d692f7e7447912d37fb8edb101d22479293768c42fdffef86a"
 dependencies = [
  "anyway-control-client",
  "anyway-control-device",
@@ -136,9 +136,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-nmos"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20f2c94566526f4e84d2a020ca9af5c5d0156f580fb788d16e5d5154a3a6fb13"
+checksum = "e83db8cd964e89290719e06399d99db21365b26a376b805f0b8dfd7a39d5b2cf"
 dependencies = [
  "serde",
  "serde_json",
@@ -147,18 +147,18 @@ dependencies = [
 
 [[package]]
 name = "anyway-control-ocp1"
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20c46f0a65ed796468c9ea17d6f1ec74558305bf5edfc4f4f4ee9a1ebbf1e0bb"
+checksum = "4ba754912ac220f02a9dc6abbd596115274b5281a0852f6db707f061146b984e"
 dependencies = [
  "anyway-control-model",
 ]
 
 [[package]]
 name = "anyway-dns"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de8d13355d816193adc8fd2e52fc9b9ca315fd331f6b6c4df0ff97cca3fc7e4f"
+checksum = "b206299af158d0ef0dae3240eda8c84afd69dabaffa7ece6e6ec71cedc82eb3b"
 dependencies = [
  "if-addrs",
  "libc",
@@ -168,15 +168,15 @@ dependencies = [
 
 [[package]]
 name = "anyway-link-core"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce242f962415a949a35acb2a02427c3831b3bf5fe1c3cf5a49eab75cd123618e"
+checksum = "17223fb58f25c565909f4686ff820cf2d0539d7528035a34ca0881b9204772e4"
 
 [[package]]
 name = "anyway-ptp-servo"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f34a96a0ec1b775f90e9f8de1fdf22dca8b1a897c54255a998fb09afdd791568"
+checksum = "956bbd6fc4e1e5f1a8b0d1ea0e3e6d9133fce4ac60f74eca59d30226e7c282c9"
 
 [[package]]
 name = "anyway-route"
@@ -261,9 +261,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-stream-proto"
-version = "0.1.0-beta.12"
+version = "0.1.0-beta.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97e94cd511cc071060ab62e7dc9fbd86082cdf1c339338097579a63c5a02c835"
+checksum = "99fd154b195ca2cf4ae70f5c1a4908224211a6a03a1467aabbe65f4d6d3d77be"
 dependencies = [
  "anyway-dns",
 ]
@@ -576,7 +576,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1136,7 +1136,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1341,7 +1341,7 @@ dependencies = [
  "getrandom",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1741,7 +1741,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
