@@ -194,7 +194,7 @@ impl Mapped {
 ///
 /// A subscription that follows its stream may find it to be another ([`StreamKey`]): its device
 /// numbered its session anew, or it had no description yet. Then the key it had stands for the
-/// new one ([`Known::now`]), so that a map read before still means what plays. When another
+/// new one, so that a map read before still means what plays. When another
 /// device took the name over, it does not: that map is refused.
 #[derive(Debug, Default)]
 pub struct Known {
