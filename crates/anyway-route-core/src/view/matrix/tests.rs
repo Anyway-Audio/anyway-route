@@ -352,7 +352,7 @@ fn a_device_that_is_no_engine_is_no_receive() {
 /// and routes"
 #[test]
 fn a_name_holding_the_key_characters_keeps_its_rows() {
-    let odd = "a\u{1}b\u{3}c\u{0}d";
+    let odd = "a\u{1}b\u{3}c\u{0}d\u{202e}e";
     // The name written by hand: the writer of adaptation data writes a control character
     // as U+FFFD, and an engine refuses one, but the page reads what any device serves.
     let mut held = sub(2, "STREAM-NAME", vec![to_output(2, 1)]);
@@ -367,8 +367,9 @@ fn a_name_holding_the_key_characters_keeps_its_rows() {
         .find(|d| d.name == "Not seen")
         .unwrap()
         .groups[0];
-    // Shown with its control characters replaced (display_name), and still its own rows.
-    let shown = "a\u{fffd}b\u{fffd}c\u{fffd}d";
+    // Shown with its control and bidi characters replaced (display_name), and still its own
+    // rows and route: the subscription is matched by the name byte for byte.
+    let shown = "a\u{fffd}b\u{fffd}c\u{fffd}d\u{fffd}e";
     assert_eq!(g.name, shown);
     assert_eq!(g.channels[1].name, odd);
     let r: Vec<_> = route_list(&m).into_iter().map(|r| (r.0, r.1)).collect();

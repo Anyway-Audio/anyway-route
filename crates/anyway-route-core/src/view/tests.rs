@@ -782,6 +782,23 @@ fn blank_is_what_the_page_trims_away() {
     assert_eq!(display_name("\u{85}"), "\u{fffd}");
 }
 
+/// Names of any script, and emoji with their joiners and variation selectors, are shown as they
+/// are: only controls, separators and the bidi controls are replaced.
+#[test]
+fn a_name_of_any_script_or_emoji_is_shown_as_it_is() {
+    for name in [
+        "👨\u{200d}👩\u{200d}👧\u{200d}👦 Family",
+        "Stage ❤\u{fe0f}",
+        "במה ראשית",
+        "المسرح\u{200c}الرئيسي",
+        "เวที\u{200b}หลัก",
+        "Booth\u{2060}A",
+        "Bühne 👩\u{200d}🔧",
+    ] {
+        assert_eq!(display_name(name), name, "{name:?}");
+    }
+}
+
 /// A name from the network cannot reorder or break the text it is shown in: its control,
 /// line-breaking, bidi and format characters are replaced, wherever it is shown. Shown where
 /// it asks for trust (the phone's "Add as mine"), it is short and isolated as well.
@@ -789,14 +806,10 @@ fn blank_is_what_the_page_trims_away() {
 fn a_name_cannot_break_or_reorder_the_text_around_it() {
     let hostile = "Amp\n\u{202e}x at 192.0.2.1\u{2066}\u{200b}\u{2028}";
     let shown = display_name(hostile);
+    // The zero width space is no spoof (Thai and Khmer names break with it): it stays.
     assert_eq!(
         shown,
-        "Amp\u{fffd}\u{fffd}x at 192.0.2.1\u{fffd}\u{fffd}\u{fffd}"
-    );
-    // Letters of any script stay, joiners in emoji too.
-    assert_eq!(
-        display_name("Bühne שלום 👩\u{200d}🔧"),
-        "Bühne שלום 👩\u{200d}🔧"
+        "Amp\u{fffd}\u{fffd}x at 192.0.2.1\u{fffd}\u{200b}\u{fffd}"
     );
     let short = short_name(hostile);
     assert!(

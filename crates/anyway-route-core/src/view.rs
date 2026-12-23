@@ -1055,7 +1055,8 @@ pub fn is_blank(name: &str) -> bool {
 /// A name from the network as every controller shows it: the whole name (any length, any
 /// script: a screen too narrow for it cuts it as it draws it), each character that could break
 /// or reorder the text around it replaced by U+FFFD ([`unsafe_in_a_name`]), or "(no name)" when
-/// it is blank ([`is_blank`]).
+/// it is blank ([`is_blank`]). **For showing only**: every caller draws, labels or orders by
+/// what it gives; a name is matched, saved and sent as it is.
 pub fn display_name(name: &str) -> String {
     if is_blank(name) {
         "(no name)".to_string()
@@ -1065,22 +1066,21 @@ pub fn display_name(name: &str) -> String {
     }
 }
 
-/// A character of a name that could break or reorder the text it is shown in: a control
-/// character (line ends included), a line or paragraph separator, a bidi mark, embedding,
-/// override or isolate, and the invisible format characters. Joiners (U+200C, U+200D) stay:
-/// emoji and some scripts need them.
+/// A character of a name that could break or reorder the text it is shown in: a C0 or C1
+/// control (line ends included), the line and paragraph separators, and the bidi controls
+/// that can reorder text (embeddings, overrides and isolates, U+202A to U+202E and U+2066 to
+/// U+2069, and the marks U+061C, U+200E and U+200F). Nothing else: the joiners (U+200C,
+/// U+200D), variation selectors and the zero width space stay, which emoji and many scripts
+/// need. Only for showing: a name is kept, saved, sent and compared as it is.
 fn unsafe_in_a_name(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
             '\u{061c}'
-                | '\u{200b}'
                 | '\u{200e}'
                 | '\u{200f}'
                 | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}'
-                | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}'
+                | '\u{2066}'..='\u{2069}'
         )
 }
 
