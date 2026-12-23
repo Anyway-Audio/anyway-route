@@ -1365,7 +1365,7 @@ pub struct Synced {
 
 /// The resources the Connection API changed since the last call, to register again. The handler
 /// writes the `receiver_id` a controller gave over IS-05 into the Sender's IS-04 subscription;
-/// that is taken out here, from the resource served as well (see [`names_no_receiver`]).
+/// that is taken out here, from the resource served as well.
 pub fn take_changed(api: &mut Api) -> Vec<Registration> {
     names_no_receiver(api);
     let mut changed = api.take_changed();
@@ -1379,7 +1379,7 @@ pub fn take_changed(api: &mut Api) -> Vec<Registration> {
 
 /// IS-04 "Behaviour: Nodes": a Sender's `subscription.receiver_id` is null, except for a unicast
 /// one that sends to an NMOS Receiver. Every NMOS Sender of the engine is multicast
-/// ([`describe`]), so it is always null; `/active` shows what a controller gave.
+/// (`describe`), so it is always null; `/active` shows what a controller gave.
 fn names_no_receiver(api: &mut Api) {
     for s in &mut api.resources_mut().senders {
         s.subscription.receiver_id = None;
