@@ -1546,6 +1546,11 @@ impl Health {
             .unwrap_or_default()
     }
 
+    /// A subscription's newest point; none for one not seen or with no point yet.
+    pub fn link_newest(&self, id: u32) -> Option<LinkPoint> {
+        self.links.get(&id)?.history.newest().copied()
+    }
+
     pub fn clock_summary(&self) -> ClockSummary {
         let newest = self.clock.newest().map_or(0, |p| p.at_ms);
         let widen = |r: Option<(i64, i64)>, v: Option<i64>| match (r, v) {

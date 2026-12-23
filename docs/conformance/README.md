@@ -13,7 +13,7 @@ Self-assessed, for 0.1.0-beta.5. A standard without a statement has not been gon
 | SMPTE ST 2110-10:2022 | no claim | no claim | none yet |
 | SMPTE ST 2110-31:2022 | no claim | no claim | none yet |
 | AES70-1, AES70-2 and AES70-3, 2024 editions | no claim | no claim | none yet |
-| AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002 | implements, with 12 departures and 14 open requirements | no claim | [nmos.md](nmos.md) |
+| AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002 | implements, with 12 departures and 29 open requirements | no claim | [nmos.md](nmos.md) |
 | RFC 6762, RFC 6763 | no claim | no claim | none yet |
 | RFC 2974 | no claim | no claim | none yet |
 | AES70-2018 | no claim | no claim | none yet |

@@ -156,11 +156,14 @@ pub fn read_request(head: &str) -> Asked {
 pub struct Head {
     pub method: String,
     pub target: String,
+    /// `Host`, let in by the Host rule.
+    pub host: String,
     pub origin: Option<String>,
+    pub content_type: Option<String>,
+    /// `Sec-WebSocket-Key`, when the request asks to upgrade to WebSocket version 13.
+    pub websocket_key: Option<String>,
     pub request_headers: Option<String>,
     pub content_length: usize,
-    pub host: String,
-    pub content_type: Option<String>,
 }
 
 /// Reads an NMOS request head (without its final blank line) under the Host rule (`hosts`)
@@ -187,7 +190,13 @@ pub fn read_nmos_head(
         return Err(400);
     }
     let (mut host, mut origin, mut acrh, mut length) = (Vec::new(), None, None, None);
-    let mut content_type = None;
+    let (mut content_type, mut key) = (None, None);
+    let (mut upgrade, mut connection, mut version_13) = (false, false, false);
+    let has = |value: &str, token: &str| {
+        value
+            .split(',')
+            .any(|t| t.trim().eq_ignore_ascii_case(token))
+    };
     for line in lines {
         // A bare CR or LF, or another control byte, inside a line is refused, not taken
         // into a value.
@@ -210,12 +219,20 @@ pub fn read_nmos_head(
                     return Err(400);
                 }
             }
-            "access-control-request-headers" => acrh = Some(value.to_string()),
             "content-type" => {
                 if content_type.replace(value.to_string()).is_some() {
                     return Err(400);
                 }
             }
+            "upgrade" => upgrade |= has(value, "websocket"),
+            "connection" => connection |= has(value, "upgrade"),
+            "sec-websocket-version" => version_13 = value == "13",
+            "sec-websocket-key" => {
+                if key.replace(value.to_string()).is_some() {
+                    return Err(400);
+                }
+            }
+            "access-control-request-headers" => acrh = Some(value.to_string()),
             "content-length" => {
                 if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
                     return Err(400);
@@ -245,11 +262,12 @@ pub fn read_nmos_head(
     Ok(Head {
         method: method.into(),
         target: target.into(),
+        host: host.into(),
         origin,
+        content_type,
+        websocket_key: key.filter(|k| upgrade && connection && version_13 && !k.is_empty()),
         request_headers: acrh,
         content_length,
-        host: host.to_string(),
-        content_type,
     })
 }
 

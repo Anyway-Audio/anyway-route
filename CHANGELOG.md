@@ -71,6 +71,14 @@ listed at its end.
   name and with what it means: controllers there do not see it. Before, only a line in the history
   said it, with an ID nobody could place.
 
+### Changed: on Anyway Control 0.1.0-beta.12
+
+- **An NMOS registry that comes back is registered with at once**, also when another one listed is
+  dead: it could take up to 64 seconds (a known limit of 0.1.0-beta.4).
+- What a registry refused because it did not have the engine's node yet is sent again as soon as it
+  has it, not only when it changes.
+- A change that was on its way to a registry when that one went away is sent to the next.
+
 ### Added: a profile for devices with little memory
 
 - `anyway-route run --profile small`: one switch for how much the engine holds. Up to 8
@@ -124,6 +132,15 @@ listed at its end.
 
 - The same page, packed better: a browser fetches 420 KB to open it, where it was 458 KB.
 
+### Added: status monitoring for NMOS controllers
+
+- **Any NMOS controller can see whether each Receiver and Sender works** (with `--nmos`):
+  IS-12, with the monitors of BCP-008-01 and BCP-008-02: the link, the packets, the
+  synchronisation, the stream or the input, and one overall status, told as it changes, with
+  the cause in words and counts of lost and late packets. What the engine cannot measure is
+  never shown as healthy: it reads partially healthy, "Not measured: ...". A take shows healthy
+  for 3 s, then what is true; the same take again within 30 s does not. See `docs/nmos.md`,
+  "Status monitoring".
 
 ## 0.1.0-beta.5 (2026-12-23)
 
