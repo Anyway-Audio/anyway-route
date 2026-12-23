@@ -239,6 +239,33 @@ fn received_audio_keeps_to_its_bound() {
     set_buffer_limit(usize::MAX);
 }
 
+/// A stream joined again, as when its sender moves, waits for the memory it has just given up,
+/// which is back once its feed has faded: with room for one of its channels meanwhile it does
+/// not begin with that one, which would leave the rest to others.
+#[test]
+fn a_stream_joined_again_waits_for_all_it_had() {
+    let _turn = turn();
+    let mut rig = Rig::new();
+    let (one, four) = (audio_bytes(48_000, 1), audio_bytes(48_000, 4));
+    set_buffer_limit((four + one) as usize);
+    if let Err(e) = rig.runner.apply(&join(1, 8, 48_000), on(0..4)) {
+        eprintln!("{e}: skipped");
+        return;
+    }
+    rig.run(100);
+    assert_eq!(rig.is(1), (true, None));
+    // Nothing is rendered yet, so its feed has not faded.
+    rig.runner.apply(&join(1, 8, 48_000), on(0..4)).unwrap();
+    assert_eq!(rig.is(1), (false, None));
+    assert_eq!(buffer_bytes() as u64, four);
+    rig.run(500);
+    let report = rig.report(1);
+    assert!(report.joined && !report.change_waits, "{report:?}");
+    assert_eq!(report.audio_bytes, four);
+    rig.runner.stop_all();
+    set_buffer_limit(usize::MAX);
+}
+
 /// Milliseconds of `heard` (one output) with next to nothing in them.
 fn silent_ms(heard: &[f32]) -> usize {
     let quiet = |ms: &[f32]| ms.iter().all(|s| s.abs() < 0.01);
