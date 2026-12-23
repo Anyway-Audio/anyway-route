@@ -16,7 +16,7 @@ use anyway_route::core::send_state::SendRules;
 use anyway_route::core::store::Store;
 use anyway_route::discover::Discover;
 use anyway_route::engine::{Clock, Engine, EngineOptions};
-use anyway_route::runner::Runner;
+use anyway_route::runner::{Runner, BLOCK_OUTPUTS};
 use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::{Sink, TestSink};
 use anyway_stream::browse::{Lookup, StreamEvent};
@@ -26,6 +26,9 @@ use anyway_stream::proto::pcm::Encoding;
 use anyway_stream::proto::sdp::{RefClock, StreamInfo};
 use anyway_stream::ring::{buffer_bytes, ring_of, set_buffer_limit, ChannelSet};
 use anyway_stream::send_session::{PacketSource, SendConfig, SendSession, Tone};
+
+mod common;
+use common::{waited_ms, waits, WAITED_MS};
 
 const OUTPUTS: usize = 64;
 /// 10 ms.
@@ -635,33 +638,12 @@ struct Says {
     stream: usize,
 }
 
-/// What each thread of this program has waited for a processor so far, in ns, as the system
-/// counts it (Linux; nothing elsewhere).
-fn waits() -> std::collections::BTreeMap<std::ffi::OsString, u64> {
-    let tasks = std::fs::read_dir("/proc/self/task").into_iter().flatten();
-    let wait = |task: std::fs::DirEntry| {
-        let line = std::fs::read_to_string(task.path().join("schedstat")).ok()?;
-        let ns = line.split_whitespace().nth(1)?.parse().ok()?;
-        Some((task.file_name(), ns))
-    };
-    tasks.flatten().filter_map(wait).collect()
-}
-
-/// The most any thread has waited since `before`, in ms.
-fn waited_ms(before: &std::collections::BTreeMap<std::ffi::OsString, u64>) -> u64 {
-    let more = |(task, ns): (std::ffi::OsString, u64)| {
-        ns.saturating_sub(before.get(&task).copied().unwrap_or(0))
-    };
-    waits().into_iter().map(more).max().unwrap_or(0) / 1_000_000
-}
-
-/// A break in a step in which a thread waited this long for a processor may be the machine's.
-const WAITED_MS: u64 = 10;
-
 /// The streams of the random test, their channels, and the outputs they are played on.
 const STREAMS: usize = 4;
 const CHANNELS: usize = 8;
 const HEARD: usize = 8;
+/// The first of them on another sound device than the engine's card.
+const ELSEWHERE: usize = 5;
 
 /// The most frames of a fade: 20 ms.
 const MOST_FADE: usize = 960;
@@ -712,9 +694,13 @@ struct Asked {
 
 impl Asked {
     fn map(&self, sub: usize) -> Option<Vec<Option<u16>>> {
-        let mut map = vec![None; OUTPUTS];
-        for (entry, asked) in map.iter_mut().zip(self.outputs) {
-            *entry = asked.filter(|(s, _)| *s == sub).map(|(_, c)| c);
+        let mut map = vec![None; BLOCK_OUTPUTS + HEARD];
+        for (output, asked) in self.outputs.iter().enumerate() {
+            let at = match output.checked_sub(ELSEWHERE) {
+                None => output,
+                Some(there) => BLOCK_OUTPUTS + there,
+            };
+            map[at] = asked.filter(|(s, _)| *s == sub).map(|(_, c)| c);
         }
         map.iter().any(Option::is_some).then_some(map)
     }
@@ -734,6 +720,8 @@ struct Random {
     /// Which subscriptions the runner was told to join.
     joined: [bool; STREAMS],
     device: bool,
+    /// The other device; None: it is away.
+    second: Option<TestSink>,
     began_ns: i64,
     rendered: i64,
     /// What each output played at the end of the last step.
@@ -799,16 +787,47 @@ impl Random {
         *self.opens.lock().unwrap() = next;
     }
 
+    /// The other device comes, or goes.
+    fn swap_second(&mut self) {
+        match self.second.take() {
+            Some(sink) => {
+                sink.fail("unplugged");
+                assert_eq!(self.runner.cards_failed().len(), 1);
+            }
+            None => self.second = Some(self.a_second()),
+        }
+    }
+
+    fn a_second(&mut self) -> TestSink {
+        let sink = TestSink::new(HEARD, 48_000);
+        sink.start_clock_at(self.began_ns + self.rendered * 10_000_000);
+        self.runner.set_card(1, Some(Box::new(sink.clone())));
+        sink
+    }
+
+    /// Whether the device an output is on is there.
+    fn there(&self, output: usize) -> bool {
+        output < ELSEWHERE || self.second.is_some()
+    }
+
     /// Plays for `ms` in real time, a pass every block; what each output played, for each block.
     fn hear(&mut self, ms: i64) -> Vec<Vec<f32>> {
         let mut blocks = Vec::new();
         for _ in 0..ms / 10 {
             self.rendered += 1;
             let due = self.began_ns + self.rendered * 10_000_000;
-            blocks.push(match self.device {
+            let mut block = match self.device {
                 true => self.sink.render(BLOCK),
                 false => vec![0.0; BLOCK * OUTPUTS],
-            });
+            };
+            if let Some(second) = &self.second {
+                let there = second.render(BLOCK);
+                let frames = block.as_chunks_mut::<OUTPUTS>().0.iter_mut();
+                for (frame, there) in frames.zip(there.chunks(HEARD)) {
+                    frame[ELSEWHERE..HEARD].copy_from_slice(&there[..HEARD - ELSEWHERE]);
+                }
+            }
+            blocks.push(block);
             self.runner.collect();
             self.runner.reports(local_now_ns());
             let wait = due - local_now_ns();
@@ -884,7 +903,7 @@ impl Random {
 }
 
 /// Edits, joins of the same stream (also over what plays) and of others, memory taken and given back, the sound device
-/// away, a restart, in any order, against a simple model. After each: no output plays what the
+/// away, another one pulled out and back, a restart, in any order, against a simple model. After each: no output plays what the
 /// newest map does not ask for; none that is asked for the same as before goes silent; what waits
 /// has no room; and once there is room, everything asked for plays.
 ///
@@ -941,10 +960,12 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
         },
         joined: [false; STREAMS],
         device: true,
+        second: None,
         began_ns,
         rendered: 0,
         sounded: [None; HEARD],
     };
+    r.swap_second();
     for sub in 0..STREAMS {
         r.join(sub);
     }
@@ -967,7 +988,24 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
         let mut keeps = true;
         let mut order: Vec<usize> = (0..STREAMS).collect();
         dice.shuffle(&mut order);
-        let what = match dice.roll(17) {
+        let what = match dice.roll(20) {
+            17..=19 => {
+                // Nothing on the engine's card may notice; an edit in the same pass now and then.
+                r.swap_second();
+                if dice.roll(3) == 0 {
+                    let entry = Some((dice.roll(STREAMS), dice.roll(CHANNELS) as u16));
+                    r.asked.outputs[dice.roll(HEARD)] = entry;
+                    for sub in &order {
+                        if r.asked.map(*sub) != before.map(*sub) {
+                            r.change(*sub);
+                        }
+                    }
+                }
+                match r.second {
+                    Some(_) => "the other device is back",
+                    None => "the other device goes away",
+                }
+            }
             14..=16 => {
                 // Joined again over what plays, up to three times, one in two with an edit in
                 // the same pass, and with quick changes between.
@@ -1103,6 +1141,7 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
                 r.runner = Random::runner(&r.opens);
                 r.runner.set_second_retry_ms(100, 400);
                 r.runner.open_if_missing();
+                r.second = Some(r.a_second());
                 for sub in order {
                     r.join(sub);
                 }
@@ -1122,7 +1161,7 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
             panic!("seed {seed}, step {step}: {why}\n{last}");
         };
         let stay = |output: &usize| {
-            keeps && r.sounded[*output].is_some() && r.asked.on(*output) == r.sounded[*output]
+            keeps && r.there(*output) && r.sounded[*output].is_some() && r.asked.on(*output) == r.sounded[*output]
                 // By the same subscription: moved to another, it is another feed's.
                 && r.asked.outputs[*output].map(|(s, _)| s)
                     == before.outputs[*output].map(|(s, _)| s)
@@ -1178,6 +1217,7 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
         if r.device {
             r.sounded = played;
         } else {
+            // (The other device plays on; not judged while the card is away.)
             // What played before the device went away comes first when it is back, as far as
             // no edit meanwhile asked for something else.
             r.sounded = std::array::from_fn(|o| r.sounded[o].filter(|_| staying.contains(&o)));
@@ -1187,10 +1227,14 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
             let before_it = waits();
             r.hear(1_600);
             let asked = r.asked.clone();
+            let second = r.second.is_some();
             let waits_with_room = |played: &Outputs<(usize, u16)>, _| {
                 let free = limit.saturating_sub(buffer_bytes());
                 (0..STREAMS).find_map(|sub| {
-                    let mine = |o: &usize| asked.outputs[*o].is_some_and(|(s, _)| s == sub);
+                    let mine = |o: &usize| {
+                        (*o < ELSEWHERE || second)
+                            && asked.outputs[*o].is_some_and(|(s, _)| s == sub)
+                    };
                     let (sound, wait): (Vec<usize>, Vec<usize>) =
                         (0..HEARD).filter(mine).partition(|o| played[*o].is_some());
                     let used = asked.map(sub).unwrap_or_default();
@@ -1221,6 +1265,9 @@ fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
                 r.join(sub);
             }
         }
+    }
+    if r.second.is_none() {
+        r.swap_second();
     }
     let before_it = waits();
     r.hear(3_500);
