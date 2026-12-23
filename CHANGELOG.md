@@ -17,6 +17,10 @@ listed at its end.
   installed and run on an Apple silicon Mac before a release
   (`docs/packaging/macos-signing.md`, "Which Mac signs").
 
+### Changed: on Anyway Control 0.1.0-beta.9
+
+- Every Anyway Control pin is `=0.1.0-beta.9`, whose `anyway-control-face` has the level meters.
+
 ### Changed: on Anyway Stream 0.1.0-beta.9
 
 - Every Anyway Stream pin is `=0.1.0-beta.9` (`anyway-stream`, `anyway-stream-audio`,
