@@ -214,6 +214,13 @@ fn what_an_engine_asks_about_a_subscription_is_settled_by_one_press() {
     assert_eq!(page(e.clone()).receives[0].replaced, text);
     flag(&mut e, true);
     assert_eq!(of(&e), own("Accept this unit"));
+    // A sender that nothing names plays: the button too, with the engine's own sentence beside it,
+    // so that a person sees that it is not known who they accept.
+    let mut strange = e.clone();
+    let unknown = "unit replaced: check that it is the right one: 192.0.2.9 sends, and nothing says that it is Stage, was 192.0.2.4";
+    strange.alerts = vec![ask(24, unknown)];
+    assert_eq!(of(&strange), own("Accept this unit"));
+    assert_eq!(page(strange).receives[0].replaced, unknown);
     // The flag without the alert (its raising is on its way): the button all the same.
     let mut early = e.clone();
     early.alerts.clear();
