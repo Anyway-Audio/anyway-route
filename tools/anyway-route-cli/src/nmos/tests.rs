@@ -538,7 +538,8 @@ async fn what_the_registry_refuses_is_an_alert_until_it_is_taken() {
         tai_now(),
         Default::default(),
     )));
-    lock_node(&node).set_registries(vec![("given".to_string(), (at, 0))]);
+    // By the name the discovery gives it, so that the first pass does not change it.
+    lock_node(&node).set_registries(vec![(format!("http://{at}"), (at, 0))]);
     let say: Arc<dyn Fn(String) + Send + Sync> = {
         let core = core.clone();
         Arc::new(move |l| lock(&core).say(1_000, 0, l))
@@ -612,7 +613,7 @@ fn what_is_refused_is_named_three_at_most_and_the_engine_as_itself() {
     );
     let all = n.api.resources();
     let (reg, why) = ("192.0.2.5:8010", "The registry's own log says why.");
-    let alert = |r: &Refused| r.alert(all);
+    let alert = |r: &Refused| r.alert(all, Some(reg));
     let mut r = Refused::default();
     assert_eq!(alert(&r), None);
     let (send, source, flow) = (
@@ -622,26 +623,26 @@ fn what_is_refused_is_named_three_at_most_and_the_engine_as_itself() {
     );
     // As they come: sends and receivers are named first.
     for id in [source, flow] {
-        assert!(r.refuse(all, reg, id, 400).is_some());
+        assert!(r.refuse(all, reg, (id, 400), false).is_some());
     }
     let two = "the registry 192.0.2.5:8010 refuses 2 of 7 entries: source studio-a, flow studio-a (400). Controllers there do not see them.";
     assert_eq!(alert(&r), Some(format!("{two} {why}")));
-    r.refuse(all, reg, send, 403);
+    r.refuse(all, reg, (send, 403), false);
     for x in &all.receivers {
-        r.refuse(all, reg, x.core.id, 400);
+        r.refuse(all, reg, (x.core.id, 400), false);
     }
     let five = "the registry 192.0.2.5:8010 refuses 5 of 7 entries: send studio-a, receiver Out 1-2, receiver Out 3-4 and 2 more (400, 403). Controllers there do not see them.";
     assert_eq!(alert(&r), Some(format!("{five} {why}")));
     // One of them it holds as it was.
     r.took(send);
-    r.refuse(all, reg, send, 400);
+    r.refuse(all, reg, (send, 400), false);
     assert!(alert(&r)
         .unwrap()
         .contains("do not see them, or see them as they were before."));
     // The device refused: the engine as a whole, and nothing below it by itself.
     let mut r = Refused::default();
     let device = all.devices[0].core.id;
-    let line = r.refuse(all, reg, device, 400).unwrap();
+    let line = r.refuse(all, reg, (device, 400), false).unwrap();
     let engine = format!(
         "the registry {reg} refuses this engine (400). Controllers there do not see it. {why}"
     );
@@ -649,7 +650,7 @@ fn what_is_refused_is_named_three_at_most_and_the_engine_as_itself() {
         line,
         format!("NMOS: {engine} It is sent again when it changes")
     );
-    assert_eq!(r.refuse(all, reg, send, 400), None);
+    assert_eq!(r.refuse(all, reg, (send, 400), false), None);
     assert_eq!(alert(&r), Some(engine));
     r.took(device);
     assert!(alert(&r)
@@ -658,8 +659,166 @@ fn what_is_refused_is_named_three_at_most_and_the_engine_as_itself() {
     // Everything is sent afresh; and one that is no entry any more says nothing.
     r.afresh();
     assert_eq!(alert(&r), None);
-    assert_eq!(r.refuse(all, reg, Uuid::new_v4([7; 16]), 400), None);
+    assert_eq!(
+        r.refuse(all, reg, (Uuid::new_v4([7; 16]), 400), false),
+        None
+    );
     assert_eq!(alert(&r), None);
+}
+
+/// A node with these registries, and its calls answered at a time of the test's own: the status
+/// for the registry's name, `HB` or the kind of the entry.
+struct Timed {
+    node: Node,
+    _dir: Dir,
+    core: Shared,
+    start: Instant,
+    lines: Vec<String>,
+}
+
+impl Timed {
+    fn new(tag: &str, registries: &[&str]) -> Timed {
+        let dir = Dir::new(tag);
+        let core = core(&dir);
+        let mut node = Node::new(
+            &lock(&core),
+            settings(DEFAULT_PORT),
+            Cors::default(),
+            t(1),
+            Default::default(),
+        );
+        let at = |n: usize| SocketAddr::from(([192, 0, 2, n as u8 + 1], 8010));
+        let all = registries.iter().enumerate();
+        node.set_registries(
+            all.map(|(n, r)| (r.to_string(), (at(n), n as u32)))
+                .collect(),
+        );
+        Timed {
+            node,
+            _dir: dir,
+            core,
+            start: Instant::now(),
+            lines: Vec::new(),
+        }
+    }
+
+    /// Every call due in these seconds, as [`register`] makes them.
+    fn run(
+        &mut self,
+        secs: std::ops::RangeInclusive<u64>,
+        mut answer: impl FnMut(&str, &str) -> Answer,
+    ) {
+        for now in secs.map(Duration::from_secs) {
+            while let Some(call) = self.node.registrar.poll(now) {
+                let kind = match &call.body {
+                    None => "HB".to_string(),
+                    Some(b) => {
+                        let v: Value = serde_json::from_slice(b).unwrap();
+                        v["type"].as_str().unwrap().to_string()
+                    }
+                };
+                let a = answer(&call.registry, &kind);
+                self.node.registrar.answer(now, a);
+                if let (Some(id), Answer::Status(200 | 201)) = (entry_of(&call), a) {
+                    self.node.refused.took(id);
+                }
+                self.lines.extend(self.node.take_lines_at(self.start + now));
+            }
+            self.lines.extend(self.node.take_lines_at(self.start + now));
+        }
+    }
+}
+
+#[test]
+fn a_registry_that_forgets_at_every_heartbeat_does_not_fill_the_history() {
+    let mut n = Timed::new("forgetful", &["a"]);
+    let mut beats = 0;
+    n.run(0..=3_600, |_, kind| match kind {
+        "HB" => {
+            beats += 1;
+            Answer::Status(404)
+        }
+        "sender" => Answer::Status(400),
+        _ => Answer::Status(201),
+    });
+    assert!(beats > 600, "{beats}");
+    let count = |n: &Timed, what: &str| n.lines.iter().filter(|l| l.contains(what)).count();
+    let up = "registered with the registry a";
+    // At the start, and in the first round, before it is known to go on.
+    assert_eq!(count(&n, up), 2);
+    assert_eq!(count(&n, "refuses send studio-a"), 2);
+    assert_eq!(count(&n, "a forgot this node"), 1);
+    let more = "NMOS: the registry a had to be sent everything";
+    assert!((5..=6).contains(&count(&n, more)), "every ten minutes");
+    assert!(n.lines.len() <= 10, "{:#?}", n.lines);
+    assert!(n.node.refused_now().is_some(), "the alert stands");
+    // It fails, and comes back: that is said, each time, and the rounds not told of yet.
+    for hour in [2, 3] {
+        let from = hour * 3_600;
+        let (told, ups) = (count(&n, more), count(&n, up));
+        n.run(from..=from, |_, _| Answer::Failed);
+        n.run(from + 1..=from + 90, |_, kind| match kind {
+            "HB" => Answer::Status(200),
+            _ => Answer::Status(201),
+        });
+        assert_eq!(count(&n, "a did not answer"), hour as usize - 1);
+        assert_eq!(count(&n, up), ups + 1);
+        assert_eq!(count(&n, more), told + usize::from(hour == 2));
+    }
+}
+
+#[test]
+fn after_a_failover_the_alert_says_which_registry_is_in_use() {
+    let mut n = Timed::new("failover-words", &["a", "b"]);
+    let answers = |a_fails: bool| {
+        move |registry: &str, kind: &str| match (registry, kind) {
+            ("a", _) if a_fails => Answer::Failed,
+            (_, "HB") => Answer::Status(200),
+            (_, "sender") => Answer::Status(400),
+            _ => Answer::Status(201),
+        }
+    };
+    n.run(0..=4, answers(false));
+    let first = "the registry 192.0.2.1:8010 refuses 1 of 7 entries: send studio-a (400). Controllers there do not see it. The registry's own log says why.";
+    assert_eq!(n.node.refused_now().as_deref(), Some(first));
+    // Another takes over, which still held the engine (200 to the first heartbeat).
+    n.run(5..=6, answers(true));
+    assert_eq!(n.node.registrar.registry().unwrap().name, "b");
+    let now = format!(
+        "{first} The engine is registered with 192.0.2.2:8010 now, and has not sent it there either."
+    );
+    assert_eq!(n.node.refused_now(), Some(now));
+}
+
+#[test]
+fn the_entries_of_sends_that_are_gone_are_not_kept() {
+    let mut n = Timed::new("gone", &["a"]);
+    let refuse = |_: &str, kind: &str| match kind {
+        "HB" => Answer::Status(200),
+        "sender" => Answer::Status(400),
+        _ => Answer::Status(201),
+    };
+    n.run(0..=1, refuse);
+    let kept = n.node.refused.kept();
+    assert_eq!(kept, 7);
+    for i in 0..20u64 {
+        let id = {
+            let mut c = lock(&n.core);
+            let send = anyway_route::core::core::NewSend {
+                name: format!("more {i}"),
+                sources: vec![1, 2],
+                enabled: true,
+            };
+            c.add_send(0, 1_000, send).unwrap()
+        };
+        n.node.refresh(&lock(&n.core), t(10 + 2 * i));
+        n.run(0..=1, refuse);
+        assert!(n.node.refused_now().unwrap().contains("refuses 2 of 10"));
+        lock(&n.core).remove_send(0, 1_000, id).unwrap();
+        n.node.refresh(&lock(&n.core), t(11 + 2 * i));
+        n.node.refused_now();
+        assert_eq!(n.node.refused.kept(), kept, "{i}");
+    }
 }
 
 async fn until(what: &str, f: impl Fn() -> bool) {

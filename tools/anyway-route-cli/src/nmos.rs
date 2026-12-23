@@ -177,6 +177,7 @@ pub struct Node {
     pub ver: [u8; 6],
     /// What the registry refuses.
     refused: refused::Refused,
+    rounds: refused::Rounds,
     /// The registries known: those given and those found, by name.
     pub registries: BTreeMap<String, (SocketAddr, u32)>,
     /// What [`Node::apply_now`] last told: lines for the history.
@@ -280,6 +281,7 @@ impl Node {
             map: None,
             map_rate: MapRate::default(),
             refused: Default::default(),
+            rounds: Default::default(),
             mapped,
             known: Default::default(),
         }
@@ -425,36 +427,62 @@ impl Node {
         self.update_query_apis();
     }
 
+    /// The address of the registry in use, or tried now.
+    fn registry_at(&self) -> Option<String> {
+        let r = self.registrar.registry()?;
+        self.registries.get(&r.name).map(|(at, _)| at.to_string())
+    }
+
+    /// What the registry refuses, in words for the alert.
+    fn refused_now(&mut self) -> Option<String> {
+        self.refused.keep(self.api.resources());
+        let in_use = self
+            .registry_at()
+            .filter(|_| self.registrar.is_registered());
+        self.refused.alert(self.api.resources(), in_use.as_deref())
+    }
+
     /// The registration's events as history lines.
     pub fn take_lines(&mut self) -> Vec<String> {
+        self.take_lines_at(Instant::now())
+    }
+
+    fn take_lines_at(&mut self, now: Instant) -> Vec<String> {
         let mut lines = std::mem::take(&mut self.said);
-        let at = self
-            .registrar
-            .registry()
-            .and_then(|r| self.registries.get(&r.name))
-            .map_or(String::new(), |(at, _)| at.to_string());
+        lines.extend(self.rounds.idle(now));
+        let at = self.registry_at().unwrap_or_default();
         for e in self.registrar.take_events() {
+            // A registry that forgets the engine again and again is said once, then counted.
             match &e {
-                Event::StaleRecord(_) | Event::Forgotten(_) | Event::NoRegistry => {
-                    self.refused.afresh()
-                }
-                Event::Rejected { id, status } => {
-                    let all = self.api.resources();
-                    lines.extend(self.refused.refuse(all, &at, *id, *status));
+                Event::StaleRecord(r) | Event::Forgotten(r) => {
+                    self.refused.afresh();
+                    let line = match e {
+                        Event::Forgotten(_) => format!(
+                            "NMOS: the registry {r} forgot this node: registering everything again"
+                        ),
+                        _ => format!(
+                            "NMOS: the registry {r} still held this node from before: registering it again"
+                        ),
+                    };
+                    lines.extend(self.rounds.begin(now, r, line));
                     continue;
                 }
-                _ => {}
+                Event::Rejected { id, status } => {
+                    let (all, again) = (self.api.resources(), self.rounds.again());
+                    lines.extend(self.refused.refuse(all, &at, (*id, *status), again));
+                    continue;
+                }
+                Event::Registered(_) if self.rounds.again() => continue,
+                Event::Registered(_) => {}
+                _ => lines.extend(self.rounds.end()),
+            }
+            if matches!(e, Event::NoRegistry) {
+                self.refused.afresh();
             }
             lines.push(match e {
                 Event::Registered(r) => format!("NMOS: registered with the registry {r}"),
                 // Said above.
-                Event::Rejected { .. } => continue,
-                Event::StaleRecord(r) => format!(
-                    "NMOS: the registry {r} still held this node from before: registering it again"
-                ),
-                Event::Forgotten(r) => {
-                    format!("NMOS: the registry {r} forgot this node: registering everything again")
-                }
+                Event::Rejected { .. } | Event::StaleRecord(_) | Event::Forgotten(_) => continue,
                 Event::Failed { registry, answer } => match answer {
                     Answer::Status(s) => {
                         format!("NMOS: the registry {registry} answered {s}: trying the next")
@@ -1681,10 +1709,7 @@ pub async fn refresh(
             say(l);
         }
         // The node's lock, then the core's, each alone.
-        let now_refused = {
-            let n = lock_node(&node);
-            n.refused.alert(n.api.resources())
-        };
+        let now_refused = lock_node(&node).refused_now();
         if now_refused != refused {
             lock(&core).nmos_refused(unix_now_ms(), now_refused.clone());
             refused = now_refused;

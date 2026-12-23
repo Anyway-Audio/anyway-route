@@ -7,6 +7,7 @@
 //! controllers of that registry and nothing else says so.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use anyway_route::core::nmos::model::api::NodeResources;
 use anyway_route::core::nmos::model::Uuid;
@@ -23,6 +24,8 @@ pub struct Refused {
     registry: String,
     refused: BTreeMap<Uuid, u16>,
     taken: BTreeSet<Uuid>,
+    /// The line last said of each entry refused.
+    said: BTreeMap<Uuid, String>,
 }
 
 /// How a person knows an entry: `send Stage left`. The node and the device are the engine.
@@ -61,34 +64,56 @@ impl Refused {
     /// The registry took entry `id`.
     pub fn took(&mut self, id: Uuid) {
         self.refused.remove(&id);
+        self.said.remove(&id);
         self.taken.insert(id);
     }
 
+    /// Lets go of what is no entry of the engine any more.
+    pub fn keep(&mut self, r: &NodeResources) {
+        let is = |id: &Uuid| name_of(r, *id).is_some();
+        self.refused.retain(|id, _| is(id));
+        self.said.retain(|id, _| is(id));
+        self.taken.retain(is);
+    }
+
     /// The registry at `registry` refused entry `id`. The line for the history; none when it is
-    /// no entry of the engine any more, or one below the device when that is refused itself.
+    /// no entry of the engine any more, or one below the device when that is refused itself, or
+    /// with `again` (the registry was sent everything once more) when the line would be the last
+    /// one again.
     pub fn refuse(
         &mut self,
         r: &NodeResources,
         registry: &str,
-        id: Uuid,
-        status: u16,
+        (id, status): (Uuid, u16),
+        again: bool,
     ) -> Option<String> {
         let (_, name) = name_of(r, id)?;
         self.registry = registry.to_string();
         let below = name != "this engine" && self.engine(r).is_some();
         self.refused.insert(id, status);
         let seen = seen(1, usize::from(self.taken.contains(&id)));
-        (!below).then(|| {
-            format!(
-                "NMOS: the registry {registry} refuses {name} ({status}). {seen} {WHY} It is sent again when it changes"
-            )
-        })
+        let line = format!(
+            "NMOS: the registry {registry} refuses {name} ({status}). {seen} {WHY} It is sent again when it changes"
+        );
+        if below || (again && self.said.get(&id) == Some(&line)) {
+            return None;
+        }
+        self.said.insert(id, line.clone());
+        Some(line)
     }
 
-    /// The registry has forgotten all of it, or is another: everything is sent afresh.
+    /// The registry has forgotten all of it, or is another: everything is sent afresh. What was
+    /// last said stays, to know it again.
     pub fn afresh(&mut self) {
         self.refused.clear();
         self.taken.clear();
+    }
+
+    /// How many IDs are kept.
+    #[cfg(test)]
+    pub fn kept(&self) -> usize {
+        let all = self.refused.keys().chain(self.said.keys());
+        all.chain(&self.taken).collect::<BTreeSet<_>>().len()
     }
 
     /// The node or the device, if it is refused, and the status.
@@ -98,8 +123,20 @@ impl Refused {
             .next()
     }
 
-    /// The alert's words, after `NMOS: `; none while nothing is refused.
-    pub fn alert(&self, r: &NodeResources) -> Option<String> {
+    /// The alert's words, after `NMOS: `; none while nothing is refused. `in_use`: the address
+    /// of the registry the engine is registered with now. After a failover it may be another,
+    /// one that still held the engine: what was refused is not sent there as it is.
+    pub fn alert(&self, r: &NodeResources, in_use: Option<&str>) -> Option<String> {
+        let words = self.words(r)?;
+        Some(match in_use.filter(|now| *now != self.registry) {
+            Some(now) => format!(
+                "{words} The engine is registered with {now} now, and has not sent it there either."
+            ),
+            None => words,
+        })
+    }
+
+    fn words(&self, r: &NodeResources) -> Option<String> {
         let registry = &self.registry;
         if let Some((id, status)) = self.engine(r) {
             let seen = seen(1, usize::from(self.taken.contains(&id)));
@@ -141,5 +178,84 @@ impl Refused {
             named.join(", "),
             statuses.join(", ")
         ))
+    }
+}
+
+/// How soon a registry forgets the engine again for that to be the same trouble going on.
+const ROUND: Duration = Duration::from_secs(120);
+/// How often a line says that it goes on.
+pub const ROUNDS_EVERY: Duration = Duration::from_secs(600);
+
+/// A registry that forgets the engine at every heartbeat (or holds it at another version each
+/// time) is sent everything again and again: said once, then counted.
+#[derive(Debug, Default)]
+pub struct Rounds(Option<Going>);
+
+#[derive(Debug)]
+struct Going {
+    registry: String,
+    /// When the last round began.
+    last: Instant,
+    /// When a line was last said, and the rounds since.
+    said: Instant,
+    untold: u32,
+    /// More than one round.
+    again: bool,
+}
+
+impl Going {
+    fn count(&mut self) -> Option<String> {
+        let n = std::mem::take(&mut self.untold);
+        (n > 0).then(|| {
+            let s = if n == 1 { "" } else { "s" };
+            let registry = &self.registry;
+            format!("NMOS: the registry {registry} had to be sent everything {n} more time{s}")
+        })
+    }
+}
+
+impl Rounds {
+    /// A round begins at `registry`, and `line` says so. What to say of it.
+    pub fn begin(&mut self, now: Instant, registry: &str, line: String) -> Vec<String> {
+        if let Some(g) = &mut self.0 {
+            let soon = now.saturating_duration_since(g.last) <= ROUND;
+            if g.registry == registry && soon {
+                (g.last, g.again) = (now, true);
+                g.untold += 1;
+                if now.saturating_duration_since(g.said) < ROUNDS_EVERY {
+                    return Vec::new();
+                }
+                g.said = now;
+                return g.count().into_iter().collect();
+            }
+        }
+        let rest = self.end();
+        self.0 = Some(Going {
+            registry: registry.to_string(),
+            last: now,
+            said: now,
+            untold: 0,
+            again: false,
+        });
+        rest.into_iter().chain([line]).collect()
+    }
+
+    /// Whether everything is being sent once more: what goes with that has been said.
+    pub fn again(&self) -> bool {
+        self.0.as_ref().is_some_and(|g| g.again)
+    }
+
+    /// When none began for a while they are over: how many there were, if that is untold.
+    pub fn idle(&mut self, now: Instant) -> Option<String> {
+        let g = self.0.as_ref()?;
+        if now.saturating_duration_since(g.last) <= ROUND {
+            return None;
+        }
+        self.end()
+    }
+
+    /// Something else happened, so every line is said from here on. The rounds untold.
+    pub fn end(&mut self) -> Option<String> {
+        self.0.take()?.count()
     }
 }

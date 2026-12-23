@@ -84,6 +84,9 @@ A change made from the routing page or over AES70 shows within 250 ms.
   2 of 9 entries: send Stage left, receiver Out 1-2 (400). Controllers there do not see them. The
   registry's own log says why." The history names each entry once in the same way. When the node or
   the device is refused, it says "refuses this engine", and nothing of what is below it.
+  After a failover to a registry that still held the engine, the alert stays and says which one is
+  in use now. A registry that forgets the engine at every heartbeat is said once, then counted in
+  the history every 10 minutes.
 - **Peer-to-peer**: while no registry holds the node, it advertises `_nmos-node._tcp` (on the
   same responder) with `api_proto`, `api_ver`, `api_auth` and the six `ver_` records; withdrawn
   once registered, and at stop.
