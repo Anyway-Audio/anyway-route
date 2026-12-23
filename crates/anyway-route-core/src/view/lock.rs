@@ -13,7 +13,8 @@ use super::matrix::{Matrix, RowKind};
 use super::status::StatusKind;
 use super::trace::{cols_of, input_step, rows_of, TraceFrom};
 use super::{
-    display_name, ports_of, route_plan, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
+    display_name, isolated, ports_of, route_plan, sends_of, subscriptions_of, Device,
+    OcaIODirection, Plan,
 };
 #[cfg(feature = "phone")]
 use super::{matrix::LISTEN_DEVICE, stream_key};
@@ -221,7 +222,7 @@ pub fn crossing(
     let send = display_name(&r.name);
     let n = r.channel;
     let channel = match input_step(devices, &r) {
-        Some(s) => format!("{n} {}", s.label),
+        Some(s) => format!("{n} {}", isolated(&s.label)),
         None => n.to_string(),
     };
     let target = Target::Cell {
@@ -240,13 +241,21 @@ pub fn crossing(
         Tap::Plan { plan: Ok(_), .. } | Tap::Listen { .. } => "let go to connect".to_string(),
         Tap::Plan { plan: Err(why), .. } | Tap::Nothing { why } => format!("cannot route: {why}"),
     };
-    let to = format!("{receiver_name} {out_name}");
-    let short = format!("{send} {n} → {to}");
+    // What VoiceOver says, in order: as it is.
+    let said = format!("{send} {n} → {receiver_name} {out_name}");
+    // What is drawn: each name isolated, so that two right-to-left names cannot read as the
+    // sender and the receiver swapped.
+    let to = format!(
+        "{} {}",
+        isolated(&display_name(&receiver_name)),
+        isolated(&display_name(&out_name))
+    );
+    let short = format!("{} {n} → {to}", isolated(&send));
     // v2's cell aria-label: the short words, then on with the route's words (and its reason
     // when it is not playing), or off.
     let label = match route {
         Some(s) => format!(
-            "{short}: on, {}{}",
+            "{said}: on, {}{}",
             s.words.to_lowercase(),
             if s.reason.is_empty() || s.kind == StatusKind::Playing {
                 String::new()
@@ -254,10 +263,14 @@ pub fn crossing(
                 format!(" ({})", s.reason)
             }
         ),
-        None => format!("{short}: off"),
+        None => format!("{said}: off"),
     };
     Some(Crossing {
-        from: format!("{} · {send} · {channel}", r.device_name),
+        from: format!(
+            "{} · {} · {channel}",
+            isolated(&r.device_name),
+            isolated(&send)
+        ),
         to: format!("→ {to}"),
         state: route.map_or_else(|| "Off".to_string(), |s| s.words.clone()),
         then,

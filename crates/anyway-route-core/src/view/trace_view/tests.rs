@@ -26,10 +26,32 @@ fn from_amp() -> TraceView {
     )
 }
 
+/// A trace up from a receive named right to left, of a send named so: each name isolated, the
+/// channel by its own name, so that the send reads first.
+#[test]
+fn a_traces_heading_isolates_each_name() {
+    let (m, ds) = right_to_left_route();
+    let from = TraceFrom::Receive {
+        device: "rx".into(),
+        output: 1,
+    };
+    let v = trace_view(&m, &ds, &from, &TraceViewOptions::default());
+    assert_eq!(
+        v.what,
+        format!("{} 1 → {} {}", iso("שידור"), iso("מגבר"), iso("ראשי"))
+    );
+}
+
 #[test]
 fn from_a_receive_it_starts_ends_and_says_what_else_the_send_feeds() {
     let v = from_amp();
-    assert_eq!(v.what, "Console mix 1 → Amp rack Main L");
+    let what = format!(
+        "{} 1 → {} {}",
+        iso("Console mix"),
+        iso("Amp rack"),
+        iso("Main L")
+    );
+    assert_eq!(v.what, what);
     assert_eq!(
         v.sub,
         "House / Amp rack, upstream to where the sound starts"
@@ -497,7 +519,10 @@ fn a_listen_column_traces_to_this_phone() {
     );
 
     let v = listening(TraceFrom::Listen { ear: Ear::Left }, false);
-    assert_eq!(v.what, "Stage 1-8 8 → Listen Left");
+    assert_eq!(
+        v.what,
+        format!("{} 8 → {}", iso("Stage 1-8"), iso("Listen Left"))
+    );
     assert_eq!(v.sub, "This phone, upstream to where the sound starts");
     let also = v.sections.last().expect("also");
     assert_eq!(also.heading, "Also from Stage 1-8 8");

@@ -1892,7 +1892,14 @@ fn act_on_an_engine_crossing_patches_it_and_again_undoes_it() {
 
     let said = core.act("unlocked".into(), cell.clone()).unwrap();
     let said: serde_json::Value = serde_json::from_str(&said).unwrap();
-    assert_eq!(said["said"], "Desk 1 → Desk Speakers L · done");
+    let iso = anyway_route::core::view::isolated;
+    let done = format!(
+        "{} 1 → {} {} · done",
+        iso("Desk"),
+        iso("Desk"),
+        iso("Speakers L")
+    );
+    assert_eq!(said["said"], done);
     assert_eq!(said["open"], serde_json::Value::Null);
     let patch = lock(&face.core).patch().clone();
     assert_eq!(patch.subscriptions.len(), 1);

@@ -247,8 +247,14 @@ fn a_crossing_says_its_names_and_what_letting_go_does() {
     let (m, ds) = mockup_system();
     let row = row_key("Stage 1-8", &dest_of(&ds, "s"), 8);
     let c = crossing(&m, &ds, Mode::Locked, &row, &col_key("l", 4)).expect("crossing");
-    assert_eq!(c.from, "Stagebox A · Stage 1-8 · 8 Vox");
-    assert_eq!(c.to, "→ Laptop Rec 4");
+    let from = format!(
+        "{} · {} · 8 {}",
+        iso("Stagebox A"),
+        iso("Stage 1-8"),
+        iso("Vox")
+    );
+    assert_eq!(c.from, from);
+    assert_eq!(c.to, format!("→ {} {}", iso("Laptop"), iso("Rec 4")));
     // Locked on a route: its state first, as the mockup's callout.
     assert_eq!(c.then, "playing · let go to trace");
     assert_eq!(
@@ -266,12 +272,40 @@ fn a_crossing_says_its_names_and_what_letting_go_does() {
     assert!(crossing(&m, &ds, Mode::Locked, "nope", "nope").is_none());
 }
 
+/// With right-to-left names at both ends, "A 1 → B 2" could be drawn with the sender and the
+/// receiver swapped: each name in the words drawn is isolated. What VoiceOver says is in order,
+/// and left as it is.
+#[test]
+fn each_name_in_a_crossings_words_is_isolated() {
+    let (m, ds) = right_to_left_route();
+    let row = row_key("שידור", &dest_of(&ds, "tx"), 1);
+    let c = crossing(&m, &ds, Mode::Locked, &row, &col_key("rx", 1)).expect("crossing");
+    assert_eq!(
+        c.short,
+        format!("{} 1 → {} {}", iso("שידור"), iso("מגבר"), iso("ראשי"))
+    );
+    assert_eq!(c.to, format!("→ {} {}", iso("מגבר"), iso("ראשי")));
+    let from = format!("{} · {} · 1", iso("מקור"), iso("שידור"));
+    assert!(c.from.starts_with(&from), "{:?}", c.from);
+    assert!(
+        c.label.starts_with("שידור 1 → מגבר ראשי: on"),
+        "{:?}",
+        c.label
+    );
+}
+
 #[test]
 fn a_crossings_words_are_v2s_verbatim() {
     let (m, ds) = mockup_system();
     let row = row_key("Laptop play", &dest_of(&ds, "l"), 1);
     let on = crossing(&m, &ds, Mode::Locked, &row, &col_key("amp", 3)).unwrap();
-    assert_eq!(on.short, "Laptop play 1 → Amp rack Fill L");
+    let short = format!(
+        "{} 1 → {} {}",
+        iso("Laptop play"),
+        iso("Amp rack"),
+        iso("Fill L")
+    );
+    assert_eq!(on.short, short);
     assert_eq!(on.label, "Laptop play 1 → Amp rack Fill L: on, playing");
     assert_eq!(on.state, "Playing");
     let off = crossing(&m, &ds, Mode::Locked, &row, &col_key("amp", 1)).unwrap();
@@ -400,15 +434,22 @@ fn a_crossing_to_a_listen_column_is_said_as_listen() {
     let col = col_key(LISTEN_DEVICE, 1);
     let x = crossing(&m, &ds, Mode::Unlocked, &row, &col).expect("a crossing");
     assert_eq!(
-        (x.to.as_str(), x.state.as_str(), x.then.as_str()),
-        ("→ Listen Left", "Playing", "let go to disconnect")
+        (x.to.clone(), x.state.as_str(), x.then.as_str()),
+        (
+            format!("→ {} {}", iso("Listen"), iso("Left")),
+            "Playing",
+            "let go to disconnect"
+        )
     );
     assert_eq!(x.label, "Stage 1-8 8 → Listen Left: on, playing");
     let col = col_key(LISTEN_DEVICE, 2);
     let x = crossing(&m, &ds, Mode::Unlocked, &row, &col).expect("a crossing");
     assert_eq!(
-        (x.to.as_str(), x.then.as_str()),
-        ("→ Listen Right", "let go to connect")
+        (x.to.clone(), x.then.as_str()),
+        (
+            format!("→ {} {}", iso("Listen"), iso("Right")),
+            "let go to connect"
+        )
     );
     let x = crossing(&m, &ds, Mode::Locked, &row, &col).expect("a crossing");
     assert_eq!(x.then, "let go to trace");

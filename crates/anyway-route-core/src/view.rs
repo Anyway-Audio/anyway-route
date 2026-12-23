@@ -1097,7 +1097,15 @@ pub fn short_name(name: &str) -> String {
     if shown.chars().count() > SHORT_NAME {
         short.push('…');
     }
-    format!("\u{2068}{short}\u{2069}")
+    isolated(&short)
+}
+
+/// Words `shown` (a name as [`display_name`] gives it) isolated, U+2068 … U+2069: drawn in a
+/// line of other words, "A 1 → B 2", a right-to-left name cannot reorder them (with two, the
+/// sender and the receiver would read swapped). For words drawn: what VoiceOver says is in
+/// order already.
+pub fn isolated(shown: &str) -> String {
+    format!("\u{2068}{shown}\u{2069}")
 }
 
 /// Sorts `v` by `cmp`, stably, as `sort_by` does. Every list the view sorts goes through this one

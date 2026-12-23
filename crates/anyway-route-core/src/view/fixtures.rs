@@ -181,6 +181,25 @@ pub(crate) fn drawn(devices: Vec<Device>) -> (crate::view::matrix::Matrix, Vec<D
     (m, devices)
 }
 
+/// A send and a receive named right to left (Hebrew), routed: the send's channel 1 to the
+/// receive's output 1, "ראשי".
+pub(crate) fn right_to_left_route() -> (crate::view::matrix::Matrix, Vec<Device>) {
+    use crate::view::sample::{named_ports, playing_on, sending};
+    let tx = sending(
+        named_ports("tx", "מקור", &[], &[]),
+        "שידור",
+        2,
+        "239.0.0.9:5004",
+    );
+    let rx = named_ports("rx", "מגבר", &[], &["ראשי", "צד"]);
+    drawn(vec![tx, playing_on(rx, 2, "שידור", stereo(), 3)])
+}
+
+/// `s` isolated (U+2068 … U+2069), as a route's words hold each name.
+pub(crate) fn iso(s: &str) -> String {
+    format!("\u{2068}{s}\u{2069}")
+}
+
 /// ports(), with three outputs.
 pub(crate) fn three_outputs() -> Vec<OcaPort> {
     vec![out(1), out(2), out(3), inp(1), inp(2)]

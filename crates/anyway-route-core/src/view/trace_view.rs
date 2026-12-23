@@ -93,6 +93,16 @@ pub struct TraceViewOptions {
     pub phone: bool,
 }
 
+/// A send step's label, "<name> <channel>", with its name isolated ([`super::isolated`]).
+fn send_isolated(label: &str) -> String {
+    match label.rsplit_once(' ') {
+        Some((name, ch)) if !ch.is_empty() && ch.bytes().all(|b| b.is_ascii_digit()) => {
+            format!("{} {ch}", super::isolated(name))
+        }
+        _ => super::isolated(label),
+    }
+}
+
 fn plain(words: impl Into<String>) -> Said {
     Said {
         words: words.into(),
@@ -625,13 +635,15 @@ pub fn trace_view(
             let name = end.map_or(device.to_string(), |s| s.device_name.clone());
             let label = end.map(|s| s.label.clone()).unwrap_or_default();
             // An ear is said by its own name, "Listen Left", not as an output of the phone.
+            // Each name isolated: the send reads first, whatever the names' direction.
+            let iso = super::isolated;
             let to = if listening {
-                label
+                iso(&label)
             } else {
-                format!("{name} {label}")
+                format!("{} {}", iso(&name), iso(&label))
             };
             out.what = match send {
-                Some(s) => format!("{} → {to}", s.label),
+                Some(s) => format!("{} → {to}", send_isolated(&s.label)),
                 None => to,
             };
             out.sub = format!(

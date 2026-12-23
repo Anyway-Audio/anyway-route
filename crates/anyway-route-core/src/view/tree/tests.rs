@@ -288,6 +288,21 @@ fn a_root_says_its_send_and_count_and_folds() {
     assert!(l.folded && l.roots.is_empty());
 }
 
+/// A "from here" line with a right-to-left name at both ends: each side isolated, so that the
+/// send reads first.
+#[test]
+fn from_here_isolates_each_name_of_a_line() {
+    let (m, ds) = right_to_left_route();
+    let options = TreeOptions {
+        from_here: Some("rx".into()),
+        ..Default::default()
+    };
+    let h = tree(&m, &ds, &options).here.expect("here");
+    let words: Vec<&str> = h.receives.iter().map(|l| l.words.as_str()).collect();
+    let outputs = format!("{} · {}", iso("ראשי"), iso("צד"));
+    assert_eq!(words, [format!("{} → {outputs}", iso("שידור"))]);
+}
+
 #[test]
 fn from_here_has_a_head_with_what_the_device_receives_and_sends() {
     let (m, ds) = mockup_system();
@@ -305,7 +320,7 @@ fn from_here_has_a_head_with_what_the_device_receives_and_sends() {
             .iter()
             .map(|l| l.words.as_str())
             .collect::<Vec<_>>(),
-        ["Stage 1-8 → In 1-6"]
+        [format!("{} → {} 1-6", iso("Stage 1-8"), iso("In"))]
     );
     assert_eq!(
         h.sends.iter().map(|l| l.words.as_str()).collect::<Vec<_>>(),
@@ -374,7 +389,7 @@ fn from_here_head_says_the_device_its_place_clock_and_each_lines_step() {
     assert!(s
         .receives
         .iter()
-        .all(|l| l.words.starts_with("Console mix")));
+        .all(|l| l.words.starts_with(&iso("Console mix"))));
     assert_eq!(
         s.sends.iter().map(|l| l.words.as_str()).collect::<Vec<_>>(),
         ["Stage 1-8 · 8 ch"]

@@ -348,7 +348,14 @@ mod tests {
             &v.crossing("locked".into(), vox_row(&v), LEFT.into())
                 .unwrap(),
         );
-        assert_eq!(c["from"], "Stagebox A · Stage 1-8 · 8 Vox");
+        let iso = anyway_route::core::view::isolated;
+        let from = format!(
+            "{} · {} · 8 {}",
+            iso("Stagebox A"),
+            iso("Stage 1-8"),
+            iso("Vox")
+        );
+        assert_eq!(c["from"], from);
         assert_eq!(c["then"], "playing · let go to trace");
     }
 
