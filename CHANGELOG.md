@@ -12,9 +12,12 @@ listed at its end.
 ### Added: when a device on the phone last answered
 
 - The iPhone app's core notes when each device the person added last answered, to the hour,
-  beside it in its list. `silent_devices` gives those that do not answer now, the longest
-  silent first, with the time; `forget_silent` lets go of several of them at once. One that
-  answers again by then is kept, and that is said. (The app does not show it yet.)
+  beside it in its list. `silent_devices` gives those that do not answer now. Only those
+  tried from here in vain, on a network the phone is on, while another device there answered,
+  are offered to be forgotten together (`forget_silent`), the longest silent first; those with
+  no answer noted, and those of which it cannot be told from here (a site the phone is not at,
+  or just after the start), are listed apart. One that has answered since the person read the
+  list is kept, and that is said. (The app does not show it yet.)
 
 ### Fixed: a press could make another route than the one aimed at
 
