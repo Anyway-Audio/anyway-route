@@ -10,7 +10,8 @@
 #      first install, for the person who ran apt through sudo (unless the system service is
 #      enabled), the sound card (anyway-route-desktop: virtual where PipeWire is their sound
 #      server, else null; a --card already in service.env is kept), lingering, and the user
-#      service enabled and started; on an upgrade, the running services started again; a
+#      service enabled and started; on an upgrade nothing is stopped: a running engine goes on,
+#      and the line that changes it over to the new version is printed; a
 #      warning for an install of scripts/install.sh still in a home folder; where the routing
 #      page is, and the firewall.
 # The system service (anyway-route.service in /usr/lib/systemd/system) is installed but not

@@ -68,7 +68,7 @@ The routing page, in a browser on a phone or computer on this network:
 
 Anyway Route now starts by itself whenever the Pi starts. You can close the terminal.
 
-**Its sound card.** On *Raspberry Pi OS Lite* the installer sets the engine to `--card null`: no sound card, so the Pi receives, sends and serves the page and plays nothing (no messages about a missing sound device). To play on a USB interface or HDMI, run the install line again with `--card device` at its end:
+**Its sound card.** On *Raspberry Pi OS Lite* the installer sets the engine to `--card null`: no sound card, so the Pi receives, sends and serves the page and plays nothing (no messages about a missing sound device). To play on a USB interface or HDMI, run the install line again with `--card device` at its end, then the command it prints (`systemctl --user restart anyway-route`):
 
 ```
 curl -fsSL https://raw.githubusercontent.com/Anyway-Audio/anyway-route/main/scripts/install.sh | sh -s -- --card device
@@ -86,7 +86,7 @@ Next: [Your first route](first-route.md).
 
 ## Update or remove
 
-- **Update:** apt: `sudo apt update && sudo apt upgrade`. Install line: run it again.
+- **Update:** apt: `sudo apt update && sudo apt upgrade`. Install line: run it again. It stops nothing: an engine that runs goes on, and the update says what to type to change over; its sound stops for a few seconds then. `anyway-route status` says it again.
 - **See what it is doing:** `journalctl --user -u anyway-route -e`
 - **Stop it / start it:** `systemctl --user stop anyway-route` / `systemctl --user start anyway-route`
 - **Remove it (apt):** `sudo apt remove anyway-route`

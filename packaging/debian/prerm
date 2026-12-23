@@ -6,7 +6,7 @@
 # disables the user service for every user whose systemd manager is running, and the system
 # service if it was enabled (/usr/lib/anyway-route/package-setup remove). Not when the other
 # package takes this one's place ("remove in-favour"): its postinst starts the services again.
-# On an upgrade nothing is stopped here; the postinst of the new version restarts them.
+# On an upgrade nothing is stopped, here or in the new version's postinst.
 # Each user's patch (~/.config/anyway-route) and lingering are left as they are.
 
 set -e
