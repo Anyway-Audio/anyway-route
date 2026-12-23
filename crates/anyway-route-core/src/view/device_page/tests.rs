@@ -169,8 +169,72 @@ fn an_engine_opened_shows_its_facts_channels_sends_and_receives() {
             on: true,
             words: "Playing".into(),
             problem: false,
+            replaced: String::new(),
+            accept: "",
         }]
     );
+}
+
+#[test]
+fn a_replaced_unit_is_said_with_a_button_until_it_is_accepted() {
+    let mut e = desk();
+    let text = "unit replaced: check that it is the right one: Stage was one unit, is another";
+    e.alerts.push(crate::view::AlertEntry {
+        seq: 9,
+        kind: 24,
+        level: 1,
+        endpoint: 2,
+        since: Default::default(),
+        text: text.into(),
+    });
+    let of = |e: &Device| {
+        let d = page(e.clone());
+        let a = d.alerts.iter().find(|a| a.seq == 9).unwrap().accept;
+        (d.receives[0].replaced.clone(), d.receives[0].accept, a)
+    };
+    // The alert without the flag: said, nothing to accept.
+    assert_eq!(of(&e), (text.to_string(), "", ""));
+    let st = e.states.iter_mut().find(|s| s.endpoint == 2).unwrap();
+    st.flags |= 1;
+    assert_eq!(
+        of(&e),
+        (text.to_string(), "Accept this unit", "Accept this unit")
+    );
+    // The flag without the alert (its raising is on its way): the button all the same.
+    e.alerts.retain(|a| a.seq != 9);
+    let d = page(e.clone());
+    assert_eq!(
+        (d.receives[0].replaced.as_str(), d.receives[0].accept),
+        ("", "Accept this unit")
+    );
+    // Silent, and which device sends cannot be told: a person may have it played. Not when the
+    // address is simply another device's now.
+    let mut silent = e.clone();
+    silent.states.iter_mut().for_each(|s| s.flags = 0);
+    let mut taken = |text: &str| {
+        silent.alerts = vec![crate::view::AlertEntry {
+            seq: 10,
+            kind: 23,
+            level: 2,
+            endpoint: 2,
+            since: Default::default(),
+            text: text.into(),
+        }];
+        let d = page(silent.clone());
+        (d.receives[0].accept, d.alerts[0].accept)
+    };
+    let again = format!(
+        "silent: which sends cannot be told. {}",
+        crate::health::ROUTE_AGAIN
+    );
+    assert_eq!(taken(&again), ("Play it", "Play it"));
+    assert_eq!(
+        taken("Stage is gone; its address is now used by Desk"),
+        ("", "")
+    );
+    // Another subscription's flag is not this one's.
+    e.states.iter_mut().for_each(|s| s.flags = 0);
+    assert_eq!(page(e).receives[0].accept, "");
 }
 
 #[test]

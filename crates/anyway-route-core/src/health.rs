@@ -244,10 +244,17 @@ pub enum AlertKind {
     /// A subscription plays another unit than the one it is known by, or one that cannot be told
     /// to be the same (rule 22): until a person accepts it.
     UnitReplaced,
+    /// Another device states this device's ID: two systems made from one image. Controllers
+    /// that go by the ID may take one for the other.
+    SameDeviceId,
 }
 
+/// How alert 23 ends when pointing the subscription at its stream again would play it: a screen
+/// offers a button for that then.
+pub const ROUTE_AGAIN: &str = "Route it again to play it";
+
 impl AlertKind {
-    pub const ALL: [AlertKind; 24] = [
+    pub const ALL: [AlertKind; 25] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -272,6 +279,7 @@ impl AlertKind {
         AlertKind::LeaderRefused,
         AlertKind::AddressTaken,
         AlertKind::UnitReplaced,
+        AlertKind::SameDeviceId,
     ];
 
     pub fn number(self) -> u8 {
@@ -300,6 +308,7 @@ impl AlertKind {
             AlertKind::LeaderRefused => 22,
             AlertKind::AddressTaken => 23,
             AlertKind::UnitReplaced => 24,
+            AlertKind::SameDeviceId => 25,
         }
     }
 
@@ -330,6 +339,7 @@ impl AlertKind {
             AlertKind::LeaderRefused => "leader_refused",
             AlertKind::AddressTaken => "address_taken",
             AlertKind::UnitReplaced => "unit_replaced",
+            AlertKind::SameDeviceId => "same_device_id",
         }
     }
 
@@ -393,6 +403,7 @@ impl AlertKind {
             }
             AlertKind::AddressTaken => "silent, not playing another device",
             AlertKind::UnitReplaced => "unit replaced: check that it is the right one",
+            AlertKind::SameDeviceId => "Another device has this device's ID",
         }
     }
 }

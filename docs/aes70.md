@@ -1056,6 +1056,7 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 22 leader refused | warn | the trusted-leader list is on (off by default) and a clock of this engine heard Announces naming a grandmaster the list does not hold: it is not followed, and does not hold the engine's clock back from serving (ER 1009 5.2). One alert; its text names the grandmasters refused in the last minute (at most 8 a clock), and follows them | none was heard for a minute, the list now holds them, or the list is turned off |
 | 23 address taken | fail | a subscription's stream is gone and another name is announced at its address: it is silent, not playing that device. The text names both: "Pulpit is gone; its address is now used by Dressing room". About the subscription; cleared when its own name is announced again, or the other goes. When its unit gave the address another name before (renamed, with no withdrawal heard) and it fell silent since, which name sends cannot be told: the text says so, and a person who points the subscription at its stream again plays it; else it waits until the old name times out, 300 s at most |
 | 24 unit replaced | warn | a subscription plays another unit than the one it is known by, or one that cannot be told to be the same (flag 1 of its state). The text names both, by device ID, address and session. Cleared when a person points the subscription at its stream again (below), or when the unit turns out to be the known one |
+| 25 same device ID | warn | a device found by DNS-SD states this device's ID ("Another device has this device's ID: Laptop (2) at 192.0.2.7:65001"; at most 4 are named): two computers made from one disk image. A controller that goes by the ID may take one for the other. To give the copy its own, stop its engine, delete the `device-id` file beside its patch file and start it | none found does |
 
 **Whose audio is played.** Each path of a subscription takes the packets of one sender, by source
 address: one its announcement gives (origin, source filter, announcer), else the only one that
@@ -1131,7 +1132,7 @@ over AES70.
 
 Kinds 7 to 11 are about the engine (endpoint 0) and its patch file, and stand from the start
 until the engine stops; a start that reads the file whole and as written has none of them but
-the mode's own. Kind 14 is about the engine's DNS-SD announcement. Kinds 12 and 13 are about
+the mode's own. Kind 14 is about the engine's DNS-SD announcement. Kinds 12, 13 and 25 are about
 the engine's lists of the network: while one stands,
 its text follows the count (GetAlerts reads it new, and the Alerts property is raised), without
 a new alert. Level **info** (pinned) is a choice made when the engine was set up, not a fault:

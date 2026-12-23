@@ -14,6 +14,8 @@ use crate::patch::SendStream;
 /// At most this many devices found are listed (AnywayEngine's GetDevicesFound, paged). More
 /// are counted, up to `MAX_ENGINES_COUNTED`, and said by an alert while the list is short of them.
 pub const MAX_ENGINES: usize = 1024;
+/// The most devices with this device's ID that its alert names; more are counted.
+pub const TWINS_SAID: usize = 4;
 /// The most devices the browser holds (its table's `max_devices`), counting this engine's own
 /// instance: past `MAX_ENGINES`, only for the count the alert gives.
 pub const MAX_ENGINES_COUNTED: usize = 2 * MAX_ENGINES;

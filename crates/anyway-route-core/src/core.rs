@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use crate::dropouts::{Counters, Dropouts, Sample};
 use crate::event_log::{EventLog, Kind, RouteChange, Source};
 use crate::guards::{self, Guards};
-use crate::health::{identity_text, AlertKind, Change, ClockEvent, Health, LinkInput};
+use crate::health::{identity_text, AlertKind, Change, ClockEvent, Health, LinkInput, ROUTE_AGAIN};
 use crate::history::History;
 use crate::ident::{new_session_id, new_uid, random_u64};
 use crate::labels::{self, LabelOf, Labels};
@@ -929,7 +929,7 @@ impl Core {
             let taken = taken.map(|(other, untold)| {
                 let name = &s.name;
                 if untold {
-                    format!("{name} fell silent, and its address was {other}'s before: which of them sends there now cannot be told. Route it again to play it")
+                    format!("{name} fell silent, and its address was {other}'s before: which of them sends there now cannot be told. {ROUTE_AGAIN}")
                 } else {
                     format!("{name} is gone; its address is now used by {other}")
                 }
@@ -2549,6 +2549,17 @@ impl Core {
         // Who is at each address, for the resolver's rules 21 and 22 (weighed at the next report).
         self.resolver
             .set_devices(crate::network::devices_by_address(&engines));
+        // Those that state this device's ID: the engine is never in its own list. Two systems
+        // from one image, which only a person can tell from one another.
+        let own = self.identity.aid;
+        let twins: Vec<String> = engines
+            .iter()
+            .filter(|e| own != [0; 16] && e.aid == own)
+            .map(|e| match (e.address.as_str(), e.ws_url.as_str()) {
+                ("", "") => e.name.clone(),
+                ("", at) | (at, _) => format!("{} at {at}", e.name),
+            })
+            .collect();
         engines.truncate(MAX_ENGINES);
         if engines != self.engines {
             self.engines = engines;
@@ -2567,6 +2578,15 @@ impl Core {
             unix_ms,
             detail,
         );
+        self.take_held(unix_ms, changes, moved);
+        let more = twins.len().saturating_sub(crate::network::TWINS_SAID);
+        let mut detail = twins[..twins.len() - more].join(", ");
+        if more > 0 {
+            detail.push_str(&format!(" and {more} more"));
+        }
+        let (changes, moved) =
+            self.health
+                .hold(AlertKind::SameDeviceId, !twins.is_empty(), unix_ms, detail);
         self.take_held(unix_ms, changes, moved);
     }
 

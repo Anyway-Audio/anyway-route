@@ -38,6 +38,7 @@ pub mod listen;
 pub mod location;
 pub mod lock;
 pub mod matrix;
+pub mod replaced;
 mod sorted;
 pub mod status;
 pub mod streams;
