@@ -57,6 +57,9 @@ pub struct ShownDevice {
     pub device_id: String,
     /// Its name, to show in the question.
     pub name: String,
+    /// The connection it was read on (0: none): a yes to one that says no device ID holds for
+    /// that connection only.
+    pub connection: u64,
 }
 
 /// One of the person's own that does not answer now (`silent_devices`).
@@ -93,6 +96,7 @@ impl From<control::Shown> for ShownDevice {
             address: s.at,
             device_id: s.aid.map_or_else(String::new, |aid| known::Who::hex(&aid)),
             name: s.name,
+            connection: s.conn,
         }
     }
 }
@@ -109,6 +113,7 @@ impl From<ShownDevice> for control::Shown {
             id: s.id,
             at: s.address,
             name: s.name,
+            conn: s.connection,
         }
     }
 }
@@ -365,7 +370,7 @@ pub fn connect_lines(
     control::connect_lines(&code_name, &addresses, shown.as_ref(), replaces.as_ref())
 }
 
-/// What a question shows of a device as it answered (`ask_device`), a line each: its address,
+/// What a question shows of a device as it answered (`shown_device`), a line each: its address,
 /// then its name, or that it gives none.
 #[uniffi::export]
 pub fn shown_lines(shown: ShownDevice) -> Vec<String> {
@@ -734,27 +739,23 @@ impl MobileCore {
     /// device it is and kept on any network. Refused, with a line and nothing done, when it is
     /// another by now than the one they read about.
     ///
-    /// For one that says no device ID, `shown` must be what `ask_device` gave: an address is not
-    /// a device, so only the person's yes to who answers there now is acted on.
+    /// For one that says no device ID, `shown` must have been read on the connection up now:
+    /// an address is not a device. The yes holds for that connection (`allow_changes`).
     pub fn add_as_mine(&self, shown: ShownDevice) -> Result<(), CoreError> {
         self.control.add_shown(&shown.into())
     }
 
-    /// Asks who answers at device `device` (its row's id) now, for the person to read before an
-    /// act on it ("Add as mine", "Use this one"): its address and name, or that it gives none
-    /// (`shown_lines`). For one that says no device ID, the act is done only on this, given
-    /// back. Unreachable when nothing answers. Blocks while it asks: call it off the main thread.
-    pub fn ask_device(&self, device: String) -> Result<ShownDevice, CoreError> {
-        let row = self.control.shown_now(&device).ok_or(CoreError::NotFound)?;
-        if row.at.is_empty() {
-            return Err(CoreError::Unreachable);
-        }
-        let rt = self.runtime.as_ref().ok_or(CoreError::Unreachable)?;
-        let now = rt.block_on(control::who_answers_at(&row.at, PAIR_WAIT));
-        let now = now.ok_or(CoreError::Unreachable)?;
-        let shown = control::Shown { id: device, ..now };
-        self.control.note_asked(&shown);
-        Ok(shown.into())
+    /// The person said yes to changes on device `shown` (from `shown_device`), one that says
+    /// no device ID: for the connection it was read on, until that ends, the network changes,
+    /// or another name or an ID appears there. Refused when what answers is not what was read.
+    pub fn allow_changes(&self, shown: ShownDevice) -> Result<(), CoreError> {
+        self.control.allow_changes(&shown.into())
+    }
+
+    /// Whether changes to device `device` wait for the person's yes (`allow_changes`): it
+    /// says no device ID, and none was given on the connection up now.
+    pub fn needs_yes(&self, device: String) -> bool {
+        self.control.needs_yes(&device)
     }
 
     /// "Use this one": the other device that answers where one the person added did

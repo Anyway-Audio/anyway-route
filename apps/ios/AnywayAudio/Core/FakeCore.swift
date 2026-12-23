@@ -310,11 +310,22 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         notify()
     }
 
-    /// As the core: who answers there now, as the row shows it.
-    func askDevice(device: String) throws(CoreError) -> Shown {
-        lock.withLock { calls.append("askDevice \(device)") }
-        guard let shown = shownDevice(device: device) else { throw .notFound }
-        return shown
+    /// Those that say no device ID and have no yes for their connection (tests set it).
+    var bare: Set<String> {
+        get { lock.withLock { bareIds } }
+        set { lock.withLock { bareIds = newValue } }
+    }
+    private var bareIds: Set<String> = []
+
+    func needsYes(device: String) -> Bool { lock.withLock { bareIds.contains(device) } }
+
+    /// As the core: the yes holds for what was read, as it answers now.
+    func allowChanges(shown: Shown) throws(CoreError) {
+        lock.withLock { calls.append("allowChanges \(shown.id)") }
+        guard let now = shownDevice(device: shown.id) else { throw .notFound }
+        guard (now.address, now.name) == (shown.address, shown.name) else { throw Self.changed(shown, now: now.name) }
+        _ = lock.withLock { bareIds.remove(shown.id) }
+        notify()
     }
 
     func useThisOne(shown: Shown) throws(CoreError) {

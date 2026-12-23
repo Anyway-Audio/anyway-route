@@ -68,8 +68,19 @@ impl Face {
         Face::serve_at(dir, file, name, mode, 0)
     }
 
-    /// [`Face::serve`] on `port`.
+    /// [`Face::serve`] of an engine that says no device ID (another make, say): seen and
+    /// listened to, changed only on the person's yes for the connection.
+    fn serve_bare(dir: &Folder, file: &str, name: &str, mode: Mode) -> Face {
+        Face::serve_with(dir, file, name, mode, 0, false)
+    }
+
+    /// [`Face::serve`] on `port`. It says a device ID of its own, as an engine does.
     fn serve_at(dir: &Folder, file: &str, name: &str, mode: Mode, port: u16) -> Face {
+        Face::serve_with(dir, file, name, mode, port, true)
+    }
+
+    /// [`Face::serve_at`], saying a device ID (`id`) or none.
+    fn serve_with(dir: &Folder, file: &str, name: &str, mode: Mode, port: u16, id: bool) -> Face {
         let core = Arc::new(Mutex::new(Core::open_with(
             Store::at(dir.0.join(file)).with_mode(mode),
             None,
@@ -121,6 +132,14 @@ impl Face {
                 std::thread::sleep(Duration::from_millis(20));
             }
         });
+        if id {
+            // Its own: told apart from any other face of the run.
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let mut aid = [0xa5; 16];
+            aid[8..].copy_from_slice(&n.to_be_bytes());
+            lock(&core).set_identity(anyway_route::core::core::Identity { aid, caps: 0 });
+        }
         Face {
             core,
             port: addr.port(),
@@ -216,6 +235,43 @@ fn left_right(stream: &str) -> ListenPatch {
     }
 }
 
+/// Adds the engine at `host:port`, which answers now, as the person does: typed, it is saved
+/// with no device ID, so the engine that answers with one is asked about ("Another device
+/// answers here"), and they say it is the one they mean.
+fn add_live(core: &MobileCore, host: &str, port: u16) {
+    core.add_address(host.into(), port);
+    let id = core
+        .devices()
+        .into_iter()
+        .map(|r| r.id)
+        .find(|id| id.eq_ignore_ascii_case(&format!("{}:{port}", host.trim())))
+        .expect("listed");
+    until("it answers, and is asked about", || {
+        core.other_device(id.clone()).is_some()
+    });
+    core.use_this_one(core.shown_device(id).unwrap()).unwrap();
+}
+
+/// Adds the engine at loopback `port`, one that says no device ID: once it answers, the person
+/// allows changes there for this connection. Its row's id.
+fn add_bare(core: &MobileCore, port: u16) -> String {
+    core.add_address("127.0.0.1".into(), port);
+    let id = format!("127.0.0.1:{port}");
+    until("it answers", || {
+        core.devices().iter().any(|r| r.id == id && r.reachable) && core.needs_yes(id.clone())
+    });
+    // Nothing is changed there before the yes.
+    assert_eq!(
+        core.set_location(id.clone(), "Here".into()),
+        Err(CoreError::Refused {
+            reason: anyway_route_mobile::control::YES_FIRST.into()
+        })
+    );
+    core.allow_changes(core.shown_device(id.clone()).unwrap())
+        .unwrap();
+    id
+}
+
 fn until(what: &str, mut f: impl FnMut() -> bool) {
     let start = Instant::now();
     while !f() {
@@ -229,7 +285,7 @@ fn an_engine_is_mirrored_and_a_pick_is_what_it_then_holds() {
     let dir = Folder::new("pick");
     let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), face.port);
+    add_live(&core, "127.0.0.1", face.port);
     let id = face.id();
     until("the engine is read", || {
         core.devices()
@@ -308,7 +364,7 @@ fn a_pinned_engine_refuses_and_the_refusal_is_said_as_the_page_says_it() {
     let dir = Folder::new("pinned");
     let face = Face::serve(&dir, "p.toml", "Booth", Mode::Pinned);
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), face.port);
+    add_live(&core, "127.0.0.1", face.port);
     let id = face.id();
     until("the engine is read", || {
         core.device(id.clone())
@@ -348,7 +404,7 @@ fn the_devices_an_engine_found_are_listed_and_mirrored() {
         ],
     );
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), a.port);
+    add_live(&core, "127.0.0.1", a.port);
     until("Bravo is mirrored from Alpha's list", || {
         core.devices()
             .iter()
@@ -395,7 +451,7 @@ fn a_device_an_engine_lists_by_name_is_not_mirrored() {
         ],
     );
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), a.port);
+    add_live(&core, "127.0.0.1", a.port);
     until("Bravo is mirrored from Alpha's list", || {
         core.devices().iter().any(|r| r.id == b.id() && r.reachable)
     });
@@ -439,7 +495,7 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
     let dir = Folder::new("timeout");
     let face = Face::serve(&dir, "t.toml", "Slow", Mode::Normal);
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), face.port);
+    add_live(&core, "127.0.0.1", face.port);
     let id = face.id();
     until("the engine is read", || {
         core.device(id.clone())
@@ -734,11 +790,10 @@ impl Gate {
 #[test]
 fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_write() {
     let dir = Folder::new("beforewrite");
-    let face = Face::serve(&dir, "w.toml", "Desk", Mode::Normal);
+    let face = Face::serve_bare(&dir, "w.toml", "Desk", Mode::Normal);
     let gate = Gate::start(face.port);
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), gate.port);
-    let id = format!("127.0.0.1:{}", gate.port);
+    let id = add_bare(&core, gate.port);
     until("the engine is read", || {
         core.device(id.clone())
             .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
@@ -862,7 +917,7 @@ fn a_device_only_found_is_not_the_persons_own_after_a_restart() {
         rows.iter().any(|r| r.id == id && r.reachable)
     };
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), a.port);
+    add_live(&core, "127.0.0.1", a.port);
     until("both are reached", || {
         reached(&core, &a.id()) && reached(&core, &b.id())
     });
@@ -877,7 +932,7 @@ fn a_device_only_found_is_not_the_persons_own_after_a_restart() {
         core.devices().iter().map(|r| &r.id).collect::<Vec<_>>()
     );
     // Added by the person, it is theirs: reached at once, and after a restart.
-    core.add_address("127.0.0.1".into(), b.port);
+    add_live(&core, "127.0.0.1", b.port);
     until("added, it is reached", || reached(&core, &b.id()));
     drop(core);
     let core = phone_elsewhere(&dir);
@@ -895,7 +950,7 @@ fn a_device_heard_nearby_is_mirrored_by_the_rule_and_never_saved() {
     let row = |core: &MobileCore, id: &str| core.devices().into_iter().find(|r| r.id == id);
     let reached = |core: &MobileCore, id: &str| row(core, id).is_some_and(|r| r.reachable);
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), a.port);
+    add_live(&core, "127.0.0.1", a.port);
     // The person's own, heard as well: still theirs.
     core.found_nearby("127.0.0.1".into(), a.port, "Alpha".into());
     core.found_nearby("127.0.0.1".into(), b.port, "Bravo (nearby)".into());
@@ -917,7 +972,7 @@ fn a_device_heard_nearby_is_mirrored_by_the_rule_and_never_saved() {
     std::thread::sleep(Duration::from_millis(700));
     assert!(row(&core, &b.id()).is_none(), "refused on this network");
     // The person adds it: theirs.
-    core.add_address("127.0.0.1".into(), b.port);
+    add_live(&core, "127.0.0.1", b.port);
     until("added, it is reached", || reached(&core, &b.id()));
 }
 
@@ -934,8 +989,9 @@ fn a_found_device_the_person_adds_is_saved_as_theirs() {
         rows.iter().any(|r| r.id == id && r.reachable)
     };
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), a.port);
+    add_live(&core, "127.0.0.1", a.port);
     until("Bravo is reached", || reached(&core, &b.id()));
+    // Found and read already: saved as it answers.
     core.add_address("127.0.0.1".into(), b.port);
     drop(core);
     let core = phone_elsewhere(&dir);
@@ -965,7 +1021,7 @@ fn a_list_saved_before_it_said_whose_keeps_every_device_and_judges_it() {
     let core = phone_elsewhere(&dir);
     std::thread::sleep(Duration::from_millis(700));
     assert!(!row(&core).expect("still listed").reachable);
-    core.add_address("127.0.0.1".into(), a.port);
+    add_live(&core, "127.0.0.1", a.port);
     until("reached at once", || {
         row(&core).is_some_and(|r| r.reachable)
     });
@@ -1019,8 +1075,8 @@ fn the_reason_is_given_only_when_the_rule_keeps_a_device_away() {
 #[test]
 fn add_as_mine_saves_the_one_tapped_and_no_other() {
     let dir = Folder::new("as-mine");
-    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
-    let b = Face::serve(&dir, "b.toml", "Bravo", Mode::Normal);
+    let a = Face::serve_bare(&dir, "a.toml", "Alpha", Mode::Normal);
+    let b = Face::serve_bare(&dir, "b.toml", "Bravo", Mode::Normal);
     let reached =
         |core: &MobileCore, id: &str| core.devices().iter().any(|r| r.id == id && r.reachable);
     let trust = |core: &MobileCore, id: &str| core.trust().into_iter().find(|t| t.id == id);
@@ -1063,13 +1119,18 @@ fn add_as_mine_saves_the_one_tapped_and_no_other() {
     };
     assert_eq!(core.add_as_mine(gone), Err(CoreError::NotFound));
     assert!(!trust(&core, &a.id()).unwrap().own);
-    // It says no device ID: not by its row's name and address, only once asked who answers.
+    // It says no device ID: not by its row's name and address, only as read on the connection
+    // up now.
+    let unread = anyway_route_mobile::ShownDevice {
+        connection: 0,
+        ..alpha.clone()
+    };
     assert!(matches!(
-        core.add_as_mine(alpha),
+        core.add_as_mine(unread),
         Err(CoreError::Refused { .. })
     ));
-    let alpha = core.ask_device(a.id()).unwrap();
     assert_eq!(alpha.name, "Alpha");
+    assert_ne!(alpha.connection, 0);
     assert_eq!(core.add_as_mine(alpha), Ok(()));
     until("Alpha is the person's", || {
         trust(&core, &a.id()).is_some_and(|t| t.own)
@@ -1110,7 +1171,7 @@ fn an_engine_reached_once_is_mirrored_again_at_the_next_start() {
     let id = face.id();
     {
         let core = phone(&dir);
-        core.add_address("127.0.0.1".into(), face.port);
+        add_live(&core, "127.0.0.1", face.port);
         // A documentation address: never reached.
         core.add_address("192.0.2.1".into(), 65000);
         until("the engine is read", || {
@@ -1155,7 +1216,7 @@ fn the_last_streams_are_listed_stale_at_the_next_start() {
     let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
     {
         let core = phone(&dir);
-        core.add_address("127.0.0.1".into(), face.port);
+        add_live(&core, "127.0.0.1", face.port);
         until("the engine's stream is listed", || {
             core.streams().iter().any(|s| s.name == "Desk" && !s.stale)
         });
@@ -1188,7 +1249,7 @@ fn another_engine_at_a_saved_address_is_asked_about() {
     named(&a, 1);
     let (id, port) = (a.id(), a.port);
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), port);
+    add_live(&core, "127.0.0.1", port);
     until("Alpha is reached", || row(&core).reachable);
     a.gone();
     until("Alpha is gone", || !row(&core).reachable);
@@ -1346,7 +1407,7 @@ fn adding_the_engine_one_listens_to_by_its_name_does_not_end_the_listening() {
         mine.map(|(id, _, _, _)| *id).collect()
     };
     let by_name = format!("localhost:{}", face.port);
-    core.add_address("localhost".into(), face.port);
+    add_live(&core, "localhost", face.port);
     until("one row, the person's", || {
         let rows = core.devices();
         rows.len() == 1 && rows[0].id == by_name && rows[0].reachable
@@ -1391,7 +1452,7 @@ fn a_device_added_comes_back_by_its_name_or_never_reached_until_it_is_forgotten(
     let core = phone(&dir);
     core.add_address("192.0.2.1".into(), 65000);
     core.add_address("2001:DB8::1".into(), 65000);
-    core.add_address(" localhost ".into(), face.port);
+    add_live(&core, " localhost ", face.port);
     until("reached by its name", || reached(&core));
     let want = ["192.0.2.1:65000", "[2001:db8::1]:65000", by_name.as_str()];
     assert_eq!(ids(&core), want);
@@ -1660,7 +1721,7 @@ fn a_stream_an_engine_sends_is_heard_by_a_send_to_the_phone() {
     let stop = Arc::new(AtomicBool::new(false));
     let opened = run_sends(face.core.clone(), stop.clone());
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), face.port);
+    add_live(&core, "127.0.0.1", face.port);
     let stream = format!("{group}:{port}|Stage");
     until("the stream and its send are mirrored", || {
         core.streams().iter().any(|s| s.id == stream)
@@ -1732,7 +1793,7 @@ fn a_send_to_the_phone_that_does_not_open_is_said_and_ended() {
         }],
     );
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), face.port);
+    add_live(&core, "127.0.0.1", face.port);
     let stream = format!("{group}:{port}|Stage");
     until("the stream and its send are mirrored", || {
         core.streams().iter().any(|s| s.id == stream)
@@ -1793,7 +1854,7 @@ fn a_send_to_the_phone_the_engine_ended_is_asked_for_again_while_listening() {
     let stop = Arc::new(AtomicBool::new(false));
     let opened = run_sends(face.core.clone(), stop.clone());
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), face.port);
+    add_live(&core, "127.0.0.1", face.port);
     let stream = format!("{group}:{port}|Stage");
     until("the stream and its send are mirrored", || {
         core.streams().iter().any(|s| s.id == stream)
@@ -1880,7 +1941,7 @@ fn phone_seeing(dir: &Folder, face: &Face, stream: &str) -> Arc<MobileCore> {
 
 /// `core` mirroring `face` until `stream` and its send are seen.
 fn mirroring(core: Arc<MobileCore>, face: &Face, stream: &str) -> Arc<MobileCore> {
-    core.add_address("127.0.0.1".into(), face.port);
+    add_live(&core, "127.0.0.1", face.port);
     until("the stream and its send are mirrored", || {
         core.streams().iter().any(|s| s.id == stream)
             && core
@@ -2138,7 +2199,7 @@ fn act_on_an_engine_crossing_patches_it_and_again_undoes_it() {
     let dir = Folder::new("act");
     let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), face.port);
+    add_live(&core, "127.0.0.1", face.port);
     let id = face.id();
     until("the engine is read", || {
         core.device(id.clone())
@@ -2186,7 +2247,7 @@ fn act_to_a_state_twice_leaves_it_in_that_state() {
     let dir = Folder::new("act-to");
     let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), face.port);
+    add_live(&core, "127.0.0.1", face.port);
     let id = face.id();
     until("the engine is read", || {
         core.device(id.clone())
@@ -2209,7 +2270,7 @@ fn a_name_is_refused_by_the_cores_rule() {
     let dir = Folder::new("names");
     let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
     let core = phone(&dir);
-    core.add_address("127.0.0.1".into(), face.port);
+    add_live(&core, "127.0.0.1", face.port);
     let id = face.id();
     until("the engine is read", || {
         core.devices().iter().any(|r| r.id == id && r.reachable)
@@ -2293,7 +2354,7 @@ fn act_patches_an_engine_from_a_row_only_an_ear_provides() {
             pair_loopback: true,
         },
     );
-    core.add_address("127.0.0.1".into(), face.port);
+    add_live(&core, "127.0.0.1", face.port);
     let id = face.id();
     until("the engine is read", || {
         core.device(id.clone())
@@ -2379,6 +2440,11 @@ fn editing(face: &Face) -> Editing {
     let control = Control::new(runtime.handle().clone(), Arc::new(|| {}));
     control.add_address("127.0.0.1", face.port);
     let id = face.id();
+    // Typed, it is saved with no device ID: the engine that answers with one is asked about.
+    until("it answers, and is asked about", || {
+        control.other(&id).is_some()
+    });
+    control.use_this(&control.shown_now(&id).unwrap()).unwrap();
     until("the engine is read", || {
         control
             .snapshot()

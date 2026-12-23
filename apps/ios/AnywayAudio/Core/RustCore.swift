@@ -68,12 +68,9 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func addAsMine(shown: Shown) throws(CoreError) { try mapped { try core.addAsMine(shown: shown.rust) } }
 
-    func askDevice(device: String) throws(CoreError) -> Shown {
-        var shown: AnywayRouteMobile.ShownDevice?
-        try mapped { shown = try core.askDevice(device: device) }
-        guard let shown else { throw .unreachable }
-        return Shown(shown)
-    }
+    func needsYes(device: String) -> Bool { core.needsYes(device: device) }
+
+    func allowChanges(shown: Shown) throws(CoreError) { try mapped { try core.allowChanges(shown: shown.rust) } }
 
     func useThisOne(shown: Shown) throws(CoreError) { try mapped { try core.useThisOne(shown: shown.rust) } }
 
@@ -333,11 +330,11 @@ private extension ListenStats {
 
 extension Shown {
     init(_ s: AnywayRouteMobile.ShownDevice) {
-        self.init(id: s.id, address: s.address, deviceId: s.deviceId, name: s.name)
+        self.init(id: s.id, address: s.address, deviceId: s.deviceId, name: s.name, connection: s.connection)
     }
 
     /// As the core takes it back.
     var rust: AnywayRouteMobile.ShownDevice {
-        AnywayRouteMobile.ShownDevice(id: id, address: address, deviceId: deviceId, name: name)
+        AnywayRouteMobile.ShownDevice(id: id, address: address, deviceId: deviceId, name: name, connection: connection)
     }
 }

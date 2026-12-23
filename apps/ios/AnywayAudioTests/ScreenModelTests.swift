@@ -1084,19 +1084,41 @@ struct ScreenModelTests {
         #expect(f.model.problem == nil)
     }
 
-    /// "Add as mine" and "Use this one" ask who answers now first (a device that says no ID is
-    /// acted on only by that), and the question shows it in the core's words.
-    @Test func theQuestionsAskWhoAnswersNow() async {
+    /// "Add as mine" shows who answers now in the core's words, and one question at a time: a
+    /// second tap while it is up asks nothing more.
+    @Test func theQuestionsShowWhoAnswersNowOneAtATime() async {
         let f = Fixture()
         f.core.judged = ["d-amp": DeviceTrust(id: "d-amp", own: false, reason: nil, add: "Add as mine", addLine: nil)]
         await until { f.model.linkSummary.rows.contains { $0.add != nil } }
-        await f.model.askAddAsMine(f.model.linkSummary.rows.first { $0.id == "d-amp" }!)
-        #expect(f.core.calls.contains("askDevice d-amp"))
+        let row = f.model.linkSummary.rows.first { $0.id == "d-amp" }!
+        await f.model.askAddAsMine(row)
         let ask = f.model.addAsk!
+        #expect(ask.shown == f.core.shownDevice(device: "d-amp"))
         #expect(Array(f.model.lines(of: ask).prefix(2)) == CoreRules.shownLines(ask.shown))
         f.core.otherAnswers("d-amp", name: "Monitors")
         await f.model.askUseThisOne("d-amp")
-        #expect(f.core.calls.filter { $0 == "askDevice d-amp" }.count == 2)
+        f.model.askForget("d-amp")
+        #expect(f.model.trustAsk == nil, "a second question over the first")
+        #expect(f.model.addAsk == ask)
+    }
+
+    /// A device that says no device ID: changes there wait for "Allow changes", asked about with
+    /// who answers now; confirmed, the core is given what the person read.
+    @Test func allowChangesAsksWhoAnswersAndGivesItToTheCore() {
+        let f = Fixture()
+        #expect(!f.model.needsYes("d-amp"))
+        f.core.bare = ["d-amp"]
+        #expect(f.model.needsYes("d-amp"))
+        f.model.askAllowChanges("d-amp")
+        let ask = f.model.trustAsk!
+        #expect(ask.act == .allowChanges)
+        #expect(ask.button == "Allow changes")
+        #expect(ask.message.hasSuffix(CoreRules.shownLines(ask.shown).joined(separator: "\n")))
+        f.model.cancelTrust()
+        f.model.confirmTrust(ask)
+        #expect(f.core.calls.contains("allowChanges d-amp"))
+        #expect(!f.model.needsYes("d-amp"))
+        #expect(f.model.problem == nil)
     }
 
     /// One kept from an earlier version's list (not said to be the person's) can be forgotten:

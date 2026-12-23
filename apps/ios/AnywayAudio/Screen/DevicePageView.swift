@@ -94,7 +94,8 @@ struct DevicePageView: View {
         let id = state.id
         let note = model.deviceNote(id)
         let other = model.otherDevice(id)
-        if note != nil || other != nil || model.canForget(id) {
+        let needsYes = model.needsYes(id)
+        if note != nil || other != nil || needsYes || model.canForget(id) {
             VStack(alignment: .leading, spacing: 0) {
                 hairline
                 if let note {
@@ -103,6 +104,9 @@ struct DevicePageView: View {
                 }
                 if other != nil {
                     trustButton("Use this one") { Task { await model.askUseThisOne(id) } }
+                }
+                if needsYes {
+                    trustButton("Allow changes") { model.askAllowChanges(id) }
                 }
                 if model.canForget(id) {
                     trustButton("Forget") { model.askForget(id) }

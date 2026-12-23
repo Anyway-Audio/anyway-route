@@ -71,10 +71,44 @@ final class DevicesModel {
     /// The devices menu was left: the line after an address was typed goes.
     func menuLeft() { addedLine = nil }
 
-    /// Raises question `o` now.
+    /// A sheet or another question is on screen (the screen says so): no question is raised
+    /// over it (iOS would not show it); one waits until it has gone.
+    var covered = false {
+        didSet { if oldValue && !covered { coverGone() } }
+    }
+    /// Whether an alert is on screen now (the app looks at its windows; tests set their own).
+    var alertOnScreen: () -> Bool = { OnScreen.alertShown() }
+    /// How long a question raised has to be on screen before it is taken back.
+    static let shownWithin: Duration = .seconds(2)
+    /// Said when a question raised did not come on screen: it was taken back, nothing asked.
+    static let notShown = "Not asked: the question could not be shown. Open the code again"
+
+    /// Raises question `o` now, or once nothing covers the screen; taken back, with a line,
+    /// when it is not on screen `shownWithin` later.
     private func raise(_ o: OfferedCode) {
+        guard !covered else {
+            nextQuestion = o
+            return
+        }
         offered = o
         questionUp = true
+        later(Self.shownWithin) { [weak self] in self?.checkShown(o) }
+    }
+
+    /// Question `o` was raised `shownWithin` ago: when it is not on screen, the state goes
+    /// back (nothing waits on it), and the status line says so.
+    private func checkShown(_ o: OfferedCode) {
+        guard offered == o, questionUp, !alertOnScreen() else { return }
+        offered = nil
+        questionUp = false
+        lastProblem = Self.notShown
+    }
+
+    /// What covered the screen has gone: the question waiting comes after a gap.
+    private func coverGone() {
+        guard nextQuestion != nil else { return }
+        goneAt = now()
+        later(Self.questionGap) { [weak self] in self?.raiseWaiting() }
     }
 
     /// Raises question `o` once the one on screen has gone, and a gap after.
@@ -90,7 +124,7 @@ final class DevicesModel {
     }
 
     private func raiseWaiting() {
-        guard let w = nextQuestion, !questionUp, offered == nil else { return }
+        guard let w = nextQuestion, !questionUp, offered == nil, !covered else { return }
         nextQuestion = nil
         raise(w)
     }

@@ -76,12 +76,19 @@ struct ScreenView: View {
         } message: { o in
             Text(verbatim: devices.connectLines(o).joined(separator: "\n"))
         }
+        // No question is raised over a sheet or another question: it waits until they have gone.
+        .onChange(of: covered, initial: true) { _, c in devices.covered = c }
         .task {
             // Bonjour first; with nothing reachable after a few seconds (a network that
             // does not carry it to the phone), the phone looks itself.
             try? await Task.sleep(for: .seconds(4))
             devices.searchIfNothingReachable()
         }
+    }
+
+    /// A sheet or another question is on screen.
+    private var covered: Bool {
+        model.alertsShown || scanning || adding || model.traced != nil || model.trustAsk != nil || model.addAsk != nil
     }
 
     private var traced: Binding<TraceShown?> {

@@ -128,29 +128,15 @@ final class ScreenModel {
     private(set) var addAsk: AddAsk?
 
     /// A tap on "Add as mine": asks first, naming the device and its address as the core reads
-    /// them now.
-    /// Who answers there is asked first, off the main thread: one that says no device ID is
-    /// acted on only by what the person read of it.
+    /// them now, on the connection up now (one that says no device ID is acted on only as read
+    /// on it). One question at a time: a second tap while one is up does nothing.
     func askAddAsMine(_ row: LinkRow) async {
-        guard let add = row.add, let shown = await askedNow(row.id) else { return }
+        guard !asking, let add = row.add, let shown = core.shownDevice(device: row.id) else { return }
         addAsk = AddAsk(shown: shown, add: add, line: row.addLine)
     }
 
-    /// Who answers at device `id` now (the core asks it); nil, and why on the status line, when
-    /// nothing does.
-    private func askedNow(_ id: String) async -> Shown? {
-        let core = self.core
-        let result: Result<Shown, CoreError> = await Task.detached {
-            do throws(CoreError) { return .success(try core.askDevice(device: id)) } catch { return .failure(error) }
-        }.value
-        switch result {
-        case .success(let shown): return shown
-        case .failure(let error):
-            lastSaid = ""
-            lastProblem = DevicesModel.words(error)
-            return nil
-        }
-    }
+    /// A question about a device is up (or being raised): another tap asks nothing more.
+    private var asking: Bool { addAsk != nil || trustAsk != nil }
 
     /// The question's message, a line each: the address first, on its own line (the device
     /// cannot write it), then the name it claims, short and isolated, then the core's line.
@@ -194,7 +180,7 @@ final class ScreenModel {
     /// "Forget" or "Use this one" asked about, waiting for the person: the device as the core
     /// showed it then, given back to it.
     struct TrustAsk: Equatable {
-        enum Act: Equatable { case forget, useThisOne }
+        enum Act: Equatable { case forget, useThisOne, allowChanges }
         let act: Act
         let shown: Shown
         /// The question, a fixed shape: the name short and isolated.
@@ -202,20 +188,25 @@ final class ScreenModel {
             switch act {
             case .forget: "Forget \(CoreRules.shortName(shown.name))?"
             case .useThisOne: "Use \(CoreRules.shortName(shown.name))?"
+            case .allowChanges: "Allow changes to \(CoreRules.shortName(shown.name))?"
             }
         }
         var message: String {
             switch act {
             case .forget: "You can add it again.\nAddress: \(shown.address)"
             case .useThisOne: "It is kept in the place of the device that answered here before.\nAddress: \(shown.address)"
+            case .allowChanges: Self.allowLine + "\n" + CoreRules.shownLines(shown).joined(separator: "\n")
             }
         }
         var button: String {
             switch act {
             case .forget: "Forget"
             case .useThisOne: "Use this one"
+            case .allowChanges: "Allow changes"
             }
         }
+        /// What "Allow changes" means for one that says no device ID.
+        static let allowLine = "It says no device ID, so the app cannot tell it from another at this address. Changes are allowed while this connection lasts."
     }
     private(set) var trustAsk: TrustAsk?
 
@@ -228,14 +219,24 @@ final class ScreenModel {
 
     /// A tap on "Forget": asks first, naming the device as it is saved.
     func askForget(_ id: String) {
-        guard let shown = core.savedDevice(device: id) else { return }
+        guard !asking, let shown = core.savedDevice(device: id) else { return }
         trustAsk = TrustAsk(act: .forget, shown: shown)
     }
 
     /// A tap on "Use this one": asks first, naming the device that answers there now.
     func askUseThisOne(_ id: String) async {
-        guard core.otherDevice(device: id) != nil, let shown = await askedNow(id) else { return }
+        guard !asking, core.otherDevice(device: id) != nil, let shown = core.shownDevice(device: id) else { return }
         trustAsk = TrustAsk(act: .useThisOne, shown: shown)
+    }
+
+    /// Whether changes to device `id` wait for the person's yes (the core's rule: it says no
+    /// device ID, and none was given on this connection).
+    func needsYes(_ id: String) -> Bool { core.needsYes(device: id) }
+
+    /// A tap on "Allow changes": asks first, naming who answers there now.
+    func askAllowChanges(_ id: String) {
+        guard !asking, core.needsYes(device: id), let shown = core.shownDevice(device: id) else { return }
+        trustAsk = TrustAsk(act: .allowChanges, shown: shown)
     }
 
     /// Confirmed, the question `ask` (its button holds it): done on the device asked about.
@@ -248,6 +249,8 @@ final class ScreenModel {
             }
         case .useThisOne:
             trusted { (core: RouteCore) throws(CoreError) in try core.useThisOne(shown: ask.shown) }
+        case .allowChanges:
+            trusted { (core: RouteCore) throws(CoreError) in try core.allowChanges(shown: ask.shown) }
         }
     }
 

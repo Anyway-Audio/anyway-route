@@ -9,11 +9,43 @@ import Testing
 struct DevicesModelTests {
     let core = FakeCore()
 
-    /// A model whose waits are run at once (no alert closes in a test: `questionUp = false` is it).
+    /// A model whose waits are run at once (no alert closes in a test: `questionUp = false` is it),
+    /// and each question it raises comes on screen.
     private func made() -> DevicesModel {
         let model = DevicesModel(core: core)
         model.later = { _, then in then() }
+        model.alertOnScreen = { true }
         return model
+    }
+
+    /// No question is raised over a sheet (iOS would not show it): it waits until the sheet
+    /// has gone, and nothing else is offered meanwhile.
+    @Test func aQuestionWaitsWhileASheetIsUp() {
+        let model = made()
+        model.covered = true
+        #expect(model.offer(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000"))
+        #expect(model.offered == nil && !model.questionUp, "raised over the sheet")
+        #expect(!model.offer(code: "anyway://engine?v=1&name=Other&a=192.0.2.11:65000"))
+        #expect(model.lastProblem == DevicesModel.busy)
+        model.covered = false
+        #expect(model.offered?.name == "Desk")
+        #expect(model.questionUp)
+    }
+
+    /// A question raised that is not on screen 2 s later is taken back, with a line: nothing
+    /// waits on it, and the next code is offered.
+    @Test func aQuestionNotOnScreenIsTakenBack() {
+        let model = made()
+        var waits: [Duration] = []
+        model.later = { d, then in waits.append(d); then() }
+        model.alertOnScreen = { false }
+        #expect(model.offer(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000"))
+        #expect(waits.contains(DevicesModel.shownWithin))
+        #expect(model.offered == nil && !model.questionUp)
+        #expect(model.lastProblem == DevicesModel.notShown)
+        model.alertOnScreen = { true }
+        #expect(model.offer(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000"))
+        #expect(model.offered?.name == "Desk")
     }
 
     /// The app keeps the core's order (by the name shown); it sorts nothing itself.
@@ -206,7 +238,7 @@ struct DevicesModelTests {
     @Test func theSecondQuestionIsRaisedOnlyAfterTheFirstHasGone() async throws {
         let model = made()
         var later: [@MainActor () -> Void] = []
-        model.later = { _, then in later.append(then) }
+        model.later = { d, then in if d == DevicesModel.questionGap { later.append(then) } }
         core.answerAs = "Impostor"
         model.offer(code: "anyway://engine?v=1&name=Desk&a=192.0.2.10:65000")
         let first = try #require(model.offered)

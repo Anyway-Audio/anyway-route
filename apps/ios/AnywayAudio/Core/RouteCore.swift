@@ -186,10 +186,13 @@ protocol RouteCore: AnyObject, Sendable {
     /// with which device it is. Refused, nothing done and the core's line, when another device or
     /// another address is there by now.
     func addAsMine(shown: Shown) throws(CoreError)
-    /// Asks who answers at device `device` now, for the question before "Add as mine" or "Use
-    /// this one": one that says no device ID is acted on only by this. Blocks: not on the main
-    /// thread.
-    func askDevice(device: String) throws(CoreError) -> Shown
+    /// Whether changes to device `device` wait for the person's yes: it says no device ID, and
+    /// none was given on the connection up now.
+    func needsYes(device: String) -> Bool
+    /// "Allow changes": the person said yes to who answers at device `shown` (`shownDevice`),
+    /// one that says no device ID, for the connection it was read on. Refused when what answers
+    /// is not what was read.
+    func allowChanges(shown: Shown) throws(CoreError)
     /// "Use this one": the other device that answers where one the person added did
     /// (`otherDevice`) is saved in its place. Refused when it is a third by now.
     func useThisOne(shown: Shown) throws(CoreError)
@@ -278,10 +281,8 @@ extension RouteCore {
     }
     func savedDevice(device: String) -> Shown? { shownDevice(device: device) }
     func addAsMine(shown: Shown) throws(CoreError) {}
-    func askDevice(device: String) throws(CoreError) -> Shown {
-        guard let shown = shownDevice(device: device) else { throw .notFound }
-        return shown
-    }
+    func needsYes(device: String) -> Bool { false }
+    func allowChanges(shown: Shown) throws(CoreError) {}
     func useThisOne(shown: Shown) throws(CoreError) { throw .notFound }
     func forget(shown: Shown) throws(CoreError) { throw .notFound }
     func otherDevice(device: String) -> OtherDevice? { nil }
@@ -340,6 +341,9 @@ struct Shown: Sendable, Equatable, Hashable {
     let deviceId: String
     /// Its name, to show (short and isolated) in the question.
     let name: String
+    /// The connection it was read on (0: none): a yes to one that says no device ID holds for
+    /// that connection only.
+    var connection: UInt64 = 0
 }
 
 /// Another device that answers where one the person added did (the core's).
