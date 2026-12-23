@@ -1497,3 +1497,82 @@ fn what_is_counted_is_what_was_silent_whatever_else_happens() {
         }
     }
 }
+
+#[test]
+fn a_gap_the_player_ends_a_pass_before_audio_is_heard_is_one_dropout() {
+    // The packets are back, and what is due next is there; of this pass nearly nothing played.
+    let back = |s: &mut Sample| {
+        s.packets += PASS;
+        s.lost += 1_300;
+        s.margin_ms = Some(2.0);
+        s.played_ms -= PASS as f64 - 2.0;
+    };
+    let mut sim = sim();
+    sim.play(1_000);
+    sim.outage(1_300);
+    sim.pass(back);
+    sim.play(1_000);
+    let c = sim.counters().since_start;
+    assert_eq!((c.dropouts, c.dropout_ms), (1, 1_300), "{:?}", sim.said);
+    // The card stands still from there: the rest of the time is added to it.
+    sim.outage(1_300);
+    sim.pass(back);
+    sim.stuck(2_950);
+    sim.play(1_000);
+    let c = sim.counters().since_start;
+    assert_eq!(
+        (c.dropouts, c.dropout_ms),
+        (2, 1_300 + 4_300),
+        "{:?}",
+        sim.said
+    );
+}
+
+#[test]
+fn a_silence_of_several_causes_is_one_dropout_of_its_length() {
+    // The network, the card and the player's lateness, one after the other in any order.
+    for seed in 1..=2_000u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut dice = |below: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % below
+        };
+        let mut sim = sim();
+        sim.play(1_000);
+        let (mut times, mut silent_ms, mut what) = (0, 0, Vec::new());
+        for _ in 0..4 {
+            times += 1;
+            for _ in 0..1 + dice(3) {
+                let ms = PASS * (10 + dice(30));
+                silent_ms += ms;
+                match dice(3) {
+                    0 => {
+                        sim.outage(ms);
+                        // What did not come is known with the next packet, soon or later.
+                        sim.s.lost += ms;
+                        what.push(("outage", ms));
+                    }
+                    1 => {
+                        sim.stuck(ms);
+                        what.push(("stuck", ms));
+                    }
+                    _ => {
+                        sim.behind(ms);
+                        what.push(("behind", ms));
+                    }
+                }
+            }
+            sim.play(2_000);
+            what.push(("play", 2_000));
+        }
+        let c = sim.counters().since_start;
+        let wrong = c.dropout_ms.abs_diff(silent_ms);
+        assert!(
+            c.dropouts == times && wrong <= silent_ms / 10,
+            "seed {seed}: {times} silences of {silent_ms} ms, counted {c:?}: {what:?}\n{:#?}",
+            sim.said
+        );
+    }
+}
