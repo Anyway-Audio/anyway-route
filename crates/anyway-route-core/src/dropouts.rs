@@ -40,7 +40,7 @@
 //!   started, if it counted anything) and, for each subscription, when the engine stops (since
 //!   the engine started).
 //!
-//! - **Arriving and not played** (see [`unplayed`]): while a subscription receives, packets of it
+//! - **Arriving and not played** (see `unplayed.rs`): while a subscription receives, packets of it
 //!   arrive, and nothing of them is played for a while (no block was finished, or each was silence
 //!   read before its audio came), a line says so while it lasts, and another when it ends. It
 //!   goes by packets and blocks, never by how loud they are: a sender of silence is played. From
