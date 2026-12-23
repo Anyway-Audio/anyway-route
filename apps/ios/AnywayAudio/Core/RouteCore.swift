@@ -177,8 +177,10 @@ protocol RouteCore: AnyObject, Sendable {
     /// Whose each device is, and why one is not connected when the rule keeps it away.
     func trust() -> [DeviceTrust]
     /// "Add as mine": the device becomes the person's own (saved, on any network), as an address
-    /// they type does.
-    func addAsMine(id: String)
+    /// they type does, at that very address. `answered` is `DeviceTrust.answered` as it was when
+    /// the person was asked: when another device answers there now, or it is gone, nothing is
+    /// added and the core's line says why; nil once added.
+    func addAsMine(id: String, answered: String) -> String?
     /// How the two ears are timed, in a sentence; "" with fewer than two.
     func listenNote() -> String
     /// The three edits wait for the engine: not on the main thread.
@@ -237,7 +239,7 @@ extension RouteCore {
     func trust() -> [DeviceTrust] { [] }
 
     /// A core with nothing to add (the tests' stand-ins) does nothing.
-    func addAsMine(id: String) {}
+    func addAsMine(id: String, answered: String) -> String? { nil }
 
     /// A core whose listen never waits has nothing to cut short.
     func interrupt() {}
@@ -277,6 +279,8 @@ struct DeviceTrust: Sendable, Equatable {
     var addLine: String? = nil
     /// Where the phone reaches it (`address:port`): shown with its name wherever it is offered.
     var address: String? = nil
+    /// Who it said it is (the core's, not for showing): kept with the question "Add as mine?".
+    var answered: String = ""
 }
 
 /// One device of the link's panel.
@@ -293,6 +297,8 @@ struct LinkRow: Identifiable, Sendable, Equatable {
     var addLine: String? = nil
     /// Where the phone reaches it (the core's): a name is the device's to claim, this is not.
     var address: String? = nil
+    /// Who it said it is (the core's, not for showing), given back with "Add as mine".
+    var answered: String = ""
 }
 
 /// The phone's link: the header's sign and word, and the panel it slides out. The shape of the
@@ -342,11 +348,12 @@ struct LinkSummary: Sendable, Equatable {
             LinkRow(id: d.id, name: d.displayName,
                     words: since[d.id].map { "Not reachable since \($0)" } ?? "Not reachable", reachable: false,
                     reason: judged[d.id]?.reason, add: judged[d.id]?.add, addLine: judged[d.id]?.addLine,
-                    address: judged[d.id]?.address)
+                    address: judged[d.id]?.address, answered: judged[d.id]?.answered ?? "")
         }
         let reached = devices.filter(\.reachable).map {
             LinkRow(id: $0.id, name: $0.displayName, words: "Live", reachable: true,
-                    add: judged[$0.id]?.add, addLine: judged[$0.id]?.addLine, address: judged[$0.id]?.address)
+                    add: judged[$0.id]?.add, addLine: judged[$0.id]?.addLine, address: judged[$0.id]?.address,
+                    answered: judged[$0.id]?.answered ?? "")
         }
         return LinkSummary(state: state, header: state == .lost ? "Lost" : "Live", label: label,
                            title: "\(live) of \(total) live", rows: missing + reached)

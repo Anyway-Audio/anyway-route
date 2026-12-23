@@ -236,6 +236,11 @@ pub struct DeviceTrust {
     /// Where the phone reaches it (`address:port`), shown with its name wherever it is offered
     /// to be the person's: a name is the device's own to claim, its address is not.
     pub address: String,
+    /// Who it said it is when the trust was read (the name and model it answered with, or the
+    /// name it was found by): kept with the question "Add as mine?" and given back to
+    /// [`crate::MobileCore::add_as_mine`], which adds nothing when another device answers there
+    /// now. Not for showing.
+    pub answered: String,
 }
 
 /// A name from the network as shown (one the rows do not carry already): the whole name, or

@@ -1053,35 +1053,36 @@ pub fn is_blank(name: &str) -> bool {
 }
 
 /// A name from the network as every controller shows it: the whole name (any length, any
-/// script: a screen too narrow for it cuts it as it draws it), each character that could break
-/// or reorder the text around it replaced by U+FFFD ([`unsafe_in_a_name`]), or "(no name)" when
-/// it is blank ([`is_blank`]). **For showing only**: every caller draws, labels or orders by
-/// what it gives; a name is matched, saved and sent as it is.
+/// script: a screen too narrow for it cuts it as it draws it), its marks dropped
+/// ([`dropped_from_a_name`]) and each character that could break or reorder the text around it
+/// replaced by U+FFFD ([`unsafe_in_a_name`]), or "(no name)" when it is blank ([`is_blank`]) or
+/// nothing is left. **For showing only**: every caller draws, labels or orders by what it
+/// gives; a name is matched, saved and sent as it is.
 pub fn display_name(name: &str) -> String {
-    if is_blank(name) {
+    let kept: String = name.chars().filter(|c| !dropped_from_a_name(*c)).collect();
+    if is_blank(&kept) {
         "(no name)".to_string()
     } else {
         let safe = |c: char| if unsafe_in_a_name(c) { '\u{fffd}' } else { c };
-        name.chars().map(safe).collect()
+        kept.chars().map(safe).collect()
     }
 }
 
+/// A character of a name that is dropped when it is shown: the direction marks (U+061C,
+/// U+200E, U+200F), which a Hebrew or Arabic name may hold and which could turn the text
+/// around it, and the zero width space (U+200B) of Thai or Khmer names, which could hide
+/// where one word ends. Dropped, the name still reads as it should.
+fn dropped_from_a_name(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}')
+}
+
 /// A character of a name that could break or reorder the text it is shown in: a C0 or C1
-/// control (line ends included), the line and paragraph separators, and the bidi controls
-/// that can reorder text (embeddings, overrides and isolates, U+202A to U+202E and U+2066 to
-/// U+2069, and the marks U+061C, U+200E and U+200F). Nothing else: the joiners (U+200C,
-/// U+200D), variation selectors and the zero width space stay, which emoji and many scripts
-/// need. Only for showing: a name is kept, saved, sent and compared as it is.
+/// control (line ends included), the line and paragraph separators, and the bidi embeddings,
+/// overrides and isolates (U+202A to U+202E, U+2066 to U+2069). Nothing else: the joiners
+/// (U+200C, U+200D) and variation selectors stay, which emoji and many scripts need. Only for
+/// showing: a name is kept, saved, sent and compared as it is.
 fn unsafe_in_a_name(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{061c}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}'
-        )
+    c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// The most characters of a name shown by [`short_name`].
@@ -1566,6 +1567,12 @@ pub const KEPT_AWAY: &str = "Kept away: not added as yours, and not on a network
 /// or by a search), and the line under it: a tap makes it theirs.
 pub const ADD_AS_MINE: &str = "Add as mine";
 pub const ADD_AS_MINE_LINE: &str = "Keeps this device, on any network.";
+
+/// Why "Add as mine" added nothing: another device answers at the address asked about now (a
+/// machine took it over before the person confirmed), or the device is no longer listed.
+pub const ADD_CHANGED: &str =
+    "Not added: another device answers at this address now. Look at it again before adding it.";
+pub const ADD_GONE: &str = "Not added: this device is no longer listed.";
 
 /// The row of a Dante device found.
 pub fn dante_row(x: &Dante) -> DeviceRow {

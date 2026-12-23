@@ -550,6 +550,25 @@ fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
 }
 
 /// A device's key from what the app gives: `host:port`.
+/// Who device `d` says it is, as "Add as mine" compares it ([`Control::add_as_mine`]): the
+/// name and model it answered with, or, before it has answered, the name it was found by
+/// ([`heard_as`]). Each part is written with its length, so that no two devices differ only
+/// in where one part ends. Not for showing.
+pub fn answered_as(d: &Device) -> String {
+    if d.name.is_empty() && d.model.is_empty() {
+        heard_as(d)
+    } else {
+        let (n, m) = (&d.name, &d.model);
+        format!("a{}:{n}{}:{m}", n.len(), m.len())
+    }
+}
+
+/// The name device `d` was found by, as [`answered_as`] writes it: still the same device
+/// when one asked about before it answered answers now.
+fn heard_as(d: &Device) -> String {
+    format!("h{}:{}", d.found_name.len(), d.found_name)
+}
+
 pub fn key(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
@@ -615,7 +634,7 @@ impl Control {
 
     /// Each device mirrored: whose it is, and whether the rule keeps it away now (not the
     /// person's, not reached, and not on a network the phone is on).
-    pub fn trust(&self) -> Vec<(String, bool, bool)> {
+    pub fn trust(&self) -> Vec<(String, bool, bool, String)> {
         let reach = self.reach();
         let inner = lock(&self.inner);
         let devices = inner.devices.iter();
@@ -626,6 +645,7 @@ impl Control {
                     d.id.clone(),
                     own,
                     !own && !d.reachable && !takes_found(&reach, &d.id),
+                    answered_as(d),
                 )
             })
             .collect()
@@ -694,6 +714,21 @@ impl Control {
         self.choose(key(host, port), false);
     }
 
+    /// "Add as mine" on device `id`, asked about when it was `answered` ([`answered_as`], as
+    /// [`Control::trust`] gave it): it becomes the person's own, as an address they type does,
+    /// at that very address (an IPv6 one's interface too). Nothing is added when the device
+    /// there now is another (it answers as another, or is heard by another name: a machine
+    /// took the address before the person confirmed), [`model::ADD_CHANGED`], or is no longer
+    /// listed, [`model::ADD_GONE`]. Judged in the same hold of the lock as it is added.
+    pub fn add_as_mine(&self, id: &str, answered: &str) -> Result<(), &'static str> {
+        self.choose_if(id.to_string(), false, |inner| {
+            let d = inner.devices.iter().find(|d| d.id == id);
+            let d = d.ok_or(model::ADD_GONE)?;
+            let same = answered == answered_as(d) || answered == heard_as(d);
+            same.then_some(()).ok_or(model::ADD_CHANGED)
+        })
+    }
+
     /// As [`Control::add_address`], for a device that has just answered (the person paired
     /// with it): saved before this returns.
     pub fn add_answered(&self, host: &str, port: u16) {
@@ -701,8 +736,20 @@ impl Control {
     }
 
     fn choose(&self, id: String, answered: bool) {
+        let _ = self.choose_if(id, answered, |_| Ok(()));
+    }
+
+    /// As [`Control::choose`], when `check`, in the same hold of the lock, finds nothing
+    /// against it; else nothing is done and its line is given.
+    fn choose_if(
+        &self,
+        id: String,
+        answered: bool,
+        check: impl FnOnce(&Inner) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
         let note = {
             let mut guard = lock(&self.inner);
+            check(&guard)?;
             let inner = &mut *guard;
             let not_theirs = inner.found.taken_over(&id);
             let reachable = match inner.devices.iter().find(|d| d.id == id) {
@@ -724,6 +771,7 @@ impl Control {
             note.write();
         }
         (self.changed)();
+        Ok(())
     }
 
     /// Starts mirroring device `id`, in the caller's hold of the lock; nothing when it is.
@@ -2139,6 +2187,57 @@ mod tests {
         }
         control.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "Add as mine" adds the address asked about, its interface (scope) and all, and only
+    /// while the device there is the one asked about: heard by that name, or answering as it
+    /// did. Another machine that took the address meanwhile, or a device no longer listed, is
+    /// not added, and the line says why.
+    #[test]
+    fn add_as_mine_adds_the_address_asked_about_and_only_the_device_asked_about() {
+        use anyway_route::core::view::{ADD_CHANGED, ADD_GONE};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let reach: ReachNow = Arc::new(|| on("192.0.2.77"));
+        let dir = std::env::temp_dir().join(format!("anyway-as-mine-{}", std::process::id()));
+        let known = crate::known::Known::load(dir.join("none"));
+        let control = Control::remembering(rt.handle().clone(), Arc::new(|| {}), known, reach);
+        // A link-local IPv6 address on interface 4, made from numbers so that none is spelled
+        // out here.
+        let (id, bare) = (
+            format!("[{:x}::1%4]:65000", 0xfe80),
+            format!("[{:x}::1]:65000", 0xfe80),
+        );
+        let id = id.as_str();
+        control.mirror(&mut lock(&control.inner), id.into(), "Amp".into());
+        let asked = |c: &Control| c.trust().into_iter().find(|t| t.0 == id).unwrap().3;
+        let own = |c: &Control, id: &str| lock(&c.inner).found.is_own(id);
+        let heard = asked(&control);
+        // Another machine took the address and answers as itself.
+        control.update(id, |d| {
+            (d.name, d.model, d.found_name) = ("Desk".into(), "X1".into(), "Desk".into());
+        });
+        assert_ne!(asked(&control), heard);
+        assert_eq!(control.add_as_mine(id, &heard), Err(ADD_CHANGED));
+        assert!(!own(&control, id), "not added");
+        // The one heard as Amp, answering as Amp: added, at the address asked about.
+        control.update(id, |d| {
+            (d.name, d.model, d.found_name) = ("Amp".into(), "A2".into(), "Amp".into());
+        });
+        let answered = asked(&control);
+        assert_eq!(control.add_as_mine(id, &heard), Ok(()));
+        assert!(own(&control, id));
+        assert!(!own(&control, &bare), "its interface kept");
+        assert!(!control.snapshot().iter().any(|d| d.id == bare));
+        assert_eq!(
+            control.add_as_mine("192.0.2.200:65000", &answered),
+            Err(ADD_GONE)
+        );
+        // Answered with a name and a model: another pair, however written, is another device.
+        control.update(id, |d| (d.name, d.model) = ("Amp".into(), "A2x".into()));
+        assert_eq!(control.add_as_mine(id, &answered), Err(ADD_CHANGED));
+        control.update(id, |d| (d.name, d.model) = ("AmpA".into(), "2".into()));
+        assert_eq!(control.add_as_mine(id, &answered), Err(ADD_CHANGED));
+        control.shutdown();
     }
 
     #[test]

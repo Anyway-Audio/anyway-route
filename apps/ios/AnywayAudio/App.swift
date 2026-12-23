@@ -19,6 +19,8 @@ struct AnywayAudioApp: App {
         let core: RouteCore = UserDefaults.standard.bool(forKey: "fake-core") ? FakeCore() : RustCore(stateDir: stateDir.path)
         // UI tests: the fake engine refuses its first acts.
         (core as? FakeCore)?.refuseActs = UserDefaults.standard.integer(forKey: "fake-refuse-acts")
+        // UI tests: a device that offers "Add as mine".
+        if let id = UserDefaults.standard.string(forKey: "fake-not-own") { (core as? FakeCore)?.notOwn(id) }
         let changes = CoreChanges()
         core.setObserver(changes)
         _devices = State(initialValue: DevicesModel(core: core, changes: changes))
@@ -58,12 +60,14 @@ extension ScreenModel {
     /// own, `-open-typed` and `-open-submit` the device page's):
     /// - `-open-device <id>`: that device's page;
     /// - `-open-problems YES` and `-open-here <id>`: the tree's tools;
+    /// - `-open-link YES`: the link's panel;
     /// - `-open-callout <input>-<ear>`, as `vox-left`: a finger held on that crossing;
     /// - `-open-trace listen-left` (or `left`): that ear's trace, with the ear listening to
     ///   what the sample system patches to it, so that there is something measured.
     fileprivate func openStates(_ arguments: UserDefaults, listen: ListenModel) {
         if let id = arguments.string(forKey: "open-device") { openDevice(id) }
         if arguments.bool(forKey: "open-problems") { treeOptions.problemsOnly = true }
+        if arguments.bool(forKey: "open-link") { openLinkPanel() }
         if let id = arguments.string(forKey: "open-here") { treeOptions.fromHere = id }
         if let words = arguments.string(forKey: "open-callout")?.split(separator: "-"), words.count == 2,
            let ear = Ear(rawValue: String(words[1])), let col = column(of: ear),

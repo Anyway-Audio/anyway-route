@@ -56,7 +56,7 @@ struct LinkPanel: View {
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityElement(children: .combine)
-                                .accessibilityLabel(Text(verbatim: "\(add), \(row.name)"))
+                                .accessibilityLabel(Text(verbatim: "\(add), \(CoreRules.shortName(row.name))"))
                                 .accessibilityHint(Text(verbatim: row.addLine ?? ""))
                             }
                         }
@@ -85,10 +85,12 @@ struct LinkPanel: View {
                 isPresented: Binding(get: { model.addAsk != nil }, set: { if !$0 { model.cancelAddAsMine() } }),
                 presenting: model.addAsk
             ) { ask in
-                Button(ask.add) { model.confirmAddAsMine() }
+                // The question this button was made for: the alert's closing may clear
+                // `addAsk` before the tap acts.
+                Button(ask.add) { model.confirmAddAsMine(ask) }
                 Button("Cancel", role: .cancel) { model.cancelAddAsMine() }
-            } message: { _ in
-                Text(verbatim: model.addAskLines.joined(separator: "\n"))
+            } message: { ask in
+                Text(verbatim: model.lines(of: ask).joined(separator: "\n"))
             }
             .transition(.move(edge: .trailing).combined(with: .opacity))
         }

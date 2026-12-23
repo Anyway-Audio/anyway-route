@@ -24,7 +24,10 @@ final class DevicesModel {
     func refresh() {
         rows = core.devices()
         note = core.devicesNote()
+        let ended = searching && !core.isSearching()
         searching = core.isSearching()
+        // A network change while it ran: the search was of the network before.
+        if ended && owed { searchIfNothingReachable(gapped: false) }
     }
 
     /// A search for engines with no Bonjour is under way.
@@ -32,8 +35,20 @@ final class DevicesModel {
 
     /// Looks for engines with no Bonjour (anyway.local, then the phone's subnet).
     func search() {
+        // Whatever search was owed, this one makes it.
+        owed = false
         core.search()
         searching = core.isSearching()
+    }
+
+    /// The Connect question's title: fixed, since any link can open it.
+    static let connectTitle = "Connect to this engine?"
+
+    /// The Connect question's message, a line each: the name the code claims, short and
+    /// isolated (none for no name), then where it points.
+    func connectLines(_ o: OfferedCode) -> [String] {
+        (o.name.isEmpty ? [] : ["Name: \(CoreRules.shortName(o.name))"])
+            + ["The code points to \(o.addresses.joined(separator: ", "))."]
     }
 
     /// An engine's code waiting for the person to say Connect.
@@ -98,14 +113,29 @@ final class DevicesModel {
     /// Searches when no engine is reachable (a network that does not carry Bonjour to the
     /// phone): the app calls it a few seconds after it starts, when it comes to the front and
     /// when the network changes, since engines found are not kept. Never while a search is
-    /// under way, and not more than once every `researchGap`.
-    func searchIfNothingReachable() {
+    /// under way, and not more than once every `researchGap`. A network change it cannot act
+    /// on then is owed: searched for when the search under way ends, or when the gap does.
+    func searchIfNothingReachable() { searchIfNothingReachable(gapped: true) }
+
+    private func searchIfNothingReachable(gapped: Bool) {
         // What the core holds now, not the rows last read.
-        guard !core.devices().contains(where: { $0.kind == .engine && $0.reachable }),
-              !core.isSearching()
-        else { return }
+        guard !core.devices().contains(where: { $0.kind == .engine && $0.reachable }) else {
+            owed = false
+            return
+        }
+        guard !core.isSearching() else { return }
         let at = now()
-        if let last = lastSearchAt, at - last < Self.researchGap { return }
+        if gapped, let last = lastSearchAt, at - last < Self.researchGap {
+            if owed && !waiting {
+                waiting = true
+                later(last + Self.researchGap - at) { [weak self] in
+                    guard let self else { return }
+                    waiting = false
+                    if owed { searchIfNothingReachable() }
+                }
+            }
+            return
+        }
         lastSearchAt = at
         search()
     }
@@ -113,14 +143,28 @@ final class DevicesModel {
     /// The app came to the front.
     func cameToFront() { searchIfNothingReachable() }
 
-    /// The phone's network changed (`PathSignal`).
-    func networkChanged() { searchIfNothingReachable() }
+    /// The phone's network changed (`PathSignal`): a search is owed until one runs.
+    func networkChanged() {
+        owed = true
+        searchIfNothingReachable()
+    }
 
     static let researchGap: Duration = .seconds(30)
     /// When the app last searched by itself.
     private var lastSearchAt: ContinuousClock.Instant?
+    /// A network change has had no search since.
+    private var owed = false
+    /// A wait to the gap's end is under way, for what is owed.
+    private var waiting = false
     /// The clock (tests set their own).
     var now: () -> ContinuousClock.Instant = { .now }
+    /// Runs `then` on the main actor after `delay` (tests run it themselves).
+    var later: (_ delay: Duration, _ then: @escaping @MainActor () -> Void) -> Void = { delay, then in
+        Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            then()
+        }
+    }
 
     func dotColor(_ row: DeviceRow) -> Color? {
         row.health == .attention ? Style.attention : nil

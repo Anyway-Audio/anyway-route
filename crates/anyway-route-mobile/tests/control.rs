@@ -1039,7 +1039,22 @@ fn add_as_mine_saves_the_one_tapped_and_no_other() {
         );
         assert_eq!(t.address, id, "where it is reached, shown with its name");
     }
-    core.add_as_mine(a.id());
+    // Asked about Alpha, confirmed when Bravo answers there: nothing added, and the core says
+    // why. Nor is a device no longer listed.
+    let alpha = trust(&core, &a.id()).unwrap().answered;
+    let bravo = trust(&core, &b.id()).unwrap().answered;
+    assert_ne!(alpha, bravo);
+    assert_eq!(
+        core.add_as_mine(a.id(), bravo).as_deref(),
+        Some(anyway_route::core::view::ADD_CHANGED)
+    );
+    assert_eq!(
+        core.add_as_mine("127.0.0.1:1".into(), alpha.clone())
+            .as_deref(),
+        Some(anyway_route::core::view::ADD_GONE)
+    );
+    assert!(!trust(&core, &a.id()).unwrap().own);
+    assert_eq!(core.add_as_mine(a.id(), alpha), None);
     until("Alpha is the person's", || {
         trust(&core, &a.id()).is_some_and(|t| t.own)
     });

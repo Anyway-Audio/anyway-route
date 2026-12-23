@@ -115,13 +115,15 @@ final class ScreenModel {
     }
 
     /// "Add as mine" asked about, waiting for the person to confirm: the device, its name and
-    /// address as they were when asked. Confirmed, that device is added whatever the rows do.
+    /// address as they were when asked, and who it said it was (`answered`, the core's).
+    /// Confirmed, that device is added whatever the rows do, unless another answers there now.
     struct AddAsk: Equatable {
         let id: String
         let name: String
         let address: String
         let add: String
         let line: String?
+        let answered: String
     }
     private(set) var addAsk: AddAsk?
 
@@ -129,21 +131,26 @@ final class ScreenModel {
     func askAddAsMine(_ row: LinkRow) {
         guard let add = row.add else { return }
         addAsk = AddAsk(id: row.id, name: CoreRules.shortName(row.name), address: row.address ?? "", add: add,
-                        line: row.addLine)
+                        line: row.addLine, answered: row.answered)
     }
 
     /// The question's message, a line each: the address first, on its own line (the device
     /// cannot write it), then the name it claims, short and isolated, then the core's line.
-    var addAskLines: [String] {
-        guard let ask = addAsk else { return [] }
-        return ["Address: \(ask.address)", "Name: \(ask.name)"] + (ask.line.map { ["", $0] } ?? [])
+    var addAskLines: [String] { addAsk.map(lines(of:)) ?? [] }
+
+    func lines(of ask: AddAsk) -> [String] {
+        ["Address: \(ask.address)", "Name: \(ask.name)"] + (ask.line.map { ["", $0] } ?? [])
     }
 
-    /// Confirmed: the device asked about is the person's from now on.
-    func confirmAddAsMine() {
-        guard let ask = addAsk else { return }
-        addAsk = nil
-        core.addAsMine(id: ask.id)
+    /// Confirmed, the question `ask` (the alert's button holds it: the alert's own closing may
+    /// clear `addAsk` first): the device asked about is the person's from now on, unless the
+    /// core finds another answering there now; then its line is on the status line.
+    func confirmAddAsMine(_ ask: AddAsk) {
+        if addAsk == ask { addAsk = nil }
+        if let why = core.addAsMine(id: ask.id, answered: ask.answered) {
+            lastSaid = ""
+            lastProblem = why
+        }
         refresh()
     }
 

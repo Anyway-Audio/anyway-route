@@ -28,6 +28,21 @@ struct DevicesModelTests {
         #expect(model.note == nil)
     }
 
+    /// The Connect question, which any link can open, has a fixed title: the name the code
+    /// claims is in the message, short and isolated, with no control or override in it.
+    @Test func theConnectQuestionNamesTheEngineShortAndIsolated() async {
+        let model = DevicesModel(core: core)
+        let hostile = "Stage\n\u{202E}x " + String(repeating: "A", count: 80)
+        let o = DevicesModel.OfferedCode(text: "", name: hostile, addresses: ["192.0.2.1:65000"])
+        #expect(DevicesModel.connectTitle == "Connect to this engine?")
+        let lines = model.connectLines(o)
+        #expect(lines.count == 2 && lines[1] == "The code points to 192.0.2.1:65000.")
+        #expect(lines[0].hasPrefix("Name: \u{2068}") && lines[0].hasSuffix("…\u{2069}"))
+        #expect(!lines[0].contains("\n") && !lines[0].contains("\u{202E}"))
+        let unnamed = DevicesModel.OfferedCode(text: "", name: "", addresses: ["192.0.2.1:65000"])
+        #expect(model.connectLines(unnamed) == ["The code points to 192.0.2.1:65000."])
+    }
+
     @Test func attentionMarked() async throws {
         let model = DevicesModel(core: core)
         let lobby = try #require(model.rows.first { $0.name == "Lobby engine" })

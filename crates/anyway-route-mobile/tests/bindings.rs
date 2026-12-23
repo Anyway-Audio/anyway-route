@@ -64,7 +64,7 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "func addAddress(host: String, port: UInt16)",
         "func foundNearby(host: String, port: UInt16, name: String)",
         "func trust() -> [DeviceTrust]",
-        "func addAsMine(id: String)",
+        "func addAsMine(id: String, answered: String) -> String?",
         "func setName(device: String, name: String) throws",
         "func setLocation(device: String, text: String) throws",
         "func setPortName(device: String, output: Bool, index: UInt16, name: String) throws",

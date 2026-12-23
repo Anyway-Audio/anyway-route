@@ -1128,7 +1128,7 @@ struct ScreenModelTests {
         #expect(row("d-stage")?.add == nil, "the person's own")
         f.model.openLinkPanel()
         f.model.askAddAsMine(row("d-amp")!)
-        f.model.confirmAddAsMine()
+        f.model.confirmAddAsMine(f.model.addAsk!)
         #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
         await until { row("d-amp")?.add == nil }
         #expect(row("d-amp")?.add == nil)
@@ -1154,7 +1154,7 @@ struct ScreenModelTests {
         f.core.setReachable(id: "d-stage", false)
         f.core.setReachable(id: "d-booth", false)
         await until { f.model.linkSummary.title == "3 of 5 live" }
-        f.model.confirmAddAsMine()
+        f.model.confirmAddAsMine(f.model.addAsk!)
         #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
         // Cancel: nothing.
         let booth = f.model.linkRows.first { $0.id == "d-booth" }!
@@ -1162,6 +1162,43 @@ struct ScreenModelTests {
         f.model.cancelAddAsMine()
         #expect(f.model.addAsk == nil)
         #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
+    }
+
+    /// Confirm adds the device asked about though the alert's own closing cleared the question
+    /// before the button acted (SwiftUI may close it first): the button holds the question.
+    @Test func confirmAddsTheDeviceAskedAboutThoughTheAlertClosedFirst() async {
+        let f = Fixture()
+        f.core.judged = ["d-amp": AnywayAudio.DeviceTrust(id: "d-amp", own: false, reason: nil, add: "Add as mine",
+                                                         addLine: nil, address: "192.0.2.5:65000", answered: "a3:Amp0:")]
+        await until { f.model.linkSummary.rows.contains { $0.add != nil } }
+        f.model.openLinkPanel()
+        f.model.askAddAsMine(f.model.linkRows.first { $0.id == "d-amp" }!)
+        let ask = f.model.addAsk!
+        #expect(ask.answered == "a3:Amp0:", "who it said it was, kept with the question")
+        f.model.cancelAddAsMine()
+        f.model.confirmAddAsMine(ask)
+        #expect(f.core.calls.filter { $0.hasPrefix("addAsMine") } == ["addAsMine d-amp"])
+        await until { f.model.linkSummary.rows.first { $0.id == "d-amp" }?.add == nil }
+        #expect(f.model.problem == nil)
+    }
+
+    /// Another machine took the address before the person confirmed: the core adds nothing and
+    /// says why, on the status line.
+    @Test func addAsMineSaysWhyWhenAnotherDeviceAnswersThere() async {
+        let f = Fixture()
+        let trust = { (answered: String) in
+            AnywayAudio.DeviceTrust(id: "d-amp", own: false, reason: nil, add: "Add as mine", addLine: nil,
+                                    address: "192.0.2.5:65000", answered: answered)
+        }
+        f.core.judged = ["d-amp": trust("a3:Amp0:")]
+        await until { f.model.linkSummary.rows.contains { $0.add != nil } }
+        f.model.openLinkPanel()
+        f.model.askAddAsMine(f.model.linkRows.first { $0.id == "d-amp" }!)
+        let ask = f.model.addAsk!
+        f.core.judged = ["d-amp": trust("a4:Desk0:")]
+        f.model.confirmAddAsMine(ask)
+        #expect(f.model.problem == FakeCore.addChanged)
+        #expect(f.model.linkSummary.rows.first { $0.id == "d-amp" }?.add != nil, "not added")
     }
 
     /// A name with a line end, a right-to-left override and a fake " at <address>" cannot fake

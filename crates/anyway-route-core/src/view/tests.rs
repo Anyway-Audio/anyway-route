@@ -780,6 +780,8 @@ fn blank_is_what_the_page_trims_away() {
     assert_eq!(display_name("\u{feff}"), "(no name)");
     // Not blank, but a control character: shown as one replaced.
     assert_eq!(display_name("\u{85}"), "\u{fffd}");
+    // Not blank, but nothing left to show once its marks are dropped.
+    assert_eq!(display_name("\u{200b}\u{200e}"), "(no name)");
 }
 
 /// Names of any script, and emoji with their joiners and variation selectors, are shown as they
@@ -791,11 +793,26 @@ fn a_name_of_any_script_or_emoji_is_shown_as_it_is() {
         "Stage ❤\u{fe0f}",
         "במה ראשית",
         "المسرح\u{200c}الرئيسي",
-        "เวที\u{200b}หลัก",
         "Booth\u{2060}A",
         "Bühne 👩\u{200d}🔧",
     ] {
         assert_eq!(display_name(name), name, "{name:?}");
+    }
+}
+
+/// A direction mark in a Hebrew or Arabic name, or the zero width space of a Thai or Khmer
+/// one, is dropped, not shown as U+FFFD: the name reads as it should, and cannot be turned
+/// round by a mark.
+#[test]
+fn a_names_direction_marks_and_zero_width_spaces_are_dropped() {
+    for (name, shown) in [
+        ("במה\u{200f} 2", "במה 2"),
+        ("\u{200e}Stage A", "Stage A"),
+        ("المسرح\u{61c} 1", "المسرح 1"),
+        ("เวที\u{200b}หลัก", "เวทีหลัก"),
+        ("ឆាក\u{200b}ធំ", "ឆាកធំ"),
+    ] {
+        assert_eq!(display_name(name), shown, "{name:?}");
     }
 }
 
@@ -806,11 +823,8 @@ fn a_name_of_any_script_or_emoji_is_shown_as_it_is() {
 fn a_name_cannot_break_or_reorder_the_text_around_it() {
     let hostile = "Amp\n\u{202e}x at 192.0.2.1\u{2066}\u{200b}\u{2028}";
     let shown = display_name(hostile);
-    // The zero width space is no spoof (Thai and Khmer names break with it): it stays.
-    assert_eq!(
-        shown,
-        "Amp\u{fffd}\u{fffd}x at 192.0.2.1\u{fffd}\u{200b}\u{fffd}"
-    );
+    // The zero width space is dropped (it hides nothing then), the others replaced.
+    assert_eq!(shown, "Amp\u{fffd}\u{fffd}x at 192.0.2.1\u{fffd}\u{fffd}");
     let short = short_name(hostile);
     assert!(
         short.starts_with('\u{2068}') && short.ends_with('\u{2069}'),

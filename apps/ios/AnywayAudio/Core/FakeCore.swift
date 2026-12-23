@@ -248,13 +248,27 @@ final class FakeCore: RouteCore, @unchecked Sendable {
         set { lock.withLock { judgedRows = newValue }; notify() }
     }
     private var judgedRows: [String: DeviceTrust] = [:]
-    /// As the core: the device becomes the person's own.
-    func addAsMine(id: String) {
-        lock.withLock {
+    /// As the core: the device becomes the person's own, unless it answers as another now than
+    /// when the person was asked (the core's line, `addChanged`).
+    func addAsMine(id: String, answered: String) -> String? {
+        let why: String? = lock.withLock {
             calls.append("addAsMine \(id)")
+            guard (judgedRows[id]?.answered ?? "") == answered else { return Self.addChanged }
             judgedRows[id] = DeviceTrust(id: id, own: true, reason: nil)
+            return nil
         }
         notify()
+        return why
+    }
+    /// The core's line (view::ADD_CHANGED).
+    static let addChanged = "Not added: another device answers at this address now. Look at it again before adding it."
+
+    /// UI tests (`-fake-not-own <id>`): device `id` is not the person's own and offers "Add as
+    /// mine", in the core's words.
+    func notOwn(_ id: String) {
+        judged[id] = DeviceTrust(id: id, own: false, reason: nil, add: "Add as mine",
+                                 addLine: "Keeps this device, on any network.", address: "192.0.2.5:65000",
+                                 answered: "a3:Amp0:")
     }
 
     func trust() -> [DeviceTrust] {

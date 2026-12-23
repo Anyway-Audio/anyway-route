@@ -57,10 +57,13 @@ final class RustCore: RouteCore, @unchecked Sendable {
     func devicesNote() -> String? { core.devicesNote() }
 
     func trust() -> [DeviceTrust] {
-        core.trust().map { DeviceTrust(id: $0.id, own: $0.own, reason: $0.reason, add: $0.add, addLine: $0.addLine, address: $0.address) }
+        core.trust().map {
+            DeviceTrust(id: $0.id, own: $0.own, reason: $0.reason, add: $0.add, addLine: $0.addLine, address: $0.address,
+                        answered: $0.answered)
+        }
     }
 
-    func addAsMine(id: String) { core.addAsMine(id: id) }
+    func addAsMine(id: String, answered: String) -> String? { core.addAsMine(id: id, answered: answered) }
 
     func addAddress(host: String, port: UInt16) { core.addAddress(host: host, port: port) }
 

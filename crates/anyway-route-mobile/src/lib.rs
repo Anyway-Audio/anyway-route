@@ -539,11 +539,13 @@ impl MobileCore {
 
     /// "Add as mine": device `id` (as in [`DeviceTrust::id`]) becomes the person's own, as
     /// [`MobileCore::add_address`] makes what they type: saved once reached, and connected to on
-    /// any network. Nothing for an id that is not a device's address.
-    pub fn add_as_mine(&self, id: String) {
-        if let Ok(at) = id.parse::<std::net::SocketAddr>() {
-            self.control.add_address(&at.ip().to_string(), at.port());
-        }
+    /// any network, at that very address. `answered` is the [`DeviceTrust::answered`] the
+    /// person was asked about: when the device there now answers as another, or is no longer
+    /// listed, nothing is added and the line says why (`view::ADD_CHANGED`,
+    /// `view::ADD_GONE`, to show where the act's lines go); None once added.
+    pub fn add_as_mine(&self, id: String, answered: String) -> Option<String> {
+        let added = self.control.add_as_mine(&id, &answered);
+        added.err().map(str::to_string)
     }
 
     /// Whose each device is, and why one is not connected when the rule keeps it away: for the
@@ -551,13 +553,14 @@ impl MobileCore {
     pub fn trust(&self) -> Vec<api::DeviceTrust> {
         let away = anyway_route::core::view::KEPT_AWAY;
         let all = self.control.trust().into_iter();
-        all.map(|(id, own, kept)| api::DeviceTrust {
+        all.map(|(id, own, kept, answered)| api::DeviceTrust {
             id: id.clone(),
             own,
             reason: kept.then(|| away.to_string()),
             add: (!own).then(|| view::ADD_AS_MINE.to_string()),
             add_line: (!own).then(|| view::ADD_AS_MINE_LINE.to_string()),
             address: id,
+            answered,
         })
         .collect()
     }

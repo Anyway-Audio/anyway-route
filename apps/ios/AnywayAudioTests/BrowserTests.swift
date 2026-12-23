@@ -250,6 +250,67 @@ struct ReSearchTests {
         #expect(searches == 0)
     }
 
+    /// A network change 10 s after a search (the app opened before Wi-Fi joined) is not
+    /// dropped: the search it missed runs when the gap ends, once.
+    @Test func aNetworkChangeInTheGapIsMadeUpWhenTheGapEnds() {
+        let start = t
+        var waits: [(Duration, @MainActor () -> Void)] = []
+        model.later = { waits.append(($0, $1)) }
+        model.now = { start }
+        model.cameToFront()
+        model.now = { start + .seconds(10) }
+        model.networkChanged()
+        model.networkChanged()
+        #expect(searches == 1, "not in the gap")
+        #expect(waits.count == 1 && waits[0].0 == .seconds(20), "one wait, to the gap's end")
+        model.now = { start + .seconds(30) }
+        waits[0].1()
+        #expect(searches == 2, "made up when the gap ends")
+        model.now = { start + .seconds(31) }
+        model.cameToFront()
+        #expect(searches == 2, "a new gap")
+    }
+
+    /// A network change while a search runs is made up when that search ends, whatever the gap
+    /// (the search was of the network before).
+    @Test func aNetworkChangeDuringASearchIsMadeUpWhenItEnds() {
+        let start = t
+        model.now = { start }
+        model.cameToFront()
+        core.searching = true
+        model.refresh()
+        model.now = { start + .seconds(5) }
+        model.networkChanged()
+        #expect(searches == 1)
+        core.searching = false
+        model.refresh()
+        #expect(searches == 2, "made up when the search ends")
+        core.searching = false
+        model.refresh()
+        #expect(searches == 2, "once")
+    }
+
+    /// No search is made up once an engine is reachable, nor when none was missed.
+    @Test func noneMadeUpWithAnEngineReachableOrNoneMissed() {
+        let start = t
+        var waits: [(Duration, @MainActor () -> Void)] = []
+        model.later = { waits.append(($0, $1)) }
+        model.now = { start }
+        model.cameToFront()
+        model.now = { start + .seconds(10) }
+        model.networkChanged()
+        core.setReachable(id: "d-stage", true)
+        model.now = { start + .seconds(30) }
+        waits.forEach { $0.1() }
+        #expect(searches == 1)
+        core.setReachable(id: "d-stage", false)
+        core.searching = true
+        model.refresh()
+        core.searching = false
+        model.refresh()
+        #expect(searches == 1, "a search ending owes nothing by itself")
+    }
+
     @Test func noneWithAnEngineReachable() {
         core.setReachable(id: "d-stage", true)
         model.cameToFront()
