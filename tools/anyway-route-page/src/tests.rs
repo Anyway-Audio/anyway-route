@@ -1066,3 +1066,15 @@ fn the_clocks_options_are_read_and_a_leader_alarm_settles_from_json() {
     assert_eq!(tab["items"][2]["summary"]["alarm"], true);
     assert!(v.clocks_json("7").contains("error"));
 }
+
+#[test]
+fn the_levels_exports_say_what_the_core_does() {
+    assert_eq!(
+        crate::route::level_codes(&[f64::NAN, f64::NAN, -144.0, -144.0, 0.0, -3.0]),
+        [0, 1, 255]
+    );
+    assert_eq!(
+        crate::route::level_words(f64::NAN, f64::NAN),
+        "not measured"
+    );
+}

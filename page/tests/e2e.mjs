@@ -747,6 +747,58 @@ async function main() {
   });
   ok(shown, `the page shows the route on: ${shown.label}`);
 
+  // Levels: the devices here give silence, so what is sent and received is silent, and an
+  // output with no route is not measured. A mark moves nothing and draws nothing.
+  const marks = () =>
+    browser.evaluate(`(() => {
+      const l = (th) => th.querySelector('.lv')?.dataset.l;
+      const cols = Object.fromEntries([...document.querySelectorAll('#matrix th.ch[data-col]')].map((t) => [t.dataset.col, l(t)]));
+      const rows = [...document.querySelectorAll('#matrix th.rh[data-row]')].map(l);
+      const sizes = new Set([...document.querySelectorAll('#matrix th.ch .lv')].map((m) => m.getBoundingClientRect().width + 'x' + m.getBoundingClientRect().height));
+      return { cols, rows, sizes: [...sizes] };
+    })()`);
+  const lit = await until("levels on the page", async () => {
+    const m = await marks();
+    return m.cols[outA(1)] === "silent" && m.rows.includes("silent") && m;
+  });
+  ok(lit.cols[outA(2)] === "none", `an output with no route is not measured, not silent (${JSON.stringify(lit)})`);
+  // A column that begins a location, a device or a block has its rule in its width.
+  const wide = lit.sizes.map((x) => x.split("x").map(Number));
+  ok(wide.every(([w, h]) => h === 4 && w >= 21 && w <= 22), `every output's mark has its column's size, measured or not (${lit.sizes})`);
+  // Who does not see the marks hears them: a channel's name says its level as the focus comes
+  // to it (and every 10 s), and a header's title as the pointer does.
+  const named = await browser.evaluate(`(() => {
+    const th = [...document.querySelectorAll('#matrix th.ch[data-col]')].find((t) => t.dataset.col === ${JSON.stringify(outA(1))});
+    const b = th.querySelector('button.name');
+    const was = document.activeElement;
+    b.focus();
+    const label = b.getAttribute('aria-label');
+    was && was.focus ? was.focus() : b.blur();
+    b.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+    const row = [...document.querySelectorAll('#matrix th.rh[data-row] button.name')].map((x) => { x.focus(); const l = x.getAttribute('aria-label'); x.blur(); return l; });
+    return { label, title: th.title, row };
+  })()`);
+  ok(
+    named.label.endsWith(", receives, before the card: silent") && named.title.endsWith("\nReceives, before the card: silent") && named.row.some((l) => /^1 .*, sends: silent$/.test(l ?? "")) && named.row.every((l) => /, sends: /.test(l ?? "")),
+    `a channel's accessible name and its title say its level (${JSON.stringify(named)})`,
+  );
+  const still = await browser.evaluate(`(async () => {
+    const m = document.getElementById('matrix');
+    const places = () => JSON.stringify([...m.querySelectorAll('button.x')].map((b) => { const r = b.getBoundingClientRect(); return [r.left, r.top]; }));
+    let built = 0;
+    const watch = new MutationObserver((l) => { built += l.filter((r) => r.type === 'childList').length; });
+    watch.observe(m, { childList: true, subtree: true });
+    const was = places();
+    const before = [...m.querySelectorAll('.lv')].map((t) => [t, t.dataset.l]);
+    for (const [t] of before) t.dataset.l = 'clip';
+    const loud = places();
+    for (const [t, l] of before) t.dataset.l = l;
+    await new Promise((r) => setTimeout(r, 2000));
+    watch.disconnect();
+    return { built, same: was === loud && was === places() };
+  })()`);
+  ok(still.built === 0 && still.same, `two seconds of levels rebuild nothing, and the loudest move no crosspoint (${JSON.stringify(still)})`);
+
   // 4b. A device's own send on its own receive (the core's Crossing.own): dimmed, still a button
   // that patches (a loopback), its label the crossing's.
   const own = await browser.evaluate(`(() => { ${HELPERS};
@@ -929,6 +981,16 @@ async function main() {
     rowTrace && rowTrace.what.trim() !== '' && rowTrace.h3[0] === 'Starts' && /^1 · /.test(rowTrace.h3[1] ?? '') && (await litCount()) > 0 &&
       (await browser.evaluate(`document.querySelectorAll('#matrix th.rh.hl[data-trace]').length === 1 && [...document.querySelectorAll('#matrix td.lit')].some((td) => td.closest('tr').querySelector('th.rh').dataset.row === ${JSON.stringify(deskRow)})`)),
     `a trace from a row name: the core's what, Starts then 1 · …, the row's cells lit (${JSON.stringify(rowTrace)})`,
+  );
+  // Each step of the trace says its own level: what the card gives is silent here, and what a
+  // sound device opened directly plays is not measured (never "silent").
+  const stepLevels = await until("the trace's levels", async () => {
+    const l = await browser.evaluate(`[...document.querySelectorAll('#trace [data-level-of]')].map((n) => [n.dataset.levelOf[0], n.textContent])`);
+    return l.some(([k, t]) => k === "s" && t === "level silent") && l.some(([k, t]) => k === "i" && t === "level silent") && l;
+  });
+  ok(
+    stepLevels.filter(([k]) => k === "p").every(([, t]) => t === "level not measured") && stepLevels.some(([k, t]) => k === "o" && t === "level silent"),
+    `each step of a trace says its level, live (${JSON.stringify(stepLevels)})`,
   );
   await browser.evaluate(`document.getElementById('trace-close').click()`);
   ok((await litCount()) === 0, "closing the trace lights nothing");
