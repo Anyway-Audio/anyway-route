@@ -1164,6 +1164,14 @@ fn add_as_mine_saves_the_one_tapped_and_no_other() {
 /// (`CoreConfig::loopback_only`), with loopback otherwise allowed, so that it is the hold that
 /// refuses.
 fn phone_held(dir: &Folder) -> Arc<MobileCore> {
+    phone_held_with(
+        dir,
+        Arc::new(|| Ok(Box::new(TestSink::new(2, 48_000)) as _)),
+    )
+}
+
+/// [`phone_held`] whose sound output, were it opened, is opened by `audio`.
+fn phone_held_with(dir: &Folder, audio: anyway_route_mobile::listen::OpenAudio) -> Arc<MobileCore> {
     MobileCore::with_options(
         CoreConfig {
             state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
@@ -1174,7 +1182,7 @@ fn phone_held(dir: &Folder) -> Arc<MobileCore> {
         },
         Options {
             interface: Some(Ipv4Addr::LOCALHOST),
-            audio: Arc::new(|| Ok(Box::new(TestSink::new(2, 48_000)) as _)),
+            audio,
             sap: false,
             pair_loopback: true,
         },
@@ -1240,6 +1248,69 @@ fn a_core_held_to_loopback_mirrors_and_connects_to_nothing_an_engine_lists() {
     let ids: Vec<String> = core.devices().into_iter().map(|r| r.id).collect();
     assert_eq!(ids, [format!("127.0.0.1:{}", a.port)]);
     assert_eq!(connections.load(Ordering::SeqCst), 0);
+}
+
+/// Held to loopback, Listen plays into no sound device: on the Simulator the system's output is
+/// the Mac's, which is not the run's to use. The stream is still asked for and received.
+#[test]
+fn a_core_held_to_loopback_listens_into_no_sound_device() {
+    let dir = Folder::new("held-listen");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let (group, port) = {
+        let mut c = lock(&face.core);
+        c.add_send(
+            0,
+            1_000,
+            NewSend {
+                name: "Stage".into(),
+                sources: vec![2, 1],
+                enabled: true,
+            },
+        )
+        .unwrap();
+        let s = c.patch().sends.iter().find(|s| s.name == "Stage").unwrap();
+        (s.group, s.port)
+    };
+    lock(&face.core).seen_announced(
+        1_000,
+        "sap stage",
+        vec![SeenStream {
+            name: "Stage".into(),
+            origin: Ipv4Addr::new(198, 51, 100, 1),
+            session_id: 1,
+            host: Ipv4Addr::new(198, 51, 100, 1).into(),
+            destination: group,
+            port,
+            channels: 2,
+            encoding: "L24",
+            sample_rate: 48_000,
+            packet_time_us: 1_000,
+        }],
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    let _opened = run_sends(face.core.clone(), stop.clone());
+    let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = opens.clone();
+    let core = phone_held_with(
+        &dir,
+        Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(TestSink::new(2, 48_000)) as _)
+        }),
+    );
+    add_live(&core, "127.0.0.1", face.port);
+    let stream = format!("{group}:{port}|Stage");
+    until("the stream is mirrored", || {
+        core.streams().iter().any(|s| s.id == stream)
+    });
+    core.set_listen(both_ears(&stream, 1)).expect("listening");
+    assert_eq!(
+        opens.load(Ordering::SeqCst),
+        0,
+        "the sound output given was opened"
+    );
+    core.stop();
+    stop.store(true, Ordering::SeqCst);
 }
 
 fn found_at(name: &str, address: String) -> FoundEngine {

@@ -151,7 +151,8 @@ pub struct CoreConfig {
     #[uniffi(default = true)]
     pub sap: bool,
     /// Held to loopback (debug builds of the app on the Simulator, never a release): the
-    /// interface is 127.0.0.1, SAP is not heard and nothing is searched for; of what the
+    /// interface is 127.0.0.1, SAP is not heard and nothing is searched for; Listen plays into
+    /// no sound device (the Simulator's output is the Mac's); of what the
     /// engines list nothing is mirrored; the person may add only an address on loopback,
     /// pairing is refused, and no connection is made to anything but loopback. Nothing of
     /// the network around reaches the core.
@@ -476,10 +477,20 @@ impl MobileCore {
         // SAP is heard only when both the options and the config say so.
         let sap = (options.sap && config.sap && !held)
             .then(|| streams::Sap::start(interface, changed.clone()));
+        // Held to loopback (the Simulator), Listen plays into no sound device: the system's
+        // output there is the Mac's.
+        let audio: listen::OpenAudio = if held {
+            Arc::new(|| {
+                Ok(Box::new(anyway_route::card::NullSink::new(2))
+                    as Box<dyn anyway_route::sink::Sink>)
+            })
+        } else {
+            options.audio
+        };
         let listener = Arc::new(listen::Listener::new(
             state_dir,
             here.clone(),
-            options.audio,
+            audio,
             changed.clone(),
         ));
         listener.set_can_multicast(config.multicast);
