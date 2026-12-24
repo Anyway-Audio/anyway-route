@@ -211,6 +211,21 @@ struct ViewModelsTests {
         #expect(CoreRules.lockDefault() == .locked)
     }
 
+    /// Review of 73c34d23: unlocked is not remembered. Each start opens locked, whatever the
+    /// last one left, and an earlier build's saved word is let go.
+    @MainActor @Test func eachStartOpensLocked() throws {
+        let defaults = try #require(UserDefaults(suiteName: "lock-\(UUID().uuidString)"))
+        let start = { ScreenModel(core: FakeCore(), listen: ListenModel(core: FakeCore()), defaults: defaults) }
+        let first = start()
+        #expect(first.mode == .locked)
+        first.toggleLock()
+        #expect(first.mode == .unlocked)
+        #expect(start().mode == .locked)
+        defaults.set("unlocked", forKey: "anyway-route-lock")
+        #expect(start().mode == .locked)
+        #expect(defaults.string(forKey: "anyway-route-lock") == nil)
+    }
+
     @Test func theFakeActsThroughTheSample() throws {
         let core = FakeCore()
         let s = Sample()

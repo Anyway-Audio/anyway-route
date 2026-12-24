@@ -206,7 +206,9 @@ struct ScreenModelTests {
         #expect(ListenSource(argument: ":1") == nil)
     }
 
-    @Test func opensLockedAndRemembers() async {
+    /// Opens locked, and unlocked is not remembered: the next start is locked again (review of
+    /// 73c34d23; ViewModelsTests.eachStartOpensLocked too).
+    @Test func opensLockedAndDoesNotRememberUnlocked() async {
         let f = Fixture()
         #expect(f.model.mode == .locked)
         #expect(f.model.pane == .matrix)
@@ -215,9 +217,7 @@ struct ScreenModelTests {
         #expect(f.model.link == "Live" && f.model.listenNote == "")
         f.model.toggleLock()
         #expect(f.model.mode == .unlocked)
-        #expect(f.defaults.string(forKey: "anyway-route-lock") == "unlocked")
-        #expect(f.again().mode == .unlocked)
-        f.model.toggleLock()
+        #expect(f.defaults.string(forKey: "anyway-route-lock") == nil)
         #expect(f.again().mode == .locked)
     }
 

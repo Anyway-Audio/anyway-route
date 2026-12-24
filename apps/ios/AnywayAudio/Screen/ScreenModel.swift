@@ -299,10 +299,13 @@ final class ScreenModel {
         self.core = core
         self.listen = listen
         self.defaults = defaults
-        // With -fake-core only, `-open-lock` and `-open-view` (screenshots and hand checks):
-        // read, never saved.
+        // Each start opens locked (the core's default), whatever the last one left: unlocked is
+        // not remembered (review of 73c34d23), and an earlier build's saved word is let go. With
+        // -fake-core only, `-open-lock` and `-open-view` (screenshots and hand checks): read,
+        // never saved.
         let fake = defaults.bool(forKey: "fake-core")
-        mode = ((fake ? defaults.string(forKey: "open-lock") : nil) ?? defaults.string(forKey: Saved.lock))
+        defaults.removeObject(forKey: Saved.lock)
+        mode = (fake ? defaults.string(forKey: "open-lock") : nil)
             .flatMap(Mode.init(rawValue:)) ?? CoreRules.lockDefault()
         if fake, defaults.string(forKey: "open-view") == "tree" { pane = .tree }
         folds = Set(defaults.stringArray(forKey: Saved.folded) ?? [])
@@ -682,7 +685,6 @@ final class ScreenModel {
     func toggleLock() {
         mode = mode == .locked ? .unlocked : .locked
         lockTurns += 1
-        defaults.set(mode.rawValue, forKey: Saved.lock)
         callout = nil
     }
 
