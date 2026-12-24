@@ -851,6 +851,8 @@ struct Inner {
     found: Found,
     /// What the phone may connect to of what the person did not choose; None: nothing.
     reach: Option<ReachNow>,
+    /// Held to loopback ([`Control::hold_to_loopback`]): no connection to anything else.
+    loopback_only: bool,
     /// What is said of the devices shown, worked out in one pass when it is asked for after a
     /// change ([`Inner::changed`]), never for each row.
     view: Option<Arc<View>>,
@@ -1395,6 +1397,12 @@ impl Control {
             rt,
             changed,
         }
+    }
+
+    /// From now on no connection is made to anything but loopback, whoever's the device is
+    /// and whatever its name is looked up to (a core held to loopback: `CoreConfig::loopback_only`).
+    pub fn hold_to_loopback(&self) {
+        lock(&self.inner).loopback_only = true;
     }
 
     /// As [`Control::new`], keeping each device of the person's own that is reached in `known`,
@@ -2639,9 +2647,12 @@ fn turn_of(all: Vec<SocketAddr>, round: usize) -> Vec<SocketAddr> {
 /// A connection to `id` (`host:port`; a name is looked up now) and the address it is at. Each
 /// address of a name has its share of [`CONNECT_WAIT`], so that one that does not answer (an
 /// IPv6 address with no way there) leaves time for the next.
-async fn dial(id: &str, round: usize) -> Option<(SocketAddr, Client)> {
+async fn dial(id: &str, round: usize, loopback_only: bool) -> Option<(SocketAddr, Client)> {
     let found = tokio::time::timeout(CONNECT_WAIT, addresses(id)).await;
-    let all = turn_of(found.ok()?, round);
+    let mut all = turn_of(found.ok()?, round);
+    if loopback_only {
+        all.retain(|at| at.ip().to_canonical().is_loopback());
+    }
     let share = CONNECT_WAIT / u32::try_from(all.len().max(1)).unwrap_or(1);
     for at in all {
         if let Ok(Ok(client)) = tokio::time::timeout(share, connect_tcp(at, limits())).await {
@@ -2659,7 +2670,12 @@ async fn run(control: Control, id: String, number: u64) {
         // Asked before each connection: the phone may be on another network by now.
         let (began, on) = (Instant::now(), control.reach());
         let may = control.may_connect(&id);
-        let attempt = if may { dial(&id, round).await } else { None };
+        let held = lock(&control.inner).loopback_only;
+        let attempt = if may {
+            dial(&id, round, held).await
+        } else {
+            None
+        };
         round = if attempt.is_some() { 0 } else { round + 1 };
         if attempt.is_none() {
             // Whoever else answered here does no more.

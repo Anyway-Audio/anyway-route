@@ -185,6 +185,7 @@ fn phone_elsewhere(dir: &Folder) -> Arc<MobileCore> {
             interface: None,
             multicast: true,
             sap: true,
+            loopback_only: false,
         },
         Options {
             interface: Some(Ipv4Addr::LOCALHOST),
@@ -203,6 +204,7 @@ fn phone_with(dir: &Folder, audio: anyway_route_mobile::listen::OpenAudio) -> Ar
             interface: None,
             multicast: true,
             sap: true,
+            loopback_only: false,
         },
         Options {
             interface: Some(Ipv4Addr::LOCALHOST),
@@ -1156,6 +1158,88 @@ fn add_as_mine_saves_the_one_tapped_and_no_other() {
         !core.devices().iter().any(|r| r.id == b.id()),
         "Bravo was not added: not saved"
     );
+}
+
+/// [`phone`] held to loopback, as the app's debug runs on the Simulator are
+/// (`CoreConfig::loopback_only`), with loopback otherwise allowed, so that it is the hold that
+/// refuses.
+fn phone_held(dir: &Folder) -> Arc<MobileCore> {
+    MobileCore::with_options(
+        CoreConfig {
+            state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
+            interface: None,
+            multicast: true,
+            sap: true,
+            loopback_only: true,
+        },
+        Options {
+            interface: Some(Ipv4Addr::LOCALHOST),
+            audio: Arc::new(|| Ok(Box::new(TestSink::new(2, 48_000)) as _)),
+            sap: false,
+            pair_loopback: true,
+        },
+    )
+}
+
+/// Held to loopback, nothing an engine lists is mirrored or connected to: not a device on a
+/// documentation address, not even one on loopback; nor is any address but loopback's added,
+/// paired with or searched. The engine added by address on loopback is mirrored.
+#[test]
+fn a_core_held_to_loopback_mirrors_and_connects_to_nothing_an_engine_lists() {
+    let dir = Folder::new("held");
+    let a = Face::serve(&dir, "a.toml", "Alpha", Mode::Normal);
+    let b = Face::serve(&dir, "b.toml", "Bravo", Mode::Normal);
+    // Counts every connection made to it.
+    let counter = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let counter_at = counter.local_addr().unwrap();
+    let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = connections.clone();
+    std::thread::spawn(move || {
+        for c in counter.incoming() {
+            count.fetch_add(1, Ordering::SeqCst);
+            drop(c);
+        }
+    });
+    lock(&a.core).set_engines(
+        1_000,
+        vec![
+            found_at("Elsewhere", "192.0.2.40:65000".into()),
+            found_at("Bravo", b.id()),
+            found_at("Counter", counter_at.to_string()),
+        ],
+    );
+    let core = phone_held(&dir);
+    add_live(&core, "127.0.0.1", a.port);
+    // Time for a mirror of what Alpha lists to have been made and reached, had there been one.
+    std::thread::sleep(Duration::from_millis(1500));
+    let ids: Vec<String> = core.devices().into_iter().map(|r| r.id).collect();
+    assert_eq!(
+        ids,
+        [format!("127.0.0.1:{}", a.port)],
+        "only the engine added"
+    );
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        0,
+        "a device Alpha lists was connected to"
+    );
+    core.found_nearby("127.0.0.1".into(), counter_at.port(), "Nearby".into());
+    core.search();
+    assert!(!core.is_searching());
+    // Added by the person, but not on loopback: refused, neither listed nor connected to.
+    assert!(core.add_address("192.0.2.1".into(), 65000).is_some());
+    assert!(core
+        .add_address("localhost".into(), counter_at.port())
+        .is_some());
+    let code = format!("anyway://engine?v=1&name=Desk&a=127.0.0.1:{}", b.port);
+    assert!(matches!(
+        core.ask_engine(code),
+        Err(CoreError::Refused { .. })
+    ));
+    std::thread::sleep(Duration::from_millis(500));
+    let ids: Vec<String> = core.devices().into_iter().map(|r| r.id).collect();
+    assert_eq!(ids, [format!("127.0.0.1:{}", a.port)]);
+    assert_eq!(connections.load(Ordering::SeqCst), 0);
 }
 
 fn found_at(name: &str, address: String) -> FoundEngine {
@@ -2589,6 +2673,7 @@ fn act_patches_an_engine_from_a_row_only_an_ear_provides() {
             interface: None,
             multicast: true,
             sap: true,
+            loopback_only: false,
         },
         Options {
             interface: Some(interface),

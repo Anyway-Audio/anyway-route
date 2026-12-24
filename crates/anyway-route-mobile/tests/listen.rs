@@ -589,6 +589,7 @@ fn phone(dir: &Folder, interface: Ipv4Addr, sink: &TestSink) -> Arc<MobileCore> 
             interface: None,
             multicast: true,
             sap: true,
+            loopback_only: false,
         },
         Options {
             interface: Some(interface),

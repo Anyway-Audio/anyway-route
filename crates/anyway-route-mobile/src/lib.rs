@@ -150,6 +150,13 @@ pub struct CoreConfig {
     /// the app held to loopback, so that nothing of the network around is heard).
     #[uniffi(default = true)]
     pub sap: bool,
+    /// Held to loopback (debug builds of the app on the Simulator, never a release): the
+    /// interface is 127.0.0.1, SAP is not heard and nothing is searched for; of what the
+    /// engines list nothing is mirrored; the person may add only an address on loopback,
+    /// pairing is refused, and no connection is made to anything but loopback. Nothing of
+    /// the network around reaches the core.
+    #[uniffi(default = false)]
+    pub loopback_only: bool,
 }
 
 /// Told when anything the core shows may have changed: re-read. Called from a core thread, at
@@ -158,6 +165,9 @@ pub struct CoreConfig {
 pub trait CoreObserver: Send + Sync {
     fn core_changed(&self);
 }
+
+/// What a core held to loopback (`CoreConfig::loopback_only`) says of an address it refuses.
+pub const HELD_REFUSED: &str = "not added: this debug run is held to 127.0.0.1";
 
 /// The fastest the observer is told: 10 times a second.
 pub const OBSERVER_GAP: Duration = Duration::from_millis(100);
@@ -411,6 +421,8 @@ pub struct MobileCore {
     here: Here,
     /// What a pairing code may point at beyond the phone's networks.
     pair_loopback: bool,
+    /// Held to loopback (`CoreConfig::loopback_only`).
+    loopback_only: bool,
     /// A search is under way (one at a time).
     searching: Arc<std::sync::atomic::AtomicBool>,
     /// The streams listed last.
@@ -430,10 +442,12 @@ impl MobileCore {
             .enable_all()
             .build()
             .expect("the core's runtime starts");
+        let held = config.loopback_only;
         let here: Here = match options
             .interface
             .or_else(|| chosen_interface(config.interface.as_deref()))
         {
+            _ if held => Arc::new(|| Ipv4Addr::LOCALHOST),
             Some(fixed) => Arc::new(move || fixed),
             None => Arc::new(phone_address),
         };
@@ -447,11 +461,21 @@ impl MobileCore {
             runtime.handle().clone(),
             changed.clone(),
             known::Known::load(state_dir.join(known::FILE)),
-            Arc::new(move || reach_now(pair_loopback)),
+            // Held to loopback: nothing an engine lists, or the browser hears, is taken.
+            Arc::new(move || {
+                if held {
+                    pairing::Allow::default()
+                } else {
+                    reach_now(pair_loopback)
+                }
+            }),
         );
+        if held {
+            control.hold_to_loopback();
+        }
         // SAP is heard only when both the options and the config say so.
-        let sap =
-            (options.sap && config.sap).then(|| streams::Sap::start(interface, changed.clone()));
+        let sap = (options.sap && config.sap && !held)
+            .then(|| streams::Sap::start(interface, changed.clone()));
         let listener = Arc::new(listen::Listener::new(
             state_dir,
             here.clone(),
@@ -472,6 +496,7 @@ impl MobileCore {
             coalescer,
             here,
             pair_loopback: options.pair_loopback,
+            loopback_only: held,
             searching: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             changed,
             stream_cache,
@@ -719,6 +744,12 @@ impl MobileCore {
     /// and connected to on any network, until `forget`. Never for a device the app only heard
     /// of or searched for: that is `found_nearby`.
     pub fn add_address(&self, host: String, port: u16) -> Option<String> {
+        if self.loopback_only {
+            let at = anyway_route::core::reach::literal(&format!("{}:{port}", host.trim()));
+            if !at.is_some_and(|at| at.ip().is_loopback()) {
+                return Some(HELD_REFUSED.to_string());
+            }
+        }
         self.control.add_address(&host, port)
     }
 
@@ -844,6 +875,9 @@ impl MobileCore {
     /// what it still hears, at least every 30 s. The app resolves the service to its address
     /// by DNS-SD, not by connecting to it: a connection of its own would go round the rule.
     pub fn found_nearby(&self, host: String, port: u16, name: String) {
+        if self.loopback_only {
+            return;
+        }
         self.control.found_nearby(&host, port, name);
     }
 
@@ -983,6 +1017,9 @@ impl MobileCore {
         let Some(rt) = &self.runtime else {
             return;
         };
+        if self.loopback_only {
+            return;
+        }
         if self.searching.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -1018,6 +1055,9 @@ impl MobileCore {
     /// addresses of its choice. For a link, show what the code itself says first
     /// (`engine_code`, which connects to nothing), and call this once they have agreed.
     pub fn ask_engine(&self, code: String) -> Result<ShownDevice, CoreError> {
+        if self.loopback_only {
+            return Err(CoreError::refused(HELD_REFUSED));
+        }
         let c = pairing::parse_with(&code, &reach_now(self.pair_loopback))?;
         let rt = self.runtime.as_ref().ok_or(CoreError::Unreachable)?;
         let first = rt.block_on(async {
@@ -1057,6 +1097,9 @@ impl MobileCore {
         shown: ShownDevice,
         replaces: Option<ShownDevice>,
     ) -> Result<String, CoreError> {
+        if self.loopback_only {
+            return Err(CoreError::refused(HELD_REFUSED));
+        }
         let shown = control::Shown::from(shown);
         let replaces = replaces.map(control::Shown::from);
         let at = shown.at.parse::<std::net::SocketAddr>().ok();
@@ -1293,6 +1336,7 @@ mod tests {
                     interface: None,
                     multicast,
                     sap: true,
+                    loopback_only: false,
                 },
                 Options {
                     interface: Some(Ipv4Addr::LOCALHOST),
@@ -1318,6 +1362,7 @@ mod tests {
             interface: Some("127.0.0.1".into()),
             multicast: true,
             sap: false,
+            loopback_only: false,
         });
         assert!(core.sap.lock().unwrap().is_none());
         core.network_changed();
@@ -1351,6 +1396,7 @@ mod tests {
                 interface: None,
                 multicast: true,
                 sap: true,
+                loopback_only: false,
             },
             Options {
                 interface: Some(Ipv4Addr::LOCALHOST),
