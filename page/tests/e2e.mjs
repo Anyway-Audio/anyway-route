@@ -242,6 +242,24 @@ function subscription(name, map) {
 
 // --- Chrome over the DevTools protocol
 
+/**
+ * The browser's connection closed: what still waits for an answer is told so, with the code and the
+ * reason, or the run would wait for good.
+ */
+function tellClosed(ws, waiting, who) {
+  ws.onclose = (ev) => {
+    const why = `the connection to ${who} closed (${ev.code}${ev.reason ? `: ${ev.reason}` : ""})`;
+    if (!ws.closing) console.log(`--- ${why}, ${waiting.size} unanswered`);
+    for (const w of waiting.values()) w.rej(new Error(why));
+    waiting.clear();
+  };
+}
+/** Sends on a connection that is open, or says that it is not. */
+function sendOpen(ws, message, rej) {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+  else rej(new Error("the connection to the browser is closed"));
+}
+
 async function startChrome() {
   const profile = join(temp, "chrome");
   const child = spawn(
@@ -270,6 +288,7 @@ async function startChrome() {
   });
   let next = 1;
   const waiting = new Map();
+  tellClosed(ws, waiting, "Chrome");
   const listeners = [];
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
@@ -286,7 +305,7 @@ async function startChrome() {
     new Promise((res, rej) => {
       const id = next++;
       waiting.set(id, { res, rej });
-      ws.send(JSON.stringify({ id, method, params, sessionId }));
+      sendOpen(ws, { id, method, params, sessionId }, rej);
     });
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
@@ -310,7 +329,7 @@ async function startChrome() {
     page,
     evaluate,
     errors,
-    close: () => ws.close(),
+    close: () => ((ws.closing = true), ws.close()),
     navigate: (url) => page("Page.navigate", { url }),
     /** Runs `source` in each page opened from now on, before its own scripts; answers how to stop. */
     async before(source) {
@@ -435,6 +454,7 @@ async function startFirefox() {
   });
   let next = 1;
   const waiting = new Map();
+  tellClosed(ws, waiting, "Firefox");
   const errors = [];
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
@@ -453,7 +473,7 @@ async function startFirefox() {
     new Promise((res, rej) => {
       const id = next++;
       waiting.set(id, { res, rej });
-      ws.send(JSON.stringify({ id, method, params }));
+      sendOpen(ws, { id, method, params }, rej);
     });
   await send("session.new", { capabilities: {} });
   await send("session.subscribe", { events: ["log.entryAdded"] });
@@ -476,7 +496,7 @@ async function startFirefox() {
     child,
     evaluate,
     errors,
-    close: () => ws.close(),
+    close: () => ((ws.closing = true), ws.close()),
     async before(source) {
       const { script } = await send("script.addPreloadScript", { functionDeclaration: `() => { ${source} }`, contexts: [context] });
       return () => send("script.removePreloadScript", { script });
