@@ -3839,7 +3839,7 @@ fn not_played(name: &str, state: &State) -> Option<String> {
     Some(match state.stranger.as_ref()? {
         Stranger::NotYet(a) => format!("{a} sends to {name}'s address, and nothing says yet that it is {name}: not played yet. It plays by itself once it has sent for {} s, unless another name is announced there. {ROUTE_AGAIN}", crate::resolve::NEWCOMER_MS / 1000),
         Stranger::Moved(a) => format!("{name} is announced from another address, {a}, which sends, and nothing tells whether it is the same device (its address may have changed): not played. {ROUTE_AGAIN}"),
-        Stranger::Left(a) => format!("{a} sends to {name}'s address, but the device that is {name} has another address now: not played. {ROUTE_AGAIN}"),
+        Stranger::Left(a) => format!("{a} sends to {name}'s address, but the device that sent {name} is found at another address: not played. {ROUTE_AGAIN}"),
         Stranger::Elsewhere(a) => format!("{a} sends to {name}'s address, and nothing says that it is {name}: not played"),
         Stranger::Several(a) => format!("{a} and others send to {name}'s address, and nothing tells which of them is {name}: none is played"),
         Stranger::Before(other) => format!("{name}'s address was {other}'s before: which of them sends there now cannot be told: not played"),
