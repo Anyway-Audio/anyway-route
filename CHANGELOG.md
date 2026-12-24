@@ -7,6 +7,42 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+### Added: when a device on the phone last answered
+
+- The iPhone app's core notes when each device the person added last answered, to the hour,
+  beside it in its list. `silent_devices` gives those that do not answer now. Only those
+  tried from here in vain, on a network the phone is on, while another of the person's
+  own there answered,
+  are offered to be forgotten together (`forget_silent`), the longest silent first; those with
+  no answer noted, and those of which it cannot be told from here (a site the phone is not at,
+  or just after the start), are listed apart. One that has answered since the person read the
+  list is kept, and that is said. (The app does not show it yet.)
+
+### Changed: the phone
+
+- **The phone keeps every device a person added.** Only IPv4 addresses that had answered once
+  were saved: one typed by its host name, paired by an IPv6 address or never reached did not
+  come back after a restart. Each is now saved the moment it is added, as it was typed; a name
+  is looked up again at each connection, each of its addresses tried in turn. A device added by
+  its name and found at its address is listed once. A damaged list keeps what can be read of
+  it, where one bad byte lost it all. None is ever dropped for another: past 256 the app says
+  that a new one is not saved. `forget` lets go of a device; the app offers it on the
+  device's page.
+- **An address is not a device.** The phone saves which device each one a person added is (its
+  device ID and name) as it first answers. When another answers there one day, it is not shown
+  as the saved one: the row stays, off, and says "Another device answers here now (NAME); was
+  OLDNAME". Nothing is sent to the other until the person says that it is the one they mean
+  (`use_this_one`, offered on the device's page).
+  Every act a person is asked about (Add as mine, Use this one, Forget, pair) takes the device as
+  they read about it, and does nothing but say so when another is there by then. A device saved by an earlier version is the
+  first that answers, said once. A device that is no Anyway device says no ID, so another of
+  that kind in its place is not told.
+- **No device takes another's place on the phone for what it says of itself.** One found that
+  claims the device ID of one the person added is listed beside it, and a line says so; so are
+  two of the person's own that answer at once with one ID (cards cloned from one image).
+
 ## 0.1.0-beta.4 (2026-12-23)
 
 What a user notices first:
@@ -598,7 +634,9 @@ words come from the core (`view::link::link_summary`), for the phone too.
   only on a network the phone is on, until it is added again.
   What the phone's own Bonjour browser hears is held to the same rule and the same limit of 64
   through a call of its own in the phone's core (`found_nearby`), where it was taken as the
-  person's; the app does not call it yet.
+  person's. The iPhone app calls it, by the service's name, and tells it again of what it
+  still hears every 20 s; it learns each address by DNS-SD and no longer opens a connection to
+  every device that announces itself before the rule is asked.
 - **A search on the phone finds engines, it does not choose them.** What it finds is held to the
   same rule and is not saved, where it was taken as the person's own; the name an engine
   claims is followed only to an address the rule takes, and only what answers as an engine is mirrored.
