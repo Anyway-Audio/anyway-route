@@ -849,7 +849,8 @@ Each exported function keeps its name, signature and return shape and becomes a 
 The settled differences (TODO 11). Every changed test expectation carries `// D1` … `// D5`:
 - **D1 "(no name)".** Every name drawn passes through `core.displayName`: engines (`engineName`), streams, hosts (no "—" for a blank host name: the host's address, else "(no name)"), and subscriptions (no "subscription N", in `linkHealth`, `alertList` and `engineDetail`).
 - **D2 order.** Every name sort in page.mjs uses `core.nameOrder`, then the key. This includes the clocks list and anything sorted with `localeCompare` today.
-- **D3 served first.** Dropped: the served engine is ordered like any other.
+- **D3 served first.** Dropped: the served engine is ordered like any other. (In the matrix and the
+  tree since 0.1.0-beta.6 it is first again, in a section "This device": the maintainer, 2026-12-23.)
 - **D4 U+FEFF.** Every blank-name test on a name uses `core.isBlank` (nameProblem's `trim()` included).
 - **D5 phone option label.** The narrow page's options use `core.optionLabel`, so a blank stream name reads "(no name) 1".
 

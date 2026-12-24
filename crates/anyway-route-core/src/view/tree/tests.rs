@@ -464,3 +464,33 @@ fn from_here_comes_split_into_what_feeds_it_and_what_it_feeds() {
     assert!(h.below.iter().all(|b| !b.root.is_empty()));
     assert!(h.receives.iter().all(|l| l.square.is_some()));
 }
+
+/// The device the page is connected to is the first of the list; where it is said to be, on a
+/// branch or above a device, is its location, not the name of its section.
+#[test]
+fn the_device_connected_to_is_first_and_its_location_is_said_as_it_is() {
+    use crate::view::matrix::{matrix, MatrixOptions};
+    let (_, ds) = located_stage_to_foh();
+    let at = |home: &str| {
+        let home = ds.iter().find(|d| d.role.as_deref() == Some(home)).unwrap();
+        let o = MatrixOptions {
+            by_location: true,
+            home: Some(home.id.clone()),
+            ..Default::default()
+        };
+        (matrix(&ds, &o), home.id.clone())
+    };
+    let (m, _) = at("Stage");
+    let t = tree(&m, &ds, &TreeOptions::default());
+    assert_eq!(t.locations[0].name, "This device");
+    let receiver = t.locations[0].roots[0].branches[0].device.clone();
+    let here = TreeOptions {
+        from_here: Some(receiver),
+        ..Default::default()
+    };
+    let h = tree(&m, &ds, &here).here.unwrap();
+    assert_eq!(h.above[0].location, "Stage");
+    let (m, _) = at("FOH Booth");
+    let t = tree(&m, &ds, &TreeOptions::default());
+    assert_eq!(t.locations[0].roots[0].branches[0].location, "FOH Booth");
+}

@@ -27,6 +27,7 @@ use anyway_control_discovery::net::anyway_dns::driver::{BrowseHandle, Mdns};
 use anyway_control_discovery::net::anyway_dns::sd::ServiceType;
 use anyway_control_discovery::net::anyway_dns::Txt;
 use anyway_route::core::network::{FoundEngine, CAP_DANTE_FOUND};
+use anyway_route::core::profile::Profile;
 use tokio::sync::watch;
 
 use crate::dnssd::{Room, Say, BURST_MOST, BURST_QUIET};
@@ -323,11 +324,17 @@ pub fn comings_and_goings(before: &[Seen], after: &[Seen]) -> Vec<String> {
 /// `near` is the engine's own interface address, by which a device's addresses are ranked.
 /// The browse holds both services of as many devices as the engine counts
 /// (`dnssd::mdns_config`), so past what it lists the engine says how many there are.
-pub fn start(mdns: &Mdns, near: Option<Ipv4Addr>, say: Say) -> watch::Receiver<Vec<FoundEngine>> {
+pub fn start(
+    mdns: &Mdns,
+    profile: Profile,
+    near: Option<Ipv4Addr>,
+    say: Say,
+) -> watch::Receiver<Vec<FoundEngine>> {
     let (tx, rx) = watch::channel(Vec::new());
     match mdns.browse(vec![service_type(), cmc_type()]) {
         Ok(handle) => {
-            tokio::spawn(follow(handle, near, tx, say));
+            let room = Room::new("Dante devices", profile);
+            tokio::spawn(follow(handle, room, near, tx, say));
         }
         Err(e) => say(format!("DNS-SD: not browsing for Dante devices: {e}")),
     }
@@ -340,6 +347,7 @@ pub fn start(mdns: &Mdns, near: Option<Ipv4Addr>, say: Say) -> watch::Receiver<V
 /// receiver, and this ends within one poll.
 async fn follow(
     handle: BrowseHandle,
+    mut room: Room,
     near: Option<Ipv4Addr>,
     tx: watch::Sender<Vec<FoundEngine>>,
     say: Say,
@@ -349,7 +357,7 @@ async fn follow(
         ..Held::default()
     };
     let mut last: Vec<Seen> = Vec::new();
-    let mut room = Room::new("Dante devices");
+
     while !tx.is_closed() {
         // A burst (a site that powers up) is read as it comes and told once: the browse hands
         // over a few events at a time, so one read each POLL would take long for thousands.

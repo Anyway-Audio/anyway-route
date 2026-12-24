@@ -929,6 +929,9 @@ fn report(counters: [u64; 4]) -> Report {
         stream_clock_why: None,
         grandmaster_changed: false,
         failed: None,
+        no_room: None,
+        change_waits: false,
+        audio_bytes: 0,
         delay_ms: None,
         counters,
         player: 1,
@@ -3737,6 +3740,28 @@ fn an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted() {
     };
     let replaced =
         |s: &StateEntry| s.flags & anyway_control_face::numbers::flags::UNIT_REPLACED != 0;
+    use crate::nmos::monitor::Reader;
+    use anyway_control_nmos::ncp::monitor::Reading;
+    // The first Receiver's connection and stream, as the NMOS status monitors have them.
+    let monitored = |ms: u64| {
+        let settings = crate::nmos::NodeSettings {
+            address: "192.0.2.10".parse().unwrap(),
+            port: 3212,
+            hostname: None,
+            interfaces: vec![],
+            own_clock: false,
+            aes70_tcp: None,
+            aes70_ws: None,
+            connection_api: true,
+            ncp: true,
+            second_address: None,
+        };
+        let now = std::time::Duration::from_millis(ms);
+        let mut c = lock(&core);
+        c.tick(ms, ms);
+        let all = Reader::default().read(&c, &settings, &[], now, &|_, _| (1, None));
+        (all[0].2.connection.clone(), all[0].2.stream.clone())
+    };
     {
         let mut c = lock(&core);
         c.add(1, 1, sub(1, "Pulpit", &[(1, 1)], None)).unwrap();
@@ -3755,6 +3780,11 @@ fn an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted() {
         "silent, not playing another device: Pulpit is gone; its address is now used by Dressing room. If it is the same device, take its new name to play it"
     );
     assert!(!replaced(&of(&mut p, &mut dev)));
+    let (connection, _) = monitored(4_001);
+    assert!(
+        matches!(&connection, Reading::Unhealthy(why) if why.contains("another device")),
+        "{connection:?}"
+    );
 
     // A spare with the name, elsewhere: played, and flagged.
     let spare = StreamInfo {
@@ -3772,6 +3802,11 @@ fn an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted() {
     assert_eq!((told[0].endpoint, told[0].level), (1, 1));
     assert!(told[0].text.contains("192.0.2.2") && told[0].text.contains("192.0.2.1"));
     assert!(replaced(&of(&mut p, &mut dev)));
+    let (_, stream) = monitored(5_102);
+    assert!(
+        matches!(&stream, Reading::PartiallyHealthy(why) if why.contains("another device")),
+        "{stream:?}"
+    );
     // It outlives the engine.
     let known = saved(&d).subscriptions[0].identity.clone().unwrap();
     assert!(known.contains("192.0.2.1/11"), "{known}");
@@ -3832,6 +3867,49 @@ fn another_device_with_this_devices_id_is_said_while_it_is_found() {
     assert_eq!(a[0].text.matches("Laptop (2) at").count(), 4);
     lock(&core).set_engines(4_000, vec![other]);
     assert!(alerts_of(&mut p, &mut dev, e, AlertKind::SameDeviceId).is_empty());
+}
+
+/// A small device that starts on a patch of a larger one tells a controller what does not run,
+/// from the first question on.
+#[test]
+fn a_controller_reads_what_of_the_patch_does_not_run() {
+    use crate::profile::Profile;
+    let d = Dir::new("over-profile");
+    let full = open(&d);
+    for id in 1..=9 {
+        let stream = sub(id, &format!("Stream {id}"), &[], None);
+        lock(&full).add(1, 1_000, stream).unwrap();
+    }
+    drop(full);
+    let small = Store::at(d.file()).with_profile(Profile::Small);
+    let core = Core::open(small, None, "Small", None, Vec::new(), true, 0, 1_000);
+    let core: Shared = Arc::new(Mutex::new(core));
+    let (mut dev, t, x, mut p, h) = rig(&core);
+    let alerts = alerts_of(
+        &mut p,
+        &mut dev,
+        engine_ono(&h),
+        AlertKind::PatchOverProfile,
+    );
+    assert_eq!(alerts.len(), 1);
+    assert!(
+        alerts[0].text.contains("not played: \"Stream 9\""),
+        "{:?}",
+        alerts[0]
+    );
+    assert_eq!(saved(&d).subscriptions.len(), 9);
+    // The ninth is told as held, in both faces, and switching it on is refused.
+
+    let (states,): (Vec<StateEntry>,) = p.call(&mut dev, x, dv::GET_STATES, &()).unwrap();
+    let fine: Vec<u8> = states.iter().map(|s| s.fine).collect();
+    assert_eq!(fine, [7, 7, 7, 7, 7, 7, 7, 7, 8]);
+
+    let (s,): (OcaMediaStreamEndpointStatus,) = p
+        .call(&mut dev, t, mta::GET_ENDPOINT_STATUS, &(9u32,))
+        .unwrap();
+    assert_eq!((s.state, s.error_code), (EpState::ErrorHalt, 6));
+    let on = command(&mut p, &mut dev, t, 9, Command::ConnectAndStart);
+    assert_eq!(on, Err(OcaStatus::BufferOverflow));
 }
 
 #[test]

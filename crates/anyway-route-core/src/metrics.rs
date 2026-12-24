@@ -77,6 +77,7 @@ fn fine_name(f: Fine) -> &'static str {
         Fine::FormatMismatch => "format_mismatch",
         Fine::NoOutputDevice => "no_output_device",
         Fine::NoOutputs => "no_outputs",
+        Fine::Held => "held",
     }
 }
 
@@ -167,6 +168,11 @@ pub struct Snapshot {
     pub alerts_now: [u64; AlertKind::ALL.len()],
     pub alerts_raised: [u64; AlertKind::ALL.len()],
     pub healthy: bool,
+    /// The received audio of all streams, in bytes, and the most it may take.
+    pub audio_bytes: [u64; 2],
+    /// Streams seen announced and devices found, each held and at most.
+    pub announced: [u64; 2],
+    pub devices: [u64; 2],
 }
 
 /// Reads what the metrics say from the core.
@@ -250,6 +256,15 @@ pub fn snapshot(core: &Core, options: Options) -> Snapshot {
         sends,
         card: core.card(),
         healthy: !health.alerts().iter().any(|a| a.level() == Level::Fail),
+        audio_bytes: [core.audio_held(), core.patch().profile.audio_bytes()],
+        announced: [
+            core.streams_seen_count() as u64,
+            core.patch().profile.announced() as u64,
+        ],
+        devices: [
+            core.engines().len() as u64,
+            core.patch().profile.engines() as u64,
+        ],
         ..Snapshot::default()
     };
     for (i, kind) in AlertKind::ALL.into_iter().enumerate() {
@@ -752,6 +767,37 @@ pub fn format(snap: &Snapshot) -> String {
             "",
             snap.start_time_seconds,
         );
+    }
+    for ([held, most], [name, limit], what) in [
+        (
+            snap.audio_bytes,
+            [
+                "anyway_route_received_audio_bytes",
+                "anyway_route_received_audio_limit_bytes",
+            ],
+            "memory the received audio of all streams takes",
+        ),
+        (
+            snap.announced,
+            [
+                "anyway_route_announced_streams",
+                "anyway_route_announced_streams_limit",
+            ],
+            "streams seen announced on the network",
+        ),
+        (
+            snap.devices,
+            [
+                "anyway_route_devices_found",
+                "anyway_route_devices_found_limit",
+            ],
+            "other devices listed",
+        ),
+    ] {
+        o.family(name, "gauge", &format!("The {what}."));
+        o.sample(name, "", held);
+        o.family(limit, "gauge", &format!("The most: {what}."));
+        o.sample(limit, "", most);
     }
     o.family(
         "anyway_route_patch_state",

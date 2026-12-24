@@ -168,13 +168,36 @@ pub struct HistoryItem {
     pub who: String,
 }
 
-/// Who made a change, as the page says it: its name, else its kind in words (the register's
-/// source_kind; page.mjs `sourceText`, `SOURCE_KINDS`).
+/// Who made a change, as the page says it: its name; else "NMOS" or its kind in words (the
+/// register's source_kind), and its address (page.mjs `sourceText`, `SOURCE_KINDS`).
 pub fn source_text(s: &SourceEntry) -> String {
     if !s.name.is_empty() {
         return s.name.clone();
     }
-    match s.kind {
+    if s.via == VIA_NMOS && s.peer.is_empty() {
+        return "NMOS, scheduled".to_string();
+    }
+    let what = match s.kind {
+        _ if s.via == VIA_NMOS => "NMOS".to_string(),
+        n => kind_text(n),
+    };
+    match peer_host(&s.peer) {
+        "" => what,
+        host => format!("{what} {host}"),
+    }
+}
+
+/// The register's via "nmos".
+const VIA_NMOS: u8 = 5;
+
+/// A peer's address without its port.
+fn peer_host(peer: &str) -> &str {
+    let host = peer.rsplit_once(':').map_or(peer, |(h, _)| h);
+    host.trim_start_matches('[').trim_end_matches(']')
+}
+
+fn kind_text(kind: u8) -> String {
+    match kind {
         0 => "the device",
         1 => "local",
         2 => "anonymous",

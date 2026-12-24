@@ -1067,6 +1067,90 @@ fn what_is_silent_for_another_reason_is_not_said() {
     assert!(d.unplayed().is_empty(), "{:?}", d.said);
 }
 
+/// What one dropout of about `ms` left, and no line that its packets arrived all along.
+fn a_dropout_and_nothing_of_arriving(sim: &Sim, ms: u64) {
+    let said = sim.said.iter().any(|(_, l)| l.contains("nothing of it"));
+    assert!(!said, "{:?}", sim.said);
+    let counts = sim.counters().since_receiving;
+    assert_eq!(counts.dropouts, 1, "{:?}", sim.said);
+    let about = ms - 200..=ms + 200;
+    assert!(about.contains(&counts.dropout_ms), "{counts:?}");
+}
+
+/// Its packets are back and it stays silent: said, but 2 s from then.
+fn said_2_s_after(sim: &mut Sim) {
+    sim.stuck(1_900);
+    assert!(sim.unplayed().is_empty(), "{:?}", sim.said);
+    assert!(!sim.d.is_unplayed(1));
+    sim.stuck(300);
+    assert_eq!(sim.unplayed().len(), 1, "{:?}", sim.said);
+    assert!(sim.d.is_unplayed(1));
+}
+
+#[test]
+fn packets_that_come_back_after_a_pause_have_2_s_to_be_played() {
+    let paused = |ms: u64| {
+        let mut sim = sim();
+        sim.play(1_000);
+        sim.outage(ms);
+        sim
+    };
+    for ms in [1_950, 2_000, 2_500, 6_000] {
+        let mut sim = paused(ms);
+        sim.stuck(200);
+        assert!(!sim.d.is_unplayed(1), "{ms}");
+        sim.play(1_000);
+        a_dropout_and_nothing_of_arriving(&sim, ms + 200);
+        said_2_s_after(&mut paused(ms));
+    }
+}
+
+#[test]
+fn a_session_after_4_s_of_none_has_2_s_to_be_played() {
+    let none = || {
+        let mut sim = sim();
+        sim.play(1_000);
+        for _ in 0..4_000 / PASS {
+            sim.pass(|s| (s.session, s.feed, s.packets, s.margin_ms) = (0, 0, 0, None));
+            sim.tick();
+        }
+        sim.pass(|s| (s.session, s.feed) = (2, 2));
+        sim
+    };
+    let mut sim = none();
+    sim.stuck(200);
+    assert!(!sim.d.is_unplayed(1));
+    sim.play(1_000);
+    a_dropout_and_nothing_of_arriving(&sim, 4_250);
+    said_2_s_after(&mut none());
+}
+
+#[test]
+fn a_card_made_again_has_2_s_to_play() {
+    // The pass stands while the card is made: 300 ms, or 3 s; the packets came all along.
+    for stood in [300, 3_000] {
+        let made = || {
+            let mut sim = sim();
+            sim.play(1_000);
+            sim.stuck(1_500);
+            sim.now += stood;
+            sim.d.card_made(sim.now);
+            sim.pass(|s| {
+                (s.packets, s.feed) = (s.packets + stood, 2);
+                s.margin_ms = None;
+            });
+            sim.tick();
+            sim
+        };
+        let mut sim = made();
+        sim.stuck(1_000);
+        assert!(!sim.d.is_unplayed(1), "{stood}");
+        sim.play(1_000);
+        a_dropout_and_nothing_of_arriving(&sim, 2_550 + stood);
+        said_2_s_after(&mut made());
+    }
+}
+
 #[test]
 fn a_stream_just_begun_has_5_s_to_be_heard_first() {
     let mut sim = sim();

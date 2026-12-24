@@ -378,12 +378,22 @@ const SOURCE_KINDS = Object.freeze({
   255: "other",
 });
 
-/** A source as the page says it: its name, else its kind in words. */
+/** The register's via "nmos". */
+const VIA_NMOS = 5;
+
+/**
+ * A source as the page says it: its name; else "NMOS" or its kind in words, and its address
+ * without the port. A change over NMOS from no address was scheduled before.
+ */
 export function sourceText(source) {
   if (!source) return "";
   if (typeof source === "string") return source;
   if (source.name) return source.name;
-  return SOURCE_KINDS[source.kind] ?? `source ${source.kind}`;
+  const peer = source.peer || "";
+  if (source.via === VIA_NMOS && !peer) return "NMOS, scheduled";
+  const what = source.via === VIA_NMOS ? "NMOS" : (SOURCE_KINDS[source.kind] ?? `source ${source.kind}`);
+  const host = peer.replace(/:[^:]*$/, "").replace(/^\[|\]$/g, "");
+  return host ? `${what} ${host}` : what;
 }
 
 /**
@@ -451,7 +461,9 @@ export function readClock(r) {
  * changed, 3 silence, 4 sync lost, 5 resyncing, 6 margin low, 7 patch recovered, 8 patch
  * unreadable, 9 changes not kept, 10 pinned, 11 patch edited, 12 streams seen full, 13 devices
  * found full, 14 keys not announced, 15 leader thrashing, 16 master contested, 17 leader stepped,
- * 18 path delay jumped, 19 clock role set from another host; level 0 info, 1 warn, 2 fail;
+ * 18 path delay jumped, 19 clock role set from another host, 26 another NMOS system, 27 the NMOS
+ * system's PTP domain, 28 the NMOS system's slow heartbeat, 31 the NMOS
+ * registry refuses the engine or some of it; level 0 info, 1 warn, 2 fail;
  * `since` in milliseconds since 1970 (0 not known).
  */
 export function readAlert(r) {
@@ -752,6 +764,23 @@ export function formatHeard(ms) {
 }
 
 /**
+ * The engine's own line on what an NMOS controller scheduled, up to its time: what is scheduled
+ * (outputs by number, names in quotes), then the time. Read from the start, each name as a whole,
+ * so that nothing a name holds is taken for the time.
+ */
+const SCHEDULED = /^(NMOS: (?:a|the) (?:channel map for|change of) (?:[a-z0-9, -]|"(?:[^"\\]|\\.)*")*?scheduled (?:for|at) )(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)/;
+
+/** A history line with the engine's own time in it as the reader's; with its date when that is not today. */
+export function localTimes(line, now = Date.now()) {
+  return line.replace(SCHEDULED, (all, before, iso) => {
+    const at = new Date(iso);
+    if (Number.isNaN(at.getTime())) return all;
+    const today = at.toDateString() === new Date(now).toDateString();
+    return before + (today ? formatHeard(at.getTime()) : `${at.toLocaleDateString()} ${formatHeard(at.getTime())}`);
+  });
+}
+
+/**
  * The clock roles an engine keeps, as the priority1 SetClockSettings takes
  * and GetClock's settings give: pinned primary 1, pinned backup 2, and
  * automatic (by quality) the engine's own 250. Anyway Route's patch.rs and
@@ -944,7 +973,7 @@ export function counterRises(before, after, ms) {
 /**
  * The link sign, from the core (view::link::link_summary): `{ state: "good" | "degraded" |
  * "lost" | "searching" | "none", name, word, text, spoken, count, devices: [{ name, state,
- * since_ms, connected, text }] }`. The page writes none of these words itself.
+ * since_ms, connected, text }], behind, show }`. The page writes none of these words itself.
  */
 export function linkSummary(devices, utcOffsetMin = -new Date().getTimezoneOffset()) {
   return JSON.parse(core.linkSummary(JSON.stringify(devices), utcOffsetMin));
@@ -973,7 +1002,7 @@ export function linkDevices(peers, homeKey, names, seen, now, listened = now) {
     const name = names.get(p.key) ?? (isBlank(own) ? p.key.replace(/^wss?:\/\//, "").replace(/\/$/, "") : own);
     const quiet = Math.max(0, Math.round(p.quietMs ?? 0));
     const waited = live ? quiet : s.live ? 0 : Math.max(0, Math.round(listened - s.asked));
-    return { name, state: live ? "live" : s.live ? "lost" : "connecting", since_ms: live ? now - quiet : s.since, waited_ms: waited, connected: p.key === homeKey };
+    return { name, state: live ? "live" : s.live ? "lost" : "connecting", since_ms: live ? now - quiet : s.since, waited_ms: waited, connected: p.key === homeKey, model: p.identity?.model, version: p.identity?.version };
   });
 }
 
@@ -1066,16 +1095,16 @@ export class ListCache {
 /** The view, from the peers: its shape is in docs/design/page-code.md, "The view". */
 export function buildView(
   peers,
-  { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0, byLocation = true, splitKind = true, lists = null, later = null } = {},
+  { eventCutoffs = {}, knownLeaders = new Set(), now = 0, alarmsSeen = new Map(), settleMs = 0, byLocation = true, splitKind = true, home = null, lists = null, later = null } = {},
 ) {
   const list = Array.isArray(peers) ? peers : [];
   const engines = list.filter((p) => p.isAnyway === true);
-  // D2, D3: the core's order of names, the served engine among the others.
+  // D2: the core's order of names; the matrix puts the one the page is connected to first (`home`).
   engines.sort((a, b) => nameOrder(engineName(a), engineName(b)) || nameOrder(a.key, b.key));
   // The matrix is the core's (view::matrix), built once a draw: its sends, receives and routes
   // as the draw code reads them, with what only the page's peers hold (served, pending, error,
   // links) attached by key. `core` is the view itself, for rows, columns, summary and tap.
-  const options = JSON.stringify({ byLocation, splitKind });
+  const options = JSON.stringify({ byLocation, splitKind, home });
   const routeView = lists ? core.RouteView.withLists(JSON.stringify(lists.light(list, later)), options, lists.core) : new core.RouteView(JSON.stringify(list.map(peerSnapshot)), options);
   const m = JSON.parse(routeView.matrix());
   const peerOf = new Map(engines.map((p) => [p.key, p]));
@@ -1943,7 +1972,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "814309b72f09dfdd";
+export const PAGE_ID = "fdd746bfb4994823";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3878,6 +3907,9 @@ function start() {
     events: $("events"),
     eventsCount: $("events-count"),
     emptyEvents: $("empty-events"),
+    behind: $("behind"),
+    behindText: $("behind-text"),
+    behindShow: $("behind-show"),
     others: $("others"),
     skipped: $("skipped"),
     stale: $("stale"),
@@ -5778,7 +5810,7 @@ function start() {
   function drawEvents(v) {
     const parts = v.events.map((e) => {
       const li = el("li", "event");
-      li.append(el("span", "when", formatHeard(e.time)), el("span", "what", `${e.engine}: ${e.text}`), el("span", "who", e.source || ""));
+      li.append(el("span", "when", formatHeard(e.time)), el("span", "what", `${e.engine}: ${localTimes(e.text)}`), el("span", "who", e.source || ""));
       return li;
     });
     ui.events.replaceChildren(...parts);
@@ -6262,7 +6294,7 @@ function start() {
     hist.setAttribute("aria-label", "History, newest first");
     for (const h of d.history) {
       const li = el("li", "event");
-      li.append(el("span", "when", formatHeard(h.time)), el("span", "what", `${h.about}: ${h.text}`), el("span", "who", h.who));
+      li.append(el("span", "when", formatHeard(h.time)), el("span", "what", `${h.about}: ${localTimes(h.text)}`), el("span", "who", h.who));
       hist.append(li);
     }
     parts.push(block("History", d.history.length ? hist : el("p", "empty", NONE)));
@@ -7047,7 +7079,7 @@ function start() {
   function drawAll() {
     // The last draw's core view is freed: nothing holds it past its draw.
     const last = view;
-    view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000, lists: (listCache ??= new ListCache()), later: giveLists });
+    view = buildView(network.snapshots(), { eventCutoffs: cutoffs, knownLeaders: trusted, now: Date.now(), alarmsSeen, settleMs: 10_000, home: network.homeKey, lists: (listCache ??= new ListCache()), later: giveLists });
     if (last && last.core) last.core.free();
     if (lastFocused) lastFocused.free();
     lastFocused = null;
@@ -7091,7 +7123,8 @@ function start() {
       shape = sig;
       if (at && (at.row || at.fold)) {
         const again = at.fold ? byData(document, "button.fold", { fold: at.fold }) : byData(document, "button.x", { row: at.row, col: at.col });
-        if (again && again !== document.activeElement) again.focus();
+        // Not scrolled to: the matrix stays where it was, and what has the focus may be far off.
+        if (again && again !== document.activeElement) again.focus({ preventScroll: true });
       }
     }
     updateMatrix(columns, rowList);
@@ -7143,6 +7176,9 @@ function start() {
     text(ui.linkText, link.state === "closed" ? LINK_WORDS.closed : checking ? core.linkChecking() : sum.word || LINK_WORDS.connecting);
     attr(ui.linkSign, "title", sum.count);
     text(ui.linkSpoken, sum.spoken);
+    ui.behind.hidden = !sum.behind;
+    text(ui.behindText, sum.behind);
+    text(ui.behindShow, sum.show);
     const title = sum.name ? `${sum.name} \u00b7 Anyway Route` : "Anyway Route";
     if (document.title !== title) document.title = title;
     // Another engine answers at the page's address (a name handed on), whatever it is called:
@@ -7211,6 +7247,12 @@ function start() {
     if (open && linkSum) drawLinkPanel(linkSum);
   }
   ui.linkSign.addEventListener("click", () => openLinkPanel(ui.linkPanel.hidden));
+  let shownAt = -Infinity;
+  ui.behindShow.addEventListener("click", () => {
+    shownAt = performance.now();
+    openLinkPanel(true);
+    ui.linkSign.focus();
+  });
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && !ui.linkPanel.hidden) {
       openLinkPanel(false);
@@ -7223,8 +7265,9 @@ function start() {
     "pointerdown",
     (ev) => {
       linkSwallow = false;
-      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target)) return;
-      openLinkPanel(false);
+      if (ui.linkPanel.hidden || ui.linkPanel.contains(ev.target) || ui.linkSign.contains(ev.target) || ui.behindShow.contains(ev.target)) return;
+      // The second press of a double one on Show, which has scrolled away, closes nothing.
+      if (performance.now() - shownAt >= PRESS_SETTLE_MS) openLinkPanel(false);
       linkSwallow = true;
       ev.preventDefault();
       ev.stopPropagation();

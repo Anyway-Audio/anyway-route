@@ -132,14 +132,20 @@ impl Authorizer for NoQuiet {
 /// "Anyway Route engine", manufacturer "Anyway Audio", version = the crate's; and the face on
 /// it, the core its host.
 pub fn build(core: Shared, clock: Clock) -> Face {
-    let name = lock(&core).patch().name.clone();
+    let (name, profile) = {
+        let core = lock(&core);
+        (core.patch().name.clone(), core.patch().profile)
+    };
     let mut info = DeviceInfo::default();
     info.model = MODEL.into();
     info.manufacturer = "Anyway Audio".into();
     info.name = name;
     info.version = env!("CARGO_PKG_VERSION").into();
     info.organization_id = anyway_control_face::numbers::ORGANISATION_ID;
-    let mut device = Device::new(info, Limits::default());
+    let mut limits = Limits::default();
+    limits.max_sessions = profile.sessions();
+    limits.max_queued_bytes = profile.session_queue_bytes();
+    let mut device = Device::new(info, limits);
     device.set_authorizer(NoQuiet);
     let cell = cell(core, clock);
     let objects = anyway_control_face::build(&mut device, cell.clone(), FaceOptions::default())

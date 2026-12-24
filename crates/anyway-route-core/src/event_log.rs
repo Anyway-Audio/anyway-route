@@ -257,6 +257,11 @@ impl EventLog {
         seq
     }
 
+    /// The number of the newest event; 0 with none.
+    pub fn last_seq(&self) -> u64 {
+        self.newest(1).next().map_or(0, |e| e.seq)
+    }
+
     /// Up to `count` events, newest first.
     pub fn newest(&self, count: usize) -> impl Iterator<Item = &LogEvent> + '_ {
         self.events.iter().rev().take(count)

@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyway_control_device::{Grant, Principal, Role, Via};
 use anyway_control_face::Source as FaceSource;
-use anyway_control_nmos::api::{Api, Applied, Cors, Face, NodeResources, TransportFileAnswer};
+use anyway_control_nmos::api::{Api, Applied, Face, NodeResources, TransportFileAnswer};
 use anyway_control_nmos::is04::Registration;
 use anyway_control_nmos::is05::{
     Connection, Constraint, Constraints, IpOrAuto, NmosError, PortOrAuto, ReceiverLeg,
@@ -45,13 +45,15 @@ use anyway_control_nmos::is05::{
 use anyway_control_nmos::{TaiTime, Uuid};
 use anyway_stream_proto::sdp::{Sdp, StreamInfo};
 
+use super::mapping::{known_of, Mapped, SharedKnown};
 use super::{
     describe, holder, ids, receiver_firsts, receiver_id, receiver_label, Changes, NodeSettings,
     Versions,
 };
 use crate::core::{lock, Core, Refused, Shared};
-use crate::patch::{Follow, MapEntry, PathEntry, SendStream, Subscription, MAX_SDP};
+use crate::patch::{Follow, MapEntry, PathEntry, Played, SendStream, Subscription, MAX_SDP};
 use crate::send_state::SendFine;
+use crate::store::Mode;
 
 /// The RTP port a Receiver shows when nothing is received (RFC 3551's default for RTP).
 pub const DEFAULT_RTP_PORT: u16 = 5004;
@@ -64,6 +66,9 @@ pub struct Snapshot {
     pub resources: NodeResources,
     pub senders: Vec<(Uuid, SenderStaged, Constraints)>,
     pub receivers: Vec<(Uuid, ReceiverStaged, Constraints)>,
+    /// What each Output of the Channel Mapping API carries (IS-08), and the streams it shows
+    /// as Inputs.
+    pub mapped: Mapped,
 }
 
 /// The addresses of a Receiver's legs: the `--interface`, and the `--second-interface`.
@@ -82,6 +87,7 @@ pub fn snapshot(core: &Core, settings: &NodeSettings) -> Snapshot {
             resources,
             senders: Vec::new(),
             receivers: Vec::new(),
+            mapped: Mapped::default(),
         };
     }
     let ids = ids(core);
@@ -96,7 +102,7 @@ pub fn snapshot(core: &Core, settings: &NodeSettings) -> Snapshot {
                 .find(|x| ids.sender(&x.uid) == s.core.id)?;
             Some((
                 s.core.id,
-                sender_active(settings, send),
+                sender_active(core, settings, send),
                 sender_constraints(settings, send),
             ))
         })
@@ -115,13 +121,14 @@ pub fn snapshot(core: &Core, settings: &NodeSettings) -> Snapshot {
         resources,
         senders,
         receivers,
+        mapped: Mapped::of(core),
     }
 }
 
 // ---- Senders. ----
 
-/// A send's parameters as active now.
-pub fn sender_active(settings: &NodeSettings, send: &SendStream) -> SenderStaged {
+/// A send's parameters as active now. One held over the engine's limit is not active.
+pub fn sender_active(core: &Core, settings: &NodeSettings, send: &SendStream) -> SenderStaged {
     let leg = SenderLeg {
         source_ip: Some(IpOrAuto::Ip(IpAddr::V4(settings.address))),
         destination_ip: Some(IpOrAuto::Ip(IpAddr::V4(send.group))),
@@ -134,7 +141,7 @@ pub fn sender_active(settings: &NodeSettings, send: &SendStream) -> SenderStaged
     };
     SenderStaged {
         receiver_id: None,
-        master_enable: send.enabled,
+        master_enable: send.enabled && !core.is_held(send.id),
         transport_params: vec![leg],
     }
 }
@@ -212,7 +219,7 @@ fn second_of(sdp: &str, first: &StreamInfo) -> Option<StreamInfo> {
 }
 
 /// The first stream an SDP describes, if it reads.
-fn first_stream(sdp: &str) -> Option<StreamInfo> {
+pub(super) fn first_stream(sdp: &str) -> Option<StreamInfo> {
     Sdp::parse(sdp).ok()?.streams().into_iter().next()
 }
 
@@ -266,7 +273,7 @@ pub fn receiver_active(core: &Core, settings: &NodeSettings, first: u16) -> Rece
         .collect();
     ReceiverStaged {
         sender_id: None,
-        master_enable: held.is_some_and(|s| s.enabled),
+        master_enable: held.is_some_and(|s| s.enabled && !core.is_held(s.id)),
         transport_file: match sdp {
             Some(d) => TransportFile::sdp(d),
             None => TransportFile::default(),
@@ -466,11 +473,30 @@ pub fn receiver_stands(core: &ReceiverStaged, api: &ReceiverStaged) -> bool {
             && api.transport_file.data.is_none())
 }
 
-fn refused(e: Refused) -> NmosError {
+pub(super) fn refused(e: Refused) -> NmosError {
     match e {
         Refused::Patch(p) => NmosError::bad_request(p.to_string()),
+        // Not a fault of the engine: it is locked, as it reads over AES70.
+        Refused::Pinned => NmosError::new(423, e.to_string()),
+        // Nor is this: the device is full, and takes it once something is switched off.
+        Refused::Held { .. } | Refused::NoRoom { .. } => NmosError::new(423, e.to_string()),
         other => NmosError::internal(other.to_string()),
     }
+}
+
+/// A pinned engine takes no change as long as it runs (`--pinned`), so none is staged either, to
+/// be refused only when it is due.
+fn not_pinned(core: &Core) -> Result<(), NmosError> {
+    match core.store_mode() {
+        Mode::Pinned => Err(refused(Refused::Pinned)),
+        _ => Ok(()),
+    }
+}
+
+/// What `output` plays, kept past the next change.
+fn plays(core: &Core, output: u16) -> Played {
+    let now = core.patch().plays(output);
+    now.map(|(name, channel)| (name.to_string(), channel))
 }
 
 /// The outputs of the pair starting at `first`, of `outputs`.
@@ -960,6 +986,56 @@ pub fn activate_sender(
         .map_err(refused)
 }
 
+// ---- What an activation changed. ----
+
+/// A number for what a Receiver receives: the groups, ports and sources of its legs, and the
+/// format of its stream. The same for an activation that changes none of these (another
+/// `sender_id`, another text of the same description), however often it is made: by this the
+/// status monitors tell a repeated activation, which is a new start only once in 30 s.
+pub fn receives(p: &ReceiverStaged) -> u64 {
+    let streams = (p.transport_file.data.as_deref())
+        .and_then(|t| Sdp::parse(t).ok())
+        .map(|s| s.streams())
+        .unwrap_or_default();
+    let streams: Vec<_> = streams
+        .iter()
+        .map(|s| {
+            let format = (s.sample_rate, s.channels, s.frames_per_packet);
+            let to = (s.destination, s.port, s.source);
+            (to, s.payload_type, s.encoding, format)
+        })
+        .collect();
+    // A leg that is off receives nothing, whatever address it holds.
+    let legs: Vec<_> = (p.transport_params.iter())
+        .map(|l| {
+            let to = (l.multicast_ip, l.source_ip, l.destination_port);
+            (l.rtp_enabled == Some(true)).then_some(to)
+        })
+        .collect();
+    number(&(streams, legs))
+}
+
+/// The same for what a Sender sends to: where.
+pub fn sends(p: &SenderStaged) -> u64 {
+    let legs: Vec<_> = (p.transport_params.iter())
+        .map(|l| (l.destination_ip, l.destination_port))
+        .collect();
+    number(&legs)
+}
+
+/// A number for the activation a Receiver or Sender is in: another one at each, also at one
+/// that changes nothing. None after a change made elsewhere, which is no activation.
+pub fn taken<P>(active: &anyway_control_nmos::is05::Response<P>) -> Option<u64> {
+    active.activation.activation_time.map(|t| number(&t))
+}
+
+fn number(what: &impl std::fmt::Debug) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    format!("{what:?}").hash(&mut h);
+    h.finish()
+}
+
 // ---- The face. ----
 
 /// Clocks: the engine's (`now_ms`, `unix_ms`), and TAI.
@@ -1023,6 +1099,8 @@ pub struct CoreFace {
     pub now: Now,
     pub tai: Tai,
     pub edits: Arc<AtomicU64>,
+    /// Shared with the channel map's face, which counts whose changes have their lines.
+    pub known: SharedKnown,
     /// The Receivers activated through this face, for [`settle`].
     pub activated: Activated,
     /// Who the history names: NMOS, and the peer (none for a scheduled activation).
@@ -1040,6 +1118,19 @@ impl CoreFace {
             Some(p) => grant.with_peer(p),
             None => grant,
         })
+    }
+
+    /// Makes `edit` as this face's peer. Of many in a minute from one address only the first
+    /// have their lines; the rest are counted, or a controller that switches a Receiver back and
+    /// forth would leave nothing else in the history.
+    fn made<T>(&self, core: &mut Core, now_ms: u64, edit: impl FnOnce(&mut Core) -> T) -> T {
+        let mut known = known_of(&self.known);
+        let told = known.tells(&self.who);
+        let (out, says) = core.made_by_telling(self.who.clone(), told, edit);
+        if says {
+            known.changed(now_ms, &self.who);
+        }
+        out
     }
 
     fn send_of(&self, core: &Core, id: Uuid) -> Option<u32> {
@@ -1165,6 +1256,7 @@ impl CoreFace {
 impl Face for CoreFace {
     fn check_sender(&mut self, id: Uuid, staged: &SenderStaged) -> Result<(), NmosError> {
         let c = lock(&self.core);
+        not_pinned(&c)?;
         let send = self
             .send_of(&c, id)
             .and_then(|s| c.patch().send(s).cloned())
@@ -1177,6 +1269,7 @@ impl Face for CoreFace {
     /// scheduled activation comes due).
     fn check_receiver(&mut self, id: Uuid, staged: &ReceiverStaged) -> Result<(), NmosError> {
         let c = lock(&self.core);
+        not_pinned(&c)?;
         let first = self
             .first_of(&c, id)
             .ok_or_else(|| NmosError::not_found("no such Receiver"))?;
@@ -1237,7 +1330,7 @@ impl Face for CoreFace {
                 .send_of(&c, id)
                 .ok_or_else(|| NmosError::not_found("no such Sender"))?;
             let before = c.patch().send(send).cloned();
-            let after = c.made_by(self.who.clone(), |c| {
+            let after = self.made(&mut c, now.0, |c| {
                 activate_sender(c, now, send, params)?;
                 let after = c.patch().send(send).cloned();
                 // The same again: applied again (IS-05 "Re-Activating"), not only answered.
@@ -1250,7 +1343,7 @@ impl Face for CoreFace {
                 // Moved before the core's lock goes: a snapshot taken after this sees it.
                 self.edits.fetch_add(1, Ordering::SeqCst);
             }
-            after.map(|s| sender_active(&self.settings, &s))
+            after.map(|s| sender_active(&c, &self.settings, &s))
         };
         let mut params_now = applied.ok_or_else(|| NmosError::not_found("no such Sender"))?;
         wait_reopened(&self.core, id, self);
@@ -1279,8 +1372,17 @@ impl Face for CoreFace {
                 .first_of(&c, id)
                 .ok_or_else(|| NmosError::not_found("no such Receiver"))?;
             let before = c.patch().subscriptions.clone();
-            let r = c.made_by(self.who.clone(), |c| {
+            let outputs = pair(first, c.patch().outputs.len());
+            let played: Vec<_> = outputs.iter().map(|o| plays(&c, *o)).collect();
+            let r = self.made(&mut c, now.0, |c| {
                 activate_receiver(c, now, first, params, by_address)?;
+                // As a channel map's: what was written over is named.
+                for (output, was) in outputs.iter().zip(&played) {
+                    let now_plays = plays(c, *output);
+                    if now_plays != *was {
+                        c.say_output(now.1, *output, was, &now_plays);
+                    }
+                }
                 // As for a Sender.
                 if params.master_enable && c.patch().subscriptions == before {
                     if let Some(id) = held_by(c.patch(), first).map(|s| s.id) {
@@ -1376,7 +1478,7 @@ pub struct Served {
 }
 
 /// What [`sync`] did: the resources whose versions moved (to register again), and the
-/// registrations the handler had queued, when the handler was made anew.
+/// registrations the handler had queued, when one was dropped.
 #[derive(Debug, Default)]
 pub struct Synced {
     pub changes: Changes,
@@ -1409,20 +1511,14 @@ fn names_no_receiver(api: &mut Api) {
 /// Brings `api` in line with a snapshot at TAI time `now`: the IS-04 resources (versions
 /// carried; a Receiver's `sender_id` kept while what IS-05 set is still what is active),
 /// and the Connection API (a Sender or Receiver added; its `/active` set again when it was
-/// changed from elsewhere, its staging left alone). When a Sender or Receiver is gone, the
-/// handler is made anew (it has no way to drop one), keeping the others' staging; the
-/// registrations it had queued are returned.
-pub fn sync(
-    api: &mut Api,
-    served: &mut Served,
-    cors: &Cors,
-    snap: Snapshot,
-    now: TaiTime,
-) -> Synced {
+/// changed from elsewhere, its staging left alone). One that is gone is dropped; the registrations
+/// queued by then are returned, without its own.
+pub fn sync(api: &mut Api, served: &mut Served, snap: Snapshot, now: TaiTime) -> Synced {
     let Snapshot {
         mut resources,
         senders,
         receivers,
+        mapped: _,
     } = snap;
     for (id, active, _) in &receivers {
         if let Some(a) = api
@@ -1439,26 +1535,25 @@ pub fn sync(
         senders: senders.iter().map(|s| s.0).collect(),
         receivers: receivers.iter().map(|r| r.0).collect(),
     };
+    // One that is gone is dropped alone: the others keep their staging and the activation they
+    // are in.
     let mut queued = Vec::new();
-    if !(served.senders.is_subset(&next.senders) && served.receivers.is_subset(&next.receivers)) {
+    let gone: Vec<Uuid> = (served.senders.difference(&next.senders))
+        .chain(served.receivers.difference(&next.receivers))
+        .copied()
+        .collect();
+    if !gone.is_empty() {
+        for id in &gone {
+            api.remove_sender(*id);
+            api.remove_receiver(*id);
+        }
+        // What was waiting to be registered, but for what is gone.
         queued = take_changed(api);
-        let mut fresh = Api::new(resources.clone(), cors.clone());
-        for (id, _, _) in &senders {
-            if let (Some(c), Some(a)) = (api.sender(*id), api.sender_active(*id)) {
-                let _ = fresh.add_sender(*id, c.clone(), a.params.clone());
-            }
-        }
-        for (id, _, _) in &receivers {
-            if let (Some(c), Some(a)) = (api.receiver(*id), api.receiver_active(*id)) {
-                let _ = fresh.add_receiver(*id, c.clone(), a.params.clone());
-            }
-        }
-        *api = fresh;
+        queued.retain(|r| !gone.contains(&r.core().id));
         served.senders.retain(|id| next.senders.contains(id));
         served.receivers.retain(|id| next.receivers.contains(id));
-    } else {
-        *api.resources_mut() = resources;
     }
+    *api.resources_mut() = resources;
     for (id, active, constraints) in senders {
         if !served.senders.contains(&id) {
             if let Ok(c) = Connection::new(active.clone(), constraints) {

@@ -34,6 +34,13 @@ program does for that, and how to put it under each system's supervisor. The uni
   begins: a pass that faults every time (and recovers) does not beat, and is ended too. Between two engines (an address changed) the time with none counts against
   the same limit, so a stop or a start that hangs is caught as well. Before the first engine (the
   program starting, or waiting for its address) nothing is judged: that wait has its own bound.
+  With `--watchdog-sound SECONDS` (off by default; 5 at least) it ends the program also when the
+  sound card's thread has stood still for that long while the engine's pass goes round. After 3
+  such ends it goes on without, and alert 32 says so, also after a restart. Only 10 minutes in which
+  the sound goes round forget them; time alone does not. The ends are counted in a file beside the
+  history log, named as it (`patch.watchdog-sound`); where that cannot be written (`--read-only` or
+  `--pinned` with no `--log-dir`) the program is never ended for this, and the history says so. A
+  sound device opened directly is not watched.
   With no supervisor (a program started by hand) a watchdog that trips just ends the program;
   give `--watchdog 0` there if that is not wanted.
   *Not verified:* on Windows, whether the clock the watchdog reads (`Instant`) goes on counting
@@ -95,8 +102,9 @@ Put every other option for this machine in `ANYWAY_ROUTE_ARGS` (`--device`, `--n
 | `RuntimeDirectory=anyway-route`, `RuntimeDirectoryPreserve=restart`, `--log-dir /run/anyway-route` | The history log in RAM, so the flash is not written for it (the journal keeps the same lines); kept across restarts (the watchdog's among them), cleared at a reboot; at most 2 MiB, as it is rotated at 1 MiB. To keep it on disk, a drop-in can set `ExecStart=` again with `--log-dir /var/log/anyway-route`, and `LogsDirectory=anyway-route`. |
 | `Environment="ANYWAY_ROUTE_ARGS=--interface eth0"` | A default for a machine with no `/etc/default/anyway-route`. Quoted whole: unquoted, systemd would end the value at the space and the program would be started with no interface. |
 | `AmbientCapabilities=CAP_NET_BIND_SERVICE CAP_SYS_NICE`, `LimitRTPRIO=95` | PTP's ports 319 and 320, and real-time priority for the send and receive threads. This replaces `setcap` on the binary, which had to be done again after every build; a sender without real-time priority under load runs late. |
+| `LimitMEMLOCK=infinity` | The engine locks the memory it uses, so that no audio thread waits for the disk when the machine runs short of memory. It takes no more memory for that. |
 | `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, `ProtectKernelTunables=`, `ProtectKernelModules=`, `ProtectKernelLogs=`, `ProtectControlGroups=`, `RestrictNamespaces=`, `LockPersonality=`, `SystemCallArchitectures=native`, `RestrictAddressFamilies=...` | Nothing else on the machine is written or reachable. Not `RestrictRealtime=` (the engine uses real-time priority), and not `ProtectClock=` (it blocks `ntp_adjtime`, which the engine reads the clock's state with, and implies a `DeviceAllow=` that shuts out the sound devices). |
-| `MemoryMax=256M` | A backstop: past it the engine is ended and started again. On a board with 256 MB or less a drop-in may lower it, not under `160M`: 32 stereo streams received and 16 sent at once take about 107 MB. Do not set `MemoryHigh=`: an engine that needs more than that is not ended but held up, and may stay silent for good. |
+| `MemoryMax=256M` | A backstop: past it the engine is ended and started again. On a board with 256 MB or less a drop-in may lower it, not under `160M`, for a card with up to 64 outputs: 32 stereo streams received and 16 sent at once take about 107 MB. With more outputs received audio may take 128 MB, and the whole up to about 220 MB beside the kernel's part: leave it as it is. For little memory there is `--profile small`; how low this may go with it has not been tried. Do not set `MemoryHigh=`: an engine that needs more than that is not ended but held up, and may stay silent for good. |
 
 Hardware timestamping, when the engine comes to use it, will need `CAP_NET_ADMIN` as well. With
 systemd 254 or later, `RestartSteps=` and `RestartMaxDelaySec=` (in the unit, commented) start a
@@ -181,6 +189,36 @@ A user service cannot be given capabilities. Two things then need the system's h
 - **Real-time priority.** The unit's `LimitRTPRIO=95` is held to the hard limit the system
   gives the user: for example `@audio - rtprio 95` in `/etc/security/limits.d/audio.conf`, with
   the user in the `audio` group.
+- **Locked memory.** On a machine short of memory the kernel takes back parts of a program that
+  it can read again from the disk, and an audio thread then waits for the disk. The engine locks
+  the memory it uses against that, but only where the user has no limit for it: most systems
+  allow 8 MB, and the engine then says in its history, once at each start, that its memory is not locked, and
+  goes on. To allow it, `@audio - memlock unlimited` in the same file. A number is not enough: the
+  system counts what a program reserves, which is far more than it uses.
+
+## Memory (Linux)
+
+**What the lock keeps.** What the engine uses, no more, and the system cannot have it back while
+the engine runs. With 32 stereo streams received and 16 sent at once that is about 90 MB (measured
+on a Raspberry Pi 5), with 8 and 4 about 23 MB; streams of more channels take more. Can that
+starve the rest of a small board? With no swap hardly more than before: the engine's data, by far
+the most of it, could not be taken back anyway, and the lock adds the parts of the program and of
+its libraries in use, about 10 MB. With swap the lock keeps all of it out of the swap. If a board
+has too little memory for both, the system ends a program, often the one that uses the most:
+receive fewer streams there.
+
+**Raspberry Pi OS as it comes does not count the memory of a service**: `MemoryMax=` in the unit
+then has no effect at all. To see it:
+
+```sh
+cat /sys/fs/cgroup/cgroup.controllers   # counted only if "memory" is among these
+```
+
+To turn it on, add `cgroup_enable=memory` to the end of the one line in
+`/boot/firmware/cmdline.txt` (with a space before it, on the same line) and restart the computer.
+It is off by the kernel command line the Pi's firmware starts with, and what stands in that file
+comes later and wins ([the maintainers on it](https://github.com/raspberrypi/linux/issues/6980)).
+The memory lock works without it.
 
 ## launchd (macOS)
 

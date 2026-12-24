@@ -247,9 +247,23 @@ pub enum AlertKind {
     /// Another device states this device's ID: two systems made from one image. Controllers
     /// that go by the ID may take one for the other.
     SameDeviceId,
+    /// The NMOS System API (IS-09) read at start is of another system than the last time.
+    OtherSystem,
+    /// The NMOS system's PTP domain is not the engine's.
+    SystemDomain,
+    /// The NMOS system asks for heartbeats so far apart that a registry may drop the engine.
+    SlowHeartbeat,
     /// Another name is announced at the address a subscription plays from: it plays on, since its
     /// sender was confirmed and has not stopped (rule 20).
     AddressShared,
+    /// The patch holds more streams or sends that are on than this engine's profile takes:
+    /// some do not run.
+    PatchOverProfile,
+    /// The NMOS registry refuses the engine, or some of its entries.
+    RegistryRefuses,
+    /// The engine was ended for a sound that stands still so often (`--watchdog-sound`) that it
+    /// is not any more.
+    SoundGivenUp,
 }
 
 /// How alert 23 ends when pointing the subscription at its stream again would play it: a screen
@@ -267,7 +281,7 @@ pub const SAME_BY_ID: &str = ", the same device by its ID";
 pub const SAME_BY_SESSION: &str = ", announced as the same session";
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 26] = [
+    pub const ALL: [AlertKind; 32] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -293,7 +307,13 @@ impl AlertKind {
         AlertKind::AddressTaken,
         AlertKind::UnitReplaced,
         AlertKind::SameDeviceId,
+        AlertKind::OtherSystem,
+        AlertKind::SystemDomain,
+        AlertKind::SlowHeartbeat,
         AlertKind::AddressShared,
+        AlertKind::PatchOverProfile,
+        AlertKind::RegistryRefuses,
+        AlertKind::SoundGivenUp,
     ];
 
     pub fn number(self) -> u8 {
@@ -323,8 +343,13 @@ impl AlertKind {
             AlertKind::AddressTaken => 23,
             AlertKind::UnitReplaced => 24,
             AlertKind::SameDeviceId => 25,
-            // 26 to 28 are kept for alerts of other work.
+            AlertKind::OtherSystem => 26,
+            AlertKind::SystemDomain => 27,
+            AlertKind::SlowHeartbeat => 28,
             AlertKind::AddressShared => 29,
+            AlertKind::PatchOverProfile => 30,
+            AlertKind::RegistryRefuses => 31,
+            AlertKind::SoundGivenUp => 32,
         }
     }
 
@@ -356,7 +381,13 @@ impl AlertKind {
             AlertKind::AddressTaken => "address_taken",
             AlertKind::UnitReplaced => "unit_replaced",
             AlertKind::SameDeviceId => "same_device_id",
+            AlertKind::OtherSystem => "nmos_other_system",
+            AlertKind::SystemDomain => "nmos_system_ptp_domain",
+            AlertKind::SlowHeartbeat => "nmos_slow_heartbeat",
             AlertKind::AddressShared => "address_shared",
+            AlertKind::PatchOverProfile => "patch_over_profile",
+            AlertKind::RegistryRefuses => "nmos_registry_refuses",
+            AlertKind::SoundGivenUp => "sound_given_up",
         }
     }
 
@@ -368,7 +399,9 @@ impl AlertKind {
             | AlertKind::LeaderThrashing
             | AlertKind::MasterContested
             | AlertKind::StepHeld
-            | AlertKind::AddressTaken => Level::Fail,
+            | AlertKind::AddressTaken
+            | AlertKind::PatchOverProfile
+            | AlertKind::SoundGivenUp => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned => Level::Info,
             _ => Level::Warn,
@@ -421,7 +454,15 @@ impl AlertKind {
             AlertKind::AddressTaken => "silent, not playing another device",
             AlertKind::UnitReplaced => "unit replaced: check that it is the right one",
             AlertKind::SameDeviceId => "Another device has this device's ID",
+            AlertKind::OtherSystem => "another NMOS system than the last time",
+            AlertKind::SystemDomain => "the NMOS system uses another PTP domain",
+            AlertKind::SlowHeartbeat => "NMOS controllers may lose sight of this engine",
             AlertKind::AddressShared => "two devices share an address",
+            AlertKind::PatchOverProfile => {
+                "the patch holds more than this device runs: some of it is not running"
+            }
+            AlertKind::RegistryRefuses => "NMOS",
+            AlertKind::SoundGivenUp => "the sound keeps standing still",
         }
     }
 }
@@ -1505,6 +1546,11 @@ impl Health {
             .unwrap_or_default()
     }
 
+    /// A subscription's newest point; none for one not seen or with no point yet.
+    pub fn link_newest(&self, id: u32) -> Option<LinkPoint> {
+        self.links.get(&id)?.history.newest().copied()
+    }
+
     pub fn clock_summary(&self) -> ClockSummary {
         let newest = self.clock.newest().map_or(0, |p| p.at_ms);
         let widen = |r: Option<(i64, i64)>, v: Option<i64>| match (r, v) {
@@ -1582,7 +1628,8 @@ impl Health {
                 | Fine::Conflict
                 | Fine::FormatMismatch
                 | Fine::NoOutputDevice
-                | Fine::NoOutputs,
+                | Fine::NoOutputs
+                | Fine::Held,
             ) => Grade::Fail,
             (Some(Level::Warn), _) | (_, Fine::Found) => Grade::Warn,
             _ if recent_counts > 0 => Grade::Warn,

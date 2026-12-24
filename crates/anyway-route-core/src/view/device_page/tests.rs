@@ -645,6 +645,24 @@ fn at(ms: u64) -> anyway_control_face::wire::WireTime {
 }
 
 #[test]
+fn who_made_a_change_is_said_with_how_it_came_and_from_where() {
+    use anyway_control_face::wire::SourceEntry;
+    let said = |kind, via, peer: &str| {
+        super::source_text(&SourceEntry {
+            kind,
+            via,
+            peer: peer.into(),
+            ..SourceEntry::default()
+        })
+    };
+    assert_eq!(said(2, 2, "192.0.2.7:4000"), "anonymous 192.0.2.7");
+    assert_eq!(said(2, 1, "[2001:db8::9]:4000"), "anonymous 2001:db8::9");
+    assert_eq!(said(2, 5, "192.0.2.99:4000"), "NMOS 192.0.2.99");
+    assert_eq!(said(2, 5, ""), "NMOS, scheduled");
+    assert_eq!(said(0, 0, ""), "the device");
+}
+
+#[test]
 fn the_devices_history_is_listed_newest_first_each_line_about_its_endpoint() {
     use anyway_control_face::wire::{HistoryEntry, SourceEntry};
     let src = SourceEntry {
@@ -695,8 +713,8 @@ fn the_devices_history_is_listed_newest_first_each_line_about_its_endpoint() {
             .map(|h| (h.about.as_str(), h.text.as_str(), h.who.as_str()))
             .collect::<Vec<_>>(),
         [
-            ("Desk", "renamed", "anonymous"),
-            ("Stage", "added", "anonymous"),
+            ("Desk", "renamed", "anonymous 192.0.2.50"),
+            ("Stage", "added", "anonymous 192.0.2.50"),
             ("engine", "engine started", "the device"),
             ("endpoint 7", "removed", "Console"),
             ("engine", "x", "source 9"),
@@ -842,13 +860,13 @@ fn a_device_pages_clock_is_its_rows_its_settings_its_health_and_its_last_seconds
 /// problem, never as fine nor as switched off.
 #[test]
 fn a_state_with_no_words_here_is_shown_by_its_number_and_as_a_problem() {
-    for n in [8, 12, 40, 255] {
+    for n in [13, 40, 255] {
         let mut e = desk();
         for s in &mut e.states {
             s.fine = n;
         }
         for s in &mut e.send_states {
-            s.fine = n.max(12);
+            s.fine = n;
         }
         let d = page(e.clone());
         let r = &d.receives[0];
@@ -860,6 +878,6 @@ fn a_state_with_no_words_here_is_shown_by_its_number_and_as_a_problem() {
         assert_eq!(st.kind, StatusKind::NoSound);
         let s = &d.sends[0];
         assert!(s.problem && s.on, "{n}: {s:?}");
-        assert_eq!(s.words, format!("State {}", n.max(12)));
+        assert_eq!(s.words, format!("State {}", n));
     }
 }

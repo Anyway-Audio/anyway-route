@@ -390,6 +390,7 @@ of two paths each at these limits, GetEndpoints answers about 550 KB.
 | Playing | Running | 0 |
 | Two sources on the network carry its name | ErrorHalt | 1 |
 | A format the engine cannot play | ErrorHalt | 2 |
+| On, and held: over the engine's limit | ErrorHalt | 6 |
 
 A stream the receive library will not take because it is over one of its limits (a sample rate
 above 384 kHz, or a receive buffer that would pass 64 MiB) is not a stream found: it is not
@@ -438,6 +439,7 @@ The state of a send:
 | A stored format the engine cannot send | ErrorHalt | 3 |
 | Another origin announces its address | ErrorHalt | 4 |
 | Another origin announces a stream of its name, on a host asked for strict names (the sound card; never Anyway Route's engine) | ErrorHalt | 5 |
+| On, and held: over the engine's limit | ErrorHalt | 6 |
 | Anything else (no network, needs a wired network, no clock, no input device, an input picked beyond the device's, failed and retrying) | Ready | 0 |
 
 AnywayDevice tells these apart (see "A send's state").
@@ -493,7 +495,10 @@ history line, and its sends wait for a clock, when, after 5 s of serving, (a) on
 clock has received nothing at all on its ports, not even its own messages back (multicast
 loopback is on, and a firewall that drops PTP drops that copy too: checked against firewalld),
 or (b) a stream announced from another address names another grandmaster of its domain in its
-`ts-refclk` and the clock has heard no other clock's Announce, Sync, Follow_Up or Delay_Resp.
+`ts-refclk`, and the engine has never heard another clock's Announce, Sync, Follow_Up or
+Delay_Resp, or last did more than 30 s before the stream began to name it. An announcement that
+was there before, and only still stands, does not count: a leader that is cut off or stopped is
+named in announcements for minutes, and another engine then takes the lead and keeps it.
 A pinned clock is demoted by (a) only: (b)'s stream may be stale or from another network.
 The sends timed by the old clock are told at once that there is no lock, so they close and it
 stops serving; the joins of that domain are joined again on the new clock. It may lead again
@@ -794,7 +799,7 @@ A state (one entry of GetStates, and of the States property):
 | Field | Type | Meaning |
 |---|---|---|
 | Endpoint ID | u32 | The subscription |
-| Fine state | u8 | 0 disabled, 1 missing, 2 found, 3 receiving, 4 conflict, 5 format mismatch, 6 no output device, 7 no outputs |
+| Fine state | u8 | 0 disabled, 1 missing, 2 found, 3 receiving, 4 conflict, 5 format mismatch, 6 no output device, 7 no outputs, 8 held: it is on, and not played, since the engine's limit is reached: of how many it plays, or of the memory received audio takes (alert 30; the history says which) |
 | Flags | u16 | 1 unit replaced (until a person accepts it: alert 24), 2 renamed (not set: a renamed unit is not followed), 4 clock holdover, 8 clock changed, 16 on the stream's own clock, 32 second path not played, 64 another source carries its name (the engine stays with the stream it receives), 128 first path down, 256 second path down, 512 resyncing: receiving, but the playout jumped 3 times or more in the last 10 s, held until none in the last 10 s (see "Resyncing", below) |
 | Stream name | string | |
 | Identity | string | Empty when not known |
@@ -806,7 +811,7 @@ A send's state:
 | Field | Type | Meaning |
 |---|---|---|
 | Endpoint ID | u32 | The send |
-| Fine state | u8 | 0 disabled, 1 sending, 2 opening, 3 needs a wired network, 4 no network, 5 no PTP clock, 6 no input device, 7 an input picked is beyond the device's, 8 failed (retried every 5 s), 9 a format the engine cannot send, 10 conflict: another origin announces its address (re-pick it), 11 halted: another origin announces a stream of its name (the sound card with strict names; never Anyway Route's engine) |
+| Fine state | u8 | 0 disabled, 1 sending, 2 opening, 3 needs a wired network, 4 no network, 5 no PTP clock, 6 no input device, 7 an input picked is beyond the device's, 8 failed (retried every 5 s), 9 a format the engine cannot send, 10 conflict: another origin announces its address (re-pick it), 11 halted: another origin announces a stream of its name (the sound card with strict names; never Anyway Route's engine), 12 held: it is on, and not sent, since the engine's limit is reached (alert 30) |
 | Flags | u16 | 1 high latency (sent on a network that is not wired, which the engine was started to allow), 2 on its own clock, 4 packets are failing to leave, 8 the engine serves as the PTP master (no other is on the network), 16 another origin announces a stream of its name and the send goes on (the sound card; never Anyway Route's engine) |
 | Stream name | string | |
 | Uid | string | 32 hexadecimal digits |
@@ -1057,7 +1062,13 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 23 address taken | fail | a subscription's stream is gone and another name is announced at its address: it is silent, not playing that device. Also while somebody sends to its address who is not told to be its own (below), with what a person can do. The text ends with "Route it again to play it" when pointing the subscription at its stream again plays it, and with "If it is the same device, take its new name to play it" when exactly one other name is announced at the first path's group and port, no other subscription plays that stream, it was not announced at another address before, and the device IDs do not say that it is another device: pointing the subscription at that name (SetEndpointAdaptationData, no description needed) keeps its outputs and plays it. The text names both: "Pulpit is gone; its address is now used by Dressing room". About the subscription; cleared when its own name is announced again, or the other goes. When its unit gave the address another name before (renamed, with no withdrawal heard) and it fell silent since, which name sends cannot be told: the text says so, and a person who points the subscription at its stream again plays it; else it waits until the old name times out, 300 s at most |
 | 24 unit replaced | warn | a subscription plays another unit than the one it is known by, or one that cannot be told to be the same (flag 1 of its state), or one that nothing says is its own: that holds while it plays, after a restart too. The text names both, by device ID, address and session. Cleared when a person points the subscription at its stream again (below), or when the unit turns out to be the known one |
 | 25 same device ID | warn | a device found by DNS-SD states this device's ID ("Another device has this device's ID: Laptop (2) at 192.0.2.7:65001"; at most 4 are named): two computers made from one disk image. A controller that goes by the ID may take one for the other. To give the copy its own, stop its engine, delete the `device-id` file beside its patch file and start it | none found does |
-| 29 address shared | warn | a subscription plays on from an address where another name is announced too. The text names both. Cleared when the other goes, or when the audio stops (then alert 23 says what holds). 26 to 28 are not used yet |
+| 26 another NMOS system | warn | at start, the NMOS System API read (IS-09) is of another system than the last time: the engine may have been moved. The text names the new and the old one; nothing is changed for it | not while the engine runs; the new one is the known one at the next start |
+| 27 the NMOS system's PTP domain | warn | at start, the NMOS System API read says another PTP domain than the engine's; the text names both, and the engine stays on its own | not while the engine runs |
+| 28 slow NMOS heartbeat | warn | at start, the NMOS System API read asks for heartbeats more than 60 s apart: a registry may drop the engine in between (many do after 12 s), and controllers then do not see it. The text names the system and the interval | not while the engine runs |
+| 29 address shared | warn | a subscription plays on from an address where another name is announced too. The text names both. Cleared when the other goes, or when the audio stops (then alert 23 says what holds). |
+| 30 patch over profile | fail | Two cases, each named. **No room for their audio:** the received audio of all streams may take 8 MB with `--profile small`, 128 MB ordinarily, counted by the channels used here (0.5 MB for a stream and 0.25 MB for each such channel). A stream that finds no room is held and tried again by itself; the text says how much there is for all, and which streams take the most (at most three). An edit that would take more than there is beside the streams whose packets come, is refused as below; one that takes less never is. **What plays goes on:** a change of map that finds no room all the same is made in part: an output that keeps its channel plays on, what an output is no longer given stops at once, and what is added plays as far as there is room, in the order of the outputs; the rest waits; the text names it ("playing in part"), and the history says so again if it still waits after 30 s. This is so too when the sender moves or describes itself anew, and when the sound device goes away and comes back: the outputs that played and are still asked for the same channel come first. A stream that did not play before begins only with all its channels, so after a restart of the engine the whole stream waits: what played before is not kept in the patch. With all the memory taken, a change is made within what the stream has: an output that keeps its channel has no break; one given another channel stops without a fade and is silent for about 0.2 s. A stream with no packet for 5 s gives its memory to another that needs it, and is held if it finds none when it comes back. Where a patch asks for more than there is from the start (it was made on a larger engine), the first joined play, and after a restart others may. A stream of two paths that fell back to one plays on it alone while there is no memory for a second session beside it (flag 32, and in the history "one path only: no memory for the second"). **Too many:** the patch holds more streams or sends that are on than this engine runs (`--profile small`: 8 played, 4 sent), as when it was made on a larger one. The first in the patch's order run; the text names those that do not (at most 8 of each, then how many more) and says how many to switch off or remove. The patch and its file are not changed, and each one held back says so in its state (held, never disabled). Switching one on, or adding one, that would be held is refused (BufferOverflow), and the history says how many run, how many are on and how many to switch off first. One that is switched off gives its place to the next held one, and cannot come back until there is room. The ones that run are then the same after a restart; only where the patch file was changed while the engine was off (by hand, or by another engine) may others run: the first in its order | enough are switched off or removed, or the engine is started with `--profile ordinary` |
+| 31 NMOS registry refuses | warn | the NMOS registry refused the engine, or some of its entries (a 4xx to a registration). The text names the registry, at most three entries, how many more, and the status; whether controllers there do not see them or see them as they were before; and that the registry's own log says why. It follows what is refused | the registry has taken them, or everything is sent afresh |
+| 32 sound given up | fail | with `--watchdog-sound` (off by default): the engine was ended 3 times because its sound stood still, with no 10 good minutes since, and it did again. It goes on without being ended for that. The alert stands after a restart too | the sound card's thread has gone round for 10 minutes without standing still |
 
 **Whose audio is played.** Each path of a subscription takes the packets of one sender, by source
 address. Before a session starts the engine listens to the address for 0.1 s at a time, and what
@@ -1589,6 +1600,19 @@ nothing of 5 streams is played, though their packets arrive: Stage 1, Stage 2, S
 the last 2 of 5 streams are played again, after 45.00 s: Stage 4, Stage 5
 dropout: 1.30 s without audio from 2026-12-13T14:47:00.000Z, while its packets arrived
 ```
+
+**A thread that stands still.** The engine's watchdog says so when the sound card's thread does for
+2 s: "the sound card has stopped taking sound: nothing was played for 2 s (its thread stands
+still)", and when that ends. It only says so, unless the engine was started with `--watchdog-sound`
+([service.md](service.md)). A sound device opened directly (not a virtual card) is not seen this way.
+
+A send that sends nothing for 1 s has failed, and is opened again 5 s later. If its thread does not
+end within 0.5 s it is left behind, and the send goes on with a new one: "Stage 1: its thread did not
+end within 500 ms and was left behind; the send can go on without it", and later "Stage 1: the thread
+left behind has ended, after 4.4 s". The other sends and the received streams go on meanwhile. Of a
+send switched off while its thread is held, the SAP announcement is withdrawn only once that thread
+ends; until then receivers drop it by its age. Two are left behind at most: a third holds up the
+engine until it ends, or until the watchdog ends the program.
 
 ## Provisional
 

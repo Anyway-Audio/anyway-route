@@ -45,6 +45,7 @@ pub mod streams;
 pub mod trace;
 pub mod trace_view;
 pub mod tree;
+pub mod version;
 
 /// `collect` into a `BTreeMap` or `BTreeSet` by inserting each item in turn (`Extend`): the same
 /// map or set (a later value over an earlier one), without the sort `collect` runs first, which
@@ -190,6 +191,7 @@ pub fn fine_text(fine: crate::resolve::Fine) -> &'static str {
         Fine::FormatMismatch => "its format cannot be played here",
         Fine::NoOutputDevice => "this computer has no sound device",
         Fine::NoOutputs => "no outputs are given to it",
+        Fine::Held => "held: over this device's limit",
     }
 }
 
@@ -1560,6 +1562,6 @@ pub fn pinned(d: &Device) -> bool {
 }
 
 #[cfg(test)]
-mod fixtures;
+pub(crate) mod fixtures;
 #[cfg(test)]
 mod tests;

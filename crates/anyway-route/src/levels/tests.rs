@@ -196,8 +196,9 @@ fn a_read_during_the_measuring_never_mixes_two_blocks() {
         }
     });
     let mut reads = 0;
-    let end = std::time::Instant::now() + std::time::Duration::from_millis(300);
-    while std::time::Instant::now() < end {
+    // As many as it takes, on a machine with other work too.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while reads < 2_000 && std::time::Instant::now() < end {
         if let Some(all) = taken.read() {
             reads += 1;
             for l in all {
@@ -207,7 +208,7 @@ fn a_read_during_the_measuring_never_mixes_two_blocks() {
     }
     stop.store(true, Ordering::Relaxed);
     writer.join().unwrap();
-    assert!(reads > 100, "{reads}");
+    assert_eq!(reads, 2_000);
 }
 
 /// A reader on a hub whose points a test sets.

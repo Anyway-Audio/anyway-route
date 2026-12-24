@@ -120,6 +120,9 @@ fn heard(age: u64) -> Report {
         stream_clock_why: None,
         grandmaster_changed: false,
         failed: None,
+        no_room: None,
+        change_waits: false,
+        audio_bytes: 0,
         delay_ms: Some(2.0),
         counters: [0; 4],
         player: 1,
@@ -494,6 +497,47 @@ fn a_read_only_patch_takes_changes_in_memory_only() {
     assert_eq!(c.patch().subscriptions.len(), 2);
     assert_eq!(fs::read(d.file()).unwrap(), before, "nothing written");
     assert!(!d.0.join("patch.toml.previous").exists());
+}
+
+#[test]
+fn another_nmos_system_or_ptp_domain_is_an_alert_and_changes_nothing() {
+    let d = Dir::new("nmos-system");
+    let mut c = open(&d);
+    c.add(1, 1_000, sub(1, "Stream A", &[(1, 1)], None))
+        .unwrap();
+    let before = c.patch().clone();
+    c.nmos_system(2_000, None, None, None);
+    assert!(c.health().alerts().is_empty());
+    c.nmos_system(
+        3_000,
+        Some("now B, before A".into()),
+        Some("127, not 0".into()),
+        Some("every 600 s".into()),
+    );
+    let alerts: Vec<_> = c
+        .health()
+        .alerts()
+        .iter()
+        .map(|a| (a.kind, a.text.as_str()))
+        .collect();
+    assert_eq!(
+        alerts,
+        [
+            (
+                AlertKind::OtherSystem,
+                "another NMOS system than the last time: now B, before A"
+            ),
+            (
+                AlertKind::SystemDomain,
+                "the NMOS system uses another PTP domain: 127, not 0"
+            ),
+            (
+                AlertKind::SlowHeartbeat,
+                "NMOS controllers may lose sight of this engine: every 600 s"
+            ),
+        ]
+    );
+    assert_eq!(c.patch(), &before);
 }
 
 #[test]
@@ -1196,6 +1240,480 @@ fn renaming_the_engine_leaves_send_names_alone() {
     assert_eq!(saved(&d).sends[0].name, "example-host");
 }
 
+/// A start on the patch in `d` as a device with little memory.
+fn open_small(d: &Dir) -> Core {
+    Core::open_with(
+        Store::at(d.file()).with_profile(crate::profile::Profile::Small),
+        None,
+        NewPatch {
+            card: Some(CardKind::Virtual),
+            ..new_patch(2)
+        },
+        SendRules::default(),
+        true,
+        0,
+        1_000,
+    )
+}
+
+/// A small device takes 8 streams and 4 sends, says so when it refuses one more, and tells
+/// controllers these are its limits.
+#[test]
+fn a_small_profile_refuses_with_its_own_numbers() {
+    let d = Dir::new("small");
+    let mut c = open_small(&d);
+    for id in 2..=4 {
+        c.add_send(1, 1_000, new_send(&format!("s{id}"), &[1]))
+            .unwrap();
+    }
+    let full = c.add_send(1, 1_000, new_send("s5", &[1])).unwrap_err();
+    assert_eq!(full, Refused::Patch(PatchError::TooManySends(4)));
+    assert!(format!("{}", PatchError::TooManySends(4)).contains("at most 4"));
+    for id in 5..=12 {
+        c.add(1, 1_000, sub(id, &format!("Stream {id}"), &[], None))
+            .unwrap();
+    }
+    let before = c.patch().clone();
+    let full = c.add(1, 1_000, sub(13, "Stream 13", &[], None));
+    assert_eq!(full, Err(Refused::Patch(PatchError::TooMany(8))));
+    assert_eq!(*c.patch(), before);
+    let limits = crate::control::host::engine_limits(c.patch().profile);
+    assert_eq!((limits.max_receivers, limits.max_senders), (8, 4));
+    assert!(not_running(&c).is_none(), "all of it runs");
+    assert!(!fs::read_to_string(d.file()).unwrap().contains("profile"));
+}
+
+/// What the alert about a patch with more than the engine runs says.
+fn not_running(c: &Core) -> Option<String> {
+    let kind = crate::health::AlertKind::PatchOverProfile;
+    let mut alerts = c.health().alerts().iter();
+    alerts.find(|a| a.kind == kind).map(|a| a.text.clone())
+}
+
+/// A patch made on a larger engine: a small device starts all the same, runs the first that fit
+/// in the patch's order, leaves the file as it is, and says by name what does not run and what
+/// to do. A place that comes free is taken by the next one, and nothing that runs is cut off
+/// for another.
+#[test]
+fn a_patch_with_more_than_the_profile_starts_with_the_first_and_names_the_others() {
+    let d = Dir::new("over");
+    let mut c = open_sends(&d, 2);
+    for id in 2..=6 {
+        c.add_send(1, 1_000, new_send(&format!("Send {id}"), &[1]))
+            .unwrap();
+    }
+    for id in 7..=16 {
+        c.add(1, 1_000, sub(id, &format!("Stream {id}"), &[], None))
+            .unwrap();
+    }
+    c.set_enabled(1, 1_000, 8, false).unwrap();
+    drop(c);
+    let file = fs::read_to_string(d.file()).unwrap();
+    let mut c = open_small(&d);
+    assert_eq!(
+        fs::read_to_string(d.file()).unwrap(),
+        file,
+        "the file is untouched"
+    );
+    assert_eq!(
+        (c.patch().subscriptions.len(), c.patch().sends.len()),
+        (10, 6)
+    );
+    let off = |c: &Core| -> Vec<u32> {
+        let subs = c.patch().subscriptions.iter().map(|s| s.id);
+        let off = |id: &u32| c.state(*id).unwrap().fine == Fine::Disabled;
+        subs.filter(off).collect()
+    };
+    // 8 is switched off and takes no place: 7 and 9 to 15 run, 16 has none left. It is held,
+    // never "disabled", and so are the two sends past the fourth.
+    assert_eq!((off(&c), held(&c)), (vec![8], vec![16, 5, 6]));
+    let lines = history_lines(&c);
+    assert!(lines.contains(&"held: over this device's limit".to_string()));
+    assert_eq!(lines.iter().filter(|l| *l == "disabled").count(), 1, "8");
+    let text = not_running(&c).expect("it is said");
+    for part in [
+        "not played: \"Stream 16\" (it plays 8 streams: switch off or remove 1",
+        "not sent: \"Send 5\", \"Send 6\" (it sends 4: switch off or remove 2",
+        "--profile ordinary",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(history_lines(&c).iter().any(|l| l.contains("Stream 16")));
+    // One is switched off: the next has its place, and keeps it.
+    c.set_enabled(1, 1_000, 9, false).unwrap();
+    assert_eq!((off(&c), held(&c)), (vec![8, 9], vec![5, 6]));
+    assert!(!not_running(&c).unwrap().contains("not played"));
+    // None that plays is cut off for it: refused, with the limit, and nothing is changed.
+    let before = c.patch().clone();
+    let refused = c.set_enabled(1, 1_000, 9, true).unwrap_err();
+    assert!(refused
+        .to_string()
+        .contains("\"Stream 9\" is over this device's limit. This device runs 8 streams and 8 are on: switch 1 off first"));
+    assert_eq!(*c.patch(), before);
+    let last = history_lines(&c).pop().unwrap();
+    assert!(last.contains("not switched on: \"Stream 9\""), "{last}");
+    // One removed, and two sends: all of it runs, and the alert goes.
+    c.remove(1, 1_000, 7).unwrap();
+    c.set_enabled(1, 1_000, 9, true).unwrap();
+    assert_eq!(off(&c), [8]);
+    c.remove_send(1, 1_000, 1).unwrap();
+    assert!(not_running(&c).unwrap().contains("not sent"));
+    c.remove_send(1, 1_000, 2).unwrap();
+    assert_eq!(not_running(&c), None);
+    // On an ordinary engine the same patch ran whole.
+    fs::write(d.file(), file).unwrap();
+    let c = open_sends(&d, 2);
+    assert_eq!((off(&c), not_running(&c)), (vec![8], None));
+}
+
+/// The streams, then the sends, that are held.
+fn held(c: &Core) -> Vec<u32> {
+    let subs = c.patch().subscriptions.iter().map(|s| s.id);
+    let subs = subs.filter(|id| c.state(*id).unwrap().fine == Fine::Held);
+    let sends = c.patch().sends.iter().map(|s| s.id);
+    let sends = sends.filter(|id| c.send_state(*id).unwrap().fine == SendFine::Held);
+    let held: Vec<u32> = subs.chain(sends).collect();
+    assert!(held.iter().all(|id| c.is_held(*id)));
+    held
+}
+
+/// A patch of 10 streams (6 to 15) and 5 sends (1 to 5), all on, made on an ordinary engine.
+fn over_the_small_profile(d: &Dir) {
+    let mut c = open_sends(d, 2);
+    for id in 2..=5 {
+        c.add_send(1, 1_000, new_send(&format!("Send {id}"), &[1]))
+            .unwrap();
+    }
+    for id in 6..=15 {
+        c.add(1, 1_000, sub(id, &format!("Stream {id}"), &[], None))
+            .unwrap();
+    }
+}
+
+/// Edits at random, on a small device with too much in its patch, the power cut after each:
+/// all that ran runs again. A send to a phone's address, which no file keeps, is the exception.
+#[test]
+fn after_any_edit_a_power_cut_starts_what_ran() {
+    let (mut some_held, mut seed) = (0, 0x9E37_79B9_7F4A_7C15u64);
+    let mut random = move |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % below as u64) as usize
+    };
+    for round in 0..40 {
+        let d = Dir::new("ran-random");
+
+        over_the_small_profile(&d);
+        let mut c = open_small(&d);
+        for step in 0..12 {
+            let subs: Vec<u32> = c.patch().subscriptions.iter().map(|s| s.id).collect();
+            let sends: Vec<u32> = c.patch().sends.iter().map(|s| s.id).collect();
+            let on = random(2) == 0;
+            // Some are refused, and then nothing changes: that is well too.
+            let _ = match random(9) {
+                0..=3 => c.set_enabled(1, 1_000, subs[random(subs.len())], on),
+                4..=6 => c.set_send_enabled(1, 1_000, sends[random(sends.len())], on),
+                7 if subs.len() > 9 => c.remove(1, 1_000, subs[random(subs.len())]),
+                _ => {
+                    let to = format!("192.0.2.50:{}", 5_004 + 2 * step);
+                    let from = "192.0.2.50:40000".parse().unwrap();
+                    c.add_unicast_send(
+                        1,
+                        1_000,
+                        new_send(&format!("To {step}"), &[1]),
+                        to.parse().unwrap(),
+                        from,
+                    )
+                    .map(|_| ())
+                }
+            };
+            // Those that run, a phone's apart: what is on and not held.
+            let runs = |c: &Core| -> Vec<u32> {
+                let subs = c.patch().subscriptions.iter().map(|s| (s.id, s.enabled));
+                let sends = c.patch().sends.iter().filter(|s| !s.is_unicast());
+                let all = subs.chain(sends.map(|s| (s.id, s.enabled)));
+                all.filter(|(id, on)| *on && !c.is_held(*id))
+                    .map(|(id, _)| id)
+                    .collect()
+            };
+            some_held += u32::from(!held(&c).is_empty());
+            let again = open_small(&d);
+            assert_eq!(runs(&again), runs(&c), "{round}, {step}");
+            if random(4) == 0 {
+                c = again;
+            }
+        }
+    }
+    assert!(some_held > 100, "{some_held}");
+}
+
+/// The refusal says how many to switch off, and that many are enough, no fewer.
+#[test]
+fn a_refusal_says_how_many_to_switch_off() {
+    let d = Dir::new("how-many");
+    over_the_small_profile(&d);
+    let mut c = open_small(&d);
+    assert_eq!(held(&c), [14, 15, 5]);
+    let says = |c: &mut Core, id| c.set_enabled(1, 1_000, id, true).unwrap_err().to_string();
+    assert!(says(&mut c, 14).contains("switch 1 off first"));
+    assert!(says(&mut c, 15).contains("runs 8 streams and 10 are on: switch 2 off first"));
+    c.set_enabled(1, 1_000, 7, false).unwrap();
+    assert_eq!(held(&c), [15, 5]);
+    assert!(says(&mut c, 15).contains("switch 1 off first"));
+    // 7 stands before 15, so one more switched off is its place.
+    assert!(says(&mut c, 7).contains("switch 1 off first"));
+    c.set_enabled(1, 1_000, 6, false).unwrap();
+    assert_eq!(held(&c), [5]);
+    let send = c.set_send_enabled(1, 1_000, 5, true).unwrap_err();
+    assert!(send
+        .to_string()
+        .contains("runs 4 sends and 5 are on: switch 1 off first"));
+}
+
+/// One that is held, set again as it is: refused, said once in ten seconds or so, and never
+/// "joined again"; it still takes edits that do not ask it to run.
+#[test]
+fn one_that_is_held_set_again_changes_nothing_and_says_so() {
+    let d = Dir::new("held-again");
+    over_the_small_profile(&d);
+    let mut c = open_small(&d);
+    let before = c.patch().clone();
+    let at = c.history().since(0).len();
+    let send = c.patch().send(5).unwrap().clone();
+    let stream = c.patch().get(15).unwrap().clone();
+    for now in 0..5 {
+        c.set_enabled(now, 1_000, 15, true).unwrap_err();
+        c.replace_subscription(now, 1_000, stream.clone())
+            .unwrap_err();
+        c.set_again(now, 1_000, 15);
+        c.set_send_enabled(now, 1_000, 5, true).unwrap_err();
+        c.route_send_to(now, 1_000, 5, (send.group, send.port), true)
+            .unwrap_err();
+        c.set_send_again(now, 1_000, 5);
+    }
+    assert_eq!(*c.patch(), before);
+    let lines = history_lines(&c)[at..].to_vec();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("not switched on: \"Stream 15\" is over this device's limit"));
+    assert!(lines[1].contains("runs 4 sends and 5 are on"));
+    c.set_label(1, 1_000, 15, "Balcony".into()).unwrap();
+    c.set_enabled(1, 1_000, 15, false).unwrap();
+    assert_eq!(held(&c), [14, 5]);
+}
+
+/// A small device with 40 outputs, and streams 1 to 3, each of `used` channels on outputs of its
+/// own.
+fn with_audio(d: &Dir, profile: crate::profile::Profile, used: [u16; 3]) -> Core {
+    let mut c = Core::open_with(
+        Store::at(d.file()).with_profile(profile),
+        None,
+        NewPatch {
+            outputs: (1..=40).map(|n| format!("Out {n}")).collect(),
+            ..new_patch(0)
+        },
+        SendRules::default(),
+        true,
+        0,
+        1_000,
+    );
+    for (i, used) in used.into_iter().enumerate() {
+        let id = c.patch().next_id();
+        let map: Vec<(u16, u16)> = (1..=used).map(|n| (i as u16 * 12 + n, n)).collect();
+        c.add(1, 1_000, sub(id, &format!("Stream {id}"), &map, None))
+            .unwrap();
+    }
+    c
+}
+
+/// The bound on received audio counts the channels used here: 12, 8 and 6 of them at 48 kHz are
+/// 3.5, 2.5 and 2 MB, all of a small device's 8.
+#[test]
+fn what_would_take_too_much_memory_is_refused_and_changes_nothing() {
+    use crate::profile::Profile;
+    let d = Dir::new("audio");
+    let mut c = with_audio(&d, Profile::Small, [12, 8, 6]);
+    // Until packets of them come they take nothing, and a map as large as any is taken.
+    let entries = |n: u16| -> Vec<MapEntry> {
+        (1..=n)
+            .map(|n| MapEntry {
+                output: 24 + n,
+                channel: n,
+            })
+            .collect()
+    };
+    c.set_map(1, 1_000, 3, entries(16)).unwrap();
+    c.set_map(1, 1_000, 3, entries(6)).unwrap();
+    let plays = |c: &mut Core, id: u32, audio: u64| {
+        let mut seen = sighting(&format!("Stream {id}"));
+        seen.key = format!("sap 192.0.2.{id} 1");
+        seen.stream.destination = Ipv4Addr::new(239, 69, 9, id as u8);
+        seen.stream.channels = 64;
+        c.found(1, 1_000, seen);
+        let audio_bytes = audio << 18;
+        c.report(
+            2,
+            1_000,
+            id,
+            Report {
+                audio_bytes,
+                ..heard(0)
+            },
+        );
+        assert_eq!(c.state(id).unwrap().fine, Fine::Receiving);
+    };
+    // In quarters of a MB: 14, 10 and 8 of 32.
+    for (id, audio) in [(1, 14), (2, 10), (3, 8)] {
+        plays(&mut c, id, audio);
+    }
+    let before = c.patch().clone();
+    let id = c.patch().next_id();
+    let fourth = sub(id, "Stream 4", &[(40, 1)], None);
+    let refused = c.add(1, 1_000, fourth.clone()).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "\"Stream 4\" is over this device's limit: no room for its audio: 1 channel is used \
+         here, which take 0.8 MB, and 0 of its 8 MB for received audio are free"
+    );
+    c.set_map(1, 1_000, 3, entries(7)).unwrap_err();
+    // Nor by a take or an NMOS channel map, which change many routes at once: all or nothing.
+    let more = [line(1, None), line(40, Some(("Stream 4", 1)))];
+    let no_room = |e: Refused| matches!(e, Refused::NoRoom { .. });
+    assert!(no_room(c.take(1, 1_000, &more, None).unwrap_err()));
+    let third = crate::patch::MapStream::of(before.get(3).unwrap());
+    let more = [(40, None), (31, Some((third, 7)))]
+        .map(|(output, to)| crate::patch::MapLine { output, to });
+    assert!(no_room(c.take_map(1, 1_000, &more, &[], true).unwrap_err()));
+    assert_eq!(*c.patch(), before);
+    assert!(history_lines(&c).pop().unwrap().contains("not switched on"));
+    // Less is always taken; what it frees is room for another once the engine has given it
+    // back, and not before.
+    c.set_map(1, 1_000, 3, entries(3)).unwrap();
+    let small = |audio: u64| Report {
+        audio_bytes: audio << 18,
+        ..heard(0)
+    };
+    c.report(3, 1_000, 3, small(8));
+    c.add(1, 1_000, fourth.clone()).unwrap_err();
+    c.report(4, 1_000, 3, small(5));
+    c.add(1, 1_000, fourth).unwrap();
+    // What is held for a change that waits counts by what it asks for.
+    plays(&mut c, 4, 3);
+    c.set_map(1, 1_000, 4, vec![]).unwrap();
+    // A stream whose packets stopped takes nothing from one that is there.
+    c.set_map(1, 1_000, 3, entries(9)).unwrap_err();
+    c.tick(2_500, 3_500);
+    assert_eq!(c.state(1).unwrap().fine, Fine::Missing);
+    c.set_map(2_500, 3_500, 3, entries(9)).unwrap();
+}
+
+/// A session listens on with nothing coming, and keeps 0.5 MB for its marks: with eight of them
+/// half of a small device's 8 MB is there for others, and no more.
+#[test]
+fn a_quiet_stream_counts_by_what_it_keeps() {
+    let d = Dir::new("quiet");
+    let mut c = with_audio(&d, crate::profile::Profile::Small, [2, 2, 2]);
+    for id in 4..=8 {
+        let quiet = sub(id, &format!("Stream {id}"), &[(id as u16 + 32, 1)], None);
+        c.add(1, 1_000, quiet).unwrap();
+    }
+    for id in 1..=8u32 {
+        let mut seen = sighting(&format!("Stream {id}"));
+        seen.key = format!("sap 192.0.2.{id} 1");
+        seen.stream.destination = Ipv4Addr::new(239, 69, 9, id as u8);
+        seen.stream.channels = 64;
+        c.found(1, 1_000, seen);
+        let quiet = Report {
+            packet_age_ms: None,
+            playing: false,
+            audio_bytes: 1 << 20,
+            ..heard(0)
+        };
+        c.report(2, 1_000, id, quiet);
+    }
+    c.tick(2_500, 3_500);
+    assert_eq!(c.state(8).unwrap().fine, Fine::Missing);
+    // Seven keep 3.5 MB; one of 16 channels takes 4.5, one of 17 a quarter more.
+    let entries = |n: u16| -> Vec<MapEntry> {
+        // Outputs no other stream has.
+        let free = (3..=12).chain(15..=24).zip(1..=n);
+        free.map(|(output, channel)| MapEntry { output, channel })
+            .collect()
+    };
+    c.set_map(2_500, 3_500, 8, entries(17)).unwrap_err();
+    c.set_map(2_500, 3_500, 8, entries(16)).unwrap();
+}
+
+/// A change of map that found no room: the stream plays in part, and the alert says so
+/// until the change is done.
+#[test]
+fn a_change_that_waits_for_room_is_said() {
+    let d = Dir::new("change-waits");
+    let mut c = with_audio(&d, crate::profile::Profile::Small, [2, 4, 6]);
+    let mut seen = sighting("Stream 2");
+    seen.stream.channels = 4;
+    c.found(1, 1_000, seen);
+    let waits = |change_waits| Report {
+        change_waits,
+        ..heard(0)
+    };
+    c.report(2, 1_000, 2, waits(true));
+    assert_eq!(c.state(2).unwrap().fine, Fine::Receiving);
+    let alert = not_running(&c).unwrap();
+    let said =
+        "playing in part, with no room for the audio of all the channels chosen: \"Stream 2\"";
+    assert!(alert.contains(said), "{alert}");
+    c.report(3, 1_000, 2, waits(false));
+    assert_eq!(not_running(&c), None);
+}
+
+/// The runner found no room for a stream's audio: it is held, with that reason, in the history,
+/// the alert and to controllers, until it plays.
+#[test]
+fn a_stream_with_no_room_for_its_audio_is_held_and_says_why() {
+    let d = Dir::new("no-room");
+    let mut c = with_audio(&d, crate::profile::Profile::Small, [2, 4, 6]);
+    let mut seen = sighting("Stream 2");
+    seen.stream.channels = 4;
+    c.found(1, 1_000, seen);
+    let none = Report {
+        joined: false,
+        packet_age_ms: None,
+        playing: false,
+        no_room: Some(4),
+        ..heard(0)
+    };
+    for now in 2..5 {
+        c.report(now, 1_000, 2, none.clone());
+    }
+    assert_eq!(held(&c), [2]);
+    let said = history_lines(&c);
+    let why = "held: no room for its audio: 4 channels are used here";
+    assert_eq!(said.iter().filter(|l| *l == why).count(), 1, "{said:?}");
+    let alert = not_running(&c).unwrap();
+    assert!(
+        alert.contains("not played, with no room for their audio: \"Stream 2\" (all streams together may take 8 MB"),
+        "{alert}"
+    );
+    // It is not for time to join it again: the runner does.
+    c.tick(60_000, 61_000);
+    assert!(!c
+        .take_actions()
+        .iter()
+        .skip(1)
+        .any(|a| matches!(a, Action::Join { .. })));
+    // Set again as it is: refused. Set to take less: taken.
+    c.set_enabled(60_000, 61_000, 2, true).unwrap_err();
+    let mut less = c.patch().get(2).unwrap().clone();
+    c.replace_subscription(60_000, 61_000, less.clone())
+        .unwrap_err();
+    less.map.truncate(2);
+    c.replace_subscription(60_000, 61_000, less).unwrap();
+    c.report(60_100, 61_100, 2, heard(0));
+    assert_eq!((held(&c), not_running(&c)), (vec![], None));
+    assert_eq!(c.state(2).unwrap().fine, Fine::Receiving);
+}
+
 #[test]
 fn a_seventeenth_send_is_refused() {
     let d = Dir::new("seventeen");
@@ -1209,7 +1727,9 @@ fn a_seventeenth_send_is_refused() {
     let before = c.patch().clone();
     assert_eq!(
         c.add_send(1, 1_000, new_send("s17", &[1])),
-        Err(Refused::Patch(PatchError::TooManySends))
+        Err(Refused::Patch(PatchError::TooManySends(
+            crate::patch::MAX_SENDS
+        )))
     );
     assert_eq!(*c.patch(), before);
     assert_eq!(saved(&d), before);
@@ -2772,6 +3292,291 @@ fn a_wandering_path_delay_does_not_fill_the_event_log() {
     assert_eq!(after, logged + 1);
 }
 
+// --- a take: many routes in one edit
+
+fn line(output: u16, to: Option<(&str, u16)>) -> RouteLine {
+    RouteLine {
+        output,
+        to: to.map(|(n, c)| (n.to_string(), c)),
+        expects: None,
+    }
+}
+
+/// Outputs 1 to 4; A on 1 and 2, B on 3.
+fn routed(d: &Dir) -> Core {
+    let mut c = open(d);
+    c.add(1, 1_000, sub(1, "A", &[(1, 1), (2, 2)], None))
+        .unwrap();
+    c.add(1, 1_000, sub(2, "B", &[(3, 1)], None)).unwrap();
+    c.take_notices();
+    c.take_actions();
+    c
+}
+
+fn lines_said(c: &Core) -> Vec<String> {
+    c.history().since(0).into_iter().map(|e| e.line).collect()
+}
+
+#[test]
+fn a_take_saves_the_file_once_and_tells_once() {
+    let d = Dir::new("take-once");
+    let mut c = routed(&d);
+    let before = c.patch().clone();
+    let said = lines_said(&c).len();
+    let edit = c
+        .take(
+            2,
+            2_000,
+            &[
+                line(1, Some(("B", 2))),
+                line(3, Some(("New", 1))),
+                line(4, Some(("A", 1))),
+            ],
+            Some("Show open"),
+        )
+        .unwrap();
+    assert_eq!(saved(&d), *c.patch());
+    assert_eq!(c.patch().plays(1), Some(("B", 2)));
+    assert_eq!(c.patch().plays(3), Some(("New", 1)));
+    assert_eq!(c.patch().plays(4), Some(("A", 1)));
+    assert_eq!(edit.outputs.len(), 3);
+    // One save: the copy kept from before the last save is the patch before the take, not a
+    // patch part of the way through it.
+    let mut previous = Store::at(d.0.join("patch.toml.previous"));
+    let Loaded::Patch(p) = previous.load() else {
+        panic!("no previous copy");
+    };
+    assert_eq!(p.subscriptions, before.subscriptions);
+    let notices = c.take_notices();
+    let endpoints = notices.iter().filter(|n| **n == Notice::Endpoints).count();
+    assert_eq!(endpoints, 1, "{notices:?}");
+    let new = lines_said(&c)[said..].to_vec();
+    assert_eq!(new[0], "took 3 routes (Show open)");
+    assert_eq!(
+        new[1..4],
+        [
+            "output 1 (Out 1): \"B\" channel 2, was \"A\" channel 1",
+            "output 3 (Out 3): \"New\" channel 1, was \"B\" channel 1",
+            "output 4 (Out 4): \"A\" channel 1, was nothing",
+        ]
+    );
+    // The resolver knows the added subscription.
+    assert!(c.state(3).is_some());
+}
+
+#[test]
+fn a_take_that_cannot_be_saved_changes_nothing() {
+    let d = Dir::new("take-fail");
+    let mut c = routed(&d);
+    let before = c.patch().clone();
+    let said = lines_said(&c).len();
+    break_folder(&d);
+    let got = c.take(
+        2,
+        2_000,
+        &[line(1, Some(("B", 2))), line(4, Some(("New", 1)))],
+        None,
+    );
+    assert!(matches!(got, Err(Refused::NotSaved(_))), "{got:?}");
+    assert_eq!(*c.patch(), before);
+    assert!(c.take_actions().is_empty());
+    assert!(c.take_notices().is_empty());
+    assert!(c.state(3).is_none());
+    assert_eq!(lines_said(&c).len(), said);
+}
+
+#[test]
+fn one_unexpected_output_refuses_the_whole_take_in_the_core() {
+    let d = Dir::new("take-changed");
+    let mut c = routed(&d);
+    let before = c.patch().clone();
+    let mut second = line(3, Some(("A", 3)));
+    // Output 3 plays B's channel 1; the take was made up when it played nothing.
+    second.expects = Some(None);
+    let got = c.take(2, 2_000, &[line(1, Some(("B", 2))), second], None);
+    assert_eq!(got, Err(Refused::Patch(PatchError::Changed(3))));
+    assert_eq!(*c.patch(), before);
+    assert_eq!(saved(&d), before);
+    assert!(c.take_notices().is_empty());
+}
+
+#[test]
+fn an_empty_take_and_one_that_changes_nothing_save_and_say_nothing() {
+    let d = Dir::new("take-nothing");
+    let mut c = routed(&d);
+    let said = lines_said(&c).len();
+    // Nothing can be saved: a take that changes nothing does not try.
+    break_folder(&d);
+    assert!(c.take(2, 2_000, &[], None).unwrap().is_empty());
+    let same = [
+        line(1, Some(("A", 1))),
+        line(3, Some(("B", 1))),
+        line(4, None),
+    ];
+    assert!(c.take(2, 2_000, &same, Some("Same")).unwrap().is_empty());
+    assert!(c.take_notices().is_empty());
+    assert!(c.take_actions().is_empty());
+    assert_eq!(lines_said(&c).len(), said);
+}
+
+#[test]
+fn a_pinned_engine_refuses_a_take() {
+    let d = Dir::new("take-pinned");
+    drop(routed(&d));
+    let mut c = open_in(&d, Mode::Pinned);
+    let before = c.patch().clone();
+    let got = c.take(2, 2_000, &[line(4, Some(("A", 1)))], None);
+    assert_eq!(got, Err(Refused::Pinned));
+    assert_eq!(*c.patch(), before);
+}
+
+/// A click on the page, as the engine is asked for it today: `view::route_plan`'s calls on
+/// the engine's endpoints as the page reads them, made one by one.
+fn click(c: &mut Core, name: &str, channel: u16, output: u16, on: bool) {
+    use crate::view::fixtures::{engine, out, state, sub_in_set, with, with_ports};
+    use crate::view::{route_plan, to_output, Call};
+    let p = c.patch().clone();
+    let endpoints = p
+        .subscriptions
+        .iter()
+        .map(|s| {
+            let map = s
+                .map
+                .iter()
+                .map(|m| to_output(m.channel, m.output))
+                .collect();
+            sub_in_set(s.id, &s.name, map, s.redundant_set)
+        })
+        .collect();
+    let ports = (1..=p.outputs.len() as u16).map(out).collect();
+    let mut dev = with_ports(with(engine("e", "Engine"), endpoints), ports);
+    dev.states = p
+        .subscriptions
+        .iter()
+        .map(|s| state(s.id, u8::from(s.enabled), &s.name))
+        .collect();
+    for call in route_plan(&dev, name, channel, output, on).unwrap() {
+        match call {
+            Call::Add { endpoint } => {
+                let id = c.patch().next_id();
+                let mut new = sub(id, name, &[], None);
+                new.label = String::new();
+                new.last_ptp = false;
+                // As the face adds one that is named and not described.
+                new.follow = Some(c.follow_of(name, None));
+                new.redundant_set = endpoint.redundant_set_id;
+                new.map = endpoint
+                    .channel_map
+                    .0
+                    .iter()
+                    .map(|(channel, port)| MapEntry {
+                        output: port.index,
+                        channel: *channel,
+                    })
+                    .collect();
+                c.add(1, 1_000, new).unwrap();
+            }
+            Call::SetMap { id, map, .. } => {
+                let map = map
+                    .iter()
+                    .map(|(channel, port)| MapEntry {
+                        output: port.index,
+                        channel: *channel,
+                    })
+                    .collect();
+                c.set_map(1, 1_000, id, map).unwrap();
+            }
+            Call::Start { id } => c.set_enabled(1, 1_000, id, true).unwrap(),
+            Call::Delete { id } => c.remove(1, 1_000, id).unwrap(),
+        }
+    }
+}
+
+/// The key test of a take: whatever the patch and the lines, it leaves the patch that the
+/// page's clicks, one a line in the lines' order, would have left.
+#[test]
+fn a_take_is_what_the_clicks_would_have_made() {
+    // A small generator of its own (no dependency): the same patches and lines every run.
+    let mut seed = 0x2026_1222_u64;
+    let mut next = move |n: u64| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    const NAMES: [&str; 5] = ["A", "B", "C", "D", "E"];
+    const OUTPUTS: u16 = 6;
+    for round in 0..300 {
+        let (da, db) = (Dir::new("take-clicks-a"), Dir::new("take-clicks-b"));
+        let make = |d: &Dir| {
+            Core::open(
+                Store::at(d.file()),
+                None,
+                "Anyway Route test",
+                None,
+                (1..=OUTPUTS).map(|n| format!("Out {n}")).collect(),
+                true,
+                0,
+                1_000,
+            )
+        };
+        let (mut a, mut b) = (make(&da), make(&db));
+        // Up to four subscriptions, to names that may repeat, some turned off, some on no
+        // output; no output in two maps.
+        let mut free: Vec<u16> = (1..=OUTPUTS).collect();
+        for _ in 0..next(5) {
+            let mut map = Vec::new();
+            for _ in 0..next(3) {
+                if free.is_empty() {
+                    break;
+                }
+                let output = free.remove(next(free.len() as u64) as usize);
+                map.push((output, next(3) as u16 + 1));
+            }
+            let id = a.patch().next_id();
+            let mut s = sub(id, NAMES[next(4) as usize], &map, None);
+            s.redundant_set = id as u16;
+            s.enabled = next(4) != 0;
+            a.add(1, 1_000, s.clone()).unwrap();
+            b.add(1, 1_000, s).unwrap();
+        }
+        // Lines on outputs each named once: to a stream's channel, or to nothing.
+        let mut outputs: Vec<u16> = (1..=OUTPUTS).collect();
+        let mut lines = Vec::new();
+        for _ in 0..=next(u64::from(OUTPUTS)) {
+            let output = outputs.remove(next(outputs.len() as u64) as usize);
+            let to = (next(4) != 0).then(|| (NAMES[next(5) as usize], next(3) as u16 + 1));
+            lines.push(line(output, to));
+        }
+        let start = a.patch().clone();
+        a.take(2, 2_000, &lines, None).unwrap();
+        for l in &lines {
+            match &l.to {
+                Some((name, channel)) => click(&mut b, name, *channel, l.output, true),
+                None => {
+                    // A click turns off the route that is there, whatever subscription has
+                    // it, turned on or not.
+                    let held = b.patch().subscriptions.iter().find_map(|s| {
+                        let e = s.map.iter().find(|e| e.output == l.output)?;
+                        Some((s.name.clone(), e.channel))
+                    });
+                    if let Some((name, channel)) = held {
+                        click(&mut b, &name, channel, l.output, false);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            a.patch().subscriptions,
+            b.patch().subscriptions,
+            "round {round}: from {:?} with {lines:?}",
+            start.subscriptions
+        );
+        assert_eq!(a.patch().next_id(), b.patch().next_id(), "round {round}");
+        assert_eq!(saved(&da), *a.patch(), "round {round}");
+    }
+}
+
 /// A name saved while the limit was 255 characters (here 1,020 bytes) is loaded, shown and
 /// kept through changes of other things; it meets the 255 bytes when it is itself changed.
 #[test]
@@ -2832,4 +3637,56 @@ fn a_longer_saved_name_is_kept_until_it_is_changed() {
     assert_eq!(c.patch().get(1).unwrap().name, old);
     c.set_source(2, 2_000, 1, "x".repeat(255), None).unwrap();
     assert_eq!(c.patch().get(1).unwrap().name.len(), 255);
+}
+
+#[test]
+fn an_edit_held_back_hides_its_own_lines_and_no_others() {
+    use anyway_control_face::Source as Who;
+    let d = Dir::new("held-back");
+    let mut c = open_sends(&d, 2);
+    let send = c
+        .add_send(
+            0,
+            1_000,
+            NewSend {
+                name: "Stage".into(),
+                sources: vec![1],
+                enabled: false,
+            },
+        )
+        .unwrap();
+    // Saving failed before; this edit saves, and that is news of the engine's own.
+    c.save_failing = true;
+    let seen = c.history().since(0).last().map_or(0, |e| e.seq);
+    let events = c.events().last_seq();
+    let peer = Who::device();
+    let ((), says) = c.made_by_telling(peer.clone(), false, |c| {
+        c.set_send_sources(0, 2_000, send, vec![2]).unwrap();
+        c.say(2_000, send, "of this send");
+        c.say(2_000, 77, "of another stream");
+        c.say_output(2_000, 1, &None, &Some(("Desk".into(), 1)));
+    });
+    assert!(says);
+    let said: Vec<String> = c
+        .history()
+        .since(seen)
+        .into_iter()
+        .map(|e| e.line)
+        .collect();
+    assert_eq!(
+        said,
+        ["the patch file is being saved again", "of another stream"]
+    );
+    assert_eq!(c.events().last_seq(), events);
+    // Nothing of its own: it had nothing to say.
+    let ((), says) = c.made_by_telling(peer.clone(), false, |c| c.say(2_000, 77, "again"));
+    assert!(!says);
+    // One that panics leaves the history speaking, as the engine.
+    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        c.made_by_telling(peer, false, |_| panic!("on purpose"))
+    }));
+    assert!(gone.is_err());
+    let seen = c.history().last_seq();
+    c.say(3_000, 0, "still here");
+    assert_eq!(c.history().since(seen).len(), 1);
 }
