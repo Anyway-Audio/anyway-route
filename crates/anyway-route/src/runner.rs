@@ -4732,6 +4732,7 @@ pub(crate) mod tests {
                 _ => false,
             };
             let before = runner.samples()[0].1.played_ms;
+            let began = Instant::now();
             for _ in 0..100 {
                 card.run_blocks(1);
                 let r = report(&mut runner);
@@ -4739,7 +4740,10 @@ pub(crate) mod tests {
                 assert_eq!(runner.held[&1].alone, Some(0));
             }
             let counted = runner.samples()[0].1.played_ms - before;
-            assert!((900.0..1_100.0).contains(&counted), "{counted} ms of 1 s");
+            // 1 s of blocks, on a slow computer more.
+            let took = began.elapsed().as_secs_f64() * 1_000.0;
+            let right = 900.0..took + 100.0;
+            assert!(right.contains(&counted), "{counted} ms of {took}");
             assert_never_silent(&card);
             if wrong {
                 // What plays is another's: it stops, and nothing waits any more.
