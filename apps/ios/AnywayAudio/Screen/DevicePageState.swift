@@ -30,8 +30,11 @@ final class DevicePageState {
         self.model = model
         self.id = id
         // A location typed and left with the near-duplicate question open: typed again, and
-        // asked again (nothing was saved).
-        if let typed = model.unsavedLocation.removeValue(forKey: id) {
+        // asked again (nothing was saved). Removed only when it is there: SwiftUI makes this
+        // state at every draw of the screen around the page, and a change here (even removing
+        // nothing) would draw it again, for ever.
+        if let typed = model.unsavedLocation[id] {
+            model.unsavedLocation[id] = nil
             turn = model.lockTurns
             type(.location, typed)
             submit(.location)

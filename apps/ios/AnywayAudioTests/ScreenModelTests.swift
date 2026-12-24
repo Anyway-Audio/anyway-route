@@ -206,6 +206,20 @@ struct ScreenModelTests {
         #expect(ListenSource(argument: ":1") == nil)
     }
 
+    /// Building the device page's state changes nothing the screen reads. SwiftUI builds one at
+    /// each draw of the screen around the page (a `@State` initial value is made at every
+    /// init); it removed a location that was not there, a change of `unsavedLocation`, which
+    /// drew the screen again, for ever: with the real core, whose changes draw the screen, the
+    /// app hung on a device's page (found on the loopback walk).
+    @Test func aDevicePagesStateChangesNothingWhenNothingWasLeftTyped() async {
+        let f = Fixture()
+        final class Told: @unchecked Sendable { var changed = false }
+        let told = Told()
+        withObservationTracking { _ = f.model.unsavedLocation } onChange: { told.changed = true }
+        _ = DevicePageState(model: f.model, id: "amp")
+        #expect(!told.changed)
+    }
+
     /// Opens locked, and unlocked is not remembered: the next start is locked again (review of
     /// 73c34d23; ViewModelsTests.eachStartOpensLocked too).
     @Test func opensLockedAndDoesNotRememberUnlocked() async {
