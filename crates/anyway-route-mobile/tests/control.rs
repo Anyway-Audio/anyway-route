@@ -1276,9 +1276,9 @@ fn a_core_held_to_loopback_listens_into_no_sound_device() {
         "sap stage",
         vec![SeenStream {
             name: "Stage".into(),
-            origin: Ipv4Addr::new(198, 51, 100, 1),
+            origin: Ipv4Addr::new(192, 0, 2, 1),
             session_id: 1,
-            host: Ipv4Addr::new(198, 51, 100, 1).into(),
+            host: Ipv4Addr::new(192, 0, 2, 1).into(),
             destination: group,
             port,
             channels: 2,
