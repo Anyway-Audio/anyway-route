@@ -90,8 +90,7 @@ final class ListenModel {
             // Silent at once, here on the main thread: the core's output is closed before any
             // pick still under way is cut short (review I1 of #138), and that pick sees a newer
             // wish before it could open it again.
-            let core = self.core
-            wishes.next { core.setAudioActive(false) }
+            mute()
             let kept = current?.patch
             want(.pause(step.words))
             paused = kept
@@ -104,12 +103,21 @@ final class ListenModel {
             // Not to play again: the audio session kept through the pause is let go now.
             if current == nil { want(.stop(step.words)) }
         case .stop:
-            let core = self.core
-            wishes.next { core.setAudioActive(false) }
+            mute()
             stop(reason: step.words)
         }
         if let words = step.words { lastProblem = words }
         if step.refresh { refreshNetwork() }
+    }
+
+    /// Silent at once, here on the main thread: the core's output is closed, and known closed
+    /// (`live`), so that the next pick opens it again (review of 923738f5) even when a pick
+    /// begun before comes back saying it was open.
+    private func mute() {
+        let core = self.core
+        wishes.next { core.setAudioActive(false) }
+        live = false
+        mutedAt = wishes.now
     }
 
     /// SAP joined again on the phone's interface now (off the main thread: it waits for the
@@ -228,6 +236,9 @@ final class ListenModel {
     private var holding = false
     /// The core was told the audio is up (its output open).
     private var live = false
+    /// The wish count at the main thread's last silencing: a step begun before it does not
+    /// leave the output taken for open.
+    private var mutedAt: UInt64 = 0
 
     private func want(_ w: Want) {
         // A pick or a stop replaces a pause (the core's rule).
@@ -266,7 +277,8 @@ final class ListenModel {
                               wish: wish, wishes: wishes)
             }.value
             self.holding = done.holding
-            self.live = done.live
+            // Silenced since this step began: the output is closed, whatever it found.
+            self.live = done.live && wish >= mutedAt
             // A newer pick waits: this one's result is not shown.
             if wanted == nil { show(w, done.result) }
         }

@@ -242,6 +242,26 @@ struct AudioSessionTests {
         #expect(m.lastProblem == "stopped: output changed")
     }
 
+    /// Review of 923738f5: the headphones pulled while a second pick is still starting, then
+    /// Listen again before that pick has given way. The main thread closed the output; the
+    /// worker must not take it as still open (it would read "playing" and be silent): the
+    /// output is opened again for the new pick.
+    @Test func listenAgainAfterTheOutputWentDuringAPickOpensTheOutputAgain() async {
+        let m = model()
+        m.listen(stage(m), channel: 1)
+        await m.untilIdle()
+        core.holdListens = true
+        m.listen(stage(m), channel: 2)
+        try? await Task.sleep(for: .milliseconds(50))
+        outputGone()
+        m.listen(stage(m), channel: 1)
+        core.holdListens = false
+        await m.untilIdle()
+        let silenced = core.order.lastIndex(of: "audio off") ?? core.order.endIndex
+        #expect(core.order[silenced...].contains("audio on"), "\(core.order)")
+        #expect(m.current?.starting == false)
+    }
+
     /// Review I2 of #138: a pause is not a stop. The output is closed and the core stops, but
     /// the audio session is not let go during the interruption, so that the system tells the
     /// app when it ends.
