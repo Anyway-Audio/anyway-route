@@ -58,7 +58,7 @@ tokio = { version = "1", features = ["rt", "time", "macros", "sync", "net", "io-
 qrcodegen = "1.8"
 # The machine's IPv4 and IPv6 addresses, for the pairing link (already in the lock file, through
 # Anyway Stream).
-if-addrs = "0.13"
+if-addrs = "0.16"
 # The IS-12 sessions on the NMOS listener (WebSocket).
 anyway-control-nmos = { version = "=0.1.0-beta.12", features = ["is12-net"] }
 # The NMOS listener's JSON (the versions anyway-control-nmos reads and writes it with): its error
