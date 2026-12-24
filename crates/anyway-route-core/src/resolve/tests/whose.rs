@@ -2073,8 +2073,11 @@ fn a_known_device_whose_address_changed_plays_again_at_once_and_back() {
     let mut sim = an_engine(true);
     for n in [7, 1, 9, 7] {
         on_air_for(&mut sim, 1_000, &[]);
+        sim.found(&filtered(n, 11), n);
+        let acts = on_air_for(&mut sim, 3_000, &[n]);
+        assert!(!all_said(&acts).contains("not played"), "not said at once");
         moves(&mut sim, n);
-        on_air_for(&mut sim, 2_500, &[n]);
+        on_air_for(&mut sim, 500, &[n]);
         assert_eq!(plays(&sim), Some(host(n)));
         assert!(!sim.flags(1).unit_replaced);
         assert!(!sim.flags(1).name_conflict);
@@ -2121,7 +2124,7 @@ fn a_device_that_cannot_be_told_waits_for_a_person_and_says_who_sends() {
 fn a_person_who_routes_it_again_means_the_one_that_was_shown() {
     let mut sim = an_engine(false);
     sim.found(&filtered(7, 11), 7);
-    on_air_for(&mut sim, 5_000, &[7]);
+    on_air_for(&mut sim, 8_000, &[7]);
     assert_eq!(state(&sim).stranger, Some(Stranger::Moved(host(7))));
     sim.found(&filtered(8, 12), 8);
     let now = sim.now;
@@ -2159,6 +2162,82 @@ fn a_device_that_takes_over_the_old_address_or_the_name_is_never_played() {
     assert!(untouched(&on_air_for(&mut sim, 60_000, &[1, 9])));
     on_air_for(&mut sim, 60_000, &[9]);
     assert_eq!(plays(&sim), None);
+}
+
+/// The device has moved: whoever is at its old address, with its name, its group and a source
+/// filter of the same words, is not played from the moment that is known; also when it took over
+/// with no gap, so that it plays by then.
+#[test]
+fn nothing_at_the_old_address_plays_once_the_device_is_known_to_have_moved() {
+    let foreign = |filter: bool| StreamInfo {
+        source: filter.then(|| host(1)),
+        ..from("Pulpit", 1, 77, GROUP)
+    };
+    for (filter, gap) in [
+        (true, 0),
+        (true, 1_000),
+        (true, 4_000),
+        (false, 0),
+        (false, 4_000),
+    ] {
+        let mut sim = match filter {
+            true => an_engine(true),
+            false => {
+                let mut sim = pulpit();
+                with_devices(&mut sim, &[(1, "aa")]);
+                on_air(&mut sim, &[1]);
+                sim
+            }
+        };
+        on_air_for(&mut sim, gap, &[]);
+        sim.found(&foreign(filter), 1);
+        on_air_for(&mut sim, 3_000, &[1]);
+        let new = StreamInfo {
+            source: filter.then(|| host(7)),
+            ..from("Pulpit", 7, 11, GROUP)
+        };
+        sim.found(&new, 7);
+        with_devices(&mut sim, &[(7, "aa")]);
+        let now = sim.now;
+        sim.at(now);
+        let what = format!("filter {filter}, gap {gap}");
+        assert_ne!(plays(&sim), Some(host(1)), "{what}: at once");
+        for _ in 0..50 {
+            on_air(&mut sim, &[1, 7]);
+            assert_ne!(plays(&sim), Some(host(1)), "{what}");
+        }
+        assert_eq!(plays(&sim), Some(host(7)), "{what}");
+        // The device is off again. (With no source filter a spare may take over by name: rule 22.)
+        for _ in 0..if filter { 4_000 } else { 0 } {
+            on_air(&mut sim, &[1]);
+            assert_ne!(plays(&sim), Some(host(1)), "{what}");
+        }
+    }
+}
+
+/// Silent before anything is announced from the new address.
+#[test]
+fn a_sender_at_the_address_the_device_has_left_is_named_and_a_person_may_take_it() {
+    let mut sim = an_engine(true);
+    on_air_for(&mut sim, 3_000, &[]);
+    with_devices(&mut sim, &[(7, "aa")]);
+    on_air_for(&mut sim, 60_000, &[1]);
+    assert_eq!(plays(&sim), None);
+    assert_eq!(state(&sim).stranger, Some(Stranger::Left(host(1))));
+    let now = sim.now;
+    sim.call(|r, _| r.accept(now, 1));
+    on_air_for(&mut sim, 1_000, &[1]);
+    assert_eq!(plays(&sim), Some(host(1)));
+}
+
+/// DNS-SD gives one address of a device that has two: what plays with no break, and is announced
+/// from nowhere else, plays on.
+#[test]
+fn a_device_found_at_its_other_address_is_not_cut() {
+    let mut sim = an_engine(true);
+    with_devices(&mut sim, &[(7, "aa")]);
+    assert!(untouched(&on_air_for(&mut sim, 60_000, &[1])));
+    assert_eq!(plays(&sim), Some(host(1)));
 }
 
 #[test]

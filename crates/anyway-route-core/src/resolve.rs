@@ -148,11 +148,14 @@
 //!   a source filter in it lets nobody else be played. So of the announcements of the name at one
 //!   group, one that gives another sender is taken before the stored one when that sender is the
 //!   device: DNS-SD finds the device ID the unit is known by at that address, and not at the
-//!   stored one any more ([`Sub::moved_to`]). The name, the session and the group being the same
+//!   stored one any more (`Sub::moved_to`). The name, the session and the group being the same
 //!   tell nothing, as anybody can say them: then it is silent, says who sends
 //!   ([`Stranger::Moved`]), and a person who routes it again means that one. When the old
-//!   announcement has timed out, rules 21 and 22 decide as for any device of the name. What plays
-//!   is never left for this; of two paths, one that is down is followed while the other plays.
+//!   announcement has timed out, rules 21 and 22 decide as for any device of the name. Nobody at
+//!   the address the device has left is played ([`Stranger::Left`]): once its stream is announced
+//!   from the new one, what plays from the old one is left too, at once, since a device that took
+//!   the address over within 2 s left no gap to tell it by. Without that announcement what plays
+//!   goes on: DNS-SD may have found another address of the same device.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
@@ -210,6 +213,10 @@ pub const LOOK_EVERY_MS: u64 = 1_000;
 /// Rule 21: a stream received this long with nothing announcing it is said to be played by its
 /// address alone (discovery itself gives up on an announcement not repeated for as long).
 pub const UNANNOUNCED_MS: u64 = 300_000;
+/// Rule 24: how long a sender announced from another address is heard before it is said that nothing
+/// tells whether it is the same device: DNS-SD finds one whose address changed 1 to 3 s after it
+/// sends again (measured), and alert 3 (silence) comes 7 s after the last packet.
+pub const MOVED_SAID_MS: u64 = 4_000;
 /// Rule 17: the announcer part of a SAP key ("sap <host> <session id>"), None for other keys.
 fn sap_announcer(key: &str) -> Option<&str> {
     key.strip_prefix("sap ")?
@@ -341,6 +348,8 @@ pub enum Stranger {
     /// Its name is announced from this new address, which sends, and nothing tells that it is the
     /// same device: a person may say (rule 24).
     Moved(Ipv4Addr),
+    /// It sends from the address that the subscription's device had, and has left (rule 24).
+    Left(Ipv4Addr),
     /// Both its name and this one are announced there, and neither tells whose the sender is.
     Contested(String),
     /// Its announcer gave the address this name before, and nothing tells whose the sender is: a
@@ -680,6 +689,10 @@ struct Sub {
     accepted_ms: Option<u64>,
     /// Rule 24: the sender a person meant, who routed it again when it was said to have moved.
     person_moved: Option<Ipv4Addr>,
+    /// Rule 24: it was silent when the device it is known by was found at another address.
+    left_silent: bool,
+    /// Rule 24: who sends from another address, and since when: not said at once.
+    moved: Option<(Ipv4Addr, u64)>,
     /// The time now, as of the call under way.
     now_ms: u64,
     /// Rule 21: that its name is announced for another stream than its SDP's has been said.
@@ -797,6 +810,8 @@ impl Sub {
             plays_since: None,
             last_from: None,
             person_moved: None,
+            left_silent: false,
+            moved: None,
             accepted_ms: None,
             now_ms: 0,
             namesake_said: false,
@@ -1877,7 +1892,7 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
         Target::Follow(source) => {
             sub.state.taken = None;
             sub.set_conflict(addresses_named(&sub.name, sources) > 1);
-            follow(sub, source, now, acts);
+            follow(sub, source, sub.left(sources), now, acts);
         }
         // Rules 1, 9 and 10: nothing sighted; the last description stays joined.
         Target::Nothing => {
@@ -1923,7 +1938,13 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
 }
 
 /// Rules 2 to 8 for a sighted source.
-fn follow(sub: &mut Sub, source: &Source, now: u64, acts: &mut Vec<Action>) {
+fn follow(
+    sub: &mut Sub,
+    source: &Source,
+    left: Option<Ipv4Addr>,
+    now: u64,
+    acts: &mut Vec<Action>,
+) {
     let mut stream = source.stream.clone();
     // Rule 19: it is announced where the controller said (`may_follow`): followed from now. The
     // filter given stands until one like it is announced.
@@ -1939,6 +1960,8 @@ fn follow(sub: &mut Sub, source: &Source, now: u64, acts: &mut Vec<Action>) {
     sub.filter_waits = [false; 2];
     match (&sub.stored, &sub.joined) {
         (Some(set), _) if sub.filter_set[0] => stream.source = set.source,
+        // Rule 24: whoever sends from the old address is not it.
+        (_, Some(j)) if left.is_some() && j.stream.source == left => {}
         // An announcement's new filter waits until the path is silent.
         (_, Some(j)) if same_address(&j.stream, &stream) => {
             let has = j.stream.source;
@@ -2165,13 +2188,39 @@ impl Sub {
             Some(person) => person == a,
             None => self.device_at.contains(&a),
         };
-        if self.state.fine == Fine::Receiving && self.path_down.is_none_or(|(p, _)| p != 0)
-            || is_it(sender(stored))
-        {
+        let plays = self.state.fine == Fine::Receiving;
+        if plays && self.person_moved.is_some() || is_it(sender(stored)) {
             return None;
         }
         let its = group.iter().filter(|s| is_it(sender(&s.stream)));
         its.max_by_key(|s| s.seen).copied()
+    }
+
+    /// Rule 21: where DNS-SD finds the device it is known by.
+    fn locate(&mut self, devices: &BTreeMap<Ipv4Addr, Option<String>>) {
+        let device = self.unit.as_ref().and_then(|u| u.device.as_ref());
+        self.device_at = device
+            .map(|id| {
+                let its = devices.iter().filter(|(_, d)| d.as_ref() == Some(id));
+                its.map(|(a, _)| *a).collect()
+            })
+            .unwrap_or_default();
+        let away = self.has_left().is_some();
+        self.left_silent = away && (self.left_silent || self.state.fine != Fine::Receiving);
+    }
+
+    /// The address the unit it is known by sent from, when DNS-SD finds its device at another.
+    fn has_left(&self) -> Option<Ipv4Addr> {
+        let was = self.unit.as_ref()?.from?;
+        (!self.device_at.is_empty() && !self.device_at.contains(&was)).then_some(was)
+    }
+
+    /// Rule 24: the address that the device it is known by sent from, and has left.
+    fn left(&self, sources: &[Source]) -> Option<Ipv4Addr> {
+        let was = self.has_left()?;
+        let there =
+            |s: &Source| s.stream.name == self.name && self.device_at.contains(&sender(&s.stream));
+        (self.left_silent || sources.iter().any(there)).then_some(was)
     }
 
     /// Rule 21: whether it is an address with no name to go by.
@@ -2459,6 +2508,7 @@ fn group(
             }
         },
         disputed,
+        left: sub.left(sources),
         elsewhere: own.is_empty() && sources.iter().any(|s| s.stream.name == sub.name),
         waited: sub
             .newcomer
@@ -2548,13 +2598,8 @@ fn settle(
     acts: &mut Vec<Action>,
 ) {
     sub.now_ms = now;
+    sub.locate(devices);
     let device = sub.unit.as_ref().and_then(|u| u.device.as_ref());
-    sub.device_at = device
-        .map(|id| {
-            let its = devices.iter().filter(|(_, d)| d.as_ref() == Some(id));
-            its.map(|(a, _)| *a).collect()
-        })
-        .unwrap_or_default();
     let plays = sub.confirmed[0].and_then(|(a, _)| devices.get(&a)?.as_ref());
     sub.device_other = matches!((device, plays), (Some(known), Some(plays)) if known != plays);
     let Some(j) = sub.joined.as_ref() else {
@@ -2803,7 +2848,18 @@ fn settle(
 
 impl Sub {
     /// Rule 21: why nobody is played, said when it changes and shown while it lasts.
-    fn say_who(&mut self, who: Who, before: bool, at: Address) {
+    fn say_who(&mut self, mut who: Who, before: bool, at: Address) {
+        let now = self.now_ms;
+        self.moved = match who {
+            Who::Moved(a) => self.moved.filter(|(b, _)| *b == a).or(Some((a, now))),
+            _ => None,
+        };
+        if self
+            .moved
+            .is_some_and(|(_, since)| now.saturating_sub(since) < MOVED_SAID_MS)
+        {
+            who = Who::Nobody;
+        }
         let name = &self.name;
         let to = format!("sends to its address ({}:{})", at.0, at.1);
         let (stranger, line) = match who {
@@ -2823,6 +2879,10 @@ impl Sub {
             Who::Moved(a) => (
                 Some(Stranger::Moved(a)),
                 format!("not played: {name} is announced from another address, {a}, which sends, and nothing tells whether it is the same device"),
+            ),
+            Who::Left(a) => (
+                Some(Stranger::Left(a)),
+                format!("not played: {a} {to}, and the device that is {name} has another address now"),
             ),
             Who::Several(a) => (
                 Some(Stranger::Several(a)),
@@ -2863,7 +2923,7 @@ impl Sub {
         );
         self.state.stranger = None;
         self.newcomer = None;
-        self.person_moved = None;
+        (self.person_moved, self.moved) = (None, None);
         self.last_from = from[0].or(from[1]);
         let now = self.now_ms;
         let played = self.plays_since.filter(|(a, f, _)| (*a, *f) == (at, from));
@@ -3213,6 +3273,8 @@ pub struct Resolver {
     /// The device ID DNS-SD gives the device at each address; None where two devices are found
     /// at one address (one of them gone, and not yet dropped).
     devices: BTreeMap<Ipv4Addr, Option<String>>,
+    /// They have changed since the last tick, which looks at every subscription then (rule 24).
+    devices_new: bool,
     /// Sightings so far, to tell which source is newest.
     sightings: u64,
     /// Rule 16: that sources were turned away has been said.
@@ -3245,6 +3307,7 @@ impl Resolver {
             held: Vec::new(),
             device_present,
             devices: BTreeMap::new(),
+            devices_new: false,
             sightings: 0,
             full_said: false,
             most: MAX_SOURCES,
@@ -3521,6 +3584,7 @@ impl Resolver {
     /// The device ID DNS-SD gives the device at each address (None where two are found at one):
     /// rules 21 and 22, weighed at the next reports.
     pub fn set_devices(&mut self, devices: BTreeMap<Ipv4Addr, Option<String>>) {
+        self.devices_new |= self.devices != devices;
         self.devices = devices;
     }
 
@@ -3571,6 +3635,7 @@ impl Resolver {
         let Some(sub) = self.subs.get_mut(&id) else {
             return acts;
         };
+        sub.locate(&self.devices);
         sub.state.delay_ms = report.delay_ms;
         sub.state.counters = report.counters;
         sub.resyncs_seen(now_ms, report.player, report.counters[3]);
@@ -3754,7 +3819,9 @@ impl Resolver {
     pub fn tick(&mut self, now_ms: u64) -> Vec<Action> {
         let mut acts = Vec::new();
         let mut went_missing = false;
+        let devices_new = std::mem::take(&mut self.devices_new);
         for sub in self.subs.values_mut() {
+            sub.locate(&self.devices);
             let was_missing = sub.state.fine == Fine::Missing;
             sub.check_missing(now_ms);
             if !was_missing && sub.state.fine == Fine::Missing {
@@ -3769,7 +3836,10 @@ impl Resolver {
                     && [0, 1]
                         .into_iter()
                         .any(|p| sub.filter_waits[p] && !sub.keeps_filter(p, now_ms));
-            if filter_due || (sub.state.fine == Fine::Missing && (!was_missing || moves_due)) {
+            if devices_new
+                || filter_due
+                || (sub.state.fine == Fine::Missing && (!was_missing || moves_due))
+            {
                 evaluate(sub, &self.sources, self.device_present, now_ms, &mut acts);
             }
             sub.check_timers(&mut acts, now_ms);

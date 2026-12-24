@@ -93,6 +93,8 @@ pub struct Group {
     pub vouched: bool,
     /// The addresses where DNS-SD finds the device it is known by.
     pub device: Vec<Ipv4Addr>,
+    /// The address the device it is known by had, and has left: nobody there is it.
+    pub left: Option<Ipv4Addr>,
     /// Its name is announced somewhere else.
     pub elsewhere: bool,
     /// It fell silent because it could not be told who sends, and nothing has settled it since:
@@ -131,6 +133,8 @@ pub enum Who {
     Elsewhere(Ipv4Addr),
     /// Its name is announced from this address, which sends, and not from the source filter's.
     Moved(Ipv4Addr),
+    /// This one sends from the address that the device it is known by has left.
+    Left(Ipv4Addr),
     /// Several send, and nothing tells which is its own.
     Several(Ipv4Addr),
     /// This other name is announced there, and the sender is not told to be its own.
@@ -139,6 +143,19 @@ pub enum Who {
 
 /// Who is played on the only or the first path, of the steady senders `heard`.
 pub fn first(g: &Group, heard: &[Heard]) -> Who {
+    if let Some(left) = g.left.filter(|_| !g.bare) {
+        let others: Vec<Heard> = heard.iter().filter(|h| h.from != left).copied().collect();
+        if others.len() < heard.len() {
+            let rest = Group {
+                left: None,
+                ..g.clone()
+            };
+            return match first(&rest, &others) {
+                Who::Nobody => Who::Left(left),
+                who => who,
+            };
+        }
+    }
     let has = |a: Ipv4Addr| heard.iter().any(|h| h.from == a);
     let of = |list: &[Ipv4Addr]| {
         // The one last played before any other.
