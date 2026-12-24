@@ -459,7 +459,8 @@ pick of inputs or a new clock opens it again on the same session and group, with
 it first; disabling it, deleting it, a new address and anything else that stops it withdraws its
 announcement at once, and so does stopping the engine. After a restart it is the same session at
 the same address to receivers (a new machine address makes it a new session to them, as SAP
-knows a session by its origin). Another origin's announcement is a clash
+knows a session by its origin; an engine that knows this one by its device ID follows it, see
+"Whose audio is played"). Another origin's announcement is a clash
 when any of its streams is at a send's group and port, not only its first.
 
 **The PTP clock the sends are timed by.** In short: when sending on a wired link, Anyway Route
@@ -1039,7 +1040,7 @@ opposite has held for the time given, so a condition that comes and goes stays r
 |---|---|---|---|
 | 1 clock unlocked | fail | a PTP clock runs (role 1, 2 or 3) and is not locked for 10 s | locked, or no clock running, for 10 s |
 | 2 leader changed | warn | the leader followed changes from one known leader to another (the text says from and to) | no further change for 60 s |
-| 3 silence | fail | an enabled subscription is missing (no packet for 2 s) for 5 s | receiving for 5 s; at once when it is disabled or removed |
+| 3 silence | fail | an enabled subscription is missing (no packet for 2 s) for 5 s, but not while alert 23 says that its stream is sent from another address | receiving for 5 s; at once when it is disabled or removed |
 | 4 sync lost | warn | flag 4 (clock holdover: the PTP lock it is timed by is gone) for 2 s | the flag down for 10 s |
 | 5 resyncing | warn | flag 512 is set (see "Resyncing": that rule has its own hysteresis) | the flag is cleared |
 | 6 margin low | warn | receiving, and the headroom under 1 ms in every second for 3 s | 2 ms or more in every second for 10 s; at once when it stops receiving |
@@ -1084,6 +1085,14 @@ is announced there decides:
 In the place of a sender known from before, one that no announcement gives is played only after
 it has sent for 35 s, unless its name is announced anew meanwhile; alert 23 says who it is and
 that it plays by itself then, and pointing the subscription at its stream again plays it at once.
+
+**A device whose address changed** (a DHCP renewal). Its old announcement stands for up to 300 s,
+and the source filter in it (Anyway engines give one) admits only the old address. It is followed
+to the new one by itself, within seconds, when DNS-SD finds the device ID it is known by there, and
+at the old address no more. Else nothing tells it from a device that only uses its name: it is
+silent, alert 23 (not alert 3) says who sends and ends with "Route it again to play it", and
+pointing the subscription at its stream again plays that sender. Once the old announcement has
+timed out, the table above and alert 24 hold.
 While it plays and nothing says that it is the stream's own, alert 24 says so. After a silence because it could
 not be told who sends, no sender is known, also after a restart of the engine: a lone one waits
 like a new one, until the unit known before has played for 35 s from the address it had. When two or more send and nothing tells which is right, none is played: the stream

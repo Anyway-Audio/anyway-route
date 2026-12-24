@@ -9,6 +9,16 @@ listed at its end.
 
 ## Unreleased
 
+### Fixed: five minutes of silence after a device's address changed
+
+- When a running engine got another address (a DHCP renewal), the others were silent on its
+  streams until its old announcement ran out, 300 s, and the alert said "no packets". They now
+  follow it within seconds, if DNS-SD finds the device ID they know it by at the new address. A
+  device that only has the name, or the old address, is not played for it.
+- If it can't be told that it is the same device, the alert says which address sends now, and
+  "Play it" plays it at once.
+- An engine that plays its own stream no longer says "unit replaced" when its own address changes.
+
 ### Fixed: minutes of silence on the other engines after the engine that led the clock was gone
 
 - On a network whose only PTP clocks are Route engines, the leader's cable out or its program

@@ -2037,3 +2037,187 @@ fn audio_announced_under_another_name_is_never_played_whatever_happens() {
     }
     assert!(own > 0 && both > 0, "{own} {both}");
 }
+
+// Rule 24
+
+/// "Pulpit" as an engine announces it from host `n`: with itself as the source filter.
+fn filtered(n: u8, session: u64) -> StreamInfo {
+    StreamInfo {
+        source: Some(host(n)),
+        ..from("Pulpit", n, session, GROUP)
+    }
+}
+
+/// "Pulpit" received from host 1, which DNS-SD finds as device "aa" when `known`.
+fn an_engine(known: bool) -> Sim {
+    let mut sim = sim(&[sub(1, "Pulpit", None)]);
+    if known {
+        with_devices(&mut sim, &[(1, "aa")]);
+    }
+    sim.found(&filtered(1, 11), 1);
+    let acts = on_air_for(&mut sim, 1_000, &[1]);
+    assert_eq!(plays(&sim), Some(host(1)));
+    let unit = kept(&acts).unwrap();
+    assert_eq!(unit.device.as_deref(), known.then_some("aa"));
+    sim
+}
+
+/// Its address changes to host `n`; the old announcement stands.
+fn moves(sim: &mut Sim, n: u8) {
+    sim.found(&filtered(n, 11), n);
+    with_devices(sim, &[(n, "aa")]);
+}
+
+#[test]
+fn a_known_device_whose_address_changed_plays_again_at_once_and_back() {
+    let mut sim = an_engine(true);
+    for n in [7, 1, 9, 7] {
+        on_air_for(&mut sim, 1_000, &[]);
+        moves(&mut sim, n);
+        on_air_for(&mut sim, 2_500, &[n]);
+        assert_eq!(plays(&sim), Some(host(n)));
+        assert!(!sim.flags(1).unit_replaced);
+        assert!(!sim.flags(1).name_conflict);
+        // Remembered: an engine started again takes it from there.
+        let stored = sim.r.subs[&1].stored.as_ref().unwrap();
+        assert_eq!(stored.source, Some(host(n)));
+        assert!(untouched(&on_air_for(&mut sim, 60_000, &[n])));
+    }
+}
+
+#[test]
+fn a_known_device_is_followed_when_dns_sd_finds_it_long_after_its_announcement() {
+    let mut sim = an_engine(true);
+    sim.found(&filtered(7, 11), 7);
+    on_air_for(&mut sim, 40_000, &[7]);
+    assert_eq!(plays(&sim), None);
+    with_devices(&mut sim, &[(7, "aa")]);
+    on_air_for(&mut sim, 2_500, &[7]);
+    assert_eq!(plays(&sim), Some(host(7)));
+}
+
+/// The name, the session and the group are the same, and nothing tells the device: a person does.
+#[test]
+fn a_device_that_cannot_be_told_waits_for_a_person_and_says_who_sends() {
+    let nobody: &[(u8, &str)] = &[];
+    for (known, found) in [(false, nobody), (true, nobody), (true, &[(7, "bb")])] {
+        let mut sim = an_engine(known);
+        sim.found(&filtered(7, 11), 7);
+        with_devices(&mut sim, found);
+        let acts = on_air_for(&mut sim, 200_000, &[7]);
+        assert_eq!(plays(&sim), None);
+        assert_eq!(state(&sim).stranger, Some(Stranger::Moved(host(7))));
+        assert!(all_said(&acts).contains("192.0.2.7"), "{}", all_said(&acts));
+        let now = sim.now;
+        sim.call(|r, _| r.accept(now, 1));
+        on_air_for(&mut sim, 5_000, &[7]);
+        assert_eq!(plays(&sim), Some(host(7)));
+        assert_eq!(state(&sim).stranger, None);
+        assert!(!sim.flags(1).unit_replaced);
+    }
+}
+
+#[test]
+fn a_person_who_routes_it_again_means_the_one_that_was_shown() {
+    let mut sim = an_engine(false);
+    sim.found(&filtered(7, 11), 7);
+    on_air_for(&mut sim, 5_000, &[7]);
+    assert_eq!(state(&sim).stranger, Some(Stranger::Moved(host(7))));
+    sim.found(&filtered(8, 12), 8);
+    let now = sim.now;
+    sim.call(|r, _| r.accept(now, 1));
+    on_air_for(&mut sim, 5_000, &[8]);
+    assert_eq!(plays(&sim), None);
+}
+
+#[test]
+fn a_device_that_takes_over_the_old_address_or_the_name_is_never_played() {
+    // Another at the old address, with a stream of its own at the group; and the device moved.
+    let mut sim = an_engine(true);
+    sim.found(&from("Vox", 1, 33, GROUP), 1);
+    on_air_for(&mut sim, 5_000, &[]);
+    on_air_for(&mut sim, 5_000, &[1]);
+    assert_eq!(plays(&sim), None);
+    sim.found(&filtered(7, 11), 7);
+    with_devices(&mut sim, &[(7, "aa"), (1, "bb")]);
+    on_air_for(&mut sim, 5_000, &[1, 7]);
+    assert_eq!(plays(&sim), Some(host(7)));
+    // One that announces the name as from the device's new address, and names itself the sender.
+    let mut sim = an_engine(true);
+    let forged = StreamInfo {
+        source: Some(host(9)),
+        ..filtered(7, 11)
+    };
+    sim.found(&forged, 7);
+    with_devices(&mut sim, &[(7, "aa")]);
+    on_air_for(&mut sim, 60_000, &[9]);
+    assert_eq!(plays(&sim), None);
+    // One with the device's ID beside it, while the device sends, and while it is only silent.
+    let mut sim = an_engine(true);
+    sim.found(&filtered(9, 11), 9);
+    with_devices(&mut sim, &[(1, "aa"), (9, "aa")]);
+    assert!(untouched(&on_air_for(&mut sim, 60_000, &[1, 9])));
+    on_air_for(&mut sim, 60_000, &[9]);
+    assert_eq!(plays(&sim), None);
+}
+
+#[test]
+fn two_engines_that_swap_addresses_are_each_followed() {
+    let vox = |n: u8| StreamInfo {
+        source: Some(host(n)),
+        ..from("Vox", n, 22, SECOND)
+    };
+    let mut sim = an_engine(true);
+    sim.found(&vox(2), 2);
+    with_devices(&mut sim, &[(1, "aa"), (2, "bb")]);
+    on_air_for(&mut sim, 1_000, &[1]);
+    // Both off, then each at the other's address; both old announcements stand.
+    on_air_for(&mut sim, 2_500, &[]);
+    sim.found(&filtered(2, 11), 2);
+    sim.found(&vox(1), 1);
+    with_devices(&mut sim, &[(2, "aa"), (1, "bb")]);
+    on_air_for(&mut sim, 2_500, &[2]);
+    assert_eq!(plays(&sim), Some(host(2)));
+    assert!(!sim.flags(1).unit_replaced);
+}
+
+/// The first of two networks gives the device another address: the second path plays on, with no
+/// break, and the first is followed.
+#[test]
+fn one_path_of_two_is_followed_to_its_new_address_while_the_other_plays() {
+    let two = |n: u8| {
+        let first = filtered(n, 11);
+        let second = StreamInfo {
+            destination: SECOND.parse().unwrap(),
+            source: Some(host(101)),
+            ..first.clone()
+        };
+        (first, second)
+    };
+    let announce = |sim: &mut Sim, n: u8| {
+        let (stream, second) = two(n);
+        let addresses = vec![address(&stream), address(&second)];
+        let sighting = Sighting {
+            stream,
+            key: key(n, 11),
+            heard_from: Some(host(n)),
+            second: Some(second),
+            addresses,
+        };
+        sim.call(|r, now| r.found(now, sighting));
+    };
+    let patch = two_paths(&two(1).0, Some(&two(1).1));
+    let mut sim = sim(&[patch]);
+    with_devices(&mut sim, &[(1, "aa")]);
+    announce(&mut sim, 1);
+    on_air_both_for(&mut sim, 2_000, &[1], &[(101, 1)]);
+    assert_eq!(both_from(&sim), [Some(host(1)), Some(host(101))]);
+    on_air_both_for(&mut sim, 3_000, &[], &[(101, 7)]);
+    announce(&mut sim, 7);
+    with_devices(&mut sim, &[(7, "aa")]);
+    for _ in 0..50 {
+        on_air_both(&mut sim, &[7], &[(101, 7)]);
+        assert_eq!(sim.fine(1), Fine::Receiving);
+    }
+    assert_eq!(both_from(&sim), [Some(host(7)), Some(host(101))]);
+}

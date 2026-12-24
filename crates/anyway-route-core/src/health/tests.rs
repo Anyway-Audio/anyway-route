@@ -29,6 +29,7 @@ fn link(id: u32, fine: Fine) -> LinkInput {
     LinkInput {
         id,
         enabled: true,
+        explained: false,
         fine,
         flags: Flags::default(),
         since_start: Counts::default(),

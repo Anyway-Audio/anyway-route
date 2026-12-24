@@ -699,6 +699,8 @@ pub struct LinkInput {
     pub enabled: bool,
     pub fine: Fine,
     pub flags: Flags,
+    /// Alert 23 says why it is silent, and that packets come: Silence does not say that none do.
+    pub explained: bool,
     /// Its counts since the engine started.
     pub since_start: Counts,
 }
@@ -1015,7 +1017,7 @@ impl Health {
             // agrees with the alert as it stands: it stops a change on its way, so a raise
             // or a clear needs its whole time held without a break.
             let silence = match l.fine {
-                Fine::Missing => Some(true),
+                Fine::Missing => Some(!l.explained),
                 Fine::Receiving => Some(false),
                 _ => Some(link.silence.raised),
             };

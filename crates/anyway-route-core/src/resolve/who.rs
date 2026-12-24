@@ -79,6 +79,8 @@ pub struct Group {
     pub filter: Option<Ipv4Addr>,
     /// Whether its own name is announced there, and the addresses those announcements give.
     pub own: Option<Vec<Ipv4Addr>>,
+    /// The sender each announcement of its name gives there: its source filter, else its origin.
+    pub senders: Vec<Ipv4Addr>,
     /// The other names announced there.
     pub others: Vec<Other>,
     /// The sender playing there now, confirmed as its own, with no gap since.
@@ -127,6 +129,8 @@ pub enum Who {
     /// This one sends, nothing is announced there, and its name is announced (or its other path
     /// is) elsewhere.
     Elsewhere(Ipv4Addr),
+    /// Its name is announced from this address, which sends, and not from the source filter's.
+    Moved(Ipv4Addr),
     /// Several send, and nothing tells which is its own.
     Several(Ipv4Addr),
     /// This other name is announced there, and the sender is not told to be its own.
@@ -164,7 +168,11 @@ pub fn first(g: &Group, heard: &[Heard]) -> Who {
         return Who::Anothers(o.name.clone());
     }
     if let Some(a) = g.filter {
-        return play(Some(a).filter(|a| has(*a)));
+        let moved = || g.senders.iter().copied().find(|s| has(*s));
+        return match has(a) {
+            true => Who::Play(a),
+            false => moved().map_or(Who::Nobody, Who::Moved),
+        };
     }
     if let Some(o) = g.others.first() {
         let told: Vec<Ipv4Addr> = own

@@ -200,6 +200,9 @@ pub struct Core {
     /// The name the default send will take (see NewPatch::send_name); empty = not known.
     send_name: String,
     resolver: Resolver,
+    /// The address its streams are sent from, as the program last told: this device is not among
+    /// those it finds.
+    own_address: Option<Ipv4Addr>,
     /// What each send should do and what state it is in.
     sends: SendMachine,
     history: History,
@@ -793,6 +796,7 @@ impl Core {
             who: FaceSource::device(),
             unicast_for: BTreeMap::new(),
             face_states: Vec::new(),
+            own_address: None,
             identity: Identity {
                 aid: [0; 16],
                 caps: ENGINE_CAPS,
@@ -2789,6 +2793,9 @@ impl Core {
                     enabled: s.enabled,
                     fine: state.map_or(Fine::Missing, |st| st.fine),
                     flags: state.map(|st| st.flags).unwrap_or_default(),
+                    explained: state.is_some_and(|st| {
+                        matches!(st.stranger, Some(crate::resolve::Stranger::Moved(_)))
+                    }),
                     since_start: self
                         .dropouts
                         .counters(s.id)
@@ -3121,6 +3128,28 @@ impl Core {
         (page, total)
     }
 
+    /// Whose packets a subscription's session takes, per path.
+    #[cfg(test)]
+    pub fn resolver_takes(&self, id: u32) -> [Option<Ipv4Addr>; 2] {
+        self.resolver.takes(id)
+    }
+
+    /// The address its streams are sent from, once its identity is set: a stream of its own that
+    /// it plays is known by its device ID, as another device's is, also at another address.
+    pub fn set_own_address(&mut self, address: Ipv4Addr) {
+        self.own_address = Some(address);
+        self.resolver.set_devices(self.own_device().collect());
+    }
+
+    fn own_device(&self) -> impl Iterator<Item = (Ipv4Addr, Option<String>)> + use<> {
+        let aid = self.identity.aid;
+        let at = self
+            .own_address
+            .filter(|a| aid != [0; 16] && !a.is_unspecified());
+        at.map(|a| (a, Some(crate::network::device_id(&aid))))
+            .into_iter()
+    }
+
     /// The other AES70 devices found by DNS-SD, as the browser says them now (in name order).
     /// The first [`crate::profile::Profile::engines`] are listed; while more are found, an alert says how
     /// many (at least, when the browser's table is full too).
@@ -3128,9 +3157,10 @@ impl Core {
         let profile = self.patch.profile;
         let most = profile.engines();
         let found = engines.len();
-        // Who is at each address, for the resolver's rules 21 and 22 (weighed at the next report).
-        self.resolver
-            .set_devices(crate::network::devices_by_address(&engines));
+        // Who is at each address, for the resolver's rules 21 to 24 (weighed at the next report).
+        let mut devices = crate::network::devices_by_address(&engines);
+        devices.extend(self.own_device());
+        self.resolver.set_devices(devices);
         // Those that state this device's ID: the engine is never in its own list. Two systems
         // from one image, which only a person can tell from one another.
         let own = self.identity.aid;
@@ -3807,6 +3837,7 @@ fn not_played(name: &str, state: &State) -> Option<String> {
     }
     Some(match state.stranger.as_ref()? {
         Stranger::NotYet(a) => format!("{a} sends to {name}'s address, and nothing says yet that it is {name}: not played yet. It plays by itself once it has sent for {} s, unless another name is announced there. {ROUTE_AGAIN}", crate::resolve::NEWCOMER_MS / 1000),
+        Stranger::Moved(a) => format!("{name} is announced from another address, {a}, which sends, and nothing tells whether it is the same device (its address may have changed): not played. {ROUTE_AGAIN}"),
         Stranger::Elsewhere(a) => format!("{a} sends to {name}'s address, and nothing says that it is {name}: not played"),
         Stranger::Several(a) => format!("{a} and others send to {name}'s address, and nothing tells which of them is {name}: none is played"),
         Stranger::Before(other) => format!("{name}'s address was {other}'s before: which of them sends there now cannot be told: not played"),

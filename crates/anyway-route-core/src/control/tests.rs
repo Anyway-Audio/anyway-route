@@ -3608,6 +3608,88 @@ fn alerts_of(p: &mut Peer, dev: &mut Device, e: u32, kind: AlertKind) -> Vec<Ale
         .collect()
 }
 
+/// A device's address changed and nothing tells that it is the same one: the alert says who sends,
+/// never that no packets come, and pointing the subscription at its name again (one press) plays it.
+/// With its device ID found at the new address it plays by itself.
+#[test]
+fn a_device_at_another_address_is_played_by_its_id_or_by_a_person() {
+    use crate::resolve::{Fine, Heard};
+    for known in [false, true] {
+        let d = Dir::new("moved");
+        let core = open(&d);
+        let mut c = lock(&core);
+        let at = |n: u8| Ipv4Addr::new(192, 0, 2, n);
+        let found = |n: u8| crate::network::FoundEngine {
+            name: "Engine".into(),
+            ws_url: String::new(),
+            address: format!("192.0.2.{n}:65000"),
+            aid: [7; 16],
+            caps: 0,
+        };
+        let seen = |n: u8| Sighting {
+            stream: StreamInfo {
+                origin: at(n),
+                source: Some(at(n)),
+                ..stream("Pulpit")
+            },
+            key: format!("sap 192.0.2.{n} 7"),
+            heard_from: Some(at(n)),
+            second: None,
+            addresses: Vec::new(),
+        };
+        // Host `n` sends for `secs`, from `ms` on.
+        let on_air = |c: &mut Core, ms: u64, secs: u64, n: u8| {
+            let mut last = None;
+            for now in (ms..ms + secs * 1_000).step_by(100) {
+                let plays = c.resolver_takes(1).contains(&Some(at(n)));
+                last = if plays { Some(now) } else { last };
+                let mut r = Report {
+                    joined: true,
+                    playing: plays,
+                    packet_age_ms: last.map(|t| now - t),
+                    ..report([0; 4])
+                };
+                r.look.number = now;
+                r.look.paths[0] = vec![Heard {
+                    from: at(n),
+                    packets: 100,
+                    ssrc: 1,
+                    sequence: now as u16,
+                    timestamp: now as u32 * 48,
+                }];
+                c.report(now, now, 1, r);
+                c.tick(now, now);
+                c.take_actions();
+            }
+            c.state(1).unwrap().fine
+        };
+        c.add(1, 1, sub(1, "Pulpit", &[(1, 1), (2, 2)], None))
+            .unwrap();
+        c.set_engines(1, if known { vec![found(1)] } else { Vec::new() });
+        c.found(1, 1, seen(1));
+        assert_eq!(on_air(&mut c, 100, 5, 1), Fine::Receiving);
+        c.found(6_000, 6_000, seen(2));
+        c.set_engines(6_000, if known { vec![found(2)] } else { Vec::new() });
+        let fine = on_air(&mut c, 6_000, 30, 2);
+        let alerts = c.health().alerts();
+        let of = |kind: AlertKind| alerts.iter().find(|a| a.kind == kind);
+        if known {
+            assert_eq!(fine, Fine::Receiving);
+            assert!(of(AlertKind::AddressTaken).is_none() && of(AlertKind::UnitReplaced).is_none());
+            continue;
+        }
+        assert_eq!(fine, Fine::Missing);
+        assert!(of(AlertKind::Silence).is_none(), "packets come");
+        let text = of(AlertKind::AddressTaken).unwrap().text.clone();
+        assert!(text.contains("192.0.2.2, which sends"), "{text}");
+        assert!(text.ends_with(crate::health::ROUTE_AGAIN), "{text}");
+        c.set_source(40_000, 40_000, 1, "Pulpit".into(), None)
+            .unwrap();
+        assert_eq!(on_air(&mut c, 40_100, 5, 2), Fine::Receiving);
+        assert!(!c.state(1).unwrap().flags.unit_replaced);
+    }
+}
+
 /// A device renamed in place is silent until a person takes its new name into the subscription:
 /// one press, one save, the map kept. When another name has come to the address meanwhile, the
 /// one the person saw is waited for, and nobody is played.

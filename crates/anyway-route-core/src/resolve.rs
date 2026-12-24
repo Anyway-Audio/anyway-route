@@ -144,6 +144,15 @@
 //!   against a listing only once the two have said the same (`Announced::told_alike`). A device
 //!   that only lists is so not moved, or silenced, by one packet in its name. One that both
 //!   lists and announces still is, as one that only announces is.
+//! - **Rule 24, a device whose address changed.** Its old announcement stands for up to 300 s, and
+//!   a source filter in it lets nobody else be played. So of the announcements of the name at one
+//!   group, one that gives another sender is taken before the stored one when that sender is the
+//!   device: DNS-SD finds the device ID the unit is known by at that address, and not at the
+//!   stored one any more ([`Sub::moved_to`]). The name, the session and the group being the same
+//!   tell nothing, as anybody can say them: then it is silent, says who sends
+//!   ([`Stranger::Moved`]), and a person who routes it again means that one. When the old
+//!   announcement has timed out, rules 21 and 22 decide as for any device of the name. What plays
+//!   is never left for this; of two paths, one that is down is followed while the other plays.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
@@ -329,6 +338,9 @@ pub enum Stranger {
     Elsewhere(Ipv4Addr),
     /// One of several, none of them told to be its own.
     Several(Ipv4Addr),
+    /// Its name is announced from this new address, which sends, and nothing tells that it is the
+    /// same device: a person may say (rule 24).
+    Moved(Ipv4Addr),
     /// Both its name and this one are announced there, and neither tells whose the sender is.
     Contested(String),
     /// Its announcer gave the address this name before, and nothing tells whose the sender is: a
@@ -666,6 +678,8 @@ struct Sub {
     last_from: Option<Ipv4Addr>,
     /// When a person last pointed it at its stream.
     accepted_ms: Option<u64>,
+    /// Rule 24: the sender a person meant, who routed it again when it was said to have moved.
+    person_moved: Option<Ipv4Addr>,
     /// The time now, as of the call under way.
     now_ms: u64,
     /// Rule 21: that its name is announced for another stream than its SDP's has been said.
@@ -782,6 +796,7 @@ impl Sub {
             heard_ms: None,
             plays_since: None,
             last_from: None,
+            person_moved: None,
             accepted_ms: None,
             now_ms: 0,
             namesake_said: false,
@@ -850,6 +865,7 @@ impl Sub {
         self.heard_ms = None;
         self.plays_since = None;
         self.under_of = None;
+        self.person_moved = None;
         self.state.stranger = None;
         self.state.shared = None;
         self.unannounced_said = false;
@@ -1591,14 +1607,15 @@ enum Target<'a> {
 fn best<'a>(sub: &Sub, group: &[&'a Source]) -> &'a Source {
     let stored = sub.stored_now();
     let followed = sub.joined.as_ref().and_then(|j| j.key.as_deref());
-    group
-        .iter()
-        .copied()
-        .find(|s| {
-            stored.is_some_and(|st| {
-                same_address(st, &s.stream)
-                    && same_format(st, &s.stream)
-                    && st.source == s.stream.source
+    let moved = sub.moved_to(group);
+    moved
+        .or_else(|| {
+            group.iter().copied().find(|s| {
+                stored.is_some_and(|st| {
+                    same_address(st, &s.stream)
+                        && same_format(st, &s.stream)
+                        && st.source == s.stream.source
+                })
             })
         })
         .or_else(|| {
@@ -2064,6 +2081,11 @@ fn claims(source: &Announced) -> impl Iterator<Item = Ipv4Addr> + '_ {
         .flatten()
 }
 
+/// The address a description says its stream is sent from: its source filter, else its origin.
+fn sender(stream: &StreamInfo) -> Ipv4Addr {
+    stream.source.unwrap_or(stream.origin)
+}
+
 /// Whether the announcement has a stream at this address.
 fn is_at(source: &Announced, at: Address) -> bool {
     address(&source.stream) == at
@@ -2134,6 +2156,24 @@ fn announced_at<'a>(
 }
 
 impl Sub {
+    /// Rule 24: of the announcements of its stream at one address, the newest whose sender is the
+    /// device it is known by, at another address than the stored one; None while what is stored
+    /// is still that device's, or plays.
+    fn moved_to<'a>(&self, group: &[&'a Source]) -> Option<&'a Source> {
+        let stored = self.stored_now()?;
+        let is_it = |a: Ipv4Addr| match self.person_moved {
+            Some(person) => person == a,
+            None => self.device_at.contains(&a),
+        };
+        if self.state.fine == Fine::Receiving && self.path_down.is_none_or(|(p, _)| p != 0)
+            || is_it(sender(stored))
+        {
+            return None;
+        }
+        let its = group.iter().filter(|s| is_it(sender(&s.stream)));
+        its.max_by_key(|s| s.seen).copied()
+    }
+
     /// Rule 21: whether it is an address with no name to go by.
     fn is_bare(&self) -> bool {
         match self.follow {
@@ -2404,6 +2444,7 @@ fn group(
         bare: sub.is_bare(),
         filter,
         own: (!own.is_empty()).then(|| own.iter().flat_map(|s| list(s)).collect()),
+        senders: own.iter().map(|s| sender(&s.stream)).collect(),
         others,
         known: sub.known_at(path, at),
         certain: sub.certain[path],
@@ -2779,6 +2820,10 @@ impl Sub {
                 Some(Stranger::Elsewhere(a)),
                 format!("not played: {a} {to}, and nothing says that it is {name}"),
             ),
+            Who::Moved(a) => (
+                Some(Stranger::Moved(a)),
+                format!("not played: {name} is announced from another address, {a}, which sends, and nothing tells whether it is the same device"),
+            ),
             Who::Several(a) => (
                 Some(Stranger::Several(a)),
                 format!("not played: {a} is one of several that {to}, and nothing tells which is {name}"),
@@ -2818,6 +2863,7 @@ impl Sub {
         );
         self.state.stranger = None;
         self.newcomer = None;
+        self.person_moved = None;
         self.last_from = from[0].or(from[1]);
         let now = self.now_ms;
         let played = self.plays_since.filter(|(a, f, _)| (*a, *f) == (at, from));
@@ -3490,7 +3536,13 @@ impl Resolver {
                 // Silent: it starts from nothing remembered.
                 sub.set_flag(|f| &mut f.unit_replaced, false, "the new unit is accepted");
                 let known = sub.unit.is_some();
+                // Rule 24: the one the person was shown.
+                let shown = match sub.state.stranger {
+                    Some(Stranger::Moved(a)) => Some(a),
+                    _ => None,
+                };
                 sub.forget_unit();
+                sub.person_moved = shown;
                 if let Some(sdp) = sub.stored_sdp.clone().filter(|_| known) {
                     // In the patch too: an engine started again is to know no more.
                     acts.push(Action::Remember {
@@ -3711,10 +3763,12 @@ impl Resolver {
             // Rule 7: while missing, a move held back for 30 s may be due.
             let moves_due = was_missing && sub.joined.is_some() && sub.streak.is_some();
             // A new filter waited for its path to be silent.
-            let filter_due = sub.joined.is_some()
-                && [0, 1]
-                    .into_iter()
-                    .any(|p| sub.filter_waits[p] && !sub.keeps_filter(p, now_ms));
+            // Rule 24: DNS-SD may find the device after its announcement came.
+            let filter_due = sub.path_down.is_some() && sub.joined.is_some()
+                || sub.joined.is_some()
+                    && [0, 1]
+                        .into_iter()
+                        .any(|p| sub.filter_waits[p] && !sub.keeps_filter(p, now_ms));
             if filter_due || (sub.state.fine == Fine::Missing && (!was_missing || moves_due)) {
                 evaluate(sub, &self.sources, self.device_present, now_ms, &mut acts);
             }
@@ -3824,6 +3878,12 @@ impl Resolver {
     pub fn joined(&self, id: u32) -> Option<(&StreamInfo, Option<&StreamInfo>)> {
         let j = self.subs.get(&id)?.joined.as_ref()?;
         Some((&j.stream, j.second.as_ref()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn takes(&self, id: u32) -> [Option<Ipv4Addr>; 2] {
+        let j = self.subs.get(&id).and_then(|s| s.joined.as_ref());
+        j.map(|j| j.from).unwrap_or_default()
     }
 
     fn evaluate_all(&mut self, now_ms: u64, mut acts: Vec<Action>) -> Vec<Action> {

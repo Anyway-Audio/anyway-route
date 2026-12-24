@@ -43,6 +43,11 @@ pub struct FoundEngine {
     pub caps: u32,
 }
 
+/// A device ID as the patch file keeps it, in hexadecimal.
+pub fn device_id(aid: &[u8; 16]) -> String {
+    aid.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The device ID (hexadecimal) of the device found at each IPv4 address; None for an address with
 /// two devices of different IDs, which cannot both be there. A device with no ID is left out.
 pub fn devices_by_address(found: &[FoundEngine]) -> BTreeMap<Ipv4Addr, Option<String>> {
@@ -57,7 +62,7 @@ pub fn devices_by_address(found: &[FoundEngine]) -> BTreeMap<Ipv4Addr, Option<St
         let Some(at) = host(&f.address).or_else(|| host(ws_host)) else {
             continue;
         };
-        let id: String = f.aid.iter().map(|b| format!("{b:02x}")).collect();
+        let id = device_id(&f.aid);
         out.entry(at)
             .and_modify(|held| {
                 if held.as_ref() != Some(&id) {
