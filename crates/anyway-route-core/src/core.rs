@@ -2132,6 +2132,9 @@ impl Core {
                 .into_iter()
                 .next()
         });
+        let to = |s: &anyway_stream_proto::sdp::StreamInfo| (s.destination, s.port);
+        let at = self.resolver.joined(id).map(|(s, _)| to(s));
+        let meant = meant.filter(|s| at == Some(to(s)));
         if meant.is_some_and(|s| found == Some(s.source.unwrap_or(s.origin))) {
             if let Some(acts) = self.resolver.change_over(now_ms, id) {
                 self.apply(now_ms, unix_ms, acts);
@@ -3162,16 +3165,16 @@ impl Core {
     /// it plays is known by its device ID, as another device's is, also at another address.
     pub fn set_own_address(&mut self, address: Ipv4Addr) {
         self.own_address = Some(address);
-        self.resolver.set_devices(self.own_device().collect());
+        let own = self.own_device().map(|(at, id)| (at, [id].into()));
+        self.resolver.set_devices(own.collect());
     }
 
-    fn own_device(&self) -> impl Iterator<Item = (Ipv4Addr, Option<String>)> + use<> {
+    fn own_device(&self) -> impl Iterator<Item = (Ipv4Addr, String)> + use<> {
         let aid = self.identity.aid;
         let at = self
             .own_address
             .filter(|a| aid != [0; 16] && !a.is_unspecified());
-        at.map(|a| (a, Some(crate::network::device_id(&aid))))
-            .into_iter()
+        at.map(|a| (a, crate::network::device_id(&aid))).into_iter()
     }
 
     /// The other AES70 devices found by DNS-SD, as the browser says them now (in name order).
@@ -3183,7 +3186,9 @@ impl Core {
         let found = engines.len();
         // Who is at each address, for the resolver's rules 21 to 24 (weighed at the next report).
         let mut devices = crate::network::devices_by_address(&engines);
-        devices.extend(self.own_device());
+        for (at, id) in self.own_device() {
+            devices.entry(at).or_default().insert(id);
+        }
         self.resolver.set_devices(devices);
         // Those that state this device's ID: the engine is never in its own list. Two systems
         // from one image, which only a person can tell from one another.

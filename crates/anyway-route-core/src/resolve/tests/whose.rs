@@ -972,11 +972,12 @@ fn another_unit_on_the_second_path_alone_is_flagged() {
 }
 
 fn with_devices(sim: &mut Sim, ids: &[(u8, &str)]) {
-    sim.r.set_devices(
-        ids.iter()
-            .map(|(n, id)| (host(*n), Some(id.to_string())))
-            .collect(),
-    );
+    let mut devices = BTreeMap::new();
+    for (n, id) in ids {
+        let there: &mut BTreeSet<String> = devices.entry(host(*n)).or_default();
+        there.insert(id.to_string());
+    }
+    sim.r.set_devices(devices);
 }
 
 #[test]
@@ -1687,7 +1688,7 @@ impl World {
                 .units
                 .iter()
                 .filter(|u| u.on)
-                .map(|u| (host(u.host), Some(u.device.clone())))
+                .map(|u| (host(u.host), [u.device.clone()].into()))
                 .collect();
             self.r.set_devices(devices);
         }
@@ -2318,6 +2319,65 @@ fn one_that_took_over_with_no_gap_is_left_when_something_says_that_it_is_another
     assert_eq!(plays(&sim), Some(host(7)));
 }
 
+/// A second card, or a copy with the device's ID, announces the stream later and sends beside it:
+/// DNS-SD has named both, and then only the other. The one that plays has not moved.
+#[test]
+fn one_of_two_addresses_named_together_that_dns_sd_drops_is_no_move() {
+    for filter in [true, false] {
+        for announced_first in [true, false] {
+            let mut sim = if filter { an_engine(true) } else { pulpit() };
+            with_devices(&mut sim, &[(1, "aa")]);
+            on_air_for(&mut sim, 1_000, &[1]);
+            let second = StreamInfo {
+                source: filter.then(|| host(2)),
+                ..from("Pulpit", 2, 11, GROUP)
+            };
+            if announced_first {
+                sim.found(&second, 2);
+                on_air_for(&mut sim, 1_000, &[1, 2]);
+            }
+            with_devices(&mut sim, &[(1, "aa"), (2, "aa")]);
+            on_air_for(&mut sim, 1_000, &[1, 2]);
+            sim.found(&second, 2);
+            on_air_for(&mut sim, 1_000, &[1, 2]);
+            with_devices(&mut sim, &[(2, "aa")]);
+            assert!(untouched(&on_air_for(&mut sim, 60_000, &[1, 2])));
+            assert!(untouched(&on_air_for(&mut sim, 60_000, &[1])));
+            assert_eq!(plays(&sim), Some(host(1)));
+        }
+    }
+}
+
+/// Two programs on one computer with two cards, each with its ID: the address is both's. DNS-SD
+/// then names the one at the other card only: nothing has moved.
+#[test]
+fn two_devices_at_one_address_are_both_there() {
+    let mut sim = an_engine(true);
+    with_devices(&mut sim, &[(1, "aa"), (1, "dd"), (2, "aa"), (2, "dd")]);
+    on_air_for(&mut sim, 5_000, &[1]);
+    // Found there still, so a new session is no sign.
+    let renewed = StreamInfo {
+        session_id: 77,
+        ..filtered(1, 11)
+    };
+    sim.found(&renewed, 1);
+    with_devices(&mut sim, &[(1, "aa"), (1, "dd")]);
+    assert!(untouched(&on_air_for(&mut sim, 400_000, &[1])));
+    assert_eq!(state(&sim).elsewhere, None);
+    assert!(!sim.flags(1).unit_replaced);
+    with_devices(&mut sim, &[(1, "dd"), (2, "aa")]);
+    assert!(untouched(&on_air_for(&mut sim, 60_000, &[1])));
+    assert_eq!(state(&sim).elsewhere, None);
+    // Its address changed, beside the same other program.
+    let mut sim = an_engine(true);
+    on_air_for(&mut sim, 1_000, &[]);
+    sim.found(&filtered(7, 11), 7);
+    with_devices(&mut sim, &[(7, "dd"), (7, "aa")]);
+    on_air_for(&mut sim, 5_000, &[7]);
+    assert_eq!(plays(&sim), Some(host(7)));
+    assert!(!sim.flags(1).unit_replaced);
+}
+
 /// Another session at the old address while DNS-SD finds the device elsewhere: said, never cut. It
 /// may be a stranger that took over with no gap, or the device itself, with two addresses, started
 /// again; before DNS-SD names the other address, or after.
@@ -2471,8 +2531,16 @@ fn a_device_that_sends_on_unchanged_is_never_cut() {
         };
         air(&mut sim, 2_000, at, None);
         assert_eq!(plays(&sim), Some(host(at)), "seed {seed}");
-        for _ in 0..12 {
-            if rng.one_in(4) {
+        // A copy with its ID, or its second card, once it has been there with it.
+        let mut copy: Option<u8> = None;
+        for step in 0..12 {
+            if step == 0 && twin {
+                with_devices(&mut sim, &[(at, "aa"), (200, "aa")]);
+                air(&mut sim, 1_000, at, None);
+                sim.call(|r, now| r.found(now, sighting(200, if rng.one_in(2) { 11 } else { 12 })));
+                copy = Some(200);
+            }
+            if !twin && rng.one_in(4) {
                 // It moves, away for a while; a stranger may take its old address and name.
                 let gone = on_air_both_for(&mut sim, 200 + rng.below(6_000), &[], &[]);
                 drop(gone);
@@ -2503,7 +2571,8 @@ fn a_device_that_sends_on_unchanged_is_never_cut() {
             }
             with_devices(&mut sim, &named);
             let ms = 500 + rng.below(20_000);
-            let acts = air(&mut sim, ms, at, None);
+            let sends = copy.filter(|_| rng.one_in(2));
+            let acts = air(&mut sim, ms, at, sends);
             assert!(
                 untouched(&acts),
                 "seed {seed}, named {named:?}: {}",

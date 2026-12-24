@@ -342,7 +342,7 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
                 units
                     .iter()
                     .filter(|u| u.on && u.dev.is_some())
-                    .map(|u| (host(u.from), u.dev.clone()))
+                    .map(|u| (host(u.from), u.dev.iter().cloned().collect()))
                     .collect(),
             );
         }

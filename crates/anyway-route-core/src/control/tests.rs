@@ -3685,7 +3685,7 @@ fn a_device_at_another_address_is_played_by_its_id_or_by_a_person() {
             // name alone says that what plays is right.
             let mut ms = 40_000;
             let mut session = 7;
-            for right in [true, false] {
+            for (right, group) in [(true, None), (false, None), (false, Some([239, 9, 9, 9]))] {
                 session += 1;
                 c.set_engines(ms, vec![found(2)]);
                 on_air(&mut c, ms, 2, 2);
@@ -3707,14 +3707,16 @@ fn a_device_at_another_address_is_played_by_its_id_or_by_a_person() {
                 let sdp = StreamInfo {
                     origin: at_host(3),
                     source: Some(at_host(3)),
+                    destination: group.map_or(renewed.stream.destination, Ipv4Addr::from),
                     ..renewed.stream
                 };
                 let sdp = (!right).then(|| sdp.to_sdp());
                 c.set_source(at, at, 1, "Pulpit".into(), sdp).unwrap();
-                let fine = on_air(&mut c, at + 100, 5, 2);
-                assert_eq!(fine == Fine::Receiving, right);
-                assert_eq!(of(&c), None);
                 assert_eq!(c.patch().get(1).unwrap().paths, was);
+                let fine = on_air(&mut c, at + 100, 5, 2);
+                // To another group it is an ordinary change: the name is followed, as anybody announces it.
+                assert_eq!(fine == Fine::Receiving, right || group.is_some());
+                assert_eq!(of(&c), None);
                 ms += 20_000;
             }
             continue;

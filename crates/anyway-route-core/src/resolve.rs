@@ -154,7 +154,8 @@
 //!   announcement has timed out, rules 21 and 22 decide as for any device of the name. Nobody at
 //!   an address the device has left is played, whatever name it announces ([`Stranger::Left`]),
 //!   and what plays from there is left at once. It has left it when DNS-SD finds it only elsewhere
-//!   and one thing more: its stream has been announced from there since, or was played from there,
+//!   and one thing more: its stream has been announced from there since (not from an address that
+//!   DNS-SD has named together with the old one: it has two then, and losing one is no move), or was played from there,
 //!   or DNS-SD finds another device at the old address. DNS-SD alone does not say it: it may name
 //!   the device's other card, or a copy of its ID, and a device that never moved is not to be cut.
 //!   So one that takes over address, name and group within 2 s, while the device announces nothing
@@ -171,6 +172,7 @@ use std::sync::Arc;
 
 use anyway_stream_proto::sdp::{RefClock, Sdp, StreamInfo};
 
+use crate::network::Devices;
 use crate::patch::{Follow, MapEntry, Subscription, MAX_CHANNELS};
 use crate::unit::{By, Last, Likeness, Unit};
 
@@ -711,6 +713,10 @@ struct Sub {
     /// Since when its unit sends from where it does, and whether an announcement has given that.
     from_ms: u64,
     from_told: bool,
+    /// Rule 24: the addresses that DNS-SD has named for its device together with that one, and the
+    /// device IDs it has found there with its own (two programs on one computer).
+    with_it: Vec<Ipv4Addr>,
+    beside: BTreeSet<String>,
     /// Rule 24: when its unit was last heard under another session at the address it had.
     renewed_ms: Option<u64>,
     /// Where DNS-SD finds the device, while another may play from the address it is known at.
@@ -837,6 +843,8 @@ impl Sub {
             left: Vec::new(),
             from_ms: 0,
             from_told: false,
+            with_it: Vec::new(),
+            beside: BTreeSet::new(),
             renewed_ms: None,
             elsewhere: None,
             moved: None,
@@ -2225,14 +2233,15 @@ impl Sub {
     }
 
     /// Rule 21: where DNS-SD finds the device it is known by.
-    fn locate(&mut self, devices: &BTreeMap<Ipv4Addr, Option<String>>, sources: &[Source]) {
+    fn locate(&mut self, devices: &Devices, sources: &[Source]) {
         let device = self.unit.as_ref().and_then(|u| u.device.as_ref());
         self.device_at = device
             .map(|id| {
-                let its = devices.iter().filter(|(_, d)| d.as_ref() == Some(id));
+                let its = devices.iter().filter(|(_, d)| d.contains(id));
                 its.map(|(a, _)| *a).collect()
             })
             .unwrap_or_default();
+        let ids = |a: &Ipv4Addr| devices.get(a).into_iter().flatten();
         let Some(was) = self.unit.as_ref().and_then(|u| u.from) else {
             return;
         };
@@ -2245,16 +2254,22 @@ impl Sub {
             .retain(|(a, _)| *a != was && !device_at.contains(a));
         if device_at.contains(&was) {
             self.elsewhere = None;
+            // Who and what else is there with it: losing one of the two is no move.
+            let new = |a: &&Ipv4Addr| !self.with_it.contains(a);
+            let more: Vec<Ipv4Addr> = device_at.iter().filter(new).copied().collect();
+            self.with_it.extend(more);
+            self.beside.extend(ids(&was).cloned());
         }
         if device_at.is_empty() || device_at.contains(&was) {
             return;
         }
         // DNS-SD alone says little: it may name another card of the device, or a copy of its ID.
-        let another = devices.get(&was).is_some_and(Option::is_some);
+        let another = ids(&was).any(|id| !self.beside.contains(id));
         let announced = self.from_told
             && sources.iter().any(|s| {
                 s.stream.name == self.name
                     && device_at.contains(&sender(&s.stream))
+                    && !self.with_it.contains(&sender(&s.stream))
                     && s.born_ms > self.from_ms
             });
         // Another session there says that it may be another device: that is only said, since the
@@ -2619,12 +2634,22 @@ fn taken_by(sub: &Sub, sources: &[Source], now: u64) -> Option<String> {
     }
 }
 
+/// The device at an address, for a subscription known by the device `own`: that one if it is there,
+/// else the only one there; None where several are, and nothing tells which of them sends.
+fn device_of(devices: &Devices, at: Ipv4Addr, own: Option<&String>) -> Option<String> {
+    let there = devices.get(&at)?;
+    match own.filter(|own| there.contains(*own)) {
+        Some(own) => Some(own.clone()),
+        None => there.first().filter(|_| there.len() == 1).cloned(),
+    }
+}
+
 /// Rule 20: whether the name that has the address of a silent subscription may be its unit's new
 /// one: the only one there, told from its old one, and not known to be another device's.
 fn renamed(
     sub: &Sub,
     sources: &[Source],
-    devices: &BTreeMap<Ipv4Addr, Option<String>>,
+    devices: &Devices,
     names: &[(u32, String)],
 ) -> Option<Renamed> {
     let name = sub.state.taken.as_ref().filter(|_| !sub.state.untold)?;
@@ -2643,14 +2668,15 @@ fn renamed(
     if others.iter().any(|o| o.placed != o.born && !of(o)) {
         return None;
     }
+    let known = was.and_then(|u| u.device.as_ref());
     let same_session = others
         .iter()
         .any(|o| was.is_some_and(|u| u.session == Some(session(&o.stream))));
     let device = others
         .iter()
         .flat_map(|o| claims(o))
-        .find_map(|a| devices.get(&a)?.as_ref());
-    match (was.and_then(|u| u.device.as_ref()), device) {
+        .find_map(|a| device_of(devices, a, known));
+    match (known, device.as_ref()) {
         (Some(a), Some(b)) if a != b => None,
         (Some(_), Some(_)) => Some(Renamed::SameDevice),
         _ if same_session => Some(Renamed::SameSession),
@@ -2675,7 +2701,7 @@ fn yields_to(g: &Group, from: Option<Ipv4Addr>, heard: &[Heard]) -> Option<Ipv4A
 fn settle(
     sub: &mut Sub,
     sources: &[Source],
-    devices: &BTreeMap<Ipv4Addr, Option<String>>,
+    devices: &Devices,
     look: Option<&Look>,
     now: u64,
     acts: &mut Vec<Action>,
@@ -2683,8 +2709,8 @@ fn settle(
     sub.now_ms = now;
     sub.locate(devices, sources);
     let device = sub.unit.as_ref().and_then(|u| u.device.as_ref());
-    let plays = sub.confirmed[0].and_then(|(a, _)| devices.get(&a)?.as_ref());
-    sub.device_other = matches!((device, plays), (Some(known), Some(plays)) if known != plays);
+    let plays = sub.confirmed[0].and_then(|(a, _)| device_of(devices, a, device));
+    sub.device_other = matches!((device, plays), (Some(known), Some(plays)) if *known != plays);
     let Some(j) = sub.joined.as_ref() else {
         return;
     };
@@ -3121,7 +3147,7 @@ impl Sub {
 fn weigh_unit(
     sub: &mut Sub,
     sources: &[Source],
-    devices: &BTreeMap<Ipv4Addr, Option<String>>,
+    devices: &Devices,
     now_ms: u64,
     acts: &mut Vec<Action>,
 ) {
@@ -3185,8 +3211,8 @@ fn weigh_unit(
             let own = !own.is_empty();
             let gives = |s: &StreamInfo| s.origin == a || s.source == Some(a);
             let given = [&sub.stored, &sub.second].into_iter().flatten().any(gives);
-            let device = devices.get(&a).cloned().flatten();
             let known = sub.unit.as_ref().and_then(|u| u.device.as_ref());
+            let device = device_of(devices, a, known);
             let same = device.is_some() && device.as_ref() == known;
             sub.doubted(a, own, given, same);
         }
@@ -3208,7 +3234,7 @@ fn weigh_unit(
         let gives = |s: &&&Source| claims(s).any(|c| c == b);
         let given = own.iter().find(gives).map(|s| session(&s.stream));
         let its = given.is_some() && unit.session == given;
-        let device = devices.get(&b).cloned().flatten();
+        let device = device_of(devices, b, unit.device.as_ref());
         let same = device.is_some() && device == unit.device;
         let same = same || sub.known_unit() == Some(b);
         if unit.is_known() && !(twin || its || same) {
@@ -3261,7 +3287,11 @@ fn weigh_unit(
         return;
     };
     let now = Unit {
-        device: devices.get(&sender).cloned().flatten(),
+        device: device_of(
+            devices,
+            sender,
+            sub.unit.as_ref().and_then(|u| u.device.as_ref()),
+        ),
         from,
         session: described.map(session),
         last,
@@ -3343,6 +3373,8 @@ fn remember_unit(sub: &mut Sub, unit: Unit, acts: &mut Vec<Action>) {
     }
     if sub.unit.as_ref().and_then(|u| u.from) != unit.from {
         (sub.from_ms, sub.from_told) = (sub.now_ms, false);
+        sub.with_it.clear();
+        sub.beside.clear();
         (sub.renewed_ms, sub.elsewhere) = (None, None);
     } else if let Some((Some((_, was)), Some((_, is)))) =
         (sub.unit.as_ref().filter(|u| u.device.is_some())).map(|u| (u.session, unit.session))
@@ -3378,9 +3410,8 @@ pub struct Resolver {
     /// Every announcement held, by its key.
     held: Vec<Arc<Announced>>,
     device_present: bool,
-    /// The device ID DNS-SD gives the device at each address; None where two devices are found
-    /// at one address (one of them gone, and not yet dropped).
-    devices: BTreeMap<Ipv4Addr, Option<String>>,
+    /// The device IDs DNS-SD finds at each address.
+    devices: Devices,
     /// They have changed since the last tick, which looks at every subscription then (rule 24).
     devices_new: bool,
     /// Sightings so far, to tell which source is newest.
@@ -3692,7 +3723,7 @@ impl Resolver {
 
     /// The device ID DNS-SD gives the device at each address (None where two are found at one):
     /// rules 21 and 22, weighed at the next reports.
-    pub fn set_devices(&mut self, devices: BTreeMap<Ipv4Addr, Option<String>>) {
+    pub fn set_devices(&mut self, devices: Devices) {
         self.devices_new |= self.devices != devices;
         self.devices = devices;
     }
