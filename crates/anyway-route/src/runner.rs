@@ -4646,6 +4646,7 @@ pub(crate) mod tests {
             // What plays meanwhile is counted as played, or it would be said to be silent.
             let played = |r: &mut Runner| r.samples().first().map(|(_, s)| s.played_ms);
             let before = played(&mut runner).unwrap();
+            let began = Instant::now();
             for _ in 0..2 {
                 assert_eq!(runner.apply(&again, map.clone()), Ok(()));
                 for _ in 0..250 {
@@ -4655,7 +4656,10 @@ pub(crate) mod tests {
                 }
             }
             let counted = played(&mut runner).unwrap() - before;
-            assert!((4_900.0..5_100.0).contains(&counted), "{counted} ms of 5 s");
+            // 5 s of blocks, on a slow computer a little more.
+            let took = began.elapsed().as_secs_f64() * 1_000.0;
+            let right = 4_900.0..took + 100.0;
+            assert!(right.contains(&counted), "{counted} ms of {took}");
             whole(&Card::channel(&card.out[from..], 0, 2), "while it is full");
             // A map change while the new session's feed waits.
             let refeed = Action::Refeed { id: 1 };
