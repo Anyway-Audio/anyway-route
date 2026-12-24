@@ -248,7 +248,7 @@ struct ViewModelsTests {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vm-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let core: RouteCore = RustCore(stateDir: dir.path)
+        let core: RouteCore = RustCore(stateDir: dir.path, loopbackOnly: true)
         // The phone's two ears are there with no device at all.
         #expect(core.screen().columns(folds: []).filter { if case .channel = $0 { true } else { false } }.count == 2)
         #expect(["No devices", "Searching"].contains(core.linkWord()))

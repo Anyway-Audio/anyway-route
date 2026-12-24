@@ -120,6 +120,10 @@ schemes:
         AnywayAudioA11yTests: [test]
     test:
       targets: [AnywayAudioUITests, AnywayAudioA11yTests]
+      # The test host's real core held to loopback (LoopbackOnly; UI tests launch their own
+      # app with -fake-core).
+      commandLineArguments:
+        "-core-loopback-only YES": true
   AnywayAudio:
     build:
       targets:
@@ -127,3 +131,7 @@ schemes:
         AnywayAudioTests: [test]
     test:
       targets: [AnywayAudioTests]
+      # The test host (the app) starts its real core held to loopback (LoopbackOnly): the
+      # Simulator never runs the real core on the network.
+      commandLineArguments:
+        "-core-loopback-only YES": true

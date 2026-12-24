@@ -184,6 +184,7 @@ fn phone_elsewhere(dir: &Folder) -> Arc<MobileCore> {
             state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
             interface: None,
             multicast: true,
+            sap: true,
         },
         Options {
             interface: Some(Ipv4Addr::LOCALHOST),
@@ -201,6 +202,7 @@ fn phone_with(dir: &Folder, audio: anyway_route_mobile::listen::OpenAudio) -> Ar
             state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
             interface: None,
             multicast: true,
+            sap: true,
         },
         Options {
             interface: Some(Ipv4Addr::LOCALHOST),
@@ -2586,6 +2588,7 @@ fn act_patches_an_engine_from_a_row_only_an_ear_provides() {
             state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
             interface: None,
             multicast: true,
+            sap: true,
         },
         Options {
             interface: Some(interface),

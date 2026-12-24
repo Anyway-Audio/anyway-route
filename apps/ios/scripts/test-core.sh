@@ -6,8 +6,8 @@
 # (RustCoreLoopbackTests): a throwaway state directory, a null card, no PTP at all
 # (--ptp never), no page and no announcement. The engine is stopped when the tests end.
 # Builds the core first (scripts/build-core.sh; CORE_CARGO_CONFIG as there). ANYWAY_STREAM, if
-# set, names the stream the listen test plays (another machine's send, heard over SAP on the
-# phone's interface; the loopback engine's own send is not heard there).
+# set, names the stream the listen test plays: one the engine lists (the tests' real core is
+# held to loopback, LoopbackOnly: it hears no SAP).
 set -eu
 cd "$(dirname "$0")/.."
 ios="$(pwd)"

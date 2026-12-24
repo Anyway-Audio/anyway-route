@@ -146,6 +146,10 @@ pub struct CoreConfig {
     /// the phone (unicast) are heard either way.
     #[uniffi(default = true)]
     pub multicast: bool,
+    /// Whether SAP is heard at all. False: only the streams the engines list (debug builds of
+    /// the app held to loopback, so that nothing of the network around is heard).
+    #[uniffi(default = true)]
+    pub sap: bool,
 }
 
 /// Told when anything the core shows may have changed: re-read. Called from a core thread, at
@@ -445,9 +449,9 @@ impl MobileCore {
             known::Known::load(state_dir.join(known::FILE)),
             Arc::new(move || reach_now(pair_loopback)),
         );
-        let sap = options
-            .sap
-            .then(|| streams::Sap::start(interface, changed.clone()));
+        // SAP is heard only when both the options and the config say so.
+        let sap =
+            (options.sap && config.sap).then(|| streams::Sap::start(interface, changed.clone()));
         let listener = Arc::new(listen::Listener::new(
             state_dir,
             here.clone(),
@@ -649,7 +653,7 @@ impl MobileCore {
 #[uniffi::export]
 impl MobileCore {
     /// Starts the core: no devices yet (`add_address` adds them), SAP heard on the phone's
-    /// interface.
+    /// interface (unless `config.sap` is false).
     #[uniffi::constructor]
     pub fn new(config: CoreConfig) -> Arc<MobileCore> {
         MobileCore::with_options(config, Options::default())
@@ -1288,6 +1292,7 @@ mod tests {
                     state_dir: dir.to_string_lossy().into_owned(),
                     interface: None,
                     multicast,
+                    sap: true,
                 },
                 Options {
                     interface: Some(Ipv4Addr::LOCALHOST),
@@ -1300,6 +1305,26 @@ mod tests {
             drop(core);
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// With `sap` off (the app's debug builds held to loopback), SAP is never heard: no browse
+    /// starts, and a network change joins none.
+    #[test]
+    fn a_core_with_sap_off_hears_no_sap() {
+        let dir =
+            std::env::temp_dir().join(format!("anyway-route-mobile-no-sap-{}", std::process::id()));
+        let core = MobileCore::new(CoreConfig {
+            state_dir: dir.to_string_lossy().into_owned(),
+            interface: Some("127.0.0.1".into()),
+            multicast: true,
+            sap: false,
+        });
+        assert!(core.sap.lock().unwrap().is_none());
+        core.network_changed();
+        assert_eq!(core.sap_joins(), 0);
+        assert!(core.heard().is_empty());
+        drop(core);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Holds the core, and lets it go inside the callback: the last hold released on the
@@ -1325,6 +1350,7 @@ mod tests {
                 state_dir: dir.to_string_lossy().into_owned(),
                 interface: None,
                 multicast: true,
+                sap: true,
             },
             Options {
                 interface: Some(Ipv4Addr::LOCALHOST),

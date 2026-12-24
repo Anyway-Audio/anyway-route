@@ -32,7 +32,7 @@ private func stateDir() -> String {
 
 @Suite(.enabled(if: engine != nil, "no loopback engine (scripts/test-core.sh starts one)"), .serialized)
 struct RustCoreLoopbackTests {
-    let core = RustCore(stateDir: stateDir())
+    let core = RustCore(stateDir: stateDir(), loopbackOnly: true)
 
     func engineRow() async -> DeviceRow? {
         core.addAddress(host: engine!.host, port: engine!.port)
@@ -44,8 +44,9 @@ struct RustCoreLoopbackTests {
         #expect(await engineRow() != nil)
     }
 
-    /// The stream named in ANYWAY_STREAM (another machine's send, heard over SAP on the phone's
-    /// interface), else the first seen. SAP announces every 30 s or so: up to 35 s.
+    /// The stream named in ANYWAY_STREAM, else the first seen: one the engine lists, as the
+    /// core is held to loopback (LoopbackOnly: no SAP, so nothing of the network around is
+    /// heard). Up to 35 s.
     @Test func listenToLoopbackSend() async throws {
         _ = await engineRow()
         let wanted = ProcessInfo.processInfo.environment["ANYWAY_STREAM"]

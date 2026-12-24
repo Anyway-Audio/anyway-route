@@ -588,6 +588,7 @@ fn phone(dir: &Folder, interface: Ipv4Addr, sink: &TestSink) -> Arc<MobileCore> 
             state_dir: dir.0.to_string_lossy().into_owned(),
             interface: None,
             multicast: true,
+            sap: true,
         },
         Options {
             interface: Some(interface),

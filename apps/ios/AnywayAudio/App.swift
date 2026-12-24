@@ -16,7 +16,25 @@ struct AnywayAudioApp: App {
         // Simulator with no network).
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let stateDir = (try? StateDirectory.make(in: support)) ?? support.appendingPathComponent("core")
-        let core: RouteCore = UserDefaults.standard.bool(forKey: "fake-core") ? FakeCore() : RustCore(stateDir: stateDir.path)
+        // Debug builds: -core-loopback-only YES holds the real core to 127.0.0.1 (LoopbackOnly),
+        // with a state folder of its own; the Simulator never runs the real core without it.
+        #if DEBUG
+        let loopbackOnly = LoopbackOnly.asked()
+        #else
+        let loopbackOnly = false
+        #endif
+        let core: RouteCore
+        if UserDefaults.standard.bool(forKey: "fake-core") {
+            core = FakeCore()
+        } else if loopbackOnly {
+            #if DEBUG
+            core = RustCore(stateDir: stateDir.appendingPathComponent("loopback-only").path, loopbackOnly: true)
+            #else
+            core = RustCore(stateDir: stateDir.path)
+            #endif
+        } else {
+            core = RustCore(stateDir: stateDir.path)
+        }
         // UI tests: the fake engine refuses its first acts.
         (core as? FakeCore)?.refuseActs = UserDefaults.standard.integer(forKey: "fake-refuse-acts")
         // UI tests: a device that offers "Add as mine".
@@ -45,11 +63,14 @@ struct AnywayAudioApp: App {
         }
         _screen = State(initialValue: screen)
         browser = Browser(core: core)
-        browser.start()
-        // A new network: while no engine answers, the phone looks again (engines found there
-        // before are not kept).
-        let devices = _devices.wrappedValue
-        path.start { devices.networkChanged() }
+        // Held to loopback: no Bonjour browse and no search on a network change.
+        if !loopbackOnly {
+            browser.start()
+            // A new network: while no engine answers, the phone looks again (engines found
+            // there before are not kept).
+            let devices = _devices.wrappedValue
+            path.start { devices.networkChanged() }
+        }
     }
 
     var body: some Scene {

@@ -16,6 +16,37 @@ final class RustCore: RouteCore, @unchecked Sendable {
         core = MobileCore(config: Self.config(stateDir: stateDir, info: Bundle.main.infoDictionary))
     }
 
+    #if DEBUG
+    /// Debug builds: held to 127.0.0.1 (`LoopbackOnly`): no SAP, no search, and only devices
+    /// added by address there.
+    private var loopbackOnly = false
+
+    init(stateDir: String, loopbackOnly: Bool) {
+        let info = Bundle.main.infoDictionary
+        core = MobileCore(config: loopbackOnly
+            ? Self.loopbackConfig(stateDir: stateDir, info: info)
+            : Self.config(stateDir: stateDir, info: info))
+        self.loopbackOnly = loopbackOnly
+    }
+
+    /// The core's start held to loopback: its interface 127.0.0.1, and SAP not heard.
+    static func loopbackConfig(stateDir: String, info: [String: Any]?) -> CoreConfig {
+        var config = config(stateDir: stateDir, info: info)
+        config.interface = LoopbackOnly.host
+        config.sap = false
+        return config
+    }
+    #endif
+
+    /// Whether the core is held to loopback (debug builds only; never in Release).
+    private var held: Bool {
+        #if DEBUG
+        loopbackOnly
+        #else
+        false
+        #endif
+    }
+
     /// The core's start, with whether this build can receive multicast: its Info.plist's
     /// `AnywayMulticast`, which the build setting MULTICAST_ENTITLEMENT writes (YES only once
     /// Apple grants the entitlement and the build claims it; see the README). The Simulator
@@ -98,21 +129,31 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func deviceNote(device: String) -> String? { core.deviceNote(device: device) }
 
-    func addAddress(host: String, port: UInt16) -> String? { core.addAddress(host: host, port: port) }
+    func addAddress(host: String, port: UInt16) -> String? {
+        #if DEBUG
+        if loopbackOnly, host != LoopbackOnly.host { return LoopbackOnly.refused }
+        #endif
+        return core.addAddress(host: host, port: port)
+    }
 
     func pairReplaces(shown: Shown) -> Shown? { core.pairReplaces(shown: shown.rust).map(Shown.init) }
 
     func canForget(device: String) -> Bool { core.canForget(device: device) }
 
     func foundNearby(host: String, port: UInt16, name: String) {
+        if held { return }
         core.foundNearby(host: host, port: port, name: name)
     }
 
-    func search() { core.search() }
+    func search() {
+        if held { return }
+        core.search()
+    }
 
     func isSearching() -> Bool { core.isSearching() }
 
     func askEngine(code: String) throws(CoreError) -> Shown {
+        if held { throw .refused("this debug run is held to 127.0.0.1: add the engine by address") }
         var shown: AnywayRouteMobile.ShownDevice?
         try mapped { shown = try core.askEngine(code: code) }
         guard let shown else { throw .unreachable }
@@ -120,6 +161,7 @@ final class RustCore: RouteCore, @unchecked Sendable {
     }
 
     func pair(shown: Shown, replaces: Shown?) throws(CoreError) -> String {
+        if held { throw .refused("this debug run is held to 127.0.0.1: add the engine by address") }
         var id = ""
         try mapped { id = try core.pair(shown: shown.rust, replaces: replaces?.rust) }
         return id
@@ -143,7 +185,10 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func setAudioActive(_ active: Bool) { core.setAudioActive(active: active) }
 
-    func networkChanged() { core.networkChanged() }
+    func networkChanged() {
+        if held { return }
+        core.networkChanged()
+    }
 
     func setObserver(_ observer: CoreObserver?) {
         let relay = observer.map(Relay.init)

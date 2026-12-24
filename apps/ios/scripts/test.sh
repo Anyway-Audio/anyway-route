@@ -33,4 +33,6 @@ status=0
 xcodebuild test -project AnywayAudio.xcodeproj -scheme AnywayAudio \
   -destination "platform=iOS Simulator,name=${SIM:-AnywayAudio Test}" "$@" > build/test.log 2>&1 || status=$?
 grep -E "^(✔|✘|\*\*)|: error:|failed" build/test.log || true
-exit $status
+[ "$status" -eq 0 ] || exit $status
+# The debug-only -core-loopback-only is not in a Release build.
+./scripts/check-release.sh
