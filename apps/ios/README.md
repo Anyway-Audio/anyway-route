@@ -63,7 +63,10 @@ wins over Base.xcconfig's 1, for example
       -destination generic/platform=iOS CURRENT_PROJECT_VERSION=2 ...
 
 (in Xcode alone, set Current Project Version in the target's build settings
-for that build). The version shown (`CFBundleShortVersionString`) is
+for that build). Before uploading it, check the archive itself for the
+debug-only launch argument (it must not be there):
+
+    ./scripts/check-release.sh --archive <path to the .xcarchive> The version shown (`CFBundleShortVersionString`) is
 `MARKETING_VERSION` in project.yml.
 
 Debug builds take a launch argument for the Simulator, `-core-loopback-only

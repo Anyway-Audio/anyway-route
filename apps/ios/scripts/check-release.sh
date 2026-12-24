@@ -6,12 +6,27 @@
 # is compiled out of a Release build: builds the app for the Simulator in Debug and in Release
 # (arm64, as the core is built; no signing), and looks for the argument's text in every file of each app. Debug must hold it
 # (so that the look is known to find it), Release must not. Exits 1 if either is wrong.
+#
+# check-release.sh --archive <path>.xcarchive looks in that archive's app instead, building
+# nothing: run it on the archive to be uploaded, before the upload.
 set -eu
 cd "$(dirname "$0")/.."
+word=core-loopback-only
+if [ "${1:-}" = "--archive" ]; then
+  [ -n "${2:-}" ] || { echo "check-release: --archive needs the .xcarchive's path" >&2; exit 2; }
+  apps=$(find "$2/Products/Applications" -maxdepth 1 -name "*.app" 2>/dev/null || true)
+  [ -n "$apps" ] || { echo "check-release: no app in $2/Products/Applications" >&2; exit 2; }
+  if found=$(grep -rlaF "$word" $apps); then
+    echo "check-release: the archive's app holds '$word' in:" >&2
+    echo "$found" >&2
+    exit 1
+  fi
+  echo "check-release: '$word' is not in the archive's app"
+  exit 0
+fi
 ./scripts/gen.sh
 mkdir -p build
 data=build/release-check
-word=core-loopback-only
 for config in Debug Release; do
   xcodebuild build -project AnywayAudio.xcodeproj -scheme AnywayAudio -configuration "$config" \
     -destination "generic/platform=iOS Simulator" -derivedDataPath "$data" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
