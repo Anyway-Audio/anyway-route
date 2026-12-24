@@ -41,6 +41,9 @@ pub struct FoundEngine {
     pub aid: [u8; 16],
     /// Its capability bits, from its TXT `caps=`; 0 when it announces none.
     pub caps: u32,
+    /// Every IPv4 address DNS-SD gives it, those above among them: a device with two cards has
+    /// two. For the engine's own use; no controller is told.
+    pub addresses: Vec<Ipv4Addr>,
 }
 
 /// A device ID as the patch file keeps it, in hexadecimal.
@@ -59,17 +62,17 @@ pub fn devices_by_address(found: &[FoundEngine]) -> BTreeMap<Ipv4Addr, Option<St
                 .next()
                 .and_then(|h| h.parse::<Ipv4Addr>().ok())
         };
-        let Some(at) = host(&f.address).or_else(|| host(ws_host)) else {
-            continue;
-        };
         let id = device_id(&f.aid);
-        out.entry(at)
-            .and_modify(|held| {
-                if held.as_ref() != Some(&id) {
-                    *held = None;
-                }
-            })
-            .or_insert(Some(id));
+        let one = host(&f.address).or_else(|| host(ws_host));
+        for at in one.into_iter().chain(f.addresses.iter().copied()) {
+            out.entry(at)
+                .and_modify(|held| {
+                    if held.as_ref() != Some(&id) {
+                        *held = None;
+                    }
+                })
+                .or_insert(Some(id.clone()));
+        }
     }
     out
 }
@@ -386,7 +389,13 @@ mod tests {
             found("192.0.2.4", "", 0),
             found("192.0.2.5", "", 5),
             found("192.0.2.5:65000", "", 6),
+            FoundEngine {
+                addresses: vec![at(6), at(7)],
+                ..found("192.0.2.6:65000", "", 7)
+            },
         ]);
+        assert_eq!(told[&at(6)], Some("07".repeat(16)));
+        assert_eq!(told[&at(7)], Some("07".repeat(16)), "its second card");
         assert_eq!(told[&at(1)], Some("01".repeat(16)));
         assert_eq!(told[&at(2)], Some("02".repeat(16)));
         assert_eq!(told[&at(3)], Some("03".repeat(16)));

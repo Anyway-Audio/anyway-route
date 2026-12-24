@@ -3174,6 +3174,7 @@ impl Core {
             })
             .collect();
         engines.truncate(most);
+        engines.iter_mut().for_each(|e| e.addresses.clear());
         if engines != self.engines {
             self.engines = engines;
             self.found_generation = self.found_generation.wrapping_add(1);

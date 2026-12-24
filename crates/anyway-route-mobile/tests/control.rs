@@ -369,6 +369,7 @@ fn the_devices_an_engine_found_are_listed_and_mirrored() {
         1_000,
         vec![
             FoundEngine {
+                addresses: Vec::new(),
                 name: "Bravo".into(),
                 ws_url: String::new(),
                 address: b.id(),
@@ -376,6 +377,7 @@ fn the_devices_an_engine_found_are_listed_and_mirrored() {
                 caps: 0,
             },
             FoundEngine {
+                addresses: Vec::new(),
                 name: "Stage box".into(),
                 ws_url: String::new(),
                 address: "192.0.2.40".into(),
@@ -416,6 +418,7 @@ fn a_device_an_engine_lists_by_name_is_not_mirrored() {
     let b = Face::serve(&dir, "b.toml", "Bravo", Mode::Normal);
     let c = Face::serve(&dir, "c.toml", "Charlie", Mode::Normal);
     let found = |name: &str, address: String| FoundEngine {
+        addresses: Vec::new(),
         name: name.into(),
         ws_url: String::new(),
         address,
@@ -1009,6 +1012,7 @@ fn a_list_saved_before_it_said_whose_keeps_every_device_and_judges_it() {
 
 fn found_at(name: &str, address: String) -> FoundEngine {
     FoundEngine {
+        addresses: Vec::new(),
         name: name.into(),
         ws_url: String::new(),
         address,

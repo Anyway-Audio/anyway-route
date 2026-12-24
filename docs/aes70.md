@@ -1092,10 +1092,12 @@ to the new one by itself, within seconds, when DNS-SD finds the device ID it is 
 at the old address no more. Else nothing tells it from a device that only uses its name: it is
 silent, alert 23 (not alert 3) says who sends and ends with "Route it again to play it", and
 pointing the subscription at its stream again plays that sender. Nobody at an
-address the device has left is played in its place, whatever name it announces, until DNS-SD finds
-the device there again or a person says so; alert 23 says it. What plays from there is left as soon
-as DNS-SD finds the device elsewhere (until then, a few seconds, a device that took over the address
-and the name with no gap cannot be told). Once the old announcement has
+address the device has left is played in its place, whatever name it announces, and alert 23 says it.
+It has left it when DNS-SD finds it only elsewhere, and its stream has been announced or played from
+there since, or DNS-SD finds another device at the old address. DNS-SD alone is not enough: it may
+name the second card of a device that never moved, and that one is never cut. So a device that takes
+over the address, the name and the group with no gap, while the one that moved announces nothing (an
+Anyway engine does not send beside another at its group), cannot be told from it and plays on. Once the old announcement has
 timed out, the table above and alert 24 hold.
 While it plays and nothing says that it is the stream's own, alert 24 says so. After a silence because it could
 not be told who sends, no sender is known, also after a restart of the engine: a lone one waits

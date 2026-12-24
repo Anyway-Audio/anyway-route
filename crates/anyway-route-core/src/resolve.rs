@@ -153,11 +153,15 @@
 //!   ([`Stranger::Moved`]), and a person who routes it again means that one. When the old
 //!   announcement has timed out, rules 21 and 22 decide as for any device of the name. Nobody at
 //!   an address the device has left is played, whatever name it announces ([`Stranger::Left`]),
-//!   until DNS-SD finds the device there again or a person says so; and what plays from there is
-//!   left at once: a device that took the address over within 2 s left no gap to tell it by. (The
-//!   device itself may be silent then: it does not send beside another at its group.) A spare at
-//!   any other address takes over by name as ever (rule 22). After a restart of the engine the
-//!   addresses left before the last one are not known.
+//!   and what plays from there is left at once. It has left it when DNS-SD finds it only elsewhere
+//!   and one thing more: its stream has been announced from there since, or was played from there,
+//!   or DNS-SD finds another device at the old address. DNS-SD alone does not say it: it may name
+//!   the device's other card, or a copy of its ID, and a device that never moved is not to be cut.
+//!   So one that takes over address, name and group within 2 s, while the device announces nothing
+//!   from its new address (it does not send beside another at its group), plays on.
+//!   An address left is the device's again when DNS-SD finds it there, when
+//!   its own session is announced anew from there while nothing plays, or when a person says so.
+//!   After a restart of the engine the addresses left before the last one are not known.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
@@ -545,8 +549,9 @@ struct Announced {
     at_ms: u64,
     /// When it was last sighted, in sightings: a higher number is newer.
     seen: u64,
-    /// When its key was first sighted.
+    /// When its key was first sighted, in sightings, and in time.
     born: u64,
+    born_ms: u64,
     /// Rule 17: since which sighting it has had its name; a new version alone does not change it.
     named: u64,
     /// Rule 20: since which sighting it has had its name at its address.
@@ -693,8 +698,11 @@ struct Sub {
     accepted_ms: Option<u64>,
     /// Rule 24: the sender a person meant, who routed it again when it was said to have moved.
     person_moved: Option<Ipv4Addr>,
-    /// Rule 24: the addresses its device has had and has left, the newest last.
-    left: Vec<Ipv4Addr>,
+    /// Rule 24: the addresses its device has had and has left, and since when, the newest last.
+    left: Vec<(Ipv4Addr, u64)>,
+    /// Since when its unit sends from where it does, and whether an announcement has given that.
+    from_ms: u64,
+    from_told: bool,
     /// Rule 24: who sends from another address, and since when: not said at once.
     moved: Option<(Ipv4Addr, u64)>,
     /// The time now, as of the call under way.
@@ -815,6 +823,8 @@ impl Sub {
             last_from: None,
             person_moved: None,
             left: Vec::new(),
+            from_ms: 0,
+            from_told: false,
             moved: None,
             accepted_ms: None,
             now_ms: 0,
@@ -1960,7 +1970,7 @@ fn follow(sub: &mut Sub, source: &Source, now: u64, acts: &mut Vec<Action>) {
     match (&sub.stored, &sub.joined) {
         (Some(set), _) if sub.filter_set[0] => stream.source = set.source,
         // Rule 24: whoever sends from the old address is not it.
-        (_, Some(j)) if j.stream.source.is_some_and(|a| sub.left.contains(&a)) => {}
+        (_, Some(j)) if j.stream.source.is_some_and(|a| sub.has_left(a)) => {}
         // An announcement's new filter waits until the path is silent.
         (_, Some(j)) if same_address(&j.stream, &stream) => {
             let has = j.stream.source;
@@ -2188,15 +2198,18 @@ impl Sub {
             None => self.device_at.contains(&a),
         };
         let plays = self.state.fine == Fine::Receiving;
-        if plays && self.person_moved.is_some() || is_it(sender(stored)) {
+        let held = plays && (self.person_moved.is_some() || !self.has_left(sender(stored)));
+        if held || is_it(sender(stored)) {
             return None;
         }
-        let its = group.iter().filter(|s| is_it(sender(&s.stream)));
+        let its = group
+            .iter()
+            .filter(|s| is_it(sender(&s.stream)) || !plays && self.is_back(s));
         its.max_by_key(|s| s.seen).copied()
     }
 
     /// Rule 21: where DNS-SD finds the device it is known by.
-    fn locate(&mut self, devices: &BTreeMap<Ipv4Addr, Option<String>>) {
+    fn locate(&mut self, devices: &BTreeMap<Ipv4Addr, Option<String>>, sources: &[Source]) {
         let device = self.unit.as_ref().and_then(|u| u.device.as_ref());
         self.device_at = device
             .map(|id| {
@@ -2204,16 +2217,55 @@ impl Sub {
                 its.map(|(a, _)| *a).collect()
             })
             .unwrap_or_default();
-        self.left.retain(|a| !self.device_at.contains(a));
-        let was = self.unit.as_ref().and_then(|u| u.from);
-        if let Some(was) = was.filter(|a| {
-            !self.device_at.is_empty() && !self.device_at.contains(a) && !self.left.contains(a)
-        }) {
-            if self.left.len() == LEFT_MOST {
-                self.left.remove(0);
-            }
-            self.left.push(was);
+        let Some(was) = self.unit.as_ref().and_then(|u| u.from) else {
+            return;
+        };
+        let gives = |s: &StreamInfo| s.name == self.name && sender(s) == was;
+        self.from_told |=
+            self.stored.as_ref().is_some_and(gives) || sources.iter().any(|s| gives(&s.stream));
+        // Where it plays from now it is, whatever DNS-SD names.
+        let device_at = &self.device_at;
+        self.left
+            .retain(|(a, _)| *a != was && !device_at.contains(a));
+        if device_at.is_empty() || device_at.contains(&was) {
+            return;
         }
+        // DNS-SD alone says little: it may name another card of the device, or a copy of its ID.
+        let another = devices.get(&was).is_some_and(Option::is_some);
+        let announced = self.from_told
+            && sources.iter().any(|s| {
+                s.stream.name == self.name
+                    && device_at.contains(&sender(&s.stream))
+                    && s.born_ms > self.from_ms
+            });
+        if another || announced {
+            self.leave_address(was);
+        }
+    }
+
+    /// Rule 24: its device is not at `was` any more.
+    fn leave_address(&mut self, was: Ipv4Addr) {
+        if self.left.iter().any(|(a, _)| *a == was) {
+            return;
+        }
+        if self.left.len() == LEFT_MOST {
+            self.left.remove(0);
+        }
+        self.left.push((was, self.now_ms));
+    }
+
+    /// Rule 24: whether nobody at `a` is played.
+    fn has_left(&self, a: Ipv4Addr) -> bool {
+        self.left.iter().any(|(b, _)| *b == a)
+    }
+
+    /// Rule 24: whether this is the session of its device, announced anew from an address since the
+    /// device left that.
+    fn is_back(&self, s: &Source) -> bool {
+        let from = sender(&s.stream);
+        let its = self.unit.as_ref().and_then(|u| u.session);
+        its.is_some_and(|(_, id)| id == s.stream.session_id)
+            && (self.left.iter()).any(|(a, since)| *a == from && s.at_ms > *since)
     }
 
     /// Rule 21: whether it is an address with no name to go by.
@@ -2501,7 +2553,14 @@ fn group(
             }
         },
         disputed,
-        left: sub.left.clone(),
+        left: {
+            let left = sub.left.iter().map(|(a, _)| *a);
+            let back = |a: &Ipv4Addr| {
+                own.iter()
+                    .any(|s| sender(&s.stream) == *a && sub.is_back(s))
+            };
+            left.filter(|a| !back(a)).collect()
+        },
         elsewhere: own.is_empty() && sources.iter().any(|s| s.stream.name == sub.name),
         waited: sub
             .newcomer
@@ -2591,7 +2650,7 @@ fn settle(
     acts: &mut Vec<Action>,
 ) {
     sub.now_ms = now;
-    sub.locate(devices);
+    sub.locate(devices, sources);
     let device = sub.unit.as_ref().and_then(|u| u.device.as_ref());
     let plays = sub.confirmed[0].and_then(|(a, _)| devices.get(&a)?.as_ref());
     sub.device_other = matches!((device, plays), (Some(known), Some(plays)) if known != plays);
@@ -3236,6 +3295,17 @@ fn weigh_unit(
 
 /// Stores the unit, and whom it played, when either changed.
 fn remember_unit(sub: &mut Sub, unit: Unit, acts: &mut Vec<Action>) {
+    // Rule 24: its device plays from another address than before.
+    let was = sub.unit.as_ref().filter(|u| u.from != unit.from);
+    if let Some(was) = was {
+        let same = was.device.is_some() && was.device == unit.device;
+        if let Some(from) = was.from.filter(|a| same && !sub.device_at.contains(a)) {
+            sub.leave_address(from);
+        }
+    }
+    if sub.unit.as_ref().and_then(|u| u.from) != unit.from {
+        (sub.from_ms, sub.from_told) = (sub.now_ms, false);
+    }
     if sub.unit.as_ref() == Some(&unit) && !sub.unwritten {
         return;
     }
@@ -3378,6 +3448,7 @@ impl Resolver {
         let placed = named.filter(|w| same_address(&w.stream, &stream));
         let new = Arc::new(Announced {
             born: was.map_or(seen, |w| w.born),
+            born_ms: was.map_or(now_ms, |w| w.born_ms),
             named: named.map_or(seen, |w| w.named),
             placed: placed.map_or(seen, |w| w.placed),
             key,
@@ -3628,7 +3699,7 @@ impl Resolver {
         let Some(sub) = self.subs.get_mut(&id) else {
             return acts;
         };
-        sub.locate(&self.devices);
+        sub.locate(&self.devices, &self.sources);
         sub.state.delay_ms = report.delay_ms;
         sub.state.counters = report.counters;
         sub.resyncs_seen(now_ms, report.player, report.counters[3]);
@@ -3814,7 +3885,8 @@ impl Resolver {
         let mut went_missing = false;
         let devices_new = std::mem::take(&mut self.devices_new);
         for sub in self.subs.values_mut() {
-            sub.locate(&self.devices);
+            sub.now_ms = now_ms;
+            sub.locate(&self.devices, &self.sources);
             let was_missing = sub.state.fine == Fine::Missing;
             sub.check_missing(now_ms);
             if !was_missing && sub.state.fine == Fine::Missing {
@@ -3951,6 +4023,8 @@ impl Resolver {
 
     fn evaluate_all(&mut self, now_ms: u64, mut acts: Vec<Action>) -> Vec<Action> {
         for sub in self.subs.values_mut() {
+            sub.now_ms = now_ms;
+            sub.locate(&self.devices, &self.sources);
             evaluate(sub, &self.sources, self.device_present, now_ms, &mut acts);
         }
         self.finish(now_ms, acts)

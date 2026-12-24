@@ -1446,6 +1446,7 @@ fn the_engines_found_are_read_and_raised_and_the_web_url_is_read() {
     assert_eq!(url, "", "no web listener");
 
     let kitchen = FoundEngine {
+        addresses: Vec::new(),
         name: "Kitchen".into(),
         ws_url: "ws://192.0.2.11:8080/".into(),
         address: "192.0.2.11:65000".into(),
@@ -3620,6 +3621,7 @@ fn a_device_at_another_address_is_played_by_its_id_or_by_a_person() {
         let mut c = lock(&core);
         let at = |n: u8| Ipv4Addr::new(192, 0, 2, n);
         let found = |n: u8| crate::network::FoundEngine {
+            addresses: Vec::new(),
             name: "Engine".into(),
             ws_url: String::new(),
             address: format!("192.0.2.{n}:65000"),

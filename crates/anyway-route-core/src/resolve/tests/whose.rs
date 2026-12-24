@@ -2215,48 +2215,207 @@ fn nothing_at_the_old_address_plays_once_the_device_is_known_to_have_moved() {
     }
 }
 
-/// Silent before anything is announced from the new address.
+/// DNS-SD names another address of a device that never moved (its second card's), or of another
+/// device with its ID, and its own no more: it plays on, and again after a silence.
 #[test]
-fn a_sender_at_the_address_the_device_has_left_is_named_and_a_person_may_take_it() {
+fn a_device_that_never_moved_is_not_cut_when_dns_sd_names_another_address() {
+    for filter in [true, false] {
+        let mut sim = if filter { an_engine(true) } else { pulpit() };
+        with_devices(&mut sim, &[(1, "aa")]);
+        on_air_for(&mut sim, 1_000, &[1]);
+        for named in [&[(7, "aa")][..], &[(1, "aa"), (7, "aa")], &[(7, "aa")], &[]] {
+            with_devices(&mut sim, named);
+            assert!(untouched(&on_air_for(&mut sim, 200_000, &[1])));
+            assert_eq!(plays(&sim), Some(host(1)));
+            on_air_for(&mut sim, 5_000, &[]);
+            on_air_for(&mut sim, 1_000, &[1]);
+            assert_eq!(plays(&sim), Some(host(1)), "after a silence");
+            assert!(!sim.flags(1).unit_replaced);
+        }
+    }
+}
+
+/// The same of a redundant pair, whose second card DNS-SD names.
+#[test]
+fn a_pair_is_not_cut_when_dns_sd_names_its_second_card() {
+    let mut sim = pair();
+    with_devices(&mut sim, &[(1, "aa")]);
+    announce_pair(&mut sim);
+    on_air_both_for(&mut sim, 2_000, &[1], &[(101, 1)]);
+    for named in [101, 7] {
+        with_devices(&mut sim, &[(named, "aa")]);
+        assert!(untouched(&on_air_both_for(
+            &mut sim,
+            200_000,
+            &[1],
+            &[(101, 1)]
+        )));
+        assert_eq!(both_from(&sim), [Some(host(1)), Some(host(101))]);
+    }
+}
+
+/// A device announces its stream from both of its cards, and both send: DNS-SD names one, the
+/// other or both.
+#[test]
+fn a_device_that_announces_from_two_addresses_is_not_cut() {
+    let mut sim = sim(&[sub(1, "Pulpit", None)]);
+    with_devices(&mut sim, &[(1, "aa"), (2, "aa")]);
+    sim.found(&filtered(2, 11), 2);
+    sim.found(&filtered(1, 11), 1);
+    on_air_for(&mut sim, 1_000, &[1, 2]);
+    let first = plays(&sim);
+    assert!(first.is_some());
+    for n in [1, 2, 1, 2] {
+        with_devices(&mut sim, &[(n, "aa")]);
+        assert!(untouched(&on_air_for(&mut sim, 60_000, &[1, 2])));
+        assert_eq!(plays(&sim), first);
+    }
+}
+
+/// The device moved, sees another at its group and so does not send, nor announce anything. One
+/// that took over with no gap is not told from it, and plays on (a known limit), unless DNS-SD
+/// finds another device there. Once the device has played from its new address, nobody at the old
+/// one is played.
+#[test]
+fn one_that_took_over_with_no_gap_is_left_when_something_says_that_it_is_another() {
+    let theirs = StreamInfo {
+        session_id: 77,
+        ..filtered(1, 11)
+    };
     let mut sim = an_engine(true);
-    on_air_for(&mut sim, 3_000, &[]);
+    sim.found(&theirs, 1);
+    on_air_for(&mut sim, 3_000, &[1]);
     with_devices(&mut sim, &[(7, "aa")]);
     on_air_for(&mut sim, 60_000, &[1]);
-    assert_eq!(plays(&sim), None);
+    assert_eq!(plays(&sim), Some(host(1)));
+    with_devices(&mut sim, &[(7, "aa"), (1, "bb")]);
+    let now = sim.now;
+    sim.at(now);
+    for _ in 0..4_000 {
+        assert_ne!(plays(&sim), Some(host(1)));
+        on_air(&mut sim, &[1]);
+    }
     assert_eq!(state(&sim).stranger, Some(Stranger::Left(host(1))));
+    // A person says that it is the one all the same.
     let now = sim.now;
     sim.call(|r, _| r.accept(now, 1));
     on_air_for(&mut sim, 1_000, &[1]);
     assert_eq!(plays(&sim), Some(host(1)));
+
+    let mut sim = an_engine(true);
+    moves(&mut sim, 7);
+    on_air_for(&mut sim, 5_000, &[7]);
+    assert_eq!(plays(&sim), Some(host(7)));
+    sim.lost_as(&key(7, 11));
+    sim.found(&theirs, 1);
+    for _ in 0..4_000 {
+        on_air(&mut sim, &[1]);
+        assert_ne!(plays(&sim), Some(host(1)));
+    }
+    assert_eq!(state(&sim).stranger, Some(Stranger::Left(host(1))));
+    sim.found(&filtered(7, 11), 7);
+    on_air_for(&mut sim, 5_000, &[7]);
+    assert_eq!(plays(&sim), Some(host(7)));
 }
 
-/// The device moved, sees another at its group and so does not send, nor announce anything: the
-/// other, which took over with no gap, is left all the same, and nobody is played until it goes.
+/// Back at an address it had left, with DNS-SD silent: its own session announced there anew.
 #[test]
-fn one_that_took_over_with_no_gap_is_left_though_the_device_announces_nothing() {
-    for known_first in [false, true] {
-        let mut sim = an_engine(true);
-        if known_first {
-            moves(&mut sim, 7);
-            on_air_for(&mut sim, 5_000, &[7]);
-            assert_eq!(plays(&sim), Some(host(7)));
-            sim.lost_as(&key(7, 11));
-        }
-        let theirs = StreamInfo {
-            session_id: 77,
-            ..filtered(1, 11)
+fn a_device_back_where_it_was_plays_without_dns_sd() {
+    let mut sim = an_engine(true);
+    on_air_for(&mut sim, 1_000, &[]);
+    moves(&mut sim, 7);
+    on_air_for(&mut sim, 5_000, &[7]);
+    assert_eq!(plays(&sim), Some(host(7)));
+    sim.lost_as(&key(1, 11));
+    with_devices(&mut sim, &[]);
+    on_air_for(&mut sim, 5_000, &[]);
+    sim.found(&filtered(1, 11), 1);
+    on_air_for(&mut sim, 5_000, &[1]);
+    assert_eq!(plays(&sim), Some(host(1)));
+}
+
+/// Random networks: devices with one address or two, on one network or two, of which DNS-SD names
+/// either, both or none; some move, strangers come and go at the addresses left. One that sends
+/// on, unchanged, is never cut.
+#[test]
+fn a_device_that_sends_on_unchanged_is_never_cut() {
+    for seed in 0..400 {
+        let mut rng = Rng(seed * 2 + 1);
+        let (filter, two, twin) = (rng.one_in(2), rng.one_in(3), rng.one_in(3));
+        let of = |n: u8, session| StreamInfo {
+            source: filter.then(|| host(n)),
+            ..from("Pulpit", n, session, GROUP)
         };
-        sim.found(&theirs, 1);
-        on_air_for(&mut sim, 3_000, &[1]);
-        with_devices(&mut sim, &[(7, "aa")]);
-        for _ in 0..4_000 {
-            on_air(&mut sim, &[1]);
-            assert_ne!(plays(&sim), Some(host(1)));
+        let sighting = |n: u8, session| {
+            let stream = of(n, session);
+            let second = two.then(|| StreamInfo {
+                destination: SECOND.parse().unwrap(),
+                source: filter.then(|| host(101)),
+                ..stream.clone()
+            });
+            Sighting {
+                key: key(n, session),
+                heard_from: Some(host(n)),
+                second,
+                addresses: Vec::new(),
+                stream,
+            }
+        };
+        let patch = match two {
+            true => two_paths(&of(1, 11), sighting(1, 11).second.as_ref()),
+            false => sub(1, "Pulpit", None),
+        };
+        let mut sim = sim(&[patch]);
+        let (mut at, mut spare) = (1u8, 2u8);
+        with_devices(&mut sim, &[(at, "aa")]);
+        sim.call(|r, now| r.found(now, sighting(at, 11)));
+        let air = |sim: &mut Sim, ms, at: u8, other: Option<u8>| {
+            let one: Vec<u8> = std::iter::once(at).chain(other).collect();
+            let second = if two { vec![(101, at)] } else { Vec::new() };
+            on_air_both_for(sim, ms, &one, &second)
+        };
+        air(&mut sim, 2_000, at, None);
+        assert_eq!(plays(&sim), Some(host(at)), "seed {seed}");
+        for _ in 0..12 {
+            if rng.one_in(4) {
+                // It moves, away for a while; a stranger may take its old address and name.
+                let gone = on_air_both_for(&mut sim, 200 + rng.below(6_000), &[], &[]);
+                drop(gone);
+                let old = at;
+                (at, spare) = (spare + 1, spare + 2);
+                sim.call(|r, now| r.found(now, sighting(at, 11)));
+                let stranger = rng.one_in(2).then_some(old);
+                if let Some(old) = stranger {
+                    sim.found(&of(old, 77), old);
+                }
+                with_devices(&mut sim, &[(at, "aa")]);
+                air(&mut sim, 6_000, at, stranger);
+                assert_eq!(plays(&sim), Some(host(at)), "seed {seed}: it moved");
+                continue;
+            }
+            // It sends on; what DNS-SD names changes, and a device with its ID may come.
+            let mut named = Vec::new();
+            for n in [at, spare, 101] {
+                if rng.one_in(2) && (n != 101 || two) {
+                    named.push((n, "aa"));
+                }
+            }
+            if twin && rng.one_in(2) {
+                named.push((200, "aa"));
+            }
+            if rng.one_in(3) {
+                named.push((201, "bb"));
+            }
+            with_devices(&mut sim, &named);
+            let ms = 500 + rng.below(20_000);
+            let acts = air(&mut sim, ms, at, None);
+            assert!(
+                untouched(&acts),
+                "seed {seed}, named {named:?}: {}",
+                all_said(&acts)
+            );
+            assert_eq!(plays(&sim), Some(host(at)), "seed {seed}, named {named:?}");
         }
-        assert_eq!(state(&sim).stranger, Some(Stranger::Left(host(1))));
-        sim.found(&filtered(7, 11), 7);
-        on_air_for(&mut sim, 5_000, &[7]);
-        assert_eq!(plays(&sim), Some(host(7)));
     }
 }
 

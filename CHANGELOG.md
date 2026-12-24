@@ -14,8 +14,11 @@ listed at its end.
 - When a running engine got another address (a DHCP renewal), the others were silent on its
   streams until its old announcement ran out, 300 s, and the alert said "no packets". They now
   follow it within seconds, if DNS-SD finds the device ID they know it by at the new address.
-- From then on nobody at the old address is played for it, whatever its name. Before, a device
-  that took over address and name was played.
+- Once its stream has been announced or played from the new address, nobody at the old one is
+  played for it, whatever its name. Before, a device that took over address and name was played.
+- **Known limit:** a device that takes over the old address, the name and the group with no gap,
+  before the one that moved has announced its stream anew, plays on: it can't be told from it. A
+  device with two network cards is never cut because DNS-SD names the other card.
 - If it can't be told that it is the same device, the alert says which address sends now, and
   "Play it" plays it at once.
 - An engine that plays its own stream no longer says "unit replaced" when its own address changes.
