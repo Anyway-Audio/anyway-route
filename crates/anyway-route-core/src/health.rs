@@ -264,6 +264,9 @@ pub enum AlertKind {
     /// The engine was ended for a sound that stands still so often (`--watchdog-sound`) that it
     /// is not any more.
     SoundGivenUp,
+    /// A subscription plays from its device's address under another session, and DNS-SD finds the
+    /// device at another address (rule 24): it may be another device. Nothing is changed for it.
+    MayBeAnother,
 }
 
 /// How alert 23 ends when pointing the subscription at its stream again would play it: a screen
@@ -280,8 +283,11 @@ pub const SAME_DEVICE: &str = "If it is the same device, take its new name to pl
 pub const SAME_BY_ID: &str = ", the same device by its ID";
 pub const SAME_BY_SESSION: &str = ", announced as the same session";
 
+/// How alert 33 ends, before the address where DNS-SD finds the subscription's device.
+pub const FOUND_AT: &str = "Its device is found at ";
+
 impl AlertKind {
-    pub const ALL: [AlertKind; 32] = [
+    pub const ALL: [AlertKind; 33] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -314,6 +320,7 @@ impl AlertKind {
         AlertKind::PatchOverProfile,
         AlertKind::RegistryRefuses,
         AlertKind::SoundGivenUp,
+        AlertKind::MayBeAnother,
     ];
 
     pub fn number(self) -> u8 {
@@ -350,6 +357,7 @@ impl AlertKind {
             AlertKind::PatchOverProfile => 30,
             AlertKind::RegistryRefuses => 31,
             AlertKind::SoundGivenUp => 32,
+            AlertKind::MayBeAnother => 33,
         }
     }
 
@@ -388,6 +396,7 @@ impl AlertKind {
             AlertKind::PatchOverProfile => "patch_over_profile",
             AlertKind::RegistryRefuses => "nmos_registry_refuses",
             AlertKind::SoundGivenUp => "sound_given_up",
+            AlertKind::MayBeAnother => "may_be_another",
         }
     }
 
@@ -463,6 +472,7 @@ impl AlertKind {
             }
             AlertKind::RegistryRefuses => "NMOS",
             AlertKind::SoundGivenUp => "the sound keeps standing still",
+            AlertKind::MayBeAnother => "another device may be playing",
         }
     }
 }

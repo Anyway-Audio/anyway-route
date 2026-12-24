@@ -19,6 +19,10 @@ listed at its end.
 - **Known limit:** a device that takes over the old address, the name and the group with no gap,
   before the one that moved has announced its stream anew, plays on: it can't be told from it. A
   device with two network cards is never cut because DNS-SD names the other card.
+- **New alert, "another device may be playing":** a stream plays from the old address as a new
+  session, and its device is found elsewhere. It may be another device, or the same one with two
+  addresses, started again. "Change over" goes to the address found, "It is right" keeps what
+  plays; nothing changes until one is pressed.
 - If it can't be told that it is the same device, the alert says which address sends now, and
   "Play it" plays it at once.
 - An engine that plays its own stream no longer says "unit replaced" when its own address changes.

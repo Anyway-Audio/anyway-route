@@ -2116,6 +2116,7 @@ fn state_with(flags: crate::resolve::Flags, counters: [u64; 4]) -> crate::resolv
         taken: None,
         untold: false,
         replaced: None,
+        elsewhere: None,
     }
 }
 
@@ -3620,6 +3621,7 @@ fn a_device_at_another_address_is_played_by_its_id_or_by_a_person() {
         let core = open(&d);
         let mut c = lock(&core);
         let at = |n: u8| Ipv4Addr::new(192, 0, 2, n);
+        let at_host = at;
         let found = |n: u8| crate::network::FoundEngine {
             addresses: Vec::new(),
             name: "Engine".into(),
@@ -3678,6 +3680,43 @@ fn a_device_at_another_address_is_played_by_its_id_or_by_a_person() {
         if known {
             assert_eq!(fine, Fine::Receiving);
             assert!(of(AlertKind::AddressTaken).is_none() && of(AlertKind::UnitReplaced).is_none());
+            // Another session there, and its device found elsewhere: said, and it plays on. A
+            // description from there changes over, and leaves the patch's stream as it is; the
+            // name alone says that what plays is right.
+            let mut ms = 40_000;
+            let mut session = 7;
+            for right in [true, false] {
+                session += 1;
+                c.set_engines(ms, vec![found(2)]);
+                on_air(&mut c, ms, 2, 2);
+                let mut renewed = seen(2);
+                renewed.key = format!("sap 192.0.2.2 {session}");
+                renewed.stream.session_id = session;
+                c.found(ms + 2_000, ms + 2_000, renewed.clone());
+                on_air(&mut c, ms + 2_000, 2, 2);
+                c.set_engines(ms + 4_000, vec![found(3)]);
+                assert_eq!(on_air(&mut c, ms + 4_000, 2, 2), Fine::Receiving);
+                let of = |c: &Core| {
+                    let mut all = c.health().alerts().iter();
+                    all.find(|a| a.kind == AlertKind::MayBeAnother)
+                        .map(|a| a.text.clone())
+                };
+                assert_eq!(of(&c).as_deref(), Some("another device may be playing: Pulpit plays from 192.0.2.2 as a new session: another device may have that address now, or its own has two addresses and started again. Its device is found at 192.0.2.3"));
+                let at = ms + 6_000;
+                let was = c.patch().get(1).unwrap().paths.clone();
+                let sdp = StreamInfo {
+                    origin: at_host(3),
+                    source: Some(at_host(3)),
+                    ..renewed.stream
+                };
+                let sdp = (!right).then(|| sdp.to_sdp());
+                c.set_source(at, at, 1, "Pulpit".into(), sdp).unwrap();
+                let fine = on_air(&mut c, at + 100, 5, 2);
+                assert_eq!(fine == Fine::Receiving, right);
+                assert_eq!(of(&c), None);
+                assert_eq!(c.patch().get(1).unwrap().paths, was);
+                ms += 20_000;
+            }
             continue;
         }
         assert_eq!(fine, Fine::Missing);

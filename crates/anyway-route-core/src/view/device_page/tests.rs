@@ -254,6 +254,31 @@ fn what_an_engine_asks_about_a_subscription_is_settled_by_one_press() {
     let mut away = e.clone();
     away.reachable = false;
     assert_eq!(of(&away), None);
+    // Perhaps another device: over to its own, as sent from where that is found, or it is right.
+    let mut maybe = e.clone();
+    flag(&mut maybe, false);
+    let entry = "anyway-route-stream 1\nname: Stage\n\nv=0\r\no=- 7 1 IN IP4 192.0.2.4\r\nc=IN IP4 239.69.1.9/32\r\nm=audio 5004 RTP/AVP 97\r\na=source-filter: incl IN IP4 239.69.1.9 192.0.2.4\r\n";
+    let sub = maybe.endpoints.as_mut().unwrap().iter_mut();
+    sub.filter(|x| x.id_internal == 2)
+        .for_each(|x| x.adaptation_data = entry.into());
+    maybe.alerts = vec![ask(33, "another device may be playing: Its device is found at Stage. Its device is found at 192.0.2.7")];
+    assert_eq!(
+        of(&maybe),
+        Some((
+            "Change over",
+            "Stage".to_string(),
+            "to its device at 192.0.2.7".to_string()
+        ))
+    );
+    let s = page(maybe.clone()).receives[0].settle.clone().unwrap();
+    assert_eq!(s.right, "It is right");
+    let sdp = entry.split_once("\n\n").unwrap().1;
+    assert_eq!(s.description, sdp.replace("192.0.2.4", "192.0.2.7"));
+    maybe.alerts = vec![ask(
+        33,
+        "another device may be playing: Its device is found at Stage",
+    )];
+    assert_eq!(of(&maybe), None);
     // Silent, and a person's word plays it.
     flag(&mut e, false);
     e.alerts = vec![ask(

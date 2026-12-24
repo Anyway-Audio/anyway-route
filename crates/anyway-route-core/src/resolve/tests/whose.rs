@@ -2318,6 +2318,101 @@ fn one_that_took_over_with_no_gap_is_left_when_something_says_that_it_is_another
     assert_eq!(plays(&sim), Some(host(7)));
 }
 
+/// Another session at the old address while DNS-SD finds the device elsewhere: said, never cut. It
+/// may be a stranger that took over with no gap, or the device itself, with two addresses, started
+/// again; before DNS-SD names the other address, or after.
+#[test]
+fn another_session_at_the_old_address_is_said_and_nothing_is_cut() {
+    for (filter, dns_first) in [(true, false), (true, true), (false, false), (false, true)] {
+        let what = format!("filter {filter}, DNS-SD first {dns_first}");
+        let mut sim = if filter { an_engine(true) } else { pulpit() };
+        with_devices(&mut sim, &[(1, "aa")]);
+        on_air_for(&mut sim, 1_000, &[1]);
+        let renewed = StreamInfo {
+            source: filter.then(|| host(1)),
+            ..from("Pulpit", 1, 77, GROUP)
+        };
+        if dns_first {
+            with_devices(&mut sim, &[(7, "aa")]);
+            on_air_for(&mut sim, 5_000, &[1]);
+            assert_eq!(state(&sim).elsewhere, None, "{what}: the same session");
+            sim.found(&renewed, 1);
+        } else {
+            sim.found(&renewed, 1);
+            on_air_for(&mut sim, 60_000, &[1]);
+            assert_eq!(state(&sim).elsewhere, None, "{what}: found where it plays");
+            with_devices(&mut sim, &[(7, "aa")]);
+        }
+        let acts = on_air_for(&mut sim, 1_000, &[1]);
+        assert!(untouched(&acts), "{what}");
+        let said = Some((host(1), host(7)));
+        assert_eq!(state(&sim).elsewhere, said, "{what}");
+        assert!(!sim.flags(1).unit_replaced, "{what}: said once");
+        // It stays, also while DNS-SD names nothing, and after a gap.
+        for named in [&[(7, "aa")][..], &[]] {
+            with_devices(&mut sim, named);
+            assert!(untouched(&on_air_for(&mut sim, 400_000, &[1])), "{what}");
+            assert_eq!(state(&sim).elsewhere, said, "{what}");
+        }
+        on_air_for(&mut sim, 5_000, &[]);
+        assert_eq!(state(&sim).elsewhere, None, "{what}: nothing plays");
+        on_air_for(&mut sim, 1_000, &[1]);
+        assert_eq!(plays(&sim), Some(host(1)), "{what}");
+        assert_eq!(state(&sim).elsewhere, said, "{what}");
+        // The two-card device, found where it plays again.
+        with_devices(&mut sim, &[(1, "aa")]);
+        assert!(untouched(&on_air_for(&mut sim, 1_000, &[1])), "{what}");
+        assert_eq!(state(&sim).elsewhere, None, "{what}");
+        assert!(!sim.flags(1).unit_replaced, "{what}");
+    }
+}
+
+fn a_new_session_with_its_device_elsewhere() -> Sim {
+    let mut sim = an_engine(true);
+    let theirs = StreamInfo {
+        session_id: 77,
+        ..filtered(1, 11)
+    };
+    sim.found(&theirs, 1);
+    on_air_for(&mut sim, 3_000, &[1]);
+    with_devices(&mut sim, &[(7, "aa")]);
+    on_air_for(&mut sim, 1_000, &[1]);
+    assert_eq!(state(&sim).elsewhere, Some((host(1), host(7))));
+    sim
+}
+
+#[test]
+fn a_person_says_that_what_plays_is_right() {
+    let mut sim = a_new_session_with_its_device_elsewhere();
+    let now = sim.now;
+    let acts = sim.call(|r, _| r.accept(now, 1));
+    assert!(untouched(&acts));
+    assert_eq!(state(&sim).elsewhere, None);
+    assert!(untouched(&on_air_for(&mut sim, 400_000, &[1])));
+    assert_eq!(state(&sim).elsewhere, None);
+    assert!(!sim.flags(1).unit_replaced);
+}
+
+#[test]
+fn a_person_changes_over_to_where_the_device_is() {
+    let mut sim = a_new_session_with_its_device_elsewhere();
+    let now = sim.now;
+    sim.call(|r, _| r.change_over(now, 1).unwrap());
+    assert_ne!(plays(&sim), Some(host(1)), "at once");
+    for _ in 0..100 {
+        on_air(&mut sim, &[1]);
+        assert_ne!(plays(&sim), Some(host(1)));
+    }
+    assert_eq!(state(&sim).elsewhere, None);
+    assert_eq!(state(&sim).stranger, Some(Stranger::Left(host(1))));
+    sim.found(&filtered(7, 11), 7);
+    on_air_for(&mut sim, 5_000, &[1, 7]);
+    assert_eq!(plays(&sim), Some(host(7)));
+    assert!(!sim.flags(1).unit_replaced);
+    let now = sim.now;
+    assert!(sim.r.change_over(now, 1).is_none(), "nothing is asked");
+}
+
 /// Back at an address it had left, with DNS-SD silent: its own session announced there anew.
 #[test]
 fn a_device_back_where_it_was_plays_without_dns_sd() {

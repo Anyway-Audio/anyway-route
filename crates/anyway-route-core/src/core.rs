@@ -1282,7 +1282,12 @@ impl Core {
                 let name = &s.name;
                 format!("{other} is announced at the address {name} plays from; if {name} stops, it is not played again until one of them has another address")
             });
+            let another = state.and_then(|st| st.elsewhere).map(|(from, at)| {
+                let name = &s.name;
+                format!("{name} plays from {from} as a new session: another device may have that address now, or its own has two addresses and started again. {}{at}", crate::health::FOUND_AT)
+            });
             for (kind, detail) in [
+                (AlertKind::MayBeAnother, another),
                 (AlertKind::AddressTaken, taken),
                 (AlertKind::UnitReplaced, replaced),
                 (AlertKind::AddressShared, shared),
@@ -2114,6 +2119,24 @@ impl Core {
     ) -> Result<(), Refused> {
         if name.is_empty() {
             return Err(PatchError::EmptyName.into());
+        }
+        // Alert 33 answered: a description sent from where its device is found says that this is the
+        // one meant. The patch keeps its stream; its name alone says that what plays is right.
+        let found = self.state(id).and_then(|s| s.elsewhere).map(|(_, to)| to);
+        let same = self.patch.get(id).is_some_and(|s| s.name == name);
+        let meant = sdp.as_deref().filter(|_| found.is_some() && same);
+        let meant = meant.and_then(|t| {
+            anyway_stream_proto::sdp::Sdp::parse(t)
+                .ok()?
+                .streams()
+                .into_iter()
+                .next()
+        });
+        if meant.is_some_and(|s| found == Some(s.source.unwrap_or(s.origin))) {
+            if let Some(acts) = self.resolver.change_over(now_ms, id) {
+                self.apply(now_ms, unix_ms, acts);
+                return Ok(());
+            }
         }
         // One silent because of another name at its address stays by a name: the one a person saw
         // there may have gone meanwhile, and another come.

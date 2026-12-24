@@ -199,6 +199,15 @@ test("a press settles exactly what was read, or nothing", () => {
   const accept = settlePlan(p, read.subscription, read.settle);
   assert.deepEqual(accept, { ops: [{ method: "SetEndpointAdaptationData", args: [2, streamAdaptation(name)] }] });
   assert.equal(planShown(p.endpoints, accept.ops, new Set()), true);
+  // Perhaps another device: over to its own with a description, or right by name alone.
+  const sdp = "v=0\r\no=- 7 1 IN IP4 192.0.2.4\r\nm=audio 5004 RTP/AVP 97\r\n";
+  const maybe = engine({ alerts: [{ seq: 1, kind: 33, level: 1, id: 2, since: 1000, text: "another device may be playing. Its device is found at 192.0.2.7" }] });
+  maybe.endpoints = maybe.endpoints.map((e) => (e.IDInternal === 2 ? { ...e, AdaptationData: streamAdaptation(name, sdp) } : e));
+  const two = buildView([maybe]).alerts.find((a) => a.settle).settle;
+  const args = (right) => settlePlan(maybe, 2, two, right).ops[0].args;
+  assert.deepEqual([two.words, two.right], ["Change over", "It is right"]);
+  assert.deepEqual(args(false), [2, streamAdaptation(name, sdp.replace("192.0.2.4", "192.0.2.7"))]);
+  assert.deepEqual(args(true), [2, streamAdaptation(name)]);
   // A third unit by then, the alert over, another stream, the subscription gone: nothing.
   const changed = /changed meanwhile/;
   assert.match(settlePlan(asking(sentence.replaceAll("00b2", "00c3")), 2, read.settle).error, changed);

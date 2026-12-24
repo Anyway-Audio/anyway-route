@@ -159,7 +159,9 @@
 //!   the device's other card, or a copy of its ID, and a device that never moved is not to be cut.
 //!   So one that takes over address, name and group within 2 s, while the device announces nothing
 //!   from its new address (it does not send beside another at its group), plays on.
-//!   An address left is the device's again when DNS-SD finds it there, when
+//!   Where such a one comes under another session than the device's, that is said, and no more
+//!   ([`State::elsewhere`]): the device itself, with two addresses, may have started again. A
+//!   person says which it is. An address left is the device's again when DNS-SD finds it there, when
 //!   its own session is announced anew from there while nothing plays, or when a person says so.
 //!   After a restart of the engine the addresses left before the last one are not known.
 
@@ -223,6 +225,9 @@ pub const UNANNOUNCED_MS: u64 = 300_000;
 /// tells whether it is the same device: DNS-SD finds one whose address changed 1 to 3 s after it
 /// sends again (measured), and alert 3 (silence) comes 7 s after the last packet.
 pub const MOVED_SAID_MS: u64 = 4_000;
+/// Rule 24: how long a new session of the unit counts as new when DNS-SD then finds the device
+/// elsewhere: DNS-SD may name the old address for some minutes after the device has gone.
+const RENEWED_MS: u64 = 300_000;
 /// Rule 24: the most addresses its device has left that a subscription remembers.
 const LEFT_MOST: usize = 8;
 /// Rule 17: the announcer part of a SAP key ("sap <host> <session id>"), None for other keys.
@@ -329,6 +334,9 @@ pub struct State {
     pub shared: Option<String>,
     /// Rule 22: what changed, while `flags.unit_replaced` is set.
     pub replaced: Option<String>,
+    /// Rule 24: it plays from the first address under another session than its device had there,
+    /// and DNS-SD finds the device at the second: it may be another device.
+    pub elsewhere: Option<(Ipv4Addr, Ipv4Addr)>,
 }
 
 /// Rule 20: why another name at a subscription's address may be its unit's new one.
@@ -703,6 +711,10 @@ struct Sub {
     /// Since when its unit sends from where it does, and whether an announcement has given that.
     from_ms: u64,
     from_told: bool,
+    /// Rule 24: when its unit was last heard under another session at the address it had.
+    renewed_ms: Option<u64>,
+    /// Where DNS-SD finds the device, while another may play from the address it is known at.
+    elsewhere: Option<Ipv4Addr>,
     /// Rule 24: who sends from another address, and since when: not said at once.
     moved: Option<(Ipv4Addr, u64)>,
     /// The time now, as of the call under way.
@@ -825,6 +837,8 @@ impl Sub {
             left: Vec::new(),
             from_ms: 0,
             from_told: false,
+            renewed_ms: None,
+            elsewhere: None,
             moved: None,
             accepted_ms: None,
             now_ms: 0,
@@ -871,6 +885,7 @@ impl Sub {
                 stranger: None,
                 shared: None,
                 replaced: None,
+                elsewhere: None,
             },
             shown: None,
             lines: Vec::new(),
@@ -896,6 +911,7 @@ impl Sub {
         self.under_of = None;
         self.person_moved = None;
         self.left.clear();
+        (self.renewed_ms, self.elsewhere) = (None, None);
         self.state.stranger = None;
         self.state.shared = None;
         self.unannounced_said = false;
@@ -2227,6 +2243,9 @@ impl Sub {
         let device_at = &self.device_at;
         self.left
             .retain(|(a, _)| *a != was && !device_at.contains(a));
+        if device_at.contains(&was) {
+            self.elsewhere = None;
+        }
         if device_at.is_empty() || device_at.contains(&was) {
             return;
         }
@@ -2238,6 +2257,18 @@ impl Sub {
                     && device_at.contains(&sender(&s.stream))
                     && s.born_ms > self.from_ms
             });
+        // Another session there says that it may be another device: that is only said, since the
+        // device itself, with two addresses, may have started again.
+        let id = self.unit.as_ref().and_then(|u| u.session).map(|(_, id)| id);
+        let other = |s: &Source| gives(&s.stream) && id.is_some_and(|id| id != s.stream.session_id);
+        let renewed = self
+            .renewed_ms
+            .is_some_and(|t| self.now_ms.saturating_sub(t) <= RENEWED_MS);
+        let sign = self.elsewhere.is_some() || renewed || sources.iter().any(other);
+        self.elsewhere = device_at
+            .first()
+            .copied()
+            .filter(|_| sign && !self.accept_next);
         if another || announced {
             self.leave_address(was);
         }
@@ -3274,6 +3305,13 @@ fn weigh_unit(
             sub.recognised();
             updated
         }
+        // Rule 24: alert 33 says it.
+        Some((Likeness::Unknown, _)) if sub.elsewhere.is_some() => {
+            sub.recognised();
+            let known = sub.unit.clone().unwrap_or_default();
+            remember_unit(sub, Unit { last, ..known }, acts);
+            return;
+        }
         Some((other, _)) => {
             let was = sub.unit.as_ref().map(Unit::words).unwrap_or_default();
             let what = match other {
@@ -3305,6 +3343,13 @@ fn remember_unit(sub: &mut Sub, unit: Unit, acts: &mut Vec<Action>) {
     }
     if sub.unit.as_ref().and_then(|u| u.from) != unit.from {
         (sub.from_ms, sub.from_told) = (sub.now_ms, false);
+        (sub.renewed_ms, sub.elsewhere) = (None, None);
+    } else if let Some((Some((_, was)), Some((_, is)))) =
+        (sub.unit.as_ref().filter(|u| u.device.is_some())).map(|u| (u.session, unit.session))
+    {
+        if was != is {
+            sub.renewed_ms = Some(sub.now_ms);
+        }
     }
     if sub.unit.as_ref() == Some(&unit) && !sub.unwritten {
         return;
@@ -3660,6 +3705,7 @@ impl Resolver {
             // Rule 19: a person's word is later than the controller's address.
             (sub.set, sub.filter_set) = ([false; 2], [false; 2]);
             (sub.accept_next, sub.vouched) = (true, true);
+            (sub.renewed_ms, sub.elsewhere) = (None, None);
             if sub.state.fine != Fine::Receiving {
                 // Silent: it starts from nothing remembered.
                 sub.set_flag(|f| &mut f.unit_replaced, false, "the new unit is accepted");
@@ -3692,6 +3738,28 @@ impl Resolver {
             }
         }
         self.finish(now_ms, acts)
+    }
+
+    /// Rule 24: a person says that what plays is another device: the subscription goes over to its
+    /// own, where DNS-SD finds it. True when that was asked of them.
+    pub fn change_over(&mut self, now_ms: u64, id: u32) -> Option<Vec<Action>> {
+        let sub = self.subs.get_mut(&id)?;
+        let (_, to) = sub.state.elsewhere?;
+        let mut acts = Vec::new();
+        sub.now_ms = now_ms;
+        let known = sub.unit.clone()?;
+        let moved = Unit {
+            from: Some(to),
+            last: None,
+            by: Some(By::Person),
+            ..known
+        };
+        remember_unit(sub, moved, &mut acts);
+        (sub.known, sub.certain) = ([None; 2], [false; 2]);
+        (sub.confirmed, sub.doubt) = ([None; 2], None);
+        sub.say(format!("changing over to its device at {to}"));
+        evaluate(sub, &self.sources, self.device_present, now_ms, &mut acts);
+        Some(self.finish(now_ms, acts))
     }
 
     pub fn report(&mut self, now_ms: u64, id: u32, report: Report) -> Vec<Action> {
@@ -4049,6 +4117,10 @@ impl Resolver {
                     });
                 }
             }
+            let plays = sub.joined.as_ref().and_then(|j| j.from[0]);
+            let plays = plays.filter(|_| sub.state.fine == Fine::Receiving);
+            let its = plays.filter(|a| sub.unit.as_ref().and_then(|u| u.from) == Some(*a));
+            sub.state.elsewhere = its.zip(sub.elsewhere);
             sub.state.renamed = renamed(sub, &self.sources, &self.devices, &names);
             // An address a person or a controller gave stands against the name announced elsewhere.
             let stays = match sub.is_bare() {
