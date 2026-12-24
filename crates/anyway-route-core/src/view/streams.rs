@@ -67,7 +67,8 @@ pub fn rows(devices: &[Device], heard: &BTreeMap<String, StreamInfo>) -> Vec<Str
                     }
                     (
                         !e.reachable,
-                        e.reachable && send.is_some_and(|x| x.fine == Some(0)),
+                        // Switched off, or held over its device's limit: not sent.
+                        e.reachable && send.is_some_and(|x| matches!(x.fine, Some(0 | 12))),
                     )
                 }
                 None => (gone_hosts.contains(&s.origin.as_str()), false),

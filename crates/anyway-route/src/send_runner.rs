@@ -14,6 +14,14 @@
 //! The old session is never withdrawn after the new one, of the same origin and session id,
 //! has announced. A `Withdraw` for a send with neither is nothing.
 //!
+//! A send thread that does not end when it is told to (its input, or the system, holds it) holds
+//! up nothing else: after [`STOP_WAIT`] it is left behind, and the send can be opened again on a
+//! new one. When it wakes it sends the packet it was held in at most, and ends; one held in its
+//! input not even that. Its session, which only it has until then, is dealt with once it has
+//! ended, as if it had ended at once: withdrawn if the send was withdrawn, let go if a newer one
+//! has announced itself, else parked. No more than [`LEFT_MAX`] are left behind: the next is
+//! waited for, for as long as it takes, which the program's watchdog sees.
+//!
 //! On a send thread, Anyway Route's own code allocates nothing, takes no lock and prints nothing,
 //! except at a caught panic, and a try-lock (it never waits) when the session announces a new
 //! version, to copy the announced text for the RAVENNA listing into room made at the open. Paradiso 0.1.0-alpha.4's `SendSession::send_next`, which it calls,
@@ -25,23 +33,30 @@
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyway_route_core::send_state::{Close, SendClock, SendReport, SendSpec};
-use anyway_stream::clock::ClockModel;
+use anyway_stream::clock::{ClockModel, MediaClock};
 use anyway_stream::net::{local_now_ns, system_tai_ns};
 use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream::ptp_service::PtpService;
 use anyway_stream::realtime::promote_current_thread;
-use anyway_stream::send_session::{SendConfig, SendSession};
+use anyway_stream::send_session::{PacketSource, SendConfig, SendSession};
 
 use crate::input_gaps::InputGaps;
 use crate::levels::{Levels, MeteredFeed, Points};
 use crate::listing::Listing;
 use crate::source::{SendFeed, SoundSource, SourceOpener};
+
+/// A send thread told to stop is waited for this long, then left behind. It takes a packet's time;
+/// one that only got no processor time ends by itself a little later.
+pub const STOP_WAIT: Duration = Duration::from_millis(500);
+/// The most threads left behind at a time.
+pub const LEFT_MAX: usize = 2;
 
 /// What became of the input device in one look at it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -101,6 +116,11 @@ pub trait SendPath: Send {
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
+    /// It did not stop in time and was left behind: another may send in its place.
+    left: AtomicBool,
+    /// It was left behind and nobody asks for its session any more: it ends without a
+    /// withdrawal, which might be of a send opened since.
+    forgotten: AtomicBool,
     /// A packet went out with its announcement due: the session has announced itself.
     announced: AtomicBool,
     sent: AtomicU64,
@@ -183,6 +203,56 @@ impl Running {
     }
 }
 
+/// A send thread left behind.
+struct Left {
+    id: u32,
+    name: String,
+    shared: Arc<Shared>,
+    thread: JoinHandle<Ended>,
+    since: Instant,
+    /// What becomes of its announcement once it has ended.
+    then: Then,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then {
+    /// It is the one up, until a newer session announces itself.
+    Stands,
+    /// The send was withdrawn, and not opened since.
+    Withdraw,
+    /// A newer session has announced itself in its place.
+    LetGo,
+}
+
+/// The feed of a send thread. One that was left behind while it waited for its audio sends
+/// nothing of it: it ends here, by an unwinding that is no fault.
+struct Guarded {
+    feed: Box<dyn SendFeed>,
+    shared: Arc<Shared>,
+}
+
+impl PacketSource for Guarded {
+    fn fill(
+        &mut self,
+        frame: i64,
+        model: &ClockModel,
+        media: &MediaClock,
+        samples: &mut [f32],
+    ) -> i64 {
+        let first = self.feed.fill(frame, model, media, samples);
+        if self.shared.left.load(Ordering::Acquire) {
+            resume_unwind(Box::new("left behind"));
+        }
+        first
+    }
+}
+
+impl SendFeed for Guarded {
+    fn source_gaps(&self) -> u64 {
+        self.feed.source_gaps()
+    }
+}
+
 /// What a caught panic said.
 pub(crate) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
     panic
@@ -225,6 +295,7 @@ fn run(mut session: SendSession, mut feed: Box<dyn SendFeed>, shared: Arc<Shared
                 shared.sent.store(session.sent(), Ordering::Relaxed);
                 shared.gaps.store(feed.source_gaps(), Ordering::Relaxed);
             }
+            Err(_) if shared.left.load(Ordering::Acquire) => break,
             Err(panic) => {
                 let why = format!(
                     "the send thread stopped at a fault: {}",
@@ -234,6 +305,9 @@ fn run(mut session: SendSession, mut feed: Box<dyn SendFeed>, shared: Arc<Shared
                 break;
             }
         }
+    }
+    if shared.forgotten.load(Ordering::Acquire) {
+        session.leave_announced();
     }
     session
 }
@@ -256,6 +330,10 @@ pub struct SessionSends {
     running: BTreeMap<u32, Running>,
     /// Closed with LeaveAnnounced: their announcement is up, nothing is sent.
     parked: BTreeMap<u32, SendSession>,
+    /// Threads that did not end when told to.
+    left: Vec<Left>,
+    /// Lines for the history.
+    lines: Vec<String>,
     /// The engine's PTP domain, which a send on the engine's own clock names (0 unless set).
     domain: u8,
     /// The sends listed the RAVENNA way too (see `listing`), when one was given.
@@ -277,6 +355,8 @@ impl SessionSends {
             known_inputs: None,
             running: BTreeMap::new(),
             parked: BTreeMap::new(),
+            left: Vec::new(),
+            lines: Vec::new(),
             domain: 0,
             listing: None,
         }
@@ -305,30 +385,111 @@ impl SessionSends {
         self.domain = domain;
     }
 
-    /// Stops a send's thread; returns what is announced of it: its session once it has
-    /// announced itself (the predecessor let go without a withdrawal), else the predecessor
-    /// whose announcement is still the one up. None if neither: a session that ended at a fault
-    /// outside the packet loop was dropped then, which withdrew it.
-    fn stop(running: Running) -> Option<SendSession> {
+    /// Stops a send's thread, waiting for it until `by`; returns what is announced of it: its
+    /// session once it has announced itself (the predecessor let go without a withdrawal), else
+    /// the predecessor whose announcement is still the one up. None if neither: a session that
+    /// ended at a fault outside the packet loop was dropped then, which withdrew it; one whose
+    /// thread was left behind comes later (`settle_left`).
+    ///
+    /// With `most` threads left behind already it is waited for beyond `by`.
+    fn stop(&mut self, id: u32, running: Running, by: Instant, most: usize) -> Option<SendSession> {
         let Running {
             shared,
             thread,
             predecessor,
+            stream,
             ..
         } = running;
         shared.stop.store(true, Ordering::Relaxed);
-        let session = thread.join().ok();
-        // Joined: whether it announced is final.
+        self.settle_left();
+        while !thread.is_finished() && (Instant::now() < by || self.left.len() >= most) {
+            // One that ends makes room for this one.
+            self.settle_left();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let ended = match thread.is_finished() {
+            true => Some(thread.join().ok()),
+            false => {
+                shared.left.store(true, Ordering::Release);
+                if shared.announced.load(Ordering::Acquire) {
+                    self.let_go_left(id);
+                }
+                self.lines.push(format!(
+                    "{}: its thread did not end within {} ms and was left behind; the send can go on without it",
+                    stream.name,
+                    STOP_WAIT.as_millis()
+                ));
+                self.left.push(Left {
+                    id,
+                    name: stream.name,
+                    shared: shared.clone(),
+                    thread,
+                    since: Instant::now(),
+                    then: Then::Stands,
+                });
+                None
+            }
+        };
+        // Ended: whether it announced is final. Left behind, it announces nothing more, but for
+        // one held in the very packet; `settle_left` looks again.
         if shared.announced.load(Ordering::Acquire) {
             if let Some(mut old) = predecessor {
                 old.leave_announced();
             }
+            let session = ended.flatten();
+            if session.is_some() {
+                self.let_go_left(id);
+            }
             session
         } else {
             // Never announced: dropping it withdraws nothing.
-            drop(session);
+            drop(ended);
             predecessor
         }
+    }
+
+    /// A newer session of the send has announced itself: those left behind are let go.
+    fn let_go_left(&mut self, id: u32) {
+        for l in self.left.iter_mut().filter(|l| l.id == id) {
+            l.then = Then::LetGo;
+        }
+    }
+
+    /// Deals with the sessions of the threads left behind that have ended since.
+    fn settle_left(&mut self) {
+        while let Some(at) = self.left.iter().position(|l| l.thread.is_finished()) {
+            // The oldest first: a later one of the same send stands for it.
+            let l = self.left.remove(at);
+            self.lines.push(format!(
+                "{}: the thread left behind has ended, after {:.1} s",
+                l.name,
+                l.since.elapsed().as_secs_f64()
+            ));
+            let Ok(mut session) = l.thread.join() else {
+                continue;
+            };
+            if !l.shared.announced.load(Ordering::Acquire) {
+                continue; // Never announced: dropping it withdraws nothing.
+            }
+            match l.then {
+                Then::Withdraw => session.withdraw(),
+                Then::LetGo => session.leave_announced(),
+                Then::Stands => match self.running.get_mut(&l.id) {
+                    Some(r) if r.has_announced() => session.leave_announced(),
+                    Some(r) => {
+                        if let Some(mut older) = r.predecessor.replace(session) {
+                            older.leave_announced();
+                        }
+                    }
+                    None => self.park(l.id, session),
+                },
+            }
+        }
+    }
+
+    /// How many threads are left behind (for tests).
+    pub fn left_behind(&self) -> usize {
+        self.left.len()
     }
 
     /// Puts a session aside with its announcement up; one already there is let go without a
@@ -387,8 +548,16 @@ fn described(stream: &StreamInfo) -> String {
 impl SendPath for SessionSends {
     fn open(&mut self, spec: &SendSpec, ptp: Option<Arc<PtpService>>) -> Result<(), String> {
         if let Some(running) = self.running.remove(&spec.id) {
-            if let Some(session) = SessionSends::stop(running) {
+            if let Some(session) = self.stop(spec.id, running, Instant::now() + STOP_WAIT, LEFT_MAX)
+            {
                 self.park(spec.id, session);
+            }
+        }
+        // One withdrawn while its thread was held: the send's announcement is wanted again.
+        self.settle_left();
+        for l in self.left.iter_mut().filter(|l| l.id == spec.id) {
+            if l.then == Then::Withdraw {
+                l.then = Then::Stands;
             }
         }
         // Released (no send took it) and a send enabled since the engine last looked: opened
@@ -427,6 +596,10 @@ impl SendPath for SessionSends {
         let shared = Arc::new(Shared::with_announced(&announced));
         let thread = {
             let shared = shared.clone();
+            let feed = Guarded {
+                feed: Box::new(feed),
+                shared: shared.clone(),
+            };
             std::thread::Builder::new()
                 .name(format!("route-send-{}", spec.id))
                 .spawn(move || run(session, Box::new(feed), shared))
@@ -459,9 +632,16 @@ impl SendPath for SessionSends {
     }
 
     fn close(&mut self, id: u32, how: Close) {
-        let session = self.running.remove(&id).and_then(SessionSends::stop);
+        let running = self.running.remove(&id);
+        let session = running.and_then(|r| self.stop(id, r, Instant::now() + STOP_WAIT, LEFT_MAX));
+        self.settle_left();
         match how {
             Close::Withdraw => {
+                // Also one that was to be let go for a newer: that is withdrawn now, and it may
+                // announce once more when it wakes.
+                for l in self.left.iter_mut().filter(|l| l.id == id) {
+                    l.then = Then::Withdraw;
+                }
                 for mut s in session.into_iter().chain(self.parked.remove(&id)) {
                     s.withdraw();
                 }
@@ -483,6 +663,11 @@ impl SendPath for SessionSends {
 
     fn reports(&mut self) -> Vec<(u32, SendReport)> {
         self.look_for_gaps();
+        self.settle_left();
+        let announced = self.running.iter().filter(|(_, r)| r.has_announced());
+        for id in announced.map(|(id, _)| *id).collect::<Vec<u32>>() {
+            self.let_go_left(id);
+        }
         let mut reports = Vec::with_capacity(self.running.len());
         for (id, r) in self.running.iter_mut() {
             r.settle();
@@ -576,8 +761,10 @@ impl SendPath for SessionSends {
     }
 
     fn take_lines(&mut self) -> Vec<String> {
-        let listing = self.listing.iter_mut().flat_map(Listing::take_lines);
-        self.gap_line.take().into_iter().chain(listing).collect()
+        let mut lines = std::mem::take(&mut self.lines);
+        lines.extend(self.gap_line.take());
+        lines.extend(self.listing.iter_mut().flat_map(Listing::take_lines));
+        lines
     }
 
     fn check_source(&mut self, open: bool) -> SourceCheck {
@@ -609,8 +796,10 @@ impl SendPath for SessionSends {
             r.shared.stop.store(true, Ordering::Relaxed);
         }
         let running = std::mem::take(&mut self.running);
-        for (_, r) in running {
-            if let Some(mut session) = SessionSends::stop(r) {
+        // At the engine's stop none is waited for beyond that: the program may end.
+        let by = Instant::now() + STOP_WAIT;
+        for (id, r) in running {
+            if let Some(mut session) = self.stop(id, r, by, usize::MAX) {
                 session.withdraw();
             }
         }
@@ -620,12 +809,19 @@ impl SendPath for SessionSends {
         for (_, mut session) in std::mem::take(&mut self.parked) {
             session.withdraw();
         }
+        for l in &mut self.left {
+            l.then = Then::Withdraw;
+        }
+        self.settle_left();
     }
 }
 
 impl Drop for SessionSends {
     fn drop(&mut self) {
         self.stop_all();
+        for l in &self.left {
+            l.shared.forgotten.store(true, Ordering::Release);
+        }
     }
 }
 
@@ -925,6 +1121,300 @@ mod tests {
         assert!(after.sent > before, "the other send stopped too");
         sends.stop_all();
         assert!(sends.reports().is_empty());
+    }
+
+    /// A source whose feeds of input 1 wait at a gate while it is shut; how many wait there.
+    #[derive(Clone, Default)]
+    struct Gate(Arc<(AtomicBool, AtomicU64)>);
+
+    impl Gate {
+        fn shut(&self, shut: bool) {
+            self.0 .0.store(shut, Ordering::Release);
+        }
+
+        fn until_waiting(&self, n: u64) {
+            let began = Instant::now();
+            while self.0 .1.load(Ordering::Acquire) != n {
+                assert!(began.elapsed() < DEADLINE, "never {n} at the gate");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        fn sends(&self, interface: Ipv4Addr) -> SessionSends {
+            let gate = self.clone();
+            let open = move || Ok(Box::new(gate.clone()) as Box<dyn SoundSource>);
+            let mut sends = SessionSends::new(interface, Box::new(open));
+            sends.check_source(true);
+            sends
+        }
+    }
+
+    struct GateFeed(Option<Gate>);
+
+    impl PacketSource for GateFeed {
+        fn fill(&mut self, frame: i64, _: &ClockModel, _: &MediaClock, s: &mut [f32]) -> i64 {
+            if let Some(Gate(g)) = self.0.as_ref().filter(|g| g.0 .0.load(Ordering::Acquire)) {
+                g.1.fetch_add(1, Ordering::AcqRel);
+                while g.0.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                g.1.fetch_sub(1, Ordering::AcqRel);
+            }
+            s.fill(0.0);
+            frame
+        }
+    }
+
+    impl SendFeed for GateFeed {}
+
+    impl SoundSource for Gate {
+        fn channels(&self) -> usize {
+            2
+        }
+        fn failed(&self) -> Option<String> {
+            None
+        }
+        fn packet_source(&mut self, pick: &[u16]) -> Result<Box<dyn SendFeed>, String> {
+            Ok(Box::new(GateFeed((pick[0] == 0).then(|| self.clone()))))
+        }
+    }
+
+    /// Of input 1, which goes through the gate.
+    fn gated(id: u32, session_id: u64, last: u8, generation: u64) -> SendSpec {
+        SendSpec {
+            sources: vec![1, 2],
+            ..spec(id, session_id, last, generation)
+        }
+    }
+
+    fn until_none_left(sends: &mut SessionSends) {
+        let began = Instant::now();
+        while sends.left_behind() > 0 {
+            sends.reports();
+            assert!(began.elapsed() < DEADLINE, "never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn sap(interface: Ipv4Addr, session_id: u64) -> Option<(SapOnly, SessionKey)> {
+        let key = SessionKey::Sap {
+            origin: interface.into(),
+            session_id,
+        };
+        match SapOnly::start(interface) {
+            Ok(b) => Some((b, key)),
+            Err(e) => {
+                eprintln!("no SAP: {e}: skipped");
+                None
+            }
+        }
+    }
+
+    #[test]
+    fn a_send_whose_thread_is_held_is_opened_again_without_it() {
+        let Some(interface) = interface() else { return };
+        let Some((mut browser, key)) = sap(interface, 4_000_020) else {
+            return;
+        };
+        let gate = Gate::default();
+        let mut sends = gate.sends(interface);
+        sends.open(&gated(1, 4_000_020, 20, 1), None).unwrap();
+        sends.open(&spec(2, 4_000_021, 21, 1), None).unwrap();
+        until_sent(&mut sends, 1);
+        until_sent(&mut sends, 2);
+        let (found, _) = watch(&mut browser, &key, Duration::from_millis(500));
+        assert!(found >= 1);
+        gate.shut(true);
+        gate.until_waiting(1);
+
+        // Closed as the engine closes one that sends nothing: it waits no longer than that.
+        let began = Instant::now();
+        sends.close(1, Close::LeaveAnnounced);
+        let took = began.elapsed();
+        assert!(took >= STOP_WAIT && took < 4 * STOP_WAIT, "{took:?}");
+        assert_eq!(sends.left_behind(), 1);
+        let lines = sends.take_lines();
+        assert!(lines[0].contains("was left behind"), "{lines:?}");
+
+        // Opened again, on an input that is not held, it sends, while the old one still stands.
+        sends.open(&spec(1, 4_000_020, 20, 2), None).unwrap();
+        assert_eq!(until_sent(&mut sends, 1).generation, 2);
+        assert_eq!(sends.left_behind(), 1);
+
+        // The old one wakes: it is let go, and takes no announcement down.
+        gate.shut(false);
+        until_none_left(&mut sends);
+        let lines = sends.take_lines();
+        assert!(lines[0].contains("has ended, after"), "{lines:?}");
+        let (_, lost) = watch(&mut browser, &key, Duration::from_millis(500));
+        assert_eq!(lost, 0, "the old thread withdrew the new session");
+        assert!(report(&mut sends, 1).open && report(&mut sends, 2).open);
+        sends.close(1, Close::Withdraw);
+        let (_, lost) = watch(&mut browser, &key, Duration::from_millis(500));
+        assert_eq!(lost, 1);
+    }
+
+    #[test]
+    fn a_send_withdrawn_while_its_thread_is_held_is_withdrawn_when_that_ends() {
+        let Some(interface) = interface() else { return };
+        let Some((mut browser, key)) = sap(interface, 4_000_022) else {
+            return;
+        };
+        let gate = Gate::default();
+        let mut sends = gate.sends(interface);
+        sends.open(&gated(1, 4_000_022, 22, 1), None).unwrap();
+        until_sent(&mut sends, 1);
+        gate.shut(true);
+        gate.until_waiting(1);
+        // Closed as failed first, then switched off.
+        sends.close(1, Close::LeaveAnnounced);
+        sends.close(1, Close::Withdraw);
+        let (found, lost) = watch(&mut browser, &key, Duration::from_millis(300));
+        assert!(found >= 1 && lost == 0, "found {found}, lost {lost}");
+        gate.shut(false);
+        until_none_left(&mut sends);
+        assert!(!sends.is_parked(1));
+        let (_, lost) = watch(&mut browser, &key, Duration::from_millis(500));
+        assert_eq!(lost, 1, "not withdrawn");
+    }
+
+    #[test]
+    fn one_that_ends_before_the_new_one_opens_is_parked_as_if_it_had_ended_at_once() {
+        let Some(interface) = interface() else { return };
+        let gate = Gate::default();
+        let mut sends = gate.sends(interface);
+        sends.open(&gated(1, 4_000_023, 23, 1), None).unwrap();
+        until_sent(&mut sends, 1);
+        gate.shut(true);
+        gate.until_waiting(1);
+        sends.close(1, Close::LeaveAnnounced);
+        assert!(!sends.is_parked(1));
+        gate.shut(false);
+        until_none_left(&mut sends);
+        assert!(sends.is_parked(1));
+        sends.open(&spec(1, 4_000_023, 23, 2), None).unwrap();
+        until_sent(&mut sends, 1);
+        until_announced(&mut sends, 1);
+    }
+
+    #[test]
+    fn a_third_waits_no_longer_than_until_there_is_room() {
+        let Some(interface) = interface() else { return };
+        let (first, third) = (Gate::default(), Gate::default());
+        // The sends of input 1 go through the first gate, those of input 2 through the other.
+        let mut sends = first.sends(interface);
+        for id in 1..=2 {
+            let s = gated(id, 4_000_050 + u64::from(id), 50 + id as u8, 1);
+            sends.open(&s, None).unwrap();
+        }
+        let other = third.clone();
+        sends.open_source = Box::new(move || Ok(Box::new(other.clone()) as Box<dyn SoundSource>));
+        sends.reopen_source();
+        sends.check_source(true);
+        sends.open(&gated(3, 4_000_053, 53, 1), None).unwrap();
+        for id in 1..=3 {
+            until_sent(&mut sends, id);
+        }
+        first.shut(true);
+        third.shut(true);
+        first.until_waiting(2);
+        third.until_waiting(1);
+        sends.close(1, Close::LeaveAnnounced);
+        sends.close(2, Close::LeaveAnnounced);
+        assert_eq!(sends.left_behind(), LEFT_MAX);
+        let opener = first.clone();
+        let opens = std::thread::spawn(move || {
+            std::thread::sleep(2 * STOP_WAIT);
+            opener.shut(false);
+        });
+        let began = Instant::now();
+        // The third stays held: with the two gone there is room to leave it behind.
+        let third_opens = third.clone();
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(10 * STOP_WAIT);
+            third_opens.shut(false);
+        });
+        sends.close(3, Close::LeaveAnnounced);
+        assert!(began.elapsed() < 5 * STOP_WAIT, "{:?}", began.elapsed());
+        assert_eq!(sends.left_behind(), 1);
+        opens.join().unwrap();
+        late.join().unwrap();
+        until_none_left(&mut sends);
+    }
+
+    #[test]
+    fn a_send_switched_off_takes_down_what_an_older_thread_may_announce_yet() {
+        let Some(interface) = interface() else { return };
+        let gate = Gate::default();
+        let mut sends = gate.sends(interface);
+        sends.open(&gated(1, 4_000_054, 54, 1), None).unwrap();
+        until_sent(&mut sends, 1);
+        gate.shut(true);
+        gate.until_waiting(1);
+        sends.close(1, Close::LeaveAnnounced);
+        // A new one has announced itself, so the old one is to be let go.
+        sends.open(&spec(1, 4_000_054, 54, 2), None).unwrap();
+        until_sent(&mut sends, 1);
+        let began = Instant::now();
+        while sends.left[0].then != Then::LetGo {
+            sends.reports();
+            assert!(began.elapsed() < DEADLINE);
+        }
+        // Switched off: nobody stands for it any more. Opened again: somebody will.
+        sends.close(1, Close::Withdraw);
+        assert!(sends.left[0].then == Then::Withdraw);
+        sends.open(&spec(1, 4_000_054, 54, 3), None).unwrap();
+        assert!(sends.left[0].then == Then::Stands);
+        sends.stop_all();
+        assert!(sends.left[0].then == Then::Withdraw);
+        gate.shut(false);
+        until_none_left(&mut sends);
+    }
+
+    #[test]
+    fn two_are_left_behind_and_a_third_is_waited_for_but_not_at_the_stop() {
+        let Some(interface) = interface() else { return };
+        let gate = Gate::default();
+        let mut sends = gate.sends(interface);
+        for id in 1..=4 {
+            let last = 23 + id as u8;
+            let s = gated(id, 4_000_023 + u64::from(id), last, 1);
+            sends.open(&s, None).unwrap();
+            until_sent(&mut sends, id);
+        }
+        gate.shut(true);
+        gate.until_waiting(4);
+        sends.close(1, Close::LeaveAnnounced);
+        sends.close(2, Close::LeaveAnnounced);
+        assert_eq!(sends.left_behind(), LEFT_MAX);
+        // The third holds its caller, as every one did before, until the gate opens.
+        let opener = gate.clone();
+        let opens = std::thread::spawn(move || {
+            std::thread::sleep(3 * STOP_WAIT);
+            opener.shut(false);
+        });
+        let began = Instant::now();
+        sends.close(3, Close::LeaveAnnounced);
+        assert!(began.elapsed() > 2 * STOP_WAIT, "{:?}", began.elapsed());
+        opens.join().unwrap();
+        until_none_left(&mut sends);
+
+        // At the engine's stop, all held: one wait for all, and it ends.
+        for id in 1..=3 {
+            let last = 23 + id as u8;
+            let s = gated(id, 4_000_023 + u64::from(id), last, 2);
+            sends.open(&s, None).unwrap();
+            until_sent(&mut sends, id);
+        }
+        gate.shut(true);
+        gate.until_waiting(4);
+        let began = Instant::now();
+        sends.stop_all();
+        assert!(began.elapsed() < 4 * STOP_WAIT, "{:?}", began.elapsed());
+        assert_eq!(sends.left_behind(), 4);
+        drop(sends);
+        gate.shut(false);
+        gate.until_waiting(0);
     }
 
     #[test]

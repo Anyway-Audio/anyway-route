@@ -17,15 +17,15 @@ use crate::health::{identity_text, AlertKind, Change, ClockEvent, Health, LinkIn
 use crate::history::History;
 use crate::ident::{new_session_id, new_uid, random_u64};
 use crate::labels::{self, LabelOf, Labels};
-use crate::network::{
-    ClockState, FoundEngine, SeenStream, StreamsSeen, MAX_ENGINES, MAX_ENGINES_COUNTED,
-};
+use crate::network::{ClockState, FoundEngine, SeenStream, StreamsSeen};
 use crate::patch::{
     check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Follow, Format,
-    MapEntry, Patch, PatchError, SendStream, Subscription, DEFAULT_CARD_PORTS, MAX_CARD_PORTS,
-    SEND_PORT,
+    MapEntry, MapLine, Patch, PatchError, Played, RouteLine, RoutesEdit, SendStream, Subscription,
+    DEFAULT_CARD_PORTS, MAX_CARD_PORTS, SEND_PORT,
 };
-use crate::resolve::{Action, Fine, Report, Resolver, Sighting, State};
+use crate::profile::{audio_bytes, in_mb, Profile};
+use crate::resolve::{self, Action, Fine, Report, Resolver, Sighting, State};
+use crate::running::{audio_of, channels_used, NewlyHeld, Running};
 use crate::send_state::{
     Announced, ClockChange, DeviceState, LinkKind, PtpState, SendAction, SendMachine, SendReport,
     SendRules, SendState,
@@ -48,6 +48,26 @@ pub enum Refused {
     /// A trusted-leader list the engine cannot keep (the reason): text that is no clock
     /// identity, or more clocks than the list holds; nothing was changed.
     BadLeaders(String),
+    /// The stream (`played`) or send of this name is on, or would be, and cannot run: the
+    /// engine already runs the `most` it takes, of `on` that are on. `off` of those that run
+    /// must be switched off first. Nothing was changed.
+    Held {
+        name: String,
+        played: bool,
+        most: usize,
+        on: usize,
+        off: usize,
+    },
+    /// The stream of this name would take more memory for its audio than there is room for: it
+    /// uses `channels` here, which take `needs` bytes, and `free` of the `most` the engine holds
+    /// are not taken. Nothing was changed.
+    NoRoom {
+        name: String,
+        channels: u16,
+        needs: u64,
+        free: u64,
+        most: u64,
+    },
 }
 
 impl std::fmt::Display for Refused {
@@ -60,6 +80,31 @@ impl std::fmt::Display for Refused {
                 "this engine serves no PTP clock (--no-serve or --send-own-clock), so its clock cannot be pinned"
             ),
             Refused::BadLeaders(why) => write!(f, "the trusted-leader list is refused: {why}"),
+            Refused::Held {
+                name,
+                played,
+                most,
+                on,
+                off,
+            } => write!(
+                f,
+                "\"{name}\" is over this device's limit. This device runs {most} {} and {on} are on: switch {off} off first",
+                if *played { "streams" } else { "sends" }
+            ),
+            Refused::NoRoom {
+                name,
+                channels,
+                needs,
+                free,
+                most,
+            } => write!(
+                f,
+                "\"{name}\" is over this device's limit: {}, which take {} MB, and {} of its {} MB for received audio are free",
+                resolve::no_room(*channels),
+                in_mb(*needs),
+                in_mb(*free),
+                in_mb(*most)
+            ),
             Refused::Pinned => write!(
                 f,
                 "the patch is pinned (--pinned): the patch file decides, and changes are refused"
@@ -139,6 +184,17 @@ pub struct NewSend {
     pub enabled: bool,
 }
 
+/// What an edit said while its lines are held back.
+#[derive(Default)]
+struct HeldBack {
+    /// Whether it had lines of its own that are dropped already.
+    any: bool,
+    /// What it touched though nothing of it changed.
+    own: BTreeSet<u32>,
+    /// The other lines: its own, or not, by what changed.
+    lines: Vec<(u64, u32, String)>,
+}
+
 pub struct Core {
     patch: Patch,
     /// The name the default send will take (see NewPatch::send_name); empty = not known.
@@ -160,6 +216,8 @@ pub struct Core {
     save_failing: bool,
     /// When each subscription's remembered values were last saved (now_ms).
     remember_saved: BTreeMap<u32, u64>,
+    /// While an edit's lines are held back ([`Core::made_by_telling`]).
+    held_back: Option<HeldBack>,
     /// Subscriptions and sends set again over NMOS with nothing changed ([`Core::set_again`]).
     set_again: BTreeMap<u32, SetAgain>,
     /// Subscriptions whose remembered values wait for a save, and when it is due.
@@ -172,6 +230,18 @@ pub struct Core {
     /// Every stream seen announced, by announcement, for a controller to draw (not the
     /// resolver's: it is never acted on).
     seen: StreamsSeen,
+    /// What of the patch runs, where it holds more than the engine takes.
+    running: Running,
+    /// Those that would run and find no room for their audio, as the runner says.
+    no_room: BTreeSet<u32>,
+    /// Those whose change of map waits for room, playing as much of it as fits; and as last said.
+    change_waits: BTreeSet<u32>,
+    waits_said: BTreeSet<u32>,
+    /// What the received audio of each takes, in bytes, as last reported.
+    audio: BTreeMap<u32, u64>,
+    /// When the history last said of one why it does not run.
+    held_said: BTreeMap<u32, u64>,
+
     /// The other AES70 devices found by DNS-SD, as the browser last said.
     engines: Vec<FoundEngine>,
     /// The engine's own page, `http://a.b.c.d:port/`; empty when it serves none.
@@ -189,6 +259,7 @@ pub struct Core {
     clock: ClockState,
     /// What the engine's PTP clock received (for /metrics); None while no clock runs.
     ptp_counts: Option<crate::network::PtpCounts>,
+    audio_held: u64,
     steps_held: Vec<(u8, i64)>,
     /// Each held step as a controller reads it: the figure first read for it (set_steps_held).
     steps_shown: Vec<(u8, i64)>,
@@ -243,6 +314,20 @@ pub const ENGINE_CAPS: u32 = {
         | 1 << caps::ENGINE_FACTS
         | 1 << caps::HOSTED
 };
+
+/// The most streams, and sends, named in the alert that says what does not run.
+const NAMED_NOT_RUNNING: usize = 8;
+
+/// The refusal of `sub` where the others take `others` of `most` bytes.
+fn no_room_for(sub: &Subscription, others: u64, most: u64) -> Refused {
+    Refused::NoRoom {
+        name: sub.name.clone(),
+        channels: channels_used(sub),
+        needs: audio_of(sub),
+        free: most.saturating_sub(others),
+        most,
+    }
+}
 
 /// How long a controller that sets a stream again with nothing changed must have been quiet
 /// before a stream that plays is started again for it; and the least time between two such
@@ -632,8 +717,18 @@ impl Core {
             }
             !s.is_unicast()
         });
-        let (resolver, acts) = Resolver::new(&patch.subscriptions, device_present, now_ms);
-        let (sends, send_acts) = SendMachine::new(&patch.sends, rules, now_ms);
+        patch.profile = store.profile();
+        // Of a patch with more than this engine runs, the first that fit.
+        let running = Running::of(&patch, &Running::default());
+        let held = running.subs_held.clone();
+        let (mut resolver, acts) =
+            Resolver::new_holding(&patch.subscriptions, held, device_present, now_ms);
+        let held = running.sends_held.clone();
+        let (mut sends, send_acts) = SendMachine::new_holding(&patch.sends, held, rules, now_ms);
+        let mut seen = StreamsSeen::default();
+        resolver.set_most(patch.profile.announced());
+        sends.set_most_announced(patch.profile.announced());
+        seen.set_most(patch.profile.announced());
         let labels_path = labels::path_beside(store.path());
         let (labels, labels_unread) = labels::load(&labels_path);
         if let Some(line) = labels_unread {
@@ -664,12 +759,19 @@ impl Core {
             send_actions: Vec::new(),
             save_failing: false,
             remember_saved: BTreeMap::new(),
+            held_back: None,
             set_again: BTreeMap::new(),
             remember_waiting: BTreeSet::new(),
             remember_due_ms: None,
             random: pick_start,
             dropouts: Dropouts::new(),
-            seen: StreamsSeen::default(),
+            seen,
+            running,
+            no_room: BTreeSet::new(),
+            change_waits: BTreeSet::new(),
+            waits_said: BTreeSet::new(),
+            audio: BTreeMap::new(),
+            held_said: BTreeMap::new(),
             engines: Vec::new(),
             web_url: String::new(),
             metrics_url: String::new(),
@@ -677,6 +779,7 @@ impl Core {
             control_network: Default::default(),
             clock: ClockState::default(),
             ptp_counts: None,
+            audio_held: 0,
             steps_held: Vec::new(),
             steps_shown: Vec::new(),
             step_accepts: Vec::new(),
@@ -723,6 +826,8 @@ impl Core {
         }
         core.apply(now_ms, unix_ms, acts);
         core.apply_sends(unix_ms, send_acts);
+        core.say_not_running(unix_ms);
+
         core.face_states = face_states(core.sends.device_states());
         core
     }
@@ -786,8 +891,228 @@ impl Core {
         let Some(s) = self.patch.send(id).cloned() else {
             return;
         };
+        let waiting = self.make_room();
         let acts = self.sends.upsert(now_ms, &s);
         self.apply_sends(unix_ms, acts);
+        self.run_others(now_ms, unix_ms, waiting);
+    }
+
+    /// The patch changed: works out anew what of it runs. Whose turn came, or went.
+    fn make_room(&mut self) -> Vec<u32> {
+        let now = Running::of(&self.patch, &self.running);
+        let was = std::mem::replace(&mut self.running, now);
+        let changed = was.changed(&self.running);
+        if !changed.is_empty() {
+            self.resolver.set_held(self.running.subs_held.clone());
+            self.sends.set_held(self.running.sends_held.clone());
+        }
+        changed
+    }
+
+    /// Whether `id`, a stream or a send, is on and does not run: the engine's limit is reached,
+    /// of how many or of the memory received audio takes.
+    pub fn is_held(&self, id: u32) -> bool {
+        self.running.holds(id) || self.no_room.contains(&id)
+    }
+
+    /// Refused where `copy` switches on, or adds, one that would not run.
+    fn check_runs(&mut self, unix_ms: u64, copy: &Patch) -> Result<(), Refused> {
+        let next = Running::of(copy, &self.running);
+        let (id, refused) = match next.newly_held(copy, &self.patch) {
+            None => match self.no_room_in(copy, &next) {
+                None => return Ok(()),
+                Some(refused) => refused,
+            },
+            Some(NewlyHeld::Subscription(s)) => {
+                (s.id, self.held(&s.name, true, next.off_for(copy, s.id)))
+            }
+            Some(NewlyHeld::Send(s)) => (s.id, self.held(&s.name, false, next.off_for(copy, s.id))),
+        };
+        self.say_held(unix_ms, id, &refused);
+        Err(refused)
+    }
+
+    /// The stream of `copy` that would take more memory for received audio than it does now,
+    /// where all that run would then take more than the profile's: refused, whether it is
+    /// switched on, added, given more channels, or set to a stream of a higher rate. What takes
+    /// less, or the same, never is.
+    fn no_room_in(&self, copy: &Patch, next: &Running) -> Option<(u32, Refused)> {
+        let most = copy.profile.audio_bytes();
+        let now: u64 = self.patch.subscriptions.iter().map(|s| self.takes(s)).sum();
+        let running = copy.subscriptions.iter().filter(|s| next.runs(s.id));
+        let then: u64 = running
+            .map(|s| match self.patch.get(s.id) {
+                Some(was) if was.enabled && audio_of(was) == audio_of(s) => self.takes(was),
+                _ => audio_of(s),
+            })
+            .sum();
+        if then <= most || then <= now {
+            return None;
+        }
+        let was = |id| self.patch.get(id).filter(|s| s.enabled).map_or(0, audio_of);
+        let more = |s: &&Subscription| s.enabled && !next.holds(s.id) && audio_of(s) > was(s.id);
+        let sub = copy.subscriptions.iter().rfind(more)?;
+        Some((sub.id, no_room_for(sub, then - audio_of(sub), most)))
+    }
+
+    /// What the received audio of `sub`, a subscription of the patch, takes of the memory there
+    /// is for all: what the engine says it holds, or what it will hold if that is more. Nothing
+    /// but the marks of its session while no packet of it comes, since the engine gives the rest
+    /// to another that needs it.
+    fn takes(&self, sub: &Subscription) -> u64 {
+        let fine = self.states.get(&sub.id).map(|s| s.fine);
+        let comes = matches!(fine, Some(Fine::Found | Fine::Receiving));
+        let held = self.audio.get(&sub.id).copied().unwrap_or(0);
+        match (self.running.runs(sub.id), comes) {
+            (false, _) => 0,
+            (true, true) => held.max(audio_of(sub)),
+            (true, false) => held.min(audio_bytes(resolve::ENGINE_RATE, 0)),
+        }
+    }
+
+    /// Says in the history why `id` does not run, at most once in [`SET_AGAIN_MS`] however often
+    /// a controller asks (a refusal over AES70 carries no text).
+    fn say_held(&mut self, unix_ms: u64, id: u32, refused: &Refused) {
+        let last = self.held_said.get(&id);
+        if last.is_none_or(|said| unix_ms.abs_diff(*said) >= SET_AGAIN_MS) {
+            self.held_said.insert(id, unix_ms);
+            self.say(unix_ms, id, format!("not switched on: {refused}"));
+        }
+    }
+
+    fn held(&self, name: &str, played: bool, off: usize) -> Refused {
+        let (patch, profile) = (&self.patch, self.patch.profile);
+        let (most, on) = if played {
+            let on = patch.subscriptions.iter().filter(|s| s.enabled).count();
+            (profile.subscriptions(), on)
+        } else {
+            let on = patch.sends.iter().filter(|s| s.enabled).count();
+            (profile.sends(), on)
+        };
+        Refused::Held {
+            name: name.to_string(),
+            played,
+            most,
+            on,
+            off,
+        }
+    }
+
+    /// Refuses to set one that is held as it already is: nothing changes, and the history says
+    /// why.
+    fn still_held(&mut self, unix_ms: u64, id: u32) -> Refused {
+        if let Some(sub) = self.patch.get(id).filter(|_| !self.running.holds(id)) {
+            let others = self.patch.subscriptions.iter().filter(|s| s.id != id);
+            let others = others.map(|s| self.takes(s)).sum();
+            let refused = no_room_for(sub, others, self.patch.profile.audio_bytes());
+            self.say_held(unix_ms, id, &refused);
+            return refused;
+        }
+        let off = self.running.off_for(&self.patch, id);
+        let refused = match (self.patch.get(id), self.patch.send(id)) {
+            (Some(s), _) => self.held(&s.name, true, off),
+            (None, s) => self.held(s.map_or("", |s| s.name.as_str()), false, off),
+        };
+        self.say_held(unix_ms, id, &refused);
+        refused
+    }
+
+    /// Tells the machines of those in `ids`, whose turn came or went, and says what does not
+    /// run.
+    fn run_others(&mut self, now_ms: u64, unix_ms: u64, ids: Vec<u32>) {
+        for id in ids {
+            self.held_said.remove(&id);
+            if let Some(sub) = self.patch.get(id).cloned() {
+                let acts = self.resolver.upsert(now_ms, &sub);
+                self.apply(now_ms, unix_ms, acts);
+            }
+            if let Some(s) = self.patch.send(id).cloned() {
+                let acts = self.sends.upsert(now_ms, &s);
+                self.apply_sends(unix_ms, acts);
+            }
+        }
+        self.say_not_running(unix_ms);
+    }
+
+    /// Raises, renews or clears the alert that says what of the patch does not run, by name,
+    /// and what to do. The patch itself is never cut.
+    fn say_not_running(&mut self, unix_ms: u64) {
+        let of = |ids: &BTreeSet<u32>| -> Vec<String> {
+            let subs = self
+                .patch
+                .subscriptions
+                .iter()
+                .map(|s| (s.id, s.enabled, &s.name));
+            let sends = self.patch.sends.iter().map(|s| (s.id, s.enabled, &s.name));
+            let mine = subs
+                .chain(sends)
+                .filter(|(id, on, _)| *on && ids.contains(id));
+            mine.map(|(_, _, name)| format!("\"{name}\"")).collect()
+        };
+        let named = |names: &[String]| match names.len() {
+            n if n > NAMED_NOT_RUNNING => {
+                let first = names[..NAMED_NOT_RUNNING].join(", ");
+                format!("{first} and {} more", n - NAMED_NOT_RUNNING)
+            }
+            _ => names.join(", "),
+        };
+        let profile = self.patch.profile;
+        let (played, sent) = (of(&self.running.subs_held), of(&self.running.sends_held));
+        let mut parts = Vec::new();
+        if !self.no_room.is_empty() {
+            parts.push(format!(
+                "not played, with no room for their audio: {} (all streams together may take {} MB: use fewer of their channels here, or switch off others)",
+                named(&of(&self.no_room)),
+                in_mb(profile.audio_bytes())
+            ));
+        }
+        if !self.change_waits.is_empty() {
+            parts.push(format!(
+                "playing in part, with no room for the audio of all the channels chosen: {}",
+                named(&of(&self.change_waits))
+            ));
+        }
+        let most = self.take_the_most();
+        if !parts.is_empty() && !most.is_empty() {
+            parts.push(format!("the most is taken by {}", most.join(", ")));
+        }
+        if !played.is_empty() {
+            parts.push(format!(
+                "not played: {} (it plays {} streams: switch off or remove {} for them to play)",
+                named(&played),
+                profile.subscriptions(),
+                played.len()
+            ));
+        }
+        if !sent.is_empty() {
+            parts.push(format!(
+                "not sent: {} (it sends {}: switch off or remove {} for them to be sent)",
+                named(&sent),
+                profile.sends(),
+                sent.len()
+            ));
+        }
+        let larger = match profile {
+            Profile::Ordinary => "",
+            Profile::Small => "; or start it with --profile ordinary",
+        };
+        let detail = format!("{}{larger}", parts.join("; "));
+        let on = !parts.is_empty();
+        let kind = AlertKind::PatchOverProfile;
+        let (changes, moved) = self.health.hold(kind, on, unix_ms, detail);
+        self.take_held(unix_ms, changes, moved);
+    }
+
+    /// The streams whose received audio takes the most, at most three, each with how much.
+    fn take_the_most(&self) -> Vec<String> {
+        let held = |s: &Subscription| self.audio.get(&s.id).copied().unwrap_or(0);
+        let mut all: Vec<_> = self.patch.subscriptions.iter().collect();
+        all.retain(|s| held(s) > 0);
+        all.sort_by_key(|s| std::cmp::Reverse(held(s)));
+        let first = all.into_iter().take(3);
+        first
+            .map(|s| format!("\"{}\" ({} MB)", s.name, in_mb(held(s))))
+            .collect()
     }
 
     /// Saves a changed copy of the patch; only if that works does it replace the patch.
@@ -795,6 +1120,7 @@ impl Core {
         if self.store.store_mode() == Mode::Pinned {
             return Err(Refused::Pinned);
         }
+        self.check_runs(unix_ms, &copy)?;
         // A person's change: once saved, the previous copy an empty start left alone is replaced.
         self.store
             .save_change(&copy)
@@ -820,8 +1146,10 @@ impl Core {
         let Some(sub) = self.patch.get(id).cloned() else {
             return;
         };
+        let waiting = self.make_room();
         let acts = self.resolver.upsert(now_ms, &sub);
         self.apply(now_ms, unix_ms, acts);
+        self.run_others(now_ms, unix_ms, waiting);
     }
 
     /// The same, its addresses set by an NMOS controller (the resolver's rule 19).
@@ -829,8 +1157,10 @@ impl Core {
         let Some(sub) = self.patch.get(id).cloned() else {
             return;
         };
+        let waiting = self.make_room();
         let acts = self.resolver.upsert_set(now_ms, &sub);
         self.apply(now_ms, unix_ms, acts);
+        self.run_others(now_ms, unix_ms, waiting);
     }
 
     /// The streams subscription `id` is joined on now: its first path's, and its second's if
@@ -904,7 +1234,13 @@ impl Core {
                     self.notices.push(Notice::Status(id));
                 }
                 Action::Say { id, line } => self.say(unix_ms, id, line),
-                for_runner => self.actions.push(for_runner),
+                for_runner => {
+                    if let Action::Leave { id } = &for_runner {
+                        self.audio.remove(id);
+                        self.change_waits.remove(id);
+                    }
+                    self.actions.push(for_runner)
+                }
             }
         }
         // The in-memory patch has the values whether or not the file does: audio does not wait
@@ -956,6 +1292,16 @@ impl Core {
         }
         for (changes, moved) in told {
             self.take_held(unix_ms, changes, moved);
+        }
+        let held = |id: &u32| self.states.get(id).is_some_and(|s| s.fine == Fine::Held);
+        let ids = self.patch.subscriptions.iter().map(|s| s.id);
+        let no_room: BTreeSet<u32> = ids
+            .filter(|id| held(id) && !self.running.holds(*id))
+            .collect();
+        if no_room != self.no_room || self.change_waits != self.waits_said {
+            self.no_room = no_room;
+            self.waits_said = self.change_waits.clone();
+            self.say_not_running(unix_ms);
         }
     }
 
@@ -1029,6 +1375,121 @@ impl Core {
         Ok(id)
     }
 
+    /// Makes every route in `lines` as one edit ([`Patch::with_routes`]: Hold and Take, a saved
+    /// set recalled; `set` is the set's name, for the history). One line's `expects` that no
+    /// longer holds refuses all of it (`PatchError::Changed`). The patch is saved once; if it
+    /// cannot be, nothing changes. Then the resolver is told of each subscription changed,
+    /// added and removed, and the endpoints notice is raised once. A take that asks for what
+    /// is there already saves nothing and says nothing. Returns what changed.
+    pub fn take(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        lines: &[RouteLine],
+        set: Option<&str>,
+    ) -> Result<RoutesEdit, Refused> {
+        let of = set.map_or(String::new(), |s| format!(" ({s})"));
+        let edit = self.patch.with_routes(lines)?;
+        self.take_edit(now_ms, unix_ms, edit, &[], &of, Core::upsert, true)
+    }
+
+    /// A channel map from NMOS IS-08 as one edit, like [`Core::take`]: `lines` by
+    /// [`Patch::with_map`], and `sends`, a send's id and its new sources. All of it is made, or
+    /// none; one save. A stream it subscribes to stands at its own address, so that another
+    /// device's of the same name is not followed (the resolver's rule 19). `told`: with lines in
+    /// the history and the event log.
+    pub fn take_map(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        lines: &[MapLine],
+        sends: &[(u32, Vec<u16>)],
+        told: bool,
+    ) -> Result<RoutesEdit, Refused> {
+        let edit = self.patch.with_map(lines)?;
+        let of = " (NMOS channel map)";
+        self.take_edit(now_ms, unix_ms, edit, sends, of, Core::upsert_set, told)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn take_edit(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        mut edit: RoutesEdit,
+        sends: &[(u32, Vec<u16>)],
+        of: &str,
+        add: fn(&mut Core, u64, u64, u32),
+        told: bool,
+    ) -> Result<RoutesEdit, Refused> {
+        let mut resourced = Vec::new();
+        for (id, sources) in sends {
+            edit.patch.check_sources(sources)?;
+            let send = edit.patch.send_mut(*id).ok_or(PatchError::UnknownId(*id))?;
+            if send.sources != *sources {
+                let was = std::mem::replace(&mut send.sources, sources.clone());
+                resourced.push((*id, was));
+            }
+        }
+        if edit.is_empty() && resourced.is_empty() {
+            return Ok(edit);
+        }
+        self.commit(unix_ms, edit.patch.clone())?;
+        for &(id, ref was) in &resourced {
+            if told {
+                self.route_send(unix_ms, id, RouteChange::MapSet);
+                let list = |s: &[u16]| s.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+                let now = self
+                    .patch
+                    .send(id)
+                    .map_or(String::new(), |s| list(&s.sources));
+                self.say(unix_ms, id, format!("inputs {now}, was {}", list(was)));
+            }
+            self.upsert_send(now_ms, unix_ms, id);
+        }
+        if !resourced.is_empty() {
+            self.sends_changed();
+        }
+        if edit.is_empty() {
+            return Ok(edit);
+        }
+        let n = edit.outputs.len();
+        let routes = if n == 1 { "route" } else { "routes" };
+        if told {
+            self.say(unix_ms, 0, format!("took {n} {routes}{of}"));
+        }
+        for (output, was, now) in edit.outputs.iter().filter(|_| told) {
+            self.say_output(unix_ms, *output, was, now);
+        }
+        for gone in &edit.removed {
+            if told {
+                let what = subscription_words(&gone.name);
+                self.route(unix_ms, gone.id, Source::Aes70, RouteChange::Removed, what);
+            }
+            let acts = self.resolver.remove(now_ms, gone.id);
+            for line in self.dropouts.remove(now_ms, unix_ms, gone.id) {
+                self.say(unix_ms, gone.id, line);
+            }
+            self.heard.remove(&gone.id);
+            self.remember_saved.remove(&gone.id);
+            self.apply(now_ms, unix_ms, acts);
+        }
+        for &id in &edit.added {
+            if told {
+                self.route_sub(unix_ms, id, RouteChange::Added);
+            }
+            add(self, now_ms, unix_ms, id);
+        }
+        for &id in &edit.changed {
+            if told {
+                self.route_sub(unix_ms, id, RouteChange::MapSet);
+            }
+            self.upsert(now_ms, unix_ms, id);
+        }
+        self.notices.push(Notice::Endpoints);
+        Ok(edit)
+    }
+
     pub fn remove(&mut self, now_ms: u64, unix_ms: u64, id: u32) -> Result<(), Refused> {
         let mut copy = self.patch.clone();
         copy.remove(id)?;
@@ -1042,7 +1503,10 @@ impl Core {
         self.heard.remove(&id);
         self.remember_saved.remove(&id);
         self.set_again.remove(&id);
+        self.held_said.remove(&id);
         self.apply(now_ms, unix_ms, acts);
+        let waiting = self.make_room();
+        self.run_others(now_ms, unix_ms, waiting);
         self.notices.push(Notice::Endpoints);
         Ok(())
     }
@@ -1237,9 +1701,12 @@ impl Core {
         }
         self.unicast_for.remove(&id);
         self.set_again.remove(&id);
+        self.held_said.remove(&id);
         self.route(unix_ms, id, source, RouteChange::Removed, what);
         let acts = self.sends.remove(now_ms, id);
         self.apply_sends(unix_ms, acts);
+        let waiting = self.make_room();
+        self.run_others(now_ms, unix_ms, waiting);
         self.sends_changed();
         Ok(())
     }
@@ -1269,6 +1736,7 @@ impl Core {
             if self.store.store_mode() == Mode::Pinned {
                 return Err(Refused::Pinned);
             }
+            self.check_runs(unix_ms, &copy)?;
             self.patch = copy;
         } else {
             self.commit(unix_ms, copy)?;
@@ -1286,6 +1754,9 @@ impl Core {
         id: u32,
         on: bool,
     ) -> Result<(), Refused> {
+        if on && self.is_held(id) {
+            return Err(self.still_held(unix_ms, id));
+        }
         let what = if on {
             RouteChange::Enabled
         } else {
@@ -1352,6 +1823,9 @@ impl Core {
         if current.is_unicast() {
             return Err(PatchError::UnknownId(id).into());
         }
+        if enabled && self.is_held(id) {
+            return Err(self.still_held(unix_ms, id));
+        }
         if (current.group, current.port, current.enabled) == (group, port, enabled) {
             return Ok(());
         }
@@ -1388,6 +1862,10 @@ impl Core {
     /// same again: it is set to its address, at once.
     pub fn set_again(&mut self, now_ms: u64, unix_ms: u64, id: u32) {
         if self.patch.get(id).is_none_or(|s| !s.enabled) {
+            return;
+        }
+        if self.is_held(id) {
+            self.still_held(unix_ms, id);
             return;
         }
         if !self.joined_as_saved(id) {
@@ -1429,6 +1907,10 @@ impl Core {
         if self.patch.send(id).is_none_or(|s| !s.enabled) {
             return;
         }
+        if self.is_held(id) {
+            self.still_held(unix_ms, id);
+            return;
+        }
         let plays = self.send_state(id).is_some_and(|s| {
             s.fine == crate::send_state::SendFine::Sending && !s.flags.packets_failing
         });
@@ -1441,6 +1923,9 @@ impl Core {
     /// Whether a stream set again is started again now, and the history's line for it (the
     /// first time one is not, only).
     fn act_again(&mut self, now_ms: u64, unix_ms: u64, id: u32, plays: bool, done: &str) -> bool {
+        if let Some(held) = &mut self.held_back {
+            held.own.insert(id);
+        }
         let last = self.set_again.get(&id).copied();
         let acts = last.is_none_or(|l| {
             let since = if plays { l.asked_ms } else { l.acted_ms };
@@ -1473,9 +1958,10 @@ impl Core {
     /// history line, all or nothing): its map takes the outputs it names from any other
     /// subscription, which is told; its paths keep their endpoints; a second path may be added
     /// (its endpoint `patch().next_id()`) or removed; a new stream name forgets the unit the old
-    /// one was on. The addresses in it stand against an announcement of the name that says
-    /// others (the resolver's rule 19). A description of another session of the same name is another unit the
-    /// controller chose, and forgets the old one too (rule 22). Nothing happens if it is the same.
+    /// one was on. One that is held, and would still be on, is refused. The addresses in it stand
+    /// against an announcement of the name that says others (the resolver's rule 19). A description of
+    /// another session of the same name is another unit the controller chose, and forgets the old one
+    /// too (rule 22). Nothing happens if it is the same.
     pub fn replace_subscription(
         &mut self,
         now_ms: u64,
@@ -1484,6 +1970,11 @@ impl Core {
     ) -> Result<(), Refused> {
         let id = sub.id;
         let old = self.patch.get(id).ok_or(PatchError::UnknownId(id))?.clone();
+        // One that found no room may be set to take less.
+        let less = !self.running.holds(id) && audio_of(&sub) < audio_of(&old);
+        if sub.enabled && self.is_held(id) && !less {
+            return Err(self.still_held(unix_ms, id));
+        }
         if old == sub {
             return Ok(());
         }
@@ -1491,7 +1982,7 @@ impl Core {
         let (had, has) = (endpoint(&old, 1), endpoint(&sub, 1));
         let added = had.is_none().then_some(has).flatten();
         if added.is_some() && self.patch.last_id == u32::MAX {
-            return Err(PatchError::TooMany.into());
+            return Err(PatchError::TooMany(self.patch.profile.subscriptions()).into());
         }
         let second_ok = has.is_none() || has == had || has == Some(self.patch.next_id());
         if endpoint(&old, 0) != endpoint(&sub, 0) || sub.paths.len() > 2 || !second_ok {
@@ -1575,6 +2066,9 @@ impl Core {
         id: u32,
         enabled: bool,
     ) -> Result<(), Refused> {
+        if enabled && self.is_held(id) {
+            return Err(self.still_held(unix_ms, id));
+        }
         let what = if enabled {
             RouteChange::Enabled
         } else {
@@ -1982,7 +2476,7 @@ impl Core {
             ("input", card.inputs)
         };
         if count >= MAX_CARD_PORTS {
-            return Err(PatchError::TooMany.into());
+            return Err(PatchError::TooMany(usize::from(MAX_CARD_PORTS)).into());
         }
         if !name.is_empty() {
             if name.trim().is_empty() {
@@ -2213,6 +2707,12 @@ impl Core {
                 self.heard.insert(id, unix_ms.saturating_sub(age));
             }
         }
+        self.audio.insert(id, report.audio_bytes);
+        if report.change_waits {
+            self.change_waits.insert(id);
+        } else {
+            self.change_waits.remove(&id);
+        }
         let acts = self.resolver.report(now_ms, id, report);
         self.apply(now_ms, unix_ms, acts);
     }
@@ -2233,6 +2733,12 @@ impl Core {
     /// A subscription's receive counts, since it last began receiving and since the start.
     pub fn counters(&self, id: u32) -> Option<Counters> {
         self.dropouts.counters(id)
+    }
+
+    /// Whether nothing of a subscription is played now though its packets arrive, as the
+    /// history says it (see `dropouts::UNPLAYED_MS`).
+    pub fn is_unplayed(&self, id: u32) -> bool {
+        self.dropouts.is_unplayed(id)
     }
 
     /// The engine is stopping: what was learned and waits to be saved is, and each subscription's
@@ -2295,6 +2801,10 @@ impl Core {
         for change in changes {
             self.take_change(unix_ms, change);
         }
+        // Who takes the most changes while others wait.
+        if !self.no_room.is_empty() || !self.change_waits.is_empty() {
+            self.say_not_running(unix_ms);
+        }
     }
 
     /// Says what an alert did: a history line and an event, and the Alerts notice.
@@ -2336,6 +2846,10 @@ impl Core {
     }
 
     fn route(&mut self, unix_ms: u64, id: u32, source: Source, change: RouteChange, what: String) {
+        if let Some(held) = &mut self.held_back {
+            held.any = true;
+            return;
+        }
         self.log(unix_ms, id, source, Kind::RouteChanged { change, what });
     }
 
@@ -2425,7 +2939,15 @@ impl Core {
         self.apply_sends(unix_ms, acts);
     }
 
+    /// The engine made the sound card again: every stream has its time to sound on it.
+    pub fn card_made(&mut self, now_ms: u64) {
+        self.dropouts.card_made(now_ms);
+    }
+
     pub fn device(&mut self, now_ms: u64, unix_ms: u64, present: bool) {
+        if present {
+            self.card_made(now_ms);
+        }
         let acts = self.resolver.device(now_ms, present);
         self.apply(now_ms, unix_ms, acts);
     }
@@ -2449,8 +2971,31 @@ impl Core {
         }
     }
 
+    /// Says what `output` plays now, and what it played.
+    pub(crate) fn say_output(&mut self, unix_ms: u64, output: u16, was: &Played, now: &Played) {
+        let said = |p: &Played| match p {
+            Some((name, channel)) => format!("{name:?} channel {channel}"),
+            None => "nothing".to_string(),
+        };
+        let name = usize::from(output)
+            .checked_sub(1)
+            .and_then(|i| self.patch.outputs.get(i))
+            .cloned()
+            .unwrap_or_default();
+        let line = format!("output {output} ({name}): {}, was {}", said(now), said(was));
+        if let Some(held) = &mut self.held_back {
+            held.any = true;
+            return;
+        }
+        self.say(unix_ms, 0, line);
+    }
+
     /// A history line; 0 is the engine.
     pub fn say(&mut self, unix_ms: u64, id: u32, line: impl Into<String>) {
+        if let Some(held) = &mut self.held_back {
+            held.lines.push((unix_ms, id, line.into()));
+            return;
+        }
         if let Some(e) = self.history.add(unix_ms, id, line) {
             self.notices.push(Notice::History(e.seq));
         }
@@ -2577,9 +3122,11 @@ impl Core {
     }
 
     /// The other AES70 devices found by DNS-SD, as the browser says them now (in name order).
-    /// The first `network::MAX_ENGINES` are listed; while more are found, an alert says how
+    /// The first [`crate::profile::Profile::engines`] are listed; while more are found, an alert says how
     /// many (at least, when the browser's table is full too).
     pub fn set_engines(&mut self, unix_ms: u64, mut engines: Vec<FoundEngine>) {
+        let profile = self.patch.profile;
+        let most = profile.engines();
         let found = engines.len();
         // Who is at each address, for the resolver's rules 21 and 22 (weighed at the next report).
         self.resolver
@@ -2595,24 +3142,21 @@ impl Core {
                 ("", at) | (at, _) => format!("{} at {at}", e.name),
             })
             .collect();
-        engines.truncate(MAX_ENGINES);
+        engines.truncate(most);
         if engines != self.engines {
             self.engines = engines;
             self.found_generation = self.found_generation.wrapping_add(1);
             self.notices.push(Notice::Engines);
         }
-        let at_least = if found + 1 >= MAX_ENGINES_COUNTED {
+        let at_least = if found + 1 >= profile.engines_counted() {
             "at least "
         } else {
             ""
         };
-        let detail = format!("{at_least}{found} found, the first {MAX_ENGINES} listed");
-        let (changes, moved) = self.health.hold(
-            AlertKind::DevicesFoundFull,
-            found > MAX_ENGINES,
-            unix_ms,
-            detail,
-        );
+        let detail = format!("{at_least}{found} found, the first {most} listed");
+        let (changes, moved) =
+            self.health
+                .hold(AlertKind::DevicesFoundFull, found > most, unix_ms, detail);
         self.take_held(unix_ms, changes, moved);
         let more = twins.len().saturating_sub(crate::network::TWINS_SAID);
         let mut detail = twins[..twins.len() - more].join(", ");
@@ -2877,6 +3421,20 @@ impl Core {
         self.take_held(unix_ms, changes, true);
     }
 
+    /// What the received audio of all streams takes now, in bytes, as the engine read it.
+    pub fn set_audio_held(&mut self, bytes: u64) {
+        self.audio_held = bytes;
+    }
+
+    pub fn audio_held(&self) -> u64 {
+        self.audio_held
+    }
+
+    /// How many streams are seen announced.
+    pub fn streams_seen_count(&self) -> usize {
+        self.seen.len()
+    }
+
     /// What the engine's PTP clock received, as read now; None while no clock runs. The alerts
     /// read from it ([`Health::ptp`]: excess traffic) are raised or cleared here.
     pub fn set_ptp_counts(
@@ -2909,12 +3467,57 @@ impl Core {
     /// Runs `edit` as made by `who` (a session's, from the face): its history lines and events
     /// carry it. The engine's own changes are made by the engine.
     pub fn made_by<T>(&mut self, who: FaceSource, edit: impl FnOnce(&mut Core) -> T) -> T {
+        /// Ends the edit, also one that panics: the core is used on, and must not go on in the
+        /// name of a controller, nor with its lines held back.
+        struct Made<'a>(&'a mut Core);
+        impl Drop for Made<'_> {
+            fn drop(&mut self) {
+                self.0.who = FaceSource::device();
+                self.0.history.set_source(FaceSource::device());
+                if std::thread::panicking() {
+                    self.0.held_back = None;
+                }
+            }
+        }
         self.who = who.clone();
         self.history.set_source(who);
-        let out = edit(self);
-        self.who = FaceSource::device();
-        self.history.set_source(FaceSource::device());
-        out
+        let made = Made(self);
+        edit(&mut *made.0)
+    }
+
+    /// As [`Core::made_by`], with its lines in the history and the event log only if `told`:
+    /// else what it says of what it changed is held back. What comes up meanwhile and is not of
+    /// its making (another stream failing, the patch file saved again) is said all the same, by
+    /// the engine. Also whether it had any to say.
+    pub fn made_by_telling<T>(
+        &mut self,
+        who: FaceSource,
+        told: bool,
+        edit: impl FnOnce(&mut Core) -> T,
+    ) -> (T, bool) {
+        if told {
+            let before = (self.history.last_seq(), self.events.last_seq());
+            let out = self.made_by(who, edit);
+            let says = before != (self.history.last_seq(), self.events.last_seq());
+            return (out, says);
+        }
+        let (subs, sends) = (self.patch.subscriptions.clone(), self.patch.sends.clone());
+        self.held_back = Some(HeldBack::default());
+        let out = self.made_by(who, edit);
+        let held = self.held_back.take().unwrap_or_default();
+        let mut any = held.any;
+        for (unix_ms, id, line) in held.lines {
+            let sub = |all: &[Subscription]| all.iter().find(|s| s.id == id).cloned();
+            let send = |all: &[SendStream]| all.iter().find(|s| s.id == id).cloned();
+            let own = held.own.contains(&id)
+                || sub(&subs) != sub(&self.patch.subscriptions)
+                || send(&sends) != send(&self.patch.sends);
+            any |= own;
+            if !own {
+                self.say(unix_ms, id, line);
+            }
+        }
+        (out, any)
     }
 
     /// The device states as the face reads them, in code order.
@@ -2930,6 +3533,50 @@ impl Core {
 
     pub fn identity(&self) -> Identity {
         self.identity
+    }
+
+    /// The engine was ended so often for a sound that stands still that it is ended for it no
+    /// more (alert 32), until that has gone well for a while.
+    pub fn sound_given_up(&mut self, unix_ms: u64, given_up: bool) {
+        let what = "the engine was ended for it 3 times, which did not help; it goes on without that. Look at the sound device, or at what keeps this computer busy";
+        let (changes, moved) =
+            self.health
+                .hold(AlertKind::SoundGivenUp, given_up, unix_ms, what.into());
+        self.take_held(unix_ms, changes, moved);
+    }
+
+    /// What the NMOS System API read at start (IS-09) says that a person should know: another
+    /// system than the last time, another PTP domain, heartbeats very far apart. Told by an
+    /// alert each, which stands until the engine stops; nothing a person set is changed for it.
+    pub fn nmos_system(
+        &mut self,
+        unix_ms: u64,
+        other: Option<String>,
+        domain: Option<String>,
+        slow: Option<String>,
+    ) {
+        for (kind, detail) in [
+            (AlertKind::OtherSystem, other),
+            (AlertKind::SystemDomain, domain),
+            (AlertKind::SlowHeartbeat, slow),
+        ] {
+            let on = detail.is_some();
+            let (changes, moved) = self
+                .health
+                .hold(kind, on, unix_ms, detail.unwrap_or_default());
+            self.take_held(unix_ms, changes, moved);
+        }
+    }
+
+    /// What the NMOS registry refuses of the engine now, in words; None when it refuses nothing.
+    /// The alert stands while it does.
+    pub fn nmos_refused(&mut self, unix_ms: u64, what: Option<String>) {
+        let on = what.is_some();
+        let what = what.unwrap_or_default();
+        let (changes, moved) = self
+            .health
+            .hold(AlertKind::RegistryRefuses, on, unix_ms, what);
+        self.take_held(unix_ms, changes, moved);
     }
 
     /// Why the device core's TXT keys announced are not this engine's (refused, or a record

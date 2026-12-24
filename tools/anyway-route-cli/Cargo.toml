@@ -42,14 +42,14 @@ path = "src/main.rs"
 doc = false
 
 [dependencies]
-anyway-route = { path = "../../crates/anyway-route", version = "=0.1.0-beta.5" }
+anyway-route = { path = "../../crates/anyway-route", version = "=0.1.0-beta.6" }
 anyway-stream = "=0.1.0-beta.13"
 anyway-stream-audio = "=0.1.0-beta.13"
 # The web listener's options (--web, --page); the same version anyway-route-core serves with.
-anyway-control-net = { version = "=0.1.0-beta.11", features = ["web"] }
+anyway-control-net = { version = "=0.1.0-beta.12", features = ["web"] }
 # DNS-SD: the engine announces its listeners and browses for the other AES70 devices
 # (gate C-B-05); feature server-web announces the web listener as _ocaws._tcp too.
-anyway-control-discovery = { version = "=0.1.0-beta.11", features = ["server-web"] }
+anyway-control-discovery = { version = "=0.1.0-beta.12", features = ["server-web"] }
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3", features = ["termination"] }
 tokio = { version = "1", features = ["rt", "time", "macros", "sync", "net", "io-util"] }
@@ -59,11 +59,16 @@ qrcodegen = "1.8"
 # The machine's IPv4 and IPv6 addresses, for the pairing link (already in the lock file, through
 # Anyway Stream).
 if-addrs = "0.13"
-# The NMOS listener's error bodies (the version anyway-control-nmos writes JSON with).
+# The IS-12 sessions on the NMOS listener (WebSocket).
+anyway-control-nmos = { version = "=0.1.0-beta.12", features = ["is12-net"] }
+# The NMOS listener's JSON (the versions anyway-control-nmos reads and writes it with): its error
+# bodies, and the changes a request asks for, counted without reading it into a tree.
+serde = "1"
 serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]
-# Already in the lock file; here to give SIGPIPE back its default in `anyway-route devices`.
+# Already in the lock file; here to give SIGPIPE back its default in `anyway-route devices`, and
+# to lock the program's memory (Linux).
 libc = "=0.2.191"
 
 [target.'cfg(windows)'.dependencies]
@@ -80,3 +85,5 @@ rqrr = { version = "0.11", default-features = false }
 # Its test-hooks (Mdns::start_for_test: multicast DNS on loopback, on a group and port of the
 # test's own) for the election's tests; the one copy anyway-control-discovery is built on.
 anyway-dns = { version = "0.1.0-beta.4", features = ["test-hooks"] }
+# Encodes what the controllers of tests/memory.rs ask.
+anyway-control-device = "=0.1.0-beta.12"

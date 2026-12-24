@@ -129,6 +129,8 @@ build: see "One build" below) and frees 22,366 in the first load. (The ID is in 
 
 ### Budgets (`scripts/page.sh --check`, run by CI)
 
+Since 0.1.0-beta.6 (section 5) they are 327,000 and 354,000 bytes, gzipped with zopfli. Before:
+
 - **First load: 350,000 bytes** gzip -9, `wasm_gzip_max`, unchanged. Headroom is now 25,797.
 - **Both parts: 400,000 bytes** gzip -9, `wasm_total_gzip_max`, new. Without it a split would
   hide growth: code could pile up in the part loaded later. Both now weigh 351,771.
@@ -282,3 +284,25 @@ release. Until then every open fetches the first load again.
   13): `--page-at` and `--allow-page` are for one run, so a small engine's service file names
   them.
 - **The shared nine tenths.** See section 1.
+
+## 5. Lighter without less in it (2026-12-23)
+
+Measured on 0.1.0-beta.5's page; gzipped, first load.
+
+| | Bytes |
+|---|---:|
+| Before | 347,566 |
+| Functions of one body kept once, all written in the order of their names; gzipped with zopfli | 314,964 |
+
+- **The order.** gzip looks back 32 KB, so functions of one kind weigh less side by side (5 %).
+  `scripts/page.sh` has Binaryen's `wasm-opt` do it before the split. Not `-O` or `-Oz`: they make
+  the module 11 % smaller, and its gzipped copy 38,000 bytes heavier, as they inline.
+- **zopfli** (`tools/page-gzip`, the crate's version and checksum in `Cargo.lock`) writes gzip as
+  any other, 4 % smaller than `gzip -9`, and the same bytes on every Linux machine (glibc and musl; a Mac is
+  not tried: zopfli weighs with the system's own `log2`). So `--check` compares
+  the gzipped copies byte for byte too.
+- **Tried, and not better:** `opt-level = "s"` (35,500 heavier); moving more screens to the second
+  part (at most 39,400 less at first, 1,200 more in all, and each press would wait for it).
+- **Left:** the tables of the AES70 classes our devices do not have (21,500; backlog
+  F-2026-12-23-pageclasses), and the standard library built for size without panic texts (about
+  19,000, with unstable compiler flags).

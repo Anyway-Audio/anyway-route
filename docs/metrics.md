@@ -67,7 +67,7 @@ since it was last opened, so a send that reopens looks like a counter reset, whi
 | `anyway_route_subscription_headroom_seconds` | gauge | The tightest margin over the last 10 s: how much later packets could have come before silence was played. Negative or near 0 means late packets. Left out until a block has played |
 | `anyway_route_subscription_silent` | gauge | 1 while the silence alert stands (enabled, no packet for 2 s, held 5 s) |
 | `anyway_route_subscription_enabled` | gauge | 1 when enabled |
-| `anyway_route_subscription_state` | gauge | Label `state`: 1 for the fine state now (disabled, missing, found, receiving, conflict, format_mismatch, no_output_device, no_outputs) |
+| `anyway_route_subscription_state` | gauge | Label `state`: 1 for the fine state now (disabled, missing, found, receiving, conflict, format_mismatch, no_output_device, no_outputs, held) |
 | `anyway_route_subscription_grade` | gauge | 0 off, 1 OK, 2 warn, 3 fail (the page's grade) |
 
 ### Per send (label `send`)
@@ -134,6 +134,9 @@ Read `clock_locked` with `clock_role`: `role="following"` and `clock_locked == 1
 | Metric | Type | Meaning |
 |---|---|---|
 | `anyway_route_info` | gauge | Label `version`; always 1 |
+| `anyway_route_received_audio_bytes`, `anyway_route_received_audio_limit_bytes` | gauge | The memory the received audio of all streams takes, and the most it may (`--profile`). A stream that finds no room is held (`anyway_route_subscription_state`, alert 30) |
+| `anyway_route_announced_streams`, `anyway_route_announced_streams_limit` | gauge | Streams seen announced, and the most held |
+| `anyway_route_devices_found`, `anyway_route_devices_found_limit` | gauge | Other devices listed, and the most |
 | `anyway_route_uptime_seconds` | gauge | Seconds since the program started |
 | `anyway_route_start_time_seconds` | gauge | When it started (Unix seconds). A change is a restart: `changes(anyway_route_start_time_seconds[1h])` counts them, whether the watchdog, systemd or a person restarted it. On a device with no battery clock the start time can be a stale or 1970 time that repeats, so pair it with `anyway_route_uptime_seconds` (the rules do). Uptime is monotonic and does not count a suspend |
 | `anyway_route_patch_state` | gauge | Read from the patch alerts (back to ok when one clears). Label `state`: 1 for ok, recovered (read from its previous copy) or unreadable (an empty patch) |

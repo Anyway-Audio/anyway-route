@@ -4,18 +4,18 @@
 
 # Anyway Route: statement for AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002
 
-Self-assessed: no outside body has tested or certified it. Clause numbers and statement numbers are the standard's; the words are ours. The form follows the pages of IS-04 v1.3, IS-05 v1.1 and v1.2 and BCP-002 that bind a node, as NMOS has no form of its own: the numbers are ours, and "shall" stands for its MUST.
+Self-assessed: no outside body has tested or certified it. Clause numbers and statement numbers are the standard's; the words are ours. The form follows the pages of IS-04 v1.3, IS-05 v1.1 and v1.2, IS-08 v1.0, IS-09 v1.0, IS-12 v1.0, MS-05-02 v1.0, BCP-002 and BCP-008 v1.0 that bind a node, as NMOS has no form of its own: the numbers are ours, and "shall" stands for its MUST.
 
 ## The claim
 
-- **As delivered:** Anyway Route implements AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, with these departures: the 7 in force below, and 12 open requirements, and no list here of all the standard asks.
+- **As delivered:** Anyway Route implements AMWA IS-04 v1.3, IS-05 v1.1 and v1.2, BCP-002, with these departures: the 12 in force below, and 29 open requirements, and no list here of all the standard asks.
 - **Under strict:** no claim: this product does not read the setting yet.
-- **Answers, as delivered:** 51 in all: 9 No, 8 Partial, 30 Yes, 4 information only.
-- **Evidence, as delivered:** 23 distinct pieces (tests, CI steps, records). The most requirements that rest on one alone: 2; over 8 would leave them open.
-- **Checked for:** 0.1.0-beta.5
+- **Answers, as delivered:** 107 in all: 15 No, 24 Partial, 64 Yes, 4 information only.
+- **Evidence, as delivered:** 40 distinct pieces (tests, CI steps, records). The most requirements that rest on one alone: 6; over 8 would leave them open.
+- **Checked for:** 0.1.0-beta.6
 - **Covers:** `anyway-route run --nmos`, the engine as an NMOS node. NMOS is off without that flag.
 - **Not built:** TLS (BCP-003-01) and authorization (IS-10): the rows at the end say no to both.
-- **Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22 (the last time on `5d47a414`), with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01 (in two runs of four one warned: 4-PP-c), IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). That is not JT-NM testing, and not a certificate.
+- **Tool:** we have run AMWA's `nmos-testing` on one machine with no network, on 2026-12-22 (the last time on `5d47a414`), with `--nmos-allow-origin '*'`: the tool calls as a web page does, and with the delivered setting it is refused and cannot start. No test failed in IS-04-01 (in two runs of four one warned: 4-PP-c), IS-04-03 and IS-05-01; 4 did in IS-05-02: a Receiver given an address and no file (5-RTP-d), and a Sender sent to a unicast address (5-RTP-e). On another build of the same day no test failed in IS-08-01, IS-08-02 and IS-09-02. On 2026-12-23 none failed in BCP-008-01-01 and BCP-008-02-01; 26 did in IS-12-01, all for the user labels a controller cannot set here (MS-NC-a): two set one, and the others pass or find nothing to test when run by themselves. That is not JT-NM testing, and not a certificate.
 - **Tried against:** the open-source `nmos-cpp` registry and a script acting as the controller. No commercial controller or registry has been tried, no second machine, and no send timed by PTP while NMOS ran.
 
 ## Departures, shortfalls and choices
@@ -28,7 +28,11 @@ On as delivered.
 |---|---|---|---|---|---|---|
 | `nmos.no-reapply` | AMWA IS-05 v1.1, v1.2 Behaviour (row 5-BE-b) (shall) | an activation that changes nothing starts the stream again, bounded: one in 30 s at most, and while it plays only the first of a run less than 30 s apart; one held back is answered 200 too | every activation applies the settings again | A controller that repeats itself does not keep a stream down | none | no strict mode |
 | `nmos.sends-left-out` | AMWA IS-04 v1.3 Data Model (row 4-DM-b) (shall) | a send to a unicast address, or of an encoding other than L16 and L24, is not in the Node API | every Source and Flow is advertised | The Senders are multicast RTP, and their Flows raw audio of a stated bit depth | none | no strict mode |
-| `nmos.cors-listed` | AMWA IS-04 v1.3 APIs (row 4-API-d) (shall); AMWA IS-04 v1.3 APIs (row 4-API-f) (shall); AMWA IS-05 v1.1, v1.2 APIs (row 5-API-d) (shall) | a web page is answered, with CORS headers, only if its origin is listed; any other gets 403 | every answer has CORS headers, for any page | With no authorization (IS-10), a page allowed in can change the node: with '*', any web page open in a browser that reaches the node may start, stop and re-route its streams | --nmos-allow-origin '*' | no strict mode |
+| `nmos.cors-listed` | AMWA IS-04 v1.3 APIs (row 4-API-d) (shall); AMWA IS-04 v1.3 APIs (row 4-API-f) (shall); AMWA IS-05 v1.1, v1.2 APIs (row 5-API-d) (shall); AMWA IS-08 v1.0 APIs (row 8-API-d) (shall) | a web page is answered, with CORS headers, only if its origin is listed; any other gets 403 | every answer has CORS headers, for any page | With no authorization (IS-10), a page allowed in can change the node: with '*', any web page open in a browser that reaches the node may start, stop and re-route its streams | --nmos-allow-origin '*' | no strict mode |
+| `nmos.map-sends-routed` | AMWA IS-08 v1.0 Behaviour (row 8-BE-a) (should) | each channel of a new send carries one of the card's inputs, always; a map that asks for none there is answered 400 | the channels of a new Output are not routed | A send is made of the inputs a person or controller picks, 1 to 8 of them; the patch has no empty channel, and one would change the patch file, AES70 and the page | none | no strict mode |
+| `nmos.map-answered-early` | AMWA IS-08 v1.0 Behaviour (row 8-BE-b) (should) | an immediate change of the channel map is answered once it is taken and saved; the sound follows, and activation_time is when it was taken | it is answered once it is applied to the audio, and activation_time is when that was | A 200 says that the change is saved, not that it is heard yet: the sound may have to wait for a stream to be joined | none | no strict mode |
+| `nmos.monitor-new-start` | AMWA BCP-008-01 v1.0 Overview (row 8-01-a) (shall); AMWA BCP-008-01 v1.0 Overview (row 8-01-b) (shall); AMWA BCP-008-01 v1.0 Overview (row 8-01-c) (shall); AMWA BCP-008-02 v1.0 Overview (row 8-02-a) (shall); AMWA BCP-008-02 v1.0 Overview (row 8-02-b) (shall); AMWA BCP-008-02 v1.0 Overview (row 8-02-c) (shall) | while it is on, or off for less than a second, an activation that changes nothing, or that comes with no packet received or sent since the last, reads healthy anew once in 30 s at most; between, what is true stays shown and nothing is reset | every activation reads healthy for the reporting delay, and resets counters and messages | A controller that repeats itself every few seconds would show a dead stream as healthy for good, and nobody watching would learn that there is no sound | none | no strict mode |
+| `nmos.monitor-not-measured` | AMWA BCP-008-01 v1.0 Overview (row 8-01-d) (shall); AMWA BCP-008-01 v1.0 Overview (row 8-01-e) (shall); AMWA BCP-008-01 v1.0 Overview (row 8-01-f) (shall); AMWA BCP-008-01 v1.0 Overview (row 8-01-g) (shall); AMWA BCP-008-02 v1.0 Overview (row 8-02-d) (shall); AMWA BCP-008-02 v1.0 Overview (row 8-02-e) (shall); AMWA BCP-008-02 v1.0 Overview (row 8-02-f) (shall); AMWA BCP-008-02 v1.0 Overview (row 8-02-g) (shall) | a status that cannot be told reads partially healthy (for the link: some down), with a message that starts "Not measured:" | those values stand for something seen, and there is none for "not known", but that a Sender whose essence cannot be checked reads healthy if it has essence to send | Healthy would be a claim nobody checked; the message says what it is | none | no strict mode |
 
 ### Shortfalls
 
@@ -39,11 +43,20 @@ Not deliberate: not built yet, and no setting changes them.
 | `nmos.bcp-003-01` | AMWA BCP-003-01 (whole) | no TLS | TLS | Not built (F4 secure control) | none | no strict mode |
 | `nmos.is-10` | AMWA IS-10 (whole) | no authorization | authorization | Not built (F4 secure control) | none | no strict mode |
 | `nmos.source-port` | AMWA IS-05 v1.1, v1.2 RTP Transport (row 5-RTP-a) (shall) | a Sender's source_port is accepted and shown, and the system picks the port | the port asked for | Not built | none | no strict mode |
-| `nmos.unicast-dns-sd` | AMWA IS-04 v1.3 Discovery (row 4-RO-b) (should) | registries are looked for by multicast DNS only, or given by hand | unicast DNS-SD first | Not built | none | no strict mode |
+| `nmos.unicast-dns-sd` | AMWA IS-04 v1.3 Discovery (row 4-RO-b) (should); AMWA IS-09 v1.0 Discovery (row 9-DI-a) (should) | registries are looked for by multicast DNS only, or given by hand | unicast DNS-SD first | Not built | none | no strict mode |
+| `nmos.leap-seconds-built-in` | AMWA IS-08 v1.0 Behaviour (row 8-BE-c) (shall) | the offset between TAI and UTC is built into the program on Windows, and mostly on macOS: 37 s, right today, renewed with a release. On Linux it comes from the kernel or the system's leap second list, and is the built-in one where neither has it | a device that takes its time from UTC keeps an up-to-date knowledge of leap seconds | Not built for those systems | none | no strict mode |
+
+### Recorded choices
+
+The standard leaves these open; they are not departures.
+
+| Departure | Clause | Here | The standard | Reason | Switch | Under strict |
+|---|---|---|---|---|---|---|
+| `nmos.labels-refused` | AMWA MS-05-02 v1.0 NcObject (row MS-NC-a) (definition) | a controller cannot set an object's user label over IS-12: 401 | a property that is not marked read-only may still be refused, with an error | An NMOS controller has an operator's rights, and over AES70 a label needs an administrator | none | no change |
 
 ## Open requirements
 
-- Requirements that bind as delivered and are not answered yes on evidence: 4-API-d (no), 4-API-f (no), 4-DM-b (partial), 4-DM-e (partial), 5-API-d (no), 5-BE-b (partial), 5-BE-d (partial), 5-RTP-a (partial), 5-RTP-b (partial), 5-RTP-f (partial), 3-01-a (no), 10-a (no).
+- Requirements that bind as delivered and are not answered yes on evidence: 4-API-d (no), 4-API-f (no), 4-DM-b (partial), 4-DM-e (partial), 5-API-d (no), 5-BE-b (partial), 5-BE-d (partial), 5-RTP-a (partial), 5-RTP-b (partial), 5-RTP-f (partial), 8-API-d (no), 8-BE-c (partial), 12-c (partial), 8-01-a (partial), 8-01-b (partial), 8-01-c (partial), 8-01-d (partial), 8-01-e (partial), 8-01-f (partial), 8-01-g (partial), 8-02-a (partial), 8-02-b (partial), 8-02-c (partial), 8-02-d (partial), 8-02-e (partial), 8-02-f (partial), 8-02-g (partial), 3-01-a (no), 10-a (no).
 
 ## Identification
 
@@ -51,9 +64,9 @@ Not deliberate: not built yet, and no setting changes them.
 |---|---|
 | Supplier | Anyway Audio |
 | Contact | https://github.com/Anyway-Audio/anyway-route/issues |
-| Implementation and version | Anyway Route 0.1.0-beta.5: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.11 |
+| Implementation and version | Anyway Route 0.1.0-beta.6: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.12 |
 | Systems | Linux and macOS; on Windows it has run only in tests. The AMWA tool was run on Linux only |
-| Protocol | AMWA IS-04 v1.3; IS-05 v1.1 and v1.2; BCP-002-01 and BCP-002-02 |
+| Protocol | AMWA IS-04 v1.3; IS-05 v1.1 and v1.2; IS-08 v1.0; IS-09 v1.0 (as a node reads it); IS-12 v1.0; BCP-002-01 and BCP-002-02; BCP-008-01 and BCP-008-02 v1.0 |
 
 ## Statements
 
@@ -136,6 +149,102 @@ Not deliberate: not built yet, and no setting changes them.
 | 5-RTP-g | The description is sent as `application/sdp` | should | Yes | - | software run: AMWA nmos-testing, IS-05-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-on-the-code-of-main-software-only-no-hardware`) |  |
 | 5-RTP-h | FEC and RTCP parameters | may | No | - |  | Not built |
 
+### IS-08 APIs The Channel Mapping API, v1.0
+
+| Statement | Feature | Level | As delivered | Under strict | Evidence | Departures and notes |
+|---|---|---|---|---|---|---|
+| 8-API-a | The API is served, at one version | shall | Yes | - | test `a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once`; software run: AMWA nmos-testing, IS-08-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware`) | **v1.0 only; one instance for the engine's one Device** |
+| 8-API-b | What is served fits that version's schemas | shall | Yes | - | software run: AMWA nmos-testing, IS-08-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware`) |  |
+| 8-API-c | Paths with and without a trailing slash; errors as JSON | shall | Yes | - | software run: AMWA nmos-testing, IS-08-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware`) |  |
+| 8-API-d | CORS headers on every answer | shall | No | - | test `a_head_is_read_under_the_host_origin_and_size_rules` | `nmos.cors-listed`. As 4-API-d. The tool's run had every page listed |
+
+### IS-08 Behaviour Inputs, outputs, the map and its activations
+
+| Statement | Feature | Level | As delivered | Under strict | Evidence | Departures and notes |
+|---|---|---|---|---|---|---|
+| 8-IO-a | A change made by another way is seen in the API | shall | Yes | - | test `the_patch_is_the_channel_map` | There is one patch: the page, AES70, IS-05 and this API show and change the same one |
+| 8-IO-b | Identifiers never change, and no two Inputs or Outputs share one | shall | Yes | - | test `two_devices_that_send_one_name_are_two_inputs`; test `a_map_a_controller_saved_fits_after_a_restart`; test `an_old_identifier_stands_for_the_stream_while_its_sender_is_the_same` | A stream whose device started a new session, or got another address, is another Input with another identifier |
+| 8-IO-c | Each has a name and a description a person can read | shall | Yes | - | software run: AMWA nmos-testing, IS-08-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware`) | The tool leaves the judgement to a person; what they read is in the record |
+| 8-IO-d | An Input names its parent, the Receiver or the Source it comes from | should | Yes | - | test `the_patch_is_the_channel_map`; software run: AMWA nmos-testing, IS-08-02 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware`) | The Receiver: a stream does not say its Source ID |
+| 8-IO-e | An Output that makes a Source names it | should | Yes | - | test `the_patch_is_the_channel_map`; software run: AMWA nmos-testing, IS-08-02 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware`) | A send's Output. The sound device's outputs make no Source, and say null |
+| 8-IO-f | Limits of an Input or an Output are stated | shall | Yes | - | software run: AMWA nmos-testing, IS-08-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware`) | Any channel of a stream goes to any output, in any order and alone. The sound device's inputs go to sends only, as `routable_inputs` says |
+| 8-BE-a | The channels of a new Output start unrouted | should | No | - | test `the_patch_is_the_channel_map` | `nmos.map-sends-routed`. The sound device's outputs do; a send's do not |
+| 8-BE-d | An output with nothing routed to it is silent | shall | Yes | - | test `a_join_plays_the_tone_on_the_mapped_output_only` |  |
+| 8-BE-e | What a request does not name stays as it is, and one with an error changes nothing | shall | Yes | - | test `any_change_makes_what_it_names_and_leaves_the_rest`; test `a_map_starts_and_stops_nothing_it_does_not_name`; test `a_change_that_cannot_be_saved_changes_nothing` |  |
+| 8-BE-f | An output with a change scheduled for it is locked: 423 | shall | Yes | - | software run: AMWA nmos-testing, IS-08-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware`) | Also every output of an engine started with `--pinned` |
+| 8-BE-g | A scheduled change waits for its time and is made as near to it as can be | shall | Yes | - | test `a_scheduled_activation_reaches_the_engine_when_it_is_due`; software run: AMWA nmos-testing, IS-08-01 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware`) | By the system's clock, and not at that very sample; how near was not measured. One that waits is lost when the engine stops, and one that no longer fits when it is due is not made: the history says so |
+| 8-BE-b | An immediate change is answered once it is applied to the audio | should | No | - | test `a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once` | `nmos.map-answered-early`. Once it is saved; the sound follows |
+| 8-BE-c | A device that takes its time from UTC knows of leap seconds | shall | Partial | - | `docs/nmos.md` | `nmos.leap-seconds-built-in`. On Linux yes, where the kernel or the system's list has the offset |
+
+### IS-08 Interoperability With IS-04
+
+| Statement | Feature | Level | As delivered | Under strict | Evidence | Departures and notes |
+|---|---|---|---|---|---|---|
+| 8-04-a | The Device names the API's address, and the IDs are IS-04's | shall | Yes | - | software run: AMWA nmos-testing, IS-08-02 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware`) |  |
+| 8-04-b | A changed map gives the Source of the Output, and the Device, a new version | shall | Yes | - | test `a_changed_map_bumps_the_device_and_the_sends_source`; test `a_channel_map_is_changed_over_http_in_one_edit_and_registered_at_once`; software run: AMWA nmos-testing, IS-08-02 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware`) |  |
+
+### IS-09 Discovery Finding a System API
+
+| Statement | Feature | Level | As delivered | Under strict | Evidence | Departures and notes |
+|---|---|---|---|---|---|---|
+| 9-DI-a | It looks by unicast DNS too, the standard's preferred way | should | No | - |  | `nmos.unicast-dns-sd`. As 4-RO-b. A System API cannot be given by hand |
+| 9-DI-b | It takes one of its own version and protocol, by priority, and the next when that fails | shall | Yes | - | software run: AMWA nmos-testing, IS-09-02 (`docs/hardware-test-results.md#2026-12-22-amwa-nmos-testing-is-08-and-is-09-software-only-no-hardware`); test `systems_that_fail_are_one_line_a_minute` | HTTP only: one that asks for HTTPS or authorization is left out |
+
+### IS-09 Behaviour What the node does with it
+
+| Statement | Feature | Level | As delivered | Under strict | Evidence | Departures and notes |
+|---|---|---|---|---|---|---|
+| 9-BE-a | It tells another system, or a newer version, from the last start's | should | Yes | - | test `a_system_is_said_and_kept_and_changes_nothing_a_person_set` | It says so, on the page and in the history; what it plays and sends stays as it was |
+| 9-BE-b | The heartbeat interval | information | Yes | - | test `a_system_is_said_and_kept_and_changes_nothing_a_person_set` | Taken as given, 1 to 1000 s; 5 s again once a registry has dropped the node |
+| 9-BE-c | The PTP domain, the announce timeout and the syslog servers | information | No | - | test `a_system_is_said_and_kept_and_changes_nothing_a_person_set` | Not taken: nothing proves who runs a System API. A PTP domain that is not the engine's is shown as an alert |
+
+### IS-12, MS-05-02 The Control Protocol and the device model, v1.0
+
+| Statement | Feature | Level | As delivered | Under strict | Evidence | Departures and notes |
+|---|---|---|---|---|---|---|
+| 12-a | The Device names the address of the control endpoint, a WebSocket | shall | Yes | - | test `a_controller_watches_a_receiver_over_is12_and_sees_its_activation`; software run: AMWA nmos-testing, IS-12-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) |  |
+| 12-b | Commands, subscriptions, notifications and errors, as the schemas have them | shall | Yes | - | test `a_controller_watches_a_receiver_over_is12_and_sees_its_activation`; software run: AMWA nmos-testing, IS-12-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) | 26 tests of the tool fail for the user label of MS-NC-a. Its own test of subscriptions, test_11, is one of them, since it sets a label to be told of: our test shows them |
+| 12-c | The connection is kept open until the controller closes it | shall | Partial | - | software run: AMWA nmos-testing, IS-12-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`); `docs/nmos.md` | In normal use. One is closed, with the reason, for a controller that falls behind, floods or no longer answers, and when all 16 places are taken and another address wants one |
+| MS-a | A root block, a device manager and a class manager, with the standard classes and types as they are published | shall | Yes | - | software run: AMWA nmos-testing, IS-12-01, each of the 26 by itself (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`); software run: AMWA nmos-testing, IS-12-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) | The classes and types pass in the whole suite. The tests of the blocks and managers fail there after the label of MS-NC-a, and pass when run by themselves |
+| MS-NC-a | A controller can set user labels | information | No | - | test `a_controller_watches_a_receiver_over_is12_and_sees_its_activation` | `nmos.labels-refused`. Refused with 401: an NMOS controller has an operator's rights, and a label needs an administrator |
+| MS-NC-b | Each change of a property is told to those subscribed to its object | shall | Yes | - | test `a_controller_watches_a_receiver_over_is12_and_sees_its_activation` |  |
+
+### BCP-008-01 Receiver status monitoring, v1.0
+
+| Statement | Feature | Level | As delivered | Under strict | Evidence | Departures and notes |
+|---|---|---|---|---|---|---|
+| 8-01-a | After each activation it reads healthy, and what is worse is told only after the reporting delay | shall | Partial | - | test `a_controller_watches_a_receiver_over_is12_and_sees_its_activation`; test `a_take_that_changes_nothing_is_seen_and_a_change_elsewhere_is_none`; software run: AMWA nmos-testing, BCP-008-01-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) | `nmos.monitor-new-start`. After each, but that while it is on one new start in 30 s is made for activations that change nothing, or that come with no packet since the last: also for one that goes to another stream |
+| 8-01-b | Each activation resets the counters | shall | Partial | - | test `a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse`; test `a_controller_watches_a_receiver_over_is12_and_sees_its_activation`; software run: AMWA nmos-testing, BCP-008-01-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) | `nmos.monitor-new-start`. As the row before. Unless a controller turned that off, which the standard allows |
+| 8-01-c | Each activation resets the messages | shall | Partial | - | test `a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse`; test `a_controller_watches_a_receiver_over_is12_and_sees_its_activation` | `nmos.monitor-new-start`. As the row before |
+| 8-01-d | The link: all, some or none of its interfaces up | shall | Partial | - | test `a_link_is_up_only_when_the_system_says_so_or_packets_come_in_on_it`; software run: AMWA nmos-testing, BCP-008-01-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) | `nmos.monitor-not-measured`. Read on Linux. On macOS and Windows it is known by packets that come in, or an address that has gone |
+| 8-01-e | The connection: every packet comes, one path covers for the other, or packets are lost | shall | Partial | - | test `a_connection_is_healthy_only_while_packets_come_whole_and_in_time`; test `an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted`; software run: AMWA nmos-testing, BCP-008-01-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) | `nmos.monitor-not-measured`. Not measured in the first second of packets, and when the engine has stopped looking |
+| 8-01-f | The external synchronisation, and its source | shall | Partial | - | test `a_receiver_is_synchronised_by_what_times_its_stream`; test `an_engine_that_stops_looking_is_not_believed`; test `a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse` | `nmos.monitor-not-measured`. Not used for a stream or a send that PTP does not time. Not measured for a stream with no description yet |
+| 8-01-g | The stream: it can be decoded, and is what was expected | shall | Partial | - | test `a_connection_is_healthy_only_while_packets_come_whole_and_in_time`; test `an_address_taken_and_a_unit_replaced_are_told_and_a_unit_is_accepted`; test `a_card_that_stands_still_while_packets_come_is_unhealthy_until_it_plays` | `nmos.monitor-not-measured`. Not measured with no packets to look at. Unhealthy too when packets come and nothing of them is played for 2 s (5 s for one that has just begun), as when the sound card stands still |
+| 8-01-h | Worse is told at once, better only once it has held for the delay; steps to worse are counted, and those from or to inactive are not | shall | Yes | - | test `a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse` |  |
+| 8-01-i | A controller can set the delay, and take counters and messages away | shall | Yes | - | test `a_controller_watches_a_receiver_over_is12_and_sees_its_activation`; test `a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse`; software run: AMWA nmos-testing, BCP-008-01-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) | 0 to 10 s, for every controller, until the engine stops |
+| 8-01-j | The overall status is made of the others by the rules | shall | Yes | - | software run: AMWA nmos-testing, BCP-008-01-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) |  |
+| 8-01-k | Turned off, it is inactive at once, with nothing unhealthy between | shall | Yes | - | test `a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse`; software run: AMWA nmos-testing, BCP-008-01-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) |  |
+| 8-01-l | Each monitor names its IS-04 Receiver, and stays with it | shall | Yes | - | test `a_controller_watches_a_receiver_over_is12_and_sees_its_activation`; software run: AMWA nmos-testing, BCP-008-01-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) |  |
+| 8-01-m | Counters of lost and late packets | shall | Yes | - | test `a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse`; software run: AMWA nmos-testing, BCP-008-01-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) |  |
+
+### BCP-008-02 Sender status monitoring, v1.0
+
+| Statement | Feature | Level | As delivered | Under strict | Evidence | Departures and notes |
+|---|---|---|---|---|---|---|
+| 8-02-a | After each activation it reads healthy, and what is worse is told only after the reporting delay | shall | Partial | - | test `a_controller_watches_a_receiver_over_is12_and_sees_its_activation`; test `a_take_that_changes_nothing_is_seen_and_a_change_elsewhere_is_none`; software run: AMWA nmos-testing, BCP-008-02-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) | `nmos.monitor-new-start`. After each, but that while it is on one new start in 30 s is made for activations that change nothing, or that come with no packet since the last: also for one that goes to another stream |
+| 8-02-b | Each activation resets the counters | shall | Partial | - | test `a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse`; test `a_controller_watches_a_receiver_over_is12_and_sees_its_activation` | `nmos.monitor-new-start`. As the row before. Unless a controller turned that off, which the standard allows |
+| 8-02-c | Each activation resets the messages | shall | Partial | - | test `a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse`; test `a_controller_watches_a_receiver_over_is12_and_sees_its_activation` | `nmos.monitor-new-start`. As the row before |
+| 8-02-d | The link: all, some or none of its interfaces up | shall | Partial | - | test `a_link_is_up_only_when_the_system_says_so_or_packets_come_in_on_it`; software run: AMWA nmos-testing, BCP-008-02-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) | `nmos.monitor-not-measured`. Read on Linux. On macOS and Windows it is known by packets that come in, or an address that has gone, so a Sender alone there reads some down |
+| 8-02-e | The transmission: packets leave, or errors | shall | Partial | - | test `a_send_is_healthy_only_while_its_packets_leave`; test `a_send_whose_count_stands_still_is_not_healthy`; software run: AMWA nmos-testing, BCP-008-02-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) | `nmos.monitor-not-measured`. Not measured when the engine has stopped looking |
+| 8-02-f | The external synchronisation, and its source | shall | Partial | - | test `the_engines_clock_is_healthy_only_when_locked_to_a_leader`; test `an_engine_that_stops_looking_is_not_believed`; test `a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse` | `nmos.monitor-not-measured`. Not used for a stream or a send that PTP does not time. Not measured before the engine has looked at the send |
+| 8-02-g | The essence: there is one, and it fits | shall | Partial | - | test `a_send_is_healthy_only_while_its_packets_leave` | `nmos.monitor-not-measured`. Not measured while nothing is sent. Silence is not looked for |
+| 8-02-h | Worse is told at once, better only once it has held for the delay; steps to worse are counted, and those from or to inactive are not | shall | Yes | - | test `a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse` |  |
+| 8-02-i | A controller can set the delay, and take counters and messages away | shall | Yes | - | test `a_controller_watches_a_receiver_over_is12_and_sees_its_activation`; test `a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse` | 0 to 10 s, for every controller, until the engine stops |
+| 8-02-j | The overall status is made of the others by the rules | shall | Yes | - | software run: AMWA nmos-testing, BCP-008-02-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) |  |
+| 8-02-k | Turned off, it is inactive at once, with nothing unhealthy between | shall | Yes | - | test `a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse`; software run: AMWA nmos-testing, BCP-008-02-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) |  |
+| 8-02-l | Each monitor names its IS-04 Sender, and stays with it | shall | Yes | - | test `a_controller_watches_a_receiver_over_is12_and_sees_its_activation`; software run: AMWA nmos-testing, BCP-008-02-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) |  |
+| 8-02-m | Counters of transmission errors | shall | Yes | - | test `a_monitor_worsens_at_once_recovers_after_the_delay_and_counts_what_got_worse`; software run: AMWA nmos-testing, BCP-008-02-01 (`docs/hardware-test-results.md#2026-12-23-amwa-nmos-testing-is-12-and-bcp-008-software-only-no-hardware`) |  |
+
 ### BCP-002 Grouping and asset information
 
 | Statement | Feature | Level | As delivered | Under strict | Evidence | Departures and notes |
@@ -157,5 +266,5 @@ NMOS is off unless `--nmos` is given. With it, anyone on an allowed network can 
 
 | Statement | Feature | Level | As delivered | Under strict | Evidence | Departures and notes |
 |---|---|---|---|---|---|---|
-| O-a | Not built | information | - | - |  | **BCP-004-01 receiver capabilities, IS-08 channel mapping, IS-09 system parameters, IS-12 control, BCP-008 status** |
+| O-a | Not built | information | - | - |  | **BCP-004-01 receiver capabilities** |
 | O-b | A controller or a registry | information | - | - |  | **neither: Anyway Route is a node** |

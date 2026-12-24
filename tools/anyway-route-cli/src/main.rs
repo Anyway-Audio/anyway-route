@@ -20,6 +20,7 @@ use anyway_control_net::web::{OriginList, SdpSource, WebOptions};
 use anyway_route::core::control;
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
 use anyway_route::core::patch::{CardKind, Patch};
+use anyway_route::core::profile::Profile;
 use anyway_route::core::resolve::RETRY_MS;
 use anyway_route::core::send_state::{SendClock, SendRules};
 use anyway_route::core::store::{
@@ -43,11 +44,14 @@ mod dnssd;
 mod firewall;
 mod heads;
 mod interface;
+mod memory_lock;
 mod metrics;
 mod newer;
 mod nmos;
 mod page;
 mod pair;
+mod sound_ends;
+mod sound_watch;
 mod supervise;
 
 use interface::InterfaceArg;
@@ -142,6 +146,25 @@ enum DiscoveryArg {
     Sap,
 }
 
+/// `--profile`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+enum ProfileArg {
+    /// A computer: up to 32 streams played and 16 sent, 1,024 devices listed.
+    #[default]
+    Ordinary,
+    /// A device with little memory: up to 8 streams played and 4 sent, 128 devices listed.
+    Small,
+}
+
+impl ProfileArg {
+    fn profile(self) -> Profile {
+        match self {
+            ProfileArg::Ordinary => Profile::Ordinary,
+            ProfileArg::Small => Profile::Small,
+        }
+    }
+}
+
 /// `--ptp`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 enum PtpArg {
@@ -187,6 +210,11 @@ struct Run {
     /// not gone round for this long, so that a supervisor starts it again. 0: no watchdog
     #[arg(long, value_name = "SECONDS", default_value_t = 30)]
     watchdog: u64,
+    /// End the program (status 70) also when the sound card's thread has stood still for this long
+    /// (5 at least), so that a supervisor starts it again. After 3 such ends it goes on without, and
+    /// an alert says so, until the sound has gone well for 10 minutes. 0: never
+    #[arg(long, value_name = "SECONDS", default_value_t = 0)]
+    watchdog_sound: u64,
     /// The address of the network interface a subscription's second path (SMPTE ST 2022-7)
     /// comes in on, normally on a second network; the --interface address when not given. Not
     /// saved: only for this run
@@ -345,6 +373,12 @@ struct Run {
     /// but the DNS-SD and the listing
     #[arg(long, value_enum, default_value_t = DiscoveryArg::All)]
     discovery: DiscoveryArg,
+    /// How much the engine holds. `small`, for a device with little memory: up to 8 streams
+    /// played and 4 sent, 256 announcements and 128 devices, 6 controllers at once; what is
+    /// past that is refused, with the number. Of a patch that has more, the first that fit
+    /// run, and an alert names the others; the patch file is left as it is
+    #[arg(long, value_enum, default_value_t = ProfileArg::Ordinary)]
+    profile: ProfileArg,
     /// The engine's name, for a new patch [default: the computer's name, as the default send's]
     #[arg(long)]
     name: Option<String>,
@@ -595,6 +629,11 @@ impl Run {
             None => None,
         };
         Storage { patch, log, mode }
+    }
+
+    /// How long the sound may stand still; None for `--watchdog-sound 0`.
+    fn sound_limit(&self) -> Option<Duration> {
+        (self.watchdog_sound > 0).then(|| Duration::from_secs(self.watchdog_sound.max(5)))
     }
 
     /// The watchdog's limit; None for `--watchdog 0`.
@@ -1157,7 +1196,7 @@ fn open_core(
         send_name: default_send_name(run.name.as_deref(), &send_name(), run.port),
     };
     Ok(Arc::new(Mutex::new(Core::open_with(
-        store,
+        store.with_profile(run.profile.profile()),
         log,
         new,
         run.send_rules(),
@@ -2252,11 +2291,18 @@ fn run(mut run: Run) -> Result<(), String> {
             "pinned (--pinned): the patch file decides; changes from controllers are refused, and nothing is written beside it".to_string(),
         ),
     }
+    // Before any thread starts, the watchdog's among them.
+    first_lines.extend(memory_lock::in_place());
     let clock = Clock::new();
     let stop = on_ctrl_c().map_err(|e| format!("cannot catch Ctrl-C: {e}"))?;
     let notify = supervise::Notify::from_env();
-    let watchdog = supervise::Watchdog::start(run.watchdog_limit(), notify.clone(), clock)
-        .map_err(|e| format!("cannot start the watchdog: {e}"))?;
+    // Counted beside the history log: where that may be written, this may.
+    let for_sound = run
+        .sound_limit()
+        .map(|limit| (limit, sound_ends::Ends::read(storage.log.as_deref())));
+    let watchdog =
+        supervise::Watchdog::start(run.watchdog_limit(), for_sound, notify.clone(), clock)
+            .map_err(|e| format!("cannot start the watchdog: {e}"))?;
     let mut program = Program {
         storage,
         clock,
@@ -2482,6 +2528,7 @@ async fn start_nmos(
         aes70_tcp: Some(bound.tcp.port()),
         aes70_ws: bound.core_web.map(|a| a.port()),
         connection_api: true,
+        ncp: true,
         second_address: run.second_interface.filter(|s| *s != address),
     };
     let cors = if run.nmos_allow_origin.iter().any(|o| o == "*") {
@@ -2502,9 +2549,12 @@ async fn start_nmos(
     let edits = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let query_apis = nmos::QueryApis::default();
     let activated = anyway_route::core::nmos::connection::Activated::default();
+    // The streams the channel map shows, and whose changes have had their lines.
+    let known = anyway_route::core::nmos::mapping::SharedKnown::default();
     let face: nmos::FaceFn = {
-        let (core, settings, edits, activated) = (
+        let (core, known, settings, edits, activated) = (
             core.clone(),
+            known.clone(),
             settings.clone(),
             edits.clone(),
             activated.clone(),
@@ -2522,11 +2572,32 @@ async fn start_nmos(
                 now: Arc::new(move || clock.now()),
                 tai: Arc::new(nmos::tai_now),
                 edits: edits.clone(),
+                known: known.clone(),
                 activated: activated.clone(),
                 who: anyway_route::core::nmos::connection::CoreFace::source(peer),
                 find: Some(find.clone()),
             })
         })
+    };
+    // The Channel Mapping API's way to the engine, with the streams it shows.
+    let map: nmos::MapFn = {
+        let (core, known, edits) = (core.clone(), known.clone(), edits.clone());
+        Arc::new(move |peer| anyway_route::core::nmos::mapping::CoreMap {
+            core: core.clone(),
+            known: known.clone(),
+            now: Arc::new(move || clock.now()),
+            tai: Arc::new(nmos::tai_now),
+            edits: edits.clone(),
+            who: anyway_route::core::nmos::connection::CoreFace::source(peer),
+        })
+    };
+    let system_file = {
+        let c = lock(core);
+        // Beside the patch file, and only when the store may write there (as the device ID).
+        let keeps = c.store_mode() == Mode::Normal;
+        let dir = c.store_path().parent().map(std::path::Path::to_path_buf);
+        dir.filter(|_| keeps)
+            .map(|d| d.join(nmos::system::SYSTEM_FILE))
     };
     let start = nmos::Start {
         edits,
@@ -2536,6 +2607,11 @@ async fn start_nmos(
         registries: run.nmos_registry.clone(),
         development: run.nmos_dev,
         query_apis,
+        map: Some((map, known)),
+        ours: Some(nmos::system::Ours {
+            domain: (!run.own_clock()).then_some(run.domain),
+            file: system_file,
+        }),
     };
     // Multicast DNS for NMOS: the engine's own (the AES70 announcements'), so one responder
     // runs; on loopback, which that one leaves out, or when it did not start, one of its own on
@@ -2737,7 +2813,7 @@ fn session(
             let core = core.clone();
             Arc::new(move |line: String| lock(&core).say(clock.now().1, 0, line))
         };
-        match dnssd::Dnssd::start(address, say) {
+        match dnssd::Dnssd::start(address, run.profile.profile(), say) {
             Ok(d) => Some(Arc::new(d)),
             Err(e) => {
                 described.push(format!(
@@ -2964,7 +3040,7 @@ fn session(
         // A pinned clock role is refused when no clock may serve.
         lock(&core).set_clock_servable(run.may_serve() && !run.own_clock());
         runner.set_second_interface(run.second_interface);
-        runner.set_level_hub(level_hub);
+        runner.set_level_hub(level_hub.clone());
         let engine = Engine::start_holding(
             core.clone(),
             runner,
@@ -2984,7 +3060,7 @@ fn session(
             store_held,
         )
         .map_err(|e| format!("cannot start the engine: {e}"))?;
-        watchdog.arm(engine.heartbeat(), core.clone());
+        watchdog.arm(engine.heartbeat(), core.clone(), level_hub);
         sd.status(&format!("running on {address}"));
         sd.send("READY=1");
         // A named interface is followed; an address given is not.

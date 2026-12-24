@@ -7,7 +7,7 @@
 # No `setting`: Anyway Route does not read --conformance yet.
 product = "route"
 name = "Anyway Route"
-version = "0.1.0-beta.5"
+version = "0.1.0-beta.6"
 # The registry names switches of Anyway Stream's command, which this one does
 # not have, for the standards without a statement here.
 without_statement = "left out"

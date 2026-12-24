@@ -132,7 +132,20 @@
 //!   is kept. A person's word is for what plays when it is given, or, given in a silence, for who
 //!   plays next.
 
-use std::collections::{BTreeMap, VecDeque};
+//! - **Rule 23, a newer version of the same session.** One host may give a session in two ways, by
+//!   SAP and in its RAVENNA listing, and a listing's description is read once, when it is listed.
+//!   So of the descriptions one host gives of one stream (the origin and the session id of its
+//!   `o=` line, and its name or its address) one stands, the others stand behind it, and a session
+//!   that followed one of those follows it: a change of what the packets hold is taken from the
+//!   first that tells it. What SAP says since the listing was read stands, also with a lower
+//!   version (a sender that started again and counts anew) or the same one; else the higher
+//!   version does. A version another host gives counts for nothing here. The host of a SAP
+//!   announcement is what the packet says, and discovery does not tell who sent it: so SAP counts
+//!   against a listing only once the two have said the same (`Announced::told_alike`). A device
+//!   that only lists is so not moved, or silenced, by one packet in its name. One that both
+//!   lists and announces still is, as one that only announces is.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
@@ -195,6 +208,15 @@ fn sap_announcer(key: &str) -> Option<&str> {
         .map(|(host, _)| host)
 }
 
+/// Rule 23: the host a key's announcement is of ("sap <host> <session id>", "ravenna <host>
+/// <listed name>").
+fn announcer(key: &str) -> Option<&str> {
+    let host = key
+        .strip_prefix("ravenna ")
+        .and_then(|k| k.split(' ').next());
+    sap_announcer(key).or(host)
+}
+
 /// A stream's address: destination and port.
 type Address = (std::net::Ipv4Addr, u16);
 
@@ -228,6 +250,8 @@ pub enum Fine {
     FormatMismatch,
     NoOutputDevice,
     NoOutputs,
+    /// On, and not run: the engine's limit is reached (see [`crate::running`]).
+    Held,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -364,6 +388,13 @@ pub struct Report {
     pub grandmaster_changed: bool,
     /// Health::Failing's error, or "stopped".
     pub failed: Option<String>,
+    /// There is no room for its audio: how many of its channels are used here. The runner starts
+    /// it by itself once there is.
+    pub no_room: Option<u16>,
+    /// Part of its map waits for room; what fits plays.
+    pub change_waits: bool,
+    /// What its received audio takes, in bytes, as Anyway Stream says; 0 with no session.
+    pub audio_bytes: u64,
     pub delay_ms: Option<f32>,
     /// Lost packets, late packets, gaps played, resyncs.
     pub counters: [u64; 4],
@@ -495,6 +526,24 @@ struct Announced {
     named: u64,
     /// Rule 20: since which sighting it has had its name at its address.
     placed: u64,
+    /// Rule 23, for a RAVENNA listing: a SAP announcement of the same session has said just what
+    /// it says, so that what SAP says of it from then on counts.
+    told_alike: bool,
+}
+
+impl Announced {
+    /// Rule 23: whose session it is: the host its key gives, and the origin and session id of its
+    /// description.
+    fn session(&self) -> Option<(&str, Ipv4Addr, u64)> {
+        let s = &self.stream;
+        announcer(&self.key).map(|host| (host, s.origin, s.session_id))
+    }
+
+    /// Whether two give the same version of a stream, at the same address in the same format.
+    fn says_as(&self, other: &Announced) -> bool {
+        let (a, b) = (&self.stream, &other.stream);
+        a.session_version == b.session_version && same_address(a, b) && same_format(a, b)
+    }
 }
 
 /// An announcement that no other stands in front of (rules 17 and 20), as `Resolver::derive`
@@ -629,6 +678,7 @@ struct Sub {
     /// the one it is known by.
     accept_next: bool,
     enabled: bool,
+    held: bool,
     last_ptp: bool,
     map: Vec<MapEntry>,
     two_paths: bool,
@@ -691,6 +741,21 @@ fn parse_stored(sdp: Option<&str>, name: &str) -> (Option<String>, Option<Stream
     }
 }
 
+/// Why a stream is held that finds no room for its audio, as the history says it.
+fn held_no_room(used: u16) -> String {
+    format!("held: {}", no_room(used))
+}
+
+/// The reason alone.
+pub fn no_room(used: u16) -> String {
+    let are = if used == 1 {
+        "channel is"
+    } else {
+        "channels are"
+    };
+    format!("no room for its audio: {used} {are} used here")
+}
+
 impl Sub {
     fn new(s: &Subscription) -> Sub {
         let mut sub = Sub {
@@ -724,6 +789,7 @@ impl Sub {
             unannounced_since: None,
             accept_next: false,
             enabled: false,
+            held: false,
             last_ptp: false,
             map: Vec::new(),
             two_paths: false,
@@ -1219,6 +1285,7 @@ impl Sub {
             now.is_some_and(|st| st.name == s.stream.name && same_address(st, &s.stream))
         };
         self.enabled
+            && !self.held
             && matches!(self.state.fine, Fine::Found | Fine::Receiving)
             && (joined || stored())
     }
@@ -1658,10 +1725,15 @@ fn holds_against(sub: &Sub, source: &Source) -> bool {
 /// Decides what one subscription should do now, from the sources sighted and the device.
 fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mut Vec<Action>) {
     sub.now_ms = now;
-    if !device || !sub.enabled || sub.map.is_empty() {
+    if !device || !sub.enabled || sub.map.is_empty() || sub.held {
         sub.state.taken = None;
         sub.state.stranger = None;
         sub.state.shared = None;
+    }
+    if sub.enabled && sub.held {
+        sub.drop_out(acts);
+        sub.set_conflict(false);
+        return sub.set_fine(Fine::Held, "held: over this device's limit");
     }
     // Rule 13.
     if !device {
@@ -3085,6 +3157,8 @@ fn remember_unit(sub: &mut Sub, unit: Unit, acts: &mut Vec<Action>) {
 
 pub struct Resolver {
     subs: BTreeMap<u32, Sub>,
+    /// Those that are on and do not run.
+    not_run: BTreeSet<u32>,
     /// Those in front (rules 17 and 20), drawn from `held` at every change of it.
     sources: Vec<Source>,
     /// Every announcement held, by its key.
@@ -3097,6 +3171,8 @@ pub struct Resolver {
     sightings: u64,
     /// Rule 16: that sources were turned away has been said.
     full_said: bool,
+    /// Announcements held at most.
+    most: usize,
 }
 
 impl Resolver {
@@ -3106,17 +3182,43 @@ impl Resolver {
         device_present: bool,
         now_ms: u64,
     ) -> (Resolver, Vec<Action>) {
+        Resolver::new_holding(subs, BTreeSet::new(), device_present, now_ms)
+    }
+
+    /// The same, `held` on and not run.
+    pub fn new_holding(
+        subs: &[Subscription],
+        held: BTreeSet<u32>,
+        device_present: bool,
+        now_ms: u64,
+    ) -> (Resolver, Vec<Action>) {
         let mut r = Resolver {
             subs: subs.iter().map(|s| (s.id, Sub::new(s))).collect(),
+            not_run: BTreeSet::new(),
             sources: Vec::new(),
             held: Vec::new(),
             device_present,
             devices: BTreeMap::new(),
             sightings: 0,
             full_said: false,
+            most: MAX_SOURCES,
         };
+        r.set_held(held);
         let acts = r.evaluate_all(now_ms, Vec::new());
         (r, acts)
+    }
+
+    /// The subscriptions that are on and do not run; each one that changes is to be upserted.
+    pub fn set_held(&mut self, held: BTreeSet<u32>) {
+        for (id, sub) in &mut self.subs {
+            sub.held = held.contains(id);
+        }
+        self.not_run = held;
+    }
+
+    /// Holds at most `most` announcements, [`MAX_SOURCES`] at the most.
+    pub fn set_most(&mut self, most: usize) {
+        self.most = most.min(MAX_SOURCES);
     }
 
     /// The stream sighted most recently at `group`, and at `port` and from `source` where
@@ -3142,7 +3244,7 @@ impl Resolver {
     }
 
     /// A sighting replaces the earlier one under its key, wherever that was sent; each
-    /// announcement keeps its own description. Rule 16: past MAX_SOURCES a new key is turned
+    /// announcement keeps its own description. Rule 16: past `most` a new key is turned
     /// away (said once, at the first), and nothing is evaluated for it.
     pub fn found(&mut self, now_ms: u64, sighting: Sighting) -> Vec<Action> {
         let Sighting {
@@ -3155,7 +3257,7 @@ impl Resolver {
         self.sightings += 1;
         let seen = self.sightings;
         let i = self.held.iter().position(|s| s.key == key);
-        if i.is_none() && self.held.len() >= MAX_SOURCES {
+        if i.is_none() && self.held.len() >= self.most {
             if self.full_said {
                 return Vec::new();
             }
@@ -3163,7 +3265,8 @@ impl Resolver {
             return vec![Action::Say {
                 id: 0,
                 line: format!(
-                    "{MAX_SOURCES} announcements are held: new ones are not looked at until some go"
+                    "{} announcements are held: new ones are not looked at until some go",
+                    self.most
                 ),
             }];
         }
@@ -3180,15 +3283,35 @@ impl Resolver {
             heard_from,
             second,
             addresses,
+            told_alike: was.is_some_and(|w| w.told_alike),
             seen,
             at_ms: now_ms,
         });
+        let at = i.unwrap_or(self.held.len());
         match i {
             Some(i) => self.held[i] = new,
             None => self.held.push(new),
         }
+        self.mind_told_alike(at);
         self.derive();
         self.evaluate_all(now_ms, Vec::new())
+    }
+
+    /// Rule 23: notes each listing that a SAP announcement of its session agrees with, one of the
+    /// two being the announcement `at`, told just now.
+    fn mind_told_alike(&mut self, at: usize) {
+        for i in 0..self.held.len() {
+            let (a, b) = (&self.held[at], &self.held[i]);
+            let (listing, other) = match (sap_announcer(&a.key), sap_announcer(&b.key)) {
+                (None, Some(_)) => (at, i),
+                (Some(_), None) => (i, at),
+                _ => continue,
+            };
+            let session = a.session().is_some() && a.session() == b.session();
+            if session && self.held[listing].says_as(&self.held[other]) {
+                Arc::make_mut(&mut self.held[listing]).told_alike = true;
+            }
+        }
     }
 
     /// Draws `sources` from all that is held, as it is announced now: what stands in front of what
@@ -3253,12 +3376,54 @@ impl Resolver {
                 }
             }
         }
-        // Each one behind goes to the one at the front: two steps at most, a newer session of its
-        // name, and another name at that one's address.
+        // Rule 23: of the descriptions a host gives of one stream of a session, the one that stands.
+        let mut sessions: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+        for (i, a) in held.iter().enumerate() {
+            if let Some(session) = a.session() {
+                sessions.entry(session).or_default().push(i);
+            }
+        }
+        for all in sessions.values().filter(|all| all.len() > 1) {
+            // A session has one key by SAP at most.
+            let by_sap = all.iter().copied().find(|i| sap(*i).is_some());
+            // What was told later goes before what SAP says, and that before what was earlier: but
+            // a listing with a lower version was read before the change and told after it.
+            let rank = |i: usize| {
+                let later = |s: usize| {
+                    held[i].seen > held[s].seen
+                        && held[i].stream.session_version >= held[s].stream.session_version
+                };
+                let place = match by_sap {
+                    Some(s) if s == i => 1,
+                    Some(s) if later(s) => 2,
+                    _ => 0,
+                };
+                (place, held[i].stream.session_version)
+            };
+            for &i in all {
+                let front = all.iter().copied().filter(|&f| {
+                    let (a, b) = (&held[i], &held[f]);
+                    let one = a.stream.name == b.stream.name || same_address(&a.stream, &b.stream);
+                    // Where one of the two came by SAP, the other is a listing SAP agreed with.
+                    let told =
+                        Some(i) != by_sap && Some(f) != by_sap || a.told_alike || b.told_alike;
+                    one && told && rank(f) > rank(i) && !a.says_as(b)
+                });
+                if let Some(front) = front.max_by_key(|f| rank(*f)) {
+                    followed.push((i, front));
+                    by[i].get_or_insert(front);
+                }
+            }
+        }
+        // Each one behind goes to the one at the front: a few steps at most (a higher version, a
+        // newer session of its name, another name at that one's address), and never round.
         let mut behind: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for i in 0..held.len() {
-            if let Some(f) = by[i] {
-                behind.entry(by[f].unwrap_or(f)).or_default().push(i);
+            if let Some(mut front) = by[i] {
+                while let Some(next) = by[front] {
+                    front = next;
+                }
+                behind.entry(front).or_default().push(i);
             }
         }
         let alone = |i: usize| Source {
@@ -3388,6 +3553,15 @@ impl Resolver {
             j.stream.ref_clock,
             RefClock::Ptp { .. } | RefClock::PtpTraceable
         );
+
+        // No room for its audio: held, until the runner has started it.
+        if let Some(used) = report.no_room {
+            sub.streak = None;
+            sub.set_fine(Fine::Held, held_no_room(used));
+        } else if sub.state.fine == Fine::Held && report.joined {
+            sub.set_fine(Fine::Found, "there is room for its audio now");
+        }
+        let j = sub.joined.as_mut().expect("joined above");
 
         // Rule 11: say the error once; tick joins again every RETRY_MS until healthy.
         match &report.failed {
@@ -3576,6 +3750,7 @@ impl Resolver {
             None => {
                 let mut new = Sub::new(sub);
                 new.accepted_ms = Some(now_ms);
+                new.held = self.not_run.contains(&sub.id);
                 self.subs.insert(sub.id, new);
             }
         }

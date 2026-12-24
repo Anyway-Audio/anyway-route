@@ -13,6 +13,7 @@
 //!
 //! The version of the new file is read from its bytes ([`MARK`]); it is not run.
 
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
@@ -49,6 +50,31 @@ fn version_in(bytes: &[u8]) -> Option<String> {
         }
     }
     None
+}
+
+/// The same of a file read in pieces: the whole of it, some 13 MB, is no memory to take from an
+/// engine that plays. Each piece begins with the end of the one before, so that a mark lying
+/// across two is seen whole in the second.
+fn version_of(mut file: impl Read) -> std::io::Result<Option<String>> {
+    const PIECE: usize = 64 * 1024;
+    // The mark's beginning, a version of at most 64 bytes, and its end.
+    const KEPT: usize = BEGINS.len() + 65;
+    let mut piece = vec![0; KEPT + PIECE];
+    let mut kept = 0;
+    loop {
+        let n = match file.read(&mut piece[kept..]) {
+            Ok(0) => return Ok(None),
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let have = kept + n;
+        if let Some(version) = version_in(&piece[..have]) {
+            return Ok(Some(version));
+        }
+        kept = have.min(KEPT);
+        piece.copy_within(have - kept..have, 0);
+    }
 }
 
 fn is_version(text: &str) -> bool {
@@ -113,7 +139,7 @@ impl Look {
         let steady = now.is_some() && now == self.before;
         self.before = now;
         let now = self.before.clone().filter(|_| steady)?;
-        let version = version_in(&std::fs::read(&self.path).ok()?);
+        let version = version_of(std::fs::File::open(&self.path).ok()?).ok()?;
         self.judged = now;
         self.before = None;
         Some(match version {
@@ -353,6 +379,49 @@ mod tests {
             None,
             "cut short"
         );
+    }
+
+    #[test]
+    fn a_mark_is_found_wherever_the_pieces_of_a_file_end() {
+        /// Gives at most so many bytes at a time.
+        struct Few<'a>(&'a [u8], usize);
+        impl Read for Few<'_> {
+            fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.1.min(into.len()).min(self.0.len());
+                into[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        // The longest there is; and the words it is looked for by, before it.
+        let version = format!("9.8.7-{}", "a".repeat(57));
+        let mark = format!("<anyway-route version ><anyway-route version {version}>");
+        let ends = 64 * 1024 + BEGINS.len() + 65;
+        for at in (ends - 200..ends + 200).chain([0, 3]) {
+            let mut bytes = vec![b'<'; at];
+            bytes.extend_from_slice(mark.as_bytes());
+            bytes.resize(at + 100_000, 0);
+            assert_eq!(
+                version_of(&bytes[..]).unwrap(),
+                Some(version.clone()),
+                "at {at}"
+            );
+        }
+        let bytes = [&[b'<'; 300][..], mark.as_bytes()].concat();
+        for few in 1..200 {
+            assert_eq!(
+                version_of(Few(&bytes, few)).unwrap(),
+                Some(version.clone()),
+                "{few}"
+            );
+        }
+        assert_eq!(
+            version_of(Few(&bytes[..bytes.len() - 1], 7)).unwrap(),
+            None,
+            "cut short"
+        );
+        let own = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        assert_eq!(version_of(own).unwrap().as_deref(), Some(VERSION));
     }
 
     #[test]

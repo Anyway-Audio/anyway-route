@@ -34,8 +34,9 @@ use crate::labels::LabelOf;
 use crate::network::{ClockRole, ClockState, Timestamping};
 use crate::patch::{
     ClockPin, MapEntry, PatchError, PathEntry, SendStream, Subscription, BACKUP_PRIORITY1,
-    MAX_CHANNELS, MAX_SENDS, MAX_SEND_CHANNELS, MAX_SUBSCRIPTIONS, PRIMARY_PRIORITY1, SEND_PORT,
+    MAX_CHANNELS, MAX_SEND_CHANNELS, PRIMARY_PRIORITY1, SEND_PORT,
 };
+use crate::profile::Profile;
 use crate::resolve::{Fine, Flags, State};
 use crate::send_state::{SendFine, SendFlags, SendState};
 
@@ -43,13 +44,15 @@ pub use crate::core::ENGINE_CAPS;
 
 /// What an engine keeps, in GetDeviceInfo; a subscription takes a stream of at most 64
 /// channels, a send at most 8.
-pub const ENGINE_LIMITS: DeviceLimits = DeviceLimits {
-    max_senders: MAX_SENDS as u16,
-    max_receivers: MAX_SUBSCRIPTIONS as u16,
-    max_channels_per_send: MAX_SEND_CHANNELS as u16,
-    max_channels_per_receive: MAX_CHANNELS,
-    history_size: crate::history::HISTORY_LEN as u16,
-};
+pub fn engine_limits(profile: Profile) -> DeviceLimits {
+    DeviceLimits {
+        max_senders: profile.sends() as u16,
+        max_receivers: profile.subscriptions() as u16,
+        max_channels_per_send: MAX_SEND_CHANNELS as u16,
+        max_channels_per_receive: MAX_CHANNELS,
+        history_size: crate::history::HISTORY_LEN as u16,
+    }
+}
 
 /// The engine's priority2 as a computer's ordinary clock announces it (the device core's
 /// defaults for an engine: priority1 250, priority2 128).
@@ -99,9 +102,17 @@ pub fn refused(e: Refused) -> FaceRefused {
         // A hardware device's ports (the face answers InvalidRequest before this: the device
         // does not say its ports are settable).
         Refused::Patch(PatchError::PortsFixed) => FaceRefused::NotImplemented,
-        Refused::Patch(PatchError::TooMany | PatchError::TooManySends) => FaceRefused::TooMany,
+        Refused::Held { .. }
+        | Refused::NoRoom { .. }
+        | Refused::Patch(
+            PatchError::TooMany(_) | PatchError::TooManySends(_) | PatchError::TooManyRoutes,
+        ) => FaceRefused::TooMany,
+        // A take made up on what an output played, which it no longer plays. The face has no
+        // refusal of its own for it yet (its `Changed` comes with the take's call over AES70).
+        Refused::Patch(PatchError::Changed(_)) => FaceRefused::Failed,
         Refused::Patch(
             PatchError::EmptyName
+            | PatchError::BadStreamName(_)
             | PatchError::EmptyText(_)
             | PatchError::BadText(_)
             | PatchError::DuplicateSendName,
@@ -114,6 +125,7 @@ pub fn refused(e: Refused) -> FaceRefused {
             PatchError::UnknownId(_)
             | PatchError::UnknownOutput(_)
             | PatchError::DuplicateOutputInMap(_)
+            | PatchError::DuplicateOutputInTake(_)
             | PatchError::BadChannel(_)
             | PatchError::UnknownSource(_)
             | PatchError::BadSources
@@ -159,6 +171,7 @@ fn face_fine(f: Fine) -> FaceFine {
         Fine::FormatMismatch => FaceFine::FormatMismatch,
         Fine::NoOutputDevice => FaceFine::NoOutputDevice,
         Fine::NoOutputs => FaceFine::NoOutputs,
+        Fine::Held => FaceFine::Held,
     }
 }
 
@@ -207,6 +220,7 @@ fn face_send_fine(f: SendFine) -> FaceSendFine {
         SendFine::Unsupported => FaceSendFine::Unsupported,
         SendFine::Conflict => FaceSendFine::Conflict,
         SendFine::NameConflict => FaceSendFine::NameConflict,
+        SendFine::Held => FaceSendFine::Held,
     }
 }
 
@@ -627,7 +641,7 @@ impl anyway_control_face::Host for EngineHost<'_> {
             boot_counter: 0,
             restart_count: 0,
             uptime_s: self.now.mono_ms.saturating_sub(self.core.opened_ms()) / 1000,
-            limits: ENGINE_LIMITS,
+            limits: engine_limits(self.core.patch().profile),
             updating: false,
         }
     }

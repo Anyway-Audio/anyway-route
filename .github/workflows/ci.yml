@@ -131,6 +131,12 @@ jobs:
           bin=$(cargo test -p anyway-route-cli --bin anyway-route --no-run --message-format=json |
             sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)
           sudo ANYWAY_TEST_BIN="$bin" scripts/test-two-interfaces.sh
+      # The kernel asked for the engine's memory, in a control group: root's, as above.
+      - name: The program's memory stays in place
+        run: |
+          bin=$(cargo test -p anyway-route-cli --test memory_lock --no-run --message-format=json |
+            sed -n 's|.*"executable":"\([^"]*/memory_lock-[^"]*\)".*|\1|p' | tail -n 1)
+          sudo ANYWAY_TEST_BIN="$bin" scripts/test-memory-lock.sh
 
   # The system's virtual sound card on Linux (feature `pipewire`), as Anyway
   # Stream's CI builds its own: Fedora with PipeWire's headers and libclang
@@ -206,9 +212,9 @@ jobs:
   # be the page built from this source: scripts/page.sh --check builds it with
   # the pinned toolchain (the workspace's rust-version) and wasm-bindgen of the
   # version in Cargo.lock, in Fedora as on the laptop it was built on, and
-  # compares every byte of each file, and each gzip copy by what it unpacks to
-  # (macOS's gzip and GNU gzip write different bytes); it also fails if the
-  # module's first load built in is heavier, gzip -9, than scripts/page.sh
+  # compares every byte of each file and of each gzip copy (tools/page-gzip
+  # writes the same on every Linux machine); it also fails if the
+  # module's first load built in is heavier, gzipped, than scripts/page.sh
   # allows (wasm_gzip_max), or both its parts together (wasm_total_gzip_max).
   # The module is split with Binaryen, of the release page.sh names, fetched by
   # scripts/binaryen.sh (SHA-256 checked).
@@ -237,8 +243,8 @@ jobs:
       # The core builds for the browser without its AES70 face (feature engine).
       - name: The core for wasm32
         run: cargo check -p anyway-route-core --no-default-features --target wasm32-unknown-unknown --locked
-      # What --check compares, tried on copies of the page checked in (a name.gz from another
-      # gzip passes; other content, a name or a time, or too heavy a module fails).
+      # What --check compares, tried on copies of the page checked in (other bytes
+      # or too heavy a module fail).
       - name: The check itself
         run: scripts/test-page-check.sh
       - name: The module does not depend on the build machine's kind (the wrapper's own tests)

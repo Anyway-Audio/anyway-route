@@ -6,7 +6,7 @@
 //! (docs/design/live-levels.md).
 //!
 //! On an audio thread ([`Tap::measure`]) nothing is allocated, no lock is taken and no system
-//! call is made: one relaxed load while nobody watches; while somebody does, one pass over the
+//! call is made: a count and one relaxed load while nobody watches; while somebody does, one pass over the
 //! block and two atomic operations a channel. The inputs and the received streams are not
 //! measured there at all: their buffers have readers that never wait for the writer and are
 //! never waited for, and [`LevelReader`] reads them from the control side.
@@ -56,9 +56,17 @@ pub struct Levels {
     /// Odd while a block's sums are being written: the reader then looks again, so that it
     /// never divides one block's squares by another's frames. The writer never waits.
     writing: AtomicU32,
+    /// Blocks the thread has come to, measured or not, wrapping: that it goes round.
+    blocks: AtomicU64,
 }
 
 impl Levels {
+    /// How many blocks its audio thread has come to since the start, whether anybody watches the
+    /// levels or not. One that does not rise is a thread that does not go round.
+    pub fn blocks(&self) -> u64 {
+        self.blocks.load(Ordering::Relaxed)
+    }
+
     /// Levels of `channels` channels, and the audio thread's side of them. Not measured until
     /// watched.
     pub fn new(channels: usize) -> (Arc<Levels>, Tap) {
@@ -67,11 +75,13 @@ impl Levels {
             channels: (0..channels).map(|_| Channel::default()).collect(),
             frames: AtomicU64::new(0),
             writing: AtomicU32::new(0),
+            blocks: AtomicU64::new(0),
         });
         let tap = Tap {
             levels: levels.clone(),
             sums: Sums::new(channels),
             rest: vec![0.0; channels],
+            blocks: 0,
         };
         (levels, tap)
     }
@@ -113,12 +123,15 @@ pub struct Tap {
     sums: Sums,
     /// By channel: what the last block's squares left over a whole step.
     rest: Vec<f64>,
+    blocks: u64,
 }
 
 impl Tap {
     /// Measures a block (interleaved, the tap's channels) while somebody watches.
     #[inline]
     pub fn measure(&mut self, block: &[f32]) {
+        self.blocks = self.blocks.wrapping_add(1);
+        self.levels.blocks.store(self.blocks, Ordering::Relaxed);
         if self.levels.watched.load(Ordering::Relaxed) {
             self.measure_block(block);
         }
@@ -280,6 +293,18 @@ impl LevelHub {
     /// Whether somebody watches: the engine's thread says the points only then.
     pub fn watched(&self) -> bool {
         self.watched.load(Ordering::Relaxed)
+    }
+
+    /// The audio threads that should go round now, each with the blocks it has come to: the
+    /// sound card's (None) while something is received, where it is a card that counts, and each
+    /// send's by its number. As the engine's pass last said, which is each second.
+    pub fn threads(&self) -> Vec<(Option<u32>, u64)> {
+        let points = self.points.lock().unwrap_or_else(PoisonError::into_inner);
+        let playing = !points.receives.is_empty();
+        let card = points.outputs.iter().filter(|_| playing);
+        let card = card.map(|l| (None, l.blocks()));
+        let sends = points.sends.iter().map(|(id, l)| (Some(*id), l.blocks()));
+        card.chain(sends).collect()
     }
 
     /// The engine's thread says where the levels are now.

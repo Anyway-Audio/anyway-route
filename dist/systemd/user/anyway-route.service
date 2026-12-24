@@ -36,6 +36,8 @@ EnvironmentFile=-%h/.config/anyway-route/service.env
 ExecStart=%h/.local/bin/anyway-route run $ANYWAY_ROUTE_ARGS
 # Real-time priority up to the hard limit the system gives this user (see docs/service.md).
 LimitRTPRIO=95
+# Locked memory, likewise: locked only where the system gives this user no limit.
+LimitMEMLOCK=infinity
 
 [Install]
 WantedBy=default.target

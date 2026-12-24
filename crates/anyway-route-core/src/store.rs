@@ -26,6 +26,7 @@
 //! `.previous` alone until the first change a person makes is saved ([`Store::save_change`]).
 
 use crate::patch::{Patch, ReadError, CARD_VERSION, NEWEST_VERSION, PATCH_VERSION};
+use crate::profile::Profile;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -57,6 +58,8 @@ pub const DAMAGED_KEPT: u32 = 9;
 pub struct Store {
     path: PathBuf,
     mode: Mode,
+    /// How much the engine that loads the patch holds: put on the patch, never in the file.
+    profile: Profile,
     unreadable: bool,
     /// The last load() found the file (and `.previous`) damaged, as opposed to written by a
     /// newer program: only damage may be set aside by [`Store::start_empty`].
@@ -372,6 +375,7 @@ impl Store {
         Store {
             path,
             mode: Mode::Normal,
+            profile: Profile::default(),
             unreadable: false,
             damaged: false,
             preloaded: None,
@@ -409,6 +413,16 @@ impl Store {
     pub fn with_mode(mut self, mode: Mode) -> Store {
         self.mode = mode;
         self
+    }
+
+    /// The same store, for an engine that holds as much as `profile` says.
+    pub fn with_profile(mut self, profile: Profile) -> Store {
+        self.profile = profile;
+        self
+    }
+
+    pub fn profile(&self) -> Profile {
+        self.profile
     }
 
     /// The same store, whose next load() gives `patch` without reading the file: a read-only

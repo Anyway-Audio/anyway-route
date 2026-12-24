@@ -7,8 +7,8 @@
 # The page's own index.html, page.css, page.mjs and favicon.svg (page/), and beside them
 # anyway-control-web's WebAssembly module and its wasm-bindgen glue
 # (anyway_control_web_bg.wasm, anyway_control_web.js; --target web), built
-# from tools/anyway-route-page; and a gzip -9 copy of each (name.gz), which
-# the engine sends to a browser that takes gzip. Prints each file's size.
+# from tools/anyway-route-page; and a gzipped copy of each (name.gz,
+# tools/page-gzip), which the engine sends to a browser that takes gzip. Prints each file's size.
 #
 # The module is split in two (docs/design/page-delivery.md): what the page
 # needs to open (anyway_control_web_bg.wasm, the first load), and the code
@@ -23,9 +23,7 @@
 #                            tools/anyway-route-cli/page-inputs.txt, the record
 #                            of what it was built from, which cargo test checks
 #   scripts/page.sh --check  builds it in a fresh directory and compares it
-#                            with that copy: each file byte for byte, and each
-#                            name.gz by what it holds (it must unpack to the
-#                            file beside it, and carry no name or time);
+#                            with that copy, byte for byte, the name.gz too;
 #                            exits 1 if any differs, or if the first load's
 #                            module built in is heavier than wasm_gzip_max
 #                            below, or both parts together than
@@ -40,14 +38,12 @@
 # (--remap-path-prefix: the workspace to /anyway-route, the Cargo home to
 # /cargo, the standard library's sources to /rustc/<commit> whether or not
 # rust-src is installed), cargo's hashes made free of the building machine's kind
-# (scripts/page-rustc.sh), wasm-bindgen's name and producers sections removed, gzip -n. So
+# (scripts/page-rustc.sh), wasm-bindgen's name and producers sections removed, and
+# gzipped with the zopfli that Cargo.lock names (tools/page-gzip), not with a gzip program,
+# whose bytes differ between macOS and GNU. So
 # the same source gives the same files on any machine (measured: Linux
 # laptop, another Linux machine, and a build host of another kind, Alpine's musl; a Mac is to
-# be checked). The name.gz copies are the exception: their bytes are the
-# gzip program's own, and macOS's gzip and GNU gzip write different bytes for
-# the same input (a few bytes' difference in size), so --check does not compare
-# them with a fresh build's; it unpacks them. The copy checked in is whichever
-# program wrote it last, and its weight is the one the budget is held to.
+# be checked).
 #
 # Only the fourteen names it writes are removed and written in DIR; a DIR holding
 # anything else is refused, and so is a symbolic link. Needs the target
@@ -73,20 +69,26 @@ binaryen_version=133
 # it does not move with stable (a new rustc gives other bytes).
 toolchain="${PAGE_TOOLCHAIN:-1.95}"
 embedded="$root/tools/anyway-route-cli/page"
-# The most the first load's module may weigh, gzip -9 (anyway_control_web_bg.wasm.gz as built
-# into the program): --check fails above it. The budget the owner set (B24, 2026-12-21):
-# 350 KB. Moving it is the owner's decision, not a build's.
-wasm_gzip_max=350000
-# The most both parts may weigh together, gzip -9 (the first load and
+# The most the first load's module may weigh, gzipped (anyway_control_web_bg.wasm.gz as built
+# into the program): --check fails above it. Two limits, and two who move them:
+# - 350,000 is the owner's (B24, 2026-12-21). This number never goes over it but by their word.
+# - The number below it is the maintainers' tripwire, so that room that was won is not used up
+#   unseen: the size when it was set, and 12,000. It moves with a feature that needs the room, by
+#   the project manager's word, and the commit says how much. 327,000 since 2026-12-23, when the
+#   first load went from 347,566 to 314,964.
+wasm_gzip_max=327000
+# The most both parts may weigh together, gzipped (the first load and
 # anyway_control_web_rest.wasm.gz): what an engine's binary carries and a browser that opens
 # every screen fetches. Splitting must not hide growth in the part loaded later.
-wasm_total_gzip_max=400000
-# The most page.mjs may weigh, gzip -9 (page.mjs.gz as built into the program): it is in the
+# Lowered from 400,000 with the first load's (341,428 then, and 12,000).
+wasm_total_gzip_max=354000
+# The most page.mjs may weigh, gzipped (page.mjs.gz as built into the program): it is in the
 # first load beside the module, and had no limit. 66,933 bytes when this was set (2026-12-22),
 # so about 13,000 to grow by; past that, a screen's drawing moves to a module imported when
 # the screen is opened. Proposed by the builder; moving it is the owner's decision.
 # Raised from 80,000 to 88,000 on 2026-12-22 (the press guard took it to 74,567; the link
-# sign and the levels follow): the limit that counts is the first load's 350,000.
+# sign and the levels follow): the limit that counts is the first load's. 83,211 since 2026-12-23
+# (zopfli).
 page_mjs_gzip_max=88000
 
 mode=build
@@ -117,36 +119,16 @@ if [ "$mode" = check ]; then
         "$root"/*) shown="${embedded#"$root"/}" ;;
         *) shown="$embedded" ;;
     esac
-    # gzip reads every member of a file one after another, and a browser may stop after the
-    # first: so each copy must be one member. gzip itself cannot say (it unpacks them all
-    # alike), but a member ends with the checksum and the length of what it holds, whatever
-    # program wrote it: the copy's last 8 bytes must be those of the whole file, which they
-    # are not when the file was split over members. (A copy with an empty member before the
-    # whole one passes here; the program's own test
-    # the_embedded_gzip_copies_are_one_member_each walks each copy and finds that too.)
-    trailer() { tail -c 8 | od -An -tx1 | tr -d ' \n'; }
-    one_member() {
-        [ "$(trailer <"$1")" = "$(gzip -1 -n -c -- "$2" | trailer)" ]
-    }
     bad=0
     for n in "${NAMES[@]}"; do
         if ! cmp -s -- "$fresh_page/$n" "$embedded/$n"; then
             echo "differs: $shown/$n" >&2
             bad=1
         fi
-        # The gzip copy: not the fresh build's bytes (they are the gzip program's own, and
-        # differ between macOS and GNU gzip), but what it holds, which must be the file
-        # built from this source; and its header, which must name no file and no time
-        # (flags 0 and time 0, bytes 3 to 7: gzip -n), so that one program gives one answer;
-        # and it must be a single gzip member.
-        if ! gzip -dc -- "$embedded/$n.gz" 2>/dev/null | cmp -s -- - "$fresh_page/$n"; then
-            echo "differs: $shown/$n.gz (it does not unpack to $n as built from this source)" >&2
-            bad=1
-        elif [ "$(od -An -tx1 -j3 -N5 -- "$embedded/$n.gz" | tr -d ' \n')" != 0000000000 ]; then
-            echo "differs: $shown/$n.gz (its header carries a name or a time; it was not written with gzip -n)" >&2
-            bad=1
-        elif ! one_member "$embedded/$n.gz" "$fresh_page/$n"; then
-            echo "differs: $shown/$n.gz (it is not one gzip member: its last 8 bytes are not the checksum and length of $n; a browser may read only the first member)" >&2
+        # The gzip copy too: tools/page-gzip writes the same bytes on every Linux machine (one member,
+        # with no name and no time in its header).
+        if ! cmp -s -- "$fresh_page/$n.gz" "$embedded/$n.gz"; then
+            echo "differs: $shown/$n.gz" >&2
             bad=1
         fi
     done
@@ -166,23 +148,23 @@ if [ "$mode" = check ]; then
     # The weight of the copy built into the program: the bytes a browser is sent.
     weight="$(wc -c <"$embedded/anyway_control_web_bg.wasm.gz" | tr -d ' ')"
     if [ "$weight" -gt "$wasm_gzip_max" ]; then
-        echo "error: anyway_control_web_bg.wasm is $weight bytes gzip -9 as built into the program, over the $wasm_gzip_max this allows (scripts/page.sh, wasm_gzip_max)" >&2
+        echo "error: anyway_control_web_bg.wasm is $weight bytes gzipped as built into the program, over the $wasm_gzip_max this allows (scripts/page.sh, wasm_gzip_max)" >&2
         exit 1
     fi
-    echo "anyway_control_web_bg.wasm (first load): $weight bytes gzip -9 as built into the program, at most $wasm_gzip_max"
+    echo "anyway_control_web_bg.wasm (first load): $weight bytes gzipped as built into the program, at most $wasm_gzip_max"
     rest="$(wc -c <"$embedded/anyway_control_web_rest.wasm.gz" | tr -d ' ')"
     total=$((weight + rest))
     if [ "$total" -gt "$wasm_total_gzip_max" ]; then
-        echo "error: anyway_control_web_bg.wasm and anyway_control_web_rest.wasm are $total bytes gzip -9 together as built into the program, over the $wasm_total_gzip_max this allows (scripts/page.sh, wasm_total_gzip_max)" >&2
+        echo "error: anyway_control_web_bg.wasm and anyway_control_web_rest.wasm are $total bytes gzipped together as built into the program, over the $wasm_total_gzip_max this allows (scripts/page.sh, wasm_total_gzip_max)" >&2
         exit 1
     fi
-    echo "anyway_control_web_rest.wasm (on demand): $rest bytes gzip -9; both $total, at most $wasm_total_gzip_max"
+    echo "anyway_control_web_rest.wasm (on demand): $rest bytes gzipped; both $total, at most $wasm_total_gzip_max"
     mjs="$(wc -c <"$embedded/page.mjs.gz" | tr -d ' ')"
     if [ "$mjs" -gt "$page_mjs_gzip_max" ]; then
-        echo "error: page.mjs is $mjs bytes gzip -9 as built into the program, over the $page_mjs_gzip_max this allows (scripts/page.sh, page_mjs_gzip_max)" >&2
+        echo "error: page.mjs is $mjs bytes gzipped as built into the program, over the $page_mjs_gzip_max this allows (scripts/page.sh, page_mjs_gzip_max)" >&2
         exit 1
     fi
-    echo "page.mjs: $mjs bytes gzip -9, at most $page_mjs_gzip_max"
+    echo "page.mjs: $mjs bytes gzipped, at most $page_mjs_gzip_max"
     exit 0
 fi
 
@@ -294,6 +276,16 @@ rm -rf -- "$pkg"
     --remove-producers-section \
     --out-dir "$pkg" "$wasm_target/wasm32-unknown-unknown/wasm-release/anyway_route_page.wasm"
 
+# Functions of one body kept once, and all written in the order of their names. gzip looks back
+# 32 KB: functions of one kind side by side weigh 5 % less (2026-12-23). No -O or -Oz: they
+# inline, which makes the module smaller and its gzip copy 38,000 bytes heavier.
+whole="$pkg/whole.wasm"
+mv -- "$pkg/anyway_control_web_bg.wasm" "$whole"
+"$binaryen/wasm-opt" "$whole" -g --enable-bulk-memory --enable-reference-types \
+    --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals \
+    --enable-multivalue --duplicate-function-elimination --reorder-functions-by-name \
+    -o "$pkg/anyway_control_web_bg.wasm"
+
 # The split. What the first load keeps is what its exports reach, as Binaryen's own analysis
 # says (wasm-metadce, rooted at every export but REST_EXPORTS: calls, the function table,
 # references); every other function goes to the rest. So the first load never calls into the
@@ -387,10 +379,13 @@ cp -- "$split/rest.wasm" "$out/anyway_control_web_rest.wasm"
     printf '\nexport const PAGE_ID = "%s";\n' "$page_id"
 } >"$out/anyway_control_web.js"
 size() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }
-printf '%-28s %10s %10s\n' file raw gzip-9
+# The gzip copies: the workspace's own tool, so that they are the same bytes on every Linux
+# machine (tried with glibc and musl). Not tried on a Mac: zopfli weighs with the system's own
+# log2, which may differ in its last bit; --check on Linux is the reference.
+CARGO_TARGET_DIR="$target_dir" cargo "+$toolchain" build -q --locked --release -p page-gzip
+"$target_dir/release/page-gzip" "${NAMES[@]/#/$out/}"
+printf '%-28s %10s %10s\n' file raw gzip
 for n in "${NAMES[@]}"; do
-    # -n: no name or time in the header, so the same input gives the same bytes.
-    gzip -9 -n -c "$out/$n" >"$out/$n.gz"
     printf '%-28s %10d %10d\n' "$n" "$(size "$out/$n")" "$(size "$out/$n.gz")"
 done
 if [ "$mode" = embed ]; then
