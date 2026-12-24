@@ -36,9 +36,11 @@ listed at its end.
   OLDNAME". Nothing is sent to the other until the person says that it is the one they mean
   (`use_this_one`, offered on the device's page).
   Every act a person is asked about (Add as mine, Use this one, Forget, pair) takes the device as
-  they read about it, and does nothing but say so when another is there by then. A device saved by an earlier version is the
-  first that answers, said once. A device that is no Anyway device says no ID, so another of
-  that kind in its place is not told.
+  they read about it, and does nothing but say so when another is there by then. A device saved
+  by an earlier version holds no device ID: when one first answers there, the app shows who it
+  is and asks the person whether it is the one they mean. A device that is no Anyway device
+  says no ID, so another of that kind in its place is not told apart; changes there wait for
+  the person's yes.
 - **No device takes another's place on the phone for what it says of itself.** One found that
   claims the device ID of one the person added is listed beside it, and a line says so; so are
   two of the person's own that answer at once with one ID (cards cloned from one image).
