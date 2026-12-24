@@ -17,7 +17,8 @@ settings:
     SWIFT_VERSION: "6.0"
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    # The build number, CURRENT_PROJECT_VERSION, is Base.xcconfig's (1), set at the build for
+    # an upload: see the README.
 targets:
   AnywayAudio:
     type: application

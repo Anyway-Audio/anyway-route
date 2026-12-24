@@ -54,6 +54,23 @@ To build for a phone, give Xcode your signing team once:
 
     sed 's/YOURTEAMID/<your team ID>/' Signing.xcconfig.example > Signing.xcconfig
 
+The build number (`CFBundleVersion`) is 1 unless the build is given another.
+Each build uploaded to App Store Connect (TestFlight too) needs one higher than
+the last one uploaded for that version: give it on the command line, which
+wins over Base.xcconfig's 1, for example
+
+    xcodebuild archive -project AnywayAudio.xcodeproj -scheme AnywayAudio \
+      -destination generic/platform=iOS CURRENT_PROJECT_VERSION=2 ...
+
+(in Xcode alone, set Current Project Version in the target's build settings
+for that build). The version shown (`CFBundleShortVersionString`) is
+`MARKETING_VERSION` in project.yml.
+
+Debug builds take a launch argument for the Simulator, `-core-loopback-only
+YES`: the real core held to 127.0.0.1, with no SAP, no Bonjour and no search,
+for runs against an engine on the Mac's loopback. It is compiled out of a
+Release build (`scripts/check-release.sh`, which test.sh runs, shows it).
+
 The multicast entitlement (SAP and multicast Listen on a phone) is off until
 Apple grants it, because a build that claims it without the grant fails to
 sign. Once granted, set `MULTICAST_ENTITLEMENT = YES` in Base.xcconfig, and
