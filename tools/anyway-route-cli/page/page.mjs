@@ -738,9 +738,9 @@ export function readCounterSet(id, set) {
 
 const ENCODER = new TextEncoder();
 
-/** A subscription's adaptation data for the stream named `name`, as bytes. */
-export function streamAdaptation(name) {
-  return Array.from(ENCODER.encode(`anyway-route-stream 1\nname: ${name}\n`));
+/** A subscription's adaptation data for the stream named `name`, with its description if given, as bytes. */
+export function streamAdaptation(name, sdp = "") {
+  return Array.from(ENCODER.encode(`anyway-route-stream 1\nname: ${name}\n${sdp && `\n${sdp}`}`));
 }
 
 /** What an endpoint's adaptation data names: `{kind, name, identity}`, or null. */
@@ -1676,12 +1676,13 @@ export function enablePlan(peer, id, on) {
 
 /**
  * The call that settles subscription `id` as it was `read` (view::replaced::Settle): it is pointed
- * at that stream by name alone. Nothing when the engine, asked again now, offers anything else.
+ * at that stream by name, with the description read if there is one; with `right` by name alone:
+ * what plays is right. Nothing when the engine, asked again now, offers anything else.
  */
-export function settlePlan(peer, id, read) {
+export function settlePlan(peer, id, read, right = false) {
   const now = buildView([peer]).alerts.find((a) => a.subscription === id && a.settle)?.settle;
   if (JSON.stringify(now) !== JSON.stringify(read)) return { error: "This has changed meanwhile. Nothing changed; look again." };
-  return { ops: [{ method: "SetEndpointAdaptationData", args: [id, streamAdaptation(read.name)] }] };
+  return { ops: [{ method: "SetEndpointAdaptationData", args: [id, streamAdaptation(read.name, right ? "" : read.description)] }] };
 }
 
 // ---------------------------------------------------------------------
@@ -1972,7 +1973,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "ddaf723c37259471";
+export const PAGE_ID = "4df4df1500eb3680";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -5673,12 +5674,15 @@ function start() {
   /** An alert as listed: its text opens what the core says it opens (its trace, its clock, or itself). */
   /** The press that settles what the engine asks about a subscription, and what it accepts (the core's words: view::replaced). */
   function settleNodes(key, id, about, settle) {
-    const b = el("button", "text", settle.words);
-    b.type = "button";
-    b.dataset.accept = `${key} ${id} ${settle.name} ${settle.asked}`; // another offer is another button
-    b.setAttribute("aria-label", [`${settle.words}: ${about}`, settle.says].filter(Boolean).join(". "));
-    b.addEventListener("click", () => act(`${about}: ${settle.words}`, network.edit(key, (p) => settlePlan(p, id, settle), settle.words), () => queueDraw()));
-    return settle.says ? [" ", b, " ", el("span", "detail", settle.says)] : [" ", b];
+    const button = (words, says, right) => {
+      const b = el("button", "text", words);
+      b.type = "button";
+      b.dataset.accept = `${key} ${id} ${settle.name} ${right} ${settle.asked}`; // another offer is another button
+      b.setAttribute("aria-label", [`${words}: ${about}`, says].filter(Boolean).join(". "));
+      b.addEventListener("click", () => act(`${about}: ${words}`, network.edit(key, (p) => settlePlan(p, id, settle, right), words), () => queueDraw()));
+      return says ? [" ", b, " ", el("span", "detail", says)] : [" ", b];
+    };
+    return [...button(settle.words, settle.says, false), ...(settle.right ? button(settle.right, "", true) : [])];
   }
 
   function alertItem(a, ended, list) {
