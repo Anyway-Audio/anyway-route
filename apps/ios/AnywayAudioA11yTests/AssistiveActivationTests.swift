@@ -39,6 +39,11 @@ final class AssistiveActivationTests: XCTestCase {
     }
 
     private func model() -> (ScreenModel, FakeCore) {
+        let (model, core, _) = models()
+        return (model, core)
+    }
+
+    private func models() -> (ScreenModel, FakeCore, ListenModel) {
         let core = FakeCore()
         let changes = CoreChanges()
         self.changes = changes
@@ -48,7 +53,7 @@ final class AssistiveActivationTests: XCTestCase {
         let model = ScreenModel(core: core, listen: listen, changes: changes,
                                 defaults: UserDefaults(suiteName: suite)!)
         if model.mode == .locked { model.toggleLock() }
-        return (model, core)
+        return (model, core, listen)
     }
 
     private func host(_ view: some View) async {
@@ -102,18 +107,26 @@ final class AssistiveActivationTests: XCTestCase {
     }
 
     /// A grid cell activated as VoiceOver or Voice Control does, with no finger: it reaches the
-    /// model's activate, which (no focus noted) acts on the state now.
+    /// model's activate, which (no focus noted) acts on the state now. The activate is taken at
+    /// once (what the person is told, and Listen starting); the core is asked once the audio
+    /// session is up, which the first time in a process can take longer than any fixed wait
+    /// (this test waited 300 ms, and failed so in a full run): it waits for the pick to be
+    /// carried out instead, and says how long that took.
     func testAGridCellActivatedWithNoFingerActs() async throws {
-        let (model, core) = model()
+        let (model, core, listen) = models()
         await host(MatrixGrid(model: model).frame(width: 393, height: 700))
         // A crossing in view: one scrolled out of view is not an element until scrolled to.
         let cell = try XCTUnwrap(element("Console mix 1 → Listen Right"),
                                  "no grid cell found among the accessibility elements: \(labels())")
+        let activated = ContinuousClock.now
         XCTAssertTrue(cell.accessibilityActivate())
-        try? await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(model.readOut?.on, true, "the activate did not reach the model")
-        XCTAssertTrue(core.calls.contains { $0.hasPrefix("setListen") }, "nothing was asked: \(core.calls)")
+        XCTAssertEqual(listen.current?.starting, true, "Listen was not asked at once")
         XCTAssertNotEqual(model.lastSaid, Self.moved)
+        await listen.untilIdle()
+        print("A11Y the core was asked \(ContinuousClock.now - activated) after the activate")
+        XCTAssertNil(listen.lastProblem)
+        XCTAssertTrue(core.calls.contains { $0.hasPrefix("setListen") }, "nothing was asked: \(core.calls)")
     }
 
     /// VoiceOver's focus on a grid cell is noted (@AccessibilityFocusState): read "off", made on
