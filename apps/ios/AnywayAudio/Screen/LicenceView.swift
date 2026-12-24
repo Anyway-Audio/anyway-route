@@ -30,18 +30,28 @@ struct LicenceView: View {
     private let notices = Licence.notices() ?? []
 
     var body: some View {
+        // The title and Close stay put; what is under them scrolls.
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(Licence.title).smallCaps(weight: .bold).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button { dismiss() } label: {
+                    Text("Close").smallCaps().frame(minWidth: Style.target, minHeight: Style.target)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("licence-close")
+            }
+            .padding(.horizontal, Style.margin)
+            .padding(.top, Style.unit)
+            Rectangle().fill(Style.ruleColor).frame(height: Style.rule).padding(.horizontal, Style.margin)
+            scroll
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var scroll: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text(Licence.title).smallCaps(weight: .bold).accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    Button { dismiss() } label: {
-                        Text("Close").smallCaps().frame(minWidth: Style.target, minHeight: Style.target)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("licence-close")
-                }
-                Rectangle().fill(Style.ruleColor).frame(height: Style.rule)
                 Text(Licence.statement).pageText().padding(.top, Style.unit)
                     .accessibilityIdentifier("licence-statement")
                 Text(Licence.sourceLine).pageText().padding(.top, Style.unit)
@@ -60,9 +70,7 @@ struct LicenceView: View {
                 }
             }
             .padding(.horizontal, Style.margin)
-            .padding(.top, Style.unit)
         }
-        .buttonStyle(.plain)
         .accessibilityIdentifier("licence")
     }
 }
