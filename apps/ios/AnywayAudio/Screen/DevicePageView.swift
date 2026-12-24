@@ -64,6 +64,7 @@ struct DevicePageView: View {
             if let old { state.submit(old) }
         }
         .onChange(of: model.mode) { focus = nil }
+        .onAppear { state.appear() }
         .onDisappear { state.leave() }
         // Asked before it is done, naming the device as the core showed it; the button holds the
         // question it was made for (the alert's closing may clear it first).

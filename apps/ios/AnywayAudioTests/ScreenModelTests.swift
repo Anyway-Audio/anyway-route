@@ -220,6 +220,24 @@ struct ScreenModelTests {
         #expect(!told.changed)
     }
 
+    /// Review of 923738f5: making the state has no side effects at all (SwiftUI also makes
+    /// copies it throws away); a location left typed is taken up when the page appears. A page
+    /// pushed over another's takes up only its own, and the copies made of the one under it
+    /// while it is covered take nothing.
+    @Test func aLocationLeftTypedIsTakenUpWhenItsPageAppearsAndOnlyByIt() async {
+        let f = Fixture()
+        f.model.unsavedLocation["amp"] = "Stage left"
+        let amp = DevicePageState(model: f.model, id: "amp")
+        #expect(f.model.unsavedLocation["amp"] == "Stage left", "taken up by init")
+        // Another page pushed over it, appearing; copies of the one under it made meanwhile.
+        let other = DevicePageState(model: f.model, id: "lobby")
+        other.appear()
+        _ = DevicePageState(model: f.model, id: "amp")
+        #expect(f.model.unsavedLocation["amp"] == "Stage left", "taken up by another page or a copy")
+        amp.appear()
+        #expect(f.model.unsavedLocation["amp"] == nil)
+    }
+
     /// Opens locked, and unlocked is not remembered: the next start is locked again (review of
     /// 73c34d23; ViewModelsTests.eachStartOpensLocked too).
     @Test func opensLockedAndDoesNotRememberUnlocked() async {
@@ -627,6 +645,7 @@ struct ScreenModelTests {
         await f.idle()
         #expect(f.core.calls.isEmpty)
         let again = DevicePageState(model: f.model, id: "l")
+        again.appear()
         #expect(again.text(.location) == "FohBooth")
         #expect(again.question?.ask == "Use FOH Booth?")
         again.keep()

@@ -27,18 +27,21 @@ final class DevicePageState {
     private var turn = 0
 
     init(model: ScreenModel, id: String) {
+        // No side effects here: SwiftUI makes this state at every draw of the screen around the
+        // page, copies it throws away included (a change made here once drew the screen again,
+        // for ever). What the page takes up is taken up when it appears.
         self.model = model
         self.id = id
-        // A location typed and left with the near-duplicate question open: typed again, and
-        // asked again (nothing was saved). Removed only when it is there: SwiftUI makes this
-        // state at every draw of the screen around the page, and a change here (even removing
-        // nothing) would draw it again, for ever.
-        if let typed = model.unsavedLocation[id] {
-            model.unsavedLocation[id] = nil
-            turn = model.lockTurns
-            type(.location, typed)
-            submit(.location)
-        }
+    }
+
+    /// The page appears: a location typed and left with the near-duplicate question open is
+    /// typed again, and asked again (nothing was saved). Removed only when it is there.
+    func appear() {
+        guard let typed = model.unsavedLocation[id] else { return }
+        model.unsavedLocation[id] = nil
+        turn = model.lockTurns
+        type(.location, typed)
+        submit(.location)
     }
 
     /// The page as the core drew it at the model's last refresh: decoded once a refresh, however
