@@ -14,8 +14,11 @@ final class FakeSession: AudioSessionControl, @unchecked Sendable {
     var refuse: (any Error)?
     /// Where what it is asked is marked, in one order with the core's audio and stops.
     var marks: FakeCore?
+    /// When set, an activation waits for it (a session slow to start, the first time).
+    var holdActivate: DispatchSemaphore?
 
     func activate() throws {
+        holdActivate?.wait()
         if let refuse { throw refuse }
         activations += 1
         marks?.mark("session on")
@@ -213,6 +216,29 @@ struct AudioSessionTests {
         await m.untilIdle()
         #expect(m.current == nil)
         #expect(Array(core.order.suffix(2)) == ["stop", "session off"])
+        #expect(m.lastProblem == "stopped: output changed")
+    }
+
+    /// Review of 73c34d23: the headphones pulled while the first listen's audio session is
+    /// still starting. The main thread closes the output at once; the pick under way, carried
+    /// out after, must not open it again (the speaker would play for a moment) nor ask the core
+    /// to listen: the stop that came meanwhile wins.
+    @Test func outputGoneWhileTheFirstListenStartsIsNeverUnmuted() async {
+        let m = model()
+        let slow = DispatchSemaphore(value: 0)
+        session.holdActivate = slow
+        m.listen(stage(m), channel: 1)
+        try? await Task.sleep(for: .milliseconds(50))
+        outputGone()
+        #expect(core.order.last == "audio off")
+        slow.signal()
+        await m.untilIdle()
+        let silenced = core.order.firstIndex(of: "audio off") ?? core.order.endIndex
+        #expect(!core.order[silenced...].contains("audio on"), "\(core.order)")
+        #expect(!core.calls.contains { $0.hasPrefix("setListen") }, "\(core.calls)")
+        #expect(m.current == nil)
+        // The session taken for the pick is let go.
+        #expect(core.order.last == "session off", "\(core.order)")
         #expect(m.lastProblem == "stopped: output changed")
     }
 

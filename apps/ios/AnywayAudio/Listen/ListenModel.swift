@@ -88,8 +88,10 @@ final class ListenModel {
             break
         case .pause:
             // Silent at once, here on the main thread: the core's output is closed before any
-            // pick still under way is cut short (review I1 of #138).
-            core.setAudioActive(false)
+            // pick still under way is cut short (review I1 of #138), and that pick sees a newer
+            // wish before it could open it again.
+            let core = self.core
+            wishes.next { core.setAudioActive(false) }
             let kept = current?.patch
             want(.pause(step.words))
             paused = kept
@@ -102,7 +104,8 @@ final class ListenModel {
             // Not to play again: the audio session kept through the pause is let go now.
             if current == nil { want(.stop(step.words)) }
         case .stop:
-            core.setAudioActive(false)
+            let core = self.core
+            wishes.next { core.setAudioActive(false) }
             stop(reason: step.words)
         }
         if let words = step.words { lastProblem = words }
@@ -217,6 +220,9 @@ final class ListenModel {
 
     /// Asked for, not yet begun.
     private var wanted: Want?
+    /// Every wish counted, so that the pick under way, off the main thread, can tell that a
+    /// newer one (a stop for the headphones pulled, say) came meanwhile and give way to it.
+    private let wishes = WishCount()
     private var worker: Task<Void, Never>?
     /// The audio session is held: taken, and not let go (known to the worker's results).
     private var holding = false
@@ -239,6 +245,7 @@ final class ListenModel {
             lastProblem = reason
         }
         if case .pause = w {} else { pausedAt = nil }
+        wishes.next()
         wanted = w
         if worker != nil {
             // Returns at once: the core's listen under way gives up within a poll.
@@ -252,8 +259,11 @@ final class ListenModel {
         while let w = wanted {
             wanted = nil
             let (core, session, holding, live) = (self.core, self.session, self.holding, self.live)
+            // No newer wish than this one now (it would be in `wanted`).
+            let (wish, wishes) = (wishes.now, self.wishes)
             let done = await Task.detached {
-                Self.carryOut(w, core: core, session: session, holding: holding, live: live)
+                Self.carryOut(w, core: core, session: session, holding: holding, live: live,
+                              wish: wish, wishes: wishes)
             }.value
             self.holding = done.holding
             self.live = done.live
@@ -278,9 +288,13 @@ final class ListenModel {
 
     /// Carries out `w`, off the main thread. Silent first: the core's output is closed before
     /// the core stops (it deletes the engines' sends after, in the background), and the audio
-    /// session is let go last (review I1 of #138).
+    /// session is let go last (review I1 of #138). A pick gives way to a wish newer than its own
+    /// (`wish`) before it opens the output and before it asks the core, so that a stop the main
+    /// thread made meanwhile (silent at once) is never undone: the output is opened only under
+    /// the count's lock, which the main thread's silencing takes too.
     private nonisolated static func carryOut(
-        _ w: Want, core: RouteCore, session: AudioSessionControl, holding: Bool, live: Bool
+        _ w: Want, core: RouteCore, session: AudioSessionControl, holding: Bool, live: Bool,
+        wish: UInt64, wishes: WishCount
     ) -> Done {
         switch w {
         case .stop:
@@ -298,6 +312,7 @@ final class ListenModel {
             }
             return Done(holding: holding, result: .success(()))
         case .listen(let c):
+            var live = live
             if !holding || !live {
                 // After a pause the session is held, but the system took it for the
                 // interruption: it is made active again.
@@ -307,8 +322,13 @@ final class ListenModel {
                     if holding { session.deactivate() }
                     return Done(holding: false, result: .failure(Problem(text: "could not start the audio: \(error)")))
                 }
-                core.setAudioActive(true)
+                // The session is held now, for whatever comes next to let go.
+                guard wishes.unlessNewer(than: wish, { core.setAudioActive(true) }) else {
+                    return Done(holding: true, live: live, result: .success(()))
+                }
+                live = true
             }
+            if wishes.now != wish { return Done(holding: true, live: live, result: .success(())) }
             do throws(CoreError) {
                 try core.setListen(c.patch)
                 return Done(holding: true, live: true, result: .success(()))
@@ -365,5 +385,32 @@ final class ListenModel {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+}
+
+/// A count of the wishes made on the main thread, read by the worker off it.
+final class WishCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count: UInt64 = 0
+
+    /// A new wish, and `then` under the same hold of the lock.
+    func next(_ then: () -> Void = {}) {
+        lock.withLock {
+            count += 1
+            then()
+        }
+    }
+
+    /// `body`, under the lock, only while no wish newer than `wish` was made; whether it ran.
+    func unlessNewer(than wish: UInt64, _ body: () -> Void) -> Bool {
+        lock.withLock {
+            guard count == wish else { return false }
+            body()
+            return true
+        }
+    }
+
+    var now: UInt64 {
+        lock.withLock { count }
     }
 }
