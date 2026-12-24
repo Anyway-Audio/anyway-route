@@ -28,7 +28,7 @@ answer = "https://github.com/Anyway-Audio/anyway-route/issues"
 
 [[identification]]
 item = "Implementation and version"
-answer = "Anyway Route after 0.1.0-beta.5: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.12"
+answer = "Anyway Route 0.1.0-beta.6: `anyway-route`, with Anyway Control's `anyway-control-nmos` 0.1.0-beta.12"
 
 [[identification]]
 item = "Systems"
