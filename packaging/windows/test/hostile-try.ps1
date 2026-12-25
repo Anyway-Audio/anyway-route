@@ -74,9 +74,9 @@ function Save-Shot([string]$name) {
 }
 $script:fails = [System.Collections.Generic.List[string]]::new()
 function Expect([bool]$ok, [string]$what) { if ($ok) { Write-Host "  PASS  $what" } else { Write-Host "  FAIL  $what"; $script:fails.Add($what) } }
-function Wait-Port([int]$port, [int]$seconds) {
+function Wait-Port([int]$port, [int]$seconds, [string]$address = '') {
     for ($i = 0; $i -lt $seconds; $i++) {
-        if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) { return $true }
+        if (@(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Where-Object { -not $address -or $_.LocalAddress -eq $address }).Count) { return $true }
         Start-Sleep -Seconds 1
     }
     return $false
@@ -157,10 +157,10 @@ Set-ItemProperty $pers -Name SystemUsesLightTheme -Value 0 -Type DWord
 $state = Join-Path $env:RUNNER_TEMP "engine-state-$Part"
 New-Item -ItemType Directory -Force -Path $state | Out-Null
 $elog = Join-Path $env:RUNNER_TEMP "engine-$Part.log"
-function Start-Engine {
-    $a = @('run', '--interface', '127.0.0.1', '--no-announce', '--discovery', 'sap', '--card', 'null', '--ptp', 'never', '--state-dir', $state)
+function Start-Engine([string]$address = '127.0.0.1') {
+    $a = @('run', '--interface', $address, '--no-announce', '--discovery', 'sap', '--card', 'null', '--ptp', 'never', '--state-dir', $state)
     $p = Start-Process -FilePath $EngineExe -ArgumentList $a -PassThru -WindowStyle Hidden -RedirectStandardOutput $elog -RedirectStandardError "$elog.err"
-    Write-Host "engine pid $($p.Id): 65000 listening=$(Wait-Port 65000 40) 8080 listening=$(Wait-Port 8080 8)"
+    Write-Host "engine pid $($p.Id) on $address`: 65000 listening=$(Wait-Port 65000 40 $address) 8080 listening=$(Wait-Port 8080 8 $address)"
     return $p
 }
 $wvProcs = { Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'audio\.anyway\.desktop' } }
@@ -310,13 +310,15 @@ $slog = Join-Path $site 'server.log'
 Set-Content $slog ''
 $server = Start-Process python -ArgumentList '-I', (Join-Path $PSScriptRoot 'hostile-server.py'), $scene, $slog -PassThru -WindowStyle Hidden
 [void](Wait-Until { Select-String -Path $slog -Pattern 'ready' -Quiet } 15)
-Write-Host "stand-in server pid $($server.Id): proxy 8099 $(Wait-Port 8099 5), other origin 8081 $(Wait-Port 8081 5)"
-Expect ((Wait-Port 8099 1) -and (Wait-Port 8081 1)) 'the stand-in pages are served on loopback'
-# The engine serves its own page on 8080; the web view is told to ask the stand-in for every address,
-# loopback ones included, so what it gets for http://127.0.0.1:8080/ is the stand-in's page.
-$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:8099 --proxy-bypass-list=<-loopback>;tauri.localhost;ipc.localhost'
-$eng = Start-Engine
-Get-Content $elog -ErrorAction SilentlyContinue | Select-String 'web' | Select-Object -First 3 | ForEach-Object { Write-Host "  engine: $_" }
+Write-Host "stand-in server pid $($server.Id): page 8080 $(Wait-Port 8080 5 127.0.0.1), other origin 8081 $(Wait-Port 8081 5)"
+Expect ((Wait-Port 8080 1 127.0.0.1) -and (Wait-Port 8081 1)) 'the stand-in pages are served on loopback'
+# The engine lives on 127.0.0.2 (control and its own page 8080 there); the app is told 127.0.0.1, where a
+# forwarder passes the control ports on. The app opens the page at the address it connected to and the
+# port the engine says: 127.0.0.1:8080, which is the stand-in.
+$fwd = Start-Process python -ArgumentList '-I', (Join-Path $PSScriptRoot 'hostile-forward.py'), '65000', '65001' -PassThru -WindowStyle Hidden
+$eng = Start-Engine '127.0.0.2'
+Write-Host "  forwarder pid $($fwd.Id): 65000 on 127.0.0.1 $(Wait-Port 65000 5 127.0.0.1)"
+Expect ((Wait-Port 65000 1 127.0.0.2) -and (Wait-Port 65000 1 127.0.0.1)) 'the engine is on 127.0.0.2 and reached by 127.0.0.1'
 $suspect = '^(powershell|pwsh|cmd|conhost|wscript|cscript|mshta|rundll32|wsl)$'
 $link = 'https://example.org/' + ('a-very-long-address/' * 12) + '?token=' + ('x' * 40) + '&and=more'
 
@@ -458,8 +460,8 @@ Write-Host "--- engine lives, page served: windows $(@(Shown $app).Count); text:
 Save-Shot 'w2-p-1-page'
 Stop-Process -Id $server.Id -Force
 Start-Sleep -Seconds 1
-$p8080 = [bool](Get-NetTCPConnection -State Listen -LocalPort 8080 -ErrorAction SilentlyContinue)
-$p65000 = [bool](Get-NetTCPConnection -State Listen -LocalPort 65000 -ErrorAction SilentlyContinue)
+$p8080 = [bool](Wait-Port 8080 1 127.0.0.1)
+$p65000 = [bool](Wait-Port 65000 1 127.0.0.2)
 Write-Host "  8080 listening after the server stopped: $p8080; engine 65000: $p65000"
 Expect ((-not $p8080) -and $p65000) 'the page port is closed and the engine still lives'
 [void](Focus $app)
@@ -476,4 +478,5 @@ foreach ($t in @($t4, $t34)) { Expect ($t -notmatch "can.t be reached|ERR_|refus
 Expect (-not $app.HasExited) 'the app is still running'
 Stop-App $app
 Stop-Process -Id $eng.Id -Force -ErrorAction SilentlyContinue
+Stop-Process -Id $fwd.Id -Force -ErrorAction SilentlyContinue
 Finish

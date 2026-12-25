@@ -88,6 +88,6 @@ def serve(port, h):
     s = ThreadingHTTPServer(("127.0.0.1", port), h); s.daemon_threads = True
     threading.Thread(target=s.serve_forever, daemon=True).start()
 serve(8081, Other)
-serve(8099, Engine)   # the proxy: the web view's every address comes here
+serve(8080, Engine)
 log("ready")
 while True: time.sleep(3600)
