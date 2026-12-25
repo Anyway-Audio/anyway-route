@@ -97,6 +97,11 @@ struct Face {
 impl Face {
     /// `aid`: the last byte of its device ID; 0: it says none.
     fn serve(name: &str, aid: u8, port: u16) -> Face {
+        Face::serve_run(name, aid, port, None)
+    }
+
+    /// `run`: which run of the program it says it is (GetInstance).
+    fn serve_run(name: &str, aid: u8, port: u16, run: Option<u8>) -> Face {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let folder = Folder::new(&format!("engine-{n}"));
@@ -142,6 +147,9 @@ impl Face {
                 listen,
             ))
             .expect("the face binds on loopback");
+        if let Some(run) = run {
+            lock(&core).set_instance([run; 16]);
+        }
         // After it was built: its objects are an engine's whatever the capabilities say.
         if aid != 0 {
             let mut id = [0x5a; 16];
@@ -592,6 +600,29 @@ fn the_page_of_a_clone_is_never_opened_by_itself() {
             false => format!("{a} does not answer"),
         };
         assert!(told.iter().any(|n| n.title == gone), "{told:?}");
+    }
+}
+
+/// One engine at two addresses, as it says by its instance: one in the list, and the window goes
+/// on at the other when the first goes. Two that say two: a clone, not opened.
+#[test]
+fn an_engine_is_followed_by_the_instance_it_says() {
+    for (tag, runs) in [("one-run", [5, 5]), ("two-runs", [5, 6])] {
+        let dir = Folder::new(tag);
+        let a = Face::serve_run("Desk", 1, 0, Some(runs[0]));
+        let b = Face::serve_run("Desk", 1, 0, Some(runs[1]));
+        let app = start(&dir, Some(a.at()), Some(b.port));
+        until(&app, "its page", |s| page(s).is_some());
+        std::thread::sleep(Duration::from_secs(1));
+        let one = runs[0] == runs[1];
+        assert_eq!(app.shown().engines.len(), if one { 1 } else { 2 });
+        let (url_a, url_b) = (a.url(), b.url());
+        assert_eq!(page(&app.shown()).unwrap().0, url_a);
+        a.gone();
+        let (all, told) = follow(&app, 6);
+        let last = all.last().unwrap();
+        assert_eq!(page(last).map(|p| p.0), one.then_some(url_b.as_str()));
+        assert_eq!(told.iter().any(|n| n.title == "Desk does not answer"), !one);
     }
 }
 

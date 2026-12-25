@@ -625,6 +625,10 @@ impl anyway_control_face::Host for EngineHost<'_> {
         self.core.control_network().clone()
     }
 
+    fn instance(&self) -> Option<[u8; 16]> {
+        self.core.instance()
+    }
+
     fn info(&self) -> DeviceFacts {
         let identity = self.core.identity();
         // A virtual card's ports are set over AES70 (AddPort, DeletePort); a hardware device's
