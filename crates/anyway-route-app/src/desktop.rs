@@ -60,27 +60,28 @@
 //! says so, until a person forgets it ([`App::forget`], [`App::forget_lost`]). Past
 //! [`LISTED_MOST`] the one lost longest that the person did not add goes, and the history says so.
 
+mod disk;
 mod find;
 #[cfg(feature = "sample")]
 mod sample;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use anyway_route_core::view::{isolated, name_order};
 use serde::{Deserialize, Serialize};
 
-use crate::awake::{self, Looks, Marker, Told};
+use crate::awake::{self, Looks, Told};
 use crate::control::{self, key, Control, Settings, Watched, DEFAULT_PORT};
-use crate::files::Kept;
-use crate::history::{Event, EventKind, Held, History};
+use crate::history::{Event, EventKind, Held};
 use crate::known::Known;
 use crate::watch::{Failed, Seen, Watch};
 use crate::words::{self, LocalClock};
+use disk::Disk;
 
 pub use crate::watch::Notice;
 
@@ -190,6 +191,14 @@ const GAP_SAID_MS: u64 = 86_400_000;
 const NOTICES_MOST: usize = 32;
 /// The file that says which engine the window goes to.
 const CHOSEN: &str = "chosen-engine.json";
+
+/// How long [`App::stop`] waits at most.
+pub const STOP_WAIT: Duration = Duration::from_secs(2);
+
+thread_local! {
+    /// Whether this is an app's own thread.
+    static HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// What a test sets otherwise.
 #[doc(hidden)]
@@ -312,7 +321,8 @@ pub struct App {
     shared: Arc<Shared>,
     held: Held,
     files: Vec<PathBuf>,
-    thread: Option<JoinHandle<()>>,
+    /// Hung up as the app's thread ends.
+    ended: Option<Receiver<()>>,
 }
 
 impl App {
@@ -329,7 +339,7 @@ impl App {
     ) -> Result<App, String> {
         let dir = config.state_dir;
         let typed = config.engine.as_deref().map(address).transpose()?;
-        std::fs::create_dir_all(&dir)
+        make(&dir)
             .map_err(|e| format!("The app's folder cannot be made ({e}): {}", dir.display()))?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -358,7 +368,13 @@ impl App {
             anyway_first: true,
             web_page: true,
         };
+        let disk::Found { disk, gap, chosen } = Disk::open(&dir, awake::wall_ms());
         let known = Known::load(dir.join(crate::known::FILE));
+        let known = if disk.second {
+            known.only_read()
+        } else {
+            known
+        };
         let loopback = config.loopback;
         let control = Control::with(runtime.handle().clone(), Arc::new(poker), settings).remember(
             known,
@@ -371,14 +387,14 @@ impl App {
         if let Some(port) = options.own_port {
             runtime.spawn(find::own(control.clone(), loopback, port));
         }
-        let history = History::open(&dir, crate::history::LIMIT);
-        let held = history.held();
+        let held = disk.held();
         let files = [crate::history::OLD, crate::history::FILE];
         let files = files.map(|f| dir.join(f)).to_vec();
         let mut inside = Inside::new(
-            &dir,
             control,
-            history,
+            disk,
+            gap,
+            chosen,
             options.clock,
             shared.clone(),
             runtime.handle().clone(),
@@ -388,9 +404,14 @@ impl App {
         }
         // What is shown first is there before this returns.
         inside.look();
-        let thread = std::thread::Builder::new()
+        let (alive, ended) = channel::<()>();
+        std::thread::Builder::new()
             .name("anyway-watch".into())
-            .spawn(move || inside.run(&*changed, runtime))
+            .spawn(move || {
+                let _alive = alive;
+                HERE.set(true);
+                inside.run(&*changed, runtime);
+            })
             .map_err(|e| format!("The app cannot start: {e}"))?;
         Ok(App {
             #[cfg(feature = "sample")]
@@ -398,7 +419,7 @@ impl App {
             shared,
             held,
             files,
-            thread: Some(thread),
+            ended: Some(ended),
         })
     }
 
@@ -415,7 +436,7 @@ impl App {
             }),
             held: Held::default(),
             files: Vec::new(),
-            thread: None,
+            ended: None,
         }
     }
 
@@ -483,7 +504,7 @@ impl App {
     }
 
     /// Ends it: that the app watched until now is written down, and every connection closed.
-    /// Waits for that, well under a second.
+    /// Waits for that, for [`STOP_WAIT`] at most: a disk that hangs keeps no app from ending.
     pub fn stop(self) {}
 }
 
@@ -491,13 +512,20 @@ impl Drop for App {
     fn drop(&mut self) {
         lock(&self.shared.post).stop = true;
         self.shared.wake.notify_one();
-        if let Some(t) = self.thread.take() {
-            // The last hold may be let go inside `changed`, on that very thread.
-            if t.thread().id() != std::thread::current().id() {
-                let _ = t.join();
-            }
+        // The last hold may be let go inside `changed`, on that very thread.
+        if let Some(ended) = self.ended.take().filter(|_| !HERE.get()) {
+            let _ = ended.recv_timeout(STOP_WAIT);
         }
     }
+}
+
+/// Makes the app's folder, for the user alone; one that is there stays as it is.
+fn make(dir: &std::path::Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
 }
 
 /// Before anything is known.
@@ -672,12 +700,11 @@ impl Row {
 /// The app's thread.
 struct Inside {
     control: Control,
-    history: History,
+    disk: Disk,
     clock: LocalClock,
     shared: Arc<Shared>,
     watch: Watch,
     looks: Looks,
-    marker: Marker,
     marked: u64,
     /// The engines seen since the start, by [`Row::id`].
     rows: BTreeMap<String, Row>,
@@ -690,7 +717,6 @@ struct Inside {
     /// What [`Inside::gather`] let go of, for the history.
     dropped: Vec<Event>,
     chosen: Option<Chosen>,
-    chosen_file: Kept,
     /// Which connection the window is on: the row and its number.
     page: Option<(String, u64)>,
     /// Whether the page the window is to show answers.
@@ -704,35 +730,32 @@ struct Inside {
 
 impl Inside {
     fn new(
-        dir: &Path,
         control: Control,
-        mut history: History,
+        disk: Disk,
+        gap: Option<awake::Gap>,
+        chosen: Option<Vec<u8>>,
         clock: LocalClock,
         shared: Arc<Shared>,
         runtime: tokio::runtime::Handle,
     ) -> Inside {
         let (steady, wall) = (awake::steady_ms(), awake::wall_ms());
-        let marker = Marker::new(dir);
-        let gap = marker.gap(wall).map(|g| gap_event(g, words::GAP_CLOSED));
+        let gap = gap.map(|g| gap_event(g, words::GAP_CLOSED));
         // One of before the app was closed is said on, for its day.
         let before = || {
-            let held = history.newest(usize::MAX).into_iter();
+            let held = disk.held().newest(usize::MAX).into_iter();
             held.into_iter().find(|e| e.kind == EventKind::Gap)
         };
         let last = gap.clone().or_else(before);
-        history.add(gap.into_iter().collect());
-        marker.mark(wall);
-        let path = dir.join(CHOSEN);
-        let chosen = std::fs::read(&path).ok();
+        disk.events(gap.into_iter().collect());
+        disk.mark(wall);
         let chosen = chosen.and_then(|b| serde_json::from_slice(&b).ok());
         Inside {
             control,
-            history,
+            disk,
             clock,
             shared,
             watch: Watch::new(steady),
             looks: Looks::default(),
-            marker,
             marked: steady,
             rows: BTreeMap::new(),
             chosen_instance: None,
@@ -740,7 +763,6 @@ impl Inside {
             answered: None,
             dropped: Vec::new(),
             chosen,
-            chosen_file: Kept::new(path),
             page: None,
             asked: None,
             runtime,
@@ -778,7 +800,8 @@ impl Inside {
             }
             std::thread::sleep(LOOK_LEAST);
         }
-        self.marker.mark(awake::wall_ms());
+        self.disk.mark(awake::wall_ms());
+        self.disk.end();
         self.control.shutdown();
         runtime.shutdown_background();
     }
@@ -883,7 +906,7 @@ impl Inside {
 
     fn keep_chosen(&self) {
         let text = serde_json::to_string(&self.chosen).unwrap_or_default();
-        self.chosen_file.write(self.chosen_file.number(), &text);
+        self.disk.chosen(text);
     }
 
     /// Looks at everything once: whether there is something new to show, to tell or in the
@@ -937,7 +960,7 @@ impl Inside {
         }
         if steady.saturating_sub(self.marked) >= awake::MARK_MS {
             self.marked = steady;
-            self.marker.mark(wall);
+            self.disk.mark(wall);
         }
         let shown = self.shown(wall / 1000, network, &nics);
         let news = {
@@ -955,7 +978,7 @@ impl Inside {
             let over = held.len().saturating_sub(NOTICES_MOST);
             held.drain(..over);
         }
-        self.history.add(events);
+        self.disk.events(events);
         any
     }
 
@@ -1338,8 +1361,6 @@ impl Inside {
         });
         let answered = self.answered.as_ref().filter(|(_, until)| now < *until);
         let answered = answered.map(|(said, _)| said.clone());
-        let trouble = self.history.trouble().map(str::to_string);
-        let trouble = trouble.or_else(|| self.chosen_file.trouble());
         Shown {
             title,
             summary: words::summary(engines.len(), off, ill),
@@ -1348,7 +1369,7 @@ impl Inside {
             view,
             gap: gap.map(|g| words::gap(&self.clock, g.from / 1000, g.at / 1000, now, &g.text)),
             answered,
-            trouble: trouble.map(|why| words::not_kept(&why)),
+            trouble: self.disk.trouble(),
         }
     }
 

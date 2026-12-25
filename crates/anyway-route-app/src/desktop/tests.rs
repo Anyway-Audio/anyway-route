@@ -116,11 +116,11 @@ fn bench_in(dir: PathBuf) -> Bench {
         notices: Mutex::default(),
     });
     let control = Control::new(runtime.handle().clone(), Arc::new(|| {}));
-    let history = History::open(&dir, crate::history::LIMIT);
+    let disk::Found { disk, gap, chosen } = Disk::open(&dir, 0);
     let clock = crate::words::tests::utc();
     let handle = runtime.handle().clone();
     Bench {
-        inside: Inside::new(&dir, control, history, clock, shared, handle),
+        inside: Inside::new(control, disk, gap, chosen, clock, shared, handle),
         now: 1_000,
         dir,
         _runtime: runtime,
@@ -152,8 +152,9 @@ impl Bench {
     }
 
     /// Started again, with what is on the disk.
-    fn again(self) -> Bench {
+    fn again(mut self) -> Bench {
         let dir = self.dir.clone();
+        self.inside.disk.end();
         drop(self);
         bench_in(dir)
     }
@@ -361,4 +362,64 @@ fn a_device_that_is_no_engine_is_called_so() {
         panic!("{s:?}")
     };
     assert_eq!(heading, "Amp at 192.0.2.10 is no Anyway engine");
+}
+
+/// Two copies on one folder: the second reads what the first kept, keeps nothing, and says so.
+#[test]
+fn a_second_copy_reads_only_and_says_so() {
+    let mut first = bench("second");
+    let desk = up(10, 7, "Desk", 1, 1);
+    let s = first.see(std::slice::from_ref(&desk));
+    first.inside.choose_id(&s.engines[0].id);
+    assert_eq!(first.see(std::slice::from_ref(&desk)).trouble, None);
+    let file = first.dir.join(CHOSEN);
+    let kept = || std::fs::read_to_string(&file).unwrap_or_default();
+    while !kept().contains("192.0.2.10") {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut second = bench_in(first.dir.clone());
+    let lobby = up(11, 8, "Lobby", 1, 2);
+    let s = second.see(&[desk.clone(), lobby.clone()]);
+    assert_eq!(
+        (s.title.as_str(), s.trouble.as_deref()),
+        ("Desk", Some(words::SECOND))
+    );
+    let id = s.engines[1].id.clone();
+    second.inside.choose_id(&id);
+    assert_eq!(second.see(&[desk, lobby]).title, "Lobby");
+    second.inside.disk.end();
+    assert!(kept().contains("192.0.2.10"), "{}", kept());
+    // Once the first has ended, the next one keeps again.
+    let dir = first.dir.clone();
+    first.inside.disk.end();
+    let mut third = bench_in(dir);
+    assert_eq!(third.see(&[]).trouble, None);
+}
+
+/// Nobody else on the computer reads which engines there are.
+#[cfg(unix)]
+#[test]
+fn what_is_kept_is_for_the_user_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut b = bench("private");
+    let s = b.see(&[up(10, 7, "Desk", 1, 1)]);
+    b.inside.choose_id(&s.engines[0].id);
+    b.inside
+        .disk
+        .events(vec![gap_event(awake::Gap { from: 1, to: 2 }, "x")]);
+    b.inside.disk.end();
+    let mut seen = 0;
+    for f in std::fs::read_dir(&b.dir).unwrap() {
+        let f = f.unwrap();
+        let mode = f.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{f:?} {mode:o}");
+        seen += 1;
+    }
+    assert!(seen >= 4, "{seen}");
+    let new = b.dir.join("made");
+    make(&new).unwrap();
+    assert_eq!(
+        std::fs::metadata(new).unwrap().permissions().mode() & 0o077,
+        0
+    );
 }

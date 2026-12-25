@@ -84,6 +84,16 @@ pub struct Event {
     pub text: String,
 }
 
+impl Event {
+    /// With no text longer than is kept.
+    pub(crate) fn cut(mut self) -> Event {
+        cut(&mut self.engine);
+        cut(&mut self.name);
+        cut(&mut self.text);
+        self
+    }
+}
+
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }
@@ -99,7 +109,7 @@ impl Held {
         held.iter().rev().take(most).cloned().collect()
     }
 
-    fn add(&self, e: Event) {
+    pub(crate) fn add(&self, e: Event) {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if held.len() >= HELD {
             held.pop_front();
@@ -191,10 +201,9 @@ impl History {
     /// Opens the file to write on at its end.
     fn reopen(&mut self) {
         let path = self.dir.join(FILE);
-        let opened = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .create(true)
+        let mut options = OpenOptions::new();
+        options.read(true).append(true).create(true);
+        let opened = crate::files::private(&mut options)
             .open(path)
             .and_then(|mut f| {
                 let size = f.metadata()?.len();
@@ -219,14 +228,14 @@ impl History {
         if events.is_empty() {
             return;
         }
-        let mut lines = Vec::with_capacity(events.len());
-        for mut e in events {
-            cut(&mut e.engine);
-            cut(&mut e.name);
-            cut(&mut e.text);
-            lines.push(line_of(&e));
-            self.held.add(e);
-        }
+        let events: Vec<Event> = events.into_iter().map(Event::cut).collect();
+        events.iter().for_each(|e| self.held.add(e.clone()));
+        self.write_out(&events);
+    }
+
+    /// Writes `events`, held already ([`Held`]) and [`Event::cut`].
+    pub(crate) fn write_out(&mut self, events: &[Event]) {
+        let lines: Vec<String> = events.iter().map(line_of).collect();
         self.trouble = self.write(&lines).err().map(|e| e.to_string());
         if self.trouble.is_some() {
             // Opened anew at the next: the disk may have been away.

@@ -88,11 +88,9 @@ impl Marker {
     /// leaves half of it. Not synced: a loss of power may cost some of it, which makes the gap
     /// said longer, not shorter.
     pub fn mark(&self, wall: u64) {
-        let file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&self.path);
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        let file = crate::files::private(&mut options).open(&self.path);
         if let Ok(mut f) = file {
             let _ = f.write_all(format!("{wall:020}\n").as_bytes());
         }

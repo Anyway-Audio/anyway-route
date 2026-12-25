@@ -7,6 +7,8 @@
 
 use anyway_route_core::view::isolated;
 
+use crate::history::{Event, EventKind};
+
 /// The app's name.
 pub const APP: &str = "Anyway";
 /// The tray's and the menu's last entry.
@@ -45,6 +47,11 @@ pub const OK: &str = "ok";
 pub const NOT_YET: &str = "has not answered yet";
 /// An engine whose address another device has now.
 pub const ANOTHER: &str = "another device answers at its address";
+/// A second copy of the app on the same folder.
+pub const SECOND: &str =
+    "Anyway is running a second time: this one keeps nothing of what it sees or is told.";
+/// Why nothing is kept, when a write does not end.
+pub const DISK_HANGS: &str = "the disk does not answer";
 /// The most characters of an alert's text shown.
 pub const TEXT_MOST: usize = 200;
 /// Every engine went within a few seconds.
@@ -266,6 +273,26 @@ pub fn not_kept(why: &str) -> String {
     format!("What is seen cannot be kept on this computer's disk ({why}).")
 }
 
+/// A record of the history in a sentence, without its time ([`time`] of `at / 1000`).
+pub fn event(clock: &LocalClock, e: &Event, now: u64) -> String {
+    let who = name(&e.name);
+    let text = clean(&e.text, TEXT_MOST);
+    match e.kind {
+        EventKind::Found => format!("{who} was found"),
+        EventKind::Lost => format!("{who} does not answer"),
+        EventKind::AllLost => format!("{ALL_GONE}. {text}"),
+        EventKind::Back => format!("{who} is back {text}"),
+        EventKind::Unsteady => format!("{who} comes and goes"),
+        EventKind::Steady => format!("{who} stays; {text}"),
+        EventKind::Attention => format!("{who}: {text}"),
+        EventKind::Settled => format!("{who}: over: {text}"),
+        EventKind::Gap => gap(clock, e.from / 1000, e.at / 1000, now, &text),
+        EventKind::ClockSet => text,
+        EventKind::Dropped => format!("{who} left the list, which was full"),
+        EventKind::Other => [who, text].join(": "),
+    }
+}
+
 /// `n` engines in words.
 pub fn engines(n: usize) -> String {
     match n {
@@ -378,6 +405,31 @@ pub(crate) mod tests {
         assert_eq!(time(&zone(60), at, NOW), "09:05");
         assert_eq!(time(&zone(-300), at, NOW), "03:05");
         assert_eq!(time(&zone(-600), at, NOW), "Thu 24 Dec 22:05");
+    }
+
+    #[test]
+    fn a_record_of_the_history_is_a_sentence() {
+        let said = |kind, text: &str| {
+            let e = Event {
+                at: NOW * 1000,
+                from: (NOW - 3_600) * 1000,
+                kind,
+                engine: "x".into(),
+                name: "Desk\u{202e}".into(),
+                text: text.into(),
+            };
+            event(&utc(), &e, NOW)
+        };
+        assert_eq!(said(EventKind::Lost, ""), "Desk does not answer");
+        assert_eq!(
+            said(EventKind::Back, "after 3 min"),
+            "Desk is back after 3 min"
+        );
+        assert_eq!(said(EventKind::Attention, "late\n"), "Desk: late");
+        assert_eq!(
+            said(EventKind::Gap, GAP_CLOSED),
+            "Nothing was watched from 13:05 to 14:05. The app was closed."
+        );
     }
 
     #[test]

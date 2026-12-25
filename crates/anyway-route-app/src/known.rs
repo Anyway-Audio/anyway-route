@@ -197,6 +197,12 @@ impl Known {
         Known::load_at(path, unix_s())
     }
 
+    /// The list as another app keeps it: nothing of what changes here is written.
+    pub fn only_read(self) -> Known {
+        self.file.only_read();
+        self
+    }
+
     /// [`Known::load`] at `now`.
     fn load_at(path: PathBuf, now: u64) -> Known {
         let mut bytes = Vec::new();
