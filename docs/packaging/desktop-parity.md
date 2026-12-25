@@ -29,4 +29,8 @@ Those runs were not repeated for this table. Linux: containers on the build mach
 | Signing | none (the repositories sign) | MSI unsigned; no certificate used here | unsigned archive in the packaging job; the signing job unchanged |
 | arm64 | cross-built; deb installed, run in a window and removed in a Debian 12 arm64 container under qemu; rpm and pacman not run | engine/app target aarch64-pc-windows-msvc: `cargo check` only | Apple silicon is the one target |
 
+Linux, app on core 16e68791 (feat/desktop-app d31ea6c5): `live.mjs` and `hostile.mjs` pass under Xvfb on the build machine
+(`terminal` only when the test is not started under `nohup`, which makes SIGHUP ignored on purpose); the deb with the real
+app and its notices passes the app-alone test on Debian 12 and Ubuntu 24.04. The Windows and macOS columns are as reported.
+
 Not run anywhere: a real GNOME, KDE, Windows or macOS desktop session with a person using the tray.
