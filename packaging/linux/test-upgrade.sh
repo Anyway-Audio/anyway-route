@@ -49,6 +49,10 @@ until [ -e "$work/prepared" ] && in_it 'systemctl is-system-running 2>/dev/null 
   sleep 1
 done
 
+# The engines run on loopback: what podman gives a container is no interface the engine takes by
+# itself on every machine (a tap device on GitHub's), and this test is not about the network.
+in_it 'h=$(getent passwd tester | cut -d: -f6); d=$h/.config/anyway-route; mkdir -p "$d"; echo "ANYWAY_ROUTE_ARGS=--interface 127.0.0.1" | tee "$d/service.env" >/etc/default/anyway-route; chown -R tester: "$h/.config"'
+
 pid_user() { as_tester 'systemctl --user show -p MainPID --value anyway-route'; }
 pid_system() { in_it 'systemctl show -p MainPID --value anyway-route'; }
 # Up as systemd sees it: the engine said READY=1. A service by its pid function.
@@ -108,8 +112,12 @@ has "$out" "$version still runs. To change over (its sound stops for a few secon
 
 # --- Another version put in the program's place: the engine that runs says so.
 in_it "sed 's/<anyway-route version $version>/<anyway-route version $(echo "$version" | tr '0-9' '9')>/' /usr/bin/anyway-route >/usr/bin/next && chmod 755 /usr/bin/next && cp -p /usr/bin/anyway-route /root/this && mv /usr/bin/next /usr/bin/anyway-route"
+ready="Anyway Route $(echo "$version" | tr '0-9' '9') is ready"
+# The RPM's program does not carry the version in its bytes (Fedora's own compiler leaves it out,
+# 0.1.0-beta.5): the engine says that another is ready, without its number.
+case "$image" in *fedora*) ready="another version is ready" ;; esac
 i=0
-until runs system | grep -q "Anyway Route $(echo "$version" | tr '0-9' '9') is ready"; do
+until runs system | grep -q "$ready"; do
   i=$((i + 1)); [ "$i" -lt 30 ] || { runs system; fail "the engine did not see the new program"; }
   sleep 1
 done

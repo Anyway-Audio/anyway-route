@@ -258,6 +258,7 @@ fn view_of(ds: &[Device], from: TraceFrom) -> TraceView {
         &MatrixOptions {
             by_location: true,
             split_kind: true,
+            home: None,
         },
     );
     trace_view(&m, ds, &from, &TraceViewOptions::default())

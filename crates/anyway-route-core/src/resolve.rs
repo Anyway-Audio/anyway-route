@@ -132,6 +132,19 @@
 //!   is kept. A person's word is for what plays when it is given, or, given in a silence, for who
 //!   plays next.
 
+//! - **Rule 23, a newer version of the same session.** One host may give a session in two ways, by
+//!   SAP and in its RAVENNA listing, and a listing's description is read once, when it is listed.
+//!   So of the descriptions one host gives of one stream (the origin and the session id of its
+//!   `o=` line, and its name or its address) one stands, the others stand behind it, and a session
+//!   that followed one of those follows it: a change of what the packets hold is taken from the
+//!   first that tells it. What SAP says since the listing was read stands, also with a lower
+//!   version (a sender that started again and counts anew) or the same one; else the higher
+//!   version does. A version another host gives counts for nothing here. The host of a SAP
+//!   announcement is what the packet says, and discovery does not tell who sent it: so SAP counts
+//!   against a listing only once the two have said the same (`Announced::told_alike`). A device
+//!   that only lists is so not moved, or silenced, by one packet in its name. One that both
+//!   lists and announces still is, as one that only announces is.
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -193,6 +206,15 @@ fn sap_announcer(key: &str) -> Option<&str> {
     key.strip_prefix("sap ")?
         .rsplit_once(' ')
         .map(|(host, _)| host)
+}
+
+/// Rule 23: the host a key's announcement is of ("sap <host> <session id>", "ravenna <host>
+/// <listed name>").
+fn announcer(key: &str) -> Option<&str> {
+    let host = key
+        .strip_prefix("ravenna ")
+        .and_then(|k| k.split(' ').next());
+    sap_announcer(key).or(host)
 }
 
 /// A stream's address: destination and port.
@@ -504,6 +526,24 @@ struct Announced {
     named: u64,
     /// Rule 20: since which sighting it has had its name at its address.
     placed: u64,
+    /// Rule 23, for a RAVENNA listing: a SAP announcement of the same session has said just what
+    /// it says, so that what SAP says of it from then on counts.
+    told_alike: bool,
+}
+
+impl Announced {
+    /// Rule 23: whose session it is: the host its key gives, and the origin and session id of its
+    /// description.
+    fn session(&self) -> Option<(&str, Ipv4Addr, u64)> {
+        let s = &self.stream;
+        announcer(&self.key).map(|host| (host, s.origin, s.session_id))
+    }
+
+    /// Whether two give the same version of a stream, at the same address in the same format.
+    fn says_as(&self, other: &Announced) -> bool {
+        let (a, b) = (&self.stream, &other.stream);
+        a.session_version == b.session_version && same_address(a, b) && same_format(a, b)
+    }
 }
 
 /// An announcement that no other stands in front of (rules 17 and 20), as `Resolver::derive`
@@ -3243,15 +3283,35 @@ impl Resolver {
             heard_from,
             second,
             addresses,
+            told_alike: was.is_some_and(|w| w.told_alike),
             seen,
             at_ms: now_ms,
         });
+        let at = i.unwrap_or(self.held.len());
         match i {
             Some(i) => self.held[i] = new,
             None => self.held.push(new),
         }
+        self.mind_told_alike(at);
         self.derive();
         self.evaluate_all(now_ms, Vec::new())
+    }
+
+    /// Rule 23: notes each listing that a SAP announcement of its session agrees with, one of the
+    /// two being the announcement `at`, told just now.
+    fn mind_told_alike(&mut self, at: usize) {
+        for i in 0..self.held.len() {
+            let (a, b) = (&self.held[at], &self.held[i]);
+            let (listing, other) = match (sap_announcer(&a.key), sap_announcer(&b.key)) {
+                (None, Some(_)) => (at, i),
+                (Some(_), None) => (i, at),
+                _ => continue,
+            };
+            let session = a.session().is_some() && a.session() == b.session();
+            if session && self.held[listing].says_as(&self.held[other]) {
+                Arc::make_mut(&mut self.held[listing]).told_alike = true;
+            }
+        }
     }
 
     /// Draws `sources` from all that is held, as it is announced now: what stands in front of what
@@ -3316,12 +3376,54 @@ impl Resolver {
                 }
             }
         }
-        // Each one behind goes to the one at the front: two steps at most, a newer session of its
-        // name, and another name at that one's address.
+        // Rule 23: of the descriptions a host gives of one stream of a session, the one that stands.
+        let mut sessions: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+        for (i, a) in held.iter().enumerate() {
+            if let Some(session) = a.session() {
+                sessions.entry(session).or_default().push(i);
+            }
+        }
+        for all in sessions.values().filter(|all| all.len() > 1) {
+            // A session has one key by SAP at most.
+            let by_sap = all.iter().copied().find(|i| sap(*i).is_some());
+            // What was told later goes before what SAP says, and that before what was earlier: but
+            // a listing with a lower version was read before the change and told after it.
+            let rank = |i: usize| {
+                let later = |s: usize| {
+                    held[i].seen > held[s].seen
+                        && held[i].stream.session_version >= held[s].stream.session_version
+                };
+                let place = match by_sap {
+                    Some(s) if s == i => 1,
+                    Some(s) if later(s) => 2,
+                    _ => 0,
+                };
+                (place, held[i].stream.session_version)
+            };
+            for &i in all {
+                let front = all.iter().copied().filter(|&f| {
+                    let (a, b) = (&held[i], &held[f]);
+                    let one = a.stream.name == b.stream.name || same_address(&a.stream, &b.stream);
+                    // Where one of the two came by SAP, the other is a listing SAP agreed with.
+                    let told =
+                        Some(i) != by_sap && Some(f) != by_sap || a.told_alike || b.told_alike;
+                    one && told && rank(f) > rank(i) && !a.says_as(b)
+                });
+                if let Some(front) = front.max_by_key(|f| rank(*f)) {
+                    followed.push((i, front));
+                    by[i].get_or_insert(front);
+                }
+            }
+        }
+        // Each one behind goes to the one at the front: a few steps at most (a higher version, a
+        // newer session of its name, another name at that one's address), and never round.
         let mut behind: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
         for i in 0..held.len() {
-            if let Some(f) = by[i] {
-                behind.entry(by[f].unwrap_or(f)).or_default().push(i);
+            if let Some(mut front) = by[i] {
+                while let Some(next) = by[front] {
+                    front = next;
+                }
+                behind.entry(front).or_default().push(i);
             }
         }
         let alone = |i: usize| Source {

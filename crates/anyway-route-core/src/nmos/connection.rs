@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyway_control_device::{Grant, Principal, Role, Via};
 use anyway_control_face::Source as FaceSource;
-use anyway_control_nmos::api::{Api, Applied, Cors, Face, NodeResources, TransportFileAnswer};
+use anyway_control_nmos::api::{Api, Applied, Face, NodeResources, TransportFileAnswer};
 use anyway_control_nmos::is04::Registration;
 use anyway_control_nmos::is05::{
     Connection, Constraint, Constraints, IpOrAuto, NmosError, PortOrAuto, ReceiverLeg,
@@ -48,7 +48,7 @@ use anyway_stream_proto::sdp::{Sdp, StreamInfo};
 use super::mapping::{known_of, Mapped, SharedKnown};
 use super::{
     describe, holder, ids, receiver_firsts, receiver_id, receiver_label, Changes, NodeSettings,
-    Versions, OTHER_APIS,
+    Versions,
 };
 use crate::core::{lock, Core, Refused, Shared};
 use crate::patch::{Follow, MapEntry, PathEntry, Played, SendStream, Subscription, MAX_SDP};
@@ -986,6 +986,56 @@ pub fn activate_sender(
         .map_err(refused)
 }
 
+// ---- What an activation changed. ----
+
+/// A number for what a Receiver receives: the groups, ports and sources of its legs, and the
+/// format of its stream. The same for an activation that changes none of these (another
+/// `sender_id`, another text of the same description), however often it is made: by this the
+/// status monitors tell a repeated activation, which is a new start only once in 30 s.
+pub fn receives(p: &ReceiverStaged) -> u64 {
+    let streams = (p.transport_file.data.as_deref())
+        .and_then(|t| Sdp::parse(t).ok())
+        .map(|s| s.streams())
+        .unwrap_or_default();
+    let streams: Vec<_> = streams
+        .iter()
+        .map(|s| {
+            let format = (s.sample_rate, s.channels, s.frames_per_packet);
+            let to = (s.destination, s.port, s.source);
+            (to, s.payload_type, s.encoding, format)
+        })
+        .collect();
+    // A leg that is off receives nothing, whatever address it holds.
+    let legs: Vec<_> = (p.transport_params.iter())
+        .map(|l| {
+            let to = (l.multicast_ip, l.source_ip, l.destination_port);
+            (l.rtp_enabled == Some(true)).then_some(to)
+        })
+        .collect();
+    number(&(streams, legs))
+}
+
+/// The same for what a Sender sends to: where.
+pub fn sends(p: &SenderStaged) -> u64 {
+    let legs: Vec<_> = (p.transport_params.iter())
+        .map(|l| (l.destination_ip, l.destination_port))
+        .collect();
+    number(&legs)
+}
+
+/// A number for the activation a Receiver or Sender is in: another one at each, also at one
+/// that changes nothing. None after a change made elsewhere, which is no activation.
+pub fn taken<P>(active: &anyway_control_nmos::is05::Response<P>) -> Option<u64> {
+    active.activation.activation_time.map(|t| number(&t))
+}
+
+fn number(what: &impl std::fmt::Debug) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    format!("{what:?}").hash(&mut h);
+    h.finish()
+}
+
 // ---- The face. ----
 
 /// Clocks: the engine's (`now_ms`, `unix_ms`), and TAI.
@@ -1428,7 +1478,7 @@ pub struct Served {
 }
 
 /// What [`sync`] did: the resources whose versions moved (to register again), and the
-/// registrations the handler had queued, when the handler was made anew.
+/// registrations the handler had queued, when one was dropped.
 #[derive(Debug, Default)]
 pub struct Synced {
     pub changes: Changes,
@@ -1461,16 +1511,9 @@ fn names_no_receiver(api: &mut Api) {
 /// Brings `api` in line with a snapshot at TAI time `now`: the IS-04 resources (versions
 /// carried; a Receiver's `sender_id` kept while what IS-05 set is still what is active),
 /// and the Connection API (a Sender or Receiver added; its `/active` set again when it was
-/// changed from elsewhere, its staging left alone). When a Sender or Receiver is gone, the
-/// handler is made anew (it has no way to drop one), keeping the others' staging; the
-/// registrations it had queued are returned.
-pub fn sync(
-    api: &mut Api,
-    served: &mut Served,
-    cors: &Cors,
-    snap: Snapshot,
-    now: TaiTime,
-) -> Synced {
+/// changed from elsewhere, its staging left alone). One that is gone is dropped; the registrations
+/// queued by then are returned, without its own.
+pub fn sync(api: &mut Api, served: &mut Served, snap: Snapshot, now: TaiTime) -> Synced {
     let Snapshot {
         mut resources,
         senders,
@@ -1492,27 +1535,25 @@ pub fn sync(
         senders: senders.iter().map(|s| s.0).collect(),
         receivers: receivers.iter().map(|r| r.0).collect(),
     };
+    // One that is gone is dropped alone: the others keep their staging and the activation they
+    // are in.
     let mut queued = Vec::new();
-    if !(served.senders.is_subset(&next.senders) && served.receivers.is_subset(&next.receivers)) {
+    let gone: Vec<Uuid> = (served.senders.difference(&next.senders))
+        .chain(served.receivers.difference(&next.receivers))
+        .copied()
+        .collect();
+    if !gone.is_empty() {
+        for id in &gone {
+            api.remove_sender(*id);
+            api.remove_receiver(*id);
+        }
+        // What was waiting to be registered, but for what is gone.
         queued = take_changed(api);
-        let mut fresh = Api::new(resources.clone(), cors.clone());
-        fresh.set_other_apis(OTHER_APIS.to_vec());
-        for (id, _, _) in &senders {
-            if let (Some(c), Some(a)) = (api.sender(*id), api.sender_active(*id)) {
-                let _ = fresh.add_sender(*id, c.clone(), a.params.clone());
-            }
-        }
-        for (id, _, _) in &receivers {
-            if let (Some(c), Some(a)) = (api.receiver(*id), api.receiver_active(*id)) {
-                let _ = fresh.add_receiver(*id, c.clone(), a.params.clone());
-            }
-        }
-        *api = fresh;
+        queued.retain(|r| !gone.contains(&r.core().id));
         served.senders.retain(|id| next.senders.contains(id));
         served.receivers.retain(|id| next.receivers.contains(id));
-    } else {
-        *api.resources_mut() = resources;
     }
+    *api.resources_mut() = resources;
     for (id, active, constraints) in senders {
         if !served.senders.contains(&id) {
             if let Ok(c) = Connection::new(active.clone(), constraints) {

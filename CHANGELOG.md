@@ -7,7 +7,76 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
-## Unreleased
+## 0.1.0-beta.6 (2026-12-24)
+
+What a user notices first:
+
+- **When the computer that leads the clock goes, the others play on.** On a network whose only PTP
+  clocks are Route engines, the streams of those left could fall silent for minutes.
+- **A send that gets more or fewer channels is heard right again within 0.3 s.** The engines that
+  played it had garbled sound for good.
+- **The matrix begins with the device you are on**, before every location.
+- **The page says who runs an older version**, in one line under the matrix.
+- **NMOS** (with `--nmos`): a controller can route single channels (IS-08) and see whether each
+  Receiver and Sender works (IS-12, BCP-008); the engine reads a System API (IS-09).
+- **The engine says when an audio thread stands still**, and with `--watchdog-sound` starts again for
+  it. One send that hangs no longer holds up the rest.
+- **Memory**: `--profile small` for devices with little of it; received audio is bounded; on Linux
+  the engine's memory stays in place where the system allows it.
+
+Known limits:
+
+- **A running computer whose address changes** (a new one from the router): its receivers are silent
+  for about 5 minutes or longer, and the alert says "no packets".
+- **A send changed within the first 30 s of a receiving engine's start** can still be read in the old
+  format, and so can one of a device that only lists the RAVENNA way.
+- **A forged SAP packet** that names a device as its sender can move or silence a route of that
+  device, until the device's own next announcement.
+- **Timed by the stream's own packets (as on Wi-Fi)**: if the sound output becomes slower while
+  playing, as when you change to Bluetooth, and the network later too, or the other way round, the
+  sound can stay off. Mended in the next Anyway Stream.
+- **On Fedora** the engine says "another version is ready" without its number.
+
+### Fixed: minutes of silence on the other engines after the engine that led the clock was gone
+
+- On a network whose only PTP clocks are Route engines, the leader's cable out or its program
+  ended: the engines left took the leader's name in old announcements for a grandmaster hidden by
+  a firewall, gave up the lead one after the other, and their streams fell silent. Now one of them
+  takes the lead and keeps it, and the streams between them go on. The same when a grandmaster of
+  another make dies.
+- An engine that has never heard another clock, while a stream names one, still follows only. The
+  history line now says both causes: a firewall, or a grandmaster that is gone.
+- **Known limit:** where PTP stops reaching a running engine but its own messages still come back
+  (a switch that drops the PTP group, on any system; firewalls on Windows and macOS), it can take
+  the lead beside a living grandmaster, until a stream is announced anew. Until then its own
+  streams are on another time, and it plays the grandmaster's streams by a clock that drifts from
+  it.
+
+### Fixed: garbled sound for good after a send got more or fewer channels
+
+- An engine that played a send went on reading its packets in the old format when the number of
+  channels was changed at the sender, and showed "receiving". Switching it off and on did not help.
+  It now follows each change of channels, encoding or packet time. Measured, 40 changes: up to
+  0.04 s of broken sound, 0.17 s of silence, and right within 0.3 s.
+- If a map plays a channel the stream no longer has, the whole subscription is silent and shows
+  "format mismatch" with the channel, as before.
+- **Known limits:** a device that announces only in its RAVENNA listing, and doesn't list a changed
+  stream anew, is still read in the old format. The same holds if this engine never heard the
+  device's SAP announcement and its listing agree before the change, as when the change comes
+  within 30 s of this engine's start. And a SAP packet that names a device as its announcer can
+  move or silence a route of a device that both lists and announces, until the device's own next
+  announcement, as it could before for a device known by SAP alone. The real sender is checked
+  from the next version of Anyway Stream.
+
+### Changed: the matrix begins with the device you are on
+
+- **The device the page is connected to is the first column and the first rows**, in a section "This
+  device", before every location; in the tree it is first too. It stays there when it is renamed or
+  moved, and is not listed under its location as well. Everything else keeps its order.
+
+### Fixed: the matrix could jump when a device was renamed or moved
+
+- It scrolled to the crossing pressed last. It now stays where it is.
 
 ### Added: the engine says when an audio thread stands still
 
@@ -71,6 +140,14 @@ listed at its end.
   name and with what it means: controllers there do not see it. Before, only a line in the history
   said it, with an ID nobody could place.
 
+### Changed: on Anyway Control 0.1.0-beta.12
+
+- **An NMOS registry that comes back is registered with at once**, also when another one listed is
+  dead: it could take up to 64 seconds (a known limit of 0.1.0-beta.4).
+- What a registry refused because it did not have the engine's node yet is sent again as soon as it
+  has it, not only when it changes.
+- A change that was on its way to a registry when that one went away is sent to the next.
+
 ### Added: a profile for devices with little memory
 
 - `anyway-route run --profile small`: one switch for how much the engine holds. Up to 8
@@ -114,9 +191,32 @@ listed at its end.
   nothing. Until now up to three changes waited for one another, and a correction could take 2 s.
   While changes go on without a pause, one is heard about every half second.
 
+### Added: the page says who runs an older version
+
+- In one line under the matrix ("2 of 5 computers run an older version"); **Show** lists each
+  computer with its version. It compares what the engines say of themselves; nothing on the
+  internet is asked.
+
+### Changed: the page is lighter to load
+
+- The same page, packed better: a browser fetches 420 KB to open it, where it was 458 KB.
+
+### Added: status monitoring for NMOS controllers
+
+- **Any NMOS controller can see whether each Receiver and Sender works** (with `--nmos`):
+  IS-12, with the monitors of BCP-008-01 and BCP-008-02: the link, the packets, the
+  synchronisation, the stream or the input, and one overall status, told as it changes, with
+  the cause in words and counts of lost and late packets. What the engine cannot measure is
+  never shown as healthy: it reads partially healthy, "Not measured: ...". A sound card that
+  stands still while packets come reads unhealthy after 2 s, and one held over the device's limit
+  reads inactive. A take shows healthy for 3 s, then what is true; the same take again within
+  30 s does not. See `docs/nmos.md`, "Status monitoring".
+
 ## 0.1.0-beta.5 (2026-12-23)
 
-A small release, to take soon after beta.4 if a Linux computer sends from a sound card.
+**0.1.0-beta.4 is on crates.io only: its programs and packages never came out.** This is the first
+release whose programs have its changes too, so read what a user notices first there as well, with
+`MemoryHigh=` at the head of it.
 
 ### Fixed: all sends from a sound card could fall silent for about a second, on Linux
 
@@ -172,6 +272,8 @@ A small release, to take soon after beta.4 if a Linux computer sends from a soun
   when it was too short to be said.
 
 ## 0.1.0-beta.4 (2026-12-23)
+
+On crates.io only; its programs and packages are those of 0.1.0-beta.5.
 
 What a user notices first:
 

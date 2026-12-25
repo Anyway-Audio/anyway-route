@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Chase Fiore
 
 //! The page's buildView cases (`page/tests/view.test.mjs`, "the view"), with the core's names
-//! and order (the engine serving the page is not put first: TODO 11's D3), then the grouping
+//! and order (the engine serving the page is put first only where `home` names it), then the grouping
 //! by location and by channel kind.
 
 use super::*;
@@ -85,7 +85,7 @@ fn the_send_rows_are_engines_then_other_devices_then_those_not_seen() {
     assert_eq!(
         rows,
         [
-            // D3: by name, the served engine among them.
+            // By name; no `home` is named here.
             want("Desk PC", &["Desk PC:1,2"]),
             want("Kitchen", &[]),
             want("Studio Mac", &["Studio Mac:1,2"]),
@@ -654,4 +654,110 @@ fn a_channel_row_says_the_input_it_carries() {
         .collect();
     assert_eq!(inputs[0], ("1", "Kick"));
     assert_eq!(inputs[7], ("8", "Vox"));
+}
+
+fn at_home(home: &str, by_location: bool) -> MatrixOptions {
+    MatrixOptions {
+        by_location,
+        home: Some(home.into()),
+        ..MatrixOptions::default()
+    }
+}
+
+/// Every section's name and its devices, of the rows and of the columns.
+fn sections(m: &Matrix) -> [Vec<(String, Vec<String>)>; 2] {
+    let of = |name: &str, devices: Vec<&String>| {
+        (name.to_string(), devices.into_iter().cloned().collect())
+    };
+    [
+        m.sends
+            .iter()
+            .map(|l| of(&l.name, l.devices.iter().map(|d| &d.name).collect()))
+            .collect(),
+        m.receives
+            .iter()
+            .map(|l| of(&l.name, l.devices.iter().map(|d| &d.name).collect()))
+            .collect(),
+    ]
+}
+
+/// The device the page is connected to is the first of the rows and of the columns, in a section
+/// of its own; its location's section goes on without it, and goes when nobody else is there.
+#[test]
+fn the_device_connected_to_comes_first_and_in_one_place_only() {
+    let [mut a, mut b, mut c, amp] = network();
+    (a.role, b.role) = (Some("Stage / Rack B".into()), Some("Stage".into()));
+    c.role = Some("Bar".into());
+    let home = a.id.clone();
+    let ds = [c, b, amp, a];
+    let m = matrix(&ds, &at_home(&home, true));
+    let plain = matrix(
+        &ds,
+        &MatrixOptions {
+            by_location: true,
+            ..MatrixOptions::default()
+        },
+    );
+    let names = |s: &[(String, Vec<String>)]| s.iter().map(|x| x.0.clone()).collect::<Vec<_>>();
+    for (mine, was) in sections(&m).iter().zip(&sections(&plain)) {
+        assert_eq!(
+            mine[0],
+            ("This device".to_string(), vec!["Studio Mac".to_string()])
+        );
+        assert_eq!(names(&mine[1..]), names(was), "the others stay as they are");
+        let stage = mine.iter().find(|s| s.0 == "Stage").unwrap();
+        assert_eq!(stage.1, ["Desk PC"]);
+        let all: Vec<&String> = mine.iter().flat_map(|s| &s.1).collect();
+        assert_eq!(all.iter().filter(|n| **n == "Studio Mac").count(), 1);
+    }
+    // Where it is, is still said; and the routes are the same ones.
+    assert_eq!(m.receives[0].devices[0].located, "Stage / Rack B");
+    assert_eq!(m.routes, plain.routes);
+    // Alone at its location: no empty section is left.
+    let home = ds[0].id.clone();
+    for s in sections(&matrix(&ds, &at_home(&home, true))) {
+        assert_eq!(s[0].1, ["Kitchen"]);
+        assert!(!names(&s).contains(&"Bar".to_string()));
+    }
+}
+
+/// Renamed or moved, it is the same section: a fold of it holds, and nothing moves.
+#[test]
+fn the_section_of_the_device_connected_to_does_not_go_by_its_name_or_location() {
+    let [mut a, b, c, amp] = network();
+    let home = a.id.clone();
+    let o = at_home(&home, true);
+    let key = |a: &Device| {
+        let m = matrix(&[a.clone(), b.clone(), c.clone(), amp.clone()], &o);
+        (m.sends[0].key.clone(), m.receives[0].key.clone())
+    };
+    let was = key(&a);
+    a.role = Some("Zoo".into());
+    assert_eq!(key(&a), was);
+    a.role = None;
+    a.name = "Zebra".into();
+    assert_eq!(key(&a), was);
+}
+
+/// Not grouped, it is the first of the one list; a device that is not there changes nothing.
+#[test]
+fn not_grouped_the_device_connected_to_is_first_and_an_unknown_one_changes_nothing() {
+    let ds = network();
+    let home = ds[0].id.clone();
+    for s in sections(&matrix(&ds, &at_home(&home, false))) {
+        assert_eq!(
+            (s.len(), s[0].0.as_str(), s[0].1[0].as_str()),
+            (1, "", "Studio Mac")
+        );
+    }
+    for by_location in [false, true] {
+        let plain = MatrixOptions {
+            by_location,
+            ..MatrixOptions::default()
+        };
+        assert_eq!(
+            matrix(&ds, &at_home("nobody", by_location)),
+            matrix(&ds, &plain)
+        );
+    }
 }

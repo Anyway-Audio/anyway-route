@@ -1086,7 +1086,8 @@ table {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  width: calc(3 * var(--u));
+  /* With the 2 px rule at its left the column is as wide as any other. */
+  width: calc(3 * var(--u) - 2px);
   writing-mode: vertical-rl;
   transform: rotate(180deg);
   line-height: calc(3 * var(--u));

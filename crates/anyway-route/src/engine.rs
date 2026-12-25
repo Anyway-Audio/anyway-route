@@ -18,7 +18,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::backoff::Backoff;
-use crate::deaf::{deaf_line, heard_line, Deaf, Heard, Hearing, TimedBy, Verdict};
+use crate::deaf::{Guard, Reading, TimedBy};
 use crate::input_gaps::OutputErrors;
 use anyway_route_core::core::{lock, Core, Shared};
 use anyway_route_core::metrics::CardCounts;
@@ -510,11 +510,6 @@ type MappedAction = (Action, Option<Vec<Option<u16>>>);
 /// on it. A lock never had at start is no lock at once.
 pub const PTP_LOSS_HOLD_MS: u64 = 3_000;
 
-/// How long after the send domain's clock was started again for its hearing (deaf.rs) it may be
-/// started again to lead, or tried again: the first wait, doubled while it flips back, to the
-/// most.
-pub const RESTART_WAIT_MS: (u64, u64) = (30_000, 300_000);
-
 /// What the send machine was last told of the clock, with a loss of lock held for
 /// PTP_LOSS_HOLD_MS before it is told.
 #[derive(Debug, Default)]
@@ -634,18 +629,11 @@ struct Pass {
     events: Vec<StreamEvent>,
     /// The grandmasters streams announced from elsewhere are timed by.
     timed_by: TimedBy,
-    /// What the send domain's clock has heard, and which hold of it that is (counted up each
-    /// time the engine takes one).
-    hearing: Hearing,
+    /// Whether the send domain's clock hears the network, and so may lead (deaf.rs), and which
+    /// hold of it is read (counted up each time the engine takes one).
+    guard: Guard,
     send_ptp_number: usize,
     send_ptp_last: std::sync::Weak<PtpService>,
-    /// When the send domain's clock was last started again for its hearing, and the wait before
-    /// it may be started again to lead (RESTART_WAIT_MS, doubling while it flips back).
-    restarted_at_ms: Option<u64>,
-    restart_wait_ms: u64,
-    /// Why the send domain's clock is kept from leading, while it is: it cannot hear the
-    /// network, and follows only.
-    kept_from_leading: Option<Deaf>,
     /// The send domain's clock's events, read for the alerts (ptp_watch.rs).
     ptp_watch: crate::ptp_watch::PtpWatch,
     /// The core's trusted-leader list as last given to the clocks, by its generation; None
@@ -772,7 +760,12 @@ impl Pass {
                     format!("virtual card made again with {want} outputs: {why}")
                 };
                 self.device_said = Some(line.clone());
-                lock(&self.core).say(unix_ms(), 0, line);
+                let now = self.now_ms();
+                let mut core = lock(&self.core);
+                core.say(unix_ms(), 0, line);
+                if opened {
+                    core.card_made(now);
+                }
             }
         }
         let notice = self.runner.notice();
@@ -1111,9 +1104,7 @@ impl Pass {
             // Let go, so that the runner can stop a clock started to serve. Its next start is a
             // new one, judged afresh (deaf.rs): a clock kept from leading is let go of too.
             self.send_ptp = None;
-            if self.kept_from_leading.take().is_some() {
-                self.restart_wait_ms = RESTART_WAIT_MS.0;
-            }
+            self.guard.let_go();
         }
         // The clock takes its role while it runs, once it serves or follows locked (take_roles,
         // with Anyway Stream's set_priority1: runner::stream_set_priority1). Without a setter
@@ -1131,7 +1122,7 @@ impl Pass {
             self.send_ptp = None;
         }
         // A clock that cannot hear the network does not lead (see deaf.rs): it follows only.
-        let lead = serves && self.kept_from_leading.is_none();
+        let lead = serves && !self.guard.kept();
         self.runner.keep_serving(lead.then_some(domain));
         if let Some(line) = self.runner.take_roles() {
             self.say(line);
@@ -1199,53 +1190,24 @@ impl Pass {
             return;
         };
         let status = service.status();
-        self.hearing.read(
-            self.send_ptp_number,
-            &service.receive_counts(),
-            status.role == Role::Master,
-            now,
-        );
-        let other = self.timed_by.other_grandmaster(domain, status.identity);
-        let mut verdict = self.hearing.verdict(
-            self.kept_from_leading,
-            other,
-            cfg!(target_os = "linux"),
+        let reading = Reading {
+            service: self.send_ptp_number,
+            counts: service.receive_counts(),
+            identity: status.identity,
+            master: status.role == Role::Master,
+        };
+        let loopback_judged = cfg!(target_os = "linux");
+        let Some(line) = self.guard.judge(
+            &reading,
+            &self.timed_by,
+            domain,
+            loopback_judged,
             pinned,
             now,
-        );
-        let since_restart = self.restarted_at_ms.map(|at| now.saturating_sub(at));
-        let waited = since_restart.is_none_or(|ms| ms >= self.restart_wait_ms);
-        // Kept, and not heard: tried again now and then (automatic only: a pinned clock that
-        // served to try would take the lead), so that a firewall opened on a network with no
-        // other clock is seen.
-        if verdict == Verdict::Stay && self.kept_from_leading.is_some() && !pinned && waited {
-            verdict = Verdict::MayLead(Heard::TryAgain);
-        }
-        // A clock that may lead again waits RESTART_WAIT_MS since its last restart, doubling while
-        // it flips back, so that the streams of its domain are not left again and again. One that
-        // cannot hear the network is kept from leading at once.
-        if matches!(verdict, Verdict::MayLead(_)) && !waited {
+        ) else {
             return;
-        }
-        let line = match verdict {
-            Verdict::Stay => return,
-            Verdict::FollowOnly(why) => {
-                self.kept_from_leading = Some(why);
-                deaf_line(why, domain)
-            }
-            Verdict::MayLead(why) => {
-                self.kept_from_leading = None;
-                heard_line(why, domain)
-            }
         };
         self.say(line);
-        self.restart_wait_ms = match since_restart {
-            Some(ms) if ms < RESTART_WAIT_MS.1 * 2 => {
-                (self.restart_wait_ms * 2).min(RESTART_WAIT_MS.1)
-            }
-            _ => RESTART_WAIT_MS.0,
-        };
-        self.restarted_at_ms = Some(now);
         // Started again at the next pass, in the role keep_serving gives then; the joins of its
         // domain are joined again on the new one. The sends timed by the old clock are told at
         // once that there is no lock (no hold), so that they close and let it go: it serves no
@@ -1254,7 +1216,7 @@ impl Pass {
         if let Some(told) = self.ptp_hold.unlock_now() {
             lock(&self.core).send_clock(now, unix_ms(), told);
         }
-        let lead = self.kept_from_leading.is_none();
+        let lead = !self.guard.kept();
         self.runner.keep_serving(lead.then_some(domain));
         let why = if lead {
             "the clock is started again, to lead if it is the best"
@@ -1354,7 +1316,8 @@ impl Pass {
         let (now, unix) = (self.now_ms(), unix_ms());
         let (actions, send_actions): (Vec<MappedAction>, _) = {
             let mut core = lock(&self.core);
-            self.timed_by.note(&self.events, self.options.interface);
+            self.timed_by
+                .note(&self.events, self.options.interface, now);
             take_events(&mut core, now, unix, &mut self.events);
             core.tick(now, unix);
             let actions = core
@@ -1574,12 +1537,9 @@ impl Pass {
             join_said: BTreeMap::new(),
             events: Vec::new(),
             timed_by: TimedBy::default(),
-            hearing: Hearing::default(),
+            guard: Guard::default(),
             send_ptp_number: 0,
             send_ptp_last: std::sync::Weak::new(),
-            restarted_at_ms: None,
-            restart_wait_ms: RESTART_WAIT_MS.0,
-            kept_from_leading: None,
             ptp_watch: Default::default(),
             guards_given: None,
         }

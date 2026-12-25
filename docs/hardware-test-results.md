@@ -47,6 +47,46 @@ once. The laptop's engine said the stream missing, then "receiving again after 3
 again 3.4 s after the restart command, with no command sent to it. One run; the Pi itself was
 not rebooted, and the laptop's engine was not restarted.
 
+## 2026-12-23: AMWA nmos-testing, IS-12 and BCP-008 (software only, no hardware)
+
+**Setup.** One Linux machine, a network namespace holding only loopback; multicast DNS on it. The
+engine headless, a debug build of `475edbfd` with Anyway Control's code for 0.1.0-beta.12
+(`5882ace9`): `--card null --interface 127.0.0.1 --send-own-clock --no-serve --nmos 3299
+--nmos-allow-origin '*'`, with its default send, a fresh one for each suite. `nmos-testing` at commit
+`017b7d8`.
+
+| Suite | Pass | Fail | Not run |
+|---|---|---|---|
+| BCP-008-01-01 Receiver monitoring v1.0 | 98 | 0 | 4 left to a person, and the tool's own 3 steps |
+| BCP-008-02-01 Sender monitoring v1.0 | 94 | 0 | 7 left to a person, and the tool's own 3 steps |
+| IS-12-01 Control Protocol v1.0 | 98 | **26** | 13 Could Not Test, 11 Test Disabled, and the tool's own 3 steps |
+
+**The 26 failures have one cause:** the engine refuses user labels (401; `docs/nmos.md`). Two tests
+set one: test_11 (subscriptions and notifications, which it tries with a label) and test_ms05_15 (Get
+and Set). After test_11 has failed, the tool waits in every later test for a notification that does
+not come, and 24 of them fail with its message, "expected notifications not received in time".
+
+**Each of the 26 by itself**, the same day on `f592574f`, in a tool started anew for each
+(`--selection`), one engine for all:
+
+| Tests | Result |
+|---|---|
+| test_ms05_01 to 04, 06, 09, 10, 12 to 14, 16 to 21, 27, 28: the root block, the model against the published classes, the managers, the class manager's methods, blocks and their searches, errors | 18 Pass |
+| test_ms05_05, 07, 22, 23, 25, 26 | 6 Could Not Test: the engine has no class of its own, nothing deprecated, and no constraint the tool finds |
+| test_11, test_ms05_15 | 2 Fail: the label |
+
+An earlier build changed to take labels, for one run only, had no failure.
+
+| Not run | What it would need |
+|---|---|
+| BCP-008-01-01 test_04, 11, 15, 16; BCP-008-02-01 test_03 to 07, 11, 15 | A person to cause the fault: a recovery, a new synchronisation source, late packets, a send that fails. Our own tests do so for recovery, a source, counts and resets |
+| IS-12-01, 13 tests | Twelve are the classes of feature sets the engine does not have; one finds no property of the kind it looks for |
+
+In the same run IS-04-01, IS-04-03, IS-05-01 (v1.1), IS-08-01 and IS-08-02 had no failure, and
+IS-05-02 (v1.1) the four known ones.
+
+**Not done here.** A real network, a second machine, another maker's controller, a sound device, PTP.
+
 ## 2026-12-22: AMWA nmos-testing, IS-08 and IS-09 (software only, no hardware)
 
 **Setup.** One Linux machine, a network namespace holding only loopback; multicast DNS on it. The

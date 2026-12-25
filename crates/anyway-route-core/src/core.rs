@@ -2800,6 +2800,12 @@ impl Core {
         self.dropouts.counters(id)
     }
 
+    /// Whether nothing of a subscription is played now though its packets arrive, as the
+    /// history says it (see `dropouts::UNPLAYED_MS`).
+    pub fn is_unplayed(&self, id: u32) -> bool {
+        self.dropouts.is_unplayed(id)
+    }
+
     /// The engine is stopping: what was learned and waits to be saved is, and each subscription's
     /// final counts are said.
     pub fn stopping(&mut self, now_ms: u64, unix_ms: u64) {
@@ -2998,7 +3004,15 @@ impl Core {
         self.apply_sends(unix_ms, acts);
     }
 
+    /// The engine made the sound card again: every stream has its time to sound on it.
+    pub fn card_made(&mut self, now_ms: u64) {
+        self.dropouts.card_made(now_ms);
+    }
+
     pub fn device(&mut self, now_ms: u64, unix_ms: u64, present: bool) {
+        if present {
+            self.card_made(now_ms);
+        }
         let acts = self.resolver.device(now_ms, present);
         self.apply(now_ms, unix_ms, acts);
     }

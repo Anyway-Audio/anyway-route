@@ -42,7 +42,8 @@
 //!
 //! - **Arriving and not played** (see `unplayed.rs`): while a subscription receives, packets of it
 //!   arrive, and nothing of them is played for a while (no block was finished, or each was silence
-//!   read before its audio came), a line says so while it lasts, and another when it ends. It
+//!   read before its audio came), a line says so while it lasts, and another when it ends. The
+//!   time counts from when packets came back, or the card was made again, if that is later. It
 //!   goes by packets and blocks, never by how loud they are: a sender of silence is played. From
 //!   [`UNCOUNTED_MS`] on it is a dropout, also where the player, held up itself, counted nothing.
 //!
@@ -771,6 +772,12 @@ impl Dropouts {
         Dropouts::default()
     }
 
+    /// The engine made the sound card, at first or again: what is not played is counted anew
+    /// before it is said.
+    pub fn card_made(&mut self, now_ms: u64) {
+        self.unplayed.card_made(now_ms);
+    }
+
     /// What a subscription's session and player count now; a dropout line when a gap ends, and
     /// one when what arrived and was not played is played again.
     pub fn sample(&mut self, now_ms: u64, unix_ms: u64, id: u32, s: &Sample) -> Vec<String> {
@@ -880,6 +887,13 @@ impl Dropouts {
             .collect();
         lines.extend(self.unplayed.tick(now_ms, name));
         lines
+    }
+
+    /// Whether nothing of a subscription is played now though its packets arrive: for
+    /// [`UNPLAYED_MS`], or [`FIRST_MS`] if nothing of it was played yet.
+    pub fn is_unplayed(&self, id: u32) -> bool {
+        let last = self.watches.get(&id).and_then(|w| w.last.as_ref());
+        last.is_some_and(|l| self.unplayed.is_silent(id, l.now_ms))
     }
 
     pub fn counters(&self, id: u32) -> Option<Counters> {
