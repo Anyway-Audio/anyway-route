@@ -298,9 +298,7 @@ fn an_engine_typed_is_remembered_and_its_loss_and_return_are_told_once() {
     app.stop();
     let app = start(&dir, None, None);
     until(&app, "its page again", |s| page(s).is_some());
-    // Past the quiet after a start.
-    std::thread::sleep(Duration::from_secs(31));
-    let port = face.gone();
+    let (port, went) = (face.gone(), Instant::now());
     let s = until(&app, "lost", |s| page(s).is_none());
     let (heading, lines, offer) = say(&s);
     assert_eq!(heading, "Desk does not answer");
@@ -313,6 +311,9 @@ fn an_engine_typed_is_remembered_and_its_loss_and_return_are_told_once() {
         told.extend(app.notices());
         !told.is_empty()
     });
+    // Right after the start, too.
+    let took = went.elapsed();
+    assert!(took < Duration::from_secs(6), "told after {took:?}");
     let face = Face::serve("Desk", 1, port);
     until(&app, "back", |s| page(s).is_some_and(|p| p.1 != first));
     until(&app, "told of it", |_| {
@@ -353,6 +354,43 @@ fn another_engine_at_the_address_is_offered_and_never_shown_by_itself() {
     let app = start(&dir, None, None);
     let s = until(&app, "its page again", |s| page(s).is_some());
     assert_eq!(s.title, "Lobby");
+}
+
+/// The window went to this computer's own engine by itself: that one is the one chosen from then
+/// on. Lost, it is said by name; another device at its address is offered, never opened.
+#[test]
+fn an_engine_the_window_went_to_by_itself_is_the_one_chosen() {
+    let dir = Folder::new("by-itself");
+    let face = Face::serve("Desk", 1, 0);
+    let app = start(&dir, None, Some(face.port));
+    until(&app, "its page", |s| page(s).is_some());
+    let port = face.gone();
+    let s = until(&app, "lost", |s| page(s).is_none());
+    let (heading, lines, _) = say(&s);
+    assert_eq!(
+        (s.title.as_str(), heading.as_str()),
+        ("Desk", "Desk does not answer")
+    );
+    assert!(lines[0].starts_with("Since "), "{lines:?}");
+    let face = Face::serve("Stranger", 2, port);
+    let s = until(&app, "the other is there", |s| {
+        assert!(page(s).is_none(), "opened by itself: {s:?}");
+        matches!(&s.view, View::Say { offer: Some(_), .. })
+    });
+    let (heading, lines, offer) = say(&s);
+    assert_eq!(heading, format!("Another device answers at {}", face.at()));
+    assert_eq!(lines, ["It is Stranger; it was Desk."]);
+    // Nor after a start.
+    app.stop();
+    let app = start(&dir, None, Some(port));
+    let s = until(&app, "said again", |s| {
+        assert!(page(s).is_none(), "opened by itself: {s:?}");
+        matches!(&s.view, View::Say { offer: Some(_), .. })
+    });
+    assert_eq!(s.title, "Desk");
+    app.choose(&offer.unwrap().0);
+    let s = until(&app, "its page", |s| page(s).is_some());
+    assert_eq!(s.title, "Stranger");
 }
 
 /// Two that say no device ID, one after the other at one address, are two devices.

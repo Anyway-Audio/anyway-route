@@ -11,6 +11,21 @@ use anyway_route_core::view::{isolated, tree::names_run_isolated};
 pub const APP: &str = "Anyway";
 /// The tray's and the menu's last entry.
 pub const QUIT: &str = "Quit: alerts stop, audio goes on";
+/// The list of engines while it is empty.
+pub const NONE_YET: &str = "No engine found yet";
+/// The field an address is typed in.
+pub const ADDRESS_OF: &str = "Address of an engine";
+/// Beside the name of an engine that runs on this computer.
+pub const HERE: &str = "this computer";
+/// The page of an engine that answers, but that the window cannot open.
+pub const PAGE_STUCK: &str = "This engine's page does not open";
+/// What a press held back outside the matrix says (the matrix: `view::PRESS_MOVED`).
+pub const PAGE_MOVED: &str = "The page moved as you pressed. Nothing changed; press again.";
+/// The window was closed on a desktop with no tray: a notification's title and body.
+pub const GOES_ON: (&str, &str) = (
+    "Anyway goes on watching",
+    "This desktop has no tray, so the window is minimized. To stop, use File, Quit.",
+);
 /// While no engine has been found.
 pub const LOOKING: &str = "Looking for engines";
 /// Under it.

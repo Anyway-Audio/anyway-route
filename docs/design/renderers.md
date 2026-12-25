@@ -33,7 +33,7 @@ What was pressed is handed to the core with what the person saw (`act_to`: the s
 |---|---|---|
 | 800 ms | `PRESS_SETTLE_MS` in `page/page.mjs` | `view::PRESS_SETTLE_MS` (`crates/anyway-route-core/src/view.rs`), to Swift by `press_settle_ms()` |
 | The sentence for the matrix | `MOVED` in `page/page.mjs` | `view::PRESS_MOVED`, to Swift by `press_moved()` |
-| The sentence for the rest | `MOVED_PAGE` in `page/page.mjs`: "The page moved…" | none: the phone says the matrix's |
+| The sentence for the rest | `MOVED_PAGE` in `page/page.mjs`: "The page moved…" | `words::PAGE_MOVED` in `anyway-route-app`, for the desktop's own list; the phone says the matrix's |
 | What moved | measured: `gridPlaces`, `gridMoved`, `cellUnsettled` and the look every 100 ms | worked out from the lines before and after: `view::moved`, to Swift by `moved_keys()`; `ScreenModel.swift` keeps the times |
 
 A test in the core pins its number and its sentence; nothing compares them with the page's. Who

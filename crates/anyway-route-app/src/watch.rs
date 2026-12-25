@@ -19,13 +19,22 @@
 //!    as such, then again when it is steady or has been gone for [`GONE_AFTER`].
 //! 4. *The same alert* of one engine is not told again within [`SAME_AGAIN`].
 //! 5. *This computer's own network gone* is told as that, not as the loss of every engine.
-//! 6. *Quiet* ([`Watch::quiet`]) after the start, and after the computer woke: engines have
-//!    the time to answer again; those that have not are then told together.
+//! 6. *Quiet* ([`Watch::quiet`]) for [`QUIET`] after the computer woke or found its network
+//!    again: engines have the time to answer again (a try every 10 s at most, once the network
+//!    is there); those that have not are then told together. It is for them only: an engine
+//!    that has answered since is told of in the normal time. There is none after the start of
+//!    the app, since one that has not answered yet cannot be lost.
 //! 7. *A budget* of [`BUDGET`] at once and one more every [`REFILL`], whatever happens: past it
 //!    what is due waits, and is told in one.
 //!
 //! What has failed on an engine before it is first seen is shown and goes into the history; it is
 //! not told, at no start of the app.
+//!
+//! **How long it takes** until a loss is told, from the moment the engine goes: when it ends or is
+//! killed its connection closes at once, and it is told after [`LOST_AFTER`] and [`GROUP`], 3.5 s
+//! and a look (4 s). When a cable is pulled nothing says so, and the silence is noticed after
+//! three keep-alives (the desktop's: 6 s), so 9 to 10 s. With the budget used up, or at an engine
+//! that comes and goes, longer.
 //!
 //! An engine that is back before its loss was told takes the loss with it: neither is told.
 
@@ -49,7 +58,7 @@ pub const STEADY_AFTER: u64 = 600_000;
 /// An unsteady engine that does not answer for this long is gone, and told so.
 pub const GONE_AFTER: u64 = 60_000;
 pub const SAME_AGAIN: u64 = 600_000;
-/// After a start or a wake.
+/// After a wake.
 pub const QUIET: u64 = 30_000;
 pub const BUDGET: i64 = 5;
 pub const REFILL: u64 = 15_000;
@@ -91,6 +100,8 @@ struct One {
     up: bool,
     /// Since when it answers, or does not.
     since: u64,
+    /// Since when it answered last.
+    came: u64,
     /// The person was told that it is lost, and not yet that it is back.
     told_lost: bool,
     drops: VecDeque<u64>,
@@ -156,6 +167,8 @@ impl Due {
 pub struct Watch {
     engines: BTreeMap<String, One>,
     due: Due,
+    /// Quiet from when until when, for what has not answered since.
+    quiet_from: u64,
     quiet_until: u64,
     /// This computer's network is gone since.
     no_network: Option<u64>,
@@ -171,7 +184,8 @@ impl Watch {
         Watch {
             engines: BTreeMap::new(),
             due: Due::default(),
-            quiet_until: now + QUIET,
+            quiet_from: now,
+            quiet_until: now,
             no_network: None,
             told_no_network: false,
             budget: BUDGET,
@@ -181,7 +195,7 @@ impl Watch {
 
     /// The computer woke, or nothing was watched for another reason, until `now`.
     pub fn quiet(&mut self, now: u64) {
-        self.quiet_until = self.quiet_until.max(now + QUIET);
+        (self.quiet_from, self.quiet_until) = (now, now + QUIET);
     }
 
     /// Since when engine `id` answers or does not, as [`Watch::look`] was told.
@@ -264,7 +278,8 @@ impl Watch {
     }
 
     fn one(&mut self, now: u64, wall: u64, s: &Seen, events: &mut Vec<Event>) {
-        let (off, quiet) = (self.no_network.is_some(), now < self.quiet_until);
+        let off = self.no_network.is_some();
+        let (from, until) = (self.quiet_from, self.quiet_until);
         let mut note = |kind, text: String| {
             events.push(Event {
                 at: wall,
@@ -288,6 +303,7 @@ impl Watch {
                     name: s.name.clone(),
                     up: s.up,
                     since: now,
+                    came: now,
                     never: !s.up,
                     problems: known(now, &s.failed),
                     ..One::default()
@@ -321,7 +337,7 @@ impl Watch {
             }
             (false, true) => {
                 let away = now - o.since;
-                (o.up, o.since) = (true, now);
+                (o.up, o.since, o.came) = (true, now, now);
                 // Not told of its loss yet: neither is told.
                 if self.due.lost.remove(&s.id).is_some() {
                     o.told_lost = false;
@@ -341,6 +357,7 @@ impl Watch {
                 }
             }
             (false, false) => {
+                let quiet = now < until && o.came <= from;
                 let after = if o.unsteady { GONE_AFTER } else { LOST_AFTER };
                 if !o.told_lost && !o.never && !off && !quiet && now - o.since >= after {
                     o.told_lost = true;
