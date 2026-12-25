@@ -4,14 +4,17 @@
 //! What stands in the menus, as data, so that each system's menu can be tested on any system. Drawn by
 //! src/shell.rs.
 
-use crate::core::words::QUIT;
+use crate::core::words::{HERE, NONE_YET, QUIT, clean, name};
 use crate::core::{Engine, Shown};
 
 /// The most engines a menu lists; the app's own page has them all.
 const LISTED: usize = 24;
 
-/// The longest name shown, in characters.
-const NAME: usize = 48;
+/// The longest state shown, in characters.
+const STATE: usize = 60;
+
+/// The longest sentence shown, in characters.
+const SAID: usize = 120;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {
@@ -61,6 +64,19 @@ pub enum Item {
     Line,
 }
 
+impl Item {
+    /// Whether `now` is this item with other words at most, so that it can stay where it is.
+    pub fn stays(&self, now: &Item) -> bool {
+        match (self, now) {
+            (Item::Act(a, _, k), Item::Act(b, _, l)) => a == b && k == l,
+            (Item::Engine(a, ..), Item::Engine(b, ..)) => a == b,
+            (Item::Say(_), Item::Say(_)) | (Item::Line, Item::Line) => true,
+            (Item::System(a), Item::System(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 /// What an item does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -105,31 +121,15 @@ fn act(id: &str, words: &str, key: Option<&'static str>) -> Item {
     Item::Act(id.to_string(), words.to_string(), key)
 }
 
-/// Text from the network, for a menu, a title or a notification: one line, no characters that
-/// hide or turn the text around them, cut to a length.
-pub fn clean(text: &str, most: usize) -> String {
-    let hides = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
-    };
-    let shown: String = text
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !hides(*c))
-        .collect();
-    let shown = shown.trim();
-    if shown.chars().count() <= most {
-        return shown.to_string();
-    }
-    let cut: String = shown.chars().take(most.saturating_sub(1)).collect();
-    format!("{}…", cut.trim_end())
-}
-
 /// An engine's words in a menu, where `&` marks a shortcut's letter unless it is doubled.
 fn engine(e: &Engine) -> Item {
-    let name = clean(&e.name, NAME);
-    let here = if e.here { " (this computer)" } else { "" };
-    let words = format!("{name}{here}: {}", clean(&e.state, NAME));
+    let who = name(&e.name);
+    let here = if e.here {
+        format!(" ({HERE})")
+    } else {
+        String::new()
+    };
+    let words = format!("{who}{here}: {}", clean(&e.state, STATE));
     Item::Engine(
         format!("engine:{}", e.id),
         words.replace('&', "&&"),
@@ -146,12 +146,20 @@ fn engines(shown: &Shown) -> Vec<Item> {
     items
 }
 
-/// The menu "Engine", the one that changes.
+/// What is to be said where the engines are listed: what does not work here, and when nothing was
+/// watched.
+fn besides(shown: &Shown) -> impl Iterator<Item = Item> {
+    let say = |s: &String| Item::Say(clean(s, SAID).replace('&', "&&"));
+    [&shown.trouble, &shown.gap].into_iter().flatten().map(say)
+}
+
+/// The menu "Engine", the one that changes. It is there over an engine's page too.
 pub fn engine_menu(shown: &Shown) -> Vec<Item> {
     let mut items = engines(shown);
     if items.is_empty() {
-        items.push(Item::Say("No engine found yet".into()));
+        items.push(Item::Say(NONE_YET.into()));
     }
+    items.extend(besides(shown));
     items.extend([
         Item::Line,
         act("other", "All engines, or by address…", Some("CmdOrCtrl+L")),
@@ -164,6 +172,7 @@ pub fn engine_menu(shown: &Shown) -> Vec<Item> {
 pub fn tray_menu(shown: &Shown) -> Vec<Item> {
     let mut items = vec![Item::Say(clean(&shown.summary, 80).replace('&', "&&"))];
     items.extend(engines(shown));
+    items.extend(besides(shown));
     items.extend([
         Item::Line,
         act("open", "Open Anyway", None),
@@ -257,6 +266,7 @@ mod tests {
             name: n.to_string(),
             state: "ok".into(),
             ok: true,
+            answers: true,
             chosen: i == 1,
             own: false,
             here: i == 0,
@@ -359,19 +369,24 @@ mod tests {
     }
 
     #[test]
+    fn an_engines_new_state_moves_nothing_and_another_engine_takes_no_ones_place() {
+        let two = tray_menu(&shown(&["Console", "Stagebox A"]));
+        let mut s = shown(&["Console", "Stagebox A"]);
+        s.engines[0].state = "not reachable".into();
+        s.engines[0].chosen = true;
+        let stays =
+            |a: &[Item], b: &[Item]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.stays(b));
+        assert!(stays(&two, &tray_menu(&s)));
+        s.engines[0].id = "another".into();
+        assert!(!stays(&two, &tray_menu(&s)));
+    }
+
+    #[test]
     fn a_large_network_does_not_fill_the_screen() {
         let names: Vec<String> = (0..300).map(|i| format!("Engine {i}")).collect();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let items = tray_menu(&shown(&names));
         assert_eq!(items.len(), 1 + LISTED + 1 + 3);
         assert!(items.contains(&act("other", "276 more…", None)));
-    }
-
-    #[test]
-    fn a_name_from_the_network_cannot_hide_or_turn_the_text() {
-        assert_eq!(clean("Stage\nbox\u{202e}A\u{0}", 48), "Stage boxA");
-        assert_eq!(clean("  Console\u{200b} ", 48), "Console");
-        assert_eq!(clean(&"x".repeat(100), 10), format!("{}…", "x".repeat(9)));
-        assert_eq!(clean("Bühne 日本", 48), "Bühne 日本");
     }
 }

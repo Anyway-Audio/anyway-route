@@ -18,6 +18,7 @@ pub trait Core: Send + Sync {
     fn choose(&self, id: &str);
     fn choose_address(&self, address: &str) -> Result<(), String>;
     fn forget(&self, id: &str);
+    fn forget_lost(&self);
     fn notices(&self) -> Vec<Notice>;
 }
 
@@ -38,6 +39,10 @@ impl Core for anyway_route_app::desktop::App {
         self.forget(id);
     }
 
+    fn forget_lost(&self) {
+        self.forget_lost();
+    }
+
     fn notices(&self) -> Vec<Notice> {
         self.notices()
     }
@@ -56,6 +61,7 @@ pub fn nothing() -> Shown {
             offer: None,
         },
         gap: None,
+        answered: None,
         trouble: None,
     }
 }

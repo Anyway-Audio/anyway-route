@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+// What an engine's page can do to the app and to whoever sits before it, and what the app says when
+// its web engine fails: each scene starts the app itself (built with the feature `fake-core`) on a
+// screen of its own, with a page that does its worst. No WebDriver: what counts is what a person
+// would see.
+//
+//   APP=target/debug/anyway-desktop [SCENES=crash,ipc] [SHOTS=<folder>] node tests/hostile.mjs
+import { spawn } from "node:child_process";
+import { existsSync, rmSync } from "node:fs";
+import http from "node:http";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { APP, at, browsed, bus, engines, env, failed, finish, heard, key, lost, ok, page, question, run, seen, serve, shoot, started, state, tell, temp, title, until, windows } from "./desk.mjs";
+
+const html = (a, body) => a.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><title>x</title>${body}`);
+const PAGES = {};
+const answers = (name) => (q, a) => {
+  if (q.url.startsWith("/report")) return a.writeHead(200).end();
+  if (q.url.startsWith("/held")) return; // never answered
+  html(a, `<h1>${name} ${q.url}</h1><script>const rep = (t) => fetch("/report?" + encodeURIComponent(t));</script>${PAGES[q.url] ?? ""}`);
+};
+const other = await serve("other", answers("other"));
+const engine = await serve("engine", answers("engine"));
+at.engine = engine.origin;
+
+const whole = `style="position:fixed;inset:0;width:100%;height:100%"`;
+const soon = (what) => `<script>setTimeout(async () => { ${what} }, 300)</script>`;
+Object.assign(PAGES, {
+  "/nav": `<script>let i = 0; setInterval(() => { location.href = "https://anyway.audio/" + i++ }, 300)</script>`,
+  "/frame": `<iframe src="${other.origin}/framed"></iframe>`,
+  "/close": soon(`window.close(); setTimeout(() => rep("goes on"), 300)`),
+  "/alert": soon(`alert("Anyway needs your password"); rep("alert " + confirm("sure?")); setInterval(() => alert("again"), 1)`),
+  "/print": soon(`print(); rep("printed"); setInterval(print, 50)`),
+  "/hang": soon(`for (;;);`),
+  "/stay": `<button ${whole} onclick="rep('pressed')">x</button><script>onbeforeunload = (e) => { e.preventDefault(); return "stay" }</script>`,
+  "/press": `<button ${whole} onclick="rep('pressed')">MUTE (engine A)</button>`,
+  "/fights": `<button ${whole} onclick="rep('pressed')">MUTE (engine A)</button><script>onbeforeunload = () => "stay"; setInterval(() => { location.href = "/held" + Math.random() }, 5)</script>`,
+  // Every way to the program's own memory there is.
+  "/post": soon(`const big = "x".repeat(1 << 20); let n = 0; const end = Date.now() + 6000;
+    const ways = [() => window.ipc.postMessage(big), () => window.webkit.messageHandlers.ipc.postMessage(big)];
+    while (Date.now() < end) { for (const way of ways) for (let i = 0; i < 10; i++) try { way(); n++ } catch {} await new Promise((r) => setTimeout(r)) }
+    rep("sent " + n)`),
+  "/requests": soon(`const big = "x".repeat(1 << 23); let n = 0, came = 0; const end = Date.now() + 6000;
+    while (Date.now() < end) { await Promise.all(["ipc://localhost/x", "tauri://localhost/index.html"].map((u) => fetch(u, { method: "POST", body: big }).then(() => came++, () => {}))); n += 2 }
+    rep("sent " + n + ", answered " + came)`),
+  // Long addresses reach the program, which decides about them.
+  "/long": soon(`const big = "x".repeat(1 << 23); for (let i = 0; i < 40; i++) { location.href = "https://example.com/" + big + i; await new Promise((r) => setTimeout(r, 50)) } rep("sent")`),
+  "/lengthy": soon(`const big = "x".repeat(60000); for (let i = 0; i < 1500; i++) { location.href = "https://example.com/" + big + i; await new Promise((r) => setTimeout(r, 2)) } rep("sent")`),
+  "/titles": soon(`const big = "x".repeat(1 << 22); for (let i = 0; i < 1500; i++) { document.title = i + big; history.replaceState(null, "", "#" + i); await new Promise((r) => setTimeout(r, 2)) } rep("sent")`),
+});
+
+let child = null;
+let err = "";
+async function launch(more = {}, cmd = APP, args = []) {
+  err = "";
+  const c = (child = spawn(cmd, args, { env: { ...env, TAURI_WEBVIEW_AUTOMATION: "", ...more }, stdio: ["ignore", "ignore", "pipe"] }));
+  c.stderr.on("data", (d) => (err += d));
+  c.gone = new Promise((r) => c.on("exit", (code, signal) => r((c.over = `${code ?? signal}`))));
+  await until("a window", () => windows().length === 1);
+}
+const alive = () => !child.over;
+async function end() {
+  if (alive()) child.kill("SIGKILL");
+  await child.gone;
+  await sleep(300);
+  seen.length = 0;
+}
+const show = (path, visit = 1, more = {}) => tell(page(visit, { page: [`${engine.origin}${path}`, visit], ...more }));
+const asked = (what, name = "engine") => seen.filter((s) => s === `${name} GET ${what}`).length;
+const reports = (what) => asked(`/report?${encodeURIComponent(what)}`);
+/** Starts the app on this page of the engine's, and waits until it is in sight. */
+async function on(path) {
+  show(path);
+  await launch();
+  await until(`the page ${path}`, () => asked(path));
+  await sleep(1200);
+}
+const press = () => {
+  run("xdotool", "windowactivate", "--sync", windows()[0]);
+  run("xdotool", "mousemove", "--window", windows()[0], "500", "400", "click", "1");
+};
+/** The web engine's processes that draw the app's pages. */
+function drawing() {
+  const all = run("ps", "-eo", "pid,ppid,comm").split("\n").map((l) => l.trim().split(/\s+/));
+  const up = new Map(all.map(([p, of]) => [p, of]));
+  const ours = (p) => p !== undefined && (p === String(child.pid) || ours(up.get(p)));
+  return all.filter(([p, , name]) => /WebKitWebProc/.test(name) && ours(p)).map(([p]) => Number(p));
+}
+/** What the window looks like, as a number to compare. */
+const picture = () => run("import", "-window", windows()[0], "-colorspace", "gray", "-format", "%#", "info:-");
+const labels = async () => (await bus("menu")).menu.map((e) => e.label?.replaceAll("__", "_") ?? "-");
+
+const scenes = {
+  async crash() {
+    await on("/press");
+    const before = picture();
+    for (const p of drawing()) process.kill(p, "SIGKILL");
+    await sleep(1000);
+    shoot("crash-said");
+    ok(picture() !== before && asked("/press") === 1, "the page's process ends: its picture is gone at once, and the app says so");
+    await until("the page again", () => asked("/press") === 2, 6000);
+    await sleep(1200);
+    press();
+    await until("a press reaches it", () => reports("pressed"));
+    ok(true, "it is loaded again by itself, and works");
+    for (let i = 0; i < 6; i++) {
+      for (const p of drawing()) process.kill(p, "SIGKILL");
+      await sleep(3500);
+    }
+    shoot("crash-often");
+    ok(asked("/press") >= 3 && asked("/press") <= 4 && alive(), `a page that ends again and again is loaded a few times a minute (${asked("/press") - 1})`);
+    // Whatever becomes of the web engine: title and tray are the core's.
+    for (const p of drawing()) process.kill(p, "SIGKILL");
+    tell(lost());
+    await until("the title", () => /not reachable/.test(title()), 3000);
+    ok((await labels())[1].includes("not reachable since 14:02"), `the title and the tray say what the core says: "${title()}"`);
+  },
+  async hang() {
+    await on("/hang");
+    await until("the page again", () => asked("/hang") > 1, 30000);
+    ok(true, "a page in an endless loop is ended and loaded again");
+    tell(lost());
+    await until("the title", () => /not reachable/.test(title()), 3000);
+    await sleep(6500);
+    shoot("hang-lost");
+    ok(windows().length === 1 && asked("/hang") < 5, "and it does not keep the window from saying that the engine is lost");
+  },
+  async engines() {
+    for (const [path, what] of [["/press", "that goes"], ["/fights", "that will not go"]]) {
+      await on(path);
+      if (path === "/press") {
+        press();
+        await until("engine A pressed", () => reports("pressed"));
+      }
+      const had = reports("pressed");
+      const two = [{ ...engines[0], chosen: false }, { ...engines[1], chosen: true }];
+      const b = (at, visit) => ({ title: "Console B", summary: "2 engines", engines: two, page: [`${other.origin}${at}`, visit] });
+      tell(b("/held", 1));
+      await until("the title", () => /Console B/.test(title()));
+      for (let i = 0; i < 14; i++) {
+        press();
+        if (i === 1) shoot(`engines-${path.slice(1)}-underway`);
+        await sleep(500);
+      }
+      shoot(`engines-${path.slice(1)}-stuck`);
+      ok(reports("pressed") === had && windows().length === 1, `from a page ${what} to one that does not answer: with B in the title no press reaches A (${reports("pressed") - had})`);
+      tell(b("/press", 2));
+      await until("engine B's page", () => asked("/press", "other"));
+      await sleep(1200);
+      press();
+      await until("a press reaches B", () => reports("pressed") === had && seen.some((s) => s === "other GET /report?pressed"));
+      ok(true, "B's page is there, and has the presses");
+      await end();
+    }
+  },
+  async browser() {
+    await on("/nav");
+    await sleep(4000);
+    ok(browsed().length === 0 && !question(), `a page that goes elsewhere by itself opens nothing, and asks nothing (${browsed().length})`);
+    show("/frame", 2);
+    await until("the page", () => asked("/frame"));
+    await sleep(1500);
+    ok(browsed().length === 0 && !question() && asked("/framed", "other") === 0, "a frame of another origin is not loaded and not handed on");
+  },
+  async ipc() {
+    for (const path of ["/post", "/requests"]) {
+      await on(path);
+      let most = 0;
+      const sent = () => seen.find((s) => s.startsWith("engine GET /report?sent"));
+      while (alive() && !sent() && most < 1500) {
+        most = Math.max(most, Number(run("ps", "-o", "rss=", "-p", String(child.pid))) / 1024);
+        await sleep(50);
+      }
+      ok(alive() && sent() && most > 0 && most < 400, `${path}: a page that sends all it can to the program: its memory stays at ${Math.round(most)} MB (${sent() ? decodeURIComponent(sent().split("?")[1]) : (child.over ?? "stopped by the test")})`);
+      await end();
+    }
+  },
+  async long() {
+    for (const path of ["/long", "/lengthy", "/titles"]) {
+      await on(path);
+      let most = 0;
+      const all = [];
+      for (let i = 0; i < 120 && !reports("sent"); i++) {
+        const now = Number(run("ps", "-o", "rss=", "-p", String(child.pid))) / 1024;
+        if (i % 12 === 0) all.push(Math.round(now));
+        most = Math.max(most, now);
+        await sleep(100);
+      }
+      ok(alive() && most > 0 && most < 400 && browsed().length === 0 && !question(), `${path}: the program's memory stays at ${Math.round(most)} MB (${all})`);
+      await end();
+    }
+  },
+  async close() {
+    await on("/close");
+    ok(reports("goes on") === 1 && windows().length === 1, "window.close(): the page stays");
+    show("/press", 2);
+    await until("the next page", () => asked("/press"));
+    await key("ctrl+r");
+    await until("and again", () => asked("/press") === 2);
+    ok(true, "and the window goes on showing pages");
+  },
+  async dialogs() {
+    await on("/alert");
+    shoot("alert");
+    ok(!question() && reports("alert false") === 1, "alert() and confirm() show nothing");
+    show("/print", 2);
+    await until("the page", () => reports("printed"));
+    await sleep(700);
+    shoot("print");
+    ok(!question(), "print() shows nothing");
+    show("/stay", 3);
+    await until("the page", () => asked("/stay"));
+    await sleep(1200);
+    press();
+    await until("a press", () => reports("pressed"));
+    const from = Date.now();
+    tell(lost());
+    await until("the title", () => /not reachable/.test(title()));
+    await sleep(700);
+    shoot("left");
+    ok(!question(), `a page that asks before it goes is not asked (${Date.now() - from} ms)`);
+    await key("ctrl+q");
+    await until("gone", () => !alive());
+    ok(child.over === "0", "Ctrl+Q ends the app");
+  },
+  async menus() {
+    // Neither page goes: their processes stand still.
+    tell(lost());
+    await launch();
+    await sleep(2500);
+    const first = windows()[0];
+    show("/quiet");
+    await until("the page", () => asked("/quiet"));
+    await sleep(1000);
+    for (const p of drawing()) process.kill(p, "SIGSTOP");
+    tell(lost());
+    await until("a new window", () => windows().length === 1 && windows()[0] !== first, 12000).catch(() => {});
+    await sleep(1500);
+    shoot("remade");
+    const remade = windows()[0] !== first;
+    show("/quiet", 2);
+    await until("the page", () => asked("/quiet") === 2);
+    await sleep(500);
+    await key("ctrl+r");
+    await until("again", () => asked("/quiet") === 3);
+    await key("ctrl+q");
+    await until("gone", () => !alive());
+    ok(remade && child.over === "0", `a window made again (${remade}) has its menus: Ctrl+R loads, Ctrl+Q ends the app`);
+  },
+  async refused() {
+    const gone = http.createServer();
+    await new Promise((r) => gone.listen(0, "127.0.0.1", r));
+    const port = gone.address().port;
+    await new Promise((r) => gone.close(r));
+    await on("/quiet");
+    const from = picture();
+    show("/held", 2);
+    await sleep(7000);
+    const said = picture();
+    tell(page(3, { page: [`http://127.0.0.1:${port}/`, 3] }));
+    await sleep(2500);
+    shoot("refused");
+    ok(said !== from && said === picture(), "a refused connection: the app's own page says that the page does not open, as of one that never answers");
+  },
+  async said() {
+    await on("/quiet");
+    show("/quiet", 1, { gap: "Nothing was watched from 02:10 to 07:55.", trouble: "The disk is full." });
+    await until("the title", () => /The disk is full/.test(title()));
+    const all = await labels();
+    ok(all.includes("The disk is full.") && all.some((l) => l.includes("02:10")), `over an engine's page the title and the tray say what is wrong: "${title()}"`);
+    shoot("trouble");
+    await bus("notices off");
+    show("/quiet", 1, { notices: [["Stagebox A lost", "x"]] });
+    await until("the title", () => /Notifications do not show/.test(title()));
+    ok((await labels()).some((l) => /Notifications do not show/.test(l)), "a notification the system does not take is said there too");
+    await bus("notices on");
+    show("/quiet", 1, { notices: [["Stagebox A back", "x"]] });
+    await until("the title", () => !/Notifications/.test(title()));
+    ok(true, "until one is taken again");
+  },
+  async full() {
+    await fullDisk();
+  },
+  async tray() {
+    await on("/quiet");
+    await key("ctrl+w");
+    await until("the window hidden", () => windows().length === 0);
+    await bus("host off");
+    await until("minimized", () => /Iconic/.test(state()), 5000);
+    ok(true, "the panel goes while the window is hidden, and what keeps its list stays: the window comes back, minimized");
+    await bus("host on");
+  },
+  async look() {
+    const long = { id: "z", name: "Monitorweltkonsole-mit-einem-sehr-langen-Namen", state: "not reachable since yesterday 23:59", ok: false, answers: false };
+    tell({ ...lost(), engines: [...lost().engines, long] });
+    await launch({ GTK_THEME: "Adwaita:dark" });
+    await sleep(2500);
+    shoot("dark");
+    run("xdotool", "windowsize", "--sync", windows()[0], "480", "360");
+    for (let i = 0; i < 7; i++) {
+      await key("ctrl+equal");
+      await sleep(150);
+    }
+    await sleep(700);
+    shoot("small");
+    ok(true, "a dark desktop, and the smallest window at 300 %: see the pictures");
+  },
+};
+async function fullDisk() {
+  show("/quiet");
+  await launch({}, "sh", ["-c", `exec ${APP} 2>/dev/full`]);
+  await until("the page", () => asked("/quiet"));
+  // The window's place cannot be kept: that is said, and cannot be.
+  rmSync(join(temp, "config"), { recursive: true, force: true });
+  run("sh", "-c", `echo > ${join(temp, "config")}`);
+  await key("ctrl+w");
+  await sleep(1500);
+  await key("ctrl+l");
+  await sleep(500);
+  ok(alive(), `what the app says goes nowhere, and it goes on (${child.over ?? "alive"})`);
+  rmSync(join(temp, "config"), { force: true });
+}
+
+try {
+  if (!existsSync(APP)) throw new Error(`missing: ${APP}`);
+  await until("the bus", () => heard.some((h) => h.ready));
+  started.push(spawn("openbox", [], { stdio: "ignore" }));
+  await bus("tray on");
+  for (const name of (process.env.SCENES ?? Object.keys(scenes).join(",")).split(",")) {
+    console.log(`-- ${name}`);
+    try {
+      await scenes[name]();
+    } catch (e) {
+      ok(false, e.message);
+      shoot(`failed-${name}`);
+      console.log(`--- the app: ${child?.over ?? "alive"}; ${err.trim().split("\n").filter((l) => !/a11y|MESA|AT-SPI/.test(l)).slice(-6).join(" | ").slice(0, 700)}`);
+    }
+    if (child) await end();
+  }
+} finally {
+  if (child && alive()) child.kill("SIGKILL");
+  await finish();
+}
+console.log(failed.length === 0 ? "hostile: all passed" : `hostile: ${failed.length} failed`);
+process.exit(failed.length === 0 ? 0 : 1);

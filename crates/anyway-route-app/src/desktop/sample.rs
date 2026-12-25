@@ -71,6 +71,7 @@ impl Fake {
                     name: name.into(),
                     state: if off { "does not answer" } else { "ok" }.into(),
                     ok: !off,
+                    answers: !off,
                     own: n < 3,
                     here: n == 1,
                 }
@@ -106,6 +107,7 @@ impl Fake {
             engines,
             view,
             gap: None,
+            answered: None,
             trouble: None,
         }
     }

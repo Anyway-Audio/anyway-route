@@ -8,121 +8,23 @@
 //
 //   APP=target/debug/anyway-desktop node tests/live.mjs
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import http from "node:http";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { APP, HERE, answer, at, browsed, bus, engines, env, failed, finish, heard, key, lost, notices, ok, page, question, run, seen, serve, shoot, started, state, tell, title, until, windows } from "./desk.mjs";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-if (!process.env.ANYWAY_LIVE) {
-  const r = spawnSync("dbus-run-session", ["--", "xvfb-run", "-a", "-s", "-screen 0 1400x1000x24", process.execPath, fileURLToPath(import.meta.url)], {
-    stdio: "inherit",
-    env: { ...process.env, ANYWAY_LIVE: "1", GDK_BACKEND: "x11", WAYLAND_DISPLAY: "" },
-  });
-  process.exit(r.status ?? 1);
-}
-
-const APP = resolve(process.env.APP ?? "target/debug/anyway-desktop");
-const temp = mkdtempSync(join(tmpdir(), "anyway-live-"));
-const started = [];
-let failures = 0;
-const ok = (cond, what) => {
-  console.log(`${cond ? "ok  " : "FAIL"} ${what}`);
-  if (!cond) failures += 1;
-  return cond;
-};
-async function until(what, fn, ms = 15000) {
-  const end = Date.now() + ms;
-  let last;
-  while (Date.now() < end) {
-    try {
-      last = await fn();
-      if (last) return last;
-    } catch (e) {
-      last = e;
-    }
-    await sleep(100);
-  }
-  throw new Error(`timed out: ${what}${last instanceof Error ? ` (${last.message})` : ""}`);
-}
-const run = (cmd, ...args) => spawnSync(cmd, args, { encoding: "utf8" }).stdout.trim();
-
-// --- the browser the app opens for outside links: writes them down
-const bin = join(temp, "bin");
-mkdirSync(bin);
-const opened = join(temp, "opened.txt");
-writeFileSync(opened, "");
-writeFileSync(join(bin, "xdg-open"), `#!/bin/sh\necho "$1" >> ${opened}\n`);
-chmodSync(join(bin, "xdg-open"), 0o755);
-const browsed = () => readFileSync(opened, "utf8").split("\n").filter(Boolean);
-
-// --- servers: an engine's page, and somebody else's
-const seen = [];
-function serve(name, answer) {
-  return new Promise((res) => {
-    const s = http.createServer((q, a) => {
-      seen.push(`${name} ${q.method} ${q.url}`);
-      answer(q, a);
-    });
-    s.listen(0, "127.0.0.1", () => res({ s, origin: `http://127.0.0.1:${s.address().port}` }));
-  });
-}
 const html = (a, body) => a.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><title>x</title>${body}`);
 const other = await serve("other", (q, a) => html(a, "<h1 id=other>somebody else's</h1>"));
 const engine = await serve("engine", (q, a) => {
+  if (q.url.startsWith("/held")) return; // never answered: the page asks for it and stays
   if (q.url === "/away") return a.writeHead(302, { location: `${other.origin}/redirected` }).end();
   if (q.url === "/file") return a.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": "attachment; filename=x.bin" }).end("x");
   html(a, `<h1 id=engine>${q.url}</h1>`);
 });
-
-// --- the fake core's file
-const script = join(temp, "core.json");
-const tell = (state) => {
-  writeFileSync(`${script}.new`, JSON.stringify(state));
-  renameSync(`${script}.new`, script);
-};
-const engines = [
-  { id: "a1", name: "Stagebox A", state: "ok", ok: true, chosen: true },
-  { id: "b2", name: "Console & <b>FOH</b>", state: "ok", ok: true, here: true },
-];
-const page = (visit = 1, more = {}) => ({ title: "Stagebox A", summary: "2 engines, all well", engines, page: [`${engine.origin}/`, visit], ...more });
-const lost = (more = {}) => ({
-  title: "Stagebox A: not reachable",
-  summary: "1 of 2 engines not reachable",
-  problem: true,
-  engines: [{ ...engines[0], state: "not reachable since 14:02", ok: false }, engines[1]],
-  say: ["Stagebox A is not reachable", "Not reachable since 14:02. Looking for it."],
-  gap: "Nothing was watched from 02:10 to 07:55.",
-  ...more,
-});
-
-// --- the desktop's side of the bus
-const session = spawn("python3", [join(HERE, "session.py")], { stdio: ["pipe", "pipe", "inherit"] });
-started.push(session);
-const heard = [];
-createInterface({ input: session.stdout }).on("line", (l) => heard.push(JSON.parse(l)));
-const bus = async (line) => {
-  const from = heard.length;
-  session.stdin.write(`${line}\n`);
-  const a = await until(`the bus answers "${line}"`, () => heard.slice(from).find((h) => "done" in h || "menu" in h || "error" in h));
-  if (a.error) throw new Error(a.error);
-  return a;
-};
-const notices = () => heard.filter((h) => h.notice).map((h) => h.notice);
+at.engine = engine.origin;
 
 // --- WebDriver
-const env = {
-  ...process.env,
-  PATH: `${bin}:${process.env.PATH}`,
-  XDG_CONFIG_HOME: join(temp, "config"),
-  XDG_DATA_HOME: join(temp, "data"),
-  XDG_CACHE_HOME: join(temp, "cache"),
-  ANYWAY_FAKE_CORE: script,
-  TAURI_WEBVIEW_AUTOMATION: "true",
-};
 const PORT = 4444 + Math.floor(Math.random() * 2000);
 async function call(method, path, body, wait = 20000) {
   const r = await fetch(`http://127.0.0.1:${PORT}${path}`, { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(wait) });
@@ -131,6 +33,8 @@ async function call(method, path, body, wait = 20000) {
   return value;
 }
 let id = null;
+/** What the driver and the app print. */
+const log = [];
 const evaluate = (source, ...args) => call("POST", `/session/${id}/execute/async`, { script: `const done = arguments[arguments.length - 1]; (async () => { ${source} })().then((v) => done({ v }), (e) => done({ e: String(e?.message ?? e) }));`, args }).then((r) => {
   if (r.e !== undefined) throw new Error(r.e);
   return r.v;
@@ -139,24 +43,12 @@ const where = () => call("GET", `/session/${id}/url`);
 // Asked again and again while pages change: a question the driver loses with the page it was put to
 // is not waited for.
 const shown = (sel) => call("POST", `/session/${id}/execute/sync`, { script: "return document.querySelector(arguments[0])?.innerText ?? null", args: [sel] }, 2000);
-const windows = () => run("xdotool", "search", "--onlyvisible", "--class", "anyway-desktop").split("\n").filter(Boolean).filter((w) => /Anyway/.test(run("xdotool", "getwindowname", w)));
-const title = () => run("xdotool", "getwindowname", windows()[0]);
-const state = () => {
-  const all = run("xdotool", "search", "--class", "anyway-desktop").split("\n").filter((w) => /Anyway/.test(run("xdotool", "getwindowname", w)));
-  return all.map((w) => run("xprop", "-id", w, "WM_STATE")).join(" ");
-};
-async function key(k) {
-  run("xdotool", "windowactivate", "--sync", windows()[0]);
-  run("xdotool", "key", k);
-}
-
 async function main() {
   await until("the bus", () => heard.some((h) => h.ready));
   const wm = spawn("openbox", [], { stdio: "ignore" });
   started.push(wm);
   await bus("tray on");
   tell(page());
-  const log = [];
   const driver = spawn("WebKitWebDriver", [`--port=${PORT}`], { env, stdio: ["ignore", "pipe", "pipe"] });
   started.push(driver);
   for (const s of [driver.stdout, driver.stderr]) createInterface({ input: s }).on("line", (l) => log.push(l));
@@ -186,12 +78,12 @@ async function main() {
     commands,
   );
   const answers = Object.entries(tries);
-  const through = answers.filter(([, a]) => !/^refused: .*not allowed/.test(a));
-  ok(answers.length > 100 && through.length === 0, `each of the ${answers.length} commands Tauri has is refused to the page ${JSON.stringify(through.slice(0, 4))}`);
+  const through = answers.filter(([, a]) => /^ANSWERED/.test(a));
+  ok(answers.length > 100 && through.length === 0, `none of the ${answers.length} commands Tauri has answers the page ${JSON.stringify(through.slice(0, 4))}`);
   const raw = await evaluate(`
     const get = (u, o) => fetch(u, o).then(async (r) => r.status + " " + (await r.text()).slice(0, 80), (e) => "failed");
-    return [await get("ipc://localhost/plugin%3Aapp%7Cversion", { method: "POST" }), await get("tauri://localhost/index.html"), typeof window.__TAURI__];`);
-  ok(!/^200/.test(raw[0]) && raw[1] === "failed" && raw[2] === "undefined", `nor by hand: ${JSON.stringify(raw)}`);
+    return [await get("ipc://localhost/plugin%3Aapp%7Cversion", { method: "POST" }), await get("tauri://localhost/index.html"), typeof window.__TAURI__, window.webkit?.messageHandlers?.ipc === undefined];`);
+  ok(raw[0] === "failed" && raw[1] === "failed" && raw[2] === "undefined" && raw[3], `nor by hand: ${JSON.stringify(raw)}`);
 
   // --- it goes nowhere else
   const press = async (sel) => {
@@ -215,13 +107,30 @@ async function main() {
     ok(at.startsWith(engine.origin) && JSON.stringify(new_) === JSON.stringify(browser) && direct.length === 0 && windows().length === 1, `${what}: the window stays${browser.length ? ", the browser opens it" : ", nothing opens"} (${JSON.stringify(new_)}${direct})`);
   };
   const o = other.origin;
-  await stays("a script's location", `location.href = "${o}/1"`, [`${o}/1`]);
-  await stays("a link", `const a = document.createElement("a"); a.href = "${o}/2"; document.body.append(a); a.click()`, [`${o}/2`]);
-  await stays("a link to a new window", `const a = document.createElement("a"); a.href = "${o}/3"; a.target = "_blank"; document.body.append(a); a.click()`, [`${o}/3`], true);
-  await stays("window.open", `window.open("${o}/4")`, [`${o}/4`], true);
-  await stays("a redirect of its own server's", `location.href = "/away"`, [`${o}/redirected`]);
-  await stays("a form sent elsewhere", `const f = document.createElement("form"); f.method = "post"; f.action = "${o}/5"; document.body.append(f); f.submit()`, [`${o}/5`]);
-  await stays("fifty links at once", `for (let i = 0; i < 50; i++) { const a = document.createElement("a"); a.href = "${o}/many" + i; a.target = "_blank"; document.body.append(a); a.click(); }`, [`${o}/many0`], true);
+  const link = (to, more = "") => `const a = document.createElement("a"); a.href = "${to}"; ${more} document.body.append(a); a.click()`;
+  const known = "https://anyway.audio/";
+  await stays("a script's location", `location.href = "${o}/1"`, []);
+  await stays("a link nobody pressed", link(known), []);
+  await stays("a redirect of its own server's", `location.href = "/away"`, []);
+  await stays("a form sent elsewhere", `const f = document.createElement("form"); f.method = "post"; f.action = "${o}/5"; document.body.append(f); f.submit()`, []);
+  await stays("a frame", `const f = document.createElement("iframe"); f.src = "${o}/6"; document.body.append(f)`, []);
+  await stays("a frame made by a press", `const f = document.createElement("iframe"); f.src = "${o}/7"; document.body.append(f)`, [], true);
+  await stays("a pressed link to the project's page", link(known + "x"), [known + "x"], true);
+  await stays("a pressed link to a new window", link(known + "y", `a.target = "_blank";`), [known + "y"], true);
+  await stays("fifty links at one press", `for (let i = 0; i < 50; i++) { ${link(`${known}many`, `a.target = "_blank";`).replaceAll("const a", "var a")} }`, [`${known}many`], true);
+  ok(!question(), "none of it asked anything");
+  // Elsewhere: the person is asked, with the whole address, once.
+  const long = `${o}/${"long".repeat(60)}`;
+  for (const [n, keys, opens] of [[1, ["Return"], []], [2, ["Escape"], []], [3, ["Tab", "Return"], [long]]]) {
+    await stays(`a pressed link elsewhere (${n})`, `for (let i = 0; i < 5; i++) { ${link(long).replaceAll("const a", "var a")} }`, [], true);
+    await until("the question", question);
+    if (n === 1) shoot("question");
+    const before = browsed().length;
+    await answer(...keys);
+    await until("the question gone", () => !question());
+    await sleep(700);
+    ok(JSON.stringify(browsed().slice(before)) === JSON.stringify(opens) && !question(), `the person is asked once; ${keys.join(" ")}: ${opens.length ? "it opens" : "nothing opens"}`);
+  }
   await stays("the app's own page", `location.href = "tauri://localhost/index.html"`, []);
   await stays("a request to the app without its token", `location.href = "tauri://localhost/do?choose=b2"`, []);
   await stays("a file", `location.href = "file:///etc/hostname"`, []);
@@ -233,10 +142,9 @@ async function main() {
   ok(true, "within its own origin it goes where it likes");
 
   // --- lost, and back
-  await evaluate(`onbeforeunload = () => "stay"`);
   tell(lost({ notices: [["Stagebox A <b>lost</b>", "<a href='http://example.com'>Console & co</a>"]] }));
   await until("the app's own page", async () => (await shown("#heading")) === "Stagebox A is not reachable");
-  ok(/not reachable . Anyway$/.test(title()) && (await shown("#lines")).includes("since 14:02"), "lost: the engine's page is gone, the app says so and since when, though the page asked to stay");
+  ok(/not reachable . Anyway$/.test(title()) && (await shown("#lines")).includes("since 14:02"), "lost: the engine's page is gone, the app says so and since when");
   await until("the notification", () => notices().length === 1);
   ok(notices()[0].body === "&lt;a href='http://example.com'&gt;Console &amp; co&lt;/a&gt;", `one notification, a name in it is never markup: ${notices()[0].body}`);
   const bad = await bus("menu");
@@ -271,6 +179,31 @@ async function main() {
   await evaluate(`document.querySelector('#engines button[data-id="a1"]').click()`);
   await until("the page again", async () => (await shown("#engine")) === "/");
   ok(cores().at(-1) === "fake core: choose a1", "the same engine chosen again: back on its page");
+
+  // --- forgetting all that do not answer
+  const off = (n) => ({ ...lost(), engines: Array.from({ length: n }, (_, i) => ({ id: `c${i}`, name: `Box ${i}`, state: "off", ok: false, answers: false })) });
+  tell(off(3));
+  await until("three lost", async () => (await shown("#engines")).includes("Box 2"));
+  await evaluate(`document.getElementById("forget-all").click()`);
+  ok((await shown("#forget-question")) === "Forget 3 engines that do not answer?", "to forget all that do not answer is asked first, with their number");
+  tell(off(2));
+  await until("another number", async () => !(await shown("#engines")).includes("Box 2"));
+  ok(await evaluate(`return document.getElementById("forget-ask").hidden`), "another number closes the question");
+  await evaluate(`document.getElementById("forget-all").click(); document.getElementById("forget-yes").click()`);
+  await until("asked", () => cores().at(-1) === "fake core: forget the lost");
+  ok(true, "and a yes goes to the core");
+  // A press on what has just come under the pointer.
+  tell({ ...off(2), engines: [engines[1], ...off(2).engines] });
+  await until("a row more", async () => (await shown("#engines")).includes("Console"));
+  const asked = cores().length;
+  await press("#engines li:nth-child(2) button");
+  const held = await shown("#error");
+  await sleep(1000);
+  await press("#engines li:nth-child(2) button");
+  await until("the second press", () => cores().length === asked + 1);
+  ok(/moved as you pressed/.test(held), `a row that slid under the pointer takes no press and says so ("${held}"); the next press counts`);
+  tell(page(5));
+  await until("the page", async () => (await shown("#engine")) === "/");
 
   // --- a second start
   const second = (...args) => spawnSync(APP, args, { env: { ...env, TAURI_WEBVIEW_AUTOMATION: "" }, encoding: "utf8", timeout: 10000 });
@@ -309,8 +242,8 @@ async function main() {
   await until("the page", async () => (await shown("#engine")) === "/");
   await sleep(1100);
   const before = browsed().length;
-  await evaluate(`onbeforeunload = () => "stay"; setInterval(() => { location.href = "/held" + Math.random() }, 5); setInterval(() => fetch("/alive"), 100)`);
-  await until("it is there", () => seen.at(-1).includes("/alive"));
+  await evaluate(`onbeforeunload = () => "stay"; setInterval(() => { location.href = "/held" + Math.random() }, 5)`);
+  await until("it is there", () => seen.some((s) => s.includes("/held")));
   tell(lost());
   await until("the page is gone", async () => {
     const n = seen.length;
@@ -319,7 +252,7 @@ async function main() {
   });
   await until("a window", () => windows().length === 1);
   ok(/not reachable . Anyway$/.test(title()) && browsed().length === before, `a page that fights to stay is gone too, and opened nothing in the browser meanwhile: "${title()}"`);
-  if (process.env.SHOTS) run("import", "-window", windows()[0], join(process.env.SHOTS, "after-held.png"));
+  shoot("after-held");
 
   // --- quit, and the next start
   second();
@@ -336,14 +269,12 @@ try {
   if (!existsSync(APP)) throw new Error(`missing: ${APP}`);
   await main();
 } catch (e) {
-  failures += 1;
+  failed.push(e.message);
   console.log(`FAIL ${e.message}`);
+  console.log(`--- at ${await where().catch(String)}: ${JSON.stringify(await call("POST", `/session/${id}/execute/sync`, { script: "return [document.title, document.body.innerText.slice(0, 400), typeof window.__show]", args: [] }, 5000).catch(String))}`);
+  console.log(`--- said: ${log.slice(-8).join(" | ").slice(0, 900)}`);
 } finally {
-  for (const c of started) c.kill("SIGTERM");
-  engine.s.close();
-  other.s.close();
-  await sleep(500);
-  rmSync(temp, { recursive: true, force: true });
+  await finish();
 }
-console.log(failures === 0 ? "live: all passed" : `live: ${failures} failed`);
-process.exit(failures === 0 ? 0 : 1);
+console.log(failed.length === 0 ? "live: all passed" : `live: ${failed.length} failed`);
+process.exit(failed.length === 0 ? 0 : 1);

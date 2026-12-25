@@ -5,12 +5,29 @@
 //! same. Few plain words, nothing that is not known: a connection that is gone says nothing of
 //! the engine's sound.
 
-use anyway_route_core::view::{isolated, tree::names_run_isolated};
+use anyway_route_core::view::isolated;
+
+use crate::history::{Event, EventKind};
 
 /// The app's name.
 pub const APP: &str = "Anyway";
 /// The tray's and the menu's last entry.
 pub const QUIT: &str = "Quit: alerts stop, audio goes on";
+/// The list of engines while it is empty.
+pub const NONE_YET: &str = "No engine found yet";
+/// The field an address is typed in.
+pub const ADDRESS_OF: &str = "Address of an engine";
+/// Beside the name of an engine that runs on this computer.
+pub const HERE: &str = "this computer";
+/// The page of an engine that answers, but that the window cannot open.
+pub const PAGE_STUCK: &str = "This engine's page does not open";
+/// What a press held back outside the matrix says (the matrix: `view::PRESS_MOVED`).
+pub const PAGE_MOVED: &str = "The page moved as you pressed. Nothing changed; press again.";
+/// The window was closed on a desktop with no tray: a notification's title and body.
+pub const GOES_ON: (&str, &str) = (
+    "Anyway goes on watching",
+    "This desktop has no tray, so the window is minimized. To stop, use File, Quit.",
+);
 /// While no engine has been found.
 pub const LOOKING: &str = "Looking for engines";
 /// Under it.
@@ -30,6 +47,15 @@ pub const OK: &str = "ok";
 pub const NOT_YET: &str = "has not answered yet";
 /// An engine whose address another device has now.
 pub const ANOTHER: &str = "another device answers at its address";
+/// A second copy of the app on the same folder.
+pub const SECOND: &str =
+    "Anyway is running a second time: this one keeps nothing of what it sees or is told.";
+/// Why nothing is kept, when a write does not end.
+pub const DISK_HANGS: &str = "the disk does not answer";
+/// The most characters of an alert's text shown.
+pub const TEXT_MOST: usize = 200;
+/// Every engine went within a few seconds.
+pub const ALL_GONE: &str = "No engine answers any more";
 /// Why nothing was watched.
 pub const GAP_ASLEEP: &str = "This computer slept, or held the app up.";
 pub const GAP_CLOSED: &str = "The app was closed.";
@@ -46,6 +72,19 @@ pub const NO_PAGE_LINES: [&str; 2] = [
     "It answers, and it is watched.",
     "It was started without its page, or its version has none.",
 ];
+/// Lets go of every engine that does not answer: what opens the question.
+pub const FORGET_LOST: &str = "Forget those that do not answer";
+/// Yes to [`forget_ask`], and beside one engine that does not answer.
+pub const FORGET: &str = "Forget";
+/// No to [`forget_ask`].
+pub const KEEP: &str = "Keep";
+/// The question before `n` engines that do not answer are let go of.
+pub fn forget_ask(n: usize) -> String {
+    match n {
+        1 => "Forget 1 engine that does not answer?".to_string(),
+        n => format!("Forget {n} engines that do not answer?"),
+    }
+}
 /// An address nobody can type.
 pub const TYPE_ADDRESS: &str = "Type an address or a name, for example 192.0.2.10";
 
@@ -108,6 +147,11 @@ pub fn long(ms: u64) -> String {
     }
 }
 
+/// Under [`ALL_GONE`], of `n` engines.
+pub fn all_gone(n: usize) -> String {
+    format!("All {n} went at once: this computer's own connection may be gone.")
+}
+
 /// When nothing was watched, from and to in seconds since 1970, and why.
 ///
 /// Where the clock was set for summer time in between, both say which time they are in: "from
@@ -136,9 +180,92 @@ fn utc_offset(min: i32) -> String {
     }
 }
 
+/// The most characters of a name shown: what stands after it stays readable.
+pub const NAME_MOST: usize = 40;
+
+/// Text from the network as it is shown everywhere: one line, nothing in it that hides or turns
+/// what is around it, at most `most` characters (then "…").
+pub fn clean(text: &str, most: usize) -> String {
+    let hides = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    let spaced = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c });
+    let shown: String = spaced.filter(|c| !hides(*c)).collect();
+    let shown = shown.trim();
+    if shown.chars().count() <= most {
+        return shown.to_string();
+    }
+    let cut: String = shown.chars().take(most.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// A name from the network as it is shown: cleaned, or "(no name)".
+pub fn name(text: &str) -> String {
+    match clean(text, NAME_MOST) {
+        shown if shown.is_empty() => "(no name)".to_string(),
+        shown => shown,
+    }
+}
+
+/// A name and where: "Desk at 192.0.2.10".
+pub fn name_at(who: &str, at: &str) -> String {
+    let at = at.strip_suffix(":65000").unwrap_or(at);
+    format!("{} at {at}", name(who))
+}
+
+/// What an engine says of others that state its device ID.
+pub fn same_id(others: &[String]) -> String {
+    match others {
+        [one] => format!("{one} states the same device ID"),
+        many => format!("{} others state the same device ID", many.len()),
+    }
+}
+
+/// An engine that answered and does not any more.
+pub fn lost(who: &str) -> String {
+    format!("{} does not answer", isolated(&name(who)))
+}
+
+/// The engine chosen, at another address than it was.
+pub fn now_at(who: &str, at: &str) -> String {
+    format!("{} now", name_at(who, at))
+}
+
+/// Under it.
+pub fn was_at(at: &str) -> String {
+    let at = at.strip_suffix(":65000").unwrap_or(at);
+    format!("It was at {at}. It was started again, or it is another with its device ID.")
+}
+
+/// Who answered at an address a person typed.
+pub fn answered(who: &str, at: &str) -> String {
+    format!("{} answered at {at}.", name(who))
+}
+
+/// Somebody answers where none was known.
+pub fn answers_here(who: &str, at: &str) -> String {
+    format!("{} answers at {at}", name(who))
+}
+
+/// What answers at an address typed is another kind of device.
+pub fn no_engine(who: &str, at: &str) -> String {
+    format!("{} is no Anyway engine", name_at(who, at))
+}
+
+/// An alert's `text` with what it is `about`, unless it says that itself.
+pub fn alert(about: &str, text: &str) -> String {
+    match about.is_empty() || text.contains(about) {
+        true => text.to_string(),
+        false => format!("{}: {text}", name(about)),
+    }
+}
+
 /// The button that takes a device.
 pub fn use_it(name: &str) -> String {
-    format!("Use {}", isolated(name))
+    format!("Use {}", isolated(&self::name(name)))
 }
 
 /// Another device answers where one the person chose was to be.
@@ -149,14 +276,34 @@ pub fn other_here(at: &str) -> String {
 /// Which: `was` is the one that did before.
 pub fn other_who(name: &str, was: Option<&String>) -> String {
     match was {
-        Some(was) => format!("It is {}; it was {was}.", isolated(name)),
-        None => format!("It is {}.", isolated(name)),
+        Some(was) => format!("It is {}; it was {was}.", isolated(&self::name(name))),
+        None => format!("It is {}.", isolated(&self::name(name))),
     }
 }
 
 /// The disk took nothing: `why`, in the system's words.
 pub fn not_kept(why: &str) -> String {
     format!("What is seen cannot be kept on this computer's disk ({why}).")
+}
+
+/// A record of the history in a sentence, without its time ([`time`] of `at / 1000`).
+pub fn event(clock: &LocalClock, e: &Event, now: u64) -> String {
+    let who = name(&e.name);
+    let text = clean(&e.text, TEXT_MOST);
+    match e.kind {
+        EventKind::Found => format!("{who} was found"),
+        EventKind::Lost => format!("{who} does not answer"),
+        EventKind::AllLost => format!("{ALL_GONE}. {text}"),
+        EventKind::Back => format!("{who} is back {text}"),
+        EventKind::Unsteady => format!("{who} comes and goes"),
+        EventKind::Steady => format!("{who} stays; {text}"),
+        EventKind::Attention => format!("{who}: {text}"),
+        EventKind::Settled => format!("{who}: over: {text}"),
+        EventKind::Gap => gap(clock, e.from / 1000, e.at / 1000, now, &text),
+        EventKind::ClockSet => text,
+        EventKind::Dropped => format!("{who} left the list, which was full"),
+        EventKind::Other => [who, text].join(": "),
+    }
 }
 
 /// `n` engines in words.
@@ -167,14 +314,16 @@ pub fn engines(n: usize) -> String {
     }
 }
 
-/// The names of several: three at most, and how many more.
+/// The names of several: three at most, and how many more. For a notification: plain text, with
+/// no mark in it that a system would show as a box.
 pub fn names(of: &[String]) -> String {
     const MOST: usize = 3;
-    if of.len() <= MOST {
-        return names_run_isolated(of);
+    let said: Vec<String> = of.iter().take(MOST).map(|n| name(n)).collect();
+    let said = said.join(", ");
+    match of.len().saturating_sub(MOST) {
+        0 => said,
+        more => format!("{said} and {more} more"),
     }
-    let said: Vec<String> = of.iter().take(MOST).map(|n| isolated(n)).collect();
-    format!("{} and {} more", said.join(", "), of.len() - MOST)
 }
 
 /// All engines in a line: `off` of them do not answer, `ill` of the others need attention.
@@ -272,6 +421,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_record_of_the_history_is_a_sentence() {
+        let said = |kind, text: &str| {
+            let e = Event {
+                at: NOW * 1000,
+                from: (NOW - 3_600) * 1000,
+                kind,
+                engine: "x".into(),
+                name: "Desk\u{202e}".into(),
+                text: text.into(),
+            };
+            event(&utc(), &e, NOW)
+        };
+        assert_eq!(said(EventKind::Lost, ""), "Desk does not answer");
+        assert_eq!(
+            said(EventKind::Back, "after 3 min"),
+            "Desk is back after 3 min"
+        );
+        assert_eq!(said(EventKind::Attention, "late\n"), "Desk: late");
+        assert_eq!(
+            said(EventKind::Gap, GAP_CLOSED),
+            "Nothing was watched from 13:05 to 14:05. The app was closed."
+        );
+    }
+
+    #[test]
     fn how_long_is_said_roughly() {
         let said = |s: u64| long(s * 1000);
         assert_eq!(said(40), "40 s");
@@ -291,6 +465,12 @@ pub(crate) mod tests {
             summary(9, 2, 3),
             "9 engines, 2 do not answer, 3 need attention"
         );
+    }
+
+    #[test]
+    fn the_question_before_forgetting_says_how_many() {
+        assert_eq!(forget_ask(1), "Forget 1 engine that does not answer?");
+        assert_eq!(forget_ask(3), "Forget 3 engines that do not answer?");
     }
 
     #[test]

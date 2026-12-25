@@ -1095,7 +1095,7 @@ async function main() {
   ok(await until("all devices again", async () => same(await browser.evaluate(`[...document.querySelectorAll('#matrix tr.device th.rh .fold-name')].map((e) => e.textContent)`), allRows)), "All devices draws the whole matrix again");
 
   // 8a. The trace: a panel at 1280 px, a sheet below 1200 px.
-  const traceText = (sel) => browser.evaluate(`(() => { const t = document.querySelector(${JSON.stringify(sel)}); return t && !t.hidden ? { what: (t.querySelector('p.what') || {}).textContent || '', h3: [...t.querySelectorAll('h3')].map((h) => h.textContent), quiet: (t.querySelector('p.quiet') || {}).textContent || '' } : null; })()`);
+  const traceText = (sel) => browser.evaluate(`(() => { const t = document.querySelector(${JSON.stringify(sel)}); return t && !t.hidden ? { what: ((t.querySelector('p.what') || {}).textContent || '').replace(/[\\u2066-\\u2069]/g, ''), h3: [...t.querySelectorAll('h3')].map((h) => h.textContent), quiet: (t.querySelector('p.quiet') || {}).textContent || '' } : null; })()`);
   const litCount = () => browser.evaluate(`document.querySelectorAll('#matrix td.lit').length`);
   await browser.evaluate(HELPERS);
   const deskRow = await browser.evaluate(`__cell("Studio desk 2", ${JSON.stringify(outA(1))}).dataset.row`);
@@ -1577,9 +1577,9 @@ async function main() {
     await settled(browser);
   await browser.touchDown(at);
     await sleep(600);
-    const said = await until("the callout", () => browser.evaluate(`(() => { const c = document.querySelector('.callout[role=tooltip]'); return c ? { from: c.querySelector('.from')?.textContent ?? '', lines: c.querySelectorAll('p').length, tapped: document.querySelectorAll('td.tapped').length } : null; })()`));
+    const said = await until("the callout", () => browser.evaluate(`(() => { const c = document.querySelector('.callout[role=tooltip]'); return c ? { from: (c.querySelector('.from')?.textContent ?? '').replace(/[\\u2066-\\u2069]/g, ''), lines: c.querySelectorAll('p').length, tapped: document.querySelectorAll('td.tapped').length } : null; })()`));
     // The core's words for this cell: its crossing, whose label is the cell's aria-label.
-    const words = await browser.evaluate(`(() => { ${HELPERS}; const c = document.querySelector('.callout'); const b = __cell("Kitchen line 1", ${JSON.stringify(kitchenC2)}); return { to: c.querySelectorAll('p')[1].textContent, then: c.querySelector('.then').textContent, label: b.getAttribute('aria-label') }; })()`);
+    const words = await browser.evaluate(`(() => { ${HELPERS}; const c = document.querySelector('.callout'); const b = __cell("Kitchen line 1", ${JSON.stringify(kitchenC2)}); return { to: c.querySelectorAll('p')[1].textContent.replace(/[\\u2066-\\u2069]/g, ''), then: c.querySelector('.then').textContent, label: b.getAttribute('aria-label') }; })()`);
     ok(
       said.lines === 3 &&
         said.tapped === 1 &&
@@ -1702,7 +1702,7 @@ async function signalTree(browser) {
   );
   // The trace as drawn: its heading line and the kinds of its steps.
   const traceText = () =>
-    browser.evaluate(`(() => { const t = [document.getElementById('trace'), document.getElementById('sheet')].find((x) => !x.hidden); if (!t) return null; return { what: t.querySelector('.what')?.textContent ?? '', kinds: [...t.querySelectorAll('ol.steps > li > .k')].map((k) => k.textContent) }; })()`);
+    browser.evaluate(`(() => { const t = [document.getElementById('trace'), document.getElementById('sheet')].find((x) => !x.hidden); if (!t) return null; return { what: (t.querySelector('.what')?.textContent ?? '').replace(/[\\u2066-\\u2069]/g, ''), kinds: [...t.querySelectorAll('ol.steps > li > .k')].map((k) => k.textContent) }; })()`);
   const closeTrace = () => browser.evaluate(`[document.getElementById('trace-close'), document.getElementById('sheet-close')].find((b) => b.offsetParent !== null).click()`);
   // A branch opens its trace on the receive.
   await browser.evaluate(`document.querySelector('#tree tr.branch button').click()`);
@@ -1710,6 +1710,19 @@ async function signalTree(browser) {
     const t = await traceText();
     return t && t.what.includes('Engine TB') ? t : null;
   });
+  // The names stand in marks that keep each in its own writing direction (view::isolated): they
+  // take no room, and what is copied has none.
+  const marks = await browser.evaluate(`(() => {
+    const p = [...document.querySelectorAll('.what')].find((x) => x.offsetParent !== null);
+    const wide = (t) => { const c = p.cloneNode(false); c.style.cssText = 'position:absolute;white-space:nowrap;width:auto'; c.textContent = t; p.after(c); const w = c.getBoundingClientRect().width; c.remove(); return w; };
+    const bare = p.textContent.replace(/[\\u2066-\\u2069]/g, '');
+    getSelection().selectAllChildren(p);
+    const data = new DataTransfer();
+    p.dispatchEvent(new ClipboardEvent('copy', { clipboardData: data, bubbles: true, cancelable: true }));
+    getSelection().removeAllRanges();
+    return { marked: p.textContent !== bare, wider: wide(p.textContent) - wide(bare), copied: data.getData('text/plain'), bare };
+  })()`);
+  ok(marks.marked && Math.abs(marks.wider) < 0.01 && marks.copied === marks.bare, `the marks around names take no room and are not copied (${JSON.stringify(marks)})`);
   ok(rx.what === "Tree desk 1 → Engine TB Out 1", `tree: a branch opens a Receive trace (${JSON.stringify(rx)})`);
   await closeTrace();
   // A root opens a Send trace, on its first channel.
@@ -2359,7 +2372,7 @@ async function mockupScene(browser) {
 
   // desktop-matrix: Unlocked, the trace from Console mix 1's name.
   await browser.evaluate(`${nameOfRow(mixRow)}.click()`);
-  await until("Console mix 1's trace", () => browser.evaluate(`!document.getElementById('trace').hidden && (document.querySelector('#trace p.what')?.textContent ?? '').startsWith('Console mix')`));
+  await until("Console mix 1's trace", () => browser.evaluate(`!document.getElementById('trace').hidden && (document.querySelector('#trace p.what')?.textContent ?? '').replace(/[\\u2066-\\u2069]/g, '').startsWith('Console mix')`));
   await shot("desktop-matrix.png");
   await dark("desktop-matrix-dark.png");
   await browser.evaluate(`document.getElementById('trace-close').click()`);
@@ -2368,7 +2381,7 @@ async function mockupScene(browser) {
   await browser.evaluate(`document.getElementById('lock').click()`);
   await until("Locked", () => browser.evaluate(`document.body.classList.contains('locked')`));
   await click(browser, await cellAt(browser, "Laptop play 1", outputColKey(keyCon, 7)));
-  await until("the red crosspoint's trace", () => browser.evaluate(`!document.getElementById('trace').hidden && (document.querySelector('#trace p.what')?.textContent ?? '').startsWith('Laptop play 1')`));
+  await until("the red crosspoint's trace", () => browser.evaluate(`!document.getElementById('trace').hidden && (document.querySelector('#trace p.what')?.textContent ?? '').replace(/[\\u2066-\\u2069]/g, '').startsWith('Laptop play 1')`));
   const tapped = await browser.evaluate(`[...document.querySelectorAll('#matrix td.tapped')].map((td) => td.querySelector('button.x')?.getAttribute('aria-label') ?? '')`);
   ok(
     routed(cc, "Laptop play", 1, 7) && tapped.length === 1 && tapped[0].startsWith("Laptop play 1 → Console In 7"),

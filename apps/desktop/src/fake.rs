@@ -4,6 +4,7 @@
 //! Stands in for the app core in the shell's own tests (feature `fake-core`, never in a release): it
 //! shows what the file named by `ANYWAY_FAKE_CORE` says, read again when it changes, and prints
 //! what it is asked for.
+#![allow(clippy::print_stderr, clippy::print_stdout)]
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,6 +26,7 @@ struct Script {
     say: Vec<String>,
     offer: Option<(String, String)>,
     gap: Option<String>,
+    answered: Option<String>,
     trouble: Option<String>,
     /// Title and body, sent once each time the file is read.
     notices: Vec<(String, String)>,
@@ -37,6 +39,7 @@ struct ScriptEngine {
     name: String,
     state: String,
     ok: bool,
+    answers: bool,
     chosen: bool,
     own: bool,
     here: bool,
@@ -49,6 +52,7 @@ impl Script {
             name: e.name,
             state: e.state,
             ok: e.ok,
+            answers: e.answers,
             chosen: e.chosen,
             own: e.own,
             here: e.here,
@@ -74,6 +78,7 @@ impl Script {
             engines,
             view,
             gap: self.gap,
+            answered: self.answered,
             trouble: self.trouble,
         }
     }
@@ -159,6 +164,10 @@ impl Core for Fake {
 
     fn forget(&self, id: &str) {
         println!("fake core: forget {id}");
+    }
+
+    fn forget_lost(&self) {
+        println!("fake core: forget the lost");
     }
 
     fn notices(&self) -> Vec<Notice> {

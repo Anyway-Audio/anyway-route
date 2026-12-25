@@ -45,8 +45,22 @@ impl Page {
     }
 
     fn serve_at(port: u16) -> Page {
+        Page::saying("200 OK", port)
+    }
+
+    /// One that answers with this status.
+    fn saying(status: &'static str, port: u16) -> Page {
         use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        // The one before it on this port lets go of it on its own thread.
+        let bind = || std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+        let listener = (0..100).find_map(|_| {
+            let bound = bind().ok();
+            if bound.is_none() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            bound
+        });
+        let listener = listener.expect("the port is free within 2 s");
         let port = listener.local_addr().unwrap().port();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
@@ -56,7 +70,8 @@ impl Page {
                     return;
                 }
                 let _ = c.read(&mut [0; 512]);
-                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                let said = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
+                let _ = c.write_all(said.as_bytes());
             }
         });
         Page { port, stop }
@@ -154,6 +169,11 @@ impl Face {
 
     fn at(&self) -> String {
         format!("127.0.0.1:{}", self.port)
+    }
+
+    /// Where its page is.
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/", self.page.as_ref().unwrap().port)
     }
 
     fn gone(mut self) -> u16 {
@@ -279,6 +299,7 @@ fn this_computers_own_engine_is_found_and_shown_with_nothing_chosen() {
             name: "Desk".into(),
             state: "ok".into(),
             ok: true,
+            answers: true,
             chosen: true,
             own: false,
             here: true,
@@ -298,9 +319,7 @@ fn an_engine_typed_is_remembered_and_its_loss_and_return_are_told_once() {
     app.stop();
     let app = start(&dir, None, None);
     until(&app, "its page again", |s| page(s).is_some());
-    // Past the quiet after a start.
-    std::thread::sleep(Duration::from_secs(31));
-    let port = face.gone();
+    let (port, went) = (face.gone(), Instant::now());
     let s = until(&app, "lost", |s| page(s).is_none());
     let (heading, lines, offer) = say(&s);
     assert_eq!(heading, "Desk does not answer");
@@ -313,6 +332,9 @@ fn an_engine_typed_is_remembered_and_its_loss_and_return_are_told_once() {
         told.extend(app.notices());
         !told.is_empty()
     });
+    // Right after the start, too.
+    let took = went.elapsed();
+    assert!(took < Duration::from_secs(6), "told after {took:?}");
     let face = Face::serve("Desk", 1, port);
     until(&app, "back", |s| page(s).is_some_and(|p| p.1 != first));
     until(&app, "told of it", |_| {
@@ -353,6 +375,43 @@ fn another_engine_at_the_address_is_offered_and_never_shown_by_itself() {
     let app = start(&dir, None, None);
     let s = until(&app, "its page again", |s| page(s).is_some());
     assert_eq!(s.title, "Lobby");
+}
+
+/// The window went to this computer's own engine by itself: that one is the one chosen from then
+/// on. Lost, it is said by name; another device at its address is offered, never opened.
+#[test]
+fn an_engine_the_window_went_to_by_itself_is_the_one_chosen() {
+    let dir = Folder::new("by-itself");
+    let face = Face::serve("Desk", 1, 0);
+    let app = start(&dir, None, Some(face.port));
+    until(&app, "its page", |s| page(s).is_some());
+    let port = face.gone();
+    let s = until(&app, "lost", |s| page(s).is_none());
+    let (heading, lines, _) = say(&s);
+    assert_eq!(
+        (s.title.as_str(), heading.as_str()),
+        ("Desk", "Desk does not answer")
+    );
+    assert!(lines[0].starts_with("Since "), "{lines:?}");
+    let face = Face::serve("Stranger", 2, port);
+    let s = until(&app, "the other is there", |s| {
+        assert!(page(s).is_none(), "opened by itself: {s:?}");
+        matches!(&s.view, View::Say { offer: Some(_), .. })
+    });
+    let (heading, lines, offer) = say(&s);
+    assert_eq!(heading, format!("Another device answers at {}", face.at()));
+    assert_eq!(lines, ["It is Stranger; it was Desk."]);
+    // Nor after a start.
+    app.stop();
+    let app = start(&dir, None, Some(port));
+    let s = until(&app, "said again", |s| {
+        assert!(page(s).is_none(), "opened by itself: {s:?}");
+        matches!(&s.view, View::Say { offer: Some(_), .. })
+    });
+    assert_eq!(s.title, "Desk");
+    app.choose(&offer.unwrap().0);
+    let s = until(&app, "its page", |s| page(s).is_some());
+    assert_eq!(s.title, "Stranger");
 }
 
 /// Two that say no device ID, one after the other at one address, are two devices.
@@ -481,6 +540,118 @@ fn it_is_driven_from_inside_a_runtime_and_let_go_of_inside_its_own_call() {
     });
 }
 
+/// Everything shown and told for `secs`.
+fn follow(app: &App, secs: u64) -> (Vec<Shown>, Vec<Notice>) {
+    let (start, mut all, mut told) = (Instant::now(), Vec::<Shown>::new(), Vec::new());
+    while start.elapsed() < Duration::from_secs(secs) {
+        let s = app.shown();
+        if all.last() != Some(&s) {
+            all.push(s);
+        }
+        told.extend(app.notices());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    (all, told)
+}
+
+/// Two engines with one device ID, the window on the second one typed, `a`.
+fn clones(tag: &str, a: &str, b: &str) -> (Folder, Face, Face, App) {
+    let dir = Folder::new(tag);
+    let (one, other) = (Face::serve(a, 1, 0), Face::serve(b, 1, 0));
+    let app = start(&dir, Some(other.at()), None);
+    until(&app, "the first", |s| page(s).is_some());
+    app.choose_address(&one.at()).unwrap();
+    let url = one.url();
+    until(&app, "the one typed", |s| {
+        page(s).is_some_and(|p| p.0 == url)
+    });
+    (dir, one, other, app)
+}
+
+/// Review r1 and r2: the clone chosen goes; the other, whatever its name, is not opened.
+#[test]
+fn the_page_of_a_clone_is_never_opened_by_itself() {
+    for (tag, a, b) in [("clone-name", "Desk", "Lobby"), ("clone", "Route", "Route")] {
+        let (_dir, one, _other, app) = clones(tag, a, b);
+        let url = one.url();
+        let (all, _) = follow(&app, 4);
+        let on = |s: &Shown| page(s).is_some_and(|p| p.0 == url);
+        assert!(all.iter().all(on), "the window flips: {all:#?}");
+        assert!(
+            all.last().unwrap().engines.iter().all(|e| !e.ok),
+            "said of both"
+        );
+        one.gone();
+        let (all, told) = follow(&app, 7);
+        assert!(all
+            .iter()
+            .all(|s| s.title == a && (page(s).is_none() || on(s))));
+        let gone = format!("{a} does not answer");
+        assert!(told.iter().any(|n| n.title == gone), "{told:?}");
+    }
+}
+
+/// Review r8: the engine chosen is off as the app starts, and its clone answers.
+#[test]
+fn a_clone_is_not_opened_when_the_one_chosen_is_off_at_the_start() {
+    let dir = Folder::new("clone-start");
+    let desk = Face::serve("Desk", 1, 0);
+    let app = start(&dir, Some(desk.at()), None);
+    until(&app, "its page", |s| page(s).is_some());
+    app.stop();
+    let at = desk.at();
+    desk.gone();
+    let lobby = Face::serve("Lobby", 1, 0);
+    let app = start(&dir, None, Some(lobby.port));
+    let (all, _) = follow(&app, 6);
+    assert!(all.iter().all(|s| page(s).is_none()), "{all:#?}");
+    assert_eq!(all.last().unwrap().title, "Desk");
+    let kept = std::fs::read_to_string(dir.0.join("chosen-engine.json")).unwrap();
+    assert!(kept.contains(&at), "{kept}");
+}
+
+/// Review r3: two that say one ID and no number are listed both, and renamed neither is lost.
+#[test]
+fn two_of_one_id_renamed_are_not_told_as_lost() {
+    let (_dir, a, b, app) = clones("renamed", "Route", "Route");
+    follow(&app, 2);
+    rename(&a, "Desk");
+    std::thread::sleep(Duration::from_millis(150));
+    rename(&b, "Desk");
+    let (all, told) = follow(&app, 8);
+    let lost = |n: &Notice| n.title.contains("does not answer");
+    assert!(!told.iter().any(lost), "{told:?}");
+    assert_eq!(all.last().unwrap().engines.len(), 2);
+}
+
+/// The person typed an address: who answered there is said, and it is that device from then on.
+#[test]
+fn who_answered_at_the_address_typed_is_said() {
+    let dir = Folder::new("answered");
+    let face = Face::serve("Desk", 1, 0);
+    let app = start(&dir, None, None);
+    app.choose_address(&face.at()).unwrap();
+    let s = until(&app, "its page", |s| {
+        if let View::Say { heading, .. } = &s.view {
+            assert!(
+                !heading.contains("nother"),
+                "none was there before: {heading}"
+            );
+        }
+        page(s).is_some()
+    });
+    assert_eq!(s.answered, Some(format!("Desk answered at {}.", face.at())));
+    app.stop();
+    let port = face.gone();
+    let _face = Face::serve("Lobby", 2, port);
+    let app = start(&dir, None, None);
+    let s = until(&app, "another", |s| {
+        assert!(page(s).is_none(), "{s:?}");
+        matches!(&s.view, View::Say { offer: Some(_), .. })
+    });
+    assert_eq!(s.title, "Desk");
+}
+
 /// The engine answers and its page does not (the engine has just started, say): said, and shown
 /// once it does.
 #[test]
@@ -501,4 +672,53 @@ fn a_page_is_shown_only_once_it_answers() {
     assert!(!s.problem, "the engine is well");
     let _page = Page::serve_at(port);
     until(&app, "its page", |s| page(s).is_some());
+}
+
+/// An engine started without its page answers there with 404: that is no page to show.
+#[test]
+fn an_answer_that_is_no_page_is_never_shown() {
+    let dir = Folder::new("no-page");
+    let mut face = Face::serve("Desk", 1, 0);
+    let port = face.page.take().unwrap().port;
+    let none = Page::saying("404 Not Found", port);
+    let app = start(&dir, Some(face.at()), None);
+    until(&app, "said", |s| {
+        assert!(page(s).is_none());
+        matches!(&s.view, View::Say { heading, .. } if heading.replace(['\u{2068}', '\u{2069}'], "") == "Desk has no page")
+    });
+    drop(none);
+    let _page = Page::serve_at(port);
+    until(&app, "its page", |s| page(s).is_some());
+}
+
+#[test]
+fn those_that_do_not_answer_are_let_go_of_together() {
+    let dir = Folder::new("forget-lost");
+    let (stays, one, two) = (
+        Face::serve("Stays", 1, 0),
+        Face::serve("One", 2, 0),
+        Face::serve("Two", 3, 0),
+    );
+    let app = start(&dir, Some(one.at()), None);
+    let named = |s: &Shown, n: usize| s.engines.iter().filter(|e| e.answers).count() == n;
+    until(&app, "the first", |s| named(s, 1));
+    app.choose_address(&two.at()).unwrap();
+    until(&app, "the second", |s| named(s, 2));
+    app.choose_address(&stays.at()).unwrap();
+    until(&app, "all three", |s| named(s, 3));
+    one.gone();
+    two.gone();
+    let s = until(&app, "two lost", |s| named(s, 1));
+    assert_eq!(s.engines.len(), 3);
+    assert!(s.engines.iter().all(|e| e.answers == e.ok));
+    app.forget_lost();
+    let s = until(&app, "one left", |s| s.engines.len() == 1);
+    assert!(s.engines[0].name == "Stays" && s.engines[0].answers);
+}
+
+/// "Each call returns at once, from any thread": a shell holds one app for all of its threads.
+#[test]
+fn the_app_is_held_by_any_thread() {
+    fn held<T: Send + Sync>() {}
+    held::<App>();
 }
