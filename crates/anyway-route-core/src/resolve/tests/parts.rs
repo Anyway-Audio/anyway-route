@@ -2027,3 +2027,207 @@ fn how_sure_it_is_of_whom_it_takes() {
         assert_eq!(told(&acts), None, "{two:?}");
     }
 }
+
+/// Rule 21: who has been heard alone while nobody plays, since when: another starts anew, and a gap
+/// of 2 s ends it.
+#[test]
+fn how_long_a_newcomer_has_been_heard() {
+    let ask = |last_ms: u64, heard: &[(u8, u8)]| {
+        let mut sub = playing_from([None, None]);
+        sub.state.fine = Fine::Found;
+        sub.joined.as_mut().unwrap().listening = true;
+        known_by(&mut sub, 9);
+        sub.heard_ms = Some(50_000);
+        sub.newcomer = Some((host(8), 90_000, last_ms));
+        let own = [pair_from("Pulpit", 1)];
+        settle(
+            &mut sub,
+            &own,
+            &found(&[]),
+            Some(&window(1, heard, &[])),
+            100_000,
+            &mut Vec::new(),
+        );
+        sub.newcomer
+    };
+    let since = |n, since_ms, last_ms| Some((host(n), since_ms, last_ms));
+    assert_eq!(ask(99_900, &[(8, 8)]), since(8, 90_000, 100_000));
+    assert_eq!(ask(99_900, &[(7, 7)]), since(7, 100_000, 100_000));
+    assert_eq!(ask(98_000, &[]), since(8, 90_000, 98_000));
+    assert_eq!(ask(97_999, &[]), None);
+    assert_eq!(
+        ask(98_000, &[(7, 7), (6, 6)]),
+        since(8, 90_000, 98_000),
+        "not alone"
+    );
+}
+
+/// Rule 14: which path is down is known on through a session joined over the one that runs, and is
+/// learned anew by any other.
+#[test]
+fn a_session_joined_over_the_running_one_keeps_which_path_is_down() {
+    for (ssrc, down) in [(9, true), (7, false)] {
+        let mut sub = playing_from([None, Some(109)]);
+        (sub.path_down, sub.state.flags.first_path_down) = (Some((0, 50_000)), true);
+        let own = [pair_from("Pulpit", 9)];
+        let look = window(1, &[(9, 9)], &[(109, ssrc)]);
+        settle(
+            &mut sub,
+            &own,
+            &found(&[]),
+            Some(&look),
+            100_000,
+            &mut Vec::new(),
+        );
+        assert_eq!(sub.path_down.is_some(), down);
+        assert_eq!(sub.state.flags.first_path_down, down);
+    }
+}
+
+/// Rule 21: a moved sender is named once it was heard for a while; every other reason at once, and
+/// each once.
+#[test]
+fn when_the_reason_of_a_silence_is_said() {
+    let mut sub = playing_from([Some(1), None]);
+    let mut say = |ms: u64, who: Who, before: bool| {
+        sub.now_ms = ms;
+        sub.lines.clear();
+        sub.say_who(who, before, at(GROUP));
+        (sub.state.stranger.clone(), sub.lines.len())
+    };
+    let moved = |n: u8| Who::Moved(host(n));
+    assert_eq!(say(1_000, moved(7), false), (None, 0));
+    assert_eq!(say(999 + MOVED_SAID_MS, moved(7), false), (None, 0));
+    let seven = Some(Stranger::Moved(host(7)));
+    assert_eq!(
+        say(1_000 + MOVED_SAID_MS, moved(7), false),
+        (seven.clone(), 1)
+    );
+    assert_eq!(say(9_000, moved(7), false), (seven, 0));
+    assert_eq!(
+        say(9_100, moved(8), false),
+        (None, 0),
+        "another one's time begins"
+    );
+    assert_eq!(
+        say(9_200, Who::Left(host(1)), false),
+        (Some(Stranger::Left(host(1))), 1)
+    );
+    let vox = || Who::Anothers("Vox".into());
+    assert_eq!(
+        say(9_300, vox(), false),
+        (Some(Stranger::Contested("Vox".into())), 1)
+    );
+    assert_eq!(
+        say(9_400, vox(), true),
+        (Some(Stranger::Before("Vox".into())), 1)
+    );
+    assert_eq!(say(9_500, Who::Nobody, false), (None, 0));
+}
+
+/// Rule 24: its device plays from another address: the old one is left, unless DNS-SD finds it there
+/// still, or it is another device. And a unit is written once, when it changed.
+#[test]
+fn what_a_new_address_of_its_unit_leaves() {
+    let unit = |device: Option<&str>, from: u8| Unit {
+        device: device.map(str::to_string),
+        from: Some(host(from)),
+        ..Unit::default()
+    };
+    let ask = |was: Unit, is: Unit, device_at: &[u8]| {
+        let mut sub = playing_from([Some(1), None]);
+        sub.unit = Some(was);
+        sub.device_at = device_at.iter().map(|n| host(*n)).collect();
+        let mut acts = Vec::new();
+        remember_unit(&mut sub, is.clone(), &mut acts);
+        assert_eq!(sub.unit, Some(is.clone()));
+        let written = acts.len();
+        remember_unit(&mut sub, is, &mut acts);
+        assert_eq!(acts.len(), written, "it is not written again");
+        (sub.has_left(host(1)), written)
+    };
+    let aa = |from| unit(Some("aa"), from);
+    assert_eq!(ask(aa(1), aa(7), &[7]), (true, 1));
+    assert_eq!(ask(aa(1), aa(7), &[1, 7]), (false, 1), "it is there still");
+    assert_eq!(
+        ask(aa(1), unit(Some("bb"), 7), &[]),
+        (false, 1),
+        "another device"
+    );
+    assert_eq!(
+        ask(unit(None, 1), unit(None, 7), &[]),
+        (false, 1),
+        "nothing tells the device"
+    );
+    assert_eq!(ask(aa(1), aa(1), &[]), (false, 0));
+    // With no description to keep it with, it is written when there is one.
+    let mut sub = playing_from([Some(1), None]);
+    let sdp = sub.stored_sdp.take();
+    let mut acts = Vec::new();
+    remember_unit(&mut sub, aa(1), &mut acts);
+    assert!(acts.is_empty() && sub.unwritten);
+    sub.stored_sdp = sdp;
+    remember_unit(&mut sub, aa(1), &mut acts);
+    assert!(acts.len() == 1 && !sub.unwritten);
+}
+
+/// Rules 19 and 21: where its name is announced is shown while it stays, silent, at an address of its
+/// own; and alert 33 only of what plays from the address its unit had.
+#[test]
+fn what_is_shown_of_where_it_is_announced_and_found() {
+    let show = |announced_at: &str, with: &dyn Fn(&mut Sub)| {
+        let (mut r, _) = Resolver::new(&[], true, 0);
+        let mut sub = playing_from([Some(1), None]);
+        with(&mut sub);
+        r.subs.insert(1, sub);
+        r.sources = vec![announced(of("Pulpit", 4, announced_at), 1)];
+        r.finish(100_000, Vec::new());
+        let state = r.state(1).unwrap();
+        (state.announced_at.is_some(), state.elsewhere)
+    };
+    let there = "239.10.0.2";
+    let missing = |s: &mut Sub| s.state.fine = Fine::Missing;
+    let by = |follow, ever| {
+        move |s: &mut Sub| {
+            (s.follow, s.ever, s.state.fine) = (Some(follow), ever, Fine::Missing);
+        }
+    };
+    assert_eq!(
+        show(there, &missing),
+        (false, None),
+        "its name is followed there"
+    );
+    assert!(show(there, &by(Follow::Sdp, false)).0);
+    assert!(!show(GROUP, &by(Follow::Sdp, false)).0, "it is there");
+    assert!(!show(there, &by(Follow::Address, false)).0);
+    assert!(
+        show(there, &|s| {
+            missing(s);
+            s.set[0] = true
+        })
+        .0
+    );
+    assert!(!show(there, &|s| s.set[0] = true).0, "while it plays");
+    let found = Some((host(1), host(7)));
+    let elsewhere = |s: &mut Sub| {
+        known_by(s, 1);
+        s.elsewhere = Some(host(7));
+    };
+    assert_eq!(show(GROUP, &elsewhere).1, found);
+    assert_eq!(
+        show(GROUP, &|s| {
+            elsewhere(s);
+            missing(s)
+        })
+        .1,
+        None
+    );
+    assert_eq!(
+        show(GROUP, &|s| {
+            elsewhere(s);
+            s.unit.as_mut().unwrap().from = Some(host(2))
+        })
+        .1,
+        None
+    );
+}
