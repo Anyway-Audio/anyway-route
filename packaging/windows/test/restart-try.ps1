@@ -86,20 +86,22 @@ switch ($Stage) {
         if (-not (Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object DisplayName -eq 'Anyway Route')) {
             [void](Invoke-Msi 'b6-install' @('/i', "`"$b6`"", 'NOSTART=1', '/qn', '/norestart'))
         }
-        Copy-Item (Join-Path $State 'bin-beta6\anyway-route.exe') "$engineDir\anyway-route.exe" -Force
-        Start-Stub "$engineDir\anyway-route.exe" @('run')
+        if (-not (Get-Process -Name anyway-route -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$engineDir\*" })) {
+            Copy-Item (Join-Path $State 'bin-beta6\anyway-route.exe') "$engineDir\anyway-route.exe" -Force
+            Start-Stub "$engineDir\anyway-route.exe" @('run')
+        } else { Write-Host 'the engine from the step before is still running' }
         if ($Stage -eq 'b6a') {
-            [void](Invoke-Msi 'b6a-repair-flags' @('/i', "`"$b6`"", 'REINSTALL=ALL', 'REINSTALLMODE=vomus', 'NOSTART=1', '/qn', '/norestart', 'REBOOT=ReallySuppress'))
+            [void](Invoke-Msi 'b6a-repair-flags' @('/i', "`"$b6`"", 'REINSTALL=ALL', 'REINSTALLMODE=vamus', 'NOSTART=1', '/qn', '/norestart', 'REBOOT=ReallySuppress'))
         } else {
             Write-Host 'next: the repair as a person would run it; a restart here ends this machine (the log above is then the answer)'
-            [void](Invoke-Msi 'b6b-repair-plain' @('/i', "`"$b6`"", 'REINSTALL=ALL', 'REINSTALLMODE=vomus', 'NOSTART=1', '/qn'))
+            [void](Invoke-Msi 'b6b-repair-plain' @('/i', "`"$b6`"", 'REINSTALL=ALL', 'REINSTALLMODE=vamus', 'NOSTART=1', '/qn'))
             [void](Invoke-Msi 'b6-uninstall' @('/x', "`"$b6`"", '/qn', '/norestart'))
         }
     }
     'install' { [void](Invoke-Msi 'install' @('/i', "`"$msiA`"", 'NOSTART=1', '/qn')) }
     'repair' {
         Start-Programs
-        [void](Invoke-Msi 'repair' @('/i', "`"$msiA`"", 'REINSTALL=ALL', 'REINSTALLMODE=vomus', 'NOSTART=1', '/qn'))
+        [void](Invoke-Msi 'repair' @('/i', "`"$msiA`"", 'REINSTALL=ALL', 'REINSTALLMODE=vamus', 'NOSTART=1', '/qn'))
     }
     'update' {
         Start-Programs

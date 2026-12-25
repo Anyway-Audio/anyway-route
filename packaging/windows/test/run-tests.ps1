@@ -315,7 +315,7 @@ try {
     # Repair: with the engine running, the engine is stopped and put back, once.
     $eng = Start-Stub "$engineDir\anyway-route.exe" @('run')
     if ($app.HasExited) { $app = Start-Stub "$appDir\anyway-desktop.exe" @() }
-    $r = Invoke-Msi 'repair' @('/i', "`"$full7`"", 'REINSTALL=ALL', 'REINSTALLMODE=vomus', 'NOSTART=1')
+    $r = Invoke-Msi 'repair' @('/i', "`"$full7`"", 'REINSTALL=ALL', 'REINSTALLMODE=vamus', 'NOSTART=1')
     Check ($r.Code -eq 0) "repair with engine and app running: exit $($r.Code) (1641 would be a restart, 3010 one asked for)"
     Check ($eng.HasExited -and @(Get-Rules).Count -eq 2 -and @(Get-ScheduledTask -TaskName 'Anyway Route').Count -eq 1) 'repair replaced the engine file (stopped it) and left one task and two rules'
 
@@ -392,7 +392,7 @@ try {
         # computer restarted; a repair is /i with REINSTALL=ALL.) Does beta.6 itself restart a computer when it is repaired with the engine running? (Only
         # the command line says no restart; the exit code says whether it wanted one: 3010.)
         if ($TryBeta6Repair) {
-        $r = Invoke-Msi 'repair-beta6' @('/i', "`"$Beta6Msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=vomus', 'NOSTART=1')
+        $r = Invoke-Msi 'repair-beta6' @('/i', "`"$Beta6Msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=vamus', 'NOSTART=1')
         Write-Host "  info  beta.6 repaired with the engine running: exit $($r.Code) (0 no restart wanted; 3010 beta.6 wants one, 1641 it would have done it)"
         }
         Copy-Item -LiteralPath (Join-Path $stub6 'anyway-route.exe') -Destination "$engineDir\anyway-route.exe" -Force -ErrorAction SilentlyContinue

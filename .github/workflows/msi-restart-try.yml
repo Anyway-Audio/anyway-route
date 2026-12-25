@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
 # A try, on this branch only: does an MSI of ours (or the released beta.6) ask for a restart of the
 # computer on repair, update, change or removal with the engine and the app running? A restart ends
 # the job: the runner is a fresh, throwaway machine. It publishes nothing, takes no secret and goes
