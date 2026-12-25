@@ -10,6 +10,7 @@ listed at its end.
 ## Unreleased
 
 - **Fixed** the licence notices of the prebuilt programs (`scripts/third-party-notices.py`): a crate's licence files are read from below its top folder too (a vendored part under its own licence was missing), each text once; the Rust standard library is named, and in the static musl build musl libc, with its licence text.
+- **Fixed** Windows: repairing the installation while Anyway Route runs no longer needs a restart of the computer.
 - **Docs:** the install pages say that a browser installed as a Flatpak cannot open `.local` names (use the address), and the Windows page says what was sent from Windows and heard right.
 
 ### Fixed: a packet in a device's name no longer moves or silences its route
