@@ -164,6 +164,11 @@ in_it "$rm_app_deps" >"$work/r1.txt" 2>&1 || { tail -20 "$work/r1.txt"; fail "re
 snapshot "$work/s1"
 if have anyway; then fail "anyway is still installed"; fi
 left=$(diff "$work/s0" "$work/s1" | grep '^[<>]' || true)
+# What the app made in the user's own folders by running (settings, the web view's storage) is the
+# user's, and stays; a package never reaches into a home folder.
+kept=$(printf '%s\n' "$left" | grep ' /home/' | grep -i 'anyway' || true)
+if [ -n "$kept" ]; then say "kept, the user's own: $(printf '%s\n' "$kept" | grep -c .) entries under $(printf '%s\n' "$kept" | sed 's|^> ||' | cut -d/ -f1-5 | sort -u | tr '\n' ' ')"; fi
+left=$(printf '%s\n' "$left" | grep -v ' /home/' || true)
 if [ -n "$left" ]; then
   mine=$(printf '%s\n' "$left" | grep -i 'anyway\|webkit\|appindicator' || true)
   echo "$left" | head -20
