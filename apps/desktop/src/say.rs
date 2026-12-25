@@ -28,6 +28,9 @@ pub const WINDOW_ENDED: &str = "the window stopped, and is tried again in a minu
 pub const UNRULED: &str = "Engines' pages are not shown";
 pub const UNRULED_WHY: &str = "The web engine could not store its rules on this computer, and without them a page could disturb it. Is the disk full? The menu Engine opens the page in the browser.";
 
+/// In the title while a page just loaded does not answer yet.
+pub const BUSY: &str = "the page is still busy loading";
+
 pub const NOTICES_FAIL: &str = if cfg!(target_os = "macos") {
     "Alerts are not allowed: System Settings, Notifications, Anyway"
 } else {
