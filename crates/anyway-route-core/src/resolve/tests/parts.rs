@@ -2438,3 +2438,42 @@ fn what_an_unannounced_unit_keeps() {
     assert_eq!(unit.session, Some((host(9), 9)));
     assert_eq!(unit.last.map(|l| l.from.0), Some(host(9)));
 }
+
+/// Rule 22: an announcement that does not give the sender is of its unit only from its own announcer.
+#[test]
+fn which_session_a_known_device_is_kept_with() {
+    for (origin, id, kept) in [(1, 1, 8), (8, 12, 12)] {
+        let mut sub = playing_from([Some(9), None]);
+        known_by(&mut sub, 8);
+        sub.unit.as_mut().unwrap().device = Some("aa".into());
+        (sub.known[0], sub.certain[0]) = (Some((at(GROUP), host(9))), true);
+        let mut own = of("Pulpit", origin, GROUP);
+        own.session_id = id;
+        let own = announced(own, 1);
+        sub.joined.as_mut().unwrap().key = Some(own.key.clone());
+        weigh_unit(
+            &mut sub,
+            &[own],
+            &found(&[(9, "aa")]),
+            100_000,
+            &mut Vec::new(),
+        );
+        assert!(!sub.state.flags.unit_replaced);
+        assert_eq!(sub.unit.unwrap().session, Some((host(8), kept)));
+    }
+}
+
+/// Rule 24: what DNS-SD finds is looked at at the next tick when it has changed, and once.
+#[test]
+fn a_change_of_the_devices_is_looked_at_once() {
+    let (mut r, _) = Resolver::new(&[], true, 0);
+    r.set_devices(found(&[(1, "aa")]));
+    r.set_devices(found(&[(1, "aa")]));
+    assert!(r.devices_new, "until it was looked at");
+    r.tick(100);
+    assert!(!r.devices_new);
+    r.set_devices(found(&[(1, "aa")]));
+    assert!(!r.devices_new, "the same again");
+    r.set_devices(found(&[(7, "aa")]));
+    assert!(r.devices_new);
+}
