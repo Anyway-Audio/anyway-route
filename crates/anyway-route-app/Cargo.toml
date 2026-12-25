@@ -64,6 +64,10 @@ name = "desktop"
 required-features = ["desktop"]
 
 
+[[example]]
+name = "load"
+required-features = ["desktop"]
+
 [dev-dependencies]
 # The engines' own face, served on loopback by the tests.
 anyway-route-core = { path = "../anyway-route-core", features = ["engine"] }

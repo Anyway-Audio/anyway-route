@@ -10,7 +10,7 @@ of its own.
 | Shell | How it reaches this crate |
 |---|---|
 | iPhone | `anyway-route-mobile`: UniFFI declarations only, no logic |
-| Desktop | directly, in Rust |
+| Desktop | directly, in Rust: feature `desktop` |
 
 - `src/control.rs`: one live mirror per device over OCP.1 on TCP. Keep-alive is 10 s and
   reconnects back off from 1 s to 30 s. Every engine's DevicesFound is added. A write waits 3 s
@@ -18,6 +18,36 @@ of its own.
 - `src/known.rs`: the devices a person added, kept on disk. `src/search.rs`: finding engines
   without Bonjour. `src/pairing.rs`: an engine's QR code.
 - `src/route_view.rs`: the screens as JSON, from anyway-route-core's `view`.
+
+- `src/watch.rs`: what is told and when: lost, back, needs attention, and what keeps it from
+  being a flood. `src/history.rs`: what was seen, on disk, within a size limit, whole after a stop
+  in the middle of a write. `src/awake.rs`: when nothing was watched. `src/words.rs`: the texts.
+  For every app; the phone does not use them yet.
+
+Feature `desktop` adds `desktop::App`, the desktop app's one object. Try it in a terminal:
+
+```
+cargo run -p anyway-route-app --features desktop --example desktop
+```
+
+What a renderer must do itself is in [docs/design/renderers.md](../../docs/design/renderers.md).
+
+## What watching costs
+
+Measured 2026-12-25 with `examples/load.rs`, a release build on a laptop (x86-64, Linux), on
+loopback: 20 simulated engines that list 1,000 devices between them (255 each, half of them
+Dante), none of which answers. The app's process alone:
+
+| | Processor, of one core | Memory |
+|---|---:|---:|
+| Nothing changes | 1.4 % | 10 MB |
+| Every engine's list changes every second | 15.5 % | 12 MB |
+| All engines gone | under 1.5 % | 12 MB |
+
+All 20 were watched 0.4 s after the start. An app's window comes on top of this.
+
+Two engines in a network of their own (Linux, network namespaces): both found by DNS-SD in under
+a second; a cable pulled was shown after 5 s and told after 9 s.
 
 Feature `listen` (off by default; the phone turns it on) adds listening on this device:
 
@@ -32,3 +62,5 @@ Feature `listen` (off by default; the phone turns it on) adds listening on this 
 - `src/streams.rs`: streams from SAP and from every engine's StreamsSeen.
 
 Without the feature there is no audio engine and no sound output among its dependencies.
+`scripts/check-app-core.sh` holds that, that no shell's toolkit is among them, and that the phone
+has no PTP, from the dependency tree.
