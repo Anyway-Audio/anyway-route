@@ -689,6 +689,7 @@ export async function takes(browser, t) {
     await page.says("Locked", 20000);
     ok(true, "take: and it locks");
     await undo();
+    await other(ca, "Vox", 2, 2);
     await page.open(3, { keep: true });
   }
 
