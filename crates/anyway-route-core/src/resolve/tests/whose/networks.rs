@@ -93,8 +93,17 @@ fn is_said(r: &Resolver) -> bool {
             .iter()
             .any(|a| its(a) && claims(a).any(|c| c == b))
     });
+    // It is the very announcement that its unit is known by.
+    let its_own = second.zip(at[1]).is_some_and(|(b, at)| {
+        let its = |a: &Source| a.stream.name == s.name && is_at(a, at);
+        let known = |a: &Source| unit.session == Some((a.stream.origin, a.stream.session_id));
+        r.sources
+            .iter()
+            .any(|a| its(a) && known(a) && claims(a).any(|c| c == b))
+    });
     device
         || (given && !unit.is_known())
+        || (its_own && !unit.disputed)
         // Or it is the address the unit known sends from.
         || (second.is_some() && unit.from == second && !unit.disputed)
         || s.state.flags.unit_replaced
@@ -568,6 +577,31 @@ pub fn run(seed: u64, secs: u64, t: &mut Tally) {
     }
 }
 
+/// What must not be: the classes of `run` that no network may show.
+fn never(t: &Tally) {
+    let never = [
+        "WRONG announced, by the very sender",
+        "WRONG announced, sender not given, NO alert",
+        "WRONG announced, sender not given, alert 29",
+        "UNSAID: not confirmed, no alert",
+    ];
+    for c in never {
+        let log = t.log.get(c).cloned().unwrap_or_default();
+        assert!(!t.total.contains_key(c), "{c}:\n{log}");
+    }
+}
+
+/// Networks in which a spare played with alert 24 gone once DNS-SD found the unit it stands in for
+/// somewhere else, and two in which only the second path played, told by its own announcement.
+#[test]
+fn a_spare_is_still_said_when_the_unit_it_replaced_turns_up() {
+    let mut t = Tally::default();
+    for seed in [443, 5255, 8562, 10_267, 3_622, 12_294] {
+        run(seed, 1_800, &mut t);
+    }
+    never(&t);
+}
+
 #[test]
 fn audio_announced_as_another_names_in_time_is_never_played() {
     // By hand: RV_FROM=1 RV_SEEDS=1500 cargo test --release -p anyway-route-core networks -- --nocapture
@@ -591,14 +625,5 @@ fn audio_announced_as_another_names_in_time_is_never_played() {
         println!("\n#### {c}\n{l}");
     }
     assert!(t.own_ms > 0);
-    let never = [
-        "WRONG announced, by the very sender",
-        "WRONG announced, sender not given, NO alert",
-        "WRONG announced, sender not given, alert 29",
-        "UNSAID: not confirmed, no alert",
-    ];
-    for c in never {
-        let log = t.log.get(c).cloned().unwrap_or_default();
-        assert!(!t.total.contains_key(c), "{c}:\n{log}");
-    }
+    never(&t);
 }

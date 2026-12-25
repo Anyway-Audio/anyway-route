@@ -1015,6 +1015,32 @@ fn a_spare_is_played_and_flagged_until_a_person_accepts_it() {
     assert!(!sim.flags(1).unit_replaced);
 }
 
+/// The unit it stands in for turns up at another address, with DNS-SD's word: what plays is still
+/// another one, and that is still said (alert 33 is for the address its own unit had).
+#[test]
+fn a_spare_stays_flagged_when_the_unit_known_is_found_elsewhere() {
+    let mut sim = pulpit();
+    with_devices(&mut sim, &[(1, "aa")]);
+    on_air(&mut sim, &[1]);
+    // It starts again, as a new session.
+    sim.lost_as(&key(1, 11));
+    sim.found(&from("Pulpit", 1, 12, GROUP), 1);
+    on_air(&mut sim, &[1]);
+    sim.lost_as(&key(1, 12));
+    falls_silent(&mut sim);
+    with_devices(&mut sim, &[]);
+    sim.found(&from("Pulpit", 2, 22, "239.10.0.2"), 2);
+    on_air_for(&mut sim, 1_000, &[2]);
+    assert!(sim.flags(1).unit_replaced);
+    sim.found(&from("Pulpit", 7, 77, GROUP), 7);
+    with_devices(&mut sim, &[(7, "aa")]);
+    let acts = on_air_for(&mut sim, 60_000, &[2]);
+    assert_eq!(plays(&sim), Some(host(2)));
+    assert!(sim.flags(1).unit_replaced, "{}", all_said(&acts));
+    assert!(state(&sim).replaced.is_some());
+    assert_eq!(state(&sim).elsewhere, None);
+}
+
 #[test]
 fn the_same_unit_back_is_not_flagged_and_one_not_told_is() {
     // By its device ID, with a new address and session.

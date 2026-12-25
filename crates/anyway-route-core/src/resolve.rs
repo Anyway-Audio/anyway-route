@@ -3335,8 +3335,12 @@ fn weigh_unit(
             sub.recognised();
             updated
         }
-        // Rule 24: alert 33 says it.
-        Some((Likeness::Unknown, _)) if sub.elsewhere.is_some() => {
+        // Rule 24: alert 33 says it, of what plays from the address its own unit had.
+        Some((Likeness::Unknown, _))
+            if sub.elsewhere.is_some()
+                && from.is_some()
+                && from == sub.unit.as_ref().and_then(|u| u.from) =>
+        {
             sub.recognised();
             let known = sub.unit.clone().unwrap_or_default();
             remember_unit(sub, Unit { last, ..known }, acts);
