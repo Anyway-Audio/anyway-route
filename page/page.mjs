@@ -3660,6 +3660,16 @@ function start() {
   const clockNow = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
   /** The Location being typed for an engine, kept across draws: `{key, typed, question}` (the core's Question, or null). */
   let locEdit = null;
+  /**
+   * An input picked for a send in Edit, that waits for a word: `{key, who, id, k, input, name, was}`
+   * (`was`: what the channel carried when it was asked), or null.
+   */
+  let pickAsked = null;
+  /** Whether `p` (a peer's snapshot) is still what `q` was asked about: the device, the send, its input. */
+  const pickStands = (q, p) => {
+    const s = p && !p.endpointsStale && engineId(p) === q.who && sendsOf(p).find((x) => x.id === q.id);
+    return Boolean(s) && s.name === q.name && s.inputs[q.k - 1] === q.was;
+  };
   const applyScreen = () => document.body.classList.toggle("phone", screen === "phone");
   applyScreen();
 
@@ -3676,6 +3686,7 @@ function start() {
       // Locked while a field is being edited: the engine's value back, any question closed unanswered.
       if (m === "locked") {
         locEdit = null;
+        pickAsked = null;
         for (const i of ui.device.querySelectorAll("input.edit")) if (i.value !== i.dataset.was) i.value = i.dataset.was;
         if (ui.device.contains(document.activeElement)) document.activeElement.blur();
       }
@@ -6023,6 +6034,7 @@ function start() {
   }
 
   function engineView(d) {
+    const asked = pickAsked?.key === d.id ? pickAsked : null;
     const held = mode === "locked" ? LOCKED_WHY : "";
     const op = held || d.whyReason;
     const admin = held || d.adminWhyReason;
@@ -6079,6 +6091,19 @@ function start() {
           sel.title = op;
         }
         pick.append(sel);
+        if (asked?.id !== x.id || asked.k !== k) return;
+        sel.value = String(asked.input);
+        const dup = el("span", "dup");
+        dup.id = "pick-dup";
+        sel.setAttribute("aria-describedby", dup.id);
+        dup.append(el("b", "", "Changes the sound now"));
+        for (const word of ["Change", "Cancel"]) {
+          const b = el("button", "text", word);
+          b.type = "button";
+          b.dataset.edit = `pick-${word.toLowerCase()}`;
+          dup.append(b);
+        }
+        pick.append(dup);
       });
       return [
         field(x.name, `${x.name} name`, "send-name", { id: String(x.id) }, admin),
@@ -6261,6 +6286,7 @@ function start() {
     const moved = routeKey !== shownDetail;
     shownDetail = routeKey;
     if (moved) locEdit = null;
+    if (pickAsked && (pickAsked.key !== key || !pickStands(pickAsked, network.peer(key)?.snapshot()))) pickAsked = null;
     ui.overview.hidden = Boolean(route);
     ui.device.hidden = !route;
     if (!route) {
@@ -6435,6 +6461,18 @@ function start() {
         const k = Number(t.dataset.k);
         const input = Number(t.value);
         const s = d.sends.find((x) => x.id === id);
+        // In Edit nothing changes the sound without a word, but what for sure nobody hears.
+        const sure = s?.silent && network.notes().notOpened === 0;
+        if (mode === "edit" && s && !sure) {
+          const was = s.inputs[k - 1]?.index;
+          pickAsked = input === was ? null : { key, who: engineId(network.peer(key)?.snapshot()), id, k, input, name: s.name, was };
+          t.blur();
+          draw();
+          // After this key: an Enter that picked is no answer.
+          setTimeout(() => ui.device.querySelector("button[data-edit='pick-cancel']")?.focus(), 0);
+          return;
+        }
+        pickAsked = null;
         act(`${s ? s.name : "send"} channel ${k}`, network.pick(key, id, k, input), done);
         return;
       }
@@ -6512,6 +6550,12 @@ function start() {
   ui.device.addEventListener("keydown", (ev) => {
     const t = ev.target;
     // Escape on the question: closed unanswered (Keep: nothing written), the page stays open.
+    if (ev.key === "Escape" && pickAsked && t instanceof Element && t.closest(".picks-inline")) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      answerPick(false);
+      return;
+    }
     if (ev.key === "Escape" && t instanceof Element && t.closest(".dup") && locEdit) {
       ev.preventDefault();
       ev.stopPropagation();
@@ -6559,7 +6603,23 @@ function start() {
   ui.device.addEventListener("mousedown", (ev) => {
     if (ev.target.closest("ul.suggest")) ev.preventDefault();
   });
+  /** The question about a send's input answered; the focus goes back to its select. */
+  function answerPick(yes) {
+    const q = pickAsked;
+    pickAsked = null;
+    const back = () => {
+      draw();
+      ui.device.querySelector(`select[data-edit="send-pick"][data-id="${q.id}"][data-k="${q.k}"]`)?.focus();
+    };
+    if (!yes) return back();
+    // Planned in its turn: not on another device, nor over another's change meanwhile.
+    const plan = (p) => (pickStands(q, p) ? pickPlan(p, q.id, q.k, q.input) : { error: "it changed elsewhere" });
+    act(`${q.name} channel ${q.k}`, network.edit(q.key, plan, "an input"), back);
+  }
+
   ui.device.addEventListener("click", (ev) => {
+    const said = ev.target.closest(".picks-inline button");
+    if (said && pickAsked) return answerPick(said.dataset.edit === "pick-change");
     const offer = ev.target.closest("ul.suggest button");
     if (offer) {
       const t = offer.closest(".loc-field").querySelector("input");

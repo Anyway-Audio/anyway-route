@@ -152,7 +152,7 @@ says its mode in a word, not by colour **(maintainer, 2026-12-23)**.
 | A crosspoint | opens its trace | is planned; Take carries all out at once and locks | connects or disconnects at once |
 | A device's name | opens its page, read-only | opens its page, editable | the same as in Edit |
 | A value (a count, a state, a clock) | opens what it comes from: its trace, the clock, the alert | the same | the same |
-| Fields and pickers | shown, not editable | editable, at once | editable, at once |
+| Fields and pickers | shown, not editable | editable, at once; a send's input asks first, in place | editable, at once |
 
 - **The button:** Locked, a press: Edit. Edit with nothing planned, a press: Locked. Take n, a press:
   carried out, Locked. Held for 0.6 s: Direct, but not while edits wait. Take is one steady block;

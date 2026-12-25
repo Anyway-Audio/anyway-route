@@ -1,7 +1,7 @@
 # What tools/anyway-route-cli/page was built from (written by scripts/page.sh --embed;
 # checked by cargo test, page::tests::the_embedded_page_records_what_it_was_built_from).
 toolchain 1.95
-fnv64 ae34c08f846a52f6 scripts/page.sh
+fnv64 5817ce57359f271f scripts/page.sh
 fnv64 c270c657828180a9 scripts/page-rustc.sh
 fnv64 ab5c11607348134c tools/anyway-route-page/Cargo.toml
 fnv64 a44e582552ed813a crates/anyway-route-core/Cargo.toml
@@ -50,8 +50,8 @@ fnv64 92d2a1ce79facf73 crates/anyway-route-core/src/view/alerts.rs
 fnv64 3cfec9fd580fb484 crates/anyway-route-core/src/view/alerts/tests.rs
 fnv64 981d71c0cfdca6b2 crates/anyway-route-core/src/view/clocks.rs
 fnv64 a3537bffe4c32844 crates/anyway-route-core/src/view/clocks/tests.rs
-fnv64 7f6fe1d8681cf9ea crates/anyway-route-core/src/view/device_page.rs
-fnv64 9b6b4a592817f1b3 crates/anyway-route-core/src/view/device_page/tests.rs
+fnv64 bc76f7115d74ccee crates/anyway-route-core/src/view/device_page.rs
+fnv64 e8a35313c24d62a3 crates/anyway-route-core/src/view/device_page/tests.rs
 fnv64 3a132a7e1eb188ca crates/anyway-route-core/src/view/fixtures.rs
 fnv64 fb58b4e95f4ba479 crates/anyway-route-core/src/view/fold.rs
 fnv64 73a910519c4b5831 crates/anyway-route-core/src/view/fold/tests.rs
@@ -211,17 +211,17 @@ lock zerotrie 0.2.5
 lock zerovec 0.11.9
 lock zerovec-derive 0.11.7
 lock zmij 1.0.23
-built e6ca906bdb911027 anyway_control_web.js
-built 6613edbd45c61f56 anyway_control_web.js.gz
-built 7d140153617bb00b anyway_control_web_bg.wasm
-built 61ac553b386577d5 anyway_control_web_bg.wasm.gz
-built d6a185412fb89018 anyway_control_web_rest.wasm
-built 87e18580be4b032f anyway_control_web_rest.wasm.gz
+built 5cfddb582d02ee68 anyway_control_web.js
+built a27af74a945a8f50 anyway_control_web.js.gz
+built c798ee67973a082e anyway_control_web_bg.wasm
+built 9983729e2c8b133d anyway_control_web_bg.wasm.gz
+built 5100ac38e453653b anyway_control_web_rest.wasm
+built 50692f2aee3e2a4b anyway_control_web_rest.wasm.gz
 built 8f7b32c4fdf261da favicon.svg
 built a0c390b54f19b1c5 favicon.svg.gz
-built e034b02d9f88126d index.html
-built 9c6bc754ffd3454e index.html.gz
-built 6e74091c30e19aea page.css
-built 2e573ac79f71841d page.css.gz
-built b9122cfcce4a2ef3 page.mjs
-built fa45333089777880 page.mjs.gz
+built 6d12243b46e37720 index.html
+built abc3b18839df0976 index.html.gz
+built c3881bacd5636cd0 page.css
+built ba34f0b27c8ae367 page.css.gz
+built 488a0d3e0dad0f02 page.mjs
+built f32339591b02f887 page.mjs.gz

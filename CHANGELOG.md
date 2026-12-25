@@ -17,6 +17,8 @@ listed at its end.
 - **Direct**, the button held for 0.6 s, is what Unlocked was: each press switches at once. The
   button blinks, and it ends by itself after 5 minutes without a press, and when the computer or
   the phone wakes from a sleep. So does Edit with nothing planned.
+- **A send's input, picked on a device's page in Edit, is asked about first** ("Changes the sound
+  now": Change or Cancel), under the select itself. In Direct it changes at once, as before.
 - Every screen opens Locked, the desktop too.
 - **A take does what its list says, or not.** What somebody else changed since it was planned is
   marked and not taken: an output, the input that a send's channel carries, a send renamed or made

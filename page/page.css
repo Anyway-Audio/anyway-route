@@ -1863,6 +1863,22 @@ p.new-send select:disabled {
   gap: 0 var(--u);
 }
 
+/* The question under the channel whose input was picked. */
+.picks-inline .dup {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 calc(2 * var(--u));
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.picks-inline .dup button {
+  min-height: calc(5.5 * var(--u));
+}
+
 table.grid select.problem {
   color: var(--red);
 }

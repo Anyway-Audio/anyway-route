@@ -50,6 +50,14 @@ subscription's: the engine keeps one map for both paths (a second path's own map
 and DeleteEndpoint on that ID removes the subscription with both its paths (only a second
 path's ID removes that path alone; patch.rs remove_path).
 
+## What the device core answers
+
+AnywayDevice's and AnywayEngine's answers and raised properties are bytes that anyway-control-web
+does not know. The module reads them (`readAnswer`, tools/anyway-route-page/src/answers.rs) by each
+member's layout and gives JSON; `decodeAnswer` parses it. A Rust test holds the layouts against
+anyway-control-face's own descriptions, page/tests/answers.test.mjs the values against the page's
+former readers. JSON has no NaN: it is written null, with a space before the text to say so.
+
 ## The page's own time
 
 The time the page itself was running and reading, by a beat every BEAT_MS. A page that was

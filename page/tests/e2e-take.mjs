@@ -8,7 +8,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { enablePlan, newSendPlan, normalUrl, outputColKey, pickPlan, portCountPlan, portsOf, routePlan, sendNamePlan, sendsOf, subscriptionsOf } from "../page.mjs";
+import { deviceHash, enablePlan, newSendPlan, normalUrl, outputColKey, pickPlan, portCountPlan, portsOf, routePlan, sendNamePlan, sendsOf, subscriptionsOf } from "../page.mjs";
 
 /** A small generator, the same at every run (E2E_SEED gives another). */
 function dice(seed) {
@@ -388,6 +388,99 @@ export async function takes(browser, t) {
   await until("the names of now", async () => same(await page.planned(), crossed)).catch(() => {});
   ok(same(await page.planned(), crossed), `take: renamed crosswise, the list has the names of now (${JSON.stringify(await page.planned())})`);
   await rename(ca, cb);
+  await t.lockTo(browser, "locked");
+
+  // --- a send's input picked on the device page: in Edit it is asked first, in Direct it is at once
+  const device = async (e) => {
+    await browser.evaluate(`location.hash = ${JSON.stringify(deviceHash("engine", key(e)))}`);
+    await until("its page", () => browser.evaluate(`Boolean(document.querySelector('#device select[data-edit="send-pick"]'))`));
+  };
+  /** Picks input `i` for channel `k` of the send `id`, as a person's choice raises it. */
+  const choose = async (id, k, i) => {
+    await until("the select", () => browser.evaluate(`(() => { const s = document.querySelector('#device select[data-edit="send-pick"][data-id="${id}"][data-k="${k}"]'); if (!s || s.disabled) return false; s.focus(); s.value = '${i}'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`));
+    await sleep(300);
+  };
+  const asks = (id) => browser.evaluate(`(() => { const q = document.getElementById('pick-dup'), s = document.querySelector('#device select[data-edit="send-pick"][data-id="${id}"][data-k="1"]'); return { words: q ? q.innerText.replace(/\\s+/g, ' ').trim() : '', value: s?.value, focus: document.activeElement?.dataset.edit ?? '' }; })()`);
+  const answer = (word) => t.pressOn(browser, `#device button[data-edit="pick-${word}"]`);
+  const idOf = (peer, name) => sendsOf(peer.snapshot()).find((x) => x.name === name).id;
+  const mix = idOf(ca, "Mix");
+  await t.lockTo(browser, "edit");
+  await device(A);
+  await choose(mix, 1, 2);
+  await sleep(500);
+  let q = await asks(mix);
+  ok(/^Changes the sound now change cancel$/i.test(q.words) && q.value === "2" && q.focus === "pick-cancel" && inputs(ca, "Mix")[0] === 1, `pick: in Edit it is asked first, and nothing has changed (${JSON.stringify(q)})`);
+  if (SHOTS) await screenshot(browser, join(SHOTS, "pick-asked.png"));
+  await sleep(900);
+  await answer("cancel");
+  q = await asks(mix);
+  ok(q.words === "" && q.value === "1" && q.focus === "send-pick" && inputs(ca, "Mix")[0] === 1, `pick: Cancel leaves it as it was (${JSON.stringify(q)})`);
+  await choose(mix, 1, 2);
+  await browser.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+  q = await asks(mix);
+  ok(q.words === "" && inputs(ca, "Mix")[0] === 1 && (await browser.evaluate(`!document.getElementById('device').hidden`)), "pick: so does Escape, and the page stays open");
+  await choose(mix, 1, 2);
+  await sleep(900);
+  await answer("change");
+  await until("changed", () => inputs(ca, "Mix")[0] === 2);
+  await until("drawn", async () => ((x) => x.words === "" && x.value === "2")(await asks(mix)));
+  ok(true, "pick: Change makes it");
+  // Somebody else changes it while it is asked; the lock closes.
+  await choose(mix, 1, 1);
+  ok((await asks(mix)).words !== "", "pick: asked again");
+  await input(ca, "Mix", 1, 1);
+  await until("the question gone", async () => (await asks(mix)).words === "");
+  await choose(mix, 1, 2);
+  await browser.evaluate(`document.getElementById('lock').click()`);
+  await page.says("Locked");
+  await until("the question gone", async () => ((x) => x.words === "" && x.value === "1")(await asks(mix)));
+  ok(inputs(ca, "Mix")[0] === 1, "pick: changed elsewhere, or locked, the question goes and nothing is changed");
+  await t.lockTo(browser, "direct");
+  await choose(mix, 1, 2);
+  await until("changed", () => inputs(ca, "Mix")[0] === 2);
+  ok((await asks(mix)).words === "", "pick: in Direct it is at once");
+  // Off and received by nobody, no word is needed; off and received, it is.
+  await t.lockTo(browser, "locked");
+  await sleep(900);
+  await t.lockTo(browser, "edit");
+  const power = async (on) => {
+    await carry(ca, enablePlan(ca.snapshot(), mix, on));
+    await until(on ? "sending" : "off", () => (ca.sendStates.find((x) => x.id === mix)?.fine !== 0) === on);
+    await until("drawn", () => browser.evaluate(`document.querySelector('#device input[data-edit="send-on"][data-id="${mix}"]')?.checked === ${on}`));
+  };
+  await power(false);
+  await choose(mix, 1, 1);
+  await until("changed", () => inputs(ca, "Mix")[0] === 1);
+  ok((await asks(mix)).words === "", "pick: a send that is off, received by nobody, is changed without a word");
+  await other(cc, "Mix", 1, 1);
+  await sleep(1500);
+  await choose(mix, 1, 2);
+  await sleep(500);
+  ok((await asks(mix)).words !== "" && inputs(ca, "Mix")[0] === 1, "pick: off, but somebody receives it: asked");
+  await sleep(900);
+  await answer("cancel");
+  await power(true);
+  await clear();
+  // Another device at the address while it is asked, with a send of the same name and number.
+  await make(cc, "Fill");
+  await swap("Spare");
+  if (!sendsOf(cc.snapshot()).some((x) => x.name === "Fill")) await make(cc, "Fill");
+  const fill = idOf(cc, "Fill");
+  await swap("Amp");
+  await page.read(3).catch(() => {});
+  await t.lockTo(browser, "edit");
+  await device(C);
+  await until("its own device", () => idOf(cc, "Fill") !== undefined);
+  await choose(idOf(cc, "Fill"), 1, 2);
+  ok((await asks(idOf(cc, "Fill"))).words !== "", "pick: asked on the amp");
+  await swap("Spare");
+  await until("the question gone", async () => (await asks(fill)).words === "", 40000);
+  ok(inputs(cc, "Fill")[0] === 1, "pick: another device at the address: the question goes");
+  for (const [label, on] of [["Spare", true], ["Amp", false]]) {
+    if (!on) await swap(label);
+    await cc.call("DeleteEndpoint", [idOf(cc, "Fill")]);
+  }
+  await browser.evaluate(`location.hash = ''`);
   await t.lockTo(browser, "locked");
 
   // --- narrow: no list beside the grid; the red words stand beside the button, wherever one scrolls

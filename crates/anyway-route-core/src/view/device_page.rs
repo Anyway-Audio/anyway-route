@@ -74,6 +74,8 @@ pub struct PageSend {
     pub inputs: Vec<InputPick>,
     pub destination: String,
     pub on: bool,
+    /// It is off and no engine receives it, all of them read: for sure nobody hears a change of it.
+    pub silent: bool,
     pub words: String,
     pub problem: bool,
 }
@@ -439,6 +441,15 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
     let out_name = |i: u16| outputs.iter().find(|p| p.index == i).map(|p| &p.name);
     let kind = channel_kind(d);
     let send_list = sends_of(d);
+    // The names every engine receives; none when one of them cannot say.
+    let mut received = Some(Vec::new());
+    for x in devices.iter().filter(|x| x.engine != Some(false)) {
+        let read = x.reachable && x.endpoints.is_some() && !x.endpoints_stale;
+        match &mut received {
+            Some(r) if read => r.extend(subscriptions_of(x).into_iter().map(|s| s.name)),
+            _ => received = None,
+        }
+    }
     let sends: Vec<PageSend> = send_list
         .iter()
         .map(|s| PageSend {
@@ -455,6 +466,7 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
                 .collect(),
             destination: or_none(&s.destination),
             on: s.fine.is_none_or(|f| f != 0),
+            silent: s.fine == Some(0) && received.as_ref().is_some_and(|r| !r.contains(&s.name)),
             words: s.fine.map_or(NONE.to_string(), |f| capital(&send_text(f))),
             problem: s.fine.is_some_and(|f| f > 2),
         })
