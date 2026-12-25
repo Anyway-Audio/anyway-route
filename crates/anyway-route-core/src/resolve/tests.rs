@@ -537,6 +537,38 @@ fn packets_that_are_not_as_described_are_said_until_the_new_description_comes() 
     }
 }
 
+/// Rule 8: a sender away for longer than it takes to be missing comes back in another format: its
+/// packets come, so it is not "missing", and what it says anew is followed.
+#[test]
+fn a_sender_that_comes_back_in_another_format_is_not_missing() {
+    let old = stream("Desk Mix", "239.10.0.1", 5004);
+    let new = StreamInfo {
+        session_id: 2,
+        channels: 6,
+        ..old.clone()
+    };
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&old))]);
+    sim.found_as(&old, "ravenna 192.0.2.10 A");
+    sim.report(1, playing());
+    sim.at(5_000);
+    assert_eq!(sim.fine(1), Fine::Missing);
+    let misread = |ms| Report {
+        misread_ms: Some(ms),
+        playing: false,
+        ..playing()
+    };
+    sim.report(1, misread(0));
+    let acts = sim.report(1, misread(MISREAD_MS));
+    assert_eq!(said(&acts, 1), Some(MISREAD));
+    assert_eq!(sim.fine(1), Fine::FormatMismatch);
+    assert_eq!(
+        joins(&sim.found_as(&new, "ravenna 192.0.2.10 B")),
+        vec![&new]
+    );
+    sim.report(1, playing());
+    assert_eq!(sim.fine(1), Fine::Receiving);
+}
+
 /// Rule 8: what is announced by then can't be played either: it is left, with the reason.
 #[test]
 fn packets_misread_and_a_description_that_cannot_be_played() {

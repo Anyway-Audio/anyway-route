@@ -4278,7 +4278,12 @@ impl Resolver {
         // Rule 8: packets come and are not as described: that is said, not "receiving", until its
         // new description comes or they are as it says again.
         let misread = report.misread_ms.is_some_and(|ms| ms >= MISREAD_MS);
-        if misread && matches!(sub.state.fine, Fine::Found | Fine::Receiving) {
+        if misread
+            && matches!(
+                sub.state.fine,
+                Fine::Found | Fine::Receiving | Fine::Missing
+            )
+        {
             sub.streak = None;
             sub.misread = true;
             let sources = view(&self.views, &self.sources, sub.id);
