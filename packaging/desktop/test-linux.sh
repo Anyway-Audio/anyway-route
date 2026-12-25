@@ -72,7 +72,7 @@ case "$family" in
     rm_app_deps='dnf -y --setopt=clean_requirements_on_remove=True remove anyway'
     rm_engine='dnf -y --setopt=clean_requirements_on_remove=False remove anyway-route-desktop'
     have() { in_it "rpm -q $1 >/dev/null 2>&1"; }
-    ver() { in_it "rpm -q --qf '%{VERSION}' $1"; }
+    ver() { in_it "rpm -q --qf '%{VERSION}-%{RELEASE}' $1"; }
     verify() { in_it "rpm -V $1"; }
     files() { in_it "rpm -ql $1 | while read -r f; do [ -f \"\$f\" ] && echo \"\$f\"; done | sort"; }
     ;;
@@ -88,7 +88,7 @@ case "$family" in
     rm_app_deps='pacman -Rs --noconfirm anyway'
     rm_engine='pacman -R --noconfirm anyway-route-desktop'
     have() { in_it "pacman -Q $1 >/dev/null 2>&1"; }
-    ver() { in_it "pacman -Q $1 | cut -d' ' -f2 | cut -d- -f1"; }
+    ver() { in_it "pacman -Q $1 | cut -d' ' -f2"; }
     verify() { in_it "pacman -Qk $1"; }
     files() { in_it "pacman -Ql $1 | cut -d' ' -f2 | while read -r f; do [ -f \"\$f\" ] && echo \"\$f\"; done | sort"; }
     ;;
