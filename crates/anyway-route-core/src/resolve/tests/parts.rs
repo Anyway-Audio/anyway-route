@@ -1515,3 +1515,154 @@ fn when_a_device_is_back_at_an_address() {
     assert!(!sub.is_back(&back(2, 1, 6)), "another session");
     assert!(!sub.is_back(&back(1, 2, 6)), "another address");
 }
+
+/// Rule 21: one that plays by its address, whose name is announced for the first time: its own as far
+/// as that says, and in doubt while it plays.
+#[test]
+fn a_first_announcement_puts_who_plays_by_address_in_doubt() {
+    let own = announced(of("Pulpit", 1, GROUP), 1);
+    let ask = |follow, ever, listening, source: &Source| {
+        let mut sub = playing_from([Some(9), None]);
+        (sub.follow, sub.ever) = (follow, ever);
+        sub.joined.as_mut().unwrap().listening = listening;
+        sub.learn_aliases(std::slice::from_ref(source));
+        let weak = sub.doubt.map(|d| (d.weak, d.newcomer));
+        (
+            weak,
+            sub.ever,
+            sub.lines
+                .iter()
+                .any(|l| l.starts_with("another Pulpit is announced")),
+        )
+    };
+    let doubt = Some((true, false));
+    assert_eq!(ask(None, false, false, &own), (doubt, true, false));
+    assert_eq!(
+        ask(None, false, true, &own),
+        (None, true, false),
+        "nobody plays"
+    );
+    assert_eq!(
+        ask(None, true, false, &own),
+        (None, true, false),
+        "announced before"
+    );
+    assert_eq!(
+        ask(Some(Follow::Name), false, false, &own),
+        (None, true, false)
+    );
+    assert_eq!(
+        ask(Some(Follow::Address), false, false, &own),
+        (None, true, false),
+        "by its address for good"
+    );
+    assert_eq!(
+        ask(Some(Follow::Sdp), false, false, &own),
+        (doubt, true, false)
+    );
+    // By its SDP: another stream of the name is not it, and that is said.
+    let another = announced(of("Pulpit", 4, "239.10.0.2"), 1);
+    assert_eq!(
+        ask(Some(Follow::Sdp), false, false, &another),
+        (None, false, true)
+    );
+    assert_eq!(
+        ask(Some(Follow::Sdp), true, false, &another),
+        (None, true, false)
+    );
+}
+
+/// Rule 20: when an address counts as another name's.
+#[test]
+fn when_an_address_is_taken() {
+    let vox = || announced(of("Vox", 3, GROUP), 1);
+    let own = || announced(of("Pulpit", 1, GROUP), 1);
+    let ask = |sources: &[Source], with: &dyn Fn(&mut Sub)| {
+        let mut sub = playing_from([Some(9), None]);
+        with(&mut sub);
+        taken_by(&sub, sources, 100_000)
+    };
+    let taken = Some("Vox".to_string());
+    let confirmed = |s: &mut Sub| s.confirmed[0] = Some((host(9), (host(1), 1)));
+    assert_eq!(ask(&[vox()], &|_| {}), taken);
+    assert_eq!(
+        ask(&[vox(), own()], &|_| {}),
+        None,
+        "its own is announced there too"
+    );
+    assert_eq!(ask(&[vox()], &confirmed), None, "what plays was confirmed");
+    assert_eq!(
+        ask(&[vox()], &|s| (s.follow, s.ever) =
+            (Some(Follow::Address), false)),
+        None
+    );
+    // Its first path is down, and the second goes on.
+    let second = |s: &mut Sub| {
+        confirmed(s);
+        s.path_down = Some((0, 0));
+    };
+    assert_eq!(ask(&[vox()], &second), None);
+    let silent = |s: &mut Sub| {
+        confirmed(s);
+        s.state.fine = Fine::Missing;
+    };
+    assert_eq!(ask(&[vox()], &silent), taken);
+}
+
+/// Rule 20: the other name at its address is offered as its own's new one, unless it is another entry
+/// of the patch, or was somewhere else, or something else, before.
+#[test]
+fn when_another_name_is_offered() {
+    let ask = |names: &[(u32, &str)],
+               with: &dyn Fn(&mut Sub),
+               change: &dyn Fn(&mut Announced),
+               devices: &[(u8, &str)]| {
+        let mut sub = playing_from([None, None]);
+        (sub.state.fine, sub.state.taken) = (Fine::Missing, Some("Vox".into()));
+        with(&mut sub);
+        let mut vox = announced(of("Vox", 3, GROUP), 1);
+        change(Arc::make_mut(&mut vox.says));
+        let names: Vec<_> = names.iter().map(|(id, n)| (*id, n.to_string())).collect();
+        renamed(&sub, &[vox], &found(devices), &names)
+    };
+    let (as_is, same) = (|_: &mut Sub| {}, |_: &mut Announced| {});
+    let offered = Some(Renamed::Unknown);
+    assert_eq!(ask(&[(1, "Pulpit")], &as_is, &same, &[]), offered);
+    assert_eq!(
+        ask(&[(1, "Vox")], &as_is, &same, &[]),
+        offered,
+        "its own entry"
+    );
+    assert_eq!(ask(&[(2, "Drums")], &as_is, &same, &[]), offered);
+    assert_eq!(
+        ask(&[(2, "Vox")], &as_is, &same, &[]),
+        None,
+        "another entry's"
+    );
+    assert_eq!(ask(&[], &|s| s.state.untold = true, &same, &[]), None);
+    assert_eq!(
+        ask(&[], &|s| s.state.taken = Some("Drums".into()), &same, &[]),
+        None
+    );
+    assert_eq!(
+        ask(&[], &as_is, &|a| a.placed = 2, &[]),
+        None,
+        "it was elsewhere before"
+    );
+    let known = |device: Option<&'static str>, session: u8| {
+        move |s: &mut Sub| {
+            known_by(s, session);
+            s.unit.as_mut().unwrap().device = device.map(str::to_string);
+        }
+    };
+    assert_eq!(
+        ask(&[], &known(None, 3), &|a| a.placed = 2, &[]),
+        Some(Renamed::SameSession)
+    );
+    assert_eq!(ask(&[], &known(None, 1), &same, &[(3, "aa")]), offered);
+    assert_eq!(
+        ask(&[], &known(Some("aa"), 1), &same, &[(3, "aa")]),
+        Some(Renamed::SameDevice)
+    );
+    assert_eq!(ask(&[], &known(Some("aa"), 1), &same, &[(3, "bb")]), None);
+}
