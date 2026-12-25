@@ -188,6 +188,10 @@ function Quit-App($p) {
             if ($q) { $q.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
         }
     } catch { Write-Host "  menu Quit failed: $($_.Exception.Message)" }
+    try {
+        $names = [System.Windows.Automation.AutomationElement]::RootElement.FindAll('Descendants', (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::MenuItem))) | ForEach-Object { $_.Current.Name } | Select-Object -Unique -First 20
+        Write-Host "  menu items seen: $($names -join ' | ')"
+    } catch {}
     if ($p.WaitForExit(8000)) { Write-Host '  File, Quit ended the app (Ctrl+Q did not)'; return 'menu' }
     return 'none'
 }
@@ -374,7 +378,15 @@ function Scene([string]$name, [int]$seconds, [scriptblock]$during = $null, [scri
 }
 $flat = { param($app, $heard, $m0, $m1) Expect ($m1[0] -lt 400) "the app's own memory stays under 400 MB (now $($m1[0]))" }
 
-Scene 'quiet' 5
+Scene 'quiet' 5 $null {
+    param($app, $heard, $m0, $m1)
+    $how = Quit-App $app
+    Start-Sleep -Seconds 5
+    $left = @(& $wvProcs).Count
+    Write-Host "  quit by: $how; app ended: $($app.HasExited); web view processes of the app left: $left"
+    Expect ($how -ne 'none') 'quiet: Quit ends the app (Ctrl+Q or File, Quit)'
+    Expect ($left -eq 0) "quiet: no web view process of the app is left after Quit ($left)"
+}
 Scene 'nav' 8
 Scene 'frame' 6 $null { param($app, $heard) Expect (-not (@($heard | Where-Object { $_ -match 'other GET /framed' }).Count)) 'frame: the frame of another origin was never loaded' }
 Scene 'close' 6 $null { param($app, $heard) Expect ([bool]@($heard | Where-Object { $_ -match 'report goes on' })) 'close: window.close() ran and the page went on' }
@@ -402,10 +414,11 @@ Scene 'link' 1 {
         Write-Host "  dialogs after the click: $($dlg.Count): $($dlg -join ' ; ')"
         $text = ''
         try {
-            $root = [System.Windows.Automation.AutomationElement]::RootElement
-            $c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, '#32770')
-            $d = $root.FindFirst('Children', $c)
-            if ($d) { $text = (($d.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ }) -join ' | ') }
+            if ($dlg.Count) {
+                $hw = [IntPtr][int64](($dlg[0] -split '\|')[0])
+                $d = [System.Windows.Automation.AutomationElement]::FromHandle($hw)
+                $text = (($d.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ }) -join ' | ')
+            }
         } catch { Write-Host "  could not read the dialog: $($_.Exception.Message)" }
         Write-Host "  dialog text: $text"
         Save-Shot "w2-h-link-asked-$answer"
