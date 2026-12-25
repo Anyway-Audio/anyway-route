@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# The desktop app (apps/desktop, its own workspace), checked cheaply. Runs only for a pull request
+# that changes the app, the apps' core, the packaging or the notices script, and by hand. Never on
+# a push, and never on WarpBuild: GitHub's own ubuntu-latest, which is free for a public
+# repository. A draft runs nothing. It reads no secret and publishes nothing.
+name: Desktop app
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - apps/desktop/**
+      - crates/anyway-route-app/**
+      - crates/anyway-route-core/**
+      - packaging/**
+      - scripts/third-party-notices.py
+      - scripts/licence-texts/**
+      - scripts/check-app-core.sh
+      - .github/workflows/desktop-ci.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Desktop app (Linux checks)
+    if: ${{ github.event_name != 'pull_request' || (!github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Packages (WebKitGTK 4.1 and GTK 3)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc, aarch64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: apps/desktop
+      - name: Format
+        run: cargo fmt --check --manifest-path apps/desktop/Cargo.toml
+      - name: Lints
+        run: cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --all-targets --features fake-core -- -D warnings
+      - name: Tests
+        run: cargo test --locked --manifest-path apps/desktop/Cargo.toml --features fake-core
+      - name: The app's core stays what every app builds on
+        run: bash scripts/check-app-core.sh
+      - name: The notices can be made for every system, each crate with a licence text
+        run: |
+          set -euo pipefail
+          for t in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc aarch64-apple-darwin; do
+            python3 -I scripts/third-party-notices.py --target "$t" --manifest-path apps/desktop/Cargo.toml --package anyway-desktop -o "$RUNNER_TEMP/notices-$t.txt"
+            if grep -q "no licence file in the published package" "$RUNNER_TEMP/notices-$t.txt"; then
+              echo "::error::a crate of the app on $t has no licence text: add it to scripts/third-party-notices.py"
+              grep -B1 "no licence file in the published package" "$RUNNER_TEMP/notices-$t.txt"
+              exit 1
+            fi
+          done
+      - name: cargo-deny 0.22.3
+        run: cargo install --locked cargo-deny@0.22.3
+      - name: Dependency audit (the app's own lock file)
+        run: cd apps/desktop && cargo deny --locked check
+      # Not built, not run: only that the code compiles for Windows, which has no machine here. macOS is
+      # not checked from Linux: the objc2 crates compile C (Objective-C) that needs Apple's compiler.
+      - name: cargo check, Windows targets
+        run: |
+          set -euo pipefail
+          for t in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+            echo "== $t"
+            cargo check --locked --manifest-path apps/desktop/Cargo.toml --target "$t"
+          done
