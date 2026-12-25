@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use anyway_route_core::send_state::{Close, SendClock, SendReport, SendSpec};
+use anyway_route_core::send_state::{Close, Feed, SendClock, SendReport, SendSpec};
 use anyway_stream::clock::{ClockModel, MediaClock};
 use anyway_stream::net::{local_now_ns, system_tai_ns};
 use anyway_stream::proto::sdp::StreamInfo;
@@ -547,6 +547,9 @@ fn described(stream: &StreamInfo) -> String {
 
 impl SendPath for SessionSends {
     fn open(&mut self, spec: &SendSpec, ptp: Option<Arc<PtpService>>) -> Result<(), String> {
+        let Feed::Inputs(picked) = &spec.feed else {
+            return Err("this version sends no Dante lines".to_string());
+        };
         if let Some(running) = self.running.remove(&spec.id) {
             if let Some(session) = self.stop(spec.id, running, Instant::now() + STOP_WAIT, LEFT_MAX)
             {
@@ -567,7 +570,7 @@ impl SendPath for SessionSends {
             let _ = self.check_source(true);
         }
         let source = self.source.as_mut().ok_or("no input device")?;
-        let pick: Vec<u16> = spec.sources.iter().map(|s| s.saturating_sub(1)).collect();
+        let pick: Vec<u16> = picked.iter().map(|s| s.saturating_sub(1)).collect();
         let (feed, levels) = MeteredFeed::new(source.packet_source(&pick)?, pick.len());
         let channels = u16::try_from(pick.len()).map_err(|_| "too many inputs picked")?;
         let mut config = SendConfig::new(spec.name.clone(), channels);
@@ -859,7 +862,7 @@ mod tests {
             session_id,
             group: Ipv4Addr::new(239, 69, 250, last),
             port: 5004,
-            sources: vec![2, 1],
+            feed: Feed::Inputs(vec![2, 1]),
             clock: SendClock::Own,
             generation,
         }
@@ -1090,11 +1093,11 @@ mod tests {
         );
         sends.check_source(true);
         let mut faulty = spec(1, 4_000_004, 4, 1);
-        faulty.sources = vec![1, 2];
+        faulty.feed = Feed::Inputs(vec![1, 2]);
         sends.open(&faulty, None).unwrap();
         // A second send, on a sound feed, is not touched by the first's fault.
         let mut sound = spec(2, 4_000_014, 14, 1);
-        sound.sources = vec![2, 2];
+        sound.feed = Feed::Inputs(vec![2, 2]);
         sends.open(&sound, None).unwrap();
         let began = Instant::now();
         let died = loop {
@@ -1182,7 +1185,7 @@ mod tests {
     /// Of input 1, which goes through the gate.
     fn gated(id: u32, session_id: u64, last: u8, generation: u64) -> SendSpec {
         SendSpec {
-            sources: vec![1, 2],
+            feed: Feed::Inputs(vec![1, 2]),
             ..spec(id, session_id, last, generation)
         }
     }
@@ -1436,7 +1439,7 @@ mod tests {
         assert!(refused.contains("input 2"), "{refused}");
         // A PTP-timed send with no service is refused, not sent on a clock it was not given.
         let mut timed = spec(1, 4_000_005, 5, 1);
-        timed.sources = vec![1];
+        timed.feed = Feed::Inputs(vec![1]);
         timed.clock = SendClock::Ptp { domain: 0 };
         assert_eq!(
             sends.open(&timed, None),
@@ -1541,7 +1544,7 @@ mod tests {
         assert_eq!(sends.check_source(true).channels, Some(2));
         sends.release_source();
         let mut s = spec(1, 4_000_011, 5, 1);
-        s.sources = vec![1];
+        s.feed = Feed::Inputs(vec![1]);
         assert_eq!(sends.open(&s, None), Ok(()));
         assert_eq!(opens.load(Ordering::Relaxed), 2);
         assert_eq!(sends.check_source(false).channels, Some(2), "held again");
@@ -1564,7 +1567,7 @@ mod tests {
         let mut sends = SessionSends::new(interface, opener);
         assert_eq!(sends.check_source(true).channels, None);
         let mut s = spec(1, 4_000_012, 5, 1);
-        s.sources = vec![1];
+        s.feed = Feed::Inputs(vec![1]);
         assert!(sends.open(&s, None).is_err());
         assert!(sends.open(&s, None).is_err());
         assert_eq!(
@@ -1721,12 +1724,12 @@ mod tests {
             session_id: 4_000_007,
         };
         let mut first = spec(1, 4_000_007, 7, 1);
-        first.sources = vec![1];
+        first.feed = Feed::Inputs(vec![1]);
         sends.open(&first, None).unwrap();
         until_sent(&mut sends, 1);
         sends.close(1, Close::LeaveAnnounced);
         let mut repicked = spec(1, 4_000_007, 7, 2);
-        repicked.sources = vec![2];
+        repicked.feed = Feed::Inputs(vec![2]);
         sends.open(&repicked, None).unwrap();
         let began = Instant::now();
         while report(&mut sends, 1).open {

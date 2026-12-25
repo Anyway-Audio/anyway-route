@@ -13,7 +13,7 @@
 //!
 //! - [`document`]: the lines and what they carry, one document for all the computers of a system.
 //! - [`store`]: the file it is kept in, beside the patch file.
-//! - [`line`]: what a line's channels carry now, and what is seen of its receiver.
+//! - [`line`](mod@line): what a line's channels carry now, and what is seen of its receiver.
 
 pub mod document;
 pub mod line;

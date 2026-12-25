@@ -27,6 +27,7 @@ use anyway_control_face::{
 use anyway_stream_proto::sdp::Sdp;
 
 use crate::core::{lock, Core, NewSend, Notice, Refused, Shared};
+use crate::dante::document::LineError;
 use crate::event_log::{LogEvent, EVENT_LOG_VERSION};
 use crate::health::{identity_text, Alert, Grade};
 use crate::history::face_time;
@@ -89,6 +90,25 @@ struct EngineHost<'a> {
     now: FaceTime,
 }
 
+fn line_refused(e: LineError) -> FaceRefused {
+    match e {
+        LineError::TooManyLines { .. } | LineError::TooManySources { .. } => FaceRefused::TooMany,
+        LineError::UnknownLine | LineError::UnknownChannel(_) => FaceRefused::Unknown,
+        LineError::BadChannels(_)
+        | LineError::BadDelay(_)
+        | LineError::BadChain
+        | LineError::NotThatOne => FaceRefused::OutOfRange,
+        LineError::BadText(_) | LineError::NoIdentity | LineError::Loop => FaceRefused::BadText,
+        LineError::NotHere => FaceRefused::NotImplemented,
+        LineError::Paired(_)
+        | LineError::Looking(_)
+        | LineError::NoAddress
+        | LineError::OtherSystem(_)
+        | LineError::Newer(_)
+        | LineError::Unreadable(_) => FaceRefused::Failed,
+    }
+}
+
 /// A refusal of the core as the face answers it.
 pub fn refused(e: Refused) -> FaceRefused {
     match e {
@@ -97,6 +117,7 @@ pub fn refused(e: Refused) -> FaceRefused {
         Refused::Pinned => FaceRefused::Locked,
         // A pin the engine could not honour: it runs no clock that may serve.
         Refused::CannotServe => FaceRefused::NotImplemented,
+        Refused::Line(e) => line_refused(e),
         // The face checks a list before the core sees it: only the engine's own code gets here.
         Refused::BadLeaders(_) => FaceRefused::BadText,
         // A hardware device's ports (the face answers InvalidRequest before this: the device
@@ -733,6 +754,8 @@ impl anyway_control_face::Host for EngineHost<'_> {
                 Notice::Alerts => &[FaceNotice::Alerts],
                 Notice::Event(_) => &[FaceNotice::Event],
                 Notice::Ports => &[FaceNotice::Ports],
+                // Told over AES70 with AnywayEngine's class version 5.
+                Notice::Lines => &[],
             };
             for m in more {
                 if !out.contains(m) {

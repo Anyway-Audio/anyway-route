@@ -1,0 +1,42 @@
+version = 1
+system = "9f3a5c0e7b2d4a6188c1d0e2f4a6b8c0"
+own_id = "0123456789abcdef0123456789abcdef"
+gone = ["5d41402abc4b2a76b9719d911017c592"]
+
+[chain]
+rules = 1
+delay_ms = 5
+by = "0123456789abcdef0123456789abcdef"
+
+[[chain.computers]]
+id = "0123456789abcdef0123456789abcdef"
+name = "Studio A"
+
+[chain.changes]
+0123456789abcdef0123456789abcdef = 2
+
+[[line]]
+uid = "c4ca4238a0b923820dcc509a6f75849b"
+number = 3
+session_id = 123456
+origin = "192.0.2.10"
+group = "239.69.12.7"
+port = 5004
+channels = 2
+by = "0123456789abcdef0123456789abcdef"
+
+[line.changes]
+0123456789abcdef0123456789abcdef = 7
+
+[line.receiver]
+device = "001dc1fffe0000010000000000000000"
+name = "Stage left amp"
+model = "Example"
+paired_unix_ms = 1766450000000
+
+[[line.route]]
+channel = 1
+stream = "Stage box : 1"
+from = 2
+unit = "device=001dc1fffe0000020000000000000000;by=announcement"
+sdp = "v=0"

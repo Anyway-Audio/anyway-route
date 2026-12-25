@@ -297,7 +297,8 @@ fn text_that_contradicts_itself_is_refused() {
     route(&mut d, 1, "Stage box : 1", 2);
     let parse = |d: &Document| Document::parse(&d.to_text().unwrap());
     assert!(parse(&d).is_ok());
-    let changes: Vec<(&str, fn(&mut Document))> = vec![
+    type Fault = (&'static str, fn(&mut Document));
+    let changes: Vec<Fault> = vec![
         ("a line twice", |d| d.lines[1].uid = d.lines[0].uid),
         ("no such delay", |d| d.chain.delay_ms = 3),
         ("nobody carries", |d| d.chain.computers.clear()),
@@ -444,7 +445,7 @@ fn random_histories_come_to_one_document() {
                     }
                 }
                 5 => {
-                    if let Some(uid) = line(&copies[i]).filter(|_| random() % 3 == 0) {
+                    if let Some(uid) = line(&copies[i]).filter(|_| random().is_multiple_of(3)) {
                         copies[i].remove_line(uid).unwrap();
                         removed.insert(uid);
                     }
@@ -452,7 +453,7 @@ fn random_histories_come_to_one_document() {
                 6 => {
                     let ms = DELAYS_MS[(random() % 2) as usize];
                     copies[i].set_delay(me, ms).unwrap();
-                    if random() % 4 == 0 {
+                    if random().is_multiple_of(4) {
                         let to = Computer {
                             id: computer(1 + (random() % u64::from(computers)) as u8),
                             name: String::new(),
@@ -510,4 +511,30 @@ fn random_histories_come_to_one_document() {
         assert!(end.lines.iter().all(|l| !removed.contains(&l.uid)));
         assert_eq!(Document::parse(&end.to_text().unwrap()).as_ref(), Ok(end));
     }
+}
+
+/// One source is received once, so what is known of its unit is known for every channel: else a
+/// restart could take whoever sends for the unit accepted.
+#[test]
+fn a_second_route_of_a_source_knows_its_unit_and_routing_again_forgets_it_everywhere() {
+    let mut d = doc(1);
+    route(&mut d, 1, "Stage box : 1", 1);
+    d.learn_source("Stage box : 1", Some("device=aa"), Some("v=0\r\n"));
+    route(&mut d, 2, "Stage box : 1", 2);
+    let units = |d: &Document| -> Vec<Option<String>> {
+        d.lines[0].routes.iter().map(|r| r.unit.clone()).collect()
+    };
+    assert_eq!(
+        units(&d),
+        [Some("device=aa".into()), Some("device=aa".into())]
+    );
+    // Another channel of it is no word on the unit; the same source again is.
+    route(&mut d, 2, "Stage box : 1", 3);
+    assert_eq!(
+        units(&d),
+        [Some("device=aa".into()), Some("device=aa".into())]
+    );
+    route(&mut d, 2, "Stage box : 1", 3);
+    assert_eq!(units(&d), [None, None]);
+    assert!(d.lines[0].routes.iter().all(|r| r.sdp.is_some()));
 }

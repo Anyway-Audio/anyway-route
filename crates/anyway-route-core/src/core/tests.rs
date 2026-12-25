@@ -10,6 +10,8 @@ use anyway_stream_proto::ptp::ClockIdentity;
 use anyway_stream_proto::sdp::{RefClock, StreamInfo};
 
 use super::*;
+
+mod lines;
 use crate::health::AlertKind;
 use crate::patch::{Format, PathEntry, PATCH_VERSION, SEND_PORT};
 use crate::resolve::{Fine, SecondPath};

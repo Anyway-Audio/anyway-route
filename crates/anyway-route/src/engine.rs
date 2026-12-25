@@ -2872,7 +2872,7 @@ mod tests {
             (spec.session_id, spec.group, spec.port),
             (stored.session_id, stored.group, stored.port)
         );
-        assert_eq!(spec.sources, [1, 2]);
+        assert_eq!(spec.feed, crate::core::send_state::Feed::Inputs(vec![1, 2]));
         assert_eq!(spec.clock, SendClock::Own);
         assert_eq!(fake.fine(), SendFine::Opening);
         fake.path.world().sent = 5;

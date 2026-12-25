@@ -34,6 +34,9 @@ use crate::store::{Loaded, Mode, Store};
 use anyway_control_face::transport::UNICAST_SEND_KEEP_ALIVE_MS;
 use anyway_control_face::{DeviceState as FaceDeviceState, Source as FaceSource};
 
+mod lines;
+pub use lines::{LineNow, LinesNow};
+
 /// Why an edit was not made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -68,12 +71,15 @@ pub enum Refused {
         free: u64,
         most: u64,
     },
+    /// A change to the Dante lines; nothing was changed.
+    Line(crate::dante::document::LineError),
 }
 
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Refused::Patch(e) => e.fmt(f),
+            Refused::Line(e) => e.fmt(f),
             Refused::NotSaved(why) => write!(f, "the patch could not be saved: {why}"),
             Refused::CannotServe => write!(
                 f,
@@ -151,6 +157,8 @@ pub enum Notice {
     Event(u64),
     /// The names of the outputs or the inputs changed.
     Ports,
+    /// The Dante lines, or the state of one, changed (see `Core::lines`).
+    Lines,
 }
 
 /// What a new patch is made of when there is no patch file yet.
@@ -304,6 +312,12 @@ pub struct Core {
     found_generation: u32,
     /// The SAP directory as last told (`sap_directory`).
     sap: SapDirectory,
+    /// The Dante lines; None until the program carries them (`carry_lines`).
+    lines: Option<Box<lines::Lines>>,
+    /// The lines sent, by their sends' IDs.
+    line_names: BTreeMap<u32, String>,
+    /// What the resolver said of the subscriptions held for them alone.
+    source_acts: Vec<Action>,
 }
 
 /// The capability bits of an engine: sends and receives AES67, follows streams by name, has
@@ -807,6 +821,9 @@ impl Core {
             seen_generation: 0,
             found_generation: 0,
             sap: SapDirectory::default(),
+            lines: None,
+            line_names: BTreeMap::new(),
+            source_acts: Vec::new(),
         };
         core.log(unix_ms, 0, Source::Engine, Kind::EngineStarted);
         match mode {
@@ -879,8 +896,14 @@ impl Core {
     fn apply_sends(&mut self, unix_ms: u64, acts: Vec<SendAction>) {
         for act in acts {
             match act {
-                SendAction::Changed { id, .. } => self.notices.push(Notice::SendStatus(id)),
-                SendAction::Say { id, line } => self.say(unix_ms, id, line),
+                SendAction::Changed { id, .. } => match self.line_names.get(&id).cloned() {
+                    Some(_) => self.notices.push(Notice::Lines),
+                    None => self.notices.push(Notice::SendStatus(id)),
+                },
+                SendAction::Say { id, line } => match self.line_names.get(&id).cloned() {
+                    Some(name) => self.say(unix_ms, 0, format!("{name}: {line}")),
+                    None => self.say(unix_ms, id, line),
+                },
                 SendAction::Device { .. } => {
                     self.face_states = face_states(self.sends.device_states());
                     self.notices.push(Notice::Device);
@@ -1195,6 +1218,15 @@ impl Core {
         let mut shown = Vec::new();
         for act in acts {
             match act {
+                Action::Remember { id, .. }
+                | Action::RememberSecond { id, .. }
+                | Action::FollowName { id }
+                | Action::Changed { id, .. }
+                | Action::Say { id, .. }
+                    if lines::is_source_id(id) =>
+                {
+                    self.source_acts.push(act)
+                }
                 Action::Remember {
                     id,
                     sdp,
@@ -1277,6 +1309,7 @@ impl Core {
         }
         self.refresh();
         self.whose_audio(unix_ms);
+        self.follow_lines(now_ms, unix_ms);
     }
 
     /// Raises and clears the alerts of the resolver's rules 20 to 22: a subscription silent
@@ -1356,6 +1389,14 @@ impl Core {
             .iter()
             .filter_map(|s| {
                 let mut st = self.resolver.state(s.id)?.clone();
+                // Rule 26: received for a Dante line, it is still not played here.
+                if s.enabled && self.resolver.is_for_line(s.id) && st.fine != Fine::Held {
+                    if !self.resolver.has_device() {
+                        st.fine = Fine::NoOutputDevice;
+                    } else if s.map.is_empty() {
+                        st.fine = Fine::NoOutputs;
+                    }
+                }
                 st.last_heard_unix_ms = self.heard.get(&s.id).copied();
                 Some((s.id, st))
             })
@@ -2760,6 +2801,7 @@ impl Core {
         } else {
             self.change_waits.remove(&id);
         }
+        self.line_source_report(id, &report);
         let acts = self.resolver.report(now_ms, id, report);
         self.apply(now_ms, unix_ms, acts);
     }
@@ -2794,6 +2836,7 @@ impl Core {
         if !self.remember_waiting.is_empty() {
             self.save_remembered(now_ms, unix_ms);
         }
+        self.lines_stopping(unix_ms);
         for (id, line) in self.dropouts.stop(now_ms, unix_ms) {
             self.say(unix_ms, id, line);
         }

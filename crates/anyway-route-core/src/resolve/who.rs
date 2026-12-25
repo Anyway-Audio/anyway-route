@@ -30,6 +30,20 @@
 //! 2022-7); while nobody is heard on the first, it is decided as the first's would be, but an
 //! unknown one only where its own name is announced.
 
+//!
+//! The other half of the question, for a group that is this engine's own: who may *send* on a Dante
+//! line's group ([`line`]). Its receiver plays whatever comes to the address, so nobody else is to
+//! send there:
+//!
+//! | Heard there, steady, not from this engine | The line |
+//! |---|---|
+//! | nobody | sends |
+//! | another, before the line was sent | is not started, and it is said who sends |
+//! | another, while the line is sent | goes on, and it is said: were it stopped, its receiver would play the other device alone |
+//!
+//! Listening tells what announcements cannot: a sender that announces nothing, and a second
+//! computer with this one's own lines (a copied folder), whose announcement reads as this one's.
+
 use std::net::Ipv4Addr;
 
 use anyway_stream_proto::sdp::StreamInfo;
@@ -309,6 +323,37 @@ pub fn second(
     (g.bare || is_told(g, a) || (g.own.is_some() && heard[0].is_empty())).then_some(a)
 }
 
+/// A Dante line's group.
+#[derive(Clone, Copy, Debug)]
+pub struct LineGroup<'a> {
+    /// This engine's own addresses: what comes from there is its own.
+    pub ours: &'a [Ipv4Addr],
+    /// The line is being sent, and nobody else was heard there before it was.
+    pub held: bool,
+}
+
+/// Who sends on a Dante line's group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnLine {
+    /// This engine alone may.
+    Ours,
+    /// This one did before: the line is not started.
+    Taken(Ipv4Addr),
+    /// This one came to a line that is sent: it goes on, and that is said.
+    Intruder(Ipv4Addr),
+}
+
+/// Whether a line may be sent, of the steady senders `heard` on its group.
+pub fn line(g: LineGroup<'_>, heard: &[Heard]) -> OnLine {
+    let others = heard.iter().filter(|h| !g.ours.contains(&h.from));
+    // Of several the same one each time, so that what is said does not change at every look.
+    match (others.map(|h| h.from).min(), g.held) {
+        (None, _) => OnLine::Ours,
+        (Some(a), false) => OnLine::Taken(a),
+        (Some(a), true) => OnLine::Intruder(a),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,6 +507,30 @@ mod tests {
         assert_eq!(first(&filter(bare), &steady(&[3])), Nobody);
         let taken = filter(group(None, three, None));
         assert_eq!(first(&taken, &steady(&[5])), vox());
+    }
+
+    #[test]
+    fn the_table_of_a_line() {
+        use OnLine::{Intruder, Ours, Taken};
+        let ours = [at(10), at(11)];
+        #[rustfmt::skip]
+        let rows: Vec<(&str, bool, &[u8], OnLine)> = vec![
+            ("nobody, before", false, &[], Ours),
+            ("nobody, while sent", true, &[], Ours),
+            ("its own packets, before", false, &[10], Ours),
+            ("its own packets, while sent", true, &[10], Ours),
+            ("its own from its second address", true, &[11, 10], Ours),
+            ("another, before", false, &[9], Taken(at(9))),
+            ("another beside its own, before", false, &[10, 9], Taken(at(9))),
+            ("another, while sent", true, &[10, 9], Intruder(at(9))),
+            ("another alone, while sent", true, &[9], Intruder(at(9))),
+            ("two others: the same one each time", true, &[12, 9, 10], Intruder(at(9))),
+            ("two others, in another order", true, &[9, 10, 12], Intruder(at(9))),
+        ];
+        for (what, held, heard, want) in rows {
+            let g = LineGroup { ours: &ours, held };
+            assert_eq!(line(g, &steady(heard)), want, "{what}");
+        }
     }
 
     /// What confirms a sender, each alone: time and having played do not.

@@ -3404,3 +3404,40 @@ fn a_report_with_no_player_between_two_of_the_same_brings_no_new_resyncs() {
 
 mod parts;
 mod whose;
+
+// Rule 26
+
+/// A Dante line's source is received with no output and no sound device; everything else of it is
+/// as for any subscription: it becomes Receiving, its unit is weighed, a spare is flagged.
+#[test]
+fn a_subscription_only_a_line_uses_is_received_with_no_output_and_no_sound_device() {
+    let st = stream("Stage box : 1", "239.10.0.1", 5004);
+    let mut patch = sub(1, "Stage box : 1", Some(&st));
+    patch.map.clear();
+    let (mut r, start) = Resolver::new(std::slice::from_ref(&patch), false, 0);
+    assert!(!start.iter().any(|a| matches!(a, Action::Join { .. })));
+    let acts = r.set_for_lines(0, &[1].into());
+    assert!(acts.iter().any(|a| matches!(a, Action::Join { id: 1, .. })));
+    assert_eq!(r.state(1).unwrap().fine, Fine::Found);
+    assert!(r.is_listening(1), "it listens first, as any does");
+    r.report(100, 1, playing());
+    assert_eq!(r.state(1).unwrap().fine, Fine::Receiving);
+    assert!(!r.state(1).unwrap().flags.channels_missing);
+    // The device going and coming is nothing to it.
+    assert!(r.device(200, true).is_empty());
+    assert!(r.device(300, false).is_empty());
+    // The line gone, it is as before.
+    let acts = r.set_for_lines(400, &Default::default());
+    assert!(acts.iter().any(|a| matches!(a, Action::Leave { id: 1 })));
+    assert_eq!(r.state(1).unwrap().fine, Fine::NoOutputDevice);
+    // Told before the subscription is there.
+    let mut two = patch.clone();
+    two.id = 2;
+    r.set_for_lines(500, &[2].into());
+    let acts = r.upsert(500, &two);
+    assert!(acts.iter().any(|a| matches!(a, Action::Join { id: 2, .. })));
+    // Switched off by a person, it is off.
+    two.enabled = false;
+    r.upsert(600, &two);
+    assert_eq!(r.state(2).unwrap().fine, Fine::Disabled);
+}

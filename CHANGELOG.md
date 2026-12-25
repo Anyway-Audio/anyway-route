@@ -13,6 +13,15 @@ listed at its end.
 - **Fixed** Windows: repairing the installation while Anyway Route runs no longer needs a restart of the computer.
 - **Docs:** the install pages say that a browser installed as a Flatpak cannot open `.local` names (use the address), and the Windows page says what was sent from Windows and heard right.
 
+### Prepared: Dante lines (nothing of it runs yet)
+
+- The core of "Dante through Route": a line is a stream with a fixed address for one Dante receiver, which
+  a person subscribes to it once in Dante Controller. What it carries is chosen on Route. This version has
+  the file it is kept in ([dante-lines-file.md](docs/dante-lines-file.md)), the rules of what a line may
+  carry, and alerts 39 to 44; no program starts it, and no page shows it.
+- **Changed:** when the file `device-id` is missing or damaged, the engine's ID is taken from `dante.toml`
+  where there is one. Without one, a new ID is made, as before.
+
 ### Fixed: a click about 2 s after one path of a redundant pair was lost
 
 - When a pair was routed from a description without the source filter that its sender announces, the

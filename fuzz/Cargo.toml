@@ -66,3 +66,10 @@ path = "fuzz_targets/pairing.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "dante_file"
+path = "fuzz_targets/dante_file.rs"
+test = false
+doc = false
+bench = false

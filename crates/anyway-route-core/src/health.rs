@@ -269,6 +269,20 @@ pub enum AlertKind {
     MayBeAnother,
     /// A subscription receives a stream that has not all the channels it uses; the others play.
     ChannelsMissing,
+    /// Another device sends to a Dante line's address: the line is not started beside it, or goes on.
+    LineAddressShared,
+    /// Another unit answers to the name of a Dante line's receiver: it has no subscription to the
+    /// line unless a person made one.
+    LineReceiver,
+    /// A channel of a Dante line has a source and is silent: that is missing, or not told to be its
+    /// own.
+    LineSilent,
+    /// A Dante line's source is not timed by the PTP leader the line is timed by.
+    LineOtherClock,
+    /// Another system on the network announces a line of the same name.
+    LineNameTaken,
+    /// The file of the Dante lines was damaged, or is a newer program's.
+    LinesFile,
 }
 
 /// How alert 23 ends when pointing the subscription at its stream again would play it: a screen
@@ -289,7 +303,7 @@ pub const SAME_BY_SESSION: &str = ", announced as the same session";
 pub const FOUND_AT: &str = "Its device is found at ";
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 34] = [
+    pub const ALL: [AlertKind; 40] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -324,6 +338,12 @@ impl AlertKind {
         AlertKind::SoundGivenUp,
         AlertKind::MayBeAnother,
         AlertKind::ChannelsMissing,
+        AlertKind::LineAddressShared,
+        AlertKind::LineReceiver,
+        AlertKind::LineSilent,
+        AlertKind::LineOtherClock,
+        AlertKind::LineNameTaken,
+        AlertKind::LinesFile,
     ];
 
     pub fn number(self) -> u8 {
@@ -362,6 +382,12 @@ impl AlertKind {
             AlertKind::SoundGivenUp => 32,
             AlertKind::MayBeAnother => 33,
             AlertKind::ChannelsMissing => 34,
+            AlertKind::LineAddressShared => 39,
+            AlertKind::LineReceiver => 40,
+            AlertKind::LineSilent => 41,
+            AlertKind::LineOtherClock => 42,
+            AlertKind::LineNameTaken => 43,
+            AlertKind::LinesFile => 44,
         }
     }
 
@@ -402,6 +428,12 @@ impl AlertKind {
             AlertKind::SoundGivenUp => "sound_given_up",
             AlertKind::MayBeAnother => "may_be_another",
             AlertKind::ChannelsMissing => "channels_missing",
+            AlertKind::LineAddressShared => "line_address_shared",
+            AlertKind::LineReceiver => "line_receiver",
+            AlertKind::LineSilent => "line_silent",
+            AlertKind::LineOtherClock => "line_other_clock",
+            AlertKind::LineNameTaken => "line_name_taken",
+            AlertKind::LinesFile => "lines_file",
         }
     }
 
@@ -415,7 +447,11 @@ impl AlertKind {
             | AlertKind::StepHeld
             | AlertKind::AddressTaken
             | AlertKind::PatchOverProfile
-            | AlertKind::SoundGivenUp => Level::Fail,
+            | AlertKind::SoundGivenUp
+            | AlertKind::LineAddressShared
+            | AlertKind::LineSilent
+            | AlertKind::LineOtherClock
+            | AlertKind::LinesFile => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned => Level::Info,
             _ => Level::Warn,
@@ -478,6 +514,12 @@ impl AlertKind {
             AlertKind::RegistryRefuses => "NMOS",
             AlertKind::SoundGivenUp => "the sound keeps standing still",
             AlertKind::MayBeAnother => "another device may be playing",
+            AlertKind::LineAddressShared => "another device sends to a Dante line's address",
+            AlertKind::LineReceiver => "another unit answers to the name of a Dante line's receiver",
+            AlertKind::LineSilent => "a Dante line's channel is silent",
+            AlertKind::LineOtherClock => "a Dante line's source is on another clock",
+            AlertKind::LineNameTaken => "two Dante lines have one name",
+            AlertKind::LinesFile => "the file of the Dante lines did not read",
             AlertKind::ChannelsMissing => "channels not sent",
         }
     }

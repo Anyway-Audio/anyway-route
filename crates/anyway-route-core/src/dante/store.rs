@@ -48,7 +48,7 @@ enum Read {
     Document(Box<Document>),
     Absent,
     Damaged(String),
-    NotRead(String),
+    LeftAlone(String),
 }
 
 fn read(path: &Path) -> Read {
@@ -64,14 +64,14 @@ fn read(path: &Path) -> Read {
             return Read::Damaged(format!("{at}: {e}"))
         }
         // Says nothing of the bytes.
-        Err(e) => return Read::NotRead(format!("{at} cannot be read: {e}")),
+        Err(e) => return Read::LeftAlone(format!("{at} cannot be read: {e}")),
     };
     if let Err(why) = check_checksum(&text) {
         return Read::Damaged(format!("{at} {why}"));
     }
     match Document::parse(&text) {
         Ok(d) => Read::Document(Box::new(d)),
-        Err(ReadError::Newer(v)) => Read::NotRead(format!(
+        Err(ReadError::Newer(v)) => Read::LeftAlone(format!(
             "{at} is version {v}, written by a newer Anyway Route"
         )),
         Err(ReadError::Syntax(why) | ReadError::Contradicts(why)) => {
@@ -114,7 +114,7 @@ impl DanteStore {
         let previous = with_suffix(&self.path, ".previous");
         let (why, damaged) = match read(&self.path) {
             Read::Document(d) => return Loaded::Document(d),
-            Read::NotRead(why) => return self.leave_alone(why),
+            Read::LeftAlone(why) => return self.leave_alone(why),
             Read::Absent => (format!("{} is missing", self.path.display()), false),
             Read::Damaged(why) => (why, true),
         };
@@ -127,7 +127,7 @@ impl DanteStore {
                 Loaded::Recovered(d, why)
             }
             Read::Absent if !damaged => Loaded::Absent,
-            Read::NotRead(also) => self.leave_alone(format!("{why}; {also}")),
+            Read::LeftAlone(also) => self.leave_alone(format!("{why}; {also}")),
             Read::Absent => self.lost(why, &[&self.path.clone()]),
             Read::Damaged(also) => {
                 let both = [self.path.clone(), previous];

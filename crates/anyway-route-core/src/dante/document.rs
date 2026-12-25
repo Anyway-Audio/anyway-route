@@ -231,6 +231,8 @@ pub enum LineError {
     Newer(String),
     /// It does not read (the reason).
     Unreadable(String),
+    /// The engine has no network address, which a line's session names.
+    NoAddress,
     /// The engine does not carry Dante lines.
     NotHere,
 }
@@ -266,6 +268,7 @@ impl std::fmt::Display for LineError {
             LineError::Looking(s) => write!(f, "Looking for other lines first ({s} s)"),
             LineError::OtherSystem(id) => write!(f, "these are another system's lines ({id})"),
             LineError::Newer(why) | LineError::Unreadable(why) => f.write_str(why),
+            LineError::NoAddress => write!(f, "this computer has no network address"),
             LineError::NotHere => write!(f, "this engine carries no Dante lines"),
         }
     }
@@ -306,7 +309,6 @@ pub enum Holds {
 /// A part of the document that is changed as a whole.
 trait Version: Clone + PartialEq {
     fn changes(&self) -> &Changes;
-    fn by(&self) -> Id;
     /// Itself without what is learned.
     fn chosen(&self) -> Self;
     /// Takes what `other`, the same version, has learned and this one has not.
@@ -318,9 +320,6 @@ trait Version: Clone + PartialEq {
 impl Version for Chain {
     fn changes(&self) -> &Changes {
         &self.changes
-    }
-    fn by(&self) -> Id {
-        self.by
     }
     fn chosen(&self) -> Chain {
         self.clone()
@@ -334,9 +333,6 @@ impl Version for Chain {
 impl Version for Line {
     fn changes(&self) -> &Changes {
         &self.changes
-    }
-    fn by(&self) -> Id {
-        self.by
     }
     fn chosen(&self) -> Line {
         let mut line = self.clone();
@@ -845,13 +841,23 @@ impl Document {
             if !others.contains(s.stream.as_str()) && others.len() >= most {
                 return Err(LineError::TooManySources { of: most });
             }
+            let again = line
+                .route(channel)
+                .is_some_and(|r| (&r.stream, r.from) == (&s.stream, s.from));
+            let known = self.known_of(&s.stream);
             route = Some(Route {
                 channel,
-                stream: s.stream,
                 from: s.from,
-                unit: None,
-                sdp: s.sdp,
+                // One source, received once: what is known of it is known for every channel.
+                unit: known.0.filter(|_| !again),
+                sdp: s.sdp.or(known.1),
+                stream: s.stream,
             });
+            if again {
+                let routes = self.lines.iter_mut().flat_map(|l| &mut l.routes);
+                let its = routes.filter(|r| Some(&r.stream) == route.as_ref().map(|r| &r.stream));
+                its.for_each(|r| r.unit = None);
+            }
         }
         let i = self.lines.iter().position(|l| l.uid == uid);
         let line = &mut self.lines[i.ok_or(LineError::UnknownLine)?];
@@ -925,6 +931,19 @@ impl Document {
         self.chain.computers = computers;
         self.count_chain(own);
         Ok(true)
+    }
+
+    /// The unit and the description of the source of this name, as far as any of its routes has
+    /// them.
+    pub fn known_of(&self, stream: &str) -> (Option<String>, Option<String>) {
+        let its = || {
+            let routes = self.lines.iter().flat_map(|l| &l.routes);
+            routes.filter(|r| r.stream == stream)
+        };
+        (
+            its().find_map(|r| r.unit.clone()),
+            its().find_map(|r| r.sdp.clone()),
+        )
     }
 
     /// Takes what an engine learned of the source of this name. True when something changed; no

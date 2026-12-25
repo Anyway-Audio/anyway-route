@@ -178,6 +178,12 @@
 //!   (`Resolver::admit`). Another name announced so at an address only keeps a
 //!   sender that nothing tells from being played there. (That the addresses agree is no proof: they
 //!   can be forged on the same network.)
+//! - **Rule 26, received for a Dante line.** A subscription whose stream a Dante line carries
+//!   (`Resolver::set_for_lines`) is received though no output here uses it and with no sound device:
+//!   an empty map and an absent device do not stop its join, and a map none of whose channels the
+//!   stream has does not end it. A line needs its source timed by PTP: one that names a PTP clock only
+//!   since it was joined is joined again for it. Every other rule holds as it is: what may be played
+//!   may be sent on, and nothing else. "Receiving" then says that its audio came to an output or to a line.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::Ipv4Addr;
@@ -190,6 +196,7 @@ use crate::patch::{Follow, MapEntry, Subscription, MAX_CHANNELS};
 use crate::unit::{By, Last, Likeness, Unit};
 
 mod who;
+pub(crate) use who::{line as on_line, LineGroup, OnLine};
 use who::{Group, Other, Who};
 pub use who::{Heard, LISTEN_MS, NEWCOMER_MS};
 
@@ -807,6 +814,8 @@ struct Sub {
     accept_next: bool,
     enabled: bool,
     held: bool,
+    /// Rule 26.
+    for_line: bool,
     last_ptp: bool,
     map: Vec<MapEntry>,
     two_paths: bool,
@@ -934,6 +943,7 @@ impl Sub {
             accept_next: false,
             enabled: false,
             held: false,
+            for_line: false,
             last_ptp: false,
             map: Vec::new(),
             two_paths: false,
@@ -1176,6 +1186,15 @@ impl Sub {
         if std::mem::take(&mut self.unconfirmed) {
             self.state.replaced = None;
             self.set_flag(|f| &mut f.unit_replaced, false, line);
+        }
+    }
+
+    /// Rule 8: the map that decides whether its stream can be played at all. Rule 26: with a line,
+    /// the outputs' alone do not.
+    fn played_map(&self) -> &[MapEntry] {
+        match self.for_line {
+            true => &[],
+            false => &self.map,
         }
     }
 
@@ -1938,7 +1957,12 @@ fn holds_against(sub: &Sub, source: &Source) -> bool {
 /// Decides what one subscription should do now, from the sources sighted and the device.
 fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mut Vec<Action>) {
     sub.now_ms = now;
-    if !device || !sub.enabled || sub.map.is_empty() || sub.held {
+    // Rule 26.
+    let (no_device, no_outputs) = match sub.for_line {
+        true => (false, false),
+        false => (!device, sub.map.is_empty()),
+    };
+    if no_device || !sub.enabled || no_outputs || sub.held {
         sub.state.taken = None;
         sub.state.stranger = None;
         sub.state.shared = None;
@@ -1949,7 +1973,7 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
         return sub.set_fine(Fine::Held, "held: over this device's limit");
     }
     // Rule 13.
-    if !device {
+    if no_device {
         sub.drop_out(acts);
         sub.set_conflict(false);
         return sub.set_fine(Fine::NoOutputDevice, "no output device");
@@ -1959,7 +1983,7 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
         sub.set_conflict(false);
         return sub.set_fine(Fine::Disabled, "disabled");
     }
-    if sub.map.is_empty() {
+    if no_outputs {
         sub.drop_out(acts);
         sub.set_conflict(false);
         return sub.set_fine(Fine::NoOutputs, "no outputs");
@@ -2088,7 +2112,7 @@ fn evaluate(sub: &mut Sub, sources: &[Source], device: bool, now: u64, acts: &mu
                     if let Some(why) = sub
                         .misfit_seen
                         .clone()
-                        .or_else(|| misfit(&sub.map, &stored))
+                        .or_else(|| misfit(sub.played_map(), &stored))
                     {
                         sub.drop_out(acts);
                         return sub.set_fine(Fine::FormatMismatch, why);
@@ -2145,7 +2169,7 @@ fn follow(sub: &mut Sub, source: &Source, now: u64, acts: &mut Vec<Action>) {
         _ => {}
     }
     // Rule 8: a stream that does not fit is not played, and not remembered.
-    if let Some(line) = misfit(&sub.map, &stream) {
+    if let Some(line) = misfit(sub.played_map(), &stream) {
         sub.misfit_seen = Some(line.clone());
         sub.drop_out(acts);
         return sub.set_fine(Fine::FormatMismatch, line);
@@ -3744,6 +3768,8 @@ pub struct Resolver {
     subs: BTreeMap<u32, Sub>,
     /// Those that are on and do not run.
     not_run: BTreeSet<u32>,
+    /// Rule 26.
+    for_lines: BTreeSet<u32>,
     /// Those in front (rules 17 and 20), drawn from `held` at every change of it.
     sources: Vec<Source>,
     /// Rule 25: those that another host sent than the one they name, and the lists of the
@@ -3785,6 +3811,7 @@ impl Resolver {
         let mut r = Resolver {
             subs: subs.iter().map(|s| (s.id, Sub::new(s))).collect(),
             not_run: BTreeSet::new(),
+            for_lines: BTreeSet::new(),
             sources: Vec::new(),
             by_others: Vec::new(),
             views: BTreeMap::new(),
@@ -3807,6 +3834,37 @@ impl Resolver {
             sub.held = held.contains(id);
         }
         self.not_run = held;
+    }
+
+    /// Rule 26: the subscriptions whose streams Dante lines carry; one not there yet, from when it
+    /// is.
+    pub fn set_for_lines(&mut self, now_ms: u64, ids: &BTreeSet<u32>) -> Vec<Action> {
+        let mut acts = Vec::new();
+        self.for_lines = ids.clone();
+        for sub in self.subs.values_mut() {
+            let is = ids.contains(&sub.id);
+            if std::mem::replace(&mut sub.for_line, is) != is {
+                let sources = view(&self.views, &self.sources, sub.id);
+                evaluate(sub, sources, self.device_present, now_ms, &mut acts);
+            }
+        }
+        self.finish(now_ms, acts)
+    }
+
+    /// Rule 26: whether a Dante line carries its stream.
+    pub fn is_for_line(&self, id: u32) -> bool {
+        self.for_lines.contains(&id)
+    }
+
+    /// Rule 13: whether there is a sound device to play on.
+    pub fn has_device(&self) -> bool {
+        self.device_present
+    }
+
+    /// Rule 21: whether a subscription only listens yet: nothing of its stream is taken.
+    pub fn is_listening(&self, id: u32) -> bool {
+        let j = self.subs.get(&id).and_then(|s| s.joined.as_ref());
+        j.is_some_and(|j| j.listening)
     }
 
     /// Holds at most `most` announcements, [`MAX_SOURCES`] at the most.
@@ -4425,6 +4483,13 @@ impl Resolver {
             if !by_ptp && usable_arrived && without_lock && names_ptp {
                 sub.restart(&mut acts, now_ms, false);
             }
+            // Rule 26: a stream that has named a PTP clock only since it was joined.
+            let named_since = report.stream_clock_why == Some(StreamClockWhy::Other) && names_ptp;
+            let joined_ms = sub.joined.as_ref().map_or(now_ms, |j| j.at_ms);
+            let settled = now_ms.saturating_sub(joined_ms) >= RETRY_MS;
+            if sub.for_line && !by_ptp && named_since && report.ptp_usable && settled {
+                sub.restart(&mut acts, now_ms, false);
+            }
             if by_ptp {
                 if report.ptp_locked {
                     if let Some(j) = sub.joined.as_mut() {
@@ -4538,6 +4603,7 @@ impl Resolver {
                 let mut new = Sub::new(sub);
                 new.accepted_ms = Some(now_ms);
                 new.held = self.not_run.contains(&sub.id);
+                new.for_line = self.for_lines.contains(&sub.id);
                 self.subs.insert(sub.id, new);
             }
         }
@@ -4608,6 +4674,17 @@ impl Resolver {
         given.is_some_and(|given| named.any(|s| is_as_given(s, &given)))
     }
 
+    /// The streams announced under this name now, whoever sent the announcement.
+    pub fn announced_as<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a StreamInfo> {
+        let named = move |a: &&Arc<Announced>| a.stream.name == name;
+        self.held.iter().filter(named).map(|a| &a.stream)
+    }
+
+    /// The name of every stream announced now.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.held.iter().map(|a| a.stream.name.as_str())
+    }
+
     /// Whether a stream of this name is announced now.
     pub fn is_announced(&self, name: &str) -> bool {
         let mut all = self.sources.iter().chain(&self.by_others);
@@ -4640,6 +4717,24 @@ impl Resolver {
     pub fn joined(&self, id: u32) -> Option<(&StreamInfo, Option<&StreamInfo>)> {
         let j = self.subs.get(&id)?.joined.as_ref()?;
         Some((&j.stream, j.second.as_ref()))
+    }
+
+    /// Rule 26: the description that the sender played gives of its stream. Of two devices of one
+    /// name at one address, the one followed may be the other's: what it says of the format holds
+    /// for both, as long as either is played, and what it says of the clock for its own alone.
+    pub fn described_by_sender(&self, id: u32) -> Option<&StreamInfo> {
+        let sub = self.subs.get(&id)?;
+        let j = sub.joined.as_ref()?;
+        let from = j.from[0].or(j.from[1]);
+        let its = self.held.iter().filter(|a| {
+            let s = &a.stream;
+            // Rule 25: what another says for it changes nothing.
+            let own = announced_by_another(&a.key).is_none();
+            own && s.name == sub.name && same_address(s, &j.stream) && Some(sender(s)) == from
+        });
+        // Its newest: one that has started again may have an older one still held.
+        let newest = its.max_by_key(|a| a.seen).map(|a| &a.stream);
+        Some(newest.unwrap_or(&j.stream))
     }
 
     #[cfg(test)]

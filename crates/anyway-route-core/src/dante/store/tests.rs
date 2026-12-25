@@ -136,7 +136,4 @@ fn the_id_kept_is_this_copys_own() {
     route(&mut with, 1, "Stage box : 1", 2);
     d.store().save(&with).unwrap();
     assert_eq!(kept_id(&d.0), Some(own().0));
-    with.own_id = None;
-    d.store().save(&with).unwrap();
-    assert_eq!(kept_id(&d.0), None, "the file counts before its copy");
 }

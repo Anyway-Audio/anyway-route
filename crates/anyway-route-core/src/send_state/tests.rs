@@ -751,7 +751,7 @@ fn a_source_beyond_the_device_is_source_missing() {
     quiet(&sim.at(10_000));
     let acts = sim.source(Some(4));
     assert_eq!(sim.fine(1), SendFine::Opening);
-    assert_eq!(opens(&acts)[0].sources, vec![1, 4]);
+    assert_eq!(opens(&acts)[0].feed, Feed::Inputs(vec![1, 4]));
 }
 
 // Rule S6
@@ -936,7 +936,7 @@ fn a_new_pick_of_sources_reopens_leaving_announced() {
     s.sources = vec![2, 1];
     let acts = sim.upsert(&s);
     assert_eq!(closes(&acts), vec![(1, Close::LeaveAnnounced)]);
-    assert_eq!(opens(&acts)[0].sources, vec![2, 1]);
+    assert_eq!(opens(&acts)[0].feed, Feed::Inputs(vec![2, 1]));
     assert_eq!(opens(&acts)[0].session_id, 1_001);
 }
 
@@ -1003,7 +1003,7 @@ fn a_send_added_later_opens_when_all_is_ready() {
             session_id: 1_003,
             group: Ipv4Addr::new(239, 69, 0, 3),
             port: SEND_PORT,
-            sources: vec![1, 2],
+            feed: Feed::Inputs(vec![1, 2]),
             clock: SendClock::Ptp { domain: DOMAIN },
             generation: 1,
         }
@@ -1505,4 +1505,229 @@ fn a_send_to_a_unicast_address_opens_on_wifi_with_no_ptp_lock_on_its_own_clock()
         .device_states()
         .contains(&DeviceState::NeedsWiredNetwork));
     assert_eq!(s.fine(1), SendFine::Sending);
+}
+
+// Rule S10
+
+const LINE: u32 = 7;
+const OURS: [Ipv4Addr; 1] = [Ipv4Addr::new(192, 0, 2, 10)];
+
+fn line() -> Line {
+    let mut line = crate::dante::document::tests::doc(1).lines.remove(0);
+    line.group = Ipv4Addr::new(239, 69, 12, 7);
+    line
+}
+
+/// Host `n` of the documentation range, sending steadily for a whole window.
+fn from(n: u8) -> Heard {
+    Heard {
+        from: Ipv4Addr::new(192, 0, 2, n),
+        packets: 100,
+        ssrc: 1,
+        sequence: 1,
+        timestamp: 48,
+    }
+}
+
+impl Sim {
+    fn line(&mut self, delay_ms: u16) -> Vec<SendAction> {
+        self.call(|m, now| m.upsert_line(now, LINE, &line(), delay_ms))
+    }
+    fn heard(&mut self, hosts: &[u8]) -> Vec<SendAction> {
+        let heard: Vec<Heard> = hosts.iter().map(|n| from(*n)).collect();
+        self.call(|m, now| m.line_heard(now, LINE, &OURS, &heard))
+    }
+    /// A line on a good network, listened to, open and sending.
+    fn line_sending(&mut self) {
+        self.link(LinkKind::Wired);
+        self.clock(PtpState::Following);
+        self.line(5);
+        self.at(self.now + LINE_LISTEN_MS);
+        self.heard(&[]);
+        self.report(LINE, sent(10));
+        assert_eq!(self.fine(LINE), SendFine::Sending);
+    }
+}
+
+fn listens(acts: &[SendAction]) -> Vec<bool> {
+    let all = acts.iter().filter_map(|a| match a {
+        SendAction::Listen { id, at } => {
+            assert_eq!(*id, LINE);
+            Some(at.is_some())
+        }
+        _ => None,
+    });
+    all.collect()
+}
+
+#[test]
+fn a_line_is_sent_with_no_input_device_once_it_was_listened_for_others() {
+    let mut sim = sim(&[]);
+    sim.link(LinkKind::Wired);
+    sim.clock(PtpState::Following);
+    let acts = sim.line(5);
+    assert_eq!(listens(&acts), [true]);
+    assert!(opens(&acts).is_empty(), "not before it was listened");
+    assert_eq!(sim.fine(LINE), SendFine::Opening);
+    // Nobody heard, but not for long enough; long enough, but nothing has listened.
+    assert!(opens(&sim.heard(&[])).is_empty());
+    let mut other = sim_with(&[], SendRules::default());
+    other.link(LinkKind::Wired);
+    other.clock(PtpState::Following);
+    other.line(5);
+    assert!(opens(&other.at(60_000)).is_empty());
+
+    let mut acts = sim.at(LINE_LISTEN_MS);
+    acts.extend(sim.heard(&[]));
+    let spec = opens(&acts)[0].clone();
+    let line = line();
+    assert_eq!((spec.group, spec.port), (line.group, SEND_PORT));
+    assert_eq!(spec.session_id, line.session_id);
+    assert_eq!(spec.name, "Anyway Out 1");
+    let feed = Feed::Line {
+        channels: 2,
+        shift_frames: 144,
+        ssrc: line.ssrc(),
+        origin: line.origin,
+    };
+    assert_eq!(spec.feed, feed);
+    assert!(sim.m.device_states().is_empty(), "it needs no input device");
+    // The delay is what it is opened as; the announcement stays.
+    sim.report(LINE, sent(5));
+    let acts = sim.line(10);
+    assert_eq!(closes(&acts), [(LINE, Close::LeaveAnnounced)]);
+    assert!(matches!(
+        opens(&acts)[0].feed,
+        Feed::Line {
+            shift_frames: 384,
+            ..
+        }
+    ));
+    quiet(&sim.line(10));
+}
+
+#[test]
+fn a_line_needs_a_wired_network_and_the_ptp_clock_whatever_the_options_say() {
+    let mut sim = sim_with(&[], wifi_allowed());
+    sim.line(5);
+    assert_eq!(sim.fine(LINE), SendFine::NoNetwork);
+    sim.link(LinkKind::Wireless);
+    assert_eq!(sim.fine(LINE), SendFine::NeedsWired);
+    sim.link(LinkKind::Wired);
+    assert_eq!(sim.fine(LINE), SendFine::NoClock);
+    let own = SendRules {
+        clock: SendClock::Own,
+        ..SendRules::default()
+    };
+    let mut sim = sim_with(&[], own);
+    sim.ready(2);
+    let acts = sim.line(5);
+    assert_eq!(sim.fine(LINE), SendFine::NoClock);
+    assert!(listens(&acts).is_empty() && opens(&acts).is_empty());
+}
+
+/// A second computer with a copy of the lines, or any other that sends there first.
+#[test]
+fn a_line_is_not_started_beside_another_and_starts_when_that_has_gone() {
+    let mut sim = sim(&[]);
+    sim.link(LinkKind::Wired);
+    sim.clock(PtpState::Following);
+    sim.line(5);
+    sim.at(LINE_LISTEN_MS);
+    let acts = sim.heard(&[9]);
+    assert!(opens(&acts).is_empty());
+    assert_eq!(sim.fine(LINE), SendFine::Conflict);
+    let why = said(&acts, LINE).unwrap();
+    assert_eq!(
+        why,
+        "192.0.2.9 already sends to Anyway Out 1's address: not sent beside it"
+    );
+    assert_eq!(
+        sim.m.line_shared(LINE),
+        Some((Ipv4Addr::new(192, 0, 2, 9), false))
+    );
+    // Heard again after a moment of silence, and after 5 s of it.
+    sim.at(sim.now + 1_000);
+    quiet(&sim.heard(&[]));
+    sim.at(sim.now + 1_000);
+    quiet(&sim.heard(&[9]));
+    sim.at(sim.now + RETRY_MS - 100);
+    quiet(&sim.heard(&[]));
+    sim.at(sim.now + 100);
+    assert_eq!(opens(&sim.heard(&[])).len(), 1);
+    assert_eq!(sim.m.line_shared(LINE), None);
+}
+
+#[test]
+fn a_line_that_is_sent_goes_on_when_a_stranger_comes_and_names_it() {
+    let mut sim = sim(&[]);
+    sim.line_sending();
+    quiet(&sim.heard(&[10]));
+    let acts = sim.heard(&[10, 9]);
+    assert!(closes(&acts).is_empty());
+    let why = said(&acts, LINE).unwrap();
+    assert_eq!(
+        why,
+        "192.0.2.9 sends to Anyway Out 1's address too: Anyway Out 1 goes on"
+    );
+    assert_eq!(
+        sim.m.line_shared(LINE),
+        Some((Ipv4Addr::new(192, 0, 2, 9), true))
+    );
+    quiet(&sim.heard(&[10, 9]));
+    // Stray packets are nobody's stream.
+    let stray = Heard {
+        packets: 2,
+        ..from(9)
+    };
+    let acts = sim.call(|m, now| m.line_heard(now, LINE, &OURS, &[from(10), stray]));
+    assert!(said(&acts, LINE).unwrap().contains("no more"));
+    // An announcement there does not stop it: it says nothing of who sends.
+    let l = line();
+    quiet(&sim.announced(other(9, l.group, l.port)));
+}
+
+/// It lost its clock, or its path died, and another came meanwhile: that one was there first.
+#[test]
+fn a_line_that_stopped_does_not_come_back_beside_another() {
+    let mut a = sim(&[]);
+    a.line_sending();
+    let acts = a.clock(PtpState::Unlocked);
+    assert_eq!(closes(&acts), [(LINE, Close::LeaveAnnounced)]);
+    assert_eq!(listens(&acts), [false]);
+    quiet(&a.heard(&[9]));
+    let acts = a.clock(PtpState::Following);
+    assert_eq!(listens(&acts), [true]);
+    assert!(opens(&acts).is_empty());
+    a.at(a.now + LINE_LISTEN_MS);
+    a.heard(&[9]);
+    assert_eq!(a.fine(LINE), SendFine::Conflict);
+
+    let mut b = sim(&[]);
+    b.line_sending();
+    let died = SendReport {
+        open: false,
+        died: Some("gone".into()),
+        ..sent(10)
+    };
+    b.report(LINE, died);
+    b.heard(&[9]);
+    assert_eq!(b.fine(LINE), SendFine::Conflict);
+    assert!(opens(&b.at(b.now + 2 * RETRY_MS)).is_empty());
+}
+
+#[test]
+fn a_line_is_withdrawn_only_when_it_is_removed() {
+    for removed in [true, false] {
+        let mut sim = sim(&[]);
+        sim.line_sending();
+        let acts = sim.call(|m, _| m.end_line(LINE, removed));
+        let how = match removed {
+            true => Close::Withdraw,
+            false => Close::LeaveAnnounced,
+        };
+        assert_eq!(closes(&acts), [(LINE, how)]);
+        assert_eq!(listens(&acts), [false]);
+        assert!(sim.m.state(LINE).is_none());
+    }
 }
