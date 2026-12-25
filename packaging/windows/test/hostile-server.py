@@ -22,6 +22,7 @@ LONG = "https://example.org/" + "a-very-long-address/" * 12 + "?token=" + "x" * 
 PAGES = {
     "quiet": "<h1>quiet engine page</h1>",
     "link": f'<a href="{LONG}" style="position:fixed;inset:0;display:block;background:#335;color:#fff;font:28px sans-serif">press anywhere: a link to another place</a>',
+    "hang": soon("for (;;);"),
     "nav": '<script>let i = 0; setInterval(() => { location.href = "https://anyway.audio/" + i++ }, 300)</script>',
     "frame": '<iframe src="http://127.0.0.1:8081/framed"></iframe>',
     "close": soon('window.close(); setTimeout(() => rep("goes on"), 300)'),

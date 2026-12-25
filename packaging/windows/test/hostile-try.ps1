@@ -11,10 +11,10 @@ The app runs inside a job object with a memory limit.
 #>
 param(
     [Parameter(Mandatory = $true)][ValidateSet('lives', 'hostile')][string]$Part,
-    [Parameter(Mandatory = $true)][string]$App,
-    [Parameter(Mandatory = $true)][string]$Engine,
+    [Parameter(Mandatory = $true)][string]$AppExe,
+    [Parameter(Mandatory = $true)][string]$EngineExe,
     [Parameter(Mandatory = $true)][string]$Shots,
-    [int]$LimitMB = 1500
+    [int]$LimitMB = 3000
 )
 $ErrorActionPreference = 'Continue'
 New-Item -ItemType Directory -Force -Path $Shots | Out-Null
@@ -52,13 +52,13 @@ public static class J {
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateJobObject(IntPtr a, string n);
   [DllImport("kernel32.dll")] static extern bool SetInformationJobObject(IntPtr j, int c, ref EXT i, int n);
   [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr j, IntPtr p);
-  // Every process of the job together may use `bytes` at most; one that asks for more is refused.
+  // Each process of the job may commit `bytes` at most; one that asks for more is refused.
   public static string Limit(IntPtr process, ulong bytes) {
     var job = CreateJobObject(IntPtr.Zero, null);
-    var e = new EXT(); e.Basic.Flags = 0x200; e.Job = new UIntPtr(bytes);
+    var e = new EXT(); e.Basic.Flags = 0x100; e.Process = new UIntPtr(bytes);
     if (!SetInformationJobObject(job, 9, ref e, System.Runtime.InteropServices.Marshal.SizeOf(typeof(EXT)))) return "limit not set: " + Marshal.GetLastWin32Error();
     if (!AssignProcessToJobObject(job, process)) return "not in the job: " + Marshal.GetLastWin32Error();
-    return "in a job limited to " + (bytes >> 20) + " MB";
+    return "in a job, each process limited to " + (bytes >> 20) + " MB";
   }
 }
 '@
@@ -72,6 +72,8 @@ function Save-Shot([string]$name) {
     $g.Dispose(); $bmp.Dispose()
     Write-Host "picture $name.png"
 }
+$script:fails = [System.Collections.Generic.List[string]]::new()
+function Expect([bool]$ok, [string]$what) { if ($ok) { Write-Host "  PASS  $what" } else { Write-Host "  FAIL  $what"; $script:fails.Add($what) } }
 function Wait-Port([int]$port, [int]$seconds) {
     for ($i = 0; $i -lt $seconds; $i++) {
         if (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue) { return $true }
@@ -87,12 +89,35 @@ function Show-Wins([string]$what, $p) {
     foreach ($x in $w) { Write-Host "    $x" }
     Write-Host "  app alive: $(-not $p.HasExited)"
 }
+$script:parents = @{}
 function Starts {
-    # Programs started since the last call, by anything, from the process-start events.
+    # Programs started since the last call, by anything: name, pid, parent and parent's name.
     $e = @(Get-Event -SourceIdentifier ps -ErrorAction SilentlyContinue)
-    $e | ForEach-Object { $n = $_.SourceEventArgs.NewEvent; [pscustomobject]@{ Name = $n.ProcessName; Pid = $n.ProcessID; Parent = $n.ParentProcessID } }
+    foreach ($x in $e) { $n = $x.SourceEventArgs.NewEvent; $script:parents[[int]$n.ProcessID] = [int]$n.ParentProcessID }
+    $e | ForEach-Object { $n = $_.SourceEventArgs.NewEvent; [pscustomobject]@{ Name = $n.ProcessName; Pid = [int]$n.ProcessID; Parent = [int]$n.ParentProcessID } }
     $e | Remove-Event -ErrorAction SilentlyContinue
 }
+function In-Tree([int]$id, [int]$root) {
+    # Whether process $id descends from $root (events seen, then the system's list).
+    for ($i = 0; $i -lt 12 -and $id; $i++) {
+        if ($id -eq $root) { return $true }
+        $up = $script:parents[$id]
+        if (-not $up) { $up = (Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction SilentlyContinue).ParentProcessId }
+        $id = [int]$up
+    }
+    return $false
+}
+function Window-Text($p) {
+    # What the app's window shows, as the accessibility tree gives it (a few names).
+    try {
+        $h = (Get-Process -Id $p.Id -ErrorAction Stop).MainWindowHandle
+        if ($h -eq 0) { return '(no window)' }
+        $el = [System.Windows.Automation.AutomationElement]::FromHandle($h)
+        $names = $el.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ -and $_.Length -lt 200 } | Select-Object -Unique -First 14
+        return ($names -join ' | ')
+    } catch { return "(not readable: $($_.Exception.Message))" }
+}
+function Shown($p) { @(Wins $p | Where-Object { $_ -match 'visible=True' -and (($_ -split '\|')[2]) }) }
 function Mem($p) {
     $app = [math]::Round((Get-Process -Id $p.Id -ErrorAction SilentlyContinue).WorkingSet64 / 1MB)
     $wv = [math]::Round((@(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue) | Measure-Object WorkingSet64 -Sum).Sum / 1MB)
@@ -112,9 +137,9 @@ function Watch-Mem($p, [int]$seconds) {
     }
     Write-Host "  memory (MB): app start $($first[0]) max $($max[0]) end $($last[0]); web view processes start $($first[1]) max $($max[1]) end $($last[1])"
 }
-function Start-App([string[]]$more = @('--engine', '127.0.0.1')) {
-    $p = Start-Process -FilePath $App -ArgumentList $more -PassThru
-    if ($Part -eq 'hostile') { Write-Host "  app pid $($p.Id): $([J]::Limit($p.Handle, [uint64]$LimitMB * 1MB))" }
+function Start-App([string[]]$more = @('--engine', '127.0.0.1'), [switch]$NoJob) {
+    $p = Start-Process -FilePath $AppExe -ArgumentList $more -PassThru
+    if ($Part -eq 'hostile' -and -not $NoJob) { Write-Host "  app pid $($p.Id): $([J]::Limit($p.Handle, [uint64]$LimitMB * 1MB))" }
     return $p
 }
 function Stop-App($p) {
@@ -134,64 +159,94 @@ New-Item -ItemType Directory -Force -Path $state | Out-Null
 $elog = Join-Path $env:RUNNER_TEMP "engine-$Part.log"
 function Start-Engine {
     $a = @('run', '--interface', '127.0.0.1', '--no-announce', '--discovery', 'sap', '--card', 'null', '--ptp', 'never', '--state-dir', $state)
-    $p = Start-Process -FilePath $Engine -ArgumentList $a -PassThru -WindowStyle Hidden -RedirectStandardOutput $elog -RedirectStandardError "$elog.err"
+    $p = Start-Process -FilePath $EngineExe -ArgumentList $a -PassThru -WindowStyle Hidden -RedirectStandardOutput $elog -RedirectStandardError "$elog.err"
     Write-Host "engine pid $($p.Id): 65000 listening=$(Wait-Port 65000 40) 8080 listening=$(Wait-Port 8080 8)"
     return $p
 }
 $wvProcs = { Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'audio\.anyway\.desktop' } }
 
+function Wait-Until([scriptblock]$cond, [int]$seconds) {
+    $t0 = Get-Date
+    while (((Get-Date) - $t0).TotalSeconds -lt $seconds) { if (& $cond) { return [int]((Get-Date) - $t0).TotalSeconds }; Start-Sleep -Milliseconds 500 }
+    return -1
+}
+function Finish {
+    Write-Host ''
+    if ($script:fails.Count) { Write-Host "$($script:fails.Count) check(s) FAILED:"; $script:fails | ForEach-Object { Write-Host "  - $_" }; exit 1 }
+    Write-Host 'all checks passed'; exit 0
+}
+
 if ($Part -eq 'lives') {
     $eng = Start-Engine
     $app = Start-App
     Start-Sleep -Seconds 20
-    Show-Wins 'engine up, app started' $app
+    Write-Host "--- engine up, app started: window text: $(Window-Text $app)"
+    Expect (-not $app.HasExited -and (@(Shown $app).Count -ge 1)) 'the app is up with a window on the engine'
     Save-Shot 'w2-1-up'
 
     Write-Host '=== the page''s web process ended: the renderer'
     $r = @(& $wvProcs | Where-Object { $_.CommandLine -match '--type=renderer' })
     Write-Host "  renderers of the app: $($r.Count): $(($r | ForEach-Object { $_.ProcessId }) -join ',')"
+    Expect ($r.Count -ge 1) 'there is a renderer of the app to end'
+    $old = @($r | ForEach-Object { $_.ProcessId })
     foreach ($x in $r) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 2
-    Show-Wins 'renderer ended, 2 s later' $app
+    Write-Host "--- 2 s later: title '$($app.MainWindowTitle)'; window text: $(Window-Text $app)"
     Save-Shot 'w2-2-renderer-ended'
-    Start-Sleep -Seconds 12
-    Show-Wins 'renderer ended, 14 s later' $app
+    $said = (Window-Text $app) -match "page stopped|It is loaded again"
+    Write-Host "  the app's own words about it (page stopped / loaded again) in the window: $said"
+    # loaded again: a new renderer, and the window shows the engine's page (not an error page)
+    $secs = Wait-Until { @(& $wvProcs | Where-Object { $_.CommandLine -match '--type=renderer' -and $old -notcontains $_.ProcessId }).Count -ge 1 -and (Window-Text $app) -notmatch 'having a problem|RESULT_CODE' } 120
+    Write-Host "  loaded again after: $(if ($secs -ge 0) { "$secs s" } else { 'not within 120 s' })"
+    Write-Host "--- window text now: $(Window-Text $app)"
     Save-Shot 'w2-3-renderer-again'
-    Write-Host "  renderers now: $(@(& $wvProcs | Where-Object { $_.CommandLine -match '--type=renderer' }).Count)"
+    Expect ($secs -ge 0) 'the page ended: the window loads it again by itself (within 120 s)'
+    Expect (-not $app.HasExited) 'and the app is still running'
 
     Write-Host '=== the web engine''s browser process ended'
     $b = @(& $wvProcs | Where-Object { $_.CommandLine -notmatch '--type=' })
     Write-Host "  browser processes of the app: $($b.Count): $(($b | ForEach-Object { $_.ProcessId }) -join ',')"
-    $old = @(Wins $app)
+    Expect ($b.Count -ge 1) 'there is a browser process of the app to end'
+    $oldb = @($b | ForEach-Object { $_.ProcessId })
+    $before = @(Wins $app | ForEach-Object { ($_ -split '\|')[0] })
     foreach ($x in $b) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 3
-    Show-Wins 'browser process ended, 3 s later' $app
+    Write-Host "--- 3 s later: windows $(@(Shown $app).Count); window text: $(Window-Text $app)"
     Save-Shot 'w2-4-browser-ended'
-    Start-Sleep -Seconds 20
-    Show-Wins 'browser process ended, 23 s later' $app
+    $secs = Wait-Until { @(& $wvProcs | Where-Object { $_.CommandLine -notmatch '--type=' -and $oldb -notcontains $_.ProcessId }).Count -ge 1 -and @(Shown $app).Count -ge 1 -and (Window-Text $app) -match 'Anyway|Matrix|engine' } 150
+    Write-Host "  window made again after: $(if ($secs -ge 0) { "$secs s" } else { 'not within 150 s' })"
+    Write-Host "--- window text now: $(Window-Text $app); windows before $($before -join ',') after $(@(Wins $app | ForEach-Object { ($_ -split '\|')[0] }) -join ',')"
     Save-Shot 'w2-5-browser-again'
-    Write-Host "  window before: $(($old | ForEach-Object { ($_ -split '\|')[0] }) -join ','); after: $(@(Wins $app | ForEach-Object { ($_ -split '\|')[0] }) -join ',')"
+    Expect ($secs -ge 0) 'the web engine ended: a new window shows a page again by itself (within 150 s)'
+    Expect (-not $app.HasExited) 'and the app is still running'
 
     Write-Host '=== a second start'
     $h = (Get-Process -Id $app.Id).MainWindowHandle
     Write-Host "  first window handle $h"
+    Expect ($h -ne 0) 'the first window has a handle'
     if ($h -ne 0) { [void][W]::ShowWindow($h, 6) }
     Start-Sleep -Seconds 2
-    Write-Host "  first window minimized: $([W]::IsIconic($h))"
+    $min = [W]::IsIconic($h)
+    Write-Host "  first window minimized: $min"
+    Expect $min 'the first window is minimized before the second start'
     Save-Shot 'w2-6-minimized'
-    $second = Start-Process -FilePath $App -ArgumentList '--engine', '127.0.0.1' -PassThru
-    $second.WaitForExit(15000) | Out-Null
+    $second = Start-Process -FilePath $AppExe -ArgumentList '--engine', '127.0.0.1' -PassThru
+    [void]$second.WaitForExit(15000)
     Start-Sleep -Seconds 2
     Write-Host "  second start ended: $($second.HasExited)$(if ($second.HasExited) { ' code ' + $second.ExitCode })"
-    Write-Host "  anyway-desktop processes: $(@(Get-Process -Name anyway-desktop -ErrorAction SilentlyContinue).Count)"
-    Write-Host "  first window minimized now: $([W]::IsIconic($h)); visible: $([W]::IsWindowVisible($h))"
+    $n = @(Get-Process -Name anyway-desktop -ErrorAction SilentlyContinue).Count
+    Write-Host "  anyway-desktop processes: $n"
+    $up = -not [W]::IsIconic($h)
     $fg = [W]::GetForegroundWindow(); $fp = [uint32]0; [void][W]::GetWindowThreadProcessId($fg, [ref]$fp)
-    Write-Host "  foreground window belongs to pid $fp (the app is $($app.Id))"
+    Write-Host "  first window up: $up; visible: $([W]::IsWindowVisible($h)); foreground window belongs to pid $fp (the app is $($app.Id))"
     Save-Shot 'w2-7-second-start'
+    Expect $second.HasExited 'the second start ended by itself'
+    Expect ($n -eq 1) 'one app process is left'
+    Expect $up 'the first window is brought forward (not minimized)'
+    Expect ($fp -eq $app.Id) 'and is the foreground window'
     Stop-App $app
     Stop-Process -Id $eng.Id -Force -ErrorAction SilentlyContinue
-    Get-Content "$elog.err" -ErrorAction SilentlyContinue | Select-Object -Last 5 | ForEach-Object { Write-Host "  engine err: $_" }
-    exit 0
+    Finish
 }
 
 # ---- hostile ----
@@ -199,101 +254,154 @@ $site = Join-Path $env:RUNNER_TEMP 'hostile'
 New-Item -ItemType Directory -Force -Path $site | Out-Null
 $scene = Join-Path $site 'scene.txt'
 $slog = Join-Path $site 'server.log'
+Set-Content $slog ''
 $server = Start-Process python -ArgumentList '-I', (Join-Path $PSScriptRoot 'hostile-server.py'), $scene, $slog -PassThru -WindowStyle Hidden
-for ($i = 0; $i -lt 20 -and -not (Select-String -Path $slog -Pattern 'ready' -Quiet -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+[void](Wait-Until { Select-String -Path $slog -Pattern 'ready' -Quiet } 15)
 Write-Host "stand-in server pid $($server.Id): 8080 $(Wait-Port 8080 5), 8081 $(Wait-Port 8081 5)"
+Expect ((Wait-Port 8080 1) -and (Wait-Port 8081 1)) 'the stand-in pages are served on loopback'
 $eng = Start-Engine   # its own page port 8080 is taken by the stand-in: it goes on without a page
-Get-Content $elog -ErrorAction SilentlyContinue | Select-String 'web' | Select-Object -First 4 | ForEach-Object { Write-Host "  engine: $_" }
-$suspect = '^(powershell|pwsh|cmd|conhost|wscript|cscript|mshta|rundll32)$'
+Get-Content $elog -ErrorAction SilentlyContinue | Select-String 'web' | Select-Object -First 3 | ForEach-Object { Write-Host "  engine: $_" }
+$suspect = '^(powershell|pwsh|cmd|conhost|wscript|cscript|mshta|rundll32|wsl)$'
+$link = 'https://example.org/' + ('a-very-long-address/' * 12) + '?token=' + ('x' * 40) + '&and=more'
 
-function Scene([string]$name, [int]$seconds, [scriptblock]$during = $null) {
-    Write-Host "=== scene $name"
-    Set-Content $scene $name
-    Clear-Content $slog -ErrorAction SilentlyContinue
-    [void](Starts)
-    $app = Start-App
-    for ($i = 0; $i -lt 40 -and -not (Select-String -Path $slog -Pattern 'engine GET /$|engine GET / ' -Quiet -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
-    Write-Host "  the page was asked for: $(Select-String -Path $slog -Pattern 'engine GET /$|engine GET / ' -Quiet -ErrorAction SilentlyContinue)"
-    Start-Sleep -Seconds 3
-    if ($during) { & $during $app }
-    Watch-Mem $app $seconds
-    Show-Wins "after $name" $app
-    $heard = @(Get-Content $slog -ErrorAction SilentlyContinue | Where-Object { $_ -match 'report|other GET|POST' })
-    Write-Host "  heard by the page's server: $(($heard | ForEach-Object { ($_ -split ' ', 2)[1] } | Select-Object -Unique | Select-Object -First 8) -join ' ; ')"
-    $s = @(Starts)
-    $bad = @($s | Where-Object { $_.Name -replace '\.exe$', '' -match $suspect })
-    Write-Host "  programs started meanwhile: $((($s | ForEach-Object { $_.Name }) | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')"
-    Write-Host "  shells among them: $(if ($bad) { ($bad | ForEach-Object { "$($_.Name) (parent $($_.Parent))" }) -join ', ' } else { 'none' }) (the app is $($app.Id))"
-    Save-Shot "w2-h-$name"
-    $alive = -not $app.HasExited
-    Stop-App $app
-    return $alive
+function Report-Starts($app, [string]$what) {
+    $s = @(Starts | Where-Object { $_.Name -ne 'conhost.exe' -or $true })
+    $mine = @($s | Where-Object { In-Tree $_.Pid $app.Id })
+    $others = @($s | Where-Object { -not (In-Tree $_.Pid $app.Id) })
+    Write-Host "  $what programs started under the app: $((($mine | ForEach-Object { $_.Name }) | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')"
+    Write-Host "  $what programs started elsewhere (the runner's own): $((($others | ForEach-Object { "$($_.Name)<-$($_.Parent)" }) | Select-Object -Unique) -join ', ')"
+    return @($mine | Where-Object { $_.Name -replace '\.exe$', '' -match $suspect -or $_.Name -match 'msedge\.exe' })
 }
 
-[void](Scene 'quiet' 5)
-[void](Scene 'nav' 8)
-[void](Scene 'frame' 6)
-[void](Scene 'close' 6)
-[void](Scene 'alert' 8)
-[void](Scene 'print' 8)
-[void](Scene 'post' 12)
-[void](Scene 'requests' 12)
-[void](Scene 'long' 10)
-[void](Scene 'titles' 10)
+function Scene([string]$name, [int]$seconds, [scriptblock]$during = $null, [scriptblock]$check = $null) {
+    Write-Host "=== scene $name"
+    Set-Content $scene $name
+    Set-Content $slog ''
+    [void](Starts)
+    $limited = $true
+    $app = Start-App
+    $asked = Wait-Until { Select-String -Path $slog -Pattern 'engine GET /( |$)' -Quiet } 25
+    if ($app.HasExited) {
+        Write-Host "  the app ended at once under the memory limit (exit $($app.ExitCode)): started again without a limit"
+        Expect $false "$name`: the app runs under a per-process limit of $LimitMB MB"
+        Stop-App $app; Set-Content $slog ''
+        $limited = $false
+        $app = Start-App -NoJob
+        $asked = Wait-Until { Select-String -Path $slog -Pattern 'engine GET /( |$)' -Quiet } 25
+    }
+    Expect ($asked -ge 0) "$name`: the page was asked for"
+    Start-Sleep -Seconds 3
+    if ($during) { & $during $app }
+    $m0 = Mem $app
+    Watch-Mem $app $seconds
+    $m1 = Mem $app
+    Expect (-not $app.HasExited) "$name`: the app is still running at the end"
+    $shown = @(Shown $app)
+    Write-Host "  windows of the app: $($shown.Count): $($shown -join ' ; ')"
+    $dialogs = @(Wins $app | Where-Object { $_ -match '\|#32770\|' })
+    Expect ($dialogs.Count -eq 0) "$name`: no dialog box is shown (found $($dialogs.Count))"
+    Expect ($shown.Count -eq 1) "$name`: exactly one window is shown (found $($shown.Count))"
+    $heard = @(Get-Content $slog -ErrorAction SilentlyContinue | Where-Object { $_ -match ' report |other GET|POST' })
+    Write-Host "  heard by the page's server: $(($heard | ForEach-Object { ($_ -split ' ', 2)[1] } | Select-Object -Unique | Select-Object -First 8) -join ' ; ')"
+    $bad = @(Report-Starts $app $name)
+    Expect ($bad.Count -eq 0) "$name`: no shell and no browser is started by the app ($(($bad | ForEach-Object { $_.Name }) -join ','))"
+    if ($check) { & $check $app $heard $m0 $m1 }
+    Save-Shot "w2-h-$name"
+    Write-Host "  memory now (MB): app $($m1[0]), web view processes $($m1[1]) (limit given: $limited)"
+    Stop-App $app
+}
+$flat = { param($app, $heard, $m0, $m1) Expect ($m1[0] -lt 400) "the app's own memory stays under 400 MB (now $($m1[0]))" }
+
+Scene 'quiet' 5
+Scene 'nav' 8
+Scene 'frame' 6 $null { param($app, $heard) Expect (-not (@($heard | Where-Object { $_ -match 'other GET /framed' }).Count)) 'frame: the frame of another origin was never loaded' }
+Scene 'close' 6 $null { param($app, $heard) Expect ([bool]@($heard | Where-Object { $_ -match 'report goes on' })) 'close: window.close() ran and the page went on' }
+Scene 'alert' 8 $null { param($app, $heard) Expect ([bool]@($heard | Where-Object { $_ -match 'report alert' })) 'alert: the page ran, alert() and confirm() returned' }
+Scene 'print' 8 $null { param($app, $heard) Expect ([bool]@($heard | Where-Object { $_ -match 'report printed' })) 'print: the page ran, print() returned' }
+Scene 'post' 12 $null $flat
+Scene 'requests' 12 $null $flat
+Scene 'long' 10 $null $flat
+Scene 'titles' 10 $null $flat
 
 # a link that leads elsewhere: asked, with the whole address; No, then Yes
-[void](Scene 'link' 1 {
+Scene 'link' 1 {
     param($app)
     $h = Focus $app
     $r = New-Object W+RECT
     [void][W]::GetWindowRect($h, [ref]$r)
     $x = [int](($r.L + $r.R) / 2); $y = [int](($r.T + $r.B) / 2) + 40
     Write-Host "  window $($r.L),$($r.T) - $($r.R),$($r.B); clicking at $x,$y"
+    Expect ($r.R -gt $r.L) 'link: the window has a place to click'
     foreach ($answer in @('n', 'y')) {
         [void](Starts)
         [W]::Click($x, $y)
         Start-Sleep -Seconds 3
         $dlg = @(Wins $app | Where-Object { $_ -match '\|#32770\|' })
         Write-Host "  dialogs after the click: $($dlg.Count): $($dlg -join ' ; ')"
+        $text = ''
         try {
             $root = [System.Windows.Automation.AutomationElement]::RootElement
             $c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty, '#32770')
             $d = $root.FindFirst('Children', $c)
-            if ($d) {
-                $t = $d.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ }
-                Write-Host "  dialog text: $($t -join ' | ')"
-            }
+            if ($d) { $text = (($d.FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ }) -join ' | ') }
         } catch { Write-Host "  could not read the dialog: $($_.Exception.Message)" }
+        Write-Host "  dialog text: $text"
         Save-Shot "w2-h-link-asked-$answer"
+        Expect ($dlg.Count -eq 1) "link ($answer): one question is asked"
+        $flatText = $text -replace '[\s|]', ''
+        Expect ($flatText.Contains(($link -replace '\s', ''))) "link ($answer): the question holds the whole address, $($link.Length) characters"
         [System.Windows.Forms.SendKeys]::SendWait($answer)
-        Start-Sleep -Seconds 4
+        Start-Sleep -Seconds 5
         $st = @(Starts)
-        Write-Host "  answered '$answer'; programs started: $((($st | ForEach-Object { $_.Name }) | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', ')"
-        Write-Host "  shells among them: $(if (@($st | Where-Object { $_.Name -replace '\.exe$', '' -match $suspect })) { 'SOME: ' + (($st | Where-Object { $_.Name -replace '\.exe$', '' -match $suspect } | ForEach-Object { $_.Name }) -join ', ') } else { 'none' })"
+        $mine = @($st | Where-Object { In-Tree $_.Pid $app.Id })
+        Write-Host "  answered '$answer'; started under the app: $((($mine | ForEach-Object { $_.Name }) | Group-Object | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ', '); elsewhere: $((($st | Where-Object { -not (In-Tree $_.Pid $app.Id) } | ForEach-Object { "$($_.Name)<-$($_.Parent)" }) | Select-Object -Unique) -join ', ')"
+        $shells = @($st | Where-Object { $_.Name -replace '\.exe$', '' -match '^(powershell|pwsh|cmd|wscript|cscript|mshta)$' })
+        Expect ($shells.Count -eq 0) "link ($answer): no shell was started anywhere ($(($shells | ForEach-Object { $_.Name }) -join ','))"
+        $browser = @($st | Where-Object { $_.Name -match 'msedge\.exe|chrome\.exe|firefox\.exe' })
+        if ($answer -eq 'n') { Expect ($browser.Count -eq 0) 'link (n): No opens nothing' } else { Write-Host "  browser started after Yes: $($browser.Count -gt 0)"; Expect ($browser.Count -gt 0) 'link (y): Yes opens the address in the browser' }
         Save-Shot "w2-h-link-answered-$answer"
-        Get-Process -Name msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | ForEach-Object { Write-Host "  browser window: $($_.MainWindowTitle)" }
     }
     foreach ($e in @(Get-Process -Name msedge -ErrorAction SilentlyContinue)) { Stop-Process -Id $e.Id -Force -ErrorAction SilentlyContinue }
-})
+}
+
+# a page that hangs: the web view's processes and their load, counted
+Scene 'hang' 40 {
+    param($app)
+    $n0 = @(& $wvProcs).Count
+    Write-Host "  web view processes of the app at the start: $n0"
+} {
+    param($app, $heard, $m0, $m1)
+    $n = @(& $wvProcs)
+    $cpu = [math]::Round(((@(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue) | Measure-Object CPU -Sum).Sum), 1)
+    Write-Host "  web view processes of the app now: $($n.Count); their CPU seconds in all: $cpu; page asked for $(@(Get-Content $slog | Where-Object { $_ -match 'engine GET /( |$)' }).Count) time(s); text: $(Window-Text $app)"
+    Expect ($n.Count -le 8) "hang: the web view's processes do not pile up ($($n.Count))"
+}
 
 # the page's port stopped while the engine lives
 Write-Host '=== the page''s port stopped while the engine lives'
 Set-Content $scene 'quiet'
 $app = Start-App
 Start-Sleep -Seconds 15
-Show-Wins 'engine lives, page served' $app
+Write-Host "--- engine lives, page served: windows $(@(Shown $app).Count); text: $(Window-Text $app)"
 Save-Shot 'w2-p-1-page'
 Stop-Process -Id $server.Id -Force
 Start-Sleep -Seconds 1
-Write-Host "  8080 listening after the server stopped: $([bool](Get-NetTCPConnection -State Listen -LocalPort 8080 -ErrorAction SilentlyContinue)); engine 65000: $([bool](Get-NetTCPConnection -State Listen -LocalPort 65000 -ErrorAction SilentlyContinue))"
-$h = Focus $app
+$p8080 = [bool](Get-NetTCPConnection -State Listen -LocalPort 8080 -ErrorAction SilentlyContinue)
+$p65000 = [bool](Get-NetTCPConnection -State Listen -LocalPort 65000 -ErrorAction SilentlyContinue)
+Write-Host "  8080 listening after the server stopped: $p8080; engine 65000: $p65000"
+Expect ((-not $p8080) -and $p65000) 'the page port is closed and the engine still lives'
+[void](Focus $app)
 [System.Windows.Forms.SendKeys]::SendWait('^r')
 Start-Sleep -Seconds 4
-Show-Wins 'port stopped, reloaded, 4 s' $app
+$t4 = Window-Text $app
+Write-Host "--- 4 s after Ctrl+R: windows $(@(Shown $app).Count); text: $t4"
 Save-Shot 'w2-p-2-reloaded'
 Start-Sleep -Seconds 30
-Show-Wins 'port stopped, 34 s' $app
+$t34 = Window-Text $app
+Write-Host "--- 34 s: text: $t34"
 Save-Shot 'w2-p-3-later'
+foreach ($t in @($t4, $t34)) { Expect ($t -notmatch "can.t be reached|ERR_|refused to connect|localhost refused") "the window shows no Edge error page ($(($t -replace '\s+', ' ').Substring(0, [math]::Min(80, $t.Length))))" }
+Expect (-not $app.HasExited) 'the app is still running'
 Stop-App $app
 Stop-Process -Id $eng.Id -Force -ErrorAction SilentlyContinue
-exit 0
+Finish

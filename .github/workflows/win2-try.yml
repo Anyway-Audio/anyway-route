@@ -50,11 +50,11 @@ jobs:
       - name: The web process ended, a second start
         if: always()
         shell: pwsh
-        run: ./packaging/windows/test/hostile-try.ps1 -Part lives -App "$env:RUNNER_TEMP/anyway-desktop.exe" -Engine "$env:RUNNER_TEMP/anyway-route.exe" -Shots "$env:RUNNER_TEMP/pictures/lives"
+        run: ./packaging/windows/test/hostile-try.ps1 -Part lives -AppExe "$env:RUNNER_TEMP/anyway-desktop.exe" -EngineExe "$env:RUNNER_TEMP/anyway-route.exe" -Shots "$env:RUNNER_TEMP/pictures/lives"
       - name: A hostile page, and the page's port stopped
         if: always()
         shell: pwsh
-        run: ./packaging/windows/test/hostile-try.ps1 -Part hostile -App "$env:RUNNER_TEMP/anyway-desktop.exe" -Engine "$env:RUNNER_TEMP/anyway-route.exe" -Shots "$env:RUNNER_TEMP/pictures/hostile"
+        run: ./packaging/windows/test/hostile-try.ps1 -Part hostile -AppExe "$env:RUNNER_TEMP/anyway-desktop.exe" -EngineExe "$env:RUNNER_TEMP/anyway-route.exe" -Shots "$env:RUNNER_TEMP/pictures/hostile"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
