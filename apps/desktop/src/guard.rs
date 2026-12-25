@@ -32,6 +32,7 @@ pub enum Go {
 pub enum Ask {
     Choose(String),
     Address(String),
+    Forget(String),
 }
 
 pub struct Guard {
@@ -133,6 +134,7 @@ impl Guard {
         one("choose")
             .map(Ask::Choose)
             .or_else(|| one("address").map(Ask::Address))
+            .or_else(|| one("forget").map(Ask::Forget))
     }
 }
 
@@ -276,6 +278,10 @@ mod tests {
             assert_eq!(
                 g.judge(&ask(&first, "address=192.0.2.9%3A65000")),
                 Go::Do(Ask::Address("192.0.2.9:65000".into()))
+            );
+            assert_eq!(
+                g.judge(&ask(&first, "forget=a1")),
+                Go::Do(Ask::Forget("a1".into()))
             );
             assert_eq!(g.judge(&ask("", "choose=a1")), Go::No);
             assert_eq!(g.judge(&ask(&first, "else=a1")), Go::No);

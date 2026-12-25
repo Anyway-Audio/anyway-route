@@ -7,6 +7,7 @@
 //! core says (src/fake.rs).
 
 pub use anyway_route_app::desktop::{Config, Engine, Notice, Shown, View};
+pub use anyway_route_app::words;
 
 /// Told by the core that [`Core::shown`] or [`Core::notices`] has something new.
 pub type Changed = std::sync::Arc<dyn Fn() + Send + Sync>;
@@ -16,6 +17,7 @@ pub trait Core: Send + Sync {
     fn shown(&self) -> Shown;
     fn choose(&self, id: &str);
     fn choose_address(&self, address: &str) -> Result<(), String>;
+    fn forget(&self, id: &str);
     fn notices(&self) -> Vec<Notice>;
 }
 
@@ -30,6 +32,10 @@ impl Core for anyway_route_app::desktop::App {
 
     fn choose_address(&self, address: &str) -> Result<(), String> {
         self.choose_address(address)
+    }
+
+    fn forget(&self, id: &str) {
+        self.forget(id);
     }
 
     fn notices(&self) -> Vec<Notice> {
@@ -50,5 +56,6 @@ pub fn nothing() -> Shown {
             offer: None,
         },
         gap: None,
+        trouble: None,
     }
 }

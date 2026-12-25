@@ -25,6 +25,7 @@ struct Script {
     say: Vec<String>,
     offer: Option<(String, String)>,
     gap: Option<String>,
+    trouble: Option<String>,
     /// Title and body, sent once each time the file is read.
     notices: Vec<(String, String)>,
 }
@@ -37,6 +38,8 @@ struct ScriptEngine {
     state: String,
     ok: bool,
     chosen: bool,
+    own: bool,
+    here: bool,
 }
 
 impl Script {
@@ -47,7 +50,8 @@ impl Script {
             state: e.state,
             ok: e.ok,
             chosen: e.chosen,
-            own: false,
+            own: e.own,
+            here: e.here,
         };
         let engines: Vec<Engine> = self.engines.into_iter().map(engine).collect();
         let chosen = engines.iter().find(|e| e.chosen);
@@ -70,6 +74,7 @@ impl Script {
             engines,
             view,
             gap: self.gap,
+            trouble: self.trouble,
         }
     }
 }
@@ -150,6 +155,10 @@ impl Core for Fake {
         };
         (self.changed)();
         Ok(())
+    }
+
+    fn forget(&self, id: &str) {
+        println!("fake core: forget {id}");
     }
 
     fn notices(&self) -> Vec<Notice> {

@@ -4,10 +4,8 @@
 //! What stands in the menus, as data, so that each system's menu can be tested on any system. Drawn by
 //! src/shell.rs.
 
+use crate::core::words::QUIT;
 use crate::core::{Engine, Shown};
-
-/// The one way the app says what quitting does.
-pub const QUIT: &str = "Quit: alerts stop, audio goes on";
 
 /// The most engines a menu lists; the app's own page has them all.
 const LISTED: usize = 24;
@@ -130,7 +128,8 @@ pub fn clean(text: &str, most: usize) -> String {
 /// An engine's words in a menu, where `&` marks a shortcut's letter unless it is doubled.
 fn engine(e: &Engine) -> Item {
     let name = clean(&e.name, NAME);
-    let words = format!("{name}: {}", clean(&e.state, NAME));
+    let here = if e.here { " (this computer)" } else { "" };
+    let words = format!("{name}{here}: {}", clean(&e.state, NAME));
     Item::Engine(
         format!("engine:{}", e.id),
         words.replace('&', "&&"),
@@ -260,6 +259,7 @@ mod tests {
             ok: true,
             chosen: i == 1,
             own: false,
+            here: i == 0,
         };
         Shown {
             summary: "2 engines, all well".into(),
@@ -346,7 +346,11 @@ mod tests {
         assert_eq!(items[0], Item::Say("2 engines, all well".into()));
         assert_eq!(
             items[1],
-            Item::Engine("engine:id0".into(), "Console: ok".into(), false)
+            Item::Engine(
+                "engine:id0".into(),
+                "Console (this computer): ok".into(),
+                false
+            )
         );
         assert_eq!(
             items[2],

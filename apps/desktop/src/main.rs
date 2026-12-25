@@ -17,9 +17,12 @@ mod place;
 mod shell;
 mod tray_there;
 
-/// Said in the window's title while what it shows is a sample: the core of feat/app-core has no
-/// inside yet, and a test's core never has.
-pub const TRIAL: &str = "TRIAL BUILD: sample engines, nothing is watched";
+/// Said in the window's title of a build whose core only reads a file.
+pub const TRIAL: &str = if cfg!(feature = "fake-core") {
+    "TEST BUILD, nothing is watched"
+} else {
+    ""
+};
 
 fn main() {
     let options = match options::Options::read(std::env::args().skip(1)) {

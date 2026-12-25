@@ -23,6 +23,15 @@ const button = (engine) => {
   b.append(state);
   b.addEventListener("click", () => ask("choose", engine.id));
   li.append(b);
+  if (engine.forget) {
+    const f = document.createElement("button");
+    f.type = "button";
+    f.className = "forget";
+    f.textContent = "Forget";
+    f.setAttribute("aria-label", `Forget ${engine.name}`);
+    f.addEventListener("click", () => ask("forget", engine.id));
+    li.append(f);
+  }
   return li;
 };
 
@@ -53,5 +62,6 @@ window.__show = (s) => {
   by("engines").replaceChildren(...s.engines.map(button));
   if (focused) [...document.querySelectorAll("#engines button")].find((b) => b.dataset.id === focused)?.focus();
   by("gap").textContent = s.gap ?? "";
+  by("trouble").textContent = s.trouble ?? "";
   by("error").textContent = s.error;
 };

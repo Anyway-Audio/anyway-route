@@ -86,7 +86,7 @@ const tell = (state) => {
 };
 const engines = [
   { id: "a1", name: "Stagebox A", state: "ok", ok: true, chosen: true },
-  { id: "b2", name: "Console & <b>FOH</b>", state: "ok", ok: true },
+  { id: "b2", name: "Console & <b>FOH</b>", state: "ok", ok: true, here: true },
 ];
 const page = (visit = 1, more = {}) => ({ title: "Stagebox A", summary: "2 engines, all well", engines, page: [`${engine.origin}/`, visit], ...more });
 const lost = (more = {}) => ({
@@ -124,8 +124,8 @@ const env = {
   TAURI_WEBVIEW_AUTOMATION: "true",
 };
 const PORT = 4444 + Math.floor(Math.random() * 2000);
-async function call(method, path, body) {
-  const r = await fetch(`http://127.0.0.1:${PORT}${path}`, { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(20000) });
+async function call(method, path, body, wait = 20000) {
+  const r = await fetch(`http://127.0.0.1:${PORT}${path}`, { method, headers: { "content-type": "application/json" }, body: body && JSON.stringify(body), signal: AbortSignal.timeout(wait) });
   const { value } = await r.json();
   if (!r.ok) throw new Error(`${path}: ${value.error}: ${value.message}`);
   return value;
@@ -136,7 +136,9 @@ const evaluate = (source, ...args) => call("POST", `/session/${id}/execute/async
   return r.v;
 });
 const where = () => call("GET", `/session/${id}/url`);
-const shown = (sel) => evaluate(`return document.querySelector(${JSON.stringify(sel)})?.innerText ?? null`);
+// Asked again and again while pages change: a question the driver loses with the page it was put to
+// is not waited for.
+const shown = (sel) => call("POST", `/session/${id}/execute/sync`, { script: "return document.querySelector(arguments[0])?.innerText ?? null", args: [sel] }, 2000);
 const windows = () => run("xdotool", "search", "--onlyvisible", "--class", "anyway-desktop").split("\n").filter(Boolean).filter((w) => /Anyway/.test(run("xdotool", "getwindowname", w)));
 const title = () => run("xdotool", "getwindowname", windows()[0]);
 const state = () => {
@@ -164,7 +166,7 @@ async function main() {
 
   // --- the window on the engine's page
   await until("the engine's page", async () => (await shown("#engine")) === "/");
-  ok(/Stagebox A . Anyway$/.test(title()) && title().startsWith("TRIAL BUILD"), `the window names the engine, and a trial build says so: "${title()}"`);
+  ok(/Stagebox A . Anyway$/.test(title()) && title().startsWith("TEST BUILD"), `the window names the engine, and a test build says so: "${title()}"`);
 
   // --- no IPC for it
   const acl = JSON.parse(readFileSync(join(HERE, "../gen/schemas/acl-manifests.json"), "utf8"));
@@ -245,7 +247,7 @@ async function main() {
   // --- the tray
   const good = await bus("menu");
   const labels = (m) => m.menu.map((e) => e.label?.replaceAll("__", "_") ?? "-");
-  ok(JSON.stringify(labels(good)) === JSON.stringify(["2 engines, all well", "Stagebox A: ok", "Console & <b>FOH</b>: ok", "-", "Open Anyway", "Quit: alerts stop, audio goes on"]), `the tray: ${JSON.stringify(labels(good))}`);
+  ok(JSON.stringify(labels(good)) === JSON.stringify(["2 engines, all well", "Stagebox A: ok", "Console & <b>FOH</b> (this computer): ok", "-", "Open Anyway", "Quit: alerts stop, audio goes on"]), `the tray: ${JSON.stringify(labels(good))}`);
   ok(labels(bad)[1] === "Stagebox A: not reachable since 14:02" && bad.icon !== good.icon, "a lost engine is in the tray's words and its icon");
   ok(good.menu[1]["toggle-state"] === 1 && good.menu[2]["toggle-state"] === 0, "the engine in the window is marked");
   await key("ctrl+w");
@@ -253,7 +255,7 @@ async function main() {
   await bus("press Open Anyway");
   await until("the window back", () => windows().length === 1);
   ok(true, "closed, the window is in the tray, and opens from it");
-  await bus("press Console & <b>FOH</b>: ok");
+  await bus("press Console & <b>FOH</b> (this computer): ok");
   await until("the core asked", () => cores().includes("fake core: choose b2"));
   ok(true, "an engine is chosen from the tray");
 

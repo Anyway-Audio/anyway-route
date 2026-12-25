@@ -25,6 +25,12 @@ unsound = "all"
 yanked = "deny"
 # Each ignored advisory needs its id, a reason and an issue.
 ignore = [
+    # zvariant, zvariant_derive, zbus_names: not abandoned but merged into zbus 6, which the crates
+    # that bring them here do not use yet (tauri-plugin-single-instance, ksni and notify-rust are
+    # on zbus 5). No known fault. Looked at on 2026-12-25; look again at each release.
+    { id = "RUSTSEC-2026-0370", reason = "merged into zbus 6; here through zbus 5; reviewed 2026-12-25, re-check at each release" },
+    { id = "RUSTSEC-2026-0371", reason = "merged into zbus 6; here through zbus 5; reviewed 2026-12-25, re-check at each release" },
+    { id = "RUSTSEC-2026-0372", reason = "merged into zbus 6; here through zbus 5; reviewed 2026-12-25, re-check at each release" },
 ]
 
 [licenses]
@@ -45,6 +51,7 @@ allow = [
     "MIT",                             # many, alone or as one choice
     "MPL-2.0",                         # Paradiso's and Primo Mobile's crates at the versions published so far
     "Unicode-3.0",                     # unicode-ident: "(MIT OR Apache-2.0) AND Unicode-3.0"
+    "Unlicense",                       # ksni alone (the tray on Linux): public domain, GPL-compatible, no use restriction
     "Zlib",                            # foldhash alone (through hashbrown, lru, rqrr: the pairing QR test's decoder, a dev-dependency); permissive, OSI and FSF approved, GPL-compatible, no use restriction
 ]
 confidence-threshold = 0.93

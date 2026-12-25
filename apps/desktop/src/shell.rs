@@ -17,7 +17,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, Tray
 use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WindowEvent, Wry};
 
-use crate::core::{Changed, Config, Core, Notice, Shown, View, nothing};
+use crate::core::{Changed, Config, Core, Notice, Shown, View, nothing, words};
 use crate::guard::{Ask, Go, Guard};
 use crate::menus::{self, Act, Item, Os, System, clean};
 use crate::options::Options;
@@ -37,6 +37,9 @@ const BROWSER_EVERY: Duration = Duration::from_secs(1);
 /// its own started again and again) until it is asked once more, and then closed with its window.
 const LEAVE: Duration = Duration::from_millis(1500);
 
+/// How long the core may take to show the engine chosen.
+const CHOSEN: Duration = Duration::from_millis(500);
+
 /// Where Tauri serves the app's own files.
 const OWN: &str = if cfg!(windows) {
     "http://tauri.localhost/index.html"
@@ -54,8 +57,8 @@ struct Shell {
     own_ready: AtomicBool,
     /// The person asked for the list of engines: the window stays on it until they choose.
     picking: AtomicBool,
-    /// They chose: the window goes there, though the core's view may be the same as before.
-    chose: AtomicBool,
+    /// The engine's page would not open: the window stays on the app's own.
+    stuck: AtomicBool,
     /// What is wrong with the address typed.
     error: Mutex<String>,
     /// A refresh is on its way to the user interface's thread.
@@ -130,7 +133,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
     let teller = app.clone();
     let config = Config {
         state_dir: folder.clone(),
-        engine: options.engine,
+        engine: None,
         loopback: true,
     };
     let core = start(config, Arc::new(move || refresh_soon(&teller)))?;
@@ -145,7 +148,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         drawn: Mutex::new(None),
         own_ready: AtomicBool::new(false),
         picking: AtomicBool::new(false),
-        chose: AtomicBool::new(false),
+        stuck: AtomicBool::new(false),
         error: Mutex::new(String::new()),
         due: AtomicBool::new(false),
         way: AtomicU64::new(0),
@@ -175,6 +178,10 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
             }
         });
     });
+    // Not by Config: an address that is none is then said in the window, and the app runs.
+    if let Some(engine) = options.engine {
+        app.state::<Shell>().ask(app, Ask::Address(engine));
+    }
     refresh_soon(app);
     Ok(())
 }
@@ -274,6 +281,9 @@ fn renew(app: &AppHandle) {
     if !shell.renewing.swap(false, Ordering::SeqCst) {
         return;
     }
+    // It is the page to come that will not open, when the window was not meant for the own one.
+    let stuck = !lock(&shell.guard).on_own_page();
+    shell.stuck.store(stuck, Ordering::SeqCst);
     let url = lock(&shell.guard).go_own();
     shell.own_ready.store(false, Ordering::SeqCst);
     let place = lock(&shell.place).fit(&screens(app));
@@ -334,17 +344,28 @@ impl Shell {
     fn ask(&self, app: &AppHandle, ask: Ask) {
         let error = match (&*lock(&self.core), ask) {
             (None, _) => return,
+            (Some(core), Ask::Forget(id)) => return core.forget(&id),
             (Some(core), Ask::Choose(id)) => {
                 core.choose(&id);
                 String::new()
             }
             (Some(core), Ask::Address(a)) => core.choose_address(&a).err().unwrap_or_default(),
         };
-        if error.is_empty() {
-            self.picking.store(false, Ordering::SeqCst);
-            self.chose.store(true, Ordering::SeqCst);
-        }
+        let taken = error.is_empty();
         *lock(&self.error) = error;
+        if taken {
+            self.picking.store(false, Ordering::SeqCst);
+            // The core takes the window there with a new view. When it was that engine's page all
+            // along the view stays the same, and it is gone back to.
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(CHOSEN);
+                let to = app.clone();
+                app.run_on_main_thread(move || {
+                    said("the page", to.state::<Shell>().back(&to));
+                })
+            });
+        }
         refresh_soon(app);
     }
 
@@ -382,13 +403,25 @@ impl Shell {
                 tray.set_icon(icon)?;
             }
         }
-        let chose = self.chose.swap(false, Ordering::SeqCst);
-        if (chose || old.is_none_or(|o| o.view != new.view)) && !self.picking.load(Ordering::SeqCst)
-        {
+        if old.is_none_or(|o| o.view != new.view) && !self.picking.load(Ordering::SeqCst) {
             self.go(&window, &new.view)?;
         }
         self.draw_own(&window);
         Ok(())
+    }
+
+    /// From the app's own page to the engine's page it should show.
+    fn back(&self, app: &AppHandle) -> tauri::Result<()> {
+        let view = lock(&self.drawn).as_ref().map(|s| s.view.clone());
+        let (Some(w), Some(view @ View::Page { .. })) = (app.get_webview_window(WINDOW), view)
+        else {
+            return Ok(());
+        };
+        let stays = self.picking.load(Ordering::SeqCst) || self.stuck.load(Ordering::SeqCst);
+        if stays || !lock(&self.guard).on_own_page() {
+            return Ok(());
+        }
+        self.go(&w, &view)
     }
 
     /// Takes the window to what `view` is about.
@@ -407,6 +440,7 @@ impl Shell {
             }
         };
         self.own_ready.store(false, Ordering::SeqCst);
+        self.stuck.store(false, Ordering::SeqCst);
         lock(&self.error).clear();
         let way = self.way.fetch_add(1, Ordering::SeqCst) + 1;
         left_soon(window.app_handle(), way);
@@ -439,22 +473,21 @@ impl Shell {
                 lines,
                 offer,
             } => (heading.as_str(), lines.clone(), offer.clone()),
-            View::Page { .. } => (
-                if self.picking.load(Ordering::SeqCst) {
-                    "Choose an engine"
-                } else {
-                    "This engine's page does not open"
-                },
-                Vec::new(),
-                None,
-            ),
+            View::Page { .. } if self.picking.load(Ordering::SeqCst) => {
+                (words::CHOOSE, Vec::new(), None)
+            }
+            View::Page { .. } if self.stuck.load(Ordering::SeqCst) => {
+                ("This engine's page does not open", Vec::new(), None)
+            }
+            View::Page { .. } => ("", Vec::new(), None),
         };
         let engines: Vec<_> = shown
             .engines
             .iter()
             .map(|e| {
-                let name = clean(&e.name, 80);
-                serde_json::json!({ "id": e.id, "name": name, "state": clean(&e.state, 80), "ok": e.ok })
+                let here = if e.here { " (this computer)" } else { "" };
+                let name = format!("{}{here}", clean(&e.name, 80));
+                serde_json::json!({ "id": e.id, "name": name, "state": clean(&e.state, 80), "ok": e.ok, "forget": e.own && !e.ok })
             })
             .collect();
         let state = serde_json::json!({
@@ -463,6 +496,7 @@ impl Shell {
             "offer": offer.map(|(id, words)| serde_json::json!({ "id": id, "words": words })),
             "engines": engines,
             "gap": shown.gap,
+            "trouble": shown.trouble,
             "error": *lock(&self.error),
         });
         said("own page", window.eval(format!("window.__show?.({state})")));
@@ -499,7 +533,7 @@ impl Shell {
 
 fn title(of: &str) -> String {
     let of = clean(of, 80);
-    let mut parts = vec![TRIAL, &of, "Anyway"];
+    let mut parts = vec![TRIAL, &of, words::APP];
     parts.retain(|p| !p.is_empty());
     parts.dedup();
     parts.join(" \u{2013} ")

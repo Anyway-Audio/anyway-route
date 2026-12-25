@@ -58,13 +58,16 @@ const ISOLATED = Boolean(process.env.ANYWAY_E2E_ISOLATED);
 
 const CHROME = process.env.CHROME;
 const FIREFOX = process.env.FIREFOX;
+// Another program that shows the page: a module whose `start` gives what startChrome does (the
+// desktop app's window: apps/desktop/tests/page.sh).
+const DRIVER = process.env.DRIVER;
 const BIN = resolve(process.env.ANYWAY_ROUTE ?? "target/debug/anyway-route");
 const PAGE = resolve(process.env.PAGE ?? "target/page");
 const DEVICE = process.env.DEVICE ?? "alsa:null";
 const SHOTS = process.env.SCREENSHOTS ?? "";
 const SHOT_NAME = FIREFOX ? "routing-page-v2-firefox" : "routing-page-v2";
-if (!CHROME === !FIREFOX) {
-  console.error("name one browser to drive: CHROME (Chrome or chrome-headless-shell) or FIREFOX");
+if ([CHROME, FIREFOX, DRIVER].filter(Boolean).length !== 1) {
+  console.error("name one browser to drive: CHROME (Chrome or chrome-headless-shell), FIREFOX or DRIVER");
   process.exit(2);
 }
 for (const f of [BIN, join(PAGE, "index.html"), join(PAGE, "anyway_control_web_bg.wasm"), join(PAGE, "anyway_control_web_rest.wasm")]) {
@@ -543,6 +546,23 @@ async function startFirefox() {
   };
 }
 
+async function startBrowser() {
+  if (!DRIVER) return FIREFOX ? startFirefox() : startChrome();
+  const b = await (await import(pathToFileURL(resolve(DRIVER)).href)).start({ freePort, until });
+  started.push(b.child);
+  return b;
+}
+
+/** One scene; what the browser says it cannot do (an error's `notHere`) ends it with no failure. */
+async function played(scene, browser) {
+  try {
+    return await scene(browser);
+  } catch (e) {
+    if (!e?.notHere) throw e;
+    console.log(`   (${scene.name}: the rest is not for this browser: ${e.message})`);
+  }
+}
+
 const HELPERS = `
   window.__cell = (rowPrefix, col) =>
     [...document.querySelectorAll('#matrix button.x')].find(
@@ -737,7 +757,7 @@ async function main() {
   const keyC = normalUrl(C.ws);
   const outA = (i) => outputColKey(keyA, i);
 
-  const browser = FIREFOX ? await startFirefox() : await startChrome();
+  const browser = await startBrowser();
   current = browser;
   await viewport(browser, false);
   const url = `http://127.0.0.1:${A.web}/?engine=${encodeURIComponent(B.ws)}&engine=${encodeURIComponent(C.ws)}`;
@@ -3369,24 +3389,24 @@ try {
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
     const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate };
-    current = FIREFOX ? await startFirefox() : await startChrome();
+    current = await startBrowser();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
-      await scenes[name](current);
+      await played(scenes[name], current);
     }
     current.close();
     throw null;
   }
-  const browser = await main();
-  await bareEngines(browser);
-  await signalTree(browser);
-  await virtualCard(browser);
-  await mockupScene(browser);
-  await movedUnderThePointer(browser);
-  await homeComesLate(browser);
-  await linkSign(browser);
-  await asleep(browser);
-  await replacedUnit(browser);
+  const browser = (await played(main)) ?? current;
+  await played(bareEngines, browser);
+  await played(signalTree, browser);
+  await played(virtualCard, browser);
+  await played(mockupScene, browser);
+  await played(movedUnderThePointer, browser);
+  await played(homeComesLate, browser);
+  await played(linkSign, browser);
+  await played(asleep, browser);
+  await played(replacedUnit, browser);
   browser.close();
 } catch (e) {
   if (e !== null) failures += 1;

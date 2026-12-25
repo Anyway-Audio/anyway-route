@@ -33,6 +33,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "android_system_properties"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "204ddd8b860c1ff4b89d3cef1d23180caa4d0c34d34c9c2b009bc441ffb94d0f"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -65,6 +74,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "04019ba76bae82f245a13e8f4a492907755e4b0657b0671ea8d29d1fb50db153"
 dependencies = [
  "anyway-control-model",
+ "anyway-dns",
+ "tokio",
 ]
 
 [[package]]
@@ -135,15 +146,25 @@ name = "anyway-dns"
 version = "0.1.0-beta.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "436054ee201af1bc1e2fe691a5970894b6730b9f16576fa04b0dfc1c6e48eeb4"
+dependencies = [
+ "if-addrs",
+ "libc",
+ "socket2",
+ "windows-sys 0.101.0",
+]
 
 [[package]]
 name = "anyway-route-app"
 version = "0.1.0-beta.6"
 dependencies = [
  "anyway-control-client",
+ "anyway-control-discovery",
  "anyway-control-face",
  "anyway-control-net",
  "anyway-route-core",
+ "chrono",
+ "if-addrs",
+ "libc",
  "serde",
  "serde_json",
  "tokio",
@@ -577,6 +598,17 @@ name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
+
+[[package]]
+name = "chrono"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
+dependencies = [
+ "iana-time-zone",
+ "num-traits",
+ "windows-link 0.2.1",
+]
 
 [[package]]
 name = "combine"
@@ -1595,6 +1627,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "iana-time-zone"
+version = "0.1.65"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e31bc9ad994ba00e440a8aa5c9ef0ec67d5cb5e5cb0cc7f8b744a35b389cc470"
+dependencies = [
+ "android_system_properties",
+ "core-foundation-sys",
+ "iana-time-zone-haiku",
+ "js-sys",
+ "log",
+ "wasm-bindgen",
+ "windows-core",
+]
+
+[[package]]
+name = "iana-time-zone-haiku"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f31827a206f56af32e590ba56d5d2d085f558508192593743f16b2306495269f"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "ico"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1712,6 +1768,16 @@ checksum = "cb68373c0d6620ef8105e855e7745e18b0d00d3bdb07fb532e434244cdb9a714"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
+]
+
+[[package]]
+name = "if-addrs"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
