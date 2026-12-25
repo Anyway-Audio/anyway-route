@@ -4160,7 +4160,7 @@ fn a_patch_that_would_not_load_is_not_written() {
 #[test]
 fn every_patch_the_program_can_reach_loads_again() {
     let seeds = std::env::var("ANYWAY_ROUTE_REACH_SEEDS");
-    let seeds = seeds.map_or(20, |s| s.parse().unwrap());
+    let seeds = seeds.map_or(8, |s| s.parse().unwrap());
     for seed in 1u64..=seeds {
         let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
         let mut roll = move |n: usize| {

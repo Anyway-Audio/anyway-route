@@ -504,6 +504,8 @@ impl Core {
         if (now.there, &now.name) != (there, &name) {
             now.is(now_ms, there);
             now.name = name;
+            // Another device, maybe: how many outputs it has is known once it is open.
+            now.has = None;
             self.notices.push(Notice::Ports);
         }
         self.look_at_outputs(now_ms, unix_ms);

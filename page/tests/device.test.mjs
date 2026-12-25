@@ -21,6 +21,7 @@ import {
   deviceRoute,
   deviceHash,
   settlePlan,
+  backPlan,
   enablePlan,
   streamAdaptation,
   eventList,
@@ -206,6 +207,17 @@ test("a press settles exactly what was read, or nothing", () => {
   const other = { ...p, endpoints: p.endpoints.map((e) => (e.IDInternal === 2 ? { ...e, AdaptationData: streamAdaptation("Other stream") } : e)) };
   assert.match(settlePlan(other, 2, read.settle).error, changed);
   assert.match(settlePlan({ ...p, endpoints: [] }, 2, read.settle).error, changed);
+});
+
+test("a spare's routes go to the first device once it is back, as they are at the press", () => {
+  const g = (first, name, state = 0) => ({ first, channels: 2, kind: 2, name, now: "", state, next: "", nextId: "" });
+  const p = engine({ alerts: [{ seq: 1, kind: 38, level: 0, id: 0, since: 1000, text: "a spare plays: USB, and the first one is back" }], outputGroups: [g(513, "USB (spare)", 1), g(769, "USB")] });
+  const on = (index) => ({ ...p, endpoints: p.endpoints.map((e) => (e.IDInternal === 2 ? { ...e, ChannelMap: [[1, { Direction: 2, Index: index }]] } : e)) });
+  const moved = { method: "SetEndpointChannelMap", args: [2, [[1, { Direction: 2, Index: 770 }]]] };
+  const plan = backPlan(on(514));
+  assert.deepEqual([plan.words, plan.ops], ["Use the first one", [moved]]);
+  assert.equal(planShown(on(770).endpoints, plan.ops, new Set()), true);
+  assert.match(backPlan(on(770)).error, /changed meanwhile/);
 });
 
 test("a rename is shown once the endpoints carry the new label", () => {

@@ -895,8 +895,24 @@ fn an_output_that_blinks_plays_again() {
         gone(SPEAKERS);
         std::thread::sleep(Duration::from_millis(ms));
         ordinary(SPEAKERS, "Audio/Sink");
-        std::thread::sleep(Duration::from_secs(6));
-        assert_eq!(plays_to(SPEAKERS_NODE), [SPEAKERS], "gone for {ms} ms");
+        // An older PipeWire may refuse a stream just then: it is asked again after 5 s.
+        let began = Instant::now();
+        let mut steady = 0;
+        while steady < 20 {
+            std::thread::sleep(Duration::from_millis(100));
+            let to = plays_to(SPEAKERS_NODE);
+            assert!(
+                !to.iter().any(|t| t != SPEAKERS),
+                "gone for {ms} ms: {to:?}"
+            );
+            steady = if to.is_empty() { 0 } else { steady + 1 };
+            let now = lock(&plays.core).output_groups().remove(0);
+            let told = format!("{:?}, there: {}, {}", now.state, now.there, now.now);
+            assert!(
+                began.elapsed() < Duration::from_secs(25),
+                "gone for {ms} ms: {told}"
+            );
+        }
     }
     drop(plays);
     gone(SPEAKERS);
