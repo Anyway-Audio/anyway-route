@@ -26,6 +26,9 @@ esac
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' "$repo/Cargo.toml")
+# ANYWAY_TEST_VERSION: for the tests of updates (packaging/desktop/test-linux.sh), which need two
+# versions of the app's package from one tree; never set by a release.
+version=${ANYWAY_TEST_VERSION:-$version}
 case "$version" in
   [0-9]*.[0-9]*.[0-9]*) ;;
   *) echo "make-srpm.sh: no [workspace.package] version in Cargo.toml (got '$version')" >&2; exit 1 ;;

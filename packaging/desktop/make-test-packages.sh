@@ -27,7 +27,7 @@ cp "$repo/LICENSE" "$work/docs/THIRD-PARTY-NOTICES.txt"
 sh "$repo/packaging/debian/build-deb-app.sh" "$version" "$arch" "$bin" "$work/docs" "$out"
 
 # rpm: from the source package, in Fedora
-sh "$repo/packaging/rpm/make-srpm.sh" "$work/srpm" app-stub >/dev/null
+ANYWAY_TEST_VERSION="$version" sh "$repo/packaging/rpm/make-srpm.sh" "$work/srpm" app-stub >/dev/null
 podman run --rm --arch "$arch" -v "$work:/w:Z" -v "$out:/out:Z" registry.fedoraproject.org/fedora:45 sh -c '
   set -eu
   dnf -y -q install rpm-build dnf-plugins-core >/dev/null
