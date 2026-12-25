@@ -73,15 +73,20 @@ function pageOf(browser, t, url) {
   return p;
 }
 
-/** The scene. `t`: e2e.mjs's own tools. */
-export async function takes(browser, t) {
+/**
+ * The scene. `t`: e2e.mjs's own tools. `parts`: 1 one person's page, 2 two people's and the takes at
+ * random, 3 the phone.
+ */
+export async function takes(browser, t, parts = [1, 2, 3]) {
   const { ok, until, startEngine, checker, freePort, PAGE, screenshot, SHOTS, touch } = t;
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  // A folder for each half's engines: a patch file outlives its engine.
+  const half = parts.join("");
   const [aWeb, bWeb] = [await freePort(), await freePort()];
   const allow = [aWeb, bWeb].flatMap((w) => ["--allow-page", `http://127.0.0.1:${w}`]);
-  const A = await startEngine("Console", ["--page", PAGE, ...allow], aWeb, { name: "Console" });
-  const B = await startEngine("Stagebox", ["--page", PAGE, ...allow], bWeb, { name: "Stagebox A" });
-  const C = await startEngine("Amp", [...allow], null, { name: "Front fill amp" });
+  const A = await startEngine(`Console${half}`, ["--page", PAGE, ...allow], aWeb, { name: "Console" });
+  const B = await startEngine(`Stagebox${half}`, ["--page", PAGE, ...allow], bWeb, { name: "Stagebox A" });
+  const C = await startEngine(`Amp${half}`, [...allow], null, { name: "Front fill amp" });
   const all = [A, B, C];
   const peers = [];
   for (const e of all) peers.push(await checker(e));
@@ -117,364 +122,376 @@ export async function takes(browser, t) {
   const said = async (peer, w, what) => ok(await until(what, () => same(every(), w)).catch(() => false), `take: ${what} (${JSON.stringify(every())})`);
   const NOTHING = ["off", "off", "off", "off", "off", "off"];
 
-  // --- Locked, Edit, TAKE
-  await other(ca, "Stage", 1, 1);
-  await page.open(3);
-  let l = await page.lock();
-  ok(l.word === "Locked" && !l.cancel && l.more === "" && l.line === "", `take: the page opens Locked (${JSON.stringify(l)})`);
-  await page.cell("Vox 1", col(A, 2));
-  await sleep(400);
-  ok(same(every(), ["Stage 1", ...NOTHING.slice(1)]) && (await page.list())?.text.startsWith("Trace"), "take: Locked, a press looks and changes nothing");
-  await browser.evaluate(`document.getElementById('trace-close').click()`);
-  const width = (await page.box("#lock")).width;
-  await page.press();
-  await page.says("Edit");
-  l = await page.lock();
-  ok(l.line === "Edits wait for TAKE" && l.more === "Direct" && !l.cancel, `take: a press unlocks to Edit (${JSON.stringify(l)})`);
-  await page.cell("Vox 1", col(A, 1));
-  await page.cell("Mix 2", col(B, 2));
-  await page.cell("Vox 2", col(C, 1));
-  await sleep(500);
-  l = await page.lock();
-  ok(l.word === "Take 3" && l.line === "Vox 2 → Front fill amp Out 1" && same(every(), ["Stage 1", ...NOTHING.slice(1)]), `take: three edits wait, and nothing has changed at any engine (${JSON.stringify([l, every()])})`);
-  const planned = ["Mix 2 → Stagebox A Out 2 coming", "Stage 1 → Console Out 1 going", "Vox 1 → Console Out 1 coming", "Vox 2 → Front fill amp Out 1 coming"];
-  ok(same(await page.marks(), planned), `take: the grid shows them, what goes off with what comes on (${JSON.stringify(await page.marks())})`);
-  const listed = await page.list();
-  ok(listed?.in === "trace" && listed.text.startsWith("3 planned CANCEL Nothing changes until TAKE. CONSOLE OUT 1 Vox · 1 In 1 was Stage · 1 In 1"), `take: the list stands beside the grid (${JSON.stringify(listed)})`);
-  const spoken = await browser.evaluate(`[...document.querySelectorAll('#matrix button.x')].filter((b) => b.title !== b.getAttribute('aria-label')).map((b) => b.getAttribute('aria-label'))`);
-  ok(spoken.length === 4 && spoken.some((x) => /^Vox 1 → Console Out 1: off, planned on$/.test(x)) && spoken.some((x) => /^Stage 1 → Console Out 1: on, .*, planned off$/.test(x)), `take: a crosspoint's name says what is planned (${JSON.stringify(spoken)})`);
-  ok((await page.box("#lock")).width === width, "take: the button is as wide whatever it says");
-  // One dropped by a press on it, one by its mark in the list; and planned again.
-  await page.cell("Vox 2", col(C, 1));
-  await page.says("Take 2");
-  ok((await page.lock()).line.endsWith("· let go"), "take: an edit pressed again is dropped");
-  await browser.evaluate(`document.querySelector('#trace button.mk[aria-label^="Cancel: Mix 2 → Stagebox A"]').click()`);
-  await page.says("Take 1");
-  await page.cell("Mix 2", col(B, 2));
-  await page.cell("Vox 2", col(C, 1));
-  await page.says("Take 3");
-  // Held while edits wait: refused, in words, and it is no take.
-  await page.press(800);
-  l = await page.lock();
-  ok(l.word === "Take 3" && l.line === "3 wait: TAKE or CANCEL first" && set(cc, 1) === "off", `take: held while edits wait it is refused (${JSON.stringify(l)})`);
-  // Carried out, by a double press: one take, and locked.
-  const at = await page.box("#lock");
-  await browser.click(at);
-  await browser.click(at);
-  await said(ca, ["Vox 1", "off", "off", "Mix 2", "Vox 2", "off"], "TAKE carries all three out");
-  await until("the result", async () => /^3 taken \d\d:\d\d$/.test((await page.lock()).line));
-  l = await page.lock();
-  ok(l.word === "Locked" && !l.cancel && (await page.marks()).length === 0, `take: and the page is locked, a double press too (${JSON.stringify(l)})`);
-  await until("the page shows them", async () => same(await page.on(), ["Mix 2 → Stagebox A Out 2", "Vox 1 → Console Out 1", "Vox 2 → Front fill amp Out 1"]));
-  ok(true, "take: what is shown is what is set");
-  // CANCEL.
-  await sleep(900);
-  await page.press();
-  await page.cell("Vox 1", col(A, 1));
-  await page.cell("Mix 1", col(A, 2));
-  await page.says("Take 2");
-  await t.pressOn(browser, "#trace-close");
-  await page.says("Locked");
-  ok((await page.lock()).line === "2 cancelled" && (await page.marks()).length === 0 && set(ca, 1) === "Vox 1", "take: CANCEL drops all and locks");
+  let l;
+  if (parts.includes(1)) {
+    // --- Locked, Edit, TAKE
+    await other(ca, "Stage", 1, 1);
+    await page.open(3);
+    l = await page.lock();
+    ok(l.word === "Locked" && !l.cancel && l.more === "" && l.line === "", `take: the page opens Locked (${JSON.stringify(l)})`);
+    await page.cell("Vox 1", col(A, 2));
+    await sleep(400);
+    ok(same(every(), ["Stage 1", ...NOTHING.slice(1)]) && (await page.list())?.text.startsWith("Trace"), "take: Locked, a press looks and changes nothing");
+    await browser.evaluate(`document.getElementById('trace-close').click()`);
+    const width = (await page.box("#lock")).width;
+    await page.press();
+    await page.says("Edit");
+    l = await page.lock();
+    ok(l.line === "Edits wait for TAKE" && l.more === "Direct" && !l.cancel, `take: a press unlocks to Edit (${JSON.stringify(l)})`);
+    await page.cell("Vox 1", col(A, 1));
+    await page.cell("Mix 2", col(B, 2));
+    await page.cell("Vox 2", col(C, 1));
+    await sleep(500);
+    l = await page.lock();
+    ok(l.word === "Take 3" && l.line === "Vox 2 → Front fill amp Out 1" && same(every(), ["Stage 1", ...NOTHING.slice(1)]), `take: three edits wait, and nothing has changed at any engine (${JSON.stringify([l, every()])})`);
+    const planned = ["Mix 2 → Stagebox A Out 2 coming", "Stage 1 → Console Out 1 going", "Vox 1 → Console Out 1 coming", "Vox 2 → Front fill amp Out 1 coming"];
+    ok(same(await page.marks(), planned), `take: the grid shows them, what goes off with what comes on (${JSON.stringify(await page.marks())})`);
+    const listed = await page.list();
+    ok(listed?.in === "trace" && listed.text.startsWith("3 planned CANCEL Nothing changes until TAKE. CONSOLE OUT 1 Vox · 1 In 1 was Stage · 1 In 1"), `take: the list stands beside the grid (${JSON.stringify(listed)})`);
+    const spoken = await browser.evaluate(`[...document.querySelectorAll('#matrix button.x')].filter((b) => b.title !== b.getAttribute('aria-label')).map((b) => b.getAttribute('aria-label'))`);
+    ok(spoken.length === 4 && spoken.some((x) => /^Vox 1 → Console Out 1: off, planned on$/.test(x)) && spoken.some((x) => /^Stage 1 → Console Out 1: on, .*, planned off$/.test(x)), `take: a crosspoint's name says what is planned (${JSON.stringify(spoken)})`);
+    ok((await page.box("#lock")).width === width, "take: the button is as wide whatever it says");
+    // One dropped by a press on it, one by its mark in the list; and planned again.
+    await page.cell("Vox 2", col(C, 1));
+    await page.says("Take 2");
+    ok((await page.lock()).line.endsWith("· let go"), "take: an edit pressed again is dropped");
+    await browser.evaluate(`document.querySelector('#trace button.mk[aria-label^="Cancel: Mix 2 → Stagebox A"]').click()`);
+    await page.says("Take 1");
+    await page.cell("Mix 2", col(B, 2));
+    await page.cell("Vox 2", col(C, 1));
+    await page.says("Take 3");
+    // Held while edits wait: refused, in words, and it is no take.
+    await page.press(800);
+    l = await page.lock();
+    ok(l.word === "Take 3" && l.line === "3 wait: TAKE or CANCEL first" && set(cc, 1) === "off", `take: held while edits wait it is refused (${JSON.stringify(l)})`);
+    // Carried out, by a double press: one take, and locked.
+    const at = await page.box("#lock");
+    await browser.click(at);
+    await browser.click(at);
+    await said(ca, ["Vox 1", "off", "off", "Mix 2", "Vox 2", "off"], "TAKE carries all three out");
+    await until("the result", async () => /^3 taken \d\d:\d\d$/.test((await page.lock()).line));
+    l = await page.lock();
+    ok(l.word === "Locked" && !l.cancel && (await page.marks()).length === 0, `take: and the page is locked, a double press too (${JSON.stringify(l)})`);
+    await until("the page shows them", async () => same(await page.on(), ["Mix 2 → Stagebox A Out 2", "Vox 1 → Console Out 1", "Vox 2 → Front fill amp Out 1"]));
+    ok(true, "take: what is shown is what is set");
+    // CANCEL.
+    await sleep(900);
+    await page.press();
+    await page.cell("Vox 1", col(A, 1));
+    await page.cell("Mix 1", col(A, 2));
+    await page.says("Take 2");
+    await t.pressOn(browser, "#trace-close");
+    await page.says("Locked");
+    ok((await page.lock()).line === "2 cancelled" && (await page.marks()).length === 0 && set(ca, 1) === "Vox 1", "take: CANCEL drops all and locks");
 
-  // --- somebody else changes what is planned
-  await page.press();
-  await page.cell("Stage 2", col(A, 1));
-  await page.cell("Stage 2", col(B, 1));
-  await page.says("Take 2");
-  const down = await page.box("#lock");
-  await browser.move(down);
-  await browser.mouseDown(down);
-  await other(ca, "Mix", 2, 1);
-  await until("the count changed", async () => (await page.marks()).some((m) => m.endsWith("refused")));
-  await browser.mouseUp(down);
-  await sleep(500);
-  l = await page.lock();
-  ok(set(cb, 1) === "off" && l.word === "Take 1" && l.bad && l.line === "Console Out 1 changed elsewhere", `take: the count changed under the press: no take, and it says what changed (${JSON.stringify(l)})`);
-  await sleep(900);
-  await page.press();
-  await said(cb, ["Mix 2", "off", "Stage 2", "Mix 2", "Vox 2", "off"], "their change stands, the rest is taken");
-  l = await until("the result", async () => ((l) => l.bad && l)(await page.lock()));
-  const not = await page.list();
-  ok(/^1 of 2 taken/.test(l.line) && /NOT TAKEN OUT 1 Console ← Stage · 2 In 2 Console Out 1 changed elsewhere\. Plays Mix · 2 In 2 TAKEN 1 OUT 1 Stagebox A ← Stage · 2 In 2 was off PLAN 1 AGAIN/.test(not?.text), `take: the list opens and says which was not taken, why, and what plays now (${JSON.stringify([l.line, not])})`);
-  await t.pressOn(browser, "#trace p.tools button");
-  await page.says("Take 1");
-  await sleep(900);
-  await page.press();
-  await said(ca, ["Stage 2", "off", "Stage 2", "Mix 2", "Vox 2", "off"], "planned again, it is taken");
+    // --- somebody else changes what is planned
+    await page.press();
+    await page.cell("Stage 2", col(A, 1));
+    await page.cell("Stage 2", col(B, 1));
+    await page.says("Take 2");
+    const down = await page.box("#lock");
+    await browser.move(down);
+    await browser.mouseDown(down);
+    await other(ca, "Mix", 2, 1);
+    await until("the count changed", async () => (await page.marks()).some((m) => m.endsWith("refused")));
+    await browser.mouseUp(down);
+    await sleep(500);
+    l = await page.lock();
+    ok(set(cb, 1) === "off" && l.word === "Take 1" && l.bad && l.line === "Console Out 1 changed elsewhere", `take: the count changed under the press: no take, and it says what changed (${JSON.stringify(l)})`);
+    await sleep(900);
+    await page.press();
+    await said(cb, ["Mix 2", "off", "Stage 2", "Mix 2", "Vox 2", "off"], "their change stands, the rest is taken");
+    l = await until("the result", async () => ((l) => l.bad && l)(await page.lock()));
+    const not = await page.list();
+    ok(/^1 of 2 taken/.test(l.line) && /NOT TAKEN OUT 1 Console ← Stage · 2 In 2 Console Out 1 changed elsewhere\. Plays Mix · 2 In 2 TAKEN 1 OUT 1 Stagebox A ← Stage · 2 In 2 was off PLAN 1 AGAIN/.test(not?.text), `take: the list opens and says which was not taken, why, and what plays now (${JSON.stringify([l.line, not])})`);
+    await t.pressOn(browser, "#trace p.tools button");
+    await page.says("Take 1");
+    await sleep(900);
+    await page.press();
+    await said(ca, ["Stage 2", "off", "Stage 2", "Mix 2", "Vox 2", "off"], "planned again, it is taken");
 
-  // --- a send renamed: its edit is not carried out by the old name
-  await sleep(900);
-  await page.press();
-  await page.cell("Vox 1", col(B, 1));
-  const vox = sendsOf(cb.snapshot()).find((x) => x.name === "Vox");
-  for (const op of sendNamePlan(cb, vox.id, "Choir").ops) await cb.call(op.method, op.args);
-  await until("the edit out", async () => (await page.lock()).word === "Take 0", 40000);
-  l = await page.lock();
-  ok(l.off && l.bad && set(cb, 1) === "Stage 2", `take: a send that went is said, and not taken (${JSON.stringify(l)})`);
-  await t.lockTo(browser, "locked");
-  for (const op of sendNamePlan(cb, vox.id, "Vox").ops) await cb.call(op.method, op.args);
-  await sleep(1000);
-  await until("Vox back", () => browser.evaluate(`[...document.querySelectorAll('#matrix tr.group .fold-name')].some((x) => x.textContent === 'Vox')`), 40000);
+    // --- a send renamed: its edit is not carried out by the old name
+    await sleep(900);
+    await page.press();
+    await page.cell("Vox 1", col(B, 1));
+    const vox = sendsOf(cb.snapshot()).find((x) => x.name === "Vox");
+    for (const op of sendNamePlan(cb, vox.id, "Choir").ops) await cb.call(op.method, op.args);
+    await until("the edit out", async () => (await page.lock()).word === "Take 0", 40000);
+    l = await page.lock();
+    ok(l.off && l.bad && set(cb, 1) === "Stage 2", `take: a send that went is said, and not taken (${JSON.stringify(l)})`);
+    await t.lockTo(browser, "locked");
+    for (const op of sendNamePlan(cb, vox.id, "Vox").ops) await cb.call(op.method, op.args);
+    await sleep(1000);
+    await until("Vox back", () => browser.evaluate(`[...document.querySelectorAll('#matrix tr.group .fold-name')].some((x) => x.textContent === 'Vox')`), 40000);
 
-  // --- a reload, and the page's own engine lost, with edits waiting
-  await clear();
-  await page.press();
-  await page.cell("Vox 1", col(A, 1));
-  await page.cell("Mix 1", col(C, 2));
-  await page.says("Take 2");
-  await page.open(3, { keep: true });
-  await page.says("Take 2");
-  ok(same(await page.marks(), ["Mix 1 → Front fill amp Out 2 coming", "Vox 1 → Console Out 1 coming"]) && same(every(), NOTHING), "take: a reload keeps the edits");
-  A.child.stoppedByTest = true;
-  A.child.kill("SIGINT");
-  await until("TAKE grey", async () => (await page.lock()).off, 40000);
-  l = await page.lock();
-  await page.press();
-  await sleep(500);
-  ok(l.word === "Take 2" && same(every().slice(2), NOTHING.slice(2)), `take: with the page's engine lost the edits stay and TAKE waits (${JSON.stringify(l)})`);
-  A.child = (await startEngine("Console", ["--page", PAGE, ...allow], aWeb, { name: "Console" })).child;
-  await until("TAKE again", async () => ((l) => !l.off && l.word === "Take 2")(await page.lock()), 60000);
-  await sleep(900);
-  await page.press();
-  await said(ca, ["Vox 1", "off", "off", "off", "off", "Mix 1"], "back, both are taken");
+    // --- a reload, and the page's own engine lost, with edits waiting
+    await clear();
+    await page.press();
+    await page.cell("Vox 1", col(A, 1));
+    await page.cell("Mix 1", col(C, 2));
+    await page.says("Take 2");
+    await page.open(3, { keep: true });
+    await page.says("Take 2");
+    ok(same(await page.marks(), ["Mix 1 → Front fill amp Out 2 coming", "Vox 1 → Console Out 1 coming"]) && same(every(), NOTHING), "take: a reload keeps the edits");
+    A.child.stoppedByTest = true;
+    A.child.kill("SIGINT");
+    await until("TAKE grey", async () => (await page.lock()).off, 40000);
+    l = await page.lock();
+    await page.press();
+    await sleep(500);
+    ok(l.word === "Take 2" && same(every().slice(2), NOTHING.slice(2)), `take: with the page's engine lost the edits stay and TAKE waits (${JSON.stringify(l)})`);
+    A.child = (await startEngine(`Console${half}`, ["--page", PAGE, ...allow], aWeb, { name: "Console" })).child;
+    await until("TAKE again", async () => ((l) => !l.off && l.word === "Take 2")(await page.lock()), 60000);
+    await sleep(900);
+    await page.press();
+    await said(ca, ["Vox 1", "off", "off", "off", "off", "Mix 1"], "back, both are taken");
 
-  // --- a device of the plan that goes away, and one that does not answer the take
-  await sleep(900);
-  await page.press();
-  await page.cell("Stage 1", col(B, 1));
-  await page.cell("Stage 2", col(C, 1));
-  await page.says("Take 2");
-  C.child.kill("SIGSTOP");
-  await sleep(300);
-  await page.press();
-  await until("Stagebox A's part", () => set(cb, 1) === "Stage 1");
-  ok((await page.word()) === "Locked", "take: locked while an engine has not answered");
-  l = await until("the result", async () => ((l) => l.bad && l)(await page.lock()), 60000);
-  const gone = await page.list();
-  ok(/^1 of 2 taken/.test(l.line) && /NOT TAKEN OUT 1 Front fill amp ← Stage · 2 In 2/.test(gone?.text) && !/Plays|Off/.test(gone.text), `take: one engine did not answer: it is named, and nothing is said of what it plays (${JSON.stringify([l.line, gone])})`);
-  if (SHOTS) await screenshot(browser, join(SHOTS, "take-part-failed.png"));
-  C.child.kill("SIGCONT");
-  await page.read(3);
-  await sleep(1500);
-  // What it does with the calls it finds on waking is its own: the page says what is so.
-  const then = await page.list();
-  ok(set(cc, 1) === "Stage 2" ? !then : /Off as before/.test(then?.text ?? ""), `take: when it answers again the page says what it plays (${JSON.stringify([set(cc, 1), then])})`);
-  await browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
-  await t.lockTo(browser, "locked");
-  await clear();
-  await page.press();
-  await page.cell("Stage 1", col(B, 1));
-  await page.cell("Stage 2", col(C, 1));
-  C.child.stoppedByTest = true;
-  C.child.kill("SIGINT");
-  await until("out of the count", async () => (await page.word()) === "Take 1", 60000);
-  l = await page.lock();
-  ok(l.bad && l.line === "Front fill amp is not reachable", `take: a device that stays away leaves the count and is named (${JSON.stringify(l)})`);
-  C.child = (await startEngine("Amp", allow, C.web, { name: "Front fill amp" })).child;
-  await until("back in the count", async () => ((l) => l.word === "Take 2" && !l.off)(await page.lock()), 60000);
-  await sleep(900);
-  await page.press();
-  await said(cb, ["off", "off", "Stage 1", "off", "Stage 2", "off"], "back in time, it is taken with the others");
-
-  // --- Direct
-  await sleep(900);
-  await page.press(400);
-  ok((await page.word()) === "Edit", "take: let go before 0.6 s it is a press");
-  await page.press();
-  const b0 = await page.box("#lock");
-  await browser.mouseDown(b0);
-  await sleep(350);
-  const holding = await browser.evaluate(`({ fill: document.querySelector('#lock .fill')?.textContent, line: document.getElementById('status').textContent })`);
-  await browser.move({ x: b0.x - 200, y: b0.y + 200 });
-  await browser.mouseUp({ x: b0.x - 200, y: b0.y + 200 });
-  l = await page.lock();
-  ok(holding.fill === "Direct" && holding.line === "Keep holding: each press switches at once" && l.word === "Locked" && l.line === "", `take: slid off the button, nothing happens (${JSON.stringify([holding, l])})`);
-  await page.press(800);
-  l = await page.lock();
-  const blink = await browser.evaluate(`getComputedStyle(document.getElementById('lock')).animationName`);
-  ok(l.word === "Direct" && l.kind === "lock direct" && blink === "blink" && l.line === "Each press switches at once", `take: held, it is Direct, and blinks (${JSON.stringify([l, blink])})`);
-  await page.cell("Vox 2", col(A, 2));
-  await said(ca, ["off", "Vox 2", "Stage 1", "off", "Stage 2", "off"], "in Direct a press switches at once");
-  await page.press();
-  ok((await page.word()) === "Locked", "take: a press ends Direct");
-  await page.press();
-  await t.pressOn(browser, "#more");
-  l = await page.lock();
-  ok(l.word === "Direct" && l.line === "Direct. Next time, hold the lock", `take: the word beside the line does the same (${JSON.stringify(l)})`);
-  await page.open(3, { keep: true });
-  ok((await page.word()) === "Locked", "take: a reload ends Direct");
-
-  // --- the keyboard
-  await browser.evaluate(`document.getElementById('lock').focus()`);
-  await t.key(browser, "Enter", "Enter", 13);
-  await page.says("Edit");
-  const focus = (row, c) => browser.evaluate(`[...document.querySelectorAll('#matrix button.x')].find((b) => b.dataset.col === ${JSON.stringify(c)} && b.title.startsWith(${JSON.stringify(row)} + ' →')).focus({ preventScroll: true })`);
-  await focus("Mix 1", col(C, 1));
-  await t.key(browser, "Enter", "Enter", 13);
-  await focus("Mix 2", col(C, 2));
-  await t.key(browser, "Enter", "Enter", 13);
-  await page.says("Take 2");
-  ok(await browser.evaluate(`document.activeElement.classList.contains('x')`), "take: the focus stays on the crosspoint");
-  await browser.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))`);
-  await said(cc, ["off", "Vox 2", "Stage 1", "off", "Mix 1", "Mix 2"], "with the keys alone: Enter on the button and the crosspoints, Ctrl+Enter takes");
-  await sleep(900);
-  await browser.evaluate(`{ const l = document.getElementById('lock'); l.focus(); l.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })); }`);
-  await sleep(800);
-  await browser.evaluate(`document.getElementById('lock').dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true, cancelable: true }))`);
-  ok((await page.word()) === "Direct", "take: Space held on the button is Direct");
-  await t.lockTo(browser, "locked");
-
-  // --- two people with two pages
-  const second = await t.startSecond();
-  const page2 = pageOf(second, t, `http://127.0.0.1:${bWeb}/?${others(B)}`);
-  await page2.open(3);
-  await clear();
-  for (const p of [page, page2]) {
-    await t.lockTo(p.browser, "edit");
-  }
-  await page.cell("Mix 1", col(C, 1));
-  await page.cell("Mix 2", col(C, 2));
-  await page2.cell("Stage 1", col(C, 1));
-  await page2.cell("Stage 1", col(A, 1));
-  await page.says("Take 2");
-  await page2.says("Take 2");
-  ok(!(await page.marks()).some((m) => m.startsWith("Stage")), "take: neither sees the other's edits");
-  await sleep(300);
-  await page.press();
-  await said(cc, ["off", "off", "off", "off", "Mix 1", "Mix 2"], "the first TAKE wins");
-  await page2.says("Take 1");
-  l = await page2.lock();
-  ok(l.line === "Front fill amp Out 1 changed elsewhere" && (await page2.marks()).includes("Stage 1 → Front fill amp Out 1 refused"), `take: the other person gets the red cross (${JSON.stringify(l)})`);
-  await page2.cell("Stage 1", col(C, 1));
-  await page2.says("Take 2");
-  await sleep(900);
-  await page2.press();
-  await said(cc, ["Stage 1", "off", "off", "off", "Stage 1", "Mix 2"], "planned anew, it is taken");
-
-  // --- another's change in the instant of the take: the page's call is held on its way, made of
-  // what the engine said before. The engine refuses it, or it overwrites theirs (a map is set
-  // whole): either way what is shown must be what is set.
-  const names = ["Console", "Stagebox A", "Front fill amp"];
-  const shown = async (p) => {
-    const on = await p.on();
-    return names.flatMap((n) => [1, 2].map((o) => on.filter((x) => x.endsWith(`→ ${n} Out ${o}`)).map((x) => x.split(" → ")[0]).join(" + ") || "off"));
-  };
-  for (const [what, theirs, alone] of [
-    ["the same output", ["Vox", 2, 1], true],
-    ["another output, of the same subscription", ["Mix", 2, 2], false],
-  ]) {
+    // --- a device of the plan that goes away, and one that does not answer the take
+    await sleep(900);
+    await page.press();
+    await page.cell("Stage 1", col(B, 1));
+    await page.cell("Stage 2", col(C, 1));
+    await page.says("Take 2");
+    C.child.kill("SIGSTOP");
+    await sleep(300);
+    await page.press();
+    await until("Stagebox A's part", () => set(cb, 1) === "Stage 1");
+    ok((await page.word()) === "Locked", "take: locked while an engine has not answered");
+    l = await until("the result", async () => ((l) => l.bad && l)(await page.lock()), 60000);
+    const gone = await page.list();
+    ok(/^1 of 2 taken/.test(l.line) && /NOT TAKEN OUT 1 Front fill amp ← Stage · 2 In 2/.test(gone?.text) && !/Plays|Off/.test(gone.text), `take: one engine did not answer: it is named, and nothing is said of what it plays (${JSON.stringify([l.line, gone])})`);
+    if (SHOTS) await screenshot(browser, join(SHOTS, "take-part-failed.png"));
+    C.child.kill("SIGCONT");
+    await page.read(3);
+    await sleep(1500);
+    // What it does with the calls it finds on waking is its own: the page says what is so.
+    const then = await page.list();
+    ok(set(cc, 1) === "Stage 2" ? !then : /Off as before/.test(then?.text ?? ""), `take: when it answers again the page says what it plays (${JSON.stringify([set(cc, 1), then])})`);
+    await browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
     await t.lockTo(browser, "locked");
     await clear();
-    // An engine with a subscription to Mix, so that the take changes its map as a whole.
-    if (!alone) await other(cc, "Mix", 1, 2);
-    await until("the page has read it", async () => same(await shown(page), every()));
+    await page.press();
+    await page.cell("Stage 1", col(B, 1));
+    await page.cell("Stage 2", col(C, 1));
+    C.child.stoppedByTest = true;
+    C.child.kill("SIGINT");
+    await until("out of the count", async () => (await page.word()) === "Take 1", 60000);
+    l = await page.lock();
+    ok(l.bad && l.line === "Front fill amp is not reachable", `take: a device that stays away leaves the count and is named (${JSON.stringify(l)})`);
+    C.child = (await startEngine(`Amp${half}`, allow, C.web, { name: "Front fill amp" })).child;
+    await until("back in the count", async () => ((l) => l.word === "Take 2" && !l.off)(await page.lock()), 60000);
     await sleep(900);
     await page.press();
-    await page.cell(alone ? "Mix 1" : "Mix 2", col(C, 1));
-    await page.says("Take 1");
-    await browser.evaluate(`(() => {
-      const real = WebSocket.prototype.send, held = [];
-      WebSocket.prototype.send = function (d) { if (this.url.includes(':${C.web}/')) held.push([this, new Uint8Array(d).slice()]); else real.call(this, d); };
-      window.__go = () => { WebSocket.prototype.send = real; for (const [w, d] of held) real.call(w, d); return held.length; };
-    })()`);
-    await sleep(900);
-    await page.press();
-    await sleep(100);
-    await other(cc, ...theirs);
-    const between = every();
-    const held = await browser.evaluate(`window.__go()`);
-    await until("the take over", async () => /taken \d\d:\d\d$/.test((await page.lock()).line), 30000);
-    await sleep(1500);
-    const [is, seen, res, list] = [every(), await shown(page), await page.lock(), await page.list()];
-    ok(held > 0 && same(is, seen) && res.bad === !is.includes(alone ? "Mix 1" : "Mix 2"), `take: a change of ${what} in the instant of the take: what is shown is what is set (between ${JSON.stringify(between.slice(4))}, set ${JSON.stringify(is.slice(4))}, shown ${JSON.stringify(seen.slice(4))}, said ${JSON.stringify(res.line)}, ${JSON.stringify(list)})`);
-    await browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
-  }
+    await said(cb, ["off", "off", "Stage 1", "off", "Stage 2", "off"], "back in time, it is taken with the others");
 
-  // --- how far apart the engines' parts are, as their changes are heard here
-  const apart = [];
-  const was = peers.map((p) => p.onChange);
-  for (let i = 0; i < 10; i++) {
+    // --- Direct
+    await sleep(900);
+    await page.press(400);
+    ok((await page.word()) === "Edit", "take: let go before 0.6 s it is a press");
+    await page.press();
+    const b0 = await page.box("#lock");
+    await browser.mouseDown(b0);
+    await sleep(350);
+    const holding = await browser.evaluate(`({ fill: document.querySelector('#lock .fill')?.textContent, line: document.getElementById('status').textContent })`);
+    await browser.move({ x: b0.x - 200, y: b0.y + 200 });
+    await browser.mouseUp({ x: b0.x - 200, y: b0.y + 200 });
+    l = await page.lock();
+    ok(holding.fill === "Direct" && holding.line === "Keep holding: each press switches at once" && l.word === "Locked" && l.line === "", `take: slid off the button, nothing happens (${JSON.stringify([holding, l])})`);
+    await page.press(800);
+    l = await page.lock();
+    const blink = await browser.evaluate(`getComputedStyle(document.getElementById('lock')).animationName`);
+    ok(l.word === "Direct" && l.kind === "lock direct" && blink === "blink" && l.line === "Each press switches at once", `take: held, it is Direct, and blinks (${JSON.stringify([l, blink])})`);
+    await page.cell("Vox 2", col(A, 2));
+    await said(ca, ["off", "Vox 2", "Stage 1", "off", "Stage 2", "off"], "in Direct a press switches at once");
+    await page.press();
+    ok((await page.word()) === "Locked", "take: a press ends Direct");
+    await page.press();
+    await t.pressOn(browser, "#more");
+    l = await page.lock();
+    ok(l.word === "Direct" && l.line === "Direct. Next time, hold the lock", `take: the word beside the line does the same (${JSON.stringify(l)})`);
+    await page.open(3, { keep: true });
+    ok((await page.word()) === "Locked", "take: a reload ends Direct");
+
+    // --- the keyboard
+    await browser.evaluate(`document.getElementById('lock').focus()`);
+    await t.key(browser, "Enter", "Enter", 13);
+    await page.says("Edit");
+    const focus = (row, c) => browser.evaluate(`[...document.querySelectorAll('#matrix button.x')].find((b) => b.dataset.col === ${JSON.stringify(c)} && b.title.startsWith(${JSON.stringify(row)} + ' →')).focus({ preventScroll: true })`);
+    await focus("Mix 1", col(C, 1));
+    await t.key(browser, "Enter", "Enter", 13);
+    await focus("Mix 2", col(C, 2));
+    await t.key(browser, "Enter", "Enter", 13);
+    await page.says("Take 2");
+    ok(await browser.evaluate(`document.activeElement.classList.contains('x')`), "take: the focus stays on the crosspoint");
+    await browser.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))`);
+    await said(cc, ["off", "Vox 2", "Stage 1", "off", "Mix 1", "Mix 2"], "with the keys alone: Enter on the button and the crosspoints, Ctrl+Enter takes");
+    await sleep(900);
+    await browser.evaluate(`{ const l = document.getElementById('lock'); l.focus(); l.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })); }`);
+    await sleep(800);
+    await browser.evaluate(`document.getElementById('lock').dispatchEvent(new KeyboardEvent('keyup', { key: ' ', bubbles: true, cancelable: true }))`);
+    ok((await page.word()) === "Direct", "take: Space held on the button is Direct");
     await t.lockTo(browser, "locked");
-    await sleep(900);
-    await page.press();
-    for (const e of all) for (const o of [1, 2]) await page.cell(`${(i + o) % 2 ? "Stage" : "Vox"} ${1 + ((i >> 1) % 2)}`, col(e, o)); // Two streams an engine: two calls or more.
-    await page.says("Take 6", 20000);
-    const from = every();
-    const at = from.map(() => null);
-    const hear = () => every().forEach((x, k) => x !== from[k] && (at[k] ??= performance.now()));
-    peers.forEach((p) => (p.onChange = hear));
-    await page.press();
-    await until("all six", () => at.every((x) => x !== null));
-    apart.push([Math.max(...at) - Math.min(...at), ...[0, 2, 4].map((k) => Math.abs(at[k] - at[k + 1]))]);
-    await until("over", async () => /^6 taken/.test((await page.lock()).line));
-  }
-  peers.forEach((p, i) => (p.onChange = was[i]));
-  const all6 = apart.map((x) => x[0]).sort((a, b) => a - b);
-  const one = apart.flatMap((x) => x.slice(1)).sort((a, b) => a - b);
-  const say = (l) => `median ${l[l.length >> 1].toFixed(1)}, most ${l.at(-1).toFixed(1)} ms`;
-  ok(true, `take: six outputs of three engines, 10 takes: the first and the last change ${say(all6)} apart; the two of one engine ${say(one)}`);
-  await t.lockTo(browser, "locked");
 
-  // --- at random: two pages, edits, takes, and a third with neither
-  const seed = Number(process.env.E2E_SEED) || 20261225;
-  const rounds = Number(process.env.E2E_ROUNDS) || t.rounds;
-  const roll = dice(seed);
-  const rows = ["Mix 1", "Mix 2", "Stage 1", "Stage 2", "Vox 1", "Vox 2"];
-  const count = { takes: 0, taken: 0, refused: 0, wrong: 0 };
-  for (let round = 0; round < rounds; round++) {
+  }
+  if (parts.includes(2)) {
+    // --- two people with two pages
+    if (!parts.includes(1)) await page.open(3);
+    const second = await t.startSecond();
+    const page2 = pageOf(second, t, `http://127.0.0.1:${bWeb}/?${others(B)}`);
+    await page2.open(3);
+    await clear();
     for (const p of [page, page2]) {
-      if ((await p.word()) === "Locked") {
-        await until("the button at rest", async () => (await p.press(), (await p.word()) === "Edit"));
-      }
-      for (let i = 1 + roll(3); i > 0; i--) await p.cell(rows[roll(6)], col(all[roll(3)], 1 + roll(2)));
+      await t.lockTo(p.browser, "edit");
     }
-    if (roll(2)) {
-      const [name, ch] = rows[roll(6)].split(" ");
-      const [peer, out] = [peers[roll(3)], 1 + roll(2)];
-      if (set(peer, out) !== `${name} ${ch}`) await other(peer, name, Number(ch), out);
-    }
-    const p = roll(2) ? page : page2;
-    // At times at once, so that the change and the take cross on the way.
-    if (roll(3)) await sleep(1200);
-    const before = every();
-    const l = await p.lock();
-    const marks = await p.marks();
-    if (!/^Take [1-9]/.test(l.word) || l.off) continue;
-    await p.press();
-    if ((await p.word()) !== "Locked") continue;
-    count.takes += 1;
-    await until("the take over", async () => /taken \d\d:\d\d$/.test((await p.lock()).line), 30000);
-    await until("shown is set", async () => same(await shown(p), every()), 10000).catch(() => {});
-    const [now, seen, res] = [every(), await shown(p), await p.lock()];
-    const want = [...before];
-    let refused = 0;
-    for (const m of marks) {
-      const [, row, name, out, kind] = /^(.*) → (.*) Out (\d) (coming|going|refused)$/.exec(m);
-      const i = names.indexOf(name) * 2 + Number(out) - 1;
-      if (kind === "refused") refused += 1;
-      else if (kind === "coming") want[i] = row;
-      else if (!marks.some((x) => x.endsWith(`→ ${name} Out ${out} coming`))) want[i] = "off";
-    }
-    const right = same(now, want) && same(seen, now) && res.bad === refused > 0;
-    count.taken += now.filter((x, i) => x !== before[i]).length;
-    count.refused += refused;
-    if (!right) {
-      count.wrong += 1;
-      ok(false, `take: seed ${seed}, round ${round}: planned ${JSON.stringify(marks)}, before ${JSON.stringify(before)}, wanted ${JSON.stringify(want)}, set ${JSON.stringify(now)}, shown ${JSON.stringify(seen)}, said ${JSON.stringify(res)}`);
-    }
-    await p.browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
+    await page.cell("Mix 1", col(C, 1));
+    await page.cell("Mix 2", col(C, 2));
+    await page2.cell("Stage 1", col(C, 1));
+    await page2.cell("Stage 1", col(A, 1));
+    await page.says("Take 2");
+    await page2.says("Take 2");
+    ok(!(await page.marks()).some((m) => m.startsWith("Stage")), "take: neither sees the other's edits");
+    await sleep(300);
+    await page.press();
+    await said(cc, ["off", "off", "off", "off", "Mix 1", "Mix 2"], "the first TAKE wins");
+    await page2.says("Take 1");
+    l = await page2.lock();
+    ok(l.line === "Front fill amp Out 1 changed elsewhere" && (await page2.marks()).includes("Stage 1 → Front fill amp Out 1 refused"), `take: the other person gets the red cross (${JSON.stringify(l)})`);
+    await page2.cell("Stage 1", col(C, 1));
+    await page2.says("Take 2");
     await sleep(900);
-  }
-  ok(count.takes > rounds / 3 && count.wrong === 0, `take: at random, after each take what was planned, what is shown and what is set agree (seed ${seed}: ${JSON.stringify(count)})`);
-  ok(second.errors.length === 0, `take: no script errors on the second page${second.errors.length ? `: ${second.errors.join("; ")}` : ""}`);
-  second.close();
-  await t.lockTo(browser, "locked");
+    await page2.press();
+    await said(cc, ["Stage 1", "off", "off", "off", "Stage 1", "Mix 2"], "planned anew, it is taken");
 
+    // --- another's change in the instant of the take: the page's call is held on its way, made of
+    // what the engine said before. The engine refuses it, or it overwrites theirs (a map is set
+    // whole): either way what is shown must be what is set.
+    const names = ["Console", "Stagebox A", "Front fill amp"];
+    const shown = async (p) => {
+      const on = await p.on();
+      return names.flatMap((n) => [1, 2].map((o) => on.filter((x) => x.endsWith(`→ ${n} Out ${o}`)).map((x) => x.split(" → ")[0]).join(" + ") || "off"));
+    };
+    for (const [what, theirs, alone] of [
+      ["the same output", ["Vox", 2, 1], true],
+      ["another output, of the same subscription", ["Mix", 2, 2], false],
+    ]) {
+      await t.lockTo(browser, "locked");
+      await clear();
+      // An engine with a subscription to Mix, so that the take changes its map as a whole.
+      if (!alone) await other(cc, "Mix", 1, 2);
+      await until("the page has read it", async () => same(await shown(page), every()));
+      await sleep(900);
+      await page.press();
+      await page.cell(alone ? "Mix 1" : "Mix 2", col(C, 1));
+      await page.says("Take 1");
+      await browser.evaluate(`(() => {
+        const real = WebSocket.prototype.send, held = [];
+        WebSocket.prototype.send = function (d) { if (this.url.includes(':${C.web}/')) held.push([this, new Uint8Array(d).slice()]); else real.call(this, d); };
+        window.__go = () => { WebSocket.prototype.send = real; for (const [w, d] of held) real.call(w, d); return held.length; };
+      })()`);
+      await sleep(900);
+      await page.press();
+      await sleep(100);
+      await other(cc, ...theirs);
+      const between = every();
+      const held = await browser.evaluate(`window.__go()`);
+      await until("the take over", async () => /taken \d\d:\d\d$/.test((await page.lock()).line), 30000);
+      await sleep(1500);
+      const [is, seen, res, list] = [every(), await shown(page), await page.lock(), await page.list()];
+      ok(held > 0 && same(is, seen) && res.bad === !is.includes(alone ? "Mix 1" : "Mix 2"), `take: a change of ${what} in the instant of the take: what is shown is what is set (between ${JSON.stringify(between.slice(4))}, set ${JSON.stringify(is.slice(4))}, shown ${JSON.stringify(seen.slice(4))}, said ${JSON.stringify(res.line)}, ${JSON.stringify(list)})`);
+      await browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
+    }
+
+    // --- how far apart the engines' parts are, as their changes are heard here
+    const apart = [];
+    const was = peers.map((p) => p.onChange);
+    for (let i = 0; i < 10; i++) {
+      await t.lockTo(browser, "locked");
+      await sleep(900);
+      await page.press();
+      for (const e of all) for (const o of [1, 2]) await page.cell(`${(i + o) % 2 ? "Stage" : "Vox"} ${1 + ((i >> 1) % 2)}`, col(e, o)); // Two streams an engine: two calls or more.
+      await page.says("Take 6", 20000);
+      const from = every();
+      const at = from.map(() => null);
+      const hear = () => every().forEach((x, k) => x !== from[k] && (at[k] ??= performance.now()));
+      peers.forEach((p) => (p.onChange = hear));
+      await page.press();
+      await until("all six", () => at.every((x) => x !== null));
+      apart.push([Math.max(...at) - Math.min(...at), ...[0, 2, 4].map((k) => Math.abs(at[k] - at[k + 1]))]);
+      await until("over", async () => /^6 taken/.test((await page.lock()).line));
+    }
+    peers.forEach((p, i) => (p.onChange = was[i]));
+    const all6 = apart.map((x) => x[0]).sort((a, b) => a - b);
+    const one = apart.flatMap((x) => x.slice(1)).sort((a, b) => a - b);
+    const say = (l) => `median ${l[l.length >> 1].toFixed(1)}, most ${l.at(-1).toFixed(1)} ms`;
+    ok(true, `take: six outputs of three engines, 10 takes: the first and the last change ${say(all6)} apart; the two of one engine ${say(one)}`);
+    await t.lockTo(browser, "locked");
+
+    // --- at random: two pages, edits, takes, and a third with neither
+    const seed = Number(process.env.E2E_SEED) || 20261225;
+    const rounds = Number(process.env.E2E_ROUNDS) || t.rounds;
+    const roll = dice(seed);
+    const rows = ["Mix 1", "Mix 2", "Stage 1", "Stage 2", "Vox 1", "Vox 2"];
+    const count = { takes: 0, taken: 0, refused: 0, wrong: 0 };
+    for (let round = 0; round < rounds; round++) {
+      for (const p of [page, page2]) {
+        if ((await p.word()) === "Locked") {
+          await until("the button at rest", async () => (await p.press(), (await p.word()) === "Edit"));
+        }
+        for (let i = 1 + roll(3); i > 0; i--) await p.cell(rows[roll(6)], col(all[roll(3)], 1 + roll(2)));
+      }
+      if (roll(2)) {
+        const [name, ch] = rows[roll(6)].split(" ");
+        const [peer, out] = [peers[roll(3)], 1 + roll(2)];
+        if (set(peer, out) !== `${name} ${ch}`) await other(peer, name, Number(ch), out);
+      }
+      const p = roll(2) ? page : page2;
+      // At times at once, so that the change and the take cross on the way.
+      if (roll(3)) await sleep(1200);
+      const before = every();
+      const l = await p.lock();
+      const marks = await p.marks();
+      if (!/^Take [1-9]/.test(l.word) || l.off) continue;
+      await p.press();
+      if ((await p.word()) !== "Locked") continue;
+      count.takes += 1;
+      await until("the take over", async () => /taken \d\d:\d\d$/.test((await p.lock()).line), 30000);
+      await until("shown is set", async () => same(await shown(p), every()), 10000).catch(() => {});
+      const [now, seen, res] = [every(), await shown(p), await p.lock()];
+      const want = [...before];
+      let refused = 0;
+      for (const m of marks) {
+        const [, row, name, out, kind] = /^(.*) → (.*) Out (\d) (coming|going|refused)$/.exec(m);
+        const i = names.indexOf(name) * 2 + Number(out) - 1;
+        if (kind === "refused") refused += 1;
+        else if (kind === "coming") want[i] = row;
+        else if (!marks.some((x) => x.endsWith(`→ ${name} Out ${out} coming`))) want[i] = "off";
+      }
+      const right = same(now, want) && same(seen, now) && res.bad === refused > 0;
+      count.taken += now.filter((x, i) => x !== before[i]).length;
+      count.refused += refused;
+      if (!right) {
+        count.wrong += 1;
+        ok(false, `take: seed ${seed}, round ${round}: planned ${JSON.stringify(marks)}, before ${JSON.stringify(before)}, wanted ${JSON.stringify(want)}, set ${JSON.stringify(now)}, shown ${JSON.stringify(seen)}, said ${JSON.stringify(res)}`);
+      }
+      await p.browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
+      await sleep(900);
+    }
+    ok(count.takes > rounds / 3 && count.wrong === 0, `take: at random, after each take what was planned, what is shown and what is set agree (seed ${seed}: ${JSON.stringify(count)})`);
+    ok(second.errors.length === 0, `take: no script errors on the second page${second.errors.length ? `: ${second.errors.join("; ")}` : ""}`);
+    second.close();
+    await t.lockTo(browser, "locked");
+
+  }
   // --- the phone
   if (touch) await phone(browser, t, { page, clear, col, all, every, set, peers, said, other });
   ok(browser.errors.length === 0, `take: no script errors${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
   for (const p of peers) p.close();
+  // Their streams go with them: what runs next has the same names.
+  for (const e of all) {
+    e.child.stoppedByTest = true;
+    e.child.kill("SIGINT");
+  }
+  await until("the engines stopped", () => all.every((e) => e.child.exitCode !== null || e.child.signalCode !== null), 20000);
 }
 
 /** One thumb: the button held and tapped, the line of one row, the short header. */

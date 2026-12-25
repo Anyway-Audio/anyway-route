@@ -425,9 +425,9 @@ function fromRemote(v) {
   }
 }
 
-async function startFirefox() {
+async function startFirefox(folder = "firefox") {
   const port = await freePort();
-  const profile = join(temp, "firefox");
+  const profile = join(temp, folder);
   mkdirSync(profile);
   // A blank start, and nothing fetched from the internet on the way.
   writeFileSync(
@@ -462,6 +462,7 @@ async function startFirefox() {
   let next = 1;
   const waiting = new Map();
   tellClosed(ws, waiting, "Firefox");
+  ws.addEventListener("close", () => ws.closing || console.log(`--- Firefox's last words: ${last.trim()}`));
   const errors = [];
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
@@ -3364,14 +3365,27 @@ async function movedUnderThePointer(browser) {
 }
 
 /** The lock: Edit, TAKE and Direct (e2e-take.mjs). */
-const take = (browser, scene = takes) =>
-  scene(browser, {
-    ok, until, startEngine, checker, freePort, PAGE, SHOTS, screenshot, viewport, cellAt, settled, pressOn, key, lockTo,
-    touch: Boolean(browser.touchDown),
-    // Fewer in Firefox: it at times closes the test's connection in a long run (it goes on itself).
-    rounds: FIREFOX ? 8 : 25,
-    startSecond: () => (FIREFOX ? browser.second() : startChrome("second")),
-  });
+const take = async (browser, scene = takes) => {
+  const run = (b, parts) =>
+    scene(
+      b,
+      {
+        ok, until, startEngine, checker, freePort, PAGE, SHOTS, screenshot, viewport, cellAt, settled, pressOn, key, lockTo,
+        touch: Boolean(b.touchDown),
+        rounds: FIREFOX ? 8 : 25,
+        startSecond: () => (FIREFOX ? b.second() : startChrome("second")),
+      },
+      parts,
+    );
+  if (!FIREFOX || scene !== takes) return run(browser);
+  // In two halves, each in a Firefox of its own, and with fewer takes at random: in a long scene
+  // Firefox at times closes the test's connection (after 150 to 225 s, 2026-12-25; the cause is
+  // not known: it does not end, and says nothing).
+  await run(browser, [1]);
+  const fresh = await startFirefox("firefox-2");
+  await run(fresh, [2]);
+  fresh.close();
+};
 
 try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
