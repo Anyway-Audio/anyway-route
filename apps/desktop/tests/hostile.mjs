@@ -19,6 +19,7 @@ const PAGES = {};
 const answers = (name) => (q, a) => {
   if (q.url.startsWith("/report")) return a.writeHead(200).end();
   if (q.url.startsWith("/held")) return; // never answered
+  if (q.url === "/secret") return a.writeHead(401, { "www-authenticate": 'Basic realm="Anyway needs the password of this computer"' }).end("no");
   html(a, `<h1>${name} ${q.url}</h1><script>const rep = (t) => fetch("/report?" + encodeURIComponent(t));</script>${PAGES[q.url] ?? ""}`);
 };
 const other = await serve("other", answers("other"));
@@ -48,6 +49,12 @@ Object.assign(PAGES, {
   // Long addresses reach the program, which decides about them.
   "/long": soon(`const big = "x".repeat(1 << 23); for (let i = 0; i < 40; i++) { location.href = "https://example.com/" + big + i; await new Promise((r) => setTimeout(r, 50)) } rep("sent")`),
   "/lengthy": soon(`const big = "x".repeat(60000); for (let i = 0; i < 1500; i++) { location.href = "https://example.com/" + big + i; await new Promise((r) => setTimeout(r, 2)) } rep("sent")`),
+  "/states": soon(`const big = "x".repeat(1 << 22); for (let i = 0; i < 400; i++) { try { history.replaceState(null, "", "#" + i + big) } catch { await new Promise((r) => setTimeout(r, 1000)) } await new Promise((r) => setTimeout(r, 5)) } rep("sent")`),
+  "/password": soon(`fetch("/secret").then(async (r) => rep("got " + r.status + " " + await r.text()), () => rep("got nothing"))`),
+  "/file": `<input type="file" id="f"><input type="color" id="c"><button ${whole} onclick="rep('pressed'); f.click(); c.click()">x</button>`,
+  "/whole": `<button ${whole} onclick="document.documentElement.requestFullscreen().then(() => rep('whole'), () => rep('refused'))">TYPE YOUR PASSWORD</button>`,
+  "/host": `<a ${whole} href="https://${["a", "b", "c"].map((c) => c.repeat(60)).join(".")}.example/${"p".repeat(700)}">x</a>`,
+  "/slow": `<script>const end = performance.now() + 25000; while (performance.now() < end); rep("done")</script>`,
   "/titles": soon(`const big = "x".repeat(1 << 22); for (let i = 0; i < 1500; i++) { document.title = i + big; history.replaceState(null, "", "#" + i); await new Promise((r) => setTimeout(r, 2)) } rep("sent")`),
 });
 
@@ -102,6 +109,13 @@ function busy() {
   run("sleep", "0.5");
   return all.filter(([p, was]) => ticks(p) - was > 25).map(([p]) => p);
 }
+/** Another program in front, as a mixer's would be: it keeps the keyboard. */
+async function inFront() {
+  const daw = spawn("python3", ["-c", "import gi\ngi.require_version('Gtk', '3.0')\nfrom gi.repository import Gtk\nw = Gtk.Window(title='DAW')\nw.add(Gtk.Entry())\nw.show_all()\nGtk.main()"], { stdio: "ignore" });
+  started.push(daw);
+  run("xdotool", "windowactivate", "--sync", await until("the other window", () => run("xdotool", "search", "--name", "^DAW$").split("\n")[0]));
+  return daw;
+}
 /** What the window looks like, as a number to compare. */
 const picture = () => run("import", "-window", windows()[0], "-colorspace", "gray", "-format", "%#", "info:-");
 const labels = async () => (await bus("menu")).menu.map((e) => e.label?.replaceAll("__", "_") ?? "-");
@@ -132,11 +146,8 @@ const scenes = {
     ok((await labels())[1].includes("not reachable since 14:02"), `the title and the tray say what the core says: "${title()}"`);
   },
   async hang() {
-    // Another program in front, as a mixer's would be: it keeps the keyboard.
-    const daw = spawn("python3", ["-c", "import gi\ngi.require_version('Gtk', '3.0')\nfrom gi.repository import Gtk\nw = Gtk.Window(title='DAW')\nw.add(Gtk.Entry())\nw.show_all()\nGtk.main()"], { stdio: "ignore" });
-    started.push(daw);
     await on("/hang");
-    run("xdotool", "windowactivate", "--sync", await until("the other window", () => run("xdotool", "search", "--name", "^DAW$").split("\n")[0]));
+    const daw = await inFront();
     let most = 0;
     const fronts = new Set();
     for (let i = 0; i < 100; i++) {
@@ -219,7 +230,7 @@ const scenes = {
     }
   },
   async long() {
-    for (const path of ["/long", "/lengthy", "/titles"]) {
+    for (const path of ["/long", "/lengthy", "/titles", "/states"]) {
       await on(path);
       let most = 0;
       const all = [];
@@ -267,7 +278,7 @@ const scenes = {
     ok(child.over === "0", "Ctrl+Q ends the app");
   },
   async menus() {
-    // Neither page goes: their processes stand still.
+    // No page comes any more, not even the app's own: the processes for them stand still.
     tell(lost());
     await launch();
     await sleep(2500);
@@ -275,10 +286,16 @@ const scenes = {
     show("/quiet");
     await until("the page", () => asked("/quiet"));
     await sleep(1000);
-    for (const p of drawing()) process.kill(p, "SIGSTOP");
+    const daw = await inFront();
     tell(lost());
-    await until("a new window", () => windows().length === 1 && windows()[0] !== first, 12000).catch(() => {});
-    await sleep(1500);
+    await until("a new window", () => {
+      const changed = windows().length === 1 && windows()[0] !== first;
+      if (!changed) for (const p of drawing()) process.kill(p, "SIGSTOP");
+      return changed;
+    }, 12000).catch(() => {});
+    await sleep(2500);
+    const front = run("xdotool", "getactivewindow", "getwindowname");
+    daw.kill();
     shoot("remade");
     const remade = windows()[0] !== first;
     show("/quiet", 2);
@@ -289,6 +306,7 @@ const scenes = {
     await key("ctrl+q");
     await until("gone", () => !alive());
     ok(remade && child.over === "0", `a window made again (${remade}) has its menus: Ctrl+R loads, Ctrl+Q ends the app`);
+    ok(front === "DAW", `and leaves the keyboard to the program in front (${front})`);
   },
   async refused() {
     const gone = http.createServer();
@@ -323,6 +341,61 @@ const scenes = {
   },
   async full() {
     await fullDisk();
+  },
+  async boxes() {
+    await on("/password");
+    await sleep(1000);
+    shoot("password");
+    ok(!question() && seen.some((s) => s.includes("got")) && windows().length === 1, `a page that asks for a password gets no box (${seen.filter((s) => s.includes("got"))})`);
+    show("/file", 2);
+    await until("the page", () => asked("/file"));
+    await sleep(1200);
+    press();
+    await until("a press", () => reports("pressed"));
+    await sleep(1500);
+    shoot("file");
+    ok(!question(), "nor one to choose a file or a colour");
+    show("/whole", 3);
+    await until("the page", () => asked("/whole"));
+    await sleep(1200);
+    press();
+    await sleep(1500);
+    shoot("whole");
+    ok(!reports("whole"), "nor the whole screen");
+    show("/host", 4);
+    await until("the page", () => asked("/host"));
+    await sleep(1200);
+    press();
+    const box = await until("the question", question);
+    await sleep(700);
+    shoot("host");
+    const width = Number(/Width: (\d+)/.exec(run("xwininfo", "-id", box))[1]);
+    ok(width < 900, `the question about a very long host stays on the screen (${width} wide)`);
+  },
+  async unruled() {
+    show("/quiet");
+    await launch({ XDG_CACHE_HOME: "/proc/none" });
+    await sleep(4000);
+    shoot("unruled");
+    ok(asked("/quiet") === 0 && windows().length === 1 && /takes no rules/.test(err), "a web engine that cannot keep its rules shows no engine's page, and says so (picture)");
+    const first = windows()[0];
+    await key("ctrl+r");
+    await sleep(4000);
+    ok(asked("/quiet") === 0 && windows().length === 1 && windows()[0] !== first, "Reload tries again, in a new window");
+  },
+  async slow() {
+    show("/slow");
+    await launch();
+    await until("the title", () => /busy loading/.test(title()), 30000);
+    await until("done", () => reports("done"), 30000);
+    await until("the title again", () => !/busy/.test(title()), 10000);
+    ok(asked("/slow") === 1, "a page that works for 25 s before it shows is left to it, and the title says so meanwhile");
+  },
+  async gentle() {
+    await on("/quiet");
+    await sleep(1500);
+    const nice = drawing().flatMap((p) => run("ps", "-L", "-o", "ni=", "-p", String(p)).split("\n").map(Number));
+    ok(nice.length > 3 && nice.every((n) => n >= 5), `each thread that draws pages steps back behind others (nice ${[...new Set(nice)]})`);
   },
   async start() {
     show("/quiet");

@@ -52,8 +52,11 @@ It is somebody else's content.
   https://github.com/Anyway-Audio/ at once; to any other place after a question that shows the whole
   address, one at a time. (macOS does not tell a press by VoiceOver from the page's own doing: that
   is always asked, at most once a minute.)
-- Never a frame of another origin, a second window, a download, a dialog or printing; never the
-  microphone, camera, clipboard or place. It cannot close the window.
+- Never a frame of another origin, a second window, a download, a dialog, a box for a password or a
+  file, printing or the full screen; never the microphone, camera, clipboard or place. It cannot
+  close the window. (WebView2 has no setting against its box for a file: there a script stands in for
+  one, which a page made for it can get around.)
+- When the web engine cannot store the rules that keep a page from the app, no engine's page is shown.
 - The app's own page asks for something by a link that is read and not followed, with a token made
   for that visit.
 
@@ -63,9 +66,14 @@ It is somebody else's content.
   reach at once, so that no press meant for one engine reaches another; the app's own page stays
   until the new one is there, or says that it does not open.
 - The window is there before the core is, and says what it waits for, or why it cannot start.
-- A page that will not go is closed with its window after 5 s, and a new window opens.
-- When the process that draws a page ends, or the page gives no sign of life for some 15 s, the app
-  says so and loads the page again, at most three times a minute.
+- A page that is left has its process ended, so that one that hangs takes no processor time from an
+  engine beside it; so has every page when the app ends (not when the app itself is killed). While
+  they run, these processes step back behind others (`nice` 5, or what the system has for it).
+- When what is to come does not either, the window is closed after 5 s and a new one opens; it takes
+  the keyboard only if the old one had it.
+- When the process that draws a page ends, or the page gives no sign of life for some 15 s (60 s just
+  after it was loaded), the app says so and loads the page again. After three times in ten minutes the
+  page stands still until the person opens it again.
 - The title, the menus and the tray are the system's own, drawn from the core: they hold when the web
   engine does not. What does not work on this computer (a full disk, notifications the system does
   not take) is said in all three.
