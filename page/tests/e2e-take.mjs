@@ -259,8 +259,13 @@ export async function takes(browser, t) {
   if (SHOTS) await screenshot(browser, join(SHOTS, "take-part-failed.png"));
   C.child.kill("SIGCONT");
   await page.read(3);
-  await sleep(1500);
-  // What it does with the calls it finds on waking is its own: the page says what is so.
+  // What it does with the calls it finds on waking is its own: the page says what is so, once it
+  // has read the device again.
+  const woke = Date.now();
+  const saysNow = async () => ((x) => (set(cc, 1) === "Stage 2" ? !x : /Off as before/.test(x?.text ?? "")))(await page.list());
+  await until("the page says it", saysNow, 20000).catch(() => {});
+  console.log(`     said ${Date.now() - woke} ms after it was read`);
+  await sleep(300);
   const then = await page.list();
   ok(set(cc, 1) === "Stage 2" ? !then : /Off as before/.test(then?.text ?? ""), `take: when it answers again the page says what it plays (${JSON.stringify([set(cc, 1), then])})`);
   await browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
