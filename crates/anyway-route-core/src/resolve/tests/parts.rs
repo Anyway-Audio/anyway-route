@@ -1215,3 +1215,160 @@ fn an_edit_forgets_only_what_it_changes() {
         assert_eq!(sub.path_down.is_none(), flag < 3);
     }
 }
+
+/// Rule 7: which addresses a missing streak has left, and when it may go to one again.
+#[test]
+fn a_streak_remembers_each_address_it_left() {
+    let (a, b, c) = (GROUP, "239.10.0.2", "239.10.0.3");
+    let mut sub = playing_from([Some(1), None]);
+    sub.streak = Some(Streak {
+        since_ms: 0,
+        left: vec![(at(a), 1_000), (at(b), 2_000)],
+        first: at(b),
+        returned: false,
+        moved_said: Vec::new(),
+        turns_said: false,
+    });
+    sub.note_move(5_000, &of("Pulpit", 1, c));
+    let streak = sub.streak.as_ref().unwrap();
+    assert_eq!(streak.left, [(at(b), 2_000), (at(a), 5_000)]);
+    assert!(!streak.returned);
+    // Where it is it may always stay, also when it was left before.
+    assert!(sub.may_move_to(&of("Pulpit", 1, a), 5_001));
+    assert!(sub.may_move_to(&of("Pulpit", 1, c), 5_001), "never tried");
+    assert!(
+        sub.may_move_to(&of("Pulpit", 1, b), 5_001),
+        "the first return"
+    );
+    sub.streak.as_mut().unwrap().returned = true;
+    assert!(!sub.may_move_to(&of("Pulpit", 1, b), 31_999));
+    assert!(sub.may_move_to(&of("Pulpit", 1, b), 32_000));
+    sub.joined = None;
+    assert!(
+        sub.may_move_to(&of("Pulpit", 1, b), 5_001),
+        "nothing is left for it"
+    );
+}
+
+/// Rule 22: a person's word is for what played when it was given: the next one is weighed again.
+#[test]
+fn a_persons_word_ends_with_what_played() {
+    let mut sub = playing_from([Some(9), None]);
+    sub.shown = Some((Fine::Receiving, Flags::default()));
+    sub.accept_next = true;
+    sub.set_fine(Fine::Receiving, "nothing new");
+    assert!(sub.accept_next);
+    sub.set_fine(Fine::Missing, "missing");
+    assert!(!sub.accept_next);
+    // Given in a silence, it is for who plays next.
+    sub.accept_next = true;
+    sub.set_fine(Fine::Found, "found");
+    sub.set_fine(Fine::Receiving, "receiving");
+    assert!(sub.accept_next);
+}
+
+/// What was said of a silence, or of who shares its address, ends when it is off, held, on no output
+/// or with no device, and only then.
+#[test]
+fn what_is_said_of_its_address_ends_when_it_does_not_run() {
+    let run = |device: bool, change: &dyn Fn(&mut Sub)| {
+        let mut sub = playing_from([Some(1), None]);
+        sub.state.stranger = Some(Stranger::Several(host(3)));
+        sub.state.shared = Some("Vox".into());
+        sub.state.taken = Some("Vox".into());
+        change(&mut sub);
+        let sources = [announced(of("Pulpit", 1, GROUP), 1)];
+        evaluate(&mut sub, &sources, device, 100_000, &mut Vec::new());
+        assert_eq!(sub.state.taken, None);
+        (
+            sub.state.fine,
+            sub.state.stranger.is_none() && sub.state.shared.is_none(),
+        )
+    };
+    assert_eq!(run(true, &|_| {}), (Fine::Receiving, false));
+    assert_eq!(run(false, &|_| {}), (Fine::NoOutputDevice, true));
+    assert_eq!(run(true, &|s| s.enabled = false), (Fine::Disabled, true));
+    assert_eq!(run(true, &|s| s.map.clear()), (Fine::NoOutputs, true));
+    assert_eq!(run(true, &|s| s.held = true), (Fine::Held, true));
+}
+
+/// A stream that moves while it plays is joined with the filter its announcement gives there, not
+/// with the one it had.
+#[test]
+fn a_stream_that_moves_takes_its_new_source_filter() {
+    let filtered = |group: &str, n: u8, version: u64| StreamInfo {
+        source: Some(host(n)),
+        session_version: version,
+        ..of("Pulpit", 1, group)
+    };
+    let mut sim = super::sim(&[super::sub(1, "Pulpit", None)]);
+    sim.found(&filtered(GROUP, 1, 1), 1);
+    sim.report(1, playing());
+    let there = filtered("239.10.0.2", 5, 2);
+    let acts = sim.found(&there, 1);
+    assert_eq!(joins(&acts).last(), Some(&&there));
+}
+
+/// Two silent announcers of the name are tried in turn, once in 30 s each; that is said once.
+#[test]
+fn two_silent_addresses_are_tried_in_turn_and_that_is_said_once() {
+    let (a, b) = (of("Pulpit", 1, GROUP), of("Pulpit", 2, "239.10.0.2"));
+    let mut sim = super::sim(&[super::sub(1, "Pulpit", Some(&a))]);
+    sim.found(&a, 1);
+    sim.report(1, playing());
+    sim.found(&b, 2);
+    let (mut tried, mut said) = (Vec::new(), 0);
+    for s in 0..150 {
+        let acts = sim.at(s * 1_000);
+        tried.extend(joins(&acts).iter().map(|j| (s, j.origin.octets()[3])));
+        said += acts
+            .iter()
+            .filter(
+                |a| matches!(a, Action::Say { line, .. } if line.contains("trying each in turn")),
+            )
+            .count();
+    }
+    assert_eq!(said, 1);
+    let moves: Vec<u8> = tried.iter().map(|(_, n)| *n).collect();
+    assert!(moves.starts_with(&[2, 1, 2, 1]), "{tried:?}");
+    let far = tried.windows(3).all(|w| w[2].0 - w[0].0 >= 29);
+    assert!(far, "an address again within 30 s: {tried:?}");
+}
+
+/// The same for the second path: another address comes with its own filter.
+#[test]
+fn a_second_path_that_moves_takes_its_new_source_filter() {
+    let filtered = |group: &str, n: u8| StreamInfo {
+        source: Some(host(n)),
+        ..of("Pulpit", 1, group)
+    };
+    let mut patch = super::sub(1, "Pulpit", Some(&of("Pulpit", 1, GROUP)));
+    patch.redundant_set = 7;
+    patch.paths.push(PathEntry {
+        endpoint: 2,
+        sdp: Some(filtered(SECOND, 22).to_sdp()),
+    });
+    let mut sim = super::sim(&[patch]);
+    let mut tell = |second: StreamInfo| {
+        let sighting = Sighting {
+            stream: of("Pulpit", 1, GROUP),
+            key: key(1, 1),
+            heard_from: None,
+            second: Some(second),
+            addresses: Vec::new(),
+        };
+        sim.call(|r, now| r.found(now, sighting));
+        let (_, second) = sim.r.joined(1).unwrap();
+        second.map(|s| (s.destination, s.source))
+    };
+    let at = |s: StreamInfo| Some((s.destination, s.source));
+    let old = filtered(SECOND, 22);
+    assert_eq!(tell(old.clone()), at(old.clone()));
+    assert_eq!(
+        tell(filtered(SECOND, 23)),
+        at(old),
+        "at its address the new one waits"
+    );
+    let moved = filtered("239.20.0.2", 24);
+    assert_eq!(tell(moved.clone()), at(moved));
+}

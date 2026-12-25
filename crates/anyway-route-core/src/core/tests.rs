@@ -171,7 +171,7 @@ fn channels_that_are_not_sent_any_more_are_said_everywhere() {
         (alert, bits != 0, healthy)
     };
     assert_eq!(on_air(1_000, 2, 1), (vec![], false, true));
-    let text = "channels not sent: channel 2 of Stream A is not sent now: the outputs on it are silent, the others play. By itself again when Stream A sends it";
+    let text = "channels not sent: Stream A is sent with fewer channels than are used here: channel 2 is not there, and the outputs on it are silent. Its channels may have moved up: check what the others play";
     assert_eq!(on_air(2_000, 1, 2), (vec![text.to_string()], true, false));
     assert_eq!(on_air(3_000, 2, 3), (vec![], false, true));
 }

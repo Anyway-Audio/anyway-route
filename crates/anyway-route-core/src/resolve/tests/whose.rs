@@ -1224,6 +1224,32 @@ fn one_that_no_announcement_gives_is_said_beside_one_that_is_given() {
     }
 }
 
+/// The device is started again with a new session, and another program on that computer is found at
+/// its address that was not there before. Its own ID found there ends the silence: at once when
+/// DNS-SD had lost it, else once its word can't be from before.
+#[test]
+fn the_device_itself_beside_a_new_program_is_not_silent_for_good() {
+    for gone in [true, false] {
+        let mut sim = stood_in_for(true, gone);
+        let both = [(1, "aa"), (1, "cc")];
+        with_devices(&mut sim, if gone { &both[1..] } else { &both });
+        sim.found(&theirs(true), 1);
+        sends_as(&mut sim, 5_000, 9);
+        assert_eq!(
+            plays(&sim),
+            None,
+            "gone {gone}: nothing says that it is there"
+        );
+        assert_eq!(state(&sim).stranger, Some(Stranger::Another(host(1))));
+        with_devices(&mut sim, &both);
+        sends_as(&mut sim, if gone { 1_000 } else { DNS_SD_LIVES_MS }, 9);
+        assert_eq!(plays(&sim), Some(host(1)), "gone {gone}");
+        assert!(!sim.flags(1).unit_replaced);
+        assert!(untouched(&sends_as(&mut sim, 200_000, 9)));
+        assert!(!sim.flags(1).unit_replaced);
+    }
+}
+
 /// The unit it stands in for turns up at another address, with DNS-SD's word: what plays is still
 /// another one, and that is still said (alert 33 is for the address its own unit had).
 #[test]
@@ -2105,8 +2131,9 @@ impl World {
         let mute = there && !plays && !said;
         self.mute_since = mute.then(|| self.mute_since.unwrap_or(self.now));
         assert!(
-            // Its gap is noticed after 2 s; and after 2 s more when the one found then stops at once.
-            self.mute_since.is_none_or(|t| self.now - t <= 4_500),
+            // Its gap is noticed after 2 s; 2 s more when the one found then stops at once; and 2 s
+            // more when its second path was joined again in the first gap.
+            self.mute_since.is_none_or(|t| self.now - t <= 7_000),
             "silent with no reason given, {state:?}:\n{}",
             self.log.join("\n")
         );

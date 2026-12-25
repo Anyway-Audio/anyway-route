@@ -1124,10 +1124,6 @@ impl Sub {
 
     fn set_fine(&mut self, fine: Fine, line: impl Into<String>) {
         if self.state.fine != fine || self.shown.is_none() {
-            if fine == Fine::Receiving && self.state.fine != Fine::Receiving {
-                // Rule 18: counted from here.
-                self.resync_samples.clear();
-            }
             if self.state.fine == Fine::Receiving {
                 // Rule 22: a person's word is for what played then, not for whoever is next.
                 self.accept_next = false;
@@ -2246,6 +2242,12 @@ fn follow(sub: &mut Sub, source: &Source, now: u64, acts: &mut Vec<Action>) {
         }
         // A new format or source filter at the same address.
         Some(j) if !same_format(&j.stream, &stream) || j.stream.source != stream.source => {
+            // Routes go by the channels' numbers, which say nothing of what is on them now.
+            let (had, has) = (j.stream.channels, stream.channels);
+            if had != has {
+                let line = format!("its sender sends {has} channels now, before {had}: check what plays, they may have moved");
+                sub.lines.push(line);
+            }
             j.stream = stream;
             j.announced_second = source.second.clone();
             j.key = key;
@@ -2475,9 +2477,12 @@ impl Sub {
         let there = self.device_at.contains(&was);
         silence.lost |= !there;
         let old = self.now_ms.saturating_sub(silence.since_ms) <= DNS_SD_LIVES_MS;
+        // The device is there, by a word that is not from before the silence: whoever else is there
+        // too, and whatever session it has now.
+        let proven = there && (silence.lost || !old);
         let plays = self.state.fine == Fine::Receiving;
-        self.silence = (!(plays && there && (silence.lost || !old))).then_some(silence);
-        if self.silence.is_some() && silence.started != Some(false) {
+        self.silence = (!(plays && proven)).then_some(silence);
+        if self.silence.is_some() && !proven && silence.started != Some(false) {
             let new = self.has_new_device(was, devices);
             self.another = new && (!there || self.is_told_anew(was, sources));
         }

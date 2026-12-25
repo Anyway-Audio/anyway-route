@@ -47,8 +47,11 @@ listed at its end.
 ### Changed: a send that loses channels plays on with those that are left
 
 - A send in use gets fewer channels than a route uses: the channels that are left play, and the alert
-  "channels not sent" says which are missing. When they come back they play by themselves. Before, the
-  whole route was silent ("format mismatch"). It still is when none of its channels is left.
+  "channels not sent" says which numbers are missing. When they come back they play by themselves.
+  Before, the whole route was silent ("format mismatch"). It still is when none of its channels is left.
+- **Routes go by a channel's number.** If a send loses a channel that is not its last, the others move up,
+  and an output may play another one than before. The alert says to check that, and the history says each
+  change of a send's channels.
 - **Changed, AES70:** alert 34, and flag 1024 in a subscription's state. NMOS: the Receiver's stream
   status is "partially healthy".
 

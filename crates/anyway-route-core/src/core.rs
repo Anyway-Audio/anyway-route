@@ -1292,11 +1292,10 @@ impl Core {
                 format!("{name} plays from {from} as a new session: another device may have that address now, or its own has two addresses and started again. {}{at}", crate::health::FOUND_AT)
             });
             let gone = state.filter(|st| !st.not_sent.is_empty()).map(|st| {
-                let (are, them) = match st.not_sent.len() {
-                    1 => ("is", "it"),
-                    _ => ("are", "them"),
-                };
-                format!("{} of {} {are} not sent now: the outputs on {them} are silent, the others play. By itself again when {} sends {them}", crate::resolve::channels_words(&st.not_sent), s.name, s.name)
+                let are = if st.not_sent.len() == 1 { "is" } else { "are" };
+                let gone = crate::resolve::channels_words(&st.not_sent);
+                let name = &s.name;
+                format!("{name} is sent with fewer channels than are used here: {gone} {are} not there, and the outputs on it are silent. Its channels may have moved up: check what the others play")
             });
             for (kind, detail) in [
                 (AlertKind::ChannelsMissing, gone),

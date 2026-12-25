@@ -609,7 +609,11 @@ fn a_stream_that_loses_channels_plays_what_is_left_and_says_what_is_missing() {
         let next = of(channels, version);
         let acts = sim.found(&next, 10);
         assert_eq!((leaves(&acts), joins(&acts)), (0, vec![&next]));
-        assert_eq!(said(&acts, 1), Some(line));
+        let said = said(&acts, 1).unwrap();
+        assert!(said.ends_with(line), "{said}");
+        // Whatever is missing, the numbers may stand for other channels now.
+        let changed = format!("its sender sends {channels} channels now, before ");
+        assert!(said.starts_with(&changed), "{said}");
         sim.report(1, playing());
         assert_eq!(sim.fine(1), Fine::Receiving);
         assert_eq!(sim.r.state(1).unwrap().not_sent, gone);
