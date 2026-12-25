@@ -1375,7 +1375,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'wix did not install' }
           wix extension add -g WixToolset.Firewall.wixext/5.0.2 WixToolset.Util.wixext/5.0.2 WixToolset.UI.wixext/5.0.2
           if ($LASTEXITCODE -ne 0) { throw 'the WiX extensions did not install' }
-          ./packaging/windows/test/run-tests.ps1 -WorkDir "$env:RUNNER_TEMP/msi-tests"
+          # The app's own notices, made as a release makes them: the installer asks for them.
+          python3 -I scripts/third-party-notices.py --target x86_64-pc-windows-msvc --manifest-path apps/desktop/Cargo.toml --package anyway-desktop -o "$env:RUNNER_TEMP/app-notices.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'the app notices were not made' }
+          ./packaging/windows/test/run-tests.ps1 -WorkDir "$env:RUNNER_TEMP/msi-tests" -AppNotices "$env:RUNNER_TEMP/app-notices.txt"
 
   # The macOS package installed and removed on a macOS runner: the program in /usr/local/bin
   # with its embedded Info.plist, the launchd agent of the runner's user (started, then

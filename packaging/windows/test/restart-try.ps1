@@ -75,7 +75,7 @@ switch ($Stage) {
             $bin = Join-Path $State "bin-$($v[0])"
             New-Stub 'stub-engine.rs' $v[0] $bin 'anyway-route.exe'
             $a = @{ Version = $v[0]; BinDir = $bin; DocDir = $docs; Out = $v[1] }
-            if ($WithApp) { New-Stub 'stub-app.rs' $v[0] "$bin-app" 'anyway-desktop.exe'; $a.AppExe = "$bin-app\anyway-desktop.exe" }
+            if ($WithApp) { New-Stub 'stub-app.rs' $v[0] "$bin-app" 'anyway-desktop.exe'; $a.AppExe = "$bin-app\anyway-desktop.exe"; $a.AppNotices = Join-Path $docs 'THIRD-PARTY-NOTICES.txt' }
             & (Join-Path $win 'build-msi.ps1') @a | Out-Null
         }
         New-Stub 'stub-engine.rs' '0.1.0-beta.6' (Join-Path $State 'bin-beta6') 'anyway-route.exe'

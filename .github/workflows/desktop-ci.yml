@@ -42,7 +42,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Packages (WebKitGTK 4.1 and GTK 3)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev xvfb openbox xdotool imagemagick webkit2gtk-driver python3-gi
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
         with:
           toolchain: stable
@@ -57,6 +57,16 @@ jobs:
         run: cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --all-targets --features fake-core -- -D warnings
       - name: Tests
         run: cargo test --locked --manifest-path apps/desktop/Cargo.toml --features fake-core
+      # The app itself, a page that does its worst in it (hostile.mjs bounds the memory with
+      # systemd-run when there is one; the runner has it, or says so and goes on).
+      - name: The app in a window (live.mjs, hostile.mjs)
+        run: |
+          set -euo pipefail
+          cd apps/desktop
+          cargo build --locked --features fake-core
+          export APP="$PWD/target/debug/anyway-desktop"
+          node tests/live.mjs
+          node tests/hostile.mjs
       - name: The app's core stays what every app builds on
         run: bash scripts/check-app-core.sh
       - name: The notices can be made for every system, each crate with a licence text
@@ -83,3 +93,36 @@ jobs:
             echo "== $t"
             cargo check --locked --manifest-path apps/desktop/Cargo.toml --target "$t"
           done
+
+  # macOS, on GitHub's hosted runner (free for a public repository; not WarpBuild). By hand only
+  # for now: a pull request does not start it.
+  macos:
+    name: Desktop app (macOS checks)
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: apps/desktop
+      - name: Lints
+        run: cargo clippy --locked --manifest-path apps/desktop/Cargo.toml --all-targets --features fake-core -- -D warnings
+      - name: Tests
+        run: cargo test --locked --manifest-path apps/desktop/Cargo.toml --features fake-core
+      - name: Build, and the program says its version
+        run: |
+          cargo build --locked --manifest-path apps/desktop/Cargo.toml
+          apps/desktop/target/debug/anyway-desktop --version
+      - name: The notices for this system, each crate with a licence text
+        run: |
+          python3 -I scripts/third-party-notices.py --target aarch64-apple-darwin --manifest-path apps/desktop/Cargo.toml --package anyway-desktop -o "$RUNNER_TEMP/n.txt"
+          ! grep -q "no licence file in the published package" "$RUNNER_TEMP/n.txt"
+      - name: The installer's own checks
+        run: sh packaging/macos/test-product.sh

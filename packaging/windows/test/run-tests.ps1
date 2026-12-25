@@ -32,6 +32,7 @@ param(
     [string]$Rustc = 'rustc',
     [string]$Beta6Msi,
     [string]$AppExe,
+    [Parameter(Mandatory = $true)][string]$AppNotices,
     [string]$RepoRoot,
     [string]$WorkDir = (Join-Path $env:TEMP 'anyway-msi-tests'),
     [switch]$StartByTask,
@@ -156,6 +157,7 @@ try {
         $argsB.Out = Join-Path $WorkDir "out\$name"
         if ($withApp) {
             if ($AppExe) { $argsB.AppExe = $AppExe }
+            $argsB.AppNotices = $AppNotices
             else {
                 New-Stub 'stub-app.rs' $ver (Join-Path $WorkDir "app-$ver") 'anyway-desktop.exe'
                 $argsB.AppExe = Join-Path $WorkDir "app-$ver\anyway-desktop.exe"
@@ -168,7 +170,7 @@ try {
     $full8 = New-Msi '0.1.0-beta.8' $true
     $full8b = Join-Path $WorkDir 'out\full-0.1.0-beta.8b.msi'
     & (Join-Path $win 'build-msi.ps1') -Version 0.1.0-beta.8 -BinDir (Join-Path $WorkDir 'bin-0.1.0-beta.8') -DocDir (Join-Path $WorkDir 'docs') `
-        -AppExe $(if ($AppExe) { $AppExe } else { Join-Path $WorkDir 'app-0.1.0-beta.8\anyway-desktop.exe' }) -Wix $Wix -Out $full8b | Out-Null
+        -AppExe $(if ($AppExe) { $AppExe } else { Join-Path $WorkDir 'app-0.1.0-beta.8\anyway-desktop.exe' }) -AppNotices $AppNotices -Wix $Wix -Out $full8b | Out-Null
     $eng7 = New-Msi '0.1.0-beta.7' $false
     Check ((Test-Path $full7) -and (Test-Path $full8) -and (Test-Path $full8b) -and (Test-Path $eng7)) 'four MSIs built (the second of beta.8 has its own product code)'
 
@@ -210,7 +212,7 @@ try {
     $refused = $false
     try {
         & (Join-Path $win 'build-msi.ps1') -Version 0.1.0-beta.7 -BinDir (Join-Path $WorkDir 'bin-0.1.0-beta.7') -DocDir (Join-Path $WorkDir 'docs') `
-            -AppExe $(if ($AppExe) { $AppExe } else { Join-Path $WorkDir 'app-0.1.0-beta.7\anyway-desktop.exe' }) -CardDir $cardDir -Wix $Wix -Out (Join-Path $WorkDir 'out\card.msi') | Out-Null
+            -AppExe $(if ($AppExe) { $AppExe } else { Join-Path $WorkDir 'app-0.1.0-beta.7\anyway-desktop.exe' }) -AppNotices $AppNotices -CardDir $cardDir -Wix $Wix -Out (Join-Path $WorkDir 'out\card.msi') | Out-Null
     } catch { $refused = "$_" -match 'not signed by Microsoft' }
     Check ($refused -and -not (Test-Path (Join-Path $WorkDir 'out\card.msi'))) 'build-msi.ps1 refuses a card whose catalog is not signed by Microsoft'
     # The source with the card block compiles (looked at, never installed): wix build on its own.

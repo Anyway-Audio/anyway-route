@@ -75,14 +75,10 @@ if ($AppExe) {
     $exts += @('-ext', 'WixToolset.UI.wixext')
     $defs += @('-d', "AppExe=$((Resolve-Path $AppExe).Path)")
     # The app's own notices (scripts/third-party-notices.py --manifest-path apps/desktop/Cargo.toml
-    # --package anyway-desktop --target x86_64-pc-windows-msvc); without -AppNotices the file of
-    # -DocDir (the engine's) is what the app's folder gets.
-    if ($AppNotices) {
-        if (-not (Test-Path -LiteralPath $AppNotices -PathType Leaf)) { throw "-AppNotices $AppNotices is not a file" }
-        $defs += @('-d', "AppNotices=$((Resolve-Path $AppNotices).Path)")
-    } else {
-        $defs += @('-d', "AppNotices=$((Resolve-Path $DocDir).Path)\THIRD-PARTY-NOTICES.txt")
-    }
+    # --package anyway-desktop --target x86_64-pc-windows-msvc): required, never the engine's file.
+    if (-not $AppNotices) { throw '-AppExe needs -AppNotices: the notices of the app (scripts/third-party-notices.py --manifest-path apps/desktop/Cargo.toml --package anyway-desktop)' }
+    if (-not (Test-Path -LiteralPath $AppNotices -PathType Leaf) -or (Get-Item -LiteralPath $AppNotices).Length -eq 0) { throw "-AppNotices $AppNotices is not a file, or is empty" }
+    $defs += @('-d', "AppNotices=$((Resolve-Path $AppNotices).Path)")
     $extra += @('-loc', (Join-Path $scriptDir 'anyway-en-us.wxl'))
 }
 if ($CardDir) {
