@@ -14,7 +14,7 @@ use tauri::menu::{
     CheckMenuItem, IsMenuItem, Menu, MenuBuilder, MenuItem, PredefinedMenuItem, Submenu,
 };
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionResponse, WebviewWindowBuilder};
+use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WindowEvent, Wry};
 
 use anyway_route_core::view::PRESS_SETTLE_MS;
@@ -221,16 +221,8 @@ fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Res
         // Microphone, camera, place, clipboard, notifications: none is an engine's page's.
         .on_permission_request(|_, _| PermissionResponse::Deny)
         .on_page_load(|window, load| {
-            let shell = window.state::<Shell>();
-            let own = {
-                let mut guard = lock(&shell.guard);
-                guard.shows(load.url()) && guard.on_own_page()
-            };
-            let ready = own && matches!(load.event(), PageLoadEvent::Finished);
-            shell.own_ready.store(ready, Ordering::SeqCst);
-            if ready {
-                shell.draw_own(&window);
-            }
+            // The app's own page says itself when it takes what it is to show (Ask::Ready).
+            lock(&window.state::<Shell>().guard).shows(load.url());
         });
     if let Some((x, y)) = place.at {
         builder = builder.position(x, y);
@@ -356,6 +348,10 @@ impl Shell {
     fn ask(&self, app: &AppHandle, ask: Ask) {
         let error = match (self.core(), ask) {
             (None, _) => return,
+            (Some(_), Ask::Ready) => {
+                self.own_ready.store(true, Ordering::SeqCst);
+                return refresh_soon(app);
+            }
             (Some(core), Ask::Forget(id)) => return core.forget(&id),
             (Some(core), Ask::ForgetLost(n)) => {
                 // Another number than was asked about: nothing, and the page asks anew.

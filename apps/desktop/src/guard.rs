@@ -30,6 +30,8 @@ pub enum Go {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
+    /// It is loaded, and wants to be told what to show.
+    Ready,
     Choose(String),
     Address(String),
     Forget(String),
@@ -110,7 +112,7 @@ impl Guard {
         if same_origin(to, &self.own) {
             return match &self.page {
                 Some(_) => Go::No,
-                None if to.path() == DO && self.arrived => self.asked(to).map_or(Go::No, Go::Do),
+                None if to.path() == DO => self.asked(to).map_or(Go::No, Go::Do),
                 None if to.path() == self.own.path() => Go::Here,
                 None => Go::No,
             };
@@ -119,7 +121,8 @@ impl Guard {
             return Go::Here;
         }
         match to.scheme() {
-            _ if !self.arrived => Go::No,
+            // The app's own page has no link away: what asks is the page just left, still late.
+            _ if !self.arrived || self.on_own_page() => Go::No,
             "http" | "https" if to.has_host() => Go::Browser(to.clone()),
             _ => Go::No,
         }
@@ -133,8 +136,9 @@ impl Guard {
         if one("token").as_deref() != Some(&self.token) {
             return None;
         }
-        one("choose")
-            .map(Ask::Choose)
+        one("ready")
+            .map(|_| Ask::Ready)
+            .or_else(|| one("choose").map(Ask::Choose))
             .or_else(|| one("address").map(Ask::Address))
             .or_else(|| one("forget").map(Ask::Forget))
             .or_else(|| one("forget-lost")?.parse().ok().map(Ask::ForgetLost))
@@ -200,6 +204,9 @@ mod tests {
             // It loads itself once more: that is not where the window was sent.
             assert!(!g.shows(&url(PAGE)) && !g.has_arrived());
             assert!(g.shows(&to) && g.has_arrived());
+            for w in wishes {
+                assert_eq!(g.judge(&url(w)), Go::No, "late: {w}");
+            }
             // From one engine's page to another's.
             at_page(&mut g);
             let next = g.go_page("http://192.0.2.11:8080/").unwrap();
@@ -277,6 +284,7 @@ mod tests {
             assert!(g.shows(&url(own)));
             let ask = |t: &str, rest: &str| url(own).join(&format!("do?token={t}&{rest}")).unwrap();
             let chosen = Go::Do(Ask::Choose("a1".into()));
+            assert_eq!(g.judge(&ask(&first, "ready=")), Go::Do(Ask::Ready));
             assert_eq!(g.judge(&ask(&first, "choose=a1")), chosen);
             assert_eq!(
                 g.judge(&ask(&first, "address=192.0.2.9%3A65000")),

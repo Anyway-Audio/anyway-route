@@ -73,6 +73,7 @@ function serve(name, answer) {
 const html = (a, body) => a.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><title>x</title>${body}`);
 const other = await serve("other", (q, a) => html(a, "<h1 id=other>somebody else's</h1>"));
 const engine = await serve("engine", (q, a) => {
+  if (q.url.startsWith("/held")) return; // never answered: the page asks for it and stays
   if (q.url === "/away") return a.writeHead(302, { location: `${other.origin}/redirected` }).end();
   if (q.url === "/file") return a.writeHead(200, { "content-type": "application/octet-stream", "content-disposition": "attachment; filename=x.bin" }).end("x");
   html(a, `<h1 id=engine>${q.url}</h1>`);
@@ -334,8 +335,8 @@ async function main() {
   await until("the page", async () => (await shown("#engine")) === "/");
   await sleep(1100);
   const before = browsed().length;
-  await evaluate(`onbeforeunload = () => "stay"; setInterval(() => { location.href = "/held" + Math.random() }, 5); setInterval(() => fetch("/alive"), 100)`);
-  await until("it is there", () => seen.at(-1).includes("/alive"));
+  await evaluate(`onbeforeunload = () => "stay"; setInterval(() => { location.href = "/held" + Math.random() }, 5)`);
+  await until("it is there", () => seen.some((s) => s.includes("/held")));
   tell(lost());
   await until("the page is gone", async () => {
     const n = seen.length;

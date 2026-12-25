@@ -165,3 +165,6 @@ window.__show = (s) => {
   if (s.error !== error) text(by("error"), (error = s.error));
   look();
 };
+
+// Only now is there somebody to tell: the shell answers with __show.
+addEventListener("load", () => setTimeout(() => ask("ready", "")));
