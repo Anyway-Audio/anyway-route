@@ -74,10 +74,7 @@ cp apps/desktop/target/%{rust_target}/release/anyway-desktop anyway-desktop
 out=$(./anyway-desktop --version 2>&1)
 [ "$out" = "anyway-desktop %{upstream_version}" ] || { echo "anyway-desktop --version said '$out'" >&2; exit 1; }
 %if %{without stub}
-# scripts/third-party-notices.py knows only anyway-route-cli: the app's own notices come with the
-# app (apps/desktop), and the build stops without them.
-[ -s apps/desktop/THIRD-PARTY-NOTICES.txt ] || { echo "no apps/desktop/THIRD-PARTY-NOTICES.txt" >&2; exit 1; }
-cp apps/desktop/THIRD-PARTY-NOTICES.txt THIRD-PARTY-NOTICES.txt
+python3 -I scripts/third-party-notices.py --target %{rust_target} --manifest-path apps/desktop/Cargo.toml --package anyway-desktop -o THIRD-PARTY-NOTICES.txt
 %else
 cp LICENSE THIRD-PARTY-NOTICES.txt
 %endif

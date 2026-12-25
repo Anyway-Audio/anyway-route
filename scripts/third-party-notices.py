@@ -4,6 +4,10 @@
 """Writes the licence notices of the crates linked into the `anyway-route` program.
 
 Usage: python3 scripts/third-party-notices.py --target TRIPLE [--features LIST] [-o FILE]
+       [--manifest-path Cargo.toml --package NAME]
+
+With --manifest-path and --package, the same for another program in a workspace of its own
+(the desktop app: apps/desktop/Cargo.toml, anyway-desktop); the heading then names that program.
 
 Run from the repository (it runs `cargo metadata --locked --filter-platform
 TRIPLE`, with `--features LIST` when given, e.g. `anyway-route-cli/pipewire`,
@@ -79,8 +83,10 @@ LICENCE_OVERRIDES = {
 }
 
 
-def metadata(target, features=None):
+def metadata(target, features=None, manifest=None):
     extra = ["--features", features] if features else []
+    if manifest:
+        extra += ["--manifest-path", manifest]
     out = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target]
         + extra,
@@ -91,12 +97,12 @@ def metadata(target, features=None):
     return json.loads(out)
 
 
-def linked_packages(meta):
+def linked_packages(meta, root_package=ROOT_PACKAGE):
     packages = {p["id"]: p for p in meta["packages"]}
     nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-    roots = [p["id"] for p in meta["packages"] if p["name"] == ROOT_PACKAGE and p["source"] is None]
+    roots = [p["id"] for p in meta["packages"] if p["name"] == root_package and p["source"] is None]
     if len(roots) != 1:
-        raise SystemExit(f"third-party-notices: {ROOT_PACKAGE} not found once in cargo metadata")
+        raise SystemExit(f"third-party-notices: {root_package} not found once in cargo metadata")
     seen = set()
     stack = list(roots)
     while stack:
@@ -194,23 +200,26 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--target", required=True)
     ap.add_argument("--features", default=None)
+    ap.add_argument("--manifest-path", default=None, help="a workspace of its own (apps/desktop/Cargo.toml)")
+    ap.add_argument("--package", default=None, help="the program's package in it (anyway-desktop)")
     ap.add_argument("-o", "--output", default="-")
     ap.add_argument("--musl-version", default="", help="the musl libc version linked in (a *-musl target)")
     args = ap.parse_args()
 
     try:
-        meta = metadata(args.target, args.features)
+        meta = metadata(args.target, args.features, args.manifest_path)
     except subprocess.CalledProcessError as e:
         print(f"third-party-notices: cargo metadata failed ({e.returncode})", file=sys.stderr)
         return 1
-    crates = sorted(linked_packages(meta), key=lambda p: (p["name"], p["version"]))
+    program = args.package or "anyway-route"
+    crates = sorted(linked_packages(meta, args.package or ROOT_PACKAGE), key=lambda p: (p["name"], p["version"]))
 
     lines = [
-        "Third-party software in the `anyway-route` program",
+        f"Third-party software in the `{program}` program",
         "",
         f"Target: {args.target}"
         + (f", features {args.features}" if args.features else "")
-        + ". The `anyway-route` program is under the GNU",
+        + f". The `{program}` program is under the GNU",
         "Affero General Public License, version 3 or later (LICENSE). It is linked",
         "with the crates below, each under its own licence. Each crate's licence",
         "expression is as its manifest gives it; the texts follow the list,",
