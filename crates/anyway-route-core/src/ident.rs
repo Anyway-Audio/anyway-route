@@ -28,7 +28,7 @@ pub fn hex(bytes: &[u8; 16]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn read_hex(text: &str) -> Option<[u8; 16]> {
+pub(crate) fn read_hex(text: &str) -> Option<[u8; 16]> {
     let text = text.trim();
     if text.len() != 32 || !text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
@@ -41,7 +41,9 @@ fn read_hex(text: &str) -> Option<[u8; 16]> {
 }
 
 /// The engine's device ID (the device core's `aid`): read from `DEVICE_ID_FILE` in `dir`, or,
-/// when there is none or it does not read, 16 random bytes, written there when `write` (kept
+/// when there is none or it does not read, the one the file of the Dante lines keeps
+/// ([`crate::dante::store::kept_id`]: with another, this computer would not know itself among those
+/// that carry the lines), else 16 random bytes; written there when `write` (kept
 /// for this run only otherwise). Never in the patch file. The line says what was done, when
 /// something was.
 pub fn device_id(dir: &std::path::Path, write: bool) -> ([u8; 16], Option<String>) {
@@ -50,31 +52,41 @@ pub fn device_id(dir: &std::path::Path, write: bool) -> ([u8; 16], Option<String
     if let Some(aid) = found.as_deref().and_then(read_hex) {
         return (aid, None);
     }
-    let mut aid = [0; 16];
-    aid[..8].copy_from_slice(&random_u64().to_be_bytes());
-    aid[8..].copy_from_slice(&random_u64().to_be_bytes());
-    let why = if found.is_some() {
-        "the one kept did not read; "
+    let mut why = if found.is_some() {
+        "the one kept did not read; ".to_string()
     } else {
-        ""
+        String::new()
+    };
+    let (aid, made) = match crate::dante::store::kept_id(dir) {
+        Some(aid) => {
+            why.push_str(crate::dante::store::DANTE_FILE);
+            why.push_str(" has it; ");
+            (aid, "taken from there")
+        }
+        None => {
+            let mut aid = [0; 16];
+            aid[..8].copy_from_slice(&random_u64().to_be_bytes());
+            aid[8..].copy_from_slice(&random_u64().to_be_bytes());
+            (aid, "made")
+        }
     };
     if !write {
         return (
             aid,
             Some(format!(
-                "device ID: {} ({why}made for this run only: nothing is written beside the patch file)",
+                "device ID: {} ({why}{made} for this run only: nothing is written beside the patch file)",
                 hex(&aid)
             )),
         );
     }
     let line = match write_whole(&path, format!("{}\n", hex(&aid)).as_bytes()) {
         Ok(()) => format!(
-            "device ID: {} ({why}made and kept in {})",
+            "device ID: {} ({why}{made} and kept in {})",
             hex(&aid),
             path.display()
         ),
         Err(e) => format!(
-            "device ID: {} ({why}made, but it cannot be kept in {}: {e}; a new one at each start)",
+            "device ID: {} ({why}{made}, but it cannot be kept in {}: {e})",
             hex(&aid),
             path.display()
         ),
@@ -200,6 +212,37 @@ mod tests {
         assert!(said.is_some_and(|l| l.contains("did not read")));
         let text = std::fs::read_to_string(d.join(DEVICE_ID_FILE)).unwrap();
         assert_eq!(text.trim(), hex(&aid));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The engine must find itself among the computers that carry the Dante lines after a flash
+    /// fault in the small file alone.
+    #[test]
+    fn a_lost_or_damaged_device_id_is_taken_from_the_dante_lines() {
+        use crate::dante::{document, store};
+        let d = scratch("from-lines");
+        let own = document::Id([0x5a; 16]);
+        let doc = document::Document::new(own, "Studio A", &mut random_u64);
+        let lines = store::DanteStore::beside(&d.join("patch.toml"), crate::store::Mode::Normal);
+        lines.save(&doc).unwrap();
+        for damage in [None, Some("not hex\n"), Some("")] {
+            let _ = std::fs::remove_file(d.join(DEVICE_ID_FILE));
+            if let Some(text) = damage {
+                std::fs::write(d.join(DEVICE_ID_FILE), text).unwrap();
+            }
+            let (aid, said) = device_id(&d, true);
+            assert_eq!(aid, own.0);
+            assert!(said.is_some_and(|l| l.contains("dante.toml has it; taken from there")));
+            assert_eq!(device_id(&d, true), (own.0, None), "written again");
+        }
+        // The lines' own file damaged: the copy before it has the ID too.
+        lines.save(&doc).unwrap();
+        std::fs::write(lines.path(), "x").unwrap();
+        std::fs::remove_file(d.join(DEVICE_ID_FILE)).unwrap();
+        assert_eq!(device_id(&d, true).0, own.0);
+        // The ID's own file reads: it counts, whatever the lines say (a folder copied here).
+        std::fs::write(d.join(DEVICE_ID_FILE), format!("{}\n", hex(&[7; 16]))).unwrap();
+        assert_eq!(device_id(&d, true), ([7; 16], None));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

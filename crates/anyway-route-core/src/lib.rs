@@ -12,6 +12,7 @@
 #[cfg(feature = "engine")]
 pub mod control;
 pub mod core;
+pub mod dante;
 pub mod dropouts;
 pub mod event_log;
 pub mod guards;

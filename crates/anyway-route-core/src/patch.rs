@@ -649,6 +649,21 @@ impl SendStream {
     }
 }
 
+/// The groups a send or a Dante line may be given: 239.69.0.1 to 239.69.255.254.
+const GROUPS: u32 = 256 * 254;
+
+fn nth_group(n: u32) -> Ipv4Addr {
+    let n = n % GROUPS;
+    Ipv4Addr::new(239, 69, (n / 254) as u8, (n % 254) as u8 + 1)
+}
+
+/// The first of them that is not in `taken`, counting on from a place `start` chose.
+pub(crate) fn free_group(taken: &BTreeSet<Ipv4Addr>, start: u32) -> Ipv4Addr {
+    let mut all = (0..GROUPS).map(|k| nth_group(start % GROUPS + k));
+    all.find(|g| !taken.contains(g))
+        .unwrap_or_else(|| nth_group(start))
+}
+
 /// Text as it may be set: MAX_TEXT **bytes** of UTF-8 at most (the AES70 face's limit for a
 /// name or a label, so one limit everywhere), and no control characters.
 pub fn check_text(field: &'static str, text: &str) -> Result<(), PatchError> {
@@ -1030,15 +1045,13 @@ impl Patch {
         announced: &BTreeSet<Ipv4Addr>,
         random: &mut dyn FnMut() -> u32,
     ) -> Ipv4Addr {
-        const SPAN: u32 = 256 * 254;
-        let start = random() % SPAN;
-        let group = |n: u32| Ipv4Addr::new(239, 69, (n / 254) as u8, (n % 254) as u8 + 1);
+        let start = random() % GROUPS;
         let sends_free = |g: &Ipv4Addr| !self.sends.iter().any(|s| s.group == *g);
-        let mut all = (0..SPAN).map(|k| group((start + k) % SPAN));
+        let mut all = (0..GROUPS).map(|k| nth_group(start + k));
         all.clone()
             .find(|g| sends_free(g) && !announced.contains(g))
             .or_else(|| all.find(sends_free))
-            .unwrap_or_else(|| group(start))
+            .unwrap_or_else(|| nth_group(start))
     }
 
     /// Adds a send as it is: the id must be `next_id()`, and the uid, session id, group and name

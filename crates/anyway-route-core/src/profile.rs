@@ -46,6 +46,16 @@ impl Profile {
         self.of(MAX_SENDS, 4)
     }
 
+    /// Dante lines the engine carries, beside the patch's sends.
+    pub fn lines(self) -> usize {
+        self.of(16, 4)
+    }
+
+    /// Streams received for Dante lines alone, beside the patch's.
+    pub fn line_sources(self) -> usize {
+        self.of(MAX_SUBSCRIPTIONS, 4)
+    }
+
     /// The memory received audio takes at most, all streams together, in bytes. What counts is
     /// what the streams' channels *used here* take ([`audio_bytes`]), not all they announce.
     pub fn audio_bytes(self) -> u64 {
