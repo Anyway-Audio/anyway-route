@@ -618,11 +618,15 @@ fn an_engine_is_followed_by_the_instance_it_says() {
         assert_eq!(app.shown().engines.len(), if one { 1 } else { 2 });
         let (url_a, url_b) = (a.url(), b.url());
         assert_eq!(page(&app.shown()).unwrap().0, url_a);
+        let at = a.at();
         a.gone();
         let (all, told) = follow(&app, 6);
         let last = all.last().unwrap();
         assert_eq!(page(last).map(|p| p.0), one.then_some(url_b.as_str()));
-        assert_eq!(told.iter().any(|n| n.title == "Desk does not answer"), !one);
+        // Two of one name are told apart by the address.
+        let gone = format!("Desk at {at} does not answer");
+        let titles: Vec<&str> = told.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(titles, if one { vec![] } else { vec![gone.as_str()] });
     }
 }
 
