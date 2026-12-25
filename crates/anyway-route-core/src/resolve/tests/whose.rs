@@ -1250,30 +1250,39 @@ fn the_device_itself_beside_a_new_program_is_not_silent_for_good() {
     }
 }
 
-/// Rule 20, of a device that lists its streams the RAVENNA way: it was off for a moment, and lists
-/// another name for the address now; its old listing is still held. It is not played as that.
+/// Rule 20, of a device that lists its streams the RAVENNA way: it was off for a moment, and gives
+/// another name for the address now, in a listing or by SAP; its old one is still held (or another
+/// device has its address now). It is not played as that.
 #[test]
-fn a_device_that_lists_another_name_for_the_address_is_not_played_under_the_old() {
-    for gap in [0, 8_000] {
+fn a_device_that_gives_the_address_another_name_is_not_played_under_the_old() {
+    let (listed_a, listed_b) = ("ravenna 192.0.2.1 a", "ravenna 192.0.2.1 b");
+    let (sap_a, sap_b) = (key(1, 11), key(1, 12));
+    let ways = [
+        (listed_a, listed_b),
+        (sap_a.as_str(), listed_b),
+        (listed_a, sap_b.as_str()),
+    ];
+    for (gap, (a, b)) in [0, 8_000].into_iter().flat_map(|g| ways.map(|w| (g, w))) {
+        let what = format!("gap {gap}, {a} then {b}");
         let mut sim = sim(&[sub(1, "Pulpit", None)]);
-        sim.found_as(&from("Pulpit", 1, 11, GROUP), "ravenna 192.0.2.1 a");
+        sim.found_as(&from("Pulpit", 1, 11, GROUP), a);
         on_air_for(&mut sim, 2_000, &[1]);
         assert_eq!(plays(&sim), Some(host(1)));
         on_air_for(&mut sim, gap, &[]);
         on_air_for(&mut sim, 100, &[1]);
-        sim.found_as(&from("Drums", 1, 12, GROUP), "ravenna 192.0.2.1 b");
+        sim.found_as(&from("Drums", 1, 12, GROUP), b);
         for _ in 0..1_000 {
-            assert_ne!(plays(&sim), Some(host(1)), "gap {gap}");
+            assert_ne!(plays(&sim), Some(host(1)), "{what}");
             on_air(&mut sim, &[1]);
         }
-        // Read again, the old listing is no newer.
-        sim.found_as(&from("Pulpit", 1, 11, GROUP), "ravenna 192.0.2.1 a");
+        // Read again, the old one is no newer.
+        sim.found_as(&from("Pulpit", 1, 11, GROUP), a);
         on_air_for(&mut sim, 60_000, &[1]);
-        assert_eq!(plays(&sim), None);
+        assert_eq!(plays(&sim), None, "{what}");
         // The new one gone, the old one counts again.
-        sim.lost_as("ravenna 192.0.2.1 b");
+        sim.lost_as(b);
         on_air_for(&mut sim, 60_000, &[1]);
-        assert_eq!(plays(&sim), Some(host(1)));
+        assert_eq!(plays(&sim), Some(host(1)), "{what}");
     }
 }
 
