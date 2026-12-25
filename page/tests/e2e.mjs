@@ -679,9 +679,10 @@ async function headerStands(browser) {
       const g = document.querySelector('.phone-grid'); document.dispatchEvent(new WheelEvent('wheel'));
       g.scrollIntoView({ block: 'start' }); g.scrollTop = ${top}; g.scrollLeft = ${left};
       await new Promise((r) => setTimeout(r, 1200));
+      // Less a px: the grid may stand at half a one, and the row below begins there.
       const box = g.getBoundingClientRect(), s = g.querySelector('.strip .in').getBoundingClientRect();
       return JSON.stringify({ top: g.scrollTop, left: g.scrollLeft, on: g.querySelector('.strip').classList.contains('on'), tall: g.querySelector('thead').offsetHeight, farTop: g.scrollHeight - g.clientHeight, farLeft: g.scrollWidth - g.clientWidth,
-        head: { x: Math.ceil(box.left), y: Math.ceil(box.top), width: Math.floor(Math.min(box.right, innerWidth) - 14 - box.left), height: Math.round(s.height) } });
+        head: { x: Math.ceil(box.left), y: Math.ceil(box.top), width: Math.floor(Math.min(box.right, innerWidth) - 14 - box.left), height: Math.round(s.height) - 1 } });
     })()`).then(JSON.parse);
   // A smaller grid, so that it scrolls both ways.
   await browser.evaluate(`(() => { const g = document.querySelector('.phone-grid'); g.style.maxHeight = '260px'; g.style.width = Math.round(g.querySelector('th.corner').getBoundingClientRect().width + 90) + 'px'; })()`);
