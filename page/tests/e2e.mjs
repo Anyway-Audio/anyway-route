@@ -25,6 +25,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import os, { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import net from "node:net";
+import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -77,9 +78,7 @@ for (const f of [BIN, join(PAGE, "index.html"), join(PAGE, "anyway_control_web_b
 
 const started = [];
 let current = null; // the Chrome being driven, for a dump when a step fails
-const root = mkdtempSync(join(tmpdir(), "route-page-e2e-"));
-/** Where the engines and the browsers keep their files: another folder when a scene is run again. */
-let temp = root;
+const temp = mkdtempSync(join(tmpdir(), "route-page-e2e-"));
 let failures = 0;
 const ok = (cond, what) => {
   console.log(`${cond ? "ok  " : "FAIL"} ${what}`);
@@ -259,6 +258,74 @@ function tellClosed(ws, waiting, who) {
     waiting.clear();
   };
 }
+/**
+ * A WebSocket to Firefox, as much of one as BiDi needs (RFC 6455). Not Node's own: that one
+ * (undici 6.29.1, Node 22.23.4) runs out of random masks at the 4,098th message its process sends
+ * and masks with 0 from then on, and Firefox closes a connection at such a frame. Chrome and the
+ * engines take it.
+ */
+class Wire {
+  readyState = WebSocket.CONNECTING;
+  constructor(port, path) {
+    let read = Buffer.alloc(0);
+    let parts = [];
+    const s = (this.socket = net.connect(port, "127.0.0.1", () =>
+      s.write(`GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\nSec-WebSocket-Version: 13\r\n\r\n`),
+    ));
+    s.on("error", (e) => this.onerror?.(e));
+    s.on("close", () => {
+      this.readyState = WebSocket.CLOSED;
+      this.onclose?.({ code: 1006, reason: "" });
+    });
+    s.on("data", (d) => {
+      read = Buffer.concat([read, d]);
+      if (this.readyState === WebSocket.CONNECTING) {
+        const end = read.indexOf("\r\n\r\n");
+        if (end < 0) return;
+        if (!read.toString("latin1", 0, 12).endsWith("101")) return s.destroy(new Error("no WebSocket there"));
+        read = read.subarray(end + 4);
+        this.readyState = WebSocket.OPEN;
+        this.onopen?.();
+      }
+      for (;;) {
+        if (read.length < 2) return;
+        const short = read[1] & 127;
+        const head = short === 126 ? 4 : short === 127 ? 10 : 2;
+        if (read.length < head) return;
+        const size = short === 126 ? read.readUInt16BE(2) : short === 127 ? Number(read.readBigUInt64BE(2)) : short;
+        if (read.length < head + size) return;
+        const [first, body] = [read[0], read.subarray(head, head + size)];
+        read = read.subarray(head + size);
+        const kind = first & 15;
+        if (kind === 8) return s.end();
+        if (kind === 9) this.frame(10, body);
+        if (kind > 2) continue;
+        parts.push(body);
+        if (!(first & 128)) continue;
+        const data = Buffer.concat(parts).toString();
+        parts = [];
+        this.onmessage?.({ data });
+      }
+    });
+  }
+  frame(kind, body) {
+    const size = body.length;
+    const head = Buffer.alloc(size < 126 ? 2 : size < 65536 ? 4 : 10);
+    head[0] = 128 | kind;
+    head[1] = 128 | (size < 126 ? size : size < 65536 ? 126 : 127);
+    if (head.length === 4) head.writeUInt16BE(size, 2);
+    if (head.length === 10) head.writeBigUInt64BE(BigInt(size), 2);
+    // Never 0: Firefox takes that for no mask.
+    const mask = randomBytes(4).map((b) => b || 1);
+    this.socket.write(Buffer.concat([head, mask, body.map((b, i) => b ^ mask[i & 3])]));
+  }
+  send(text) {
+    this.frame(1, Buffer.from(text));
+  }
+  close() {
+    this.socket.end();
+  }
+}
 /** Sends on a connection that is open, or says that it is not. */
 function sendOpen(ws, message, rej) {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
@@ -427,9 +494,9 @@ function fromRemote(v) {
   }
 }
 
-async function startFirefox(folder = "firefox") {
+async function startFirefox() {
   const port = await freePort();
-  const profile = join(temp, folder);
+  const profile = join(temp, "firefox");
   mkdirSync(profile);
   // A blank start, and nothing fetched from the internet on the way.
   writeFileSync(
@@ -454,7 +521,7 @@ async function startFirefox(folder = "firefox") {
   child.stderr.on("data", (d) => (last = (last + d).slice(-1500)));
   child.on("exit", (code, signal) => child.stoppedByTest || console.log(`--- Firefox went by itself (${signal ?? `exit ${code}`}): ${last.trim()}`));
   const ws = await until("Firefox's BiDi port", async () => {
-    const w = new WebSocket(`ws://127.0.0.1:${port}/session`);
+    const w = new Wire(port, "/session");
     await new Promise((res, rej) => {
       w.onopen = res;
       w.onerror = rej;
@@ -464,7 +531,6 @@ async function startFirefox(folder = "firefox") {
   let next = 1;
   const waiting = new Map();
   tellClosed(ws, waiting, "Firefox");
-  ws.addEventListener("close", () => ws.closing || console.log(`--- Firefox's last words: ${last.trim()}`));
   const errors = [];
   ws.onmessage = (ev) => {
     const m = JSON.parse(ev.data);
@@ -3367,60 +3433,13 @@ async function movedUnderThePointer(browser) {
   for (const p of [ca, cb]) p.close();
 }
 
-let firefoxes = 1;
-/** A Firefox of its own for what comes next; Chrome goes on. */
-async function fresh(browser) {
-  if (!FIREFOX) return browser ?? startChrome();
-  if (browser) {
-    browser.close();
-    browser.child.stoppedByTest = true;
-    browser.child.kill("SIGTERM");
-  }
-  return (current = await startFirefox(`firefox-${++firefoxes}`));
-}
-/**
- * Runs `scene` and gives the browser it ended with. Firefox at times closes the test's connection
- * (2026-12-25: after 3 to 350 s, on two machines; it does not end and says nothing; the cause is
- * not known). A scene cut short by that alone, and by nothing the page did, is run again whole,
- * with new engines, twice at most, and that is said.
- */
-async function play(scene, browser) {
-  for (let again = 0; ; again += 1) {
-    const before = failures;
-    try {
-      return (await scene(browser)) ?? browser;
-    } catch (e) {
-      const lost = FIREFOX && failures === before && /the connection to (Firefox|the browser)( is)? closed/.test(e?.message ?? "");
-      if (!lost || again === 2) throw e;
-      console.log(`--- the scene is run again: ${e.message}`);
-      for (const c of started) c.stoppedByTest = true;
-      for (const c of started) if (c.exitCode === null) c.kill("SIGINT");
-      await until("all stopped", () => started.every((c) => c.exitCode !== null || c.signalCode !== null), 30000);
-      temp = mkdtempSync(join(root, "again-"));
-      browser = await fresh(null);
-    }
-  }
-}
-
-/** The lock: Edit, TAKE and Direct (e2e-take.mjs). Gives the browser it ended with. */
-const take = async (browser, scene = takes) => {
-  const run = (b, parts) =>
-    scene(
-      b,
-      {
-        ok, until, startEngine, checker, freePort, PAGE, SHOTS, screenshot, viewport, cellAt, settled, pressOn, key, lockTo,
-        touch: Boolean(b.touchDown),
-        rounds: FIREFOX ? 8 : 25,
-        startSecond: () => (FIREFOX ? b.second() : startChrome("second")),
-      },
-      parts,
-    );
-  if (!FIREFOX || scene !== takes) return run(browser).then(() => browser);
-  await run(browser, [1]);
-  const second = await fresh(browser);
-  await run(second, [2]);
-  return second;
-};
+/** The lock: Edit, TAKE and Direct (e2e-take.mjs). */
+const take = (browser, scene = takes) =>
+  scene(browser, {
+    ok, until, startEngine, checker, freePort, PAGE, SHOTS, screenshot, viewport, cellAt, settled, pressOn, key, lockTo,
+    touch: Boolean(browser.touchDown),
+    startSecond: () => (FIREFOX ? browser.second() : startChrome("second")),
+  });
 
 try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
@@ -3430,14 +3449,22 @@ try {
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
-      current = await play(scenes[name], await fresh(current));
+      await scenes[name](current);
     }
     current.close();
     throw null;
   }
-  let browser = await play(main, null);
-  for (const scene of [bareEngines, signalTree, virtualCard, mockupScene]) browser = await play(scene, browser);
-  for (const scene of [movedUnderThePointer, homeComesLate, linkSign, asleep, replacedUnit, take]) browser = await play(scene, await fresh(browser));
+  const browser = await main();
+  await bareEngines(browser);
+  await signalTree(browser);
+  await virtualCard(browser);
+  await mockupScene(browser);
+  await movedUnderThePointer(browser);
+  await homeComesLate(browser);
+  await linkSign(browser);
+  await asleep(browser);
+  await replacedUnit(browser);
+  await take(browser);
   browser.close();
 } catch (e) {
   if (e !== null) failures += 1;
@@ -3457,7 +3484,7 @@ try {
   for (const c of started) if (c.exitCode === null) c.kill("SIGINT");
   await sleep(1500);
   for (const c of started) if (c.exitCode === null) c.kill("SIGKILL");
-  rmSync(root, { recursive: true, force: true });
+  rmSync(temp, { recursive: true, force: true });
 }
 console.log(failures === 0 ? "e2e: all passed" : `e2e: ${failures} failed`);
 process.exit(failures === 0 ? 0 : 1);
