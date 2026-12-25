@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+// Try only (branch try/desktop-mac): what an engine's page can do to the app, on a hosted Mac. The app
+// is a test build (fake-core) in its bundle, started by its program so that it has its environment.
+// Usage: node try-mac/shell.mjs Anyway.app PICTURES
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+const [app, shots] = process.argv.slice(2);
+const bin = join(app, "Contents/MacOS/anyway-desktop");
+mkdirSync(shots, { recursive: true });
+const temp = mkdtempSync(join(tmpdir(), "try-"));
+const run = (c, ...a) => { const r = spawnSync(c, a, { encoding: "utf8", timeout: 15000 }); return `${r.stdout}${r.stderr}`.trim(); };
+let n = 0;
+const shot = (name) => run("screencapture", "-x", join(shots, `${String(n++).padStart(2, "0")}-${name}.png`));
+const ok = (c, what) => console.log(`${c ? "ok  " : "FAIL"} ${what}`);
+async function until(what, f, ms = 15000) { const e = Date.now() + ms; while (Date.now() < e) { if (await f()) return true; await sleep(200); } ok(false, `timed out: ${what}`); shot(`failed-${what.replace(/\W+/g, "-")}`); return false; }
+const osa = (s) => run("osascript", "-e", s);
+const ui = (s) => osa(`tell application "System Events" to tell process "anyway-desktop" to ${s}`);
+const title = () => ui("get name of window 1");
+const seen = [];
+const P = {
+  "/press": `<button style="position:fixed;inset:0;width:100%;height:100%;font-size:40px" onclick="rep('pressed')">MUTE</button>`,
+  "/link": `<a style="position:fixed;inset:0;display:block;font-size:40px" href="https://example.com/${"long/".repeat(40)}">elsewhere</a>`,
+  "/nav": `<script>let i=0;setInterval(()=>{location.href="https://anyway.audio/"+i++},300)</script>`,
+  "/close": `<script>setTimeout(()=>{window.close();alert("x");rep("goes on "+confirm("y"));print();rep("printed")},300)</script>`,
+  "/hang": `<script>setTimeout(()=>{for(;;);},500)</script>`,
+  "/ipc": `<script>setTimeout(async()=>{const big="x".repeat(1<<20);let n=0,all=[];const end=Date.now()+5000;const ways=[()=>window.ipc.postMessage(big),()=>window.webkit.messageHandlers.ipc.postMessage(big),()=>all.push(fetch("ipc://localhost/x",{method:"POST",body:big.repeat(8)}).catch(()=>{})),()=>all.push(fetch("tauri://localhost/index.html",{method:"POST",body:big.repeat(8)}).catch(()=>{}))];while(Date.now()<end){for(const w of ways)for(let i=0;i<10;i++)try{w();n++}catch{}await Promise.all(all.splice(0));await new Promise(r=>setTimeout(r))}rep("sent "+n)},300)</script>`,
+};
+const serve = (name) => new Promise((res) => { const s = http.createServer((q, a) => { seen.push(`${name} ${q.url}`); if (q.url.startsWith("/held")) return; if (q.url.startsWith("/rep")) return a.end(); a.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><h1>${name} ${q.url}</h1><script>const rep=(t)=>fetch("/rep?"+encodeURIComponent(t))</script>${P[q.url] ?? ""}`); }); s.listen(0, "127.0.0.1", () => res(`http://127.0.0.1:${s.address().port}`)); });
+const A = await serve("A"), B = await serve("B");
+const script = join(temp, "core.json");
+const tell = (s) => { writeFileSync(script + ".n", JSON.stringify(s)); renameSync(script + ".n", script); };
+const engines = (b) => [{ id: "a", name: "Stagebox A", state: "ok", ok: true, answers: true, chosen: !b }, { id: "b", name: "Console B", state: "ok", ok: true, answers: true, chosen: b }];
+const show = (path, visit, more = {}) => tell({ title: "Stagebox A", summary: "2 engines, all well", engines: engines(false), page: [A + path, visit], ...more });
+const count = (s) => seen.filter((x) => x === s).length;
+let child, out = "";
+const env = { ...process.env, ANYWAY_FAKE_CORE: script };
+const launch = () => { out = ""; child = spawn(bin, [], { env, stdio: ["ignore", "pipe", "pipe"] }); child.stdout.on("data", (d) => (out += d)); child.stderr.on("data", (d) => (out += d)); child.on("exit", (c, s) => (child.over = `${c ?? s}`)); };
+const press = () => { const [x, y, w, h] = ui("get {position, size} of window 1").split(",").map(Number); console.log("   press:", osa(`tell application "System Events" to click at {${Math.round(x + w / 2)}, ${Math.round(y + h / 2)}}`).slice(0, 120)); };
+const drawing = () => run("pgrep", "-f", "com.apple.WebKit.WebContent").split("\n").filter(Boolean);
+
+osa(`tell application "System Events" to tell appearance preferences to set dark mode to true`);
+show("/press", 1); launch();
+await until("first page", () => count("A /press"));
+await sleep(3000); shot("first-start");
+console.log("   the sheet:", ui("get name of every button of sheet 1 of window 1"), "|", ui("get value of every static text of sheet 1 of window 1"));
+console.log("   ", ui(`click button "Continue" of sheet 1 of window 1`)); await sleep(3000); shot("system-question");
+press(); await sleep(700); ok(count("A /rep?pressed") > 0, "a press reaches the page");
+const p = drawing(); console.log("   web processes", p.join(" ")); for (const i of p) run("kill", "-9", i);
+await sleep(1000); shot("web-process-ended"); await until("loaded again", () => count("A /press") > 1); await sleep(1000);
+let had = count("A /rep?pressed"); press(); await sleep(700); ok(count("A /rep?pressed") > had, "loaded again after its process ended, and works");
+had = count("A /rep?pressed");
+const b = (path, v) => tell({ title: "Console B", summary: "2 engines", engines: engines(true), page: [B + path, v] });
+b("/held", 1); await sleep(600); shot("on-the-way-to-B"); console.log("   title:", title());
+for (let i = 0; i < 6; i++) { press(); await sleep(800); }
+shot("B-does-not-open"); ok(count("A /rep?pressed") === had, "on the way to B no press reaches A");
+b("/press", 2); await until("B", () => count("B /press")); await sleep(1000); press(); await sleep(700); ok(count("B /rep?pressed") > 0 && count("A /rep?pressed") === had, "B is there and has the presses");
+show("/link", 3); await until("link page", () => count("A /link")); await sleep(1000); press(); await sleep(1500); shot("question");
+console.log("   the question:", ui("get name of every button of sheet 1 of window 1"), "|", ui("get value of every static text of sheet 1 of window 1").slice(0, 400));
+console.log("   ", ui(`click button "Do not open" of sheet 1 of window 1`)); await sleep(700);
+show("/nav", 4); await until("nav page", () => count("A /nav")); await sleep(3000); ok(!run("pgrep", "-x", "Safari") && !/sheet/.test(ui("get sheets of window 1")), "a page that goes elsewhere by itself opens and asks nothing");
+show("/close", 5); await until("close page", () => seen.some((s) => s.startsWith("A /rep?printed"))); await sleep(700); shot("close-alert-print"); console.log("   ", seen.filter((s) => /goes%20on/.test(s)), title());
+show("/ipc", 6); await until("ipc page", () => count("A /ipc")); let most = 0;
+await until("ipc over", () => { most = Math.max(most, Number(run("ps", "-o", "rss=", "-p", String(child.pid))) / 1024); return most > 2000 || seen.some((s) => s.startsWith("A /rep?sent")); }, 40000);
+ok(most < 500, `all a page can send to the program: its memory at most ${Math.round(most)} MB; ${seen.find((s) => s.startsWith("A /rep?sent"))}`);
+show("/hang", 7); await until("hang page", () => count("A /hang")); ok(await until("hang page again", () => count("A /hang") > 1, 45000), "a page that hangs is loaded again");
+show("/press", 8, { trouble: "The disk is full.", gap: "Nothing was watched from 02:10 to 07:55." }); await sleep(8000); console.log("   title:", title()); shot("trouble");
+tell({ title: "A-very-long-name-of-an-engine-that-nobody-would-type-but-a-machine: not reachable", summary: "1 of 2 not reachable", problem: true, engines: [{ ...engines(false)[0], name: "A-very-long-name-of-an-engine-that-nobody", state: "does not answer since 18:37", ok: false, answers: false }, engines(false)[1]], say: ["A-very-long-name-of-an-engine-that-nobody-would-type-but-a-machine does not answer", "Since 18:37."], notices: [["Stagebox A does not answer", "Since 18:37."]] });
+await sleep(4000); shot("lost-dark"); 
+console.log("   sockets in /tmp:", run("sh", "-c", "ls /tmp | grep si.sock || echo none"), "; own:", run("sh", "-c", `ls -la "$HOME/Library/Application Support/audio.anyway.desktop"`));
+const second = spawnSync(bin, ["--engine", "192.0.2.9:65000"], { env, encoding: "utf8", timeout: 15000 }); await sleep(1000);
+ok(second.status === 0 && /address 192\.0\.2\.9:65000/.test(out), `a second start ends (${second.status}) and gives its engine to the first`);
+const quits = () => until("quit", () => child.over !== undefined, 6000);
+console.log("   the app's menu:", ui(`click (first menu item of menu 1 of menu bar item 2 of menu bar 1 whose name starts with "Quit")`)); ok(await quits(), `Quit in the app's menu ends it (${child.over})`);
+show("/press", 9); launch(); await sleep(5000); shot("second-start");
+const opener = spawn("osascript", ["-e", `tell application "System Events" to tell process "anyway-desktop" to click menu bar item 1 of menu bar 2`], { stdio: "ignore" }); await sleep(1500); shot("tray-menu");
+console.log("   the icon's menu:", ui(`click (first menu item of menu 1 of menu bar item 1 of menu bar 2 whose name starts with "Quit")`)); ok(await quits(), `Quit in the menu bar icon's menu ends it (${child.over})`); opener.kill();
+if (child.over === undefined) child.kill();
+console.log("--- the app said:\n" + out.split("\n").slice(-25).join("\n"));
+console.log(existsSync(script) ? "done" : "");
+process.exit(0);

@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Chase Fiore
 
-# A try, on this branch only (try/desktop-mac): the desktop app on a throwaway macOS runner with a
-# desktop (the real engine on loopback, the app in a bundle), and the unsigned product archive of
-# feat/desktop-packages installed over beta.6's package. Nothing is published, signed or secret.
+# A try, on this branch only (try/desktop-mac): the desktop app's shell on a throwaway macOS runner
+# with a desktop. Nothing is published, signed or secret.
 name: Mac try
 
 on:
@@ -14,85 +13,26 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  shell:
     runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: feat/desktop-packages
-          path: pkg-src
-          persist-credentials: false
-      - name: Build the engine and the app
+      - name: Tests and the app's bundle
         run: |
           set -euo pipefail
-          git log -1 --format='app tree: %H %s'
-          git -C pkg-src log -1 --format='packages: %H %s'
-          rustc --version
-          cargo build --release -p anyway-route-cli
-          (cd apps/desktop && cargo build --release)
-          mkdir -p "$RUNNER_TEMP/out"
-          cp target/release/anyway-route "$RUNNER_TEMP/out/"
-          sh try-mac/make-app.sh apps/desktop/target/release/anyway-desktop apps/desktop/icons/icon.icns 0.1.0-beta.7 "$RUNNER_TEMP/out"
-          "$RUNNER_TEMP/out/anyway-route" --version
-          "$RUNNER_TEMP/out/Anyway.app/Contents/MacOS/anyway-desktop" --version || true
-      - name: The unsigned product archive
-        run: |
-          set -euo pipefail
-          docs="$RUNNER_TEMP/docs"; mkdir -p "$docs"
-          for f in LICENSE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md; do cp "pkg-src/$f" "$docs/"; done
-          cp pkg-src/LICENSE "$docs/THIRD-PARTY-NOTICES.txt"
-          sh pkg-src/packaging/macos/build-product.sh 0.1.0-beta.7 "$RUNNER_TEMP/out/anyway-route" "$RUNNER_TEMP/out/Anyway.app" "$docs" "$RUNNER_TEMP/out/anyway-0.1.0-beta.7-try.pkg"
-          pkgutil --expand "$RUNNER_TEMP/out/anyway-0.1.0-beta.7-try.pkg" "$RUNNER_TEMP/expanded"
-          cat "$RUNNER_TEMP/expanded/Distribution"
-      - run: tar -C "$RUNNER_TEMP/out" -cf "$RUNNER_TEMP/built.tar" .
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: built
-          path: ${{ runner.temp }}/built.tar
-
-  app:
-    needs: build
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: built
-          path: ${{ runner.temp }}/in
-      - name: The app on the engine, pictures
-        run: |
-          mkdir -p "$RUNNER_TEMP/b" && tar -xf "$RUNNER_TEMP/in/built.tar" -C "$RUNNER_TEMP/b"
-          bash try-mac/run-app.sh "$RUNNER_TEMP/b/anyway-route" "$RUNNER_TEMP/b/Anyway.app" "$RUNNER_TEMP/pictures"
+          cd apps/desktop
+          cargo clippy --features fake-core --all-targets -- -D warnings
+          cargo test --features fake-core
+          cargo build --features fake-core
+          cd ../..
+          sh try-mac/make-app.sh apps/desktop/target/debug/anyway-desktop apps/desktop/icons/icon.icns 0.1.0-beta.6 "$RUNNER_TEMP"
+      - name: The app, pictures
+        run: node try-mac/shell.mjs "$RUNNER_TEMP/Anyway.app" "$RUNNER_TEMP/pictures"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: pictures-mac
+          name: pictures-shell
           path: ${{ runner.temp }}/pictures
-
-  installer:
-    needs: build
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: built
-          path: ${{ runner.temp }}/in
-      - name: beta.6's released package
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/beta6.pkg" "https://github.com/Anyway-Audio/anyway-route/releases/download/v0.1.0-beta.6/anyway-route-0.1.0-beta.6-aarch64-apple-darwin.pkg"
-          ls -l "$RUNNER_TEMP/beta6.pkg"
-      - name: The installs
-        run: |
-          mkdir -p "$RUNNER_TEMP/b" && tar -xf "$RUNNER_TEMP/in/built.tar" -C "$RUNNER_TEMP/b"
-          bash try-mac/run-installer.sh "$RUNNER_TEMP/beta6.pkg" "$RUNNER_TEMP/b/anyway-0.1.0-beta.7-try.pkg" "$RUNNER_TEMP/b/anyway-route"
