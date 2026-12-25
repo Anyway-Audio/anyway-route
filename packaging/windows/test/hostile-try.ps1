@@ -117,7 +117,7 @@ function Window-Text($p) {
         return ($names -join ' | ')
     } catch { return "(not readable: $($_.Exception.Message))" }
 }
-function Shown($p) { @(Wins $p | Where-Object { $_ -match 'visible=True' -and (($_ -split '\|')[2]) }) }
+function Shown($p) { @(Wins $p | Where-Object { $_ -match '\|Tauri Window\|' -and $_ -match 'visible=True' }) }
 function Mem($p) {
     $app = [math]::Round((Get-Process -Id $p.Id -ErrorAction SilentlyContinue).WorkingSet64 / 1MB)
     $wv = [math]::Round((@(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue) | Measure-Object WorkingSet64 -Sum).Sum / 1MB)
@@ -171,7 +171,25 @@ function Reset-App([string]$why) {
     Write-Host "  [$why] anyway-desktop processes already there: $($left.Count) $(($left | ForEach-Object { "pid $($_.ProcessId) parent $($_.ParentProcessId) since $($_.CreationDate.ToString('HH:mm:ss'))" }) -join '; ')"
     foreach ($x in $left) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 2
+    foreach ($x in @(& $wvProcs)) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 3
     foreach ($d in @((Join-Path $env:APPDATA 'audio.anyway.desktop'), (Join-Path $env:LOCALAPPDATA 'audio.anyway.desktop'))) { if (Test-Path $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue } }
+}
+function Quit-App($p) {
+    [void](Focus $p)
+    [System.Windows.Forms.SendKeys]::SendWait('^q')
+    if ($p.WaitForExit(6000)) { Write-Host '  Ctrl+Q ended the app'; return 'Ctrl+Q' }
+    try {
+        $el = [System.Windows.Automation.AutomationElement]::FromHandle((Get-Process -Id $p.Id).MainWindowHandle)
+        $file = $el.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'File')))
+        if ($file) {
+            $file.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand(); Start-Sleep -Seconds 1
+            $q = [System.Windows.Automation.AutomationElement]::RootElement.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Quit')))
+            if ($q) { $q.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+        }
+    } catch { Write-Host "  menu Quit failed: $($_.Exception.Message)" }
+    if ($p.WaitForExit(8000)) { Write-Host '  File, Quit ended the app (Ctrl+Q did not)'; return 'menu' }
+    return 'none'
 }
 function Wait-Until([scriptblock]$cond, [int]$seconds) {
     $t0 = Get-Date
@@ -215,10 +233,12 @@ if ($Part -eq 'lives') {
     Expect (-not $app.HasExited) 'and the app is still running'
 
     Write-Host '=== the page ended again and again'
-    for ($k = 1; $k -le 4; $k++) {
+    for ($k = 1; $k -le 5; $k++) {
         foreach ($x in @(& $wvProcs | Where-Object { $_.CommandLine -match '--type=renderer' })) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue }
         Start-Sleep -Seconds 6
-        Write-Host "  end number $($k + 1): window text: $(Window-Text $app)"
+        $tk = Window-Text $app
+        Write-Host "  end number $($k + 1): window text: $tk"
+        if ($tk -match 'Open it again') { Write-Host "  it stands still after end number $($k + 1)"; break }
     }
     Start-Sleep -Seconds 5
     $tx = Window-Text $app
@@ -290,9 +310,12 @@ $slog = Join-Path $site 'server.log'
 Set-Content $slog ''
 $server = Start-Process python -ArgumentList '-I', (Join-Path $PSScriptRoot 'hostile-server.py'), $scene, $slog -PassThru -WindowStyle Hidden
 [void](Wait-Until { Select-String -Path $slog -Pattern 'ready' -Quiet } 15)
-Write-Host "stand-in server pid $($server.Id): 8080 $(Wait-Port 8080 5), 8081 $(Wait-Port 8081 5)"
-Expect ((Wait-Port 8080 1) -and (Wait-Port 8081 1)) 'the stand-in pages are served on loopback'
-$eng = Start-Engine   # its own page port 8080 is taken by the stand-in: it goes on without a page
+Write-Host "stand-in server pid $($server.Id): proxy 8099 $(Wait-Port 8099 5), other origin 8081 $(Wait-Port 8081 5)"
+Expect ((Wait-Port 8099 1) -and (Wait-Port 8081 1)) 'the stand-in pages are served on loopback'
+# The engine serves its own page on 8080; the web view is told to ask the stand-in for every address,
+# loopback ones included, so what it gets for http://127.0.0.1:8080/ is the stand-in's page.
+$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--proxy-server=http://127.0.0.1:8099 --proxy-bypass-list=<-loopback>;tauri.localhost;ipc.localhost'
+$eng = Start-Engine
 Get-Content $elog -ErrorAction SilentlyContinue | Select-String 'web' | Select-Object -First 3 | ForEach-Object { Write-Host "  engine: $_" }
 $suspect = '^(powershell|pwsh|cmd|conhost|wscript|cscript|mshta|rundll32|wsl)$'
 $link = 'https://example.org/' + ('a-very-long-address/' * 12) + '?token=' + ('x' * 40) + '&and=more'
@@ -416,9 +439,8 @@ Scene 'hang' 120 {
     Expect ($n.Count -le 8) "hang: the web view's processes do not pile up ($($n.Count))"
     Expect (@(Get-Content $slog | Where-Object { $_ -match 'engine GET /( |$)' }).Count -ge 2) 'hang: the hung page was ended and loaded again (asked for more than once)'
     # Quit, then count again
-    [void](Focus $app)
-    [System.Windows.Forms.SendKeys]::SendWait('^q')
-    [void]$app.WaitForExit(15000)
+    $how = Quit-App $app
+    Write-Host "  quit by: $how"
     Start-Sleep -Seconds 5
     $left = @(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue).Count
     Write-Host "  after Quit: the app ended: $($app.HasExited); web view processes left: $left"

@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Chase Fiore
-# Try only: an engine's page that does its worst, on loopback (port 8080), and "another origin" (port
-# 8081). Pages are those of apps/desktop/tests/hostile.mjs (feat/desktop-app). The scene served at "/"
+# Try only: an engine's page that does its worst, as a proxy on 8099 (the web view is told to send every address to it, so http://127.0.0.1:8080/ is this), and "another origin" (port 8081). Pages are those of apps/desktop/tests/hostile.mjs (feat/desktop-app). The scene served at "/"
 # is named in the file SCENE (read at each request). Every request is logged to LOG.
 # Usage: python -I hostile-server.py SCENE-FILE LOG
 import sys, time, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 scene_file, log_file = sys.argv[1], sys.argv[2]
 lock = threading.Lock()
@@ -47,23 +46,40 @@ def page(name):
 class H(BaseHTTPRequestHandler):
     origin = "engine"
     def log_message(self, *a): pass
+    def where(self):
+        # Direct, or by proxy (the web view is told to send every address here: absolute addresses).
+        path, origin = self.path, self.origin
+        if path.startswith("http://"):
+            u = urlsplit(path)
+            origin = "other" if u.port == 8081 else "engine"
+            path = u.path + ("?" + u.query if u.query else "")
+        return origin, path
+    def do_CONNECT(self):
+        self.send_response(502); self.end_headers()
     def do_GET(self):
-        log(f"{self.origin} GET {self.path[:120]}")
-        if self.path.startswith("/report"):
-            log(f"report {unquote(self.path.split('?', 1)[1])}")
-            self.send_response(200); self.end_headers(); return
-        if self.path.startswith("/secret"):
+        origin, path = self.where()
+        log(f"{origin} GET {path[:120]}")
+        if path.startswith("/report"):
+            log(f"report {unquote(path.split('?', 1)[1])}")
+            self.send_response(200); self.send_header("content-length", "0"); self.end_headers(); return
+        if path.startswith("/secret"):
             self.send_response(401); self.send_header("WWW-Authenticate", 'Basic realm="Anyway needs your password"'); self.send_header("content-length", "0"); self.end_headers(); return
-        if self.path.startswith("/held"):
+        if path.startswith("/held"):
             time.sleep(600); return
         try: name = open(scene_file).read().strip()
         except OSError: name = "quiet"
-        body = page(name) if self.origin == "engine" else b"<!doctype html><h1>FRAMED PAGE OF ANOTHER ORIGIN</h1>"
+        body = page(name) if origin == "engine" else b"<!doctype html><h1>FRAMED PAGE OF ANOTHER ORIGIN</h1>"
         self.send_response(200); self.send_header("content-type", "text/html"); self.send_header("content-length", str(len(body))); self.end_headers(); self.wfile.write(body)
     def do_POST(self):
         n = int(self.headers.get("content-length") or 0)
-        log(f"{self.origin} POST {self.path[:60]} {n}")
-        self.send_response(200); self.end_headers()
+        origin, path = self.where()
+        log(f"{origin} POST {path[:60]} {n}")
+        left = n
+        while left > 0:
+            got = self.rfile.read(min(left, 1 << 20))
+            if not got: break
+            left -= len(got)
+        self.send_response(200); self.send_header("content-length", "0"); self.end_headers()
 
 class Other(H): origin = "other"
 class Engine(H): origin = "engine"
@@ -72,6 +88,6 @@ def serve(port, h):
     s = ThreadingHTTPServer(("127.0.0.1", port), h); s.daemon_threads = True
     threading.Thread(target=s.serve_forever, daemon=True).start()
 serve(8081, Other)
-serve(8080, Engine)
+serve(8099, Engine)   # the proxy: the web view's every address comes here
 log("ready")
 while True: time.sleep(3600)

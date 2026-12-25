@@ -69,7 +69,7 @@ Save-Shot 'real-0-desktop'
 $eng = Start-Engine
 Get-Content $log -ErrorAction SilentlyContinue | Select-Object -First 15 | ForEach-Object { Write-Host "  engine: $_" }
 
-$app = Start-Process -FilePath $App -ArgumentList '--engine', '127.0.0.1' -PassThru
+$appProc = Start-Process -FilePath $App -ArgumentList '--engine', '127.0.0.1' -PassThru
 Start-Sleep -Seconds 20
 Show-App 'engine up, app started with --engine 127.0.0.1'
 Save-Shot 'real-1-engine-up'
@@ -135,5 +135,5 @@ for t in ('Notification','NotificationHandler'):
     python -I (Join-Path $copy 'q.py') (Join-Path $copy 'wpndatabase.db') 2>&1 | ForEach-Object { Write-Host "  $_" }
 } else { Write-Host "  no database at $db" }
 
-foreach ($id in @($app.Id, $eng.Id)) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+foreach ($id in @($appProc.Id, $eng.Id)) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
 Get-Content "$log.err" -ErrorAction SilentlyContinue | Select-Object -Last 10 | ForEach-Object { Write-Host "  engine err: $_" }
