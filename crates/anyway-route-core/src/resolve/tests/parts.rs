@@ -2552,3 +2552,42 @@ fn announcements_that_are_gone_are_forgotten() {
     sub.learn_aliases(&[behind]);
     assert_eq!(sub.named, ["sap 192.0.2.3 3", "sap 192.0.2.1 1"]);
 }
+
+/// Rule 21: joined again, a first path whose sender another name gives too is not gone on with; a
+/// known one's place is no newcomer's once its name was announced anew; and a session that takes the
+/// place of what was silent is still the join it was.
+#[test]
+fn what_else_a_session_is_told_by() {
+    let mut sub = playing_from([Some(9), None]);
+    let both = [
+        announced(of("Pulpit", 1, GROUP), 1),
+        announced(of("Vox", 9, GROUP), 1),
+    ];
+    let mut acts = Vec::new();
+    sub.restart(&mut acts, 100_000, false);
+    settle(&mut sub, &both, &found(&[]), None, 100_000, &mut acts);
+    assert_eq!(told(&acts), Some(([None; 2], true, false)));
+
+    for (fine, at_ms) in [(Fine::Found, 98_000), (Fine::Receiving, 100_000)] {
+        let mut sub = playing_from([Some(9), None]);
+        known_by(&mut sub, 9);
+        sub.heard_ms = None;
+        sub.state.fine = fine;
+        let j = sub.joined.as_mut().unwrap();
+        (j.at_ms, j.listening) = (98_000, fine == Fine::Found);
+        let own = [pair_from("Pulpit", if fine == Fine::Found { 1 } else { 8 })];
+        let mut acts = Vec::new();
+        settle(
+            &mut sub,
+            &own,
+            &found(&[]),
+            Some(&window(1, &[(8, 8)], &[])),
+            100_000,
+            &mut acts,
+        );
+        assert_eq!(told(&acts).unwrap().0[0], Some(8), "{fine:?}");
+        assert_eq!(sub.joined.as_ref().unwrap().at_ms, at_ms, "{fine:?}");
+        let doubt = (fine == Fine::Found).then_some((false, false));
+        assert_eq!(sub.doubt.map(|d| (d.weak, d.newcomer)), doubt, "{fine:?}");
+    }
+}
