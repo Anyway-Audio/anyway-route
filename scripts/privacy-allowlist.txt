@@ -190,3 +190,7 @@ match engine.local fuzz/corpus/*_head/* 2 -- an invented host name: the listener
 match fe80::50%7 fuzz/corpus/pairing/zone 1 -- an invented link-local address with a zone: a seed of the pairing fuzz target
 match fe80::50%31 fuzz/corpus/pairing/zone-other 1 -- an invented link-local address with another zone: a seed of the pairing fuzz target
 match o.home crates/anyway-route-core/src/view/matrix.rs 1 -- a field of the matrix options (the device the page is on), not a host name
+match anyway.local crates/anyway-route-app/src/desktop/find.rs 3 -- the name an elected engine answers to (the product's own name, no machine's)
+match anyway.local crates/anyway-route-app/src/desktop.rs 1 -- the name an elected engine answers to (the product's own name, no machine's)
+match fe80::5 crates/anyway-route-app/src/desktop/find.rs 1 -- an invented link-local address in the test of which of a computer's addresses an engine may be at
+match fe80::1%4 crates/anyway-route-app/src/desktop/tests.rs 1 -- an IPv6 link-local address with its scope id, in the test that no link can name one

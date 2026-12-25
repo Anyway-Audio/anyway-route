@@ -13,7 +13,7 @@ publish = false
 
 [features]
 # The desktop app's object, `desktop::App`.
-desktop = ["dep:anyway-control-discovery", "dep:chrono", "dep:if-addrs"]
+desktop = ["dep:anyway-control-discovery", "dep:if-addrs"]
 # `desktop::App::sample`: made-up engines, to try a shell on without a network. Never in a
 # release: a release build with it does not compile.
 sample = ["desktop"]
@@ -38,9 +38,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "
 if-addrs = { version = "0.16", optional = true }
 # The clock that goes on while the computer sleeps (src/awake.rs).
 libc = "0.2"
-# DNS-SD, and the time where the computer is, for the desktop app (the phone asks its system).
+# DNS-SD, for the desktop app (the phone asks its system).
 anyway-control-discovery = { version = "=0.1.0-beta.12", features = ["net"], optional = true }
-chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
 # Route's engine for listening. Default features off: without its feature `ptp` the code that
 # starts a PTP clock is not built in, and PtpPolicy::Never is the only policy (see
 # src/listen.rs, ptp_never).
@@ -62,6 +61,11 @@ required-features = ["desktop"]
 
 [[example]]
 name = "desktop"
+required-features = ["desktop"]
+
+
+[[example]]
+name = "load"
 required-features = ["desktop"]
 
 [dev-dependencies]

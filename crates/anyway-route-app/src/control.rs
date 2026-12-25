@@ -597,14 +597,17 @@ fn heard_as_named(devices: &mut [Device], found: &Found, id: &str, name: &str) {
 /// What the engines in reach list, `(address, name)`, each address in its one written form
 /// (the phone's own, [`canonical`]); the first name for each.
 fn listed_now(devices: &[Device]) -> Vec<(String, String)> {
-    let in_reach: Vec<Device> = devices.iter().filter(|d| d.reachable).cloned().collect();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut out: Vec<(String, String)> = Vec::new();
-    for (address, name) in model::aes70_found(&in_reach) {
-        let Some(address) = canonical(&address) else {
-            continue;
-        };
-        if !out.iter().any(|(a, _)| *a == address) {
-            out.push((address, name));
+    for d in devices.iter().filter(|d| d.reachable) {
+        for (address, name) in model::aes70_found(std::slice::from_ref(d)) {
+            // Several engines list the same device: the first to name it does.
+            let Some(address) = canonical(&address) else {
+                continue;
+            };
+            if seen.insert(address.clone()) {
+                out.push((address, name));
+            }
         }
     }
     out

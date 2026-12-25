@@ -31,6 +31,7 @@ pub mod listen;
 pub mod listen_life;
 #[cfg(feature = "listen")]
 pub mod listen_timing;
+pub mod local_time;
 pub mod pairing;
 #[cfg(feature = "listen")]
 pub mod phone;

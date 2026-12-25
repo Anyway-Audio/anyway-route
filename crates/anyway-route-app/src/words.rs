@@ -31,7 +31,7 @@ pub const NOT_YET: &str = "has not answered yet";
 /// An engine whose address another device has now.
 pub const ANOTHER: &str = "another device answers at its address";
 /// Why nothing was watched.
-pub const GAP_ASLEEP: &str = "This computer was asleep.";
+pub const GAP_ASLEEP: &str = "This computer slept, or held the app up.";
 pub const GAP_CLOSED: &str = "The app was closed.";
 pub const GAP_NETWORK: &str = "This computer was off the network.";
 /// This computer has no network now.
@@ -60,6 +60,8 @@ pub struct LocalTime {
     pub weekday: u32,
     pub hour: u32,
     pub minute: u32,
+    /// How far ahead of UTC the clock is then, in minutes.
+    pub offset_min: i32,
 }
 
 /// Seconds since 1970 as the person's clock shows them. The system's, given by the app's
@@ -107,9 +109,31 @@ pub fn long(ms: u64) -> String {
 }
 
 /// When nothing was watched, from and to in seconds since 1970, and why.
+///
+/// Where the clock was set for summer time in between, both say which time they are in: "from
+/// 01:30 to 01:10" would be read as nonsense. All are times of the zone the computer is in now,
+/// also when it was in another then: what the person's own clock would have shown here.
 pub fn gap(clock: &LocalClock, from: u64, to: u64, now: u64, why: &str) -> String {
-    let (from, to) = (time(clock, from, now), time(clock, to, now));
+    let (a, b) = (clock(from).offset_min, clock(to).offset_min);
+    let zone = |offset| {
+        if a == b {
+            String::new()
+        } else {
+            utc_offset(offset)
+        }
+    };
+    let from = time(clock, from, now) + &zone(a);
+    let to = time(clock, to, now) + &zone(b);
     format!("Nothing was watched from {from} to {to}. {why}")
+}
+
+/// " (UTC-4)", " (UTC+5:30)".
+fn utc_offset(min: i32) -> String {
+    let (sign, min) = (if min < 0 { '-' } else { '+' }, min.unsigned_abs());
+    match min % 60 {
+        0 => format!(" (UTC{sign}{})", min / 60),
+        m => format!(" (UTC{sign}{}:{m:02})", min / 60),
+    }
 }
 
 /// The button that takes a device.
@@ -181,23 +205,17 @@ pub(crate) mod tests {
 
     /// A clock in UTC, for tests.
     pub(crate) fn utc() -> LocalClock {
+        std::sync::Arc::new(crate::local_time::utc)
+    }
+
+    /// New York at the end of summer time: four hours behind UTC until 2026-11-01 06:00 UTC,
+    /// five from then.
+    fn new_york() -> LocalClock {
         std::sync::Arc::new(|at| {
-            // Howard Hinnant's civil_from_days, as the calendar defines it.
-            let days = (at / 86_400) as i64;
-            let z = days + 719_468;
-            let era = z.div_euclid(146_097);
-            let doe = z.rem_euclid(146_097);
-            let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-            let mp = (5 * doy + 2) / 153;
-            let month = if mp < 10 { mp + 3 } else { mp - 9 };
+            let offset_min = if at < 1_793_512_800 { -240 } else { -300 };
             LocalTime {
-                year: (yoe + era * 400 + i64::from(month <= 2)) as i32,
-                month: month as u32,
-                day: (doy - (153 * mp + 2) / 5 + 1) as u32,
-                weekday: ((days + 4) % 7) as u32,
-                hour: (at % 86_400 / 3_600) as u32,
-                minute: (at % 3_600 / 60) as u32,
+                offset_min,
+                ..crate::local_time::utc(at - offset_min.unsigned_abs() as u64 * 60)
             }
         })
     }
@@ -217,8 +235,40 @@ pub(crate) mod tests {
     fn a_gap_says_from_when_to_when_and_why() {
         assert_eq!(
             gap(&utc(), NOW - 15 * 3_600, NOW - 60, NOW, GAP_ASLEEP),
-            "Nothing was watched from Thu 24 Dec 23:05 to 14:04. This computer was asleep."
+            "Nothing was watched from Thu 24 Dec 23:05 to 14:04. This computer slept, or held the app up."
         );
+    }
+
+    /// The night the clock is set back: asleep from 01:30 to 01:10, as the clock shows it.
+    #[test]
+    fn a_gap_over_the_end_of_summer_time_says_which_time_it_means() {
+        let (from, to) = (1_793_511_000, 1_793_513_400);
+        assert_eq!(
+            gap(&new_york(), from, to, to + 60, GAP_ASLEEP),
+            "Nothing was watched from 01:30 (UTC-4) to 01:10 (UTC-5). This computer slept, or held the app up."
+        );
+        // Not when it lies on one side.
+        assert_eq!(
+            gap(&new_york(), to, to + 3_600, to + 3_600, GAP_ASLEEP),
+            "Nothing was watched from 01:10 to 02:10. This computer slept, or held the app up."
+        );
+        assert_eq!(utc_offset(330), " (UTC+5:30)");
+    }
+
+    /// The history keeps moments, not times of day: a laptop that has travelled says them in
+    /// the zone it is in now, the days that belong to them too.
+    #[test]
+    fn a_laptop_that_travels_says_the_same_moment_in_the_zone_it_is_in() {
+        let zone = |min: i32| -> LocalClock {
+            std::sync::Arc::new(move |at: u64| LocalTime {
+                offset_min: min,
+                ..crate::local_time::utc(at.saturating_add_signed(i64::from(min) * 60))
+            })
+        };
+        let at = NOW - 6 * 3_600;
+        assert_eq!(time(&zone(60), at, NOW), "09:05");
+        assert_eq!(time(&zone(-300), at, NOW), "03:05");
+        assert_eq!(time(&zone(-600), at, NOW), "Thu 24 Dec 22:05");
     }
 
     #[test]

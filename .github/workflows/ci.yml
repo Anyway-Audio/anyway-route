@@ -99,6 +99,12 @@ jobs:
         run: >
           cargo test --workspace --no-fail-fast --
           --skip a_failed_previous_copy_leaves_the_patch_file_alone
+      # The features by name: --workspace turns on `listen` (the phone's crate asks for it) and
+      # not `desktop`, and a test whose feature is off is passed over without a word.
+      - name: Lints and tests, the apps' core with the desktop's part and the phone's
+        run: |
+          cargo clippy -p anyway-route-app --features desktop --all-targets -- -D warnings
+          cargo test -p anyway-route-app --features desktop,listen --no-fail-fast
       - name: Tests, PTP compiled out
         env:
           ANYWAY_ROUTE_REQUIRE_MULTICAST: "1"
