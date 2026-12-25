@@ -15,6 +15,8 @@
 #   OLD, NEW: two packages of the app (anyway) for the image. ENGINE: the release's
 #   anyway-route-desktop package for it. OLDVER, NEWVER: the app's versions, as they are said
 #   (0.1.0-beta.6).
+# QUICK=1 stops after the app alone has been installed, run and removed (no engine in it).
+# TMPDIR must have room: the work folder is shared with the container (not a small /tmp).
 # Needs the machine's network (the distribution's repositories bring GTK and WebKitGTK).
 
 set -eu
@@ -141,6 +143,7 @@ if [ -n "$left" ]; then
   say "the removal changed other files too (the list above: caches of other packages); none is the app's"
 fi
 say "removed: no file of the app is left"
+if [ -n "${QUICK:-}" ]; then say "passed the app alone (QUICK: no engine, update or independence checks) ($(in_it '. /etc/os-release; echo $PRETTY_NAME'))"; exit 0; fi
 
 # --- 3. A normal install: the engine comes with it (not on Arch, where pacman has no weak dependencies).
 in_it "SUDO_USER=tester $inst anyway" >"$work/i2.txt" 2>&1 || { tail -20 "$work/i2.txt"; fail "normal install"; }
