@@ -808,10 +808,7 @@ fn a_route_to_an_output_that_is_gone_is_a_problem() {
     let m = flat(&ds(1));
     assert_eq!(at(&m, 1, 257).kind, StatusKind::Playing);
     assert_eq!(at(&m, 2, 514).kind, StatusKind::Playing);
-    for (state, why) in [
-        (2, "USB is not here"),
-        (3, "USB could not be opened"),
-    ] {
+    for (state, why) in [(2, "USB is not here"), (3, "USB could not be opened")] {
         let m = flat(&ds(state));
         assert_eq!(at(&m, 1, 257).kind, StatusKind::Playing);
         let usb = at(&m, 2, 514);

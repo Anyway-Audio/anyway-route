@@ -236,7 +236,7 @@ impl Outputs {
             }
             self.offers = true;
             runner.offer_others();
-            lock(core).offer_outputs(true);
+            lock(core).offer_outputs(now_ms, true);
         }
         let asked = {
             let mut core = lock(core);

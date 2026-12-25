@@ -1955,7 +1955,7 @@ fn the_speakers_get_their_outputs_once_and_nobody_loses_sound() {
     let before = fs::read(d.file()).unwrap();
 
     let mut c = open(&d);
-    c.offer_outputs(true);
+    c.offer_outputs(0, true);
     c.offer_speakers(0, 1_000, true);
     let maps = |p: &Patch| -> Vec<Vec<(u16, u16)>> {
         let of = |s: &Subscription| s.map.iter().map(|e| (e.output, e.channel)).collect();
@@ -3812,7 +3812,7 @@ fn an_output_keeps_its_numbers_and_is_listed_while_it_matters() {
     let mut c = open(&d);
     c.outputs_seen(0, 1_000, &[seen("a", "USB", 4)]);
     assert!(listed(&c).is_empty(), "not offered");
-    c.offer_outputs(true);
+    c.offer_outputs(0, true);
     c.outputs_seen(0, 1_000, &[seen("a", "USB", 4), seen("tv", "TV", 2)]);
     assert_eq!(listed(&c), [(513, 4), (769, 2)]);
     assert_eq!(c.patch().output_name(514), Some("USB 2"));
@@ -3855,7 +3855,7 @@ fn an_output_keeps_its_numbers_and_is_listed_while_it_matters() {
 
     drop(c);
     let mut c = open(&d);
-    c.offer_outputs(true);
+    c.offer_outputs(0, true);
     c.outputs_seen(0, 1_000, &[seen("y", "Desk", 2)]);
     assert_eq!(listed(&c), [(1_281, 2)]);
     assert_eq!(saved(&d).version, 6);
@@ -3866,7 +3866,7 @@ fn an_output_keeps_its_numbers_and_is_listed_while_it_matters() {
 fn no_more_outputs_are_kept_than_can_be_told() {
     let d = Dir::new("outputs-most");
     let mut c = open(&d);
-    c.offer_outputs(true);
+    c.offer_outputs(0, true);
     let many = |from: usize| -> Vec<outputs::SeenOutput> {
         let one = |n| seen(&format!("id {n}"), &format!("Device {n}"), 2);
         (from..from + 29).map(one).collect()
@@ -3889,7 +3889,7 @@ fn no_more_outputs_are_kept_than_can_be_told() {
     // By channels too: 1,024 ports at most.
     let d = Dir::new("outputs-most-channels");
     let mut c = open(&d);
-    c.offer_outputs(true);
+    c.offer_outputs(0, true);
     let wide: Vec<_> = (0..9)
         .map(|n| seen(&format!("w{n}"), "Wide", 300))
         .collect();
@@ -3903,7 +3903,7 @@ fn no_more_outputs_are_kept_than_can_be_told() {
     let odd = [seen("odd", &format!("a\u{7}b{}", "é".repeat(200)), 2)];
     let d = Dir::new("outputs-odd-name");
     let mut c = open(&d);
-    c.offer_outputs(true);
+    c.offer_outputs(0, true);
     c.outputs_seen(0, 1_000, &odd);
     assert_eq!(saved(&d).known_outputs, c.patch().known_outputs);
 }
@@ -3914,7 +3914,7 @@ fn no_more_outputs_are_kept_than_can_be_told() {
 fn an_output_that_is_gone_is_told_and_its_routes_stay() {
     let d = Dir::new("outputs-gone");
     let mut c = open(&d);
-    c.offer_outputs(true);
+    c.offer_outputs(0, true);
     c.offer_speakers(0, 1_000, false);
     c.speakers_are(0, 1_000, "Laptop", true);
     c.outputs_seen(0, 1_000, &[seen("usb", "USB", 2), seen("lap", "Laptop", 2)]);
@@ -3961,7 +3961,7 @@ fn an_output_that_is_gone_is_told_and_its_routes_stay() {
 fn a_map_from_a_controller_that_does_not_see_the_speakers_keeps_them() {
     let d = Dir::new("outputs-kept");
     let mut c = open(&d);
-    c.offer_outputs(true);
+    c.offer_outputs(0, true);
     c.offer_speakers(0, 1_000, false);
     c.speakers_are(0, 1_000, "Laptop", true);
     c.add(0, 1_000, sub(1, "a", &[(1, 1), (257, 1), (258, 2)], None))
@@ -3992,12 +3992,12 @@ fn a_map_from_a_controller_that_does_not_see_the_speakers_keeps_them() {
     .unwrap();
     assert_eq!(numbers(&c), [2, 257, 258]);
     // The engine is started with --no-speakers: not listed, and the map sent lacks them.
-    c.offer_outputs(false);
+    c.offer_outputs(0, false);
     c.tick(900_000, 1_000);
     assert!(listed(&c).is_empty());
     c.set_map(900_000, 1_000, 1, vec![entry(3, 1)]).unwrap();
     assert_eq!(numbers(&c), [3, 257, 258]);
-    c.offer_outputs(true);
+    c.offer_outputs(0, true);
     c.speakers_are(900_000, 1_000, "Laptop", true);
     // Told of them, a person takes them off.
     c.set_map(900_000, 1_000, 1, vec![entry(3, 1)]).unwrap();
@@ -4010,7 +4010,7 @@ fn a_map_from_a_controller_that_does_not_see_the_speakers_keeps_them() {
 fn the_levels_are_in_the_order_of_the_ports() {
     let d = Dir::new("outputs-levels");
     let mut c = open(&d);
-    c.offer_outputs(true);
+    c.offer_outputs(0, true);
     c.offer_speakers(0, 1_000, false);
     c.speakers_are(0, 1_000, "Laptop", true);
     c.outputs_seen(0, 1_000, &[seen("usb", "USB", 3)]);
@@ -4036,4 +4036,26 @@ fn the_levels_are_in_the_order_of_the_ports() {
     assert_eq!(plan.receives, receives);
     let frame = plan.unmeasured();
     assert_eq!((frame.outputs.len(), frame.receives.len()), (9, 9));
+}
+
+/// At a start the system's outputs are found one by one: what is routed to one is an alert only
+/// once that has lasted, and one that comes meanwhile was never missing.
+#[test]
+fn an_output_not_found_yet_at_a_start_is_no_alert() {
+    let d = Dir::new("outputs-start");
+    let mut c = open(&d);
+    c.offer_outputs(0, true);
+    c.outputs_seen(0, 1_000, &[seen("usb", "USB", 2), seen("tv", "TV", 2)]);
+    let map = [(513, 1), (769, 1)];
+    c.add(0, 1_000, sub(1, "a", &map, None)).unwrap();
+    drop(c);
+    let mut c = open(&d);
+    c.offer_outputs(0, true);
+    c.outputs_seen(0, 1_000, &[]);
+    c.tick(900, 1_000);
+    assert_eq!(standing(&c, AlertKind::OutputAway), None);
+    c.outputs_seen(900, 1_000, &[seen("usb", "USB", 2)]);
+    c.tick(1_000, 1_000);
+    let away = "silent: TV is not here";
+    assert_eq!(standing(&c, AlertKind::OutputAway).as_deref(), Some(away));
 }

@@ -20,6 +20,8 @@ use crate::patch::{
 
 /// How long an output with nothing routed to it stays listed once it is gone.
 pub const LISTED_AFTER_MS: u64 = 60_000;
+/// How long an output is away before that is an alert: at a start they are found one by one.
+const SAID_AFTER_MS: u64 = 1_000;
 /// The most bytes of a device's name that its outputs' names begin with.
 const NAME_BYTES: usize = 64;
 
@@ -67,14 +69,25 @@ struct Now {
     name: String,
 }
 
+impl Now {
+    fn is(&mut self, now_ms: u64, there: bool) {
+        if self.there != there {
+            self.gone_ms = (!there).then_some(now_ms);
+        }
+        self.there = there;
+    }
+}
+
 /// What of the outputs is not in the patch file.
 #[derive(Default)]
 pub(super) struct Outputs {
     /// The engine plays on other outputs than its card at all.
     offered: bool,
+    /// Since when.
+    offered_ms: u64,
     now: BTreeMap<u8, Now>,
-    /// The engine's own card is away, though it plays on others.
-    card_away: bool,
+    /// Since when the engine's own card is away, though it plays on others.
+    card_away: Option<u64>,
     /// The blocks listed at the last look.
     listed: Vec<u8>,
     /// The Speakers are to play on what the computer uses now.
@@ -108,8 +121,8 @@ fn clean(name: &str) -> String {
 impl Core {
     /// The engine plays on other outputs than its card, or (`--no-speakers`) on none: then they
     /// are not listed, and routes on them are kept, silent.
-    pub fn offer_outputs(&mut self, on: bool) {
-        self.outputs.offered = on;
+    pub fn offer_outputs(&mut self, now_ms: u64, on: bool) {
+        (self.outputs.offered, self.outputs.offered_ms) = (on, now_ms);
     }
 
     /// The sound outputs the system has now, but for the engine's own card. One not known yet
@@ -138,10 +151,7 @@ impl Core {
             }
             let now = self.outputs.now.entry(known.block).or_default();
             let is = there.contains(&known.block);
-            if now.there && !is {
-                now.gone_ms = Some(now_ms);
-            }
-            now.there = is;
+            now.is(now_ms, is);
         }
         let known = &self.patch.known_outputs;
         self.outputs
@@ -232,12 +242,10 @@ impl Core {
     /// The output the Speakers are now, by its name, and whether it is there.
     pub fn speakers_are(&mut self, now_ms: u64, unix_ms: u64, name: &str, there: bool) {
         let now = self.outputs.now.entry(SPEAKERS_BLOCK).or_default();
-        if now.there && !there {
-            now.gone_ms = Some(now_ms);
-        }
         let name = clean(name);
         if (now.there, &now.name) != (there, &name) {
-            (now.there, now.name) = (there, name);
+            now.is(now_ms, there);
+            now.name = name;
             self.notices.push(Notice::Ports);
         }
         self.look_at_outputs(now_ms, unix_ms);
@@ -255,15 +263,15 @@ impl Core {
 
     /// Whether the engine's own card is there, where the engine plays on others too.
     pub fn card_is(&mut self, now_ms: u64, unix_ms: u64, there: bool) {
-        if self.outputs.card_away == there {
-            self.outputs.card_away = !there;
+        if self.card_away() == there {
+            self.outputs.card_away = (!there).then_some(now_ms);
             self.notices.push(Notice::Ports);
             self.look_at_outputs(now_ms, unix_ms);
         }
     }
 
     pub fn card_away(&self) -> bool {
-        self.outputs.card_away
+        self.outputs.card_away.is_some()
     }
 
     fn is_there(&self, block: u8) -> bool {
@@ -364,8 +372,13 @@ impl Core {
         let in_use = self.blocks_in_use();
         let (mut away, mut failed) = (Vec::new(), Vec::new());
         // Without other outputs a stream says so itself (no output device).
-        let card = self.outputs.offered && self.outputs.card_away;
-        if card && self.has_enabled_route(0) {
+        let offered = self.outputs.offered_ms;
+        let long = |since: Option<u64>| {
+            let since = since.unwrap_or(offered);
+            now_ms.saturating_sub(since) >= SAID_AFTER_MS
+        };
+        let card = self.outputs.card_away.filter(|_| self.outputs.offered);
+        if card.is_some() && long(card) && self.has_enabled_route(0) {
             away.push(format!("{} is not here", self.card_word()));
         }
         for group in self.output_groups() {
@@ -380,7 +393,12 @@ impl Core {
                 _ => group.name,
             };
             match group.state {
-                _ if !group.there => away.push(format!("{name} is not here")),
+                _ if !group.there => {
+                    let now = self.outputs.now.get(&group.block);
+                    if long(now.and_then(|n| n.gone_ms)) {
+                        away.push(format!("{name} is not here"));
+                    }
+                }
                 OutputState::Failed(why) => failed.push(format!("{name}: {why}")),
                 _ => {}
             }
