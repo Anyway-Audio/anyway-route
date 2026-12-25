@@ -45,9 +45,9 @@ use tokio::runtime::Handle;
 use tokio::sync::mpsc;
 
 use crate::api::CoreError;
-use anyway_route::core::reach::Reach;
-use anyway_route::core::view::location::Location;
-use anyway_route::core::view::{self as model, Device};
+use anyway_route_core::reach::Reach;
+use anyway_route_core::view::location::Location;
+use anyway_route_core::view::{self as model, Device};
 
 use crate::known::{given, unix_s};
 
@@ -183,7 +183,7 @@ impl Place {
 /// The devices mirrored because an engine listed them (DevicesFound) or the phone's own
 /// browser heard them (Bonjour), by id, with when each was last listed or heard. That is
 /// whatever announced itself on a network, and nobody chose it, so it
-/// is held to a rule narrower than the pairing code's (`anyway_route::core::reach`,
+/// is held to a rule narrower than the pairing code's (`anyway_route_core::reach`,
 /// `Reach::takes_found`): only an address written out (a name would be resolved through DNS,
 /// which may answer anything), only one on a subnet the phone itself is on, at most
 /// [`FOUND_MOST`] and at most [`FOUND_AT_ONE`] at one address (one that does not answer gives
@@ -299,7 +299,7 @@ impl Found {
         let listed = listed.iter().map(|(address, name)| (address, name, now));
         let nearby = self.nearby.iter().map(|(id, (name, at))| (id, name, *at));
         for (address, name, heard) in listed.chain(nearby) {
-            let Some(at) = anyway_route::core::reach::literal(address) else {
+            let Some(at) = anyway_route_core::reach::literal(address) else {
                 continue;
             };
             let id = at.to_string();
@@ -558,12 +558,12 @@ fn listed_now(devices: &[Device]) -> Vec<(String, String)> {
 /// Address `id` (`address:port`) in its one written form, as the phone's browser writes it;
 /// None for one that is not an address written out.
 fn canonical(id: &str) -> Option<String> {
-    anyway_route::core::reach::literal(id).map(|a| a.to_string())
+    anyway_route_core::reach::literal(id).map(|a| a.to_string())
 }
 
 /// The address of `id` (`address:port`), of any form of it.
 fn ip_of(id: &str) -> Option<std::net::IpAddr> {
-    let at = anyway_route::core::reach::literal(id)?;
+    let at = anyway_route_core::reach::literal(id)?;
     Some(at.ip().to_canonical())
 }
 
@@ -733,12 +733,12 @@ fn another_id(a: &Device, b: &Device) -> bool {
 
 /// Whether `id` is on the default port.
 fn is_default(id: &str) -> bool {
-    anyway_route::core::reach::literal(id).is_some_and(|at| at.port() == DEFAULT_PORT)
+    anyway_route_core::reach::literal(id).is_some_and(|at| at.port() == DEFAULT_PORT)
 }
 
 /// Whether `rule` lets the phone connect to `id` (`address:port`), a device nobody chose.
 fn takes_found(rule: &Reach, id: &str) -> bool {
-    anyway_route::core::reach::literal(id).is_some_and(|at| rule.takes_found(at))
+    anyway_route_core::reach::literal(id).is_some_and(|at| rule.takes_found(at))
 }
 
 /// A hold on an engine's mirror ([`Control::hold`]), let go of when dropped.
@@ -1206,7 +1206,7 @@ impl Inner {
 
     /// Where device `id` is: its address written out, or where its name last led.
     fn address_of(&self, id: &str) -> Option<SocketAddr> {
-        anyway_route::core::reach::literal(id).or_else(|| self.at.get(id).copied())
+        anyway_route_core::reach::literal(id).or_else(|| self.at.get(id).copied())
     }
 
     /// Ends device `id`'s task and its connection.
@@ -1260,7 +1260,7 @@ impl Inner {
     /// a stranger would answer at any site numbered alike. So a whole site that is out of
     /// reach, has just failed or was not tried yet is never taken for silent.
     fn silent_from_here(&self, d: &Device, reach: &Reach, now: Instant) -> bool {
-        let address = |id: &str| anyway_route::core::reach::literal(id).map(|at| at.ip());
+        let address = |id: &str| anyway_route_core::reach::literal(id).map(|at| at.ip());
         let (Some(ip), Some(tries)) = (address(&d.id), self.tried.get(&d.id)) else {
             // A name may lead somewhere else today: it cannot be told.
             return false;
@@ -1523,7 +1523,7 @@ impl Control {
     /// is neither saved nor the person's own. Nothing for a host name, or for a device
     /// mirrored for another reason.
     pub fn found_nearby(&self, host: &str, port: u16, name: String) {
-        let Some(at) = anyway_route::core::reach::literal(&key(host, port)) else {
+        let Some(at) = anyway_route_core::reach::literal(&key(host, port)) else {
             return;
         };
         // Not even kept in mind where the rule refuses it: the app says it again.
@@ -1635,7 +1635,7 @@ impl Control {
         who: Option<crate::known::Who>,
         shown: Option<&Shown>,
     ) -> Result<String, (String, CoreError)> {
-        let literal = anyway_route::core::reach::literal(id);
+        let literal = anyway_route_core::reach::literal(id);
         let mut id = literal.map_or_else(|| id.to_string(), |at| at.to_string());
         let note = {
             let mut guard = lock(&self.inner);
@@ -1793,7 +1793,7 @@ impl Control {
         let who = now
             .aid
             .and_then(|aid| crate::known::Who::new(aid, &now.name));
-        let literal = anyway_route::core::reach::literal(&shown.id);
+        let literal = anyway_route_core::reach::literal(&shown.id);
         let mut id = literal.map_or_else(|| shown.id.clone(), |at| at.to_string());
         // Judged and done in one hold of the lock: nothing is saved there in between.
         let note = {
@@ -2486,7 +2486,7 @@ impl Control {
 }
 
 impl Control {
-    /// Asks engine `id` for `endpoint` (a send to the phone, see [`crate::phone_send`]); the
+    /// Asks engine `id` for `endpoint` (a send to the phone, see `phone_send`); the
     /// endpoint as the engine made it.
     pub fn ask_send(
         &self,
@@ -2614,7 +2614,7 @@ const NAME_ADDRESSES: usize = 4;
 /// The addresses of `id` (`host:port`): the one written out, or those its name (or an IPv6
 /// address with an interface's name) is looked up to now.
 async fn addresses(id: &str) -> Vec<SocketAddr> {
-    if let Some(at) = anyway_route::core::reach::literal(id) {
+    if let Some(at) = anyway_route_core::reach::literal(id) {
         return vec![at];
     }
     let Some((host, port)) = id.rsplit_once(':') else {

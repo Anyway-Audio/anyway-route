@@ -12,22 +12,22 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyway_control_client::model::OcaIODirection;
-use anyway_route::core::control::{self, Clock, Listen};
-use anyway_route::core::core::{lock, Core, NewPatch, NewSend, Shared};
-use anyway_route::core::network::{FoundEngine, SeenStream, CAP_DANTE_FOUND};
-use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
-use anyway_route::core::send_state::{LinkKind, PtpState, SendAction, SendReport, SendRules};
-use anyway_route::core::store::{Mode, Store};
-use anyway_route::core::view::matrix::{col_key, row_key, LISTEN_DEVICE};
-use anyway_route::core::view::streams::key_of;
-use anyway_route::core::view::Device;
 use anyway_route::discover;
 use anyway_route::sink::TestSink;
-use anyway_route_mobile::control::Control;
-use anyway_route_mobile::listen::Ear;
-use anyway_route_mobile::{
+use anyway_route_app::control::Control;
+use anyway_route_app::listen::Ear;
+use anyway_route_app::{
     CoreConfig, CoreError, DeviceKind, FeedOption, ListenPatch, ListenSource, MobileCore, Options,
 };
+use anyway_route_core::control::{self, Clock, Listen};
+use anyway_route_core::core::{lock, Core, NewPatch, NewSend, Shared};
+use anyway_route_core::network::{FoundEngine, SeenStream, CAP_DANTE_FOUND};
+use anyway_route_core::patch::{MapEntry, PathEntry, Subscription};
+use anyway_route_core::send_state::{LinkKind, PtpState, SendAction, SendReport, SendRules};
+use anyway_route_core::store::{Mode, Store};
+use anyway_route_core::view::matrix::{col_key, row_key, LISTEN_DEVICE};
+use anyway_route_core::view::streams::key_of;
+use anyway_route_core::view::Device;
 use anyway_stream::clock::ClockModel;
 use anyway_stream::net;
 use anyway_stream::proto::sdp::StreamInfo;
@@ -86,7 +86,7 @@ impl Face {
             None,
             NewPatch {
                 // On the virtual card, so that it has its default send to show.
-                card: Some(anyway_route::core::patch::CardKind::Virtual),
+                card: Some(anyway_route_core::patch::CardKind::Virtual),
                 name: name.into(),
                 device: None,
                 outputs: vec!["Speakers L".into(), "Speakers R".into()],
@@ -138,7 +138,7 @@ impl Face {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let mut aid = [0xa5; 16];
             aid[8..].copy_from_slice(&n.to_be_bytes());
-            lock(&core).set_identity(anyway_route::core::core::Identity { aid, caps: 0 });
+            lock(&core).set_identity(anyway_route_core::core::Identity { aid, caps: 0 });
         }
         Face {
             core,
@@ -197,7 +197,7 @@ fn phone_elsewhere(dir: &Folder) -> Arc<MobileCore> {
 }
 
 /// A phone whose sound output is opened by `audio`.
-fn phone_with(dir: &Folder, audio: anyway_route_mobile::listen::OpenAudio) -> Arc<MobileCore> {
+fn phone_with(dir: &Folder, audio: anyway_route_app::listen::OpenAudio) -> Arc<MobileCore> {
     MobileCore::with_options(
         CoreConfig {
             state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
@@ -270,7 +270,7 @@ fn add_bare(core: &MobileCore, port: u16) -> String {
     assert_eq!(
         core.set_location(id.clone(), "Here".into()),
         Err(CoreError::Refused {
-            reason: anyway_route_mobile::control::YES_FIRST.into()
+            reason: anyway_route_app::control::YES_FIRST.into()
         })
     );
     core.allow_changes(core.shown_device(id.clone()).unwrap())
@@ -1056,7 +1056,7 @@ fn the_reason_is_given_only_when_the_rule_keeps_a_device_away() {
     assert!(!t.own);
     assert_eq!(
         t.reason.as_deref(),
-        Some(anyway_route::core::view::KEPT_AWAY)
+        Some(anyway_route_core::view::KEPT_AWAY)
     );
     // The person's own, switched off: not reached, and no reason.
     let off = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1098,13 +1098,10 @@ fn add_as_mine_saves_the_one_tapped_and_no_other() {
     for id in [a.id(), b.id()] {
         let t = trust(&core, &id).unwrap();
         assert!(!t.own);
-        assert_eq!(
-            t.add.as_deref(),
-            Some(anyway_route::core::view::ADD_AS_MINE)
-        );
+        assert_eq!(t.add.as_deref(), Some(anyway_route_core::view::ADD_AS_MINE));
         assert_eq!(
             t.add_line.as_deref(),
-            Some(anyway_route::core::view::ADD_AS_MINE_LINE)
+            Some(anyway_route_core::view::ADD_AS_MINE_LINE)
         );
         assert_eq!(t.address, id, "where it is reached, shown with its name");
     }
@@ -1112,7 +1109,7 @@ fn add_as_mine_saves_the_one_tapped_and_no_other() {
     // nothing added, and the core says why. Nor is a device no longer listed.
     let alpha = core.shown_device(a.id()).unwrap();
     let bravo = core.shown_device(b.id()).unwrap();
-    let other = anyway_route_mobile::ShownDevice {
+    let other = anyway_route_app::ShownDevice {
         address: bravo.address.clone(),
         ..alpha.clone()
     };
@@ -1120,7 +1117,7 @@ fn add_as_mine_saves_the_one_tapped_and_no_other() {
         core.add_as_mine(other),
         Err(CoreError::Refused { .. })
     ));
-    let gone = anyway_route_mobile::ShownDevice {
+    let gone = anyway_route_app::ShownDevice {
         id: "127.0.0.1:1".into(),
         address: "127.0.0.1:1".into(),
         ..alpha.clone()
@@ -1129,7 +1126,7 @@ fn add_as_mine_saves_the_one_tapped_and_no_other() {
     assert!(!trust(&core, &a.id()).unwrap().own);
     // It says no device ID: not by its row's name and address, only as read on the connection
     // up now.
-    let unread = anyway_route_mobile::ShownDevice {
+    let unread = anyway_route_app::ShownDevice {
         connection: 0,
         ..alpha.clone()
     };
@@ -1171,7 +1168,7 @@ fn phone_held(dir: &Folder) -> Arc<MobileCore> {
 }
 
 /// [`phone_held`] whose sound output, were it opened, is opened by `audio`.
-fn phone_held_with(dir: &Folder, audio: anyway_route_mobile::listen::OpenAudio) -> Arc<MobileCore> {
+fn phone_held_with(dir: &Folder, audio: anyway_route_app::listen::OpenAudio) -> Arc<MobileCore> {
     MobileCore::with_options(
         CoreConfig {
             state_dir: dir.0.join("phone").to_string_lossy().into_owned(),
@@ -1451,7 +1448,7 @@ fn allow_changes_holds_for_a_found_engine_with_an_id() {
     assert_eq!(
         core.set_location(id.clone(), "Here".into()),
         Err(CoreError::Refused {
-            reason: anyway_route_mobile::control::YES_FIRST_NOT_YOURS.into()
+            reason: anyway_route_app::control::YES_FIRST_NOT_YOURS.into()
         })
     );
     core.allow_changes(core.shown_device(id.clone()).unwrap())
@@ -1517,7 +1514,7 @@ fn a_yes_from_pairing_goes_with_forget() {
     assert_eq!(
         core.set_location(id, "Here".into()),
         Err(CoreError::Refused {
-            reason: anyway_route_mobile::control::YES_FIRST.into()
+            reason: anyway_route_app::control::YES_FIRST.into()
         })
     );
 }
@@ -1561,7 +1558,7 @@ fn pairing_counts_for_a_connection_up_only_if_it_is_the_one_shown() {
     let dir = Folder::new("pair-connected");
     let core = phone(&dir);
     let yes_first = Err(CoreError::Refused {
-        reason: anyway_route_mobile::control::YES_FIRST.into(),
+        reason: anyway_route_app::control::YES_FIRST.into(),
     });
     let reached = |id: &str| core.devices().iter().any(|r| r.id == id && r.reachable);
     // The same connection: the yes counts for it.
@@ -1623,7 +1620,7 @@ fn a_device_id_of_an_earlier_connection_lets_no_write_through() {
     assert_eq!(
         core.set_location(id.clone(), "Here".into()),
         Err(CoreError::Refused {
-            reason: anyway_route_mobile::control::YES_FIRST.into()
+            reason: anyway_route_app::control::YES_FIRST.into()
         })
     );
 }
@@ -1632,7 +1629,7 @@ fn a_device_id_of_an_earlier_connection_lets_no_write_through() {
 /// patched, until they say it is the one they mean; and that holds after a restart.
 #[test]
 fn another_engine_at_a_saved_address_is_asked_about() {
-    use anyway_route::core::core::Identity;
+    use anyway_route_core::core::Identity;
     let dir = Folder::new("another");
     let named = |face: &Face, id: u8| {
         lock(&face.core).set_identity(Identity {
@@ -1690,7 +1687,7 @@ fn another_engine_at_a_saved_address_is_asked_about() {
 /// another at that address later is asked about. And one paired with likewise, at once.
 #[test]
 fn an_engine_added_while_connected_is_known_again() {
-    use anyway_route::core::core::Identity;
+    use anyway_route_core::core::Identity;
     let dir = Folder::new("added-connected");
     let named = |face: &Face, id: u8| {
         lock(&face.core).set_identity(Identity {
@@ -2516,7 +2513,7 @@ fn a_listen_again_ends_the_send_held_before_the_listener_stops() {
     let _opened = run_sends(face.core.clone(), stop.clone());
     let held_at_close = Arc::new(Mutex::new(Vec::new()));
     let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let audio: anyway_route_mobile::listen::OpenAudio = {
+    let audio: anyway_route_app::listen::OpenAudio = {
         let (engine, held_at_close, opens) =
             (face.core.clone(), held_at_close.clone(), opens.clone());
         Arc::new(move || {
@@ -2613,7 +2610,7 @@ fn act_on_an_engine_crossing_patches_it_and_again_undoes_it() {
 
     let said = core.act("unlocked".into(), cell.clone()).unwrap();
     let said: serde_json::Value = serde_json::from_str(&said).unwrap();
-    let iso = anyway_route::core::view::isolated;
+    let iso = anyway_route_core::view::isolated;
     let done = format!(
         "{} 1 → {} {} · done",
         iso("Desk"),

@@ -436,7 +436,7 @@ impl Known {
 /// port as given, and an IPv6 address with an interface's name (`[<address>%en0]:65000`) too.
 /// None for anything else: a line of the list must read back as itself.
 pub fn kept_as(id: &str) -> Option<String> {
-    if let Some(at) = anyway_route::core::reach::literal(id) {
+    if let Some(at) = anyway_route_core::reach::literal(id) {
         return Some(at.to_string());
     }
     let (host, port) = id.rsplit_once(':')?;

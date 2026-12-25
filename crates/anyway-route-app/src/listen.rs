@@ -22,17 +22,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use anyway_route::core::core::{lock, Core, NewPatch, Shared};
-use anyway_route::core::patch::Follow as GoesBy;
-use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
-use anyway_route::core::resolve::Fine;
-use anyway_route::core::send_state::{SendClock, SendRules};
-use anyway_route::core::store::{Mode, Store};
 use anyway_route::discover::{Discover, DiscoveryStart};
 use anyway_route::engine::{Clock, Engine, EngineOptions};
 use anyway_route::runner::{PtpPolicy, Runner};
 use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::Sink;
+use anyway_route_core::core::{lock, Core, NewPatch, Shared};
+use anyway_route_core::patch::Follow as GoesBy;
+use anyway_route_core::patch::{MapEntry, PathEntry, Subscription};
+use anyway_route_core::resolve::Fine;
+use anyway_route_core::send_state::{SendClock, SendRules};
+use anyway_route_core::store::{Mode, Store};
 use anyway_stream::browse::{Lookup, StreamEvent};
 use anyway_stream::clock::ClockSource;
 use anyway_stream::delivery::{RunCursor, SilenceCause};
@@ -40,7 +40,7 @@ use anyway_stream::playout::LinkOffset;
 use anyway_stream::proto::sdp::StreamInfo;
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats};
 
-pub use anyway_route::core::view::Ear;
+pub use anyway_route_core::view::Ear;
 
 use crate::api::{CoreError, ListenStats};
 use crate::listen_timing::{
@@ -478,7 +478,7 @@ impl Running {
                 let why = if let Some((follower, follow, leader)) = p.pair() {
                     let name_of = |f: &Feed| {
                         let name = f.stream.as_ref().map_or("", |(_, i)| i.name.as_str());
-                        anyway_route::core::view::display_name(name)
+                        anyway_route_core::view::display_name(name)
                     };
                     if follow.own_seen && !follow.own_playing {
                         listen_timing::stopped(&name_of(follower))
@@ -578,7 +578,7 @@ impl Running {
     /// One edit of the engine's core, at the engine's time.
     fn edit<T>(
         &self,
-        f: impl FnOnce(&mut Core, u64, u64) -> Result<T, anyway_route::core::core::Refused>,
+        f: impl FnOnce(&mut Core, u64, u64) -> Result<T, anyway_route_core::core::Refused>,
     ) -> Result<T, CoreError> {
         let (now, unix) = self.clock.now();
         f(&mut lock(&self.core), now, unix).map_err(|e| CoreError::refused(format!("{e:?}")))
@@ -687,7 +687,7 @@ fn not_heard_word(multicast: bool, sent: bool, app_multicast: bool) -> &'static 
 /// The state in the routing page's words (anyway-route-core `view::fine_text`); "starting"
 /// before the engine has said.
 fn state_word(fine: Option<Fine>) -> String {
-    fine.map_or("starting", anyway_route::core::view::fine_text)
+    fine.map_or("starting", anyway_route_core::view::fine_text)
         .to_string()
 }
 

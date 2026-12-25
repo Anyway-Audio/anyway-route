@@ -82,7 +82,7 @@ fn is_lan(name: &str) -> bool {
 
 /// The subnets the phone is on, of `interfaces` (name, address, netmask; IPv4 and IPv6): each
 /// address of a Wi-Fi or wired interface with its prefix length. Never the cellular link's,
-/// whose subnet is the carrier's. What `anyway_route::core::reach::Reach::own` takes: a
+/// whose subnet is the carrier's. What `anyway_route_core::reach::Reach::own` takes: a
 /// public address is connected to only on one of these.
 pub fn own_subnets(interfaces: &[(String, IpAddr, IpAddr)]) -> Vec<(IpAddr, u8)> {
     let ones = |mask: &IpAddr| match mask {

@@ -12,12 +12,14 @@
 //! `f64`. Names from the network come through as they are in `name`: any length, any script,
 //! possibly empty; `display_name` is the same name as every controller shows it.
 
-pub use anyway_route::core::view::{
+pub use anyway_route_app::view::{
     DeviceDetail, DeviceKind, DeviceRow, Ear, FeedGroup, FeedOption, Health, ListenColumn,
     ListenPatch, ListenSource, OutputPick, SendPick, StreamRow,
 };
 
-pub use crate::listen_timing::ListenTiming;
+pub use anyway_route_app::{
+    CoreError, DeviceTrust, ListenEarReport, ListenReport, ListenStats, ListenTiming,
+};
 
 /// What a device is.
 #[uniffi::remote(Enum)]
@@ -180,19 +182,19 @@ pub fn listen_toggle(patch: ListenPatch, ear: Ear, source: ListenSource) -> List
 /// (`view::PRESS_SETTLE_MS`).
 #[uniffi::export]
 pub fn press_settle_ms() -> u64 {
-    anyway_route::core::view::PRESS_SETTLE_MS
+    anyway_route_app::view::PRESS_SETTLE_MS
 }
 
 /// What a press held back says (`view::PRESS_MOVED`).
 #[uniffi::export]
 pub fn press_moved() -> String {
-    anyway_route::core::view::PRESS_MOVED.to_string()
+    anyway_route_app::view::PRESS_MOVED.to_string()
 }
 
 /// What moved on screen from `before` to `after`, the scroll kept on `anchor` (`view::moved`).
 #[uniffi::export]
 pub fn moved_keys(before: Vec<String>, after: Vec<String>, anchor: Option<String>) -> Vec<String> {
-    anyway_route::core::view::moved(&before, &after, anchor.as_deref())
+    anyway_route_app::view::moved(&before, &after, anchor.as_deref())
 }
 
 #[uniffi::export]
@@ -200,9 +202,24 @@ pub fn listen_want(patch: ListenPatch, ear: Ear, source: ListenSource, on: bool)
     patch.want(ear, source, on)
 }
 
+/// How the ears are timed now.
+#[uniffi::remote(Enum)]
+pub enum ListenTiming {
+    /// Nothing is listened to.
+    Silent,
+    /// One receive, on one ear.
+    OneEar,
+    /// One receive on both ears: the same samples.
+    OneStream,
+    /// Two receives, aligned by RTP timestamp.
+    SharedClock,
+    /// Two receives, each timed by its own packets; `why` says why.
+    ByArrival { why: String },
+}
+
 /// One ear while it plays: what it plays and the counts of the receive that plays it (when
 /// both ears play one stream, both carry that one receive's counts).
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct ListenEarReport {
     pub ear: Ear,
     pub source: ListenSource,
@@ -210,7 +227,7 @@ pub struct ListenEarReport {
 }
 
 /// The listening: each ear (None: silent) and how the two are timed.
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct ListenReport {
     pub left: Option<ListenEarReport>,
     pub right: Option<ListenEarReport>,
@@ -218,7 +235,7 @@ pub struct ListenReport {
 }
 
 /// Whose a device the phone mirrors is, and why it is not connected when the rule keeps it away.
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct DeviceTrust {
     /// As in [`DeviceRow::id`].
     pub id: String,
@@ -242,19 +259,19 @@ pub struct DeviceTrust {
 /// "(no name)" when blank.
 #[uniffi::export]
 pub fn display_name(name: String) -> String {
-    anyway_route::core::view::display_name(&name)
+    anyway_route_app::view::display_name(&name)
 }
 
 /// A name shown where it asks for trust ("Add as mine"): as `display_name` shows it, at most
 /// 40 characters, isolated so that it cannot reorder what is around it.
 #[uniffi::export]
 pub fn short_name(name: String) -> String {
-    anyway_route::core::view::short_name(&name)
+    anyway_route_app::view::short_name(&name)
 }
 
 /// While listening: the counts in cielo's names. A value not known yet is NaN (the ms and ppm
 /// fields) or 0 (the counts).
-#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct ListenStats {
     /// The subscription's state in the routing page's words ("playing", "the stream is not seen
     /// on the network" and the rest); "starting" before the engine has said.
@@ -278,7 +295,7 @@ pub struct ListenStats {
 }
 
 /// Why a call did not do what was asked.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Error)]
+#[uniffi::remote(Error)]
 pub enum CoreError {
     /// The engine (or the core, before asking it) said no; `reason` is one short line.
     Refused { reason: String },
@@ -287,23 +304,3 @@ pub enum CoreError {
     /// No such device or stream.
     NotFound,
 }
-
-impl CoreError {
-    pub(crate) fn refused(reason: impl Into<String>) -> CoreError {
-        CoreError::Refused {
-            reason: reason.into(),
-        }
-    }
-}
-
-impl std::fmt::Display for CoreError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            CoreError::Refused { reason } => write!(f, "refused: {reason}"),
-            CoreError::Unreachable => f.write_str("unreachable"),
-            CoreError::NotFound => f.write_str("not found"),
-        }
-    }
-}
-
-impl std::error::Error for CoreError {}

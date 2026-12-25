@@ -1,0 +1,47 @@
+[package]
+name = "anyway-route-app"
+description = "The one core of the Anyway apps (iPhone, Mac, Windows, Linux): finding and watching engines, and what the screens say"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage = "https://anyway.audio"
+readme = "README.md"
+# The apps' own core: built into them, not published.
+publish = false
+
+[features]
+# Listening on the device the app runs on, as the phone does: Route's engine playing into its
+# sound output, packet-timed. anyway-route-mobile turns it on. Without it (the desktop app)
+# nothing of the engine or of a sound output is built in (scripts/check-app-core.sh).
+listen = ["dep:anyway-route", "dep:anyway-stream", "dep:anyway-stream-audio", "dep:if-addrs"]
+
+[dependencies]
+# The routing model and its screens. Feature `phone`: the Listen columns, the streams only the
+# app hears, the trace from an ear, and the mockups' sample system, which RouteView draws.
+anyway-route-core = { path = "../anyway-route-core", version = "=0.1.0-beta.6", default-features = false, features = ["phone"] }
+serde = "1"
+serde_json = "1"
+# AES70: the controller over OCP.1 on TCP, and the device core's wire layouts and numbers (the
+# same versions anyway-route-core serves the face with).
+anyway-control-client = "=0.1.0-beta.12"
+anyway-control-net = { version = "=0.1.0-beta.12", features = ["controller"] }
+anyway-control-face = { version = "=0.1.0-beta.12", features = ["std", "engine"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+# The interfaces with their netmasks (the search's subnet), as Anyway Stream reads them.
+if-addrs = { version = "0.16", optional = true }
+# Route's engine for listening. Default features off: without its feature `ptp` the code that
+# starts a PTP clock is not built in, and PtpPolicy::Never is the only policy (see
+# src/listen.rs, ptp_never).
+anyway-route = { path = "../anyway-route", default-features = false, optional = true }
+anyway-stream = { version = "=0.1.0-beta.13", optional = true }
+anyway-stream-audio = { version = "=0.1.0-beta.13", optional = true }
+
+[[test]]
+name = "control"
+required-features = ["listen"]
+
+[[test]]
+name = "listen"
+required-features = ["listen"]

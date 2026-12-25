@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use crate::api::ListenTiming;
 use anyway_stream::clock::{ClockModel, ClockSource};
 use anyway_stream::proto::sdp::{RefClock, StreamInfo};
 
@@ -127,21 +128,6 @@ impl ClockSource for FollowClock {
     fn stream_timed(&self) -> Option<bool> {
         Some(true)
     }
-}
-
-/// How the ears are timed now.
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum ListenTiming {
-    /// Nothing is listened to.
-    Silent,
-    /// One receive, on one ear.
-    OneEar,
-    /// One receive on both ears: the same samples.
-    OneStream,
-    /// Two receives, aligned by RTP timestamp.
-    SharedClock,
-    /// Two receives, each timed by its own packets; `why` says why.
-    ByArrival { why: String },
 }
 
 /// Why two streams are timed by arrival.

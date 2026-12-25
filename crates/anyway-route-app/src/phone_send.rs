@@ -20,8 +20,8 @@ use anyway_control_client::model::{
     OcaIODirection, OcaMediaStreamCastMode, OcaMediaStreamEndpoint, OcaMultiMap, OcaSecurityType,
 };
 use anyway_control_face::transport::no_stream_mode;
-use anyway_route::core::patch::MapEntry;
-use anyway_route::core::view::{self as model, Device};
+use anyway_route_core::patch::MapEntry;
+use anyway_route_core::view::{self as model, Device};
 use anyway_stream::proto::sdp::{Sdp, StreamInfo};
 
 use crate::api::CoreError;

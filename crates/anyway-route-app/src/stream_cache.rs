@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use anyway_route::core::view::{self as model, StreamRow};
+use anyway_route_core::view::{self as model, StreamRow};
 
 /// The file in the core's state directory.
 pub const FILE: &str = "streams-last.tsv";

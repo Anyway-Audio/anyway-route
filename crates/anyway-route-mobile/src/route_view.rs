@@ -1,206 +1,102 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Chase Fiore
 
-//! The screens: anyway-route-core's view of the devices as one object, [`RouteView`], whose
-//! methods return the core's serde JSON, the same the routing page's module returns
-//! (`tools/anyway-route-page`). A bad input gives `{"error": "..."}`, never a panic. Also the
-//! words of the phone's own link and ears.
+//! The screens ([`anyway_route_app::route_view`]), for Swift.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
-
-use anyway_route::core::view::matrix::{self, ListenOptions, Matrix, MatrixOptions};
-use anyway_route::core::view::status::{Status, StatusKind};
-use anyway_route::core::view::trace_view::TraceViewOptions;
-use anyway_route::core::view::tree::TreeOptions;
-use anyway_route::core::view::{
-    alerts, device_page, fold, location, lock, sample, trace, trace_view, tree, Device,
-};
-use serde::de::DeserializeOwned;
-use serde::Serialize;
-use serde_json::{json, Value};
-
-use crate::api::{Ear, ListenEarReport, ListenReport, ListenSource};
-use crate::listen_timing::ListenTiming;
-
-fn error(why: impl std::fmt::Display) -> String {
-    json!({ "error": why.to_string() }).to_string()
-}
-
-fn to_json(v: &impl Serialize) -> String {
-    serde_json::to_string(v).unwrap_or_else(error)
-}
-
-fn read<T: DeserializeOwned>(json: &str) -> Result<T, String> {
-    serde_json::from_str(json).map_err(|e| e.to_string())
-}
-
-/// "locked" or "unlocked".
-pub(crate) fn mode_of(mode: &str) -> Result<lock::Mode, String> {
-    serde_json::from_value(Value::from(mode)).map_err(|e| e.to_string())
-}
-
-/// What was tapped, from its JSON.
-pub(crate) fn target_of(json: &str) -> Result<lock::Target, String> {
-    read(json)
-}
-
-fn set(keys: Vec<String>) -> BTreeSet<String> {
-    keys.into_iter().collect()
-}
-
-/// The matrix the phone draws: by location, its devices split by kind.
-pub(crate) fn drawn(devices: &[Device], listen: Option<ListenOptions>) -> Matrix {
-    matrix::matrix(
-        devices,
-        &MatrixOptions {
-            by_location: true,
-            split_kind: true,
-            home: None,
-            listen,
-        },
-    )
-}
 
 /// The routing view of the devices as they stood when it was made: their matrix, built once.
 #[derive(uniffi::Object)]
-pub struct RouteView {
-    /// Shared by a view and the views focused from it.
-    pub(crate) devices: Arc<Vec<Device>>,
-    pub(crate) matrix: Matrix,
-}
-
-impl RouteView {
-    pub(crate) fn of(devices: Vec<Device>, listen: ListenOptions) -> Arc<RouteView> {
-        let matrix = drawn(&devices, Some(listen));
-        Arc::new(RouteView {
-            devices: Arc::new(devices),
-            matrix,
-        })
-    }
-}
+pub struct RouteView(pub(crate) Arc<anyway_route_app::RouteView>);
 
 #[uniffi::export]
 impl RouteView {
     /// The view of the mockups' sample system.
     #[uniffi::constructor]
     pub fn sample() -> Arc<RouteView> {
-        let (devices, listen) = sample::mockup_devices();
-        RouteView::of(devices, listen)
+        Arc::new(RouteView(anyway_route_app::RouteView::sample()))
     }
 
     /// The matrix.
     pub fn matrix(&self) -> String {
-        to_json(&self.matrix)
+        self.0.matrix()
     }
 
     /// The rows as drawn with `folds` closed.
     pub fn rows(&self, folds: Vec<String>) -> String {
-        to_json(&fold::drawn_rows(&self.matrix, &set(folds)))
+        self.0.rows(folds)
     }
 
     /// The columns as drawn with `folds` closed.
     pub fn columns(&self, folds: Vec<String>) -> String {
-        to_json(&fold::drawn_columns(&self.matrix, &set(folds)))
+        self.0.columns(folds)
     }
 
     /// Whether anything is on, and any problem, among the crossings of `rows` and `cols`.
     pub fn summary(&self, rows: Vec<String>, cols: Vec<String>) -> String {
-        to_json(&fold::summary(&self.matrix, &rows, &cols))
+        self.0.summary(rows, cols)
     }
 
     /// The view focused on one device (a new view).
     pub fn focus(&self, device: String) -> Arc<RouteView> {
-        Arc::new(RouteView {
-            devices: Arc::clone(&self.devices),
-            matrix: fold::focus(&self.matrix, &device),
-        })
+        Arc::new(RouteView(self.0.focus(device)))
     }
 
     /// The trace from `from_json` (a `TraceFrom`) in the phone's words.
     pub fn trace_view(&self, from_json: String) -> String {
-        match read::<trace::TraceFrom>(&from_json) {
-            Ok(from) => to_json(&trace_view::trace_view(
-                &self.matrix,
-                &self.devices,
-                &from,
-                &TraceViewOptions { phone: true },
-            )),
-            Err(e) => error(e),
-        }
+        self.0.trace_view(from_json)
     }
 
     /// The tree; `options_json`: `TreeOptions`.
     pub fn tree(&self, options_json: String) -> String {
-        match read::<TreeOptions>(&options_json) {
-            Ok(o) => to_json(&tree::tree(&self.matrix, &self.devices, &o)),
-            Err(e) => error(e),
-        }
+        self.0.tree(options_json)
     }
 
     /// What a tap on `target_json` (a `Target`) means in `mode` ("locked" or "unlocked").
     /// A plan is named by its device only: `MobileCore::act` carries it out.
     pub fn tap(&self, mode: String, target_json: String) -> String {
-        let asked = mode_of(&mode).and_then(|m| Ok((m, target_of(&target_json)?)));
-        let (mode, target) = match asked {
-            Ok(a) => a,
-            Err(e) => return error(e),
-        };
-        match lock::tap(&self.matrix, &self.devices, mode, &target) {
-            lock::Tap::Plan { device, .. } => json!({ "type": "plan", "device": device }),
-            lock::Tap::Open { open } => json!({ "type": "open", "open": open }),
-            lock::Tap::Listen { ear, source } => {
-                json!({ "type": "listen", "ear": ear, "source": source })
-            }
-            lock::Tap::Nothing { why } => json!({ "type": "nothing", "why": why }),
-        }
-        .to_string()
+        self.0.tap(mode, target_json)
     }
 
     /// The crossing of `row` and `col` in words; None when either is no longer there.
     pub fn crossing(&self, mode: String, row: String, col: String) -> Option<String> {
-        match mode_of(&mode) {
-            Ok(mode) => {
-                lock::crossing(&self.matrix, &self.devices, mode, &row, &col).map(|c| to_json(&c))
-            }
-            Err(e) => Some(error(e)),
-        }
+        self.0.crossing(mode, row, col)
     }
 
     /// Every engine's alerts, fail first, then newest.
     pub fn alerts(&self) -> String {
-        to_json(&alerts::alert_list(&self.devices))
+        self.0.alerts()
     }
 
     /// Engine `id` opened; None for a device that is no engine.
     pub fn device_page(&self, id: String) -> Option<String> {
-        device_page::device_page(&self.matrix, &self.devices, &id).map(|p| to_json(&p))
+        self.0.device_page(id)
     }
 
     /// What to offer while a location is typed for device `except`.
     pub fn location_suggest(&self, except: String, typed: String) -> String {
-        to_json(&location::suggest(&self.devices, &except, &typed))
+        self.0.location_suggest(except, typed)
     }
 
     /// The near-duplicate question for what is typed; None when there is none to ask.
     pub fn location_question(&self, except: String, typed: String) -> Option<String> {
-        location::question(&self.devices, &except, &typed).map(|q| to_json(&q))
+        self.0.location_question(except, typed)
     }
 
     /// Whose each row and column is (`lock::Owners`): a crossing is a device's own send on
     /// its own receive when its row's and its column's are the same.
     pub fn owners(&self) -> String {
-        to_json(&lock::owners(&self.matrix, &self.devices))
+        self.0.owners()
     }
 
     /// The matrix's devices, each once, as "From here" and the focus offer them.
     pub fn devices(&self) -> String {
-        to_json(&fold::devices(&self.matrix))
+        self.0.devices()
     }
 
     /// Why device `id` has no page (`device_page::NoPage`); None when it has one.
     pub fn no_page(&self, id: String) -> Option<String> {
-        device_page::no_page(&self.devices, &id).map(|p| to_json(&p))
+        self.0.no_page(id)
     }
 }
 
@@ -208,384 +104,5 @@ impl RouteView {
 /// the desktop).
 #[uniffi::export]
 pub fn lock_default(screen: String) -> String {
-    let screen = match screen.as_str() {
-        "phone" => lock::Screen::Phone,
-        _ => lock::Screen::Desktop,
-    };
-    match lock::Mode::default_for(screen) {
-        lock::Mode::Locked => "locked",
-        lock::Mode::Unlocked => "unlocked",
-    }
-    .to_string()
-}
-
-/// The phone's link in a word.
-pub(crate) fn link_word(reachable: bool, searching: bool) -> &'static str {
-    if reachable {
-        "Live"
-    } else if searching {
-        "Searching"
-    } else {
-        "No devices"
-    }
-}
-
-/// An ear's receive as the matrix and the trace say a state.
-pub(crate) fn listen_status(e: &ListenEarReport) -> Status {
-    let state = e.stats.state.as_str();
-    let (kind, words) = if e.stats.unheard {
-        // The state then says why nothing is heard.
-        (StatusKind::NoSound, state.to_string())
-    } else if state == "playing" {
-        (StatusKind::Playing, "Playing".to_string())
-    } else {
-        let mut letters = state.chars();
-        let words = letters.next().map_or_else(String::new, |first| {
-            first.to_uppercase().chain(letters).collect()
-        });
-        (StatusKind::Unknown, words)
-    };
-    Status {
-        kind,
-        words,
-        reason: String::new(),
-        heard_ms: None,
-    }
-}
-
-/// What an ear plays: `stream` (the name of `source`'s stream as shown) and the channel, then
-/// the input its sender carries there, when an engine says.
-pub(crate) fn heard_label(devices: &[Device], stream: &str, source: &ListenSource) -> String {
-    let said = format!("{stream} {}", source.channel);
-    // A stream's key: its destination and its name as the network gives it.
-    let Some((destination, name)) = source.stream.split_once('|') else {
-        return said;
-    };
-    let from = trace::TraceFrom::Send {
-        name: name.to_string(),
-        destination: destination.to_string(),
-        channel: source.channel,
-    };
-    let input = trace::trace(&drawn(devices, None), devices, &from)
-        .lines
-        .into_iter()
-        .flatten()
-        .find(|step| step.kind == trace::StepKind::Input);
-    match input {
-        Some(i) => format!("{said} {}", i.label),
-        None => said,
-    }
-}
-
-/// How the two ears are timed, in a sentence; "" with one ear. `label` names what an ear
-/// plays, `stream` a stream.
-pub(crate) fn listen_note(
-    r: &ListenReport,
-    label: impl Fn(&ListenSource) -> String,
-    stream: impl Fn(&str) -> String,
-) -> String {
-    let (Some(left), Some(right)) = (&r.left, &r.right) else {
-        return String::new();
-    };
-    let apart = || {
-        format!(
-            "Listen {} plays {}, a stream of its own",
-            Ear::Right.side(),
-            label(&right.source)
-        )
-    };
-    match &r.timing {
-        ListenTiming::SharedClock => {
-            format!("{}, kept in step with {}.", apart(), Ear::Left.side())
-        }
-        ListenTiming::ByArrival { why } => format!("{}, played by arrival: {why}.", apart()),
-        ListenTiming::OneStream => format!("Both ears play {}.", stream(&left.source.stream)),
-        ListenTiming::Silent | ListenTiming::OneEar => String::new(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::api::{ListenEarReport, ListenStats};
-    use crate::{ListenSource, ListenTiming};
-    use serde_json::Value;
-
-    fn value(json: &str) -> Value {
-        serde_json::from_str(json).unwrap()
-    }
-
-    /// The key of the row of Stage 1-8 channel 8.
-    fn vox_row(v: &RouteView) -> String {
-        let m = value(&v.matrix());
-        let mut found = Vec::new();
-        for l in m["sends"].as_array().unwrap() {
-            for d in l["devices"].as_array().unwrap() {
-                for g in d["groups"].as_array().unwrap() {
-                    if g["name"] != "Stage 1-8" {
-                        continue;
-                    }
-                    for c in g["channels"].as_array().unwrap() {
-                        if c["n"] == 8 {
-                            found.push(c["key"].as_str().unwrap().to_string());
-                        }
-                    }
-                }
-            }
-        }
-        assert_eq!(found.len(), 1);
-        found.remove(0)
-    }
-
-    const LEFT: &str = "o\u{1}\u{2}listen\u{1}1";
-
-    #[test]
-    fn the_sample_view_draws_listen_first_and_its_json_is_the_cores() {
-        let v = RouteView::sample();
-        let cols = value(&v.columns(vec![]));
-        assert_eq!(cols[0]["type"], "channel");
-        assert_eq!(cols[0]["device"], "\u{2}listen");
-        let c = value(
-            &v.crossing("locked".into(), vox_row(&v), LEFT.into())
-                .unwrap(),
-        );
-        let iso = anyway_route::core::view::isolated;
-        let from = format!(
-            "{} · {} · 8 {}",
-            iso("Stagebox A"),
-            iso("Stage 1-8"),
-            iso("Vox")
-        );
-        assert_eq!(c["from"], from);
-        assert_eq!(c["then"], "playing · let go to trace");
-    }
-
-    #[test]
-    fn a_view_of_heard_streams_lists_their_rows() {
-        let (devices, mut listen) = sample::mockup_devices();
-        listen.heard = vec![crate::StreamRow {
-            id: "239.1.2.3:5004|Lobby feed".into(),
-            name: "Lobby feed".into(),
-            display_name: "Lobby feed".into(),
-            origin: String::new(),
-            format: String::new(),
-            channels: 2,
-            stale: false,
-            off: false,
-        }];
-        let m = value(&RouteView::of(devices, listen).matrix());
-        let group = m["sends"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|l| l["devices"].as_array().unwrap())
-            .filter(|d| d["name"] == "Not seen")
-            .flat_map(|d| d["groups"].as_array().unwrap())
-            .find(|g| g["name"] == "Lobby feed")
-            .expect("the heard stream's group");
-        assert_eq!(group["channels"].as_array().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn a_tap_says_what_it_would_do() {
-        let v = RouteView::sample();
-        let cell = serde_json::json!({ "type": "cell", "row": vox_row(&v), "col": LEFT });
-        let locked = value(&v.tap("locked".into(), cell.to_string()));
-        assert_eq!(locked["type"], "open");
-        assert_eq!(locked["open"]["type"], "trace");
-        let unlocked = value(&v.tap("unlocked".into(), cell.to_string()));
-        assert_eq!(unlocked["type"], "listen");
-        assert_eq!(unlocked["ear"], "left");
-        assert_eq!(unlocked["source"]["channel"], 8);
-        // A crossing of an engine: the engine, without the calls.
-        let m = value(&v.matrix());
-        let col = m["receives"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|l| l["devices"].as_array().unwrap())
-            .find(|d| d["key"] == "lobby")
-            .unwrap()["blocks"][0]["channels"][0]["key"]
-            .clone();
-        let cell = serde_json::json!({ "type": "cell", "row": vox_row(&v), "col": col });
-        assert_eq!(
-            value(&v.tap("unlocked".into(), cell.to_string())),
-            serde_json::json!({ "type": "plan", "device": "lobby" })
-        );
-    }
-
-    #[test]
-    fn every_screen_has_its_json() {
-        let v = RouteView::sample();
-        assert!(value(&v.matrix())["sends"].is_array());
-        assert!(value(&v.rows(vec![])).is_array());
-        assert_eq!(
-            value(&v.summary(vec![vox_row(&v)], vec![LEFT.into()]))["on"],
-            true
-        );
-        let from = serde_json::json!({ "type": "listen", "ear": "left" });
-        assert!(value(&v.trace_view(from.to_string()))["sections"].is_array());
-        assert!(value(&v.tree("{}".into()))["locations"].is_array());
-        assert_eq!(
-            value(&v.alerts())[0]["text"],
-            "Console mix: no sound arriving"
-        );
-        assert_eq!(value(&v.device_page("amp".into()).unwrap())["id"], "amp");
-        assert_eq!(v.device_page("nothing".into()), None);
-        assert_eq!(v.crossing("locked".into(), "x".into(), "y".into()), None);
-        assert!(value(&v.location_suggest("amp".into(), "F".into())).is_array());
-        assert_eq!(v.location_question("amp".into(), "House".into()), None);
-        assert!(v
-            .location_question("amp".into(), "house".into())
-            .is_some_and(|q| q.contains("\"take\"")));
-        let focused = value(&v.focus("lobby".into()).matrix());
-        let receivers: Vec<&Value> = focused["receives"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|l| l["devices"].as_array().unwrap())
-            .collect();
-        assert_eq!(receivers.len(), 1);
-        assert_eq!(receivers[0]["key"], "lobby");
-    }
-
-    #[test]
-    fn the_owners_the_devices_and_a_missing_page_are_the_cores() {
-        let v = RouteView::sample();
-        let o = value(&v.owners());
-        // Laptop's own send row is its own; every column names its engine.
-        let laptop_rows = o["rows"]
-            .as_object()
-            .unwrap()
-            .values()
-            .filter(|d| *d == "l")
-            .count();
-        assert!(laptop_rows > 0);
-        assert_eq!(o["cols"][LEFT], "\u{2}listen");
-        let keys: Vec<String> = value(&v.devices())
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|d| d["key"].as_str().unwrap().to_string())
-            .collect();
-        assert!(keys.contains(&"lobby".to_string()));
-        assert!(!keys.iter().any(|k| k.starts_with('\u{2}')));
-        assert_eq!(v.no_page("amp".into()), None);
-        assert_eq!(
-            value(&v.no_page("gone".into()).unwrap()),
-            serde_json::json!({ "kind": "gone", "words": "This device is gone" })
-        );
-    }
-
-    #[test]
-    fn a_bad_target_is_an_error_in_json_not_a_panic() {
-        let v = RouteView::sample();
-        assert!(v.tap("locked".into(), "{".into()).contains("\"error\""));
-        assert!(v.tap("ajar".into(), "{}".into()).contains("\"error\""));
-        assert!(v.trace_view("{".into()).contains("\"error\""));
-        assert!(v.tree("[".into()).contains("\"error\""));
-        assert!(v
-            .crossing("ajar".into(), "x".into(), "y".into())
-            .is_some_and(|c| c.contains("\"error\"")));
-    }
-
-    #[test]
-    fn the_phone_opens_locked() {
-        assert_eq!(lock_default("phone".into()), "locked");
-        assert_eq!(lock_default("desktop".into()), "unlocked");
-    }
-
-    #[test]
-    fn the_link_is_live_then_searching_then_no_devices() {
-        assert_eq!(link_word(true, true), "Live");
-        assert_eq!(link_word(true, false), "Live");
-        assert_eq!(link_word(false, true), "Searching");
-        assert_eq!(link_word(false, false), "No devices");
-    }
-
-    fn ear(ear: Ear, stream: &str, state: &str, unheard: bool) -> ListenEarReport {
-        ListenEarReport {
-            ear,
-            source: ListenSource {
-                stream: stream.into(),
-                channel: 1,
-            },
-            stats: ListenStats {
-                state: state.into(),
-                unheard,
-                received: 0,
-                lost: 0,
-                late: 0,
-                duplicated: 0,
-                reordered: 0,
-                dropouts: 0,
-                underrun_frames: 0,
-                resyncs: 0,
-                jitter_ms: f64::NAN,
-                longest_dropout_ms: f64::NAN,
-                delay_ms: f64::NAN,
-                margin_ms: f64::NAN,
-                rate_correction_ppm: f64::NAN,
-            },
-        }
-    }
-
-    #[test]
-    fn an_ears_state_is_a_status() {
-        let s = listen_status(&ear(Ear::Left, "a", "playing", false));
-        assert_eq!((s.kind, s.words.as_str()), (StatusKind::Playing, "Playing"));
-        let why = "not heard: the stream is not being sent";
-        let s = listen_status(&ear(Ear::Left, "a", why, true));
-        assert_eq!((s.kind, s.words.as_str()), (StatusKind::NoSound, why));
-        let s = listen_status(&ear(Ear::Left, "a", "starting", false));
-        assert_eq!(
-            (s.kind, s.words.as_str()),
-            (StatusKind::Unknown, "Starting")
-        );
-    }
-
-    #[test]
-    fn what_an_ear_plays_is_named_with_the_senders_input() {
-        let (devices, listen) = sample::mockup_devices();
-        let right = ListenSource {
-            stream: listen.columns[1].current.clone().unwrap().stream,
-            channel: 2,
-        };
-        assert_eq!(
-            heard_label(&devices, "Console mix", &right),
-            "Console mix 2 Main R"
-        );
-        // No engine says what it carries: the stream and its channel.
-        let unknown = ListenSource {
-            stream: "239.0.0.9:5004|Elsewhere".into(),
-            channel: 1,
-        };
-        assert_eq!(heard_label(&devices, "Elsewhere", &unknown), "Elsewhere 1");
-    }
-
-    #[test]
-    fn the_note_says_how_the_two_ears_are_timed() {
-        let report = |timing, right: Option<&str>| ListenReport {
-            left: Some(ear(Ear::Left, "a", "playing", false)),
-            right: right.map(|s| ear(Ear::Right, s, "playing", false)),
-            timing,
-        };
-        let label = |_: &ListenSource| "Console mix 2 Main R".to_string();
-        let stream = |_: &str| "Stage 1-8".to_string();
-        let note = |r: &ListenReport| listen_note(r, label, stream);
-        assert_eq!(
-            note(&report(ListenTiming::SharedClock, Some("b"))),
-            "Listen Right plays Console mix 2 Main R, a stream of its own, kept in step with Left."
-        );
-        let why = "the streams are not timed by one clock";
-        assert_eq!(
-            note(&report(ListenTiming::ByArrival { why: why.into() }, Some("b"))),
-            format!("Listen Right plays Console mix 2 Main R, a stream of its own, played by arrival: {why}.")
-        );
-        assert_eq!(
-            note(&report(ListenTiming::OneStream, Some("a"))),
-            "Both ears play Stage 1-8."
-        );
-        assert_eq!(note(&report(ListenTiming::OneEar, None)), "");
-    }
+    anyway_route_app::lock_default(screen)
 }
