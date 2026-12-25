@@ -62,6 +62,7 @@ It is somebody else's content.
 - From one engine to another the way is over the app's own page. The page left is out of sight and
   reach at once, so that no press meant for one engine reaches another; the app's own page stays
   until the new one is there, or says that it does not open.
+- The window is there before the core is, and says what it waits for, or why it cannot start.
 - A page that will not go is closed with its window after 5 s, and a new window opens.
 - When the process that draws a page ends, or the page gives no sign of life for some 15 s, the app
   says so and loads the page again, at most three times a minute.

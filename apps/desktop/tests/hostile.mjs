@@ -55,8 +55,8 @@ let child = null;
 let err = "";
 async function launch(more = {}, cmd = APP, args = []) {
   err = "";
-  const c = (child = spawn(cmd, args, { env: { ...env, TAURI_WEBVIEW_AUTOMATION: "", ...more }, stdio: ["ignore", "ignore", "pipe"] }));
-  c.stderr.on("data", (d) => (err += d));
+  const c = (child = spawn(cmd, args, { env: { ...env, TAURI_WEBVIEW_AUTOMATION: "", ...more }, stdio: ["ignore", "pipe", "pipe"] }));
+  for (const s of [c.stdout, c.stderr]) s.on("data", (d) => (err += d));
   c.gone = new Promise((r) => c.on("exit", (code, signal) => r((c.over = `${code ?? signal}`))));
   await until("a window", () => windows().length === 1);
 }
@@ -282,6 +282,28 @@ const scenes = {
   },
   async full() {
     await fullDisk();
+  },
+  async start() {
+    show("/quiet");
+    const from = Date.now();
+    await launch({ ANYWAY_FAKE_START: "4 1" }, APP, ["--engine", other.origin.slice(7)]);
+    const opened = Date.now() - from;
+    await sleep(1500);
+    shoot("starting");
+    const starting = picture();
+    ok(asked("/quiet") === 0 && (await labels())[0] === "Starting", `a core that takes its time to start: the window is there after ${opened} ms, and says so`);
+    await until("why not", async () => /cannot start/.test((await labels())[0]), 8000);
+    await sleep(500);
+    shoot("cannot-start");
+    ok(picture() !== starting, "when it cannot start, the window and the tray say why");
+    await until("the page", () => asked("/quiet"), 15000);
+    ok(err.includes(`fake core: address ${other.origin.slice(7)}`), "it is started again by itself, and asked for the engine that was named at the start");
+    await end();
+    await launch({ ANYWAY_FAKE_START: "30" });
+    await sleep(1000);
+    await key("ctrl+q");
+    await until("gone", () => !alive(), 3000);
+    ok(child.over === "0", "Ctrl+Q ends the app while it starts");
   },
   async tray() {
     await on("/quiet");

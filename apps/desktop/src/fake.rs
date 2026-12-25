@@ -7,6 +7,7 @@
 #![allow(clippy::print_stderr, clippy::print_stdout)]
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -94,7 +95,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Fake {
-    pub fn start(engine: Option<String>, changed: Changed) -> Fake {
+    /// `ANYWAY_FAKE_START`: the seconds it takes, and how often it fails first ("3 1").
+    pub fn start(engine: Option<String>, changed: Changed) -> Result<Fake, String> {
+        static FAILED: AtomicU32 = AtomicU32::new(0);
+        let how = std::env::var("ANYWAY_FAKE_START").unwrap_or_default();
+        let mut how = how.split(' ').map(|n| n.parse().unwrap_or(0));
+        let (takes, fails) = (how.next().unwrap_or(0), how.next().unwrap_or(0));
+        std::thread::sleep(Duration::from_secs(takes.into()));
+        if FAILED.fetch_add(1, Ordering::SeqCst) < fails {
+            return Err("The app cannot start: the disk does not answer".into());
+        }
         let fake = Fake {
             state: Arc::new(Mutex::new((nothing(), Vec::new()))),
             changed,
@@ -105,7 +115,7 @@ impl Fake {
         if let Some(path) = std::env::var_os("ANYWAY_FAKE_CORE") {
             fake.follow(path.into());
         }
-        fake
+        Ok(fake)
     }
 
     fn follow(&self, path: PathBuf) {

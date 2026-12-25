@@ -4,6 +4,13 @@
 //! Words of the window itself which the apps' one core does not have yet (its words:
 //! crates/anyway-route-app/src/words.rs), kept together until it does; and `note!`.
 
+/// While the core reads its folder, which waits for another copy of the app that is ending, and for
+/// a disk.
+pub const STARTING: &str = "Starting";
+pub const STARTING_WAITS: &str = "Reading what the app keeps on this computer.";
+/// Under why it did not.
+pub const STARTING_AGAIN: &str = "No engine is watched. It is tried again by itself.";
+
 /// Over the app's own page while an engine's page is on its way.
 pub fn opening(who: &str) -> String {
     format!("Opening {who}")

@@ -39,6 +39,10 @@ const WINDOW: &str = "main";
 /// hundred.
 const BROWSER_EVERY: Duration = Duration::from_secs(1);
 
+/// How long until the core is started again when it could not: first, and at most. A disk that hangs
+/// holds a thread each time.
+const START_AGAIN: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(60)];
+
 /// The least time between two questions that nobody may have brought about by a press.
 const UNSURE_EVERY: Duration = Duration::from_secs(60);
 
@@ -81,8 +85,13 @@ enum Stay {
 }
 
 struct Shell {
-    /// None once the app ends: its folder is written and its connections closed by then.
+    /// None until it has started, and once the app ends: its folder is written and its connections
+    /// closed by then.
     core: Mutex<Option<Arc<dyn Core>>>,
+    /// Shown while there is none.
+    before: Mutex<Shown>,
+    /// What was asked for meanwhile, the last of it.
+    asked_before: Mutex<Option<Ask>>,
     guard: Mutex<Guard>,
     /// What is drawn now.
     drawn: Mutex<Option<Shown>>,
@@ -210,13 +219,6 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
             Err(e) => note!("whether the app runs already is not known: {e}"),
         }
     }
-    let teller = app.clone();
-    let config = Config {
-        state_dir: folder.clone(),
-        engine: None,
-        loopback: true,
-    };
-    let core = start(config, Arc::new(move || refresh_soon(&teller)))?;
     let (bar, engines) = menu_bar(app)?;
     // macOS has one menu bar for the app, whatever its window is given.
     #[cfg(target_os = "macos")]
@@ -225,7 +227,9 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
     let url = guard.own_now();
     let place = Place::load(&folder).fit(&screens(app));
     app.manage(Shell {
-        core: Mutex::new(Some(core.into())),
+        core: Mutex::new(None),
+        before: Mutex::new(before(say::STARTING, say::STARTING_WAITS, false)),
+        asked_before: Mutex::new(None),
         guard: Mutex::new(guard),
         drawn: Mutex::new(None),
         stay: Mutex::new(Stay::No),
@@ -273,12 +277,61 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         system::notices::hear_presses(app);
         system::notices::look(app);
     }
+    start_core(app, start);
     // Not by Config: an address that is none is then said in the window, and the app runs.
     if let Some(engine) = options.engine {
         app.state::<Shell>().ask(app, Ask::Address(engine));
     }
     refresh_soon(app);
     Ok(())
+}
+
+/// What the window says while there is no core.
+fn before(heading: &str, line: &str, problem: bool) -> Shown {
+    Shown {
+        summary: heading.into(),
+        problem,
+        view: View::Say {
+            heading: heading.into(),
+            lines: vec![line.into()],
+            offer: None,
+        },
+        ..nothing()
+    }
+}
+
+/// Starts the core on a thread of its own: it waits for a second copy of the app and for the disk.
+/// When it cannot, the window says why, and it is tried again.
+fn start_core(app: &AppHandle, start: Start) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let shell = app.state::<Shell>();
+        let mut wait = START_AGAIN[0];
+        loop {
+            let teller = app.clone();
+            let config = Config {
+                state_dir: shell.folder.clone(),
+                engine: None,
+                loopback: true,
+            };
+            match start(config, Arc::new(move || refresh_soon(&teller))) {
+                Ok(core) => {
+                    *lock(&shell.core) = Some(core.into());
+                    if let Some(ask) = lock(&shell.asked_before).take() {
+                        shell.ask(&app, ask);
+                    }
+                    return refresh_soon(&app);
+                }
+                Err(why) => {
+                    note!("{why}");
+                    *lock(&shell.before) = before(&why, say::STARTING_AGAIN, true);
+                    refresh_soon(&app);
+                }
+            }
+            std::thread::sleep(wait);
+            wait = (wait * 2).min(START_AGAIN[1]);
+        }
+    });
 }
 
 fn screens(app: &AppHandle) -> Vec<place::Screen> {
@@ -580,14 +633,17 @@ impl Shell {
 
     fn ask(&self, app: &AppHandle, ask: Ask) {
         let error = match (self.core(), ask) {
-            (None, _) => return,
-            (Some(_), Ask::Ready) => {
+            (_, Ask::Ready) => {
                 lock(&self.guard).own_is_there();
                 return later(app, Duration::ZERO, |app| {
                     if let Some(w) = app.get_webview_window(WINDOW) {
                         said("own page", app.state::<Shell>().own_is_there(&w));
                     }
                 });
+            }
+            (None, ask) => {
+                *lock(&self.asked_before) = Some(ask);
+                return self.asked(app);
             }
             (Some(core), Ask::Forget(id)) => {
                 core.forget(&id);
@@ -651,7 +707,7 @@ impl Shell {
     fn refresh(&self, app: &AppHandle) {
         let (notices, new) = match self.core() {
             Some(core) => (core.notices(), self.with_own(core.shown())),
-            None => return,
+            None => (Vec::new(), self.with_own(lock(&self.before).clone())),
         };
         for notice in notices {
             notify(app, notice);
