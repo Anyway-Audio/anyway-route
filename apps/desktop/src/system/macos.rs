@@ -10,12 +10,16 @@ use std::time::{Duration, Instant};
 
 use block2::{Block, RcBlock};
 use objc2::rc::Retained;
-use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAlert, NSAlertSecondButtonReturn, NSEvent, NSEventMask, NSModalResponse, NSWindow,
 };
-use objc2_foundation::{NSError, NSString, NSURLErrorCancelled, NSURLErrorDomain, ns_string};
+use objc2_foundation::{
+    NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions,
+    NSObjectNSKeyValueObserverRegistration, NSString, NSURLErrorCancelled, NSURLErrorDomain,
+    ns_string,
+};
 use objc2_web_kit::{
     WKContentRuleList, WKContentRuleListStore, WKFrameInfo, WKMediaCaptureType, WKNavigation,
     WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
@@ -48,6 +52,18 @@ struct Hears {
     app: AppHandle,
     /// wry's own, which goes on doing its work.
     wry: Retained<ProtocolObject<dyn WKNavigationDelegate>>,
+    of: Retained<WKWebView>,
+}
+
+impl Drop for Ear {
+    fn drop(&mut self) {
+        // SAFETY: observed since `set_up`.
+        unsafe {
+            self.ivars()
+                .of
+                .removeObserver_forKeyPath(self, ns_string!("URL"))
+        };
+    }
 }
 
 define_class!(
@@ -57,6 +73,24 @@ define_class!(
     struct Ear;
 
     unsafe impl NSObjectProtocol for Ear {}
+
+    impl Ear {
+        /// The address has changed: history.replaceState and pushState too give this program one each.
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn moved(
+            &self,
+            _path: Option<&NSString>,
+            _of: Option<&AnyObject>,
+            _change: Option<&NSDictionary<NSKeyValueChangeKey, AnyObject>>,
+            _context: *mut std::ffi::c_void,
+        ) {
+            // SAFETY: a getter, on the main thread, where WebKit tells of it.
+            let url = unsafe { self.ivars().of.URL() }.and_then(|u| u.absoluteString());
+            if url.is_some_and(|u| u.length() > ENDLESS) {
+                shell::told(&self.ivars().app, Told::Floods);
+            }
+        }
+    }
 
     unsafe impl WKNavigationDelegate for Ear {
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
@@ -200,12 +234,25 @@ pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
         }
         // SAFETY: a getter, on the main thread.
         if let Some(wry) = unsafe { view.navigationDelegate() } {
-            let ear = mtm.alloc::<Ear>().set_ivars(Hears { app, wry });
+            // SAFETY: as above.
+            let Some(of) = (unsafe { Retained::retain(w.inner().cast::<WKWebView>()) }) else {
+                return;
+            };
+            let ear = mtm.alloc::<Ear>().set_ivars(Hears { app, wry, of });
             // SAFETY: NSObject's init.
             let ear: Retained<Ear> = unsafe { msg_send![super(ear), init] };
             // SAFETY: the web view does not hold its delegate; EAR does, until the next window's
             // takes its place.
             unsafe { view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*ear))) };
+            // SAFETY: Ear has the method for it, and stops observing before it goes.
+            unsafe {
+                view.addObserver_forKeyPath_options_context(
+                    &ear,
+                    ns_string!("URL"),
+                    NSKeyValueObservingOptions::empty(),
+                    std::ptr::null_mut(),
+                );
+            }
             EAR.set(Some(ear));
         }
         let refuses = mtm.alloc::<Refuses>().set_ivars(());
