@@ -2591,3 +2591,58 @@ fn what_else_a_session_is_told_by() {
         assert_eq!(sub.doubt.map(|d| (d.weak, d.newcomer)), doubt, "{fine:?}");
     }
 }
+
+/// Rule 21: one taken while nothing was announced: its name announced there makes it its own; only
+/// elsewhere, it goes there.
+#[test]
+fn a_guess_is_settled_by_the_first_announcement() {
+    let weak = |newcomer| Doubt {
+        since_ms: 500,
+        weak: true,
+        newcomer,
+    };
+    let here = || announced(of("Pulpit", 1, GROUP), 1);
+    let there = || announced(of("Pulpit", 4, "239.10.0.2"), 1);
+    #[rustfmt::skip]
+    let cases = [
+        (vec![here()], false, Some(false), Some(9)),
+        (vec![here(), there()], false, Some(false), Some(9)),
+        (vec![there()], false, None, None),
+        // In the place of the one known, its old announcement says nothing.
+        (vec![here()], true, Some(true), Some(9)),
+        (vec![], false, Some(true), Some(9)),
+    ];
+    for (sources, newcomer, then, plays) in cases {
+        let mut sub = playing_from([Some(9), None]);
+        sub.doubt = Some(weak(newcomer));
+        evaluate(&mut sub, &sources, true, 100_000, &mut Vec::new());
+        assert_eq!(
+            sub.doubt.map(|d| d.weak),
+            then,
+            "{}",
+            names(&sources.iter().collect::<Vec<_>>()).join(", ")
+        );
+        assert_eq!(sub.joined.and_then(|j| j.from[0]), plays.map(host));
+    }
+}
+
+/// Rule 14: a stored second path gives its address, the first's description the rest.
+#[test]
+fn what_a_stored_second_path_gives() {
+    let mut sub = playing_from([Some(9), Some(109)]);
+    let second = sub.second.as_mut().unwrap();
+    (second.port, second.ttl, second.source) = (6_000, 5, Some(host(7)));
+    let first = StreamInfo {
+        channels: 6,
+        source: Some(host(1)),
+        ..of("Pulpit", 1, GROUP)
+    };
+    let two = StreamInfo {
+        destination: SECOND.parse().unwrap(),
+        port: 6_000,
+        ttl: 5,
+        source: Some(host(7)),
+        ..first.clone()
+    };
+    assert_eq!(sub.leg_two(&first, None), Some(two));
+}
