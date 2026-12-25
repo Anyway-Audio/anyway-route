@@ -1088,6 +1088,27 @@ test("the engine's name, changed by any controller, is taken from the device man
   peer.close();
 });
 
+test("a rename between a connection's first read and its subscription is not lost", () => {
+  const { peer, fake } = livePeer();
+  const name = () => peer.snapshot().identity.name;
+  const asks = () => fake.calls.filter((c) => c.method === "GetDeviceName");
+  assert.equal(asks().length, 1, "asked once it is subscribed");
+  fake.push({ type: "answer", request: asks()[0].id, ok: true, outputs: ["Renamed"] });
+  peer.drive();
+  assert.equal(name(), "Renamed");
+  // On each connection; a change raised after the answer, in one batch with it, is the newer.
+  fake.push({ type: "state", state: "connecting" }, { type: "state", state: "live" });
+  peer.drive();
+  assert.equal(name(), "Engine");
+  fake.push(
+    { type: "answer", request: asks()[1].id, ok: true, outputs: ["Older"] },
+    { type: "notification", ono: 1, event: "1.1", id: "3.4", property: "DeviceName", value: "Newer" },
+  );
+  peer.drive();
+  assert.equal(name(), "Newer");
+  peer.close();
+});
+
 test("a new address for a send is asked of AnywayDevice and answered", async () => {
   const { peer, fake } = livePeer();
   const p = peer.repickSend(258);

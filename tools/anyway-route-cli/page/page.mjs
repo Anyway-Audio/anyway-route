@@ -1625,7 +1625,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "3db303050acbb353";
+export const PAGE_ID = "544471dc025568ca";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -2359,6 +2359,7 @@ export class Peer {
       }
       this.subscribed.add(`${ono}/${event}`);
     }
+    this.readName();
     this.followLevels();
     this.readAll();
     if (this.wantDetail) this.readOperational();
@@ -2446,6 +2447,23 @@ export class Peer {
       return true;
     }
     return false;
+  }
+
+  /** The name once more: one given between the connection's own read and the subscription is not raised. */
+  readName() {
+    let r;
+    try {
+      r = this.engine.call(DEVICE_MANAGER, "GetDeviceName", [], this.now());
+    } catch {
+      return; // the connection went
+    }
+    const apply = (c) => {
+      const name = c.outputs?.[0];
+      if (typeof name !== "string" || name === this.identity?.name) return false;
+      this.identity = { ...(this.identity ?? {}), name };
+      return true;
+    };
+    this.answers.set(r, { apply });
   }
 
   /** A device view shows this engine (`on`) or no longer: what only it shows is read from now on. */

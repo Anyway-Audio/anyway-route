@@ -2359,6 +2359,7 @@ export class Peer {
       }
       this.subscribed.add(`${ono}/${event}`);
     }
+    this.readName();
     this.followLevels();
     this.readAll();
     if (this.wantDetail) this.readOperational();
@@ -2446,6 +2447,23 @@ export class Peer {
       return true;
     }
     return false;
+  }
+
+  /** The name once more: one given between the connection's own read and the subscription is not raised. */
+  readName() {
+    let r;
+    try {
+      r = this.engine.call(DEVICE_MANAGER, "GetDeviceName", [], this.now());
+    } catch {
+      return; // the connection went
+    }
+    const apply = (c) => {
+      const name = c.outputs?.[0];
+      if (typeof name !== "string" || name === this.identity?.name) return false;
+      this.identity = { ...(this.identity ?? {}), name };
+      return true;
+    };
+    this.answers.set(r, { apply });
   }
 
   /** A device view shows this engine (`on`) or no longer: what only it shows is read from now on. */
