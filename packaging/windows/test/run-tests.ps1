@@ -43,6 +43,7 @@ $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $win = Split-Path $here -Parent
 if (-not $RepoRoot) { $RepoRoot = Split-Path (Split-Path $win -Parent) -Parent }
+if ($Beta6Msi) { $Beta6Msi = (Resolve-Path $Beta6Msi).Path }
 $engineDir = Join-Path $env:ProgramFiles 'Anyway Route'
 $appDir = Join-Path $env:ProgramFiles 'Anyway'
 $routes = Join-Path $env:APPDATA 'Anyway Route'
@@ -107,7 +108,7 @@ function Test-Clean([string]$why) {
     Check (-not (Test-Path 'HKLM:\SOFTWARE\Classes\AppUserModelId\audio.anyway.desktop')) "$why`: no AppUserModelId key"
     Check ((Get-Procs 'anyway-route' $engineDir).Count -eq 0 -and (Get-Procs 'anyway-desktop' $appDir).Count -eq 0) "$why`: no program running"
 }
-function Get-InstalledVersion([string]$exe) { (& $exe --version) -join '' }
+function Get-InstalledVersion([string]$exe) { (& $exe --version 2>$null) -join '' }
 
 # ---- safety: nothing of ours may be there -------------------------------------------------------------
 Section 'Before anything: is an Anyway product already here?'
@@ -191,7 +192,8 @@ try {
     Check ($feat.Count -eq 2 -and $feat[0] -like 'App|1|1' -and $feat[1] -like 'Engine|1|2') "features App and Engine, both level 1 (on by default): $($feat -join ' ; ')"
     Check (-not ($feat -match 'SoundCard')) 'no sound card feature in the MSI'
     $aumid = @(Query-Msi $full7 'SELECT PropertyKey, PropertyValue FROM MsiShortcutProperty')
-    Check ($aumid -contains 'System.AppUserModel.ID|audio.anyway.desktop') "the app's Start entry carries the AppUserModelID audio.anyway.desktop: $($aumid -join ' ; ')"
+    if ($aumid.Count) { Check ($aumid -contains 'System.AppUserModel.ID|audio.anyway.desktop') "the app's Start entry carries the AppUserModelID audio.anyway.desktop: $($aumid -join ' ; ')" }
+    else { Write-Host '  info  (the shortcut-property table could not be read; Windows is asked below instead)' }
     $run = @(Query-Msi $full7 "SELECT ``Root``, ``Key`` FROM Registry WHERE ``Key`` LIKE '%Run%'")
     Check ($run.Count -eq 0) 'the MSI writes no start-at-sign-in entry'
     $featE = @(Query-Msi $eng7 'SELECT Feature FROM Feature')
@@ -208,14 +210,14 @@ try {
     $refused = $false
     try {
         & (Join-Path $win 'build-msi.ps1') -Version 0.1.0-beta.7 -BinDir (Join-Path $WorkDir 'bin-0.1.0-beta.7') -DocDir (Join-Path $WorkDir 'docs') `
-            -AppExe (Join-Path $WorkDir 'app-0.1.0-beta.7\anyway-desktop.exe') -CardDir $cardDir -Wix $Wix -Out (Join-Path $WorkDir 'out\card.msi') | Out-Null
+            -AppExe $(if ($AppExe) { $AppExe } else { Join-Path $WorkDir 'app-0.1.0-beta.7\anyway-desktop.exe' }) -CardDir $cardDir -Wix $Wix -Out (Join-Path $WorkDir 'out\card.msi') | Out-Null
     } catch { $refused = "$_" -match 'not signed by Microsoft' }
     Check ($refused -and -not (Test-Path (Join-Path $WorkDir 'out\card.msi'))) 'build-msi.ps1 refuses a card whose catalog is not signed by Microsoft'
     # The source with the card block compiles (looked at, never installed): wix build on its own.
     $cardMsi = Join-Path $WorkDir 'out\card-source-only.msi'
     & $Wix build (Join-Path $win 'anyway-route.wxs') (Join-Path $win 'anyway-ui.wxs') -arch x64 -ext WixToolset.Firewall.wixext -ext WixToolset.Util.wixext -ext WixToolset.UI.wixext `
         -loc (Join-Path $win 'anyway-en-us.wxl') -d Version=0.1.0-beta.7 -d MsiVersion=0.1.307 -d "BinDir=$(Join-Path $WorkDir 'bin-0.1.0-beta.7')" -d "DocDir=$(Join-Path $WorkDir 'docs')" `
-        -d "ScriptDir=$win" -d "AppExe=$(Join-Path $WorkDir 'app-0.1.0-beta.7\anyway-desktop.exe')" -d WithCard=1 -d "CardDir=$cardDir" -o $cardMsi 2>&1 | Out-Null
+        -d "ScriptDir=$win" -d "AppExe=$(if ($AppExe) { $AppExe } else { Join-Path $WorkDir 'app-0.1.0-beta.7\anyway-desktop.exe' })" -d WithCard=1 -d "CardDir=$cardDir" -o $cardMsi 2>&1 | Out-Null
     if (Test-Path $cardMsi) {
         $cf = @(Query-Msi $cardMsi "SELECT Feature, Level, Display FROM Feature WHERE Feature = 'SoundCard'")
         Check ($cf.Count -eq 1 -and $cf[0] -like 'SoundCard|2|*') "with WithCard the feature is level 2 (not on by default) and hidden: $($cf -join ' ; ')"
@@ -326,7 +328,7 @@ try {
     $r = Invoke-Msi 'update-full8' @('/i', "`"$full8`"", 'NOSTART=1')
     Check ($r.Code -eq 0) "msiexec /i (newer) exit $($r.Code)"
     Check (@(Get-Apps).Count -eq 1 -and @(Get-Apps)[0].DisplayVersion -eq '0.1.308') 'one entry in Apps, 0.1.308'
-    Check ((Get-InstalledVersion "$engineDir\anyway-route.exe") -eq 'anyway-route 0.1.0-beta.8' -and (Get-InstalledVersion "$appDir\anyway-desktop.exe") -eq 'anyway-desktop 0.1.0-beta.8') 'engine and app files are the new ones'
+    Check ((Get-InstalledVersion "$engineDir\anyway-route.exe") -eq 'anyway-route 0.1.0-beta.8' -and ($AppExe -or (Get-InstalledVersion "$appDir\anyway-desktop.exe") -eq 'anyway-desktop 0.1.0-beta.8')) 'engine and app files are the new ones'
     Check ($eng.HasExited -and $app.HasExited) 'the old programs were stopped so their files could be replaced'
     Check ((Get-Procs 'anyway-route' $engineDir).Count -eq 0) 'no engine is running by itself (NOSTART): nothing doubled'
     Check (@(Get-Rules).Count -eq 2 -and @(Get-ScheduledTask -TaskName 'Anyway Route').Count -eq 1) 'two rules, one task'

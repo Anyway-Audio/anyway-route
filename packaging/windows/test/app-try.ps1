@@ -7,7 +7,7 @@ Starts the real app on a throwaway Windows runner that has a desktop, on a stand
 loopback, and takes pictures. For .github/workflows/msi-features-try.yml; not for a computer in use.
 
 .DESCRIPTION
-1. a page on 127.0.0.1:18080 (python), the app started with --engine 127.0.0.1:18080: does a window
+1. a page on 127.0.0.1:8080 (python), the app started with --engine 127.0.0.1: does a window
    open, is the page asked for, what is the window's title, is a WebView2 process there;
 2. the same with WebView2 made unfindable (WEBVIEW2_BROWSER_EXECUTABLE_FOLDER names an empty
    folder): what the app does and shows.
@@ -47,14 +47,14 @@ $site = Join-Path $env:RUNNER_TEMP 'stand-in-page'
 New-Item -ItemType Directory -Force -Path $site | Out-Null
 Set-Content (Join-Path $site 'index.html') '<!doctype html><title>Stand-in engine page</title><body style="font:32px sans-serif"><h1>Stand-in engine page</h1><p>If you see this inside the Anyway window, the window loaded a page from an engine address.</p></body>'
 $srvLog = Join-Path $env:RUNNER_TEMP 'page-server.log'
-$srv = Start-Process python -ArgumentList '-m', 'http.server', '18080', '--bind', '127.0.0.1' -WorkingDirectory $site -PassThru -WindowStyle Hidden -RedirectStandardError $srvLog
+$srv = Start-Process python -ArgumentList '-m', 'http.server', '8080', '--bind', '127.0.0.1' -WorkingDirectory $site -PassThru -WindowStyle Hidden -RedirectStandardError $srvLog
 Start-Sleep -Seconds 2
 Save-Shot 'desktop-before-app'
 
 # 1. the app on that page
-$app = Start-Process -FilePath $Exe -ArgumentList '--engine', '127.0.0.1:18080' -PassThru
+$app = Start-Process -FilePath $Exe -ArgumentList '--engine', '127.0.0.1' -PassThru
 Start-Sleep -Seconds 20
-Show-State 'app started with --engine 127.0.0.1:18080'
+Show-State 'app started with --engine 127.0.0.1'
 Save-Shot 'app-on-stand-in-page'
 Write-Host "app exited: $($app.HasExited)$(if ($app.HasExited) { ' code ' + $app.ExitCode })"
 Write-Host '--- the page server saw:'
@@ -66,7 +66,7 @@ Start-Sleep -Seconds 2
 $empty = Join-Path $env:RUNNER_TEMP 'no-webview2'
 New-Item -ItemType Directory -Force -Path $empty | Out-Null
 $env:WEBVIEW2_BROWSER_EXECUTABLE_FOLDER = $empty
-$app2 = Start-Process -FilePath $Exe -ArgumentList '--engine', '127.0.0.1:18080' -PassThru
+$app2 = Start-Process -FilePath $Exe -ArgumentList '--engine', '127.0.0.1' -PassThru
 Start-Sleep -Seconds 15
 Show-State 'app started with WebView2 not findable'
 Save-Shot 'app-without-webview2'
