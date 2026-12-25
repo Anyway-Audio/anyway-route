@@ -1372,3 +1372,146 @@ fn a_second_path_that_moves_takes_its_new_source_filter() {
     let moved = filtered("239.20.0.2", 24);
     assert_eq!(tell(moved.clone()), at(moved));
 }
+
+/// Rule 24: when the announcement from the device's new address is taken before the stored one.
+#[test]
+fn when_a_device_that_moved_is_followed() {
+    let there = announced(of("Pulpit", 7, GROUP), 5);
+    let ask = |with: &dyn Fn(&mut Sub)| {
+        let mut sub = playing_from([Some(1), None]);
+        sub.device_at = vec![host(7)];
+        with(&mut sub);
+        sub.moved_to(&[&there]).is_some()
+    };
+    let silent = |s: &mut Sub| s.state.fine = Fine::Missing;
+    let left = |s: &mut Sub| s.left = vec![(host(1), 0)];
+    assert!(
+        !ask(&|_| {}),
+        "what plays stays, while it may be the device's"
+    );
+    assert!(ask(&left), "its device has left that address");
+    assert!(ask(&silent));
+    assert!(!ask(
+        &|s| (s.device_at, s.state.fine) = (vec![], Fine::Missing)
+    ));
+    assert!(!ask(
+        &|s| (s.device_at, s.state.fine) = (vec![host(1), host(7)], Fine::Missing)
+    ));
+    // A person said which it is: that one, and not while another plays.
+    let person =
+        |n: u8| move |s: &mut Sub| (s.person_moved, s.state.fine) = (Some(host(n)), Fine::Missing);
+    assert!(ask(&person(7)) && !ask(&person(8)));
+    let playing = |s: &mut Sub| {
+        left(s);
+        s.person_moved = Some(host(7));
+    };
+    assert!(!ask(&playing));
+}
+
+/// Rule 24: what makes an address one that its device has left, and what is only said.
+#[test]
+fn when_an_address_is_left() {
+    let gives = |name: &str, n: u8, seen| announced(of(name, n, GROUP), seen);
+    let ask = |ids: &[(u8, &str)], sources: &[Source], with: &dyn Fn(&mut Sub)| {
+        let mut sub = playing_from([Some(1), None]);
+        known_by(&mut sub, 1);
+        sub.unit.as_mut().unwrap().device = Some("aa".into());
+        (sub.from_ms, sub.stored) = (3_000, None);
+        with(&mut sub);
+        sub.locate(&found(ids), sources);
+        (sub.has_left(host(1)), sub.elsewhere)
+    };
+    let nothing = |_: &mut Sub| {};
+    let old = || gives("Pulpit", 1, 1);
+    let moved = [(7, "aa")];
+    assert_eq!(
+        ask(&moved, &[old()], &nothing),
+        (false, None),
+        "DNS-SD alone"
+    );
+    assert_eq!(
+        ask(&moved, &[old(), gives("Pulpit", 7, 4)], &nothing),
+        (true, None)
+    );
+    assert_eq!(
+        ask(&moved, &[old(), gives("Pulpit", 7, 3)], &nothing),
+        (false, None),
+        "announced before"
+    );
+    assert_eq!(
+        ask(&moved, &[old(), gives("Vox", 7, 4)], &nothing),
+        (false, None),
+        "another stream of it"
+    );
+    assert_eq!(
+        ask(&moved, &[old(), gives("Pulpit", 8, 4)], &nothing),
+        (false, None),
+        "another's"
+    );
+    // Where its own address was never announced, one announced elsewhere says nothing.
+    assert_eq!(
+        ask(&moved, &[gives("Pulpit", 7, 4)], &nothing),
+        (false, None)
+    );
+    assert_eq!(
+        ask(
+            &moved,
+            &[gives("Vox", 1, 1), gives("Pulpit", 7, 4)],
+            &nothing
+        ),
+        (false, None)
+    );
+    assert_eq!(
+        ask(&moved, &[old(), gives("Pulpit", 7, 4)], &|s| s.with_it =
+            vec![host(7)]),
+        (false, None)
+    );
+    // Another device there.
+    assert_eq!(ask(&[(7, "aa"), (1, "bb")], &[], &nothing), (true, None));
+    let beside = |s: &mut Sub| s.beside = ["bb".to_string()].into();
+    assert_eq!(
+        ask(&[(7, "aa"), (1, "bb")], &[], &beside),
+        (false, None),
+        "it was there with it"
+    );
+    assert_eq!(
+        ask(&[(7, "aa"), (1, "aa")], &[], &nothing),
+        (false, None),
+        "it is there still"
+    );
+    assert_eq!(
+        ask(&[], &[old(), gives("Pulpit", 7, 4)], &nothing),
+        (false, None),
+        "found nowhere"
+    );
+    // Another session there is said, and what a person accepted is not.
+    let mut again = of("Pulpit", 1, GROUP);
+    again.session_id = 77;
+    let again = || announced(again.clone(), 2);
+    assert_eq!(ask(&moved, &[again()], &nothing), (false, Some(host(7))));
+    assert_eq!(
+        ask(&moved, &[again()], &|s| s.accept_next = true),
+        (false, None)
+    );
+    for (ago, said) in [(RENEWED_MS, true), (RENEWED_MS + 1, false)] {
+        let renewed = |s: &mut Sub| (s.now_ms, s.renewed_ms) = (400_000, Some(400_000 - ago));
+        assert_eq!(ask(&moved, &[old()], &renewed).1.is_some(), said);
+    }
+}
+
+/// Rule 24: its own session, announced anew from an address since the device left that.
+#[test]
+fn when_a_device_is_back_at_an_address() {
+    let mut sub = playing_from([Some(1), None]);
+    known_by(&mut sub, 1);
+    sub.left = vec![(host(1), 5_000)];
+    let back = |id: u64, n: u8, seen| {
+        let mut s = of("Pulpit", n, GROUP);
+        s.session_id = id;
+        announced(s, seen)
+    };
+    assert!(sub.is_back(&back(1, 1, 6)));
+    assert!(!sub.is_back(&back(1, 1, 5)), "as it left");
+    assert!(!sub.is_back(&back(2, 1, 6)), "another session");
+    assert!(!sub.is_back(&back(1, 2, 6)), "another address");
+}
