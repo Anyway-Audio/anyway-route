@@ -2987,15 +2987,11 @@ mod is05 {
                     // with the name (rules 14 and 19) until this one announces its own.
                     // A request for the file or Sender of the last one is for the same stream.
                     let of = ["sender_id", "transport_file"].map(|k| staged[k].clone());
-                    if asked.is_some() && of != activated {
+                    let another = asked.is_some() && of != activated;
+                    if another {
                         given.clear();
                     }
-                    given.extend(
-                        current
-                            .filter(|_| asked.is_none())
-                            .into_iter()
-                            .flat_map(own),
-                    );
+                    given.extend(current.filter(|_| !another).into_iter().flat_map(own));
                     current = stream;
                 }
                 if matches!(asked, Some((_, 200))) {
