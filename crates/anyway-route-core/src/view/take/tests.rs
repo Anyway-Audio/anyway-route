@@ -309,7 +309,7 @@ fn a_send_that_goes_is_not_taken() {
     c.endpoints.as_mut().unwrap().pop();
     let m = redraw(&ds);
     t.check(&m, &ds, 1000, true);
-    assert_eq!(t.state(&m, 1000, true).off, true);
+    assert!(t.state(&m, 1000, true).off);
     t.check(&m, &ds, 1000 + LOST_MS, true);
     assert_eq!(t.word(), "Take 0");
     assert_eq!(t.state(&m, 11_000, true).bad, "Play L not seen");
@@ -324,7 +324,7 @@ fn without_the_pages_own_link_the_edits_stay_and_take_waits() {
     let mut t = edit();
     t.edit(&m, &ds, &row_of(&m, "Stage 1-8", 2), &col_key("c", 1));
     t.check(&m, &[], 1000, false);
-    assert_eq!(t.state(&m, 1000, false).off, true);
+    assert!(t.state(&m, 1000, false).off);
     assert_eq!(t.word(), "Take 1");
     assert!(!t.press("Take 1", 2000, 2000, false));
     assert!(t.press("Take 1", 2000, 2000, true));
@@ -393,13 +393,12 @@ fn a_reload_keeps_the_edits_and_a_take_under_way_is_read_from_the_devices() {
     t.edit(&m, &ds, &row_of(&m, "Console mix", 1), &col_key("amp", 1));
     let mut again = Take::restored(&t.saved(), "14:40");
     assert_eq!(again.word(), "Take 2");
-    assert_eq!(
+    assert!(
         again.state(&m, 0, true).off,
-        true,
         "until every device is read again"
     );
     again.check(&m, &ds, 1000, true);
-    assert_eq!(again.state(&m, 1000, true).off, false);
+    assert!(!again.state(&m, 1000, true).off);
     assert_eq!(again.saved(), t.saved());
     // Reloaded in mid-take: one engine had done its part.
     assert!(t.press("Take 2", 10, 10, true));

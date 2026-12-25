@@ -248,9 +248,11 @@ function subscription(name, map) {
  * reason, or the run would wait for good.
  */
 function tellClosed(ws, waiting, who) {
+  const opened = Date.now();
+  ws.onerror = (ev) => ws.closing || console.log(`--- the connection to ${who}, ${Math.round((Date.now() - opened) / 1000)} s after it opened: ${ev.message ?? ""} ${ev.error?.cause ?? ev.error ?? ""}`);
   ws.onclose = (ev) => {
     const why = `the connection to ${who} closed (${ev.code}${ev.reason ? `: ${ev.reason}` : ""})`;
-    if (!ws.closing) console.log(`--- ${why}, ${waiting.size} unanswered`);
+    if (!ws.closing) console.log(`--- ${why}, ${Math.round((Date.now() - opened) / 1000)} s after it opened, ${waiting.size} unanswered: ${[...waiting.values()].map((w) => w.asked ?? "").join(" | ")}`);
     for (const w of waiting.values()) w.rej(new Error(why));
     waiting.clear();
   };
@@ -423,9 +425,9 @@ function fromRemote(v) {
   }
 }
 
-async function startFirefox(folder = "firefox") {
+async function startFirefox() {
   const port = await freePort();
-  const profile = join(temp, folder);
+  const profile = join(temp, "firefox");
   mkdirSync(profile);
   // A blank start, and nothing fetched from the internet on the way.
   writeFileSync(
@@ -445,6 +447,10 @@ async function startFirefox(folder = "firefox") {
     stdio: ["ignore", "ignore", "pipe"],
   });
   started.push(child);
+  // A browser that ends by itself is said, with its last words.
+  let last = "";
+  child.stderr.on("data", (d) => (last = (last + d).slice(-1500)));
+  child.on("exit", (code, signal) => child.stoppedByTest || console.log(`--- Firefox went by itself (${signal ?? `exit ${code}`}): ${last.trim()}`));
   const ws = await until("Firefox's BiDi port", async () => {
     const w = new WebSocket(`ws://127.0.0.1:${port}/session`);
     await new Promise((res, rej) => {
@@ -473,7 +479,7 @@ async function startFirefox(folder = "firefox") {
   const send = (method, params = {}) =>
     new Promise((res, rej) => {
       const id = next++;
-      waiting.set(id, { res, rej });
+      waiting.set(id, { res, rej, asked: `${id} ${method} ${JSON.stringify(params).slice(0, 300)}` });
       sendOpen(ws, { id, method, params }, rej);
     });
   await send("session.new", { capabilities: {} });
@@ -481,67 +487,79 @@ async function startFirefox(folder = "firefox") {
   // A tab of its own, in the foreground: a window without focus takes key events but does not
   // act on them (Enter on a button clicks nothing).
   const { context } = await send("browsingContext.create", { type: "tab", background: false });
-  const evaluate = async (expression) => {
-    const r = await send("script.evaluate", { expression, target: { context }, awaitPromise: true, resultOwnership: "none" });
-    if (r.type === "exception") throw new Error(r.exceptionDetails.text);
-    return fromRemote(r.result);
-  };
-  const pointer = (type, steps) =>
-    send("input.performActions", {
-      context,
-      actions: [{ type: "pointer", id: type, parameters: { pointerType: type }, actions: steps }],
-    });
-  const at = ({ x, y }) => ({ x: Math.round(x), y: Math.round(y) });
-  const KEYS = { Enter: "\uE007", Tab: "\uE004", Escape: "\uE00C" };
-  return {
-    child,
-    evaluate,
-    errors,
-    close: () => ((ws.closing = true), ws.close()),
-    async before(source) {
-      const { script } = await send("script.addPreloadScript", { functionDeclaration: `() => { ${source} }`, contexts: [context] });
-      return () => send("script.removePreloadScript", { script });
-    },
-    navigate: (url) => {
-      errors.length = 0; // only the page's own count
-      return send("browsingContext.navigate", { context, url, wait: "complete" });
-    },
-    click: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
-    drag: (a, b) =>
-      pointer("mouse", [
-        { type: "pointerMove", ...at(a) },
-        { type: "pointerDown", button: 0 },
-        ...Array.from({ length: 10 }, (_, i) => ({
-          type: "pointerMove",
-          duration: 20,
-          ...at({ x: a.x + ((b.x - a.x) * (i + 1)) / 10, y: a.y + ((b.y - a.y) * (i + 1)) / 10 }),
-        })),
-        { type: "pointerUp", button: 0 },
-      ]),
-    move: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }]),
-    mouseDown: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }]),
-    wheel: (p, dy) => send("input.performActions", { context, actions: [{ type: "wheel", id: "wheel", actions: [{ type: "scroll", ...at(p), deltaX: 0, deltaY: Math.round(dy) }] }] }),
-    mouseUp: () => pointer("mouse", [{ type: "pointerUp", button: 0 }]),
-    tap: (p) => pointer("touch", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
-    key: (k) =>
+  const pageIn = (context, close) => {
+    const evaluate = async (expression) => {
+      const r = await send("script.evaluate", { expression, target: { context }, awaitPromise: true, resultOwnership: "none" });
+      if (r.type === "exception") throw new Error(r.exceptionDetails.text);
+      return fromRemote(r.result);
+    };
+    const pointer = (type, steps) =>
       send("input.performActions", {
         context,
-        actions: [{ type: "key", id: "keyboard", actions: [{ type: "keyDown", value: KEYS[k] ?? k }, { type: "keyUp", value: KEYS[k] ?? k }] }],
-      }),
-    viewport: (phone, width = 1280, height = 1000) =>
-      send("browsingContext.setViewport", {
-        context,
-        viewport: phone ? { width: 390, height: 844 } : { width, height },
-        devicePixelRatio: phone ? 2 : 1,
-      }),
-    async clip(r) {
-      return (await send("browsingContext.captureScreenshot", { context, origin: "viewport", clip: { type: "box", ...r } })).data;
-    },
-    async screenshot() {
-      const { data } = await send("browsingContext.captureScreenshot", { context, origin: "document" });
-      return data;
-    },
+        actions: [{ type: "pointer", id: type, parameters: { pointerType: type }, actions: steps }],
+      });
+    const at = ({ x, y }) => ({ x: Math.round(x), y: Math.round(y) });
+    const KEYS = { Enter: "\uE007", Tab: "\uE004", Escape: "\uE00C" };
+    return {
+      child,
+      evaluate,
+      errors,
+      close,
+      async before(source) {
+        const { script } = await send("script.addPreloadScript", { functionDeclaration: `() => { ${source} }`, contexts: [context] });
+        return () => send("script.removePreloadScript", { script });
+      },
+      navigate: (url) => {
+        errors.length = 0; // only the page's own count
+        return send("browsingContext.navigate", { context, url, wait: "complete" });
+      },
+      click: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
+      drag: (a, b) =>
+        pointer("mouse", [
+          { type: "pointerMove", ...at(a) },
+          { type: "pointerDown", button: 0 },
+          ...Array.from({ length: 10 }, (_, i) => ({
+            type: "pointerMove",
+            duration: 20,
+            ...at({ x: a.x + ((b.x - a.x) * (i + 1)) / 10, y: a.y + ((b.y - a.y) * (i + 1)) / 10 }),
+          })),
+          { type: "pointerUp", button: 0 },
+        ]),
+      move: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }]),
+      mouseDown: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }]),
+      wheel: (p, dy) => send("input.performActions", { context, actions: [{ type: "wheel", id: "wheel", actions: [{ type: "scroll", ...at(p), deltaX: 0, deltaY: Math.round(dy) }] }] }),
+      mouseUp: () => pointer("mouse", [{ type: "pointerUp", button: 0 }]),
+      tap: (p) => pointer("touch", [{ type: "pointerMove", ...at(p) }, { type: "pointerDown", button: 0 }, { type: "pointerUp", button: 0 }]),
+      key: (k) =>
+        send("input.performActions", {
+          context,
+          actions: [{ type: "key", id: "keyboard", actions: [{ type: "keyDown", value: KEYS[k] ?? k }, { type: "keyUp", value: KEYS[k] ?? k }] }],
+        }),
+      viewport: (phone, width = 1280, height = 1000) =>
+        send("browsingContext.setViewport", {
+          context,
+          viewport: phone ? { width: 390, height: 844 } : { width, height },
+          devicePixelRatio: phone ? 2 : 1,
+        }),
+      async clip(r) {
+        return (await send("browsingContext.captureScreenshot", { context, origin: "viewport", clip: { type: "box", ...r } })).data;
+      },
+      async screenshot() {
+        const { data } = await send("browsingContext.captureScreenshot", { context, origin: "document" });
+        return data;
+      },
+    };
   };
+  const own = pageIn(context, () => ((ws.closing = true), ws.close()));
+  /**
+   * A second person's page: a window with a storage of its own.
+   */
+  own.second = async () => {
+    const { userContext } = await send("browser.createUserContext", {});
+    const other = await send("browsingContext.create", { type: "window", userContext });
+    return pageIn(other.context, () => void send("browser.removeUserContext", { userContext }).catch(() => {}));
+  };
+  return own;
 }
 
 const HELPERS = `
@@ -3349,7 +3367,9 @@ const take = (browser, scene = takes) =>
   scene(browser, {
     ok, until, startEngine, checker, freePort, PAGE, SHOTS, screenshot, viewport, cellAt, settled, pressOn, key, lockTo,
     touch: Boolean(browser.touchDown),
-    startSecond: () => (FIREFOX ? startFirefox("second") : startChrome("second")),
+    // Fewer in Firefox: it at times closes the test's connection in a long run (it goes on itself).
+    rounds: FIREFOX ? 8 : 25,
+    startSecond: () => (FIREFOX ? browser.second() : startChrome("second")),
   });
 
 try {

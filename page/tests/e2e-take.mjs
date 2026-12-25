@@ -418,7 +418,7 @@ export async function takes(browser, t) {
 
   // --- at random: two pages, edits, takes, and a third with neither
   const seed = Number(process.env.E2E_SEED) || 20261225;
-  const rounds = Number(process.env.E2E_ROUNDS) || 25;
+  const rounds = Number(process.env.E2E_ROUNDS) || t.rounds;
   const roll = dice(seed);
   const rows = ["Mix 1", "Mix 2", "Stage 1", "Stage 2", "Vox 1", "Vox 2"];
   const count = { takes: 0, taken: 0, refused: 0, wrong: 0 };
