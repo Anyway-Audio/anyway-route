@@ -13,6 +13,8 @@
 //! - [`watch`], [`history`], [`awake`], [`words`]: what is told of the engines and when, what
 //!   is kept of it, when nothing was watched, and the words for all of it. For every app: no
 //!   feature, no thread, no toolkit.
+//! - [`links`], [`page_life`]: which links lead out of an engine's page, and what is said while
+//!   there is none in the window.
 //! - Feature `desktop`: `desktop::App`, the desktop app's one object.
 //! - Feature `listen` (the phone): `phone::MobileCore`, the phone's one object; `listen`,
 //!   Route's engine playing Listen L and R, packet-timed, never on PTP; `streams`, SAP heard
@@ -26,12 +28,14 @@ pub mod desktop;
 pub mod files;
 pub mod history;
 pub mod known;
+pub mod links;
 #[cfg(feature = "listen")]
 pub mod listen;
 pub mod listen_life;
 #[cfg(feature = "listen")]
 pub mod listen_timing;
 pub mod local_time;
+pub mod page_life;
 pub mod pairing;
 #[cfg(feature = "listen")]
 pub mod phone;

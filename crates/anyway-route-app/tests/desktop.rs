@@ -97,6 +97,11 @@ struct Face {
 impl Face {
     /// `aid`: the last byte of its device ID; 0: it says none.
     fn serve(name: &str, aid: u8, port: u16) -> Face {
+        Face::serve_run(name, aid, port, None)
+    }
+
+    /// `run`: which run of the program it says it is (GetInstance).
+    fn serve_run(name: &str, aid: u8, port: u16, run: Option<u8>) -> Face {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let folder = Folder::new(&format!("engine-{n}"));
@@ -142,6 +147,9 @@ impl Face {
                 listen,
             ))
             .expect("the face binds on loopback");
+        if let Some(run) = run {
+            lock(&core).set_instance([run; 16]);
+        }
         // After it was built: its objects are an engine's whatever the capabilities say.
         if aid != 0 {
             let mut id = [0x5a; 16];
@@ -595,6 +603,33 @@ fn the_page_of_a_clone_is_never_opened_by_itself() {
     }
 }
 
+/// One engine at two addresses, as it says by its instance: one in the list, and the window goes
+/// on at the other when the first goes. Two that say two: a clone, not opened.
+#[test]
+fn an_engine_is_followed_by_the_instance_it_says() {
+    for (tag, runs) in [("one-run", [5, 5]), ("two-runs", [5, 6])] {
+        let dir = Folder::new(tag);
+        let a = Face::serve_run("Desk", 1, 0, Some(runs[0]));
+        let b = Face::serve_run("Desk", 1, 0, Some(runs[1]));
+        let app = start(&dir, Some(a.at()), Some(b.port));
+        until(&app, "its page", |s| page(s).is_some());
+        std::thread::sleep(Duration::from_secs(1));
+        let one = runs[0] == runs[1];
+        assert_eq!(app.shown().engines.len(), if one { 1 } else { 2 });
+        let (url_a, url_b) = (a.url(), b.url());
+        assert_eq!(page(&app.shown()).unwrap().0, url_a);
+        let at = a.at();
+        a.gone();
+        let (all, told) = follow(&app, 6);
+        let last = all.last().unwrap();
+        assert_eq!(page(last).map(|p| p.0), one.then_some(url_b.as_str()));
+        // Two of one name are told apart by the address.
+        let gone = format!("Desk at {at} does not answer");
+        let titles: Vec<&str> = told.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(titles, if one { vec![] } else { vec![gone.as_str()] });
+    }
+}
+
 /// Review r8: the engine chosen is off as the app starts, and its clone answers.
 #[test]
 fn a_clone_is_not_opened_when_the_one_chosen_is_off_at_the_start() {
@@ -827,4 +862,68 @@ fn an_app_that_is_held_up_ends_in_time() {
     });
     let most = anyway_route_app::desktop::STOP_WAIT + Duration::from_secs(2);
     said.recv_timeout(most).expect("it ends in time");
+}
+
+/// The folder does not answer from the start (review n10): that is said, in time.
+#[cfg(unix)]
+#[test]
+fn a_disk_that_hangs_at_the_start_is_said() {
+    let dir = Folder::new("hung-start");
+    let pipe = dir.0.join(anyway_route_app::history::OLD);
+    let made = std::process::Command::new("mkfifo").arg(pipe).status();
+    assert!(made.unwrap().success());
+    let began = Instant::now();
+    let config = Config {
+        state_dir: dir.0.clone(),
+        ..Config::default()
+    };
+    let why = App::start(config, Arc::new(|| {})).err().expect("said");
+    assert!(why.contains(anyway_route_app::words::DISK_HANGS), "{why}");
+    assert!(began.elapsed() < Duration::from_secs(12));
+}
+
+/// Real engines that stop and start at random, two of them with one ID (review n11): what is shown
+/// is held against what runs. `ANYWAY_ROUNDS` for more.
+#[test]
+fn real_engines_at_random_are_shown_as_they_are() {
+    let dir = Folder::new("real");
+    let names = [("Desk", 1u8), ("Lobby", 1), ("Amp", 2)];
+    let serve = |i: usize, port| Some(Face::serve(names[i].0, names[i].1, port));
+    let mut faces: Vec<Option<Face>> = (0..3).map(|i| serve(i, 0)).collect();
+    let at: Vec<String> = faces.iter().flatten().map(Face::at).collect();
+    let ports: Vec<u16> = faces.iter().flatten().map(|f| f.port).collect();
+    let app = start(&dir, None, None);
+    for i in [2, 1, 0] {
+        app.choose_address(&at[i]).unwrap();
+        until(&app, "its page", |s| {
+            s.title == names[i].0 && page(s).is_some()
+        });
+    }
+    let rounds = std::env::var("ANYWAY_ROUNDS").ok();
+    let rounds = rounds.and_then(|r| r.parse().ok()).unwrap_or(3);
+    let mut dice = 0x9e37_79b9u32;
+    for round in 0..rounds {
+        for _ in 0..1 + round % 3 {
+            dice ^= dice << 13;
+            dice ^= dice >> 17;
+            dice ^= dice << 5;
+            let i = (dice % 3) as usize;
+            faces[i] = match faces[i].take() {
+                Some(face) => {
+                    face.gone();
+                    None
+                }
+                None => serve(i, ports[i]),
+            };
+        }
+        // A try every 10 s at most.
+        let url = faces[0].as_ref().map(Face::url);
+        let s = until(&app, "as it is", |s| {
+            assert_eq!(s.title, "Desk", "round {round}");
+            let there = |i: usize| s.engines.iter().find(|e| e.name == names[i].0);
+            let each = (0..3).all(|i| there(i).is_some_and(|e| e.answers == faces[i].is_some()));
+            each && page(s).map(|p| p.0.to_string()) == url
+        });
+        assert_eq!(s.engines.len(), 3, "round {round}");
+    }
 }

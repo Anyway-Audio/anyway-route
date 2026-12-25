@@ -16,12 +16,6 @@ use tauri::Url;
 /// The path of a request of the app's own page.
 const DO: &str = "/do";
 
-/// The longest address handed on, so that it can be shown in full.
-const LONGEST: usize = 1000;
-
-/// What is under these opens in the browser unasked.
-const KNOWN: [&str; 2] = ["https://anyway.audio/", "https://github.com/Anyway-Audio/"];
-
 /// What a page's wish to go somewhere comes to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Go {
@@ -29,7 +23,7 @@ pub enum Go {
     Here,
     /// Not a page: something the app's own page asks for.
     Do(Ask),
-    /// Elsewhere: for the person's browser, if it was a press on a link.
+    /// Elsewhere: for the person's browser, if the core's rules let it (`links`).
     Out(Url),
     No,
 }
@@ -149,7 +143,7 @@ impl Guard {
         match self.at {
             // Over the app's own page, which has no link away: the app's doing.
             At::Page | At::Own if self.is_page(to) => Go::Here,
-            At::Page if can_go_out(to) => Go::Out(to.clone()),
+            At::Page if matches!(to.scheme(), "http" | "https") => Go::Out(to.clone()),
             _ => Go::No,
         }
     }
@@ -169,27 +163,6 @@ impl Guard {
             .or_else(|| one("forget").map(Ask::Forget))
             .or_else(|| one("forget-lost")?.parse().ok().map(Ask::ForgetLost))
     }
-}
-
-/// A web page's address that can be shown for what it is: no user or password before the host.
-fn can_go_out(to: &Url) -> bool {
-    let plain = to.username().is_empty() && to.password().is_none();
-    matches!(to.scheme(), "http" | "https")
-        && to.has_host()
-        && plain
-        && to.as_str().len() <= LONGEST
-}
-
-/// Whether `to` opens in the browser without asking.
-pub fn known(to: &Url) -> bool {
-    KNOWN.iter().any(|k| to.as_str().starts_with(k))
-}
-
-/// `address` in lines a dialog has room for, nothing left out.
-pub fn in_lines(address: &str) -> String {
-    let all: Vec<char> = address.chars().collect();
-    let lines: Vec<String> = all.chunks(64).map(|l| l.iter().collect()).collect();
-    lines.join("\n")
 }
 
 /// `url` when it can be an engine's page: plain http, a host and a port, no user or password.
@@ -307,56 +280,6 @@ mod tests {
                 assert_eq!(g.judge(&to), Go::Out(to.clone()), "{other}");
             }
         }
-    }
-
-    #[test]
-    fn what_cannot_be_shown_for_what_it_is_goes_nowhere() {
-        let mut g = guard(OWN[0]);
-        at_page(&mut g);
-        let long = |n: usize| format!("{OUT}{}", "a".repeat(n - OUT.len()));
-        assert!(matches!(g.judge(&url(&long(LONGEST))), Go::Out(_)));
-        for s in [
-            "http://192.0.2.10:8080@example.com/",
-            "https://anyway.audio:x@example.com/",
-            &long(LONGEST + 1),
-        ] {
-            assert_eq!(g.judge(&url(s)), Go::No, "{s}");
-        }
-    }
-
-    #[test]
-    fn only_the_projects_own_places_open_unasked() {
-        for s in [
-            "https://anyway.audio/",
-            "https://anyway.audio/route?x=1#y",
-            "https://github.com/Anyway-Audio/anyway-route",
-        ] {
-            assert!(known(&url(s)), "{s}");
-        }
-        for s in [
-            "http://anyway.audio/",
-            "https://anyway.audio.example.com/",
-            "https://anyway.audio:8443/",
-            "https://x.anyway.audio/",
-            "https://github.com/",
-            "https://github.com/Anyway-Audio",
-            "https://github.com/Anyway-Audio-x/y",
-            "https://github.com/Anyway-Audio/../else/x",
-            "https://github.com/Anyway-Audio/%2e%2e/else/x",
-            "https://github.com/Anyway-Audio\\..\\else/x",
-            OUT,
-        ] {
-            assert!(!known(&url(s)), "{s}");
-        }
-    }
-
-    #[test]
-    fn a_long_address_is_shown_whole() {
-        let long = "x".repeat(200);
-        let lines = in_lines(&long);
-        assert_eq!(lines.replace('\n', ""), long);
-        assert!(lines.lines().all(|l| l.len() <= 64));
-        assert_eq!(in_lines(OUT), OUT);
     }
 
     #[test]

@@ -149,6 +149,8 @@ window.__show = (s) => {
   settle = s.settle;
   text(by("heading"), s.heading);
   text(by("address-of"), s.address);
+  text(by("engines-of"), s.list);
+  text(by("open"), s.open);
   const lines = by("lines");
   if ([...lines.children].map((p) => p.textContent).join("\n") !== s.lines.join("\n")) {
     lines.replaceChildren(...s.lines.map((l) => Object.assign(document.createElement("p"), { textContent: l })));

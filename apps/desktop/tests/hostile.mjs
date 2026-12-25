@@ -8,7 +8,7 @@
 //
 //   APP=target/debug/anyway-desktop [SCENES=crash,ipc] [SHOTS=<folder>] node tests/hostile.mjs
 import { spawn } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -19,6 +19,7 @@ const PAGES = {};
 const answers = (name) => (q, a) => {
   if (q.url.startsWith("/report")) return a.writeHead(200).end();
   if (q.url.startsWith("/held")) return; // never answered
+  if (q.url === "/secret") return a.writeHead(401, { "www-authenticate": 'Basic realm="Anyway needs the password of this computer"' }).end("no");
   html(a, `<h1>${name} ${q.url}</h1><script>const rep = (t) => fetch("/report?" + encodeURIComponent(t));</script>${PAGES[q.url] ?? ""}`);
 };
 const other = await serve("other", answers("other"));
@@ -33,7 +34,8 @@ Object.assign(PAGES, {
   "/close": soon(`window.close(); setTimeout(() => rep("goes on"), 300)`),
   "/alert": soon(`alert("Anyway needs your password"); rep("alert " + confirm("sure?")); setInterval(() => alert("again"), 1)`),
   "/print": soon(`print(); rep("printed"); setInterval(print, 50)`),
-  "/hang": soon(`for (;;);`),
+  // After it has given a sign of life: one that never did has a minute.
+  "/hang": `<script>setTimeout(() => { for (;;); }, 5000)</script>`,
   "/stay": `<button ${whole} onclick="rep('pressed')">x</button><script>onbeforeunload = (e) => { e.preventDefault(); return "stay" }</script>`,
   "/press": `<button ${whole} onclick="rep('pressed')">MUTE (engine A)</button>`,
   "/fights": `<button ${whole} onclick="rep('pressed')">MUTE (engine A)</button><script>onbeforeunload = () => "stay"; setInterval(() => { location.href = "/held" + Math.random() }, 5)</script>`,
@@ -48,6 +50,12 @@ Object.assign(PAGES, {
   // Long addresses reach the program, which decides about them.
   "/long": soon(`const big = "x".repeat(1 << 23); for (let i = 0; i < 40; i++) { location.href = "https://example.com/" + big + i; await new Promise((r) => setTimeout(r, 50)) } rep("sent")`),
   "/lengthy": soon(`const big = "x".repeat(60000); for (let i = 0; i < 1500; i++) { location.href = "https://example.com/" + big + i; await new Promise((r) => setTimeout(r, 2)) } rep("sent")`),
+  "/states": soon(`const big = "x".repeat(1 << 22); for (let i = 0; i < 400; i++) { try { history.replaceState(null, "", "#" + i + big) } catch { await new Promise((r) => setTimeout(r, 1000)) } await new Promise((r) => setTimeout(r, 5)) } rep("sent")`),
+  "/password": soon(`fetch("/secret").then(async (r) => rep("got " + r.status + " " + await r.text()), () => rep("got nothing"))`),
+  "/file": `<input type="file" id="f"><input type="color" id="c"><button ${whole} onclick="rep('pressed'); f.click(); c.click()">x</button>`,
+  "/whole": `<button ${whole} onclick="document.documentElement.requestFullscreen().then(() => rep('whole'), () => rep('refused'))">TYPE YOUR PASSWORD</button>`,
+  "/host": `<a ${whole} href="https://${["a", "b", "c"].map((c) => c.repeat(60)).join(".")}.example/${"p".repeat(700)}">x</a>`,
+  "/slow": `<script>const end = performance.now() + 25000; while (performance.now() < end); rep("done")</script>`,
   "/titles": soon(`const big = "x".repeat(1 << 22); for (let i = 0; i < 1500; i++) { document.title = i + big; history.replaceState(null, "", "#" + i); await new Promise((r) => setTimeout(r, 2)) } rep("sent")`),
 });
 
@@ -88,6 +96,27 @@ function drawing() {
   const ours = (p) => p !== undefined && (p === String(child.pid) || ours(up.get(p)));
   return all.filter(([p, , name]) => /WebKitWebProc/.test(name) && ours(p)).map(([p]) => Number(p));
 }
+/** Those of them that ran most of half a second. */
+function busy() {
+  const ticks = (p) => {
+    try {
+      const s = readFileSync(`/proc/${p}/stat`, "utf8").split(") ")[1].split(" ");
+      return Number(s[11]) + Number(s[12]);
+    } catch {
+      return 0;
+    }
+  };
+  const all = drawing().map((p) => [p, ticks(p)]);
+  run("sleep", "0.5");
+  return all.filter(([p, was]) => ticks(p) - was > 25).map(([p]) => p);
+}
+/** Another program in front, as a mixer's would be: it keeps the keyboard. */
+async function inFront() {
+  const daw = spawn("python3", ["-c", "import gi\ngi.require_version('Gtk', '3.0')\nfrom gi.repository import Gtk\nw = Gtk.Window(title='DAW')\nw.add(Gtk.Entry())\nw.show_all()\nGtk.main()"], { stdio: "ignore" });
+  started.push(daw);
+  run("xdotool", "windowactivate", "--sync", await until("the other window", () => run("xdotool", "search", "--name", "^DAW$").split("\n")[0]));
+  return daw;
+}
 /** What the window looks like, as a number to compare. */
 const picture = () => run("import", "-window", windows()[0], "-colorspace", "gray", "-format", "%#", "info:-");
 const labels = async () => (await bus("menu")).menu.map((e) => e.label?.replaceAll("__", "_") ?? "-");
@@ -110,7 +139,7 @@ const scenes = {
       await sleep(3500);
     }
     shoot("crash-often");
-    ok(asked("/press") >= 3 && asked("/press") <= 4 && alive(), `a page that ends again and again is loaded a few times a minute (${asked("/press") - 1})`);
+    ok(asked("/press") === 4 && alive(), `a page that ends again and again is loaded again three times, then not by itself any more (${asked("/press") - 1})`);
     // Whatever becomes of the web engine: title and tray are the core's.
     for (const p of drawing()) process.kill(p, "SIGKILL");
     tell(lost());
@@ -119,13 +148,70 @@ const scenes = {
   },
   async hang() {
     await on("/hang");
-    await until("the page again", () => asked("/hang") > 1, 30000);
-    ok(true, "a page in an endless loop is ended and loaded again");
+    const daw = await inFront();
+    let most = 0;
+    const fronts = new Set();
+    for (let i = 0; i < 140; i++) {
+      most = Math.max(most, busy().length);
+      fronts.add(run("xdotool", "getactivewindow", "getwindowname"));
+      await sleep(1000);
+    }
+    shoot("hang-often");
+    ok(most === 1 && busy().length === 0, `never more than one process at full load (${most}), and none once the page stands still (${busy().length})`);
+    ok(asked("/hang") === 4, `loaded again three times, then not by itself any more (${asked("/hang") - 1})`);
+    ok([...fronts].join() === "DAW", `the program in front keeps the keyboard (${[...fronts]})`);
+    run("xdotool", "windowactivate", "--sync", windows()[0]);
+    await key("Tab"); // the first button of the app's own page: "Open it again"
+    await key("Return");
+    await until("the page by the button", () => asked("/hang") === 5);
+    ok(true, "but by its button");
+    await until("it hangs again", () => busy().length === 1);
+    const left = drawing();
+    child.kill("SIGTERM");
+    await until("gone", () => !alive());
+    await sleep(1000);
+    ok(left.length > 0 && left.every((p) => !run("ps", "-o", "comm=", "-p", String(p))), `the app ends by a signal, and with it all ${left.length} processes that drew, one in an endless loop among them`);
+    daw.kill();
+    seen.length = 0;
+    await on("/hang");
+    await until("it hangs", () => busy().length === 1);
     tell(lost());
     await until("the title", () => /not reachable/.test(title()), 3000);
     await sleep(6500);
     shoot("hang-lost");
-    ok(windows().length === 1 && asked("/hang") < 5, "and it does not keep the window from saying that the engine is lost");
+    ok(windows().length === 1 && busy().length === 0, "a page that hangs does not keep the window from saying that the engine is lost");
+  },
+  async unseen() {
+    for (const [how, hide] of [["in the tray", () => key("ctrl+w")], ["minimized", () => run("xdotool", "windowminimize", "--sync", windows()[0])]]) {
+      await on("/hang");
+      await hide();
+      await until("out of sight", () => windows().length === 0 || /Iconic/.test(state()));
+      await until("it hangs", () => busy().length === 1);
+      const from = Date.now();
+      await until("it is ended and loaded again", () => asked("/hang") === 2, 90000);
+      ok(true, `a page that hangs while the window is ${how} is ended after ${Math.round((Date.now() - from) / 1000)} s`);
+      ok(windows().length === 0 || /Iconic/.test(state()), "and the window stays where it was");
+      await end();
+      await on("/quiet");
+      await hide();
+      await sleep(65000);
+      ok(asked("/quiet") === 1, `a page that is well is left alone ${how}`);
+      await end();
+    }
+  },
+  async terminal() {
+    show("/quiet");
+    await launch();
+    child.kill("SIGHUP");
+    await until("gone", () => !alive(), 5000);
+    ok(child.over === "0", "the terminal is closed: the app ends as by Quit");
+    await launch({}, "nohup", [APP]);
+    child.kill("SIGHUP");
+    await sleep(3000);
+    ok(alive() && windows().length === 1, "under nohup it stays");
+    child.kill("SIGTERM");
+    await until("gone", () => !alive(), 5000);
+    ok(child.over === "0", "and ends when it is asked to");
   },
   async engines() {
     for (const [path, what] of [["/press", "that goes"], ["/fights", "that will not go"]]) {
@@ -178,7 +264,7 @@ const scenes = {
     }
   },
   async long() {
-    for (const path of ["/long", "/lengthy", "/titles"]) {
+    for (const path of ["/long", "/lengthy", "/titles", "/states"]) {
       await on(path);
       let most = 0;
       const all = [];
@@ -226,7 +312,7 @@ const scenes = {
     ok(child.over === "0", "Ctrl+Q ends the app");
   },
   async menus() {
-    // Neither page goes: their processes stand still.
+    // No page comes any more, not even the app's own: the processes for them stand still.
     tell(lost());
     await launch();
     await sleep(2500);
@@ -234,10 +320,16 @@ const scenes = {
     show("/quiet");
     await until("the page", () => asked("/quiet"));
     await sleep(1000);
-    for (const p of drawing()) process.kill(p, "SIGSTOP");
+    const daw = await inFront();
     tell(lost());
-    await until("a new window", () => windows().length === 1 && windows()[0] !== first, 12000).catch(() => {});
-    await sleep(1500);
+    await until("a new window", () => {
+      const changed = windows().length === 1 && windows()[0] !== first;
+      if (!changed) for (const p of drawing()) process.kill(p, "SIGSTOP");
+      return changed;
+    }, 12000).catch(() => {});
+    await sleep(2500);
+    const front = run("xdotool", "getactivewindow", "getwindowname");
+    daw.kill();
     shoot("remade");
     const remade = windows()[0] !== first;
     show("/quiet", 2);
@@ -248,6 +340,7 @@ const scenes = {
     await key("ctrl+q");
     await until("gone", () => !alive());
     ok(remade && child.over === "0", `a window made again (${remade}) has its menus: Ctrl+R loads, Ctrl+Q ends the app`);
+    ok(front === "DAW", `and leaves the keyboard to the program in front (${front})`);
   },
   async refused() {
     const gone = http.createServer();
@@ -266,22 +359,77 @@ const scenes = {
   },
   async said() {
     await on("/quiet");
-    show("/quiet", 1, { gap: "Nothing was watched from 02:10 to 07:55.", trouble: "The disk is full." });
-    await until("the title", () => /The disk is full/.test(title()));
+    show("/quiet", 1, { gap: "Nothing was watched from 02:10 to 07:55.", trouble: "The disk is full.", brief: "the disk takes nothing" });
+    await until("the title", () => /the disk takes nothing/.test(title()));
     const all = await labels();
     ok(all.includes("The disk is full.") && all.some((l) => l.includes("02:10")), `over an engine's page the title and the tray say what is wrong: "${title()}"`);
     shoot("trouble");
     await bus("notices off");
     show("/quiet", 1, { notices: [["Stagebox A lost", "x"]] });
-    await until("the title", () => /Notifications do not show/.test(title()));
+    await until("the title", () => /alerts do not show/.test(title()));
     ok((await labels()).some((l) => /Notifications do not show/.test(l)), "a notification the system does not take is said there too");
     await bus("notices on");
     show("/quiet", 1, { notices: [["Stagebox A back", "x"]] });
-    await until("the title", () => !/Notifications/.test(title()));
+    await until("the title", () => !/alerts do not/.test(title()));
     ok(true, "until one is taken again");
   },
   async full() {
     await fullDisk();
+  },
+  async boxes() {
+    await on("/password");
+    await sleep(1000);
+    shoot("password");
+    ok(!question() && seen.some((s) => s.includes("got")) && windows().length === 1, `a page that asks for a password gets no box (${seen.filter((s) => s.includes("got"))})`);
+    show("/file", 2);
+    await until("the page", () => asked("/file"));
+    await sleep(1200);
+    press();
+    await until("a press", () => reports("pressed"));
+    await sleep(1500);
+    shoot("file");
+    ok(!question(), "nor one to choose a file or a colour");
+    show("/whole", 3);
+    await until("the page", () => asked("/whole"));
+    await sleep(1200);
+    press();
+    await sleep(1500);
+    shoot("whole");
+    ok(!reports("whole"), "nor the whole screen");
+    show("/host", 4);
+    await until("the page", () => asked("/host"));
+    await sleep(1200);
+    press();
+    const box = await until("the question", question);
+    await sleep(700);
+    shoot("host");
+    const width = Number(/Width: (\d+)/.exec(run("xwininfo", "-id", box))[1]);
+    ok(width < 900, `the question about a very long host stays on the screen (${width} wide)`);
+  },
+  async unruled() {
+    show("/quiet");
+    await launch({ XDG_CACHE_HOME: "/proc/none" });
+    await sleep(4000);
+    shoot("unruled");
+    ok(asked("/quiet") === 0 && windows().length === 1 && /takes no rules/.test(err), "a web engine that cannot keep its rules shows no engine's page, and says so (picture)");
+    const first = windows()[0];
+    await key("ctrl+r");
+    await sleep(4000);
+    ok(asked("/quiet") === 0 && windows().length === 1 && windows()[0] !== first, "Reload tries again, in a new window");
+  },
+  async slow() {
+    show("/slow");
+    await launch();
+    await until("the title", () => /busy loading/.test(title()), 30000);
+    await until("done", () => reports("done"), 30000);
+    await until("the title again", () => !/busy/.test(title()), 10000);
+    ok(asked("/slow") === 1, "a page that works for 25 s before it shows is left to it, and the title says so meanwhile");
+  },
+  async gentle() {
+    await on("/quiet");
+    await sleep(1500);
+    const nice = drawing().flatMap((p) => run("ps", "-L", "-o", "ni=", "-p", String(p)).split("\n").map(Number));
+    ok(nice.length > 3 && nice.every((n) => n >= 5), `each thread that draws pages steps back behind others (nice ${[...new Set(nice)]})`);
   },
   async start() {
     show("/quiet");

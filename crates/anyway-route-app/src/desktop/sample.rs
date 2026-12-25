@@ -109,6 +109,7 @@ impl Fake {
             gap: None,
             answered: None,
             trouble: None,
+            brief: None,
         }
     }
 }

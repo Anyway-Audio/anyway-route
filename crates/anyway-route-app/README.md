@@ -22,7 +22,9 @@ of its own.
 - `src/watch.rs`: what is told and when: lost, back, needs attention, and what keeps it from
   being a flood. `src/history.rs`: what was seen, on disk, within a size limit, whole after a stop
   in the middle of a write. `src/awake.rs`: when nothing was watched. `src/words.rs`: the texts,
-  and names and texts from the network made fit to show.
+  and names and texts from the network made fit to show. `src/links.rs`: which links on an engine's
+  page open in the browser, and which are asked about. `src/page_life.rs`: what a window says
+  while an engine's page is not in it, and when one that stopped is loaded again.
   For every app; the phone does not use them yet.
 
 Feature `desktop` adds `desktop::App`, the desktop app's one object. Its folder is read and written

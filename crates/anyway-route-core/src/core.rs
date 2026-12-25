@@ -289,6 +289,8 @@ pub struct Core {
     face_states: Vec<FaceDeviceState>,
     /// The device's ID and capability bits, as the program set them (`Core::set_identity`).
     identity: Identity,
+    /// Which run of the program this is, as the program set it (`Core::set_instance`).
+    instance: Option<[u8; 16]>,
     /// When the core was opened (now_ms), for the device's uptime.
     opened_ms: u64,
     /// The Labels set over AES70 on the face's objects, and the file beside the patch file
@@ -797,6 +799,7 @@ impl Core {
                 aid: [0; 16],
                 caps: ENGINE_CAPS,
             },
+            instance: None,
             opened_ms: now_ms,
             labels,
             labels_path,
@@ -3529,6 +3532,16 @@ impl Core {
     /// directory).
     pub fn set_identity(&mut self, identity: Identity) {
         self.identity = identity;
+    }
+
+    /// Which run of the program this is ([`crate::ident::instance`]), for GetInstance; until it
+    /// is set, that answers NotImplemented.
+    pub fn set_instance(&mut self, instance: [u8; 16]) {
+        self.instance = Some(instance);
+    }
+
+    pub fn instance(&self) -> Option<[u8; 16]> {
+        self.instance
     }
 
     pub fn identity(&self) -> Identity {

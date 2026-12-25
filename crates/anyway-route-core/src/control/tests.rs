@@ -1272,7 +1272,7 @@ fn the_device_and_engine_objects_have_the_registers_class_ids_and_are_agents() {
             x,
             class_index::DEVICE,
             roles::DEVICE,
-            numbers::CLASS_VERSION,
+            numbers::DEVICE_CLASS_VERSION,
         ),
         (
             e,
@@ -1306,7 +1306,7 @@ fn the_device_and_engine_objects_have_the_registers_class_ids_and_are_agents() {
         ]
     );
     // Past their last members.
-    for (ono, index) in [(x, 16), (e, 17)] {
+    for (ono, index) in [(x, 17), (e, 19)] {
         let none: Result<(), _> = p.call(&mut dev, ono, MethodId { level: 3, index }, &());
         assert_eq!(none, Err(OcaStatus::BadMethod), "{ono}");
     }
@@ -4188,6 +4188,25 @@ fn a_pinned_engine_reads_as_locked() {
     assert_eq!(info.state, 0);
     let (access,): (AccessEntry,) = p.call(&mut dev, x, dv::GET_MY_ACCESS, &()).unwrap();
     assert!(!access.locked);
+}
+
+/// Which run of the program answers (GetInstance): nothing until the program says, then the same
+/// at each read; and the program draws it once.
+#[test]
+fn the_instance_is_the_programs_and_one_for_its_run() {
+    let d = Dir::new("instance");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, _) = rig(&core);
+    let read = |p: &mut Peer, dev: &mut Device| -> Result<([u8; 16],), OcaStatus> {
+        p.call(dev, x, dv::GET_INSTANCE, &())
+    };
+    assert_eq!(read(&mut p, &mut dev), Err(OcaStatus::NotImplemented));
+    let drawn = crate::ident::instance();
+    assert_ne!(drawn, [0; 16]);
+    assert_eq!(crate::ident::instance(), drawn);
+    lock(&core).set_instance(drawn);
+    assert_eq!(read(&mut p, &mut dev), Ok((drawn,)));
+    assert_eq!(read(&mut p, &mut dev), Ok((drawn,)));
 }
 
 #[test]

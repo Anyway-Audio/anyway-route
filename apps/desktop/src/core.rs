@@ -7,7 +7,7 @@
 //! core says (src/fake.rs).
 
 pub use anyway_route_app::desktop::{Config, Engine, Notice, Shown, View};
-pub use anyway_route_app::words;
+pub use anyway_route_app::{links, page_life, words};
 
 /// Told by the core that [`Core::shown`] or [`Core::notices`] has something new.
 pub type Changed = std::sync::Arc<dyn Fn() + Send + Sync>;
@@ -63,5 +63,6 @@ pub fn nothing() -> Shown {
         gap: None,
         answered: None,
         trouble: None,
+        brief: None,
     }
 }

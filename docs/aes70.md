@@ -693,9 +693,11 @@ OcaAgent's, `1.2`, followed by the proprietary fields `65535`, the organisation 
 IEEE Company ID is registered), and the class index: AnywayDevice `1.2.65535.0.0.2`,
 AnywayEngine `1.2.65535.0.0.3`. Anyway Route built with anyway-control 0.1.0-beta.2 or earlier
 served the placeholder `FF FF FF` (`1.2.65535.255.65535.<index>`); a controller that finds the
-objects by role, as the routing page does, is not affected. AnywayDevice is class version
-1, AnywayEngine class version 3 (version 2 added AcknowledgeAlert, ClearEvents and the
-metrics' address; version 3 added the PTP guards, methods 3.13 to 3.16; an engine of an earlier
+objects by role, as the routing page does, is not affected. AnywayDevice is class version 2
+(which added GetInstance), AnywayEngine class version 4 (version 2 added AcknowledgeAlert,
+ClearEvents and the metrics' address; version 3 added the PTP guards, methods 3.13 to 3.16;
+version 4 added GetOutputGroups and MoveSpeakers, methods 3.17 and 3.18: this engine has no
+groups, so the first gives an empty list and the second is refused; an engine of an earlier
 version answers the later methods BadMethod), their members at level 3. A method a class does not have answers BadMethod.
 
 Every number, role, wire layout and TXT key is in the device core's register,
@@ -764,12 +766,14 @@ and the next label set replaces it.
 | Method 3.13 | SetPowerLossRestore(ono: u32, restore: boolean) | ParameterOutOfRange for an object that is not a phantom switch: on the engine, every call |
 | Method 3.14 | Restart() | On the engine NotImplemented: its service manager restarts it |
 | Method 3.15 | FactoryReset(device ID: 16 bytes) | ParameterError unless the ID is the device's own; on the engine NotImplemented otherwise: its patch file is its own to reset |
+| Method 3.16 | GetInstance() | Class version 2. Which running engine answers: 16 random bytes, drawn when the program starts and the same on every connection until it ends; never in a file or a log. One device ID and one instance at two addresses are one engine; one device ID and two instances at the same time are two, made from one image say; an instance that changed is a restart, or another engine. It is no authentication: whoever reads it can say it. An older engine has no such method and refuses it |
 | Property 3.1 | DeviceInfo | Raised as PropertyChanged, with the GetDeviceInfo value, when the capability bits, the state bits or the limits change; never for the uptime or the time |
 | Property 3.2 | States | Raised as PropertyChanged, with the GetStates list, when a state changes |
 | Property 3.3 | SendStates | Raised as PropertyChanged, with the GetSendStates list, when a send's state, flags, name or address changes |
 | Property 3.4 | DeviceStates | Raised as PropertyChanged, with the GetDeviceStates list, when it changes |
 | Property 3.5 | Clock | Raised as PropertyChanged, with the GetClock value, when anything in it changes but the offset's and the jitter's values (they move with every measurement: a controller reads them when it wants them; a change in whether each is known is raised) |
 | Property 3.6 | PowerLossRestore | Raised whole when it changes; never on the engine |
+| Property 3.7 | Instance | Never raised: it changes only as the engine starts |
 | Event 3.1 | HistoryAdded | One history line, each time one is added |
 
 The device info (GetDeviceInfo, and the DeviceInfo property):
