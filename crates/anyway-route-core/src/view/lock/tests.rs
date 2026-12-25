@@ -263,7 +263,7 @@ fn a_crossings_words_are_v2s_verbatim() {
     let (m, ds) = mockup_system();
     let row = row_key("Laptop play", &dest_of(&ds, "l"), 1);
     let on = crossing(&m, &ds, Mode::Locked, &row, &col_key("amp", 3)).unwrap();
-    assert_eq!(on.short, "Laptop play 1 → Amp rack Fill L");
+    assert_eq!(on.short, "Play L → Amp rack Fill L");
     assert_eq!(on.label, "Laptop play 1 → Amp rack Fill L: on, playing");
     assert_eq!(on.state, "Playing");
     let off = crossing(&m, &ds, Mode::Locked, &row, &col_key("amp", 1)).unwrap();

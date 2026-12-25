@@ -4086,11 +4086,12 @@ function start() {
     ui.lock.setPointerCapture(ev.pointerId);
     lockDown();
   });
-  ui.lock.addEventListener("pointerup", (ev) => {
+  document.addEventListener("pointerup", (ev) => {
+    if (!holding) return;
     const b = ui.lock.getBoundingClientRect();
     lockUp(ev.clientX > b.left - 12 && ev.clientX < b.right + 12 && ev.clientY > b.top - 14 && ev.clientY < b.bottom + 14);
   });
-  ui.lock.addEventListener("pointercancel", () => lockUp(false));
+  document.addEventListener("pointercancel", () => lockUp(false));
   ui.lock.addEventListener("blur", () => lockUp(false));
   ui.lock.addEventListener("contextmenu", (ev) => ev.preventDefault());
   // A click with no press before it is a script's, or a screen reader's.
@@ -7306,7 +7307,7 @@ function start() {
     // Nothing to press until the page's own device is read: it stands first, and its columns
     // would come in before the others. Not waited for when its link fails.
     const own = network.peer(network.homeKey);
-    homeSeen ||= !own || own.isAnyway === false || !["connecting", "live"].includes(own.link.state) || view.receives.some((d) => d.key === network.homeKey && d.ready);
+    homeSeen ||= !own || own.isAnyway === false || ["waiting", "closed"].includes(own.link.state) || view.receives.some((d) => d.key === network.homeKey && d.ready);
     const empty = view.receives.length === 0 || !homeSeen;
     ui.emptyRouting.hidden = !empty;
     ui.matrix.hidden = empty;

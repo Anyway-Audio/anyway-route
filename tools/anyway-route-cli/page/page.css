@@ -70,7 +70,18 @@ select {
 
 /* --- header and status */
 
+/* In sight however far the page is scrolled: TAKE is in it. */
+html {
+  scroll-padding-top: calc(7 * var(--u));
+}
+
 header.top {
+  position: sticky;
+  top: 0;
+  z-index: 7;
+  background: var(--bg);
+  padding-top: var(--u);
+  margin-top: calc(-1 * var(--u));
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -275,6 +286,83 @@ button.lock {
   text-transform: uppercase;
   letter-spacing: 0.08em;
   cursor: pointer;
+  /* One width whatever it says, so that the header never moves; held, it neither scrolls nor is
+     selected. */
+  min-width: calc(11 * var(--u));
+  text-align: center;
+  position: relative;
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* A finger's 44 px, round what is drawn smaller. */
+button.lock::before,
+.line > button::before,
+body.phone button.mk::before {
+  content: "";
+  position: absolute;
+  inset: -11px -8px;
+}
+
+/* TAKE: one steady block. Direct: a thick frame with a gap, its middle on and off once a second
+   (and a border-box as tall as the others), so that the two differ in shape at any moment. */
+button.lock.take {
+  background: var(--fg);
+  color: var(--bg);
+  font-weight: 700;
+}
+
+button.lock.take[aria-disabled="true"] {
+  background: none;
+  border-color: var(--mute);
+  color: var(--mute);
+  cursor: not-allowed;
+}
+
+button.lock.direct {
+  border-width: 2px;
+  box-shadow: inset 0 0 0 2px var(--bg);
+  background: var(--fg);
+  color: var(--bg);
+  font-weight: 700;
+  animation: blink 1s step-end infinite;
+}
+
+@keyframes blink {
+  50% {
+    background: var(--bg);
+    color: var(--fg);
+  }
+}
+
+/* Held: the word that is coming, uncovered from the left. */
+button.lock .fill {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--fg);
+  color: var(--bg);
+  font-weight: 700;
+  animation: fill 0.48s linear both;
+}
+
+@keyframes fill {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+
+  to {
+    clip-path: inset(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button.lock.direct {
+    animation: none;
+  }
 }
 
 nav.tabs {
@@ -380,9 +468,26 @@ body.phone nav.tabs a {
 }
 
 /* One height whatever it says: it is above the matrix, and a line more would move every
-   crosspoint under a pointer already aimed. What does not fit is cut (its title has it whole):
-   one line, three on a phone. */
+   crosspoint under a pointer already aimed. What does not fit is cut (its title has it whole).
+   While edits wait CANCEL stands at its left, a row lower than TAKE and on the other side. */
+.line {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--u));
+}
+
+.line > button {
+  flex: none;
+  position: relative;
+}
+
+.line > button.back {
+  color: var(--fg);
+}
+
 .status {
+  flex: 1;
+  min-width: 0;
   margin: 0;
   box-sizing: border-box;
   height: calc(5 * var(--u));
@@ -394,15 +499,13 @@ body.phone nav.tabs a {
   text-overflow: ellipsis;
 }
 
-@media (max-width: 699px) {
-  .status {
-    height: calc(11 * var(--u));
-    white-space: normal;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
-  }
+.status b {
+  color: var(--fg);
+  font-weight: 400;
+}
+
+.status.bad {
+  color: var(--red);
 }
 
 /* --- sections: a title column and a content column */
@@ -447,7 +550,7 @@ aside.trace {
   padding-left: calc(2 * var(--u));
   align-self: start;
   position: sticky;
-  top: 0;
+  top: calc(7 * var(--u));
 }
 
 aside.trace[hidden] {
@@ -567,6 +670,34 @@ a.ctx {
 
 .mk[data-kind="none"] {
   box-shadow: inset 0 0 0 1px var(--line);
+}
+
+/* Planned (a crosspoint and its mark in a list alike): half, to come on; cut through, to go off;
+   a cross, changed elsewhere or not taken. */
+button.x[data-kind="coming"]::after,
+.mk[data-kind="coming"] {
+  background: linear-gradient(to top right, var(--fg) 50%, transparent 50%);
+  box-shadow: inset 0 0 0 1px var(--fg);
+}
+
+button.x[data-kind="going"]::after,
+.mk[data-kind="going"] {
+  background: linear-gradient(to top right, var(--fg) 40%, var(--bg) 40% 60%, var(--fg) 60%);
+}
+
+button.x[data-kind="refused"]::after,
+.mk[data-kind="refused"] {
+  background:
+    linear-gradient(45deg, transparent 44%, var(--red) 44% 56%, transparent 56%),
+    linear-gradient(-45deg, transparent 44%, var(--red) 44% 56%, transparent 56%);
+}
+
+/* In the list of what waits, a press on it drops its edit. */
+button.mk {
+  position: relative;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
 }
 
 .trace p.tools,
@@ -1814,17 +1945,112 @@ body.phone .matrix th.device .dh .fold-name {
   max-height: calc(14 * var(--u));
 }
 
-body.phone .matrix .h-block th {
-  top: calc(var(--h0, calc(3 * var(--u))) + var(--h1, calc(17 * var(--u))));
-}
-
 body.phone .matrix .h-channel th {
-  top: calc(var(--h0, calc(3 * var(--u))) + var(--h1, calc(17 * var(--u))) + var(--h2, calc(6 * var(--u))));
   height: calc(9 * var(--u));
 }
 
 body.phone .matrix th.ch .v {
   max-height: calc(8 * var(--u));
+}
+
+/* The phone's tall header scrolls away with the rows; over its last 48 px the short one stands
+   (page.mjs, drawStrip). */
+body.phone .matrix thead th {
+  position: relative;
+  top: auto;
+}
+
+body.phone .matrix thead th.corner {
+  position: sticky;
+  left: 0;
+  top: auto;
+}
+
+.strip {
+  position: sticky;
+  top: 0;
+  height: 0;
+  width: max-content;
+  z-index: 4;
+  visibility: hidden;
+}
+
+.strip[hidden] {
+  display: none;
+}
+
+.strip.on {
+  visibility: visible;
+}
+
+.strip .in {
+  display: flex;
+  height: calc(6 * var(--u));
+  /* Over the table's own last line. */
+  padding-right: 3px;
+  background: var(--bg);
+  color: var(--mute);
+  font-size: 11px;
+  line-height: calc(3 * var(--u));
+}
+
+.strip .sc {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  width: calc(18 * var(--u));
+  padding-top: calc(3 * var(--u));
+  background: var(--bg);
+  border-bottom: 2px solid var(--rule);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.strip .d {
+  border-bottom: 2px solid var(--rule);
+}
+
+.strip .nm {
+  position: relative;
+  height: calc(3 * var(--u));
+  text-align: center;
+  white-space: nowrap;
+  letter-spacing: -0.02em;
+}
+
+/* A fine line under each name, over its outputs. */
+.strip .nm::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  bottom: 0;
+  border-bottom: 1px solid var(--mute);
+}
+
+.strip .ns {
+  display: flex;
+}
+
+.strip .ns span {
+  flex: none;
+  height: calc(3 * var(--u));
+  text-align: center;
+}
+
+/* The column touched last. */
+.strip .d.at .nm {
+  color: var(--fg);
+}
+
+.strip .d.at .nm::after {
+  border-color: var(--fg);
+}
+
+.strip span.at {
+  background: var(--line);
+  color: var(--fg);
+  font-weight: 700;
 }
 
 /* The long press: the crossing's names, before acting. */

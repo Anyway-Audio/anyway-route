@@ -29,7 +29,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, newSubscription, normalUrl, outputColKey, portCountPlan, portsOf, sendNamePlan, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
-import { takes } from "./e2e-take.mjs";
+import { takePictures, takes } from "./e2e-take.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
 // namespace, loopback only), so that nothing on this computer's networks, an engine running here
@@ -681,8 +681,10 @@ async function headerStands(browser) {
   await at(0, 0);
 }
 
-async function screenshot(browser, file) {
-  writeFileSync(file, Buffer.from(await browser.screenshot(), "base64"));
+/** The whole page, or the part `clip` of the window. */
+async function screenshot(browser, file, clip = null) {
+  const data = clip ? await browser.clip(clip) : await browser.screenshot();
+  writeFileSync(file, Buffer.from(data, "base64"));
   console.log(`     screenshot: ${file}`);
 }
 
@@ -2841,7 +2843,10 @@ async function homeComesLate(browser) {
     WebSocket.prototype.send = function (d) { if (hold && this.url.includes(':${aWeb}/')) held.push([this, d]); else real.call(this, d); };
     window.__go = () => { hold = false; for (const [w, d] of held) real.call(w, d); };
     window.__left = [];
+    window.__states = [];
     const look = () => {
+      const st = document.getElementById('link')?.dataset.state;
+      if (st !== window.__states.at(-1)) window.__states.push(st);
       const th = [...document.querySelectorAll('#matrix th.ch[data-col]')].find((t) => t.dataset.col === ${JSON.stringify(col)});
       if (th && th.getClientRects().length) window.__left.push(Math.round(th.getBoundingClientRect().left));
       requestAnimationFrame(look);
@@ -2851,7 +2856,7 @@ async function homeComesLate(browser) {
   await viewport(browser, false);
   await browser.navigate(`http://127.0.0.1:${aWeb}/?engine=${encodeURIComponent(B.ws)}`);
   await sleep(4000);
-  const waits = await browser.evaluate(`({ matrix: document.getElementById('matrix').getClientRects().length, seen: window.__left.length, columns: document.querySelectorAll('#matrix th.device').length })`);
+  const waits = await browser.evaluate(`({ link: document.getElementById('link').dataset.state, all: window.__states.join(), matrix: document.getElementById('matrix').getClientRects().length, seen: window.__left.length, columns: document.querySelectorAll('#matrix th.device').length })`);
   await browser.evaluate(`window.__go()`);
   await until("This device first", async () => (await sections())[0] === "This device" && (await at()), 20000);
   await sleep(2500);
@@ -3340,8 +3345,8 @@ async function movedUnderThePointer(browser) {
 }
 
 /** The lock: Edit, TAKE and Direct (e2e-take.mjs). */
-const take = (browser) =>
-  takes(browser, {
+const take = (browser, scene = takes) =>
+  scene(browser, {
     ok, until, startEngine, checker, freePort, PAGE, SHOTS, screenshot, viewport, cellAt, settled, pressOn, key, lockTo,
     touch: Boolean(browser.touchDown),
     startSecond: () => (FIREFOX ? startFirefox("second") : startChrome("second")),
@@ -3351,7 +3356,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, take };
+    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, take, takepictures: (b) => take(b, takePictures) };
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);

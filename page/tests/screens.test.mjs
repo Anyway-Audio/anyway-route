@@ -14,6 +14,7 @@ import {
   gridMoved,
   scrollJudge,
   gridPlaces,
+  headFoot,
   nearestCell,
   otherWasThere,
   readFocus,
@@ -79,6 +80,16 @@ test("nearestCell after a scroll: the sticky header still covers the cells under
   assert.equal(nearestCell(t, 120, 40), null, "under the sticky header");
   assert.equal(nearestCell(t, 120, 55).name, "a1", "below it, the cell that shows");
   assert.equal(nearestCell(t, 50, 70), null, "the sticky names");
+});
+
+test("nearestCell under the phone's short header: it covers the cells below it while it stands", () => {
+  const t = fakeTable(30);
+  const strip = { matches: () => true, firstElementChild: { getBoundingClientRect: () => rect(0, 0, 300, 58) } };
+  t.previousElementSibling = strip;
+  assert.equal(headFoot(t), 58);
+  assert.equal(nearestCell(t, 120, 55), null, "a press on the short header is no press on what is under it");
+  strip.matches = () => false;
+  assert.equal(headFoot(t), 50);
 });
 
 test("byData finds a cell whose row key holds U+0000, which no CSS selector matches", () => {

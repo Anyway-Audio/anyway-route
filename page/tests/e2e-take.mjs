@@ -4,10 +4,11 @@
 // The lock in the browser (e2e.mjs, the scene "take"): Locked, Edit, TAKE and Direct, with real
 // engines, a second browser with the page of another engine, and a controller with no page. Every
 // step is checked by what the engines are set to, read over connections of its own.
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { newSendPlan, normalUrl, outputColKey, routePlan, sendNamePlan, sendsOf, subscriptionsOf } from "../page.mjs";
+import { newSendPlan, normalUrl, outputColKey, portCountPlan, portsOf, routePlan, sendNamePlan, sendsOf, subscriptionsOf } from "../page.mjs";
 
 /** A small generator, the same at every run (E2E_SEED gives another). */
 function dice(seed) {
@@ -351,16 +352,75 @@ export async function takes(browser, t) {
   await page2.press();
   await said(cc, ["Stage 1", "off", "off", "off", "Stage 1", "Mix 2"], "planned anew, it is taken");
 
-  // --- at random: two pages, edits, takes, and a third with neither
-  const seed = Number(process.env.E2E_SEED) || 20261225;
-  const rounds = Number(process.env.E2E_ROUNDS) || 25;
-  const roll = dice(seed);
-  const rows = ["Mix 1", "Mix 2", "Stage 1", "Stage 2", "Vox 1", "Vox 2"];
+  // --- another's change in the instant of the take: the page's call is held on its way, made of
+  // what the engine said before. Ours overwrites theirs; what is shown must be what is set.
   const names = ["Console", "Stagebox A", "Front fill amp"];
   const shown = async (p) => {
     const on = await p.on();
     return names.flatMap((n) => [1, 2].map((o) => on.filter((x) => x.endsWith(`→ ${n} Out ${o}`)).map((x) => x.split(" → ")[0]).join(" + ") || "off"));
   };
+  for (const [what, theirs, alone] of [
+    ["the same output", ["Vox", 2, 1], true],
+    ["another output, of the same subscription", ["Stage", 1, 2], false],
+  ]) {
+    await t.lockTo(browser, "locked");
+    await clear();
+    // An engine with a subscription to Mix, so that the take changes its map as a whole.
+    if (!alone) await other(cc, "Mix", 1, 2);
+    await until("the page has read it", async () => same(await shown(page), every()));
+    await sleep(900);
+    await page.press();
+    await page.cell(alone ? "Mix 1" : "Mix 2", col(C, 1));
+    await page.says("Take 1");
+    await browser.evaluate(`(() => {
+      const real = WebSocket.prototype.send, held = [];
+      WebSocket.prototype.send = function (d) { if (this.url.includes(':${C.web}/')) held.push([this, new Uint8Array(d).slice()]); else real.call(this, d); };
+      window.__go = () => { WebSocket.prototype.send = real; for (const [w, d] of held) real.call(w, d); return held.length; };
+    })()`);
+    await sleep(900);
+    await page.press();
+    await sleep(100);
+    await other(cc, ...theirs);
+    const between = every();
+    const held = await browser.evaluate(`window.__go()`);
+    await until("the take over", async () => /taken \d\d:\d\d$/.test((await page.lock()).line), 30000);
+    await sleep(1500);
+    const [is, seen, res, list] = [every(), await shown(page), await page.lock(), await page.list()];
+    ok(held > 0 && same(is, seen), `take: a change of ${what} in the instant of the take: what is shown is what is set (between ${JSON.stringify(between.slice(4))}, set ${JSON.stringify(is.slice(4))}, shown ${JSON.stringify(seen.slice(4))}, said ${JSON.stringify(res.line)}, ${JSON.stringify(list)})`);
+    await browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
+  }
+
+  // --- how far apart the engines' parts are, as their changes are heard here
+  const apart = [];
+  const was = peers.map((p) => p.onChange);
+  for (let i = 0; i < 10; i++) {
+    const ch = 1 + (i % 2);
+    await t.lockTo(browser, "locked");
+    await sleep(900);
+    await page.press();
+    for (const e of all) for (const o of [1, 2]) await page.cell(`${i % 4 < 2 ? "Stage" : "Vox"} ${o === 1 ? ch : 3 - ch}`, col(e, o));
+    await page.says("Take 6");
+    const from = every();
+    const at = from.map(() => null);
+    const hear = () => every().forEach((x, k) => x !== from[k] && (at[k] ??= performance.now()));
+    peers.forEach((p) => (p.onChange = hear));
+    await page.press();
+    await until("all six", () => at.every((x) => x !== null));
+    apart.push([Math.max(...at) - Math.min(...at), ...[0, 2, 4].map((k) => Math.abs(at[k] - at[k + 1]))]);
+    await until("over", async () => /^6 taken/.test((await page.lock()).line));
+  }
+  peers.forEach((p, i) => (p.onChange = was[i]));
+  const all6 = apart.map((x) => x[0]).sort((a, b) => a - b);
+  const one = apart.flatMap((x) => x.slice(1)).sort((a, b) => a - b);
+  const say = (l) => `median ${l[l.length >> 1].toFixed(1)}, most ${l.at(-1).toFixed(1)} ms`;
+  ok(true, `take: six outputs of three engines, 10 takes: the first and the last change ${say(all6)} apart; the two of one engine ${say(one)}`);
+  await t.lockTo(browser, "locked");
+
+  // --- at random: two pages, edits, takes, and a third with neither
+  const seed = Number(process.env.E2E_SEED) || 20261225;
+  const rounds = Number(process.env.E2E_ROUNDS) || 25;
+  const roll = dice(seed);
+  const rows = ["Mix 1", "Mix 2", "Stage 1", "Stage 2", "Vox 1", "Vox 2"];
   const count = { takes: 0, taken: 0, refused: 0, wrong: 0 };
   for (let round = 0; round < rounds; round++) {
     for (const p of [page, page2]) {
@@ -423,7 +483,12 @@ async function phone(browser, t, { page, clear, col, all, every, said }) {
   const [A, B, C] = all;
   await clear();
   await page.open(3, { phone: true });
-  const tapOn = async (sel) => browser.tap(await page.box(sel));
+  // The steps on a crosspoint scroll the page to it; the line is at its top.
+  const tapOn = async (sel) => {
+    await browser.evaluate(`document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 0)`);
+    await t.settled(browser);
+    await browser.tap(await page.box(sel));
+  };
   const cell = async (row, c) => {
     const p = await t.cellAt(browser, row, c);
     await t.settled(browser);
@@ -432,12 +497,13 @@ async function phone(browser, t, { page, clear, col, all, every, said }) {
   await tapOn("#lock");
   await page.says("Edit");
   const line = await browser.evaluate(`document.getElementById('line').getBoundingClientRect().height`);
-  const main = await browser.evaluate(`document.querySelector('main').getBoundingClientRect().top`);
+  const stands = () => browser.evaluate(`document.querySelector('main').getBoundingClientRect().top - document.getElementById('tabs').getBoundingClientRect().top`);
+  const main = await stands();
   await cell("Mix 1", col(A, 1));
   await cell("Stage 2", col(C, 2));
   await page.says("Take 2");
   const l = await page.lock();
-  ok(line === 40 && (await browser.evaluate(`document.querySelector('main').getBoundingClientRect().top`)) === main && l.cancel && l.more === "List", `take: phone: the line is one row, with CANCEL and LIST, and moves nothing (${JSON.stringify([line, l])})`);
+  ok(line === 40 && (await stands()) === main && l.cancel && l.more === "List", `take: phone: the line is one row, with CANCEL and LIST, and moves nothing (${JSON.stringify([line, l])})`);
   await sleep(850);
   await tapOn("#more");
   const listed = await until("the list", () => page.list());
@@ -479,4 +545,126 @@ async function phone(browser, t, { page, clear, col, all, every, said }) {
   await browser.evaluate(`[...document.querySelectorAll('.strip [data-col]')].find((x) => x.dataset.col === ${JSON.stringify(col(B, 2))}).click()`);
   const touched = await browser.evaluate(`({ line: document.getElementById('status').textContent, at: [...document.querySelectorAll('.strip span.at')].map((x) => x.dataset.col) })`);
   ok(touched.line.startsWith("Stagebox A · Out 2 · Jack") && JSON.stringify(touched.at) === JSON.stringify([col(B, 2)]) && JSON.stringify(before) === JSON.stringify(every()), `take: phone: a column touched there is said whole, and nothing changes (${JSON.stringify(touched)})`);
+}
+
+/** Pictures of the lock's words, desktop and phone, light and dark (SCREENSHOTS): scene "takepictures". */
+export async function takePictures(browser, t) {
+  const { until, startEngine, checker, freePort, PAGE, SHOTS, screenshot } = t;
+  if (!SHOTS) throw new Error("takepictures: name a folder in SCREENSHOTS");
+  const web = await freePort();
+  const allow = ["--allow-page", `http://127.0.0.1:${web}`, "--card", "null"];
+  const none = { sound: false };
+  const kit = ["Kick", "Snare", "Hat", "Bass DI", "Guitar", "Keys L", "Keys R", "Vox"];
+  const four = ["Vox 2", "Vox 3", "Talkback", "Spare"];
+  const set = [
+    ["Console", "Booth", ["Main L", "Main R", "Wedge 1", "Wedge 2"], "Console mix"],
+    ["Stagebox A", "Stage", kit, "Stage 1-8"],
+    ["Stagebox B", "Stage", four, "Stage 9-12"],
+    ["Morgan's MacBook Pro", "", ["Play L", "Play R"], ""],
+  ];
+  const engines = [];
+  const peers = [];
+  for (const [i, [name, place, inputs, sent]] of set.entries()) {
+    const e = await startEngine(`shot${i}`, i ? allow : ["--page", PAGE, "--card", "null"], i ? null : web, none);
+    const p = await checker(e);
+    engines.push(e);
+    peers.push(p);
+    for (const [output, names] of [[true, ["Out 1", "Out 2"]], [false, inputs]]) {
+      for (const op of portCountPlan(p, output, names.length).ops) await p.call(op.method, op.args);
+      const of = () => portsOf(p.snapshot())[output ? "outputs" : "inputs"];
+      await until("its channels", () => of().length === names.length);
+      if (!output) for (const [k, n] of names.entries()) await p.setPortName(false, k + 1, n);
+    }
+    await p.rename(name);
+    if (place) await p.setRole(place);
+    if (sent) for (const op of newSendPlan(p, sent, inputs.map((_, k) => k + 1)).ops) await p.call(op.method, op.args);
+  }
+  const col = (e, out) => outputColKey(normalUrl(e.ws), out);
+  const [CON, A, B, MAC] = engines;
+  const sources = engines.slice(1).map((e) => `engine=${encodeURIComponent(e.ws)}`).join("&");
+  const page = pageOf(browser, t, `http://127.0.0.1:${web}/?${sources}`);
+  // The page's own clock says the time of the pictures' story, always the same.
+  await browser.before(`Date.prototype.toLocaleTimeString = () => "14:32";`);
+  const routes = [["Stage 1-8", 1, 0, 1], ["Stage 1-8", 8, 0, 2], ["Console mix", 3, 1, 1], ["Console mix", 4, 2, 1], ["Console mix", 1, 3, 1], ["Console mix", 2, 3, 2]];
+  const base = async () => {
+    for (const p of peers) for (const s of subscriptionsOf(p.snapshot())) await p.call("DeleteEndpoint", [s.id]);
+    for (const [name, channel, d, output] of routes) {
+      const snap = async () => (await until("read", () => !peers[d].endpointsStale && peers[d].snapshot()));
+      for (const op of routePlan(await snap(), { name, channel, output }, true).ops) await peers[d].call(op.method, op.args);
+      await until("the route", () => subscriptionsOf(peers[d].snapshot()).some((s) => s.name === name && s.map.some(([c, p]) => c === channel && p.Index === output)));
+    }
+  };
+  mkdirSync(SHOTS, { recursive: true });
+  for (const [kind, phone, dark] of [["desktop-dark", false, true], ["desktop-light", false, false], ["phone", true, true]]) {
+    await base();
+    if (browser.dark) await browser.dark(dark);
+    await page.open(4, { phone });
+    await until("the routes play", async () => (await page.on()).length === 6 && browser.evaluate(`[...document.querySelectorAll('#matrix button.x[aria-pressed="true"]')].every((b) => b.dataset.kind === 'playing')`), 40000);
+    const shot = async (n) => {
+      if (phone) await browser.evaluate(`{ document.activeElement?.blur(); const g = document.querySelector('.phone-grid'); g.style.maxHeight = 'calc(100vh - ' + g.getBoundingClientRect().top + 'px)'; }`);
+      await browser.evaluate(`document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 0); if (${!phone}) document.querySelector('.matrix-wrap').scrollTo(0, 0);`);
+      await sleep(300);
+      await screenshot(browser, join(SHOTS, `${kind}-${n}.png`), phone ? { x: 0, y: 0, width: 390, height: 844 } : { x: 0, y: 0, width: 1280, height: 1000 });
+      await sleep(1000);
+    };
+    const scroll = (y) => phone && browser.evaluate(`(async () => { const g = document.querySelector('.phone-grid'); document.dispatchEvent(new WheelEvent('wheel')); g.scrollTop = ${y} || g.querySelector('thead').offsetHeight - 48; await new Promise((r) => setTimeout(r, 900)); })()`);
+    const press = async () => browser[phone ? "tap" : "click"](await page.box("#lock"));
+    const cell = async (row, c) => {
+      await t.settled(browser);
+      const at = await t.cellAt(browser, row, c);
+      await t.settled(browser);
+      await browser[phone ? "tap" : "click"](at);
+      if (!phone) await browser.move({ x: 5, y: 5 });
+    };
+    await shot("1-locked");
+    await press();
+    await page.says("Edit");
+    if (phone) {
+      await scroll(0);
+      await shot("2-edit-scrolled");
+    }
+    await cell("Stage 9-12 1", col(CON, 1));
+    await cell("Stage 1-8 7", col(CON, 2));
+    await scroll(0);
+    await shot("2-edit-with-a-plan");
+    await cell("Stage 1-8 4", col(B, 1));
+    await cell("Console mix 2", col(MAC, 2));
+    await page.says("Take 4");
+    await scroll(0);
+    await shot("3-take");
+    if (phone) {
+      await sleep(900);
+      await browser.tap(await page.box("#more"));
+      await until("the list", () => page.list());
+      await shot("3-take-list");
+      await browser.evaluate(`document.getElementById('sheet-close').click()`);
+    }
+    // One engine does not answer: its part is not taken.
+    B.child.kill("SIGSTOP");
+    await sleep(1000);
+    await press();
+    await until("the result", async () => (await page.lock()).bad, 60000);
+    await scroll(0);
+    await shot("5-one-part-not-taken");
+    B.child.kill("SIGCONT");
+    await browser.evaluate(`{ const b = [...document.querySelectorAll('#trace-close, #sheet-close')].find((x) => x.offsetParent); if (b) b.click(); }`);
+    await sleep(1500);
+    await page.read(4);
+    const at = await page.box("#lock");
+    await browser[phone ? "touchDown" : "mouseDown"](at);
+    await sleep(200);
+    // Caught on the way: 0.6 s is short for a picture.
+    await browser.evaluate(`{ const f = document.querySelector('#lock .fill'); f.style.animationPlayState = 'paused'; f.style.animationDelay = '-280ms'; }`);
+    await screenshot(browser, join(SHOTS, `${kind}-4-direct-held.png`), phone ? { x: 0, y: 0, width: 390, height: 844 } : { x: 0, y: 0, width: 1280, height: 1000 });
+    await sleep(700);
+    await browser[phone ? "touchUp" : "mouseUp"](at);
+    await cell("Stage 1-8 3", col(A, 2));
+    await until("done", async () => /done|on/.test((await page.lock()).line));
+    await scroll(0);
+    for (const [n, half] of [["lit", 0], ["dark", 600]]) {
+      await browser.evaluate(`{ const l = document.getElementById('lock'); l.style.animation = 'none'; l.offsetWidth; l.style.animation = ''; l.style.animationPlayState = 'paused'; l.style.animationDelay = '-${half}ms'; }`);
+      await shot(`4-direct-${n}`);
+    }
+    await t.lockTo(browser, "locked");
+  }
 }

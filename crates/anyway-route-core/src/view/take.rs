@@ -349,7 +349,7 @@ impl Default for Take {
 }
 
 /// A send's channel in words, whole ("Stage 1-8 · 1 Kick") and short ("Kick").
-fn row_words(devices: &[Device], r: &RowAt) -> (String, String) {
+pub(super) fn row_words(devices: &[Device], r: &RowAt) -> (String, String) {
     let send = display_name(&r.name);
     let n = r.channel;
     let mut long = format!("{send} · {n}");
@@ -681,8 +681,12 @@ impl Take {
         for t in &mut self.last {
             if t.edit.device == id && !t.answered {
                 t.answered = true;
-                t.error = error.to_string();
                 t.silent = error.starts_with("no answer");
+                t.error = if t.silent {
+                    "the device did not answer".into()
+                } else {
+                    error.to_string()
+                };
             }
         }
         if self.last.iter().all(|t| t.answered) {

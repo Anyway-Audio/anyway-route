@@ -51,17 +51,7 @@ export const MAX_LEVEL_ENGINES = 16;
 export const MATRIX_LEVELS = Object.freeze(["sends"]);
 export const TRACE_LEVELS = Object.freeze(["sends", "receives", "inputs", "outputs"]);
 
-/**
- * The time the page itself was running and reading, by a beat every BEAT_MS. A page that was
- * stopped (its computer asleep, its tab frozen) or too busy to read its sockets did not listen in
- * that time, and must not take its own silence for a device's:
- * - a gap between two beats counts for BUSY_MS at most;
- * - one of more than STOPPED_MS is a stop, not a busy page (`wokeAt`): Network.checking then holds
- *   the sign while the page reads its links again;
- * - `listened`, the time silence is counted by, moves only once what waited to be read when the
- *   beat came has had its turn: each beat posts a message behind it (`post`), and the time is
- *   the beat's when that message comes.
- */
+/** The time the page itself was running and reading (docs/design/page-code.md, "The page's own time"). */
 export const BEAT_MS = 250;
 export const BUSY_MS = 2000;
 export const STOPPED_MS = 5000;
@@ -1473,25 +1463,9 @@ export function screenOf(width) {
   return width < 700 ? "phone" : width < 1200 ? "narrow" : "desktop";
 }
 
-/** Where a screen's lock is remembered: the narrow screen shares the desktop's. */
-export function lockKey(screen) {
-  return screen === "phone" ? "anyway-route-lock-phone" : "anyway-route-lock-desktop";
-}
-
-/** The lock a screen opens in: the stored word when it is one of the two, else the core's default. */
-export function readLock(stored, screen) {
-  if (stored === "locked" || stored === "unlocked") return stored;
-  return core.lockDefault(screen === "phone" ? "phone" : "desktop");
-}
-
 /** The device the matrix is focused on: the stored key when it is still in the matrix, else "" (All devices). */
 export function readFocus(stored, devices) {
   return typeof stored === "string" && stored !== "" && Array.isArray(devices) && devices.includes(stored) ? stored : "";
-}
-
-/** The lock after the window changed screen: the one in force stays. */
-export function lockAfterResize(current, _from, _to) {
-  return current;
 }
 
 const TABS = Object.freeze(["matrix", "tree", "clocks", "alerts"]);
@@ -1503,11 +1477,6 @@ export function tabOf(hash) {
 }
 
 const TAB_WORDS = Object.freeze({ matrix: "Matrix", tree: "Tree", clocks: "Clocks", alerts: "Alerts" });
-
-const LOCK_TITLES = Object.freeze({
-  locked: "Locked: a tap looks; unlock to patch",
-  unlocked: "Unlocked: a click patches; lock to look",
-});
 
 /**
  * A device that is not an engine, by the address its streams are announced from: what the
@@ -1944,7 +1913,7 @@ let core = null;
  * `REST_AFTER_MS` after the first load, whichever is first, and calling one before that traps.
  * So each use of one asks `needRest` first.
  */
-export const REST_EXPORTS = Object.freeze(["routeview_devicePage", "routeview_traceView", "routeview_trace", "locationParse", "locationQuestion", "locationSuggest"]);
+export const REST_EXPORTS = Object.freeze(["lock_list", "routeview_devicePage", "routeview_traceView", "locationParse", "locationQuestion", "locationSuggest"]);
 
 /**
  * The rest is fetched this long after the first load at the latest, asked for or not: the page
@@ -1972,7 +1941,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "fdd746bfb4994823";
+export const PAGE_ID = "c0a7d3f6950ac91f";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3712,8 +3681,7 @@ export function nearestCell(table, x, y) {
   if (!body || !inside(body.getBoundingClientRect())) return null;
   // The headers and the names are sticky: where they are drawn, not where their rows are, bounds
   // the grid once it has scrolled (the last header row's first cell, the first name cell).
-  const head = table.querySelector("thead tr:last-child th");
-  if (head && y < head.getBoundingClientRect().bottom) return null;
+  if (y < headFoot(table)) return null;
   const names = table.querySelector("tbody th.rh");
   if (names && x < names.getBoundingClientRect().right) return null;
   let best = null;
@@ -3732,15 +3700,14 @@ export function nearestCell(table, x, y) {
   return best;
 }
 
-/**
- * How long a control must have been where it is before a press on it acts, in ms. The page is
- * drawn anew when another controller, or an engine just read, adds or removes a send: rows and
- * columns then move under a pointer already aimed, and the press would make another route than
- * the one meant, with an ordinary "done". Nobody re-aims in less than a reaction time (some
- * 200 to 300 ms to see a change, more to stop a press already under way), so a press that soon
- * after a move is not trusted; 800 ms because a wrong route in a live room costs far more than
- * a second press.
- */
+/** Where the matrix's header ends, as drawn: its last row, or the phone's short one over it. */
+export function headFoot(table) {
+  const strip = table.previousElementSibling;
+  const n = strip?.matches(".strip.on") ? strip.firstElementChild : table.querySelector("thead tr:last-child th");
+  return n ? n.getBoundingClientRect().bottom : -Infinity;
+}
+
+/** How long a control must have been where it is before a press on it acts, in ms (page-code.md, "The press guard"). */
 export const PRESS_SETTLE_MS = 800;
 
 /**
@@ -3784,20 +3751,7 @@ export const PLACE_SAMPLE_MS = 100;
  * in ms; each scroll that is theirs extends it (a scroll that glides on).
  */
 export const USER_SCROLL_MS = 250;
-/**
- * Whether a scroll seen at a look is the user's own, and whether one taken for theirs before
- * is taken back. `was` is `{ viewAt, theirsAt }`: when the window's size last changed and
- * when a scroll was last taken for the user's. At this look, at `now`: `resized` (the size is
- * another than at the look before), `scrolled`, `input` (the user did something that scrolls
- * less than USER_SCROLL_MS ago, or holds a mouse button), `strict` (around a draw).
- *
- * A scroll is the user's when it follows their input, and not when the window's size changed
- * with it: made full screen or tiled by a key, the browser scrolls by itself. The two may be
- * seen in either order and a look apart: a scroll within USER_SCROLL_MS after a change of
- * size is not theirs, and one taken for theirs within USER_SCROLL_MS before a change of size
- * is taken back (`takenBack`: everything has moved). Returns `{ users, takenBack, viewAt,
- * theirsAt }`, the last two for the next look.
- */
+/** Whether a scroll seen at a look is the user's own, and whether one taken for theirs is taken back (page-code.md). */
 export function scrollJudge(was, { now, resized, scrolled, input, strict }) {
   const viewAt = resized ? now : was.viewAt;
   const users = !strict && now - viewAt >= USER_SCROLL_MS && scrolled && input;
@@ -3831,13 +3785,7 @@ export function controlKey(n) {
 
 /** The controls a press acts on, outside the matrix's crosspoints (theirs is cellUnsettled). */
 export const CONTROLS = "button, a, select, input, textarea, summary";
-/**
- * Not measured at each draw: the matrix's own header controls (a fold, a channel's name, a
- * device's link), which are most of a large page's controls and only open something. A press
- * on one that slid under the pointer opens the wrong trace or fold, never changes a route.
- * The crosspoints have their own rule (cellUnsettled); every other control is measured.
- * The e2e lists what this leaves out and fails if any of it sends a change to an engine.
- */
+/** Not measured at each draw: the matrix's own header controls, which only open something (page-code.md). */
 export const UNMEASURED = "table.matrix";
 // A walk that never enters the matrix (thousands of crosspoints on a large page), where the
 // document can make one; else a query, with what stands in the matrix left out one by one.
@@ -3894,7 +3842,10 @@ function start() {
     linkSign: $("link-sign"),
     linkSpoken: $("link-spoken"),
     linkPanel: $("link-panel"),
+    line: $("line"),
     status: $("status"),
+    cancel: $("cancel"),
+    more: $("more"),
     matrix: $("matrix"),
     emptyRouting: $("empty-routing"),
     orphans: $("orphans"),
@@ -3998,50 +3949,204 @@ function start() {
       // not kept
     }
   }
-  // Locked: a tap looks. Unlocked: a click patches. Kept per screen kind, by the word.
-  // Null until the core is loaded (its default is the core's): nothing is kept while null.
+  // The lock (view::take, in the core): its mode, the edits that wait for TAKE, and its words.
+  // Null until the core is loaded.
+  let lock = null;
   let mode = null;
+  /** As last drawn: the button's word, the fault and the quiet words of the line, and what is there. */
+  let lockIs = { word: "", bad: "", quiet: "", planned: false, off: false, failed: false };
+  /** Each marked crossing, by crossKey: the mark's kind and words. */
+  let marks = new Map();
+  /** The list is asked for, or a take that failed in part opened it. */
+  let listOpen = false;
+  const live = () => network.peer(network.homeKey)?.link.state === "live" && !network.checking;
+  const lockDo = (what, words = "", more = "", down = now()) => (lock ? lock.act(what, words, more, down, now(), live()) : "");
+  const clockNow = () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
   /** The Location being typed for an engine, kept across draws: `{key, typed, question}` (the core's Question, or null). */
   let locEdit = null;
   const applyScreen = () => document.body.classList.toggle("phone", screen === "phone");
   applyScreen();
-  function applyMode() {
-    if (mode === null) return;
-    document.body.classList.toggle("locked", mode === "locked");
-    text(ui.lock, mode === "locked" ? "Locked" : "Unlocked");
-    attr(ui.lock, "aria-pressed", mode === "locked" ? "true" : "false");
-    ui.focus.disabled = mode === "locked";
-    ui.lock.title = LOCK_TITLES[mode];
-    ui.lock.hidden = false;
-  }
-  function setMode(m) {
-    if (mode === null) return;
-    mode = m;
-    // Locked while a field is being edited: the engine's value back, any question closed unanswered.
-    if (mode === "locked") {
-      locEdit = null;
-      for (const i of ui.device.querySelectorAll("input.edit")) if (i.value !== i.dataset.was) i.value = i.dataset.was;
-      if (ui.device.contains(document.activeElement)) document.activeElement.blur();
+
+  /** The lock as the core has it now, against the view last built: the button, the line, the marks. */
+  function drawLock() {
+    const read = lock && view ? lock.on("state", view.core, "", "", now(), live()) : "";
+    if (!read) return;
+    const [[m, word, bad, quiet], planned, off, failed, list] = JSON.parse(read);
+    lockIs = { word, bad, quiet, planned, off, failed };
+    if (m !== mode) {
+      mode = m;
+      document.body.classList.toggle("locked", m === "locked");
+      ui.focus.disabled = m === "locked";
+      // Locked while a field is being edited: the engine's value back, any question closed unanswered.
+      if (m === "locked") {
+        locEdit = null;
+        for (const i of ui.device.querySelectorAll("input.edit")) if (i.value !== i.dataset.was) i.value = i.dataset.was;
+        if (ui.device.contains(document.activeElement)) document.activeElement.blur();
+      }
+      queueDraw();
     }
-    keep(lockKey(screen), mode);
-    applyMode();
-    queueDraw();
+    if (!holding) text(ui.lock, word);
+    ui.lock.className = `lock ${planned ? "take" : m}`;
+    attr(ui.lock, "aria-disabled", off ? "true" : null);
+    attr(ui.lock, "title", planned ? (off ? quiet : null) : m === "locked" ? "Locked: a tap looks" : quiet);
+    ui.lock.hidden = false;
+    const was = marks;
+    marks = new Map(list.map(([row, col, kind, words]) => [crossKey(row, col), [kind, words, row, col]]));
+    for (const [k, [kind, , row, col]] of was) if (!marks.has(k)) paintMark(row, col, null, kind);
+    for (const [k, [kind, words, row, col]] of marks) {
+      paintMark(row, col, kind, words);
+      // Changed elsewhere: what stood under a finger is another thing now.
+      if (kind === "refused" && was.get(k)?.[0] !== kind) {
+        flipped.set(k, now());
+        settling();
+      }
+    }
+    const kept = lockDo("saved");
+    if (kept !== keptEdits) keepEdits(kept);
+    drawLine();
   }
-  $("trace-close").addEventListener("click", () => closeTrace());
+  /** A crossing's planned mark over its route's own, or that one alone. */
+  function paintMark(row, col, kind, words) {
+    const b = table.rows.get(row)?.crossings.find((x) => x[1] === col)?.[0];
+    if (!b) return;
+    attr(b, "data-kind", kind ?? routeAt(row, col)?.kind);
+    attr(b, "aria-label", kind ? `${b.title}, ${words}` : b.title);
+  }
+  // The edits outlive a reload, not the tab.
+  let keptEdits = "";
+  function keepEdits(v) {
+    keptEdits = v;
+    try {
+      sessionStorage.setItem("anyway-route-edits", v);
+    } catch {
+      // not kept
+    }
+  }
+
+  // The button: a press (its release on it) goes on to the next word, held for 0.6 s it is
+  // Direct. The core judges the press by the word that stood there as it went down.
+  const HOLD_DIRECT_MS = 600;
+  let holding = null;
+  function lockDown() {
+    if (holding || !lock) return;
+    const h = { at: now(), word: lockIs.word, fired: false, timers: [] };
+    holding = h;
+    h.timers = [
+      setTimeout(() => {
+        if (mode === "direct" || lockIs.planned) return;
+        ui.lock.append(el("span", "fill", "Direct"));
+        say("Keep holding: each press switches at once");
+      }, 120),
+      setTimeout(() => {
+        h.fired = true;
+        letGo(lockDo("hold", "", "", h.at));
+      }, HOLD_DIRECT_MS),
+    ];
+  }
+  function letGo(words = "") {
+    for (const t of holding?.timers ?? []) clearTimeout(t);
+    if (!holding?.fired) holding = null;
+    ui.lock.querySelector(".fill")?.remove();
+    say(words);
+    drawLock();
+    if (holding) text(ui.lock, lockIs.word);
+    drawTrace();
+  }
+  function lockUp(on) {
+    const h = holding;
+    if (!h) return;
+    if (h.fired) holding = null;
+    else if (on) pressLock(h.word, h.at);
+    else letGo();
+  }
+  function pressLock(word, at) {
+    const take = lockDo("press", word, "", at) === "take";
+    listOpen = false;
+    letGo(take ? `${word} …` : "");
+    if (!take) return;
+    // Every engine at once; each says for itself what became of its part.
+    for (const key of lockDo("devices").split("\n")) {
+      network
+        .edit(key, (p) => JSON.parse(lock.plan(asCore(p))), "take")
+        .then(
+          () => "",
+          (e) => refusalText(e && e.message),
+        )
+        .then((why) => {
+          lockDo("answered", `${key}\n${clockNow()}`, why);
+          if (!lockDo("devices")) say("");
+          draw();
+          if (lockIs.failed && !lockDo("devices")) listOpen = true;
+          queueDraw();
+        });
+    }
+  }
+  ui.lock.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0) return;
+    ui.lock.setPointerCapture(ev.pointerId);
+    lockDown();
+  });
+  document.addEventListener("pointerup", (ev) => {
+    if (!holding) return;
+    const b = ui.lock.getBoundingClientRect();
+    lockUp(ev.clientX > b.left - 12 && ev.clientX < b.right + 12 && ev.clientY > b.top - 14 && ev.clientY < b.bottom + 14);
+  });
+  document.addEventListener("pointercancel", () => lockUp(false));
+  ui.lock.addEventListener("blur", () => lockUp(false));
+  ui.lock.addEventListener("contextmenu", (ev) => ev.preventDefault());
+  // A click with no press before it is a script's, or a screen reader's.
+  ui.lock.addEventListener("click", (ev) => {
+    if (ev.detail === 0) pressLock(lockIs.word, now());
+  });
+  for (const type of ["keydown", "keyup"]) {
+    ui.lock.addEventListener(type, (ev) => {
+      if ((ev.key !== " " && ev.key !== "Enter") || ev.ctrlKey || ev.metaKey) return;
+      ev.preventDefault();
+      if (type === "keyup") lockUp(true);
+      else if (!ev.repeat) lockDown();
+    });
+  }
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" || !(ev.ctrlKey || ev.metaKey) || ev.repeat || !lockIs.planned || ui.dialog?.open) return;
+    if (ev.target.matches?.("input, textarea")) return;
+    ev.preventDefault();
+    pressLock(lockIs.word, now());
+  });
+  const leave = () => {
+    lockDo("away");
+    drawLock();
+  };
+  document.addEventListener("visibilitychange", () => document.hidden && leave());
+  window.addEventListener("pagehide", leave);
+  const cancelEdits = () => {
+    say(lockDo("cancel"));
+    drawLock();
+    drawTrace();
+  };
+  ui.cancel.addEventListener("click", cancelEdits);
+  ui.more.addEventListener("click", () => {
+    if (lockIs.planned || lockIs.failed) {
+      listOpen = true;
+      lockDo("opened");
+      drawLock();
+      drawTrace();
+      // Opened by this press: what stood there before is no press's concern.
+      look();
+      pageMoves = [];
+    } else {
+      lockDo("hold");
+      say("Direct. Next time, hold the lock");
+      drawLock();
+    }
+  });
+  $("trace-close").addEventListener("click", () => (traced === null && lockIs.planned ? cancelEdits() : closeTrace()));
   // The lock is pressed without leaving a field first (leaving it would write what was typed).
   ui.lock.addEventListener("mousedown", (ev) => ev.preventDefault());
-  ui.lock.addEventListener("click", () => setMode(mode === "locked" ? "unlocked" : "locked"));
   const screenChanged = () => {
     const to = screenNow();
     if (to === screen) return;
-    const from = screen;
     screen = to;
     applyScreen();
-    if (mode !== null) {
-      mode = lockAfterResize(mode, from, to);
-      keep(lockKey(screen), mode);
-      applyMode();
-    }
     queueDraw();
   };
   const book = loadAlertBook(kept("anyway-route-alerts"));
@@ -4059,10 +4164,24 @@ function start() {
 
   // The status line has one height whatever it says (page.css): it is above the matrix, and
   // must never move it under a pointer. What does not fit is cut, and whole in its title.
-  const say = (t) => {
-    if (ui.status.textContent !== t) ui.status.textContent = t;
-    if (ui.status.title !== t) ui.status.title = t;
+  let told = ["", ""];
+  /** `t`, after `strong` (a column's name). A fault of the plan stands before it. */
+  const say = (t, strong = "") => {
+    told = [strong, t];
+    drawLine();
   };
+  function drawLine() {
+    const [strong, t] = lockIs.bad ? ["", lockIs.bad] : told[0] || told[1] ? told : ["", lockIs.quiet];
+    if (ui.status.title !== strong + t || (ui.status.firstElementChild === null) !== (strong === "")) {
+      ui.status.replaceChildren(...(strong ? [el("b", "", strong)] : []), t);
+      ui.status.title = strong + t;
+    }
+    ui.status.classList.toggle("bad", lockIs.bad !== "");
+    ui.cancel.hidden = !lockIs.planned || listIn === "panel";
+    const more = listIn === "panel" ? "" : lockIs.planned || lockIs.failed ? "List" : mode === "edit" ? "Direct" : "";
+    text(ui.more, more);
+    ui.more.hidden = !more;
+  }
   const text = (el, t) => {
     const v = t ?? "";
     if (el.textContent !== v) el.textContent = v;
@@ -4604,6 +4723,68 @@ function start() {
     return { tr, crossings };
   }
 
+  /**
+   * The phone's short header, over the last 48 px of the tall one once no more than that is left
+   * of it: each device's short name over its outputs' numbers, as wide as the real columns. A
+   * press on it touches a column (its whole name is said in the line); it never changes a route.
+   */
+  const strip = el("div", "strip");
+  strip.setAttribute("aria-hidden", "true");
+  const STRIP = 48;
+  let stripSig = "";
+  let touched = "";
+  function drawStrip(columns, on) {
+    strip.hidden = !on;
+    if (!on) return;
+    if (!strip.isConnected) ui.matrix.before(strip);
+    const runs = [];
+    for (const c of columns) {
+      const key = c.device ? c.device.key : c.key;
+      const w = placedCols.get(c.empty ? `e:${key}` : c.key)?.getBoundingClientRect().width ?? 0;
+      if (runs.at(-1)?.key !== key) runs.push({ key, name: c.device ? c.device.name : c.name, w: 0, list: [] });
+      runs.at(-1).w += w;
+      runs.at(-1).list.push([c, w]);
+    }
+    const sig = JSON.stringify(runs.map((r) => [r.key, r.name, r.list.map(([c, w]) => [c.key, w])]));
+    if (sig === stripSig) return placeStrip();
+    stripSig = sig;
+    const pen = document.createElement("canvas").getContext("2d");
+    pen.font = `11px ${getComputedStyle(document.body).fontFamily}`;
+    const chars = Object.fromEntries([...new Set(runs.map((r) => `${r.name.toUpperCase()}${r.name}…`).join(""))].map((c) => [c, pen.measureText(c).width - 0.22]));
+    const names = JSON.parse(core.shortNames(JSON.stringify(runs.map((r) => [r.name, r.w - 3])), JSON.stringify(chars)));
+    const box = el("div", "in");
+    box.append(el("div", "sc", "Send ↓"));
+    runs.forEach((r, i) => {
+      const d = el("div", "d");
+      const n = el("div", "ns");
+      for (const [c, w] of r.list) {
+        const x = el("span", "", c.ch ? String(c.ch.col.index) : "");
+        x.style.width = `${w}px`;
+        if (c.ch) x.dataset.col = c.key;
+        n.append(x);
+      }
+      d.append(el("div", "nm", names[i]), n);
+      box.append(d);
+    });
+    strip.replaceChildren(box);
+    placeStrip();
+    touch(touched, false);
+  }
+  const placeStrip = () => strip.classList.toggle("on", !strip.hidden && ui.matrix.parentElement.scrollTop >= (ui.matrix.tHead?.offsetHeight ?? Infinity) - STRIP);
+  ui.matrix.parentElement.addEventListener("scroll", placeStrip, { passive: true });
+  strip.addEventListener("click", (ev) => {
+    const x = ev.target.closest("[data-col]") ?? ev.target.closest(".d")?.querySelector("[data-col]");
+    if (x) touch(x.dataset.col, true);
+  });
+  /** The column touched last, white in the short header; `tell`: said whole in the line. */
+  function touch(col, tell) {
+    touched = col;
+    for (const x of strip.querySelectorAll("[data-col]")) x.classList.toggle("at", x.dataset.col === col);
+    for (const d of strip.querySelectorAll(".d")) d.classList.toggle("at", d.querySelector(".at") !== null);
+    const w = tell && view ? JSON.parse(view.core.columnWords(col)) : null;
+    if (w) say(w[1], w[0]);
+  }
+
   function updateMatrix(columns, rowList) {
     const at = performance.now();
     for (const [k, m] of mine) if (m.until < at) mine.delete(k);
@@ -4711,7 +4892,7 @@ function start() {
     return view.receives.find((x) => x.key === c.device.key) ?? { ...c.device, reachable: false, ready: false };
   }
 
-  const tapOf = (target) => JSON.parse(view.core.tap(mode ?? "unlocked", JSON.stringify(target)));
+  const tapOf = (target) => JSON.parse(view.core.tap(mode ?? "locked", JSON.stringify(target)));
 
   /**
    * What a tap's result opens: the trace of a send or receive (on the Matrix tab, when opened
@@ -4733,14 +4914,22 @@ function start() {
     const r = rows.get(b.dataset.row);
     const c = cols.get(b.dataset.col);
     const x = r && c ? JSON.parse(view.core.crossing(mode, r.key, c.key) ?? "null") : null;
-    if (!x) return;
+    if (!x) return say(MOVED);
+    if (phoneQ.matches) touch(c.key, mode === "locked");
     const d = deviceOf(c);
     const what = x.short;
-    // What the core says the tap does (view::lock::tap): Unlocked, a plan on one engine, made
+    // What the core says the tap does (view::lock::tap): in Edit it is planned (view::take); in
+    // Direct, a plan on one engine, made
     // again when that engine's queue reaches it, from its endpoints as they are then, so that
     // two quick taps never plan from the same endpoints; Locked, the crossing's trace.
     const t = tapOf({ type: "cell", row: r.key, col: c.key });
     if (t.type === "open") return opens(t.open, b);
+    if (t.type === "edit") {
+      say(d.pending ? `${what}: ${d.name} is being read; try again in a moment` : lock.on("edit", view.core, r.key, c.key, now(), true));
+      drawLock();
+      return drawTrace();
+    }
+    lockDo("pressed");
     if (t.type !== "plan") return say(`${what}: ${t.why || "nothing to do"}`);
     if (!d.reachable) return say(`${what}: ${d.name} is not reachable`);
     if (!d.ready) return say(`${what}: ${d.name} is being read; try again in a moment`);
@@ -4806,15 +4995,7 @@ function start() {
   /** When each crosspoint last took the state this page's own press asked for. */
   const ownSeen = new Map();
   const crossKey = (row, col) => `${row}\u0001${col}`;
-  /**
-   * The one question of the guard: did what is pressed stand at this place in the window for
-   * the last PRESS_SETTLE_MS, apart from the user's own scrolling? The page looks where its
-   * matrix's rows and columns and its other controls stand (client coordinates) every
-   * PLACE_SAMPLE_MS, before and after each draw, at a scroll, a resize and at every press, and
-   * keeps what was not where the look before had it, whatever moved it: a draw, a line that
-   * grew, a font, the window, the browser's own scroll when the page got shorter. A move is
-   * dated when it is seen, never earlier than it was.
-   */
+  /** The last look (page-code.md, "The press guard"): where all stood, and when. */
   let stood = null;
   /** When the user last did what scrolls: a wheel, a finger's drag, a key, a mouse button. */
   let userAt = -Infinity;
@@ -4839,18 +5020,13 @@ function start() {
     const was = stood;
     const root = document.documentElement;
     // The window's size, without what a phone's address bar takes or gives while one scrolls.
-    stood = { grid: gridPlaces(ui.matrix, gridOf()), controls: controlPlaces(mainEl), at: scrolledBy(), view: `${root.clientWidth}x${root.clientHeight}` };
+    stood = { grid: gridPlaces(ui.matrix, gridOf()), controls: guarded().flatMap(controlPlaces), at: scrolledBy(), view: `${root.clientWidth}x${root.clientHeight}` };
     gridMoves = recentMoves(gridMoves, now);
     pageMoves = recentMoves(pageMoves, now);
     if (!was) return;
     const dx = stood.at.x - was.at.x;
     const dy = stood.at.y - was.at.y;
-    // Scrolled, and the user did something that scrolls a moment ago: theirs. Not when the
-    // window's size changed with it (made full screen or tiled by a key, the browser then
-    // scrolls by itself): that is no scroll of theirs, whatever key or wheel came before.
-    // The two may be seen in either order and a look apart, so a scroll within USER_SCROLL_MS
-    // after a change of size is not theirs either, and one taken for theirs within
-    // USER_SCROLL_MS before it is taken back: everything has moved.
+    // Whose scroll it is: scrollJudge.
     const judged = scrollJudge(scrolls, { now, resized: stood.view !== was.view, scrolled: dx !== 0 || dy !== 0, input: held || now - userAt < USER_SCROLL_MS, strict });
     scrolls = judged;
     const users = judged.users;
@@ -4906,10 +5082,13 @@ function start() {
     }, PRESS_SETTLE_MS);
   }
 
-  /** The control a press at `n` is on: none in the matrix's crosspoints, none outside `main`. */
+  /** What the guard covers: the page and the line above it, and the sheet with the list in it. The
+      lock has a rule of its own (view::take::Take::press). */
+  const guarded = () => [mainEl, ui.line, ...(listIn === "sheet" ? [sheetEl] : [])];
+  /** The control a press at `n` is on: none in the matrix's crosspoints, none the guard does not cover. */
   const controlOf = (n) => {
     const c = n && n.closest ? n.closest(CONTROLS) : null;
-    return c && !c.classList.contains("x") && mainEl.contains(c) ? c : null;
+    return c && !c.classList.contains("x") && guarded().some((g) => g.contains(c)) ? c : null;
   };
 
   /** A click made by a pointer that must not act: nothing else hears it. */
@@ -5031,11 +5210,7 @@ function start() {
   );
   window.addEventListener("resize", () => look());
   document.addEventListener("visibilitychange", () => look());
-  // The look every PLACE_SAMPLE_MS runs only while somebody is there: the page is visible
-  // and a pointer is in the window or was used less than ATTENDED_MS ago. A page left open
-  // looks only when something happens (a draw, a scroll, a resize). When a pointer comes
-  // back the page looks at once, and so it does at every press: what moved with no event
-  // while nobody was there is dated then, and holds back only a press on what moved.
+  // Only while somebody is there (page-code.md, "The press guard").
   let pointerIn = false;
   let pointerSeen = -Infinity;
   let lookTimer = 0;
@@ -5063,9 +5238,8 @@ function start() {
   function anchorNow(places) {
     if (!places) return null;
     const wrap = ui.matrix.parentElement.getBoundingClientRect();
-    const head = ui.matrix.querySelector("thead tr:last-child th");
     const names = ui.matrix.querySelector("tbody th.rh");
-    const top = head ? head.getBoundingClientRect().bottom : wrap.top;
+    const top = Math.max(wrap.top, headFoot(ui.matrix));
     const left = names ? names.getBoundingClientRect().right : wrap.left;
     let rowAt = null;
     let colAt = null;
@@ -5113,6 +5287,8 @@ function start() {
   let tracer = null;
   let tracedCell = null;
   let tracedIn = null;
+  /** Where the list of what waits for TAKE is: "panel", "sheet" or null. */
+  let listIn = null;
   let tracedSig = "";
   let tracerSel = null;
   /** What finds an opener again after the matrix is drawn anew: `[selector, data]` for byData. */
@@ -5149,6 +5325,7 @@ function start() {
   function closeTrace() {
     traced = null;
     tracedCell = null;
+    listOpen = false;
     drawTrace();
     const back = tracer;
     const sel = tracerSel;
@@ -5157,7 +5334,7 @@ function start() {
     focusBack(back, sel);
   }
   function drawTraceBlock() {
-    ui.block.classList.toggle("with-trace", traced !== null && screen === "desktop");
+    ui.block.classList.toggle("with-trace", tracedIn === "panel" || (traced !== null && screen === "desktop"));
   }
   const traceTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
 
@@ -5214,8 +5391,17 @@ function start() {
           const s = el("span", "s");
           const head = ln.problem ? el("span", "problem") : s;
           if (ln.mark) {
-            const m = el("span", "mk");
+            const m = el(st.cancel ? "button" : "span", "mk");
             m.dataset.kind = ln.mark;
+            if (st.cancel) {
+              m.type = "button";
+              attr(m, "aria-label", (m.title = st.cancel));
+              m.addEventListener("click", () => {
+                say(lockDo("drop", String(st.n)));
+                drawLock();
+                drawTrace();
+              });
+            }
             head.append(m);
           }
           const parts = ln.parts.map(saidNode);
@@ -5236,6 +5422,15 @@ function start() {
         const b = el("button", "text", t.words);
         b.type = "button";
         if (t.opens) b.addEventListener("click", () => tapSaid(t.opens, b));
+        if (t.again) {
+          b.addEventListener("click", () => {
+            lock.on("again", view.core, "", "", now(), true);
+            closeTrace();
+            say("");
+            drawLock();
+            drawTrace();
+          });
+        }
         p.append(b);
       }
       out.push(p);
@@ -5294,8 +5489,21 @@ function start() {
     sheetEl.hidden = !on;
     for (const q of modalOff) for (const n of document.querySelectorAll(q)) n.inert = on;
   }
+  /** The list of what waits for TAKE, or of how the last one went, in the shape of a trace. */
+  function listView() {
+    const [[title, sub, again], ...steps] = JSON.parse(lock.list());
+    const sections = [];
+    steps.forEach(([heading, kind, what, mark, red, after, cancel], n) => {
+      if (sections.at(-1)?.heading !== heading) sections.push({ heading, steps: [] });
+      const parts = [red, after].filter(Boolean).map((words) => ({ words }));
+      sections.at(-1).steps.push({ kind, what: [{ words: what }], lines: [{ mark, problem: red !== "", parts }], cancel, n });
+    });
+    return { ...waitingTrace(""), title, sub, sections, tools: again ? [{ words: again, again: true }] : [] };
+  }
   function drawTrace() {
     let tv = null;
+    const list = traced === null && lock !== null && (lockIs.planned ? listOpen || screen === "desktop" : listOpen && lockIs.failed);
+    if (list) tv = needRest(queueDraw) ? listView() : waitingTrace(restWords("list"));
     // The trace is in the module's second part: loaded when a trace is first opened, drawn then.
     if (traced !== null && view && view.core && !needRest(queueDraw)) {
       // Said where the trace will be: "Loading", or why it is not.
@@ -5308,9 +5516,12 @@ function start() {
         tv = null;
       }
     }
-    const on = traced !== null && tv !== null;
+    const on = tv !== null;
     // The panel sits beside the matrix: on any other view the trace is the sheet.
     const where = !on ? null : screen === "desktop" && !deviceRoute(location.hash) && tabOf(location.hash) === "matrix" ? "panel" : "sheet";
+    listIn = list ? where : null;
+    for (const h of document.querySelectorAll(".trace-title")) text(h, tv?.title ?? "Trace");
+    text($("trace-close"), list && lockIs.planned ? "Cancel" : "Close");
     const sig = `${where}|${JSON.stringify(tv)}`;
     const wasIn = tracedIn;
     if (sig !== tracedSig) {
@@ -5344,6 +5555,7 @@ function start() {
     tracedIn = where;
     drawTraceBlock();
     applyLit();
+    drawLine();
   }
   $("sheet-close").addEventListener("click", () => closeTrace());
   scrimEl.addEventListener("click", () => closeTrace());
@@ -5493,6 +5705,8 @@ function start() {
     return callout;
   }
 
+  /** What a crosspoint shows: its route, on or off, and what is planned there. */
+  const shownAtCell = ({ dataset: { row, col } }) => `${routeAt(row, col) !== null}${marks.get(crossKey(row, col))?.[0] ?? ""}`;
   /** The pressed cell as the grid has it now (it is drawn anew when its shape changes). */
   const pressedCell = () => {
     const b = press.b;
@@ -5520,7 +5734,7 @@ function start() {
     }
     if (unsettled(b)) return;
     // Whether the route is on now: the press is to change that, and acts only if it still is so at the release.
-    const on = routeAt(b.dataset.row, b.dataset.col) !== null;
+    const on = shownAtCell(b);
     press = { id: ev.pointerId, b, phone, on, at: performance.now(), fired: false, redrawn: false, callout: null, timer: 0 };
     if (!phone) return;
     press.timer = setTimeout(() => {
@@ -5551,7 +5765,7 @@ function start() {
     // Another made or took away this very route while the pointer was down: the press would
     // undo it. Not so this page's own press before, drawn only now: a second press on it
     // (a quick double tap) acts on what the first one made.
-    if (again && (routeAt(again.dataset.row, again.dataset.col) !== null) !== wasOn) {
+    if (again && shownAtCell(again) !== wasOn) {
       const own = ownSeen.get(crossKey(again.dataset.row, again.dataset.col));
       if (own === undefined || own < downAt) return say(FLIPPED);
     }
@@ -5698,7 +5912,7 @@ function start() {
       what.append(link);
     } else what.textContent = a.text;
     // It changes the engine: not in Locked.
-    if (a.settle && !ended && mode === "unlocked") what.append(...settleNodes(a.engineKey, a.subscription, a.about, a.settle));
+    if (a.settle && !ended && mode !== "locked") what.append(...settleNodes(a.engineKey, a.subscription, a.about, a.settle));
     li.append(el("span", "level", a.level.toUpperCase()), el("span", "who", `${a.engine} · ${a.about}`), what, el("span", "when", when));
     if (ended) li.title = `ended ${formatHeard(a.ended)}`;
     return li;
@@ -6700,7 +6914,7 @@ function start() {
   });
   document.addEventListener("keydown", (ev) => {
     const typing = ev.target instanceof HTMLInputElement && ev.target.type === "text";
-    if (ev.key === "Escape" && traced !== null && !typing && !(ui.dialog && ui.dialog.open)) closeTrace();
+    if (ev.key === "Escape" && (traced !== null || listOpen) && !typing && !(ui.dialog && ui.dialog.open)) closeTrace();
     if (ev.key === "Escape" && deviceRoute(location.hash) && !(ui.dialog && ui.dialog.open) && !typing) {
       location.hash = "";
     }
@@ -7060,6 +7274,8 @@ function start() {
     drawnAt = performance.now();
   }
 
+  /** The page's own device has been read once. */
+  let homeSeen = false;
   /** Kept from draw to draw (ListCache). */
   let listCache = null;
   /** The engines whose newer lists the core is given, one between two frames; then a draw. */
@@ -7088,7 +7304,11 @@ function start() {
     const small = phoneQ.matches;
     const columns = columnsOf(view);
     const rowList = rowsOf(view);
-    const empty = view.receives.length === 0;
+    // Nothing to press until the page's own device is read: it stands first, and its columns
+    // would come in before the others. Not waited for when its link fails.
+    const own = network.peer(network.homeKey);
+    homeSeen ||= !own || own.isAnyway === false || ["waiting", "closed"].includes(own.link.state) || view.receives.some((d) => d.key === network.homeKey && d.ready);
+    const empty = view.receives.length === 0 || !homeSeen;
     ui.emptyRouting.hidden = !empty;
     ui.matrix.hidden = empty;
     $("levels-key").hidden = empty;
@@ -7128,6 +7348,8 @@ function start() {
       }
     }
     updateMatrix(columns, rowList);
+    drawStrip(columns, small && !empty);
+    drawLock();
     drawTrace();
     drawOrphans(view);
     drawClocks(view);
@@ -7367,8 +7589,13 @@ function start() {
         }
       });
       setTimeout(() => preloadRest(undefined, queueDraw), REST_AFTER_MS);
-      mode = readLock(kept(lockKey(screen)), screen);
-      applyMode();
+      let edits = "";
+      try {
+        edits = sessionStorage.getItem("anyway-route-edits") ?? "";
+      } catch {
+        // none kept
+      }
+      lock = new glue.Lock(edits, clockNow());
       const named = extraEngines(location.search);
       network = new Network({
         homeUrl: `ws://${location.host}/`,

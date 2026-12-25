@@ -153,7 +153,8 @@ pub struct Crossing {
     pub state: String,
     pub then: String,
     pub label: String,
-    /// "{send} {n} → {receiver} {output}".
+    /// "{channel} → {receiver} {output}": the channel's input by its name, "{send} {n}" when it has
+    /// none.
     pub short: String,
     /// The row's engine is the column's: a device's own send on its own receive (drawn dimmed,
     /// still routable: a loopback).
@@ -193,8 +194,8 @@ pub fn crossing(
         Tap::Plan { plan: Ok(_), .. } => "let go to connect".to_string(),
         Tap::Plan { plan: Err(why), .. } | Tap::Nothing { why } => format!("cannot route: {why}"),
     };
-    let short = format!("{send} {n} → {to}");
-    let label = label_words(&short, route);
+    let label = label_words(&format!("{send} {n} → {to}"), route);
+    let short = format!("{} → {to}", super::take::row_words(devices, &r).1);
     Some(Crossing {
         from: format!("{} · {send} · {channel}", r.device_name),
         to: format!("→ {to}"),

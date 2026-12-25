@@ -7,6 +7,23 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+### Changed: the lock on the routing page: Edit, Take, Direct
+
+- **Unlocked is gone.** A press on **Locked** goes to **Edit**: presses in the matrix are planned, seen
+  in the grid, and change nothing until **Take**, which carries all out at once and locks again.
+  An edit is dropped by pressing it again, all by **Cancel**.
+- **Direct**, the button held for 0.6 s, is what Unlocked was: each press switches at once. The
+  button blinks, and it ends by itself after 5 minutes without a press.
+- Every screen opens Locked, the desktop too.
+- What somebody else changed since it was planned is marked and not taken. When part of a take
+  fails, the page says which, why, and what plays now.
+- **On a phone** the matrix's header shrinks to 48 px while one scrolls, and the line above it is
+  one row.
+- The page draws its matrix once its own device is read: the first column no longer comes in
+  before the others under a finger.
+
 ## 0.1.0-beta.6 (2026-12-24)
 
 What a user notices first:
