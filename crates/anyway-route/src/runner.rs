@@ -1038,10 +1038,16 @@ fn put_all(
     now_ns: i64,
 ) -> Result<(), String> {
     let mut said = Vec::new();
-    for block in held.blocks() {
-        let new = part(map, block);
-        if part(&held.map, block) != new {
-            said.push(put_on(cards, held, block, new, now_ns));
+    let blocks = held.blocks();
+    // The map as a whole first: what one device's change gives back is what no other plays.
+    let before = held.map.clone();
+    for block in &blocks {
+        set_part(&mut held.map, *block, part(map, *block));
+    }
+    for block in blocks {
+        let had = part(&before, block);
+        if had != part(map, block) {
+            said.push(put_on(cards, held, block, had, now_ns));
         } else if !put_off.contains(&block) {
             held.play(block).refused = false;
         }
@@ -1065,27 +1071,26 @@ fn plays(map: &[Option<u16>]) -> bool {
     map.iter().any(Option::is_some)
 }
 
-/// Puts a feed on `map`, whose channels the session has, in place of the one that plays; none
-/// where the map plays nothing. Asked for only where it [`Play::may_change`]. Where the mixer has no
+/// Puts a feed on what the map has for a device now, whose channels the session has, in place of
+/// the one that plays `before` there; none where it has nothing. Asked for only where it [`Play::may_change`]. Where the mixer has no
 /// room all the same, the feed that plays stays the session's, with its map (`refused`).
 fn put_on(
     cards: &mut Cards,
     held: &mut Held,
     block: usize,
-    map: &[Option<u16>],
+    before: &[Option<u16>],
     now_ns: i64,
 ) -> Result<(), String> {
-    let before = part(&held.map, block).to_vec();
-    set_part(&mut held.map, block, map);
+    let here = plays(part(&held.map, block));
     let number = held.session_number;
     let Some(sink) = cards.get_mut(block) else {
         // Its feed is added when there is a device.
-        held.play(block).add_pending = plays(map);
+        held.play(block).add_pending = here;
         keep_memory(held);
         return Ok(());
     };
     let play = held.play(block);
-    if !plays(map) {
+    if !here {
         play.remove_feeds(sink);
         play.add_pending = false;
         settle_outgoing(cards, held, now_ns);
@@ -1096,7 +1101,7 @@ fn put_on(
     let mixer_full = play.mixer_full;
     // With none of its own yet, what is heard is a replaced session's, which plays on till then.
     let had_feed = play.feed.is_some();
-    play.outgo(before, number, now_ns);
+    play.outgo(before.to_vec(), number, now_ns);
     let added = add_feed(cards, held, block);
     let added = held.none_plays(added);
     let play = held.play(block);

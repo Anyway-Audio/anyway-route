@@ -540,3 +540,24 @@ fn a_stream_every_device_refuses_has_failed() {
         runner.stop_all();
     }
 }
+
+/// One change for a card that is away and for another device: the memory it was given is for
+/// both, at once. The part for the card must not give back what the other's is to play, which
+/// another stream would then take. (Random run 517.)
+#[test]
+fn a_change_on_two_devices_keeps_the_memory_of_both() {
+    let _turn = turn();
+    let Some(sender) = Sender::start(8) else {
+        return;
+    };
+    let mut rig = Rig::new(Some(Card::new(48_000)));
+    let one = map([None; 2], [None, Some(3)]);
+    rig.runner.apply(&join(&sender.stream), one).unwrap();
+    rig.run(500);
+    rig.first.sink.fail("the sound server went");
+    assert!(rig.runner.drop_failed().is_some());
+    let more = map([Some(2), None], [Some(5), Some(3)]);
+    rig.runner.apply(&CHANGE, more).unwrap();
+    assert_eq!(buffer_bytes() as u64, audio_bytes(48_000, 3));
+    rig.runner.stop_all();
+}
