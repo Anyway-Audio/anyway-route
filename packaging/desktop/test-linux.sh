@@ -47,7 +47,7 @@ chmod -R a+rX "$work"
 
 case "$family" in
   deb)
-    prepare='export DEBIAN_FRONTEND=noninteractive; apt-get -qq update; apt-get -qq install -y systemd systemd-sysv dbus dbus-user-session libpam-systemd sudo libcap2-bin apt-utils xvfb xauth binutils desktop-file-utils appstream >/dev/null'
+    prepare='export DEBIAN_FRONTEND=noninteractive; apt-get -qq update; apt-get -qq install -y systemd systemd-sysv dbus dbus-user-session libpam-systemd sudo libcap2-bin apt-utils xvfb xauth x11-utils iproute2 binutils desktop-file-utils appstream >/dev/null'
     mkrepo='cd /repo && apt-ftparchive packages . >Packages && echo "deb [trusted=yes] file:/repo ./" >/etc/apt/sources.list.d/test.list && apt-get -qq update'
     refresh='cd /repo && apt-ftparchive packages . >Packages && apt-get -qq update'
     inst='DEBIAN_FRONTEND=noninteractive apt-get install -y'
@@ -62,7 +62,7 @@ case "$family" in
     files() { in_it "dpkg -L $1 | while read -r f; do [ -f \"\$f\" ] && echo \"\$f\"; done | sort"; }
     ;;
   rpm)
-    prepare='dnf -y -q install systemd dbus-daemon sudo libcap util-linux procps-ng createrepo_c xorg-x11-server-Xvfb xauth binutils desktop-file-utils appstream rpm >/dev/null'
+    prepare='dnf -y -q install systemd dbus-daemon sudo libcap util-linux procps-ng createrepo_c xorg-x11-server-Xvfb xauth xorg-x11-utils iproute binutils desktop-file-utils appstream rpm >/dev/null'
     mkrepo='createrepo_c -q /repo && printf "[test]\nname=test\nbaseurl=file:///repo\nenabled=1\ngpgcheck=0\n" >/etc/yum.repos.d/test.repo'
     refresh='createrepo_c -q --update /repo && dnf -q clean metadata'
     inst='dnf -y install'
@@ -77,7 +77,7 @@ case "$family" in
     files() { in_it "rpm -ql $1 | while read -r f; do [ -f \"\$f\" ] && echo \"\$f\"; done | sort"; }
     ;;
   pacman)
-    prepare='pacman -Syu --noconfirm --needed systemd sudo libcap xorg-server-xvfb xorg-xauth binutils desktop-file-utils appstream >/dev/null'
+    prepare='pacman -Syu --noconfirm --needed systemd sudo libcap xorg-server-xvfb xorg-xauth xorg-xwininfo iproute2 dbus binutils desktop-file-utils appstream >/dev/null'
     mkrepo='cd /repo && repo-add -q anytest.db.tar.gz *.pkg.tar.zst && printf "\n[anytest]\nSigLevel = Never\nServer = file:///repo\n" >>/etc/pacman.conf && pacman -Sy >/dev/null'
     refresh='cd /repo && repo-add -q anytest.db.tar.gz *.pkg.tar.zst && pacman -Sy >/dev/null'
     inst='pacman -S --noconfirm --needed'
@@ -110,7 +110,34 @@ in_it 'h=$(getent passwd tester | cut -d: -f6); d=$h/.config/anyway-route; mkdir
 snapshot() {
   in_it "find / -xdev \\( -path /proc -o -path /sys -o -path /work -o -path /repo -o -path /tmp -o -path /run -o -path /var/log -o -path /var/cache -o -path /var/lib/dpkg -o -path /var/lib/apt -o -path /var/lib/rpm -o -path /usr/lib/sysimage -o -path /var/lib/dnf -o -path /var/lib/pacman -o -path /var/lib/systemd -o -path /var/tmp -o -path /root -o -path /etc/apt/sources.list.d/test.list \\) -prune -o -print | sort" >"$1"
 }
-xvfb() { in_it "xvfb-run -a $1"; }
+# The app in a window on a virtual display and a session bus of its own, as the user, for 15
+# seconds; what it says is the window's names and the connections to the engine's page (8080).
+cat >"$work/sess.sh" <<'EOS'
+anyway-desktop >/tmp/app.out 2>&1 &
+p=$!
+sleep 15
+if kill -0 $p 2>/dev/null; then echo "ALIVE"; else echo "DEAD"; fi
+xwininfo -root -tree | grep '"' | sed 's/^ *//'
+ss -tnp 2>/dev/null | grep ESTAB | grep ':8080 '
+kill $p 2>/dev/null
+wait $p 2>/dev/null
+echo "-- app said:"; cat /tmp/app.out
+EOS
+app_session() {
+  out=$(podman exec -u tester "$name" sh -c 'dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" sh /work/sess.sh' 2>&1) || { echo "$out"; fail "$1: the app's session"; }
+  case "$out" in *ALIVE*) ;; *) echo "$out"; fail "$1: the app did not stay up" ;; esac
+  case "$out" in *'Anyway"'*) ;; *) echo "$out"; fail "$1: the app has no window" ;; esac
+  session_out=$out
+}
+# With an engine on this computer (on 127.0.0.1): the app finds it, names it in the title ("NAME - Anyway"
+# with an en dash, the real app) and its web view loads the engine's page from port 8080.
+engine_seen() {
+  app_session "$1"
+  case "$session_out" in *':8080'*) ;; *) echo "$session_out"; fail "$1: no connection to the engine's page on port 8080" ;; esac
+  if [ -n "${REAL:-}" ]; then
+    case "$session_out" in *"– Anyway"*) ;; *) echo "$session_out"; fail "$1: the window does not name an engine" ;; esac
+  fi
+}
 
 # --- 1. The app alone, from the repository, with no engine.
 snapshot "$work/s0"
@@ -118,8 +145,8 @@ in_it "$inst_norec anyway" >"$work/i1.txt" 2>&1 || { tail -20 "$work/i1.txt"; fa
 have anyway || fail "anyway is not installed"
 if have anyway-route-desktop || have anyway-route; then fail "the app alone brought an engine"; fi
 [ "$(in_it '/usr/bin/anyway-desktop --version 2>&1')" = "anyway-desktop $oldver" ] || fail "the program says '$(in_it '/usr/bin/anyway-desktop --version 2>&1')'"
-out=$(xvfb '/usr/bin/anyway-desktop --self-test 2>&1') || { echo "$out"; fail "the self-test (a window with a web view)"; }
-echo "  $out"
+app_session "the app alone"
+echo "$session_out" | sed 's/^/  /' | head -n 8
 in_it 'desktop-file-validate /usr/share/applications/audio.anyway.desktop.desktop'
 in_it 'appstreamcli validate --no-net /usr/share/metainfo/audio.anyway.desktop.metainfo.xml' >/dev/null
 for f in /usr/share/applications/audio.anyway.desktop.desktop /usr/share/metainfo/audio.anyway.desktop.metainfo.xml \
@@ -130,7 +157,7 @@ done
 if in_it 'ls /usr/lib/anyway-route /usr/lib/systemd/user/anyway-route.service /usr/bin/anyway-route' >/dev/null 2>&1; then fail "the app's install made engine files"; fi
 in_it 'test -z "$(getcap /usr/bin/anyway-desktop)"' || fail "the app has file capabilities"
 verify anyway >"$work/verify.txt" 2>&1 || { cat "$work/verify.txt"; fail "the package does not verify"; }
-say "the app alone: installed, runs (window, web view), verifies; no engine came"
+say "the app alone: installed, runs (window), verifies; no engine came"
 
 # --- 2. Removed with what only it needed: nothing of ours is left.
 in_it "$rm_app_deps" >"$work/r1.txt" 2>&1 || { tail -20 "$work/r1.txt"; fail "remove"; }
@@ -183,6 +210,8 @@ pid=$(as_tester 'systemctl --user show -p MainPID --value anyway-route')
 # ours stands for them (the engine's own writes there, while it runs, are not the test's business).
 engine_sums() { in_it "for f in /usr/bin/anyway-route /usr/lib/systemd/user/anyway-route.service /usr/lib/systemd/system/anyway-route.service /usr/lib/anyway-route/package-setup /home/tester/.config/anyway-route/service.env /home/tester/.config/anyway-route/marker; do sha256sum \$f; done; ls /home/tester/.config/anyway-route"; }
 sums=$(engine_sums)
+engine_seen "the app with the engine"
+say "the app started with the engine running: a window, and the engine's page loaded from port 8080${REAL:+, the engine named in the title}"
 same_engine() {
   [ "$(as_tester 'systemctl --user show -p MainPID --value anyway-route')" = "$pid" ] || fail "$1: the engine's process changed"
   [ "$(as_tester 'systemctl --user is-active anyway-route')" = active ] || fail "$1: the engine does not run"
@@ -194,9 +223,11 @@ same_engine() {
 cp "$work/new.$ext" "$work/repo/anyway-new.$ext"
 chmod a+r "$work/repo/anyway-new.$ext"
 in_it "$refresh" >/dev/null 2>&1
+pkgver_before=$(ver anyway)
 in_it "$upgrade" >"$work/u.txt" 2>&1 || { tail -20 "$work/u.txt"; fail "the update"; }
+[ "$(ver anyway)" != "$pkgver_before" ] || fail "the package's version did not change in the update ($pkgver_before)"
 [ "$(in_it '/usr/bin/anyway-desktop --version 2>&1')" = "anyway-desktop $newver" ] || fail "after the update the program says '$(in_it '/usr/bin/anyway-desktop --version 2>&1')'"
-xvfb '/usr/bin/anyway-desktop --self-test' >/dev/null 2>&1 || fail "the self-test after the update"
+engine_seen "after the update"
 verify anyway >"$work/verify.txt" 2>&1 || { cat "$work/verify.txt"; fail "the updated package does not verify"; }
 same_engine "after the update"
 say "updated $oldver to $newver through the repository: the engine is the same process, with the same files and routes"
@@ -230,7 +261,7 @@ in_it "$rm_engine" >"$work/r3.txt" 2>&1 || { tail -20 "$work/r3.txt"; fail "remo
 have anyway-route-desktop && fail "the engine is still installed"
 have anyway || fail "removing the engine removed the app"
 [ "$(in_it 'sha256sum /usr/bin/anyway-desktop /usr/share/applications/audio.anyway.desktop.desktop')" = "$app_sums" ] || fail "the app's files changed"
-xvfb '/usr/bin/anyway-desktop --self-test' >/dev/null 2>&1 || fail "the app does not run without the engine"
+app_session "without the engine"
 in_it 'test -s /home/tester/.config/anyway-route/service.env' || fail "the user's folder lost its file"
 say "the engine removed: the app is as it was and runs; the user's routes folder is kept"
 say "passed ($(in_it '. /etc/os-release; echo $PRETTY_NAME'))"
