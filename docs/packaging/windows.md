@@ -64,6 +64,14 @@ certificate (below).
     msiexec /i anyway-route-<version>-x86_64-pc-windows-msvc.msi /qn NOSTART=1
     msiexec /x anyway-route-<version>-x86_64-pc-windows-msvc.msi /qn          # remove
 
+    msiexec /i anyway-route-<version>-x86_64-pc-windows-msvc.msi REINSTALL=ALL REINSTALLMODE=vamus /qn /norestart   # repair
+
+`msiexec /f` takes no properties: `/qn`, `/norestart` and `REBOOT=` after it are ignored, and the
+run uses the default restart behaviour. A repair stops the program first (the task removal), so no
+file is in use and no restart is needed; the MSI also says `REBOOT=ReallySuppress`. The MSIs of
+0.1.0-beta.6 and before do not stop it on a repair: with the program running, a repair replaces its file at
+the next restart (exit 3010 with `/norestart`, a restart by itself without).
+
 A newer MSI replaces an older one (one entry in Apps); an older one over a newer one is
 refused.
 

@@ -48,6 +48,11 @@
     <!-- No Restart Manager: TaskRemove stops the program and its loop before the files are
          replaced, so a silent upgrade neither shuts applications down nor asks for a restart. -->
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <!-- Never restart the computer by itself, even in a silent run: an audio computer may be in
+         a show. Without this, a repair with the program running replaced its file at the next
+         restart and Windows Installer restarted the computer (exit 1641). UNVERIFIED that the
+         property alone is enough; the steps below are what keeps files from being in use. -->
+    <Property Id="REBOOT" Value="ReallySuppress" />
 
     <Property Id="ARPURLINFOABOUT" Value="https://anyway.audio/" />
     <Property Id="ARPHELPLINK" Value="https://github.com/Anyway-Audio/anyway-route/blob/main/docs/getting-started/windows.md" />
@@ -129,8 +134,10 @@
     <CustomAction Id="TaskRemove" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="ignore" />
     <InstallExecuteSequence>
-      <Custom Action="TaskRemoveRollback" Before="TaskRemove" Condition="REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="TaskRemove" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot;" />
+      <!-- On a repair too (REINSTALL): the program is stopped before its file is replaced, and the
+           task added again below, which starts it (unless NOSTART=1). -->
+      <Custom Action="TaskRemoveRollback" Before="TaskRemove" Condition="REMOVE~=&quot;ALL&quot; OR REINSTALL" />
+      <Custom Action="TaskRemove" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; OR REINSTALL" />
       <Custom Action="TaskAddRollback" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="TaskAdd" After="TaskAddRollback" Condition="NOT REMOVE~=&quot;ALL&quot;" />
     </InstallExecuteSequence>
