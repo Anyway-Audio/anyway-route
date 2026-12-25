@@ -689,9 +689,10 @@ impl Lock {
     }
 
     /// With no view: `press` (`text`: the button's word as it went down; "take" when it is one),
-    /// `hold`, `pressed` (in the matrix, in Direct), `away`, `cancel`, `opened` (the list), `drop`
-    /// (`text`: which), `answered` (`text`: the device, `more`: why not), `devices` (one a line),
-    /// `saved`. `down`: when the button went down.
+    /// `hold`, `pressed` (in the matrix, in Direct, or a field), `away`, `cancel`, `opened` (the
+    /// list), `drop` (`text`: which), `answered` (`text`: the device, `more`: why not), `devices`
+    /// (one a line; those that send to `text`, when it is one of them), `saved`, `beat`
+    /// (`down`: the time on the wall; "locked" when it locked). `down`: when the button went down.
     pub fn act(
         &mut self,
         what: &str,
@@ -714,28 +715,30 @@ impl Lock {
                 let (device, clock) = text.split_once('\n').unwrap_or((text, ""));
                 t.answered(device, more, clock);
             }
-            "devices" => return t.devices().join("\n"),
+            "devices" => return t.devices(text).join("\n"),
+            "beat" if t.beat(now, down) => return "locked".into(),
             "saved" => return t.saved(),
             _ => {}
         }
         String::new()
     }
 
-    /// The take's calls on `peer` (a snapshot), as `routePlan` gives one route's.
-    pub fn plan(&mut self, peer: &str) -> String {
-        with_peer(peer, |d| plan_value(&self.take.plan(d)))
+    /// The take's calls on engine `id` of `peers` (its snapshot and its senders'), as `routePlan`
+    /// gives one route's.
+    pub fn plan(&mut self, peers: &str, id: &str) -> String {
+        plan_value(&peer::devices(peers).and_then(|d| self.take.plan(&d, id))).to_string()
     }
 
     /// The list (the module's second part): its title, what stands under it, "Plan n again", and
-    /// each line's heading, output, words, mark, red words, words after them, and what a press on
-    /// its mark does.
+    /// each line's heading, output, words, mark, red words, words after them, what a press on its
+    /// mark does, and what it starts besides.
     pub fn list(&self) -> String {
         let l = self.take.list();
         let mut out = vec![texts(&[l.title, l.sub, l.again])];
         for s in l.steps {
             let mark = s.mark.to_string();
             out.push(texts(&[
-                s.heading, s.out, s.what, mark, s.red, s.after, s.cancel,
+                s.heading, s.out, s.what, mark, s.red, s.after, s.cancel, s.also,
             ]));
         }
         Value::Array(out).to_string()
@@ -983,8 +986,8 @@ impl RouteView {
             let mode = mode_of(mode)?;
             let t = crate::input::target(target)?;
             Ok(match lock::tap(m, &self.devices, mode, &t) {
-                lock::Tap::Plan { device, plan } => {
-                    json!({ "type": "plan", "device": device, "plan": plan_value(&plan) })
+                lock::Tap::Plan { device, plan, also } => {
+                    json!({ "type": "plan", "device": device, "plan": plan_value(&plan), "also": also })
                 }
                 lock::Tap::Edit => json!({ "type": "edit" }),
                 lock::Tap::Open { open } => json!({ "type": "open", "open": open }),

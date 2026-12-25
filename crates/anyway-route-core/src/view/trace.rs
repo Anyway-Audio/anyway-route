@@ -133,7 +133,7 @@ pub fn mark_line(steps: &mut [Step]) {
 }
 
 /// A row of the matrix: a stream's channel and the device it is under.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct RowAt {
     pub key: String,
     pub name: String,
@@ -215,7 +215,7 @@ fn device_of<'a>(devices: &'a [Device], id: &str) -> Option<&'a Device> {
 }
 
 /// An engine's send of a row's stream.
-fn send_of<'a>(devices: &'a [Device], row: &RowAt) -> Option<(&'a Device, super::Send)> {
+pub(super) fn send_of<'a>(devices: &'a [Device], row: &RowAt) -> Option<(&'a Device, super::Send)> {
     if row.kind != RowKind::Engine {
         return None;
     }

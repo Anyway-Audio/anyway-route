@@ -175,6 +175,7 @@ function livePeer(clock) {
 const M = {
   deviceInfo: [DEVICE, 1],
   states: [DEVICE, 2],
+  sendStates: [DEVICE, 3],
   clock: [DEVICE, 6],
   streamsSeen: [ENGINE, 1],
   devicesFound: [ENGINE, 2],
@@ -183,6 +184,15 @@ const M = {
   events: [ENGINE, 7],
 };
 const rawOf = (fake, [ono, index]) => fake.raw.filter((r) => r.ono === ono && r.index === index && r.level === 3);
+// GetDeviceInfo's answer from the device with ID `aid`.
+const deviceInfo = (aid) => [...u16(1), ...aid.match(/../g).map((h) => parseInt(h, 16)), ...u32(0), ...u32(0), ...u32(0), ...u32(0), ...u64(0), 0, ...u64(0), ...u32(0), 0, ...u16(0), ...u16(0), ...u16(0), ...u16(0)];
+/** The answers a plan waits for on each connection: who the device is, and its states (none). */
+function tellStates(fake, aid = NO_AID, not = "") {
+  const bytes = { deviceInfo: deviceInfo(aid), states: states([]), sendStates: states([]) };
+  for (const [key, b] of Object.entries(bytes)) {
+    if (key !== not) fake.push({ type: "answer", request: rawOf(fake, M[key]).at(-1).id, ok: true, bytes: b });
+  }
+}
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 test("an older GetStates answer never overwrites a newer States change in the same batch", () => {
@@ -459,6 +469,7 @@ function servePatch(peer, fake, endpoints, { refuse = "", late = false, early = 
     answer({ type: "answer", request: id, ok: true, outputs: [] });
     if (method !== "ApplyEndpointCommand") raise();
   };
+  tellStates(fake);
   fake.push(prop("3.1", PORTS), prop("3.10", structuredClone(endpoints)), prop("3.11", []));
   peer.drive();
   return control;
@@ -560,6 +571,37 @@ test("endpoints raised as stale are not planned from", async () => {
   fake.push(prop("3.10", []));
   peer.drive();
   assert.equal(peer.snapshot().endpointsStale, false);
+});
+
+test("after a reconnect no plan is made until the device says again who it is, and its states", async () => {
+  const { net, peer, fake } = liveNetwork();
+  servePatch(peer, fake, []);
+  assert.equal(peer.snapshot().endpointsStale, false);
+  for (const not of ["deviceInfo", "states", "sendStates"]) {
+    fake.push({ type: "state", state: "connecting" }, { type: "state", state: "live" }, prop("3.10", []));
+    peer.drive();
+    assert.equal(peer.snapshot().endpointsStale, true);
+    tellStates(fake, "11".repeat(16), not);
+    peer.drive();
+    await assert.rejects(net.route(peer.key, studio, true), /being read again/, `without ${not}`);
+    // Refused for once: asked again with the clock, and read then.
+    const asks = rawOf(fake, M[not]);
+    fake.push({ type: "answer", request: asks.at(-1).id, ok: false, error: "the device answered DeviceError" });
+    peer.drive();
+    peer.tick();
+    assert.equal(rawOf(fake, M[not]).length, asks.length + 1);
+    tellStates(fake, "11".repeat(16));
+    peer.drive();
+    assert.equal(peer.snapshot().endpointsStale, false);
+  }
+  // Its ports, still those of the connection before.
+  fake.push(prop("3.1", PORTS, "stale"));
+  peer.drive();
+  assert.equal(peer.snapshot().endpointsStale, true);
+  fake.push(prop("3.1", PORTS));
+  peer.drive();
+  assert.equal(peer.snapshot().endpointsStale, false);
+  assert.equal(planCalls(fake).length, 0);
 });
 
 test("the subscriptions on no output are removed when the person asks, those only", async () => {

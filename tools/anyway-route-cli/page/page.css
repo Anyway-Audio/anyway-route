@@ -277,6 +277,26 @@ header.top .right > button {
   font-weight: 700;
 }
 
+/* What is wrong with the plan, beside the button where no list stands open at the right of the
+   grid (the line under the tabs scrolls away): it takes the room of the name, and is cut. */
+.lock-bad {
+  display: none;
+}
+
+@media (min-width: 700px) and (max-width: 1199px) {
+  .lock-bad {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--red);
+    font-weight: 700;
+    text-transform: none;
+    letter-spacing: normal;
+  }
+}
+
 button.lock {
   border: 1px solid var(--fg);
   background: none;

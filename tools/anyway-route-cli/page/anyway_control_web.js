@@ -411,9 +411,10 @@ export class Lock {
     }
     /**
      * With no view: `press` (`text`: the button's word as it went down; "take" when it is one),
-     * `hold`, `pressed` (in the matrix, in Direct), `away`, `cancel`, `opened` (the list), `drop`
-     * (`text`: which), `answered` (`text`: the device, `more`: why not), `devices` (one a line),
-     * `saved`. `down`: when the button went down.
+     * `hold`, `pressed` (in the matrix, in Direct, or a field), `away`, `cancel`, `opened` (the
+     * list), `drop` (`text`: which), `answered` (`text`: the device, `more`: why not), `devices`
+     * (one a line; those that send to `text`, when it is one of them), `saved`, `beat`
+     * (`down`: the time on the wall; "locked" when it locked). `down`: when the button went down.
      * @param {string} what
      * @param {string} text
      * @param {string} more
@@ -453,8 +454,8 @@ export class Lock {
     }
     /**
      * The list (the module's second part): its title, what stands under it, "Plan n again", and
-     * each line's heading, output, words, mark, red words, words after them, and what a press on
-     * its mark does.
+     * each line's heading, output, words, mark, red words, words after them, what a press on its
+     * mark does, and what it starts besides.
      * @returns {string}
      */
     list() {
@@ -533,22 +534,33 @@ export class Lock {
         }
     }
     /**
-     * The take's calls on `peer` (a snapshot), as `routePlan` gives one route's.
-     * @param {string} peer
+     * The take's calls on engine `id` of `peers` (its snapshot and its senders'), as `routePlan`
+     * gives one route's.
+     * @param {string} peers
+     * @param {string} id
      * @returns {string}
      */
-    plan(peer) {
-        let deferred2_0;
-        let deferred2_1;
+    plan(peers, id) {
+        let deferred3_0;
+        let deferred3_1;
         try {
-            const ptr0 = passStringToWasm0(peer, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-            const len0 = WASM_VECTOR_LEN;
-            const ret = wasm.lock_plan(this.__wbg_ptr, ptr0, len0);
-            deferred2_0 = ret[0];
-            deferred2_1 = ret[1];
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(peers, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            const ret = wasm.lock_plan(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            deferred3_0 = ret[0];
+            deferred3_1 = ret[1];
             return getStringFromWasm0(ret[0], ret[1]);
         } finally {
-            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
         }
     }
 }
@@ -2070,4 +2082,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "f28a6900c6e073ad";
+export const PAGE_ID = "1abb30b34bfd5d95";

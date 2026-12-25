@@ -4,8 +4,8 @@
 use super::*;
 use crate::view::fixtures::*;
 use crate::view::matrix::{matrix, MatrixOptions};
-use crate::view::route_plan;
-use anyway_control_device::model::OcaMediaStreamEndpointState;
+use crate::view::{route_plan, sends_of};
+use anyway_control_device::model::{OcaIODirection, OcaMediaStreamEndpointState};
 
 /// What an engine makes of a plan's calls.
 fn apply(d: &mut Device, calls: &[Call]) {
@@ -27,10 +27,16 @@ fn apply(d: &mut Device, calls: &[Call]) {
                 x.id_internal = id;
                 e.push(x);
             }
-            Call::Delete { id } => e.retain(|x| x.id_internal != *id),
+            Call::Delete { id } => {
+                e.retain(|x| x.id_internal != *id);
+                d.states.retain(|s| s.endpoint != *id);
+            }
             Call::Start { id } => {
                 for s in d.statuses.iter_mut().filter(|s| s.0 == *id) {
                     s.1.state = OcaMediaStreamEndpointState::Running;
+                }
+                for s in d.states.iter_mut().filter(|s| s.endpoint == *id) {
+                    s.fine = 3;
                 }
             }
         }
@@ -65,12 +71,12 @@ fn edit() -> Take {
 
 /// Every device's part of the take, carried out by the engines, but by those in `lost`.
 fn carry(t: &mut Take, ds: &mut [Device], lost: &[&str]) {
-    for id in t.devices() {
+    for id in t.devices("") {
         if lost.contains(&id.as_str()) {
             t.answered(&id, "the device did not answer", "14:32");
             continue;
         }
-        let calls = t.plan(at(ds, &id)).unwrap();
+        let calls = t.plan(ds, &id).unwrap();
         apply(at(ds, &id), &calls);
         t.answered(&id, "", "14:32");
     }
@@ -183,7 +189,7 @@ fn held_it_is_direct_but_not_while_edits_wait() {
         quiet(&t, 1000 + DIRECT_MS - DIRECT_SAYS_MS),
         "Locks in 30 s"
     );
-    t.check(&m, &ds, 1000 + DIRECT_MS, true);
+    assert!(t.beat(1000 + DIRECT_MS, 0));
     assert_eq!(t.word(), "Locked");
     t.hold(400_000, 400_000);
     t.away();
@@ -296,25 +302,337 @@ fn a_device_that_goes_is_waited_for_then_leaves_the_count() {
     assert_eq!(t.state(&m, 60_000, true).bad, "Laptop Rec 1 not seen");
 }
 
+/// Send `i` of device `id`, named `name` with input `input` on its channel `ch`.
+fn send_now(ds: &mut [Device], id: &str, name: &str, ch: u16, input: u16) {
+    let d = at(ds, id);
+    let e = d.endpoints.as_mut().unwrap();
+    let e = e.iter_mut().find(|e| e.direction == OcaIODirection::Output);
+    let e = e.unwrap();
+    e.user_label = name.into();
+    e.channel_map.0.retain(|x| x.0 != ch);
+    e.channel_map.0.push(crate::view::from_input(ch, input));
+    d.send_states[0].name = name.into();
+}
+
+/// Another device at `id`'s address, or the one that was there.
+fn is_device(ds: &mut [Device], id: &str, aid: u8) {
+    at(ds, id).info.as_mut().unwrap().aid = [aid; 16];
+}
+
 #[test]
 fn a_send_that_goes_is_not_taken() {
     let (m, mut ds) = mockup_system();
     let mut t = edit();
     t.edit(&m, &ds, &row_of(&m, "Laptop play", 1), &col_key("c", 1));
-    // Renamed: its row is another now.
-    let e = &mut at(&mut ds, "l").endpoints.as_mut().unwrap()[0];
-    e.user_label = "Other".into();
-    at(&mut ds, "l").send_states[0].name = "Other".into();
-    let c = at(&mut ds, "amp");
-    c.endpoints.as_mut().unwrap().pop();
+    send_now(&mut ds, "l", "Other", 1, 1);
     let m = redraw(&ds);
     t.check(&m, &ds, 1000, true);
-    assert!(t.state(&m, 1000, true).off);
-    t.check(&m, &ds, 1000 + LOST_MS, true);
     assert_eq!(t.word(), "Take 0");
-    assert_eq!(t.state(&m, 11_000, true).bad, "Play L not seen");
+    assert_eq!(t.state(&m, 1000, true).bad, "Play L changed elsewhere");
     assert!(!t.press("Take 0", 20_000, 20_000, true));
     assert!(t.drop_edit(0).ends_with("let go"));
+    assert_eq!(t.word(), "Edit");
+}
+
+#[test]
+fn a_stream_of_no_engine_that_goes_is_waited_for_and_from_elsewhere_is_another() {
+    let (_, mut ds) = mockup_system();
+    at(&mut ds, "s").streams_seen = vec![seen("Mic", "239.9.9.9:5004", 1, "192.0.2.77")];
+    let m = redraw(&ds);
+    let mut t = edit();
+    t.edit(&m, &ds, &row_of(&m, "Mic", 1), &col_key("c", 1));
+    let mut gone = ds.clone();
+    at(&mut gone, "s").streams_seen.clear();
+    let without = redraw(&gone);
+    let mut u = t.clone();
+    u.check(&without, &gone, 1000, true);
+    assert!(u.state(&without, 1000, true).off);
+    u.check(&without, &gone, 1000 + LOST_MS, true);
+    assert_eq!(u.state(&without, 11_000, true).bad, "Mic 1 not seen");
+    at(&mut ds, "s").streams_seen[0] = seen("Mic", "239.9.9.9:5004", 1, "192.0.2.78");
+    let m = redraw(&ds);
+    t.check(&m, &ds, 1000, true);
+    assert_eq!(t.state(&m, 1000, true).bad, "Mic 1 changed elsewhere");
+}
+
+#[test]
+fn another_device_at_the_address_is_not_the_planned_one() {
+    let (_, mut ds) = mockup_system();
+    is_device(&mut ds, "c", 7);
+    let m = redraw(&ds);
+    let mut t = edit();
+    let kick = row_of(&m, "Stage 1-8", 1);
+    t.edit(&m, &ds, &kick, &col_key("c", 2));
+    t.edit(&m, &ds, &kick, &col_key("l", 1));
+    let planned = t.clone();
+    is_device(&mut ds, "c", 8);
+    t.check(&m, &ds, 1000, true);
+    let s = t.state(&m, 1000, true);
+    assert_eq!((s.word.as_str(), s.off), ("Take 1", false));
+    assert_eq!(s.bad, "Console is another device now");
+    assert_eq!(t.list().steps[0].mark, "refused");
+    // The first is back: it stays out until it is planned anew.
+    is_device(&mut ds, "c", 7);
+    t.check(&m, &ds, 2000, true);
+    assert_eq!(t.word(), "Take 1");
+    t.edit(&m, &ds, &kick, &col_key("c", 2));
+    assert_eq!(t.word(), "Take 2");
+    // It plays by chance what was planned: that is not done already.
+    let mut t = planned.clone();
+    let mut other = ds.clone();
+    is_device(&mut other, "c", 8);
+    route(&mut other, "c", "Stage 1-8", 1, 2, true);
+    t.check(&redraw(&other), &other, 1000, true);
+    assert_eq!(t.list().steps[0].red, "Console is another device now");
+    // Another between the press and its turn.
+    let mut t = planned;
+    assert!(t.press("Take 2", 10, 10, true));
+    is_device(&mut ds, "c", 8);
+    let before = now(&ds, "c", 2);
+    carry(&mut t, &mut ds, &[]);
+    let m = redraw(&ds);
+    t.check(&m, &ds, 20, true);
+    assert_eq!(now(&ds, "c", 2), before);
+    assert_eq!(now(&ds, "l", 1), [("Stage 1-8".to_string(), 1)]);
+    let l = t.list();
+    assert_eq!(l.title, "1 of 2 taken");
+    assert_eq!(l.steps[0].red, "Console is another device now");
+    assert_eq!(l.steps[0].after, "", "what the other plays is not said");
+    // Not known yet which it is: neither planned on nor taken.
+    at(&mut ds, "c").info = None;
+    let mut t = edit();
+    let said = t.edit(&m, &ds, &kick, &col_key("c", 3));
+    assert!(said.contains("being read"), "{said}");
+    // An engine that has no device info goes by its name.
+    at(&mut ds, "c").unsupported.push("deviceInfo".into());
+    t.edit(&m, &ds, &kick, &col_key("c", 3));
+    assert_eq!(t.word(), "Take 1");
+}
+
+#[test]
+fn without_an_id_a_device_is_its_address_and_name() {
+    let (m, mut ds) = mockup_system();
+    let mut t = edit();
+    t.edit(&m, &ds, &row_of(&m, "Stage 1-8", 1), &col_key("c", 2));
+    at(&mut ds, "c").name = "Monitor desk".into();
+    let m = redraw(&ds);
+    t.check(&m, &ds, 1000, true);
+    assert_eq!(t.state(&m, 1000, true).bad, "Console is another device now");
+}
+
+#[test]
+fn a_send_channel_with_another_input_is_not_the_planned_sound() {
+    let kick_to_c2 = |ds: &[Device]| {
+        let mut t = edit();
+        let m = redraw(ds);
+        t.edit(&m, ds, &row_of(&m, "Stage 1-8", 1), &col_key("c", 2));
+        assert_eq!(t.word(), "Take 1");
+        t
+    };
+    let (_, mut ds) = mockup_system();
+    is_device(&mut ds, "s", 9);
+    let bad = |t: &mut Take, ds: &[Device]| {
+        let m = redraw(ds);
+        t.check(&m, ds, 1000, true);
+        (t.word(), t.state(&m, 1000, true).bad)
+    };
+    let out = |why: &str| ("Take 0".to_string(), why.to_string());
+    // Another input; and back again, it stays out.
+    let mut t = kick_to_c2(&ds);
+    send_now(&mut ds, "s", "Stage 1-8", 1, 8);
+    assert_eq!(bad(&mut t, &ds), out("Kick changed elsewhere"));
+    assert_eq!(t.list().steps[0].what, "Stage 1-8 · 1 Kick");
+    send_now(&mut ds, "s", "Stage 1-8", 1, 1);
+    assert_eq!(bad(&mut t, &ds), out("Kick changed elsewhere"));
+    // Another channel's input is no concern of it.
+    let mut t = kick_to_c2(&ds);
+    send_now(&mut ds, "s", "Stage 1-8", 2, 8);
+    assert_eq!(bad(&mut t, &ds).0, "Take 1");
+    // Renamed; made anew under the same name; another device sends it.
+    send_now(&mut ds, "s", "Stage", 1, 1);
+    assert_eq!(bad(&mut t, &ds), out("Kick changed elsewhere"));
+    send_now(&mut ds, "s", "Stage 1-8", 1, 1);
+    let mut t = kick_to_c2(&ds);
+    let was = ds.clone();
+    let s = at(&mut ds, "s");
+    s.endpoints.as_mut().unwrap()[0].id_internal = 44;
+    s.send_states[0].endpoint = 44;
+    assert_eq!(bad(&mut t, &ds), out("Kick changed elsewhere"));
+    let mut ds = was;
+    let mut t = kick_to_c2(&ds);
+    is_device(&mut ds, "s", 10);
+    assert_eq!(bad(&mut t, &ds), out("Stagebox A is another device now"));
+    // Its device out of reach: which input it carries cannot be told.
+    is_device(&mut ds, "s", 9);
+    let mut t = kick_to_c2(&ds);
+    at(&mut ds, "s").reachable = false;
+    let m = redraw(&ds);
+    t.check(&m, &ds, 1000, true);
+    let s = t.state(&m, 1000, true);
+    assert_eq!(
+        (s.off, s.quiet.as_str()),
+        (true, "Stagebox A is not reachable")
+    );
+    let said = edit().edit(&m, &ds, &row_of(&m, "Stage 1-8", 1), &col_key("c", 2));
+    assert_eq!(said, "Stagebox A is not reachable");
+    at(&mut ds, "s").reachable = true;
+    assert_eq!(bad(&mut t, &ds).0, "Take 1");
+    // What is to go off is not judged by its send.
+    let mut u = edit();
+    u.edit(&m, &ds, &row_of(&m, "Stage 1-8", 1), &col_key("c", 1));
+    // Changed between the press and its turn.
+    assert!(t.press("Take 1", 5000, 5000, true));
+    assert_eq!(t.devices("c"), ["s"]);
+    send_now(&mut ds, "s", "Stage 1-8", 1, 8);
+    assert_eq!(bad(&mut u, &ds).0, "Take 1");
+    carry(&mut t, &mut ds, &[]);
+    assert_eq!(now(&ds, "c", 2), [("Stage 1-8".to_string(), 2)]);
+    assert_eq!(t.list().steps[0].red, "Kick changed elsewhere");
+}
+
+/// Two renamed crosswise: the list says each device, input and output by the name it has now, and
+/// a take right after that is refused, as after any change of what the list says.
+#[test]
+fn the_lists_names_are_those_of_now() {
+    let (_, mut ds) = mockup_system();
+    for (id, n) in [("c", 1), ("l", 2), ("s", 3)] {
+        is_device(&mut ds, id, n);
+    }
+    let m = redraw(&ds);
+    let mut t = edit();
+    t.edit(&m, &ds, &row_of(&m, "Stage 1-8", 1), &col_key("c", 2));
+    t.edit(&m, &ds, &row_of(&m, "Stage 1-8", 2), &col_key("l", 1));
+    t.check(&m, &ds, 900, true);
+    at(&mut ds, "c").name = "Laptop".into();
+    at(&mut ds, "l").name = "Console".into();
+    for (id, i, name) in [("s", 1, "Snare"), ("s", 2, "Kick"), ("c", 2, "Aux")] {
+        let dir = if id == "s" {
+            OcaIODirection::Input
+        } else {
+            OcaIODirection::Output
+        };
+        let p = at(&mut ds, id).ports.as_mut().unwrap().iter_mut();
+        for p in p.filter(|p| p.id.direction == dir && p.id.index == i) {
+            p.role = name.into();
+        }
+    }
+    let m = redraw(&ds);
+    t.check(&m, &ds, 1000, true);
+    let said = |t: &Take| -> Vec<String> {
+        let l = t.list().steps;
+        l.iter()
+            .map(|s| format!("{} {} {} {}", s.heading, s.out, s.what, s.after))
+            .collect()
+    };
+    assert_eq!(
+        said(&t),
+        [
+            "Console Rec 1 Stage 1-8 · 2 Kick was Console mix · 1 Main L",
+            "Laptop Aux Stage 1-8 · 1 Snare was Stage 1-8 · 2 Kick",
+        ]
+    );
+    assert!(!t.press("Take 2", 1000 + REST_MS - 1, 1800, true));
+    assert!(t.press("Take 2", 1000 + REST_MS, 1800, true));
+}
+
+/// Stops subscription `id` of `d`, or starts it.
+fn turned(d: &mut Device, id: u32, on: bool) {
+    for s in d.states.iter_mut().filter(|s| s.endpoint == id) {
+        s.fine = if on { 3 } else { 0 };
+    }
+}
+
+#[test]
+fn what_a_stopped_subscription_brings_is_said_before() {
+    let (_, mut ds) = mockup_system();
+    // Console's subscription to Stage 1-8, on its outputs 1 to 6.
+    turned(at(&mut ds, "c"), 2, false);
+    let m = redraw(&ds);
+    let row = row_of(&m, "Stage 1-8", 8);
+    let mut t = edit();
+    let said = t.edit(&m, &ds, &row, &col_key("c", 1));
+    let five = "In 2, In 3, In 4, In 5, In 6";
+    assert_eq!(said, format!("Vox → Console In 1 · also starts: {five}"));
+    assert_eq!(t.list().steps[0].also, format!("also starts: {five}"));
+    // One of them with an edit of its own is not said twice.
+    t.edit(&m, &ds, &row_of(&m, "Laptop play", 1), &col_key("c", 3));
+    t.check(&m, &ds, 1000, true);
+    assert_eq!(
+        t.list().steps[0].also,
+        "also starts: In 2, In 4, In 5, In 6"
+    );
+    assert_eq!(t.list().steps[1].also, "");
+    // What it brings changes: no take in that moment; and none of it in the last instant.
+    let mut late = t.clone();
+    at(&mut ds, "c").endpoints.as_mut().unwrap()[1]
+        .channel_map
+        .0
+        .retain(|x| x.0 != 6);
+    let m = redraw(&ds);
+    t.check(&m, &ds, 5000, true);
+    assert_eq!(t.list().steps[0].also, "also starts: In 2, In 4, In 5");
+    assert!(!t.press("Take 2", 5000 + REST_MS - 1, 6000, true));
+    assert!(late.press("Take 2", 6000, 6000, true));
+    let mut then = ds.clone();
+    carry(&mut late, &mut then, &[]);
+    let m = redraw(&then);
+    late.check(&m, &then, 6001, true);
+    assert_eq!(late.list().title, "1 of 2 taken");
+    assert_eq!(late.list().steps[0].red, "Console In 1 changed elsewhere");
+    assert!(plays(at(&mut then, "c"), 2).iter().all(|p| !p.on));
+    // Taken: it says what it started.
+    assert!(t.press("Take 2", 7000, 7000, true));
+    carry(&mut t, &mut ds, &[]);
+    let m = redraw(&ds);
+    t.check(&m, &ds, 7001, true);
+    assert_eq!(t.list().title, "2 taken");
+    assert_eq!(t.list().steps[0].also, "also started: In 2, In 4, In 5");
+    assert!(plays(at(&mut ds, "c"), 2).iter().all(|p| p.on));
+}
+
+/// Unlocked with nothing planned, it locks after a sleep, whichever clock stood still, and after
+/// five minutes; edits that wait stay.
+#[test]
+fn what_is_unlocked_with_nothing_planned_ends_by_itself() {
+    let (m, ds) = mockup_system();
+    for direct in [true, false] {
+        let open = || {
+            let mut t = Take::default();
+            if direct {
+                t.hold(0, 0);
+            } else {
+                t.press("Locked", 0, 0, true);
+            }
+            assert!(!t.beat(1000, 50_000));
+            assert!(!t.beat(2000, 51_000));
+            t
+        };
+        for (now, wall) in [(2500, 73_000), (24_000, 51_500), (24_000, 73_000)] {
+            let mut t = open();
+            assert!(t.beat(now, wall));
+            assert_eq!(t.word(), "Locked");
+        }
+        // A clock set back is no sleep; five minutes are.
+        let mut t = open();
+        assert!(!t.beat(3000, 10));
+        let end = DIRECT_MS - DIRECT_SAYS_MS;
+        assert_ne!(t.state(&m, end - 1, true).quiet, "Locks in 30 s");
+        assert_eq!(t.state(&m, end, true).quiet, "Locks in 30 s");
+        t.pressed(4000);
+        for s in 4..304 {
+            assert!(!t.beat(s * 1000 - 1, s * 1000), "{s}");
+        }
+        assert!(t.beat(304_000, 304_000));
+    }
+    let mut t = edit();
+    t.edit(&m, &ds, &row_of(&m, "Stage 1-8", 2), &col_key("c", 1));
+    t.beat(1000, 1000);
+    assert!(!t.beat(2 * DIRECT_MS, 2 * DIRECT_MS));
+    t.check(&m, &ds, 2 * DIRECT_MS, true);
+    assert_eq!(t.word(), "Take 1");
+    // The five minutes begin as the last edit goes.
+    t.drop_edit(0);
+    assert!(!t.beat(2 * DIRECT_MS + 1000, 2 * DIRECT_MS + 1000));
     assert_eq!(t.word(), "Edit");
 }
 
@@ -339,7 +657,7 @@ fn a_part_that_fails_is_named_with_what_plays_now() {
     t.edit(&m, &ds, &snare, &col_key("l", 1));
     t.edit(&m, &ds, &row_of(&m, "Console mix", 1), &col_key("amp", 1));
     assert!(t.press("Take 3", 10, 10, true));
-    assert_eq!(t.devices(), ["amp", "c", "l"]);
+    assert_eq!(t.devices(""), ["amp", "c", "l"]);
     carry(&mut t, &mut ds, &["l"]);
     let m = redraw(&ds);
     t.check(&m, &ds, 20, true);
@@ -403,7 +721,7 @@ fn a_reload_keeps_the_edits_and_a_take_under_way_is_read_from_the_devices() {
     // Reloaded in mid-take: one engine had done its part.
     assert!(t.press("Take 2", 10, 10, true));
     let kept = t.saved();
-    let calls = t.plan(at(&mut ds, "c")).unwrap();
+    let calls = t.plan(&ds, "c").unwrap();
     apply(at(&mut ds, "c"), &calls);
     let m = redraw(&ds);
     let mut again = Take::restored(&kept, "14:40");
@@ -589,6 +907,321 @@ fn whatever_two_people_do_what_is_said_is_what_plays() {
             }
         }
     }
+}
+
+/// What a line of the list says, as the press found it.
+struct Said {
+    /// Where the device that it names is.
+    at: usize,
+    output: u16,
+    /// "Stage 1-8 · 1 Kick", or "off".
+    what: String,
+    also: Vec<String>,
+}
+
+/// What an output plays in words: each stream's channel and the input behind it, stopped ones in
+/// brackets.
+fn sounds(ds: &[Device], i: usize, output: u16) -> Vec<String> {
+    let mut out = Vec::new();
+    for p in plays(&ds[i], output) {
+        let mut said = format!("{} · {}", p.name, p.channel);
+        for d in ds {
+            for s in sends_of(d).iter().filter(|s| s.name == p.name) {
+                let input = s.inputs[usize::from(p.channel) - 1];
+                let ins = ports_of(d).1;
+                let name = &ins.iter().find(|x| x.index == input).unwrap().name;
+                said = format!("{said} {name}");
+            }
+        }
+        out.push(if p.on { said } else { format!("({said})") });
+    }
+    out.sort();
+    out
+}
+
+/// Two pages and everybody else: devices that go and come back as others, renames (crosswise too),
+/// sends whose inputs, names or IDs change, subscriptions stopped and started, all of it also
+/// between the press and an engine's turn. A take does what the list said when it was pressed, or
+/// says that it did not, and nothing else changes. Judged by the list's own words. TAKE_SEEDS: how many
+/// systems.
+#[test]
+fn a_take_does_what_its_list_said_or_nothing() {
+    let seeds = std::env::var("TAKE_SEEDS")
+        .ok()
+        .and_then(|n| n.parse().ok());
+    let seeds: u64 = seeds.unwrap_or(150);
+    let ids = ["s", "c", "l", "amp", "lobby"];
+    let senders = [
+        ("s", "Stage 1-8", 8),
+        ("c", "Console mix", 4),
+        ("l", "Laptop play", 2),
+    ];
+    let (mut takes, mut done, mut not, mut brought) = (0, 0, 0, 0);
+    for seed in 1..=seeds {
+        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let (_, mut ds) = mockup_system();
+        // The last one gives no ID.
+        for (i, id) in ids[..4].iter().enumerate() {
+            is_device(&mut ds, id, i as u8 + 1);
+        }
+        let mut serial = 10u8;
+        let mut shelf: Vec<Device> = Vec::new();
+        let mut locks = [Take::default(), Take::default()];
+        // Whom each edit was planned on, by its column: the check's own memory.
+        let mut meant: [Vec<(String, [u8; 16], String)>; 2] = [Vec::new(), Vec::new()];
+        let mut at_ms = 0;
+        let mut change = |dice: &mut Dice, ds: &mut Vec<Device>| {
+            let k = dice.roll(5);
+            let (sid, _, n) = senders[dice.roll(3)];
+            let ch = 1 + dice.roll(n) as u16;
+            match dice.roll(11) {
+                0 | 1 => {
+                    let outs = ports_of(&ds[k]).0.len();
+                    let out = 1 + dice.roll(outs) as u16;
+                    let (_, name, n) = senders[dice.roll(3)];
+                    let ch = 1 + dice.roll(n.min(2)) as u16;
+                    let calls = route_plan(&ds[k], name, ch, out, true).unwrap();
+                    apply(&mut ds[k], &calls);
+                }
+                2 => {
+                    let j = dice.roll(5);
+                    let name = ds[k].name.clone();
+                    ds[k].name = std::mem::replace(&mut ds[j].name, name);
+                }
+                3 | 4 => {
+                    // Another device at the address, at times by the same name; or an old one back.
+                    let i = shelf.iter().position(|d| d.id == ds[k].id);
+                    let mut d = match i.filter(|_| dice.roll(2) == 0) {
+                        Some(i) => shelf.remove(i),
+                        None => {
+                            serial = serial.wrapping_add(1).max(10);
+                            let mut d = ds[k].clone();
+                            let info = d.info.as_mut().unwrap();
+                            info.aid = if k == 4 { [0; 16] } else { [serial; 16] };
+                            d
+                        }
+                    };
+                    if k == 4 || dice.roll(2) == 0 {
+                        serial = serial.wrapping_add(1).max(10);
+                        d.name = format!("Box {seed}-{serial}");
+                    }
+                    if ds
+                        .iter()
+                        .enumerate()
+                        .any(|(i, x)| i != k && x.name == d.name)
+                    {
+                        return;
+                    }
+                    shelf.push(std::mem::replace(&mut ds[k], d));
+                }
+                5 => {
+                    let ins = ports_of(at(ds, sid)).1.len();
+                    let name = at(ds, sid).send_states[0].name.clone();
+                    send_now(ds, sid, &name, ch, 1 + dice.roll(ins) as u16);
+                }
+                6 => {
+                    let d = at(ds, sid);
+                    let ids = d.endpoints.iter().flatten().map(|e| e.id_internal);
+                    let id = ids.max().unwrap_or(0).max(99) + 1;
+                    let e = d.endpoints.as_mut().unwrap();
+                    let e = e.iter_mut().find(|e| e.direction == OcaIODirection::Output);
+                    e.unwrap().id_internal = id;
+                    d.send_states[0].endpoint = id;
+                }
+                7 => {
+                    // An input named anew.
+                    let p = at(ds, sid).ports.as_mut().unwrap();
+                    let mut ins = p
+                        .iter_mut()
+                        .filter(|p| p.id.direction == OcaIODirection::Input);
+                    ins.nth(dice.roll(2)).unwrap().role = format!("Input {}", dice.roll(1000));
+                }
+                8 | 9 => {
+                    let subs = subscriptions_of(&ds[k]);
+                    if let Some(s) = subs.get(dice.roll(3)) {
+                        if !ds[k].states.iter().any(|x| x.endpoint == s.id) {
+                            ds[k].states.push(state(s.id, 3, &s.name));
+                        }
+                        turned(&mut ds[k], s.id, !s.on);
+                    }
+                }
+                _ => ds[k].reachable = !ds[k].reachable,
+            }
+        };
+        for _ in 0..80 {
+            at_ms += 900;
+            let m = redraw(&ds);
+            for t in &mut locks {
+                t.check(&m, &ds, at_ms - 899, true);
+            }
+            let who = dice.roll(2);
+            match dice.roll(10) {
+                0..3 => change(&mut dice, &mut ds),
+                3 => {
+                    let t = &mut locks[who];
+                    let before = ds.clone();
+                    let steps = t.list().steps;
+                    if !t.press(&t.word(), at_ms, at_ms, true) {
+                        continue;
+                    }
+                    let mut list: Vec<Said> = Vec::new();
+                    for s in steps.into_iter().filter(|s| s.red.is_empty()) {
+                        let i = ds.iter().position(|d| d.name == s.heading).unwrap();
+                        let port = ports_of(&ds[i]).0.into_iter().find(|p| p.name == s.out);
+                        let also = s.also.strip_prefix("also starts: ").unwrap_or("");
+                        list.push(Said {
+                            at: i,
+                            output: port.unwrap().index,
+                            what: s.what,
+                            also: also.split(", ").map(str::to_string).collect(),
+                        });
+                    }
+                    takes += 1;
+                    for s in &list {
+                        let d = &before[s.at];
+                        let col = col_key(&d.id, s.output);
+                        let m = meant[who].iter().find(|x| x.0 == col).unwrap();
+                        assert_eq!(m.1, d.info.as_ref().unwrap().aid, "seed {seed}");
+                        assert!(m.1 != [0; 16] || m.2 == d.name, "seed {seed}");
+                    }
+                    // Something else first, at times.
+                    if dice.roll(2) == 0 {
+                        change(&mut dice, &mut ds);
+                        if dice.roll(3) == 0 {
+                            change(&mut dice, &mut ds);
+                        }
+                    }
+                    let then = ds.clone();
+                    let lost: Vec<String> = ds
+                        .iter()
+                        .filter(|d| !d.reachable)
+                        .map(|d| d.id.clone())
+                        .collect();
+                    let lost: Vec<&str> = lost.iter().map(String::as_str).collect();
+                    carry(t, &mut ds, &lost);
+                    t.check(&redraw(&ds), &ds, at_ms, true);
+                    // An input renamed since the press is the same input: by the name it was said.
+                    let named = |now: &[Device]| -> Vec<Device> {
+                        let mut now = now.to_vec();
+                        for (d, b) in now.iter_mut().zip(&before) {
+                            if who_is(d) == who_is(b) {
+                                d.ports.clone_from(&b.ports);
+                            }
+                        }
+                        now
+                    };
+                    let (ds, then) = (named(&ds), named(&then));
+                    let l = t.list();
+                    let red = l.steps.iter().filter(|s| !s.red.is_empty()).count();
+                    let mut took = 0;
+                    for i in 0..ds.len() {
+                        let same = who_is(&before[i]) == who_is(&ds[i]);
+                        let of = list.iter().filter(|s| s.at == i && same);
+                        let of: Vec<&Said> = of.collect();
+                        let carried: Vec<bool> = of
+                            .iter()
+                            .map(|s| {
+                                let is = sounds(&ds, i, s.output);
+                                let want: &[String] = if s.what == "off" {
+                                    &[]
+                                } else {
+                                    std::slice::from_ref(&s.what)
+                                };
+                                is == want && is != sounds(&then, i, s.output)
+                            })
+                            .collect();
+                        for p in ports_of(&ds[i]).0 {
+                            let k = of.iter().position(|s| s.output == p.index);
+                            if k.is_some_and(|k| carried[k]) {
+                                took += 1;
+                                continue;
+                            }
+                            let (is, was) = (sounds(&ds, i, p.index), sounds(&then, i, p.index));
+                            if is == was {
+                                // Said to start with one that was carried out: it did.
+                                continue;
+                            }
+                            let name = &ports_of(&before[i]).0[usize::from(p.index) - 1].name;
+                            let said = of
+                                .iter()
+                                .zip(&carried)
+                                .any(|(s, c)| *c && s.also.contains(name));
+                            assert!(said, "seed {seed}: {} {name}: {was:?} {is:?}", ds[i].name);
+                            brought += 1;
+                        }
+                        for (s, c) in of.iter().zip(&carried) {
+                            for a in s.also.iter().filter(|a| *c && !a.is_empty()) {
+                                let outs = ports_of(&before[i]).0;
+                                let out = outs.iter().find(|p| p.name == *a).unwrap().index;
+                                let is = plays(&ds[i], out);
+                                assert!(is.iter().any(|p| p.on), "seed {seed}: {a} {is:?}");
+                            }
+                        }
+                    }
+                    // Whatever was not carried out is said, in red.
+                    // One that somebody else made so meanwhile is so, too.
+                    let already = t.last.iter().filter(|x| {
+                        let i = ds.iter().position(|d| d.id == x.edit.device).unwrap();
+                        let is = sounds(&ds, i, x.edit.output);
+                        x.taken && is == sounds(&then, i, x.edit.output)
+                    });
+                    let taken = l.steps.len() - red;
+                    assert_eq!(took + already.count(), taken, "seed {seed}: {l:?}");
+                    done += took;
+                    not += red;
+                }
+                4 => {
+                    let mut t = Take::restored(&locks[who].saved(), "");
+                    t.check(&m, &ds, at_ms, true);
+                    let what = |t: &Take| -> Vec<ListStep> {
+                        let l = t.list().steps.into_iter();
+                        l.filter(|s| s.cancel != "").collect()
+                    };
+                    if locks[who].edits.iter().all(|e| e.fit != Fit::Gone) {
+                        assert_eq!(what(&t), what(&locks[who]), "seed {seed}");
+                    }
+                }
+                _ => {
+                    let t = &mut locks[who];
+                    if t.mode() == Mode::Locked {
+                        t.press("Locked", at_ms, at_ms, true);
+                    }
+                    let (sid, _, n) = senders[dice.roll(3)];
+                    let name = at(&mut ds, sid).send_states[0].name.clone();
+                    let k = dice.roll(5);
+                    let row = row_of(&m, &name, 1 + dice.roll(n) as u16);
+                    let out = 1 + dice.roll(ports_of(&ds[k]).0.len()) as u16;
+                    let col = col_key(&ds[k].id, out);
+                    let was = t.count();
+                    let said = t.edit(&m, &ds, &row, &col);
+                    if t.edits.iter().any(|e| e.col() == col) && !said.contains(": ")
+                        || t.count() > was
+                    {
+                        meant[who].retain(|x| x.0 != col);
+                        let aid = ds[k].info.as_ref().unwrap().aid;
+                        meant[who].push((col, aid, ds[k].name.clone()));
+                    }
+                }
+            }
+        }
+    }
+    println!(
+        "{takes} takes: {done} edits taken, {not} not and said so, {brought} brought and said"
+    );
+    assert!(
+        takes > seeds * 3 && not > 0 && brought > 0,
+        "{takes} {not} {brought}"
+    );
+}
+
+fn who_is(d: &Device) -> ([u8; 16], String) {
+    let aid = d.info.as_ref().unwrap().aid;
+    let name = if aid == [0; 16] {
+        d.name.clone()
+    } else {
+        String::new()
+    };
+    (aid, name)
 }
 
 #[test]

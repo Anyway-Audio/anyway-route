@@ -1941,7 +1941,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "f28a6900c6e073ad";
+export const PAGE_ID = "1abb30b34bfd5d95";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -2384,6 +2384,9 @@ export class Peer {
     this.endpointWaiters = [];
     // Whether the endpoints held are stale (being read again after a reconnect).
     this.endpointsStale = false;
+    // What is still that of the connection before, perhaps another device's: no plan is made from
+    // it (snapshot's endpointsStale). Asked again until it is read (tick).
+    this.unread = new Set();
     // Times a plan's wait for the engine ran out: a plan queued before one is not made.
     this.settleMissed = 0;
     // Members this device answered it does not have (memberMissing): not asked again.
@@ -2520,7 +2523,10 @@ export class Peer {
         if (c.ono === this.streams) {
           // A value that is neither current nor stale (it went, or failed to read) is unknown.
           const v = c.state === "current" || c.state === "stale" ? c.value : null;
-          if (c.id === "3.1") this.ports = v;
+          if (c.id === "3.1") {
+            this.ports = v;
+            this.unread[c.state === "stale" ? "add" : "delete"]("ports");
+          }
           else if (c.id === "3.10") {
             this.endpoints = v;
             this.endpointsStale = c.state === "stale";
@@ -2638,6 +2644,7 @@ export class Peer {
     this.readBytes.clear();
     // Until it is read again, the device ID held is that of the connection before.
     this.infoBefore = this.deviceInfo;
+    this.unread = new Set(["deviceInfo", "states", "sendStates"]);
     this.identity = e.identity();
     this.device = this.findRole(DEVICE_ROLE);
     this.engineObject = this.device === null ? null : this.findRole(ENGINE_ROLE);
@@ -2829,6 +2836,7 @@ export class Peer {
    * receives.
    */
   tick() {
+    for (const key of this.unread) if (key !== "ports") this.readMember(key);
     this.readMember("clock");
     this.readMember("health");
     this.readMember("events");
@@ -2929,11 +2937,12 @@ export class Peer {
 
   /** Member `key` read as `value`, from `bytes` (each answer's): whether that changed anything. */
   took(key, value, bytes) {
+    const waited = this.unread.delete(key);
     const was = this.readBytes.get(key);
     const same = was && was.length === bytes.length && was.every((b, i) => b.length === bytes[i].length && b.every((x, n) => x === bytes[i][n]));
     if (same) return false;
     // The first value is waited for; the next ones may come with the next draw.
-    this.changedSoon = SLOW.has(key) && this[key] != null;
+    this.changedSoon = SLOW.has(key) && this[key] != null && !waited;
     this.readBytes.set(key, bytes);
     this[key] = value;
     return true;
@@ -2960,6 +2969,7 @@ export class Peer {
       refused: (c) => {
         if (!memberMissing(c.error)) return false;
         this.unsupported.add(key);
+        this.unread.delete(key);
         this.paging.delete(key);
         this.readBytes.delete(key);
         this[key] = null;
@@ -3192,7 +3202,7 @@ export class Peer {
       deviceInfo: this.deviceInfo,
       ports: this.ports,
       endpoints: this.endpoints,
-      endpointsStale: this.endpointsStale,
+      endpointsStale: this.endpointsStale || this.unread.size > 0,
       statuses: this.statuses,
       states: this.states,
       sendStates: this.sendStates,
@@ -3846,6 +3856,8 @@ function start() {
     status: $("status"),
     cancel: $("cancel"),
     more: $("more"),
+    direct: $("direct"),
+    beside: $("lock-bad"),
     matrix: $("matrix"),
     emptyRouting: $("empty-routing"),
     orphans: $("orphans"),
@@ -3990,6 +4002,9 @@ function start() {
     attr(ui.lock, "aria-disabled", off ? "true" : null);
     attr(ui.lock, "title", planned ? (off ? quiet : null) : m === "locked" ? "Locked: a tap looks" : quiet);
     ui.lock.hidden = false;
+    // Where no list stands open beside the grid, the line scrolls away: the button does not.
+    text(ui.beside, bad);
+    ui.beside.title = bad;
     const was = marks;
     marks = new Map(list.map(([row, col, kind, words]) => [crossKey(row, col), [kind, words, row, col]]));
     for (const [k, [kind, , row, col]] of was) if (!marks.has(k)) paintMark(row, col, null, kind);
@@ -4064,10 +4079,15 @@ function start() {
     listOpen = false;
     letGo(take ? `${word} …` : "");
     if (!take) return;
-    // Every engine at once; each says for itself what became of its part.
+    // Every engine at once; each says for itself what became of its part. The plan is made as its
+    // turn comes, from what it and those that send to it say then.
+    const asTheyAre = (key) => {
+      const all = [key, ...lockDo("devices", key).split("\n")].map((k) => network.peer(k)?.snapshot()).filter(Boolean);
+      return JSON.parse(lock.plan(JSON.stringify(all.map(peerSnapshot)), key));
+    };
     for (const key of lockDo("devices").split("\n")) {
       network
-        .edit(key, (p) => JSON.parse(lock.plan(asCore(p))), "take")
+        .edit(key, () => asTheyAre(key), "take")
         .then(
           () => "",
           (e) => refusalText(e && e.message),
@@ -4118,6 +4138,17 @@ function start() {
   };
   document.addEventListener("visibilitychange", () => document.hidden && leave());
   window.addEventListener("pagehide", leave);
+  // After a sleep, or five minutes, what is unlocked with nothing planned is locked: told by a beat,
+  // and before any press is heard.
+  const beat = () => {
+    if (!lockDo("beat", "", "", Date.now())) return;
+    say("");
+    drawLock();
+  };
+  setInterval(beat, 1000);
+  for (const type of ["pointerdown", "keydown", "click"]) document.addEventListener(type, beat, true);
+  // A field being typed in is a press too.
+  ui.device.addEventListener("input", () => lockDo("pressed"));
   const cancelEdits = () => {
     say(lockDo("cancel"));
     drawLock();
@@ -4125,19 +4156,18 @@ function start() {
   };
   ui.cancel.addEventListener("click", cancelEdits);
   ui.more.addEventListener("click", () => {
-    if (lockIs.planned || lockIs.failed) {
-      listOpen = true;
-      lockDo("opened");
-      drawLock();
-      drawTrace();
-      // Opened by this press: what stood there before is no press's concern.
-      look();
-      pageMoves = [];
-    } else {
-      lockDo("hold");
-      say("Direct. Next time, hold the lock");
-      drawLock();
-    }
+    listOpen = true;
+    lockDo("opened");
+    drawLock();
+    drawTrace();
+    // Opened by this press: what stood there before is no press's concern.
+    look();
+    pageMoves = [];
+  });
+  // A button of its own: List under somebody's finger or focus never becomes it.
+  ui.direct.addEventListener("click", () => {
+    say(lockDo("hold") || "Direct. Next time, hold the lock");
+    drawLock();
   });
   $("trace-close").addEventListener("click", () => (traced === null && lockIs.planned ? cancelEdits() : closeTrace()));
   // The lock is pressed without leaving a field first (leaving it would write what was typed).
@@ -4178,9 +4208,9 @@ function start() {
     }
     ui.status.classList.toggle("bad", lockIs.bad !== "");
     ui.cancel.hidden = !lockIs.planned || listIn === "panel";
-    const more = listIn === "panel" ? "" : lockIs.planned || lockIs.failed ? "List" : mode === "edit" ? "Direct" : "";
-    text(ui.more, more);
-    ui.more.hidden = !more;
+    const list = lockIs.planned || lockIs.failed;
+    ui.more.hidden = listIn === "panel" || !list;
+    ui.direct.hidden = list || mode !== "edit";
   }
   const text = (el, t) => {
     const v = t ?? "";
@@ -4948,6 +4978,7 @@ function start() {
         break;
       }
     }
+    if (t.also) word += `, also starts ${t.also}`;
     // This page's own change: these crosspoints taking these states are no surprise, until
     // the engine has said it is done and the page has drawn it.
     for (const [k, state] of asked) mine.set(k, { on: state, until: performance.now() + 10_000 });
@@ -5493,10 +5524,12 @@ function start() {
   function listView() {
     const [[title, sub, again], ...steps] = JSON.parse(lock.list());
     const sections = [];
-    steps.forEach(([heading, kind, what, mark, red, after, cancel], n) => {
+    steps.forEach(([heading, kind, what, mark, red, after, cancel, also], n) => {
       if (sections.at(-1)?.heading !== heading) sections.push({ heading, steps: [] });
       const parts = [red, after].filter(Boolean).map((words) => ({ words }));
-      sections.at(-1).steps.push({ kind, what: [{ words: what }], lines: [{ mark, problem: red !== "", parts }], cancel, n });
+      const lines = [{ mark, problem: red !== "", parts }];
+      if (also) lines.push({ parts: [{ words: also }] });
+      sections.at(-1).steps.push({ kind, what: [{ words: what }], lines, cancel, n });
     });
     return { ...waitingTrace(""), title, sub, sections, tools: again ? [{ words: again, again: true }] : [] };
   }

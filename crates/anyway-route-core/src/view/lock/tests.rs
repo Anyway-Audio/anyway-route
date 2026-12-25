@@ -14,7 +14,7 @@ fn direct_a_crossing_patches_locked_it_opens_its_trace() {
     };
     assert!(matches!(
         tap(&m, &ds, Mode::Direct, &cell),
-        Tap::Plan { device, plan: Ok(calls) } if device == "c" && !calls.is_empty()
+        Tap::Plan { device, plan: Ok(calls), .. } if device == "c" && !calls.is_empty()
     ));
     assert!(matches!(
         tap(&m, &ds, Mode::Locked, &cell),

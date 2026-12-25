@@ -741,17 +741,29 @@ fn readable(d: &Device) -> Result<&[OcaMediaStreamEndpoint], String> {
 /// removed. Off: the entry is taken out; a subscription left with no output is removed. A route
 /// on an output the engine no longer has is left out of the map given and kept by the engine.
 pub fn route_plan(d: &Device, name: &str, channel: u16, output: u16, on: bool) -> Plan {
+    route_planned(d, name, channel, output, on).map(|p| p.0)
+}
+
+/// [`route_plan`], and the names of the other outputs that begin to play with it ("" for none):
+/// those of a stopped subscription, which is started whole.
+fn route_planned(
+    d: &Device,
+    name: &str,
+    channel: u16,
+    output: u16,
+    on: bool,
+) -> Result<(Vec<Call>, String), String> {
     if let Some(p) = name_problem(name) {
         return Err(p.to_string());
     }
     let line = (output, on.then(|| (name.to_string(), channel)));
-    let calls = take::take_plan(d, &[line])?;
+    let (calls, mut also) = take::planned(d, &[line])?;
     // Its own channel alone is taken off: nothing is, when another plays there.
     let there = |p: &take::Plays| p.name == name && p.channel == channel;
     if !on && !take::plays(d, output).iter().any(there) {
         return Err("that route is not there".into());
     }
-    Ok(calls)
+    Ok((calls, also.pop().unwrap_or_default()))
 }
 
 /// Why a send's map cannot be given again as it stands: the channels of it, other than `k`,

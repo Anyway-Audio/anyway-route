@@ -1141,6 +1141,7 @@ fn a_view_with_the_long_lists_kept_is_the_view_of_the_whole_snapshots() {
 #[test]
 fn an_edit_waits_in_the_lock_until_its_take() {
     let peers = r#"[{"id":"ws://c/","reachable":true,"engine":true,"name":"Console",
+        "deviceInfo":{"aid":"0102030405060708090a0b0c0d0e0f10"},
         "ports":[{"Owner":1,"ID":{"Direction":2,"Index":1},"Role":"Out 1"}],"endpoints":[],
         "streamsSeen":[{"name":"Mix","destination":"239.0.0.1:5004","host":"192.0.2.9","channels":2}]}]"#;
     let v = route::RouteView::build(peers, "{}").unwrap();
@@ -1183,18 +1184,28 @@ fn an_edit_waits_in_the_lock_until_its_take() {
         json!(["1 planned", "Nothing changes until TAKE.", ""])
     );
     assert_eq!(parse(&l.list())[1][2], "Mix · 2");
+    assert_eq!(parse(&l.list())[1][7], "");
     let kept = l.act("saved", "", "", 0.0, 0.0, true);
     assert_eq!(l.act("press", "Take 1", "", 3.0, 3.0, true), "take");
     assert_eq!(l.act("devices", "", "", 0.0, 0.0, true), "ws://c/");
     let one = parse(peers)[0].to_string();
+    assert_eq!(l.act("devices", "ws://c/", "", 0.0, 0.0, true), "");
     assert_eq!(
-        parse(&l.plan(&one)),
+        parse(&l.plan("[]", "ws://c/")),
+        json!({"error": "not reachable"})
+    );
+    assert_eq!(
+        parse(&l.plan(peers, "ws://c/")),
         parse(&route::route_plan_json(&one, "Mix", 2, 1, true))
     );
     l.act("answered", "ws://c/\n14:32", "it failed", 0.0, 0.0, true);
     assert_eq!(state(&mut l, &v, 4.0)[0][2], "0 of 1 taken 14:32");
     let mut l = route::Lock::new(&kept, "");
     assert_eq!(state(&mut l, &v, 5.0)[0][1], "Take 1");
+    l.act("cancel", "", "", 0.0, 0.0, true);
+    l.act("hold", "", "", 10.0, 10.0, true);
+    assert_eq!(l.act("beat", "", "", 1000.0, 1000.0, true), "");
+    assert_eq!(l.act("beat", "", "", 23_000.0, 1100.0, true), "locked");
     assert_eq!(parse(&v.column_words(col)), json!(["Console · Out 1", ""]));
     let short = route::short_names(r#"[["Console",45],["Ab Cd",9]]"#, r#"{"C":5,"o":5,"A":4}"#);
     assert_eq!(parse(&short), json!(["Console", "Ab Cd"]));

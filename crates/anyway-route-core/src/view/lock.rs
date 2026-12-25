@@ -14,7 +14,7 @@ use super::sorted::SortedMap;
 use super::status::{Status, StatusKind};
 use super::trace::{cols_of, input_step, rows_of, TraceFrom};
 use super::{
-    display_name, ports_of, route_plan, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
+    display_name, ports_of, route_planned, sends_of, subscriptions_of, Device, OcaIODirection, Plan,
 };
 
 /// Locked (a tap only looks), Edit (a tap plans) or Direct (a tap changes at once).
@@ -96,6 +96,8 @@ pub enum Tap {
     Plan {
         device: String,
         plan: Plan,
+        /// The other outputs it starts, with a stopped subscription, by their names.
+        also: String,
     },
     /// Plan it: [`super::take::Take::edit`].
     Edit,
@@ -321,8 +323,13 @@ pub fn tap(m: &Matrix, devices: &[Device], mode: Mode, t: &Target) -> Tap {
             }
             // The phone's Listen L/R columns, when they join the matrix, answer here with the
             // phone's own listen in place of an engine's plan.
+            let (plan, also) = match route_planned(d, &c.name, c.channel, c.output, !c.on) {
+                Ok((calls, also)) => (Ok(calls), also),
+                Err(why) => (Err(why), String::new()),
+            };
             Tap::Plan {
-                plan: route_plan(d, &c.name, c.channel, c.output, !c.on),
+                plan,
+                also,
                 device: c.device,
             }
         }

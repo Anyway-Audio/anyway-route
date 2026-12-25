@@ -7,12 +7,15 @@
 //!
 //! An edit remembers what its output played when it was planned. When that is no longer so,
 //! somebody else changed it: the edit leaves the count and says so, and is never carried out
-//! until it is planned anew. The engines need nothing new for a take: [`take_plan`] makes all of
-//! one engine's edits into the fewest of the calls every engine has.
+//! until it is planned anew. The same when another device answers at an address it names, and when
+//! the send's channel it is to play is not what it was (another input, another send). What a take
+//! brings beyond its edits (the other outputs of a stopped subscription it starts) stands in the
+//! list before it. The engines need nothing new for a take: [`take_plan`] makes all of one
+//! engine's edits into the fewest of the calls every engine has.
 
 use super::lock::{cross, receive_words, Mode};
-use super::matrix::{col_key, Matrix};
-use super::trace::{input_step, rows_of, RowAt};
+use super::matrix::{col_key, Matrix, RowKind};
+use super::trace::{input_step, rows_of, send_of, RowAt};
 use super::{
     display_name, is_output, name_problem, new_subscription, ports_of, readable, subscriptions_of,
     to_output, Call, Device, OcaPortID, Plan, Sub, MAX_STREAM_CHANNEL,
@@ -21,12 +24,15 @@ use super::{
 /// After a TAKE the button takes no press for this long, so that a double press cannot unlock;
 /// and after the count changed by another's doing, TAKE takes none.
 pub const REST_MS: u64 = 800;
-/// Direct ends by itself this long after the last press in the matrix, and says so before.
+/// Direct, and Edit with nothing planned, end by themselves this long after the last press in the
+/// matrix, and say so before.
 pub const DIRECT_MS: u64 = 5 * 60_000;
 pub const DIRECT_SAYS_MS: u64 = 30_000;
 /// How long TAKE waits for a device, or a send, that is not there (a link lost for a moment)
 /// before its edits leave the count.
 pub const LOST_MS: u64 = 10_000;
+/// The page's beat ([`Take::beat`]) away for this long: the computer or the phone slept.
+pub const SLEPT_MS: u64 = 5000;
 
 /// A stream's channel that an output plays, and whether its subscription is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +73,8 @@ pub struct ListStep {
     pub mark: &'static str,
     pub red: String,
     pub after: String,
+    /// What it brings that nobody planned: "also starts: Out 2".
+    pub also: String,
     /// What a press on its mark does ("" when nothing): the edit is dropped.
     pub cancel: String,
 }
@@ -88,6 +96,12 @@ pub type Line = (u16, Option<(String, u16)>);
 /// once, each subscription changed by one call. What an output is to play comes first, what it
 /// played goes after.
 pub fn take_plan(d: &Device, lines: &[Line]) -> Plan {
+    planned(d, lines).map(|p| p.0)
+}
+
+/// [`take_plan`]'s calls, and for each line the names of the outputs without a line that begin to
+/// play with it ("Out 2, Out 3").
+pub(super) fn planned(d: &Device, lines: &[Line]) -> Result<(Vec<Call>, Vec<String>), String> {
     /// A subscription as the take leaves it.
     struct Left<'a> {
         sub: Option<&'a Sub>,
@@ -129,6 +143,7 @@ pub fn take_plan(d: &Device, lines: &[Line]) -> Plan {
             grown: false,
         });
     }
+    let mut into: Vec<Option<usize>> = Vec::new();
     for (output, to) in lines {
         // The subscription to that stream that has the output, else one turned on, else any.
         let mut target: Option<(u8, usize)> = None;
@@ -148,9 +163,11 @@ pub fn take_plan(d: &Device, lines: &[Line]) -> Plan {
             }
         }
         let Some((name, channel)) = to else {
+            into.push(None);
             continue;
         };
         let i = target.map_or(left.len(), |t| t.1);
+        into.push(Some(i));
         if i == left.len() {
             left.push(Left {
                 sub: None,
@@ -162,6 +179,23 @@ pub fn take_plan(d: &Device, lines: &[Line]) -> Plan {
         }
         left[i].map.push(to_output(*channel, *output));
         left[i].grown = true;
+    }
+    let mut also = Vec::new();
+    for i in into {
+        let mut said = String::new();
+        let whole = i.map(|i| &left[i]);
+        if let Some(l) = whole.filter(|l| l.sub.is_some_and(|s| !s.on)) {
+            for o in &outputs {
+                let in_it = |e: &(u16, OcaPortID)| is_output(&e.1) && e.1.index == o.index;
+                if l.map.iter().any(in_it) && !lines.iter().any(|x| x.0 == o.index) {
+                    if !said.is_empty() {
+                        said.push_str(", ");
+                    }
+                    said.push_str(&o.name);
+                }
+            }
+        }
+        also.push(said);
     }
     // Each new subscription gets a redundant set of its own.
     let mut set = 0;
@@ -207,35 +241,74 @@ pub fn take_plan(d: &Device, lines: &[Line]) -> Plan {
         }
     }
     first.append(&mut then);
-    Ok(first)
+    Ok((first, also))
 }
 
 /// How an edit stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Fit {
     Holds,
+    #[default]
     /// Its device or its send is not there, or not read, for the moment.
     Waits,
     /// Its device or its send is gone.
     Gone,
-    /// Its output no longer plays what it played when this was planned.
+    /// Its output no longer plays what it played when this was planned, its send's channel is
+    /// another, or another device answers.
     Changed,
+    /// Done elsewhere already: nothing is left to take.
+    Done,
+}
+
+/// Which device answers at an address: its device ID, or its name when it gives none (its address
+/// is the edit's own). An instance number, once engines give one, belongs in here.
+fn who(d: &Device) -> String {
+    match d.info.as_ref().filter(|i| i.aid != [0; 16]) {
+        Some(i) => crate::ident::hex(&i.aid),
+        None => ["\u{1}", d.name.as_str()].concat(),
+    }
+}
+
+/// Why an edit does not stand.
+type Not = (Fit, String);
+
+/// "Console" and " is not reachable".
+#[inline(never)]
+fn not<T>(f: Fit, name: &str, words: &str) -> Result<T, Not> {
+    Err((f, [name, words].concat()))
+}
+
+/// The device at `id`, called `name`, when it is there and read.
+fn read<'a>(devices: &'a [Device], id: &str, name: &str) -> Result<&'a Device, Not> {
+    match asked(devices, id) {
+        Some(d) => Ok(d),
+        None if find(devices, id).is_some_and(|d| d.reachable) => {
+            not(Fit::Waits, name, " is being read")
+        }
+        None => not(Fit::Gone, name, " is not reachable"),
+    }
 }
 
 /// One planned change: what `output` of `device` is to play, or nothing (`on` false).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 struct Edit {
     device: String,
+    who: String,
     output: u16,
-    /// The row pressed: what is to come on, or what is to go off.
-    row: String,
-    name: String,
-    channel: u16,
+    /// The row pressed: what is to come on, or what is to go off; under the device that sends it.
+    row: RowAt,
     on: bool,
     was: Vec<Plays>,
+    /// Of an engine's send that is to come on: which engine, the send, and the input that its
+    /// channel carries.
+    from_who: String,
+    send: (u32, u16),
     fit: Fit,
     lost_at: Option<u64>,
-    /// Its words, kept for when the device or the send is no longer there to be asked.
+    /// The outputs without an edit that begin to play with it.
+    also: String,
+    /// Its words as of the last check that found it so: kept for when the device or the send is
+    /// no longer there to be asked.
     device_name: String,
     out: String,
     from: String,
@@ -246,10 +319,89 @@ struct Edit {
 }
 
 impl Edit {
+    /// It as all is now, or why it does not stand: `first`, whatever it was. With no `rows` (in
+    /// an engine's turn, when there is no matrix) a stream of no engine is not looked for.
+    fn now(&self, devices: &[Device], rows: Option<&[RowAt]>, first: bool) -> Result<Edit, Not> {
+        const ANOTHER: &str = " is another device now";
+        const ELSEWHERE: &str = " changed elsewhere";
+        const NOT_SEEN: &str = " not seen";
+        let mut e = self.clone();
+        let d = read(devices, &self.device, &self.device_name)?;
+        e.who = who(d);
+        if !first && e.who != self.who {
+            return not(Fit::Changed, &self.device_name, ANOTHER);
+        }
+        if !ports_of(d).0.iter().any(|p| p.index == self.output) {
+            return not(Fit::Gone, &self.receive(), NOT_SEEN);
+        }
+        let row = rows.and_then(|l| l.iter().find(|r| r.key == self.row.key));
+        if self.on && self.row.kind == RowKind::Engine {
+            let from = read(devices, &self.row.device, &self.row.device_name)?;
+            e.from_who = who(from);
+            if !first && e.from_who != self.from_who {
+                return not(Fit::Changed, &self.row.device_name, ANOTHER);
+            }
+            let at = usize::from(self.row.channel).wrapping_sub(1);
+            let send = send_of(devices, &self.row);
+            match send.and_then(|(_, s)| Some((s.id, *s.inputs.get(at)?))) {
+                Some(s) if first || s == self.send => e.send = s,
+                _ => return not(Fit::Changed, &self.short, ELSEWHERE),
+            }
+        } else if self.on && rows.is_some() {
+            match row {
+                None => return not(Fit::Gone, &self.short, NOT_SEEN),
+                Some(r) if r.device != self.row.device => {
+                    return not(Fit::Changed, &self.short, ELSEWHERE);
+                }
+                _ => {}
+            }
+        }
+        e.was = plays(d, self.output);
+        if !first && e.was != self.was {
+            let done = self.is(&e.was);
+            let f = if done { Fit::Done } else { Fit::Changed };
+            return not(f, &self.receive(), ELSEWHERE);
+        }
+        if let Some(r) = row {
+            e.row.clone_from(r);
+        }
+        let to = receive_words(devices, &self.device, self.output);
+        e.out = to[d.name.len()..].trim_start().to_string();
+        e.device_name.clone_from(&d.name);
+        e.was_words = plays_words(rows.unwrap_or_default(), devices, &e.was);
+        (e.from, e.short) = row_words(devices, &e.row);
+        e.fit = Fit::Holds;
+        e.lost_at = None;
+        e.why.clear();
+        Ok(e)
+    }
+
+    /// Every text a reload keeps, in its order.
+    #[inline(never)]
+    fn texts(&mut self) -> [&mut String; 15] {
+        [
+            &mut self.device,
+            &mut self.who,
+            &mut self.row.key,
+            &mut self.row.name,
+            &mut self.row.destination,
+            &mut self.row.device,
+            &mut self.row.device_name,
+            &mut self.from_who,
+            &mut self.device_name,
+            &mut self.out,
+            &mut self.from,
+            &mut self.short,
+            &mut self.was_words,
+            &mut self.why,
+            &mut self.also,
+        ]
+    }
+
     fn line(&self) -> Line {
         (
             self.output,
-            self.on.then(|| (self.name.clone(), self.channel)),
+            self.on.then(|| (self.row.name.clone(), self.row.channel)),
         )
     }
 
@@ -257,7 +409,7 @@ impl Edit {
     fn is(&self, now: &[Plays]) -> bool {
         match now {
             [] => !self.on,
-            [p] => self.on && p.on && p.name == self.name && p.channel == self.channel,
+            [p] => self.on && p.on && p.name == self.row.name && p.channel == self.row.channel,
             _ => false,
         }
     }
@@ -325,8 +477,10 @@ pub struct Take {
     rest_until: u64,
     /// When the count last changed by another's doing.
     count_at: Option<u64>,
-    /// The last press in the matrix in Direct.
+    /// The last press in the matrix, or when the last edit went.
     pressed_at: u64,
+    /// The last beat, by the page's clock and by the wall's.
+    beat_at: Option<(u64, u64)>,
     /// The fault said is seen: the list was opened.
     seen: bool,
     last: Vec<Taken>,
@@ -341,6 +495,7 @@ impl Default for Take {
             rest_until: 0,
             count_at: None,
             pressed_at: 0,
+            beat_at: None,
             seen: false,
             last: Vec::new(),
             ended: None,
@@ -390,9 +545,30 @@ fn find<'a>(devices: &'a [Device], id: &str) -> Option<&'a Device> {
     devices.iter().find(|d| d.id == id)
 }
 
-/// A device that can be asked what it plays.
+/// A device that can be asked what it plays, and which one it is.
 fn asked<'a>(devices: &'a [Device], id: &str) -> Option<&'a Device> {
-    find(devices, id).filter(|d| d.reachable && d.ports.is_some() && readable(d).is_ok())
+    find(devices, id).filter(|d| {
+        let told = d.info.is_some() || d.unsupported.iter().any(|u| u == "deviceInfo");
+        d.reachable && told && d.ports.is_some() && readable(d).is_ok()
+    })
+}
+
+/// What each counted edit brings beside itself, by its device's edits together.
+fn bring(edits: &mut [Edit], devices: &[Device]) {
+    for d in devices {
+        let of = |e: &Edit| e.fit == Fit::Holds && e.device == d.id;
+        let mut lines = Vec::new();
+        for e in edits.iter().filter(|e| of(e)) {
+            lines.push(e.line());
+        }
+        if lines.is_empty() {
+            continue;
+        }
+        let mut also = planned(d, &lines).map_or(Vec::new(), |p| p.1).into_iter();
+        for e in edits.iter_mut().filter(|e| of(e)) {
+            e.also = also.next().unwrap_or_default();
+        }
+    }
 }
 
 impl Take {
@@ -423,29 +599,53 @@ impl Take {
         live && self.count() > 0 && self.edits.iter().all(|e| e.fit != Fit::Waits)
     }
 
-    /// Every edit against what the devices say now. `live`: the page's own link.
-    pub fn check(&mut self, m: &Matrix, devices: &[Device], now: u64, live: bool) {
-        if self.mode == Mode::Direct && now.saturating_sub(self.pressed_at) >= DIRECT_MS {
+    /// Unlocked with nothing planned: it does not stay so by itself.
+    fn idle(&self) -> bool {
+        self.mode != Mode::Locked && self.edits.is_empty()
+    }
+
+    /// Every second or so, and before any press is heard: `now` by the page's clock, which may
+    /// stand while the computer sleeps, and `wall`, which does not. After a sleep, or five minutes
+    /// with no press, what is unlocked with nothing planned is locked. Whether it was.
+    pub fn beat(&mut self, now: u64, wall: u64) -> bool {
+        let was = self.beat_at.replace((now, wall));
+        let slept =
+            was.is_some_and(|(n, w)| now.saturating_sub(n).max(wall.saturating_sub(w)) >= SLEPT_MS);
+        let ends = self.idle() && (slept || now.saturating_sub(self.pressed_at) >= DIRECT_MS);
+        if ends {
             self.mode = Mode::Locked;
         }
+        ends
+    }
+
+    /// Every edit against what the devices say now. `live`: the page's own link.
+    pub fn check(&mut self, m: &Matrix, devices: &[Device], now: u64, live: bool) {
         if self.edits.is_empty() && self.last.is_empty() {
             return;
         }
+        if !self.edits.is_empty() {
+            self.pressed_at = now;
+        }
         let rows = rows_of(m);
-        let before = self.count();
+        let before = self.saved();
         if live {
             self.edits.retain_mut(|e| {
                 fit(e, &rows, devices, now);
-                // Done elsewhere already: nothing is left to take.
-                e.fit != Fit::Changed
-                    || !asked(devices, &e.device).is_some_and(|d| e.is(&plays(d, e.output)))
+                e.fit != Fit::Done
             });
+            // Read by name: kept in that order when one is renamed.
+            for e in std::mem::take(&mut self.edits) {
+                self.put(e);
+            }
+            bring(&mut self.edits, devices);
         }
-        if self.count() != before {
+        // Another's doing: the count, or anything that the list says.
+        if self.saved() != before {
             self.count_at = Some(now);
         }
         for t in &mut self.last {
-            let Some(d) = asked(devices, &t.edit.device) else {
+            let there = asked(devices, &t.edit.device);
+            let Some(d) = there.filter(|d| who(d) == t.edit.who) else {
                 // Read again when it is back.
                 t.now = None;
                 t.silent = false;
@@ -460,7 +660,7 @@ impl Take {
         }
     }
 
-    /// A press in the matrix in Direct: its time.
+    /// A press in the matrix in Direct, or a change to a device's field: its time.
     pub fn pressed(&mut self, now: u64) {
         self.pressed_at = now;
     }
@@ -474,6 +674,7 @@ impl Take {
         match self.mode {
             Mode::Locked => {
                 self.mode = Mode::Edit;
+                self.pressed_at = now;
                 self.forget();
             }
             Mode::Edit if !self.edits.is_empty() => {
@@ -572,56 +773,48 @@ impl Take {
         }
         let at = self.edits.iter().position(|e| e.col() == col);
         let anew =
-            at.is_some_and(|i| self.edits[i].fit == Fit::Changed && self.edits[i].row == row);
-        if let Some(i) = at.filter(|&i| !anew && (self.edits[i].row == row || c.on)) {
+            at.is_some_and(|i| self.edits[i].fit == Fit::Changed && self.edits[i].row.key == row);
+        if let Some(i) = at.filter(|&i| !anew && (self.edits[i].row.key == row || c.on)) {
             return self.drop_edit(i);
         }
-        let (from, short) = row_words(devices, r);
-        let to = receive_words(devices, &c.device, c.output);
-        let Some(d) = asked(devices, &c.device) else {
-            let away = find(devices, &c.device).is_none_or(|d| !d.reachable);
-            let why = if away {
-                "not reachable"
-            } else {
-                "being read; try again in a moment"
-            };
-            return format!("{short} → {to}: {why}");
+        let mut e = Edit::default();
+        let d = find(devices, &c.device);
+        e.device_name = d.map_or(String::new(), |d| d.name.clone());
+        e.device = c.device;
+        e.output = c.output;
+        e.on = !c.on;
+        e.row.clone_from(r);
+        let edit = match e.now(devices, Some(&rows), true) {
+            Ok(e) => e,
+            Err((_, why)) => return why,
         };
-        let was = plays(d, c.output);
-        let edit = Edit {
-            on: !c.on,
-            out: to[d.name.len()..].trim_start().to_string(),
-            device_name: d.name.clone(),
-            was_words: plays_words(&rows, devices, &was),
-            device: c.device,
-            output: c.output,
-            row: row.to_string(),
-            name: c.name,
-            channel: c.channel,
-            was,
-            fit: Fit::Holds,
-            lost_at: None,
-            from,
-            short,
-            why: String::new(),
-        };
-        if let Err(why) = take_plan(d, &[edit.line()]) {
+        if let Some(why) = d.and_then(|d| planned(d, &[edit.line()]).err()) {
             return format!("{}: {why}", edit.said());
         }
         if let Some(i) = at {
             self.edits.remove(i);
         }
-        let said = edit.said();
-        self.plan_edit(edit);
+        let mut said = edit.said();
+        let at = self.put(edit);
+        self.seen = false;
+        bring(&mut self.edits, devices);
+        let also = &self.edits[at].also;
+        if !also.is_empty() {
+            said = format!("{said} · also starts: {also}");
+        }
         said
     }
 
-    /// Kept in the list's order: by device, then by output.
-    fn plan_edit(&mut self, e: Edit) {
-        let key = |e: &Edit| (e.device_name.clone(), e.device.clone(), e.output);
-        let at = self.edits.partition_point(|x| key(x) < key(&e));
+    /// Kept in the list's order: by device, then by output. Its place there.
+    fn put(&mut self, e: Edit) -> usize {
+        let at = self.edits.partition_point(|x| {
+            let by = x.device_name.cmp(&e.device_name);
+            by.then_with(|| x.device.cmp(&e.device))
+                .then_with(|| x.output.cmp(&e.output))
+                .is_lt()
+        });
         self.edits.insert(at, e);
-        self.seen = false;
+        at
     }
 
     /// What was not taken, planned again from what plays now: TAKE n.
@@ -631,48 +824,68 @@ impl Take {
             if t.taken {
                 continue;
             }
-            let mut e = t.edit;
-            if let Some(d) = asked(devices, &e.device) {
-                e.was = plays(d, e.output);
-                e.was_words = plays_words(&rows, devices, &e.was);
-                e.fit = Fit::Holds;
-            }
-            e.lost_at = None;
+            let e = t.edit.now(devices, Some(&rows), true).unwrap_or_else(|_| {
+                // Not to be read now: as it was planned, and judged when it can be.
+                let mut e = t.edit;
+                e.fit = Fit::Waits;
+                e.lost_at = None;
+                e
+            });
             if !self.edits.iter().any(|x| x.col() == e.col()) {
-                self.plan_edit(e);
+                self.put(e);
             }
         }
+        self.seen = false;
+        bring(&mut self.edits, devices);
         self.mode = Mode::Edit;
     }
 
-    /// The devices of the take under way.
-    pub fn devices(&self) -> Vec<String> {
+    /// The devices of the take under way; or, for one of them (`to`, else ""), those whose sends it
+    /// brings to it, which [`Take::plan`] asks again.
+    pub fn devices(&self, to: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for t in &self.last {
-            if !t.answered && !out.contains(&t.edit.device) {
-                out.push(t.edit.device.clone());
+        for t in self.last.iter().filter(|t| !t.answered) {
+            let e = &t.edit;
+            let id = if to.is_empty() {
+                &e.device
+            } else if e.device == to && !e.from_who.is_empty() {
+                &e.row.device
+            } else {
+                continue;
+            };
+            if !out.contains(id) {
+                out.push(id.clone());
             }
         }
         out
     }
 
-    /// The calls of the take under way on `d`, as `d` is at this moment: a line whose output has
-    /// changed since the press is not carried out.
-    pub fn plan(&mut self, d: &Device) -> Plan {
+    /// The calls of the take under way on device `id`, as it and those that send to it are at this
+    /// moment (`devices`): a line that is not as the list said it at the press is not carried out.
+    pub fn plan(&mut self, devices: &[Device], id: &str) -> Plan {
+        let d = find(devices, id).ok_or("not reachable")?;
         readable(d)?;
-        let mut lines = Vec::new();
-        for t in &mut self.last {
-            if t.edit.device != d.id || t.answered {
-                continue;
-            }
-            if plays(d, t.edit.output) == t.edit.was {
-                lines.push(t.edit.line());
-            } else {
+        let of = |t: &Taken| t.edit.device == id && !t.answered;
+        for t in self.last.iter_mut().filter(|t| of(t)) {
+            if let Err((_, why)) = t.edit.now(devices, None, false) {
                 t.answered = true;
-                t.error = format!("{} changed elsewhere", t.edit.receive());
+                t.error = why;
             }
         }
-        take_plan(d, &lines)
+        // Left out, a line may change what another brings: until all bring what they said.
+        loop {
+            let mut lines = Vec::new();
+            for t in self.last.iter().filter(|t| of(t)) {
+                lines.push(t.edit.line());
+            }
+            let (calls, also) = planned(d, &lines)?;
+            let mut on = self.last.iter_mut().filter(|t| of(t)).zip(&also);
+            let Some((t, _)) = on.find(|(t, also)| t.edit.also != **also) else {
+                return Ok(calls);
+            };
+            t.answered = true;
+            t.error = format!("{} changed elsewhere", t.edit.receive());
+        }
     }
 
     /// Engine `id` has answered the take, or `error` says why not. `clock`: the time now, as the
@@ -735,13 +948,15 @@ impl Take {
         }
         let quiet = match self.mode {
             Mode::Locked => result,
+            _ if self.idle()
+                && now.saturating_sub(self.pressed_at) + DIRECT_SAYS_MS >= DIRECT_MS =>
+            {
+                "Locks in 30 s".into()
+            }
             Mode::Edit => match first(Fit::Waits) {
                 Some(e) if live => e.why.clone(),
                 _ => "Edits wait for TAKE".into(),
             },
-            Mode::Direct if now.saturating_sub(self.pressed_at) + DIRECT_SAYS_MS >= DIRECT_MS => {
-                "Locks in 30 s".into()
-            }
             Mode::Direct => "Each press switches at once".into(),
         };
         State {
@@ -765,16 +980,16 @@ impl Take {
         for e in self.edits.iter().chain(under_way) {
             let col = e.col();
             if e.out_of_it() {
-                mark(&e.row, &col, "refused", &e.why);
+                mark(&e.row.key, &col, "refused", &e.why);
                 continue;
             }
             for (row, on) in &m.routes {
-                if on.contains_key(&col) && !(e.on && *row == e.row) {
+                if on.contains_key(&col) && !(e.on && *row == e.row.key) {
                     mark(row, &col, "going", "planned off");
                 }
             }
             if e.on {
-                mark(&e.row, &col, "coming", "planned on");
+                mark(&e.row.key, &col, "coming", "planned on");
             }
         }
         out
@@ -804,6 +1019,7 @@ impl Take {
                     String::new()
                 },
                 after,
+                also: also_line("also starts: ", e),
                 cancel: format!("Cancel: {}", e.said()),
             });
         }
@@ -855,6 +1071,11 @@ impl Take {
                     mark,
                     red,
                     after,
+                    also: if taken {
+                        also_line("also started: ", e)
+                    } else {
+                        String::new()
+                    },
                     cancel: String::new(),
                 });
             }
@@ -871,25 +1092,17 @@ impl Take {
                 out.extend(t.chars().filter(|c| ![FIELD, EDIT].contains(c)));
                 out.push(FIELD);
             };
-            for t in [
-                &e.device,
-                &e.row,
-                &e.name,
-                &e.device_name,
-                &e.out,
-                &e.from,
-                &e.short,
-                &e.was_words,
-                &e.why,
-            ] {
+            for t in e.clone().texts() {
                 put(t);
             }
             for n in [
-                e.output,
-                e.channel,
-                u16::from(e.on),
-                u16::from(e.fit == Fit::Changed),
-                u16::from(taking),
+                e.send.0,
+                e.send.1.into(),
+                e.output.into(),
+                e.row.channel.into(),
+                e.on.into(),
+                (e.fit == Fit::Changed).into(),
+                taking.into(),
             ] {
                 put(&n.to_string());
             }
@@ -915,41 +1128,32 @@ impl Take {
         for one in saved.split(EDIT) {
             let f: Vec<&str> = one.split(FIELD).collect();
             // Its fields, three for each channel played, and what follows the last mark: "".
-            if f.len() < 15 || !f.len().is_multiple_of(3) {
+            if f.len() < 23 || f.len() % 3 != 2 {
                 continue;
             }
-            let text = |i: usize| f[i].to_string();
-            let num = |i: usize| f[i].parse::<u16>().unwrap_or(0);
-            let mut was = Vec::new();
-            for i in (14..f.len() - 1).step_by(3) {
-                was.push(Plays {
-                    name: text(i),
-                    channel: num(i + 1),
+            let mut e = Edit::default();
+            for (to, t) in e.texts().into_iter().zip(&f) {
+                to.push_str(t);
+            }
+            let num = |i: usize| f[i].parse::<u32>().unwrap_or(0);
+            for i in (22..f.len() - 1).step_by(3) {
+                e.was.push(Plays {
+                    name: f[i].to_string(),
+                    channel: num(i + 1) as u16,
                     on: num(i + 2) == 1,
                 });
             }
-            let e = Edit {
-                device: text(0),
-                row: text(1),
-                name: text(2),
-                device_name: text(3),
-                out: text(4),
-                from: text(5),
-                short: text(6),
-                was_words: text(7),
-                why: text(8),
-                output: num(9),
-                channel: num(10),
-                on: num(11) == 1,
-                fit: if num(12) == 1 {
-                    Fit::Changed
-                } else {
-                    Fit::Waits
-                },
-                was,
-                lost_at: None,
-            };
-            if num(13) == 1 {
+            if !e.from_who.is_empty() {
+                e.row.kind = RowKind::Engine;
+            }
+            e.send = (num(15), num(16) as u16);
+            e.output = num(17) as u16;
+            e.row.channel = num(18) as u16;
+            e.on = num(19) == 1;
+            if num(20) == 1 {
+                e.fit = Fit::Changed;
+            }
+            if num(21) == 1 {
                 t.ended = Some(clock.to_string());
                 t.last.push(Taken {
                     edit: e,
@@ -961,47 +1165,37 @@ impl Take {
                 });
             } else {
                 t.mode = Mode::Edit;
-                t.plan_edit(e);
+                t.put(e);
             }
         }
         t
     }
 }
 
-/// How `e` stands against what the devices say now.
-fn fit(e: &mut Edit, rows: &[RowAt], devices: &[Device], now: u64) {
-    if e.fit == Fit::Changed {
-        return;
+/// "also starts: Out 2", or nothing.
+fn also_line(words: &str, e: &Edit) -> String {
+    if e.also.is_empty() {
+        return String::new();
     }
-    let d = find(devices, &e.device);
-    let (away, why) = match d {
-        Some(d) if d.reachable => {
-            if asked(devices, &e.device).is_none() {
-                (false, format!("{} is being read", e.device_name))
-            } else if !ports_of(d).0.iter().any(|p| p.index == e.output) {
-                (true, format!("{} not seen", e.receive()))
-            } else if plays(d, e.output) != e.was {
-                e.fit = Fit::Changed;
-                e.why = format!("{} changed elsewhere", e.receive());
-                return;
-            } else if e.on && !rows.iter().any(|r| r.key == e.row) {
-                (true, format!("{} not seen", e.short))
-            } else {
-                e.fit = Fit::Holds;
-                e.lost_at = None;
-                e.why.clear();
-                return;
+    format!("{words}{}", e.also)
+}
+
+/// How `e` stands against what the devices say now; its words anew while it holds.
+fn fit(e: &mut Edit, rows: &[RowAt], devices: &[Device], now: u64) {
+    match e.now(devices, Some(rows), false) {
+        Err((Fit::Done, _)) => e.fit = Fit::Done,
+        // Until it is planned anew, whatever is so now.
+        _ if e.fit == Fit::Changed => {}
+        Ok(is) => *e = is,
+        Err((f, why)) => {
+            e.fit = f;
+            e.why = why;
+            e.also.clear();
+            if f == Fit::Gone && now.saturating_sub(*e.lost_at.get_or_insert(now)) < LOST_MS {
+                e.fit = Fit::Waits;
             }
         }
-        _ => (true, format!("{} is not reachable", e.device_name)),
-    };
-    e.why = why;
-    let since = *e.lost_at.get_or_insert(now);
-    e.fit = if away && now.saturating_sub(since) >= LOST_MS {
-        Fit::Gone
-    } else {
-        Fit::Waits
-    };
+    }
 }
 
 /// What each device is called over its columns in the phone's short header: `names` with the
