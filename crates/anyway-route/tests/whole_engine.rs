@@ -3030,12 +3030,12 @@ impl MadeUp {
             id: id.to_string(),
             name: id.to_string(),
             channels: OUTPUTS as u16,
-            priority: 0,
-            twice: false,
+            ..SystemOutput::default()
         };
         let look = Look {
             outputs: ids.iter().map(output).collect(),
             default: Some(default.to_string()),
+            ..Look::default()
         };
         self.0.lock().unwrap().told.new = Some(look);
     }

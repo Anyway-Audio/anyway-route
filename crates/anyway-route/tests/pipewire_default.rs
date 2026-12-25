@@ -918,3 +918,96 @@ fn an_output_that_blinks_plays_again() {
     gone(SPEAKERS);
     gone(HDMI);
 }
+
+/// A made-up sound card, there while this lives: a device object of PipeWire on a card number no
+/// computer has, so that no sound device is opened. It has no profiles of its own.
+struct MadeUpCard(std::process::Child, String);
+
+impl MadeUpCard {
+    fn new(name: &str) -> MadeUpCard {
+        use std::io::Write;
+        let mut cli = std::process::Command::new("pw-cli")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            // It names what it doesn't know of the graph.
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let line = format!(
+            "create-device spa-device-factory {{ factory.name = api.alsa.pcm.device api.alsa.path = \"hw:99\" device.name = {name} media.class = Audio/Device }}\n"
+        );
+        let input = cli.stdin.as_mut().unwrap();
+        input.write_all(line.as_bytes()).unwrap();
+        let mut id = String::new();
+        until("the made-up card", || {
+            let out = tool("pw-cli", &["info", name]);
+            let line = out.lines().find_map(|l| l.trim().strip_prefix("id: "));
+            id = line.unwrap_or_default().to_string();
+            !id.is_empty()
+        });
+        MadeUpCard(cli, id)
+    }
+
+    /// An output of it, which its profile `part` has.
+    fn output(&self, name: &str, part: &str) {
+        let props = format!(
+            "{{ factory.name = support.null-audio-sink node.name = {name} media.class = Audio/Sink \
+               object.linger = true audio.position = [ FL FR ] device.id = {} \
+               device.profile.name = {part} session.suspend-timeout-seconds = 0 }}",
+            self.1
+        );
+        tool("pw-cli", &["create-node", "adapter", &props]);
+    }
+}
+
+impl Drop for MadeUpCard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Another profile of one card picked in the sound settings takes the old output away: the
+/// Speakers go to the new one. The card itself pulled out: they are silent.
+#[test]
+#[ignore = "needs the private PipeWire of scripts/test-pipewire-card.sh"]
+fn another_profile_of_a_card_is_followed_and_a_card_pulled_out_is_not() {
+    on_the_private_pipewire();
+    const ANALOG: &str = "test.card.analog";
+    const DIGITAL: &str = "test.card.digital";
+    ordinary(SPEAKERS, "Audio/Sink");
+    let card = MadeUpCard::new("test.card");
+    card.output(ANALOG, "analog-stereo");
+    choose("audio.sink", ANALOG);
+    sink_is(ANALOG);
+    let plays = Plays::start(11, &[(258, 1)]);
+    until("the first plays", || plays_to(SPEAKERS_NODE) == [ANALOG]);
+    gone(ANALOG);
+    std::thread::sleep(Duration::from_millis(300));
+    card.output(DIGITAL, "hdmi-stereo");
+    choose("audio.sink", DIGITAL);
+    sink_is(DIGITAL);
+    until("the other plays", || plays_to(SPEAKERS_NODE) == [DIGITAL]);
+    hears(DIGITAL, &[1]);
+    // Pulled out: its output goes, and then it.
+    gone(DIGITAL);
+    drop(card);
+    choose("audio.sink", SPEAKERS);
+    sink_is(SPEAKERS);
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(plays_to(SPEAKERS_NODE).is_empty());
+    }
+    plays.told(1, false);
+    // Plugged in again with another profile: another output, and nothing tells that it is it.
+    let card = MadeUpCard::new("test.card");
+    card.output(ANALOG, "analog-stereo");
+    choose("audio.sink", ANALOG);
+    sink_is(ANALOG);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(plays_to(SPEAKERS_NODE).is_empty());
+    drop(plays);
+    for sink in [ANALOG, SPEAKERS] {
+        gone(sink);
+    }
+}

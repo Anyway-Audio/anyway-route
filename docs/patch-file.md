@@ -102,7 +102,8 @@ the table, or take a route on one of them for damage. The first time an older fi
 version 6, its exact bytes are kept once as `patch.toml.v3`, `.v4` or `.v5`, by the version it
 was, and the history says where and how to go back. On Linux, where the card's first two outputs
 were heard on the speakers, each route on those gets a second one on the Speakers, once, when
-they are first known; not after a start with `--no-speakers`. An output found again by its name
+they are first known, which is when the computer first shows a sound output (after a login, say);
+not after a start with `--no-speakers`. An output found again by its name
 alone has the ID it had before in `was`. If a `patch.toml.v3` is there already from an earlier time,
 the copy is `patch.toml.v3.2`, and so on to `.9`.
 

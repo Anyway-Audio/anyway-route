@@ -4246,7 +4246,13 @@ fn every_patch_the_program_can_reach_loads_again() {
             let at = format!("seed {seed}, step {step}, {what}");
             let (read, _) = read.unwrap_or_else(|e| panic!("{at}: {e:?}"));
             assert_eq!(read.subscriptions, c.patch().subscriptions, "{at}");
-            assert_eq!(read.known_outputs, c.patch().known_outputs, "{at}");
+            let routed = |p: &Patch| -> Vec<KnownOutput> {
+                let maps = c.patch().subscriptions.iter().flat_map(|s| &s.map);
+                let maps: Vec<u8> = maps.map(|m| outputs::block_of(m.output)).collect();
+                let known = p.known_outputs.iter().filter(|k| maps.contains(&k.block));
+                known.cloned().collect()
+            };
+            assert_eq!(routed(&read), routed(c.patch()), "{at}");
             assert_eq!(standing(&c, AlertKind::PatchNotSaved), None, "{at}");
         }
     }

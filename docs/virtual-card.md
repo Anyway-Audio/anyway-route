@@ -157,8 +157,10 @@ any other output. `--no-speakers` offers none of them, nor does the null card.
   another one in the system's sound settings moves them there, about a second later. **A device
   that is pulled out does not move them**, though the system then uses another: they are silent
   and red until it is back, or until a person presses "Use" with an output's name at the alert.
-  Nothing else ends that: while their device is away, no change of the system's output does, as
-  nobody can tell what brought it about. After a start of the computer they are what it uses, once
+  While their device is away no change of the system's output ends that, as nobody can tell what
+  brought it about, but for one: their sound card is there all the while, nothing was unplugged
+  from it, and the system uses another output of that card (Linux: another profile, analog or HDMI,
+  picked in the sound settings). They follow that. After a start of the computer they are what it uses, once
   that has stood for a second. After a start of the engine alone they are what they were
   (`speakers.toml`, beside the patch file). Where the computer uses Route's own card, or none, they
   are silent, "no output chosen", until a person presses "Use" or chooses one in the system; but

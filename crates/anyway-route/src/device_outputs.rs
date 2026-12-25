@@ -64,9 +64,11 @@ fn look() -> Option<Look> {
                 name: o.name,
                 channels: u16::try_from(o.channels).unwrap_or(u16::MAX),
                 priority: 0,
-                twice: false,
+                ..SystemOutput::default()
             })
             .collect(),
+        // Neither system says that two outputs are one card's.
+        cards: Vec::new(),
         default: default_output(),
     })
 }

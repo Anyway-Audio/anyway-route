@@ -38,9 +38,10 @@ const CHOICE_AFTER_MS: u64 = 1_000;
 /// For how long after a device went (or its sound broke off), though it is there again, another
 /// output the computer uses is taken for the system's doing and no person's.
 const DOUBT_MS: u64 = 5_000;
-/// How long this engine's first start may find no output at all, before what plays on App counts
-/// as heard on none.
-const NOT_HEARD_MS: u64 = 60_000;
+/// How long the engine may find no output at all before it is said that what plays on App, heard
+/// on the speakers until now, waits for one: at a start of the computer the first comes with
+/// somebody's login.
+const AWAITED_MS: u64 = 10_000;
 /// The most outputs open at once.
 pub const MOST_OPEN: usize = 8;
 /// The most threads opening or closing one at once: a system that never answers is asked no more.
@@ -61,6 +62,19 @@ pub struct SystemOutput {
     pub priority: i32,
     /// Two devices have this ID (as cheap ones of one make do): neither can be opened by it.
     pub twice: bool,
+    /// The sound card it is of, where the system says it: a [`SystemCard::id`]; and which of the
+    /// card's outputs it is (`hdmi-stereo`).
+    pub card: Option<String>,
+    pub part: String,
+}
+
+/// A sound card, which has one output or another by the profile it is set to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemCard {
+    /// Another each time it is plugged in.
+    pub id: String,
+    /// Those of its outputs with nothing plugged in ([`SystemOutput::part`]).
+    pub unplugged: Vec<String>,
 }
 
 /// What the system has now. Never listed: the engine's own card, and an output that has it
@@ -68,6 +82,8 @@ pub struct SystemOutput {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Look {
     pub outputs: Vec<SystemOutput>,
+    /// The sound cards there are, where the system tells of them.
+    pub cards: Vec<SystemCard>,
     /// The ID of the one it uses for programs that don't choose; one not in the list (the
     /// engine's own card) counts as none.
     pub default: Option<String>,
@@ -89,6 +105,7 @@ impl Look {
         }
         Look {
             outputs: once,
+            cards: self.cards,
             default: self.default,
         }
     }
@@ -203,8 +220,10 @@ pub fn asked_every(
 /// At first the one the computer uses, once that has stood for a moment. When the computer uses
 /// another from then on, they go there too, if their own is still here: then somebody, or a new
 /// device, brought that about. While their own is away they are silent, and nothing the system does
-/// changes that: only its return, or a person's press ([`Speakers::go`]). When the engine alone
-/// started again they are what they were before it did.
+/// changes that: only its return, or a person's press ([`Speakers::go`]). One thing is known to be
+/// a person's: the card their output was of is there all the while, nothing was pulled out of it,
+/// and the computer uses another output of that card now (its other profile). When the engine
+/// alone started again they are what they were before it did.
 #[derive(Debug, Default)]
 struct Speakers {
     /// The output they are: its ID, and its name for when it is gone. None: not known yet, or the
@@ -218,6 +237,11 @@ struct Speakers {
     /// Their own was away at the last step.
     away: bool,
     doubt_until: u64,
+    /// The card their output is of, and which of its outputs; None once that card has gone.
+    card: Option<(String, String)>,
+    /// The engine has just started, and the computer uses another output than it did when it
+    /// stopped: nothing plays until it is sure which.
+    unsure: bool,
 }
 
 /// What the computer uses now, not settled: since when, and how often the system had looked.
@@ -242,6 +266,7 @@ impl Speakers {
         Speakers {
             on: were.on.clone(),
             used: were.used.clone(),
+            unsure: were.on.is_some(),
             ..Speakers::default()
         }
     }
@@ -249,6 +274,8 @@ impl Speakers {
     /// To this output.
     fn go(&mut self, look: &Look, to: &SystemOutput) {
         self.on = Some((to.id.clone(), to.name.clone()));
+        self.card = to.card.clone().map(|card| (card, to.part.clone()));
+        self.unsure = false;
         self.used = look.uses().map(str::to_string);
         self.change = None;
         self.away = false;
@@ -277,6 +304,18 @@ impl Speakers {
         self.doubt_until = now_ms + DOUBT_MS;
     }
 
+    /// The output a person has set their card to in place of theirs, which is not here.
+    fn other_profile<'a>(&mut self, look: &'a Look) -> Option<&'a SystemOutput> {
+        let (id, part) = self.card.as_ref()?;
+        let Some(card) = look.cards.iter().find(|c| c.id == *id) else {
+            // Gone, and theirs with it.
+            self.card = None;
+            return None;
+        };
+        let to = look.uses().and_then(|to| look.find(to))?;
+        (to.card.as_ref() == Some(id) && !card.unplugged.contains(part)).then_some(to)
+    }
+
     /// `looked`: how often the system has looked, and those that went since the last step.
     fn step(&mut self, now_ms: u64, (count, went): (u64, &[String]), look: &Look) {
         let uses = look.uses();
@@ -291,10 +330,16 @@ impl Speakers {
         };
         let Some(is) = look.find(id) else {
             // Seen away, it is known when it is back: no doubt is left.
-            (self.away, self.change, self.doubt_until) = (true, None, 0);
+            (self.away, self.doubt_until, self.unsure) = (true, 0, false);
+            match self.other_profile(look) {
+                Some(to) if self.settled(now_ms, count, uses) => self.go(look, to),
+                Some(_) => {}
+                None => self.change = None,
+            }
             return;
         };
         name.clone_from(&is.name);
+        self.card = is.card.clone().map(|card| (card, is.part.clone()));
         let used = self.used.as_ref();
         let went = went.contains(id) || used.is_some_and(|u| went.contains(u));
         if went || used.is_some_and(|u| look.find(u).is_none()) {
@@ -305,12 +350,11 @@ impl Speakers {
             return;
         }
         if uses == self.used.as_deref() {
-            self.change = None;
+            (self.change, self.unsure) = (None, false);
         } else if self.settled(now_ms, count, uses) {
-            self.used = uses.map(str::to_string);
-            self.change = None;
-            if let Some(is) = uses.and_then(|id| look.find(id)) {
-                self.on = Some((is.id.clone(), is.name.clone()));
+            match uses.and_then(|id| look.find(id)) {
+                Some(to) => self.go(look, to),
+                None => (self.used, self.change, self.unsure) = (None, None, false),
             }
         }
     }
@@ -410,9 +454,8 @@ impl Outputs {
             // and that is said.
             let were = looked.count > 0 && known.any(|k| k.block == SPEAKERS_BLOCK);
             if self.look.outputs.is_empty() && !were {
-                if self.copied && now_ms >= NOT_HEARD_MS {
-                    self.copied = false;
-                    core.app_not_heard(unix_ms);
+                if self.copied && now_ms >= AWAITED_MS {
+                    core.speakers_awaited(now_ms, unix_ms);
                 }
                 return;
             }
@@ -481,6 +524,7 @@ impl Outputs {
     fn asked(&self, in_use: &BTreeSet<u8>, known: &[KnownOutput]) -> BTreeMap<u8, Ask> {
         let ask = |known: &KnownOutput| {
             let is = match known.block {
+                SPEAKERS_BLOCK if self.speakers.unsure => return None,
                 SPEAKERS_BLOCK => self.look.find(&self.speakers.on.as_ref()?.0)?,
                 _ => self.look.known(&known.id)?,
             };

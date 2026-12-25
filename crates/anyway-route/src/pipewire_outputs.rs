@@ -23,7 +23,7 @@ use ::pipewire as pw;
 use anyway_route_core::patch::SPEAKERS_BLOCK;
 use pw::spa;
 
-use crate::outputs::{Ask, Look, Looked, Open, System, SystemOutput};
+use crate::outputs::{Ask, Look, Looked, Open, System, SystemCard, SystemOutput};
 use crate::pipewire_card::{Name, PlayTo, PwSink, Side};
 use crate::sink::Sink;
 
@@ -107,6 +107,44 @@ fn channels(count: Option<&str>, position: Option<&str>) -> (usize, Vec<u32>) {
         Vec::new()
     };
     (count, known)
+}
+
+/// One of a card's profiles: its name, and whether nothing is plugged in for it.
+fn profile(pod: &spa::pod::Pod) -> Option<(String, bool)> {
+    use spa::pod::{deserialize::PodDeserializer, Value};
+    let (_, value) = PodDeserializer::deserialize_any_from(pod.as_bytes()).ok()?;
+    let Value::Object(object) = value else {
+        return None;
+    };
+    let of = |key: u32| object.properties.iter().find(|p| p.key == key);
+    let name = match &of(spa::sys::SPA_PARAM_PROFILE_name)?.value {
+        Value::String(name) => name.trim_end_matches('\0').to_string(),
+        _ => return None,
+    };
+    let available = of(spa::sys::SPA_PARAM_PROFILE_available).map(|p| &p.value);
+    let no = spa::utils::Id(spa::sys::SPA_PARAM_AVAILABILITY_no);
+    Some((name, available == Some(&Value::Id(no))))
+}
+
+/// A card's outputs with nothing plugged in, by its profiles (`output:hdmi-stereo`, alone or
+/// with an input: `output:hdmi-stereo+input:analog-stereo`). One whose profiles are named
+/// otherwise is not told, as is one that says nothing of what is plugged in.
+fn unplugged(profiles: &[(String, bool)]) -> Vec<String> {
+    let parts = |name: &str| -> Vec<String> {
+        let all = name.split('+').filter_map(|p| p.strip_prefix("output:"));
+        all.map(str::to_string).collect()
+    };
+    let mut all: Vec<String> = profiles.iter().flat_map(|(name, _)| parts(name)).collect();
+    all.sort();
+    all.dedup();
+    all.retain(|part| {
+        let with = profiles
+            .iter()
+            .filter(|(name, _)| parts(name).contains(part));
+        let alone = with.clone().find(|(name, _)| !name.contains('+'));
+        alone.map_or_else(|| with.clone().all(|(_, no)| *no), |(_, no)| *no)
+    });
+    all
 }
 
 /// What the watching thread and the engine share.
@@ -291,14 +329,25 @@ fn session(
 /// A sound output of the graph, with its proxy and the listener of what it says of itself.
 struct Output {
     out: SystemOutput,
+    /// The global id of the card it is of.
+    card: Option<u32>,
     places: Vec<u32>,
     _node: Option<(pw::node::Node, pw::node::NodeListener)>,
+}
+
+/// A sound card of the graph.
+struct Card {
+    /// Its serial number, which no other object gets, or its global id where there is none.
+    serial: String,
+    profiles: Vec<(String, bool)>,
+    _device: Option<(pw::device::Device, pw::device::DeviceListener)>,
 }
 
 /// What is known of PipeWire's graph.
 #[derive(Default)]
 struct Graph {
     outputs: BTreeMap<u32, Output>,
+    cards: BTreeMap<u32, Card>,
     default: Option<String>,
     metadata: Option<(u32, pw::metadata::Metadata, pw::metadata::MetadataListener)>,
     /// The global ids of the engine's own streams.
@@ -325,8 +374,19 @@ impl Graph {
             return;
         }
         let outputs = self.outputs.values();
+        let of_card = |o: &Output| SystemOutput {
+            card: o
+                .card
+                .and_then(|c| Some(self.cards.get(&c)?.serial.clone())),
+            ..o.out.clone()
+        };
+        let cards = self.cards.values().map(|c| SystemCard {
+            id: c.serial.clone(),
+            unplugged: unplugged(&c.profiles),
+        });
         let look = Look {
-            outputs: outputs.clone().map(|o| o.out.clone()).collect(),
+            outputs: outputs.clone().map(of_card).collect(),
+            cards: cards.collect(),
             default: self.default.clone(),
         };
         let mut seen = seen(shared);
@@ -398,8 +458,13 @@ fn listen(
                         name: said.unwrap_or(name).to_string(),
                         channels: count as u16,
                         priority: priority.and_then(|p| p.parse().ok()).unwrap_or(0),
-                        twice: false,
+                        part: props
+                            .get("device.profile.name")
+                            .unwrap_or_default()
+                            .to_string(),
+                        ..SystemOutput::default()
                     };
+                    let card = props.get("device.id").and_then(|d| d.parse().ok());
                     // The registry gives few of its properties, and not its channels.
                     let bound = registry.bind::<pw::node::Node, _>(global).ok();
                     let bound = bound.map(|node| {
@@ -412,6 +477,17 @@ fn listen(
                                 else {
                                     return;
                                 };
+                                if let (Some(graph), Some(part)) =
+                                    (told.upgrade(), props.get("device.profile.name"))
+                                {
+                                    let mut graph = graph.borrow_mut();
+                                    if let Some(output) = graph.outputs.get_mut(&id) {
+                                        if output.out.part != part {
+                                            output.out.part = part.to_string();
+                                            let _ = wake.send(Tell::Look);
+                                        }
+                                    }
+                                }
                                 let count = props.get("audio.channels");
                                 let position = props.get("audio.position");
                                 if count.is_none() && position.is_none() {
@@ -433,9 +509,49 @@ fn listen(
                     // Told only once it has said how many channels it has: within a round trip.
                     graph.waiting = core.sync(0).ok();
                     let _node = bound;
-                    graph
-                        .outputs
-                        .insert(global.id, Output { out, places, _node });
+                    let output = Output {
+                        out,
+                        card,
+                        places,
+                        _node,
+                    };
+                    graph.outputs.insert(global.id, output);
+                }
+                pw::types::ObjectType::Device
+                    if props.get("media.class") == Some("Audio/Device") =>
+                {
+                    let serial = props.get("object.serial").map(str::to_string);
+                    let bound = registry.bind::<pw::device::Device, _>(global).ok();
+                    let bound = bound.map(|device| {
+                        let (told, wake) = (Rc::downgrade(&came), wake_came.clone());
+                        let id = global.id;
+                        let listener = device
+                            .add_listener_local()
+                            .param(move |_, _, index, _, pod| {
+                                let Some(graph) = told.upgrade() else {
+                                    return;
+                                };
+                                let mut graph = graph.borrow_mut();
+                                if let Some(card) = graph.cards.get_mut(&id) {
+                                    if index == 0 {
+                                        card.profiles.clear();
+                                    }
+                                    card.profiles.extend(pod.and_then(profile));
+                                    let _ = wake.send(Tell::Look);
+                                }
+                            })
+                            .register();
+                        device.subscribe_params(&[spa::param::ParamType::EnumProfile]);
+                        (device, listener)
+                    });
+                    let mut graph = came.borrow_mut();
+                    graph.waiting = core.sync(0).ok();
+                    let card = Card {
+                        serial: serial.unwrap_or_else(|| global.id.to_string()),
+                        profiles: Vec::new(),
+                        _device: bound,
+                    };
+                    graph.cards.insert(global.id, card);
                 }
                 pw::types::ObjectType::Metadata
                     if props.get("metadata.name") == Some("default")
@@ -467,13 +583,14 @@ fn listen(
             graph.streams.remove(&id);
             let gone = graph.outputs.remove(&id);
             graph.went.extend(gone.iter().map(|o| o.out.id.clone()));
+            let card = graph.cards.remove(&id);
             if graph.metadata.as_ref().is_some_and(|(m, _, _)| *m == id) {
                 // The session manager went: which output is used is not known for now.
                 graph.metadata = None;
                 graph.default = None;
             }
             drop(graph);
-            drop(gone);
+            drop((gone, card));
             let _ = wake_went.send(Tell::Look);
         })
         .register()
@@ -494,6 +611,26 @@ mod tests {
         for none in ["", "{}", r#"{"name":""}"#, r#"{"name":"#, "null"] {
             assert_eq!(name(none), None, "{none}");
         }
+    }
+
+    #[test]
+    fn what_has_nothing_plugged_in_is_told_by_the_profiles() {
+        let of = |all: &[(&str, bool)]| {
+            let all: Vec<_> = all.iter().map(|(n, no)| (n.to_string(), *no)).collect();
+            unplugged(&all)
+        };
+        let analog = ("output:analog-stereo+input:analog-stereo", false);
+        let both = ("output:hdmi-stereo+input:analog-stereo", false);
+        // Its input is there, and says nothing of the output.
+        assert_eq!(
+            of(&[analog, ("output:hdmi-stereo", true), both, ("off", false)]),
+            ["hdmi-stereo"]
+        );
+        let none: [&str; 0] = [];
+        assert_eq!(of(&[analog, ("output:hdmi-stereo", false), both]), none);
+        assert_eq!(of(&[("output:hdmi-stereo+input:x", true)]), ["hdmi-stereo"]);
+        assert_eq!(of(&[("HiFi", true), ("pro-audio", true)]), none);
+        assert_eq!(of(&[]), none);
     }
 
     #[test]

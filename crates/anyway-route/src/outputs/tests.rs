@@ -23,8 +23,7 @@ fn output(id: &str, channels: u16) -> SystemOutput {
         id: id.into(),
         name: format!("The {id}"),
         channels,
-        priority: 0,
-        twice: false,
+        ..SystemOutput::default()
     }
 }
 
@@ -32,6 +31,7 @@ fn look(outputs: &[&str], default: &str) -> Look {
     Look {
         outputs: outputs.iter().map(|id| output(id, 2)).collect(),
         default: Some(default.into()),
+        ..Look::default()
     }
 }
 
@@ -918,7 +918,7 @@ fn a_spare_plays_on_the_routes_of_the_one_it_replaces() {
                 ..output(id, 2)
             })
             .collect(),
-        default: None,
+        ..Look::default()
     };
     let mut r = Rig::new("spare", twins(&["a"]), false);
     r.route(1, &[513]);
@@ -956,6 +956,7 @@ fn fewer_channels_are_said() {
     let l = |n| Look {
         outputs: vec![output("usb", n)],
         default: Some("usb".into()),
+        ..Look::default()
     };
     let mut r = Rig::new("fewer", l(8), false);
     r.route(1, &[258, 519]);
@@ -983,19 +984,237 @@ fn an_output_with_an_odd_id_plays() {
     assert_eq!(r.open(), is(&[(1, &id), (2, &id)]));
 }
 
-/// What played on App was heard on the speakers; not where the engine finds none for a minute.
+/// The engine starts before anybody has logged in, and finds no output: that is said, and the
+/// routes on App are made on the Speakers once there is one, however late, after another start too.
 #[test]
-fn routes_on_app_are_made_on_the_speakers_only_where_they_were_heard() {
-    let mut r = Rig::just_started("heard", Look::default(), true);
+fn routes_on_app_wait_for_the_first_output() {
+    let mut r = Rig::just_started("login", Look::default(), true);
     r.route(1, &[1]);
-    r.run(59_000);
-    assert!(lock(&r.core).speakers_were().app_heard);
+    r.run(9_000);
+    let said = |r: &Rig| {
+        let all = lock(&r.core).history().since(0);
+        let said = all
+            .iter()
+            .filter(|e| e.line.contains("no sound output yet"));
+        said.count()
+    };
+    assert_eq!((said(&r), r.alert(AlertKind::OutputAway)), (0, None));
+    r.run(600_000);
+    let told = "silent: Speakers: no sound output here yet";
+    assert_eq!(said(&r), 1);
+    assert_eq!(r.alert(AlertKind::OutputAway).as_deref(), Some(told));
+    r.restart("second");
+    r.outputs.copied = true;
+    r.run(20_000);
+    assert_eq!(r.alert(AlertKind::OutputAway).as_deref(), Some(told));
+    // Nothing on App: nothing to say.
+    lock(&r.core)
+        .set_enabled(r.now_ms, 1_000, 1, false)
+        .unwrap();
+    r.run(1_000);
+    assert_eq!(r.alert(AlertKind::OutputAway), None);
+    lock(&r.core).set_enabled(r.now_ms, 1_000, 1, true).unwrap();
+    r.system.has(look(&["laptop"], "laptop"));
     r.run(2_000);
-    r.system.has(look(&["tv"], "tv"));
-    r.run(5_000);
-    assert_eq!(
-        r.open(),
-        is(&[]),
-        "a television plugged in later is not loud"
+    assert_eq!(r.open(), is(&[(1, "laptop")]), "heard as before");
+    assert_eq!(r.alert(AlertKind::OutputAway), None);
+}
+
+/// One card of two profiles: the output of the other one takes the place of the first.
+fn profile(card: Option<&str>, part: &str, unplugged: &[&str]) -> Look {
+    let id = format!("pci.{part}");
+    let mut look = look(&[&id, "usb"], &id);
+    look.outputs[0].card = card.map(str::to_string);
+    look.outputs[0].part = part.into();
+    look.cards = card
+        .map(|id| SystemCard {
+            id: id.into(),
+            unplugged: unplugged.iter().map(|p| p.to_string()).collect(),
+        })
+        .into_iter()
+        .collect();
+    look
+}
+
+/// Another profile of the same card, picked in the sound settings, is a person's choice. Not where
+/// the card went, if only for a moment, nor where the plug was pulled out of the card; nor where
+/// the computer goes on with another card.
+#[test]
+fn another_profile_of_the_card_is_followed_and_a_card_that_went_is_not() {
+    let on = |tag: &str, looks: &[(Look, u64)]| {
+        let mut r = Rig::new(tag, profile(Some("7"), "hdmi", &[]), false);
+        r.route(1, &[257]);
+        r.run(200);
+        assert_eq!(r.open(), is(&[(1, "pci.hdmi")]));
+        for (look, ms) in looks {
+            r.system.has(look.clone());
+            r.run(*ms);
+        }
+        r
+    };
+    let analog = |card, unplugged: &[&str]| profile(card, "analog", unplugged);
+    let between = Look {
+        cards: analog(Some("7"), &[]).cards,
+        ..look(&["usb"], "usb")
+    };
+    let r = on(
+        "profile",
+        &[(between.clone(), 300), (analog(Some("7"), &[]), 900)],
     );
+    assert_eq!(r.open(), is(&[]), "not sure yet");
+    let r = on(
+        "profile",
+        &[(between.clone(), 300), (analog(Some("7"), &[]), 1_200)],
+    );
+    assert_eq!(r.open(), is(&[(1, "pci.analog")]));
+    assert_eq!(r.alert(AlertKind::OutputAway), None);
+    let gone = look(&["usb"], "usb");
+    for (what, looks) in [
+        ("the plug", vec![(analog(Some("7"), &["hdmi"]), 20_000)]),
+        ("another card", vec![(between.clone(), 20_000)]),
+        (
+            "replugged",
+            vec![(gone, 300), (analog(Some("8"), &[]), 20_000)],
+        ),
+        ("not told", vec![(analog(None, &[]), 20_000)]),
+        // The card goes a moment after its output did.
+        (
+            "late",
+            vec![(between, 500), (look(&["usb"], "usb"), 20_000)],
+        ),
+    ] {
+        let r = on("no-profile", &looks);
+        assert_eq!(r.open(), is(&[]), "{what}");
+    }
+}
+
+/// The computer uses another output than when the engine stopped: nothing plays until that is
+/// sure, neither the one from before nor another.
+#[test]
+fn a_choice_made_while_the_engine_was_stopped_is_played_alone() {
+    let mut r = Rig::new("stopped", look(&["laptop", "usb"], "usb"), false);
+    r.route(1, &[257]);
+    r.run(200);
+    r.restart("first");
+    r.run(100);
+    assert_eq!(r.open(), is(&[(1, "usb")]), "as it was: at once");
+    r.system.has(look(&["laptop", "usb"], "laptop"));
+    r.restart("first");
+    r.system.now().asked.clear();
+    r.run(900);
+    assert_eq!(r.open(), is(&[]));
+    r.run(400);
+    assert_eq!(r.open(), is(&[(1, "laptop")]));
+    let asked: Vec<String> = r.system.now().asked.iter().map(|a| a.id.clone()).collect();
+    assert_eq!(asked, ["laptop"]);
+}
+
+/// Whatever the system does, and starts of the engine between: the Speakers are never on another
+/// output than the last one they were on while that went away.
+#[test]
+fn no_storm_moves_the_speakers_off_a_device_that_went() {
+    for seed in 1..=60u64 {
+        let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let names = ["usb", "laptop", "tv", "hdmi"];
+        let at = |id: &str| names.iter().position(|n| *n == id).unwrap();
+        let (mut here, mut default) = ([true; 4], 0usize);
+        let all = |here: &[bool; 4], default: usize| {
+            let ids: Vec<&str> = (0..4).filter(|i| here[*i]).map(|i| names[i]).collect();
+            look(&ids, names.get(default).unwrap_or(&"our card"))
+        };
+        let mut r = Rig::new(&format!("storm-{seed}"), all(&here, 0), false);
+        r.route(1, &[257]);
+        r.route(2, &[513]);
+        r.run(100);
+        let mut on = "usb".to_string();
+        for step in 0..60 {
+            let mut went = !here[at(&on)];
+            match dice.roll(6) {
+                0..=2 => {
+                    let i = dice.roll(4);
+                    here[i] = !here[i];
+                    if !here[default.min(3)] || dice.roll(3) == 0 {
+                        default = dice.roll(5);
+                    }
+                    went |= !here[at(&on)];
+                }
+                3 | 4 => default = dice.roll(5),
+                _ => r.restart("first"),
+            }
+            r.system.has(all(&here, default));
+            r.run([50, 400, 1_200, 6_000][dice.roll(4)]);
+            if let Some(now) = r.open().get(&1) {
+                assert!(*now == on || !went, "seed {seed}, step {step}: {on}, {now}");
+                assert!(here[at(now)]);
+                on.clone_from(now);
+            }
+        }
+        here = [true; 4];
+        r.system.has(all(&here, at(&on)));
+        r.run(20_000);
+        assert_eq!(r.open().get(&1), Some(&on), "seed {seed}");
+    }
+}
+
+/// What is remembered of the Speakers is older than the patch, cut off, or gone, or the patch is:
+/// every route stays, and they are found again.
+#[test]
+fn files_that_disagree_lose_nothing() {
+    let mut r = Rig::new("disagree", look(&["laptop", "usb"], "usb"), false);
+    r.route(1, &[257]);
+    r.run(200);
+    let file = r.dir.join("speakers.toml");
+    let old = std::fs::read_to_string(&file).unwrap();
+    r.system.has(look(&["laptop", "usb"], "laptop"));
+    r.run(3_000);
+    let gone = "on = [\"gone\", \"Gone\"]\nboot = \"first\"\n";
+    for (text, plays) in [
+        (old.as_str(), Some("laptop")),
+        ("", Some("laptop")),
+        ("on = [", Some("laptop")),
+        (gone, None),
+        ("app_heard = false\n", Some("laptop")),
+    ] {
+        std::fs::write(&file, text).unwrap();
+        r.restart("first");
+        r.run(8_000);
+        assert_eq!(r.open().get(&1).map(String::as_str), plays, "{text:?}");
+        let away = r.alert(AlertKind::OutputAway);
+        assert_eq!(away.is_some(), plays.is_none(), "{text:?}: {away:?}");
+        assert_eq!(lock(&r.core).patch().subscriptions.len(), 1);
+    }
+}
+
+/// More outputs than are kept come and go: a pass stays short, those routed to keep their
+/// numbers, and the patch file is not written for the others.
+#[test]
+fn many_outputs_that_come_and_go_are_not_written_each_time() {
+    let ids: Vec<String> = (0..64).map(|i| format!("dev{i}")).collect();
+    let some = |on: &dyn Fn(usize) -> bool| {
+        let all: Vec<&str> = (0..64)
+            .filter(|i| on(*i))
+            .map(|i| ids[i].as_str())
+            .collect();
+        look(&all, "dev0")
+    };
+    let mut r = Rig::new("many", some(&|i| i < 32), false);
+    let first = lock(&r.core).patch().known_outputs[1].clone();
+    r.route(1, &[first.first()]);
+    r.run(100);
+    let file = r.dir.join("patch.toml");
+    let (mut last, mut writes) = (std::fs::read(&file).unwrap(), 0);
+    for n in 0..200usize {
+        r.system.has(some(&|i| i == 0 || (i + n * 32) % 64 < 32));
+        r.run(0);
+        r.now_ms += 100;
+        let now = std::fs::read(&file).unwrap();
+        writes += usize::from(now != last);
+        last = now;
+    }
+    assert!(writes <= 1, "written {writes} times");
+    let known = lock(&r.core).patch().known_outputs.clone();
+    assert!(known.contains(&first));
+    r.restart("first");
+    r.run(100);
+    assert_eq!(r.open(), is(&[(first.block, "dev0")]));
 }

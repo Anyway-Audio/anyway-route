@@ -17,7 +17,9 @@ listed at its end.
 - **A device that is pulled out is silent, and red.** Nothing is played on another in its place, and
   it plays again when it is back. The Speakers follow the output you pick in your sound settings.
   When theirs is pulled out they stay with it, whatever the system uses next and also if the engine
-  starts again; "Use" with an output's name at the alert sends them on.
+  starts again; "Use" with an output's name at the alert sends them on. On Linux another profile of
+  the same sound card (analog or HDMI) picked in the sound settings is followed; the HDMI cable
+  pulled out of it is not.
 - **A spare plays.** Is the device gone, and exactly one other of its name there, that one plays in
   its place and is marked "(spare)". When the first one is back nothing moves by itself; "Use the
   first one" at the alert gives it its routes.
@@ -33,8 +35,9 @@ listed at its end.
     output itself, in its own columns. Moving a stream of Route is taken back now.
   - *Route's card is your system's default output:* the Speakers are silent, with an alert, until
     you press "Use" there or choose another output in the sound settings.
-  - *No sound output was there in the first minute after the update* (a server, a television that is
-    off): no route is made for you.
+  - *No sound output is there after the update* (nobody has logged in yet, a television that is
+    off): the history and an alert say so, and those routes are made when the first output comes.
+    On a computer that never has one, `--no-speakers` ends the alert.
   - *You use `--card device`, a Mac or Windows:* no route is made for you; what you route to the
     Speakers or another output is heard there.
 - **Changed: the patch file is version 6 once a computer's sound outputs are known.** An older

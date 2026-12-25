@@ -150,6 +150,11 @@ pub(super) struct Outputs {
     moves: Option<String>,
     /// Said that there are more outputs than are kept.
     full: bool,
+    /// No output of the computer was ever there: what is routed to App waits to be made on the
+    /// Speakers too.
+    awaited: bool,
+    /// An output that nothing is routed to gave its numbers to another since the last look.
+    turnover: bool,
     /// Said that what the Speakers were could not be written.
     not_kept: bool,
 }
@@ -180,6 +185,7 @@ impl Core {
     /// The engine plays on other outputs than its card, or (`--no-speakers`) on none: then they
     /// are not listed, and routes on them are kept, silent.
     pub fn offer_outputs(&mut self, now_ms: u64, on: bool) {
+        self.outputs.awaited = false;
         (self.outputs.offered, self.outputs.offered_ms) = (on, now_ms);
     }
 
@@ -249,7 +255,16 @@ impl Core {
             .retain(|block, _| known.iter().any(|k| k.block == *block));
         if *known != before {
             self.patch.version = self.patch.file_version();
-            self.save_remembered(now_ms, unix_ms);
+            // With more outputs than are kept, those that nothing is routed to take each other's
+            // place at every look: that is not written, only what a route depends on.
+            let turnover = std::mem::take(&mut self.outputs.turnover);
+            let kept = |all: &[KnownOutput]| -> Vec<KnownOutput> {
+                let routed = all.iter().filter(|k| self.has_route(k.block));
+                routed.cloned().collect()
+            };
+            if !turnover || kept(&before) != kept(&self.patch.known_outputs) {
+                self.save_remembered(now_ms, unix_ms);
+            }
             told = true;
         }
         if told {
@@ -445,6 +460,7 @@ impl Core {
         };
         let gone = self.patch.known_outputs.remove(at);
         self.outputs.now.remove(&gone.block);
+        self.outputs.turnover = true;
         true
     }
 
@@ -487,8 +503,31 @@ impl Core {
         }
     }
 
-    /// This engine runs without the computer's speakers (`--no-speakers`), or there are none:
-    /// what plays on App is not heard on them, and so never made to be later.
+    /// What plays on App was heard on the speakers, and the computer has shown no sound output
+    /// yet: nobody has logged in, say. Its routes are made on the Speakers once there is one,
+    /// however late, and until then that is said.
+    pub fn speakers_awaited(&mut self, now_ms: u64, unix_ms: u64) {
+        let app = self.speakers.app_heard && self.routes_on_app(false);
+        if self.outputs.awaited || !app {
+            return;
+        }
+        self.outputs.awaited = true;
+        self.say(
+            unix_ms,
+            0,
+            "this computer shows no sound output yet: what plays on the card's outputs 1 and 2 is routed to its Speakers too as soon as there is one (somebody logs in, say)",
+        );
+        self.look_at_outputs(now_ms, unix_ms);
+    }
+
+    /// Whether a stream is routed to the card's first two outputs; with `on`, one that is on.
+    fn routes_on_app(&self, on: bool) -> bool {
+        let subs = self.patch.subscriptions.iter().filter(|s| s.enabled || !on);
+        subs.flat_map(|s| &s.map).any(|m| m.output <= 2)
+    }
+
+    /// This engine runs without the computer's speakers (`--no-speakers`): what plays on App is
+    /// not heard on them, and so never made to be later.
     pub fn app_not_heard(&mut self, unix_ms: u64) {
         let were = SpeakersWere {
             app_heard: false,
@@ -730,6 +769,9 @@ impl Core {
         let card = self.outputs.card_away.filter(|_| self.outputs.offered);
         if card.is_some() && long(card) && self.has_enabled_route(0) {
             away.push(format!("{} is not here", self.card_word()));
+        }
+        if self.outputs.awaited && self.routes_on_app(true) {
+            away.push("Speakers: no sound output here yet".to_string());
         }
         for group in self.output_groups() {
             let mine = group.first..group.first + group.channels;
