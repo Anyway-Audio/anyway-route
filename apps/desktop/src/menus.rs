@@ -4,7 +4,7 @@
 //! What stands in the menus, as data, so that each system's menu can be tested on any system. Drawn by
 //! src/shell.rs.
 
-use crate::core::words::QUIT;
+use crate::core::words::{HERE, NONE_YET, QUIT};
 use crate::core::{Engine, Shown};
 
 /// The most engines a menu lists; the app's own page has them all.
@@ -141,7 +141,11 @@ pub fn clean(text: &str, most: usize) -> String {
 /// An engine's words in a menu, where `&` marks a shortcut's letter unless it is doubled.
 fn engine(e: &Engine) -> Item {
     let name = clean(&e.name, NAME);
-    let here = if e.here { " (this computer)" } else { "" };
+    let here = if e.here {
+        format!(" ({HERE})")
+    } else {
+        String::new()
+    };
     let words = format!("{name}{here}: {}", clean(&e.state, NAME));
     Item::Engine(
         format!("engine:{}", e.id),
@@ -163,7 +167,7 @@ fn engines(shown: &Shown) -> Vec<Item> {
 pub fn engine_menu(shown: &Shown) -> Vec<Item> {
     let mut items = engines(shown);
     if items.is_empty() {
-        items.push(Item::Say("No engine found yet".into()));
+        items.push(Item::Say(NONE_YET.into()));
     }
     items.extend([
         Item::Line,

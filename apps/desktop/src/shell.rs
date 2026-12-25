@@ -35,9 +35,6 @@ const WINDOW: &str = "main";
 /// hundred.
 const BROWSER_EVERY: Duration = Duration::from_secs(1);
 
-/// What a press held back on the app's own page says: the routing page's sentence (`MOVED_PAGE`).
-const MOVED: &str = "The page moved as you pressed. Nothing changed; press again.";
-
 /// How long a page may hold the window that is leaving it (a question before it goes, a load of
 /// its own started again and again) until it is asked once more, and then closed with its window.
 const LEAVE: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(3500)];
@@ -478,7 +475,7 @@ impl Shell {
                 (words::CHOOSE, Vec::new(), None)
             }
             View::Page { .. } if self.stuck.load(Ordering::SeqCst) => {
-                ("This engine's page does not open", Vec::new(), None)
+                (words::PAGE_STUCK, Vec::new(), None)
             }
             View::Page { .. } => ("", Vec::new(), None),
         };
@@ -486,20 +483,21 @@ impl Shell {
             .engines
             .iter()
             .map(|e| {
-                let here = if e.here { " (this computer)" } else { "" };
+                let here = if e.here { format!(" ({})", words::HERE) } else { String::new() };
                 let name = format!("{}{here}", clean(&e.name, 80));
                 serde_json::json!({ "id": e.id, "name": name, "state": clean(&e.state, 80), "ok": e.ok, "forget": e.own && !e.ok })
             })
             .collect();
         let state = serde_json::json!({
             "heading": heading,
+            "address": words::ADDRESS_OF,
             "lines": lines,
             "offer": offer.map(|(id, words)| serde_json::json!({ "id": id, "words": words })),
             "engines": engines,
             "gap": shown.gap,
             "trouble": shown.trouble,
             "error": *lock(&self.error),
-            "settle": { "ms": PRESS_SETTLE_MS, "moved": MOVED },
+            "settle": { "ms": PRESS_SETTLE_MS, "moved": words::PAGE_MOVED },
         });
         said("own page", window.eval(format!("window.__show?.({state})")));
     }
@@ -594,8 +592,8 @@ fn close(app: &AppHandle) {
                 say(
                     &on,
                     Notice {
-                        title: "Anyway goes on watching".into(),
-                        body: "This desktop has no tray, so the window is minimized. To stop, use File, Quit.".into(),
+                        title: words::GOES_ON.0.into(),
+                        body: words::GOES_ON.1.into(),
                     },
                 );
             }

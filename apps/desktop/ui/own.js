@@ -112,6 +112,7 @@ by("by-address").addEventListener("submit", (e) => {
 window.__show = (s) => {
   settle = s.settle;
   text(by("heading"), s.heading);
+  text(by("address-of"), s.address);
   const lines = by("lines");
   if ([...lines.children].map((p) => p.textContent).join("\n") !== s.lines.join("\n")) {
     lines.replaceChildren(...s.lines.map((l) => Object.assign(document.createElement("p"), { textContent: l })));
