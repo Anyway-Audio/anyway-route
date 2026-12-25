@@ -1020,11 +1020,23 @@ impl Inside {
             at.into_iter().any(|at| find::is_here(nics, at.ip()))
         };
         let here = |r: &&Row| r.up() && is_here(r);
-        // Nothing chosen: this computer's own engine.
-        let row = match &self.chosen {
-            Some(c) => self.rows.values().find(|r| self.is(c, r)),
-            None => self.rows.values().find(here),
-        };
+        // Nothing chosen: this computer's own engine, which is the one chosen from then on. What
+        // answers at its address later is another, and only offered.
+        if self.chosen.is_none() {
+            let own = self.rows.values().find(here);
+            let own = own.and_then(|r| {
+                Some(Chosen {
+                    id: Some(r.id.clone()),
+                    row: r.rows.first()?.id.clone(),
+                    name: r.name.clone(),
+                })
+            });
+            if let Some(own) = own {
+                self.choose(own);
+            }
+        }
+        let chosen = self.chosen.as_ref();
+        let row = chosen.and_then(|c| self.rows.values().find(|r| self.is(c, r)));
         let chosen_name = self.chosen.as_ref().map(|c| c.name.clone());
         let name = |r: &Row| {
             let known = chosen_name.as_deref();
@@ -1082,6 +1094,20 @@ impl Inside {
         }
     }
 
+    /// Another engine in the list that answers where the one chosen, called `name`, was, in
+    /// words and offered: one that says another device ID, or none and another name.
+    fn in_its_place(&self, chosen: &Chosen, name: &str) -> Option<View> {
+        let there = |r: &&Row| {
+            r.up() && !self.is(chosen, r) && r.rows.iter().any(|w| w.up && w.id == chosen.row)
+        };
+        let other = self.rows.values().find(there)?;
+        Some(View::Say {
+            heading: words::other_here(&chosen.row),
+            lines: vec![words::other_who(&other.name, Some(&isolated(name)))],
+            offer: Some((other.id.clone(), words::use_it(&other.name))),
+        })
+    }
+
     /// `page`: the address of its page, and whether it has answered.
     fn view(
         &self,
@@ -1099,14 +1125,8 @@ impl Inside {
         let Some(row) = row else {
             if let Some(c) = &self.chosen {
                 let name = if c.name.is_empty() { &c.row } else { &c.name };
-                // One that says no device ID is another when its name is.
-                let there = |r: &&Row| r.up() && r.rows.iter().any(|w| w.id == c.row);
-                if let Some(other) = self.rows.values().find(there) {
-                    return say(
-                        words::other_here(&c.row),
-                        vec![words::other_who(&other.name, Some(&isolated(name)))],
-                        Some((other.id.clone(), words::use_it(&other.name))),
-                    );
+                if let Some(offer) = self.in_its_place(c, name) {
+                    return offer;
                 }
                 let heading = format!("{} {}", isolated(name), words::NOT_YET);
                 return say(heading, vec![line(words::TRIED_AGAIN)], None);
@@ -1146,6 +1166,16 @@ impl Inside {
                     None,
                 ),
             };
+        }
+        if let Some(offer) = self.chosen.as_ref().and_then(|c| {
+            let name = if c.name.is_empty() {
+                &row.name
+            } else {
+                &c.name
+            };
+            self.in_its_place(c, name)
+        }) {
+            return offer;
         }
         if let Some((w, other)) = row.other() {
             let id = known_by(other.aid, &w.id, &other.name);
