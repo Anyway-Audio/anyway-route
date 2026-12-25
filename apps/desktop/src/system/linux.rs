@@ -83,6 +83,8 @@ pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
         let to = app.clone();
         view.connect_uri_notify(move |view| {
             if view.uri().is_some_and(|u| u.len() > ENDLESS) {
+                // Here and now: a hundred more may wait to be read.
+                view.terminate_web_process();
                 shell::told(&to, Told::Floods);
             }
         });
