@@ -4,7 +4,7 @@
 // is a test build (fake-core) in its bundle, started by its program so that it has its environment.
 // Usage: node try-mac/shell.mjs Anyway.app PICTURES
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -37,9 +37,14 @@ const tell = (s) => { writeFileSync(script + ".n", JSON.stringify(s)); renameSyn
 const engines = (b) => [{ id: "a", name: "Stagebox A", state: "ok", ok: true, answers: true, chosen: !b }, { id: "b", name: "Console B", state: "ok", ok: true, answers: true, chosen: b }];
 const show = (path, visit, more = {}) => tell({ title: "Stagebox A", summary: "2 engines, all well", engines: engines(false), page: [A + path, visit], ...more });
 const count = (s) => seen.filter((x) => x === s).length;
-let child, out = "";
+let child;
 const env = { ...process.env, ANYWAY_FAKE_CORE: script };
-const launch = () => { out = ""; child = spawn(bin, [], { env, stdio: ["ignore", "pipe", "pipe"] }); child.stdout.on("data", (d) => (out += d)); child.stderr.on("data", (d) => (out += d)); child.on("exit", (c, s) => (child.over = `${c ?? s}`)); };
+const outFile = join(temp, "out.txt");
+const said = () => existsSync(outFile) ? readFileSync(outFile, "utf8") : "";
+const launch = () => { console.log("   open:", run("open", "--env", `ANYWAY_FAKE_CORE=${script}`, "--stdout", outFile, "--stderr", outFile, "-a", app)); child = { get pid() { return run("pgrep", "-x", "anyway-desktop").split("\n")[0]; }, get over() { return this.pid ? undefined : "gone"; }, kill() { run("kill", this.pid); } }; };
+/** A real click, by a system event. */
+const click = (x, y) => run("osascript", "-l", "JavaScript", "-e", `ObjC.import("CoreGraphics"); const p = $.CGPointMake(${x}, ${y}); for (const t of [$.kCGEventMouseMoved, $.kCGEventLeftMouseDown, $.kCGEventLeftMouseUp]) { $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, t, p, $.kCGMouseButtonLeft)); delay(0.1) } "clicked"`);
+const sheet = () => ui("get name of every button of sheet 1 of window 1") + " | " + ui("get value of every static text of sheet 1 of window 1").slice(0, 400);
 const press = () => { const [x, y, w, h] = ui("get {position, size} of window 1").split(",").map(Number); console.log("   press:", osa(`tell application "System Events" to click at {${Math.round(x + w / 2)}, ${Math.round(y + h / 2)}}`).slice(0, 120)); };
 const drawing = () => run("pgrep", "-f", "com.apple.WebKit.WebContent").split("\n").filter(Boolean);
 
@@ -59,9 +64,10 @@ b("/held", 1); await sleep(600); shot("on-the-way-to-B"); console.log("   title:
 for (let i = 0; i < 6; i++) { press(); await sleep(800); }
 shot("B-does-not-open"); ok(count("A /rep?pressed") === had, "on the way to B no press reaches A");
 b("/press", 2); await until("B", () => count("B /press")); await sleep(1000); press(); await sleep(700); ok(count("B /rep?pressed") > 0 && count("A /rep?pressed") === had, "B is there and has the presses");
-show("/link", 3); await until("link page", () => count("A /link")); await sleep(1000); press(); await sleep(1500); shot("question");
-console.log("   the question:", ui("get name of every button of sheet 1 of window 1"), "|", ui("get value of every static text of sheet 1 of window 1").slice(0, 400));
+show("/link", 3); await until("link page", () => count("A /link")); await sleep(1000); press(); await sleep(1500); shot("question-by-accessibility"); console.log("   the question:", sheet());
 console.log("   ", ui(`click button "Do not open" of sheet 1 of window 1`)); await sleep(700);
+press(); await sleep(1000); ok(/execution error/.test(ui("get name of sheet 1 of window 1")), "a press not known for one asks once a minute");
+{ const [x, y] = ui("get position of window 1").split(",").map(Number); console.log("   ", click(x + 60, y + 60)); await sleep(1500); shot("question-by-mouse"); console.log("   the question:", sheet()); console.log("   ", ui(`click button "Do not open" of sheet 1 of window 1`)); await sleep(700); }
 show("/nav", 4); await until("nav page", () => count("A /nav")); await sleep(3000); ok(!run("pgrep", "-x", "Safari") && !/sheet/.test(ui("get sheets of window 1")), "a page that goes elsewhere by itself opens and asks nothing");
 show("/close", 5); await until("close page", () => seen.some((s) => s.startsWith("A /rep?printed"))); await sleep(700); shot("close-alert-print"); console.log("   ", seen.filter((s) => /goes%20on/.test(s)), title());
 show("/ipc", 6); await until("ipc page", () => count("A /ipc")); let most = 0;
@@ -73,13 +79,13 @@ tell({ title: "A-very-long-name-of-an-engine-that-nobody-would-type-but-a-machin
 await sleep(4000); shot("lost-dark"); 
 console.log("   sockets in /tmp:", run("sh", "-c", "ls /tmp | grep si.sock || echo none"), "; own:", run("sh", "-c", `ls -la "$HOME/Library/Application Support/audio.anyway.desktop"`));
 const second = spawnSync(bin, ["--engine", "192.0.2.9:65000"], { env, encoding: "utf8", timeout: 15000 }); await sleep(1000);
-ok(second.status === 0 && /address 192\.0\.2\.9:65000/.test(out), `a second start ends (${second.status}) and gives its engine to the first`);
+ok(second.status === 0 && /address 192\.0\.2\.9:65000/.test(said()), `a second start ends (${second.status}) and gives its engine to the first`);
 const quits = () => until("quit", () => child.over !== undefined, 6000);
 console.log("   the app's menu:", ui(`click (first menu item of menu 1 of menu bar item 2 of menu bar 1 whose name starts with "Quit")`)); ok(await quits(), `Quit in the app's menu ends it (${child.over})`);
 show("/press", 9); launch(); await sleep(5000); shot("second-start");
-const opener = spawn("osascript", ["-e", `tell application "System Events" to tell process "anyway-desktop" to click menu bar item 1 of menu bar 2`], { stdio: "ignore" }); await sleep(1500); shot("tray-menu");
-console.log("   the icon's menu:", ui(`click (first menu item of menu 1 of menu bar item 1 of menu bar 2 whose name starts with "Quit")`)); ok(await quits(), `Quit in the menu bar icon's menu ends it (${child.over})`); opener.kill();
+const [ix, iy] = ui("get position of menu bar item 1 of menu bar 2").split(",").map(Number); console.log("   the icon at", ix, iy, click(ix + 12, iy + 12)); await sleep(1500); shot("tray-menu");
+osa(`tell application "System Events" to keystroke "Quit"`); await sleep(500); shot("tray-menu-quit"); osa(`tell application "System Events" to key code 36`); ok(await quits(), `Quit in the menu bar icon's menu ends it (${child.over})`);
 if (child.over === undefined) child.kill();
-console.log("--- the app said:\n" + out.split("\n").slice(-25).join("\n"));
+console.log("--- the app said:\n" + said().split("\n").slice(-25).join("\n"));
 console.log(existsSync(script) ? "done" : "");
 process.exit(0);
