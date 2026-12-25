@@ -32,8 +32,7 @@ pub const NOTICES_FAIL: &str = if cfg!(target_os = "macos") {
 
 /// At the first start on macOS, before the system's own question.
 #[cfg(target_os = "macos")]
-pub const ALERTS_WHY: &str =
-    "macOS asks next whether Anyway may notify you: allow it, to be told when an engine is lost.";
+pub const ALERTS_WHY: &str = "macOS asks next whether Anyway may notify you: allow it, to be told when an engine is lost while Anyway runs.";
 #[cfg(target_os = "macos")]
 pub const GO_ON: &str = "Continue";
 

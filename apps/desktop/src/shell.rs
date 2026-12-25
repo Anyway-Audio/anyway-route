@@ -591,7 +591,7 @@ pub fn go_out(app: &AppHandle, url: &Url, pressed: bool) {
     later(app, Duration::ZERO, move |app| {
         let to = app.clone();
         let question = Question {
-            ask: say::out(url.host_str().unwrap_or_default()),
+            ask: say::out(&guard::in_lines(url.host_str().unwrap_or_default())),
             about: format!("{}\n\n{}", say::OUT_WHY, guard::in_lines(url.as_str())),
             yes: say::OUT_YES,
             no: say::OUT_NO,
