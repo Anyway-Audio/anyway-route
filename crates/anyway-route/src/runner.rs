@@ -5397,9 +5397,9 @@ pub(crate) mod tests {
                         ssrc: stream.session_version as u32,
                     }
                     .write(&mut out);
-                    for (i, sample) in out[12..].chunks_exact_mut(3).enumerate() {
+                    for (i, sample) in out[12..].as_chunks_mut::<3>().0.iter_mut().enumerate() {
                         let up = i / 2 % 48 < 24;
-                        sample.copy_from_slice(if up { &[0x20, 0, 0] } else { &[0xe0, 0, 0] });
+                        *sample = if up { [0x20, 0, 0] } else { [0xe0, 0, 0] };
                     }
                     tx.send_to(&out, (stream.destination, stream.port)).unwrap();
                     (packet, sequence) = (packet + 1, sequence.wrapping_add(1));
