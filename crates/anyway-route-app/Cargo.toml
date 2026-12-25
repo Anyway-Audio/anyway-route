@@ -30,16 +30,16 @@ serde = "1"
 serde_json = "1"
 # AES70: the controller over OCP.1 on TCP, and the device core's wire layouts and numbers (the
 # same versions anyway-route-core serves the face with).
-anyway-control-client = "=0.1.0-beta.12"
-anyway-control-net = { version = "=0.1.0-beta.12", features = ["controller"] }
-anyway-control-face = { version = "=0.1.0-beta.12", features = ["std", "engine"] }
+anyway-control-client = "=0.1.0-beta.13"
+anyway-control-net = { version = "=0.1.0-beta.13", features = ["controller"] }
+anyway-control-face = { version = "=0.1.0-beta.13", features = ["std", "engine"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
 # The interfaces with their netmasks (the search's subnet), as Anyway Stream reads them.
 if-addrs = { version = "0.16", optional = true }
 # The clock that goes on while the computer sleeps (src/awake.rs).
 libc = "0.2"
 # DNS-SD, for the desktop app (the phone asks its system).
-anyway-control-discovery = { version = "=0.1.0-beta.12", features = ["net"], optional = true }
+anyway-control-discovery = { version = "=0.1.0-beta.13", features = ["net"], optional = true }
 # Route's engine for listening. Default features off: without its feature `ptp` the code that
 # starts a PTP clock is not built in, and PtpPolicy::Never is the only policy (see
 # src/listen.rs, ptp_never).
