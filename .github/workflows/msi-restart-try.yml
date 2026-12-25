@@ -1,0 +1,64 @@
+# A try, on this branch only: does an MSI of ours (or the released beta.6) ask for a restart of the
+# computer on repair, update, change or removal with the engine and the app running? A restart ends
+# the job: the runner is a fresh, throwaway machine. It publishes nothing, takes no secret and goes
+# nowhere else (packaging/windows/test/restart-try.ps1). What is worth keeping becomes the MSI test
+# job of release.yml.
+name: MSI restart try
+
+on:
+  push:
+    branches: [feat/desktop-windows]
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      TRY: ./packaging/windows/test/restart-try.ps1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: WiX and stand-ins
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.Firewall.wixext/5.0.2 WixToolset.Util.wixext/5.0.2 WixToolset.UI.wixext/5.0.2
+          & $env:TRY -Stage prep -WithApp
+      - name: beta.6 repaired, the right flags, engine running
+        shell: pwsh
+        run: ./packaging/windows/test/restart-try.ps1 -Stage b6a
+      - name: upload logs so far
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-1
+          path: ${{ runner.temp }}/msi-try/logs
+      - name: beta.6 repaired as a person would (a restart ends the machine)
+        shell: pwsh
+        run: ./packaging/windows/test/restart-try.ps1 -Stage b6b
+      - name: ours, install
+        shell: pwsh
+        run: ./packaging/windows/test/restart-try.ps1 -Stage install -WithApp
+      - name: ours, repair with engine and app running
+        shell: pwsh
+        run: ./packaging/windows/test/restart-try.ps1 -Stage repair -WithApp
+      - name: ours, update with engine and app running
+        shell: pwsh
+        run: ./packaging/windows/test/restart-try.ps1 -Stage update -WithApp
+      - name: ours, change features with engine and app running
+        shell: pwsh
+        run: ./packaging/windows/test/restart-try.ps1 -Stage change -WithApp
+      - name: ours, uninstall with engine and app running
+        shell: pwsh
+        run: ./packaging/windows/test/restart-try.ps1 -Stage uninstall -WithApp
+      - name: upload logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-2
+          path: ${{ runner.temp }}/msi-try/logs
