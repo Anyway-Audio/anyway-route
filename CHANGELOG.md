@@ -9,6 +9,14 @@ listed at its end.
 
 ## Unreleased
 
+### Added: packages of the desktop app
+
+- `anyway` for Linux (deb, rpm, pacman; x86-64 and arm64) and a macOS installer with choices (App,
+  Engine, Sound card), and an MSI with the App feature. The engine and the sound card are
+  recommended, never required, and removing one never touches the other or the user's routes.
+  The app's licence notices (`THIRD-PARTY-NOTICES.txt`) are made from its own workspace for each
+  system. Not released by any job; see `docs/packaging/desktop-parity.md`.
+
 ### Added: when a device on the phone last answered
 
 - The iPhone app's core notes when each device the person added last answered, to the hour,
