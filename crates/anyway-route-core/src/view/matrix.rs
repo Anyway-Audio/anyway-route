@@ -453,6 +453,7 @@ struct Building {
 
 /// The matrix of `devices`, grouped as `o` asks.
 pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
+    let MatrixOptions { home, .. } = o;
     let list = engines(devices);
     let r = routing(&list);
     let n = list.len();
@@ -729,7 +730,7 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                     more: match group.map(|g| g.kind) {
                         Some(2) => true,
                         Some(0) => {
-                            speakers && kind == BlockKind::App && o.home.as_ref() != Some(&p.id)
+                            speakers && kind == BlockKind::App && home.as_ref() != Some(&p.id)
                         }
                         _ => false,
                     },
