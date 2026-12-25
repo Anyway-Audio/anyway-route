@@ -129,6 +129,8 @@ pub struct Shown {
     /// What the app could not keep on this computer's disk, in a sentence, to be shown where the
     /// engines are listed; None when all is kept.
     pub trouble: Option<String>,
+    /// The same in a few words, for the window's title ([`words::title`]).
+    pub brief: Option<&'static str>,
 }
 
 /// One engine in the list.
@@ -576,6 +578,7 @@ fn nothing() -> Shown {
         gap: None,
         answered: None,
         trouble: None,
+        brief: None,
     }
 }
 
@@ -1609,6 +1612,7 @@ impl Inside {
             gap: gap.map(|g| words::gap(&self.clock, g.from / 1000, g.at / 1000, now, &g.text)),
             answered,
             trouble: self.disk.trouble(),
+            brief: self.disk.brief(),
         }
     }
 

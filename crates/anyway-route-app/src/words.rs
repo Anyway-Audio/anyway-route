@@ -28,6 +28,138 @@ pub const GOES_ON: (&str, &str) = (
     "Anyway goes on watching",
     "This desktop has no tray, so the window is minimized. To stop, use File, Quit.",
 );
+/// The system an app runs on, where a text differs by it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum System {
+    Mac,
+    Windows,
+    Linux,
+    /// iPhone and iPad.
+    Phone,
+}
+
+impl System {
+    pub const HERE: System = if cfg!(target_os = "ios") {
+        System::Phone
+    } else if cfg!(target_os = "macos") {
+        System::Mac
+    } else if cfg!(windows) {
+        System::Windows
+    } else {
+        System::Linux
+    };
+}
+
+/// While the app reads its folder, which waits for another copy that is ending, and for a disk.
+pub const STARTING: &str = "Starting";
+pub const STARTING_WAITS: &str = "Reading what the app keeps on this computer.";
+/// Under why it did not start.
+pub const STARTING_AGAIN: &str = "No engine is watched. It is tried again by itself.";
+
+/// While an engine's page is on its way.
+pub fn opening(who: &str) -> String {
+    format!("Opening {}", name(who))
+}
+/// What drew the engine's page has ended ([`crate::page_life`] says when it is loaded again).
+pub const ENDED: &str = "This engine's page stopped";
+pub const ENDED_AGAIN: &str = "It is loaded again.";
+pub const ENDED_OFTEN: &str = "It stopped several times. It is loaded again in a minute.";
+/// The same of the app's own page, which can no longer say it itself.
+pub const WINDOW_ENDED: &str = "the window stopped, and is tried again in a minute";
+
+/// Notifications do not reach the person.
+pub const fn notices_fail(on: System) -> &'static str {
+    match on {
+        System::Mac => "Alerts are not allowed: System Settings, Notifications, Anyway",
+        System::Phone => "Alerts are not allowed: allow them for Anyway Audio in Settings",
+        System::Windows | System::Linux => "Notifications do not show on this computer",
+    }
+}
+pub const NOTICES_FAIL: &str = notices_fail(System::HERE);
+/// The same in a window's title.
+pub const NOTICES_FAIL_BRIEF: &str = "alerts do not show";
+/// Before the system's own question whether the app may notify, where it asks one.
+pub const fn alerts_why(on: System) -> Option<&'static str> {
+    match on {
+        System::Mac => Some(
+            "macOS asks next whether Anyway may notify you: allow it, to be told when an engine is lost.",
+        ),
+        System::Phone => Some(
+            "You are asked next whether Anyway Audio may notify you: allow it, to be told when an engine is lost.",
+        ),
+        System::Windows | System::Linux => None,
+    }
+}
+/// Under it.
+pub const GO_ON: &str = "Continue";
+
+/// Before an address goes from an engine's page to the browser ([`crate::links`]): the question,
+/// what the address under it is, and the two answers.
+pub fn out(host: &str) -> String {
+    format!("Open {} in the browser?", middle(host, 60))
+}
+pub const OUT_WHY: &str = "The engine's page asks for this address:";
+pub const OUT_YES: &str = "Open";
+pub const OUT_NO: &str = "Do not open";
+
+/// The window's menus and buttons, by what they do.
+pub const MENU_FILE: &str = "File";
+pub const MENU_EDIT: &str = "Edit";
+pub const MENU_ENGINE: &str = "Engine";
+pub const MENU_VIEW: &str = "View";
+pub const MENU_WINDOW: &str = "Window";
+pub const MENU_HELP: &str = "Help";
+pub const OPEN_APP: &str = "Open Anyway";
+pub const ABOUT_APP: &str = "About Anyway";
+pub const CLOSE_WINDOW: &str = "Close window";
+pub const ALL_ENGINES: &str = "All engines, or by address…";
+pub const IN_BROWSER: &str = "Open in the browser";
+pub const RELOAD: &str = "Reload";
+pub const ZOOM_IN: &str = "Zoom in";
+pub const ZOOM_OUT: &str = "Zoom out";
+pub const ZOOM_NONE: &str = "Actual size";
+pub const FULL_SCREEN: &str = "Full screen";
+pub const SOURCE: &str = "Source code (AGPL)";
+/// Over the list of engines, and beside [`ADDRESS_OF`].
+pub const ENGINES: &str = "Engines";
+pub const OPEN: &str = "Open";
+/// The most engines a menu lists; the app's own page has them all.
+pub const MENU_MOST: usize = 24;
+/// The entry after them, for `n` more.
+pub fn more(n: usize) -> String {
+    format!("{n} more…")
+}
+
+/// An engine's name in a list: "Desk (this computer)".
+pub fn listed(who: &str, here: bool) -> String {
+    match here {
+        true => format!("{} ({HERE})", name(who)),
+        false => name(who),
+    }
+}
+
+/// An engine in a menu, in a line: "Desk (this computer): ok".
+pub fn menu_line(who: &str, here: bool, state: &str) -> String {
+    format!("{}: {}", listed(who, here), clean(state, 60))
+}
+
+/// Over the tray's icon: "Anyway: 3 engines, all well".
+pub fn tooltip(summary: &str) -> String {
+    format!("{APP}: {}", clean(summary, 80))
+}
+
+/// A window's title: the engine `who`, what is wrong in the app itself in a few words
+/// ([`NOT_KEPT_BRIEF`] and its like), and the app.
+pub fn title(who: &str, wrong: &[&str]) -> String {
+    let who = middle(who, 80);
+    let mut parts: Vec<&str> = vec![&who];
+    parts.extend(wrong);
+    parts.push(APP);
+    parts.retain(|p| !p.is_empty());
+    parts.dedup();
+    parts.join(" \u{2013} ")
+}
+
 /// While no engine has been found.
 pub const LOOKING: &str = "Looking for engines";
 /// Under it.
@@ -50,6 +182,10 @@ pub const ANOTHER: &str = "another device answers at its address";
 /// A second copy of the app on the same folder.
 pub const SECOND: &str =
     "Anyway is running a second time: this one keeps nothing of what it sees or is told.";
+/// The same in a window's title.
+pub const SECOND_BRIEF: &str = "a second copy, which keeps nothing";
+/// [`not_kept`] in a window's title.
+pub const NOT_KEPT_BRIEF: &str = "the disk takes nothing";
 /// Why nothing is kept, when a write does not end.
 pub const DISK_HANGS: &str = "the disk does not answer";
 /// The most characters of an alert's text shown.
@@ -204,6 +340,29 @@ pub const NAME_MOST: usize = 40;
 /// Text from the network as it is shown everywhere: one line, nothing in it that hides or turns
 /// what is around it, at most `most` characters (then "…").
 pub fn clean(text: &str, most: usize) -> String {
+    let shown = shown(text);
+    if shown.chars().count() <= most {
+        return shown;
+    }
+    let cut: String = shown.chars().take(most.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// [`clean`], cut in the middle: names and addresses differ at their end ("… stage left").
+pub fn middle(text: &str, most: usize) -> String {
+    let all: Vec<char> = shown(text).chars().collect();
+    if all.len() <= most {
+        return all.into_iter().collect();
+    }
+    let left = most.saturating_sub(1);
+    let (head, tail) = (left.div_ceil(2), left / 2);
+    let head: String = all[..head].iter().collect();
+    let tail: String = all[all.len() - tail..].iter().collect();
+    format!("{}…{}", head.trim_end(), tail.trim_start())
+}
+
+/// `text` in one line, with nothing in it that hides or turns what is around it.
+fn shown(text: &str) -> String {
     let hides = |c: char| {
         c.is_control()
             || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
@@ -212,17 +371,12 @@ pub fn clean(text: &str, most: usize) -> String {
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c });
     let shown: String = spaced.filter(|c| !hides(*c)).collect();
-    let shown = shown.trim();
-    if shown.chars().count() <= most {
-        return shown.to_string();
-    }
-    let cut: String = shown.chars().take(most.saturating_sub(1)).collect();
-    format!("{}…", cut.trim_end())
+    shown.trim().to_string()
 }
 
-/// A name from the network as it is shown: cleaned, or "(no name)".
+/// A name from the network as it is shown: cleaned, cut in the middle, or "(no name)".
 pub fn name(text: &str) -> String {
-    match clean(text, NAME_MOST) {
+    match middle(text, NAME_MOST) {
         shown if shown.is_empty() => "(no name)".to_string(),
         shown => shown,
     }
@@ -238,7 +392,7 @@ pub fn name_at(who: &str, at: &str) -> String {
 pub fn name_apart(who: &str, at: &str) -> String {
     let at = at.strip_suffix(":65000").unwrap_or(at);
     match NAME_MOST.checked_sub(at.chars().count() + 4) {
-        Some(room) if room >= 8 => match clean(who, room) {
+        Some(room) if room >= 8 => match middle(who, room) {
             who if who.is_empty() => name(who.as_str()),
             who => format!("{who} at {at}"),
         },
@@ -510,10 +664,62 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_long_name_keeps_its_end() {
+        let left = "Stagebox in the rack behind the big stage, left";
+        let right = "Stagebox in the rack behind the big stage, right";
+        assert_eq!(name(left), "Stagebox in the rack…the big stage, left");
+        assert_ne!(name(left), name(right));
+        assert!([left, right]
+            .iter()
+            .all(|n| name(n).chars().count() <= NAME_MOST));
+        assert_eq!(name("Desk"), "Desk");
+        for most in 0..60 {
+            assert!(middle(left, most).chars().count() <= most.max(1), "{most}");
+        }
+        assert_eq!(middle("a\u{202e}b\nc", 9), "ab c");
+        // A sentence loses its end.
+        assert_eq!(clean("one two three", 8), "one two…");
+    }
+
+    #[test]
+    fn the_window_says_what_is_wrong_in_the_app_itself() {
+        assert_eq!(title("Desk", &[]), "Desk \u{2013} Anyway");
+        assert_eq!(title(APP, &[]), "Anyway");
+        assert_eq!(
+            title("Desk", &[NOT_KEPT_BRIEF, NOTICES_FAIL_BRIEF]),
+            "Desk \u{2013} the disk takes nothing \u{2013} alerts do not show \u{2013} Anyway"
+        );
+        for brief in [SECOND_BRIEF, NOT_KEPT_BRIEF, NOTICES_FAIL_BRIEF] {
+            assert!(brief.len() <= 40, "{brief}");
+        }
+    }
+
+    #[test]
+    fn engines_in_lists_and_menus() {
+        assert_eq!(menu_line("Desk", true, "ok"), "Desk (this computer): ok");
+        assert_eq!(listed("", false), "(no name)");
+        assert_eq!(tooltip(&summary(3, 0, 0)), "Anyway: 3 engines, all well");
+        assert_eq!(more(9), "9 more…");
+        assert_eq!(opening("Desk"), "Opening Desk");
+    }
+
+    /// Each system by its own way, and none by another's.
+    #[test]
+    fn where_notifications_are_allowed_is_said_for_each_system() {
+        assert!(notices_fail(System::Mac).contains("System Settings"));
+        assert!(!notices_fail(System::Phone).contains("System Settings"));
+        assert_eq!(notices_fail(System::Windows), notices_fail(System::Linux));
+        assert!(alerts_why(System::Mac).is_some_and(|w| w.starts_with("macOS")));
+        assert!(alerts_why(System::Phone).is_some());
+        assert_eq!(alerts_why(System::Linux), None);
+        assert_eq!(NOTICES_FAIL, notices_fail(System::HERE));
+    }
+
+    #[test]
     fn two_of_one_name_are_told_apart_by_their_address() {
         assert_eq!(name_apart("Desk", "192.0.2.10:65000"), "Desk at 192.0.2.10");
         let long = name_apart(&"D".repeat(90), "192.0.2.10:65001");
-        assert!(long.ends_with("… at 192.0.2.10:65001"), "{long}");
+        assert!(long.ends_with("DD at 192.0.2.10:65001"), "{long}");
         assert_eq!(name(&long), long, "it is a name still");
         let v6 = "[2001:db8:1111:2222:3333:4444:5555:6666]:65000";
         assert_eq!(name_apart("Desk", v6), "Desk");

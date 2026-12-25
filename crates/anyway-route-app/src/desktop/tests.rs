@@ -415,6 +415,7 @@ fn a_second_copy_reads_only_and_says_so() {
         (s.title.as_str(), s.trouble.as_deref()),
         ("Desk", Some(words::SECOND))
     );
+    assert_eq!(s.brief, Some(words::SECOND_BRIEF));
     let id = s.engines[1].id.clone();
     second.inside.choose_id(&id);
     assert_eq!(second.see(&[desk, lobby]).title, "Lobby");

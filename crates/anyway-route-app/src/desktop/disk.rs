@@ -339,6 +339,14 @@ impl Disk {
         why.map(|why| words::not_kept(&why))
     }
 
+    /// [`Disk::trouble`] in a few words.
+    pub(super) fn brief(&self) -> Option<&'static str> {
+        self.trouble().map(|_| match self.second {
+            true => words::SECOND_BRIEF,
+            false => words::NOT_KEPT_BRIEF,
+        })
+    }
+
     /// Waits until all is written, for [`END`] at most.
     pub(super) fn end(&mut self) {
         let Some(ended) = self.ended.take() else {

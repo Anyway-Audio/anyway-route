@@ -241,7 +241,8 @@ fn what_an_engine_calls_itself_cannot_hide_what_is_said_of_it() {
     r.seen[0].up = false;
     r.pass(10_000);
     let n = r.told.remove(0).1;
-    assert!(n.title.ends_with("… does not answer"), "{n:?}");
+    let ends = n.title.ends_with(" does not answer");
+    assert!(ends && n.title.contains('…'), "{n:?}");
     assert!(n.title.chars().count() <= 60, "{n:?}");
     r.seen[1].failed = vec![alert(1, "x", "a\u{202e}b\nc\u{7}")];
     r.pass(10_000);

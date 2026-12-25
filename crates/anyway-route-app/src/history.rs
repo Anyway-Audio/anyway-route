@@ -115,7 +115,7 @@ const HOUR: u64 = 3_600_000;
 const AT_ONE: usize = 4;
 const AT_HERE: usize = 64;
 /// A loss past the count is written after all once it has lasted this long.
-const LASTS: u64 = 60_000;
+pub const LASTS: u64 = 60_000;
 
 /// Where an engine is, as far as [`Limit`] goes by it.
 #[derive(Clone, Debug, PartialEq, Eq)]
