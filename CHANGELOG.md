@@ -29,8 +29,8 @@ listed at its end.
   stream that the device announces itself. Before, one such packet moved or silenced a route until the
   device's next announcement (the known limit of beta.6), and a deletion by anybody ended a stream.
 - A stream that only another host announces (a gateway) plays as before, and the history says who
-  announces it; not once the device itself announces another name there. "Streams seen" gives that address as the host. A stream that one device announces from its
-  two addresses is one entry.
+  announces it; not once the device itself announces another name there. "Streams seen" gives that
+  address as the host. A stream that one device announces from its two addresses is one entry.
 - It stops mistakes, and hosts that can't forge their own address; not one that can.
 
 ### Fixed: "receiving", with a sender in another format than its description
