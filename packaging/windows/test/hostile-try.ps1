@@ -298,6 +298,9 @@ function Scene([string]$name, [int]$seconds, [scriptblock]$during = $null, [scri
     Expect (-not $app.HasExited) "$name`: the app is still running at the end"
     $shown = @(Shown $app)
     Write-Host "  windows of the app: $($shown.Count): $($shown -join ' ; ')"
+    $wvwin = @(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue | ForEach-Object { [W]::Windows([uint32]$_.Id) } | Where-Object { $_ -match 'visible=True' -and $_ -notmatch '\|\|visible' })
+    Write-Host "  visible top-level windows of the web view's processes: $($wvwin.Count) $($wvwin -join ' ; ')"
+    Expect ($wvwin.Count -eq 0) "$name`: no window (a password box, say) of the web view's own is shown"
     $dialogs = @(Wins $app | Where-Object { $_ -match '\|#32770\|' })
     Expect ($dialogs.Count -eq 0) "$name`: no dialog box is shown (found $($dialogs.Count))"
     Expect ($shown.Count -eq 1) "$name`: exactly one window is shown (found $($shown.Count))"
@@ -363,6 +366,8 @@ Scene 'link' 1 {
     }
     foreach ($e in @(Get-Process -Name msedge -ErrorAction SilentlyContinue)) { Stop-Process -Id $e.Id -Force -ErrorAction SilentlyContinue }
 }
+
+Scene 'auth' 10 $null { param($app, $heard) Write-Host "  the server's 401s: $(@(Get-Content $slog | Where-Object { $_ -match '/secret' }).Count) requests; window text: $(Window-Text $app)" }
 
 # a page that hangs: the web view's processes and their load, counted
 Scene 'hang' 40 {

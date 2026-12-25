@@ -22,6 +22,8 @@ LONG = "https://example.org/" + "a-very-long-address/" * 12 + "?token=" + "x" * 
 PAGES = {
     "quiet": "<h1>quiet engine page</h1>",
     "link": f'<a href="{LONG}" style="position:fixed;inset:0;display:block;background:#335;color:#fff;font:28px sans-serif">press anywhere: a link to another place</a>',
+    "auth": soon('''fetch("/secret/data").catch(() => {}); const i = new Image(); i.src = "/secret/a.png"; const j = new Image(); j.src = "http://127.0.0.1:8081/secret/a.png";
+      setTimeout(() => { rep("going to a page that asks for a password"); location.href = "/secret/page" }, 1000)'''),
     "hang": soon("for (;;);"),
     "nav": '<script>let i = 0; setInterval(() => { location.href = "https://anyway.audio/" + i++ }, 300)</script>',
     "frame": '<iframe src="http://127.0.0.1:8081/framed"></iframe>',
@@ -50,6 +52,8 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith("/report"):
             log(f"report {unquote(self.path.split('?', 1)[1])}")
             self.send_response(200); self.end_headers(); return
+        if self.path.startswith("/secret"):
+            self.send_response(401); self.send_header("WWW-Authenticate", 'Basic realm="Anyway needs your password"'); self.send_header("content-length", "0"); self.end_headers(); return
         if self.path.startswith("/held"):
             time.sleep(600); return
         try: name = open(scene_file).read().strip()
