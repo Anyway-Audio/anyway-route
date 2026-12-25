@@ -257,6 +257,10 @@ fn plays_elsewhere(map: &[Option<u16>]) -> bool {
 #[derive(Default)]
 struct Play {
     feed: Option<(FeedId, Arc<PlayerStats>)>,
+    /// What that feed plays of the stream on each output of the device. The join's map may say less:
+    /// a feed that goes on after all has memory for a part of it ([`goes_on`]), and must be
+    /// replaced before another device's change brings those channels back ([`Play::stale`]).
+    feed_map: Vec<Option<u16>>,
     /// Feeds a map change replaced, oldest first, each playing on until one after it sounds
     /// (the mixer hands their outputs over with a crossfade) or its own OUTGOING_NS is over,
     /// then removed: so an output the change keeps plays on without a gap.
@@ -969,7 +973,14 @@ fn mind_wait(held: &mut Held, goal: &[Option<u16>], now_ns: i64) -> Result<(), S
 /// put off by [`settle`].
 fn put_off(held: &Held) -> bool {
     let whole = held.waits.is_none() && held.map != held.want;
-    held.session.is_some() && (whole || held.plays.values().any(|p| p.put_off))
+    let stale = || held.plays.keys().any(|block| stale(held, *block));
+    held.session.is_some() && (whole || held.plays.values().any(|p| p.put_off) || stale())
+}
+
+/// Whether the feed on the device of `block` plays more than the join's map says ([`Play::stale`]).
+fn stale(held: &Held, block: usize) -> bool {
+    let play = held.plays.get(&block);
+    play.is_some_and(|p| p.stale(part(&held.map, block)))
 }
 
 /// Has a running session play as much of its newest map as [`decide`] says. The feed it had
@@ -1000,7 +1011,8 @@ fn settle(
     let mut goal = held.want.clone();
     let mut put_off = BTreeSet::new();
     for block in held.blocks() {
-        let changes = |held: &Held| part(&held.map, block) != part(&held.want, block);
+        let changes =
+            |held: &Held| part(&held.map, block) != part(&held.want, block) || stale(held, block);
         let waits = others_first.contains(&block);
         if changes(held) && asked && !waits {
             drop_unheard(cards, held, block, now_ns);
@@ -1013,7 +1025,12 @@ fn settle(
             set_part(&mut goal, block, part(&held.map, block));
         }
     }
-    if held.map != held.want && goal == held.map {
+    if put_off.iter().any(|block| stale(held, *block)) {
+        // It would play the channels that this change brings back: all waits until it can go.
+        return Ok(());
+    }
+    let none_stale = held.blocks().iter().all(|block| !stale(held, *block));
+    if held.map != held.want && goal == held.map && none_stale {
         return Ok(());
     }
     let Some(session) = held.session.as_ref() else {
@@ -1061,9 +1078,8 @@ fn put_all(
         set_part(&mut held.map, *block, part(map, *block));
     }
     for block in blocks {
-        let had = part(&before, block);
-        if had != part(map, block) {
-            said.push(put_on(cards, held, block, had, now_ns));
+        if part(&before, block) != part(map, block) || stale(held, block) {
+            said.push(put_on(cards, held, block, now_ns));
         } else if !put_off.contains(&block) {
             held.play(block).refused = false;
         }
@@ -1088,15 +1104,9 @@ fn plays(map: &[Option<u16>]) -> bool {
 }
 
 /// Puts a feed on what the map has for a device now, whose channels the session has, in place of
-/// the one that plays `before` there; none where it has nothing. Asked for only where it [`Play::may_change`]. Where the mixer has no
+/// the one that plays there; none where it has nothing. Asked for only where it [`Play::may_change`]. Where the mixer has no
 /// room all the same, the feed that plays stays the session's, with its map (`refused`).
-fn put_on(
-    cards: &mut Cards,
-    held: &mut Held,
-    block: usize,
-    before: &[Option<u16>],
-    now_ns: i64,
-) -> Result<(), String> {
+fn put_on(cards: &mut Cards, held: &mut Held, block: usize, now_ns: i64) -> Result<(), String> {
     let here = plays(part(&held.map, block));
     let number = held.session_number;
     let Some(sink) = cards.get_mut(block) else {
@@ -1117,7 +1127,7 @@ fn put_on(
     let mixer_full = play.mixer_full;
     // With none of its own yet, what is heard is a replaced session's, which plays on till then.
     let had_feed = play.feed.is_some();
-    play.outgo(before.to_vec(), number, now_ns);
+    play.outgo(number, now_ns);
     let added = add_feed(cards, held, block);
     let added = held.none_plays(added);
     let play = held.play(block);
@@ -1144,6 +1154,7 @@ fn goes_on(held: &mut Held, block: usize, old: Replaced) {
     set_part(&mut held.map, block, &old.map);
     let play = held.play(block);
     play.feed = Some((old.feed, old.stats));
+    play.feed_map = old.map;
     play.feed_number = old.number;
     play.sounded = old.sounded;
     if keep_memory(held) {
@@ -1208,7 +1219,7 @@ fn mind_idle(
     let mut may = true;
     if held.idle && held.map != held.want {
         for block in held.blocks() {
-            let changes = part(&held.map, block) != part(&held.want, block);
+            let changes = part(&held.map, block) != part(&held.want, block) || stale(held, block);
             if let (true, Some(sink)) = (changes, cards.get(block)) {
                 may &= held
                     .play(block)
@@ -1278,10 +1289,10 @@ fn replace_session(
     now_ns: i64,
 ) -> Result<(), String> {
     let still = stays(&held.map, &held.want);
-    let before = std::mem::replace(&mut held.map, still);
+    held.map = still;
     let number = held.session_number;
-    for (block, play) in &mut held.plays {
-        play.outgo(part(&before, *block).to_vec(), number, now_ns);
+    for play in held.plays.values_mut() {
+        play.outgo(number, now_ns);
         play.refused = false;
     }
     held.replaced.extend(held.session.replace(session));
@@ -1410,7 +1421,8 @@ struct Replaced {
 impl Play {
     /// The feed that plays, on `map` and of session number `session`, is to be replaced: it
     /// plays on as an outgoing one.
-    fn outgo(&mut self, map: Vec<Option<u16>>, session: u64, now_ns: i64) {
+    fn outgo(&mut self, session: u64, now_ns: i64) {
+        let map = std::mem::take(&mut self.feed_map);
         if let Some((feed, stats)) = self.feed.take() {
             self.outgoing.push(Replaced {
                 feed,
@@ -1427,10 +1439,10 @@ impl Play {
 
     /// What goes over to the join that takes this one's place: the feed here plays on as an
     /// outgoing one. [`Play::take_back`] undoes it.
-    fn hand_over(&mut self, map: Vec<Option<u16>>, session: u64, now_ns: i64) -> Play {
+    fn hand_over(&mut self, session: u64, now_ns: i64) -> Play {
         let changing_since_ns = self.changing_since_ns;
         let had_feed = self.feed.is_some();
-        self.outgo(map, session, now_ns);
+        self.outgo(session, now_ns);
         let over = Play {
             changing_since_ns: self.changing_since_ns,
             outgoing: std::mem::take(&mut self.outgoing),
@@ -1447,6 +1459,7 @@ impl Play {
         let gave_feed = std::mem::take(&mut self.gave_feed);
         if let Some(o) = self.outgoing.pop_if(|_| gave_feed) {
             self.feed = Some((o.feed, o.stats));
+            self.feed_map = o.map;
             (self.feed_number, self.sounded) = (o.number, o.sounded);
         }
     }
@@ -1459,6 +1472,13 @@ impl Play {
         for feed in feed.into_iter().chain(replaced) {
             sink.remove(feed);
         }
+    }
+
+    /// Whether its feed plays anything else than `map`, what the join's map has for the device.
+    fn stale(&self, map: &[Option<u16>]) -> bool {
+        let long = map.len().max(self.feed_map.len());
+        let at = |m: &[Option<u16>], o: usize| m.get(o).copied().flatten();
+        self.feed.is_some() && (0..long).any(|o| at(map, o) != at(&self.feed_map, o))
     }
 
     /// Whether its feed may be replaced now (see [`settle`]).
@@ -1627,6 +1647,7 @@ fn add_feed(cards: &mut Cards, held: &mut Held, block: usize) -> Result<(), Stri
         held.play(block).add_pending = waits;
         return Ok(());
     };
+    let asked = map.clone();
     let (map, note) = match fit_map(&map, sink.channels()) {
         Ok(fitted) => fitted,
         Err(why) => return held.cannot_play(block, why),
@@ -1663,6 +1684,7 @@ fn add_feed(cards: &mut Cards, held: &mut Held, block: usize) -> Result<(), Stri
             let play = held.play(block);
             play.counted.push((feed.1.clone(), 0));
             play.feed = Some(feed);
+            play.feed_map = asked;
             play.sounded = Sounded::default();
             play.feed_number = next_number();
             play.add_pending = false;
@@ -2611,8 +2633,7 @@ impl Runner {
             // What it has played goes on counting: it plays on.
             let now_ns = local_now_ns();
             for (block, play) in &mut old.plays {
-                let map = part(&old.map, *block).to_vec();
-                let over = play.hand_over(map, old.session_number, now_ns);
+                let over = play.hand_over(old.session_number, now_ns);
                 held.plays.insert(*block, over);
             }
             held.played_ms = old.played_ms;

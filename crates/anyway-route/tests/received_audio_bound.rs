@@ -937,6 +937,14 @@ fn a_stream_that_waits_for_the_card_keeps_its_memory() {
     random(203, 18);
 }
 
+/// The same, a run in which a hasty change on both devices is corrected before it is heard, with no
+/// memory for all of it: the feed that goes on after all does not play a channel that the other
+/// device brings back.
+#[test]
+fn a_feed_that_goes_on_plays_no_channel_that_another_device_brings_back() {
+    random(714, 18);
+}
+
 fn random(seed: u64, steps: u64) {
     let _turn = turn();
     let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
