@@ -1077,6 +1077,8 @@ fn put_all(
     for block in &blocks {
         set_part(&mut held.map, *block, part(map, *block));
     }
+    // A shorter map (a device has fewer outputs) is no other map for what it lacks.
+    held.map.resize(map.len(), None);
     for block in blocks {
         if part(&before, block) != part(map, block) || stale(held, block) {
             said.push(put_on(cards, held, block, now_ns));
@@ -1649,6 +1651,12 @@ fn add_feed(cards: &mut Cards, held: &mut Held, block: usize) -> Result<(), Stri
     };
     let asked = map.clone();
     let (map, note) = match fit_map(&map, sink.channels()) {
+        // What another sound output lacks is silent, as if it were away: its alert says so.
+        Ok((map, _)) if block > 0 => (map, None),
+        Err(_) if block > 0 => {
+            held.play(block).add_pending = false;
+            return Ok(());
+        }
         Ok(fitted) => fitted,
         Err(why) => return held.cannot_play(block, why),
     };
@@ -1725,11 +1733,16 @@ fn reach_frames(stream_rate: u32, device_rate: Option<u32>) -> u32 {
     })
 }
 
-/// Whether none of the devices a stream is routed to is there: it is received, and silent.
+/// Whether none of the outputs a stream is routed to is there: it is received, and silent.
 fn heard_nowhere(cards: &Cards, held: &Held) -> bool {
     let to = |map: &[Option<u16>]| {
         let blocks = (0..map.len().div_ceil(BLOCK_OUTPUTS)).filter(|b| plays(part(map, *b)));
-        blocks.map(|b| cards.get(b).is_some()).collect::<Vec<_>>()
+        let has = |b: usize, sink: &dyn Sink| {
+            let map = part(map, b);
+            b == 0 || plays(&map[..sink.channels().min(map.len())])
+        };
+        let there = blocks.map(|b| cards.get(b).is_some_and(|sink| has(b, sink)));
+        there.collect::<Vec<_>>()
     };
     let there = to(&held.want);
     !there.is_empty() && there.iter().all(|there| !there)

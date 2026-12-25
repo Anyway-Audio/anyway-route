@@ -54,6 +54,9 @@ const CHECKSUM_NOTE: &str =
 /// How many damaged files are kept aside (`.damaged`, then `.damaged.1` to `.damaged.8`); past
 /// that a damaged file is left where it is and nothing is saved over it.
 pub const DAMAGED_KEPT: u32 = 9;
+/// How many files of one older version are kept (`patch.toml.v3`, `.v3.2`, ...): one each time a
+/// person went back to it and forth.
+pub const OLDER_KEPT: u32 = 9;
 
 pub struct Store {
     path: PathBuf,
@@ -78,7 +81,7 @@ pub struct Store {
     /// outputs), once: an existing copy is never touched.
     frozen_bytes: std::cell::RefCell<Option<(u32, Vec<u8>)>>,
     /// The version written and the copy kept when a save last raised it ([`Store::take_raised`]).
-    raised: std::cell::RefCell<Option<(u32, PathBuf)>>,
+    raised: std::cell::RefCell<Option<(u32, Option<PathBuf>)>>,
     /// Saves leave `<file>.previous` alone (an empty start beside a previous copy that could
     /// not be read), until a [`Store::save_change`] succeeds.
     keep_previous: std::cell::Cell<bool>,
@@ -509,8 +512,8 @@ impl Store {
     }
 
     /// When a save has raised the file's version: that version, and the path of the older file's
-    /// copy. Once for each.
-    pub fn take_raised(&self) -> Option<(u32, PathBuf)> {
+    /// copy, None where too many are kept already. Once for each.
+    pub fn take_raised(&self) -> Option<(u32, Option<PathBuf>)> {
         self.raised.borrow_mut().take()
     }
 
@@ -654,6 +657,17 @@ impl Store {
         };
         let mut text = toml::to_string_pretty(patch).map_err(io::Error::other)?;
         text.push_str(&checksum_line(&text));
+        // What the next start would refuse is never written: the last good file stays.
+        if let Err(e) = Patch::parse_file(&text) {
+            let why = match e {
+                ReadError::Contradicts(why) | ReadError::Syntax(why) => why,
+                ReadError::Newer(v) => format!("version {v}"),
+            };
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("it would not be read again ({why}); the last good file is kept"),
+            ));
+        }
         if let Some(dir) = self.path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
@@ -695,9 +709,15 @@ impl Store {
         let mut raised = None;
         if let Some((version, bytes)) = self.frozen_bytes.borrow().as_ref() {
             if patch.version > *version {
-                let old = with_suffix(&self.path, &format!(".v{version}"));
-                if old.symlink_metadata().is_err() {
-                    if let Err(e) = write_whole(&old, bytes) {
+                // One kept before (the file was gone back to, and changed there) is never
+                // touched: this one is kept beside it.
+                let first = with_suffix(&self.path, &format!(".v{version}"));
+                let names = (2..=OLDER_KEPT).map(|n| with_suffix(&first, &format!(".{n}")));
+                let same = |p: &PathBuf| std::fs::read(p).is_ok_and(|b| b == *bytes);
+                let mut free = std::iter::once(first.clone()).chain(names);
+                let old = free.find(|p| p.symlink_metadata().is_err() || same(p));
+                if let Some(old) = old.as_ref().filter(|p| !same(p)) {
+                    if let Err(e) = write_whole(old, bytes) {
                         let _ = std::fs::remove_file(&tmp);
                         return Err(e);
                     }

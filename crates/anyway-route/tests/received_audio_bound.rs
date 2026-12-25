@@ -733,6 +733,9 @@ struct Random {
     second: Option<TestSink>,
     began_ns: i64,
     rendered: i64,
+    /// The other device's outputs, and its frames in 10 ms: each that comes is of another width
+    /// and rate.
+    kind: (usize, usize),
     /// What each output played at the end of the last step.
     sounded: Outputs<(usize, u16)>,
 }
@@ -808,7 +811,11 @@ impl Random {
     }
 
     fn a_second(&mut self) -> TestSink {
-        let sink = TestSink::new(HEARD, 48_000);
+        let n = (self.rendered as usize).wrapping_mul(2_654_435_761) >> 7;
+        let channels = [HEARD, 3, 2, 1][n % 4];
+        let rate = [48_000, 96_000, 44_100][n / 4 % 3];
+        let sink = TestSink::new(channels, rate);
+        self.kind = (channels, rate as usize / 100);
         sink.start_clock_at(self.began_ns + self.rendered * 10_000_000);
         self.runner.set_card(1, Some(Box::new(sink.clone())));
         sink
@@ -818,7 +825,7 @@ impl Random {
     fn there(&self, output: usize) -> bool {
         match output < ELSEWHERE {
             true => self.device,
-            false => self.second.is_some(),
+            false => self.second.is_some() && output - ELSEWHERE < self.kind.0,
         }
     }
 
@@ -833,10 +840,13 @@ impl Random {
                 false => vec![0.0; BLOCK * OUTPUTS],
             };
             if let Some(second) = &self.second {
-                let there = second.render(BLOCK);
+                let (wide, long) = self.kind;
+                let there = second.render(long);
                 let frames = block.as_chunks_mut::<OUTPUTS>().0.iter_mut();
-                for (frame, there) in frames.zip(there.chunks(HEARD)) {
-                    frame[ELSEWHERE..HEARD].copy_from_slice(&there[..HEARD - ELSEWHERE]);
+                for (at, frame) in frames.enumerate() {
+                    let at = at * long / BLOCK * wide;
+                    let n = wide.min(HEARD - ELSEWHERE);
+                    frame[ELSEWHERE..ELSEWHERE + n].copy_from_slice(&there[at..at + n]);
                 }
             }
             blocks.push(block);
@@ -996,6 +1006,7 @@ fn random(seed: u64, steps: u64) {
         second: None,
         began_ns,
         rendered: 0,
+        kind: (HEARD, BLOCK),
         sounded: [None; HEARD],
     };
     r.swap_second();
@@ -1017,6 +1028,8 @@ fn random(seed: u64, steps: u64) {
         // What was asked for meanwhile, and what was heard of it, where changes come quickly.
         let mut meanwhile: Vec<Asked> = Vec::new();
         let mut heard_meanwhile = Vec::new();
+        // At which block of that each of them was over.
+        let mut ends: Vec<usize> = Vec::new();
         // Whether the outputs that stay are to sound on without a break; else once it settled.
         let mut unbroken = true;
         let mut keeps = true;
@@ -1048,6 +1061,7 @@ fn random(seed: u64, steps: u64) {
                     if again > 0 {
                         meanwhile.push(r.asked.clone());
                         heard_meanwhile.extend(r.hear(10 + 10 * dice.roll(25) as i64));
+                        ends.push(heard_meanwhile.len());
                     }
                     let last = r.asked.clone();
                     if dice.roll(2) == 0 {
@@ -1082,6 +1096,7 @@ fn random(seed: u64, steps: u64) {
                     if change > 0 {
                         meanwhile.push(r.asked.clone());
                         heard_meanwhile.extend(r.hear(10 + 10 * dice.roll(25) as i64));
+                        ends.push(heard_meanwhile.len());
                     }
                     let last = r.asked.clone();
                     let sub = dice.roll(STREAMS);
@@ -1212,7 +1227,7 @@ fn random(seed: u64, steps: u64) {
         // Fades, and the new feed's way to its first sound.
         let mut blocks = r.hear(700);
         let busy = waited_ms(&before_it) >= WAITED_MS;
-        if !meanwhile.is_empty() {
+        {
             blocks.splice(0..0, heard_meanwhile);
             // Whatever is heard on the way was asked for: nothing but levels of the maps before,
             // between and last, silence, and fades from one to the next.
@@ -1229,10 +1244,52 @@ fn random(seed: u64, steps: u64) {
                     other = if known { 0 } else { other + 1 };
                     longest = longest.max(other);
                 }
-                if longest > MOST_FADE && r.device && !busy {
+                if longest > MOST_FADE {
                     tell(format!(
                         "output {output} plays what no map asked for, {longest} frames on end"
                     ));
+                }
+                // Once it has gone on from a map, it does not go back to it: neither at once, nor
+                // after a silence.
+                let last = meanwhile.len() + 1;
+                let of = |m: &Asked| m.on(output).map_or(0.0, |(s, c)| level(s, c));
+                let order: Vec<f32> = std::iter::once(of(&before))
+                    .chain(meanwhile.iter().map(of))
+                    .chain([of(&r.asked)])
+                    .collect();
+                // Which map is played now, how long it was silent before, and how long a level
+                // has stood, in frames.
+                let (mut plays, mut quiet, mut stood, mut at) = (0usize, 0usize, 0usize, f32::NAN);
+                for (n, block) in blocks.iter().enumerate() {
+                    let newest = (1 + ends.iter().filter(|e| **e <= n).count()).min(last);
+                    let settled = n > 30 + ends.last().copied().unwrap_or(0);
+                    for frame in block.as_chunks::<OUTPUTS>().0 {
+                        let heard = frame[output];
+                        stood = if (heard - at).abs() < 0.005 {
+                            stood + 1
+                        } else {
+                            at = heard;
+                            1
+                        };
+                        if heard.abs() < 0.005 {
+                            quiet += 1;
+                            continue;
+                        }
+                        if stood != 240 {
+                            continue;
+                        }
+                        let was_quiet = std::mem::take(&mut quiet) >= 960 + 240;
+                        let is = |map: &usize| (order[*map] - heard).abs() < 0.006;
+                        let Some(map) = (plays..=newest).find(is) else {
+                            tell(format!("output {output} goes back to {heard} at block {n}, order {order:?}, ends {ends:?}, from {plays}"));
+                        };
+                        let still = (map..=newest).rev().find(is);
+                        let old = still != Some(newest) && plays == map && map > 0;
+                        if was_quiet && old && settled {
+                            tell(format!("output {output} sounds {heard} again after a silence at block {n}, order {order:?}, ends {ends:?}"));
+                        }
+                        plays = map;
+                    }
                 }
             }
         }
@@ -1251,6 +1308,7 @@ fn random(seed: u64, steps: u64) {
             }
         }
         let there: Vec<bool> = (0..HEARD).map(|o| r.there(o)).collect();
+        let is_there = there.clone();
         let silent = |played: &Outputs<(usize, u16)>, _: bool| {
             let silent = staying.iter().find(|o| there[**o] && played[**o].is_none());
             silent.map(|output| format!("output {output} stays, and is silent"))
@@ -1267,13 +1325,11 @@ fn random(seed: u64, steps: u64) {
             let before_it = waits();
             r.hear(1_600);
             let asked = r.asked.clone();
-            let second = r.second.is_some();
             let waits_with_room = |played: &Outputs<(usize, u16)>, _| {
                 let free = limit.saturating_sub(buffer_bytes());
                 (0..STREAMS).find_map(|sub| {
                     let mine = |o: &usize| {
-                        (*o < ELSEWHERE || second)
-                            && asked.outputs[*o].is_some_and(|(s, _)| s == sub)
+                        is_there[*o] && asked.outputs[*o].is_some_and(|(s, _)| s == sub)
                     };
                     let (sound, wait): (Vec<usize>, Vec<usize>) =
                         (0..HEARD).filter(mine).partition(|o| played[*o].is_some());
@@ -1320,8 +1376,10 @@ fn random(seed: u64, steps: u64) {
             }
         }
     }
-    if r.second.is_none() {
+    // The last device has them all, at any rate.
+    while r.second.is_none() || r.kind.0 < HEARD - ELSEWHERE {
         r.swap_second();
+        r.hear(10);
     }
     let before_it = waits();
     r.hear(3_500);

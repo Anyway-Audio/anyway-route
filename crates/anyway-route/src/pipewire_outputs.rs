@@ -23,7 +23,7 @@ use ::pipewire as pw;
 use anyway_route_core::patch::SPEAKERS_BLOCK;
 use pw::spa;
 
-use crate::outputs::{Ask, Look, Open, System, SystemOutput};
+use crate::outputs::{Ask, Look, Looked, Open, System, SystemOutput};
 use crate::pipewire_card::{Name, PlayTo, PwSink, Side};
 use crate::sink::Sink;
 
@@ -115,7 +115,14 @@ struct Seen {
     look: Look,
     /// The channels' positions of each output.
     places: BTreeMap<String, Vec<u32>>,
-    new: bool,
+    told: Looked,
+}
+
+impl Seen {
+    fn is_now(&mut self, look: Look, places: BTreeMap<String, Vec<u32>>) {
+        self.told.take_in(&self.look, look.clone());
+        (self.look, self.places) = (look, places);
+    }
 }
 
 fn seen(shared: &Mutex<Seen>) -> MutexGuard<'_, Seen> {
@@ -167,9 +174,11 @@ impl Drop for PwOutputs {
 }
 
 impl System for PwOutputs {
-    fn look(&mut self) -> Option<Look> {
+    fn look(&mut self) -> Looked {
         let mut seen = seen(&self.seen);
-        std::mem::take(&mut seen.new).then(|| seen.look.clone())
+        // PipeWire tells of each change as it comes: every look is a new one.
+        seen.told.count += 1;
+        seen.told.take()
     }
 
     fn open(&self) -> Open {
@@ -210,10 +219,7 @@ fn watch(
         told = left;
         let mut now = seen(shared);
         if now.look != Look::default() {
-            *now = Seen {
-                new: true,
-                ..Seen::default()
-            };
+            now.is_now(Look::default(), BTreeMap::new());
         }
         drop(now);
         if quit {
@@ -297,6 +303,8 @@ struct Graph {
     metadata: Option<(u32, pw::metadata::Metadata, pw::metadata::MetadataListener)>,
     /// The global ids of the engine's own streams.
     streams: BTreeSet<u32>,
+    /// The outputs that went since the last look was told, though one may be back by then.
+    went: Vec<String>,
     /// Moves of those to take back: the stream and the key.
     moved: Vec<(u32, String)>,
     /// The core's answer that ends the first burst: nothing is told before it.
@@ -322,11 +330,11 @@ impl Graph {
             default: self.default.clone(),
         };
         let mut seen = seen(shared);
+        seen.told.went.append(&mut self.went);
         if seen.look != look {
-            seen.places = outputs
-                .map(|o| (o.out.id.clone(), o.places.clone()))
-                .collect();
-            (seen.look, seen.new) = (look, true);
+            let places = outputs.map(|o| (o.out.id.clone(), o.places.clone()));
+            let places = places.collect();
+            seen.is_now(look, places);
         }
     }
 
@@ -458,6 +466,7 @@ fn listen(
             let mut graph = went.borrow_mut();
             graph.streams.remove(&id);
             let gone = graph.outputs.remove(&id);
+            graph.went.extend(gone.iter().map(|o| o.out.id.clone()));
             if graph.metadata.as_ref().is_some_and(|(m, _, _)| *m == id) {
                 // The session manager went: which output is used is not known for now.
                 graph.metadata = None;

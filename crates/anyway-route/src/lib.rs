@@ -9,6 +9,7 @@ pub use anyway_route_core as core;
 
 pub mod alsa_quiet;
 pub mod backoff;
+pub mod boot;
 pub mod card;
 pub mod deaf;
 pub mod declick;

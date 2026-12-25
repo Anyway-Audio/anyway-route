@@ -29,6 +29,7 @@ pub mod reach;
 pub mod resolve;
 pub mod running;
 pub mod send_state;
+pub mod speakers;
 pub mod store;
 pub mod unit;
 pub mod view;

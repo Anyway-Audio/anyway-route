@@ -597,3 +597,50 @@ fn what_a_device_does_as_it_starts_is_no_dropout() {
     assert!(playing && counted > 0 && sampled > 0, "{counted} {sampled}");
     rig.runner.stop_all();
 }
+
+/// A device that comes back with fewer outputs: what is on the missing ones is silent, as if they
+/// were away, and nothing has failed. So a new route, or the device with all its outputs again,
+/// sounds at once, not at the next try of a stream that failed.
+#[test]
+fn a_stream_for_outputs_a_device_lacks_is_only_silent() {
+    let _turn = turn();
+    let Some(sender) = Sender::start(9) else {
+        return;
+    };
+    let mut rig = Rig::new(Some(Card::new(48_000)));
+    let third = |channel| {
+        let mut map = map([None; 2], [None; 2]).unwrap();
+        map.push(channel);
+        Some(map)
+    };
+    rig.runner
+        .apply(&join(&sender.stream), third(Some(1)))
+        .unwrap();
+    let seen = rig.run(600);
+    assert!(seen.iter().all(|r| r.joined));
+    assert!(seen.last().unwrap().playing, "received, and silent");
+    assert_eq!(rig.runner.take_notes(), []);
+    let from = rig.second().now();
+    let to = map([None; 2], [Some(0), None]);
+    rig.runner.apply(&CHANGE, to).unwrap();
+    rig.run(600);
+    let late = rig.second().silent_ms(0, from);
+    assert!(late < 400, "{late} ms until the new route sounds");
+    // Back to the one it lacks, and then a wider device.
+    rig.runner.apply(&CHANGE, third(Some(1))).unwrap();
+    rig.run(300);
+    let wide = TestSink::new(3, 48_000);
+    let began = local_now_ns();
+    wide.start_clock_at(began);
+    rig.others.clear();
+    rig.runner.set_card(1, Some(Box::new(wide.clone())));
+    let mut silent = 0;
+    for n in 0..60 {
+        rig.run(10);
+        let block = wide.render(480);
+        let heard = block.chunks(3).any(|f| f[2].abs() > 0.05);
+        silent = if heard { silent } else { n };
+    }
+    assert!(silent < 40, "{silent} blocks of 10 ms until it sounds");
+    rig.runner.stop_all();
+}

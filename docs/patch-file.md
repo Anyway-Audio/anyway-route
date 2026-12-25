@@ -45,7 +45,8 @@ log there. See [service.md](service.md).
 **Beside it.** A few small files live beside the patch file and are not part of it: `device-id`,
 the engine's device ID; `path-interfaces`, the network interfaces the first and the second paths
 were last received on (at a start on others, the history says so); `labels.toml`, the Labels a controller set over AES70 on the
-engine's three objects ([aes70.md](aes70.md), "Labels"); and `ptp-guards.toml`, the
+engine's three objects ([aes70.md](aes70.md), "Labels"); `speakers.toml`, which output of the computer the
+Speakers were; and `ptp-guards.toml`, the
 trusted-leader list a controller set over AES70, there only once one was set
 ([aes70.md](aes70.md), "The PTP guards"). `firewall-noted` (Linux) keeps the one line about
 the firewall that the engine cannot settle by itself and so says only once (ufw's rules,
@@ -101,7 +102,13 @@ the table, or take a route on one of them for damage. The first time an older fi
 version 6, its exact bytes are kept once as `patch.toml.v3`, `.v4` or `.v5`, by the version it
 was, and the history says where and how to go back. On Linux, where the card's first two outputs
 were heard on the speakers, each route on those gets a second one on the Speakers, once, when
-they are first known.
+they are first known; not after a start with `--no-speakers`. An output found again by its name
+alone has the ID it had before in `was`. If a `patch.toml.v3` is there already from an earlier time,
+the copy is `patch.toml.v3.2`, and so on to `.9`.
+
+**Never written so that it is refused.** What a save would write is read again first, by the rules
+of a start. If it would be refused, nothing is written, the last good file stays, the engine runs
+on, and alert 37 says it.
 
 An older file is read as it is, with every field it had unchanged, and the next save writes it as
 version 3. A version 1 file (receiving only) has no inputs and no sends; a version 1 or 2 file

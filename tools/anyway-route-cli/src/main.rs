@@ -3067,6 +3067,10 @@ fn session(
         lock(&core).set_clock_servable(run.may_serve() && !run.own_clock());
         runner.set_second_interface(run.second_interface);
         runner.set_level_hub(level_hub.clone());
+        if run.no_speakers {
+            // Left out later, what plays on App is not all of a sudden loud on the speakers.
+            lock(&core).app_not_heard(clock.now().1);
+        }
         if let Some(outputs) = (!run.no_speakers).then(|| own_outputs(&core, card)).flatten() {
             runner.set_outputs(outputs);
         }

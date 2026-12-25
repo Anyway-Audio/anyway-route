@@ -517,7 +517,7 @@ fn the_machines_outputs_are_seen_as_they_come_and_go() {
     let mut now = None;
     let mut sees = |what: &str, want: &[(&str, u16)], default: Option<&str>| {
         until(what, || {
-            if let Some(look) = system.look() {
+            if let Some(look) = system.look().new {
                 now = Some(look);
             }
             now.as_ref().is_some_and(|look| {
@@ -771,7 +771,7 @@ fn each_stream_plays_to_its_own_output_and_nowhere_else() {
     let mut look = PwOutputs::new(name());
     let mut all = None;
     until("the outputs are seen", || {
-        all = look.look().or(all.take());
+        all = look.look().new.or(all.take());
         all.as_ref().is_some_and(|l| l.outputs.len() == 2)
     });
     let at = all
@@ -875,4 +875,30 @@ fn each_stream_plays_to_its_own_output_and_nowhere_else() {
     for sink in [SPEAKERS, HDMI, USB] {
         gone(sink);
     }
+}
+
+/// An output that is gone for a moment, however short: the Speakers play on it again, and on no
+/// other, though the system used another meanwhile.
+#[test]
+#[ignore = "needs the private PipeWire of scripts/test-pipewire-card.sh"]
+fn an_output_that_blinks_plays_again() {
+    on_the_private_pipewire();
+    const HDMI: &str = "test.hdmi";
+    ordinary(SPEAKERS, "Audio/Sink");
+    ordinary(HDMI, "Audio/Sink");
+    choose("audio.sink", SPEAKERS);
+    sink_is(SPEAKERS);
+    let plays = Plays::start(9, &[(258, 1)]);
+    until("plays", || plays_to(SPEAKERS_NODE) == [SPEAKERS]);
+    for ms in [0u64, 0, 0, 5, 20, 60, 150, 400, 900, 1_500] {
+        std::thread::sleep(Duration::from_secs(2));
+        gone(SPEAKERS);
+        std::thread::sleep(Duration::from_millis(ms));
+        ordinary(SPEAKERS, "Audio/Sink");
+        std::thread::sleep(Duration::from_secs(6));
+        assert_eq!(plays_to(SPEAKERS_NODE), [SPEAKERS], "gone for {ms} ms");
+    }
+    drop(plays);
+    gone(SPEAKERS);
+    gone(HDMI);
 }

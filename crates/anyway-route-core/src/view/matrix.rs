@@ -24,6 +24,7 @@ use super::{
     address_host, display_name, engines, is_blank, name_order, orphan_ids, ports_of, routing,
     sends_of, subscriptions_of, Device, Port,
 };
+use crate::health::SPARE_NAME;
 
 /// What drives an engine's outputs: a sound device's jacks, or a virtual card's channels that
 /// apps play into.
@@ -63,13 +64,25 @@ pub(super) fn output_kind(d: &Device, index: u16) -> Option<ChannelKind> {
     }
 }
 
+/// The number of the first output of the device `g` is of. Of one that has fewer outputs now than
+/// are listed, the rest is a group of its own, after that of the others.
+pub(super) fn first_of(g: &OutputGroupEntry) -> u16 {
+    (g.first.saturating_sub(1) & !255) + 1
+}
+
 /// Why what is routed to a sound device is not heard, in a line; "" while it is.
 pub fn output_fault(g: &OutputGroupEntry) -> String {
     let name = match g.now.as_str() {
         "" => g.name.clone(),
         now => format!("{}: {now}", g.name),
     };
+    let has = g.first - first_of(g).min(g.first);
     match g.state {
+        2 if has > 0 => {
+            let s = if has == 1 { "" } else { "s" };
+            format!("{name} has only {has} output{s} now")
+        }
+        2 if g.kind == 1 && g.now.is_empty() => format!("{name}: no output chosen"),
         2 => format!("{name} is not here"),
         3 => format!("{name} could not be opened"),
         _ => String::new(),
@@ -703,9 +716,9 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
         let mut blocks: Vec<ColBlock> = Vec::new();
         for out in outputs {
             let group = p.output_group(out.index);
-            let first = group.map_or(1, |g| g.first);
+            let first = group.map_or(1, first_of);
             let key = match group {
-                Some(g) if g.kind != 0 => format!("{}\u{1}outputs {}", p.id, g.first),
+                Some(g) if g.kind != 0 => format!("{}\u{1}outputs {first}", p.id),
                 _ => format!("{}\u{1}outputs", p.id),
             };
             if blocks.last().is_none_or(|b| b.key != key) {
@@ -743,7 +756,8 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             let n = (out.index - first + 1).to_string();
             let plain = group.is_some_and(|g| {
                 let of = out.name.strip_suffix(&n).map(str::trim_end);
-                of == Some(g.name.as_str()) || g.kind == 0 && of == Some("Out")
+                let name = g.name.strip_suffix(SPARE_NAME).unwrap_or(&g.name);
+                of == Some(name) || g.kind == 0 && of == Some("Out")
             });
             block.channels.push(ColChannel {
                 key: col_key(&p.id, out.index),

@@ -368,6 +368,7 @@ fn the_version_6_bytes_written_for_other_outputs_are_pinned() {
     let mut p = v4_card();
     let known = |block, id: &str, name: &str, outputs: &[&str]| KnownOutput {
         block,
+        was: None,
         id: id.into(),
         name: name.into(),
         outputs: outputs.iter().map(|o| o.to_string()).collect(),

@@ -1687,13 +1687,18 @@ export function enablePlan(peer, id, on) {
   return { ops: [{ method: "ApplyEndpointCommand", args: [id, on ? "Start" : "Stop"] }] };
 }
 
+const CHANGED = { error: "This has changed meanwhile. Nothing changed; look again." };
+
+/** The calls that give a spare's routes to the device it stands in for (view::alerts), as they are when their turn comes. */
+export const backPlan = (peer) => buildView([peer]).alerts.find((a) => a.movesSpeakers?.ops)?.movesSpeakers ?? CHANGED;
+
 /**
  * The call that settles subscription `id` as it was `read` (view::replaced::Settle): it is pointed
  * at that stream by name alone. Nothing when the engine, asked again now, offers anything else.
  */
 export function settlePlan(peer, id, read) {
   const now = buildView([peer]).alerts.find((a) => a.subscription === id && a.settle)?.settle;
-  if (JSON.stringify(now) !== JSON.stringify(read)) return { error: "This has changed meanwhile. Nothing changed; look again." };
+  if (JSON.stringify(now) !== JSON.stringify(read)) return CHANGED;
   return { ops: [{ method: "SetEndpointAdaptationData", args: [id, streamAdaptation(read.name)] }] };
 }
 
@@ -5749,9 +5754,10 @@ function start() {
     // It changes the engine: not in Locked.
     if (a.settle && !ended && mode === "unlocked") what.append(...settleNodes(a.engineKey, a.subscription, a.about, a.settle));
     if (a.movesSpeakers && !ended && mode === "unlocked") {
-      const b = el("button", "text", a.movesSpeakers.words);
+      const { id, ops, words } = a.movesSpeakers;
+      const b = el("button", "text", words);
       b.type = "button";
-      b.addEventListener("click", () => act(`${a.engine}: speakers`, network.moveSpeakers(a.engineKey, a.movesSpeakers.id)));
+      b.addEventListener("click", () => act(`${a.engine}: speakers`, ops ? network.edit(a.engineKey, backPlan, words) : network.moveSpeakers(a.engineKey, id)));
       what.append(" ", b);
     }
     li.append(el("span", "level", a.level.toUpperCase()), el("span", "who", `${a.engine} · ${a.about}`), what, el("span", "when", when));

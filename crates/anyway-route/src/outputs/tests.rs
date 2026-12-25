@@ -39,18 +39,26 @@ fn on(s: &Speakers) -> &str {
     s.on.as_ref().map_or("", |(id, _)| id)
 }
 
-/// Steps through `looks`, each `ms` after the one before.
+/// Steps through `looks`, each `ms` after the one before and a look of its own.
 fn steps(s: &mut Speakers, now: &mut u64, looks: &[(u64, &Look)]) {
     for (ms, look) in looks {
         *now += ms;
-        s.step(*now, look);
+        s.step(*now, (*now * 100 + 1, &[]), look);
+        s.step(*now, (*now * 100 + 2, &[]), look);
     }
+}
+
+/// Speakers that are on the output `look` says the computer uses.
+fn speakers(look: &Look) -> (Speakers, u64) {
+    let (mut s, mut now) = (Speakers::default(), 0);
+    steps(&mut s, &mut now, &[(0, look), (1_000, look)]);
+    (s, now)
 }
 
 #[test]
 fn the_speakers_follow_a_choice_and_not_a_device_that_is_gone() {
-    let (mut s, mut now) = (Speakers::default(), 0);
     let both = look(&["laptop", "usb"], "usb");
+    let (mut s, mut now) = speakers(&both);
     let chosen = look(&["laptop", "usb"], "laptop");
     let pulled = look(&["laptop"], "laptop");
     steps(&mut s, &mut now, &[(0, &both)]);
@@ -80,27 +88,128 @@ fn the_speakers_follow_a_choice_and_not_a_device_that_is_gone() {
         assert_eq!(on(&s), "usb");
     }
 
-    // While it is away somebody picks another: that is a choice.
-    let three = look(&["laptop", "tv"], "laptop");
-    let tv = look(&["laptop", "tv"], "tv");
-    steps(&mut s, &mut now, &[(0, &three), (1_500, &three)]);
-    assert_eq!(on(&s), "usb");
-    steps(&mut s, &mut now, &[(0, &tv), (1_500, &tv)]);
-    assert_eq!(on(&s), "tv");
+    // While it is away the computer uses one after the other, and what brought that about can't
+    // be told: a person, a television that was plugged in, the engine's own card. Silent.
+    let away = [
+        look(&["laptop", "tv"], "tv"),
+        look(&["laptop", "tv"], "laptop"),
+        look(&["tv"], "tv"),
+        Look::default(),
+        look(&["tv"], "our card"),
+        look(&["tv"], "tv"),
+    ];
+    for look in &away {
+        steps(&mut s, &mut now, &[(60_000, look), (1_500, look)]);
+        assert_eq!(on(&s), "usb");
+    }
     // The name is kept for when it is gone.
-    assert_eq!(s.on.as_ref().unwrap().1, "The tv");
+    assert_eq!(s.on.as_ref().unwrap().1, "The usb");
+    // A press ends it, and so does its return; what the computer uses then is no news.
+    let three = look(&["laptop", "usb", "tv"], "tv");
+    steps(&mut s, &mut now, &[(60_000, &three), (9_000, &three)]);
+    assert_eq!(on(&s), "usb");
+    let picked = look(&["laptop", "usb", "tv"], "laptop");
+    steps(&mut s, &mut now, &[(0, &picked), (1_500, &picked)]);
+    assert_eq!(on(&s), "laptop", "somebody picks another, and it is here");
+    steps(&mut s, &mut now, &[(0, &away[0])]);
+    s.go(&away[0], &away[0].outputs[0]);
+    steps(&mut s, &mut now, &[(0, &away[0]), (9_000, &away[0])]);
+    assert_eq!(on(&s), "laptop");
+}
+
+/// Gone and back between two looks, or its sound broke off: that the computer uses another just
+/// then is no choice.
+#[test]
+fn a_device_that_blinks_keeps_the_speakers() {
+    let both = look(&["laptop", "usb"], "usb");
+    let turned = look(&["laptop", "usb"], "laptop");
+    let went = ["usb".to_string()];
+    for told in [true, false] {
+        let (mut s, mut now) = speakers(&both);
+        now += 100;
+        match told {
+            true => s.step(now, (now * 100, &went), &turned),
+            false => s.doubt(now),
+        }
+        steps(
+            &mut s,
+            &mut now,
+            &[(300, &turned), (3_000, &turned), (9_000, &turned)],
+        );
+        assert_eq!(on(&s), "usb");
+        steps(&mut s, &mut now, &[(0, &both), (2_000, &both)]);
+        steps(&mut s, &mut now, &[(0, &turned), (2_000, &turned)]);
+        assert_eq!(on(&s), "laptop", "a choice later is one");
+    }
+}
+
+/// Windows is asked every 2 s, and a look may have the list from just before a device went and
+/// the default from just after: it stands for longer than a choice takes to settle.
+#[test]
+fn a_look_of_two_moments_is_no_choice() {
+    let both = look(&["laptop", "usb"], "usb");
+    let torn = look(&["laptop", "usb"], "laptop");
+    let after = look(&["laptop"], "laptop");
+    let (mut s, mut now) = speakers(&both);
+    let looks = 1_000_000;
+    for _ in 0..30 {
+        now += 100;
+        s.step(now, (looks, &[]), &torn);
+        assert_eq!(on(&s), "usb");
+    }
+    for _ in 0..30 {
+        now += 100;
+        s.step(now, (looks + 1, &[]), &after);
+    }
+    assert_eq!(on(&s), "usb");
+}
+
+/// At a start of the computer they wait until it is sure what the computer uses. The engine
+/// alone started again: they are what they were, away or not.
+#[test]
+fn after_a_start_the_speakers_are_what_they_were_or_what_the_computer_uses() {
+    let were = SpeakersWere {
+        on: Some(("usb".into(), "The usb".into())),
+        used: Some("usb".into()),
+        boot: Some("one".into()),
+        ..SpeakersWere::default()
+    };
+    let laptop = look(&["laptop"], "laptop");
+    let both = look(&["laptop", "usb"], "laptop");
+    let ours = look(&["laptop"], "our card");
+    let ours_both = look(&["laptop", "usb"], "our card");
+    let after = |boot: Option<&str>, look: &Look| {
+        let (mut s, mut now) = (Speakers::resume(&were, boot), 0);
+        steps(&mut s, &mut now, &[(0, look)]);
+        let first = on(&s).to_string();
+        steps(&mut s, &mut now, &[(5_000, look), (1_500, look)]);
+        (first, on(&s).to_string())
+    };
+    let is = |a: &str, b: &str| (a.to_string(), b.to_string());
+    for same in [Some("one"), None] {
+        assert_eq!(after(same, &laptop), is("usb", "usb"));
+        assert_eq!(after(same, &ours), is("usb", "usb"));
+        assert_eq!(after(same, &ours_both), is("usb", "usb"));
+        assert_eq!(after(same, &both), is("usb", "laptop"), "picked meanwhile");
+    }
+    let other = Some("two");
+    assert_eq!(after(other, &laptop), is("", "laptop"));
+    assert_eq!(after(other, &both), is("", "laptop"));
+    assert_eq!(after(other, &ours_both), is("", "usb"));
+    assert_eq!(after(other, &ours), is("", ""), "never the first listed");
 }
 
 #[test]
 fn the_speakers_are_never_the_engines_own_card() {
-    let (mut s, mut now) = (Speakers::default(), 0);
-    // The card is the system's default, from the start: the output ranked highest, the first of
-    // two alike.
+    // The card is the system's default from the start: none is taken in its place, and a press
+    // is offered the one ranked highest, the first of two alike.
     let mut ours = look(&["hdmi", "laptop", "tv"], "our card");
     ours.outputs[1].priority = 5;
     ours.outputs[2].priority = 5;
-    steps(&mut s, &mut now, &[(0, &ours), (2_000, &ours)]);
-    assert_eq!(on(&s), "laptop");
+    let (mut s, mut now) = speakers(&ours);
+    steps(&mut s, &mut now, &[(90_000, &ours)]);
+    assert_eq!(on(&s), "");
+    assert_eq!(ours.next().unwrap().id, "laptop");
     let mut chosen = ours.clone();
     chosen.default = Some("hdmi".into());
     steps(&mut s, &mut now, &[(0, &chosen), (1_100, &chosen)]);
@@ -108,12 +217,6 @@ fn the_speakers_are_never_the_engines_own_card() {
     // Made the default later: they stay where they are.
     steps(&mut s, &mut now, &[(0, &ours), (1_100, &ours)]);
     assert_eq!(on(&s), "hdmi");
-    // Nothing there at all, then something.
-    let mut s = Speakers::default();
-    s.step(0, &Look::default());
-    assert_eq!(on(&s), "");
-    s.step(50, &ours);
-    assert_eq!(on(&s), "laptop");
 }
 
 /// A system that has what a test says.
@@ -123,7 +226,7 @@ struct Fake(Arc<(Mutex<Now>, Condvar)>);
 #[derive(Default)]
 struct Now {
     look: Look,
-    new: bool,
+    told: Looked,
     /// Those that do not answer.
     hang: Vec<String>,
     refuse: Vec<String>,
@@ -190,14 +293,16 @@ impl Fake {
 
     fn has(&self, look: Look) {
         let mut now = self.now();
-        (now.look, now.new) = (look, true);
+        let before = std::mem::replace(&mut now.look, look.clone());
+        now.told.take_in(&before, look);
     }
 }
 
 impl System for Fake {
-    fn look(&mut self) -> Option<Look> {
+    fn look(&mut self) -> Looked {
         let mut now = self.now();
-        std::mem::take(&mut now.new).then(|| now.look.clone())
+        now.told.count += 1;
+        now.told.take()
     }
 
     fn open(&self) -> Open {
@@ -241,7 +346,31 @@ impl Drop for Rig {
 }
 
 impl Rig {
+    /// With the output the computer uses known for sure, where it uses one.
     fn new(tag: &str, look: Look, copied: bool) -> Rig {
+        let mut rig = Rig::just_started(tag, look, copied);
+        rig.run(1_050);
+        rig
+    }
+
+    /// The engine starts again, the computer too if `boot` is another.
+    fn restart(&mut self, boot: &str) {
+        self.outputs.stop(&mut self.runner);
+        let store = Store::at(self.dir.join("patch.toml"));
+        let outputs = vec!["Out 1".into(), "Out 2".into()];
+        let core = Core::open(store, None, "x", None, outputs, true, 0, 1_000);
+        self.core = Arc::new(Mutex::new(core));
+        let opener = Box::new(|| Ok(Box::new(TestSink::new(2, 48_000)) as Box<dyn Sink>));
+        self.runner = Runner::new(Ipv4Addr::LOCALHOST, opener);
+        let look = self.system.now().look.clone();
+        self.system.0 .0.lock().unwrap().told = Looked::default();
+        self.system.has(look);
+        self.outputs = Outputs::new(Box::new(self.system.clone()), false);
+        self.outputs.boot = Some(boot.into());
+        self.now_ms = 0;
+    }
+
+    fn just_started(tag: &str, look: Look, copied: bool) -> Rig {
         let name = format!("anyway-route-outputs-{}-{tag}", std::process::id());
         let dir = std::env::temp_dir().join(name);
         let _ = std::fs::remove_dir_all(&dir);
@@ -259,10 +388,12 @@ impl Rig {
         let system = Fake::default();
         system.has(look);
         let opener = Box::new(|| Ok(Box::new(TestSink::new(2, 48_000)) as Box<dyn Sink>));
+        let mut outputs = Outputs::new(Box::new(system.clone()), copied);
+        outputs.boot = Some("first".into());
         Rig {
             core: Arc::new(Mutex::new(core)),
             runner: Runner::new(Ipv4Addr::LOCALHOST, opener),
-            outputs: Outputs::new(Box::new(system.clone()), copied),
+            outputs,
             system,
             now_ms: 0,
             dir,
@@ -520,27 +651,29 @@ impl Dice {
     }
 }
 
-/// Devices come and go, a person picks the system's output, and routes change, in any order. At
-/// every look: what is open is open on the very device it is shown as, nothing twice, and
-/// nothing on a device that is not routed to beyond a while. The Speakers are what somebody
-/// chose last, however often devices were pulled out.
+/// Devices come and go, a person picks the system's output or sends the Speakers on, the engine
+/// and the computer start again, and routes change, in any order. At every look: what is open is
+/// open on the very device it is shown as, nothing twice, and nothing on a device that is not
+/// routed to beyond a while. The Speakers are what somebody chose last, however often devices
+/// were pulled out and whatever the system turned to.
 #[test]
 fn whatever_comes_and_goes_nothing_plays_elsewhere() {
     const ALL: [&str; 4] = ["laptop", "usb", "tv", "bt"];
     for seed in 1..=60u64 {
         let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let mut here = vec![0usize, 1];
-        let mut uses = 1usize;
-        let mut chosen = 1usize;
+        // What the system uses, and what the Speakers are to be.
+        let (mut uses, mut is) = (1usize, 1usize);
         let look = |here: &[usize], uses: usize| {
             let ids: Vec<&str> = here.iter().map(|i| ALL[*i]).collect();
             look(&ids, ALL[uses])
         };
         let mut done = Vec::new();
         let mut r = Rig::new(&format!("random-{seed}"), look(&here, uses), seed % 2 == 0);
-        r.run(0);
+        let mut boots = 0;
         for step in 0..40 {
-            let what = match dice.roll(5) {
+            let mut started = false;
+            let what = match dice.roll(8) {
                 0 if here.len() > 1 => {
                     let gone = here.remove(dice.roll(here.len()));
                     if gone == uses {
@@ -560,31 +693,56 @@ fn whatever_comes_and_goes_nothing_plays_elsewhere() {
                     let away: Vec<usize> = (0..4).filter(|i| !here.contains(i)).collect();
                     if let Some(back) = away.first() {
                         here.push(*back);
+                        // Its own is not here: that the system turns to it changes nothing.
+                        if !here.contains(&is) && dice.roll(2) == 0 {
+                            uses = *back;
+                        }
                     }
                     "one is back".to_string()
                 }
                 2 => {
-                    uses = here[dice.roll(here.len())];
-                    chosen = uses;
+                    let to = here[dice.roll(here.len())];
+                    if here.contains(&is) && to != uses {
+                        is = to;
+                    }
+                    uses = to;
                     format!("somebody picks {}", ALL[uses])
+                }
+                3 => {
+                    let sent = lock(&r.core).move_speakers(ALL[uses].to_string());
+                    let known = lock(&r.core).output_groups().iter().any(|g| g.block == 1);
+                    assert_eq!(sent, known && !here.contains(&is), "seed {seed}: {done:#?}");
+                    if sent {
+                        is = uses;
+                    }
+                    "a press".to_string()
+                }
+                4 => {
+                    r.restart(&format!("boot {boots}"));
+                    r.run(0);
+                    started = true;
+                    "the engine starts again".to_string()
+                }
+                5 => {
+                    boots += 1;
+                    r.restart(&format!("boot {boots}"));
+                    (is, started) = (uses, true);
+                    "the computer starts again".to_string()
                 }
                 _ => {
                     let known = lock(&r.core).patch().known_outputs.clone();
                     let mut to = vec![1];
-                    to.extend(
-                        known
-                            .iter()
-                            .filter(|_| dice.roll(2) == 0)
-                            .map(|k| k.first()),
-                    );
+                    let some = known.iter().filter(|_| dice.roll(2) == 0);
+                    to.extend(some.map(|k| k.first()));
                     r.route(1, &to);
                     format!("routed to {to:?}")
                 }
             };
-            // A choice of the one it uses already changes nothing the engine can see.
-            let same = r.outputs.speakers.used.as_deref() == Some(ALL[uses]);
-            if what.starts_with("somebody") && same {
-                chosen = usize::MAX;
+            // The first start of all is of no known boot.
+            if boots == 0 && started {
+                boots = 1;
+                r.restart("boot 1");
+                is = uses;
             }
             r.system.has(look(&here, uses));
             r.run(2_000);
@@ -595,12 +753,7 @@ fn whatever_comes_and_goes_nothing_plays_elsewhere() {
             ));
             let what = &done[done.len().saturating_sub(6)..];
             let speakers = r.outputs.speakers.on.clone().unwrap().0;
-            match ALL.get(chosen) {
-                Some(chosen) => {
-                    assert_eq!(speakers, *chosen, "seed {seed}, step {step}: {what:#?}")
-                }
-                None => chosen = ALL.iter().position(|i| *i == speakers).unwrap(),
-            }
+            assert_eq!(speakers, ALL[is], "seed {seed}, step {step}: {what:#?}");
             let core = lock(&r.core);
             let routed = core.blocks_in_use();
             let known = &core.patch().known_outputs;
@@ -625,8 +778,10 @@ fn whatever_comes_and_goes_nothing_plays_elsewhere() {
                 );
             }
         }
-        r.route(1, &[1]);
-        r.run(11_000);
+        if lock(&r.core).patch().get(1).is_some() {
+            r.route(1, &[1]);
+            r.run(11_000);
+        }
         assert!(r.open().is_empty());
     }
 }
@@ -674,7 +829,7 @@ fn an_error_or_a_fault_in_asking_the_system_ends_nothing() {
     let next = || {
         let began = Instant::now();
         loop {
-            if let Some(look) = new.lock().unwrap().take() {
+            if let Some(look) = new.lock().unwrap().new.take() {
                 return look;
             }
             assert!(began.elapsed() < Duration::from_secs(5), "it ended");
@@ -684,4 +839,163 @@ fn an_error_or_a_fault_in_asking_the_system_ends_nothing() {
     assert_eq!(next(), look(&["laptop"], "laptop"));
     assert_eq!(next(), look(&["laptop", "usb"], "usb"), "nothing between");
     drop(ends);
+}
+
+/// At a start the system may not know yet which output it uses: nothing plays until it does.
+#[test]
+fn nothing_plays_before_the_computers_output_is_known() {
+    let unknown = look(&["pa", "laptop"], "unknown yet");
+    let mut r = Rig::just_started("late", unknown, true);
+    r.run(0);
+    r.route(1, &[257]);
+    r.run(2_500);
+    assert_eq!(r.open(), is(&[]));
+    assert_eq!(r.alert(AlertKind::OutputAway), None, "it may come yet");
+    r.run(1_000);
+    let told = "silent: Speakers: no output chosen";
+    assert_eq!(r.alert(AlertKind::OutputAway).as_deref(), Some(told));
+    let next = Some(("pa".to_string(), "The pa".to_string()));
+    assert_eq!(r.group(1).next, next, "a press names one");
+    // The system says one, and another at once: only what stands.
+    r.system.has(look(&["pa", "laptop"], "pa"));
+    r.run(500);
+    r.system.has(look(&["pa", "laptop"], "laptop"));
+    r.run(900);
+    assert_eq!(r.open(), is(&[]));
+    r.run(300);
+    assert_eq!(r.open(), is(&[(1, "laptop")]));
+    assert_eq!(r.alert(AlertKind::OutputAway), None);
+    let asked = r.system.now().asked.len();
+    assert_eq!(asked, 1, "never the first");
+
+    // The engine's own card is the default for good: a person says where to.
+    let mut r = Rig::new("card-default", look(&["pa"], "our card"), false);
+    r.route(1, &[257]);
+    r.run(9_000);
+    assert_eq!(r.open(), is(&[]));
+    assert!(lock(&r.core).move_speakers("pa".into()));
+    r.run(100);
+    assert_eq!(r.open(), is(&[(1, "pa")]));
+}
+
+/// The engine alone starts again while the Speakers' device is out: silent, as before it did.
+/// The computer starts again: what it uses.
+#[test]
+fn a_start_of_the_engine_ends_no_silence() {
+    let mut r = Rig::new("restart", look(&["laptop", "usb"], "usb"), false);
+    r.route(1, &[257]);
+    r.run(100);
+    assert_eq!(r.open(), is(&[(1, "usb")]));
+    r.system.has(look(&["laptop"], "laptop"));
+    r.run(2_000);
+    r.restart("first");
+    r.run(20_000);
+    assert_eq!(r.open(), is(&[]));
+    let told = "silent: Speakers: The usb is not here";
+    assert_eq!(r.alert(AlertKind::OutputAway).as_deref(), Some(told));
+    // Nothing there at all is said too.
+    r.system.has(Look::default());
+    r.restart("first");
+    r.run(20_000);
+    assert_eq!(r.alert(AlertKind::OutputAway).as_deref(), Some(told));
+    r.system.has(look(&["laptop", "usb"], "laptop"));
+    r.run(100);
+    assert_eq!(r.open(), is(&[(1, "usb")]));
+    r.restart("second");
+    r.run(1_200);
+    assert_eq!(r.open(), is(&[(1, "laptop")]));
+}
+
+/// An output that is no longer there and another of its name: the spare plays, and nothing moves
+/// back by itself.
+#[test]
+fn a_spare_plays_on_the_routes_of_the_one_it_replaces() {
+    let twins = |ids: &[&str]| Look {
+        outputs: ids
+            .iter()
+            .map(|id| SystemOutput {
+                name: "Scarlett".into(),
+                ..output(id, 2)
+            })
+            .collect(),
+        default: None,
+    };
+    let mut r = Rig::new("spare", twins(&["a"]), false);
+    r.route(1, &[513]);
+    r.run(200);
+    assert_eq!(r.open(), is(&[(2, "a")]));
+    r.system.has(twins(&[]));
+    r.run(1_000);
+    r.system.has(twins(&["b"]));
+    r.run(3_000);
+    assert_eq!(r.open(), is(&[]), "the first may be back in a moment");
+    r.run(1_500);
+    assert_eq!(r.open(), is(&[(2, "b")]));
+    let told = "a spare plays: Scarlett";
+    assert_eq!(r.alert(AlertKind::SparePlays).as_deref(), Some(told));
+    r.system.has(twins(&["a", "b"]));
+    r.run(9_000);
+    assert_eq!(r.open(), is(&[(2, "b")]));
+    // Pulled out: the first is there with columns of its own, and nothing plays by itself.
+    r.system.has(twins(&["a"]));
+    r.run(20_000);
+    assert_eq!(r.open(), is(&[]));
+    // Both there and known, one pulled out: the other is no spare.
+    let mut r = Rig::new("twins", twins(&["a", "b"]), false);
+    r.route(1, &[513]);
+    r.run(200);
+    r.system.has(twins(&["b"]));
+    r.run(60_000);
+    assert_eq!(r.open(), is(&[]));
+}
+
+/// Back with fewer channels: what is routed to the rest is silent and said, for the Speakers by
+/// what their device has.
+#[test]
+fn fewer_channels_are_said() {
+    let l = |n| Look {
+        outputs: vec![output("usb", n)],
+        default: Some("usb".into()),
+    };
+    let mut r = Rig::new("fewer", l(8), false);
+    r.route(1, &[258, 519]);
+    r.run(300);
+    r.system.has(l(2));
+    r.run(5_000);
+    let told = "silent: The usb has only 2 outputs now";
+    assert_eq!(r.alert(AlertKind::OutputAway).as_deref(), Some(told));
+    r.system.has(l(1));
+    r.run(5_000);
+    let told = "silent: Speakers: The usb has only 1 output now; The usb has only 1 output now";
+    assert_eq!(r.alert(AlertKind::OutputAway).as_deref(), Some(told));
+    r.system.has(l(8));
+    r.run(5_000);
+    assert_eq!(r.alert(AlertKind::OutputAway), None);
+}
+
+/// An output whose ID is no text for the patch file is opened by the system's own ID of it.
+#[test]
+fn an_output_with_an_odd_id_plays() {
+    let id = "x\ty".repeat(100);
+    let mut r = Rig::new("odd", look(&[&id], &id), false);
+    r.route(1, &[257, 513]);
+    r.run(300);
+    assert_eq!(r.open(), is(&[(1, &id), (2, &id)]));
+}
+
+/// What played on App was heard on the speakers; not where the engine finds none for a minute.
+#[test]
+fn routes_on_app_are_made_on_the_speakers_only_where_they_were_heard() {
+    let mut r = Rig::just_started("heard", Look::default(), true);
+    r.route(1, &[1]);
+    r.run(59_000);
+    assert!(lock(&r.core).speakers_were().app_heard);
+    r.run(2_000);
+    r.system.has(look(&["tv"], "tv"));
+    r.run(5_000);
+    assert_eq!(
+        r.open(),
+        is(&[]),
+        "a television plugged in later is not loud"
+    );
 }

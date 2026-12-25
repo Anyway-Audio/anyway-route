@@ -6,7 +6,7 @@
 //!
 //! An output that is pulled out is silent, and what is routed to it is played nowhere else; it
 //! plays again when it is back. The Speakers are the output the computer uses ([`Speakers`]):
-//! they follow a person who picks another in the system, and not a device that is gone.
+//! they follow a person who picks another in the system, and never a device that is gone.
 //!
 //! What the system does is behind [`System`]: [`crate::pipewire_outputs`] on Linux,
 //! [`DeviceOutputs`] on macOS and Windows, a made-up one in tests.
@@ -21,7 +21,8 @@ use std::time::{Duration, Instant};
 
 use anyway_route_core::core::outputs::{OutputState, SeenOutput, TWICE};
 use anyway_route_core::core::{lock, Shared};
-use anyway_route_core::patch::{KnownOutput, SPEAKERS_BLOCK};
+use anyway_route_core::patch::{output_key, KnownOutput, SPEAKERS_BLOCK};
+use anyway_route_core::speakers::SpeakersWere;
 
 use crate::backoff::Backoff;
 use crate::runner::Runner;
@@ -31,8 +32,15 @@ use crate::sink::Sink;
 /// finds it open.
 const CLOSE_AFTER_MS: u64 = 10_000;
 /// How long the system has to say that the output the computer used before is gone, when it uses
-/// another now: a person's choice is followed only after that.
+/// another now: a person's choice is followed only after that, and only once the system has been
+/// asked again since ([`Looked::count`]). At a start of the computer the same, before the first.
 const CHOICE_AFTER_MS: u64 = 1_000;
+/// For how long after a device went (or its sound broke off), though it is there again, another
+/// output the computer uses is taken for the system's doing and no person's.
+const DOUBT_MS: u64 = 5_000;
+/// How long this engine's first start may find no output at all, before what plays on App counts
+/// as heard on none.
+const NOT_HEARD_MS: u64 = 60_000;
 /// The most outputs open at once.
 pub const MOST_OPEN: usize = 8;
 /// The most threads opening or closing one at once: a system that never answers is asked no more.
@@ -89,6 +97,48 @@ impl Look {
         let id = self.default.as_deref()?;
         self.find(id).map(|o| o.id.as_str())
     }
+
+    /// The one a known output is, by the ID it is kept with.
+    fn known(&self, key: &str) -> Option<&SystemOutput> {
+        self.outputs.iter().find(|o| output_key(&o.id) == key)
+    }
+
+    /// Where a person may send the Speakers: the output the computer uses, or, where that is
+    /// none of these, the one it ranks highest.
+    fn next(&self) -> Option<&SystemOutput> {
+        let best = || self.outputs.iter().rev().max_by_key(|o| o.priority);
+        self.uses().and_then(|id| self.find(id)).or_else(best)
+    }
+}
+
+/// What a system says when it is asked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Looked {
+    /// What there is, if it changed since the last call.
+    pub new: Option<Look>,
+    /// How often it has looked by now. A change is sure once it has looked again: a look may be
+    /// of two moments, the list from before a device went and the default from after.
+    pub count: u64,
+    /// The IDs of those that went since the last call, though they may be back.
+    pub went: Vec<String>,
+}
+
+impl Looked {
+    /// The system has looked again, and there is `look`.
+    pub fn take_in(&mut self, before: &Look, look: Look) {
+        let gone = before.outputs.iter().filter(|o| look.find(&o.id).is_none());
+        self.went.extend(gone.map(|o| o.id.clone()));
+        self.new = Some(look);
+    }
+
+    /// What was not told yet.
+    pub fn take(&mut self) -> Looked {
+        Looked {
+            new: self.new.take(),
+            count: self.count,
+            went: std::mem::take(&mut self.went),
+        }
+    }
 }
 
 /// What is to be opened.
@@ -108,19 +158,19 @@ pub type Open = Arc<dyn Fn(&Ask) -> Result<Box<dyn Sink>, String> + Send + Sync>
 /// The system's side of the sound outputs.
 pub trait System: Send {
     /// What there is, if it changed since the last call. Never waits.
-    fn look(&mut self) -> Option<Look>;
+    fn look(&mut self) -> Looked;
     fn open(&self) -> Open;
 }
 
 /// What a thread that asks the system every `every` says of it: `look`'s answer whenever it is
-/// another. An error (None) or a fault in asking is no sign that the outputs are gone: what was
-/// said stands, and it is asked again the next time. The thread ends when what is returned second
-/// is dropped.
+/// another, and soon after once more. An error (None) or a fault in asking is no sign that the
+/// outputs are gone: what was said stands, and it is asked again the next time. The thread ends
+/// when what is returned second is dropped.
 pub fn asked_every(
     every: Duration,
     mut look: impl FnMut() -> Option<Look> + Send + 'static,
-) -> (Arc<Mutex<Option<Look>>>, SyncSender<()>) {
-    let new: Arc<Mutex<Option<Look>>> = Arc::default();
+) -> (Arc<Mutex<Looked>>, SyncSender<()>) {
+    let new: Arc<Mutex<Looked>> = Arc::default();
     let (ends, ended) = sync_channel(0);
     let shared = new.clone();
     // Without a thread no output is ever listed: the engine plays on its card.
@@ -129,12 +179,18 @@ pub fn asked_every(
         .spawn(move || {
             let mut last = Look::default();
             loop {
+                let mut wait = every;
                 let asked = catch_unwind(AssertUnwindSafe(&mut look)).ok().flatten();
-                if let Some(look) = asked.filter(|l| *l != last) {
-                    last = look.clone();
-                    *shared.lock().unwrap_or_else(PoisonError::into_inner) = Some(look);
+                if let Some(look) = asked {
+                    let mut told = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                    told.count += 1;
+                    if look != last {
+                        wait = every.min(Duration::from_millis(CHOICE_AFTER_MS));
+                        told.take_in(&last, look.clone());
+                        last = look;
+                    }
                 }
-                if ended.recv_timeout(every) != Err(RecvTimeoutError::Timeout) {
+                if ended.recv_timeout(wait) != Err(RecvTimeoutError::Timeout) {
                     return;
                 }
             }
@@ -142,65 +198,121 @@ pub fn asked_every(
     (new, ends)
 }
 
-/// Which output the Speakers are. At first the one the computer uses. When the computer uses
-/// another from then on, they go there too, if the one it used before is still here: then
-/// somebody, or a new device, brought that about. If it is gone, that is why the computer uses
-/// another, and the Speakers stay with what they were: silent, until it is back or a person says
-/// otherwise.
+/// Which output the Speakers are.
+///
+/// At first the one the computer uses, once that has stood for a moment. When the computer uses
+/// another from then on, they go there too, if their own is still here: then somebody, or a new
+/// device, brought that about. While their own is away they are silent, and nothing the system does
+/// changes that: only its return, or a person's press ([`Speakers::go`]). When the engine alone
+/// started again they are what they were before it did.
 #[derive(Debug, Default)]
 struct Speakers {
-    /// The output they are: its ID, and its name for when it is gone.
+    /// The output they are: its ID, and its name for when it is gone. None: not known yet, or the
+    /// computer uses none of its outputs (the engine's own card, say).
     on: Option<(String, String)>,
+    /// What they were when the computer ran last: where it uses none now and that is here, it.
+    before: Option<(String, String)>,
     /// What the computer used, as last settled.
     used: Option<String>,
-    /// What it uses since when, not settled, and whether what it used before went meanwhile.
-    change: Option<(Option<String>, u64, bool)>,
+    change: Option<Change>,
+    /// Their own was away at the last step.
+    away: bool,
+    doubt_until: u64,
+}
+
+/// What the computer uses now, not settled: since when, and how often the system had looked.
+#[derive(Debug)]
+struct Change {
+    to: Option<String>,
+    since_ms: u64,
+    count: u64,
 }
 
 impl Speakers {
-    /// To the output the computer uses, or else the one it ranks highest.
-    fn go(&mut self, look: &Look) {
-        let used = look.uses().and_then(|id| look.find(id));
-        let best = || {
-            let best = look.outputs.iter().rev();
-            best.max_by_key(|o| o.priority)
-        };
-        if let Some(to) = used.or_else(best) {
-            self.on = Some((to.id.clone(), to.name.clone()));
+    /// As they were, if only the engine has started since; `boot` says which start of the
+    /// computer this is. Not known: as if it were the same, which plays nowhere else.
+    fn resume(were: &SpeakersWere, boot: Option<&str>) -> Speakers {
+        let other = |then: &str| boot.is_some_and(|now| now != then);
+        if were.boot.as_deref().is_some_and(other) {
+            return Speakers {
+                before: were.on.clone(),
+                ..Speakers::default()
+            };
         }
-        self.used = used.map(|o| o.id.clone());
-        self.change = None;
+        Speakers {
+            on: were.on.clone(),
+            used: were.used.clone(),
+            ..Speakers::default()
+        }
     }
 
-    fn step(&mut self, now_ms: u64, look: &Look) {
-        if self.on.is_none() {
-            return self.go(look);
-        }
-        if let Some((id, name)) = &mut self.on {
-            if let Some(is) = look.find(id) {
-                name.clone_from(&is.name);
+    /// To this output.
+    fn go(&mut self, look: &Look, to: &SystemOutput) {
+        self.on = Some((to.id.clone(), to.name.clone()));
+        self.used = look.uses().map(str::to_string);
+        self.change = None;
+        self.away = false;
+        self.doubt_until = 0;
+    }
+
+    /// Whether the computer has used `to` for long enough, and the system has looked again.
+    fn settled(&mut self, now_ms: u64, count: u64, to: Option<&str>) -> bool {
+        match &self.change {
+            Some(c) if c.to.as_deref() == to => {
+                now_ms.saturating_sub(c.since_ms) >= CHOICE_AFTER_MS && count > c.count
+            }
+            _ => {
+                self.change = Some(Change {
+                    to: to.map(str::to_string),
+                    since_ms: now_ms,
+                    count,
+                });
+                false
             }
         }
+    }
+
+    /// What they are on went, for a moment at least: another output used now is no choice.
+    fn doubt(&mut self, now_ms: u64) {
+        self.doubt_until = now_ms + DOUBT_MS;
+    }
+
+    /// `looked`: how often the system has looked, and those that went since the last step.
+    fn step(&mut self, now_ms: u64, (count, went): (u64, &[String]), look: &Look) {
         let uses = look.uses();
+        let Some((id, name)) = &mut self.on else {
+            if self.settled(now_ms, count, uses) {
+                let before = self.before.as_ref().map(|(id, _)| id.as_str());
+                if let Some(to) = uses.or(before).and_then(|id| look.find(id)) {
+                    self.go(look, to);
+                }
+            }
+            return;
+        };
+        let Some(is) = look.find(id) else {
+            // Seen away, it is known when it is back: no doubt is left.
+            (self.away, self.change, self.doubt_until) = (true, None, 0);
+            return;
+        };
+        name.clone_from(&is.name);
+        let used = self.used.as_ref();
+        let went = went.contains(id) || used.is_some_and(|u| went.contains(u));
+        if went || used.is_some_and(|u| look.find(u).is_none()) {
+            self.doubt(now_ms);
+        }
+        if std::mem::take(&mut self.away) || now_ms < self.doubt_until {
+            (self.used, self.change) = (uses.map(str::to_string), None);
+            return;
+        }
         if uses == self.used.as_deref() {
             self.change = None;
-            return;
+        } else if self.settled(now_ms, count, uses) {
+            self.used = uses.map(str::to_string);
+            self.change = None;
+            if let Some(is) = uses.and_then(|id| look.find(id)) {
+                self.on = Some((is.id.clone(), is.name.clone()));
+            }
         }
-        let gone = self.used.as_deref().is_some_and(|u| look.find(u).is_none());
-        let (to, since, went) = match self.change.take() {
-            Some((to, since, went)) if to.as_deref() == uses => (to, since, went || gone),
-            // Another again, or the first: what it used before may have gone already.
-            Some((_, _, went)) => (uses.map(str::to_string), now_ms, went || gone),
-            None => (uses.map(str::to_string), now_ms, gone),
-        };
-        if now_ms.saturating_sub(since) < CHOICE_AFTER_MS {
-            self.change = Some((to, since, went));
-            return;
-        }
-        if let (Some(is), false) = (to.as_deref().and_then(|id| look.find(id)), went) {
-            self.on = Some((is.id.clone(), is.name.clone()));
-        }
-        self.used = to;
     }
 }
 
@@ -214,6 +326,8 @@ enum At {
     },
     Open {
         ask: Ask,
+        /// How many outputs it has, as it was opened.
+        channels: u16,
         since_ms: u64,
         /// Nothing is routed to it since.
         idle_ms: Option<u64>,
@@ -239,6 +353,12 @@ pub struct Outputs {
     copied: bool,
     look: Look,
     speakers: Speakers,
+    /// Which start of the computer this is.
+    boot: Option<String>,
+    /// What the Speakers were before this start of the engine has been asked for.
+    resumed: bool,
+    /// One of the outputs may be a spare, which the core knows in a moment.
+    again: bool,
     slots: BTreeMap<u8, Slot>,
     /// Let go of, and to be closed on a thread as soon as one is free.
     closing: Vec<Box<dyn Sink>>,
@@ -259,6 +379,9 @@ impl Outputs {
             copied,
             look: Look::default(),
             speakers: Speakers::default(),
+            boot: crate::boot::id(),
+            resumed: false,
+            again: false,
             slots: BTreeMap::new(),
             closing: Vec::new(),
             threads: Arc::default(),
@@ -276,36 +399,50 @@ impl Outputs {
     /// for a sound device.
     pub fn pass(&mut self, now_ms: u64, unix_ms: u64, core: &Shared, runner: &mut Runner) {
         let looked = self.system.look();
-        let changed = looked.is_some();
-        if let Some(look) = looked {
+        let changed = looked.new.is_some();
+        if let Some(look) = looked.new {
             self.look = look.once_each();
         }
         if !self.offers {
-            if self.look.outputs.is_empty() {
+            let mut core = lock(core);
+            let mut known = core.patch().known_outputs.iter();
+            // None here now; but where the Speakers were known, what is routed to them is silent,
+            // and that is said.
+            let were = looked.count > 0 && known.any(|k| k.block == SPEAKERS_BLOCK);
+            if self.look.outputs.is_empty() && !were {
+                if self.copied && now_ms >= NOT_HEARD_MS {
+                    self.copied = false;
+                    core.app_not_heard(unix_ms);
+                }
                 return;
             }
             self.offers = true;
             runner.offer_others();
-            lock(core).offer_outputs(now_ms, true);
+            core.offer_outputs(now_ms, true);
         }
         let asked = {
             let mut core = lock(core);
-            self.speakers.step(now_ms, &self.look);
+            if !std::mem::replace(&mut self.resumed, true) {
+                self.speakers = Speakers::resume(core.speakers_were(), self.boot.as_deref());
+            }
+            let since = (looked.count, looked.went.as_slice());
+            self.speakers.step(now_ms, since, &self.look);
             // Nowhere but where the person read, though the computer uses another by now.
-            if let Some(id) = core.take_move() {
+            if let Some(key) = core.take_move() {
                 let here = |id: &str| self.look.find(id).is_some();
                 let on = self.speakers.on.as_ref();
                 let failed = self.slots.get(&SPEAKERS_BLOCK);
                 let failed = failed.is_some_and(|s| matches!(s.at, At::Failed { .. }));
                 let silent = failed || on.is_none_or(|(on, _)| !here(on));
-                if silent && self.look.uses() == Some(id.as_str()) {
-                    self.speakers.go(&self.look);
+                let to = self.look.next().filter(|o| output_key(&o.id) == key);
+                if let (true, Some(to)) = (silent, to) {
+                    self.speakers.go(&self.look, to);
                 }
             }
-            let uses = self.look.uses().and_then(|id| self.look.find(id));
-            core.computer_uses(uses.map(|o| (o.id.as_str(), o.name.as_str())));
+            let next = self.look.next().map(|o| (output_key(&o.id), &o.name));
+            core.computer_uses(next.as_ref().map(|(id, name)| (id.as_str(), name.as_str())));
             core.offer_speakers(now_ms, unix_ms, self.copied);
-            if changed {
+            if changed || self.again {
                 let seen = |o: &SystemOutput| SeenOutput {
                     id: o.id.clone(),
                     name: o.name.clone(),
@@ -313,7 +450,7 @@ impl Outputs {
                     twice: o.twice,
                 };
                 let seen: Vec<SeenOutput> = self.look.outputs.iter().map(seen).collect();
-                core.outputs_seen(now_ms, unix_ms, &seen);
+                self.again = core.outputs_seen(now_ms, unix_ms, &seen);
             }
             if let Some((id, name)) = &self.speakers.on {
                 let now = (name.clone(), self.look.find(id).is_some());
@@ -321,6 +458,13 @@ impl Outputs {
                     core.speakers_are(now_ms, unix_ms, &now.0, now.1);
                     self.said = Some(now);
                 }
+                let were = SpeakersWere {
+                    app_heard: core.speakers_were().app_heard,
+                    on: self.speakers.on.clone(),
+                    used: self.speakers.used.clone(),
+                    boot: self.boot.clone(),
+                };
+                core.remember_speakers(unix_ms, were);
             }
             self.asked(&core.blocks_in_use(), &core.patch().known_outputs)
         };
@@ -336,15 +480,15 @@ impl Outputs {
     /// What is to be open: the blocks something is routed to, whose device is here.
     fn asked(&self, in_use: &BTreeSet<u8>, known: &[KnownOutput]) -> BTreeMap<u8, Ask> {
         let ask = |known: &KnownOutput| {
-            let id = match known.block {
-                SPEAKERS_BLOCK => &self.speakers.on.as_ref()?.0,
-                _ => &known.id,
+            let is = match known.block {
+                SPEAKERS_BLOCK => self.look.find(&self.speakers.on.as_ref()?.0)?,
+                _ => self.look.known(&known.id)?,
             };
             let ask = Ask {
                 block: known.block,
-                id: id.clone(),
+                id: is.id.clone(),
                 name: known.name.clone(),
-                channels: self.look.find(id)?.channels,
+                channels: is.channels,
             };
             Some((known.block, ask))
         };
@@ -356,6 +500,9 @@ impl Outputs {
     fn failures(&mut self, now_ms: u64, runner: &mut Runner) {
         for (block, why, sink) in runner.cards_failed() {
             self.closing.push(sink);
+            if block == usize::from(SPEAKERS_BLOCK) {
+                self.speakers.doubt(now_ms);
+            }
             let slot = u8::try_from(block)
                 .ok()
                 .and_then(|b| self.slots.get_mut(&b));
@@ -402,10 +549,12 @@ impl Outputs {
                     // What comes of it is closed there when it comes.
                     Err(TryRecvError::Empty) => At::Closed,
                     Ok(Ok(sink)) if still => {
+                        let channels = u16::try_from(sink.channels()).unwrap_or(u16::MAX);
                         self.closing
                             .extend(runner.set_card(usize::from(block), Some(sink)));
                         At::Open {
                             ask,
+                            channels,
                             since_ms: now_ms,
                             idle_ms: None,
                         }
@@ -427,6 +576,7 @@ impl Outputs {
             }
             At::Open {
                 ask,
+                channels,
                 since_ms,
                 idle_ms,
             } => {
@@ -444,6 +594,7 @@ impl Outputs {
                 if want == Some(&ask) || want.is_none() && same && lingers {
                     At::Open {
                         ask,
+                        channels,
                         since_ms,
                         idle_ms: want.is_none().then_some(idle),
                     }
@@ -537,7 +688,12 @@ impl Outputs {
                 _ => OutputState::Ready,
             };
             if state != slot.told {
-                lock(core).output_is(now_ms, unix_ms, *block, state.clone());
+                let mut core = lock(core);
+                core.output_is(now_ms, unix_ms, *block, state.clone());
+                // The Speakers' own count is known only from the device they play on.
+                if let (At::Open { channels, .. }, SPEAKERS_BLOCK) = (&slot.at, *block) {
+                    core.output_has(now_ms, unix_ms, *block, *channels);
+                }
                 slot.told = state;
             }
         }

@@ -154,6 +154,9 @@ pub struct KnownOutput {
     pub id: String,
     /// The system's name of it.
     pub name: String,
+    /// The ID of the device it was before, where this one was found by its name (a spare).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
     /// One name for each of its outputs.
     pub outputs: Vec<String>,
 }
@@ -172,7 +175,8 @@ impl KnownOutput {
         if self.outputs.is_empty() || self.outputs.len() > usize::from(BLOCK_OUTPUTS) {
             return Err(format!("{at}: it has 1 to {BLOCK_OUTPUTS} outputs"));
         }
-        for text in [&self.id, &self.name].into_iter().chain(&self.outputs) {
+        let texts = [&self.id, &self.name].into_iter().chain(&self.was);
+        for text in texts.chain(&self.outputs) {
             check_text_saved("known_output", text).map_err(|e| format!("{at}: {e}"))?;
         }
         Ok(())
@@ -752,6 +756,19 @@ pub fn cut_text(text: &str) -> &str {
     &text[..end]
 }
 
+/// A system's ID of a sound output as the patch file and a controller take it: itself, or, where it
+/// is longer than MAX_TEXT bytes or has control characters, its start and a number made of all of
+/// it (FNV-1a), so that two such are still two. The same for what it answers.
+pub fn output_key(id: &str) -> String {
+    if check_text("id", id).is_ok() {
+        return id.to_string();
+    }
+    let mix = |h: u64, b: &u8| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
+    let number = id.as_bytes().iter().fold(0xcbf2_9ce4_8422_2325, mix);
+    let start: String = id.chars().filter(|c| !c.is_control()).take(40).collect();
+    format!("{start}#{number:016x}")
+}
+
 /// A location (the engine's DeviceRole): empty is allowed (no location); else at most MAX_TEXT
 /// **bytes**, no control character, and not only spaces. Kept as given: no trimming.
 pub fn check_location(text: &str) -> Result<(), PatchError> {
@@ -964,6 +981,29 @@ impl Patch {
         self.last_id.saturating_add(1)
     }
 
+    /// The part of [`Patch::validate`] about the sound outputs beside the card.
+    pub fn check_outputs(&self) -> Result<(), String> {
+        for (i, k) in self.known_outputs.iter().enumerate() {
+            k.check()?;
+            if self.known_outputs[..i].iter().any(|o| o.block == k.block) {
+                return Err(format!("known_output {} is there twice", k.block));
+            }
+        }
+        let known: usize = self.known_outputs.iter().map(|k| k.outputs.len()).sum();
+        if known > MAX_KNOWN_CHANNELS {
+            return Err(format!(
+                "the sound outputs have {known} channels: at most {MAX_KNOWN_CHANNELS} are kept"
+            ));
+        }
+        if !self.known_outputs.is_empty() && self.outputs.len() > usize::from(BLOCK_OUTPUTS) {
+            return Err(format!(
+                "{} outputs: beside another sound output the card has at most {BLOCK_OUTPUTS}",
+                self.outputs.len()
+            ));
+        }
+        Ok(())
+    }
+
     /// Checks a patch that came from a file, which may have been edited by hand, and raises
     /// `last_id` to the highest id and endpoint present. Returns the first contradiction found.
     pub fn validate(&mut self) -> Result<(), String> {
@@ -1018,24 +1058,7 @@ impl Patch {
             }
         }
         check_location(&self.location).map_err(|e| e.to_string())?;
-        for (i, k) in self.known_outputs.iter().enumerate() {
-            k.check()?;
-            if self.known_outputs[..i].iter().any(|o| o.block == k.block) {
-                return Err(format!("known_output {} is there twice", k.block));
-            }
-        }
-        let known: usize = self.known_outputs.iter().map(|k| k.outputs.len()).sum();
-        if known > MAX_KNOWN_CHANNELS {
-            return Err(format!(
-                "the sound outputs have {known} channels: at most {MAX_KNOWN_CHANNELS} are kept"
-            ));
-        }
-        if !self.known_outputs.is_empty() && self.outputs.len() > usize::from(BLOCK_OUTPUTS) {
-            return Err(format!(
-                "{} outputs: beside another sound output the card has at most {BLOCK_OUTPUTS}",
-                self.outputs.len()
-            ));
-        }
+        self.check_outputs()?;
         let mut highest = self.last_id;
         let mut endpoints: Vec<u32> = Vec::new();
         let mut outputs: Vec<u16> = Vec::new();
@@ -2278,6 +2301,7 @@ mod tests {
         let mut p = patch();
         p.known_outputs.push(KnownOutput {
             block: SPEAKERS_BLOCK,
+            was: None,
             id: String::new(),
             name: "Speakers".into(),
             outputs: vec!["Speakers 1".into(), "Speakers 2".into()],

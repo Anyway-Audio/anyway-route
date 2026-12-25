@@ -3772,8 +3772,20 @@ impl Resolver {
                 s.restart(&mut acts, now_ms, false);
             }
             let joined_or_left = moved(&acts);
-            if before.is_some_and(|m| m != s.map) && !joined_or_left && s.joined.is_some() {
-                acts.push(Action::Refeed { id: sub.id });
+            if before.is_some_and(|m| m != s.map) && !joined_or_left {
+                let failed = |j: &Joined| j.retry_at_ms.is_some();
+                match s.joined.as_ref().map(failed) {
+                    None => {}
+                    // One that failed may well play on its new outputs: at once, not at its
+                    // next try (rule 11).
+                    Some(true) => {
+                        s.restart(&mut acts, now_ms, false);
+                        if let Some(j) = s.joined.as_mut() {
+                            j.retry_at_ms = Some(now_ms + RETRY_MS);
+                        }
+                    }
+                    Some(false) => acts.push(Action::Refeed { id: sub.id }),
+                }
             }
         }
         self.finish(now_ms, acts)

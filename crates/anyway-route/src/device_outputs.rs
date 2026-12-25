@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use anyway_stream_audio::{default_output, output_holds, outputs, OutputInfo};
 
-use crate::outputs::{asked_every, Look, Open, System, SystemOutput};
+use crate::outputs::{asked_every, Look, Looked, Open, System, SystemOutput};
 use crate::sink::{DeviceSink, Sink};
 
 /// How often the system is asked. Windows opens each device for a moment to say what it is.
@@ -31,7 +31,7 @@ fn is_card(id: &str) -> bool {
 
 /// The computer's outputs, asked for until dropped.
 pub struct DeviceOutputs {
-    seen: Arc<Mutex<Option<Look>>>,
+    seen: Arc<Mutex<Looked>>,
     /// Dropped, the thread ends after its look.
     _ends: SyncSender<()>,
 }
@@ -72,7 +72,7 @@ fn look() -> Option<Look> {
 }
 
 impl System for DeviceOutputs {
-    fn look(&mut self) -> Option<Look> {
+    fn look(&mut self) -> Looked {
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         seen.take()
     }
@@ -100,12 +100,12 @@ mod tests {
         let mut outputs = DeviceOutputs::new();
         let began = std::time::Instant::now();
         while began.elapsed() < Duration::from_secs(3) {
-            if let Some(look) = System::look(&mut outputs) {
+            if let Some(look) = System::look(&mut outputs).new {
                 assert!(look
                     .outputs
                     .iter()
                     .all(|o| o.channels > 0 && !is_card(&o.id)));
-                assert!(outputs.look().is_none());
+                assert!(System::look(&mut outputs).new.is_none());
                 return;
             }
             std::thread::sleep(Duration::from_millis(50));

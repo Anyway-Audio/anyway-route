@@ -688,8 +688,8 @@ impl anyway_control_face::Host for EngineHost<'_> {
 
     /// Those of the computer's other sound outputs, after the card's, by their own numbers.
     fn more_outputs(&self, f: &mut dyn FnMut(u16, &str)) {
-        for known in self.core.listed_outputs() {
-            for (number, name) in (known.first()..).zip(&known.outputs) {
+        for (known, names) in self.core.listed_outputs() {
+            for (number, name) in (known.first()..).zip(names) {
                 f(number, name);
             }
         }

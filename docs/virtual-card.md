@@ -156,16 +156,27 @@ any other output. `--no-speakers` offers none of them, nor does the null card.
 - **The Speakers** (outputs 257 and 258) are the output the computer uses. Somebody who picks
   another one in the system's sound settings moves them there, about a second later. **A device
   that is pulled out does not move them**, though the system then uses another: they are silent
-  and red until it is back, or until a person presses "Use" with the name of the output the computer uses now at the alert. At a start
-  they are what the computer uses; where that is Route's own card, the output the system ranks
-  first.
+  and red until it is back, or until a person presses "Use" with an output's name at the alert.
+  Nothing else ends that: while their device is away, no change of the system's output does, as
+  nobody can tell what brought it about. After a start of the computer they are what it uses, once
+  that has stood for a second. After a start of the engine alone they are what they were
+  (`speakers.toml`, beside the patch file). Where the computer uses Route's own card, or none, they
+  are silent, "no output chosen", until a person presses "Use" or chooses one in the system; but
+  for the one they were before, if that is there.
 - **Each other output** has its own columns by its system's name, with all its channels, from output
-  513 on, 256 numbers each. It keeps its numbers for good: pulled out and back, in another socket
-  (by its name, if only one has it), renamed. At most 30 are remembered, with 1,024 channels.
+  513 on, 256 numbers each. It keeps its numbers for good: pulled out and back, renamed. At most 30
+  are remembered, with 1,024 channels.
+- **A spare.** The device is gone for 5 s or longer, and exactly one other has its name (another one
+  of its make, or the same in another socket): that one plays in its place, "(spare)" stands after
+  its name, and alert 38 says so. Not one that has columns of its own already, as two that were
+  plugged in together do; nor any where two have the name. When the first one is back it has
+  columns of its own and nothing moves; "Use the first one" at the alert routes everything there.
   Listed are those that are there or have something routed to them, and for a minute any that went.
 - **Pulled out**, an output is silent and what is routed to it stays: nothing is played anywhere
   else. The stream is received on, so it sounds again as soon as the device is back. Alert 35 says
   which are away, 36 which could not be opened.
+- **Back with fewer channels**: what is routed to the others is silent and red, and alert 35 says
+  how many it has now.
 - **Two devices with one ID** (cheap ones of one make) are shown as one, "(two with one ID)", in red,
   and can't be routed to: the system can't be told which is meant. With one of them pulled out the
   other works.

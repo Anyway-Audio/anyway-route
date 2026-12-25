@@ -335,6 +335,7 @@ fn output_groups(d: &Device, ports: &[Port]) -> Vec<PortGroup> {
     let of = |g: &OutputGroupEntry| {
         let mine = |p: &&Port| d.output_group(p.index).is_some_and(|x| x.first == g.first);
         let kind = match (g.kind, g.now.as_str()) {
+            _ if super::matrix::first_of(g) != g.first => super::matrix::output_fault(g),
             (0, _) => channel_kind(d).map(kind_word).unwrap_or("").to_string(),
             (_, "") => g.name.clone(),
             (_, now) => format!("{}: now {now}", g.name),

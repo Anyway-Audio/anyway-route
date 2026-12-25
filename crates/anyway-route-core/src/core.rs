@@ -21,7 +21,8 @@ use crate::network::{ClockState, FoundEngine, SeenStream, StreamsSeen};
 use crate::patch::{
     check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Follow, Format,
     KnownOutput, MapEntry, MapLine, Patch, PatchError, Played, RouteLine, RoutesEdit, SendStream,
-    Subscription, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, OUTPUTS_VERSION, SEND_PORT, SPEAKERS_BLOCK,
+    Subscription, BLOCK_OUTPUTS, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, OUTPUTS_VERSION, SEND_PORT,
+    SPEAKERS_BLOCK,
 };
 use crate::profile::{audio_bytes, in_mb, Profile};
 use crate::resolve::{self, Action, Fine, Report, Resolver, Sighting, State};
@@ -30,7 +31,8 @@ use crate::send_state::{
     Announced, ClockChange, DeviceState, LinkKind, PtpState, SendAction, SendMachine, SendReport,
     SendRules, SendState,
 };
-use crate::store::{Loaded, Mode, Store};
+use crate::speakers::{self, SpeakersWere};
+use crate::store::{Loaded, Mode, Store, OLDER_KEPT};
 use anyway_control_face::transport::UNICAST_SEND_KEEP_ALIVE_MS;
 use anyway_control_face::{DeviceState as FaceDeviceState, Source as FaceSource};
 
@@ -297,6 +299,9 @@ pub struct Core {
     /// that keeps them (`labels`).
     labels: Labels,
     labels_path: PathBuf,
+    /// What is remembered of the Speakers beside the patch, and where it is kept.
+    speakers: SpeakersWere,
+    speakers_path: PathBuf,
     /// Raised by one each time the streams seen, or the devices found, may have changed: the
     /// generations AnywayEngine's paged lists carry.
     seen_generation: u32,
@@ -736,6 +741,11 @@ impl Core {
         if let Some(line) = labels_unread {
             say(&mut history, line);
         }
+        let speakers_path = speakers::path_beside(store.path());
+        let (speakers, speakers_unread) = speakers::load(&speakers_path);
+        if let Some(line) = speakers_unread {
+            say(&mut history, line);
+        }
         let guards_path = guards::path_beside(store.path());
         let (guards, guards_unread) = guards::load(&guards_path);
         if let Some(line) = guards_unread {
@@ -803,6 +813,8 @@ impl Core {
             outputs: Default::default(),
             labels,
             labels_path,
+            speakers,
+            speakers_path,
             seen_generation: 0,
             found_generation: 0,
             sap: SapDirectory::default(),
@@ -1136,8 +1148,16 @@ impl Core {
         Ok(())
     }
 
+    /// The alert that the patch file is not being written, and why; None: it is.
+    fn not_saved(&mut self, unix_ms: u64, why: Option<String>) {
+        let (kind, on) = (AlertKind::PatchNotSaved, why.is_some());
+        let (changes, moved) = self.health.hold(kind, on, unix_ms, why.unwrap_or_default());
+        self.take_held(unix_ms, changes, moved);
+    }
+
     /// A save worked: if the last ones had failed, say the file is being written again.
     fn note_saved(&mut self, unix_ms: u64) {
+        self.not_saved(unix_ms, None);
         if self.save_failing {
             self.save_failing = false;
             self.say(unix_ms, 0, "the patch file is being saved again");
@@ -1145,19 +1165,18 @@ impl Core {
         if let Some((version, kept)) = self.store.take_raised() {
             // Said for the one an update writes by itself: nobody asked for it.
             if version == OUTPUTS_VERSION {
-                let copy = kept
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
-                self.say(
-                    unix_ms,
-                    0,
-                    format!(
-                        "the patch file is version {version} now, which an Anyway Route before 0.1.0-beta.7 does not read. The file as it was is kept as {}. To go back to an older Anyway Route: stop this one, copy {copy} over patch.toml, and start the older one; changes made since are lost",
-                        kept.display()
-                    ),
-                );
+                let head = format!("the patch file is version {version} now, which an Anyway Route before 0.1.0-beta.7 does not read");
+                let line = match kept {
+                    Some(kept) => {
+                        let copy = kept.file_name().unwrap_or_default().to_string_lossy();
+                        format!(
+                            "{head}. The file as it was is kept as {}. To go back to an older Anyway Route: stop this one, copy {copy} over patch.toml, and start the older one; changes made since are lost",
+                            kept.display()
+                        )
+                    }
+                    None => format!("{head}. The file as it was is not kept: there are {OLDER_KEPT} older ones beside it"),
+                };
+                self.say(unix_ms, 0, line);
             }
         }
     }
@@ -1335,11 +1354,12 @@ impl Core {
         match self.store.save(&self.patch) {
             Ok(()) => self.note_saved(unix_ms),
             // Said once per streak of failures, not on every remembered value.
-            Err(e) if !self.save_failing => {
-                self.save_failing = true;
-                self.say(unix_ms, 0, format!("the patch could not be saved: {e}"));
+            Err(e) => {
+                self.not_saved(unix_ms, Some(e.to_string()));
+                if !std::mem::replace(&mut self.save_failing, true) {
+                    self.say(unix_ms, 0, format!("the patch could not be saved: {e}"));
+                }
             }
-            Err(_) => {}
         }
     }
 
@@ -2488,9 +2508,15 @@ impl Core {
             block: SPEAKERS_BLOCK,
             id: String::new(),
             name: "Speakers".to_string(),
+            was: None,
             outputs: vec!["Speakers 1".to_string(), "Speakers 2".to_string()],
         };
         let first = speakers.first();
+        if !self.room_for_speakers(speakers.outputs.len()) {
+            return;
+        }
+        self.card_within_its_block(now_ms, unix_ms);
+        let copied = copied && self.speakers.app_heard;
         let card = self.patch.active_outputs().len();
         self.patch.known_outputs.push(speakers);
         let mut changed = Vec::new();
@@ -2663,6 +2689,9 @@ impl Core {
         for n in &names {
             check_text("output", n)?;
         }
+        // The numbers after its block are other sound outputs'.
+        let mut names = names;
+        names.truncate(usize::from(BLOCK_OUTPUTS));
         let count = names.len();
         let mut copy = self.patch.clone();
         copy.outputs = names;

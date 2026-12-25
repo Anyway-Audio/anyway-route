@@ -37,7 +37,7 @@ use anyway_route::core::send_state::{SendClock, SendFine, SendRules};
 use anyway_route::core::store::Store;
 use anyway_route::discover::{self, Discover, SapOnly};
 use anyway_route::engine::{Clock, Engine, EngineOptions};
-use anyway_route::outputs::{Look, Open, Outputs, System, SystemOutput};
+use anyway_route::outputs::{Look, Looked, Open, Outputs, System, SystemOutput};
 use anyway_route::runner::{Runner, SinkOpener};
 use anyway_route::send_runner::{SendPath, SessionSends};
 use anyway_route::sink::{Sink, TestSink};
@@ -3019,7 +3019,7 @@ struct MadeUp(Arc<Mutex<MadeUpNow>>);
 
 #[derive(Default)]
 struct MadeUpNow {
-    look: Option<Look>,
+    told: Looked,
     /// Each output opened, in order.
     opened: Vec<(String, TestSink)>,
 }
@@ -3033,10 +3033,11 @@ impl MadeUp {
             priority: 0,
             twice: false,
         };
-        self.0.lock().unwrap().look = Some(Look {
+        let look = Look {
             outputs: ids.iter().map(output).collect(),
             default: Some(default.to_string()),
-        });
+        };
+        self.0.lock().unwrap().told.new = Some(look);
     }
 
     fn opened(&self) -> Vec<String> {
@@ -3046,8 +3047,10 @@ impl MadeUp {
 }
 
 impl System for MadeUp {
-    fn look(&mut self) -> Option<Look> {
-        self.0.lock().unwrap().look.take()
+    fn look(&mut self) -> Looked {
+        let mut now = self.0.lock().unwrap();
+        now.told.count += 1;
+        now.told.take()
     }
 
     fn open(&self) -> Open {

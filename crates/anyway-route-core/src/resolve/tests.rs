@@ -1715,6 +1715,25 @@ fn a_failed_session_is_said_once_and_retried_every_five_seconds() {
     );
 }
 
+/// A person routes it elsewhere: it may well play there, and is joined at once.
+#[test]
+fn a_new_map_ends_the_wait_of_a_failed_session() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let mut one = sub(1, "Desk Mix", Some(&s));
+    let mut sim = sim(&[one.clone()]);
+    let failing = Report {
+        failed: Some("output 7 is not on this device, which has 2".into()),
+        ..playing()
+    };
+    sim.now = 100;
+    sim.report(1, failing);
+    sim.now = 200;
+    one.map[0].output += 1;
+    let acts = sim.r.upsert(sim.now, &one);
+    assert_eq!(joins(&acts), vec![&s]);
+    assert!(joins(&sim.at(199 + RETRY_MS)).is_empty(), "then as ever");
+}
+
 // Rule 12
 
 #[test]

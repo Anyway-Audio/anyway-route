@@ -834,4 +834,29 @@ fn a_route_to_an_output_that_is_gone_is_a_problem() {
     speakers.output_groups[1].state = 2;
     let why = output_fault(&speakers.output_groups[1]);
     assert_eq!(why, "Speakers: Laptop is not here");
+    speakers.output_groups[1].now.clear();
+    let why = output_fault(&speakers.output_groups[1]);
+    assert_eq!(why, "Speakers: no output chosen");
+}
+
+/// A device that came back with fewer outputs is one block still: what is routed to one it lacks
+/// is silent, and the rest plays.
+#[test]
+fn an_output_its_device_lacks_is_silent() {
+    let mut d = with_outputs("b", 1);
+    let mut rest = d.output_groups[2].clone();
+    d.output_groups[2].channels = 1;
+    (rest.first, rest.channels, rest.state) = (514, 1, 2);
+    d.output_groups.insert(3, rest);
+    let m = flat(&[d, sender("s", "Stagebox A", "239.0.0.1:5004")]);
+    let row = row_key("Stagebox A", "239.0.0.1:5004", 2);
+    let usb = m.route(&row, &col_key("b", 514)).unwrap();
+    assert_eq!(usb.kind, StatusKind::NoSound);
+    assert_eq!(usb.reason, "USB has only 1 output now");
+    let all = receives_of(&m);
+    let blocks = &all.iter().find(|d| d.key == "b").unwrap().blocks;
+    let usb = blocks.iter().find(|b| b.name == "USB").unwrap();
+    assert_eq!((blocks.len(), usb.gone), (4, false));
+    let short: Vec<&str> = usb.channels.iter().map(|c| c.short.as_str()).collect();
+    assert_eq!(short, ["1", "2"]);
 }

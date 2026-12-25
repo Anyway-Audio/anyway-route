@@ -3796,8 +3796,8 @@ fn seen(id: &str, name: &str, channels: u16) -> outputs::SeenOutput {
 
 /// The numbers of the ports listed beside the card's, as first and count.
 fn listed(c: &Core) -> Vec<(u16, usize)> {
-    let of = |k: &KnownOutput| (k.first(), k.outputs.len());
-    c.listed_outputs().map(of).collect()
+    let all = c.listed_outputs();
+    all.map(|(k, names)| (k.first(), names.len())).collect()
 }
 
 fn standing(c: &Core, kind: AlertKind) -> Option<String> {
@@ -4059,4 +4059,384 @@ fn an_output_not_found_yet_at_a_start_is_no_alert() {
     c.tick(1_000, 1_000);
     let away = "silent: TV is not here";
     assert_eq!(standing(&c, AlertKind::OutputAway).as_deref(), Some(away));
+}
+
+/// What the patch file holds now is read again, whole, and is what runs.
+fn loads_again(c: &Core, d: &Dir, what: &str) {
+    let text = fs::read_to_string(d.file()).unwrap();
+    match Patch::parse_file(&text) {
+        Err(e) => panic!("{what}: {e:?}"),
+        Ok((p, _)) => {
+            assert_eq!(p.known_outputs, c.patch().known_outputs, "{what}");
+            assert_eq!(p.subscriptions, c.patch().subscriptions, "{what}");
+        }
+    }
+    assert_eq!(standing(c, AlertKind::PatchNotSaved), None, "{what}");
+}
+
+/// Whatever the system calls its outputs and however many channels they get, the file is read
+/// again: 1,024 channels in all, IDs of any length and any characters, a card of 300 outputs.
+#[test]
+fn what_the_system_lists_is_never_kept_so_that_the_file_does_not_load() {
+    let d = Dir::new("load-grow");
+    let mut c = open(&d);
+    c.offer_outputs(0, true);
+    c.offer_speakers(0, 1_000, false);
+    let all = |n: u16| -> Vec<_> {
+        let one = |i| seen(&format!("id{i}"), &format!("Dev {i}"), n);
+        (0..5).map(one).collect()
+    };
+    c.outputs_seen(0, 1_000, &all(2));
+    c.outputs_seen(10, 1_000, &all(256));
+    loads_again(&c, &d, "grown");
+    let sizes: Vec<usize> = listed(&c).iter().map(|(_, n)| *n).collect();
+    assert_eq!(sizes.iter().sum::<usize>(), 1_024, "{sizes:?}");
+
+    for id in ["x".repeat(300), "a\tb".to_string(), "é".repeat(200)] {
+        let d = Dir::new("load-id");
+        let mut c = open(&d);
+        c.add(0, 1_000, sub(1, "a", &[(1, 1)], None)).unwrap();
+        c.offer_outputs(0, true);
+        c.offer_speakers(0, 1_000, false);
+        c.outputs_seen(
+            0,
+            1_000,
+            &[seen(&id, "Dev", 2), seen(&format!("{id}2"), "Dev B", 2)],
+        );
+        loads_again(&c, &d, "an odd ID");
+        assert_eq!(
+            listed(&c),
+            [(257, 2), (513, 2), (769, 2)],
+            "two such are two"
+        );
+        c.add(0, 1_000, sub(2, "b", &[(513, 1)], None)).unwrap();
+        drop(c);
+        let mut c = open(&d);
+        assert_eq!(c.patch().subscriptions.len(), 2);
+        c.offer_outputs(0, true);
+        c.outputs_seen(0, 1_000, &[seen(&id, "Dev", 2)]);
+        assert!(c.output_groups()[1].there, "found again by it");
+    }
+
+    let names = || (1..=300).map(|n| format!("Out {n}")).collect::<Vec<_>>();
+    let d = Dir::new("load-300");
+    let store = Store::at(d.file());
+    let mut c = Core::open(store, None, "x", None, names(), true, 0, 1_000);
+    c.add(0, 1_000, sub(1, "a", &[(2, 1), (280, 2)], None))
+        .unwrap();
+    c.offer_speakers(0, 1_000, false);
+    loads_again(&c, &d, "a wide card");
+    let map = &c.patch().subscriptions[0].map;
+    assert_eq!(map.len(), 1, "280 is no output of the Speakers");
+    // The device is opened only later.
+    let d = Dir::new("load-300-later");
+    let mut c = Core::open(Store::at(d.file()), None, "x", None, vec![], true, 0, 1_000);
+    c.offer_speakers(0, 1_000, false);
+    c.set_outputs(1_000, names()).unwrap();
+    loads_again(&c, &d, "a wide card later");
+}
+
+/// What would be refused at the next start is not written: the last good file stays, the engine
+/// runs on, and says it.
+#[test]
+fn a_patch_that_would_not_load_is_not_written() {
+    let d = Dir::new("not-written");
+    let mut c = open(&d);
+    c.add(0, 1_000, sub(1, "a", &[(1, 1)], None)).unwrap();
+    let good = fs::read(d.file()).unwrap();
+    c.patch.subscriptions[0].name = "x".repeat(300);
+    c.save_remembered(0, 1_000);
+    assert_eq!(fs::read(d.file()).unwrap(), good);
+    let told = standing(&c, AlertKind::PatchNotSaved).unwrap();
+    assert!(told.contains("the last good file is kept"), "{told}");
+    c.patch.subscriptions[0].name = "a".into();
+    c.set_enabled(0, 1_000, 1, false).unwrap();
+    assert_eq!(standing(&c, AlertKind::PatchNotSaved), None);
+    loads_again(&c, &d, "after");
+}
+
+/// Whatever comes and goes and whatever people change, in any order: the file is read again
+/// after every step, with every route there is, and the engine starts on it.
+#[test]
+fn every_patch_the_program_can_reach_loads_again() {
+    let seeds = std::env::var("ANYWAY_ROUTE_REACH_SEEDS");
+    let seeds = seeds.map_or(20, |s| s.parse().unwrap());
+    for seed in 1u64..=seeds {
+        let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut roll = move |n: usize| {
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            (x.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 33) as usize % n
+        };
+        let d = Dir::new(&format!("reach-{seed}"));
+        let wide = [0, 1, 2, 64, 256, 257, 300][roll(7)];
+        let names = |n: usize| -> Vec<String> { (1..=n).map(|n| format!("Out {n}")).collect() };
+        let new = |wide| {
+            Core::open(
+                Store::at(d.file()),
+                None,
+                "x",
+                None,
+                names(wide),
+                true,
+                0,
+                0,
+            )
+        };
+        let mut c = new(wide);
+        let mut now = 0;
+        let text = |roll: &mut dyn FnMut(usize) -> usize| {
+            let part = ["a", "é", "\u{7}", "\n", "\u{1F3B5}", " ", "#", "\"", "\\"][roll(9)];
+            part.repeat([0, 1, 3, 63, 64, 254, 255, 256, 300, 1_100][roll(10)])
+        };
+        for step in 0..40 {
+            now += [0, 50, 6_000, 70_000][roll(4)];
+            let some = |roll: &mut dyn FnMut(usize) -> usize| match roll(3) {
+                0 => 1 + roll(300) as u16,
+                1 => 257 + roll(3) as u16,
+                _ => 513 + 256 * roll(29) as u16 + roll(4) as u16,
+            };
+            let what = roll(13);
+            match what {
+                0 => c.offer_outputs(now, roll(4) > 0),
+                1 => c.offer_speakers(now, 0, roll(2) == 0),
+                2..=5 => {
+                    let one = |roll: &mut dyn FnMut(usize) -> usize| outputs::SeenOutput {
+                        id: match roll(3) {
+                            0 => text(roll),
+                            _ => format!("id{}", roll(40)),
+                        },
+                        name: match roll(3) {
+                            0 => text(roll),
+                            _ => format!("Dev {}", roll(6)),
+                        },
+                        channels: [0, 1, 2, 8, 64, 256, 300, 65_535][roll(8)],
+                        twice: roll(9) == 0,
+                    };
+                    let all: Vec<_> = (0..roll(35)).map(|_| one(&mut roll)).collect();
+                    c.outputs_seen(now, 0, &all);
+                }
+                6 | 7 => {
+                    let id = c.patch().next_id();
+                    let map = [(some(&mut roll), 1), (some(&mut roll), 2)];
+                    let _ = c.add(now, 0, sub(id, &format!("s{id}"), &map, None));
+                }
+                8 => {
+                    let (output, name) = (some(&mut roll), text(&mut roll));
+                    let _ = c.set_port_name(0, true, output, name);
+                }
+                9 => {
+                    let kind = [None, Some(CardKind::Virtual), Some(CardKind::Null)][roll(3)];
+                    let _ = c.set_card(now, 0, kind);
+                }
+                10 => {
+                    let _ = c.add_port(now, 0, true, text(&mut roll));
+                    let _ = c.set_outputs(0, names([2, 300][roll(2)]));
+                }
+                11 => {
+                    let _ = c.set_location(0, text(&mut roll));
+                    let _ = c.set_name(0, text(&mut roll));
+                }
+                _ => c = new(2),
+            }
+            c.tick(now, 0);
+            let text = fs::read_to_string(d.file()).unwrap();
+            let read = Patch::parse_file(&text);
+            let at = format!("seed {seed}, step {step}, {what}");
+            let (read, _) = read.unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            assert_eq!(read.subscriptions, c.patch().subscriptions, "{at}");
+            assert_eq!(read.known_outputs, c.patch().known_outputs, "{at}");
+            assert_eq!(standing(&c, AlertKind::PatchNotSaved), None, "{at}");
+        }
+    }
+}
+
+/// Gone back to an older version, changed there, and on to the newer one again: the history
+/// names a copy of the file as it was then, and the first copy is left alone.
+#[test]
+fn each_way_back_to_an_older_version_is_a_true_copy() {
+    let d = Dir::new("way-back");
+    let mut c = open(&d);
+    c.add(0, 1_000, sub(1, "a", &[(1, 1)], None)).unwrap();
+    let first = fs::read(d.file()).unwrap();
+    c.offer_speakers(0, 1_000, false);
+    drop(c);
+    fs::copy(d.0.join("patch.toml.v3"), d.file()).unwrap();
+    let mut c = open(&d);
+    c.add(0, 1_000, sub(2, "b", &[(2, 1)], None)).unwrap();
+    drop(c);
+    let edited = fs::read(d.file()).unwrap();
+    let mut c = open(&d);
+    c.offer_speakers(0, 1_000, false);
+    let all = c.history().since(0);
+    let line = &all
+        .iter()
+        .find(|e| e.line.contains("version 6"))
+        .unwrap()
+        .line;
+    let copy = "copy patch.toml.v3.2 over patch.toml";
+    assert!(line.contains(copy), "{line}");
+    assert_eq!(fs::read(d.0.join("patch.toml.v3.2")).unwrap(), edited);
+    assert_eq!(fs::read(d.0.join("patch.toml.v3")).unwrap(), first);
+}
+
+/// Another device of the same name in the place of one that is gone is its spare: it plays, and
+/// that is said. One that is known with numbers of its own is not, nor is one of two; and two
+/// plugged in together, one a moment before the other, stay what they are.
+#[test]
+fn a_spare_plays_and_is_told_and_nothing_moves_back_by_itself() {
+    let d = Dir::new("spare");
+    let mut c = open(&d);
+    c.offer_outputs(0, true);
+    let s = |id: &str| seen(id, "Scarlett", 2);
+    assert!(!c.outputs_seen(0, 1_000, &[s("a")]));
+    c.add(0, 1_000, sub(1, "a", &[(513, 1)], None)).unwrap();
+    c.outputs_seen(10_000, 1_000, &[]);
+    // A moment later: it may be the other's turn yet.
+    assert!(c.outputs_seen(11_000, 1_000, &[s("b")]), "asked again");
+    assert_eq!(listed(&c), [(513, 2)]);
+    assert!(!c.outputs_seen(15_000, 1_000, &[s("b")]));
+    let ids = |c: &Core| -> Vec<(u8, String, Option<String>)> {
+        let all = c.patch().known_outputs.iter();
+        all.map(|k| (k.block, k.id.clone(), k.was.clone()))
+            .collect()
+    };
+    let is = |b: u8, id: &str, was: Option<&str>| (b, id.to_string(), was.map(str::to_string));
+    assert_eq!(ids(&c), [is(2, "b", Some("a"))]);
+    let told = |c: &Core| standing(c, AlertKind::SparePlays);
+    assert_eq!(told(&c).as_deref(), Some("a spare plays: Scarlett"));
+    assert_eq!(c.output_groups()[0].name, "Scarlett (spare)");
+    // The first is back: it has columns of its own, and nothing moves. After a restart too.
+    c.outputs_seen(20_000, 1_000, &[s("a"), s("b")]);
+    for _ in 0..2 {
+        assert_eq!(ids(&c), [is(2, "b", Some("a")), is(3, "a", None)]);
+        let back = "a spare plays: Scarlett, and the first one is back";
+        assert_eq!(told(&c).as_deref(), Some(back));
+        drop(c);
+        c = open(&d);
+        c.offer_outputs(0, true);
+        c.outputs_seen(0, 1_000, &[s("a"), s("b")]);
+    }
+    // The spare is pulled out: silent, though the first is there with numbers of its own.
+    c.outputs_seen(10_000, 1_000, &[s("a")]);
+    c.outputs_seen(30_000, 1_000, &[s("a")]);
+    assert_eq!(ids(&c)[0], is(2, "b", Some("a")));
+    assert!(!c.output_groups()[0].there);
+    assert_eq!(told(&c), None);
+    // Given back: the routes are on the first one's own columns.
+    c.outputs_seen(40_000, 1_000, &[s("a"), s("b")]);
+    let map = vec![MapEntry {
+        output: 769,
+        channel: 1,
+    }];
+    c.set_map(40_000, 1_000, 1, map).unwrap();
+    c.tick(40_000, 1_000);
+    assert_eq!(told(&c), None);
+    c.outputs_seen(40_050, 1_000, &[s("a"), s("b")]);
+    assert_eq!(ids(&c), [is(2, "b", None), is(3, "a", None)]);
+
+    // Two of that name: neither, and it is said.
+    let d = Dir::new("spare-two");
+    let mut c = open(&d);
+    c.offer_outputs(0, true);
+    c.outputs_seen(0, 1_000, &[s("a")]);
+    c.add(0, 1_000, sub(1, "a", &[(513, 1)], None)).unwrap();
+    c.outputs_seen(10_000, 1_000, &[]);
+    c.outputs_seen(20_000, 1_000, &[s("b"), s("c")]);
+    assert_eq!(ids(&c)[0], is(2, "a", None));
+    let away = "silent: Scarlett is not here, and 2 others have its name";
+    assert_eq!(standing(&c, AlertKind::OutputAway).as_deref(), Some(away));
+    // The first one is back while its spare is out: it is the one it was, and no spare.
+    let d = Dir::new("spare-back");
+    let mut c = open(&d);
+    c.offer_outputs(0, true);
+    c.outputs_seen(0, 1_000, &[s("a")]);
+    c.add(0, 1_000, sub(1, "a", &[(513, 1)], None)).unwrap();
+    c.outputs_seen(10_000, 1_000, &[]);
+    c.outputs_seen(20_000, 1_000, &[s("b")]);
+    c.outputs_seen(21_000, 1_000, &[s("a")]);
+    assert_eq!(ids(&c), [is(2, "a", None)]);
+    assert_eq!(told(&c), None);
+    // At a start the outputs are found one by one.
+    drop(c);
+    let mut c = open(&d);
+    c.offer_outputs(300, true);
+    assert!(c.outputs_seen(300, 1_000, &[s("b")]));
+    c.outputs_seen(1_500, 1_000, &[s("b"), s("a")]);
+    assert_eq!(ids(&c), [is(2, "a", None), is(3, "b", None)]);
+}
+
+/// Back with fewer channels: the others are silent and said, as a group of their own that is not
+/// here; with nothing routed to them they are listed a minute more.
+#[test]
+fn a_device_back_with_fewer_channels_says_what_is_silent() {
+    let d = Dir::new("fewer");
+    let mut c = open(&d);
+    c.offer_outputs(0, true);
+    c.outputs_seen(0, 1_000, &[seen("usb", "USB", 8)]);
+    c.add(0, 1_000, sub(1, "a", &[(513, 1), (519, 2)], None))
+        .unwrap();
+    c.outputs_seen(1_000, 1_000, &[seen("usb", "USB", 2)]);
+    let groups = |c: &Core| -> Vec<(u16, u16, bool)> {
+        let all = c.output_groups().into_iter();
+        all.map(|g| (g.first, g.channels, g.there)).collect()
+    };
+    assert_eq!(groups(&c), [(513, 2, true), (515, 6, false)]);
+    let told = |c: &Core| standing(c, AlertKind::OutputAway);
+    let only = "silent: USB has only 2 outputs now";
+    assert_eq!(told(&c).as_deref(), Some(only));
+    c.tick(500_000, 1_000);
+    assert_eq!(listed(&c), [(513, 8)], "a route stands there");
+    c.set_map(
+        500_000,
+        1_000,
+        1,
+        vec![MapEntry {
+            output: 513,
+            channel: 1,
+        }],
+    )
+    .unwrap();
+    c.tick(500_000, 1_000);
+    assert_eq!((told(&c), listed(&c)), (None, vec![(513, 2)]));
+    c.outputs_seen(500_000, 1_000, &[seen("usb", "USB", 8)]);
+    assert_eq!(groups(&c), [(513, 8, true)]);
+    // The Speakers, by what the device that is opened has.
+    c.offer_speakers(500_000, 1_000, false);
+    c.speakers_are(500_000, 1_000, "Mono", true);
+    c.output_has(500_000, 1_000, 1, 1);
+    c.add(500_000, 1_000, sub(2, "b", &[(258, 1)], None))
+        .unwrap();
+    c.tick(500_000, 1_000);
+    let only = "silent: Speakers: Mono has only 1 output now";
+    assert_eq!(told(&c).as_deref(), Some(only));
+    c.computer_uses(Some(("usb", "USB")));
+    assert!(!c.move_speakers("usb".into()), "they are not silent");
+}
+
+/// `--no-speakers` once, and the routes on App are never made on the Speakers too: that would be
+/// loud all of a sudden.
+#[test]
+fn after_a_start_without_speakers_nothing_is_routed_to_them() {
+    let d = Dir::new("no-speakers");
+    let mut c = open(&d);
+    c.set_card(0, 1_000, Some(CardKind::Virtual)).unwrap();
+    c.add(0, 1_000, sub(1, "a", &[(1, 1)], None)).unwrap();
+    c.app_not_heard(1_000);
+    assert_eq!(saved(&d).version, 4, "the patch file is not touched for it");
+    drop(c);
+    let mut c = open(&d);
+    c.offer_speakers(0, 1_000, true);
+    assert_eq!(c.patch().subscriptions[0].map.len(), 1);
+    // The file is damaged: nothing is known, and nothing made louder for a guess.
+    let d = Dir::new("no-speakers-damaged");
+    let mut c = open(&d);
+    c.set_card(0, 1_000, Some(CardKind::Virtual)).unwrap();
+    c.add(0, 1_000, sub(1, "a", &[(1, 1)], None)).unwrap();
+    drop(c);
+    fs::write(d.0.join("speakers.toml"), "on = 7").unwrap();
+    let mut c = open(&d);
+    c.offer_speakers(0, 1_000, true);
+    assert_eq!(c.patch().subscriptions[0].map.len(), 1);
 }
