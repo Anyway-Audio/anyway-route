@@ -139,7 +139,7 @@ for _key, _label, _file in [
 
 # The desktop app on Windows and macOS.
 for _name in ["objc2-app-kit", "objc2-core-graphics", "objc2-exception-helper", "objc2-io-surface",
-              "objc2-quartz-core", "objc2-web-kit"]:
+              "objc2-quartz-core", "objc2-user-notifications", "objc2-web-kit"]:
     LICENCE_OVERRIDES[(_name, "0.3.2" if _name != "objc2-exception-helper" else "0.1.1")] = [(
         "MIT, LICENSE-MIT.txt of https://github.com/madsmtm/objc2",
         kept_text("objc2-LICENSE-MIT.txt"),
