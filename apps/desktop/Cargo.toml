@@ -1,0 +1,46 @@
+# The desktop app: a workspace of its own, with its own Cargo.lock, so that no engine build and no
+# small device ever compiles a window or a web view.
+[workspace]
+
+[package]
+name = "anyway-desktop"
+description = "The Anyway desktop app: a window on an engine's page, a tray icon and notifications, for macOS, Windows and Linux"
+# One number with Anyway Route's (src/options.rs tests it).
+version = "0.1.0-beta.6"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+rust-version = "1.95"
+repository = "https://github.com/Anyway-Audio/anyway-route"
+homepage = "https://anyway.audio"
+publish = false
+
+[features]
+# For the shell's own tests (tests/live.mjs): what the core says is read from a file (src/fake.rs),
+# and the window says so. Never in a release.
+fake-core = []
+
+[dependencies]
+# The apps' one core: which engines there are, lost and back, what to notify, and every word of it.
+anyway-route-app = { path = "../../crates/anyway-route-app", features = ["desktop"] }
+# No default features: `dynamic-acl` (permissions given while the program runs) stays out. The tray
+# is spoken over D-Bus in Rust (`linux-ksni`), with no C library to install beside the app.
+tauri = { version = "2.13.1", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11", "dbus", "tray-icon", "linux-ksni", "image-png"] }
+tauri-plugin-single-instance = "2.5.5"
+# 4.18: on the zbus version the tray and the single instance use.
+notify-rust = "4.18, <4.19"
+open = "5.4"
+getrandom = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Whether this desktop shows tray icons at all.
+zbus = "5"
+
+[build-dependencies]
+tauri-build = "2.8.1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

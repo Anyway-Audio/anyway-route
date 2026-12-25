@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! Where the window may go. An engine's page is somebody else's content: from it the window goes
+//! nowhere but to that engine's own origin, and a link to anywhere else is for the browser.
+//!
+//! The app's own page asks for something by a link to [`DO`] on its own origin, with the token of
+//! this visit to it, which no other page is given. There is no other way in: the app has no
+//! command a page could call.
+
+use tauri::Url;
+
+/// The path of a request of the app's own page.
+const DO: &str = "/do";
+
+/// What a page's wish to go somewhere comes to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Go {
+    /// In this window.
+    Here,
+    /// Not a page: something the app's own page asks for.
+    Do(Ask),
+    /// In the person's browser.
+    Browser(Url),
+    No,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ask {
+    Choose(String),
+    Address(String),
+}
+
+pub struct Guard {
+    /// The app's own page.
+    own: Url,
+    /// The engine's page the window is on; None: the app's own.
+    page: Option<Url>,
+    token: String,
+}
+
+impl Guard {
+    pub fn new(own: Url) -> Guard {
+        Guard {
+            own,
+            page: None,
+            token: token(),
+        }
+    }
+
+    pub fn on_own_page(&self) -> bool {
+        self.page.is_none()
+    }
+
+    /// The window goes to the app's own page: the address to load, with a new token.
+    pub fn go_own(&mut self) -> Url {
+        self.page = None;
+        self.token = token();
+        self.own_now()
+    }
+
+    /// The app's own page with the token as it is.
+    pub fn own_now(&self) -> Url {
+        let mut url = self.own.clone();
+        url.set_fragment(Some(&self.token));
+        url
+    }
+
+    /// The window goes to an engine's page. None, and nothing changes, when `url` is not one.
+    pub fn go_page(&mut self, url: &str) -> Option<Url> {
+        let url = engine_page(url).filter(|u| !same_origin(u, &self.own))?;
+        self.page = Some(url.clone());
+        Some(url)
+    }
+
+    /// Whether `url` is where the window is meant to be.
+    pub fn is_here(&self, url: &Url) -> bool {
+        same_origin(url, self.page.as_ref().unwrap_or(&self.own))
+    }
+
+    /// What becomes of the shown page's wish to go to `to`.
+    pub fn judge(&self, to: &Url) -> Go {
+        if same_origin(to, &self.own) {
+            return match &self.page {
+                Some(_) => Go::No,
+                None if to.path() == DO => self.asked(to).map_or(Go::No, Go::Do),
+                None if to.path() == self.own.path() => Go::Here,
+                None => Go::No,
+            };
+        }
+        if self.page.as_ref().is_some_and(|p| same_origin(to, p)) {
+            return Go::Here;
+        }
+        match to.scheme() {
+            "http" | "https" if to.has_host() => Go::Browser(to.clone()),
+            _ => Go::No,
+        }
+    }
+
+    fn asked(&self, to: &Url) -> Option<Ask> {
+        let one = |name: &str| {
+            let mut all = to.query_pairs().filter(|(k, _)| k == name);
+            all.next().map(|(_, v)| v.into_owned())
+        };
+        if one("token").as_deref() != Some(&self.token) {
+            return None;
+        }
+        one("choose")
+            .map(Ask::Choose)
+            .or_else(|| one("address").map(Ask::Address))
+    }
+}
+
+/// `url` when it can be an engine's page: plain http, a host and a port, no user or password.
+fn engine_page(url: &str) -> Option<Url> {
+    let url = Url::parse(url).ok()?;
+    let plain = url.scheme() == "http" && url.username().is_empty() && url.password().is_none();
+    (plain && url.port_or_known_default() != Some(0) && url.has_host()).then_some(url)
+}
+
+/// The same scheme, host and port. Written out, since a scheme of the app's own (`tauri:`) has an
+/// opaque origin, equal to none.
+fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+/// 128 bits nobody can guess, as hex.
+fn token() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the system's random numbers");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OWN: [&str; 2] = [
+        "tauri://localhost/index.html",
+        "http://tauri.localhost/index.html",
+    ];
+    const PAGE: &str = "http://192.0.2.10:8080/";
+
+    fn url(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    fn guard(own: &str) -> Guard {
+        Guard::new(url(own))
+    }
+
+    #[test]
+    fn an_engines_page_stays_on_its_own_origin() {
+        for own in OWN {
+            let mut g = guard(own);
+            g.go_page(PAGE).unwrap();
+            let same = "http://192.0.2.10:8080/?engine=ws%3A%2F%2F192.0.2.11%3A65001%2F#dev";
+            assert_eq!(g.judge(&url(same)), Go::Here);
+            for other in [
+                "http://192.0.2.10/",
+                "http://192.0.2.10:8081/",
+                "https://192.0.2.10:8080/",
+                "http://192.0.2.11:8080/",
+                "https://example.com/",
+                "http://192.0.2.10:8080@example.com/",
+            ] {
+                let to = url(other);
+                assert_eq!(g.judge(&to), Go::Browser(to.clone()), "{other}");
+            }
+        }
+    }
+
+    #[test]
+    fn nothing_but_a_web_page_goes_anywhere() {
+        for own in OWN {
+            let mut g = guard(own);
+            for page in [false, true] {
+                if page {
+                    g.go_page(PAGE).unwrap();
+                }
+                for s in [
+                    "file:///etc/passwd",
+                    "javascript:alert(1)",
+                    "data:text/html,x",
+                    "about:blank",
+                    "about:srcdoc",
+                    "blob:http://192.0.2.10:8080/1",
+                    "mailto:a@example.com",
+                    "ms-settings:x",
+                    "ipc://localhost/x",
+                    "asset://localhost/etc/passwd",
+                ] {
+                    assert_eq!(g.judge(&url(s)), Go::No, "{s}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_engines_page_never_reaches_the_apps_own() {
+        for own in OWN {
+            let mut g = guard(own);
+            let token = g.own_now().fragment().unwrap().to_string();
+            g.go_page(PAGE).unwrap();
+            for path in ["index.html", "do?choose=x", "do?token=T&choose=x", ""] {
+                let to = url(own).join(&path.replace('T', &token)).unwrap();
+                assert_eq!(g.judge(&to), Go::No, "{to}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_apps_own_page_asks_with_the_token_of_this_visit() {
+        for own in OWN {
+            let mut g = guard(own);
+            let first = g.go_own().fragment().unwrap().to_string();
+            let ask = |t: &str, rest: &str| url(own).join(&format!("do?token={t}&{rest}")).unwrap();
+            let chosen = Go::Do(Ask::Choose("a1".into()));
+            assert_eq!(g.judge(&ask(&first, "choose=a1")), chosen);
+            assert_eq!(
+                g.judge(&ask(&first, "address=192.0.2.9%3A65000")),
+                Go::Do(Ask::Address("192.0.2.9:65000".into()))
+            );
+            assert_eq!(g.judge(&ask("", "choose=a1")), Go::No);
+            assert_eq!(g.judge(&ask(&first, "else=a1")), Go::No);
+            assert_eq!(g.judge(&url(own).join("do?choose=a1").unwrap()), Go::No);
+            // Back from an engine's page: the old token is worth nothing.
+            g.go_page(PAGE).unwrap();
+            let second = g.go_own().fragment().unwrap().to_string();
+            assert_ne!(first, second);
+            assert_eq!(g.judge(&ask(&first, "choose=a1")), Go::No);
+            assert_eq!(g.judge(&ask(&second, "choose=a1")), chosen);
+        }
+    }
+
+    #[test]
+    fn only_plain_http_is_taken_for_an_engines_page() {
+        let mut g = guard(OWN[1]);
+        for s in [
+            "https://192.0.2.10/",
+            "tauri://localhost/index.html",
+            "http://tauri.localhost/",
+            "http://user@192.0.2.10:8080/",
+            "file:///x",
+            "",
+            "192.0.2.10:8080",
+        ] {
+            assert_eq!(g.go_page(s), None, "{s}");
+            assert!(g.on_own_page());
+        }
+        assert!(g.go_page("http://[2001:db8::1]:8080/").is_some());
+        assert!(g.is_here(&url("http://[2001:db8::1]:8080/x")));
+        assert!(!g.is_here(&url(OWN[1])));
+    }
+}

@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The app core as the shell sees it. Finding and choosing engines, what is lost and since when,
+//! what to notify and every word of it are the core's (crates/anyway-route-app), one for the phone
+//! and the desktops; the shell draws them. A trait, so that the shell's tests can say what the
+//! core says (src/fake.rs).
+
+pub use anyway_route_app::desktop::{Config, Engine, Notice, Shown, View};
+
+/// Told by the core that [`Core::shown`] or [`Core::notices`] has something new.
+pub type Changed = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+/// The calls of [`App`](anyway_route_app::desktop::App), whose documentation says what each does.
+pub trait Core: Send + Sync {
+    fn shown(&self) -> Shown;
+    fn choose(&self, id: &str);
+    fn choose_address(&self, address: &str) -> Result<(), String>;
+    fn notices(&self) -> Vec<Notice>;
+}
+
+impl Core for anyway_route_app::desktop::App {
+    fn shown(&self) -> Shown {
+        self.shown()
+    }
+
+    fn choose(&self, id: &str) {
+        self.choose(id);
+    }
+
+    fn choose_address(&self, address: &str) -> Result<(), String> {
+        self.choose_address(address)
+    }
+
+    fn notices(&self) -> Vec<Notice> {
+        self.notices()
+    }
+}
+
+/// Nothing said yet.
+pub fn nothing() -> Shown {
+    Shown {
+        title: String::new(),
+        summary: String::new(),
+        problem: false,
+        engines: Vec::new(),
+        view: View::Say {
+            heading: String::new(),
+            lines: Vec::new(),
+            offer: None,
+        },
+        gap: None,
+    }
+}

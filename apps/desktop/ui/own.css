@@ -1,0 +1,79 @@
+/*
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  Copyright (C) 2026 Chase Fiore
+
+  The app's own page, in the routing page's style (page/page.css).
+*/
+
+:root {
+  --fg: #000;
+  --bg: #fff;
+  --mute: rgba(0, 0, 0, 0.6);
+  --line: rgba(0, 0, 0, 0.12);
+  --rule: rgba(0, 0, 0, 0.85);
+  --hl: rgba(0, 0, 0, 0.05);
+  --red: #e2001a;
+  color-scheme: light dark;
+  font-family: "Helvetica Neue", Helvetica, Arial, system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 16px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #fff;
+    --bg: #000;
+    --mute: rgba(255, 255, 255, 0.65);
+    --line: rgba(255, 255, 255, 0.16);
+    --rule: rgba(255, 255, 255, 0.85);
+    --hl: rgba(255, 255, 255, 0.08);
+    --red: #ff3b3b;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 32px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+header { border-bottom: 2px solid var(--rule); padding-bottom: 8px; }
+
+h1, h2 { margin: 0; font-size: 24px; line-height: 32px; letter-spacing: -0.01em; }
+h1 { display: flex; gap: 16px; align-items: center; }
+h3 { margin: 0 0 8px; font-size: 13px; }
+
+main { max-width: 480px; margin-top: 48px; }
+#lines { color: var(--mute); }
+#lines p { margin: 8px 0 0; }
+section, form { margin-top: 40px; }
+
+ul { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+li { border-bottom: 1px solid var(--line); }
+li button {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 12px 0;
+  border: 0;
+  background: none;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+li button:hover { background: var(--hl); }
+li .state { color: var(--mute); }
+li .state.bad { color: var(--red); }
+
+label { display: block; margin-bottom: 8px; font-weight: 700; }
+.field { display: flex; gap: 8px; }
+input { flex: 1; min-width: 0; padding: 8px; border: 1px solid var(--rule); background: var(--bg); }
+button, input { font: inherit; color: inherit; border-radius: 0; }
+form button, #offer button { padding: 8px 16px; border: 1px solid var(--rule); background: var(--fg); color: var(--bg); }
+#offer { margin: 24px 0 0; }
+#gap { min-height: 16px; margin: 8px 0 0; color: var(--mute); }
+#error { min-height: 16px; margin: 8px 0 0; color: var(--red); }
+:focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }

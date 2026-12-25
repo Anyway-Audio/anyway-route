@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- Added to the bundle's own by tauri-build. An engine serves its page over plain HTTP on the
+     local network; the window opens no other origin (src/guard.rs). -->
+<dict>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Anyway finds and controls the audio engines on your network.</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_oca._tcp</string>
+    <string>_ocaws._tcp</string>
+    <string>_http._tcp</string>
+  </array>
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+    <key>NSAllowsArbitraryLoadsInWebContent</key>
+    <true/>
+  </dict>
+</dict>
+</plist>

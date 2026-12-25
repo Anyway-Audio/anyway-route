@@ -1,0 +1,637 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The window, the menus, the tray and the notifications, drawn with Tauri from what the core says.
+
+use std::error::Error;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use tauri::image::Image;
+use tauri::menu::{
+    CheckMenuItem, IsMenuItem, Menu, MenuBuilder, MenuItem, PredefinedMenuItem, Submenu,
+};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionResponse, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WindowEvent, Wry};
+
+use crate::core::{Changed, Config, Core, Notice, Shown, View, nothing};
+use crate::guard::{Ask, Go, Guard};
+use crate::menus::{self, Act, Item, Os, System, clean};
+use crate::options::Options;
+use crate::place::{self, Place};
+use crate::{TRIAL, notify, tray_there};
+
+/// Starts the core.
+pub type Start = fn(Config, Changed) -> Result<Box<dyn Core>, String>;
+
+const WINDOW: &str = "main";
+
+/// The least time between two pages opened in the browser: an engine's page cannot open a
+/// hundred.
+const BROWSER_EVERY: Duration = Duration::from_secs(1);
+
+/// Where Tauri serves the app's own files.
+const OWN: &str = if cfg!(windows) {
+    "http://tauri.localhost/index.html"
+} else {
+    "tauri://localhost/index.html"
+};
+
+struct Shell {
+    /// None once the app ends: its folder is written and its connections closed by then.
+    core: Mutex<Option<Box<dyn Core>>>,
+    guard: Mutex<Guard>,
+    /// What is drawn now.
+    drawn: Mutex<Option<Shown>>,
+    /// The app's own page is loaded and takes what it is to show.
+    own_ready: AtomicBool,
+    /// The person asked for the list of engines: the window stays on it until they choose.
+    picking: AtomicBool,
+    /// They chose: the window goes there, though the core's view may be the same as before.
+    chose: AtomicBool,
+    /// What is wrong with the address typed.
+    error: Mutex<String>,
+    /// A refresh is on its way to the user interface's thread.
+    due: AtomicBool,
+    engines: Submenu<Wry>,
+    tray: Mutex<Option<TrayIcon>>,
+    place: Mutex<Place>,
+    folder: PathBuf,
+    browser: Mutex<Option<Instant>>,
+    /// Closing the window without a tray has been explained.
+    explained: AtomicBool,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Says a failure that leaves the app running.
+fn said<T>(what: &str, r: tauri::Result<T>) -> Option<T> {
+    r.map_err(|e| eprintln!("{what}: {e}")).ok()
+}
+
+pub fn run(options: Options, start: Start) -> Result<(), Box<dyn Error>> {
+    let app = tauri::Builder::default()
+        // First, so that a second start ends before it opens anything.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if let Some(shell) = app.try_state::<Shell>() {
+                if let Ok(Options {
+                    engine: Some(e), ..
+                }) = Options::read(args.into_iter().skip(1))
+                {
+                    shell.ask(app, Ask::Address(e));
+                }
+                open(app);
+            }
+        }))
+        .setup(move |app| setup(app.handle(), options, start))
+        .on_menu_event(|app, event| {
+            if let Some(act) = Act::read(&event.id().0) {
+                do_act(app, act);
+            }
+        })
+        .build(tauri::generate_context!())?;
+    app.run(|app, event| match event {
+        RunEvent::WindowEvent { event, .. } => window_event(app, &event),
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => open(app),
+        RunEvent::Exit => {
+            if let Some(shell) = app.try_state::<Shell>() {
+                shell.keep_place(app);
+                drop(lock(&shell.core).take());
+            }
+        }
+        _ => {}
+    });
+    Ok(())
+}
+
+fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn Error>> {
+    let folder = app.path().app_config_dir()?;
+    let teller = app.clone();
+    let config = Config {
+        state_dir: folder.clone(),
+        engine: options.engine,
+        loopback: true,
+    };
+    let core = start(config, Arc::new(move || refresh_soon(&teller)))?;
+    let first = nothing();
+    let (bar, engines) = menu_bar(app, &first)?;
+    let guard = Guard::new(Url::parse(OWN)?);
+    let url = guard.own_now();
+    let place = Place::load(&folder).fit(&screens(app));
+    app.manage(Shell {
+        core: Mutex::new(Some(core)),
+        guard: Mutex::new(guard),
+        drawn: Mutex::new(None),
+        own_ready: AtomicBool::new(false),
+        picking: AtomicBool::new(false),
+        chose: AtomicBool::new(false),
+        error: Mutex::new(String::new()),
+        due: AtomicBool::new(false),
+        engines,
+        tray: Mutex::new(None),
+        place: Mutex::new(place),
+        folder,
+        browser: Mutex::new(None),
+        explained: AtomicBool::new(false),
+    });
+    window(app, bar, &url, place)?;
+    let tray = said("no tray icon", tray(app, &first));
+    *lock(&app.state::<Shell>().tray) = tray;
+    let watcher = app.clone();
+    // The panel is gone, or GNOME's extension was turned off, while the window was hidden.
+    tray_there::watch(move || {
+        let app = watcher.clone();
+        let _ = watcher.run_on_main_thread(move || {
+            if let Some(w) = app.get_webview_window(WINDOW)
+                && !w.is_visible().unwrap_or(true)
+            {
+                said("window", w.show());
+                said("window", w.minimize());
+            }
+        });
+    });
+    refresh_soon(app);
+    Ok(())
+}
+
+fn screens(app: &AppHandle) -> Vec<place::Screen> {
+    let all = app.available_monitors().unwrap_or_default();
+    all.iter()
+        .map(|m| {
+            let at = m.position().to_logical::<f64>(m.scale_factor());
+            let size = m.size().to_logical::<f64>(m.scale_factor());
+            (at.x, at.y, size.width, size.height)
+        })
+        .collect()
+}
+
+fn window(app: &AppHandle, bar: Menu<Wry>, own: &Url, place: Place) -> tauri::Result<()> {
+    let to = format!("index.html#{}", own.fragment().unwrap_or_default());
+    let (goes, opens) = (app.clone(), app.clone());
+    let mut builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App(to.into()))
+        .title("Anyway")
+        .menu(bar)
+        .inner_size(place.width, place.height)
+        .min_inner_size(place::SMALLEST.0, place::SMALLEST.1)
+        .maximized(place.maximized)
+        .on_navigation(move |url| went(&goes, url))
+        // A page's window.open or target=_blank: never a second window.
+        .on_new_window(move |url, _| {
+            if let Go::Browser(url) = opens.state::<Shell>().judge(&url) {
+                browse(&opens, &url);
+            }
+            NewWindowResponse::Deny
+        })
+        .on_download(|_, _| false)
+        // Microphone, camera, place, clipboard, notifications: none is an engine's page's.
+        .on_permission_request(|_, _| PermissionResponse::Deny)
+        .on_page_load(|window, load| {
+            let shell = window.state::<Shell>();
+            let own = {
+                let guard = lock(&shell.guard);
+                guard.on_own_page() && guard.is_here(load.url())
+            };
+            let ready = own && matches!(load.event(), PageLoadEvent::Finished);
+            shell.own_ready.store(ready, Ordering::SeqCst);
+            if ready {
+                shell.draw_own(&window);
+            }
+        });
+    if let Some((x, y)) = place.at {
+        builder = builder.position(x, y);
+    }
+    let window = builder.build()?;
+    said("zoom", window.set_zoom(place.zoom));
+    Ok(())
+}
+
+/// The shown page wishes to go to `url`: whether the window does.
+fn went(app: &AppHandle, url: &Url) -> bool {
+    let shell = app.state::<Shell>();
+    match shell.judge(url) {
+        Go::Here => return true,
+        Go::Do(ask) => shell.ask(app, ask),
+        Go::Browser(url) => browse(app, &url),
+        Go::No => {}
+    }
+    false
+}
+
+fn browse(app: &AppHandle, url: &Url) {
+    let shell = app.state::<Shell>();
+    let mut last = lock(&shell.browser);
+    if last.is_some_and(|t| t.elapsed() < BROWSER_EVERY) {
+        return;
+    }
+    *last = Some(Instant::now());
+    if let Err(e) = open::that_detached(url.as_str()) {
+        eprintln!("the browser did not open: {e}");
+    }
+}
+
+fn refresh_soon(app: &AppHandle) {
+    let Some(shell) = app.try_state::<Shell>() else {
+        return;
+    };
+    if !shell.due.swap(true, Ordering::SeqCst) {
+        let to = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let shell = to.state::<Shell>();
+            shell.due.store(false, Ordering::SeqCst);
+            said("drawing", shell.refresh(&to));
+        });
+    }
+}
+
+impl Shell {
+    fn judge(&self, url: &Url) -> Go {
+        lock(&self.guard).judge(url)
+    }
+
+    fn ask(&self, app: &AppHandle, ask: Ask) {
+        let error = match (&*lock(&self.core), ask) {
+            (None, _) => return,
+            (Some(core), Ask::Choose(id)) => {
+                core.choose(&id);
+                String::new()
+            }
+            (Some(core), Ask::Address(a)) => core.choose_address(&a).err().unwrap_or_default(),
+        };
+        if error.is_empty() {
+            self.picking.store(false, Ordering::SeqCst);
+            self.chose.store(true, Ordering::SeqCst);
+        }
+        *lock(&self.error) = error;
+        refresh_soon(app);
+    }
+
+    /// Draws what the core says, where it differs from what is drawn.
+    fn refresh(&self, app: &AppHandle) -> tauri::Result<()> {
+        let (notices, new) = match &*lock(&self.core) {
+            Some(core) => (core.notices(), core.shown()),
+            None => return Ok(()),
+        };
+        for notice in notices {
+            say(app, notice);
+        }
+        let Some(window) = app.get_webview_window(WINDOW) else {
+            return Ok(());
+        };
+        let old = lock(&self.drawn).replace(new.clone());
+        let old = old.as_ref();
+        if old.is_none_or(|o| o.title != new.title) {
+            window.set_title(&title(&new.title))?;
+        }
+        if old.is_none_or(|o| o.engines != new.engines) {
+            while self.engines.remove_at(0)?.is_some() {}
+            append(app, &menus::engine_menu(&new), |i| self.engines.append(i))?;
+        }
+        if let Some(tray) = &*lock(&self.tray) {
+            if old.is_none_or(|o| o.engines != new.engines || o.summary != new.summary) {
+                tray.set_menu(Some(tray_menu(app, &new)?))?;
+                tray.set_tooltip(Some(format!("Anyway: {}", clean(&new.summary, 80))))?;
+            }
+            if old.is_none_or(|o| o.problem != new.problem) {
+                let icon = Some(icon(new.problem)?);
+                #[cfg(target_os = "macos")]
+                tray.set_icon_templated(icon)?;
+                #[cfg(not(target_os = "macos"))]
+                tray.set_icon(icon)?;
+            }
+        }
+        let chose = self.chose.swap(false, Ordering::SeqCst);
+        if (chose || old.is_none_or(|o| o.view != new.view)) && !self.picking.load(Ordering::SeqCst)
+        {
+            self.go(&window, &new.view)?;
+        }
+        self.draw_own(&window);
+        Ok(())
+    }
+
+    /// Takes the window to what `view` is about.
+    fn go(&self, window: &WebviewWindow, view: &View) -> tauri::Result<()> {
+        let to = {
+            let mut guard = lock(&self.guard);
+            let page = match view {
+                View::Page { url, .. } => guard.go_page(url),
+                View::Say { .. } => None,
+            };
+            match page {
+                Some(page) => page,
+                // The own page is there already, and is told what is new.
+                None if guard.on_own_page() => return Ok(()),
+                None => guard.go_own(),
+            }
+        };
+        self.own_ready.store(false, Ordering::SeqCst);
+        lock(&self.error).clear();
+        window.navigate(to)
+    }
+
+    /// The list of engines, asked for by the person.
+    fn pick(&self, window: &WebviewWindow) -> tauri::Result<()> {
+        self.picking.store(true, Ordering::SeqCst);
+        self.go(window, &nothing().view)?;
+        self.draw_own(window);
+        Ok(())
+    }
+
+    /// Tells the app's own page what to show, when it is the one in the window.
+    fn draw_own(&self, window: &WebviewWindow) {
+        if !self.own_ready.load(Ordering::SeqCst) {
+            return;
+        }
+        let drawn = lock(&self.drawn);
+        let Some(shown) = &*drawn else { return };
+        let (heading, lines, offer) = match &shown.view {
+            View::Say {
+                heading,
+                lines,
+                offer,
+            } => (heading.as_str(), lines.clone(), offer.clone()),
+            View::Page { .. } => (
+                if self.picking.load(Ordering::SeqCst) {
+                    "Choose an engine"
+                } else {
+                    "This engine gives no page the app can open"
+                },
+                Vec::new(),
+                None,
+            ),
+        };
+        let engines: Vec<_> = shown
+            .engines
+            .iter()
+            .map(|e| {
+                let name = clean(&e.name, 80);
+                serde_json::json!({ "id": e.id, "name": name, "state": clean(&e.state, 80), "ok": e.ok })
+            })
+            .collect();
+        let state = serde_json::json!({
+            "heading": heading,
+            "lines": lines,
+            "offer": offer.map(|(id, words)| serde_json::json!({ "id": id, "words": words })),
+            "engines": engines,
+            "gap": shown.gap,
+            "error": *lock(&self.error),
+        });
+        said("own page", window.eval(format!("window.__show?.({state})")));
+    }
+
+    /// Notes where the window is and writes it down.
+    fn keep_place(&self, app: &AppHandle) {
+        let Some(w) = app.get_webview_window(WINDOW) else {
+            return;
+        };
+        let mut place = lock(&self.place);
+        if w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true) {
+            place.maximized = w.is_maximized().unwrap_or(false);
+            let whole = w.is_fullscreen().unwrap_or(false);
+            if let (false, false, Ok(scale)) = (place.maximized, whole, w.scale_factor()) {
+                if let Ok(size) = w.inner_size() {
+                    let size = size.to_logical::<f64>(scale);
+                    (place.width, place.height) = (size.width, size.height);
+                }
+                if let Ok(at) = w.outer_position() {
+                    let at = at.to_logical::<f64>(scale);
+                    // Wayland answers 0, 0 for wherever it is.
+                    place.at = (at.x != 0.0 || at.y != 0.0).then_some((at.x, at.y));
+                }
+            }
+        }
+        if let Err(e) = place.save(&self.folder) {
+            eprintln!("the window's place is not kept: {e}");
+        }
+    }
+}
+
+fn title(of: &str) -> String {
+    let of = clean(of, 80);
+    let mut parts = vec![TRIAL, &of, "Anyway"];
+    parts.retain(|p| !p.is_empty());
+    parts.dedup();
+    parts.join(" \u{2013} ")
+}
+
+fn say(app: &AppHandle, notice: Notice) {
+    let to = app.clone();
+    notify::show(notice, &app.config().identifier, move || {
+        let app = to.clone();
+        let _ = to.run_on_main_thread(move || open(&app));
+    });
+}
+
+fn window_event(app: &AppHandle, event: &WindowEvent) {
+    let Some(shell) = app.try_state::<Shell>() else {
+        return;
+    };
+    match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            close(app);
+        }
+        WindowEvent::Focused(false) => shell.keep_place(app),
+        _ => {}
+    }
+}
+
+/// Brings the window to the front, wherever it was.
+fn open(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(WINDOW) {
+        said("window", w.show());
+        said("window", w.unminimize());
+        said("window", w.set_focus());
+    }
+}
+
+/// Closes the window into the tray; where the desktop has none, minimizes it.
+fn close(app: &AppHandle) {
+    app.state::<Shell>().keep_place(app);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let there = tray_there::now();
+        let on = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let Some(w) = on.get_webview_window(WINDOW) else {
+                return;
+            };
+            let shell = on.state::<Shell>();
+            if there && lock(&shell.tray).is_some() {
+                said("window", w.hide());
+                return;
+            }
+            said("window", w.minimize());
+            if !shell.explained.swap(true, Ordering::SeqCst) {
+                say(
+                    &on,
+                    Notice {
+                        title: "Anyway goes on watching".into(),
+                        body: "This desktop has no tray, so the window is minimized. To stop, use File, Quit.".into(),
+                    },
+                );
+            }
+        });
+    });
+}
+
+fn do_act(app: &AppHandle, act: Act) {
+    let shell = app.state::<Shell>();
+    let Some(w) = app.get_webview_window(WINDOW) else {
+        return;
+    };
+    let zoom = |steps: Option<i32>| {
+        let mut place = lock(&shell.place);
+        place.zoom = steps.map_or(1.0, |s| place::zoomed(place.zoom, s));
+        said("zoom", w.set_zoom(place.zoom));
+    };
+    match act {
+        Act::Open => open(app),
+        Act::Choose(id) => {
+            shell.ask(app, Ask::Choose(id));
+            open(app);
+        }
+        Act::Other => {
+            open(app);
+            said("own page", shell.pick(&w));
+        }
+        Act::Reload => {
+            // By its address, so that a page that failed to load is loaded, and not its error.
+            let view = lock(&shell.drawn).as_ref().map(|s| s.view.clone());
+            if let Some(view @ View::Page { .. }) = view {
+                said("reload", shell.go(&w, &view));
+            }
+        }
+        Act::Browser => {
+            if let Some(View::Page { url, .. }) = lock(&shell.drawn).as_ref().map(|s| &s.view)
+                && let Some(url) = Url::parse(url).ok().filter(|u| u.scheme() == "http")
+            {
+                browse(app, &url);
+            }
+        }
+        Act::ZoomIn => zoom(Some(1)),
+        Act::ZoomOut => zoom(Some(-1)),
+        Act::ZoomNone => zoom(None),
+        Act::Fullscreen => {
+            said(
+                "full screen",
+                w.set_fullscreen(!w.is_fullscreen().unwrap_or(false)),
+            );
+        }
+        Act::Close => close(app),
+        Act::Source => {
+            if let Ok(url) = Url::parse(env!("CARGO_PKG_REPOSITORY")) {
+                browse(app, &url);
+            }
+        }
+        Act::Quit => app.exit(0),
+    }
+}
+
+fn icon(problem: bool) -> tauri::Result<Image<'static>> {
+    Image::from_bytes(match (cfg!(target_os = "macos"), problem) {
+        (false, false) => include_bytes!("../icons/tray.png").as_slice(),
+        (false, true) => include_bytes!("../icons/tray-problem.png"),
+        (true, false) => include_bytes!("../icons/tray-template.png"),
+        (true, true) => include_bytes!("../icons/tray-template-problem.png"),
+    })
+}
+
+fn tray(app: &AppHandle, shown: &Shown) -> tauri::Result<TrayIcon> {
+    let builder = TrayIconBuilder::with_id("anyway");
+    #[cfg(target_os = "macos")]
+    let builder = builder.icon_templated(icon(false)?);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.icon(icon(false)?);
+    builder
+        .tooltip("Anyway")
+        .menu(&tray_menu(app, shown)?)
+        // Windows: a click opens the window, the other button the menu.
+        .show_menu_on_left_click(!cfg!(windows))
+        .on_tray_icon_event(|tray, event| {
+            if cfg!(target_os = "macos") {
+                return;
+            }
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle().clone();
+                let _ = tray.app_handle().run_on_main_thread(move || open(&app));
+            }
+        })
+        .build(app)
+}
+
+fn tray_menu(app: &AppHandle, shown: &Shown) -> tauri::Result<Menu<Wry>> {
+    let menu = Menu::new(app)?;
+    append(app, &menus::tray_menu(shown), |i| menu.append(i))?;
+    Ok(menu)
+}
+
+/// The menu bar, and its menu "Engine".
+fn menu_bar(app: &AppHandle, shown: &Shown) -> tauri::Result<(Menu<Wry>, Submenu<Wry>)> {
+    let mut bar = MenuBuilder::new(app);
+    let mut engines = None;
+    for (name, items) in menus::bar(Os::HERE, shown) {
+        let menu = Submenu::new(app, name, true)?;
+        append(app, &items, |i| menu.append(i))?;
+        bar = bar.item(&menu);
+        if name == "Engine" {
+            engines = Some(menu);
+        }
+    }
+    let engines = engines.map_or_else(|| Submenu::new(app, "Engine", true), Ok)?;
+    Ok((bar.build()?, engines))
+}
+
+fn append(
+    app: &AppHandle,
+    items: &[Item],
+    to: impl Fn(&dyn IsMenuItem<Wry>) -> tauri::Result<()>,
+) -> tauri::Result<()> {
+    for item in items {
+        match item {
+            Item::Act(id, words, key) => to(&MenuItem::with_id(app, id, words, true, *key)?)?,
+            Item::Engine(id, words, chosen) => to(&CheckMenuItem::with_id(
+                app,
+                id,
+                words,
+                true,
+                *chosen,
+                None::<&str>,
+            )?)?,
+            Item::Say(words) => to(&MenuItem::new(app, words, false, None::<&str>)?)?,
+            Item::Line => to(&PredefinedMenuItem::separator(app)?)?,
+            Item::System(s) => to(&system(app, *s)?)?,
+        }
+    }
+    Ok(())
+}
+
+fn system(app: &AppHandle, item: System) -> tauri::Result<PredefinedMenuItem<Wry>> {
+    use PredefinedMenuItem as P;
+    match item {
+        System::About => P::about(app, Some("About Anyway"), None),
+        System::Services => P::services(app, None),
+        System::Hide => P::hide(app, None),
+        System::HideOthers => P::hide_others(app, None),
+        System::ShowAll => P::show_all(app, None),
+        System::Undo => P::undo(app, None),
+        System::Redo => P::redo(app, None),
+        System::Cut => P::cut(app, None),
+        System::Copy => P::copy(app, None),
+        System::Paste => P::paste(app, None),
+        System::SelectAll => P::select_all(app, None),
+        System::Minimize => P::minimize(app, None),
+        System::Maximize => P::maximize(app, None),
+        System::Fullscreen => P::fullscreen(app, None),
+    }
+}

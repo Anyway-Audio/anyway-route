@@ -1,0 +1,35 @@
+<!doctype html>
+<!--
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  Copyright (C) 2026 Chase Fiore
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Anyway</title>
+<link rel="stylesheet" href="own.css">
+<script type="module" src="own.js"></script>
+</head>
+<body>
+<header><h1><img src="mark.svg" width="32" height="32" alt=""> Anyway</h1></header>
+<main>
+  <div id="say" role="status" aria-live="polite">
+    <h2 id="heading"></h2>
+    <div id="lines"></div>
+  </div>
+  <p id="offer" hidden><button type="button" id="offer-button"></button></p>
+  <section id="found" hidden>
+    <h3>Engines</h3>
+    <ul id="engines"></ul>
+    <p id="gap" role="status"></p>
+  </section>
+  <form id="by-address">
+    <label for="address">Address of an engine</label>
+    <span class="field"><input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.0.2.10"><button type="submit">Open</button></span>
+    <p id="error" role="alert"></p>
+  </form>
+</main>
+</body>
+</html>
