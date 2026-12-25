@@ -73,6 +73,8 @@ pub(super) struct Outputs {
     /// The engine plays on other outputs than its card at all.
     offered: bool,
     now: BTreeMap<u8, Now>,
+    /// The engine's own card is away, though it plays on others.
+    card_away: bool,
     /// The blocks listed at the last look.
     listed: Vec<u8>,
     /// The Speakers are to play on what the computer uses now.
@@ -251,6 +253,19 @@ impl Core {
         }
     }
 
+    /// Whether the engine's own card is there, where the engine plays on others too.
+    pub fn card_is(&mut self, now_ms: u64, unix_ms: u64, there: bool) {
+        if self.outputs.card_away == there {
+            self.outputs.card_away = !there;
+            self.notices.push(Notice::Ports);
+            self.look_at_outputs(now_ms, unix_ms);
+        }
+    }
+
+    pub fn card_away(&self) -> bool {
+        self.outputs.card_away
+    }
+
     fn is_there(&self, block: u8) -> bool {
         self.outputs.now.get(&block).is_some_and(|n| n.there)
     }
@@ -259,6 +274,19 @@ impl Core {
     fn has_route(&self, block: u8) -> bool {
         let maps = self.patch.subscriptions.iter().flat_map(|s| &s.map);
         maps.into_iter().any(|m| block_of(m.output) == block)
+    }
+
+    fn has_enabled_route(&self, block: u8) -> bool {
+        let on = self.patch.subscriptions.iter().filter(|s| s.enabled);
+        on.flat_map(|s| &s.map).any(|m| block_of(m.output) == block)
+    }
+
+    /// What the engine's own card is called beside others: programs use a virtual one.
+    pub fn card_word(&self) -> &'static str {
+        match self.patch.card {
+            Some(_) => "App",
+            None => "Card",
+        }
     }
 
     /// The blocks a stream that is on is routed to: those the engine opens.
@@ -335,6 +363,11 @@ impl Core {
         }
         let in_use = self.blocks_in_use();
         let (mut away, mut failed) = (Vec::new(), Vec::new());
+        // Without other outputs a stream says so itself (no output device).
+        let card = self.outputs.offered && self.outputs.card_away;
+        if card && self.has_enabled_route(0) {
+            away.push(format!("{} is not here", self.card_word()));
+        }
         for group in self.output_groups() {
             if !in_use.contains(&group.block) {
                 continue;

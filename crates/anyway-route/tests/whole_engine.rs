@@ -30,12 +30,14 @@ use anyway_route::core::control::{self};
 use anyway_route::core::core::{lock, Core, Shared};
 use anyway_route::core::core::{NewPatch, NewSend};
 use anyway_route::core::dropouts::Counters;
+use anyway_route::core::health::AlertKind;
 use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
 use anyway_route::core::resolve::Fine;
 use anyway_route::core::send_state::{SendClock, SendFine, SendRules};
 use anyway_route::core::store::Store;
 use anyway_route::discover::{self, Discover, SapOnly};
 use anyway_route::engine::{Clock, Engine, EngineOptions};
+use anyway_route::outputs::{Look, Open, Outputs, System, SystemOutput};
 use anyway_route::runner::{Runner, SinkOpener};
 use anyway_route::send_runner::{SendPath, SessionSends};
 use anyway_route::sink::{Sink, TestSink};
@@ -3009,4 +3011,184 @@ fn an_engines_levels_are_its_sends_its_received_channels_and_what_its_outputs_pl
         f.receives[2].is_none() && f.outputs[2].map(|l| l.peak_db) == Some(f32::NEG_INFINITY)
     });
     engine.stop();
+}
+
+/// A computer's sound outputs as this test says: every one opened is a sink it renders.
+#[derive(Clone, Default)]
+struct MadeUp(Arc<Mutex<MadeUpNow>>);
+
+#[derive(Default)]
+struct MadeUpNow {
+    look: Option<Look>,
+    /// Each output opened, in order.
+    opened: Vec<(String, TestSink)>,
+}
+
+impl MadeUp {
+    fn has(&self, ids: &[&str], default: &str) {
+        let output = |id: &&str| SystemOutput {
+            id: id.to_string(),
+            name: id.to_string(),
+            channels: OUTPUTS as u16,
+            priority: 0,
+        };
+        self.0.lock().unwrap().look = Some(Look {
+            outputs: ids.iter().map(output).collect(),
+            default: Some(default.to_string()),
+        });
+    }
+
+    fn opened(&self) -> Vec<String> {
+        let now = self.0.lock().unwrap();
+        now.opened.iter().map(|(id, _)| id.clone()).collect()
+    }
+}
+
+impl System for MadeUp {
+    fn look(&mut self) -> Option<Look> {
+        self.0.lock().unwrap().look.take()
+    }
+
+    fn open(&self) -> Open {
+        let to = self.0.clone();
+        Arc::new(move |ask| {
+            let sink = TestSink::new(OUTPUTS, RATE);
+            let mut now = to.lock().unwrap();
+            now.opened.push((ask.id.clone(), sink.clone()));
+            Ok(Box::new(sink))
+        })
+    }
+}
+
+/// The longest silence of an output (1-based) in what a card played from `from` on, in ms.
+fn longest_silence(card: &Card, output: usize, from: usize) -> usize {
+    let played = card.out[from..].iter().skip(output - 1).step_by(OUTPUTS);
+    let (mut now, mut longest) = (0, 0);
+    // A tone passes through zero for a sample or two.
+    for sample in played {
+        now = if sample.abs() < 1e-4 { now + 1 } else { 0 };
+        longest = longest.max(now);
+    }
+    longest / (RATE as usize / 1_000)
+}
+
+/// The Speakers pulled out and back, and then the engine's own card: what is on the other one
+/// plays on without a break, nothing is played on any other output, and the stream is received
+/// all the while.
+#[test]
+fn the_speakers_and_the_card_come_and_go_apart() {
+    let Some(interface) = interface() else { return };
+    let dir = Dir::new("speakers-apart");
+    let core = dir.core(true);
+    let app = Arc::new(Mutex::new(Some(TestSink::new(OUTPUTS, RATE))));
+    let opens = app.clone();
+    let opener: SinkOpener = Box::new(move || {
+        let sink = opens.lock().unwrap().clone();
+        sink.map(|s| Box::new(s) as Box<dyn Sink>)
+            .ok_or("no card".into())
+    });
+    let system = MadeUp::default();
+    system.has(&["laptop", "usb"], "usb");
+    let mut runner = Runner::new(interface, opener);
+    runner.set_outputs(Outputs::new(Box::new(system.clone()), false));
+    let engine = Engine::start(
+        core.clone(),
+        runner,
+        no_sends(interface),
+        options(interface, Lookup::Multicast),
+        Box::new(|| {}),
+    )
+    .expect("the engine starts");
+    let name = "anyway-route engine speakers apart";
+    let mut sender = Sender::start(interface, name, Ipv4Addr::new(239, 69, 252, 41), 5161);
+    let known = || lock(&core).listed_outputs().count() == 3;
+    wait(DEADLINE, "the outputs are listed", known);
+    let mut of = sub(name, None);
+    of.map = [3, 257]
+        .map(|output| MapEntry { output, channel: 1 })
+        .into();
+    lock(&core).add(engine.now_ms(), unix_ms(), of).unwrap();
+
+    let first = app.lock().unwrap().clone().unwrap();
+    let mut card = Card::new(&first);
+    card.until(DEADLINE, "the speakers open", || system.opened() == ["usb"]);
+    let last = |system: &MadeUp| system.0.lock().unwrap().opened.last().unwrap().1.clone();
+    let usb = last(&system);
+    let mut speakers = Card::new(&usb);
+    let both = |a: &mut Card, b: &mut Card, ms: u64| {
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(ms) {
+            a.run();
+            b.run();
+        }
+    };
+    both(&mut card, &mut speakers, 1_500);
+    assert_eq!(fine(&core), Some(Fine::Receiving));
+    let from = speakers.out.len() - 50 * BLOCK * OUTPUTS;
+    assert_eq!(longest_silence(&speakers, 1, from), 0, "the speakers play");
+
+    // Pulled out: the system goes on with the laptop's own.
+    let alert = |kind: AlertKind| {
+        let core = lock(&core);
+        let mut all = core.health().alerts().iter();
+        all.find(|a| a.kind == kind).map(|a| a.text.clone())
+    };
+    let from = card.out.len() - 50 * BLOCK * OUTPUTS;
+    let quiet = lines(&core).len();
+    usb.fail("unplugged");
+    system.has(&["laptop"], "laptop");
+    let began = Instant::now();
+    card.until(Duration::from_secs(20), "4 s pass", || {
+        began.elapsed() > Duration::from_secs(4)
+    });
+    assert_eq!(system.opened(), ["usb"], "nothing in its place");
+    let told = "silent: Speakers: usb is not here";
+    assert_eq!(alert(AlertKind::OutputAway).as_deref(), Some(told));
+    assert_eq!(fine(&core), Some(Fine::Receiving));
+    system.has(&["laptop", "usb"], "usb");
+    card.until(DEADLINE, "they are back", || system.opened().len() == 2);
+    assert_eq!(system.opened(), ["usb", "usb"]);
+    let usb = last(&system);
+    let mut speakers = Card::new(&usb);
+    both(&mut card, &mut speakers, 1_500);
+    let back = speakers.out.len() - 50 * BLOCK * OUTPUTS;
+    assert_eq!(longest_silence(&speakers, 1, back), 0, "they play again");
+    assert!(
+        longest_silence(&card, 3, from) <= card.latest_ms as usize,
+        "the card heard nothing of it"
+    );
+    assert_eq!(alert(AlertKind::OutputAway), None);
+    assert_eq!(lines(&core).len(), quiet, "{:?}", lines(&core));
+
+    // The engine's own card goes, and comes back after a while.
+    let from = speakers.out.len() - 50 * BLOCK * OUTPUTS;
+    *app.lock().unwrap() = None;
+    first.fail("the sound server went");
+    let began = Instant::now();
+    speakers.until(Duration::from_secs(20), "2 s pass", || {
+        began.elapsed() > Duration::from_secs(2)
+    });
+    let told = "silent: Card is not here";
+    assert_eq!(alert(AlertKind::OutputAway).as_deref(), Some(told));
+    assert_eq!(fine(&core), Some(Fine::Receiving));
+    let again = TestSink::new(OUTPUTS, RATE);
+    *app.lock().unwrap() = Some(again.clone());
+    speakers.until(Duration::from_secs(12), "the card is opened", || {
+        lock(&core)
+            .health()
+            .alerts()
+            .iter()
+            .all(|a| a.kind != AlertKind::OutputAway)
+    });
+    let mut card = Card::new(&again);
+    both(&mut card, &mut speakers, 1_500);
+    let back = card.out.len() - 50 * BLOCK * OUTPUTS;
+    assert_eq!(longest_silence(&card, 3, back), 0, "it plays again");
+    let late = speakers.latest_ms as usize;
+    assert!(
+        longest_silence(&speakers, 1, from) <= late,
+        "the speakers heard nothing of it"
+    );
+    engine.stop();
+    sender.stop();
 }

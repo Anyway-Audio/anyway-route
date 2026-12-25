@@ -20,6 +20,7 @@ pub mod listing;
 #[cfg(target_os = "macos")]
 pub mod mac_card;
 pub mod mixer_front;
+pub mod outputs;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pipewire_card;
 pub mod ptp_watch;

@@ -937,7 +937,8 @@ impl EngineFacts for EngineHost<'_> {
         out.push(OutputGroupEntry {
             first: 1,
             channels: card.active_outputs().len() as u16,
-            name: if card.card.is_some() { "App" } else { "Card" }.to_string(),
+            name: self.core.card_word().to_string(),
+            state: if self.core.card_away() { 2 } else { 1 },
             ..OutputGroupEntry::default()
         });
         out.extend(more.into_iter().map(|g| {

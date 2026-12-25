@@ -36,6 +36,7 @@ use anyway_stream::ring::ChannelSet;
 use anyway_stream_audio::{AddError, FeedConfig, FeedId, PlayerStats, MAX_FEEDS};
 
 use crate::levels::{LevelHub, Points, ReceivePoint};
+use crate::outputs::Outputs;
 use crate::sink::Sink;
 
 /// Whether the engine may run PTP at all. A runner option, set before the engine starts.
@@ -320,6 +321,8 @@ struct Held {
     session_number: u64,
     /// How long the audio is that it has played, in ms; on several devices, where most of it was.
     played_ms: f64,
+    /// When that was last looked at (Paradiso's local clock).
+    counted_ns: Option<i64>,
     /// Why the session could not be started or played.
     failed: Option<String>,
     /// No room for its audio: tried again until there is.
@@ -383,6 +386,8 @@ pub struct Runner {
     samples: Vec<(u32, Sample)>,
     /// Where the levels are said, when they are read (see set_level_hub).
     level_hub: Option<Arc<LevelHub>>,
+    /// The computer's other sound outputs, until the engine takes them (see set_outputs).
+    outputs: Option<Outputs>,
 }
 
 /// The PTP domain a stream is timed in, if it names PTP; a stream that names traceable time
@@ -1677,9 +1682,24 @@ fn reach_frames(stream_rate: u32, device_rate: Option<u32>) -> u32 {
     })
 }
 
+/// Whether none of the devices a stream is routed to is there: it is received, and silent.
+fn heard_nowhere(cards: &Cards, held: &Held) -> bool {
+    let to = |map: &[Option<u16>]| {
+        let blocks = (0..map.len().div_ceil(BLOCK_OUTPUTS)).filter(|b| plays(part(map, *b)));
+        blocks.map(|b| cards.get(b).is_some()).collect::<Vec<_>>()
+    };
+    let there = to(&held.want);
+    !there.is_empty() && there.iter().all(|there| !there)
+}
+
 /// Adds what each feed has played since the last look, also one removed since, which is then
-/// forgotten.
-fn count_played(cards: &Cards, held: &mut Held) {
+/// forgotten. With no device there is nothing to play, and so nothing it fails to: that time
+/// counts as played, and the output's own alert says that it is silent.
+fn count_played(cards: &Cards, held: &mut Held, now_ns: i64) {
+    let since_ns = held.counted_ns.replace(now_ns);
+    if let (Some(since_ns), true) = (since_ns, heard_nowhere(cards, held)) {
+        held.played_ms += now_ns.saturating_sub(since_ns).max(0) as f64 / 1e6;
+    }
     let mut most = 0.0f64;
     for (block, play) in &mut held.plays {
         let mut frames = 0;
@@ -1708,7 +1728,8 @@ fn report(
     let lead = held.plays.iter().find(|(_, p)| p.feed.is_some());
     let lead = lead.map_or(0, |(block, _)| *block);
     let reach_frames = held.reach_frames(lead, cards.get(lead).map(|s| s.rate()));
-    count_played(cards, held);
+    count_played(cards, held, now_ns);
+    let nowhere = heard_nowhere(cards, held);
     let play = &held.plays[&lead];
     let session = held.session.as_ref();
     let player = play.feed.as_ref().map(|(_, stats)| stats);
@@ -1721,7 +1742,9 @@ fn report(
     let packet_age_ms = last_packet.map(|t| (now_ns.saturating_sub(t).max(0) / 1_000_000) as u64);
     // The link offset is set once the feed's first blocks have played from a clock; with packets
     // taken, its audio is at the output.
-    let playing = last_packet.is_some() && player.is_some_and(|p| p.offset().is_some());
+    // Where the outputs it is for are away, it is received and nothing is amiss with it.
+    let playing =
+        last_packet.is_some() && (nowhere || player.is_some_and(|p| p.offset().is_some()));
     let grandmaster = ptp.and_then(|p| p.status().grandmaster());
     let grandmaster_changed =
         matches!((held.grandmaster, grandmaster), (Some(a), Some(b)) if a != b);
@@ -1920,6 +1943,7 @@ impl Held {
             grandmaster: None,
             session_number: 0,
             played_ms: 0.0,
+            counted_ns: None,
         }
     }
 
@@ -2034,6 +2058,7 @@ impl Runner {
             waits: BTreeMap::new(),
             samples: Vec::new(),
             level_hub: None,
+            outputs: None,
         };
         runner.open();
         runner
@@ -2047,6 +2072,16 @@ impl Runner {
             }
             Err(e) => self.device_error = Some(e),
         }
+    }
+
+    /// The engine is to play on the computer's other sound outputs too. Without them it plays on
+    /// its card alone.
+    pub fn set_outputs(&mut self, outputs: Outputs) {
+        self.outputs = Some(outputs);
+    }
+
+    pub(crate) fn take_outputs(&mut self) -> Option<Outputs> {
+        self.outputs.take()
     }
 
     /// Says through `hub`, while somebody watches, where the engine's levels are read.
@@ -2920,37 +2955,56 @@ impl Runner {
     /// Plays from now on the outputs of `block` (1 and on; 0 is the engine's card, opened by the
     /// runner itself) on this sound device; None: it is gone, or let go of. The subscriptions with
     /// outputs there keep their sessions, and sound on it as soon as there is one again.
-    pub fn set_card(&mut self, block: usize, sink: Option<Box<dyn Sink>>) {
+    /// Answers the device it takes the place of, its feeds fading: close it once they have.
+    pub fn set_card(&mut self, block: usize, sink: Option<Box<dyn Sink>>) -> Option<Box<dyn Sink>> {
         if block == 0 {
-            return;
+            return None;
         }
-        self.cards.1 = true;
-        self.lose(block);
+        self.offer_others();
+        if let Some(old) = self.cards.0.get_mut(&block) {
+            for play in self
+                .held
+                .values_mut()
+                .filter_map(|h| h.plays.get_mut(&block))
+            {
+                play.remove_feeds(&mut **old);
+            }
+        }
+        let old = self.lose(block);
         if let Some(sink) = sink {
             self.cards.0.insert(block, sink);
         }
+        old
+    }
+
+    /// The engine has other sound devices than its card: from now on one that is away, the card
+    /// too, is only silent.
+    pub fn offer_others(&mut self) {
+        self.cards.1 = true;
     }
 
     /// The sound devices of [`Runner::set_card`] that have failed since they were last asked for,
-    /// and why. Each is let go of: what plays on the others is not touched.
-    pub fn cards_failed(&mut self) -> Vec<(usize, String)> {
+    /// why, and the device itself, to be closed. What plays on the others is not touched.
+    pub fn cards_failed(&mut self) -> Vec<(usize, String, Box<dyn Sink>)> {
         let others = self.cards.0.iter().filter(|(block, _)| **block > 0);
         let failed: Vec<(usize, String)> = others
             .filter_map(|(block, sink)| Some((*block, sink.failed()?)))
             .collect();
-        failed.iter().for_each(|(block, _)| self.lose(*block));
-        failed
+        let lost = failed.into_iter();
+        lost.filter_map(|(block, why)| Some((block, why, self.lose(block)?)))
+            .collect()
     }
 
     /// The device of `block` is gone, with the feeds on it.
-    fn lose(&mut self, block: usize) {
-        self.cards.0.remove(&block);
+    fn lose(&mut self, block: usize) -> Option<Box<dyn Sink>> {
+        let lost = self.cards.0.remove(&block);
         for held in self.held.values_mut() {
             if held.plays.contains_key(&block) {
                 held.play_anew(block);
                 keep_memory(held);
             }
         }
+        lost
     }
 
     /// Whether a map can be played: why not, if it can't.

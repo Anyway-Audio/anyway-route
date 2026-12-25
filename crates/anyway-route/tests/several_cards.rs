@@ -295,8 +295,12 @@ fn a_device_pulled_out_and_back_costs_the_other_nothing() {
     let before = packets(&mut rig);
     rig.second().sink.fail("unplugged");
     let failed = rig.runner.cards_failed();
-    assert_eq!(failed, [(1, "unplugged".to_string())]);
-    assert_eq!(rig.runner.cards_failed(), [], "said once");
+    let failed: Vec<_> = failed
+        .iter()
+        .map(|(b, why, _)| (*b, why.as_str()))
+        .collect();
+    assert_eq!(failed, [(1, "unplugged")]);
+    assert!(rig.runner.cards_failed().is_empty(), "said once");
     rig.others.clear();
     assert!(rig.run(500).iter().all(|r| r.joined && r.playing));
     // A change while it is away, for it and for the other.
