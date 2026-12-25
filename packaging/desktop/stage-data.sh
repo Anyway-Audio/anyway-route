@@ -15,7 +15,8 @@ id=audio.anyway.desktop
 date=${3:-}
 if [ -z "$date" ]; then
   epoch=${SOURCE_DATE_EPOCH:-$(git -C "$here" log -1 --format=%ct 2>/dev/null || true)}
-  date=$(date -u -d "@${epoch:-0}" +%Y-%m-%d 2>/dev/null || date -u -r "${epoch:-0}" +%Y-%m-%d)
+  [ -n "$epoch" ] || { echo "stage-data.sh: no DATE, no SOURCE_DATE_EPOCH and no git history" >&2; exit 1; }
+  date=$(date -u -d "@$epoch" +%Y-%m-%d 2>/dev/null || date -u -r "$epoch" +%Y-%m-%d)
 fi
 case "$date" in [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; *) echo "stage-data.sh: '$date' is not a date" >&2; exit 1 ;; esac
 install -d "$dest/usr/share/applications" "$dest/usr/share/metainfo" "$dest/usr/share/icons/hicolor/scalable/apps"

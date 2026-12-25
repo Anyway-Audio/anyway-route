@@ -22,7 +22,7 @@ mkdir -p "$out"
 found=no
 for a in x86_64 aarch64; do
   mkdir -p "$out/$a"
-  for n in anyway-route anyway-route-desktop; do
+  for n in anyway-route anyway-route-desktop anyway; do
     best="" bestver=""
     for f in "$pkgdir"/*.pkg.tar.zst; do
       [ -f "$f" ] || continue
