@@ -332,3 +332,30 @@ fn alerts_alike_in_level_and_time_keep_the_engines_name_order() {
         ["Alpha", "Zulu"]
     );
 }
+
+/// Where the Speakers are silent the alert has a press that names where they go; not while they
+/// work, not for another output, and not where there is nowhere to go.
+#[test]
+fn the_press_that_sends_the_speakers_on_names_where() {
+    let with = |kind: u8, state: u8, next: bool| {
+        let mut d = with_outputs("b", 2);
+        d.output_groups[1].state = state;
+        if !next {
+            d.output_groups[1].next_id.clear();
+        }
+        d.alerts = vec![AlertEntry {
+            kind,
+            level: 2,
+            ..AlertEntry::default()
+        }];
+        alert_list(&[d])[0].moves_speakers.clone()
+    };
+    let to = Some(MovesTo {
+        id: "id tv".into(),
+        words: "Use TV".into(),
+    });
+    assert_eq!((with(34, 2, true), with(35, 3, true)), (to.clone(), to));
+    for none in [with(34, 1, true), with(34, 2, false), with(32, 2, true)] {
+        assert_eq!(none, None);
+    }
+}

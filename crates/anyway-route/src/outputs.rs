@@ -241,9 +241,19 @@ impl Outputs {
         let asked = {
             let mut core = lock(core);
             self.speakers.step(now_ms, &self.look);
-            if core.take_move() {
-                self.speakers.go(&self.look);
+            // Nowhere but where the person read, though the computer uses another by now.
+            if let Some(id) = core.take_move() {
+                let here = |id: &str| self.look.find(id).is_some();
+                let on = self.speakers.on.as_ref();
+                let failed = self.slots.get(&SPEAKERS_BLOCK);
+                let failed = failed.is_some_and(|s| matches!(s.at, At::Failed { .. }));
+                let silent = failed || on.is_none_or(|(on, _)| !here(on));
+                if silent && self.look.uses() == Some(id.as_str()) {
+                    self.speakers.go(&self.look);
+                }
             }
+            let uses = self.look.uses().and_then(|id| self.look.find(id));
+            core.computer_uses(uses.map(|o| (o.id.as_str(), o.name.as_str())));
             core.offer_speakers(now_ms, unix_ms, self.copied);
             if changed {
                 let seen = |o: &SystemOutput| SeenOutput {
@@ -444,12 +454,14 @@ impl Outputs {
     /// Closes what was let go of, each on a thread: a system may take its time.
     fn close(&mut self) {
         while self.at_work() < MOST_THREADS {
-            let (working, Some(mut sink)) = (self.threads.clone(), self.closing.pop()) else {
+            let (working, Some(sink)) = (self.threads.clone(), self.closing.pop()) else {
                 return;
             };
             let thread = std::thread::Builder::new().name("route-output".into());
             let _ = thread.spawn(move || {
+                // Counted until the sink is closed: what is declared last goes first.
                 let _working = working;
+                let mut sink = sink;
                 let began = Instant::now();
                 while sink.feeds() > 0 && began.elapsed() < FADE {
                     std::thread::sleep(Duration::from_millis(5));

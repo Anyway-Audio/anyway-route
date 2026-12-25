@@ -477,7 +477,7 @@ export function readAcknowledged(r) {
 
 /** The outputs of one sound device of the engine's computer (AnywayEngine class version 4, GetOutputGroups). */
 export function readOutputGroup(r) {
-  return { first: r.u16(), channels: r.u16(), kind: r.u8(), name: r.string(), now: r.string(), state: r.u8() };
+  return { first: r.u16(), channels: r.u16(), kind: r.u8(), name: r.string(), now: r.string(), state: r.u8(), next: r.string(), nextId: r.string() };
 }
 
 /** The engine's events cutoff (AnywayEngine class version 2, GetEventsCleared): its newest event's number and time when last cleared; 0 and 0 never. */
@@ -3176,9 +3176,9 @@ export class Peer {
     return this.callEngine(ENGINE_CALLS.clearEvents, 0, new Uint8Array(0), () => this.readMember("eventsCleared"), "eventsCleared");
   }
 
-  /** AnywayEngine MoveSpeakers (class version 4): the Speakers play on what the computer uses now. */
-  moveSpeakers() {
-    return this.callEngine(ENGINE_CALLS.moveSpeakers, 0, new Uint8Array(0), () => {}, "outputGroups");
+  /** AnywayEngine MoveSpeakers (class version 4): the Speakers, silent now, play on output `id`, which the computer uses. */
+  moveSpeakers(id) {
+    return this.callEngine(ENGINE_CALLS.moveSpeakers, 1, stringBytes(id), () => {}, "outputGroups");
   }
 
   /**
@@ -3679,8 +3679,10 @@ export class Network {
   }
 
   /** Has engine `key`'s Speakers play on what its computer uses now (MoveSpeakers). */
-  async moveSpeakers(key) {
-    await this.reach(key).moveSpeakers();
+  async moveSpeakers(key, id) {
+    await this.reach(key).moveSpeakers(id).catch(() => {
+      throw new Error("this has changed since; look again");
+    });
   }
 
   /** Clears engine `key`'s events for every controller (ClearEvents): its log is kept. */
@@ -5747,9 +5749,9 @@ function start() {
     // It changes the engine: not in Locked.
     if (a.settle && !ended && mode === "unlocked") what.append(...settleNodes(a.engineKey, a.subscription, a.about, a.settle));
     if (a.movesSpeakers && !ended && mode === "unlocked") {
-      const b = el("button", "text", "Use current output");
+      const b = el("button", "text", a.movesSpeakers.words);
       b.type = "button";
-      b.addEventListener("click", () => act(`${a.engine}: speakers`, network.moveSpeakers(a.engineKey)));
+      b.addEventListener("click", () => act(`${a.engine}: speakers`, network.moveSpeakers(a.engineKey, a.movesSpeakers.id)));
       what.append(" ", b);
     }
     li.append(el("span", "level", a.level.toUpperCase()), el("span", "who", `${a.engine} · ${a.about}`), what, el("span", "when", when));

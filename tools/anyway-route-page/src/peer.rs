@@ -638,6 +638,8 @@ members!(lenient OutputGroupEntry {
     "name" => name: text,
     "now" => now: text,
     "state" => state: num,
+    "next" => next: text,
+    "nextId" => next_id: text,
 });
 members!(lenient DeviceStateEntry { "code" => code: num, "text" => text: text });
 members!(lenient CounterRead as "CounterReadIn", {

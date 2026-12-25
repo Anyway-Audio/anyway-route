@@ -16,7 +16,7 @@ listed at its end.
   PipeWire build, as the card does.
 - **A device that is pulled out is silent, and red.** Nothing is played on another in its place, and
   it plays again when it is back. The Speakers follow the output you pick in your sound settings;
-  when theirs is pulled out they stay with it, and "Use current output" at the alert sends them on.
+  when theirs is pulled out they stay with it, and "Use" with the name of the output the computer uses now at the alert sends them on.
 - **Changed, Linux: App 1 and 2 are no longer heard on the speakers by themselves.** At the update
   each route on them gets a second one on Speakers 1 and 2, once, so you hear what you heard. The
   stream "network to speakers" in the sound settings is "Speakers" now; moving it with `pw-metadata`

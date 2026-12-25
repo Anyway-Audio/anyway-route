@@ -53,7 +53,7 @@ pub struct AlertItem {
     /// The press that settles what it asks of a person ([`super::replaced`]).
     pub settle: Option<super::replaced::Settle>,
     /// It has a press that has the Speakers play on what the computer uses now.
-    pub moves_speakers: bool,
+    pub moves_speakers: Option<MovesTo>,
 }
 
 /// page.mjs `TAI_UTC_S`: TAI is ahead of UTC by 37 s.
@@ -100,11 +100,27 @@ fn engine_alert_about(kind: u8) -> &'static str {
     }
 }
 
-/// Whether what `a` says is that the Speakers' device is gone: a person may have them play on the
-/// one the computer uses now (AnywayEngine's MoveSpeakers).
-fn moves_speakers(d: &Device, a: &AlertEntry) -> bool {
+/// Where `a` says that the Speakers are silent: the output the computer uses now, on which a person
+/// may have them play (AnywayEngine's MoveSpeakers).
+fn moves_speakers(d: &Device, a: &AlertEntry) -> Option<MovesTo> {
+    let state = match a.kind {
+        34 => 2,
+        35 => 3,
+        _ => return None,
+    };
     let mut groups = d.output_groups.iter();
-    a.kind == 34 && groups.any(|g| g.kind == 1 && g.state == 2)
+    let g = groups.find(|g| g.kind == 1 && g.state == state && !g.next_id.is_empty())?;
+    Some(MovesTo {
+        id: g.next_id.clone(),
+        words: format!("Use {}", display_name(&g.next)),
+    })
+}
+
+/// An output the Speakers may be sent to, and the press's words, which name it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MovesTo {
+    pub id: String,
+    pub words: String,
 }
 
 /// An alert's level in one word (page.mjs `alertList`): 2 fail, 0 info, any other warn.
@@ -227,7 +243,7 @@ pub fn leader_alerts(raised: &[(LeaderAlarm, u64)]) -> Vec<AlertItem> {
                     },
                 },
                 settle: None,
-                moves_speakers: false,
+                moves_speakers: None,
             }
         })
         .collect()

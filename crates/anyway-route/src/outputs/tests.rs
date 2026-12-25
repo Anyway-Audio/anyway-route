@@ -392,8 +392,34 @@ fn a_device_pulled_out_is_replaced_by_none() {
 
     r.system.has(look(&["laptop"], "laptop"));
     r.run(5_000);
-    assert!(lock(&r.core).move_speakers());
+    let send = |r: &Rig, id: &str| lock(&r.core).move_speakers(id.to_string());
+    assert_eq!(
+        r.group(1).next,
+        Some(("laptop".into(), "The laptop".into()))
+    );
+    assert!(
+        !send(&r, "tv") && !send(&r, ""),
+        "only where they were told to go"
+    );
+    // Asked for, and the computer uses another before the engine gets to it: nowhere.
+    assert!(send(&r, "laptop"));
+    r.system.has(look(&["laptop", "tv"], "tv"));
+    r.run(0);
+    assert_eq!(r.outputs.speakers.on.as_ref().unwrap().0, "usb");
+    r.system.has(look(&["laptop"], "laptop"));
     r.run(100);
+    // Asked for, and their own device is back before that: they play there.
+    assert!(send(&r, "laptop"));
+    r.system.has(look(&["laptop", "usb"], "laptop"));
+    r.run(300);
+    assert_eq!(r.open(), is(&[(1, "usb"), (3, "usb")]));
+    assert!(!send(&r, "laptop"), "they work: nobody moves them");
+    r.system.has(look(&["laptop"], "laptop"));
+    r.run(5_000);
+    // Two controllers at once, and a second press: moved once.
+    assert!(send(&r, "laptop") && send(&r, "laptop"));
+    r.run(100);
+    assert!(!send(&r, "laptop"));
     assert_eq!(r.open(), is(&[(1, "laptop")]));
     let told = "silent: The usb is not here";
     assert_eq!(r.alert(AlertKind::OutputAway).as_deref(), Some(told));

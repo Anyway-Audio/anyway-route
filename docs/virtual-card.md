@@ -156,7 +156,7 @@ any other output. `--no-speakers` offers none of them, nor does the null card.
 - **The Speakers** (outputs 257 and 258) are the output the computer uses. Somebody who picks
   another one in the system's sound settings moves them there, about a second later. **A device
   that is pulled out does not move them**, though the system then uses another: they are silent
-  and red until it is back, or until a person presses "Use current output" at the alert. At a start
+  and red until it is back, or until a person presses "Use" with the name of the output the computer uses now at the alert. At a start
   they are what the computer uses; where that is Route's own card, the output the system ranks
   first.
 - **Each other output** has its own columns by its system's name, with all its channels, from output

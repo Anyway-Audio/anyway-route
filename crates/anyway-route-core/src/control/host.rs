@@ -550,9 +550,9 @@ pub(crate) fn edit(
             // The engine's PTP guards (AnywayEngine class version 3). The face has checked the
             // identities and that the step is the one held; the core checks again.
             Change::SetTrustedLeaders(list) => done(core.set_trusted_leaders(unix_ms, list)),
-            Change::MoveSpeakers => match core.move_speakers() {
+            Change::MoveSpeakers { id } => match core.move_speakers(id) {
                 true => Ok(Applied::Done),
-                false => return Err(FaceRefused::Unknown),
+                false => return Err(FaceRefused::OutOfRange),
             },
             Change::AcceptStep { by_ns } => match core.accept_step(unix_ms, by_ns) {
                 Ok(true) => Ok(Applied::Done),
@@ -943,12 +943,15 @@ impl EngineFacts for EngineHost<'_> {
         });
         out.extend(more.into_iter().map(|g| {
             let speakers = g.block == SPEAKERS_BLOCK;
+            let (next_id, next) = g.next.unwrap_or_default();
             OutputGroupEntry {
                 first: g.first,
                 channels: g.channels,
                 kind: if speakers { 1 } else { 2 },
                 name: g.name,
                 now: if speakers { g.now } else { String::new() },
+                next,
+                next_id,
                 state: match g.state {
                     _ if !g.there => 2,
                     OutputState::Failed(_) => 3,

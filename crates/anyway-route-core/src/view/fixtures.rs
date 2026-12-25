@@ -691,6 +691,8 @@ pub(crate) fn with_outputs(id: &str, usb: u8) -> Device {
         name: name.into(),
         now: now.into(),
         state,
+        next: if kind == 1 { "TV" } else { "" }.into(),
+        next_id: if kind == 1 { "id tv" } else { "" }.into(),
     };
     let map = vec![to_output(1, 257), to_output(2, 514)];
     let mut d = with(engine(id, "Booth Mac"), vec![sub(1, "Stagebox A", map)]);

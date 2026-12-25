@@ -58,6 +58,9 @@ pub struct OutputGroup {
     pub now: String,
     pub there: bool,
     pub state: OutputState,
+    /// The Speakers: the ID and the name of the output the computer uses now, where a person may
+    /// send them.
+    pub next: Option<(String, String)>,
 }
 
 #[derive(Default)]
@@ -90,8 +93,10 @@ pub(super) struct Outputs {
     card_away: Option<u64>,
     /// The blocks listed at the last look.
     listed: Vec<u8>,
-    /// The Speakers are to play on what the computer uses now.
-    moves: bool,
+    /// The output the computer uses now: its ID and its name.
+    used: Option<(String, String)>,
+    /// The Speakers are to play on it: the ID a person read.
+    moves: Option<String>,
     /// Said that there are more outputs than are kept.
     full: bool,
 }
@@ -251,6 +256,15 @@ impl Core {
         self.look_at_outputs(now_ms, unix_ms);
     }
 
+    /// The output the computer uses now, by its ID and its name; None: none, or Route's own card.
+    pub fn computer_uses(&mut self, output: Option<(&str, &str)>) {
+        let output = output.map(|(id, name)| (id.to_string(), clean(name)));
+        if self.outputs.used != output {
+            self.outputs.used = output;
+            self.notices.push(Notice::Ports);
+        }
+    }
+
     /// How the output of `block` fares, as the engine finds.
     pub fn output_is(&mut self, now_ms: u64, unix_ms: u64, block: u8, state: OutputState) {
         let now = self.outputs.now.entry(block).or_default();
@@ -330,17 +344,28 @@ impl Core {
         LevelPlan::with(&self.patch, more.collect())
     }
 
-    /// A person has the Speakers play on what the computer uses now, theirs being gone. The
-    /// engine takes it at its next pass.
-    pub fn move_speakers(&mut self) -> bool {
-        let known = self.lists_output(u16::from(SPEAKERS_BLOCK) * BLOCK_OUTPUTS + 1);
-        self.outputs.moves |= known;
-        known
+    /// A person has the Speakers, silent now, play on the output with the ID `id`, which the
+    /// computer used as they read it. The engine takes it at its next pass, and asks again.
+    pub fn move_speakers(&mut self, id: String) -> bool {
+        let used = self.outputs.used.as_ref().is_some_and(|(u, _)| *u == id);
+        let may = used && self.speakers_silent();
+        if may {
+            self.outputs.moves = Some(id);
+        }
+        may
     }
 
-    /// Whether that was asked for, once.
-    pub fn take_move(&mut self) -> bool {
-        std::mem::take(&mut self.outputs.moves)
+    /// Whether the Speakers are not here, or could not be opened: only then are they moved.
+    fn speakers_silent(&self) -> bool {
+        let silent = |g: &OutputGroup| !g.there || matches!(g.state, OutputState::Failed(_));
+        let mut groups = self.output_groups().into_iter();
+        groups.any(|g| g.block == SPEAKERS_BLOCK && silent(&g))
+    }
+
+    /// Where the Speakers are to go, if they were sent and are still silent: once.
+    pub fn take_move(&mut self) -> Option<String> {
+        let to = self.outputs.moves.take();
+        to.filter(|_| self.speakers_silent())
     }
 
     /// The same as groups, for a controller to draw.
@@ -355,6 +380,11 @@ impl Core {
                 now: now.map_or(String::new(), |n| n.name.clone()),
                 there: now.is_some_and(|n| n.there),
                 state: now.map(|n| n.state.clone()).unwrap_or_default(),
+                next: self
+                    .outputs
+                    .used
+                    .clone()
+                    .filter(|_| k.block == SPEAKERS_BLOCK),
             }
         };
         self.listed_outputs().map(group).collect()
