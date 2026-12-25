@@ -1273,6 +1273,11 @@ fn two_silent_addresses_are_tried_in_turn_and_that_is_said_once() {
     assert!(moves.starts_with(&[2, 1, 2, 1]), "{tried:?}");
     let far = tried.windows(3).all(|w| w[2].0 - w[0].0 >= 29);
     assert!(far, "an address again within 30 s: {tried:?}");
+    // Neither is announced any more: joined again every 30 s all the same.
+    sim.lost_as(&key(1, 1));
+    sim.lost_as(&key(2, 2));
+    let again: usize = (150..215).map(|s| joins(&sim.at(s * 1_000)).len()).sum();
+    assert_eq!(again, 2);
 }
 
 /// The same for the second path: another address comes with its own filter.
@@ -2472,6 +2477,8 @@ fn a_stream_whose_new_address_is_taken_goes_back_to_its_own() {
     renamed.session_version = 2;
     let acts = sim.found(&renamed, 2);
     assert_eq!(joins(&acts).last().map(|s| s.origin), Some(host(1)), "back");
+    let gone = |a: &Action| matches!(a, Action::Say { line, .. } if line.contains("is gone"));
+    assert!(!acts.iter().any(gone), "nothing is gone: {acts:?}");
     assert_eq!(sim.r.state(1).unwrap().taken, None);
 }
 
@@ -2712,4 +2719,38 @@ fn what_is_held_and_asked_for() {
         ..moved.clone()
     };
     assert!(!as_given("S 1", &another));
+}
+
+/// Rule 24: DNS-SD finds the device at its new address after that was announced: it is followed at the
+/// next tick, whatever else happens, and only then.
+#[test]
+fn a_device_found_after_its_announcement_is_followed_at_the_next_tick() {
+    let filtered = |n: u8| StreamInfo {
+        source: Some(host(n)),
+        session_id: 1,
+        ..of("Pulpit", n, GROUP)
+    };
+    let (mut r, _) = Resolver::new(&[], true, 0);
+    let mut sub = playing_from([Some(1), None]);
+    known_by(&mut sub, 1);
+    sub.unit.as_mut().unwrap().device = Some("aa".into());
+    (sub.stored, sub.stored_sdp) = (Some(filtered(1)), Some(filtered(1).to_sdp()));
+    sub.joined.as_mut().unwrap().stream = filtered(1);
+    r.subs.insert(1, sub);
+    r.set_devices(found(&[(1, "aa")]));
+    for n in [1, 7] {
+        let sighting = Sighting {
+            stream: filtered(n),
+            key: key(n, 1),
+            heard_from: None,
+            second: None,
+            addresses: Vec::new(),
+        };
+        let acts = r.found(100_000, sighting);
+        assert!(joins(&acts).is_empty(), "{acts:?}");
+    }
+    assert!(joins(&r.tick(100_100)).is_empty());
+    r.set_devices(found(&[(7, "aa")]));
+    let acts = r.tick(100_200);
+    assert_eq!(joins(&acts).last().and_then(|s| s.source), Some(host(7)));
 }
