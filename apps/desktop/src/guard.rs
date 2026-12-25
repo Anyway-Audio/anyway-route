@@ -33,6 +33,8 @@ pub enum Ask {
     Choose(String),
     Address(String),
     Forget(String),
+    /// All that do not answer: as many as the person was asked about.
+    ForgetLost(usize),
 }
 
 pub struct Guard {
@@ -135,6 +137,7 @@ impl Guard {
             .map(Ask::Choose)
             .or_else(|| one("address").map(Ask::Address))
             .or_else(|| one("forget").map(Ask::Forget))
+            .or_else(|| one("forget-lost")?.parse().ok().map(Ask::ForgetLost))
     }
 }
 
@@ -283,6 +286,11 @@ mod tests {
                 g.judge(&ask(&first, "forget=a1")),
                 Go::Do(Ask::Forget("a1".into()))
             );
+            assert_eq!(
+                g.judge(&ask(&first, "forget-lost=3")),
+                Go::Do(Ask::ForgetLost(3))
+            );
+            assert_eq!(g.judge(&ask(&first, "forget-lost=x")), Go::No);
             assert_eq!(g.judge(&ask("", "choose=a1")), Go::No);
             assert_eq!(g.judge(&ask(&first, "else=a1")), Go::No);
             assert_eq!(g.judge(&url(own).join("do?choose=a1").unwrap()), Go::No);

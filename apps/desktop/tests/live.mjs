@@ -85,15 +85,15 @@ const tell = (state) => {
   renameSync(`${script}.new`, script);
 };
 const engines = [
-  { id: "a1", name: "Stagebox A", state: "ok", ok: true, chosen: true },
-  { id: "b2", name: "Console & <b>FOH</b>", state: "ok", ok: true, here: true },
+  { id: "a1", name: "Stagebox A", state: "ok", ok: true, answers: true, chosen: true },
+  { id: "b2", name: "Console & <b>FOH</b>", state: "ok", ok: true, answers: true, here: true },
 ];
 const page = (visit = 1, more = {}) => ({ title: "Stagebox A", summary: "2 engines, all well", engines, page: [`${engine.origin}/`, visit], ...more });
 const lost = (more = {}) => ({
   title: "Stagebox A: not reachable",
   summary: "1 of 2 engines not reachable",
   problem: true,
-  engines: [{ ...engines[0], state: "not reachable since 14:02", ok: false }, engines[1]],
+  engines: [{ ...engines[0], state: "not reachable since 14:02", ok: false, answers: false }, engines[1]],
   say: ["Stagebox A is not reachable", "Not reachable since 14:02. Looking for it."],
   gap: "Nothing was watched from 02:10 to 07:55.",
   ...more,
@@ -270,6 +270,31 @@ async function main() {
   await evaluate(`document.querySelector('#engines button[data-id="a1"]').click()`);
   await until("the page again", async () => (await shown("#engine")) === "/");
   ok(cores().at(-1) === "fake core: choose a1", "the same engine chosen again: back on its page");
+
+  // --- forgetting all that do not answer
+  const off = (n) => ({ ...lost(), engines: Array.from({ length: n }, (_, i) => ({ id: `c${i}`, name: `Box ${i}`, state: "off", ok: false, answers: false })) });
+  tell(off(3));
+  await until("three lost", async () => (await shown("#engines")).includes("Box 2"));
+  await evaluate(`document.getElementById("forget-all").click()`);
+  ok((await shown("#forget-question")) === "Forget 3 engines that do not answer?", "to forget all that do not answer is asked first, with their number");
+  tell(off(2));
+  await until("another number", async () => !(await shown("#engines")).includes("Box 2"));
+  ok(await evaluate(`return document.getElementById("forget-ask").hidden`), "another number closes the question");
+  await evaluate(`document.getElementById("forget-all").click(); document.getElementById("forget-yes").click()`);
+  await until("asked", () => cores().at(-1) === "fake core: forget the lost");
+  ok(true, "and a yes goes to the core");
+  // A press on what has just come under the pointer.
+  tell({ ...off(2), engines: [engines[1], ...off(2).engines] });
+  await until("a row more", async () => (await shown("#engines")).includes("Console"));
+  const asked = cores().length;
+  await press("#engines li:nth-child(2) button");
+  const held = await shown("#error");
+  await sleep(1000);
+  await press("#engines li:nth-child(2) button");
+  await until("the second press", () => cores().length === asked + 1);
+  ok(/moved as you pressed/.test(held), `a row that slid under the pointer takes no press and says so ("${held}"); the next press counts`);
+  tell(page(5));
+  await until("the page", async () => (await shown("#engine")) === "/");
 
   // --- a second start
   const second = (...args) => spawnSync(APP, args, { env: { ...env, TAURI_WEBVIEW_AUTOMATION: "" }, encoding: "utf8", timeout: 10000 });

@@ -68,12 +68,12 @@ function row(id) {
   const state = document.createElement("span");
   open.append(name, state);
   open.addEventListener("click", () => ask("choose", id));
-  const forget = Object.assign(document.createElement("button"), { type: "button", className: "forget", textContent: "Forget" });
+  const forget = Object.assign(document.createElement("button"), { type: "button", className: "forget" });
   forget.addEventListener("click", () => ask("forget", id));
   li.append(open, forget);
   return { li, open, name, state, forget };
 }
-function engines(list) {
+function engines(list, forget) {
   const had = [...by("engines").children];
   const focused = had.findIndex((li) => li.contains(document.activeElement));
   for (const [id, r] of rows) {
@@ -88,7 +88,8 @@ function engines(list) {
     text(r.state, e.state);
     r.state.className = e.ok ? "state" : "state bad";
     r.forget.hidden = !e.forget;
-    r.forget.setAttribute("aria-label", `Forget ${e.name}`);
+    text(r.forget, forget.one);
+    r.forget.setAttribute("aria-label", `${forget.one} ${e.name}`);
     const there = by("engines").children[i];
     if (there !== r.li) by("engines").insertBefore(r.li, there ?? null);
   });
@@ -98,6 +99,38 @@ function engines(list) {
     (near?.querySelector("button") ?? by("address")).focus();
   }
 }
+
+// --- letting go of all that do not answer: asked first, with their number
+
+let lost = 0;
+let asking = false;
+function forgetting(f) {
+  // Another number is another question: the one open is closed, never answered for it.
+  const closed = asking && f.lost !== lost;
+  if (closed) asking = false;
+  lost = f.lost;
+  const had = by("forget-ask").contains(document.activeElement);
+  text(by("forget-all"), f.all);
+  text(by("forget-question"), f.ask);
+  text(by("forget-yes"), f.one);
+  text(by("forget-no"), f.keep);
+  by("forget-lost").hidden = asking || lost < 2;
+  by("forget-ask").hidden = !asking;
+  if (closed && had) (lost < 2 ? by("address") : by("forget-all")).focus();
+}
+const askLost = (yes) => {
+  asking = yes;
+  by("forget-lost").hidden = yes;
+  by("forget-ask").hidden = !yes;
+  by(yes ? "forget-no" : "forget-all").focus();
+  look();
+};
+by("forget-all").addEventListener("click", () => askLost(true));
+by("forget-no").addEventListener("click", () => askLost(false));
+by("forget-yes").addEventListener("click", () => {
+  askLost(false);
+  ask("forget-lost", lost);
+});
 
 let offer = null;
 let error = "";
@@ -123,7 +156,8 @@ window.__show = (s) => {
   text(by("offer-button"), s.offer?.words ?? "");
   if (had && !s.offer) by("address").focus();
   by("found").hidden = s.engines.length === 0;
-  engines(s.engines);
+  engines(s.engines, s.forget);
+  forgetting(s.forget);
   text(by("answered"), s.answered ?? "");
   text(by("gap"), s.gap ?? "");
   text(by("trouble"), s.trouble ?? "");

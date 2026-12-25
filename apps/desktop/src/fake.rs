@@ -38,6 +38,7 @@ struct ScriptEngine {
     name: String,
     state: String,
     ok: bool,
+    answers: bool,
     chosen: bool,
     own: bool,
     here: bool,
@@ -50,6 +51,7 @@ impl Script {
             name: e.name,
             state: e.state,
             ok: e.ok,
+            answers: e.answers,
             chosen: e.chosen,
             own: e.own,
             here: e.here,
@@ -161,6 +163,10 @@ impl Core for Fake {
 
     fn forget(&self, id: &str) {
         println!("fake core: forget {id}");
+    }
+
+    fn forget_lost(&self) {
+        println!("fake core: forget the lost");
     }
 
     fn notices(&self) -> Vec<Notice> {

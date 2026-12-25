@@ -254,6 +254,7 @@ mod tests {
             name: n.to_string(),
             state: "ok".into(),
             ok: true,
+            answers: true,
             chosen: i == 1,
             own: false,
             here: i == 0,

@@ -357,6 +357,13 @@ impl Shell {
         let error = match (self.core(), ask) {
             (None, _) => return,
             (Some(core), Ask::Forget(id)) => return core.forget(&id),
+            (Some(core), Ask::ForgetLost(n)) => {
+                // Another number than was asked about: nothing, and the page asks anew.
+                if lost(&core.shown()) == n {
+                    core.forget_lost();
+                }
+                return;
+            }
             (Some(core), Ask::Choose(id)) => {
                 core.choose(&id);
                 String::new()
@@ -496,7 +503,7 @@ impl Shell {
             .map(|e| {
                 let here = if e.here { format!(" ({})", words::HERE) } else { String::new() };
                 let name = format!("{}{here}", words::name(&e.name));
-                serde_json::json!({ "id": e.id, "name": name, "state": clean(&e.state, 80), "ok": e.ok, "forget": !e.ok })
+                serde_json::json!({ "id": e.id, "name": name, "state": clean(&e.state, 80), "ok": e.ok, "forget": !e.answers })
             })
             .collect();
         let state = serde_json::json!({
@@ -509,6 +516,13 @@ impl Shell {
             "answered": shown.answered,
             "trouble": shown.trouble,
             "error": *lock(&self.error),
+            "forget": {
+                "lost": lost(shown),
+                "all": words::FORGET_LOST,
+                "ask": words::forget_ask(lost(shown)),
+                "one": words::FORGET,
+                "keep": words::KEEP,
+            },
             "settle": { "ms": PRESS_SETTLE_MS, "moved": words::PAGE_MOVED },
         });
         said("own page", window.eval(format!("window.__show?.({state})")));
@@ -541,6 +555,11 @@ impl Shell {
             eprintln!("the window's place is not kept: {e}");
         }
     }
+}
+
+/// How many engines do not answer.
+fn lost(shown: &Shown) -> usize {
+    shown.engines.iter().filter(|e| !e.answers).count()
 }
 
 fn title(of: &str) -> String {
