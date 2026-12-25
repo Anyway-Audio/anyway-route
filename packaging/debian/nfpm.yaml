@@ -67,6 +67,12 @@ contents:
     dst: /etc/needrestart/conf.d/anyway-route.conf
     file_info:
       mode: 0644
+  # `apt autoremove` would take the engine after the Anyway app (which recommends it) is removed.
+  # Not marked as a configuration file, for the reason above.
+  - src: @REPO@/packaging/debian/apt-never-autoremove.conf
+    dst: /etc/apt/apt.conf.d/60anyway-route
+    file_info:
+      mode: 0644
 scripts:
   postinstall: @REPO@/packaging/debian/postinst
   preremove: @REPO@/packaging/debian/prerm

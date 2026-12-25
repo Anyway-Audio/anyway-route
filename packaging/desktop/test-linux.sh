@@ -41,6 +41,7 @@ ext=${new##*.}
 mkdir "$work/repo"
 cp "$old" "$work/repo/anyway-old.$ext"
 cp "$engine" "$work/repo/engine.$ext"
+cp "$(dirname "$0")/../debian/apt-never-autoremove.conf" "$work/never.conf"
 cp "$new" "$work/new.$ext"
 chmod -R a+rX "$work"
 
@@ -208,7 +209,16 @@ same_engine "after the app's removal"
 say "the app removed: the engine runs on, same process, same files and routes"
 # What an automatic clean-up would do to the engine, which the app had brought (said, not judged).
 case "$family" in
-  deb) say "apt autoremove would remove: $(in_it 'apt-get -s autoremove 2>/dev/null | grep "^Remv" | cut -d" " -f2 | tr "\n" " "')" ;;
+  deb)
+    would=$(in_it 'apt-get -s autoremove 2>/dev/null | grep "^Remv" | cut -d" " -f2 | tr "\n" " "')
+    case "$would" in *anyway-route*) say "apt autoremove WOULD remove the engine without the engine package's apt.conf.d file (the libraries came with it: ${#would} characters of names)" ;; *) say "apt autoremove leaves the engine" ;; esac
+    # What the engine package's /etc/apt/apt.conf.d/60anyway-route does, dropped in by hand here (the
+    # engine of this test is the release before, which has no such file).
+    in_it 'cp /work/never.conf /etc/apt/apt.conf.d/60anyway-route'
+    would=$(in_it 'apt-get -s autoremove 2>/dev/null | grep "^Remv" | cut -d" " -f2 | tr "\n" " "')
+    case "$would" in *anyway-route*) fail "with the file, apt autoremove still takes the engine" ;; esac
+    say "with that file, apt autoremove leaves the engine"
+    in_it 'rm /etc/apt/apt.conf.d/60anyway-route' ;;
   rpm) say "dnf autoremove would remove: $(in_it 'dnf -q autoremove --assumeno 2>&1 | grep -o "anyway-route[a-z-]*" | sort -u | tr "\n" " "')" ;;
 esac
 
