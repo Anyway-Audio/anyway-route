@@ -1022,14 +1022,18 @@ fn routes_on_app_wait_for_the_first_output() {
 
 /// One card of two profiles: the output of the other one takes the place of the first.
 fn profile(card: Option<&str>, part: &str, unplugged: &[&str]) -> Look {
+    let number = |part: &str| match part {
+        "hdmi" => 0,
+        _ => 1,
+    };
     let id = format!("pci.{part}");
     let mut look = look(&[&id, "usb"], &id);
     look.outputs[0].card = card.map(str::to_string);
-    look.outputs[0].part = part.into();
+    look.outputs[0].part = Some(number(part));
     look.cards = card
         .map(|id| SystemCard {
             id: id.into(),
-            unplugged: unplugged.iter().map(|p| p.to_string()).collect(),
+            unplugged: unplugged.iter().map(|p| number(p)).collect(),
         })
         .into_iter()
         .collect();
@@ -1086,6 +1090,91 @@ fn another_profile_of_the_card_is_followed_and_a_card_that_went_is_not() {
         let r = on("no-profile", &looks);
         assert_eq!(r.open(), is(&[]), "{what}");
     }
+}
+
+/// The HDMI output stays listed as its cable is pulled out, and the system turns to another: silent,
+/// until it is plugged in again or a person says so. Where it is not known whether anything is
+/// plugged in, or the system stays with it, nothing is made of it.
+#[test]
+fn an_output_that_stays_listed_unplugged_is_no_choice() {
+    let system = |plugged: Option<bool>, default: &str| {
+        let mut look = look(&["hdmi", "laptop", "usb"], default);
+        // The laptop's own is of another card, or of the same.
+        for (n, output) in look.outputs.iter_mut().enumerate().take(2) {
+            (output.card, output.part) = (Some("7".into()), plugged.map(|_| n as u32));
+        }
+        look.cards = vec![SystemCard {
+            id: "7".into(),
+            unplugged: match plugged {
+                Some(false) => vec![0],
+                _ => Vec::new(),
+            },
+        }];
+        look
+    };
+    let on = |tag: &str, looks: &[(Look, u64)]| {
+        let mut r = Rig::new(tag, system(Some(true), "hdmi"), false);
+        r.route(1, &[257]);
+        r.run(200);
+        assert_eq!(r.open(), is(&[(1, "hdmi")]));
+        for (look, ms) in looks {
+            r.system.has(look.clone());
+            r.run(*ms);
+            assert!(r.open().get(&1).is_none_or(|o| o == "hdmi"));
+        }
+        r
+    };
+    let told = "silent: Speakers: The hdmi is not here";
+    let (yes, no) = (Some(true), Some(false));
+    for (what, looks) in [
+        ("at once", vec![(system(no, "laptop"), 9_000)]),
+        (
+            "first the plug",
+            vec![(system(no, "hdmi"), 9_000), (system(no, "laptop"), 9_000)],
+        ),
+        (
+            "first the default",
+            vec![(system(yes, "laptop"), 500), (system(no, "laptop"), 9_000)],
+        ),
+        (
+            "another card",
+            vec![(system(no, "usb"), 9_000), (system(no, "laptop"), 9_000)],
+        ),
+    ] {
+        let mut r = on("unplugged", &looks);
+        assert_eq!(r.open(), is(&[]), "{what}");
+        assert_eq!(
+            r.alert(AlertKind::OutputAway).as_deref(),
+            Some(told),
+            "{what}"
+        );
+        // The engine starts again meanwhile: as before.
+        r.restart("first");
+        r.run(9_000);
+        assert_eq!(r.open(), is(&[]), "{what}");
+        assert_eq!(r.alert(AlertKind::OutputAway).as_deref(), Some(told));
+        // Plugged in again: there, and what the system uses is no news.
+        r.system.has(system(yes, "laptop"));
+        r.run(9_000);
+        assert_eq!(r.open(), is(&[(1, "hdmi")]), "{what}");
+        assert_eq!(r.alert(AlertKind::OutputAway), None);
+        r.system.has(system(yes, "usb"));
+        r.run(2_000);
+        assert_eq!(r.open(), is(&[(1, "usb")]), "a choice later is one");
+    }
+    let r = on("unplugged-press", &[(system(no, "laptop"), 9_000)]);
+    let mut r = r;
+    assert!(lock(&r.core).move_speakers("laptop".into()));
+    r.run(9_000);
+    assert_eq!(r.open(), is(&[(1, "laptop")]));
+    // Unplugged, and the system stays: nothing changes.
+    let r = on("unplugged-stays", &[(system(no, "hdmi"), 9_000)]);
+    assert_eq!(r.open(), is(&[(1, "hdmi")]));
+    // Not known: a choice, as ever.
+    let mut r = on("unplugged-unknown", &[]);
+    r.system.has(system(None, "laptop"));
+    r.run(2_000);
+    assert_eq!(r.open(), is(&[(1, "laptop")]));
 }
 
 /// The computer uses another output than when the engine stopped: nothing plays until that is

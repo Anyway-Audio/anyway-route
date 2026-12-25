@@ -109,40 +109,55 @@ fn channels(count: Option<&str>, position: Option<&str>) -> (usize, Vec<u32>) {
     (count, known)
 }
 
-/// One of a card's profiles: its name, and whether nothing is plugged in for it.
-fn profile(pod: &spa::pod::Pod) -> Option<(String, bool)> {
-    use spa::pod::{deserialize::PodDeserializer, Value};
+/// A card's port for sound out of it (a socket, or the speaker inside).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Port {
+    /// The outputs of the card that play through it, by their `card.profile.device`.
+    parts: Vec<u32>,
+    /// PipeWire says that nothing is plugged into it. Not where it doesn't know.
+    unplugged: bool,
+}
+
+/// The port that a card's `EnumRoute` says; None for one of its inputs.
+fn port(pod: &spa::pod::Pod) -> Option<Port> {
+    use spa::pod::{deserialize::PodDeserializer, Value, ValueArray};
     let (_, value) = PodDeserializer::deserialize_any_from(pod.as_bytes()).ok()?;
     let Value::Object(object) = value else {
         return None;
     };
-    let of = |key: u32| object.properties.iter().find(|p| p.key == key);
-    let name = match &of(spa::sys::SPA_PARAM_PROFILE_name)?.value {
-        Value::String(name) => name.trim_end_matches('\0').to_string(),
-        _ => return None,
+    let of = |key: u32| {
+        let property = object.properties.iter().find(|p| p.key == key);
+        property.map(|p| &p.value)
     };
-    let available = of(spa::sys::SPA_PARAM_PROFILE_available).map(|p| &p.value);
-    let no = spa::utils::Id(spa::sys::SPA_PARAM_AVAILABILITY_no);
-    Some((name, available == Some(&Value::Id(no))))
+    let is = |key: u32, id: u32| of(key) == Some(&Value::Id(spa::utils::Id(id)));
+    let Some(Value::ValueArray(ValueArray::Int(parts))) = of(spa::sys::SPA_PARAM_ROUTE_devices)
+    else {
+        return None;
+    };
+    let out = is(
+        spa::sys::SPA_PARAM_ROUTE_direction,
+        spa::sys::SPA_DIRECTION_OUTPUT,
+    );
+    out.then(|| Port {
+        parts: parts
+            .iter()
+            .filter_map(|p| u32::try_from(*p).ok())
+            .collect(),
+        unplugged: is(
+            spa::sys::SPA_PARAM_ROUTE_available,
+            spa::sys::SPA_PARAM_AVAILABILITY_no,
+        ),
+    })
 }
 
-/// A card's outputs with nothing plugged in, by its profiles (`output:hdmi-stereo`, alone or
-/// with an input: `output:hdmi-stereo+input:analog-stereo`). One whose profiles are named
-/// otherwise is not told, as is one that says nothing of what is plugged in.
-fn unplugged(profiles: &[(String, bool)]) -> Vec<String> {
-    let parts = |name: &str| -> Vec<String> {
-        let all = name.split('+').filter_map(|p| p.strip_prefix("output:"));
-        all.map(str::to_string).collect()
-    };
-    let mut all: Vec<String> = profiles.iter().flat_map(|(name, _)| parts(name)).collect();
-    all.sort();
+/// A card's outputs with nothing plugged in: every port they play through says so.
+fn unplugged(ports: &[Port]) -> Vec<u32> {
+    let mut all: Vec<u32> = ports.iter().flat_map(|p| &p.parts).copied().collect();
+    all.sort_unstable();
     all.dedup();
     all.retain(|part| {
-        let with = profiles
-            .iter()
-            .filter(|(name, _)| parts(name).contains(part));
-        let alone = with.clone().find(|(name, _)| !name.contains('+'));
-        alone.map_or_else(|| with.clone().all(|(_, no)| *no), |(_, no)| *no)
+        let mut its = ports.iter().filter(|p| p.parts.contains(part));
+        its.all(|p| p.unplugged)
     });
     all
 }
@@ -339,7 +354,7 @@ struct Output {
 struct Card {
     /// Its serial number, which no other object gets, or its global id where there is none.
     serial: String,
-    profiles: Vec<(String, bool)>,
+    ports: Vec<Port>,
     _device: Option<(pw::device::Device, pw::device::DeviceListener)>,
 }
 
@@ -382,7 +397,7 @@ impl Graph {
         };
         let cards = self.cards.values().map(|c| SystemCard {
             id: c.serial.clone(),
-            unplugged: unplugged(&c.profiles),
+            unplugged: unplugged(&c.ports),
         });
         let look = Look {
             outputs: outputs.clone().map(of_card).collect(),
@@ -458,10 +473,6 @@ fn listen(
                         name: said.unwrap_or(name).to_string(),
                         channels: count as u16,
                         priority: priority.and_then(|p| p.parse().ok()).unwrap_or(0),
-                        part: props
-                            .get("device.profile.name")
-                            .unwrap_or_default()
-                            .to_string(),
                         ..SystemOutput::default()
                     };
                     let card = props.get("device.id").and_then(|d| d.parse().ok());
@@ -477,15 +488,14 @@ fn listen(
                                 else {
                                     return;
                                 };
-                                if let (Some(graph), Some(part)) =
-                                    (told.upgrade(), props.get("device.profile.name"))
-                                {
+                                let part = props.get("card.profile.device");
+                                if let (Some(graph), Some(part)) = (told.upgrade(), part) {
                                     let mut graph = graph.borrow_mut();
-                                    if let Some(output) = graph.outputs.get_mut(&id) {
-                                        if output.out.part != part {
-                                            output.out.part = part.to_string();
-                                            let _ = wake.send(Tell::Look);
-                                        }
+                                    let output = graph.outputs.get_mut(&id);
+                                    let part = part.parse().ok();
+                                    if let Some(o) = output.filter(|o| o.out.part != part) {
+                                        o.out.part = part;
+                                        let _ = wake.send(Tell::Look);
                                     }
                                 }
                                 let count = props.get("audio.channels");
@@ -534,21 +544,21 @@ fn listen(
                                 let mut graph = graph.borrow_mut();
                                 if let Some(card) = graph.cards.get_mut(&id) {
                                     if index == 0 {
-                                        card.profiles.clear();
+                                        card.ports.clear();
                                     }
-                                    card.profiles.extend(pod.and_then(profile));
+                                    card.ports.extend(pod.and_then(port));
                                     let _ = wake.send(Tell::Look);
                                 }
                             })
                             .register();
-                        device.subscribe_params(&[spa::param::ParamType::EnumProfile]);
+                        device.subscribe_params(&[spa::param::ParamType::EnumRoute]);
                         (device, listener)
                     });
                     let mut graph = came.borrow_mut();
                     graph.waiting = core.sync(0).ok();
                     let card = Card {
                         serial: serial.unwrap_or_else(|| global.id.to_string()),
-                        profiles: Vec::new(),
+                        ports: Vec::new(),
                         _device: bound,
                     };
                     graph.cards.insert(global.id, card);
@@ -613,24 +623,56 @@ mod tests {
         }
     }
 
+    /// A port as a card says it (the shape read on a laptop with a socket for headphones).
+    fn said(direction: u32, devices: &[i32], available: Option<u32>) -> Option<Port> {
+        use spa::pod::{serialize::PodSerializer, Object, Pod, Property, Value, ValueArray};
+        let id = |id: u32| Value::Id(spa::utils::Id(id));
+        let mut properties = vec![
+            Property::new(spa::sys::SPA_PARAM_ROUTE_index, Value::Int(3)),
+            Property::new(spa::sys::SPA_PARAM_ROUTE_direction, id(direction)),
+            Property::new(
+                spa::sys::SPA_PARAM_ROUTE_devices,
+                Value::ValueArray(ValueArray::Int(devices.to_vec())),
+            ),
+        ];
+        let available = available.map(id);
+        properties.extend(available.map(|a| Property::new(spa::sys::SPA_PARAM_ROUTE_available, a)));
+        let object = Value::Object(Object {
+            type_: spa::sys::SPA_TYPE_OBJECT_ParamRoute,
+            id: spa::sys::SPA_PARAM_EnumRoute,
+            properties,
+        });
+        let bytes = PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &object);
+        let bytes = bytes.unwrap().0.into_inner();
+        port(Pod::from_bytes(&bytes).unwrap())
+    }
+
     #[test]
-    fn what_has_nothing_plugged_in_is_told_by_the_profiles() {
-        let of = |all: &[(&str, bool)]| {
-            let all: Vec<_> = all.iter().map(|(n, no)| (n.to_string(), *no)).collect();
-            unplugged(&all)
+    fn what_has_nothing_plugged_in_is_told_by_the_cards_ports() {
+        use spa::sys::*;
+        let (out, no) = (SPA_DIRECTION_OUTPUT, SPA_PARAM_AVAILABILITY_no);
+        let (yes, unknown) = (SPA_PARAM_AVAILABILITY_yes, SPA_PARAM_AVAILABILITY_unknown);
+        let ports = |all: &[(u32, &[i32], Option<u32>)]| {
+            let said = all
+                .iter()
+                .filter_map(|(d, devices, a)| said(*d, devices, *a));
+            unplugged(&said.collect::<Vec<_>>())
         };
-        let analog = ("output:analog-stereo+input:analog-stereo", false);
-        let both = ("output:hdmi-stereo+input:analog-stereo", false);
-        // Its input is there, and says nothing of the output.
+        // A speaker, a microphone, and headphones pulled out.
+        let speaker: (u32, &[i32], _) = (out, &[0], Some(unknown));
+        let mic: (u32, &[i32], _) = (SPA_DIRECTION_INPUT, &[1], Some(no));
+        assert_eq!(ports(&[speaker, mic, (out, &[3], Some(no))]), [3]);
+        // Not known is not "nothing".
+        for says in [Some(yes), Some(unknown), None] {
+            assert!(ports(&[speaker, mic, (out, &[3], says)]).is_empty());
+        }
+        // Speaker and headphones of one output.
+        assert!(ports(&[speaker, (out, &[0], Some(no))]).is_empty());
         assert_eq!(
-            of(&[analog, ("output:hdmi-stereo", true), both, ("off", false)]),
-            ["hdmi-stereo"]
+            ports(&[(out, &[4, 5], Some(no)), (out, &[5], Some(yes))]),
+            [4]
         );
-        let none: [&str; 0] = [];
-        assert_eq!(of(&[analog, ("output:hdmi-stereo", false), both]), none);
-        assert_eq!(of(&[("output:hdmi-stereo+input:x", true)]), ["hdmi-stereo"]);
-        assert_eq!(of(&[("HiFi", true), ("pro-audio", true)]), none);
-        assert_eq!(of(&[]), none);
+        assert!(ports(&[]).is_empty());
     }
 
     #[test]

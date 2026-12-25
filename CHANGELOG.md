@@ -19,7 +19,8 @@ listed at its end.
   When theirs is pulled out they stay with it, whatever the system uses next and also if the engine
   starts again; "Use" with an output's name at the alert sends them on. On Linux another profile of
   the same sound card (analog or HDMI) picked in the sound settings is followed; the HDMI cable
-  pulled out of it is not.
+  pulled out of it is not, nor headphones, where PipeWire knows what is plugged in. (Never tried
+  with a real cable yet.)
 - **A spare plays.** Is the device gone, and exactly one other of its name there, that one plays in
   its place and is marked "(spare)". When the first one is back nothing moves by itself; "Use the
   first one" at the alert gives it its routes.

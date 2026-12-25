@@ -940,10 +940,21 @@ impl MadeUpCard {
         input.write_all(line.as_bytes()).unwrap();
         let mut id = String::new();
         until("the made-up card", || {
-            let out = tool("pw-cli", &["info", name]);
-            let line = out.lines().find_map(|l| l.trim().strip_prefix("id: "));
-            id = line.unwrap_or_default().to_string();
-            !id.is_empty()
+            // Each one's "id 40, type ...", then its properties.
+            let (out, own) = (tool("pw-cli", &["ls", "Device"]), format!("\"{name}\""));
+            for line in out.lines() {
+                if let Some((n, _)) = line
+                    .trim()
+                    .strip_prefix("id ")
+                    .and_then(|l| l.split_once(','))
+                {
+                    id = n.to_string();
+                }
+                if line.contains("device.name") && line.contains(&own) {
+                    return true;
+                }
+            }
+            false
         });
         MadeUpCard(cli, id)
     }
