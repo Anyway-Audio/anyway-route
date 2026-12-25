@@ -12,6 +12,8 @@ readme = "README.md"
 publish = false
 
 [features]
+# The desktop app's object, `desktop::App`.
+desktop = []
 # Listening on the device the app runs on, as the phone does: Route's engine playing into its
 # sound output, packet-timed. anyway-route-mobile turns it on. Without it (the desktop app)
 # nothing of the engine or of a sound output is built in (scripts/check-app-core.sh).

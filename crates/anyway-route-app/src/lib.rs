@@ -10,12 +10,15 @@
 //!   in, rows and picks out; a pick in, the AES70 calls the routing page makes out.
 //! - [`control`]: the AES70 mirrors (OCP.1 over TCP) and the writes.
 //! - [`route_view`]: the screens, as JSON.
+//! - Feature `desktop`: `desktop::App`, the desktop app's one object.
 //! - Feature `listen` (the phone): `phone::MobileCore`, the phone's one object; `listen`,
 //!   Route's engine playing Listen L and R, packet-timed, never on PTP; `streams`, SAP heard
 //!   on the phone's interface. Without the feature no audio engine is built in.
 
 pub mod api;
 pub mod control;
+#[cfg(feature = "desktop")]
+pub mod desktop;
 pub mod files;
 pub mod known;
 #[cfg(feature = "listen")]
