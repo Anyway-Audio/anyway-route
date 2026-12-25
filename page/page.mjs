@@ -475,6 +475,11 @@ export function readAcknowledged(r) {
   return { seq: r.u64(), text: r.string() };
 }
 
+/** The outputs of one sound device of the engine's computer (AnywayEngine class version 4, GetOutputGroups). */
+export function readOutputGroup(r) {
+  return { first: r.u16(), channels: r.u16(), kind: r.u8(), name: r.string(), now: r.string(), state: r.u8() };
+}
+
 /** The engine's events cutoff (AnywayEngine class version 2, GetEventsCleared): its newest event's number and time when last cleared; 0 and 0 never. */
 export function readEventsCleared(r) {
   return { seq: r.u64(), time: readTime(r) };
@@ -644,6 +649,8 @@ export const ENGINE = Object.freeze({
     read: (r) => r.list(readAcknowledged),
   },
   eventsCleared: { name: "GetEventsCleared", method: 11, propertyName: "EventsCleared", property: "3.7", read: readEventsCleared },
+  // Class version 4: which sound device each output port is of.
+  outputGroups: { name: "GetOutputGroups", method: 17, propertyName: "OutputGroups", property: "3.11", read: (r) => r.list(readOutputGroup) },
   metricsUrl: { name: "GetMetricsURL", method: 12, propertyName: "MetricsURL", property: "3.8", read: (r) => r.string() },
 });
 
@@ -651,6 +658,7 @@ export const ENGINE = Object.freeze({
 export const ENGINE_CALLS = Object.freeze({
   acknowledgeAlert: { name: "AcknowledgeAlert", method: 8 },
   clearEvents: { name: "ClearEvents", method: 10 },
+  moveSpeakers: { name: "MoveSpeakers", method: 18 },
 });
 
 /** An OCP.1 string: its count of characters (code points), then its UTF-8 bytes. */
@@ -1155,7 +1163,9 @@ export function buildView(
           key: b.key,
           kind: b.kind,
           name: b.name,
-          channels: b.channels.map((c) => ({ key: c.key, n: c.n, label: c.label, col: { kind: "output", engine: c.target.device, index: c.target.index } })),
+          words: b.words,
+          gone: b.gone,
+          channels: b.channels.map((c) => ({ key: c.key, n: c.n, label: c.label, short: c.short, col: { kind: "output", engine: c.target.device, index: c.target.index } })),
         })),
       };
     });
@@ -1649,6 +1659,9 @@ export function newSendPlan(peer, name, inputs) {
   return { ops: [{ method: "AddEndpoint", args: [send, "Running"] }] };
 }
 
+/** Of an engine's outputs its card's own: from 257 on they are the computer's other sound outputs. */
+export const cardOutputs = (outputs) => outputs.filter((o) => o.index <= 256);
+
 /**
  * The calls that give an engine with a virtual sound card `n` outputs (`output` true) or
  * inputs: AddPort for each one more, or DeletePort of the last for each one fewer (a route on
@@ -1659,7 +1672,7 @@ export function portCountPlan(peer, output, n) {
   if (!portsSettable(peer)) return { error: "the outputs and inputs are the hardware's: fixed" };
   if (!Array.isArray(peer.ports)) return { error: NOT_READ };
   if (!Number.isInteger(n) || n < 0 || n > MAX_SETTABLE_PORTS) return { error: `0 to ${MAX_SETTABLE_PORTS} ${output ? "outputs" : "inputs"}` };
-  const now = (output ? portsOf(peer).outputs : portsOf(peer).inputs).length;
+  const now = (output ? cardOutputs(portsOf(peer).outputs) : portsOf(peer).inputs).length;
   const dir = output ? 2 : 1;
   const ops = [];
   for (let k = now; k < n; k++) ops.push({ method: "AddPort", args: ["", dir] });
@@ -2148,6 +2161,7 @@ export function peerSnapshot(p) {
     foundName: p.foundName,
     role: p.role,
     ports: p.ports,
+    outputGroups: p.outputGroups ?? undefined,
     endpoints: p.endpoints,
     endpointsStale: p.endpointsStale,
     statuses: p.statuses,
@@ -2365,6 +2379,7 @@ export class Peer {
     this.device = null;
     this.engineObject = null;
     this.ports = null;
+    this.outputGroups = null;
     this.endpoints = null;
     this.statuses = null;
     this.deviceInfo = null;
@@ -3161,6 +3176,11 @@ export class Peer {
     return this.callEngine(ENGINE_CALLS.clearEvents, 0, new Uint8Array(0), () => this.readMember("eventsCleared"), "eventsCleared");
   }
 
+  /** AnywayEngine MoveSpeakers (class version 4): the Speakers play on what the computer uses now. */
+  moveSpeakers() {
+    return this.callEngine(ENGINE_CALLS.moveSpeakers, 0, new Uint8Array(0), () => {}, "outputGroups");
+  }
+
   /**
    * The transport object's SetPortName: output (`output` true) or input `index` named `name`,
    * kept in the engine's patch. The ports are raised to every controller.
@@ -3222,6 +3242,7 @@ export class Peer {
       hasEngine: this.isAnyway ? this.engineObject !== null : null,
       deviceInfo: this.deviceInfo,
       ports: this.ports,
+      outputGroups: this.outputGroups,
       endpoints: this.endpoints,
       endpointsStale: this.endpointsStale,
       statuses: this.statuses,
@@ -3655,6 +3676,11 @@ export class Network {
     } finally {
       this.onChange();
     }
+  }
+
+  /** Has engine `key`'s Speakers play on what its computer uses now (MoveSpeakers). */
+  async moveSpeakers(key) {
+    await this.reach(key).moveSpeakers();
   }
 
   /** Clears engine `key`'s events for every controller (ClearEvents): its log is kept. */
@@ -4126,7 +4152,7 @@ function start() {
   /**
    * The columns as drawn (view::fold::drawn_columns): a folded location is one column standing for
    * all of its own, as is a folded engine. Each carries the location it is in and the rule that
-   * begins at its left edge: `bl-loc` where a location begins, `bl-dev` a device, `bl-grp` a second
+   * begins at its left edge (a fold of other sound outputs, `more`, among a device's): `bl-loc` where a location begins, `bl-dev` a device, `bl-grp` a second
    * block (JACK, APP) of one device.
    */
   function columnsOf(v) {
@@ -4140,7 +4166,9 @@ function start() {
       const device = ix.receives.get(c.device);
       const loc = where.get(c.device) ?? { key: "", name: "" };
       if (c.type === "empty") return { key: c.key, device, loc, block: null, empty: true };
-      if (c.type === "folded") return { key: c.key, device, loc, fold: c.fold.map((k) => ix.colChannels.get(k)), block: null };
+      const fold = c.fold && c.fold.map((k) => ix.colChannels.get(k));
+      if (c.type === "folded") return { key: c.key, device, loc, fold, block: null };
+      if (c.type === "more") return { key: c.key, device, loc, fold, block: null, more: c.count, open: c.open };
       return { key: c.key, device, loc, block: ix.blocks.get(c.block), ch: ix.colChannels.get(c.key) };
     });
     let before = null;
@@ -4352,7 +4380,7 @@ function start() {
   function buildMatrix(v, columns, rowList) {
     const head = JSON.stringify([
       v.byLocation,
-      columns.map((c) => [c.key, c.edge, c.location ? c.name : "", c.fold ? 1 : 0, c.empty ? 1 : 0, c.loc.key, c.loc.name, c.device ? [c.device.key, c.device.name, c.device.place, c.device.located, c.empty ? c.device.ready : 0] : 0, c.block ? [c.block.key, c.block.kind, c.block.name, c.block.words] : 0, c.ch ? c.ch.label : ""]),
+      columns.map((c) => [c.key, c.edge, c.location ? c.name : "", c.fold ? 1 : 0, c.empty ? 1 : 0, c.loc.key, c.loc.name, c.device ? [c.device.key, c.device.name, c.device.place, c.device.located, c.empty ? c.device.ready : 0] : 0, c.block ? [c.block.key, c.block.kind, c.block.name, c.block.words] : 0, c.ch ? c.ch.label : c.more ? [c.more, c.open] : ""]),
     ]);
     rows = new Map();
     for (const r of rowList) if (r.type === "channel") rows.set(r.key, r);
@@ -4493,7 +4521,7 @@ function start() {
         }
         th.append(headName(...deviceHead(`c:${d.key}`, d.name, deviceHash("engine", d.key), d.place, d.located)));
         h1.append(th);
-        if (c0.fold) {
+        if (c0.fold && !c0.more) {
           const a = withEdge(el("th", "blk"), c0);
           const b = withEdge(el("th", "ch folded"), c0);
           b.dataset.col = c0.key;
@@ -4503,18 +4531,37 @@ function start() {
         }
         for (const inBlock of runs(inDev, (a, b) => a.block === b.block)) {
           const blk = inBlock[0].block;
+          if (!blk) {
+            // The computer's other sound outputs: one narrow column that opens them to its right.
+            const { key, more, open } = inBlock[0];
+            const b = el("button", "fold more");
+            b.type = "button";
+            b.dataset.fold = key;
+            b.setAttribute("aria-expanded", String(open));
+            b.title = `${open ? "Fold" : "Unfold"} ${more} more ${more === 1 ? "output" : "outputs"} of ${d.name}`;
+            b.setAttribute("aria-label", b.title);
+            b.append(el("span", "chev", open ? "▾" : "▸"), String(more));
+            const foot = withEdge(el("th", "ch folded"), inBlock[0]);
+            foot.dataset.col = key;
+            foot.append(b);
+            h2.append(withEdge(el("th", "blk"), inBlock[0]));
+            h3.append(foot);
+            continue;
+          }
           const th2 = withEdge(el("th", `blk ${blk.kind}`), inBlock[0]);
           th2.append(el("span", "vb", blk.name));
           th2.colSpan = inBlock.length;
           th2.scope = "colgroup";
-          if (blk.words) th2.title = `${blk.name}: ${blk.words}`;
+          th2.classList.toggle("gone", blk.gone);
+          if (blk.words) th2.title = blk.gone ? blk.words : `${blk.name}: ${blk.words}`;
           h2.append(th2);
           for (const c of inBlock) {
             const th3 = withEdge(el("th", "ch"), c);
             th3.scope = "col";
             th3.dataset.col = c.ch.key;
             th3.title = `${d.name} · ${c.ch.label}`;
-            const nm = el("button", "name v", c.ch.label);
+            const nm = el("button", "name v", c.ch.short);
+            nm.setAttribute("aria-label", c.ch.label);
             nm.type = "button";
             nm.dataset.receive = c.key;
             th3.append(nm);
@@ -5699,6 +5746,12 @@ function start() {
     } else what.textContent = a.text;
     // It changes the engine: not in Locked.
     if (a.settle && !ended && mode === "unlocked") what.append(...settleNodes(a.engineKey, a.subscription, a.about, a.settle));
+    if (a.movesSpeakers && !ended && mode === "unlocked") {
+      const b = el("button", "text", "Use current output");
+      b.type = "button";
+      b.addEventListener("click", () => act(`${a.engine}: speakers`, network.moveSpeakers(a.engineKey)));
+      what.append(" ", b);
+    }
     li.append(el("span", "level", a.level.toUpperCase()), el("span", "who", `${a.engine} · ${a.about}`), what, el("span", "when", when));
     if (ended) li.title = `ended ${formatHeard(a.ended)}`;
     return li;
@@ -6243,7 +6296,8 @@ function start() {
     // How many: a virtual sound card's set by an admin (0 to 64; a route on one taken away is
     // kept, missing); a hardware device's fixed. A channel's name: an admin's (SetPortName),
     // kept in the engine's patch.
-    const ports = (list, dir) => {
+    const ports = (all, dir) => {
+      const list = dir === "out" ? cardOutputs(all) : all;
       const what = dir === "out" ? "outputs" : "inputs";
       let count;
       if (d.settable) {
@@ -7102,6 +7156,7 @@ function start() {
           c.edge +
           (c.ch ? c.ch.label : "") +
           (c.empty ? String(c.device.ready) : "") +
+          (c.more ? c.more + String(c.open) : "") +
           (c.device ? c.device.name + c.device.place + c.device.located : c.name) +
           c.loc.name +
           (c.block ? c.block.name + (c.block.words ?? "") : ""),

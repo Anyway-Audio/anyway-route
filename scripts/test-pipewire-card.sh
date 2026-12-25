@@ -21,6 +21,9 @@
 # `scripts/test-pipewire-card.sh --locked`.
 #
 #   scripts/test-pipewire-card.sh [cargo test arguments]
+#   scripts/test-pipewire-card.sh --run COMMAND [ARGUMENTS]
+#       that command on the private PipeWire in place of the tests, as the page's scene of the
+#       sound outputs: ... --run env E2E_SCENE=outputs ANYWAY_ROUTE=... node page/tests/e2e.mjs
 
 set -euo pipefail
 
@@ -120,6 +123,11 @@ grep -q 'Found "default"' <<<"$found" && kill -0 "${pids[1]}" 2>/dev/null || {
 }
 
 export ANYWAY_ROUTE_PRIVATE_PIPEWIRE="$dir/run"
+if [ "${1:-}" = --run ]; then
+  shift
+  "$@"
+  exit
+fi
 if ! cargo test -p anyway-route --features pipewire --test pipewire_default "$@" -- --ignored --test-threads=1; then
   echo "--- wireplumber.log" >&2
   tail -n 40 "$dir/wireplumber.log" >&2

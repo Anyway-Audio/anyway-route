@@ -26,7 +26,8 @@ use anyway_control_face::numbers::{caps, clock_role, st};
 use anyway_control_face::transport::no_stream_mode;
 use anyway_control_face::wire::{
     AlertEntry, ClockPointEntry, DeviceClockEntry, DeviceInfoEntry, DeviceStateEntry,
-    FoundDeviceEntry, HealthEntry, HistoryEntry, SendStateEntry, StateEntry, StreamSeenEntry,
+    FoundDeviceEntry, HealthEntry, HistoryEntry, OutputGroupEntry, SendStateEntry, StateEntry,
+    StreamSeenEntry,
 };
 
 pub mod alerts;
@@ -240,6 +241,9 @@ pub struct Device {
     pub role: Option<String>,
     pub info: Option<DeviceInfoEntry>,
     pub ports: Option<Vec<OcaPort>>,
+    /// Which sound device of its computer each output is of (AnywayEngine's OutputGroups, class
+    /// version 4), the card's among them; none for an engine with one, or an older one.
+    pub output_groups: Vec<OutputGroupEntry>,
     pub endpoints: Option<Vec<OcaMediaStreamEndpoint>>,
     /// The endpoints changed and are being read again.
     pub endpoints_stale: bool,
@@ -306,6 +310,15 @@ impl Device {
             .find(|n| !is_blank(n))
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// The sound device output `index` is of, where its computer has several.
+    pub fn output_group(&self, index: u16) -> Option<&OutputGroupEntry> {
+        let of = |g: &&OutputGroupEntry| {
+            let at = index.checked_sub(g.first);
+            at.is_some_and(|at| at < g.channels)
+        };
+        self.output_groups.iter().find(of)
     }
 
     fn is_engine(&self) -> bool {

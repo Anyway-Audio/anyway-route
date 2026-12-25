@@ -13,11 +13,12 @@
 use std::collections::BTreeMap;
 
 use anyway_control_face::numbers::caps;
+use anyway_control_face::wire::OutputGroupEntry;
 use serde::{Deserialize, Serialize};
 
 use super::location::{location_order, Location, NO_LOCATION};
 use super::sorted::{SortedMap, SortedSet};
-use super::status::{send_text, sub_status, Status};
+use super::status::{send_text, sub_status, Status, StatusKind};
 use super::Inserted;
 use super::{
     address_host, display_name, engines, is_blank, name_order, orphan_ids, ports_of, routing,
@@ -52,6 +53,27 @@ pub fn channel_kind(d: &Device) -> Option<ChannelKind> {
     } else {
         ChannelKind::Jack
     })
+}
+
+/// What drives output `index`: the card's kind, or a sound device beside it, which has jacks.
+pub(super) fn output_kind(d: &Device, index: u16) -> Option<ChannelKind> {
+    match d.output_group(index) {
+        Some(g) if g.kind != 0 => Some(ChannelKind::Jack),
+        _ => channel_kind(d),
+    }
+}
+
+/// Why what is routed to a sound device is not heard, in a line; "" while it is.
+pub fn output_fault(g: &OutputGroupEntry) -> String {
+    let name = match g.now.as_str() {
+        "" => g.name.clone(),
+        now => format!("{}: {now}", g.name),
+    };
+    match g.state {
+        2 => format!("{name} is not here"),
+        3 => format!("{name} could not be opened"),
+        _ => String::new(),
+    }
 }
 
 /// The name of the section of the device the controller is connected to.
@@ -211,6 +233,8 @@ pub struct ColChannel {
     pub key: String,
     pub n: u16,
     pub label: String,
+    /// The same under its block's name: "1" for "Speakers 1".
+    pub short: String,
     pub target: ColTarget,
 }
 
@@ -221,6 +245,12 @@ pub struct ColBlock {
     pub key: String,
     pub kind: BlockKind,
     pub name: String,
+    /// More of it, for its title: which device the Speakers are now, or why it is silent.
+    pub words: String,
+    /// It is not here, or could not be opened: nothing of it is heard.
+    pub gone: bool,
+    /// Behind the fold of the device's other outputs ([`super::fold::DrawnColumn::More`]).
+    pub more: bool,
     pub channels: Vec<ColChannel>,
 }
 
@@ -669,26 +699,67 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
             (true, Some(ChannelKind::App)) => (BlockKind::App, "APP"),
             _ => (BlockKind::Outputs, "Out"),
         };
-        let mut blocks = Vec::new();
-        if !outputs.is_empty() {
-            blocks.push(ColBlock {
-                key: format!("{}\u{1}outputs", p.id),
-                kind,
-                name: name.to_string(),
-                channels: outputs
-                    .iter()
-                    .map(|out| ColChannel {
-                        key: col_key(&p.id, out.index),
-                        n: out.index,
-                        label: out.name.clone(),
-                        target: ColTarget::Output {
-                            device: p.id.clone(),
-                            index: out.index,
-                        },
-                    })
-                    .collect(),
+        let mut blocks: Vec<ColBlock> = Vec::new();
+        for out in outputs {
+            let group = p.output_group(out.index);
+            let first = group.map_or(1, |g| g.first);
+            let key = match group {
+                Some(g) if g.kind != 0 => format!("{}\u{1}outputs {}", p.id, g.first),
+                _ => format!("{}\u{1}outputs", p.id),
+            };
+            if blocks.last().is_none_or(|b| b.key != key) {
+                let (kind, name) = match group {
+                    Some(g) if g.kind != 0 => (BlockKind::Jack, display_name(&g.name)),
+                    _ => (kind, name.to_string()),
+                };
+                let fault = group.map(output_fault).unwrap_or_default();
+                let speakers = p.output_groups.iter().any(|g| g.kind == 1);
+                blocks.push(ColBlock {
+                    key,
+                    kind,
+                    name,
+                    gone: !fault.is_empty(),
+                    words: match group {
+                        Some(g) if fault.is_empty() && !g.now.is_empty() => {
+                            format!("now {}", g.now)
+                        }
+                        _ => fault,
+                    },
+                    // Of another computer one hears the speakers; its card is for its own programs.
+                    more: match group.map(|g| g.kind) {
+                        Some(2) => true,
+                        Some(0) => {
+                            speakers && kind == BlockKind::App && o.home.as_ref() != Some(&p.id)
+                        }
+                        _ => false,
+                    },
+                    channels: Vec::new(),
+                });
+            }
+            let Some(block) = blocks.last_mut() else {
+                continue;
+            };
+            let n = (out.index - first + 1).to_string();
+            let plain = group.is_some_and(|g| {
+                let of = out.name.strip_suffix(&n).map(str::trim_end);
+                of == Some(g.name.as_str()) || g.kind == 0 && of == Some("Out")
+            });
+            block.channels.push(ColChannel {
+                key: col_key(&p.id, out.index),
+                n: out.index,
+                short: if plain { n } else { out.name.clone() },
+                label: out.name,
+                target: ColTarget::Output {
+                    device: p.id.clone(),
+                    index: out.index,
+                },
             });
         }
+        // The speakers, the card, and then the others.
+        super::sort_with(&mut blocks, |a, b| {
+            let rank = |b: &ColBlock| (b.more, !b.key.ends_with(" 257"));
+            rank(a).cmp(&rank(b))
+        });
         for sub in subscriptions_of(p) {
             let Some((key, count)) = r.matched.get(&(i, sub.id)) else {
                 continue;
@@ -714,10 +785,18 @@ pub fn matrix(devices: &[Device], o: &MatrixOptions) -> Matrix {
                 if !super::is_output(port) {
                     continue;
                 }
+                let mut st = st.clone();
+                // Received, and not heard here: its output is away.
+                let fault = p.output_group(port.index).map(output_fault);
+                if let Some(fault) = fault.filter(|f| !f.is_empty() && st.kind != StatusKind::Off) {
+                    st.kind = StatusKind::NoSound;
+                    st.words = "Silent".to_string();
+                    st.reason = fault;
+                }
                 routes
                     .entry(row_key(&s.name, &s.destination, *ch))
                     .or_default()
-                    .insert(col_key(&p.id, port.index), st.clone());
+                    .insert(col_key(&p.id, port.index), st);
             }
         }
         let orphans = orphan_ids(p);

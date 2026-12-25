@@ -52,6 +52,8 @@ pub struct AlertItem {
     pub opens: Target,
     /// The press that settles what it asks of a person ([`super::replaced`]).
     pub settle: Option<super::replaced::Settle>,
+    /// It has a press that has the Speakers play on what the computer uses now.
+    pub moves_speakers: bool,
 }
 
 /// page.mjs `TAI_UTC_S`: TAI is ahead of UTC by 37 s.
@@ -86,14 +88,23 @@ pub fn engine_id(d: &Device) -> String {
 /// What an alert of the engine itself (endpoint 0) is about (page.mjs `engineAlertAbout`,
 /// `PATCH_FILE_ALERTS` and `NETWORK_ALERTS`): its patch file (kinds 7 to 11), the network (its
 /// lists of it full, 12 and 13; its DNS-SD keys not announced, 14; another with its ID, 25; what
-/// its NMOS system says, 26 to 28, and what its registry refuses, 31), else the clock.
+/// its NMOS system says, 26 to 28, and what its registry refuses, 31), its sound (32) and its
+/// computer's sound outputs (34 and 35), else the clock.
 fn engine_alert_about(kind: u8) -> &'static str {
     match kind {
         7..=11 => "patch file",
         12..=14 | 25..=28 | 31 => "network",
         32 => "sound",
+        34 | 35 => "sound output",
         _ => "clock",
     }
+}
+
+/// Whether what `a` says is that the Speakers' device is gone: a person may have them play on the
+/// one the computer uses now (AnywayEngine's MoveSpeakers).
+fn moves_speakers(d: &Device, a: &AlertEntry) -> bool {
+    let mut groups = d.output_groups.iter();
+    a.kind == 34 && groups.any(|g| g.kind == 1 && g.state == 2)
 }
 
 /// An alert's level in one word (page.mjs `alertList`): 2 fail, 0 info, any other warn.
@@ -165,6 +176,7 @@ fn alerts_of_device(d: &Device) -> Vec<AlertItem> {
                 since_ms: since,
                 about,
                 settle: super::replaced::settle_alert(d, a),
+                moves_speakers: moves_speakers(d, a),
                 subscription,
                 opens: Target::Value { of },
                 key,
@@ -215,6 +227,7 @@ pub fn leader_alerts(raised: &[(LeaderAlarm, u64)]) -> Vec<AlertItem> {
                     },
                 },
                 settle: None,
+                moves_speakers: false,
             }
         })
         .collect()

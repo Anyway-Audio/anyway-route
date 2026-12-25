@@ -12,7 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::matrix::{channel_kind, col_key, row_key, ChannelKind, Matrix, RowKind};
+use super::matrix::{channel_kind, col_key, output_kind, row_key, ChannelKind, Matrix, RowKind};
 use super::sorted::SortedMap;
 use super::status::{rises, send_text, StatusKind};
 use super::{device_row, ports_of, sends_of, subscriptions_of, Device, OcaIODirection};
@@ -310,10 +310,14 @@ pub(super) fn receive_step(
         device_name: d
             .map(|d| super::display_name(&d.shown_name()))
             .unwrap_or_else(|| device.to_string()),
-        label: format!("receive {output}"),
+        label: match d.and_then(|d| d.output_group(output)) {
+            // By its place on that device, not its number among all of them.
+            Some(g) => format!("receive {}", output - g.first + 1),
+            None => format!("receive {output}"),
+        },
         index: output,
         row: row.key.clone(),
-        channel_kind: d.and_then(channel_kind),
+        channel_kind: d.and_then(|d| output_kind(d, output)),
         ..Step::default()
     };
     match status {
@@ -365,7 +369,7 @@ pub(super) fn output_step(devices: &[Device], device: &str, output: u16) -> Step
             .unwrap_or_else(|| device.to_string()),
         label,
         index: output,
-        channel_kind: d.and_then(channel_kind),
+        channel_kind: d.and_then(|d| output_kind(d, output)),
         words: words.to_string(),
         mark,
         ..Step::default()

@@ -20,7 +20,7 @@
 // its address (`?engine=`), and they are started with `--allow-page` naming
 // the serving engine's page (which no DNS-SD finds for them either). Stops
 // only what it started.
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -2537,6 +2537,145 @@ async function replacedUnit(browser) {
   A.child.kill("SIGINT");
 }
 
+/** A tool of PipeWire, on the private one (scripts/test-pipewire-card.sh --run). */
+const pipewire = (tool, ...args) => execFileSync(tool, args, { encoding: "utf8" });
+
+/**
+ * The computer's own sound outputs in the matrix, with a real engine on a PipeWire of its own that
+ * has made-up sound devices: the Speakers and the card (App) stand, the others are behind a fold;
+ * one pulled out is red and silent, folded and open, and plays again when it is back; and the
+ * Speakers, their device gone, go where a person sends them and nowhere by themselves. Only by
+ * name (E2E_SCENE=outputs), inside `scripts/test-pipewire-card.sh --run`.
+ */
+async function soundOutputs(browser) {
+  if (!process.env.ANYWAY_ROUTE_PRIVATE_PIPEWIRE) throw new Error("run by scripts/test-pipewire-card.sh --run, on a private PipeWire");
+  const device = (name, words, position) =>
+    pipewire("pw-cli", "create-node", "adapter", `{ factory.name = support.null-audio-sink node.name = ${name} node.description = "${words}" media.class = Audio/Sink object.linger = true audio.position = [ ${position} ] session.suspend-timeout-seconds = 0 }`);
+  const usb = () => device("test.usb", "Example USB", "AUX0 AUX1 AUX2 AUX3");
+  const gone = (name) => pipewire("pw-cli", "destroy", name);
+  const uses = (name) => pipewire("pw-metadata", "-n", "default", "0", "default.configured.audio.sink", JSON.stringify({ name }), "Spa:String:JSON");
+  const playsTo = (node) => {
+    const out = pipewire("pw-link", "-l").split("\n");
+    const at = out.findIndex((l) => l.startsWith(`${node}:`));
+    return at < 0 ? "" : (out[at + 1] ?? "").replace(/^ *\|-> /, "").replace(/:.*/, "");
+  };
+  device("test.laptop", "Laptop", "FL FR");
+  device("test.tv", "Television", "FL FR");
+  usb();
+  uses("test.laptop");
+  const web = await freePort();
+  const booth = await startEngine("booth", ["--page", PAGE, "--card", "virtual"], web, { sound: false, name: "Booth" });
+  const stage = await startEngine("stage", ["--allow-page", `http://127.0.0.1:${web}`, "--card", "null"], null, { sound: false, name: "Stage" });
+  const [cb, cs] = [await checker(booth), await checker(stage)];
+  const key = normalUrl(`ws://127.0.0.1:${web}/`);
+  for (const op of newSendPlan(cs, "Band", [1, 2]).ops) await cs.call(op.method, op.args);
+  // Made on the page's own device: its columns first.
+  await viewport(browser, false);
+  await browser.navigate(`http://127.0.0.1:${web}/?engine=${encodeURIComponent(stage.ws)}`);
+  const heads = () =>
+    browser.evaluate(`(() => {
+      const t = document.querySelector('#matrix'); const own = [...t.querySelectorAll('.h-block th')];
+      const more = t.querySelector('button.fold.more');
+      return { blocks: own.map((x) => x.textContent), gone: own.filter((x) => x.classList.contains('gone')).map((x) => x.textContent), more: more && more.textContent, open: more && more.getAttribute('aria-expanded') };
+    })()`);
+  const stands = await until("the speakers in the matrix", async () => {
+    const h = await heads();
+    return h.more && h.blocks.includes("Speakers") && h.blocks.includes("APP") ? h : null;
+  }, 60000);
+  const blocks = stands.blocks.filter(Boolean);
+  ok(blocks[1] === "Speakers" && blocks[2] === "APP" && stands.more === "▸3" && stands.open === "false" && !blocks.includes("Example USB"), `outputs: the Speakers and App stand, three others behind the fold (${JSON.stringify(stands)})`);
+  await pageRead(browser, 2);
+
+  const left = `[...document.querySelectorAll('#matrix .h-channel th')].slice(0, 5).map((t) => Math.round(t.getBoundingClientRect().left))`;
+  const before = await browser.evaluate(left);
+  await pressOn(browser, "#matrix button.fold.more");
+  const open = await until("the fold open", async () => {
+    const h = await heads();
+    return h.open === "true" ? h : null;
+  });
+  ok(["Example USB", "Television", "Laptop"].every((n) => open.blocks.includes(n)) && open.more === "▾3", `outputs: opened, each other device has its columns (${JSON.stringify(open.blocks)})`);
+  ok(same(before, await browser.evaluate(left)), "outputs: nothing left of the fold moved");
+  const squares = await browser.evaluate(SQUARES);
+  ok(squares.ok, `outputs: every cell is the same square (${JSON.stringify(squares)})`);
+
+  // Routed on the page: the first channel to the Speakers' second, the second to the USB device.
+  const at = (output) => outputColKey(key, output);
+  const first = portsOf(cb.snapshot()).outputs.find((o) => o.name === "Example USB 1").index;
+  const shows = (row, output, kind) =>
+    until(`Band ${row} on ${output}: ${kind}`, async () => {
+      const s = await cellState(browser, `Band ${row}`, at(output));
+      return s && s.kind === kind ? s : null;
+    }, 30000);
+  await click(browser, await cellAt(browser, "Band 1", at(258)));
+  await shows(1, 258, "playing");
+  await click(browser, await cellAt(browser, "Band 2", at(first + 2)));
+  await shows(2, first + 2, "playing");
+  await until("both play", () => playsTo("anyway_route.speakers") === "test.laptop" && playsTo(`anyway_route.out.${(first - 1) / 256}`) === "test.usb", 20000);
+  ok(true, "outputs: routed on the page, each stream of the engine plays to its own device");
+  const page = `http://127.0.0.1:${web}/?engine=${encodeURIComponent(stage.ws)}`;
+  const shot = async (name) => {
+    if (SHOTS) await screenshot(browser, join(SHOTS, `outputs-${name}-${FIREFOX ? "firefox" : "chrome"}.png`));
+  };
+  await shot("laptop-open");
+
+  gone("test.usb");
+  const silent = await shows(2, first + 2, "nosound");
+  const red = await heads();
+  ok(same(red.gone, ["Example USB"]) && silent.label.includes("Example USB is not here"), `outputs: pulled out, its name and its route are red, and say why (${JSON.stringify([red.gone, silent.label])})`);
+  ok((await cellState(browser, "Band 1", at(258))).kind === "playing", "outputs: the Speakers play on");
+  await shot("laptop-gone");
+  await pressOn(browser, "#matrix button.fold.more");
+  const dot = () => browser.evaluate(`[...document.querySelectorAll('#matrix tr.channel td.sum')].map((t) => t.className.replace('bl-grp', '').trim())`);
+  await until("a red dot on the fold", async () => (await dot()).some((c) => c.includes("prob")));
+  ok(true, `outputs: folded, a red dot says that one of those is silent (${JSON.stringify(await dot())})`);
+  await shot("laptop-gone-folded");
+  usb();
+  await until("no longer red", async () => !(await dot()).some((c) => c.includes("prob")) && (await dot()).some((c) => c.includes("on")), 20000);
+  ok(playsTo(`anyway_route.out.${(first - 1) / 256}`) === "test.usb", "outputs: plugged in again, it plays again by itself");
+
+  // The phone, and its device page.
+  await viewport(browser, true);
+  await browser.navigate(page);
+  await until("the phone's matrix", async () => (await heads()).more === "▸3", 60000);
+  await pageRead(browser, 2);
+  await shot("phone-folded");
+  await pressOn(browser, "#matrix button.fold.more");
+  await until("open on the phone", async () => (await heads()).open === "true");
+  await shot("phone-open");
+  await pressOn(browser, "#matrix button.fold.more");
+  await viewport(browser, false);
+  await browser.navigate(page);
+  await pageRead(browser, 2);
+
+  // How many the card has is its own count: 2 more asked for, 2 more made.
+  const card = () => portsOf(cb.snapshot()).outputs.filter((o) => o.index <= 256).length;
+  const had = card();
+  const plan = portCountPlan(cb, true, had + 2);
+  ok(plan.ops.length === 2 && plan.ops.every((o) => o.method === "AddPort"), `outputs: the card's count is its own (${had}; ${JSON.stringify(plan.ops)})`);
+
+  // The Speakers' device pulled out: they go nowhere by themselves; one press sends them on.
+  gone("test.laptop");
+  uses("test.tv");
+  await until("the alert", () => browser.evaluate(`document.querySelector('nav.tabs .count') !== null`), 20000);
+  await sleep(3000);
+  ok(playsTo("anyway_route.speakers") === "", "outputs: the Speakers' device gone, they play nowhere else");
+  await browser.navigate(`${page}#alerts`);
+  const line = await until("the button in Alerts", () => browser.evaluate(`(() => { const b = [...document.querySelectorAll('#view-alerts button')].find((x) => x.textContent === 'Use current output'); if (!b) return null; b.id = 'go-on'; return b.parentElement.textContent; })()`), 30000);
+  ok(line.includes("Speakers: Laptop is not here"), `outputs: the alert says which, with the press beside it ("${line}")`);
+  await shot("alert");
+  await pressOn(browser, "#go-on");
+  await until("the Speakers go on", () => playsTo("anyway_route.speakers") === "test.tv", 20000);
+  await until("no alert left", () => browser.evaluate(`document.querySelector('nav.tabs .count') === null`), 20000);
+  ok(true, "outputs: one press, and the Speakers play on what the computer uses now");
+  await browser.navigate(`${page}#`);
+  ok(browser.errors.length === 0, `no script errors with sound outputs${browser.errors.length ? `: ${browser.errors.join("; ")}` : ""}`);
+  for (const p of [cb, cs]) p.close();
+  for (const e of [booth, stage]) {
+    e.child.stoppedByTest = true;
+    e.child.kill("SIGINT");
+  }
+}
+
 /**
  * A press never makes another route than the one aimed at. The page is drawn anew while the
  * pointer is aimed (another controller makes the send "Aux", whose rows are drawn before the
@@ -3368,7 +3507,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate };
+    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, outputs: soundOutputs };
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
