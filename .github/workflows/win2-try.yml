@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# A try, on this branch only (try/desktop-win2): the real app (feat/desktop-app 2bb75de5) on the real
+# engine on a throwaway Windows runner with a desktop: the earlier scenes, the web process ended, a
+# second start, a hostile page, the page's port stopped. Publishes nothing, takes no secret.
+name: Windows app try 2
+
+on:
+  push:
+    branches: [try/desktop-win2]
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: 2bb75de503f526310e603e52ed7bbf090e5bca9d
+          path: app-src
+          persist-credentials: false
+      - name: Build the app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location app-src/apps/desktop
+          git -C ../.. log -1 --format='app source: %H %s'
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+          Pop-Location
+          Copy-Item app-src/apps/desktop/target/release/anyway-desktop.exe "$env:RUNNER_TEMP/anyway-desktop.exe"
+      - name: Build the engine (this tree)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --release -p anyway-route-cli
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+          Copy-Item target/release/anyway-route.exe "$env:RUNNER_TEMP/anyway-route.exe"
+      - name: The earlier scenes again (page, stop, back, toasts, tray)
+        if: always()
+        shell: pwsh
+        run: ./packaging/windows/test/real-try.ps1 -App "$env:RUNNER_TEMP/anyway-desktop.exe" -Engine "$env:RUNNER_TEMP/anyway-route.exe" -Shots "$env:RUNNER_TEMP/pictures/earlier"
+      - name: The web process ended, a second start
+        if: always()
+        shell: pwsh
+        run: ./packaging/windows/test/hostile-try.ps1 -Part lives -App "$env:RUNNER_TEMP/anyway-desktop.exe" -Engine "$env:RUNNER_TEMP/anyway-route.exe" -Shots "$env:RUNNER_TEMP/pictures/lives"
+      - name: A hostile page, and the page's port stopped
+        if: always()
+        shell: pwsh
+        run: ./packaging/windows/test/hostile-try.ps1 -Part hostile -App "$env:RUNNER_TEMP/anyway-desktop.exe" -Engine "$env:RUNNER_TEMP/anyway-route.exe" -Shots "$env:RUNNER_TEMP/pictures/hostile"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: pictures-win2
+          path: ${{ runner.temp }}/pictures
