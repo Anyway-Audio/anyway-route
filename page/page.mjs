@@ -7253,6 +7253,15 @@ function start() {
     openLinkPanel(true);
     ui.linkSign.focus();
   });
+  // The marks that keep a name in its own writing direction (view::isolated) are for drawing: what
+  // is copied goes without them. A field's own text is the browser's affair.
+  document.addEventListener("copy", (ev) => {
+    const text = String(getSelection());
+    const bare = text.replace(/[\u2066-\u2069]/g, "");
+    if (bare === text || !ev.clipboardData) return;
+    ev.clipboardData.setData("text/plain", bare);
+    ev.preventDefault();
+  });
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && !ui.linkPanel.hidden) {
       openLinkPanel(false);
