@@ -714,17 +714,18 @@ impl Pass {
                 }
             }
         }
-        self.events.clear();
-        let polled = match self.browser.as_mut() {
-            Some(browser) => browser.poll(&mut self.events),
-            None => {
-                std::thread::sleep(Duration::from_millis(self.options.tick_ms));
-                Ok(())
-            }
-        };
         let core = &self.core;
         let listed = |key: &str| lock(core).is_announced_under(key);
-        self.reread.take(&mut self.events, listed);
+        let (browser, tick_ms) = (self.browser.as_mut(), self.options.tick_ms);
+        let polled = self
+            .reread
+            .gather(&mut self.events, listed, |events| match browser {
+                Some(browser) => browser.poll(events),
+                None => {
+                    std::thread::sleep(Duration::from_millis(tick_ms));
+                    Ok(())
+                }
+            });
         if let Err(e) = polled {
             self.say_browse(format!("discovery: {e}"));
         }

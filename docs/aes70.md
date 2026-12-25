@@ -1078,7 +1078,14 @@ moves, silences or renames a stream that its own host announces, and a deletion 
 ends nothing. Where only another host announces a stream (a gateway), a subscription goes by that: it
 says so in the history (`NAME is announced by ADDRESS, for ORIGIN`), and follows only that host. What it
 does not follow is said too (`: not followed`); the subscription set to the same name again while it is
-silent follows it. This stops mistakes, not a host that forges the address it sends from.
+silent follows it. A stream whose format or media clock offset was changed while the engine was off is
+followed once its packets are seen not to fit the description kept. This stops mistakes, not a host that
+forges the address it sends from. Three things a gateway's word alone does not do:
+
+- A stream moved to another address while the engine was off is not followed there; the history says so.
+- A route by the name that a gateway gives is silent while the device itself lists the same session under
+  another name; that is said too.
+- A new name that only a gateway gives a sender does not move a route to it.
 
 **A description that does not fit.** Packets in another format than the description says, or with
 timestamps that its media clock offset does not fit, are not played: after 0.5 s (2 s for the timestamps)

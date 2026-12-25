@@ -31,6 +31,8 @@ listed at its end.
 - A stream that only another host announces (a gateway) plays as before, and the history says who
   announces it; not once the device itself announces another name there. "Streams seen" gives that
   address as the host. A stream that one device announces from its two addresses is one entry.
+- A stream that only a gateway announces, and whose channels or media clock offset were changed while
+  the engine was off, is followed once its packets are seen not to fit the description kept.
 - It stops mistakes, and hosts that can't forge their own address; not one that can.
 
 ### Fixed: "receiving", with a sender in another format than its description

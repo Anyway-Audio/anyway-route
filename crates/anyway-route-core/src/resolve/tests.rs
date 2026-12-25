@@ -902,6 +902,72 @@ fn a_stream_that_only_another_host_announces_is_played_and_followed() {
     }
 }
 
+/// Rules 8 and 25: a stream that only a gateway announces was changed while the engine was off. Its
+/// packets say that the stored description is not right any more: the gateway's is taken then, and
+/// no sooner; but none of another device, another address, or another device's audio.
+#[test]
+fn a_gateways_new_description_counts_once_the_packets_are_not_as_the_stored_one() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let own = Some(s.origin);
+    let other = Ipv4Addr::new(192, 0, 2, 66);
+    let four = || StreamInfo {
+        session_version: 9,
+        channels: 4,
+        ..s.clone()
+    };
+    #[rustfmt::skip]
+    let cases = [
+        (four(), true),
+        (StreamInfo { channels: 2, media_clock_offset: Some(77), ..four() }, true),
+        (StreamInfo { session_id: 7, ..four() }, true),
+        (StreamInfo { source: own, ..four() }, true),
+        (StreamInfo { source: Some(other), ..four() }, false),
+        (StreamInfo { origin: other, ..four() }, false),
+        (StreamInfo { destination: Ipv4Addr::new(239, 10, 0, 66), ..four() }, false),
+    ];
+    for (new, right) in cases {
+        for told_first in [true, false] {
+            let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+            let mut acts = Vec::new();
+            if told_first {
+                acts = sim.found_as(&new, &forged_key(7));
+            }
+            acts.extend(sim.report(1, playing()));
+            let misread = || Report {
+                misread_ms: Some(MISREAD_MS),
+                playing: false,
+                ..playing()
+            };
+            assert!(joins(&acts).is_empty(), "its packets fit: {new:?}");
+            let mut acts = sim.report(1, misread());
+            if !told_first {
+                assert_eq!(sim.fine(1), Fine::FormatMismatch);
+                acts.extend(sim.found_as(&new, &forged_key(7)));
+            }
+            // (It is listened to first, with no filter: rule 21.)
+            let open = |s: &StreamInfo| StreamInfo {
+                source: None,
+                ..s.clone()
+            };
+            let taken: Vec<_> = joins(&acts).into_iter().map(open).collect();
+            let expected = if right { vec![open(&new)] } else { Vec::new() };
+            assert_eq!(taken, expected, "{new:?}");
+            // Once they are not as that says either, the device's own word goes before it.
+            if right {
+                sim.report(1, playing());
+                assert_eq!(sim.fine(1), Fine::Receiving);
+                let itself = StreamInfo {
+                    session_version: 10,
+                    ..s.clone()
+                };
+                let mut acts = sim.found(&itself, 10);
+                acts.extend(sim.report(1, misread()));
+                assert_eq!(joins(&acts), vec![&itself]);
+            }
+        }
+    }
+}
+
 /// Rule 25: another device announced the name itself for a while. While it does, the gateway's
 /// stream is said not to be followed; gone, that one is followed again, also where it is by then.
 #[test]

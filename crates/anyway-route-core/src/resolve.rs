@@ -174,7 +174,8 @@
 //!   origin's own: it moves, silences and takes the address of nothing. A subscription goes by one
 //!   only while no stream's own host announces its name, nor that very origin another name for the
 //!   address; and only if it is the one it went by already, or gives the stored stream as it is
-//!   stored, or nothing is stored yet; who sent it is said, and what is not followed too
+//!   stored, or nothing is stored yet, or the packets are not as the stored one says (rule 8) and it
+//!   gives the same origin and address; who sent it is said, and what is not followed too
 //!   (`Resolver::admit`). Another name announced so at an address only keeps a
 //!   sender that nothing tells from being played there. (That the addresses agree is no proof: they
 //!   can be forged on the same network.)
@@ -4087,8 +4088,20 @@ impl Resolver {
                     same && st.source == s.stream.source && session(st) == session(&s.stream)
                 })
             };
+            // Rule 8: the packets say that the stored one is not right any more. So the same origin's
+            // at the same address may say what is; not that another's audio is to be taken.
+            let as_heard = |s: &&Source| {
+                sub.stored_now().filter(|_| sub.misread).is_some_and(|st| {
+                    let from = s.stream.source;
+                    let its_own = from.is_none_or(|a| a == st.origin) || from == st.source;
+                    same_address(st, &s.stream) && s.stream.origin == st.origin && its_own
+                })
+            };
             let may = || its().filter(|_| told.is_empty()).filter(stands);
-            let admitted = may().find(goes_by).or_else(|| may().find(as_stored));
+            let admitted = may()
+                .find(goes_by)
+                .or_else(|| may().find(as_stored))
+                .or_else(|| may().find(as_heard));
             let key = admitted.map(|s| s.key.clone());
             if key.is_some() && key != sub.goes_by {
                 sub.lines.extend(admitted.map(|s| by_words(s, "")));
@@ -4242,7 +4255,7 @@ impl Resolver {
 
     pub fn report(&mut self, now_ms: u64, id: u32, report: Report) -> Vec<Action> {
         let mut acts = Vec::new();
-        let Some(sub) = self.subs.get_mut(&id) else {
+        let Some(mut sub) = self.subs.get_mut(&id) else {
             return acts;
         };
         sub.locate(&self.devices, view(&self.views, &self.sources, sub.id));
@@ -4299,7 +4312,11 @@ impl Resolver {
             )
         {
             sub.streak = None;
-            sub.misread = true;
+            if !std::mem::replace(&mut sub.misread, true) {
+                // Rule 25: a gateway's word may count now.
+                self.admit();
+                sub = self.subs.get_mut(&id).expect("there above");
+            }
             let sources = view(&self.views, &self.sources, sub.id);
             evaluate(sub, sources, self.device_present, now_ms, &mut acts);
             if sub.joined.is_none() {
