@@ -26,7 +26,7 @@ listed at its end.
   and the history says how to go back.
 - **`--no-speakers`** now leaves out all of the computer's own sound outputs, on every system.
 - **AES70**: these outputs are ports from 257 on, with gaps in their numbers; AnywayEngine is class
-  version 4 (GetOutputGroups, MoveSpeakers); alerts 34 (output away) and 35 (output failed).
+  version 4 (GetOutputGroups, MoveSpeakers); alerts 35 (output away) and 36 (output failed).
 - **A sound card that goes away silences what is routed to it, and nothing else**, where the computer
   has other outputs: streams are received on.
 

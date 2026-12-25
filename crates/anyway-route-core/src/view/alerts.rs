@@ -89,13 +89,13 @@ pub fn engine_id(d: &Device) -> String {
 /// `PATCH_FILE_ALERTS` and `NETWORK_ALERTS`): its patch file (kinds 7 to 11), the network (its
 /// lists of it full, 12 and 13; its DNS-SD keys not announced, 14; another with its ID, 25; what
 /// its NMOS system says, 26 to 28, and what its registry refuses, 31), its sound (32) and its
-/// computer's sound outputs (34 and 35), else the clock.
+/// computer's sound outputs (35 and 36), else the clock.
 fn engine_alert_about(kind: u8) -> &'static str {
     match kind {
         7..=11 => "patch file",
         12..=14 | 25..=28 | 31 => "network",
         32 => "sound",
-        34 | 35 => "sound output",
+        35 | 36 => "sound output",
         _ => "clock",
     }
 }
@@ -104,8 +104,8 @@ fn engine_alert_about(kind: u8) -> &'static str {
 /// may have them play (AnywayEngine's MoveSpeakers).
 fn moves_speakers(d: &Device, a: &AlertEntry) -> Option<MovesTo> {
     let state = match a.kind {
-        34 => 2,
-        35 => 3,
+        35 => 2,
+        36 => 3,
         _ => return None,
     };
     let mut groups = d.output_groups.iter();

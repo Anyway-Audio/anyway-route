@@ -354,8 +354,8 @@ fn the_press_that_sends_the_speakers_on_names_where() {
         id: "id tv".into(),
         words: "Use TV".into(),
     });
-    assert_eq!((with(34, 2, true), with(35, 3, true)), (to.clone(), to));
-    for none in [with(34, 1, true), with(34, 2, false), with(32, 2, true)] {
+    assert_eq!((with(35, 2, true), with(36, 3, true)), (to.clone(), to));
+    for none in [with(35, 1, true), with(35, 2, false), with(34, 2, true)] {
         assert_eq!(none, None);
     }
 }

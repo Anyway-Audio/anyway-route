@@ -357,9 +357,9 @@ impl AlertKind {
             AlertKind::PatchOverProfile => 30,
             AlertKind::RegistryRefuses => 31,
             AlertKind::SoundGivenUp => 32,
-            // 33 is another branch's (another device may be playing).
-            AlertKind::OutputAway => 34,
-            AlertKind::OutputFailed => 35,
+            // 33 and 34 are another branch's (another device may be playing; a send lost channels).
+            AlertKind::OutputAway => 35,
+            AlertKind::OutputFailed => 36,
         }
     }
 
