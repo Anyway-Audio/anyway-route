@@ -303,6 +303,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "anyway-route-app"
+version = "0.1.0-beta.6"
+dependencies = [
+ "anyway-control-client",
+ "anyway-control-face",
+ "anyway-control-net",
+ "anyway-route",
+ "anyway-route-core",
+ "anyway-stream",
+ "anyway-stream-audio",
+ "if-addrs 0.16.0",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "anyway-route-cli"
 version = "0.1.0-beta.6"
 dependencies = [
@@ -349,14 +366,7 @@ dependencies = [
 name = "anyway-route-mobile"
 version = "0.1.0-beta.6"
 dependencies = [
- "anyway-control-client",
- "anyway-control-face",
- "anyway-control-net",
- "anyway-route",
- "anyway-stream",
- "anyway-stream-audio",
- "if-addrs 0.16.0",
- "tokio",
+ "anyway-route-app",
  "uniffi",
 ]
 

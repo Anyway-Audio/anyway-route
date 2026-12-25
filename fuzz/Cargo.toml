@@ -18,8 +18,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 anyway-route-core = { path = "../crates/anyway-route-core" }
-# The phone's core, for the pairing code's parser (it brings the engine with it).
-anyway-route-mobile = { path = "../crates/anyway-route-mobile" }
+# The apps' core, for the pairing code's parser (without its feature `listen`: no engine).
+anyway-route-app = { path = "../crates/anyway-route-app" }
 toml = "1"
 
 [workspace]

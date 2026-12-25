@@ -1,6 +1,6 @@
 [package]
 name = "anyway-route-mobile"
-description = "The core of the Anyway Audio phone app: Anyway Route's routing model, AES70 control and listening, for Swift through UniFFI"
+description = "The Anyway apps' core (anyway-route-app) for the phone app, in Swift through UniFFI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -29,20 +29,9 @@ required-features = ["bindgen"]
 bindgen = ["uniffi/cli"]
 
 [dependencies]
-# Route's engine (and its core, as anyway_route::core) for listening. Default features off:
-# without its feature `ptp` the code that starts a PTP clock is not built in, and
-# PtpPolicy::Never is the only policy (see src/listen.rs, ptp_never).
-anyway-route = { path = "../anyway-route", default-features = false }
-anyway-stream = "=0.1.0-beta.13"
-anyway-stream-audio = "=0.1.0-beta.13"
-# AES70: the controller over OCP.1 on TCP, and the device core's wire layouts and numbers (the
-# same versions anyway-route-core serves the face with).
-anyway-control-client = "=0.1.0-beta.12"
-anyway-control-net = { version = "=0.1.0-beta.12", features = ["controller"] }
-anyway-control-face = { version = "=0.1.0-beta.12", features = ["std", "engine"] }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
-# The phone's interfaces with their netmasks (the search's subnet), as Anyway Stream reads them.
-if-addrs = "0.16"
+# The apps' one core, with the phone's Listen. Everything is decided there; this crate only
+# declares it to UniFFI.
+anyway-route-app = { path = "../anyway-route-app", features = ["listen"] }
 # The interface to Swift (proc-macros, no UDL). MPL-2.0.
 uniffi = "=0.33.0"
 

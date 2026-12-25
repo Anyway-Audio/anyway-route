@@ -864,10 +864,13 @@ test("a stream whose name holds the characters the page's keys are made with kee
   const p = engine("ws://a/", "A", { endpoints: [sub(2, odd, [toOutput(2, 1)])] });
   const v = buildView([p]);
   const g = v.sends.find((d) => d.name === "Not seen").groups[0];
-  assert.equal(g.name, odd);
+  // Shown with each control character replaced (the core's display_name); the rows and the
+  // route still go by the exact name.
+  const shown = "a\u{FFFD}b\u{FFFD}c\u{FFFD}d";
+  assert.equal(g.name, shown);
   assert.deepEqual(
     routeList(v).map((r) => r.slice(0, 2)),
-    [[`${odd} 2`, "A Speakers L"]],
+    [[`${shown} 2`, "A Speakers L"]],
   );
   assert.equal(g.channels[1].row.name, odd);
 });

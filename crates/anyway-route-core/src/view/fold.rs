@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::matrix::{Matrix, ReceiveDevice, SendDevice, NOT_SEEN_DEVICE};
+use super::matrix::{Matrix, ReceiveDevice, SendDevice, LISTEN_DEVICE, NOT_SEEN_DEVICE};
 use super::sorted::{SortedMap, SortedSet};
 use super::Inserted;
 
@@ -160,11 +160,13 @@ pub fn drawn_rows(m: &Matrix, folds: &BTreeSet<String>) -> Vec<DrawnRow> {
 
 /// The columns as drawn: a folded location or engine is one column standing for all of its
 /// own; an engine with no channels is one empty column. An open location has no column of its
-/// own (its header spans its engines').
+/// own (its header spans its engines'). The phone's Listen columns take no fold.
 pub fn drawn_columns(m: &Matrix, folds: &BTreeSet<String>) -> Vec<DrawnColumn> {
     let mut out = Vec::new();
     for l in &m.receives {
-        if m.by_location {
+        // Only the phone's build has them (feature `phone`).
+        let listen = cfg!(feature = "phone") && l.devices.iter().any(|d| d.key == LISTEN_DEVICE);
+        if m.by_location && !listen {
             let key = format!("c:{}", l.key);
             if folds.contains(&key) {
                 out.push(DrawnColumn::Location {
@@ -182,7 +184,7 @@ pub fn drawn_columns(m: &Matrix, folds: &BTreeSet<String>) -> Vec<DrawnColumn> {
                     key: format!("e:{}", d.key),
                     device: d.key.clone(),
                 });
-            } else if folds.contains(&format!("c:{}", d.key)) {
+            } else if !listen && folds.contains(&format!("c:{}", d.key)) {
                 out.push(DrawnColumn::Folded {
                     key: format!("c:{}", d.key),
                     device: d.key.clone(),
@@ -267,7 +269,8 @@ pub struct Listed {
 
 /// The matrix's devices, each once, in the order the matrix draws them: the Send rows' devices
 /// from the top (locations in order, within each as drawn; not "Not seen"), then the devices
-/// that only receive, in the Receive columns' order. The focus picker lists them.
+/// that only receive, in the Receive columns' order (not the phone's own ears, "This phone").
+/// The focus picker and "From here" list them.
 pub fn devices(m: &Matrix) -> Vec<Listed> {
     let mut seen = SortedSet::new();
     let mut out = Vec::new();
@@ -282,7 +285,7 @@ pub fn devices(m: &Matrix) -> Vec<Listed> {
         .flat_map(|l| &l.devices)
         .map(|d| (&d.key, &d.name));
     for (key, name) in sends.chain(receives) {
-        if key != NOT_SEEN_DEVICE && seen.insert(key.clone()) {
+        if key != NOT_SEEN_DEVICE && key != LISTEN_DEVICE && seen.insert(key.clone()) {
             out.push(Listed {
                 key: key.clone(),
                 name: name.clone(),

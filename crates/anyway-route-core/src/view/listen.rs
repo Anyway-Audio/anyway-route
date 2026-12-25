@@ -9,11 +9,14 @@
 //!
 //! The Listen columns are the phone's own: no other screen sees or patches them.
 
+use serde::{Deserialize, Serialize};
+
 use super::{option_label, stream_name, FeedOption, StreamRow};
 use crate::patch::MapEntry;
 
 /// One of the phone's two ears: a Listen column.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Ear {
     Left,
     Right,
@@ -28,6 +31,24 @@ impl Ear {
         }
     }
 
+    /// The ear of the listen engine's output `output`: 1 is Left, any other Right.
+    #[cfg(feature = "phone")]
+    pub(super) fn of_output(output: u16) -> Ear {
+        if output == Ear::Left.output() {
+            Ear::Left
+        } else {
+            Ear::Right
+        }
+    }
+
+    /// The side in words: "Left" or "Right".
+    pub fn side(self) -> &'static str {
+        match self {
+            Ear::Left => "Left",
+            Ear::Right => "Right",
+        }
+    }
+
     /// The column's name: "L" or "R".
     pub fn name(self) -> &'static str {
         match self {
@@ -38,7 +59,7 @@ impl Ear {
 }
 
 /// A send channel an ear plays: a stream (a [`StreamRow::id`]) and its channel, 1-based.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListenSource {
     pub stream: String,
     pub channel: u16,
@@ -59,7 +80,7 @@ pub struct ListenReceive {
 }
 
 /// A Listen column as the matrix draws it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListenColumn {
     pub ear: Ear,
     /// "L" or "R".
@@ -93,6 +114,19 @@ impl ListenPatch {
             self.set(ear, None)
         } else {
             self.set(ear, Some(source))
+        }
+    }
+
+    /// A tap that wants `source` on `ear` (`on`) or not, as the person saw it: on, the ear
+    /// plays it; off, the ear goes silent only while it plays exactly `source`. Unlike
+    /// [`ListenPatch::toggle`], a second tap made before the first is done asks the same again.
+    pub fn want(&self, ear: Ear, source: ListenSource, on: bool) -> ListenPatch {
+        if on {
+            self.set(ear, Some(source))
+        } else if self.get(ear) == Some(&source) {
+            self.set(ear, None)
+        } else {
+            self.clone()
         }
     }
 

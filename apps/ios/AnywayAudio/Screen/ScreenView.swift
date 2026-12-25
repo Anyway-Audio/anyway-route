@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+import SwiftUI
+
+/// The app's one screen: the header, Matrix or Tree, the Alerts sheet and the Devices menu; the
+/// device pages are pushed over it.
+struct ScreenView: View {
+    @Bindable var model: ScreenModel
+    let devices: DevicesModel
+    @Environment(\.scenePhase) private var scenePhase
+    let listen: ListenModel
+    /// The screen's height within its safe area: the trace's sheet starts 208 pt down.
+    @State private var height: CGFloat = 0
+    @State private var adding = false
+    @State private var scanning = false
+    @State private var connecting = false
+    @State private var licence = false
+    /// The header's height, so that the link's panel starts under it.
+    @State private var headerHeight: CGFloat = 0
+
+    var body: some View {
+        NavigationStack(path: $model.devicePath) {
+            VStack(alignment: .leading, spacing: 0) {
+                HeaderView(model: model)
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { headerHeight = $0 }
+                switches.padding(.top, Style.unit)
+                status
+                pane.accessibilityHidden(model.linkPanelOpen)
+            }
+            .padding(.horizontal, Style.margin)
+            // With the header's 44 pt row, the logo sits 16 pt down, as on the page.
+            .padding(.top, Style.unit)
+            // The link's panel lies over the screen: an overlay, so nothing under it moves.
+            .overlay(alignment: .topTrailing) {
+                if model.linkPanelOpen {
+                    GeometryReader { g in
+                        LinkPanel(model: model, top: max(headerHeight - g.frame(in: .global).minY, 0))
+                    }
+                }
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            // A call or the notification centre came over the screen: no finger press goes on.
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { model.touchesLost() }
+                // Engines found are not kept: while none answers, look again on coming back.
+                if phase == .active { devices.cameToFront() }
+            }
+            .navigationDestination(for: String.self) { id in
+                DevicePageView(model: model, id: id)
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .sheet(item: traced) { _ in
+            TraceSheet(model: model, listen: listen)
+                .presentationDetents([.height(max(height - 208, 208)), .large])
+                .presentationDragIndicator(.hidden)
+                .presentationCornerRadius(0)
+                .presentationBackground(Style.background)
+        }
+        .sheet(isPresented: $model.alertsShown) { AlertsSheet(model: model) }
+        .sheet(isPresented: $scanning) { ScanCodeView(model: devices) }
+        .sheet(isPresented: $adding) { AddAddressView(model: devices) }
+        .sheet(isPresented: $licence) { LicenceView() }
+        .alert(
+            // A fixed title (any link can open it): the name the code claims is in the message.
+            Text(verbatim: DevicesModel.connectTitle),
+            // The alert's own state: a question about what answered is raised only once this
+            // one has gone (iOS drops an alert raised while another closes).
+            isPresented: Binding(get: { devices.questionUp }, set: { devices.questionUp = $0 }),
+            presenting: devices.offered
+        ) { shown in
+            Button("Connect") {
+                connecting = true
+                Task { _ = await devices.connect(shown); connecting = false }
+            }
+            Button("Cancel", role: .cancel) { devices.declineOffered() }
+        } message: { o in
+            Text(verbatim: devices.connectLines(o).joined(separator: "\n"))
+        }
+        // No question is raised over a sheet or another question: it waits until they have gone.
+        .onChange(of: covered, initial: true) { _, c in devices.covered = c }
+        .task {
+            // Bonjour first; with nothing reachable after a few seconds (a network that
+            // does not carry it to the phone), the phone looks itself.
+            try? await Task.sleep(for: .seconds(4))
+            devices.searchIfNothingReachable()
+        }
+    }
+
+    /// A sheet or another question is on screen.
+    private var covered: Bool {
+        model.alertsShown || scanning || adding || licence || model.traced != nil || model.trustAsk != nil || model.addAsk != nil
+    }
+
+    private var traced: Binding<TraceShown?> {
+        Binding(get: { model.traced.map { TraceShown(from: $0) } }, set: { if $0 == nil { model.closeTrace() } })
+    }
+
+    /// One row; at large text two, and at the largest a word a line, so that none leaves the
+    /// screen.
+    private var switches: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Style.unit * 2) {
+                paneButtons
+                Spacer(minLength: 0)
+                endButtons
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: Style.unit * 2) { paneButtons }
+                HStack(spacing: Style.unit * 2) { endButtons }
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                paneButtons
+                endButtons
+            }
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, minHeight: Style.target, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var paneButtons: some View {
+        paneButton("Matrix", .matrix)
+        paneButton("Tree", .tree)
+    }
+
+    /// Alerts and Devices.
+    @ViewBuilder
+    private var endButtons: some View {
+        Button { model.alertsShown = true } label: {
+            HStack(spacing: Style.unit / 2) {
+                Text("Alerts").foregroundStyle(Style.mute)
+                if !model.alerts.isEmpty {
+                    Text("\(model.alerts.count)").foregroundStyle(Style.attention)
+                }
+            }
+            .switchWord()
+        }
+        if devices.searching || connecting {
+            ProgressView().accessibilityLabel(connecting ? "Connecting" : "Searching")
+        }
+        devicesMenu
+    }
+
+    private func paneButton(_ word: String, _ pane: Pane) -> some View {
+        let current = model.pane == pane
+        return Button { model.pane = pane } label: {
+            Text(word)
+                .foregroundStyle(current ? Color.primary : Style.mute)
+                .switchWord(weight: current ? .bold : .regular)
+        }
+        .accessibilityAddTraits(current ? .isSelected : [])
+    }
+
+    private var devicesMenu: some View {
+        Menu {
+            if devices.searching {
+                Button("Searching the network…") {}.disabled(true)
+            } else {
+                Button("Search the network", systemImage: "magnifyingglass") { devices.search() }
+            }
+            Button("Scan engine code", systemImage: "qrcode.viewfinder") { scanning = true }
+            Button("Add by address", systemImage: "plus") { adding = true }
+            Section("Devices") {
+                ForEach(devices.rows) { row in
+                    // A menu draws no colours of its own: the destructive role is its red.
+                    Button(role: row.reachable ? nil : .destructive) {
+                        model.openDevice(row.id)
+                    } label: {
+                        Text(row.displayName)
+                        if !row.reachable { Text("unreachable") }
+                    }
+                }
+                // Below the last device: how many the engines found are not followed.
+                if let note = devices.note {
+                    Text(note).foregroundStyle(.secondary)
+                }
+                // After an address was typed: what is taken for it (the core's line).
+                if let added = devices.addedLine {
+                    Text(added).foregroundStyle(.secondary)
+                        .onDisappear { devices.menuLeft() }
+                }
+            }
+            Section {
+                Button("Licence", systemImage: "doc.plaintext") { licence = true }
+            }
+        } label: {
+            Text("Devices").foregroundStyle(Style.mute).switchWord()
+        }
+    }
+
+    /// The page's status line: what the last act said, and why one failed (a Connect too). Its
+    /// height never changes with what it says (two lines and one, cut short past them), so a line said never
+    /// slides the grid under a finger aiming at it; the whole of it is read by VoiceOver.
+    private var status: some View {
+        let problems = [model.problem, devices.lastProblem].compactMap { $0 }
+        return VStack(alignment: .leading, spacing: 0) {
+            // Two lines kept for what was said (a refusal wraps), one for a problem: the room is
+            // the same whatever they say.
+            Text(model.lastSaid).foregroundStyle(Style.mute)
+                .lineLimit(2, reservesSpace: true)
+            Text(problems.joined(separator: " · ")).foregroundStyle(Style.attention)
+                .lineLimit(1, reservesSpace: true)
+        }
+        .pageText()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Style.unit)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(([model.lastSaid] + problems).filter { !$0.isEmpty }.joined(separator: ". "))
+        .accessibilityHidden(model.lastSaid.isEmpty && problems.isEmpty)
+    }
+
+    /// The grid, or the tree.
+    @ViewBuilder
+    private var pane: some View {
+        switch model.pane {
+        case .matrix:
+            // To the screen's right edge, as the mockup's.
+            MatrixGrid(model: model).padding(.trailing, -Style.margin)
+        case .tree:
+            TreeView(model: model).padding(.top, Style.unit)
+        }
+    }
+}
+
+extension Style {
+    /// An alert's level, as the page colours it: red only for a failure.
+    static func levelColor(_ level: String) -> Color { level == "fail" ? attention : mute }
+}
+
+private extension View {
+    /// A word of the switch row: small capitals, 44 pt to hit.
+    func switchWord(weight: Font.Weight = .regular) -> some View {
+        smallCaps(weight: weight)
+            .lineLimit(1)
+            .fixedSize()
+            .frame(minWidth: Style.target, minHeight: Style.target)
+            .contentShape(Rectangle())
+    }
+}
+
+/// Every alert, in the core's order; a tap opens what it is about.
+private struct AlertsSheet: View {
+    let model: ScreenModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text("Alerts").smallCaps(weight: .bold).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button { model.alertsShown = false } label: {
+                        Text("Close").smallCaps().frame(minWidth: Style.target, minHeight: Style.target)
+                            .contentShape(Rectangle())
+                    }
+                }
+                Rectangle().fill(Style.ruleColor).frame(height: Style.rule)
+                if model.alerts.isEmpty {
+                    Text("—").pageText().foregroundStyle(Style.mute).padding(.vertical, Style.unit)
+                }
+                ForEach(Array(model.alerts.enumerated()), id: \.offset) { _, alert in
+                    Button { model.openAlert(alert) } label: { row(alert) }
+                    Rectangle().fill(Style.lineColor).frame(height: Style.line)
+                }
+            }
+            .padding(.horizontal, Style.margin)
+            .padding(.top, Style.unit)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func row(_ alert: AlertItem) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: Style.unit) {
+                Text(alert.level).foregroundStyle(Style.levelColor(alert.level))
+                Text(alert.engine)
+            }
+            .smallCaps()
+            Text(alert.about).pageText(weight: .bold)
+            Text(alert.text).pageText()
+        }
+        .multilineTextAlignment(.leading)
+        .padding(.vertical, Style.unit)
+        .frame(maxWidth: .infinity, minHeight: Style.target, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}

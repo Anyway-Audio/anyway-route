@@ -4,6 +4,8 @@
 use super::*;
 use crate::view::fixtures::*;
 use crate::view::matrix::{matrix, MatrixOptions};
+#[cfg(feature = "phone")]
+use crate::view::{matrix::LISTEN_DEVICE, sample::mockup_devices};
 
 fn kinds(rows: &[DrawnRow]) -> Vec<&'static str> {
     rows.iter()
@@ -175,6 +177,25 @@ fn focus_keeps_a_device_and_what_it_is_connected_to_one_step_away() {
     assert!(focus(&m, "nobody").sends.is_empty());
 }
 
+#[cfg(feature = "phone")]
+#[test]
+fn the_listen_columns_take_no_fold() {
+    let (ds, listen) = mockup_devices();
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            by_location: true,
+            listen: Some(listen),
+            ..Default::default()
+        },
+    );
+    let folds = BTreeSet::from(["c:l:\u{2}listen".to_string(), format!("c:{LISTEN_DEVICE}")]);
+    let cols = drawn_columns(&m, &folds);
+    assert!(cols[..2]
+        .iter()
+        .all(|c| matches!(c, DrawnColumn::Channel { device, .. } if device == LISTEN_DEVICE)));
+}
+
 #[test]
 fn the_matrix_lists_each_device_once_in_the_order_it_draws_them() {
     let m = matrix(&two_engines_one_route(), &MatrixOptions::default());
@@ -236,4 +257,45 @@ fn the_summaries_of_a_draw_are_each_cells_own() {
         }
     }
     assert!(problems > 0 && all.len() > problems);
+}
+
+/// "From here" and Focus list the matrix's devices: not "Not seen", nor the phone's own ears.
+#[cfg(feature = "phone")]
+#[test]
+fn the_devices_listed_are_neither_not_seen_nor_this_phone() {
+    use crate::view::StreamRow;
+    let (ds, mut listen) = mockup_devices();
+    listen.heard = vec![StreamRow {
+        id: "239.1.2.3:5004|Lobby feed".into(),
+        name: "Lobby feed".into(),
+        display_name: "Lobby feed".into(),
+        origin: String::new(),
+        format: String::new(),
+        channels: 2,
+        stale: false,
+        off: false,
+    }];
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            by_location: true,
+            split_kind: true,
+            home: None,
+            listen: Some(listen),
+        },
+    );
+    // The matrix has both.
+    assert!(m
+        .sends
+        .iter()
+        .flat_map(|l| &l.devices)
+        .any(|d| d.key == NOT_SEEN_DEVICE));
+    assert!(m
+        .receives
+        .iter()
+        .flat_map(|l| &l.devices)
+        .any(|d| d.key == LISTEN_DEVICE));
+    let mut keys: Vec<String> = devices(&m).into_iter().map(|d| d.key).collect();
+    keys.sort();
+    assert_eq!(keys, ["amp", "c", "l", "lobby", "s"]);
 }

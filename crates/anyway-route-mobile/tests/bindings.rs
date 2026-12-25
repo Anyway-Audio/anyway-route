@@ -61,21 +61,69 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "open class MobileCore",
         "public convenience init(config: CoreConfig)",
         "func devices() -> [DeviceRow]",
-        "func device(id: String) -> DeviceDetail?",
-        "func setFeed(device: String, output: UInt16, option: FeedOption?) throws",
-        "func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws",
-        "func addAddress(host: String, port: UInt16)",
+        "func addAddress(host: String, port: UInt16) -> String?",
+        "func canForget(device: String) -> Bool",
+        "func pairReplaces(shown: ShownDevice) -> ShownDevice?",
+        "public func connectLines(codeName: String, addresses: [String], shown: ShownDevice?, replaces: ShownDevice?) -> [String]",
+        "func forget(shown: ShownDevice) throws",
+        "func deviceNote(device: String) -> String?",
+        "func otherDevice(device: String) -> OtherDevice?",
+        "func shownDevice(device: String) -> ShownDevice?",
+        "func savedDevice(device: String) -> ShownDevice?",
+        "func silentDevices() -> SilentDevices",
+        "func forgetSilent(picked: [SilentDevice]) -> [String]",
+        "public struct SilentDevices",
+        "public var cannotTell: [SilentDevice]",
+        "public struct SilentDevice",
+        "public var lastAnswered: UInt64?",
+        "func addAsMine(shown: ShownDevice) throws",
+        "func allowChanges(shown: ShownDevice) throws",
+        "func needsYes(device: String) -> Bool",
+        "public func shownLines(shown: ShownDevice) -> [String]",
+        "func useThisOne(shown: ShownDevice) throws",
+        "func askEngine(code: String) throws",
+        "func pair(shown: ShownDevice, replaces: ShownDevice?) throws",
         "func foundNearby(host: String, port: UInt16, name: String)",
+        "func trust() -> [DeviceTrust]",
+        "func setName(device: String, name: String) throws",
+        "func setLocation(device: String, text: String) throws",
+        "func setPortName(device: String, output: Bool, index: UInt16, name: String) throws",
         "func streams() -> [StreamRow]",
         "func setListen(patch: ListenPatch) throws",
         "func listenPatch() -> ListenPatch",
         "func listenReport() -> ListenReport?",
         "func listenColumns() -> [ListenColumn]",
+        // The screens: the core's view, as JSON.
+        "open class RouteView",
+        "public static func sample() -> RouteView",
+        "func matrix() -> String",
+        "func rows(folds: [String]) -> String",
+        "func columns(folds: [String]) -> String",
+        "func summary(rows: [String], cols: [String]) -> String",
+        "func focus(device: String) -> RouteView",
+        "func traceView(fromJson: String) -> String",
+        "func tree(optionsJson: String) -> String",
+        "func tap(mode: String, targetJson: String) -> String",
+        "func crossing(mode: String, row: String, col: String) -> String?",
+        "func alerts() -> String",
+        "func devicePage(id: String) -> String?",
+        "func locationSuggest(except: String, typed: String) -> String",
+        "func locationQuestion(except: String, typed: String) -> String?",
+        "func lockDefault(screen: String) -> String",
+        "func routeView() -> RouteView",
+        "func act(mode: String, targetJson: String) throws -> String",
+        "func linkWord() -> String",
+        "func listenNote() -> String",
         "func stop()",
         "func interrupt()",
         "func exportFiles() -> [String]",
         "func setObserver(observer: CoreObserver?)",
         "func setAudioActive(active: Bool)",
+        // The app's life: the network looked at again on the foreground, and what an
+        // interruption, the output going and the background do to listening (the core's rules).
+        "func networkChanged()",
+        "func listenStep(life: ListenLife, event: ListenEvent) -> ListenStep",
+        "case interruptionEnded(shouldResume: Bool",
         "public protocol CoreObserver",
         "func coreChanged()",
         "public struct DeviceRow",
@@ -90,6 +138,10 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         "public var interface: String?",
         // A default, so that CoreConfig(stateDir:) still builds.
         "interface: String? = nil",
+        // Whether the app can receive multicast (its entitlement): what a stream not heard is
+        // said to be.
+        "public var multicast: Bool",
+        "multicast: Bool = true",
         // Names as shown and the listen rules come from the core (one copy for every
         // controller), not from Swift.
         "public var displayName: String",
@@ -115,7 +167,16 @@ fn swift_bindings_are_made_and_say_the_agreed_surface() {
         assert!(swift.contains(item), "the Swift lacks `{item}`");
     }
     // The one-stream listen is retired (Listen L and R are two patches).
-    for gone in ["func listen(stream:", "func stats()", "ListenSelection"] {
+    // So are the old device-list writes: the screens patch through `act`, whose rules are the
+    // core's (and the device page reads through `RouteView.devicePage`).
+    for gone in [
+        "func listen(stream:",
+        "func stats()",
+        "ListenSelection",
+        "func device(id:",
+        "func setFeed(",
+        "func setSendInput(",
+    ] {
         assert!(!swift.contains(gone), "the Swift still has `{gone}`");
     }
     assert!(out.join("anyway_route_mobileFFI.h").exists());

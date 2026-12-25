@@ -4,23 +4,29 @@
 import SwiftUI
 
 struct RootView: View {
+    let screen: ScreenModel
     let devices: DevicesModel
     let listen: ListenModel
-    /// Opened at launch with `-open-tab <n>` (screenshots and hand checks).
-    @State private var tab = UserDefaults.standard.integer(forKey: "open-tab")
 
     var body: some View {
-        TabView(selection: $tab) {
-            Tab("Devices", systemImage: "rectangle.connected.to.line.below", value: 0) {
-                DevicesView(model: devices)
-            }
-            Tab("Streams", systemImage: "waveform", value: 1) {
-                StreamsView(model: listen)
-            }
-            Tab("Listening", systemImage: "headphones", value: 2) {
-                ListeningView(model: listen)
+        ScreenView(model: screen, devices: devices, listen: listen)
+            .tint(.primary)
+            .overlay(alignment: .bottomLeading) { FakeContacts() }
+    }
+}
+
+/// UI tests, with `-fake-core` and `-fake-show-contacts` only: how many times the fake core was
+/// asked to connect to an engine, as an element a test can read (a link must connect nothing
+/// before the person's word).
+private struct FakeContacts: View {
+    private let core = FakeCore.shown
+
+    var body: some View {
+        if let core {
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                Text(verbatim: "contacts \(core.contacts)").font(.system(size: 6)).opacity(0.02)
+                    .accessibilityIdentifier("fake-contacts")
             }
         }
-        .tint(.primary)
     }
 }

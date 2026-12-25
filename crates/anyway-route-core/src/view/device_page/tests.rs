@@ -881,3 +881,59 @@ fn a_state_with_no_words_here_is_shown_by_its_number_and_as_a_problem() {
         assert_eq!(s.words, format!("State {}", n));
     }
 }
+
+/// A device with no page says what it is: never reached, being read, no engine, Dante, gone.
+#[cfg(feature = "phone")]
+#[test]
+fn a_device_with_no_page_says_why() {
+    use anyway_control_face::wire::FoundDeviceEntry;
+    let mut finder = engine("e", "Engine");
+    finder.devices_found.push(FoundDeviceEntry {
+        name: "Stage box".into(),
+        address: "192.0.2.40".into(),
+        caps: 1 << anyway_control_face::numbers::caps::DANTE_FOUND,
+        ..FoundDeviceEntry::default()
+    });
+    let never = Device {
+        id: "192.0.2.7:65032".into(),
+        ..Device::default()
+    };
+    let reading = Device {
+        id: "192.0.2.8:65032".into(),
+        reachable: true,
+        name: "Rack".into(),
+        ..Device::default()
+    };
+    let ds = vec![finder, aes70("192.0.2.9:65032", "Amp"), never, reading];
+    let said = |id: &str| no_page(&ds, id).map(|p| (p.kind, p.words));
+    assert_eq!(said("e"), None);
+    assert_eq!(
+        said("192.0.2.9:65032"),
+        Some((
+            NoPageKind::NotEngine,
+            "Amp is an AES70 device, not an Anyway engine: it has no page here".into()
+        ))
+    );
+    assert_eq!(
+        said("192.0.2.7:65032"),
+        Some((
+            NoPageKind::NotReached,
+            "192.0.2.7:65032 has not answered yet".into()
+        ))
+    );
+    assert_eq!(
+        said("192.0.2.8:65032"),
+        Some((NoPageKind::BeingRead, "Rack is being read".into()))
+    );
+    assert_eq!(
+        said("dante:192.0.2.40"),
+        Some((
+            NoPageKind::Dante,
+            "Stage box is a Dante device: it is set up in Dante Controller".into()
+        ))
+    );
+    assert_eq!(
+        said("gone"),
+        Some((NoPageKind::Gone, "This device is gone".into()))
+    );
+}

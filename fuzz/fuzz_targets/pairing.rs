@@ -12,7 +12,7 @@
 use std::net::SocketAddr;
 
 use anyway_route_core::reach::{listed, literal, local, Reach};
-use anyway_route_mobile::pairing::{parse_with, MOST_ADDRESSES, MOST_NAME};
+use anyway_route_app::pairing::{parse_with, MOST_ADDRESSES, MOST_NAME};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
