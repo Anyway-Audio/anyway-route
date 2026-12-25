@@ -51,8 +51,20 @@ contents:
     dst: /usr/share/metainfo/audio.anyway.desktop.metainfo.xml
     file_info:
       mode: 0644
-  - src: @DATA@/usr/share/icons/hicolor/
-    dst: /usr/share/icons/hicolor/
+  - src: @DATA@/usr/share/icons/hicolor/scalable/apps/audio.anyway.desktop.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/audio.anyway.desktop.svg
+    file_info:
+      mode: 0644
+  - src: @DATA@/usr/share/icons/hicolor/48x48/apps/audio.anyway.desktop.png
+    dst: /usr/share/icons/hicolor/48x48/apps/audio.anyway.desktop.png
+    file_info:
+      mode: 0644
+  - src: @DATA@/usr/share/icons/hicolor/128x128/apps/audio.anyway.desktop.png
+    dst: /usr/share/icons/hicolor/128x128/apps/audio.anyway.desktop.png
+    file_info:
+      mode: 0644
+  - src: @DATA@/usr/share/icons/hicolor/256x256/apps/audio.anyway.desktop.png
+    dst: /usr/share/icons/hicolor/256x256/apps/audio.anyway.desktop.png
     file_info:
       mode: 0644
   - src: @STAGE@/doc/
