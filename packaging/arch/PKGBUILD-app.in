@@ -21,7 +21,7 @@ arch=('x86_64' 'aarch64')
 url='https://anyway.audio/'
 license=('AGPL-3.0-or-later')
 # The tray is spoken over D-Bus by the program itself: no tray library.
-depends=('glibc' 'gtk3' 'webkit2gtk-4.1' 'hicolor-icon-theme')
+depends=('glibc' 'gtk3' 'webkit2gtk-4.1' 'dbus' 'hicolor-icon-theme')
 optdepends=('anyway-route-desktop: the engine, with its PipeWire sound card'
             'anyway-route: the engine without a sound card (servers)')
 options=('!strip' '!debug')
