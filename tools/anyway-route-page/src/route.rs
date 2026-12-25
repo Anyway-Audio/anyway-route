@@ -648,7 +648,7 @@ impl Lock {
 
     /// On what a press found drawn. `state`: the edits against `view`, then what a draw needs
     /// (view::take::State, by place); `edit`: a press on the crossing of `row` and `col`, in
-    /// words; `again`: what was not taken planned again. `live`: the page's own link is.
+    /// words; `again`: what was not taken planned again, and what to know of it. `live`: the page's own link is.
     pub fn on(
         &mut self,
         what: &str,
@@ -663,10 +663,7 @@ impl Lock {
         };
         match what {
             "edit" => self.take.edit(m, &view.devices, row, col),
-            "again" => {
-                self.take.again(m, &view.devices);
-                String::new()
-            }
+            "again" => self.take.again(m, &view.devices),
             _ => {
                 self.take.check(m, &view.devices, now as u64, live);
                 let s = self.take.state(m, now as u64, live);
@@ -677,7 +674,7 @@ impl Lock {
                 };
                 let marks = s.marks.iter().map(|m| texts(m)).collect();
                 Value::Array(vec![
-                    texts(&[mode.into(), s.word, s.bad, s.quiet]),
+                    texts(&[mode.into(), s.word, s.bad, s.quiet, s.done]),
                     s.planned.into(),
                     s.off.into(),
                     s.failed.into(),

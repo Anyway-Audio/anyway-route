@@ -127,7 +127,7 @@ What it does is the core's (`view::take`): the page draws it and tells it of pre
 - `drawLock` asks the core for the button's word, the line's words and the marks, after each draw
   and after each press, against the view last drawn. It draws no matrix.
 - A press on the button is judged by the core by the word that stood there as it went down
-  (`Take::press`): so a count that changed under the finger makes no take. The button is the one
+  (`Take::press`), and at the time the event itself gives (`madeAtTime`): so a count that changed under the finger makes no take. The button is the one
   control the press guard leaves out.
 - `pressLock` sends every engine its part at once (`Network.edit`, in the queue of each engine), from
   a plan made of what that engine, and those whose sends it is to play, say at that moment
@@ -138,10 +138,21 @@ What it does is the core's (`view::take`): the page draws it and tells it of pre
   snapshot says `endpointsStale`: no plan is made from what the device before it said.
 - `beat` tells the core the page's time and the wall's every second, and before any press is heard:
   one of the two goes on in a sleep.
+- Held for 0.6 s: a timer that comes late waits 0.1 s more, for a release that a busy page has not
+  heard yet; a release says by its own time whether it was a press or a hold.
+- A key that repeats is stopped before anything hears it (Enter, Escape, and any key on a select
+  that acts at once).
+- The device's page is not drawn anew while one of its buttons is held: the click would be lost. A
+  press lost all the same, anywhere the guard covers, is said ("The page moved as you pressed").
+- The list open as the button goes down is seen (`opened`), so that a failed take's result does not
+  stand before the next answers (one that came while edits wait is not: the next take says it
+  again).
 - Direct has a button of its own beside List: a button never changes what it does under a finger or
   the focus.
 - The edits are kept in `sessionStorage`: they outlive a reload, not the tab.
 - The list is drawn as a trace is (`listView`), in the panel or the sheet; its words are in the
   module's second part.
+- The page's own scroll takes the grid's top under the phone's line, which stays: the short header
+  then stands under the line (`placeStrip`).
 - The phone's short header (`drawStrip`) is a line of its own over the table, as wide as the real
   columns: a table's header that sticks cannot change its height without moving the rows.

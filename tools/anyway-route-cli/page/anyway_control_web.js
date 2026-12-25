@@ -495,7 +495,7 @@ export class Lock {
     /**
      * On what a press found drawn. `state`: the edits against `view`, then what a draw needs
      * (view::take::State, by place); `edit`: a press on the crossing of `row` and `col`, in
-     * words; `again`: what was not taken planned again. `live`: the page's own link is.
+     * words; `again`: what was not taken planned again, and what to know of it. `live`: the page's own link is.
      * @param {string} what
      * @param {RouteView} view
      * @param {string} row
@@ -2116,4 +2116,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "544471dc025568ca";
+export const PAGE_ID = "94ae7f978072453e";

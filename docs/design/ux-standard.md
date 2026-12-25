@@ -155,14 +155,18 @@ says its mode in a word, not by colour **(maintainer, 2026-12-23)**.
 | Fields and pickers | shown, not editable | editable, at once; a send's input asks first, in place | editable, at once |
 
 - **The button:** Locked, a press: Edit. Edit with nothing planned, a press: Locked. Take n, a press:
-  carried out, Locked. Held for 0.6 s: Direct, but not while edits wait. Take is one steady block;
+  carried out, Locked. Held for 0.6 s: Direct, but not while edits wait. Slid off, still down:
+  nothing. Every action takes a press of its own: a key held down repeats none. Take is one steady block;
   Direct a thick frame with a gap, its middle on and off once a second (still with reduced motion).
 - **Every screen opens Locked,** and Direct ends by itself, as does Edit with nothing planned: after
   5 minutes, and after a sleep. Nothing but its own press, or holding the button, begins Direct.
 - **Marks:** a full square plays, a half square will come on, a cut square will go off, a red cross
-  was changed elsewhere or not taken.
+  was changed since it was planned, or not taken.
 - **The list says all that a take does,** also what nobody planned: "also starts: Out 2".
-- An edit is dropped by pressing it again, all by Cancel, only before the Take.
+- An edit is dropped by pressing it again (its mark in the list: "Drop"), all by Cancel, only before
+  the Take.
+- After a press whose control goes (Cancel, Direct, the last edit dropped) the focus is on the lock;
+  after Close it is back on List.
 - In Locked mode every value can be followed to its context: this is where "click a link to get
   more real-time information" lives **(maintainer)**.
 - Unlocking never changes anything by itself; questions before what goes silent stay as v2 has

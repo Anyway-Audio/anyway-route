@@ -25,7 +25,7 @@ import {
 } from "../page.mjs";
 
 test("the screen is told by width at 700 and 1200 px", () => {
-  assert.deepEqual([390, 699, 700, 1199, 1200].map(screenOf), ["phone", "phone", "narrow", "narrow", "desktop"]);
+  assert.deepEqual([390, 699, 700, 1199, 1200].map((w) => screenOf(w)), ["phone", "phone", "narrow", "narrow", "desktop"]);
   // A phone held sideways is a phone; a low window that is wide is none.
   assert.deepEqual([[844, 390], [956, 440], [999, 499], [999, 500], [1000, 390], [1400, 390]].map(([w, h]) => screenOf(w, h)), ["phone", "phone", "phone", "narrow", "narrow", "desktop"]);
 });

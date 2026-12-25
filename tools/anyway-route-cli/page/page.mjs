@@ -1142,9 +1142,9 @@ export function deviceRoute(hash) {
   return { kind, id: v.slice(at + 1) };
 }
 
-/** The screen a width is: a phone below 700 px, narrow below 1200 px, else the desktop. */
-export function screenOf(width) {
-  return width < 700 ? "phone" : width < 1200 ? "narrow" : "desktop";
+/** The screen a window is: a phone below 700 px (or held sideways), narrow below 1200 px, else the desktop. */
+export function screenOf(width, height = width) {
+  return width < 700 || (width < 1000 && height < 500) ? "phone" : width < 1200 ? "narrow" : "desktop";
 }
 
 /** The device the matrix is focused on: the stored key when it is still in the matrix, else "" (All devices). */
@@ -1625,7 +1625,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "544471dc025568ca";
+export const PAGE_ID = "94ae7f978072453e";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -3541,7 +3541,7 @@ export function otherWasThere(moves, key, x, y, now) {
 const LINK_WORDS = { live: "Live", waiting: "Lost", closed: "Closed", connecting: "Connecting" };
 
 /** Below this width the matrix is the phone's: a grid that scrolls both ways, a long press says first. */
-const PHONE = "(max-width: 699px)";
+const PHONE = "(max-width: 699px), (max-width: 999px) and (max-height: 499px)";
 /** Below this width the trace is the sheet, not a panel. */
 const NARROW = "(max-width: 1199px)";
 
@@ -3619,7 +3619,7 @@ function start() {
   const phoneQ = media(PHONE);
   const narrowQ = media(NARROW);
   // The width rule is screenOf's; the queries only say when to ask it again.
-  const screenNow = () => screenOf(window.innerWidth);
+  const screenNow = () => screenOf(window.innerWidth, window.innerHeight);
   let screen = screenNow();
   let standing = 0;
   let tabsShape = "";
@@ -3683,6 +3683,7 @@ function start() {
    * (`was`: what the channel carried when it was asked), or null.
    */
   let pickAsked = null;
+  const SINCE = "it changed since";
   /** Whether `p` (a peer's snapshot) is still what `q` was asked about: the device, the send, its input. */
   const pickStands = (q, p) => {
     const s = p && !p.endpointsStale && engineId(p) === q.who && sendsOf(p).find((x) => x.id === q.id);
@@ -3695,8 +3696,9 @@ function start() {
   function drawLock() {
     const read = lock && view ? lock.on("state", view.core, "", "", now(), live()) : "";
     if (!read) return;
-    const [[m, word, bad, quiet], planned, off, failed, list] = JSON.parse(read);
+    const [[m, word, bad, quiet, done], planned, off, failed, list] = JSON.parse(read);
     lockIs = { word, bad, quiet, planned, off, failed };
+    if (done) told = ["", done];
     if (m !== mode) {
       mode = m;
       document.body.classList.toggle("locked", m === "locked");
@@ -3726,7 +3728,7 @@ function start() {
     for (const [k, [kind, , row, col]] of was) if (!marks.has(k)) paintMark(row, col, null, kind);
     for (const [k, [kind, words, row, col]] of marks) {
       paintMark(row, col, kind, words);
-      // Changed elsewhere: what stood under a finger is another thing now.
+      // Changed since: what stood under a finger is another thing now.
       if (kind === "refused" && was.get(k)?.[0] !== kind) {
         flipped.set(k, now());
         settling();
@@ -3759,21 +3761,30 @@ function start() {
   // Direct. The core judges the press by the word that stood there as it went down.
   const HOLD_DIRECT_MS = 600;
   let holding = null;
-  function lockDown() {
+  /** When a press was made: a busy page hears of it later. */
+  const madeAtTime = (ev) => Math.min(ev.timeStamp, now());
+  /** The result that is open as the button goes down has been read: what is said next is not hidden
+      by it. Not one that came while edits wait: the next take says it again. */
+  const listSeen = () => listOpen && !lockIs.planned && lockDo("opened");
+  function lockDown(ev) {
     if (holding || !lock) return;
-    const h = { at: now(), word: lockIs.word, fired: false, timers: [] };
+    listSeen();
+    const h = { id: ev.pointerId, at: madeAtTime(ev), word: lockIs.word, fired: false, timers: [] };
     holding = h;
-    h.timers = [
-      setTimeout(() => {
-        if (mode === "direct" || lockIs.planned) return;
-        ui.lock.append(el("span", "fill", "Direct"));
-        say("Keep holding: each press switches at once");
-      }, 120),
-      setTimeout(() => {
-        h.fired = true;
-        letGo(lockDo("hold", "", "", h.at));
-      }, HOLD_DIRECT_MS),
-    ];
+    const after = (f, at) => h.timers.push(setTimeout(f, at - now()));
+    let due = Math.max(h.at + HOLD_DIRECT_MS, now() + 100);
+    const held = () => {
+      // Late: the page was busy, and the release may be waiting to be heard.
+      if (now() > due + 100) return after(held, (due = now() + 100));
+      h.fired = true;
+      letGo(lockDo("hold", "", "", h.at));
+    };
+    after(held, due);
+    after(() => {
+      if (mode === "direct" || lockIs.planned) return;
+      ui.lock.append(el("span", "fill", "Direct"));
+      say("Keep holding: each press switches at once");
+    }, now() + 120);
   }
   function letGo(words = "") {
     for (const t of holding?.timers ?? []) clearTimeout(t);
@@ -3784,12 +3795,14 @@ function start() {
     if (holding) text(ui.lock, lockIs.word);
     drawTrace();
   }
+  /** Let go, on the button (`on`: the event) or not. */
   function lockUp(on) {
     const h = holding;
     if (!h) return;
     if (h.fired) holding = null;
-    else if (on) pressLock(h.word, h.at);
-    else letGo();
+    else if (!on) letGo();
+    else if (madeAtTime(on) - h.at >= HOLD_DIRECT_MS) letGo(lockDo("hold", "", "", h.at));
+    else pressLock(h.word, h.at);
   }
   function pressLock(word, at) {
     const take = lockDo("press", word, "", at) === "take";
@@ -3821,33 +3834,53 @@ function start() {
   ui.lock.addEventListener("pointerdown", (ev) => {
     if (ev.button !== 0) return;
     ui.lock.setPointerCapture(ev.pointerId);
-    lockDown();
+    lockDown(ev);
   });
-  document.addEventListener("pointerup", (ev) => {
-    if (!holding) return;
+  const onLock = (ev) => {
     const b = ui.lock.getBoundingClientRect();
-    lockUp(ev.clientX > b.left - 12 && ev.clientX < b.right + 12 && ev.clientY > b.top - 14 && ev.clientY < b.bottom + 14);
-  });
-  document.addEventListener("pointercancel", () => lockUp(false));
-  ui.lock.addEventListener("blur", () => lockUp(false));
+    return ev.clientX > b.left - 12 && ev.clientX < b.right + 12 && ev.clientY > b.top - 14 && ev.clientY < b.bottom + 14;
+  };
+  // Slid off, still down: nothing. (Of the pointer that holds it; a key's hold has none.)
+  for (const type of ["pointermove", "pointerup", "pointercancel"]) {
+    document.addEventListener(type, (ev) => {
+      if (!holding || ev.pointerId !== holding.id) return;
+      const on = type !== "pointercancel" && onLock(ev);
+      if (type !== "pointermove") lockUp(on && ev);
+      else if (!on && !holding.fired) letGo();
+    });
+  }
+  ui.lock.addEventListener("blur", () => lockUp());
   ui.lock.addEventListener("contextmenu", (ev) => ev.preventDefault());
   // A click with no press before it is a script's, or a screen reader's.
   ui.lock.addEventListener("click", (ev) => {
-    if (ev.detail === 0) pressLock(lockIs.word, now());
+    if (ev.detail !== 0) return;
+    listSeen();
+    pressLock(lockIs.word, madeAtTime(ev));
   });
+  // Every action takes a press of its own: a key held down repeats none.
+  document.addEventListener(
+    "keydown",
+    (ev) => {
+      const acts = ["Enter", "Escape"].includes(ev.key) || (ev.key !== "Tab" && ev.target.matches?.('select[data-key], select[data-edit]:not([data-edit^="new"])'));
+      if (ev.repeat && acts) drop(ev);
+    },
+    true,
+  );
   for (const type of ["keydown", "keyup"]) {
     ui.lock.addEventListener(type, (ev) => {
-      if ((ev.key !== " " && ev.key !== "Enter") || ev.ctrlKey || ev.metaKey) return;
+      const down = type === "keydown";
+      // Ctrl may come down before the key is let go.
+      if ((ev.key !== " " && ev.key !== "Enter") || (down && (ev.ctrlKey || ev.metaKey))) return;
       ev.preventDefault();
-      if (type === "keyup") lockUp(true);
-      else if (!ev.repeat) lockDown();
+      if (!down) lockUp(ev);
+      else if (!ev.repeat) lockDown(ev);
     });
   }
   document.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Enter" || !(ev.ctrlKey || ev.metaKey) || ev.repeat || !lockIs.planned || ui.dialog?.open) return;
+    if (ev.key !== "Enter" || !(ev.ctrlKey || ev.metaKey) || !lockIs.planned || ui.dialog?.open) return;
     if (ev.target.matches?.("input, textarea")) return;
     ev.preventDefault();
-    pressLock(lockIs.word, now());
+    pressLock(lockIs.word, madeAtTime(ev));
   });
   const leave = () => {
     lockDo("away");
@@ -3871,10 +3904,13 @@ function start() {
   for (const type of ["pointerdown", "keydown", "click"]) document.addEventListener(type, beat, true);
   // A field being typed in is a press too.
   ui.device.addEventListener("input", () => lockDo("pressed"));
+  /** What was pressed is gone from the page: the focus goes on from the button. */
+  const toLock = () => ui.lock.focus({ preventScroll: true });
   const cancelEdits = () => {
     say(lockDo("cancel"));
     drawLock();
     drawTrace();
+    toLock();
   };
   ui.cancel.addEventListener("click", cancelEdits);
   ui.more.addEventListener("click", () => {
@@ -3890,6 +3926,7 @@ function start() {
   ui.direct.addEventListener("click", () => {
     say(lockDo("hold"));
     drawLock();
+    toLock();
   });
   $("trace-close").addEventListener("click", () => (traced === null && lockIs.planned ? cancelEdits() : closeTrace()));
   // The lock is pressed without leaving a field first (leaving it would write what was typed).
@@ -4524,8 +4561,14 @@ function start() {
     placeStrip();
     touch(touched, false);
   }
-  const placeStrip = () => strip.classList.toggle("on", !strip.hidden && ui.matrix.parentElement.scrollTop >= (ui.matrix.tHead?.offsetHeight ?? Infinity) - STRIP);
-  ui.matrix.parentElement.addEventListener("scroll", placeStrip, { passive: true });
+  const placeStrip = () => {
+    const wrap = ui.matrix.parentElement;
+    // Under the line, where the page's own scroll has taken the grid's top.
+    const under = strip.hidden ? 0 : Math.max(0, Math.round(ui.line.getBoundingClientRect().bottom - wrap.getBoundingClientRect().top));
+    strip.style.top = `${under}px`;
+    strip.classList.toggle("on", !strip.hidden && wrap.scrollTop + under >= (ui.matrix.tHead?.offsetHeight ?? Infinity) - STRIP);
+  };
+  for (const of of [ui.matrix.parentElement, window]) of.addEventListener("scroll", placeStrip, { passive: true });
   strip.addEventListener("click", (ev) => {
     const x = ev.target.closest("[data-col]") ?? ev.target.closest(".d")?.querySelector("[data-col]");
     if (x) touch(x.dataset.col, true);
@@ -4862,7 +4905,7 @@ function start() {
       if (ev.pointerType === "mouse") held = true;
       pointerAt = { x: ev.clientX, y: ev.clientY };
       const c = controlOf(ev.target);
-      down = { key: c ? controlKey(c) : null, at: ev.target, refused: false, moved: false };
+      down = { key: c ? controlKey(c) : null, at: ev.target, refused: false, moved: false, held: Boolean(c) };
       // Beside the matrix, in its view, where a row that has just gone may have been.
       const t = ev.target;
       if (!c && t.closest && ui.views.matrix.contains(t) && !t.closest("tbody") && !t.closest(CONTROLS) && recentMoves(gridMoves, performance.now()).length) say(MOVED);
@@ -4882,6 +4925,7 @@ function start() {
       if (ev.isPrimary) pointerAt = { x: ev.clientX, y: ev.clientY };
       // A button let go where the page did not hear it.
       if (held && ev.pointerType === "mouse" && ev.buttons === 0) held = false;
+      if (down && ev.pointerType === "mouse" && ev.buttons === 0) down.held = false;
     },
     true,
   );
@@ -4895,8 +4939,11 @@ function start() {
         held = false;
         userAt = performance.now();
       }
+      // The device's page waits with its draw for the click, which may come after this.
+      const d = down;
+      if (d?.held) setTimeout(() => ((d.held = false), queueDraw()), 100);
       // Drawn anew under the press: the control pressed is gone, or another is there now.
-      if (down && down.moved && !down.refused && down.key !== null) {
+      if (down && (down.moved || !down.at.isConnected) && !down.refused && down.key !== null) {
         const now = controlOf(document.elementFromPoint(ev.clientX, ev.clientY));
         if (!down.at.isConnected || !now || controlKey(now) !== down.key) {
           down.refused = true;
@@ -4951,6 +4998,7 @@ function start() {
   );
   document.addEventListener("pointercancel", () => {
     held = false;
+    if (down) down.held = false;
   });
   document.addEventListener(
     "scroll",
@@ -5079,7 +5127,8 @@ function start() {
   }
   function closeTrace() {
     // The list closed is the list seen.
-    if (traced === null) {
+    const list = traced === null;
+    if (list) {
       lockDo("opened");
       drawLock();
     }
@@ -5091,7 +5140,9 @@ function start() {
     const sel = tracerSel;
     tracer = null;
     tracerSel = null;
-    focusBack(back, sel);
+    if (!list) focusBack(back, sel);
+    else if (ui.more.hidden) toLock();
+    else ui.more.focus({ preventScroll: true });
   }
   function drawTraceBlock() {
     ui.block.classList.toggle("with-trace", tracedIn === "panel" || (traced !== null && screen === "desktop"));
@@ -5184,9 +5235,9 @@ function start() {
         if (t.opens) b.addEventListener("click", () => tapSaid(t.opens, b));
         if (t.again) {
           b.addEventListener("click", () => {
-            lock.on("again", view.core, "", "", now(), true);
+            const note = lock.on("again", view.core, "", "", now(), true);
             closeTrace();
-            say("");
+            say(note);
             drawLock();
             drawTrace();
           });
@@ -5260,12 +5311,17 @@ function start() {
       if (also) lines.push({ parts: [{ words: also }] });
       sections.at(-1).steps.push({ kind, what: [{ words: what }], lines, cancel, n });
     });
-    return { ...waitingTrace(""), title, sub, sections, tools: again ? [{ words: again, again: true }] : [] };
+    // Beside the grid it stands when the line has scrolled away: why TAKE is grey is said here too.
+    const why = screen === "desktop" && lockIs.off && !steps.some((x) => x[4] === lockIs.bad) ? lockIs.bad : sub;
+    return { ...waitingTrace(""), title, sub: why, sections, tools: again ? [{ words: again, again: true }] : [] };
   }
   function drawTrace() {
     let tv = null;
-    const list = traced === null && lock !== null && (lockIs.planned ? listOpen || screen === "desktop" : listOpen && lockIs.failed);
-    if (list) tv = needRest(queueDraw) ? listView() : waitingTrace(restWords("list"));
+    // The panel sits beside the matrix: on any other view the trace is the sheet, and the list is
+    // there when it is asked for.
+    const beside = screen === "desktop" && !deviceRoute(location.hash) && tabOf(location.hash) === "matrix";
+    const list = traced === null && lock !== null && (lockIs.planned ? listOpen || beside : listOpen && lockIs.failed);
+    if (list) tv = needRest(queueDraw) ? listView() : { ...waitingTrace(restWords("list")), title: "List" };
     // The trace is in the module's second part: loaded when a trace is first opened, drawn then.
     if (traced !== null && view && view.core && !needRest(queueDraw)) {
       // Said where the trace will be: "Loading", or why it is not.
@@ -5279,13 +5335,13 @@ function start() {
       }
     }
     const on = tv !== null;
-    // The panel sits beside the matrix: on any other view the trace is the sheet.
-    const where = !on ? null : screen === "desktop" && !deviceRoute(location.hash) && tabOf(location.hash) === "matrix" ? "panel" : "sheet";
+    const where = !on ? null : beside ? "panel" : "sheet";
     listIn = list ? where : null;
     for (const h of document.querySelectorAll(".trace-title")) text(h, tv?.title ?? "Trace");
     text($("trace-close"), list && lockIs.planned ? "Cancel" : "Close");
     const sig = `${where}|${JSON.stringify(tv)}`;
     const wasIn = tracedIn;
+    const focused = traceEl.contains(document.activeElement) || sheetEl.contains(document.activeElement);
     if (sig !== tracedSig) {
       tracedSig = sig;
       const body = where === "sheet" ? $("sheet-body") : $("trace-body");
@@ -5314,6 +5370,7 @@ function start() {
       const at = document.activeElement;
       if (!at || at === document.body || sheetEl.contains(at)) $("trace-close").focus();
     }
+    if (focused && !where) toLock();
     tracedIn = where;
     drawTraceBlock();
     applyLit();
@@ -6320,13 +6377,18 @@ function start() {
     const moved = routeKey !== shownDetail;
     shownDetail = routeKey;
     if (moved) locEdit = null;
-    if (pickAsked && (pickAsked.key !== key || !pickStands(pickAsked, network.peer(key)?.snapshot()))) pickAsked = null;
+    if (pickAsked && (pickAsked.key !== key || !pickStands(pickAsked, network.peer(key)?.snapshot()))) {
+      if (pickAsked.key === key) say(`${pickAsked.name} channel ${pickAsked.k} · not done: ${SINCE}`);
+      pickAsked = null;
+    }
     ui.overview.hidden = Boolean(route);
     ui.device.hidden = !route;
     if (!route) {
       if (ui.device.firstChild) ui.device.replaceChildren();
       return;
     }
+    // Nor is a button under a press: its click would be lost.
+    if (!moved && down?.held && down.at.closest("#device :is(button, a, label, [type=checkbox])")) return;
     // A field being edited is not replaced under the person.
     const active = document.activeElement;
     if (moved && active && ui.device.contains(active)) active.blur();
@@ -6353,8 +6415,8 @@ function start() {
     back.href = "#";
     back.dataset.focus = "crumb";
     crumb.append(back, document.createTextNode(` / ${name}`));
-    const focusOf = (x) => (x.dataset.edit ?? x.dataset.focus ?? "") + (x.dataset.id ?? "");
-    const focusKey = !moved && active && ui.device.contains(active) ? focusOf(active) : "";
+    const focusOf = (x) => [x.dataset.edit ?? x.dataset.focus, x.dataset.id, x.dataset.k].join();
+    const focusKey = !moved && active && ui.device.contains(active) && focusOf(active);
     ui.device.replaceChildren(crumb, ...parts);
     // Each edit acts on the engine drawn, whatever the address says by the time it is made.
     ui.device.dataset.engine = key;
@@ -6647,7 +6709,7 @@ function start() {
     };
     if (!yes) return back();
     // Planned in its turn: not on another device, nor over another's change meanwhile.
-    const plan = (p) => (pickStands(q, p) ? pickPlan(p, q.id, q.k, q.input) : { error: "it changed elsewhere" });
+    const plan = (p) => (pickStands(q, p) ? pickPlan(p, q.id, q.k, q.input) : { error: SINCE });
     act(`${q.name} channel ${q.k}`, network.edit(q.key, plan, "an input"), back);
   }
 
@@ -6725,10 +6787,9 @@ function start() {
   });
   document.addEventListener("keydown", (ev) => {
     const typing = ev.target instanceof HTMLInputElement && ev.target.type === "text";
-    if (ev.key === "Escape" && (traced !== null || listOpen) && !typing && !(ui.dialog && ui.dialog.open)) closeTrace();
-    if (ev.key === "Escape" && deviceRoute(location.hash) && !(ui.dialog && ui.dialog.open) && !typing) {
-      location.hash = "";
-    }
+    if (ev.key !== "Escape" || typing || (ui.dialog && ui.dialog.open)) return;
+    if (traced !== null || listOpen) closeTrace();
+    else if (deviceRoute(location.hash)) location.hash = "";
   });
 
   // --- drawing
@@ -7407,6 +7468,8 @@ function start() {
         // none kept
       }
       lock = new glue.Lock(edits, clockNow());
+      // A take that failed, not seen before the reload, is first in it: the list opens again.
+      listOpen = /^[^\x06]+\x07/.test(edits);
       const named = extraEngines(location.search);
       network = new Network({
         homeUrl: `ws://${location.host}/`,

@@ -176,6 +176,14 @@ header.top .right > button {
   .link .who {
     display: none;
   }
+
+  /* Below 390 px the logo gives way, never the link's word or the lock. */
+  h1 .logo {
+    --w: min(201.742px, 100vw - 188px);
+    width: var(--w);
+    height: calc(0.15035 * var(--w));
+    vertical-align: calc(-0.0314 * var(--w));
+  }
 }
 
 .link .who:hover,
@@ -324,6 +332,11 @@ body.phone button.mk::before {
   content: "";
   position: absolute;
   inset: -11px -8px;
+}
+
+/* Right under the tabs: a tap a little low on one of them is none on Direct. */
+#direct::before {
+  top: -3px;
 }
 
 /* TAKE: one steady block. Direct: a thick frame with a gap, its middle on and off once a second
@@ -494,6 +507,19 @@ body.phone nav.tabs a {
   display: flex;
   align-items: center;
   gap: calc(2 * var(--u));
+}
+
+/* On the phone it stays in sight under the header, however far the page is scrolled: why a press
+   did nothing is said there. */
+body.phone .line {
+  position: sticky;
+  top: 50px;
+  z-index: 6;
+  background: var(--bg);
+}
+
+body.phone .lock-bad {
+  display: none;
 }
 
 .line > button {
@@ -693,7 +719,7 @@ a.ctx {
 }
 
 /* Planned (a crosspoint and its mark in a list alike): half, to come on; cut through, to go off;
-   a cross, changed elsewhere or not taken. */
+   a cross, changed since or not taken. */
 button.x[data-kind="coming"]::after,
 .mk[data-kind="coming"] {
   background: linear-gradient(to top right, var(--fg) 50%, transparent 50%);
@@ -2117,7 +2143,12 @@ body.phone .matrix thead th.corner {
   color: var(--mute);
 }
 
-@media (max-width: 699px) {
+/* The phone, also held sideways (page.mjs, PHONE). */
+@media (max-width: 699px), (max-width: 999px) and (max-height: 499px) {
+  html {
+    scroll-padding-top: calc(12 * var(--u));
+  }
+
   body {
     padding: calc(2 * var(--u)) calc(2 * var(--u)) calc(4 * var(--u));
   }

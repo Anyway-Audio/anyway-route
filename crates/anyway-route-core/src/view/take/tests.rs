@@ -207,10 +207,7 @@ fn what_somebody_else_changed_leaves_the_count_and_says_so() {
     let m = redraw(&ds);
     t.check(&m, &ds, 5000, true);
     assert_eq!(t.word(), "Take 1");
-    assert_eq!(
-        t.state(&m, 5000, true).bad,
-        "Console In 1 changed since"
-    );
+    assert_eq!(t.state(&m, 5000, true).bad, "Console In 1 changed since");
     assert!(marks(&t, &m).contains(&("o/c/1".into(), "refused".into())));
     // The count changed a moment ago, or while the button was down: no take.
     assert!(!t.press("Take 2", 4000, 5001, true));
@@ -284,7 +281,10 @@ fn a_failure_nobody_has_seen_outlives_a_reload() {
     let s = kept.state(&m, 5, true);
     assert_eq!((s.word.as_str(), s.failed), ("Locked", true));
     assert_eq!(s.bad, "1 of 2 taken 14:32", "by the time it was taken");
-    assert_eq!((kept.list().title, kept.list().again), (list.title, list.again));
+    assert_eq!(
+        (kept.list().title, kept.list().again),
+        (list.title, list.again)
+    );
     assert_eq!(Take::restored(&kept.saved(), "16:00").saved(), kept.saved());
     kept.hold(2000, 2000);
     let s = kept.state(&m, 2000, true);

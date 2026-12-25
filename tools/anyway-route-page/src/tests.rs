@@ -1172,7 +1172,7 @@ fn an_edit_waits_in_the_lock_until_its_take() {
     assert_eq!(
         s,
         json!([
-            ["edit", "Take 1", "", "Edits wait for TAKE"],
+            ["edit", "Take 1", "", "Edits wait for TAKE", ""],
             true,
             false,
             false,

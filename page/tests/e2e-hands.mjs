@@ -101,12 +101,23 @@ export async function hands(browser, t) {
   };
   /** A press of the mouse on the button, heard late: down at `from`, up `long` ms later. */
   const late = (from, long) => `(() => { const l = document.getElementById('lock'), r = l.getBoundingClientRect(); const one = (type, at) => { const e = new PointerEvent(type, { pointerId: ${FIREFOX(browser) ? 0 : 1}, pointerType: 'mouse', isPrimary: true, button: 0, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true }); Object.defineProperty(e, 'timeStamp', { value: at }); l.dispatchEvent(e); }; one('pointerdown', ${from}); return () => one('pointerup', ${from} + ${long}); })()`;
+  /** `f` while the page's own engine is away, and TAKE grey for it; then it is back, and the edits with it. */
+  const alone = async (f) => {
+    A.child.stoppedByTest = true;
+    A.child.kill("SIGINT");
+    await until("TAKE grey", async () => (await page.lock()).line === "Not connected: TAKE waits", 60000);
+    await sleep(500);
+    await f();
+    A.child = (await startEngine("HandsConsole", ["--page", PAGE], web, { name: "Console" })).child;
+    await until("live again", async () => !(await page.lock()).off, 60000);
+    await page.read(3);
+    await until("read here", () => peers.every((p) => p.reachable && !p.snapshot().endpointsStale), 40000);
+  };
   let [l, list, at, away] = [];
   /** One part of the scene: what ends it early is a fault of it alone (E2E_ONLY=<words>: these parts). */
   const part = async (name, f) => {
     if (process.env.E2E_ONLY && !process.env.E2E_ONLY.split(",").includes(name)) return;
-    await f().catch(async (e) => ok(false, `${name}: ${e.message} (${js(await page.lock().catch(() => null))})`));
-    for (const x of all) x.child.kill("SIGCONT");
+    await f().catch(async (e) => ok(false, `${name}: ${e.message} (${js(await page.lock().catch(() => null))}; ${all.map((x) => x.child.exitCode ?? x.child.signalCode ?? "runs")})`));
   };
   await page.open(3);
   at = await page.box("#lock");
@@ -276,17 +287,15 @@ export async function hands(browser, t) {
     ok((await page.word()) === "Edit", `held key: Enter let go while Ctrl is down is let go (${js(await page.lock())})`);
     await plan(three.slice(0, 2));
     await focusOn("Mix 1", col(A, 1));
-    A.child.kill("SIGSTOP");
-    await until("TAKE grey", async () => (await page.lock()).line === "Not connected: TAKE waits", 60000);
-    await browser.keyDown("Control");
-    await holdKey("Enter");
-    await browser.keyUp("Control");
-    l = await page.lock();
-    A.child.kill("SIGCONT");
-    ok(l.word === "Take 2" && (await page.marks()).length === 2, `held key: Ctrl+Enter on a grey TAKE leaves the plan as it is (${js(l)})`);
-    await until("live again", async () => !(await page.lock()).off, 60000);
-    await page.read(3);
-    await until("read here", () => peers.every((p) => p.reachable && !p.snapshot().endpointsStale), 40000);
+    let marked = 0;
+    await alone(async () => {
+      await browser.keyDown("Control");
+      await holdKey("Enter");
+      await browser.keyUp("Control");
+      l = await page.lock();
+      marked = (await page.marks()).length;
+    });
+    ok(l.word === "Take 2" && marked === 2, `held key: Ctrl+Enter on a grey TAKE leaves the plan as it is (${js(l)})`);
     // Escape held: the list closes, and the page under it stays.
     await ev(`location.hash = ${js(deviceHash("engine", key(B)))}`);
     await sleep(700);
@@ -387,15 +396,8 @@ export async function hands(browser, t) {
     l = await page.lock();
     ok(mark === "Drop: Mix 1 → Console Out 1" && l.line === "Mix 1 → Console Out 1 · dropped", `says: one word for one thing (${js([mark, l.line])})`);
     // Scrolled, the reason of a grey TAKE is in the list.
-    A.child.kill("SIGSTOP");
-    await until("TAKE grey", async () => (await page.lock()).line === "Not connected: TAKE waits", 60000);
-    await sleep(500);
-    list = await page.list();
-    A.child.kill("SIGCONT");
+    await alone(async () => (list = await page.list()));
     ok(/^2 planned CANCEL Not connected: TAKE waits/i.test(list?.text ?? ""), `says: the list says why TAKE is grey (${js(list)})`);
-    await until("live again", async () => !(await page.lock()).off, 60000);
-    await page.read(3);
-    await until("read here", () => peers.every((p) => p.reachable && !p.snapshot().endpointsStale), 40000);
   });
 
   // --- the focus after a press
@@ -482,13 +484,20 @@ export async function hands(browser, t) {
 
   // --- held sideways, and very narrow
   await part("sideways", async () => {
-    const rows = `[...document.querySelectorAll('#matrix tbody tr')].filter((tr) => { const b = tr.querySelector('button.x'); if (!b) return false; const r = b.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === b; }).length`;
+    /** The rows whose first crosspoint a press reaches, and how many rows have one. */
+    const rows = `(() => { const l = [...document.querySelectorAll('#matrix tbody tr')].map((tr) => tr.querySelector('button.x')).filter(Boolean); return [l.length, l.flatMap((b, i) => { const r = b.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === b ? [i] : []; })]; })()`;
     for (const [w, high, phone] of [[844, 390, true], [956, 440, true], [844, 390, false]]) {
       await page.open(3, { phone, width: w, height: high });
-      let best = 0;
+      let [best, all] = [0, 0];
+      const met = new Set();
       const far = await ev(`document.querySelector('.matrix-wrap').scrollHeight`);
-      for (let y = 0; y < far; y += 24) best = Math.max(best, await ev(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 9999); document.querySelector('.matrix-wrap').scrollTop = ${y}; return ${rows}; })()`));
-      ok(best >= 4, `sideways: at ${w}x${high}${phone ? ", a phone," : ""} the crosspoints can be reached (${best} rows at once)`);
+      for (let y = 0; y < far; y += 24) {
+        const [n, at] = await ev(`(() => { document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 60); document.querySelector('.matrix-wrap').scrollTop = ${y}; return ${rows}; })()`);
+        all = n;
+        best = Math.max(best, at.length);
+        for (const i of at) met.add(i);
+      }
+      ok(best >= 2 && met.size === all, `sideways: at ${w}x${high}${phone ? ", a phone," : ""} every crosspoint can be reached (${met.size} of ${all} rows, ${best} at once)`);
       if (SHOTS) {
         await ev(`(() => { window.scrollTo(0, 60); document.querySelector('.matrix-wrap').scrollTop = 240; })()`);
         await sleep(400);

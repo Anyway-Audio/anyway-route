@@ -25,10 +25,15 @@ listed at its end.
   anew, another device at the same address (known by its device ID). When part of a take fails, the
   page says which, why, and what plays now.
 - **A grey Take says why**, and no device holds the others for more than 10 s.
+- **A key held down is one press**: Enter held on a crosspoint switched the route on and off again
+  and again.
+- What takes an edit out is said: somebody else's change ("changed since"), or that it is done
+  already.
 - A stopped subscription is started whole. The list says so before the take ("also starts: Out 2"),
   and in Direct the line does.
 - **On a phone** the matrix's header shrinks to 48 px while one scrolls, and the line above it is
-  one row.
+  one row and stays in sight. Held sideways, a phone has the same page: no crosspoint could be
+  reached there. Below 390 px the logo is smaller, so that the link's word stays in sight.
 - The page draws its matrix once its own device is read: the first column no longer comes in
   before the others under a finger.
 
