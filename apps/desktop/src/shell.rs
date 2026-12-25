@@ -22,7 +22,7 @@ use tauri::{
 use anyway_route_core::view::PRESS_SETTLE_MS;
 
 use crate::core::links::{Link, Links};
-use crate::core::page_life::{self, Away};
+use crate::core::page_life::{Away, End, Ends};
 use crate::core::words::clean;
 use crate::core::{Changed, Config, Core, Notice, Shown, View, nothing, words};
 use crate::guard::{Ask, Go, Guard};
@@ -30,7 +30,7 @@ use crate::menus::{self, Act, Item, Os, System};
 use crate::options::Options;
 use crate::place::{self, Place};
 use crate::system::{self, Told};
-use crate::{TRIAL, note, notify, say, tray_there};
+use crate::{TRIAL, note, notify, tray_there};
 
 /// Starts the core.
 pub type Start = fn(Config, Changed) -> Result<Box<dyn Core>, String>;
@@ -45,13 +45,6 @@ const START_AGAIN: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(
 /// up. A page that will not go (a load of its own started again and again) is closed with its
 /// window; of a page that does not come the app says so.
 const WAY: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(3500)];
-
-/// When the process that draws a page ends, or the app ends one that hangs, the page is loaded again
-/// after [`page_life::AGAIN`]. Once that has come more than [`page_life::ENDS`] times within this,
-/// an engine's page stands still until the person opens it again: one that hangs each time would
-/// take a whole processor for good. The app's own page is tried again after
-/// [`page_life::AGAIN_OFTEN`].
-const ENDS_KEPT: Duration = Duration::from_secs(600);
 
 /// A page in an endless loop is a picture too: how often it is asked for a sign of life, and how
 /// many times in a row it gives none. Counted, not timed: a computer that slept is no reason.
@@ -73,21 +66,6 @@ const OWN: &str = if cfg!(windows) {
     "tauri://localhost/index.html"
 };
 
-/// Why the window is on the app's own page although the core has an engine's to show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stay {
-    /// It is not, or only on its way there.
-    No,
-    /// The person asked for the list of engines, until they choose.
-    Picking,
-    /// The page does not open.
-    Stuck,
-    /// The web engine did not take its rules.
-    Unruled,
-    /// The page's process ended; true: again and again, and it is not loaded again by itself.
-    Ended(bool),
-}
-
 struct Shell {
     /// None until it has started, and once the app ends: its folder is written and its connections
     /// closed by then.
@@ -99,17 +77,17 @@ struct Shell {
     guard: Mutex<Guard>,
     /// What is drawn now.
     drawn: Mutex<Option<Shown>>,
-    stay: Mutex<Stay>,
+    /// Why the window is on the app's own page although the core has an engine's to show; also
+    /// "opening" when it is not.
+    stay: Mutex<Away>,
     /// The web engine keeps to its rules (src/system).
     ruled: AtomicBool,
     /// It did not take them.
     unruled: AtomicBool,
     /// The web view is out of sight and reach: what is in it is not what the title says.
     covered: AtomicBool,
-    /// The engine's page that `ends` counts for.
-    counted: Mutex<String>,
-    /// When the web view's process ended, as far back as counts.
-    ends: Mutex<Vec<Instant>>,
+    /// The times the web view's process ended, or the app ended one that hangs.
+    ends: Mutex<Ends>,
     /// Not even the app's own page stays.
     ended: AtomicBool,
     /// The page has given a sign of life since it was loaded.
@@ -255,12 +233,11 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         asked_before: Mutex::new(None),
         guard: Mutex::new(guard),
         drawn: Mutex::new(None),
-        stay: Mutex::new(Stay::No),
+        stay: Mutex::new(Away::Opening),
         ruled: AtomicBool::new(false),
         unruled: AtomicBool::new(false),
         covered: AtomicBool::new(false),
-        counted: Mutex::default(),
-        ends: Mutex::new(Vec::new()),
+        ends: Mutex::default(),
         ended: AtomicBool::new(false),
         lived: AtomicBool::new(false),
         busy: AtomicBool::new(false),
@@ -698,7 +675,7 @@ impl Shell {
         let taken = error.is_empty();
         *lock(&self.error) = error;
         if taken {
-            *lock(&self.stay) = Stay::No;
+            *lock(&self.stay) = Away::Opening;
             lock(&self.ends).clear();
             // The core takes the window there with a new view. When it was that engine's page all
             // along the view stays the same, and it is gone back to.
@@ -740,7 +717,7 @@ impl Shell {
         let own = [
             (&self.ended, words::WINDOW_ENDED),
             (&self.unnotified, words::NOTICES_FAIL),
-            (&self.busy, say::BUSY),
+            (&self.busy, words::BUSY),
         ];
         let mut all: Vec<String> = shown.trouble.take().into_iter().collect();
         all.extend(
@@ -776,9 +753,9 @@ impl Shell {
         let Some(window) = window else { return };
         if old.is_none_or(|o| o.view != new.view) {
             let mut stay = lock(&self.stay);
-            let picking = *stay == Stay::Picking;
+            let picking = *stay == Away::Picking;
             if !picking {
-                *stay = Stay::No;
+                *stay = Away::Opening;
             }
             drop(stay);
             if !picking {
@@ -794,7 +771,7 @@ impl Shell {
         let own = [
             (&self.ended, words::WINDOW_ENDED),
             (&self.unnotified, words::NOTICES_FAIL_BRIEF),
-            (&self.busy, say::BUSY),
+            (&self.busy, words::BUSY),
         ];
         let own = own.iter().filter(|(is, _)| is.load(Ordering::SeqCst));
         let wrong: Vec<&str> = shown
@@ -836,7 +813,7 @@ impl Shell {
         lock(&self.drawn).as_ref().map(|s| s.view.clone())
     }
 
-    fn stays(&self) -> Stay {
+    fn stays(&self) -> Away {
         *lock(&self.stay)
     }
 
@@ -847,7 +824,7 @@ impl Shell {
         else {
             return Ok(());
         };
-        if self.stays() != Stay::No || lock(&self.guard).aimed().is_some() {
+        if self.stays() != Away::Opening || lock(&self.guard).aimed().is_some() {
             return Ok(());
         }
         self.go_again(&w, &view)
@@ -868,18 +845,14 @@ impl Shell {
         lock(&self.error).clear();
         let page = match view {
             View::Page { .. } if self.unruled.load(Ordering::SeqCst) => {
-                *lock(&self.stay) = Stay::Unruled;
+                *lock(&self.stay) = Away::Unruled;
                 None
             }
             View::Page { url, .. } => Some(url.as_str()),
             View::Say { .. } => None,
         };
         if let Some(page) = page {
-            let mut counted = lock(&self.counted);
-            if *counted != page {
-                *counted = page.to_string();
-                lock(&self.ends).clear();
-            }
+            lock(&self.ends).goes_to(page);
         }
         let mut guard = lock(&self.guard);
         let had = guard.aimed().is_some();
@@ -958,23 +931,22 @@ impl Shell {
 
     /// The engine's page does not open.
     fn stuck(&self, window: &WebviewWindow) {
-        *lock(&self.stay) = Stay::Stuck;
+        *lock(&self.stay) = Away::Stuck;
         said("own page", self.go(window, &nothing().view));
     }
 
     /// What drew the page has ended, and what stands in the window is a picture of it; `gone`: the
     /// web view with it.
     fn ended(&self, window: &WebviewWindow, gone: bool) {
-        let now = Instant::now();
-        let mut ends = lock(&self.ends);
-        ends.retain(|t| now - *t < ENDS_KEPT);
-        ends.push(now);
-        let often = ends.len() > page_life::ENDS;
-        drop(ends);
         let was_page = lock(&self.guard).on_page();
+        let End {
+            number,
+            often,
+            again,
+        } = lock(&self.ends).ended(self.now(), !was_page);
         note!("the web engine ended: engine's page {was_page}, often {often}");
         if was_page {
-            *lock(&self.stay) = Stay::Ended(often);
+            *lock(&self.stay) = Away::Ended { often };
             lock(&self.guard).aim(None);
         }
         // The app's own page too, again and again: nothing is left to say it in but the title, the
@@ -990,17 +962,13 @@ impl Shell {
         } else {
             self.afresh(window, gone);
         }
-        let again = if often {
-            page_life::AGAIN_OFTEN
-        } else {
-            page_life::AGAIN
-        };
+        let Some(again) = again else { return };
         later(
             window.app_handle(),
             Duration::from_millis(again),
             move |app| {
                 let shell = app.state::<Shell>();
-                let last = lock(&shell.ends).last() == Some(&now);
+                let last = lock(&shell.ends).is_last(number);
                 let Some(w) = app.get_webview_window(WINDOW).filter(|_| last) else {
                     return;
                 };
@@ -1008,8 +976,8 @@ impl Shell {
                     shell.ended.store(false, Ordering::SeqCst);
                     refresh_soon(app);
                     shell.afresh(&w, gone);
-                } else if shell.stays() == Stay::Ended(false) {
-                    *lock(&shell.stay) = Stay::No;
+                } else if shell.stays() == (Away::Ended { often: false }) {
+                    *lock(&shell.stay) = Away::Opening;
                     said("the page", shell.back(app));
                 }
             },
@@ -1039,7 +1007,7 @@ impl Shell {
 
     /// The list of engines, asked for by the person.
     fn pick(&self, window: &WebviewWindow) -> tauri::Result<()> {
-        *lock(&self.stay) = Stay::Picking;
+        *lock(&self.stay) = Away::Picking;
         self.go(window, &nothing().view)
     }
 
@@ -1059,22 +1027,12 @@ impl Shell {
             View::Page { engine, .. } => {
                 let chosen = shown.engines.iter().find(|e| e.chosen);
                 let who = chosen.map(|e| e.name.as_str()).unwrap_or_default();
-                let again = || Some((engine.clone(), say::OPEN_AGAIN.to_string()));
-                let says = |away: Away| away.says(who);
-                match self.stays() {
-                    Stay::No => (says(Away::Opening), None),
-                    Stay::Picking => (says(Away::Picking), None),
-                    Stay::Stuck => (says(Away::Stuck), None),
-                    Stay::Ended(false) => (says(Away::Ended { often: false }), None),
-                    Stay::Ended(true) => {
-                        let lines = vec![say::ENDED_OFTEN.to_string()];
-                        ((words::ENDED.to_string(), lines), again())
-                    }
-                    Stay::Unruled => {
-                        let lines = vec![say::UNRULED_WHY.to_string()];
-                        ((say::UNRULED.to_string(), lines), again())
-                    }
-                }
+                let away = self.stays();
+                let again = away.offers();
+                (
+                    away.says(who),
+                    again.map(|words| (engine.clone(), words.to_string())),
+                )
             }
         };
         let engines: Vec<_> = shown
@@ -1264,7 +1222,7 @@ fn do_act(app: &AppHandle, act: Act) {
         Act::Reload => {
             // By its address, so that a page that failed to load is loaded, and not its error.
             if let Some(view @ View::Page { .. }) = shell.view() {
-                *lock(&shell.stay) = Stay::No;
+                *lock(&shell.stay) = Away::Opening;
                 lock(&shell.ends).clear();
                 said("reload", shell.go_again(&w, &view));
             }

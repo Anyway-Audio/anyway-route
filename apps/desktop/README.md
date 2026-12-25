@@ -33,7 +33,6 @@ libraries, and no other for its tray. Windows 11 has the web engine (WebView2).
 | `src/system/` | what each system's web engine has to be told itself, and the app's one dialog |
 | `src/notify.rs` | the system's notifications |
 | `src/one.rs` | one running app per person, on macOS |
-| `src/say.rs` | the few words the core does not have yet |
 | `src/menus.rs` | what stands in the menus and the tray, as data |
 | `src/tray_there.rs` | whether this desktop shows tray icons |
 | `src/place.rs` | the window's size, place and zoom |
