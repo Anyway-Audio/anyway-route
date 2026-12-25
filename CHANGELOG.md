@@ -7,6 +7,29 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+- **Hear a stream where you want it: every sound output of a computer is in the matrix.** Beside App
+  (the card for programs) stand its **Speakers**, the output the computer uses, and behind one narrow
+  column all the others, each with its own channels. The Mac plays what it receives on its speakers
+  for the first time. Not yet tried on a real Mac or Windows computer. On Linux it needs the
+  PipeWire build, as the card does.
+- **A device that is pulled out is silent, and red.** Nothing is played on another in its place, and
+  it plays again when it is back. The Speakers follow the output you pick in your sound settings;
+  when theirs is pulled out they stay with it, and "Use current output" at the alert sends them on.
+- **Changed, Linux: App 1 and 2 are no longer heard on the speakers by themselves.** At the update
+  each route on them gets a second one on Speakers 1 and 2, once, so you hear what you heard. The
+  stream "network to speakers" in the sound settings is "Speakers" now; moving it with `pw-metadata`
+  is taken back: route to that output instead.
+- **Changed: the patch file is version 6 once a computer's sound outputs are known.** An older
+  Anyway Route refuses it. The file as it was is kept beside it (`patch.toml.v3`, `.v4` or `.v5`),
+  and the history says how to go back.
+- **`--no-speakers`** now leaves out all of the computer's own sound outputs, on every system.
+- **AES70**: these outputs are ports from 257 on, with gaps in their numbers; AnywayEngine is class
+  version 4 (GetOutputGroups, MoveSpeakers); alerts 34 (output away) and 35 (output failed).
+- **A sound card that goes away silences what is routed to it, and nothing else**, where the computer
+  has other outputs: streams are received on.
+
 ## 0.1.0-beta.6 (2026-12-24)
 
 What a user notices first:
