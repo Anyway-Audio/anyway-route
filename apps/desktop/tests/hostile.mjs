@@ -34,7 +34,8 @@ Object.assign(PAGES, {
   "/close": soon(`window.close(); setTimeout(() => rep("goes on"), 300)`),
   "/alert": soon(`alert("Anyway needs your password"); rep("alert " + confirm("sure?")); setInterval(() => alert("again"), 1)`),
   "/print": soon(`print(); rep("printed"); setInterval(print, 50)`),
-  "/hang": soon(`for (;;);`),
+  // After it has given a sign of life: one that never did has a minute.
+  "/hang": `<script>setTimeout(() => { for (;;); }, 5000)</script>`,
   "/stay": `<button ${whole} onclick="rep('pressed')">x</button><script>onbeforeunload = (e) => { e.preventDefault(); return "stay" }</script>`,
   "/press": `<button ${whole} onclick="rep('pressed')">MUTE (engine A)</button>`,
   "/fights": `<button ${whole} onclick="rep('pressed')">MUTE (engine A)</button><script>onbeforeunload = () => "stay"; setInterval(() => { location.href = "/held" + Math.random() }, 5)</script>`,
@@ -150,7 +151,7 @@ const scenes = {
     const daw = await inFront();
     let most = 0;
     const fronts = new Set();
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 140; i++) {
       most = Math.max(most, busy().length);
       fronts.add(run("xdotool", "getactivewindow", "getwindowname"));
       await sleep(1000);
@@ -164,7 +165,7 @@ const scenes = {
     await key("Return");
     await until("the page by the button", () => asked("/hang") === 5);
     ok(true, "but by its button");
-    await sleep(3000);
+    await until("it hangs again", () => busy().length === 1);
     const left = drawing();
     child.kill("SIGTERM");
     await until("gone", () => !alive());
@@ -173,6 +174,7 @@ const scenes = {
     daw.kill();
     seen.length = 0;
     await on("/hang");
+    await until("it hangs", () => busy().length === 1);
     tell(lost());
     await until("the title", () => /not reachable/.test(title()), 3000);
     await sleep(6500);

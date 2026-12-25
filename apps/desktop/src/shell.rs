@@ -112,6 +112,8 @@ struct Shell {
     unruled: AtomicBool,
     /// The web view is out of sight and reach: what is in it is not what the title says.
     covered: AtomicBool,
+    /// The engine's page that `ends` counts for.
+    counted: Mutex<String>,
     /// When the web view's process ended, as far back as counts.
     ends: Mutex<Vec<Instant>>,
     /// Not even the app's own page stays.
@@ -262,6 +264,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         ruled: AtomicBool::new(false),
         unruled: AtomicBool::new(false),
         covered: AtomicBool::new(false),
+        counted: Mutex::default(),
         ends: Mutex::new(Vec::new()),
         ended: AtomicBool::new(false),
         lived: AtomicBool::new(false),
@@ -865,6 +868,13 @@ impl Shell {
             View::Page { url, .. } => Some(url.as_str()),
             View::Say { .. } => None,
         };
+        if let Some(page) = page {
+            let mut counted = lock(&self.counted);
+            if *counted != page {
+                *counted = page.to_string();
+                lock(&self.ends).clear();
+            }
+        }
         let mut guard = lock(&self.guard);
         let had = guard.aimed().is_some();
         let aimed = guard.aim(page);
