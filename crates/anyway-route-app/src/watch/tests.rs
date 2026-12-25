@@ -638,3 +638,67 @@ fn one_renamed_between_two_losses_is_told_by_its_new_name() {
     r.pass(50_000);
     assert_eq!(r.titles().len(), 1, "it comes and goes by now");
 }
+
+/// Alerts at random, among losses, wakes and a network that flaps (review n12): each that stands is
+/// told and in the history, once, by a name.
+#[test]
+fn alerts_at_random_are_each_told_once() {
+    const IN_TIME: u64 = 150_000;
+    /// Since when it stands with its engine up, whose it is, whether it is in the history, and told.
+    struct Raised(u64, usize, bool, bool);
+    for seed in 1..=150u64 {
+        let mut s = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut dice = |n: u64| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s % n
+        };
+        let mut r = Run::started(4);
+        let mut all: BTreeMap<String, Raised> = BTreeMap::new();
+        let mut number = 0;
+        for t in (0..3_600_000u64).step_by(500) {
+            if t > 1_000 && dice(100) == 0 {
+                let i = dice(4) as usize;
+                let e = &mut r.seen[i];
+                match dice(4) {
+                    0 | 1 => {
+                        number += 1;
+                        let text = format!("<{number}>");
+                        e.failed.push(alert(number, &format!("s{number}"), &text));
+                        all.insert(text, Raised(t, i, false, false));
+                    }
+                    2 if !e.failed.is_empty() => {
+                        all.remove(&e.failed.remove(0).text);
+                    }
+                    _ => e.up = !e.up,
+                }
+            }
+            if dice(2_000) == 0 {
+                let up = dice(2) == 0;
+                r.seen.iter_mut().for_each(|e| e.up = up);
+            }
+            if dice(3_000) == 0 {
+                r.w.quiet(t);
+            }
+            let (events, notices) = r.w.look(t, WALL + t, true, &r.seen);
+            for e in events.iter().filter(|e| e.kind == EventKind::Attention) {
+                let raised = all.get_mut(&e.text).expect("it stands");
+                assert!(!std::mem::replace(&mut raised.2, true), "{seed}: {e:?}");
+            }
+            for n in notices.iter().filter(|n| n.title.contains("attention")) {
+                let said = format!("{} {}", n.title, n.body);
+                for raised in all.values_mut().filter(|a| a.2) {
+                    let name = &r.seen[raised.1].name;
+                    raised.3 |= said.contains(name.as_str()) || said.contains(" more");
+                }
+            }
+            for (text, raised) in &mut all {
+                if !r.seen[raised.1].up {
+                    raised.0 = t;
+                }
+                assert!(raised.3 || t - raised.0 < IN_TIME, "{seed}: {text} at {t}");
+            }
+        }
+    }
+}
