@@ -13,7 +13,10 @@ publish = false
 
 [features]
 # The desktop app's object, `desktop::App`.
-desktop = []
+desktop = ["dep:anyway-control-discovery", "dep:chrono", "dep:if-addrs"]
+# `desktop::App::sample`: made-up engines, to try a shell on without a network. Never in a
+# release: a release build with it does not compile.
+sample = ["desktop"]
 # Listening on the device the app runs on, as the phone does: Route's engine playing into its
 # sound output, packet-timed. anyway-route-mobile turns it on. Without it (the desktop app)
 # nothing of the engine or of a sound output is built in (scripts/check-app-core.sh).
@@ -30,11 +33,14 @@ serde_json = "1"
 anyway-control-client = "=0.1.0-beta.12"
 anyway-control-net = { version = "=0.1.0-beta.12", features = ["controller"] }
 anyway-control-face = { version = "=0.1.0-beta.12", features = ["std", "engine"] }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
 # The interfaces with their netmasks (the search's subnet), as Anyway Stream reads them.
 if-addrs = { version = "0.16", optional = true }
 # The clock that goes on while the computer sleeps (src/awake.rs).
 libc = "0.2"
+# DNS-SD, and the time where the computer is, for the desktop app (the phone asks its system).
+anyway-control-discovery = { version = "=0.1.0-beta.12", features = ["net"], optional = true }
+chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
 # Route's engine for listening. Default features off: without its feature `ptp` the code that
 # starts a PTP clock is not built in, and PtpPolicy::Never is the only policy (see
 # src/listen.rs, ptp_never).
@@ -49,3 +55,15 @@ required-features = ["listen"]
 [[test]]
 name = "listen"
 required-features = ["listen"]
+
+[[test]]
+name = "desktop"
+required-features = ["desktop"]
+
+[[example]]
+name = "desktop"
+required-features = ["desktop"]
+
+[dev-dependencies]
+# The engines' own face, served on loopback by the tests.
+anyway-route-core = { path = "../anyway-route-core", features = ["engine"] }
