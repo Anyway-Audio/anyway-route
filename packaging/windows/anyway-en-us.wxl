@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  Copyright (C) 2026 Chase Fiore
+
+  The installer's own words (anyway-ui.wxs), and WiX's, where ours differ. Few plain words.
+-->
+<WixLocalization Culture="en-US" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String Id="AnywayChoiceText" Value="Install installs the app and the engine. Customize lets you leave one out." />
+  <String Id="AnywayInstallButton" Value="&amp;Install" />
+  <String Id="AnywayCustomizeButton" Value="&amp;Customize" />
+  <String Id="AnywayRemovedText" Value="Anyway is removed. Only your routes are kept, in %APPDATA%\Anyway Route. Delete that folder to remove them too." />
+</WixLocalization>

@@ -3,66 +3,96 @@
   SPDX-License-Identifier: AGPL-3.0-or-later
   Copyright (C) 2026 Chase Fiore
 
-  The Windows installer (MSI) for Anyway Route, built with WiX Toolset 5 by
-  packaging/windows/build-msi.ps1 (and by .github/workflows/release.yml). Per machine, into
-  Program Files\Anyway Route:
+  The Windows installer (MSI) for Anyway, built with WiX Toolset 5 by
+  packaging/windows/build-msi.ps1 (and by .github/workflows/release.yml). Per machine. It has
+  features, so that each part can be chosen, added or removed later without touching the others:
 
-  - anyway-route.exe, its licence and notices, and three small PowerShell scripts;
-  - a Start-menu link, "Anyway Route", that starts it for this user if it is not running and
-    opens the routing page (open-page.ps1);
-  - the scheduled task "Anyway Route": at each user's sign-in, the program runs hidden in that
-    user's session and is started again when it ends (setup-task.ps1, route-loop.ps1). Not a
-    Windows service: see setup-task.ps1 and docs/service.md;
-  - two inbound firewall rules for the program, one for private and one for domain networks
-    (scripts/install.ps1 makes one rule for both);
-  - an entry in Settings, Apps, which removes all of it. Each user's patch (the routing, in
-    %APPDATA%\Anyway Route) and the program's output (%LOCALAPPDATA%\Anyway Route) are kept.
+  - Engine (on by default): anyway-route.exe in Program Files\Anyway Route, its licence and
+    notices, three small PowerShell scripts, a Start-menu link "Anyway Route" that opens the
+    routing page in the browser, two inbound firewall rules, and the scheduled task "Anyway
+    Route" that runs it hidden at each user's sign-in and again when it ends (setup-task.ps1,
+    route-loop.ps1). Not a Windows service: see setup-task.ps1 and docs/service.md.
+  - App (on by default; only when the MSI is built with AppExe): anyway-desktop.exe in
+    Program Files\Anyway, its licence, the Start-menu entry "Anyway" with the app's
+    notification identity (AppUserModelID audio.anyway.desktop), and Microsoft's WebView2
+    runtime fetched from Microsoft when the computer has none (anyway-setup.ps1). It starts at
+    sign-in only if the user says so in the app, which this installer never does.
+  - SoundCard (not built; only with WithCard, and only for a driver Microsoft has signed):
+    see the block at the end. It is not shown and not on by default.
 
-  Variables (wix build -d): Version (the release, 0.1.0-alpha.3), MsiVersion (its MSI form,
+  Without AppExe the MSI is the Engine alone and has no dialogs: as the releases before the app.
+
+  Closing, removing or replacing the app never stops the engine, and the engine's task is touched
+  only when the Engine feature itself is installed, repaired or removed (or the whole product is
+  replaced by a newer one, which restarts the engine: its file is replaced).
+
+  Removing everything leaves only the users' routes (%APPDATA%\Anyway Route), with a note
+  there that says so (anyway-setup.ps1, forget-data).
+
+  Variables (wix build -d): Version (the release, 0.1.0-beta.7), MsiVersion (its MSI form,
   build-msi.ps1), BinDir (anyway-route.exe), DocDir (LICENSE, README.md, CHANGELOG.md,
-  COMMERCIAL.md, TRADEMARKS.md, THIRD-PARTY-NOTICES.txt), ScriptDir (this folder).
+  COMMERCIAL.md, TRADEMARKS.md, THIRD-PARTY-NOTICES.txt), ScriptDir (this folder), and,
+  optionally, AppExe (the full path of anyway-desktop.exe), WithCard and CardDir.
 
   The UpgradeCode never changes: it is how a newer MSI finds the one installed and replaces it.
 -->
+<?ifdef AppExe?>
+<?define ProductName = "Anyway" ?>
+<?else?>
+<?define ProductName = "Anyway Route" ?>
+<?endif?>
+<?define PS = "[System64Folder]WindowsPowerShell\v1.0\powershell.exe" ?>
+<?define PSARGS = "-NoProfile -NonInteractive -ExecutionPolicy Bypass" ?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall">
-  <Package Name="Anyway Route"
+  <Package Name="$(var.ProductName)"
            Manufacturer="Anyway Audio"
            Version="$(var.MsiVersion)"
            UpgradeCode="447dfc8e-bc97-41a9-8de1-32a7389b7514"
            Scope="perMachine"
            Language="1033"
            Compressed="yes">
-    <SummaryInformation Description="Anyway Route $(var.Version)" />
+    <SummaryInformation Description="$(var.ProductName) $(var.Version)" />
 
     <!-- A same-version MSI replaces the one installed too (two pre-releases can share an MSI
          version only if build-msi.ps1's mapping is changed; it is kept so a rebuilt MSI can be
-         installed over its first build). -->
+         installed over its first build). The default schedule (afterInstallValidate) removes the
+         old product before anything of the new one is installed: the components' GUIDs may then
+         change between versions, and the older MSI's own removal steps (its task removal) run. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes"
-                  DowngradeErrorMessage="A newer version of Anyway Route is already installed. Remove it first (Settings, Apps) to install this one." />
+                  DowngradeErrorMessage="A newer version of Anyway is already installed. Remove it first (Settings, Apps) to install this one." />
     <MediaTemplate EmbedCab="yes" />
 
     <!-- NOSTART passes to the elevated part of an install started by a user who is not an
          administrator. -->
     <Property Id="NOSTART" Secure="yes" />
-    <!-- No Restart Manager: TaskRemove stops the program and its loop before the files are
+    <!-- No Restart Manager: the steps below stop the programs themselves before their files are
          replaced, so a silent upgrade neither shuts applications down nor asks for a restart. -->
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <!-- Never restart the computer by itself, even silent (exit 1641 otherwise, when a file is in
+         use): an audio computer may be in a show. UNVERIFIED that this form works as the command
+         line REBOOT=ReallySuppress does. -->
+    <Property Id="REBOOT" Value="ReallySuppress" />
 
+    <Icon Id="AnywayIcon" SourceFile="$(var.ScriptDir)\anyway.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AnywayIcon" />
     <Property Id="ARPURLINFOABOUT" Value="https://anyway.audio/" />
     <Property Id="ARPHELPLINK" Value="https://github.com/Anyway-Audio/anyway-route/blob/main/docs/getting-started/windows.md" />
-    <Property Id="ARPCOMMENTS" Value="Anyway Route $(var.Version): AES67 audio routing, with its routing page" />
+    <Property Id="ARPCOMMENTS" Value="$(var.ProductName) $(var.Version): AES67 audio routing. Uninstalling keeps only your routes." />
+<?ifndef AppExe?>
     <Property Id="ARPNOMODIFY" Value="1" />
+<?endif?>
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Anyway Route" />
+<?ifdef AppExe?>
+      <Directory Id="APPFOLDER" Name="Anyway" />
+<?endif?>
     </StandardDirectory>
 
-    <ComponentGroup Id="ProgramFiles" Directory="INSTALLFOLDER">
-      <!-- A fixed GUID, kept across versions. Safe while MajorUpgrade keeps its default
-           schedule (afterInstallValidate: the old product is removed before anything of the new
-           one is installed), so the files in it may change between versions. Moving the
-           schedule later would break component rules: keep it. -->
+    <!-- ===== Engine ===== -->
+    <ComponentGroup Id="EngineFiles" Directory="INSTALLFOLDER">
+      <!-- A fixed GUID, kept across versions. -->
       <Component Id="Program" Guid="655cdb60-a796-4585-a5f6-2810e8540bd0" Bitness="always64">
         <File Id="AnywayRouteExe" Source="$(var.BinDir)\anyway-route.exe" KeyPath="yes">
           <fw:FirewallException Id="FirewallPrivate" Name="Anyway Route (private networks)"
@@ -72,11 +102,12 @@
                                 Description="Anyway Route: AES67 audio, PTP, AES70 and the routing page"
                                 Profile="domain" Scope="any" />
         </File>
-        <!-- One component, keyed by the versioned program, so its files go and come with it. -->
         <File Id="RouteLoop" Source="$(var.ScriptDir)\route-loop.ps1" />
         <File Id="OpenPage" Source="$(var.ScriptDir)\open-page.ps1" />
         <File Id="SetupTask" Source="$(var.ScriptDir)\setup-task.ps1" />
-        <File Id="License" Source="$(var.DocDir)\LICENSE" />
+      </Component>
+      <Component Id="EngineDocs" Guid="d45b4f71-cb67-481f-bd16-fbbdcdfff45d" Bitness="always64">
+        <File Id="License" Source="$(var.DocDir)\LICENSE" KeyPath="yes" />
         <File Id="Readme" Source="$(var.DocDir)\README.md" />
         <File Id="Changelog" Source="$(var.DocDir)\CHANGELOG.md" />
         <File Id="Commercial" Source="$(var.DocDir)\COMMERCIAL.md" />
@@ -85,54 +116,199 @@
       </Component>
     </ComponentGroup>
 
+    <!-- The script both features use (stop the app, fetch WebView2, forget what the app and the
+         engine kept for each user). In a component of its own, named by both features: it stays
+         while either is installed. -->
+    <ComponentGroup Id="SharedFiles" Directory="INSTALLFOLDER">
+      <Component Id="SetupScript" Guid="f07298cb-2446-4423-ae4a-f6d21e555767" Bitness="always64">
+        <File Id="AnywaySetup" Source="$(var.ScriptDir)\anyway-setup.ps1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
     <StandardDirectory Id="ProgramMenuFolder">
-      <Component Id="StartMenuLink" Bitness="always64">
+      <Component Id="StartMenuLink" Guid="96dcbc17-56e3-4894-8d51-7acd285d99f5" Bitness="always64">
         <Shortcut Id="OpenPageShortcut"
                   Name="Anyway Route"
                   Description="Open the routing page (and start Anyway Route if it is not running)"
                   Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe"
                   Arguments="-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File &quot;[INSTALLFOLDER]open-page.ps1&quot;"
                   WorkingDirectory="INSTALLFOLDER"
+                  Icon="AnywayIcon"
                   Show="minimized" />
         <RegistryValue Root="HKLM" Key="Software\Anyway Audio\Anyway Route" Name="StartMenuLink"
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>
 
-    <Feature Id="Main" Title="Anyway Route">
-      <ComponentGroupRef Id="ProgramFiles" />
+    <Feature Id="Engine" Title="Engine" Level="1" Display="2" AllowAbsent="yes" AllowAdvertise="no"
+             Description="Plays and routes the audio. It starts when you sign in and goes on when the app is closed.">
+      <ComponentGroupRef Id="EngineFiles" />
+      <ComponentGroupRef Id="SharedFiles" />
       <ComponentRef Id="StartMenuLink" />
     </Feature>
 
+<?ifdef AppExe?>
+    <!-- ===== App ===== -->
+    <ComponentGroup Id="AppFiles" Directory="APPFOLDER">
+      <Component Id="AppProgram" Guid="ac177dd3-88ad-4fa1-91c0-381f18650f64" Bitness="always64">
+        <File Id="AnywayDesktopExe" Source="$(var.AppExe)" KeyPath="yes" />
+        <File Id="AnywayIconFile" Source="$(var.ScriptDir)\anyway.ico" />
+        <!-- The notification identity for the app's toasts, by name and icon. The same
+             AppUserModelID is on the Start-menu entry below. -->
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Classes\AppUserModelId\audio.anyway.desktop"
+                       Name="DisplayName" Type="string" Value="Anyway" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Classes\AppUserModelId\audio.anyway.desktop"
+                       Name="IconUri" Type="string" Value="[APPFOLDER]anyway.ico" />
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Classes\AppUserModelId\audio.anyway.desktop"
+                       Name="IconBackgroundColor" Type="string" Value="FFFFFFFF" />
+      </Component>
+      <Component Id="AppDocs" Guid="0d458498-27eb-4be7-bf86-50d5e2a10f47" Bitness="always64">
+        <File Id="AppLicense" Name="LICENSE" Source="$(var.DocDir)\LICENSE" KeyPath="yes" />
+        <File Id="AppTrademarks" Name="TRADEMARKS.md" Source="$(var.DocDir)\TRADEMARKS.md" />
+        <File Id="AppNotices" Name="THIRD-PARTY-NOTICES.txt" Source="$(var.DocDir)\THIRD-PARTY-NOTICES.txt" />
+      </Component>
+    </ComponentGroup>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="AppStartMenu" Guid="dbd3efbd-8d3e-44b7-b13e-26d7aba2e871" Bitness="always64">
+        <!-- Not started at sign-in: that is the user's choice, made in the app. -->
+        <Shortcut Id="AnywayAppShortcut"
+                  Name="Anyway"
+                  Description="Anyway: find engines, route audio, watch alerts"
+                  Target="[APPFOLDER]anyway-desktop.exe"
+                  WorkingDirectory="APPFOLDER"
+                  Icon="AnywayIcon">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="audio.anyway.desktop" />
+        </Shortcut>
+        <RegistryValue Root="HKLM" Key="Software\Anyway Audio\Anyway" Name="StartMenuEntry"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <Feature Id="App" Title="App" Level="1" Display="1" AllowAbsent="yes" AllowAdvertise="no"
+             Description="The Anyway window: find engines, route audio, tray icon and alerts. Needs Microsoft's WebView2, which is fetched if this computer has none.">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="SharedFiles" />
+      <ComponentRef Id="AppStartMenu" />
+    </Feature>
+<?endif?>
+
+<?ifdef WithCard?>
+    <!-- ===== Sound card: NOT BUILT, NOT TESTED, NOT SHOWN =====
+         Only with -d WithCard=1 (build-msi.ps1 -CardDir, which refuses a driver that Microsoft
+         has not signed). The driver is not signed by Microsoft (docs/packaging/windows.md): never
+         build this with a driver that is not, and never switch on test signing. Level 2 and
+         Display hidden: not on by default, not in the Customize list; ADDLOCAL=SoundCard only.
+         Installing a driver can need a restart of the computer: UNVERIFIED. -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="CARDFOLDER" Name="Anyway Sound Card" />
+    </StandardDirectory>
+    <ComponentGroup Id="CardFiles" Directory="CARDFOLDER">
+      <Component Id="CardDriver" Guid="a6c1d1f6-4a43-4a0b-9d0f-7a7d4f0d1c11" Bitness="always64">
+        <File Id="CardInf" Source="$(var.CardDir)\AnywayCard.inf" KeyPath="yes" />
+        <File Id="CardCat" Source="$(var.CardDir)\anywaycard.cat" />
+        <File Id="CardSys" Source="$(var.CardDir)\AnywayCard.sys" />
+      </Component>
+    </ComponentGroup>
+    <Feature Id="SoundCard" Title="Sound card" Level="2" Display="hidden" AllowAbsent="yes" AllowAdvertise="no">
+      <ComponentGroupRef Id="CardFiles" />
+      <ComponentGroupRef Id="SharedFiles" />
+    </Feature>
+    <SetProperty Id="CardAdd" Sequence="execute" Before="CardAdd"
+                 Value="&quot;$(var.PS)&quot; $(var.PSARGS) -File &quot;[INSTALLFOLDER]anyway-setup.ps1&quot; card-install &quot;[CARDFOLDER]&quot;" />
+    <SetProperty Id="CardRemove" Sequence="execute" Before="CardRemove"
+                 Value="&quot;$(var.PS)&quot; $(var.PSARGS) -File &quot;[INSTALLFOLDER]anyway-setup.ps1&quot; card-remove" />
+    <CustomAction Id="CardAdd" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="CardRemove" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="CardRemove" Before="RemoveFiles" Condition="&amp;SoundCard=2 AND !SoundCard=3" />
+      <Custom Action="CardAdd" After="InstallFiles" Condition="&amp;SoundCard=3 AND NOT !SoundCard=3" />
+    </InstallExecuteSequence>
+<?endif?>
+
+    <!-- ===== Custom actions =====
+         Feature states: &Feature is what this run does (3 local, 2 absent), !Feature what is
+         installed now. The engine's task is touched only when the Engine feature is added,
+         removed or repaired: adding or removing the App leaves it, and so the engine, running.
+         UPGRADINGPRODUCTCODE is set while a newer MSI removes this one: then the programs are
+         stopped (their files are replaced) but nothing the users chose is forgotten. -->
+
     <!-- The scheduled task, by setup-task.ps1, elevated (deferred, not impersonated). Added
-         after the files are in place; removed (and the program stopped) before they go,
-         including when a newer MSI replaces this one. -->
+         after the files are in place; removed (and the program stopped) before they go. -->
     <!-- msiexec ... NOSTART=1: the task is added but not started now (the program then starts
          at the next sign-in, or from the Start-menu link). -->
     <SetProperty Id="TASKSTARTFLAG" Sequence="execute" Before="SetTaskAdd" Value="-NoStart" Condition="NOSTART" />
     <SetProperty Id="TaskAdd" Sequence="execute" Before="TaskAdd"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]setup-task.ps1&quot; install [TASKSTARTFLAG]" />
+                 Value="&quot;$(var.PS)&quot; $(var.PSARGS) -File &quot;[INSTALLFOLDER]setup-task.ps1&quot; install [TASKSTARTFLAG]" />
     <SetProperty Id="TaskAddRollback" Sequence="execute" Before="TaskAddRollback"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]setup-task.ps1&quot; remove" />
+                 Value="&quot;$(var.PS)&quot; $(var.PSARGS) -File &quot;[INSTALLFOLDER]setup-task.ps1&quot; remove" />
     <SetProperty Id="TaskRemove" Sequence="execute" Before="TaskRemove"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]setup-task.ps1&quot; remove" />
+                 Value="&quot;$(var.PS)&quot; $(var.PSARGS) -File &quot;[INSTALLFOLDER]setup-task.ps1&quot; remove" />
     <CustomAction Id="TaskAddRollback" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="TaskAdd" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="check" />
     <SetProperty Id="TaskRemoveRollback" Sequence="execute" Before="TaskRemoveRollback"
-                 Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]setup-task.ps1&quot; install -NoStart" />
+                 Value="&quot;$(var.PS)&quot; $(var.PSARGS) -File &quot;[INSTALLFOLDER]setup-task.ps1&quot; install -NoStart" />
     <!-- A removal (or an upgrade) that fails after TaskRemove: the task is put back once the
          files are restored (rollback runs in reverse order). -->
     <CustomAction Id="TaskRemoveRollback" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="rollback" Impersonate="no" Return="ignore" />
     <CustomAction Id="TaskRemove" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="ignore" />
+
+<?ifdef AppExe?>
+    <!-- The app is closed (and only the app) before its file is replaced or removed. Audio is
+         the engine's, and goes on. -->
+    <SetProperty Id="AppStop" Sequence="execute" Before="AppStop"
+                 Value="&quot;$(var.PS)&quot; $(var.PSARGS) -File &quot;[INSTALLFOLDER]anyway-setup.ps1&quot; stop-app &quot;[APPFOLDER]&quot;" />
+    <CustomAction Id="AppStop" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <!-- WebView2 from Microsoft's bootstrapper, when the computer has none. Never fails the
+         install: without a connection the app says so when it starts. WEBVIEW2FORCE=1 runs it
+         even when the runtime is there (a repair); WEBVIEW2URL names another https address
+         (a mirror inside a company; the file must still be signed by Microsoft). -->
+    <Property Id="WEBVIEW2FORCE" Secure="yes" />
+    <Property Id="WEBVIEW2URL" Secure="yes" />
+    <SetProperty Id="WV2FORCEFLAG" Sequence="execute" Before="SetWebView2" Value="-Force" Condition="WEBVIEW2FORCE" />
+    <SetProperty Id="WV2URLFLAG" Sequence="execute" Before="SetWebView2" Value="-Url &quot;[WEBVIEW2URL]&quot;" Condition="WEBVIEW2URL" />
+    <SetProperty Id="WebView2" Sequence="execute" Before="WebView2"
+                 Value="&quot;$(var.PS)&quot; $(var.PSARGS) -File &quot;[INSTALLFOLDER]anyway-setup.ps1&quot; webview2 [WV2FORCEFLAG] [WV2URLFLAG]" />
+    <CustomAction Id="WebView2" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <!-- The app was removed by its user, not replaced: its start at sign-in goes too. -->
+    <SetProperty Id="ForgetAutostart" Sequence="execute" Before="ForgetAutostart"
+                 Value="&quot;$(var.PS)&quot; $(var.PSARGS) -File &quot;[INSTALLFOLDER]anyway-setup.ps1&quot; forget-autostart &quot;[APPFOLDER]&quot;" />
+    <CustomAction Id="ForgetAutostart" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+<?endif?>
+
+    <!-- Everything removed (not replaced): what the app and the engine kept for each user goes,
+         except the routes. -->
+    <SetProperty Id="ForgetData" Sequence="execute" Before="ForgetData"
+                 Value="&quot;$(var.PS)&quot; $(var.PSARGS) -File &quot;[INSTALLFOLDER]anyway-setup.ps1&quot; forget-data" />
+    <CustomAction Id="ForgetData" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
     <InstallExecuteSequence>
-      <Custom Action="TaskRemoveRollback" Before="TaskRemove" Condition="REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="TaskRemove" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="TaskAddRollback" After="InstallFiles" Condition="NOT REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="TaskAdd" After="TaskAddRollback" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="TaskRemoveRollback" Before="TaskRemove" Condition="(&amp;Engine=2 AND !Engine=3) OR (&amp;Engine=3 AND !Engine=3 AND REINSTALL)" />
+<?ifdef AppExe?>
+      <Custom Action="TaskRemove" Before="AppStop" Condition="(&amp;Engine=2 AND !Engine=3) OR (&amp;Engine=3 AND !Engine=3 AND REINSTALL)" />
+      <Custom Action="AppStop" Before="ForgetAutostart" Condition="(&amp;App=2 AND !App=3) OR (&amp;App=3 AND !App=3 AND REINSTALL)" />
+      <Custom Action="ForgetAutostart" Before="ForgetData" Condition="&amp;App=2 AND !App=3 AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="WebView2" After="InstallFiles" Condition="&amp;App=3 AND NOT !App=3" />
+<?else?>
+      <Custom Action="TaskRemove" Before="ForgetData" Condition="(&amp;Engine=2 AND !Engine=3) OR (&amp;Engine=3 AND !Engine=3 AND REINSTALL)" />
+<?endif?>
+      <Custom Action="ForgetData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="TaskAddRollback" After="InstallFiles" Condition="&amp;Engine=3 AND (NOT !Engine=3 OR REINSTALL)" />
+      <Custom Action="TaskAdd" After="TaskAddRollback" Condition="&amp;Engine=3 AND (NOT !Engine=3 OR REINSTALL)" />
     </InstallExecuteSequence>
+
+<?ifdef AppExe?>
+    <UIRef Id="AnywayUI" />
+<?endif?>
   </Package>
 </Wix>
