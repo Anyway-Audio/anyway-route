@@ -806,8 +806,8 @@ impl<M: Holds> Live<M> {
             self.menu.take(head)?;
             self.items.remove(head);
         }
-        for at in head..new.len() - tail {
-            let drawn = drawn(app, &new[at])?;
+        for (at, item) in new.iter().enumerate().take(new.len() - tail).skip(head) {
+            let drawn = drawn(app, item)?;
             self.menu.put(
                 match &drawn {
                     Drawn::Plain(i) => i,
@@ -816,7 +816,7 @@ impl<M: Holds> Live<M> {
                 },
                 at,
             )?;
-            self.items.insert(at, (new[at].clone(), drawn));
+            self.items.insert(at, (item.clone(), drawn));
         }
         for ((was, drawn), now) in self.items.iter_mut().zip(new) {
             if *was == now {

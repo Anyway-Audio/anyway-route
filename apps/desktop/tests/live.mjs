@@ -131,6 +131,8 @@ async function call(method, path, body, wait = 20000) {
   return value;
 }
 let id = null;
+/** What the driver and the app print. */
+const log = [];
 const evaluate = (source, ...args) => call("POST", `/session/${id}/execute/async`, { script: `const done = arguments[arguments.length - 1]; (async () => { ${source} })().then((v) => done({ v }), (e) => done({ e: String(e?.message ?? e) }));`, args }).then((r) => {
   if (r.e !== undefined) throw new Error(r.e);
   return r.v;
@@ -156,7 +158,6 @@ async function main() {
   started.push(wm);
   await bus("tray on");
   tell(page());
-  const log = [];
   const driver = spawn("WebKitWebDriver", [`--port=${PORT}`], { env, stdio: ["ignore", "pipe", "pipe"] });
   started.push(driver);
   for (const s of [driver.stdout, driver.stderr]) createInterface({ input: s }).on("line", (l) => log.push(l));
@@ -362,6 +363,8 @@ try {
 } catch (e) {
   failures += 1;
   console.log(`FAIL ${e.message}`);
+  console.log(`--- at ${await where().catch(String)}: ${JSON.stringify(await call("POST", `/session/${id}/execute/sync`, { script: "return [document.title, document.body.innerText.slice(0, 400), typeof window.__show]", args: [] }, 5000).catch(String))}`);
+  console.log(`--- said: ${log.slice(-8).join(" | ").slice(0, 900)}`);
 } finally {
   for (const c of started) c.kill("SIGTERM");
   engine.s.close();
