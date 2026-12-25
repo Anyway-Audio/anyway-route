@@ -5369,6 +5369,142 @@ pub(crate) mod tests {
         assert_eq!(runner.running_role(0), None);
     }
 
+    /// Sends `stream` on PTP time `clock`, with its media clock offset, as a device does: a loud
+    /// square wave, a packet each millisecond.
+    #[cfg(all(feature = "ptp", target_os = "linux"))]
+    fn send_on_ptp(
+        stream: StreamInfo,
+        clock: Arc<PtpService>,
+        stop: Arc<AtomicBool>,
+    ) -> JoinHandle<()> {
+        std::thread::spawn(move || {
+            let tx = net::open_sender(Ipv4Addr::LOCALHOST, 1, 0).unwrap();
+            let media = anyway_stream::clock::MediaClock {
+                sample_rate: RATE,
+                offset: stream.media_clock_offset.unwrap(),
+            };
+            let now = || clock.clock().unwrap().ptp_ns(net::local_now_ns());
+            let mut packet = media.frame(now()) / 48;
+            let mut sequence = stream.session_version as u16;
+            while !stop.load(Ordering::Relaxed) {
+                while media.frame(now()) / 48 > packet {
+                    let mut out = [0u8; 12 + 48 * 6];
+                    anyway_stream::proto::rtp::RtpHeader {
+                        marker: false,
+                        payload_type: stream.payload_type,
+                        sequence,
+                        timestamp: media.timestamp(packet * 48),
+                        ssrc: stream.session_version as u32,
+                    }
+                    .write(&mut out);
+                    for (i, sample) in out[12..].chunks_exact_mut(3).enumerate() {
+                        let up = i / 2 % 48 < 24;
+                        sample.copy_from_slice(if up { &[0x20, 0, 0] } else { &[0xe0, 0, 0] });
+                    }
+                    tx.send_to(&out, (stream.destination, stream.port)).unwrap();
+                    (packet, sequence) = (packet + 1, sequence.wrapping_add(1));
+                }
+                std::thread::sleep(Duration::from_micros(300));
+            }
+        })
+    }
+
+    /// A sender goes and is back within 2 s with another media clock offset, at the same address
+    /// in the same format: its new description is played, not the old one's silence.
+    #[test]
+    #[cfg(all(feature = "ptp", target_os = "linux"))]
+    fn a_sender_back_on_another_media_clock_offset_is_heard_again() {
+        const AT: u16 = 42_210;
+        let Some(interface) = interface() else { return };
+        let network = anyway_stream::ptp_service::TestNetwork {
+            group: Ipv4Addr::new(239, 255, 80, 77),
+            event_port: AT,
+            general_port: AT + 1,
+            link: Some(anyway_stream::net::LinkKind::Wired),
+        };
+        let gm = PtpService::start_for_test(interface, PtpConfig::prefer(115, 1), network);
+        let gm = Arc::new(gm.expect("the grandmaster starts"));
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        runner.set_ptp_start(loopback_ptp_on(asked, AT));
+        runner.set_domain(115);
+        runner.set_may_serve(false);
+        let follower = runner.ptp_service(115).expect("a loopback clock starts");
+        let began = Instant::now();
+        while gm.clock().is_none() || !follower.status().locked() {
+            assert!(began.elapsed() < Duration::from_secs(90), "never locked");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let group = Ipv4Addr::new(239, 69, 251, 75);
+        let of = |version: u64, offset: u32| StreamInfo {
+            session_version: version,
+            media_clock_offset: Some(offset),
+            destination: group,
+            ref_clock: RefClock::Ptp {
+                grandmaster: gm.status().identity,
+                domain: 115,
+            },
+            ..unsent(interface, "anyway-route runner offset", 75, 5175)
+        };
+        let first = of(1, 0);
+        let subscription = Subscription {
+            id: 1,
+            label: String::new(),
+            name: first.name.clone(),
+            identity: None,
+            follow: None,
+            enabled: true,
+            last_ptp: true,
+            redundant_set: 0,
+            map: vec![MapEntry {
+                output: 1,
+                channel: 1,
+            }],
+            paths: vec![PathEntry {
+                endpoint: 1,
+                sdp: Some(first.to_sdp()),
+            }],
+        };
+        let (resolver, acts) = Resolver::new(&[subscription], true, 0);
+        let mut it = Ruled {
+            runner,
+            resolver,
+            began: Instant::now(),
+            joins: 0,
+        };
+        it.apply(acts);
+        let mut card = Card::new(&sink, 2);
+        for (version, offset) in [(1, 0), (2, 900_000_000), (3, 1_000)] {
+            let stream = of(version, offset);
+            let stop = Arc::new(AtomicBool::new(false));
+            let sending = send_on_ptp(stream.clone(), gm.clone(), stop.clone());
+            it.announce(&stream, None, "sap 127.0.0.1 75");
+            let (began, mut loud) = (Instant::now(), 0);
+            while loud < 50 {
+                assert!(
+                    began.elapsed() < Duration::from_secs(8),
+                    "offset {offset}: silent, {:?}",
+                    it.resolver.state(1)
+                );
+                it.report();
+                loud = match peak(card.run_blocks(1)) > 0.1 {
+                    true => loud + 1,
+                    false => 0,
+                };
+            }
+            assert_eq!(it.report().ptp, Some(true), "timed by PTP");
+            stop.store(true, Ordering::Relaxed);
+            sending.join().unwrap();
+            // Away for less than it takes to be missing.
+            for _ in 0..150 {
+                it.report();
+                card.run_blocks(1);
+            }
+        }
+        it.runner.stop_all();
+    }
+
     /// A PtpStart that starts real clocks on loopback only (own group and high ports, time to
     /// live 0: nothing leaves this machine), recording the priority1 each serves at.
     #[cfg(feature = "ptp")]

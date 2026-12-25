@@ -1733,9 +1733,17 @@ fn same_leg_opt(a: Option<&StreamInfo>, b: Option<&StreamInfo>) -> bool {
     }
 }
 
+/// The media clock offset a stream timed by PTP is read with: a sender that starts again may pick
+/// another, and read with the old one it is silent.
+fn clock_offset(s: &StreamInfo) -> u32 {
+    let ptp = matches!(s.ref_clock, RefClock::Ptp { .. } | RefClock::PtpTraceable);
+    s.media_clock_offset.filter(|_| ptp).unwrap_or(0)
+}
+
 /// What a session must be restarted for at the same address.
 fn same_format(a: &StreamInfo, b: &StreamInfo) -> bool {
-    a.encoding == b.encoding
+    clock_offset(a) == clock_offset(b)
+        && a.encoding == b.encoding
         && a.sample_rate == b.sample_rate
         && a.channels == b.channels
         && a.payload_type == b.payload_type

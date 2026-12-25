@@ -494,6 +494,38 @@ fn a_new_version_over_sap_is_followed_beside_the_old_description_of_a_ravenna_li
     assert_eq!(sim.r.state(1).unwrap().not_sent, [2]);
 }
 
+/// A sender that is back at once with another media clock offset is joined anew: read with the old
+/// one it would be silent. One that names no PTP clock is not read by it, and plays on.
+#[test]
+fn a_new_media_clock_offset_is_joined_again() {
+    let old = stream("Desk Mix", "239.10.0.1", 5004);
+    let new = StreamInfo {
+        session_version: 2,
+        media_clock_offset: Some(900_000_000),
+        ..old.clone()
+    };
+    let mut sim = sim(&[sub(1, "Desk Mix", Some(&old))]);
+    sim.found(&old, 10);
+    sim.report(1, playing());
+    let acts = sim.found(&new, 10);
+    assert_eq!((leaves(&acts), joins(&acts)), (0, vec![&new]));
+    // Another announcer's of that name does not move what plays.
+    let other = StreamInfo {
+        media_clock_offset: Some(5),
+        ..new.clone()
+    };
+    sim.report(1, playing());
+    assert!(joins(&sim.found(&other, 11)).is_empty());
+    let own_clock = |s: &StreamInfo| StreamInfo {
+        ref_clock: RefClock::Local,
+        ..s.clone()
+    };
+    let mut sim = self::sim(&[sub(1, "Desk Mix", Some(&own_clock(&old)))]);
+    sim.found(&own_clock(&old), 10);
+    sim.report(1, playing());
+    assert!(joins(&sim.found(&own_clock(&new), 10)).is_empty());
+}
+
 /// A send loses channels that a subscription uses: those left play, and it is said which are
 /// missing, until they come back. With none left it is silent, and says why.
 #[test]

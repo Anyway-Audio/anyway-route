@@ -12,6 +12,12 @@ listed at its end.
 - **Fixed** the licence notices of the prebuilt programs (`scripts/third-party-notices.py`): a crate's licence files are read from below its top folder too (a vendored part under its own licence was missing), each text once; the Rust standard library is named, and in the static musl build musl libc, with its licence text.
 - **Docs:** the install pages say that a browser installed as a Flatpak cannot open `.local` names (use the address), and the Windows page says what was sent from Windows and heard right.
 
+### Fixed: silence for good after a sender came back with another media clock offset
+
+- A sender timed by PTP that started again within about 5 s may count its audio from another point (a new
+  `mediaclk:direct=` in its description). The receiving engine read it as before: silent for good, and
+  "receiving". It now follows the new description. Found by reading, then repeated.
+
 ### Changed: a send that loses channels plays on with those that are left
 
 - A send in use gets fewer channels than a route uses: the channels that are left play, and the alert
