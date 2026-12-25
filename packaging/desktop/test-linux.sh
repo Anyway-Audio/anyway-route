@@ -233,7 +233,9 @@ in_it "$refresh" >"$work/refresh.txt" 2>&1 || { cat "$work/refresh.txt"; fail "t
 pkgver_before=$(ver anyway)
 in_it "$upgrade" >"$work/u.txt" 2>&1 || { tail -20 "$work/u.txt"; fail "the update"; }
 [ "$(ver anyway)" != "$pkgver_before" ] || fail "the package's version did not change in the update ($pkgver_before)"
-[ "$(in_it '/usr/bin/anyway-desktop --version 2>&1')" = "anyway-desktop $newver" ] || fail "after the update the program says '$(in_it '/usr/bin/anyway-desktop --version 2>&1')'"
+# APP_BIN_VERSION: what the program says, when the updated package is the same program under another
+# label (a real app built once, packed as two versions); the package's own version is checked below.
+[ "$(in_it '/usr/bin/anyway-desktop --version 2>&1')" = "anyway-desktop ${APP_BIN_VERSION:-$newver}" ] || fail "after the update the program says '$(in_it '/usr/bin/anyway-desktop --version 2>&1')'"
 engine_seen "after the update"
 verify anyway >"$work/verify.txt" 2>&1 || { cat "$work/verify.txt"; fail "the updated package does not verify"; }
 same_engine "after the update"
