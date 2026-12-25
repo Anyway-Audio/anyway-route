@@ -461,6 +461,10 @@ jobs:
         run: scripts/privacy-scan.sh
       - name: Every source file carries the licence header
         run: scripts/check-licence-notice.sh
+      # Neither Tauri nor UniFFI in the apps' one core, no audio engine in the desktop's, no
+      # PTP in the phone's: read from the dependency tree, nothing is built.
+      - name: What the apps' core depends on
+        run: scripts/check-app-core.sh
       - name: The fuzz runner hides a crashing input (its own tests)
         run: fuzz/test-run.sh
       - name: The CLA check's own tests
