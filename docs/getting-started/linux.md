@@ -39,7 +39,7 @@ The routing page, in a browser on a phone or computer on this network:
   http://anyway.local:8080/   (by name: whichever Anyway Route engine holds it)
 ```
 
-**Write down or bookmark the first address** (yours will have other numbers). The names are easier, but some phones, ChromeOS, and Chrome with *Use secure DNS* turned on cannot open them; the address always works.
+**Write down or bookmark the first address** (yours will have other numbers). The names are easier, but some phones, ChromeOS, Chrome with *Use secure DNS* turned on, and a browser installed as a Flatpak cannot open them; the address always works.
 
 Anyway Route now starts by itself when the computer starts, even before you log in.
 

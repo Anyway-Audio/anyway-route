@@ -9,6 +9,8 @@ listed at its end.
 
 ## Unreleased
 
+- **Docs:** the install pages say that a browser installed as a Flatpak cannot open `.local` names (use the address), and the Windows page says what was sent from Windows and heard right.
+
 ### Fixed: five minutes of silence after a device's address changed
 
 - When a running engine got another address (a DHCP renewal), the others were silent on its
