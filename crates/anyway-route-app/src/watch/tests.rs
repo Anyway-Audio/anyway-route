@@ -530,3 +530,40 @@ fn no_storm_tells_more_than_the_budget() {
     // About a line a minute and engine: the alerts' ends and beginnings.
     assert!(writes < 200 * 3_600 / 10, "{writes}");
 }
+
+/// One was switched off yesterday and stays listed; now this computer's cable is pulled (review
+/// n1).
+#[test]
+fn one_long_gone_does_not_hide_that_all_others_went_at_once() {
+    let mut r = Run::of(6);
+    r.seen[0].up = false;
+    r.pass(400_000);
+    assert_eq!(r.titles(), ["E00 does not answer"]);
+    for s in &mut r.seen {
+        s.up = false;
+    }
+    r.pass(60_000);
+    assert_eq!(r.told[0].1.title, words::ALL_GONE);
+    assert_eq!(r.titles().len(), 1);
+}
+
+/// All go together and all but one come back: that one is told by its name (review n2).
+#[test]
+fn of_all_gone_the_one_that_stays_gone_is_told_by_name() {
+    let mut r = Run::of(3);
+    for s in &mut r.seen {
+        s.up = false;
+    }
+    r.pass(30_000);
+    assert_eq!(r.titles(), [words::ALL_GONE]);
+    let back = r.now;
+    (r.seen[1].up, r.seen[2].up) = (true, true);
+    r.pass(600_000);
+    let named = r
+        .told
+        .iter()
+        .find(|(_, n)| n.title == "E00 does not answer");
+    let took = named.expect("told by name").0 - back;
+    assert!(took <= 24_000, "after {took} ms");
+    assert_eq!(r.titles(), ["2 engines are back", "E00 does not answer"]);
+}

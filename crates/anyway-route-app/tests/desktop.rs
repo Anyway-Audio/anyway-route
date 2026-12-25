@@ -722,3 +722,60 @@ fn the_app_is_held_by_any_thread() {
     fn held<T: Send + Sync>() {}
     held::<App>();
 }
+
+/// Quit and opened again at once, again and again (review n5): never called a second copy.
+#[test]
+fn one_started_again_at_once_is_no_second_copy() {
+    let dir = Folder::new("again");
+    for n in 0..200 {
+        let app = start(&dir, None, None);
+        assert_eq!(app.shown().trouble, None, "start {n}");
+        app.stop();
+    }
+}
+
+/// The disk hangs (a pipe nobody reads, where the list of devices is written; review n6): what is
+/// watched is told in the normal time, a press is carried out, and it is said.
+#[cfg(unix)]
+#[test]
+fn a_disk_that_hangs_keeps_no_loss_back() {
+    let dir = Folder::new("hung");
+    let (a, b) = (Face::serve("Desk", 1, 0), Face::serve("Lobby", 2, 0));
+    let app = start(&dir, Some(a.at()), None);
+    until(&app, "its page", |s| page(s).is_some());
+    let part = dir
+        .0
+        .join(anyway_route_app::known::FILE)
+        .with_extension("part");
+    let made = std::process::Command::new("mkfifo").arg(&part).status();
+    assert!(made.unwrap().success());
+    app.choose_address(&b.at()).unwrap();
+    until(&app, "the other", |s| {
+        s.title == "Lobby" && page(s).is_some()
+    });
+    let went = Instant::now();
+    a.gone();
+    let mut told = Vec::new();
+    until(&app, "told", |_| {
+        told.extend(app.notices());
+        !told.is_empty()
+    });
+    assert_eq!(told[0].title, "Desk does not answer");
+    assert!(
+        went.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        went.elapsed()
+    );
+    let s = until(&app, "said", |s| s.trouble.is_some());
+    assert!(s
+        .trouble
+        .unwrap()
+        .contains(anyway_route_app::words::DISK_HANGS));
+    let stop = Instant::now();
+    app.stop();
+    assert!(
+        stop.elapsed() < Duration::from_millis(2_500),
+        "{:?}",
+        stop.elapsed()
+    );
+}

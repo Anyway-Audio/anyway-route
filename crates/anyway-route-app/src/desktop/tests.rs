@@ -423,3 +423,57 @@ fn what_is_kept_is_for_the_user_alone() {
         0
     );
 }
+
+/// Two of one image; the one chosen is off and the other gets its address (review n4).
+#[test]
+fn a_clone_that_gets_the_address_of_the_one_chosen_is_only_offered() {
+    let mut b = bench("n4");
+    let s = b.see(&[up(10, 7, "Desk", 1, 1), up(11, 7, "Lobby", 2, 2)]);
+    b.choose(&s, "Desk");
+    b.see(&[up(10, 7, "Desk", 1, 1), up(11, 7, "Lobby", 2, 2)]);
+    b.see(&[]);
+    let s = b.see(&[up(10, 7, "Lobby", 3, 2)]);
+    assert_eq!((s.title.as_str(), on(&b)), ("Desk", None));
+    let lobby = s.engines.iter().find(|e| e.name == "Lobby").unwrap();
+    assert_eq!(offer(&s).as_ref(), Some(&lobby.id));
+    assert_eq!(s.engines.len(), 2);
+}
+
+/// The list full of lost ones from ports of one address (review n7).
+#[test]
+fn one_address_with_many_ports_pushes_nobody_out() {
+    let mut b = bench("n7");
+    let s = b.see(&[up(10, 7, "Desk", 1, 1), up(11, 8, "Amp", 2, 2)]);
+    b.choose(&s, "Desk");
+    b.see(&[]);
+    for k in 0..150u32 {
+        let one = |i| {
+            let mut w = up(66, 0, &format!("X{k} {i}"), u64::from(10 + k * 4 + i), 0);
+            w.id = format!("192.0.2.66:{}", 1_000 + k * 4 + i);
+            w.at = w.id.parse().ok();
+            w
+        };
+        let four: Vec<Watched> = (0..4).map(one).collect();
+        b.see(&four);
+    }
+    let s = b.see(&[]);
+    let has = |n: &str| s.engines.iter().any(|e| e.name == n);
+    assert!(has("Desk"), "the chosen one");
+    assert!(has("Amp"), "a real one that is lost");
+}
+
+/// Desk went to another address, and the person types it (review n8). No engine says a number.
+#[test]
+fn a_new_address_typed_for_an_engine_that_is_listed_leaves_no_ghost() {
+    let mut b = bench("n8");
+    b.see(&[up(10, 7, "Desk", 1, 0)]);
+    b.see(&[]);
+    let mut typed = up(20, 0, "", 0, 0);
+    (typed.up, typed.own, typed.engine) = (false, true, None);
+    b.see(std::slice::from_ref(&typed));
+    let mut there = up(20, 7, "Desk", 2, 0);
+    there.own = true;
+    let s = b.see(std::slice::from_ref(&there));
+    assert_eq!(names(&s), [("Desk", "ok")]);
+    assert!(!s.problem, "{}", s.summary);
+}
