@@ -7,7 +7,10 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+/// What takes a text and its number to be written on a thread of its own.
+type Hand = Box<dyn Fn(u64, String) + Send + Sync>;
 
 pub struct Kept {
     path: PathBuf,
@@ -19,6 +22,8 @@ pub struct Kept {
     trouble: Mutex<Option<String>>,
     /// Nothing is written: another app keeps the file.
     only_read: AtomicBool,
+    /// Who writes in place of the thread a text is made on; none: that thread itself.
+    hand: OnceLock<Hand>,
 }
 
 impl Kept {
@@ -29,6 +34,7 @@ impl Kept {
             written: Mutex::new(0),
             trouble: Mutex::new(None),
             only_read: AtomicBool::new(false),
+            hand: OnceLock::new(),
         }
     }
 
@@ -42,10 +48,26 @@ impl Kept {
         self.next.fetch_add(1, Ordering::SeqCst)
     }
 
-    /// Writes `text`, numbered `number`, unless a later one is written already.
+    /// From now on [`Kept::keep`] gives each text to `hand`, which returns at once and has
+    /// [`Kept::write`] called on a thread that may wait for the disk. Once.
+    pub fn by(&self, hand: impl Fn(u64, String) + Send + Sync + 'static) {
+        let _ = self.hand.set(Box::new(hand));
+    }
+
+    /// `text`, numbered `number`, is to be in the file: written here, or by who does
+    /// ([`Kept::by`]).
+    pub fn keep(&self, number: u64, text: String) {
+        match self.hand.get() {
+            Some(hand) => hand(number, text),
+            None => self.write(number, &text),
+        }
+    }
+
+    /// Writes `text`, numbered `number`, unless a later one is written already. The same one may
+    /// be tried again.
     pub fn write(&self, number: u64, text: &str) {
         let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
-        if number <= *written || self.only_read.load(Ordering::SeqCst) {
+        if number < *written || self.only_read.load(Ordering::SeqCst) {
             return;
         }
         let trouble = put(&self.path, text).err().map(|e| e.to_string());

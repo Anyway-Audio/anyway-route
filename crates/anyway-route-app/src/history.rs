@@ -12,9 +12,13 @@
 //!   is full it takes the second's place by a rename, and the oldest half is gone.
 //! - Written through to the disk once per [`History::add`], not per record.
 //!
+//! - **No engine fills it.** Of what one device says and does, [`HOURLY`] records of each of two
+//!   kinds are kept an hour: its alerts, and its comings and goings. How many more there were is
+//!   one line ([`Limit`]). So one that is broken, or means harm, pushes no night out.
+//!
 //! One app at a time writes in a folder.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -59,6 +63,8 @@ pub enum EventKind {
     Dropped,
     /// This computer's clock was set: the times before are by another clock.
     ClockSet,
+    /// So many records were left out: its engine made too many, or the disk took none.
+    LeftOut,
     /// Written by a later version.
     #[serde(other)]
     Other,
@@ -96,6 +102,94 @@ impl Event {
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+/// The most records of one kind of one device kept in an hour.
+pub const HOURLY: usize = 30;
+const HOUR: u64 = 3_600_000;
+/// The most devices told apart by [`Limit`]; those past it are taken as one.
+const DEVICES_MOST: usize = 1_024;
+
+/// Keeps one device from filling the history: see the module.
+#[derive(Debug, Default)]
+pub struct Limit(BTreeMap<(String, bool), Hour>);
+
+#[derive(Debug)]
+struct Hour {
+    since: u64,
+    kept: usize,
+    out: usize,
+    /// The engine and the name of the last one left out.
+    engine: String,
+    name: String,
+}
+
+impl Hour {
+    fn line(self, wall: u64) -> Option<Event> {
+        (self.out > 0).then(|| Event {
+            at: wall,
+            from: 0,
+            kind: EventKind::LeftOut,
+            engine: self.engine,
+            name: self.name,
+            text: crate::words::left_out(self.out),
+        })
+    }
+}
+
+impl Limit {
+    /// Those of `events` that are kept, at `now` (ms, a clock that only goes on) and `wall`, and a
+    /// line for each hour that is over in which some were not. `device`: what an event's engine
+    /// is counted under. To be asked at every look, with no events too.
+    pub fn pass(
+        &mut self,
+        now: u64,
+        wall: u64,
+        events: Vec<Event>,
+        device: impl Fn(&Event) -> String,
+    ) -> Vec<Event> {
+        let over = |h: &Hour| now.saturating_sub(h.since) >= HOUR;
+        let mut kept = Vec::new();
+        if self.0.values().any(over) {
+            let (done, on) = std::mem::take(&mut self.0)
+                .into_iter()
+                .partition(|(_, h)| over(h));
+            self.0 = on;
+            kept.extend(Limit(done).rest(wall));
+        }
+        for e in events {
+            if e.engine.is_empty() {
+                kept.push(e);
+                continue;
+            }
+            let alert = matches!(e.kind, EventKind::Attention | EventKind::Settled);
+            let mut of = (device(&e), alert);
+            if self.0.len() >= DEVICES_MOST && !self.0.contains_key(&of) {
+                of.0 = String::new();
+            }
+            let hour = self.0.entry(of).or_insert_with(|| Hour {
+                since: now,
+                kept: 0,
+                out: 0,
+                engine: String::new(),
+                name: String::new(),
+            });
+            if hour.kept < HOURLY {
+                hour.kept += 1;
+                kept.push(e);
+            } else {
+                hour.out += 1;
+                (hour.engine, hour.name) = (e.engine, e.name);
+            }
+        }
+        kept
+    }
+
+    /// The lines of all hours that are not over: the app ends.
+    pub fn rest(&mut self, wall: u64) -> Vec<Event> {
+        let all = std::mem::take(&mut self.0).into_values();
+        all.filter_map(|h| h.line(wall)).collect()
+    }
 }
 
 /// The newest records, to be read while others are written: a read never waits for the disk.
@@ -233,7 +327,7 @@ impl History {
         self.write_out(&events);
     }
 
-    /// Writes `events`, held already ([`Held`]) and [`Event::cut`].
+    /// Writes `events`, held already ([`Held`]) and [`Event::cut`]; none: tries the disk again.
     pub(crate) fn write_out(&mut self, events: &[Event]) {
         let lines: Vec<String> = events.iter().map(line_of).collect();
         self.trouble = self.write(&lines).err().map(|e| e.to_string());
@@ -454,6 +548,57 @@ mod tests {
         }
         drop(h);
         assert_eq!(at(&History::open(&dir.0, LIMIT)).last(), Some(&1));
+    }
+
+    /// Review n3: 64 alerts, others every 3.5 s, for 8 hours: the night before is there, and what
+    /// was left out is said once an hour.
+    #[test]
+    fn an_engine_that_never_stops_flushes_no_night() {
+        let dir = Dir::new("flood");
+        let mut h = History::open(&dir.0, LIMIT);
+        h.add(vec![event(1)]);
+        let (mut limit, mut lines) = (Limit::default(), 0);
+        for t in (0..8 * HOUR).step_by(3_500) {
+            let alert = |n| Event {
+                kind: EventKind::Attention,
+                engine: format!("at 192.0.2.66:{n} x"),
+                text: "x".repeat(480),
+                ..event(1_000 + t)
+            };
+            let death = Event {
+                engine: "bad".into(),
+                ..event(1_000 + t)
+            };
+            let all = (0..64).map(alert).chain([death]).collect();
+            let kept = limit.pass(t, 1_000 + t, all, |_| "192.0.2.66".into());
+            lines += kept.iter().filter(|e| e.kind == EventKind::LeftOut).count();
+            h.add(kept);
+        }
+        lines += limit.rest(1).len();
+        assert_eq!(lines, 2 * 8);
+        assert_eq!(at(&h).last(), Some(&1), "held");
+        drop(h);
+        assert_eq!(at(&History::open(&dir.0, LIMIT)).last(), Some(&1));
+    }
+
+    /// Whatever its alerts, that it was lost is kept; and nobody else is held to its number.
+    #[test]
+    fn alerts_never_push_a_loss_out_and_each_device_has_its_own_count() {
+        let mut limit = Limit::default();
+        let of = |kind, engine: &str| Event {
+            kind,
+            engine: engine.into(),
+            ..event(5)
+        };
+        let by = |e: &Event| e.engine.clone();
+        let flood = (0..500).map(|_| of(EventKind::Attention, "a")).collect();
+        assert_eq!(limit.pass(0, 5, flood, by).len(), HOURLY);
+        let rest = vec![of(EventKind::Lost, "a"), of(EventKind::Attention, "b")];
+        assert_eq!(limit.pass(1, 5, rest.clone(), by), rest);
+        let said = limit.pass(HOUR, 9, vec![], by);
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0].text, crate::words::left_out(470));
+        assert_eq!(limit.pass(HOUR + 1, 9, vec![], by), []);
     }
 
     #[test]

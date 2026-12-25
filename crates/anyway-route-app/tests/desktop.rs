@@ -577,16 +577,20 @@ fn the_page_of_a_clone_is_never_opened_by_itself() {
         let (all, _) = follow(&app, 4);
         let on = |s: &Shown| page(s).is_some_and(|p| p.0 == url);
         assert!(all.iter().all(on), "the window flips: {all:#?}");
-        assert!(
-            all.last().unwrap().engines.iter().all(|e| !e.ok),
-            "said of both"
-        );
+        // One name and no number: it may be one engine, which is said once.
+        let said = all.last().unwrap().engines.iter().filter(|e| !e.ok).count();
+        assert_eq!(said, if a == b { 1 } else { 2 });
+        let at = one.at();
         one.gone();
         let (all, told) = follow(&app, 7);
         assert!(all
             .iter()
             .all(|s| s.title == a && (page(s).is_none() || on(s))));
-        let gone = format!("{a} does not answer");
+        // Two of one name are told apart by the address.
+        let gone = match a == b {
+            true => format!("{a} at {at} does not answer"),
+            false => format!("{a} does not answer"),
+        };
         assert!(told.iter().any(|n| n.title == gone), "{told:?}");
     }
 }
@@ -641,6 +645,13 @@ fn who_answered_at_the_address_typed_is_said() {
         page(s).is_some()
     });
     assert_eq!(s.answered, Some(format!("Desk answered at {}.", face.at())));
+    // Not under "Desk does not answer", and not again when it is back.
+    let at = face.gone();
+    let s = until(&app, "lost", |s| page(s).is_none());
+    assert_eq!(s.answered, None);
+    let face = Face::serve("Desk", 1, at);
+    let s = until(&app, "back", |s| page(s).is_some());
+    assert_eq!(s.answered, None);
     app.stop();
     let port = face.gone();
     let _face = Face::serve("Lobby", 2, port);
@@ -711,7 +722,9 @@ fn those_that_do_not_answer_are_let_go_of_together() {
     let s = until(&app, "two lost", |s| named(s, 1));
     assert_eq!(s.engines.len(), 3);
     assert!(s.engines.iter().all(|e| e.answers == e.ok));
-    app.forget_lost();
+    // One that is on the list but answers is kept.
+    let ids: Vec<String> = s.engines.iter().map(|e| e.id.clone()).collect();
+    app.forget_lost(&ids);
     let s = until(&app, "one left", |s| s.engines.len() == 1);
     assert!(s.engines[0].name == "Stays" && s.engines[0].answers);
 }
@@ -747,8 +760,11 @@ fn a_disk_that_hangs_keeps_no_loss_back() {
         .0
         .join(anyway_route_app::known::FILE)
         .with_extension("part");
-    let made = std::process::Command::new("mkfifo").arg(&part).status();
-    assert!(made.unwrap().success());
+    // The file of that name is there for a moment at each write.
+    until(&app, "the pipe", |_| {
+        let made = std::process::Command::new("mkfifo").arg(&part).output();
+        made.unwrap().status.success()
+    });
     app.choose_address(&b.at()).unwrap();
     until(&app, "the other", |s| {
         s.title == "Lobby" && page(s).is_some()
@@ -778,4 +794,37 @@ fn a_disk_that_hangs_keeps_no_loss_back() {
         "{:?}",
         stop.elapsed()
     );
+}
+
+/// The app's own thread is held up for good, in the shell's own call: it ends all the same.
+#[test]
+fn an_app_that_is_held_up_ends_in_time() {
+    let dir = Folder::new("held-up");
+    let face = Face::serve("Desk", 1, 0);
+    let (called, call) = std::sync::mpsc::channel();
+    let (_open, never) = std::sync::mpsc::channel::<()>();
+    let never = Mutex::new(never);
+    let changed = move || {
+        let _ = called.send(());
+        let _ = never.lock().unwrap().recv();
+    };
+    let options = Options {
+        search: false,
+        own_port: None,
+        ..Options::default()
+    };
+    let config = Config {
+        state_dir: dir.0.clone(),
+        engine: Some(face.at()),
+        loopback: true,
+    };
+    let app = App::start_with(config, Arc::new(changed), options).unwrap();
+    call.recv_timeout(Duration::from_secs(10)).unwrap();
+    let (say, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        app.stop();
+        let _ = say.send(());
+    });
+    let most = anyway_route_app::desktop::STOP_WAIT + Duration::from_secs(2);
+    said.recv_timeout(most).expect("it ends in time");
 }

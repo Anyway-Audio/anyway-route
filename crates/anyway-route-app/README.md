@@ -25,7 +25,12 @@ of its own.
   and names and texts from the network made fit to show.
   For every app; the phone does not use them yet.
 
-Feature `desktop` adds `desktop::App`, the desktop app's one object. Try it in a terminal:
+Feature `desktop` adds `desktop::App`, the desktop app's one object. Its folder is read and written
+by a thread of its own (`src/desktop/disk.rs`): a disk that hangs keeps no alert back.
+`src/desktop/tests/random.rs` holds it to what a person must be told, in a made-up world in which
+engines come, go, move, are cloned and renamed; more of it with
+`ANYWAY_RANDOM=2000 cargo test --release -p anyway-route-app --features desktop whatever_happens`.
+Try the app in a terminal:
 
 ```
 cargo run -p anyway-route-app --features desktop --example desktop
@@ -41,11 +46,11 @@ Dante), none of which answers. The app's process alone:
 
 | | Processor, of one core | Memory |
 |---|---:|---:|
-| Nothing changes | 1.4 % | 10 MB |
-| Every engine's list changes every second | 15.5 % | 12 MB |
-| All engines gone | under 1.5 % | 12 MB |
+| Nothing changes | 1.1 % | 11 MB |
+| Every engine's list changes every second | 15 % | 13 MB |
+| All engines gone | under 1 % | 13 MB |
 
-All 20 were watched 0.4 s after the start. An app's window comes on top of this.
+All 20 were watched 0.2 s after the start. An app's window comes on top of this.
 
 Two engines in a network of their own (Linux, network namespaces): both found by DNS-SD in under
 a second; a cable pulled was shown after 5 s and told after 9 s.

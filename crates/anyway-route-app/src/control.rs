@@ -3405,6 +3405,35 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// Two alerts that read alike, of two streams: each with its own number, its stream's name
+    /// and whether a person has acknowledged it.
+    #[test]
+    fn an_alert_watched_keeps_its_number_and_says_its_stream() {
+        let (devices, _) = anyway_route_core::view::sample::mockup_devices();
+        let mut amp = devices.into_iter().find(|d| d.id == "amp").unwrap();
+        let alert = |seq, endpoint, level| AlertEntry {
+            seq,
+            endpoint,
+            level,
+            text: "no sound arriving".into(),
+            ..amp.alerts[0].clone()
+        };
+        amp.alerts = vec![alert(5, 2, 2), alert(6, 3, 2), alert(7, 3, 1)];
+        amp.acknowledged = Some(vec![(6, "no sound arriving".into())]);
+        let w = Inner::default().watched(&amp);
+        let said = |f: &crate::watch::Failed| (f.number, f.text.clone(), f.acknowledged);
+        let said: Vec<_> = w.failed.iter().map(said).collect();
+        assert_eq!(
+            said,
+            [
+                (5, "Console mix: no sound arriving".to_string(), false),
+                (6, "Laptop play: no sound arriving".to_string(), true)
+            ]
+        );
+        assert_ne!(w.failed[0].subject, w.failed[1].subject);
+        assert_eq!((w.warned.len(), w.warned[0].number), (1, 7));
+    }
+
     #[test]
     fn a_role_read_is_the_device_s_location_and_a_refusal_is_none() {
         let mut d = Device::default();
