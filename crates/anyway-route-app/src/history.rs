@@ -41,6 +41,8 @@ pub enum EventKind {
     Found,
     /// It does not answer any more.
     Lost,
+    /// All engines went at once: this computer's own connection, it may be.
+    AllLost,
     /// It answers again.
     Back,
     /// It is lost and back again and again: its losses are counted, not written, until
@@ -53,6 +55,8 @@ pub enum EventKind {
     Settled,
     /// Nothing was watched for a time.
     Gap,
+    /// It left the list: the list was full, or it was one of many at one address.
+    Dropped,
     /// This computer's clock was set: the times before are by another clock.
     ClockSet,
     /// Written by a later version.
@@ -80,6 +84,16 @@ pub struct Event {
     pub text: String,
 }
 
+impl Event {
+    /// With no text longer than is kept.
+    pub(crate) fn cut(mut self) -> Event {
+        cut(&mut self.engine);
+        cut(&mut self.name);
+        cut(&mut self.text);
+        self
+    }
+}
+
 fn is_zero(n: &u64) -> bool {
     *n == 0
 }
@@ -95,7 +109,7 @@ impl Held {
         held.iter().rev().take(most).cloned().collect()
     }
 
-    fn add(&self, e: Event) {
+    pub(crate) fn add(&self, e: Event) {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if held.len() >= HELD {
             held.pop_front();
@@ -187,10 +201,9 @@ impl History {
     /// Opens the file to write on at its end.
     fn reopen(&mut self) {
         let path = self.dir.join(FILE);
-        let opened = OpenOptions::new()
-            .read(true)
-            .append(true)
-            .create(true)
+        let mut options = OpenOptions::new();
+        options.read(true).append(true).create(true);
+        let opened = crate::files::private(&mut options)
             .open(path)
             .and_then(|mut f| {
                 let size = f.metadata()?.len();
@@ -215,13 +228,14 @@ impl History {
         if events.is_empty() {
             return;
         }
-        let mut lines = Vec::with_capacity(events.len());
-        for mut e in events {
-            cut(&mut e.name);
-            cut(&mut e.text);
-            lines.push(line_of(&e));
-            self.held.add(e);
-        }
+        let events: Vec<Event> = events.into_iter().map(Event::cut).collect();
+        events.iter().for_each(|e| self.held.add(e.clone()));
+        self.write_out(&events);
+    }
+
+    /// Writes `events`, held already ([`Held`]) and [`Event::cut`].
+    pub(crate) fn write_out(&mut self, events: &[Event]) {
+        let lines: Vec<String> = events.iter().map(line_of).collect();
         self.trouble = self.write(&lines).err().map(|e| e.to_string());
         if self.trouble.is_some() {
             // Opened anew at the next: the disk may have been away.
@@ -420,6 +434,26 @@ mod tests {
         assert_eq!(kept[0], 500);
         assert!(kept.len() > 20, "{}", kept.len());
         assert!(kept.windows(2).all(|w| w[0] == w[1] + 1), "no hole");
+    }
+
+    /// A name of 65,000 bytes that is part of an engine's id (review r7) costs no night.
+    #[test]
+    fn no_field_is_longer_than_it_may_be() {
+        let dir = Dir::new("long");
+        let mut h = History::open(&dir.0, LIMIT);
+        h.add(vec![event(1)]);
+        for n in 2..=60 {
+            let long = "\u{1}".repeat(65_000);
+            let (engine, name, text) = (format!("at x {long}"), long.clone(), long);
+            h.add(vec![Event {
+                engine,
+                name,
+                text,
+                ..event(n)
+            }]);
+        }
+        drop(h);
+        assert_eq!(at(&History::open(&dir.0, LIMIT)).last(), Some(&1));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 //! written after, in the order it was made (a later text is never overwritten by an earlier).
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 pub struct Kept {
@@ -17,6 +17,8 @@ pub struct Kept {
     written: Mutex<u64>,
     /// Why the last write failed; None when it did not.
     trouble: Mutex<Option<String>>,
+    /// Nothing is written: another app keeps the file.
+    only_read: AtomicBool,
 }
 
 impl Kept {
@@ -26,7 +28,13 @@ impl Kept {
             next: AtomicU64::new(1),
             written: Mutex::new(0),
             trouble: Mutex::new(None),
+            only_read: AtomicBool::new(false),
         }
+    }
+
+    /// From now on nothing is written.
+    pub fn only_read(&self) {
+        self.only_read.store(true, Ordering::SeqCst);
     }
 
     /// A number for a text made now (where the change is, under its lock): its order.
@@ -37,7 +45,7 @@ impl Kept {
     /// Writes `text`, numbered `number`, unless a later one is written already.
     pub fn write(&self, number: u64, text: &str) {
         let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
-        if number <= *written {
+        if number <= *written || self.only_read.load(Ordering::SeqCst) {
             return;
         }
         let trouble = put(&self.path, text).err().map(|e| e.to_string());
@@ -54,13 +62,23 @@ impl Kept {
     }
 }
 
+/// `options` for a file of the app's own: made readable by the user alone (names of a site's
+/// devices are in it). On Windows the user's folders are already.
+pub(crate) fn private(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
+    options
+}
+
 /// Writes `text` beside `path`, syncs it, puts it in place by a rename, and syncs the folder:
 /// a loss of power then leaves the old file or the new one, never an empty one (a rename can
 /// reach the disk before the bytes of a file that was not synced).
 fn put(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     let part = path.with_extension("part");
-    let mut file = std::fs::File::create(&part)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    let mut file = private(&mut options).open(&part)?;
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     synced(&part);

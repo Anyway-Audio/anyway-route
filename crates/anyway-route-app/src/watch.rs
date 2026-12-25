@@ -17,8 +17,13 @@
 //!    goes takes 20 engines with it and is told once.
 //! 3. *An engine that comes and goes* ([`UNSTEADY_DROPS`] times in [`UNSTEADY_IN`]) is told once
 //!    as such, then again when it is steady or has been gone for [`GONE_AFTER`].
-//! 4. *The same alert* of one engine is not told again within [`SAME_AGAIN`].
-//! 5. *This computer's own network gone* is told as that, not as the loss of every engine.
+//! 4. *The same alert* of one engine, about the same thing, is not told again within
+//!    [`SAME_AGAIN`]. An alert is known by its number: two that read alike are two, and one
+//!    whose text changes is one, told with the text it has then. One a person acknowledged is
+//!    not told, and not said to be over before it is.
+//! 5. *All engines gone within [`AT_ONCE`]* (two at least) is one sentence about this computer's
+//!    connection. Its interfaces seldom tell: a virtual one stays up when the cable is pulled.
+//!    Where they do, that is said. Such a loss is not held against an engine as coming and going.
 //! 6. *Quiet* ([`Watch::quiet`]) for [`QUIET`] after the computer woke or found its network
 //!    again: engines have the time to answer again (a try every 10 s at most, once the network
 //!    is there); those that have not are then told together. It is for them only: an engine
@@ -62,6 +67,8 @@ pub const SAME_AGAIN: u64 = 600_000;
 pub const QUIET: u64 = 30_000;
 pub const BUDGET: i64 = 5;
 pub const REFILL: u64 = 15_000;
+/// All engines that go within this are gone for one reason, this computer's likely.
+pub const AT_ONCE: u64 = 10_000;
 /// The most alerts of one engine kept in mind.
 const PROBLEMS_MOST: usize = 64;
 
@@ -79,20 +86,34 @@ pub struct Seen {
     pub name: String,
     /// It answers.
     pub up: bool,
-    /// What has failed on it, in the engine's words.
-    pub failed: Vec<String>,
+    /// What has failed on it.
+    pub failed: Vec<Failed>,
+}
+
+/// An alert of an engine, of the level "fail".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Failed {
+    /// Its number: another each time one is raised.
+    pub number: u64,
+    /// What kind it is and what it is about: the same for each that is raised of it.
+    pub subject: String,
+    /// The engine's words, with the name of what it is about.
+    pub text: String,
+    /// A person has acknowledged it.
+    pub acknowledged: bool,
 }
 
 #[derive(Debug, Default)]
 struct Problem {
     since: u64,
-    /// It is there now.
-    there: bool,
-    /// In the history.
+    /// As it reads now.
+    text: String,
+    /// In the history, and told.
     noted: bool,
-    /// Told last.
-    told: Option<u64>,
 }
+
+/// An alert's number and subject: an engine that starts again counts anew.
+type Key = (u64, String);
 
 #[derive(Debug, Default)]
 struct One {
@@ -106,27 +127,32 @@ struct One {
     told_lost: bool,
     drops: VecDeque<u64>,
     unsteady: bool,
+    /// The loss it is in was this computer's, and is not counted.
+    excused: bool,
     /// Losses counted since it is unsteady.
     counted: usize,
     /// It has not answered since the start: it cannot be lost, nor come back.
     never: bool,
     /// Its loss is in the history.
     lost_noted: bool,
-    problems: BTreeMap<String, Problem>,
+    problems: BTreeMap<Key, Problem>,
+    /// When each subject was told last.
+    told: BTreeMap<String, u64>,
 }
 
-/// What failed before an engine was first seen: as if it had been told.
-fn known(now: u64, failed: &[String]) -> BTreeMap<String, Problem> {
-    let there = |text: &String| {
-        let p = Problem {
-            since: now,
-            there: true,
-            noted: true,
-            told: Some(now),
-        };
-        (text.clone(), p)
-    };
-    failed.iter().take(PROBLEMS_MOST).map(there).collect()
+impl One {
+    /// What failed before it was first seen: as if it had been told.
+    fn known(&mut self, now: u64, failed: &[Failed]) {
+        for f in failed.iter().take(PROBLEMS_MOST) {
+            let p = Problem {
+                since: now,
+                text: f.text.clone(),
+                noted: true,
+            };
+            self.problems.insert((f.number, f.subject.clone()), p);
+            self.told.insert(f.subject.clone(), now);
+        }
+    }
 }
 
 /// What waits to be told.
@@ -139,7 +165,7 @@ struct Due {
     lost: BTreeMap<String, ()>,
     unsteady: BTreeMap<String, ()>,
     steady: BTreeMap<String, ()>,
-    attention: BTreeMap<String, Vec<String>>,
+    attention: BTreeMap<String, Vec<Key>>,
     network: Option<bool>,
 }
 
@@ -242,7 +268,8 @@ impl Watch {
                 self.due.forget(&id);
             }
         }
-        let notices = self.tell(now);
+        let all = self.all_at_once(now);
+        let notices = self.tell(now, wall, all, &mut events);
         (events, notices)
     }
 
@@ -294,44 +321,48 @@ impl Watch {
             if s.up {
                 note(EventKind::Found, String::new());
             }
-            for text in s.failed.iter().take(PROBLEMS_MOST) {
-                note(EventKind::Attention, text.clone());
+            for f in s.failed.iter().take(PROBLEMS_MOST) {
+                note(EventKind::Attention, f.text.clone());
             }
-            self.engines.insert(
-                s.id.clone(),
-                One {
-                    name: s.name.clone(),
-                    up: s.up,
-                    since: now,
-                    came: now,
-                    never: !s.up,
-                    problems: known(now, &s.failed),
-                    ..One::default()
-                },
-            );
+            let mut one = One {
+                name: s.name.clone(),
+                up: s.up,
+                since: now,
+                came: now,
+                never: !s.up,
+                ..One::default()
+            };
+            one.known(now, &s.failed);
+            self.engines.insert(s.id.clone(), one);
             return;
         };
         o.name.clone_from(&s.name);
         while o.drops.front().is_some_and(|at| now - at > UNSTEADY_IN) {
             o.drops.pop_front();
         }
+        // Judged a moment after the loss: by then it is known whether all others went too.
+        let judged = o.drops.back().is_some_and(|at| now - at >= LOST_AFTER);
+        if judged && !o.unsteady && o.drops.len() >= UNSTEADY_DROPS {
+            (o.unsteady, o.counted) = (true, 0);
+            self.due.lost.remove(&s.id);
+            self.due.unsteady.insert(s.id.clone(), ());
+            note(EventKind::Unsteady, String::new());
+        }
         match (o.up, s.up) {
             (true, false) => {
                 (o.up, o.since, o.lost_noted) = (false, now, false);
+                // Going as the computer wakes is not the engine's doing.
+                o.excused = now < until;
                 self.due.back.remove(&s.id);
                 if !off {
-                    o.drops.push_back(now);
+                    if !o.excused {
+                        o.drops.push_back(now);
+                    }
                     if o.unsteady {
                         o.counted += 1;
                     } else {
                         o.lost_noted = true;
                         note(EventKind::Lost, String::new());
-                        if o.drops.len() >= UNSTEADY_DROPS {
-                            (o.unsteady, o.counted) = (true, 0);
-                            self.due.lost.remove(&s.id);
-                            self.due.unsteady.insert(s.id.clone(), ());
-                            note(EventKind::Unsteady, String::new());
-                        }
                     }
                 }
             }
@@ -348,9 +379,9 @@ impl Watch {
                 if std::mem::take(&mut o.never) {
                     // What was wrong with it before the app looked is shown, not told.
                     note(EventKind::Found, String::new());
-                    o.problems = known(now, &s.failed);
-                    for text in s.failed.iter().take(PROBLEMS_MOST) {
-                        note(EventKind::Attention, text.clone());
+                    o.known(now, &s.failed);
+                    for f in s.failed.iter().take(PROBLEMS_MOST) {
+                        note(EventKind::Attention, f.text.clone());
                     }
                 } else if o.lost_noted {
                     note(EventKind::Back, format!("after {}", words::long(away)));
@@ -385,49 +416,79 @@ impl Watch {
             // What its alerts are now is not known.
             return;
         }
-        for (text, p) in &mut o.problems {
-            if p.there && !s.failed.contains(text) {
-                p.there = false;
-                if std::mem::take(&mut p.noted) {
-                    note(EventKind::Settled, text.clone());
-                }
-                if let Some(waits) = self.due.attention.get_mut(&s.id) {
-                    waits.retain(|t| t != text);
+        let waits = self.due.attention.entry(s.id.clone()).or_default();
+        let there = |key: &Key| {
+            s.failed
+                .iter()
+                .any(|f| (f.number, &f.subject) == (key.0, &key.1))
+        };
+        o.problems.retain(|key, p| {
+            let stays = there(key);
+            if !stays {
+                waits.retain(|k| k != key);
+                if p.noted {
+                    note(EventKind::Settled, std::mem::take(&mut p.text));
                 }
             }
-        }
-        self.due.attention.retain(|_, texts| !texts.is_empty());
-        o.problems
-            .retain(|_, p| p.there || p.told.is_some_and(|at| now - at < SAME_AGAIN));
-        for text in &s.failed {
-            if !o.problems.contains_key(text) {
-                if o.problems.len() >= PROBLEMS_MOST {
-                    continue;
-                }
-                o.problems.insert(text.clone(), Problem::default());
-            }
-            let Some(p) = o.problems.get_mut(text) else {
-                continue;
-            };
-            if !std::mem::replace(&mut p.there, true) {
-                p.since = now;
-            }
-            if now - p.since < ATTENTION_AFTER || p.noted {
+            stays
+        });
+        o.told.retain(|_, at| now - *at < SAME_AGAIN);
+        for f in &s.failed {
+            let key = (f.number, f.subject.clone());
+            if !o.problems.contains_key(&key) && o.problems.len() >= PROBLEMS_MOST {
                 continue;
             }
-            let again = p.told.is_some_and(|at| now - at < SAME_AGAIN);
-            if !again {
-                p.noted = true;
-                p.told = Some(now);
-                note(EventKind::Attention, text.clone());
-                let waits = self.due.attention.entry(s.id.clone()).or_default();
-                waits.push(text.clone());
+            let p = o.problems.entry(key.clone()).or_insert_with(|| Problem {
+                since: now,
+                ..Problem::default()
+            });
+            p.text.clone_from(&f.text);
+            if f.acknowledged {
+                waits.retain(|k| *k != key);
+                continue;
+            }
+            let young = now - p.since < ATTENTION_AFTER;
+            if young || p.noted || o.told.contains_key(&f.subject) {
+                continue;
+            }
+            p.noted = true;
+            o.told.insert(f.subject.clone(), now);
+            note(EventKind::Attention, f.text.clone());
+            waits.push(key);
+        }
+        self.due.attention.retain(|_, waits| !waits.is_empty());
+    }
+
+    /// Whether every engine that ever answered is gone, all within [`AT_ONCE`], and more than
+    /// one: how many. None of them is said to come and go for it.
+    fn all_at_once(&mut self, now: u64) -> Option<usize> {
+        let known = || self.engines.values().filter(|o| !o.never);
+        let first = known().map(|o| o.since).min()?;
+        let last = known().map(|o| o.since).max()?;
+        let n = known().count();
+        if n < 2 || known().any(|o| o.up) || last - first > AT_ONCE {
+            return None;
+        }
+        for (id, o) in self.engines.iter_mut().filter(|(_, o)| !o.never) {
+            if std::mem::replace(&mut o.excused, true) {
+                continue;
+            }
+            o.drops.pop_back();
+            if o.unsteady && self.due.unsteady.remove(id).is_some() && now - o.since < AT_ONCE {
+                o.unsteady = false;
             }
         }
+        Some(n)
     }
 
     /// What is due now, grouped, within the budget.
-    fn tell(&mut self, now: u64) -> Vec<Notice> {
+    fn tell(
+        &mut self,
+        now: u64,
+        wall: u64,
+        all: Option<usize>,
+        events: &mut Vec<Event>,
+    ) -> Vec<Notice> {
         let more = (now - self.refilled) / REFILL;
         self.refilled += more * REFILL;
         self.budget = self.budget.saturating_add_unsigned(more).min(BUDGET);
@@ -448,7 +509,7 @@ impl Watch {
         let mut out = Vec::new();
         let name = |id: &String| {
             let o = self.engines.get(id);
-            o.map(|o| o.name.clone()).unwrap_or_default()
+            o.map(|o| words::name(&o.name)).unwrap_or_default()
         };
         let names = |ids: &mut dyn Iterator<Item = &String>| -> Vec<String> {
             let mut names: Vec<String> = ids.map(name).collect();
@@ -470,6 +531,18 @@ impl Watch {
         let lost = std::mem::take(&mut self.due.lost);
         match names(&mut lost.keys()).as_slice() {
             [] => {}
+            [_, ..] if all.is_some() => {
+                let said = words::all_gone(all.unwrap_or(0));
+                events.push(Event {
+                    at: wall,
+                    from: 0,
+                    kind: EventKind::AllLost,
+                    engine: String::new(),
+                    name: String::new(),
+                    text: said.clone(),
+                });
+                say(words::ALL_GONE.to_string(), said);
+            }
             [one] => say(
                 format!("{one} does not answer"),
                 words::SOUND_UNKNOWN.to_string(),
@@ -498,14 +571,17 @@ impl Watch {
         match failed.len() {
             0 => {}
             1 => {
-                for (id, texts) in &failed {
-                    let more = match texts.len() {
+                for (id, keys) in &failed {
+                    let more = match keys.len() {
                         1 => String::new(),
                         n => format!(" and {} more", n - 1),
                     };
+                    // As it reads now.
+                    let one = self.engines.get(id).and_then(|o| o.problems.get(&keys[0]));
+                    let text = one.map(|p| p.text.as_str()).unwrap_or_default();
                     say(
                         format!("{} needs attention", name(id)),
-                        format!("{}{more}", texts[0]),
+                        format!("{}{more}", words::clean(text, words::TEXT_MOST)),
                     );
                 }
             }

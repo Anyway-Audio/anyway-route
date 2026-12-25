@@ -156,6 +156,11 @@ impl Face {
         format!("127.0.0.1:{}", self.port)
     }
 
+    /// Where its page is.
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/", self.page.as_ref().unwrap().port)
+    }
+
     fn gone(mut self) -> u16 {
         self.stop.store(true, Ordering::Relaxed);
         if let Some(rt) = self.runtime.take() {
@@ -517,6 +522,118 @@ fn it_is_driven_from_inside_a_runtime_and_let_go_of_inside_its_own_call() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     });
+}
+
+/// Everything shown and told for `secs`.
+fn follow(app: &App, secs: u64) -> (Vec<Shown>, Vec<Notice>) {
+    let (start, mut all, mut told) = (Instant::now(), Vec::<Shown>::new(), Vec::new());
+    while start.elapsed() < Duration::from_secs(secs) {
+        let s = app.shown();
+        if all.last() != Some(&s) {
+            all.push(s);
+        }
+        told.extend(app.notices());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    (all, told)
+}
+
+/// Two engines with one device ID, the window on the second one typed, `a`.
+fn clones(tag: &str, a: &str, b: &str) -> (Folder, Face, Face, App) {
+    let dir = Folder::new(tag);
+    let (one, other) = (Face::serve(a, 1, 0), Face::serve(b, 1, 0));
+    let app = start(&dir, Some(other.at()), None);
+    until(&app, "the first", |s| page(s).is_some());
+    app.choose_address(&one.at()).unwrap();
+    let url = one.url();
+    until(&app, "the one typed", |s| {
+        page(s).is_some_and(|p| p.0 == url)
+    });
+    (dir, one, other, app)
+}
+
+/// Review r1 and r2: the clone chosen goes; the other, whatever its name, is not opened.
+#[test]
+fn the_page_of_a_clone_is_never_opened_by_itself() {
+    for (tag, a, b) in [("clone-name", "Desk", "Lobby"), ("clone", "Route", "Route")] {
+        let (_dir, one, _other, app) = clones(tag, a, b);
+        let url = one.url();
+        let (all, _) = follow(&app, 4);
+        let on = |s: &Shown| page(s).is_some_and(|p| p.0 == url);
+        assert!(all.iter().all(on), "the window flips: {all:#?}");
+        assert!(
+            all.last().unwrap().engines.iter().all(|e| !e.ok),
+            "said of both"
+        );
+        one.gone();
+        let (all, told) = follow(&app, 7);
+        assert!(all
+            .iter()
+            .all(|s| s.title == a && (page(s).is_none() || on(s))));
+        let gone = format!("{a} does not answer");
+        assert!(told.iter().any(|n| n.title == gone), "{told:?}");
+    }
+}
+
+/// Review r8: the engine chosen is off as the app starts, and its clone answers.
+#[test]
+fn a_clone_is_not_opened_when_the_one_chosen_is_off_at_the_start() {
+    let dir = Folder::new("clone-start");
+    let desk = Face::serve("Desk", 1, 0);
+    let app = start(&dir, Some(desk.at()), None);
+    until(&app, "its page", |s| page(s).is_some());
+    app.stop();
+    let at = desk.at();
+    desk.gone();
+    let lobby = Face::serve("Lobby", 1, 0);
+    let app = start(&dir, None, Some(lobby.port));
+    let (all, _) = follow(&app, 6);
+    assert!(all.iter().all(|s| page(s).is_none()), "{all:#?}");
+    assert_eq!(all.last().unwrap().title, "Desk");
+    let kept = std::fs::read_to_string(dir.0.join("chosen-engine.json")).unwrap();
+    assert!(kept.contains(&at), "{kept}");
+}
+
+/// Review r3: two that say one ID and no number are listed both, and renamed neither is lost.
+#[test]
+fn two_of_one_id_renamed_are_not_told_as_lost() {
+    let (_dir, a, b, app) = clones("renamed", "Route", "Route");
+    follow(&app, 2);
+    rename(&a, "Desk");
+    std::thread::sleep(Duration::from_millis(150));
+    rename(&b, "Desk");
+    let (all, told) = follow(&app, 8);
+    let lost = |n: &Notice| n.title.contains("does not answer");
+    assert!(!told.iter().any(lost), "{told:?}");
+    assert_eq!(all.last().unwrap().engines.len(), 2);
+}
+
+/// The person typed an address: who answered there is said, and it is that device from then on.
+#[test]
+fn who_answered_at_the_address_typed_is_said() {
+    let dir = Folder::new("answered");
+    let face = Face::serve("Desk", 1, 0);
+    let app = start(&dir, None, None);
+    app.choose_address(&face.at()).unwrap();
+    let s = until(&app, "its page", |s| {
+        if let View::Say { heading, .. } = &s.view {
+            assert!(
+                !heading.contains("nother"),
+                "none was there before: {heading}"
+            );
+        }
+        page(s).is_some()
+    });
+    assert_eq!(s.answered, Some(format!("Desk answered at {}.", face.at())));
+    app.stop();
+    let port = face.gone();
+    let _face = Face::serve("Lobby", 2, port);
+    let app = start(&dir, None, None);
+    let s = until(&app, "another", |s| {
+        assert!(page(s).is_none(), "{s:?}");
+        matches!(&s.view, View::Say { offer: Some(_), .. })
+    });
+    assert_eq!(s.title, "Desk");
 }
 
 /// The engine answers and its page does not (the engine has just started, say): said, and shown

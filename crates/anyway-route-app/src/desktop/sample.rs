@@ -106,6 +106,7 @@ impl Fake {
             engines,
             view,
             gap: None,
+            answered: None,
             trouble: None,
         }
     }
