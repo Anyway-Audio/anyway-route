@@ -7,13 +7,13 @@
 # the engine's Linux archives). The Rust toolchain is rustup's, at the version the repository
 # names; the cargo and rustup downloads are not pinned by checksum here (a release job would).
 # Usage: sh packaging/desktop/build-app-in-container.sh IMAGE ARCH SRCDIR OUTFILE CACHEDIR
-#   SRCDIR: a checkout that has apps/desktop. CACHEDIR: where cargo's target and registry are kept
+#   SRCDIR: a checkout that has apps/desktop (the build writes into it: a copy). CACHEDIR: where cargo's target and registry are kept
 #   between runs (not in /tmp).
 set -eu
 image=$1 arch=$2 src=$(cd "$3" && pwd) out=$4 cache=$5
 mkdir -p "$cache/cargo" "$cache/target-$arch"
 cache=$(cd "$cache" && pwd)
-podman run --rm --arch "$arch" -v "$src:/src:ro,Z" -v "$cache/cargo:/cargo:Z" -v "$cache/target-$arch:/target:Z" "$image" sh -c '
+podman run --rm --arch "$arch" -v "$src:/src:Z" -v "$cache/cargo:/cargo:Z" -v "$cache/target-$arch:/target:Z" "$image" sh -c '
   set -eu
   export DEBIAN_FRONTEND=noninteractive CARGO_HOME=/cargo RUSTUP_HOME=/cargo/rustup CARGO_TARGET_DIR=/target
   apt-get -qq update
