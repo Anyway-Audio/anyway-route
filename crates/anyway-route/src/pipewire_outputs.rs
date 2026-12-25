@@ -35,7 +35,7 @@ pub const SPEAKERS_NODE: &str = "anyway_route.speakers";
 /// The metadata key of the default output.
 const DEFAULT_SINK: &str = "default.audio.sink";
 /// How long until PipeWire is asked for again when it isn't running, or went.
-const AGAIN: Duration = Duration::from_secs(1);
+const AGAIN: Duration = Duration::from_secs(2);
 /// The most channels of one output: PipeWire's own limit.
 const MOST_CHANNELS: usize = 64;
 

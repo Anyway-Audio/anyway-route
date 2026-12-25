@@ -28,6 +28,7 @@ use anyway_route::core::store::{
 };
 use anyway_route::engine::{Clock, Engine, EngineOptions};
 use anyway_route::levels::{LevelHub, LevelReader};
+use anyway_route::outputs::Outputs;
 use anyway_route::runner::{PtpPolicy, Runner, SinkOpener};
 use anyway_route::send_runner::SessionSends;
 use anyway_route::sink::{DeviceSink, Sink};
@@ -238,10 +239,8 @@ struct Run {
     /// differs (`device` when neither says)
     #[arg(long, value_enum)]
     card: Option<CardArg>,
-    /// With `--card virtual` on Linux, the card's outputs are not also played to the default
-    /// sound output (by default they are, as the sound device played them: that
-    /// stream, "Anyway Route (...): network to speakers", follows the default output you choose).
-    /// Not saved: only for this run
+    /// Play on none of this computer's own sound outputs: the speakers and the others are not in
+    /// the matrix, and what is routed to them stays routed, silent. Not saved: only for this run
     #[arg(long)]
     no_speakers: bool,
     /// Send on a network that is not wired (Wi-Fi, or a link whose kind is not known), on the
@@ -1393,11 +1392,10 @@ fn card_count(core: &Shared, outputs: bool) -> anyway_route::card::Count {
 
 /// The openers of a virtual card's outputs and inputs, with the counts the patch has at each
 /// open. The system's card where this build has it; else the null card, and that is said.
-fn card_openers(core: &Shared, kind: CardKind, speakers: bool) -> (SinkOpener, SourceOpener) {
+fn card_openers(core: &Shared, kind: CardKind) -> (SinkOpener, SourceOpener) {
     let (outputs, inputs) = (card_count(core, true), card_count(core, false));
     if kind == CardKind::Virtual {
-        if let Some(openers) = system_card_openers(core, outputs.clone(), inputs.clone(), speakers)
-        {
+        if let Some(openers) = system_card_openers(core, outputs.clone(), inputs.clone()) {
             return openers;
         }
         let mut core = lock(core);
@@ -1416,20 +1414,18 @@ fn card_openers(core: &Shared, kind: CardKind, speakers: bool) -> (SinkOpener, S
 const SYSTEM_CARD_MISSING: &str = "the system's virtual sound card is not in this build (on Linux it needs the feature pipewire; on Windows it is not written yet): the null card runs in its place, heard by nothing";
 
 /// The system's own virtual card, where this build has one: on Linux with the feature
-/// `pipewire`, two PipeWire nodes named after the engine (see anyway_route::pipewire_card),
-/// the outputs also played to the default sound output with `speakers`.
+/// `pipewire`, two PipeWire nodes named after the engine (see anyway_route::pipewire_card).
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 fn system_card_openers(
     core: &Shared,
     outputs: anyway_route::card::Count,
     inputs: anyway_route::card::Count,
-    speakers: bool,
 ) -> Option<(SinkOpener, SourceOpener)> {
     use anyway_route::pipewire_card as pw;
     let named = core.clone();
     let name: pw::Name = Arc::new(move || pw::card_name(&lock(&named).patch().name));
     Some((
-        pw::sink_opener(name.clone(), outputs, speakers),
+        pw::sink_opener(name.clone(), outputs),
         pw::source_opener(name, inputs),
     ))
 }
@@ -1441,7 +1437,6 @@ fn system_card_openers(
     _core: &Shared,
     outputs: anyway_route::card::Count,
     inputs: anyway_route::card::Count,
-    _speakers: bool,
 ) -> Option<(SinkOpener, SourceOpener)> {
     Some(anyway_route::mac_card::openers(outputs, inputs))
 }
@@ -1453,14 +1448,45 @@ fn system_card_openers(
     _core: &Shared,
     _outputs: anyway_route::card::Count,
     _inputs: anyway_route::card::Count,
-    _speakers: bool,
 ) -> Option<(SinkOpener, SourceOpener)> {
     None
 }
 
-/// Whether this build's `--card virtual` plays its outputs to the speakers (where it has the
-/// system's card).
-const SYSTEM_CARD_SPEAKERS: bool = cfg!(all(target_os = "linux", feature = "pipewire"));
+/// This computer's own sound outputs, which streams are routed to beside the card, where this
+/// build can play on them; None with the null card, which is for a machine with no sound.
+/// `true` with them: the card's first two outputs were heard on the speakers until 0.1.0-beta.6,
+/// so what is routed there is routed to the Speakers too, once.
+#[cfg_attr(
+    not(all(target_os = "linux", feature = "pipewire")),
+    allow(unused_variables)
+)]
+fn own_outputs(core: &Shared, card: Option<CardKind>) -> Option<Outputs> {
+    if card == Some(CardKind::Null) {
+        return None;
+    }
+    #[cfg(all(target_os = "linux", feature = "pipewire"))]
+    {
+        use anyway_route::{pipewire_card as pw, pipewire_outputs::PwOutputs};
+        let named = core.clone();
+        let name: pw::Name = Arc::new(move || pw::card_name(&lock(&named).patch().name));
+        let system = PwOutputs::new(name);
+        return Some(Outputs::new(Box::new(system), card.is_some()));
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let system = anyway_route::device_outputs::DeviceOutputs::new();
+        return Some(Outputs::new(Box::new(system), false));
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+/// Whether this build plays on the computer's own sound outputs beside a card.
+const OWN_OUTPUTS: bool = cfg!(any(
+    all(target_os = "linux", feature = "pipewire"),
+    target_os = "macos",
+    windows
+));
 
 /// Why a device was not probed: a virtual card was asked for (the patch gives its outputs and
 /// inputs), so none was opened at start.
@@ -1477,11 +1503,11 @@ fn sound_lines<S, I: DescribedSource>(
 ) -> Vec<String> {
     if let Some(kind) = card {
         let mut line = format!("sound card: {}", kind.words());
-        if kind == CardKind::Virtual && SYSTEM_CARD_SPEAKERS {
+        if kind == CardKind::Virtual && OWN_OUTPUTS {
             line.push_str(if speakers {
-                "; its outputs also play to the default sound output (--no-speakers: not)"
+                "; the speakers and this computer's other sound outputs are beside it in the matrix (--no-speakers: not)"
             } else {
-                "; its outputs are not played to the speakers (--no-speakers)"
+                "; this computer's own sound outputs are not offered (--no-speakers)"
             });
         }
         return vec![line];
@@ -3005,7 +3031,7 @@ fn session(
                 opener(first, device.clone()),
                 source_opener(input_device),
             ),
-            Some(kind) => card_openers(&core, kind, !run.no_speakers),
+            Some(kind) => card_openers(&core, kind),
         };
         let mut sends = SessionSends::new(address, source_open);
         // The input device's inputs, read at start without opening it: the engine opens it only
@@ -3041,6 +3067,9 @@ fn session(
         lock(&core).set_clock_servable(run.may_serve() && !run.own_clock());
         runner.set_second_interface(run.second_interface);
         runner.set_level_hub(level_hub.clone());
+        if let Some(outputs) = (!run.no_speakers).then(|| own_outputs(&core, card)).flatten() {
+            runner.set_outputs(outputs);
+        }
         let engine = Engine::start_holding(
             core.clone(),
             runner,
@@ -3928,17 +3957,15 @@ mod tests {
         }
         let null = sound_lines(Some(CardKind::Null), (&sound, None), &input, true);
         assert!(!null[0].contains("speakers"), "{null:?}");
-        if SYSTEM_CARD_SPEAKERS {
+        if OWN_OUTPUTS {
             let on = sound_lines(Some(CardKind::Virtual), (&sound, None), &input, true);
             assert!(
-                on[0].ends_with(
-                    "its outputs also play to the default sound output (--no-speakers: not)"
-                ),
+                on[0].ends_with("beside it in the matrix (--no-speakers: not)"),
                 "{on:?}"
             );
             let off = sound_lines(Some(CardKind::Virtual), (&sound, None), &input, false);
             assert!(
-                off[0].ends_with("not played to the speakers (--no-speakers)"),
+                off[0].ends_with("are not offered (--no-speakers)"),
                 "{off:?}"
             );
         }
