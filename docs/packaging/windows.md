@@ -166,3 +166,23 @@ Submitting is a pull request to Microsoft's repository (the owner agreed for alp
 unsigned MSI is accepted, though SmartScreen-flagged files can be held for manual review.
 Each later release is a new folder and a new pull request (`wingetcreate update
 Anyway.AnywayRoute --version <v> --urls <msi url> --submit` does both).
+
+## Microsoft's WebView2 (licence, and what is shipped)
+
+Two different things, kept apart:
+
+- **The WebView2 Runtime** (the web engine the app's window shows a page in) is not in our installer.
+  The MSI's `webview2` step runs Microsoft's own Evergreen Bootstrapper, fetched at install time from
+  Microsoft, only when the computer has no runtime (Windows 11 has it). We redistribute nothing of it.
+- **The WebView2 loader** (`WebView2Loader.dll`, and the static library `WebView2LoaderStatic.lib`
+  that the program is linked with) comes inside the Rust crate `webview2-com-sys` (MIT, which
+  Tauri uses), copied from Microsoft's `Microsoft.Web.WebView2` NuGet package. That package's
+  `LICENSE.txt` is a BSD 3-clause licence ("Copyright (C) Microsoft Corporation"): redistribution
+  in source and in binary form, with or without changes, is allowed if the copyright notice, the
+  conditions and the disclaimer are kept (in binary form, in the documentation or other materials
+  provided), and Microsoft's name is not used to promote the product. So we may ship the loader inside
+  our installer, and the app's `THIRD-PARTY-NOTICES.txt` carries that text (given under
+  `webview2-com-sys` by `scripts/third-party-notices.py`; the text is `scripts/licence-texts/microsoft-webview2-sdk-LICENSE.txt`,
+  from package version 1.0.3485.44 — read from the package, not from a legal opinion; the crate
+  bundles the loader of a version that this text was not checked against byte for byte: UNVERIFIED).
+  The package's own `NOTICE.txt` lists the SDK's tooling (ANTLR and others), not the loader.
