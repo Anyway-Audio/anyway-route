@@ -5,18 +5,19 @@
 
 One table. "Last test" is what was last run, by whom, and on what; an empty cell is a feature
 nobody ran there. Sources: `docs/packaging/desktop-linux.md`, `windows.md`, `macos.md`,
-`apps/desktop/README.md`, and the commit messages of `feat/desktop-windows` (0cd30ab7) and
-`try/desktop-mac` (3b2c129a), whose runs on hosted runners were not repeated for this table
-(read, not re-run).
+`apps/desktop/README.md`, and the reports of the Windows and Mac sessions: both last tested on
+2026-12-25 on GitHub's hosted runners (Windows: the MSI tests and the real app on the real engine,
+feat/desktop-windows 0cd30ab7; macOS: the app and the installer over beta.6, try/desktop-mac 3b2c129a).
+Those runs were not repeated for this table. Linux: containers on the build machine, 2026-12-25.
 
 | Feature | Linux | Windows | macOS |
 |---|---|---|---|
 | Package | deb, rpm, pacman (x86-64 tested in full; arm64 see the last row) | one MSI with features App, Engine | one product archive with choices App, Engine, Sound card |
-| App updates leave routes, settings and the engine alone | tested in containers (Debian 12, Ubuntu 24.04, Arch, Fedora 45), 2026-12-25 | MSI tests (`packaging/windows/test/run-tests.ps1`) on a hosted Windows runner | UNVERIFIED (no Mac); try on a hosted runner |
-| Update from a release without the app brings no app | tested (apt, dnf, pacman) | MSI: features kept on update (tested on a runner) | by the Distribution's choices: UNVERIFIED |
+| App updates leave routes, settings and the engine alone | tested in containers (Debian 12, Ubuntu 24.04, Arch, Fedora 45), 2026-12-25 | MSI tests (`packaging/windows/test/run-tests.ps1`), hosted Windows runner, 2026-12-25 | UNVERIFIED (no Mac); try on a hosted runner |
+| Update from a release without the app brings no app | tested (apt, dnf, pacman) | MSI: features kept on update (tested on a runner) | by the Distribution's choices: UNVERIFIED (hosted macOS runner, 2026-12-25, installer over beta.6) |
 | Removing the app leaves engine and routes | tested (all four distributions) | tested on a runner | `uninstall.sh app`: UNVERIFIED |
 | Removing the engine leaves the app | tested | tested on a runner | `uninstall.sh engine`: UNVERIFIED |
-| Window on an engine's page | tested under Xvfb: window class, connection to :8080 | the real app on the real engine, on a runner (looked at) | try on a hosted runner |
+| Window on an engine's page | tested under Xvfb: window class, connection to :8080 | the real app on the real engine, on a runner (looked at) | hosted macOS runner, 2026-12-25 |
 | Tray / menu bar icon | not tested on a real desktop (D-Bus StatusNotifier; GNOME as it comes shows none: the window is minimized instead) | looked at on a runner | UNVERIFIED |
 | Notifications | not tested on a real desktop | toast looked at on a runner | need the .app bundle: UNVERIFIED |
 | Pressing a notification | opens the window (design) | opens the window (design) | nothing yet |
