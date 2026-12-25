@@ -23,7 +23,7 @@ use objc2_web_kit::{
 };
 use tauri::{AppHandle, Manager, Url, WebviewWindow};
 
-use super::{Answer, ENDLESS, Question, RULES, Told};
+use super::{Answer, BY_US, ENDLESS, Question, RULES, Told, an_end};
 use crate::{note, shell};
 
 /// How long after a press what a page does may come of it.
@@ -136,7 +136,7 @@ define_class!(
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn ended(&self, _view: &WKWebView) {
-            shell::told(&self.ivars().app, Told::Ended);
+            shell::told(&self.ivars().app, an_end());
         }
     }
 );
@@ -216,6 +216,34 @@ fn rule(app: &AppHandle, pages: Retained<WKUserContentController>, mtm: MainThre
             Some(&done),
         );
     }
+}
+
+/// The process that draws the page now, by a method of WebKit's own that is not in its
+/// documentation; None where it is not there (any more), or there is none.
+fn process(view: &WKWebView) -> Option<libc::pid_t> {
+    let method = objc2::sel!(_webProcessIdentifier);
+    if !view.respondsToSelector(method) {
+        return None;
+    }
+    // SAFETY: WebKit's source has it as `@property (readonly) pid_t`.
+    let pid: libc::pid_t = unsafe { msg_send![view, _webProcessIdentifier] };
+    (pid > 1).then_some(pid)
+}
+
+/// Ends the process that draws the page now. Navigating away may leave one that hangs behind, at
+/// full load beside whatever plays sound.
+pub fn end_page(window: &WebviewWindow) -> tauri::Result<()> {
+    window.with_webview(|w| {
+        // SAFETY: Tauri gives the live web view, on the main thread.
+        let view = unsafe { &*w.inner().cast::<WKWebView>() };
+        if let Some(pid) = process(view) {
+            if let Ok(mut by_us) = BY_US.lock() {
+                *by_us = Some(Instant::now());
+            }
+            // SAFETY: a signal to the web engine's process of our own view.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    })
 }
 
 /// Stops the page on its way; the one in the window stays.

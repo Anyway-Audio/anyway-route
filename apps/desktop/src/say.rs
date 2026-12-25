@@ -19,7 +19,8 @@ pub fn opening(who: &str) -> String {
 /// The web engine's process that drew the page has ended.
 pub const ENDED: &str = "This engine's page stopped";
 pub const ENDED_AGAIN: &str = "It is loaded again.";
-pub const ENDED_OFTEN: &str = "It stopped several times. It is loaded again in a minute.";
+pub const ENDED_OFTEN: &str = "It stopped several times, and is not loaded again by itself.";
+pub const OPEN_AGAIN: &str = "Open it again";
 /// The same of the app's own page, which can no longer say it itself.
 pub const WINDOW_ENDED: &str = "the window stopped, and is tried again in a minute";
 

@@ -8,7 +8,7 @@
 //
 //   APP=target/debug/anyway-desktop [SCENES=crash,ipc] [SHOTS=<folder>] node tests/hostile.mjs
 import { spawn } from "node:child_process";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -88,6 +88,20 @@ function drawing() {
   const ours = (p) => p !== undefined && (p === String(child.pid) || ours(up.get(p)));
   return all.filter(([p, , name]) => /WebKitWebProc/.test(name) && ours(p)).map(([p]) => Number(p));
 }
+/** Those of them that ran most of half a second. */
+function busy() {
+  const ticks = (p) => {
+    try {
+      const s = readFileSync(`/proc/${p}/stat`, "utf8").split(") ")[1].split(" ");
+      return Number(s[11]) + Number(s[12]);
+    } catch {
+      return 0;
+    }
+  };
+  const all = drawing().map((p) => [p, ticks(p)]);
+  run("sleep", "0.5");
+  return all.filter(([p, was]) => ticks(p) - was > 25).map(([p]) => p);
+}
 /** What the window looks like, as a number to compare. */
 const picture = () => run("import", "-window", windows()[0], "-colorspace", "gray", "-format", "%#", "info:-");
 const labels = async () => (await bus("menu")).menu.map((e) => e.label?.replaceAll("__", "_") ?? "-");
@@ -110,7 +124,7 @@ const scenes = {
       await sleep(3500);
     }
     shoot("crash-often");
-    ok(asked("/press") >= 3 && asked("/press") <= 4 && alive(), `a page that ends again and again is loaded a few times a minute (${asked("/press") - 1})`);
+    ok(asked("/press") === 4 && alive(), `a page that ends again and again is loaded again three times, then not by itself any more (${asked("/press") - 1})`);
     // Whatever becomes of the web engine: title and tray are the core's.
     for (const p of drawing()) process.kill(p, "SIGKILL");
     tell(lost());
@@ -118,14 +132,41 @@ const scenes = {
     ok((await labels())[1].includes("not reachable since 14:02"), `the title and the tray say what the core says: "${title()}"`);
   },
   async hang() {
+    // Another program in front, as a mixer's would be: it keeps the keyboard.
+    const daw = spawn("python3", ["-c", "import gi\ngi.require_version('Gtk', '3.0')\nfrom gi.repository import Gtk\nw = Gtk.Window(title='DAW')\nw.add(Gtk.Entry())\nw.show_all()\nGtk.main()"], { stdio: "ignore" });
+    started.push(daw);
     await on("/hang");
-    await until("the page again", () => asked("/hang") > 1, 30000);
-    ok(true, "a page in an endless loop is ended and loaded again");
+    run("xdotool", "windowactivate", "--sync", await until("the other window", () => run("xdotool", "search", "--name", "^DAW$").split("\n")[0]));
+    let most = 0;
+    const fronts = new Set();
+    for (let i = 0; i < 100; i++) {
+      most = Math.max(most, busy().length);
+      fronts.add(run("xdotool", "getactivewindow", "getwindowname"));
+      await sleep(1000);
+    }
+    shoot("hang-often");
+    ok(most === 1 && busy().length === 0, `never more than one process at full load (${most}), and none once the page stands still (${busy().length})`);
+    ok(asked("/hang") === 4, `loaded again three times, then not by itself any more (${asked("/hang") - 1})`);
+    ok([...fronts].join() === "DAW", `the program in front keeps the keyboard (${[...fronts]})`);
+    run("xdotool", "windowactivate", "--sync", windows()[0]);
+    await key("Tab"); // the first button of the app's own page: "Open it again"
+    await key("Return");
+    await until("the page by the button", () => asked("/hang") === 5);
+    ok(true, "but by its button");
+    await sleep(3000);
+    const left = drawing();
+    child.kill("SIGTERM");
+    await until("gone", () => !alive());
+    await sleep(1000);
+    ok(left.length > 0 && left.every((p) => !run("ps", "-o", "comm=", "-p", String(p))), `the app ends by a signal, and with it all ${left.length} processes that drew, one in an endless loop among them`);
+    daw.kill();
+    seen.length = 0;
+    await on("/hang");
     tell(lost());
     await until("the title", () => /not reachable/.test(title()), 3000);
     await sleep(6500);
     shoot("hang-lost");
-    ok(windows().length === 1 && asked("/hang") < 5, "and it does not keep the window from saying that the engine is lost");
+    ok(windows().length === 1 && busy().length === 0, "a page that hangs does not keep the window from saying that the engine is lost");
   },
   async engines() {
     for (const [path, what] of [["/press", "that goes"], ["/fights", "that will not go"]]) {
