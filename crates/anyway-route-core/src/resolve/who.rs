@@ -464,6 +464,96 @@ mod tests {
         assert_eq!(first(&taken, &steady(&[5])), vox());
     }
 
+    /// What confirms a sender, each alone: time and having played do not.
+    #[test]
+    fn who_is_certain() {
+        let nothing = || group(None, None, None);
+        let g = |g: Group| is_certain(&g, at(1));
+        assert!(!g(nothing()));
+        assert!(g(group(Some(&[2, 1]), None, None)), "announced");
+        assert!(!g(group(Some(&[2]), None, None)));
+        let device = |n| Group {
+            device: vec![at(n)],
+            ..nothing()
+        };
+        assert!(g(device(1)) && !g(device(2)), "the device");
+        let filter = |n| Group {
+            filter: Some(at(n)),
+            ..nothing()
+        };
+        assert!(g(filter(1)) && !g(filter(2)), "the source filter");
+        let known = |n, certain| Group {
+            certain,
+            ..group(None, None, Some(n))
+        };
+        assert!(g(known(1, true)), "confirmed before");
+        assert!(!g(known(1, false)), "played last, and no more");
+        assert!(!g(known(2, true)));
+    }
+
+    /// The packets of one start go on as time does, whatever was not heard between; another start
+    /// does not, by its SSRC, its sequence numbers or its timestamps.
+    #[test]
+    fn a_sender_that_goes_on_is_told_from_one_that_started_again() {
+        let stream = StreamInfo {
+            name: "Pulpit".into(),
+            origin: at(1),
+            session_id: 1,
+            session_version: 1,
+            destination: Ipv4Addr::new(239, 10, 0, 1),
+            port: 5004,
+            ttl: 32,
+            payload_type: 97,
+            encoding: anyway_stream_proto::pcm::Encoding::L24,
+            sample_rate: 48_000,
+            channels: 2,
+            frames_per_packet: 48,
+            ref_clock: anyway_stream_proto::sdp::RefClock::Local,
+            media_clock_offset: None,
+            source: None,
+        };
+        let before = Heard {
+            sequence: 65_000,
+            timestamp: u32::MAX - 100,
+            ..sends(1, 7, 0)
+        };
+        let after = |ms: u64, late: i64| Heard {
+            sequence: before.sequence.wrapping_add((ms as i64 + late) as u16),
+            timestamp: before
+                .timestamp
+                .wrapping_add(((ms as i64 + late) * 48) as u32),
+            ..before
+        };
+        // 40 minutes: both have gone round.
+        for ms in [0, 2_500, 400_000, 2_400_000] {
+            for late in [-2_000, 0, 2_000] {
+                assert!(after(ms, late).goes_on(&before, ms, &stream), "{ms} {late}");
+            }
+            for other in [
+                after(ms, 2_100),
+                after(ms, -2_100),
+                Heard {
+                    ssrc: 8,
+                    ..after(ms, 0)
+                },
+                Heard {
+                    from: at(2),
+                    ..after(ms, 0)
+                },
+                Heard {
+                    sequence: after(ms, 9_000).sequence,
+                    ..after(ms, 0)
+                },
+                Heard {
+                    timestamp: after(ms, 9_000).timestamp,
+                    ..after(ms, 0)
+                },
+            ] {
+                assert!(!other.goes_on(&before, ms, &stream), "{ms} {other:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_stray_packet_is_no_sender() {
         let of = |packets| Heard {
