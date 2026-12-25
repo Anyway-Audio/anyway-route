@@ -51,7 +51,7 @@ const OWN: &str = if cfg!(windows) {
 
 struct Shell {
     /// None once the app ends: its folder is written and its connections closed by then.
-    core: Mutex<Option<Box<dyn Core>>>,
+    core: Mutex<Option<Arc<dyn Core>>>,
     guard: Mutex<Guard>,
     /// What is drawn now.
     drawn: Mutex<Option<Shown>>,
@@ -144,7 +144,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
     let url = guard.own_now();
     let place = Place::load(&folder).fit(&screens(app));
     app.manage(Shell {
-        core: Mutex::new(Some(core)),
+        core: Mutex::new(Some(core.into())),
         guard: Mutex::new(guard),
         drawn: Mutex::new(None),
         own_ready: AtomicBool::new(false),
@@ -328,22 +328,32 @@ fn refresh_soon(app: &AppHandle) {
         return;
     };
     if !shell.due.swap(true, Ordering::SeqCst) {
-        let to = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            let shell = to.state::<Shell>();
-            shell.due.store(false, Ordering::SeqCst);
-            said("drawing", shell.refresh(&to));
+        let app = app.clone();
+        // From another thread always: on its own the user interface would draw here and now, in the
+        // midst of whatever asked for it.
+        std::thread::spawn(move || {
+            let to = app.clone();
+            app.run_on_main_thread(move || {
+                let shell = to.state::<Shell>();
+                shell.due.store(false, Ordering::SeqCst);
+                said("drawing", shell.refresh(&to));
+            })
         });
     }
 }
 
 impl Shell {
+    /// The core, held by nobody's lock: it may tell of a change before a call to it returns.
+    fn core(&self) -> Option<Arc<dyn Core>> {
+        lock(&self.core).clone()
+    }
+
     fn judge(&self, url: &Url) -> Go {
         lock(&self.guard).judge(url)
     }
 
     fn ask(&self, app: &AppHandle, ask: Ask) {
-        let error = match (&*lock(&self.core), ask) {
+        let error = match (self.core(), ask) {
             (None, _) => return,
             (Some(core), Ask::Forget(id)) => return core.forget(&id),
             (Some(core), Ask::Choose(id)) => {
@@ -372,7 +382,7 @@ impl Shell {
 
     /// Draws what the core says, where it differs from what is drawn.
     fn refresh(&self, app: &AppHandle) -> tauri::Result<()> {
-        let (notices, new) = match &*lock(&self.core) {
+        let (notices, new) = match self.core() {
             Some(core) => (core.notices(), core.shown()),
             None => return Ok(()),
         };

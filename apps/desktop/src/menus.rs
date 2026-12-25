@@ -119,11 +119,12 @@ fn act(id: &str, words: &str, key: Option<&'static str>) -> Item {
 }
 
 /// Text from the network, for a menu, a title or a notification: one line, no characters that
-/// hide or turn the text around them, cut to a length.
+/// hide or turn the text around them, cut to a length. The marks that keep a name apart from the
+/// words around it (U+2066 to U+2069) stay: the core sets them, and takes them out of names.
 pub fn clean(text: &str, most: usize) -> String {
     let hides = |c: char| {
         c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2065}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
     };
     let shown: String = text
         .chars()
@@ -402,6 +403,10 @@ mod tests {
         assert_eq!(clean("Stage\nbox\u{202e}A\u{0}", 48), "Stage boxA");
         assert_eq!(clean("  Console\u{200b} ", 48), "Console");
         assert_eq!(clean(&"x".repeat(100), 10), format!("{}…", "x".repeat(9)));
+        assert_eq!(
+            clean("\u{2068}Stage\u{2069} is back", 48),
+            "\u{2068}Stage\u{2069} is back"
+        );
         assert_eq!(clean("Bühne 日本", 48), "Bühne 日本");
     }
 }
