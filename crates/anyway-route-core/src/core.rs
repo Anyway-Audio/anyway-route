@@ -1172,9 +1172,9 @@ impl Core {
         self.resolver.is_held(key)
     }
 
-    /// The announcement subscription `id` follows (discovery's key).
-    pub fn follows(&self, id: u32) -> Option<&str> {
-        self.resolver.follows(id)
+    /// The announcements (discovery's keys) that may describe what subscription `id` receives.
+    pub fn described_by(&self, id: u32) -> Vec<&str> {
+        self.resolver.described_by(id)
     }
 
     /// The streams subscription `id` is joined on now: its first path's, and its second's if

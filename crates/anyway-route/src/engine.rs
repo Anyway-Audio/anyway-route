@@ -1443,13 +1443,22 @@ impl Pass {
                 core.sample(now, unix, *id, sample);
             }
             for (id, report) in reports {
-                // Its description is not that of what comes: read again, where that can be asked.
+                // Its description is not that of what comes: read again, where that can be asked. (Of
+                // each listing: the one it follows may be one the device has given up.)
                 let misread = report.misread_ms.is_some();
-                let key = core.follows(id).filter(|_| misread);
-                let key = key.filter(|k| self.reread.may_ask(now, k));
-                let at = key.and_then(|k| Some((k, self.browser.as_ref()?.read_again_at(k)?)));
-                if let Some((key, url)) = at {
-                    self.reread.ask(now, key, url);
+                let keys = if misread {
+                    core.described_by(id)
+                } else {
+                    Vec::new()
+                };
+                for key in keys {
+                    if !self.reread.may_ask(now, key) {
+                        continue;
+                    }
+                    let at = self.browser.as_ref().and_then(|b| b.read_again_at(key));
+                    if let Some(url) = at {
+                        self.reread.ask(now, key, url);
+                    }
                 }
                 core.report(now, unix, id, report);
             }

@@ -3486,7 +3486,9 @@ pub(crate) mod tests {
             let mute = which & 1 != 0;
             assert_eq!(silent, if mute { 300 } else { 0 }, "wrong {which}");
             assert_eq!(said, mute, "wrong {which}");
-            assert_eq!(misread > 300, mute, "wrong {which}: {misread}");
+            // Said within the first second, and until 3 s after the last.
+            let right = if mute { 300..=400 } else { 0..=350 };
+            assert!(right.contains(&misread), "wrong {which}: {misread}");
         }
         stop.store(true, Ordering::Relaxed);
         sending.join().unwrap();

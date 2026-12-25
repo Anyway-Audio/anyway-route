@@ -1920,7 +1920,8 @@ fn holds_against(sub: &Sub, source: &Source) -> bool {
     if sub.stands(0) {
         return false;
     }
-    if sub.state.fine != Fine::Receiving {
+    // Rule 8: what plays is not as the one followed says.
+    if sub.state.fine != Fine::Receiving || sub.misread {
         return false;
     }
     // Joined from the stored description alone, the first announcement at its address is the
@@ -2241,7 +2242,7 @@ fn follow(sub: &mut Sub, source: &Source, now: u64, acts: &mut Vec<Action>) {
             j.announced_second = source.second.clone();
             j.key = key;
             sub.restart(acts, now, false);
-            if std::mem::take(&mut sub.misread) && sub.state.fine == Fine::FormatMismatch {
+            if std::mem::take(&mut sub.misread) {
                 sub.set_fine(Fine::Found, "joining its new description");
             }
         }
@@ -4280,9 +4281,15 @@ impl Resolver {
         if misread && matches!(sub.state.fine, Fine::Found | Fine::Receiving) {
             sub.streak = None;
             sub.misread = true;
-            sub.set_fine(Fine::FormatMismatch, MISREAD);
             let sources = view(&self.views, &self.sources, sub.id);
             evaluate(sub, sources, self.device_present, now_ms, &mut acts);
+            if sub.joined.is_none() {
+                // What is announced by now can't be played.
+                return self.finish(now_ms, acts);
+            }
+            if sub.misread {
+                sub.set_fine(Fine::FormatMismatch, MISREAD);
+            }
         } else if !misread && std::mem::take(&mut sub.misread) {
             if let Some(j) = sub.joined.as_mut() {
                 (j.at_ms, j.from_ms) = (now_ms, now_ms);
@@ -4591,6 +4598,17 @@ impl Resolver {
     /// Whether the announcement under this key is held.
     pub fn is_held(&self, key: &str) -> bool {
         self.held.iter().any(|s| s.key == key)
+    }
+
+    /// The announcements (discovery's keys) that may describe what a subscription receives: those
+    /// of its name at the address it is joined to.
+    pub fn described_by(&self, id: u32) -> Vec<&str> {
+        let sub = self.subs.get(&id);
+        let j = sub.and_then(|s| Some((&s.name, s.joined.as_ref()?)));
+        let its = self.held.iter().filter(|a| {
+            j.is_some_and(|(name, j)| a.stream.name == *name && same_address(&a.stream, &j.stream))
+        });
+        its.map(|a| a.key.as_str()).collect()
     }
 
     /// The announcement a subscription follows (discovery's key).

@@ -537,6 +537,31 @@ fn packets_that_are_not_as_described_are_said_until_the_new_description_comes() 
     }
 }
 
+/// Rule 8: what is announced by then can't be played either: it is left, with the reason.
+#[test]
+fn packets_misread_and_a_description_that_cannot_be_played() {
+    let old = stream("Desk Mix", "239.10.0.1", 5004);
+    let new = StreamInfo {
+        session_id: 2,
+        sample_rate: 96_000,
+        ..old.clone()
+    };
+    let mut sim = sim(&[]);
+    sim.found_as(&old, "ravenna 192.0.2.10 A");
+    sim.upsert(&sub(1, "Desk Mix", Some(&old)));
+    sim.found_as(&new, "ravenna 192.0.2.10 B");
+    sim.report(1, playing());
+    let misread = Report {
+        misread_ms: Some(MISREAD_MS),
+        ..playing()
+    };
+    let acts = sim.report(1, misread);
+    assert_eq!((leaves(&acts), sim.fine(1)), (1, Fine::FormatMismatch));
+    assert!(said(&acts, 1)
+        .unwrap()
+        .contains("format mismatch: 96000 Hz"));
+}
+
 /// Rule 8: a device lists its stream anew under another name, in another format, and its old listing
 /// is still held: what comes is not as that one says, so the newer is followed; an older one is not.
 #[test]
@@ -564,6 +589,9 @@ fn a_newer_listing_is_followed_when_packets_are_not_as_the_old_one_says() {
         }
         sim.report(1, playing());
         assert_eq!(sim.r.follows(1), Some(keys[0]));
+        let mut asked = sim.r.described_by(1);
+        asked.sort();
+        assert_eq!(asked, keys, "each is read again");
         let acts = sim.report(1, misread.clone());
         if !newer {
             assert!(joins(&acts).is_empty());
