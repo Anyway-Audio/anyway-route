@@ -1540,6 +1540,40 @@ export function portsOf(peer) {
 }
 
 /**
+ * Member `key`'s value in `bytes` as JSON text; `page`: a page of it, `{total, generation,
+ * items}`. "" when the bytes end early or hold a string that is not UTF-8. With a space before
+ * it when a number of it is NaN: the text has null there, and nowhere else.
+ * @param {Uint8Array | number[]} bytes
+ * @param {string} key
+ * @param {boolean} page
+ * @returns {string}
+ */
+export function readAnswer(bytes, key, page) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const val3 = +page;
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passArray8ToWasm0(bytes, wasm.__wbindgen_malloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(key, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.readAnswer(ptr0, len0, ptr1, len1, val3);
+        deferred4_0 = ret[0];
+        deferred4_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
  * @param {string} text
  * @returns {string}
  */
@@ -2082,4 +2116,4 @@ async function __wbg_init_once(module_or_path) {
 
 export { initSync, __wbg_init as default };
 
-export const PAGE_ID = "1abb30b34bfd5d95";
+export const PAGE_ID = "a79bdfd1c4a818c3";

@@ -136,89 +136,6 @@ export const MAX_PEERS = 64;
 /** The most items one page of a paged list carries (AnywayEngine's GetStreamsSeen, GetDevicesFound, GetEvents). */
 export const PAGE_MAX = 64;
 
-// ---------------------------------------------------------------------
-// Reading OCP.1 values (big-endian; a string is a 16-bit count of
-// characters, then their UTF-8 bytes; a list a 16-bit count, then items).
-
-/** A reader over the bytes of an answer or an event. */
-export class Reader {
-  constructor(bytes, at = 0) {
-    const u8 = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes ?? []);
-    this.bytes = u8;
-    this.view = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
-    this.at = at;
-  }
-  need(n) {
-    if (this.at + n > this.bytes.length) throw new Error("the answer ends early");
-  }
-  u8() {
-    this.need(1);
-    return this.view.getUint8(this.at++);
-  }
-  bool() {
-    return this.u8() !== 0;
-  }
-  u16() {
-    this.need(2);
-    const v = this.view.getUint16(this.at);
-    this.at += 2;
-    return v;
-  }
-  u32() {
-    this.need(4);
-    const v = this.view.getUint32(this.at);
-    this.at += 4;
-    return v;
-  }
-  /** A u64 as a number when it is exact (up to 2^53 - 1), else as decimal text. */
-  u64() {
-    this.need(8);
-    const v = this.view.getBigUint64(this.at);
-    this.at += 8;
-    return v <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(v) : v.toString();
-  }
-  /** A u64 always as decimal text (an identifier, never added up). */
-  u64Text() {
-    this.need(8);
-    const v = this.view.getBigUint64(this.at);
-    this.at += 8;
-    return v.toString();
-  }
-  i64() {
-    this.need(8);
-    const v = this.view.getBigInt64(this.at);
-    this.at += 8;
-    const max = BigInt(Number.MAX_SAFE_INTEGER);
-    return v > max ? Number.MAX_SAFE_INTEGER : v < -max ? -Number.MAX_SAFE_INTEGER : Number(v);
-  }
-  f32() {
-    this.need(4);
-    const v = this.view.getFloat32(this.at);
-    this.at += 4;
-    return v;
-  }
-  /** A string: `count` characters (code points), read one UTF-8 sequence at a time. */
-  string() {
-    const count = this.u16();
-    const start = this.at;
-    for (let i = 0; i < count; i++) {
-      this.need(1);
-      const b = this.bytes[this.at];
-      const len = b < 0x80 ? 1 : b < 0xc0 ? 0 : b < 0xe0 ? 2 : b < 0xf0 ? 3 : b < 0xf8 ? 4 : 0;
-      if (len === 0) throw new Error("the answer holds a string that is not UTF-8");
-      this.need(len);
-      this.at += len;
-    }
-    return new TextDecoder("utf-8", { fatal: true }).decode(this.bytes.subarray(start, this.at));
-  }
-  list(item) {
-    const n = this.u16();
-    const out = [];
-    for (let i = 0; i < n; i++) out.push(item(this));
-    return out;
-  }
-}
-
 /**
  * The first element under `root` matching `sel` whose data attributes are `data`'s. A row's key
  * holds U+0000 (between a stream's name and its address), which no CSS selector can match: a
@@ -228,55 +145,6 @@ export function byData(root, sel, data) {
   const want = Object.entries(data);
   for (const n of root.querySelectorAll(sel)) if (want.every(([k, v]) => n.dataset[k] === v)) return n;
   return null;
-}
-
-/** One receiver's state (AnywayDevice GetStates, property 3.2). */
-export function readState(r) {
-  return {
-    id: r.u32(),
-    fine: r.u8(),
-    flags: r.u16(),
-    name: r.string(),
-    identity: r.string(),
-    lastHeard: r.u64(),
-    delay: r.f32(),
-  };
-}
-
-/** One send's state (AnywayDevice GetSendStates, property 3.3). */
-export function readSendState(r) {
-  return {
-    id: r.u32(),
-    fine: r.u8(),
-    flags: r.u16(),
-    name: r.string(),
-    uid: r.string(),
-    destination: r.string(),
-    sent: r.u64(),
-  };
-}
-
-/** One stream seen (AnywayEngine GetStreamsSeen, a page of it). */
-export function readStreamSeen(r) {
-  return {
-    name: r.string(),
-    origin: r.string(),
-    sessionId: r.u64Text(),
-    host: r.string(),
-    destination: r.string(),
-    channels: r.u16(),
-    encoding: r.string(),
-    sampleRate: r.u32(),
-    packetTime: r.u32(),
-    own: r.bool(),
-  };
-}
-
-/** A 16-byte device ID (no count before it: a fixed array) as 32 lower-case hex digits. */
-export function readAid(r) {
-  let out = "";
-  for (let i = 0; i < 16; i++) out += r.u8().toString(16).padStart(2, "0");
-  return out;
 }
 
 /** The device ID a device without one gives: zero. */
@@ -321,41 +189,6 @@ export function danteClockIdentity(aid) {
   return core.danteClockIdentity(String(aid ?? ""));
 }
 
-/**
- * One device found by DNS-SD (AnywayEngine GetDevicesFound, a page of it):
- * `wsUrl` its core listener's WebSocket, `aid` its device ID (NO_AID when its
- * TXT has none), `caps` its capability bits.
- */
-export function readFoundDevice(r) {
-  return { name: r.string(), wsUrl: r.string(), address: r.string(), aid: readAid(r), caps: r.u32() };
-}
-
-/**
- * TAI less UTC, in seconds (since 2017; IERS Bulletin C): a time whose source
- * is PTP is TAI, the page shows UTC.
- */
-export const TAI_UTC_S = 37;
-
-/**
- * A time (the face's AnywayTime: OcaTime's negative, seconds and
- * nanoseconds, then its source: 0 not set, 1 PTP TAI, 2 system clock) as
- * milliseconds since 1970 UTC; 0 when not set or before 1970.
- */
-export function readTime(r) {
-  const negative = r.bool();
-  const seconds = Number(r.u64());
-  const nanoseconds = r.u32();
-  const source = r.u8();
-  if (negative || source === 0 || !Number.isFinite(seconds)) return 0;
-  const s = source === 1 ? seconds - TAI_UTC_S : seconds;
-  return s > 0 ? s * 1000 + Math.floor(nanoseconds / 1e6) : 0;
-}
-
-/** Who made a change (the face's AnywaySource): kind, principal ID, name, via, peer. */
-export function readSource(r) {
-  return { kind: r.u8(), principal: r.string(), name: r.string(), via: r.u8(), peer: r.string() };
-}
-
 /** A source's kind in words, for one that has no name (the register's source_kind). */
 const SOURCE_KINDS = Object.freeze({
   0: "the device",
@@ -386,27 +219,6 @@ export function sourceText(source) {
   return host ? `${what} ${host}` : what;
 }
 
-/**
- * The device's facts (AnywayDevice GetDeviceInfo, property 3.1): the core
- * version, its ID, capability and state bits, counts, its time and limits.
- */
-export function readDeviceInfo(r) {
-  return {
-    coreVersion: r.u16(),
-    aid: readAid(r),
-    caps: r.u32(),
-    state: r.u32(),
-    bootCounter: r.u32(),
-    restartCount: r.u32(),
-    uptime: r.u64(),
-    time: readTime(r),
-    maxSenders: r.u16(),
-    maxReceivers: r.u16(),
-    maxChannelsPerSend: r.u16(),
-    historySize: r.u16(),
-  };
-}
-
 /** The Known bits of a clock state. */
 export const KNOWN = Object.freeze({
   leaderIdentity: 1,
@@ -418,128 +230,6 @@ export const KNOWN = Object.freeze({
   steadiness: 64,
   timestamping: 128,
 });
-
-/**
- * A clock (AnywayDevice GetClock, property 3.5): the clock as it runs, then
- * the settings kept (priority1, priority2, never lead).
- */
-export function readClock(r) {
-  return {
-    domain: r.u8(),
-    role: r.u8(),
-    locked: r.bool(),
-    known: r.u16(),
-    leader: { identity: r.string(), priority1: r.u8(), clockClass: r.u8(), accuracy: r.u8(), variance: r.u16() },
-    own: {
-      identity: r.string(),
-      priority1: r.u8(),
-      priority2: r.u8(),
-      clockClass: r.u8(),
-      accuracy: r.u8(),
-      variance: r.u16(),
-    },
-    offsetNs: r.i64(),
-    jitterNs: r.i64(),
-    steadiness: r.u16(),
-    timestamping: r.u8(),
-    settings: { priority1: r.u8(), priority2: r.u8(), neverLead: r.bool() },
-  };
-}
-
-/**
- * An alert raised (AnywayEngine GetAlerts, property 3.4). Kind: 1 clock unlocked, 2 leader
- * changed, 3 silence, 4 sync lost, 5 resyncing, 6 margin low, 7 patch recovered, 8 patch
- * unreadable, 9 changes not kept, 10 pinned, 11 patch edited, 12 streams seen full, 13 devices
- * found full, 14 keys not announced, 15 leader thrashing, 16 master contested, 17 leader stepped,
- * 18 path delay jumped, 19 clock role set from another host, 26 another NMOS system, 27 the NMOS
- * system's PTP domain, 28 the NMOS system's slow heartbeat, 31 the NMOS
- * registry refuses the engine or some of it; level 0 info, 1 warn, 2 fail;
- * `since` in milliseconds since 1970 (0 not known).
- */
-export function readAlert(r) {
-  return { seq: r.u64(), kind: r.u8(), level: r.u8(), id: r.u32(), since: readTime(r), text: r.string() };
-}
-
-/** An alert acknowledged on the engine (AnywayEngine class version 2, GetAcknowledgedAlerts): its number and the text it was acknowledged as. */
-export function readAcknowledged(r) {
-  return { seq: r.u64(), text: r.string() };
-}
-
-/** The engine's events cutoff (AnywayEngine class version 2, GetEventsCleared): its newest event's number and time when last cleared; 0 and 0 never. */
-export function readEventsCleared(r) {
-  return { seq: r.u64(), time: readTime(r) };
-}
-
-/** One subscription's health, in GetHealth. Grade: 0 off, 1 OK, 2 warn, 3 fail. */
-export function readLinkHealth(r) {
-  return {
-    id: r.u32(),
-    grade: r.u8(),
-    known: r.u16(),
-    lost: r.u64(),
-    late: r.u64(),
-    resyncs: r.u64(),
-    missingSeconds: r.u64(),
-    headroomMs: r.f32(),
-    missingTotal: r.u64(),
-  };
-}
-
-/** The health (AnywayEngine GetHealth): Known 1 path delay, 2 offset range, 4 jitter range. */
-export function readHealth(r) {
-  return {
-    known: r.u16(),
-    pathDelayNs: r.i64(),
-    offsetMinNs: r.i64(),
-    offsetMaxNs: r.i64(),
-    jitterMinNs: r.i64(),
-    jitterMaxNs: r.i64(),
-    leaderChanges: r.u64(),
-    links: r.list(readLinkHealth),
-  };
-}
-
-/** One event of the event log (AnywayEngine GetEvents, a page of it): `time` in ms since 1970, `source` structured. */
-export function readEvent(r) {
-  return {
-    seq: r.u64(),
-    time: readTime(r),
-    version: r.u8(),
-    kind: r.u16(),
-    id: r.u32(),
-    source: readSource(r),
-    text: r.string(),
-  };
-}
-
-/** One history line (AnywayDevice GetHistory, and its HistoryAdded event). */
-export function readHistoryLine(r) {
-  return { seq: r.u64(), time: readTime(r), id: r.u32(), line: r.string(), source: readSource(r) };
-}
-
-/** The session's access (AnywayDevice GetMyAccess): role 1 viewer, 2 operator, 3 admin; the device lock. */
-export function readMyAccess(r) {
-  return { role: r.u8(), kind: r.u8(), name: r.string(), locked: r.bool() };
-}
-
-/** A device state (AnywayDevice GetDeviceStates): a device-wide fault, its code and text. */
-export function readDeviceState(r) {
-  return { code: r.u16(), text: r.string() };
-}
-
-/** One clock point (AnywayEngine GetClockHistory): Known 1 offset, 2 path delay, 4 jitter, 8 leader. */
-export function readClockPoint(r) {
-  return {
-    time: readTime(r),
-    role: r.u8(),
-    locked: r.bool(),
-    known: r.u16(),
-    offsetNs: r.i64(),
-    pathDelayNs: r.i64(),
-    jitterNs: r.i64(),
-    leader: r.string(),
-  };
-}
 
 /** The history lines a device view shows. */
 export const HISTORY_SHOWN = 20;
@@ -555,43 +245,36 @@ export function pageParams(start, count = PAGE_MAX) {
   return Uint8Array.of(start >>> 24, (start >>> 16) & 0xff, (start >>> 8) & 0xff, start & 0xff, count >> 8, count & 0xff);
 }
 
-/** A paged answer's three outputs, (total: u32, generation: u32, items), the items read by `item`. */
-export function readPage(item) {
-  return (r) => ({ total: r.u32(), generation: r.u32(), items: r.list(item) });
-}
-
 /**
  * The members this page reads, by key: AnywayDevice's (DEVICE) and
  * AnywayEngine's (ENGINE). Each: `name` and `method` (its index at level 3),
- * `propertyName` and `property` (its ID; "" for none), `read` (its answer's
- * reader). A `paged` member is read page by page (pageParams, readPage of
- * `read`) and its property raises only the list's generation (a u32), on
+ * `propertyName` and `property` (its ID; "" for none). The layout of its answer is the module's
+ * (tools/anyway-route-page/src/answers.rs), by the same key. A `paged` member is read page by
+ * page (pageParams) and its property raises only the list's generation (a u32), on
  * which the whole list is read again; `pages` caps the pages read (events:
  * only the newest are shown). page/tests/numbers.test.mjs checks them
  * against page/numbers.json.
  */
 export const DEVICE = Object.freeze({
-  deviceInfo: { name: "GetDeviceInfo", method: 1, propertyName: "DeviceInfo", property: "3.1", read: readDeviceInfo },
-  states: { name: "GetStates", method: 2, propertyName: "States", property: "3.2", read: (r) => r.list(readState) },
+  deviceInfo: { name: "GetDeviceInfo", method: 1, propertyName: "DeviceInfo", property: "3.1" },
+  states: { name: "GetStates", method: 2, propertyName: "States", property: "3.2" },
   sendStates: {
     name: "GetSendStates",
     method: 3,
     propertyName: "SendStates",
     property: "3.3",
-    read: (r) => r.list(readSendState),
   },
   deviceStates: {
     name: "GetDeviceStates",
     method: 4,
     propertyName: "DeviceStates",
     property: "3.4",
-    read: (r) => r.list(readDeviceState),
   },
-  clock: { name: "GetClock", method: 6, propertyName: "Clock", property: "3.5", read: readClock },
+  clock: { name: "GetClock", method: 6, propertyName: "Clock", property: "3.5" },
   // Read again on each HistoryAdded (event 3.1); the newest HISTORY_SHOWN lines.
-  history: { name: "GetHistory", method: 8, property: "", params: u16Bytes(HISTORY_SHOWN), read: (r) => r.list(readHistoryLine) },
+  history: { name: "GetHistory", method: 8, property: "", params: u16Bytes(HISTORY_SHOWN) },
   // Not raised: read at each connection.
-  access: { name: "GetMyAccess", method: 9, property: "", read: readMyAccess },
+  access: { name: "GetMyAccess", method: 9, property: "" },
 });
 
 export const ENGINE = Object.freeze({
@@ -601,7 +284,6 @@ export const ENGINE = Object.freeze({
     propertyName: "StreamsSeen",
     property: "3.1",
     paged: true,
-    read: readStreamSeen,
   },
   devicesFound: {
     name: "GetDevicesFound",
@@ -609,11 +291,10 @@ export const ENGINE = Object.freeze({
     propertyName: "DevicesFound",
     property: "3.2",
     paged: true,
-    read: readFoundDevice,
   },
-  webUrl: { name: "GetWebURL", method: 3, propertyName: "WebURL", property: "3.3", read: (r) => r.string() },
-  alerts: { name: "GetAlerts", method: 4, propertyName: "Alerts", property: "3.4", read: (r) => r.list(readAlert) },
-  health: { name: "GetHealth", method: 5, propertyName: "Health", property: "3.5", read: readHealth },
+  webUrl: { name: "GetWebURL", method: 3, propertyName: "WebURL", property: "3.3" },
+  alerts: { name: "GetAlerts", method: 4, propertyName: "Alerts", property: "3.4" },
+  health: { name: "GetHealth", method: 5, propertyName: "Health", property: "3.5" },
   // Read only while a device view shows the engine (Peer.showDetail).
   clockHistory: {
     name: "GetClockHistory",
@@ -621,20 +302,18 @@ export const ENGINE = Object.freeze({
     property: "",
     onDemand: true,
     params: u16Bytes(CLOCK_POINTS),
-    read: (r) => r.list(readClockPoint),
   },
   // Newest first: one page of EVENTS_SHOWN is all the page shows.
-  events: { name: "GetEvents", method: 7, property: "", paged: true, pageSize: EVENTS_SHOWN, pages: 1, read: readEvent },
+  events: { name: "GetEvents", method: 7, property: "", paged: true, pageSize: EVENTS_SHOWN, pages: 1 },
   // Class version 2. An engine without them answers BadMethod: this browser keeps them instead.
   acknowledgedAlerts: {
     name: "GetAcknowledgedAlerts",
     method: 9,
     propertyName: "AcknowledgedAlerts",
     property: "3.6",
-    read: (r) => r.list(readAcknowledged),
   },
-  eventsCleared: { name: "GetEventsCleared", method: 11, propertyName: "EventsCleared", property: "3.7", read: readEventsCleared },
-  metricsUrl: { name: "GetMetricsURL", method: 12, propertyName: "MetricsURL", property: "3.8", read: (r) => r.string() },
+  eventsCleared: { name: "GetEventsCleared", method: 11, propertyName: "EventsCleared", property: "3.7" },
+  metricsUrl: { name: "GetMetricsURL", method: 12, propertyName: "MetricsURL", property: "3.8" },
 });
 
 /** AnywayEngine's methods the page calls (class version 2): acknowledge an alert, clear the events. */
@@ -681,10 +360,15 @@ export function engineKeepsEvents(p) {
   return Boolean(p) && Boolean(p.eventsCleared) && !unsupportedOf(p, "eventsCleared");
 }
 
-/** An answer's bytes read by `read`. */
-export function decodeAnswer(bytes, read) {
-  const r = new Reader(bytes);
-  return read(r);
+/**
+ * An answer's bytes as the value of member `key` (a key of DEVICE or ENGINE), or with `page` as a
+ * page of it, `{total, generation, items}`; throws when they are no such value. The module gives
+ * JSON; with a space before it, null stands for a NaN.
+ */
+export function decodeAnswer(bytes, key, page = false) {
+  const t = core.readAnswer(bytes ?? [], key, page);
+  if (!t) throw new Error("the answer cannot be read");
+  return JSON.parse(t, t[0] === " " ? (_, v) => (v === null ? NaN : v) : undefined);
 }
 
 /**
@@ -696,10 +380,10 @@ export function decodeAnswer(bytes, read) {
  * property.
  */
 export function decodePropertyChanged(data, table) {
-  const r = new Reader(data);
-  const id = `${r.u16()}.${r.u16()}`;
+  if (!(data?.length > 3)) throw new Error("no property");
+  const id = `${(data[0] << 8) | data[1]}.${(data[2] << 8) | data[3]}`;
   for (const [key, m] of Object.entries(table)) {
-    if (m.property === id) return { id, key, value: m.paged ? r.u32() : m.read(r) };
+    if (m.property === id) return { id, key, value: decodeAnswer(data.slice(4), m.paged ? "generation" : key) };
   }
   return { id, key: null, value: null };
 }
@@ -1941,7 +1625,7 @@ export const REST_FETCH_MS = 20000;
  * itself, not what it was first told, with what the engine serves (/version.json). Empty in
  * the source (page/page.mjs, which node's tests load): nothing is checked then.
  */
-export const PAGE_ID = "1abb30b34bfd5d95";
+export const PAGE_ID = "a79bdfd1c4a818c3";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
@@ -2917,7 +2601,7 @@ export class Peer {
    */
   readPage(key, ono, m, token, items, generation, pages, read = []) {
     const size = m.pageSize ?? PAGE_MAX;
-    this.ask(ono, { ...m, read: readPage(m.read) }, 2, pageParams(items.length, size), key, (page, bytes) => {
+    this.ask(ono, { ...m, page: true }, 2, pageParams(items.length, size), key, (page, bytes) => {
       if (this.paging.get(key) !== token) return false;
       if (generation !== null && page.generation !== generation) {
         this.readPage(key, ono, m, token, [], null, 0);
@@ -2960,7 +2644,7 @@ export class Peer {
       apply: (c) => {
         let v;
         try {
-          v = decodeAnswer(c.bytes, m.read);
+          v = decodeAnswer(c.bytes, key, m.page);
         } catch {
           return false; // a value this page cannot read: left as it was
         }
@@ -3080,7 +2764,7 @@ export class Peer {
         resolve: (c) => {
           let address = "";
           try {
-            address = decodeAnswer(c.bytes, (x) => x.string());
+            address = decodeAnswer(c.bytes, "text");
           } catch {
             // the address is read with the send states
           }

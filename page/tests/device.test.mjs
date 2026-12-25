@@ -4,6 +4,7 @@
 // A device opened (its view, what an edit plans) and the clear of alerts and events:
 // node --test page/tests/
 import "./core.mjs";
+import { Reader } from "./old-readers.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -343,7 +344,6 @@ test("event cutoffs kept are checked and capped", () => {
 import {
   ENGINE,
   ENGINE_CALLS,
-  Reader,
   acknowledgeParams,
   engineKeepsAlerts,
   engineKeepsEvents,
