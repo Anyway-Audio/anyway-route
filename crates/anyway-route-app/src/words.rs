@@ -31,7 +31,7 @@ pub const NOT_YET: &str = "has not answered yet";
 /// An engine whose address another device has now.
 pub const ANOTHER: &str = "another device answers at its address";
 /// Why nothing was watched.
-pub const GAP_ASLEEP: &str = "This computer was asleep.";
+pub const GAP_ASLEEP: &str = "This computer slept, or held the app up.";
 pub const GAP_CLOSED: &str = "The app was closed.";
 pub const GAP_NETWORK: &str = "This computer was off the network.";
 /// This computer has no network now.
@@ -235,7 +235,7 @@ pub(crate) mod tests {
     fn a_gap_says_from_when_to_when_and_why() {
         assert_eq!(
             gap(&utc(), NOW - 15 * 3_600, NOW - 60, NOW, GAP_ASLEEP),
-            "Nothing was watched from Thu 24 Dec 23:05 to 14:04. This computer was asleep."
+            "Nothing was watched from Thu 24 Dec 23:05 to 14:04. This computer slept, or held the app up."
         );
     }
 
@@ -245,12 +245,12 @@ pub(crate) mod tests {
         let (from, to) = (1_793_511_000, 1_793_513_400);
         assert_eq!(
             gap(&new_york(), from, to, to + 60, GAP_ASLEEP),
-            "Nothing was watched from 01:30 (UTC-4) to 01:10 (UTC-5). This computer was asleep."
+            "Nothing was watched from 01:30 (UTC-4) to 01:10 (UTC-5). This computer slept, or held the app up."
         );
         // Not when it lies on one side.
         assert_eq!(
             gap(&new_york(), to, to + 3_600, to + 3_600, GAP_ASLEEP),
-            "Nothing was watched from 01:10 to 02:10. This computer was asleep."
+            "Nothing was watched from 01:10 to 02:10. This computer slept, or held the app up."
         );
         assert_eq!(utc_offset(330), " (UTC+5:30)");
     }

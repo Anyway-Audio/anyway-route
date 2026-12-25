@@ -36,8 +36,8 @@ What was pressed is handed to the core with what the person saw (`act_to`: the s
 | The sentence for the rest | `MOVED_PAGE` in `page/page.mjs`: "The page moved…" | none: the phone says the matrix's |
 | What moved | measured: `gridPlaces`, `gridMoved`, `cellUnsettled` and the look every 100 ms | worked out from the lines before and after: `view::moved`, to Swift by `moved_keys()`; `ScreenModel.swift` keeps the times |
 
-A test in the core holds its number and its sentence to the page's. Who changes one changes both,
-until the page takes them from its WebAssembly module. How it is found out what moved stays each
+A test in the core pins its number and its sentence; nothing compares them with the page's. Who
+changes one changes both, until the page takes them from its WebAssembly module. How it is found out what moved stays each
 renderer's own: a browser can measure, SwiftUI cannot.
 
 ## 2. Focus

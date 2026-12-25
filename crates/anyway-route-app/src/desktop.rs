@@ -802,6 +802,8 @@ impl Inside {
             Told::Awake => {}
             Told::Slept(gap) => {
                 self.watch.quiet(steady);
+                // Written down again at once: a stop soon after is no longer gap than it was.
+                self.marked = 0;
                 events.push(gap_event(gap, words::GAP_ASLEEP));
             }
             Told::ClockSet(by) => events.push(Event {
