@@ -1,0 +1,1217 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The parts of the resolver that decide who plays and what is said, each by itself, in tables:
+//! where the tests that go through whole networks reach a line only by chance, a change of it was
+//! noticed by none of them.
+
+// The tables' rows are tuples.
+#![allow(clippy::type_complexity)]
+
+use super::*;
+use crate::unit::{By, Last};
+
+const GROUP: &str = "239.10.0.1";
+const SECOND: &str = "239.20.0.1";
+
+fn host(n: u8) -> Ipv4Addr {
+    Ipv4Addr::new(192, 0, 2, n)
+}
+
+/// `name` from host `n`, session `n`, at `group`.
+fn of(name: &str, n: u8, group: &str) -> StreamInfo {
+    StreamInfo {
+        origin: host(n),
+        session_id: n.into(),
+        ..stream(name, group, 5004)
+    }
+}
+
+/// An announcement of `s`, as sighting number `seen`, at `seen` seconds.
+fn announced(s: StreamInfo, seen: u64) -> Source {
+    Source {
+        says: Arc::new(Announced {
+            key: format!("sap {} {}", s.origin, s.session_id),
+            heard_from: None,
+            second: None,
+            addresses: Vec::new(),
+            at_ms: seen * 1_000,
+            seen,
+            born: seen,
+            born_ms: seen * 1_000,
+            named: seen,
+            placed: seen,
+            stream: s,
+        }),
+        over: None,
+        behind: Vec::new(),
+    }
+}
+
+/// "Pulpit", stored at the group from host 1, and playing from the hosts `from` since the time 0;
+/// it is 100 s now.
+fn playing_from(from: [Option<u8>; 2]) -> Sub {
+    let stored = of("Pulpit", 1, GROUP);
+    let mut patch = super::sub(1, "Pulpit", Some(&stored));
+    if from[1].is_some() {
+        patch.redundant_set = 7;
+        patch.paths.push(PathEntry {
+            endpoint: 2,
+            sdp: Some(of("Pulpit", 1, SECOND).to_sdp()),
+        });
+    }
+    let mut sub = Sub::new(&patch);
+    sub.join(
+        &mut Vec::new(),
+        stored,
+        None,
+        Some("sap 192.0.2.1 1".into()),
+        0,
+    );
+    let j = sub.joined.as_mut().unwrap();
+    (j.from, j.last_packet_ms) = (from.map(|n| n.map(host)), Some(100_000));
+    sub.state.fine = Fine::Receiving;
+    sub.now_ms = 100_000;
+    sub.plays_since = Some((at(GROUP), from.map(|n| n.map(host)), 0));
+    sub.last_from = from[0].or(from[1]).map(host);
+    sub.under_of = sub.last_from;
+    sub.ever = true;
+    sub
+}
+
+fn at(group: &str) -> Address {
+    (group.parse().unwrap(), 5004)
+}
+
+/// Known by host `n`'s address on the first path.
+fn known_by(sub: &mut Sub, n: u8) {
+    sub.unit = Some(Unit {
+        from: Some(host(n)),
+        session: Some((host(n), n.into())),
+        by: Some(By::Announcement),
+        ..Unit::default()
+    });
+    (sub.known, sub.certain) = ([Some((at(GROUP), host(n))), None], [true; 2]);
+}
+
+/// Rule 22: what is said of a sender that nothing confirms.
+#[test]
+fn a_sender_that_nothing_confirms_is_said_unless_nothing_speaks_against_it() {
+    type With = fn(&mut Sub);
+    let nothing: With = |_| {};
+    let cases: [(&str, With, [bool; 3], bool); 13] = [
+        // (own name announced there, given by the description, its very device)
+        ("nothing known, nothing for it", nothing, [false; 3], true),
+        (
+            "nothing known, its name",
+            nothing,
+            [true, false, false],
+            false,
+        ),
+        (
+            "nothing known, described",
+            nothing,
+            [false, true, false],
+            false,
+        ),
+        (
+            "another known, its name",
+            |s| known_by(s, 1),
+            [true, true, false],
+            true,
+        ),
+        (
+            "another known, its device",
+            |s| known_by(s, 1),
+            [false, false, true],
+            false,
+        ),
+        (
+            "another played last",
+            |s| s.known[0] = Some((at(GROUP), host(1))),
+            [true, true, false],
+            true,
+        ),
+        (
+            "it played last",
+            |s| s.known[0] = Some((at(GROUP), host(9))),
+            [true, false, false],
+            false,
+        ),
+        (
+            "in dispute",
+            |s| {
+                s.unit = Some(Unit {
+                    disputed: true,
+                    ..Unit::default()
+                })
+            },
+            [true, false, false],
+            true,
+        ),
+        (
+            "said of it before",
+            |s| s.strange = Some(host(9)),
+            [true, true, false],
+            true,
+        ),
+        (
+            "said of another before",
+            |s| s.strange = Some(host(8)),
+            [true, false, false],
+            false,
+        ),
+        ("a person's word", |s| s.vouched = true, [false; 3], false),
+        (
+            "a person's word, another known",
+            |s| {
+                known_by(s, 1);
+                s.vouched = true
+            },
+            [false; 3],
+            false,
+        ),
+        (
+            "known by an address, unsaid",
+            |s| known_by(s, 9),
+            [false; 3],
+            true,
+        ),
+    ];
+    for (what, with, [own, given, device], said) in cases {
+        let mut sub = playing_from([Some(9), None]);
+        with(&mut sub);
+        let strange = sub.strange;
+        sub.doubted(host(9), own, given, device);
+        assert_eq!(sub.state.flags.unit_replaced, said, "{what}");
+        assert_eq!(sub.state.replaced.is_some(), said, "{what}");
+        assert_eq!(sub.unconfirmed, said, "{what}");
+        // One that took another's place is remembered as such; one of whom nothing is known not.
+        let open = what.starts_with("nothing known");
+        let now = if said && !open {
+            Some(host(9))
+        } else {
+            strange
+        };
+        assert_eq!(sub.strange, now, "{what}");
+        // It ends with what ends it, and only what it said.
+        sub.confirm("over");
+        assert!(
+            !sub.state.flags.unit_replaced && sub.state.replaced.is_none(),
+            "{what}"
+        );
+        sub.state.flags.unit_replaced = true;
+        sub.confirm("another's flag");
+        assert!(sub.state.flags.unit_replaced, "{what}");
+    }
+}
+
+/// A changed source filter waits while its path plays, and until it had time to come up.
+#[test]
+fn a_new_source_filter_waits_for_its_path_to_be_silent() {
+    let (old, new) = (Some(host(1)), Some(host(5)));
+    let cases: [(&str, Fine, Option<(usize, u64)>, Option<u64>, [bool; 2]); 9] = [
+        // The path that is down since when, and when it was last joined over the other; per path,
+        // whether the filter it has is kept, at 100 s.
+        ("plays", Fine::Receiving, None, None, [true; 2]),
+        (
+            "the first is down a moment",
+            Fine::Receiving,
+            Some((0, 98_001)),
+            None,
+            [true; 2],
+        ),
+        (
+            "the first is down long",
+            Fine::Receiving,
+            Some((0, 98_000)),
+            None,
+            [false, true],
+        ),
+        (
+            "the second is down long",
+            Fine::Receiving,
+            Some((1, 98_000)),
+            None,
+            [true, false],
+        ),
+        (
+            "joined again a while ago",
+            Fine::Receiving,
+            Some((1, 50_000)),
+            Some(70_001),
+            [true; 2],
+        ),
+        (
+            "joined again long ago",
+            Fine::Receiving,
+            Some((1, 50_000)),
+            Some(70_000),
+            [true, false],
+        ),
+        ("missing", Fine::Missing, None, None, [false; 2]),
+        ("found", Fine::Found, None, None, [true; 2]),
+        (
+            "missing, whatever is down",
+            Fine::Missing,
+            Some((1, 99_999)),
+            None,
+            [false; 2],
+        ),
+    ];
+    for (what, fine, down, joined, keeps) in cases {
+        for path in [0, 1] {
+            let mut sub = playing_from([Some(1), Some(101)]);
+            (sub.state.fine, sub.path_down, sub.filter_joined_ms) = (fine, down, joined);
+            assert_eq!(
+                sub.keeps_filter(path, 100_000),
+                keeps[path],
+                "{what}, {path}"
+            );
+            // None announced where it has none: nothing waits.
+            assert_eq!(sub.filter_for(path, old, old, 100_000), old);
+            assert!(!sub.filter_waits[path]);
+            assert_eq!(
+                sub.filter_joined_ms, joined,
+                "{what}: nothing is joined for it"
+            );
+            let taken = if keeps[path] { old } else { new };
+            assert_eq!(
+                sub.filter_for(path, old, new, 100_000),
+                taken,
+                "{what}, {path}"
+            );
+            assert_eq!(sub.filter_waits[path], keeps[path], "{what}, {path}");
+            let over = !keeps[path] && fine != Fine::Missing;
+            let then = if over { Some(100_000) } else { joined };
+            assert_eq!(sub.filter_joined_ms, then, "{what}, {path}");
+        }
+    }
+    // Missing, but joined just now: it has its time to come up.
+    let mut sub = playing_from([Some(1), None]);
+    sub.state.fine = Fine::Missing;
+    for (joined_ms, keeps) in [(98_001, true), (98_000, false)] {
+        sub.joined.as_mut().unwrap().at_ms = joined_ms;
+        assert_eq!(sub.keeps_filter(0, 100_000), keeps);
+    }
+}
+
+/// Rule 17: an announcement is held by who found or receives it, joined or stored.
+#[test]
+fn who_holds_an_announcement() {
+    let its = announced(of("Pulpit", 1, GROUP), 1);
+    let another = |name: &str, group: &str| announced(of(name, 2, group), 2);
+    let sub = playing_from([Some(1), None]);
+    assert!(sub.holds(&its));
+    // Joined by another key; stored at that address under that name.
+    assert!(sub.holds(&another("Pulpit", GROUP)));
+    assert!(!sub.holds(&another("Vox", GROUP)));
+    assert!(!sub.holds(&another("Pulpit", "239.10.0.2")));
+    let mut unstored = playing_from([Some(1), None]);
+    unstored.stored = None;
+    assert!(unstored.holds(&its) && !unstored.holds(&another("Pulpit", GROUP)));
+    unstored.joined.as_mut().unwrap().key = None;
+    assert!(
+        unstored.holds(&another("Vox", GROUP)),
+        "joined with no announcement: by address"
+    );
+    for (fine, holds) in [
+        (Fine::Found, true),
+        (Fine::Receiving, true),
+        (Fine::Missing, false),
+        (Fine::FormatMismatch, false),
+    ] {
+        let mut sub = playing_from([Some(1), None]);
+        sub.state.fine = fine;
+        assert_eq!(sub.holds(&its), holds, "{fine:?}");
+        sub.held = true;
+        assert!(!sub.holds(&its));
+        (sub.held, sub.enabled) = (false, false);
+        assert!(!sub.holds(&its));
+    }
+}
+
+/// Rule 21: whom it knows at an address: per path, and the second only with the first it was heard
+/// with.
+#[test]
+fn whom_it_knows_goes_with_the_address() {
+    let mut sub = playing_from([Some(1), Some(101)]);
+    sub.known = [Some((at(GROUP), host(1))), Some((at(SECOND), host(101)))];
+    assert_eq!(sub.known_at(0, at(GROUP)), Some(host(1)));
+    assert_eq!(sub.known_at(1, at(SECOND)), Some(host(101)));
+    assert_eq!(sub.known_at(0, at(SECOND)), None);
+    assert_eq!(sub.known_at(1, at(GROUP)), None);
+    sub.known[0] = Some((at("239.10.0.2"), host(1)));
+    assert_eq!(
+        sub.known_at(1, at(SECOND)),
+        None,
+        "heard with another first path"
+    );
+    assert_eq!(sub.known_at(0, at("239.10.0.2")), Some(host(1)));
+}
+
+/// Rule 19: with an address set, only what is announced there may be followed.
+#[test]
+fn an_address_that_was_set_lets_only_what_is_there_be_followed() {
+    let mut sub = playing_from([Some(1), None]);
+    let here = announced(of("Pulpit", 2, GROUP), 2);
+    let there = announced(of("Pulpit", 2, "239.10.0.2"), 2);
+    assert!(sub.may_follow(&here) && sub.may_follow(&there));
+    sub.set[0] = true;
+    assert!(sub.may_follow(&here) && !sub.may_follow(&there));
+}
+
+/// Rule 20: an announcement of its name behind which another name stood is told apart only while its
+/// own plays, or for a short while after somebody's word.
+#[test]
+fn when_a_name_that_was_anothers_is_told() {
+    type With = fn(&mut Sub);
+    let old = |sub: &mut Sub| sub.now_ms = 200_000;
+    let cases: [(&str, With, bool); 12] = [
+        (
+            "its own plays, confirmed so",
+            |s| s.confirmed[0] = Some((host(9), (host(1), 1))),
+            false,
+        ),
+        (
+            "plays by its address",
+            |s| {
+                s.confirmed[0] = Some((host(9), (host(8), 8)));
+                s.joined.as_mut().unwrap().from[0] = Some(host(1))
+            },
+            false,
+        ),
+        ("plays, nothing confirmed", |_| {}, false),
+        (
+            "plays, another's by all signs",
+            |s| s.confirmed[0] = Some((host(9), (host(8), 8))),
+            true,
+        ),
+        (
+            "only listens",
+            |s| s.joined.as_mut().unwrap().listening = true,
+            true,
+        ),
+        ("silent", |s| s.state.fine = Fine::Missing, true),
+        (
+            "silent, just announced",
+            |s| {
+                s.state.fine = Fine::Missing;
+                s.now_ms = 100_000 + RENAMED_MS;
+            },
+            false,
+        ),
+        (
+            "silent, announced a moment longer ago",
+            |s| {
+                s.state.fine = Fine::Missing;
+                s.now_ms = 100_001 + RENAMED_MS;
+            },
+            true,
+        ),
+        (
+            "silent, a person said so just now",
+            |s| {
+                s.state.fine = Fine::Missing;
+                s.accepted_ms = Some(199_000);
+            },
+            false,
+        ),
+        (
+            "silent since the word",
+            |s| {
+                s.state.fine = Fine::Missing;
+                s.accepted_ms = Some(199_000);
+                s.heard_ms = Some(199_000);
+            },
+            true,
+        ),
+        (
+            "silent since before the word",
+            |s| {
+                s.state.fine = Fine::Missing;
+                s.accepted_ms = Some(199_000);
+                s.heard_ms = Some(198_999);
+            },
+            false,
+        ),
+        (
+            "not joined",
+            |s| {
+                s.joined = None;
+            },
+            true,
+        ),
+    ];
+    let own = announced(of("Pulpit", 1, GROUP), 100);
+    let after = Source {
+        over: Some("Vox".into()),
+        ..own.clone()
+    };
+    for (what, with, untold) in cases {
+        let mut sub = playing_from([Some(9), None]);
+        old(&mut sub);
+        with(&mut sub);
+        assert_eq!(sub.is_untold(&after), untold, "{what}");
+        assert!(!sub.is_untold(&own), "{what}: no other name was there");
+    }
+}
+
+fn both_paths(paths: [PathState; 2]) -> Report {
+    Report {
+        second_path: SecondPath::Played { paths },
+        ..playing()
+    }
+}
+
+/// What `heard_playing` has learned of one path: whom it knows there, whether for certain, and
+/// under which session it is confirmed.
+fn learned(sub: &Sub, path: usize) -> (Option<u8>, bool, Option<u64>) {
+    let known = sub.known[path].map(|(_, a)| a.octets()[3]);
+    let certain = known.is_some() && sub.certain[path];
+    (known, certain, sub.confirmed[path].map(|(_, (_, id))| id))
+}
+
+/// Rules 20 and 21: what is learned of a sender (host 9) that plays, by what is announced there.
+#[test]
+fn what_is_learned_of_who_plays() {
+    type With = fn(&mut Sub);
+    let own = || announced(of("Pulpit", 1, GROUP), 1);
+    let gives = || announced(of("Pulpit", 9, GROUP), 1);
+    let vox = || announced(of("Vox", 3, GROUP), 1);
+    let was_vox = || Source {
+        over: Some("Vox".into()),
+        ..own()
+    };
+    let nothing: With = |_| {};
+    let doubt = |since_ms, weak, newcomer| {
+        Some(Doubt {
+            since_ms,
+            weak,
+            newcomer,
+        })
+    };
+    let learned_long = (Some(9), false, Some(1));
+    let unlearned = (None, false, None);
+    let sure = |id| (Some(9), true, id);
+    // Then: whether it is said that another shares the address, and whether a doubt is left.
+    #[rustfmt::skip]
+    let cases: Vec<(&str, Vec<Source>, With, (Option<u8>, bool, Option<u64>), bool)> = vec![
+        ("nothing announced", vec![], nothing, unlearned, false),
+        ("its announcement gives it", vec![gives()], nothing, sure(Some(9)), false),
+        ("of two, the one that gives it", vec![own(), gives()], nothing, sure(Some(9)), false),
+        ("announced, not given, for long", vec![own()], nothing, learned_long, false),
+        ("for just as long as another's may take", vec![own()], |s| s.plays_since.as_mut().unwrap().2 = 65_000, learned_long, false),
+        ("a moment less", vec![own()], |s| s.plays_since.as_mut().unwrap().2 = 65_001, unlearned, false),
+        ("another name there", vec![own(), vox()], nothing, unlearned, true),
+        ("another name alone", vec![vox()], nothing, unlearned, true),
+        ("given, another name there", vec![gives(), vox()], nothing, (None, false, Some(9)), true),
+        ("another name was there", vec![was_vox()], nothing, unlearned, false),
+        ("a person's word", vec![], |s| s.vouched = true, sure(None), false),
+        ("a person's word, another name there", vec![vox()], |s| s.vouched = true, unlearned, true),
+        ("a source filter", vec![], |s| s.stored.as_mut().unwrap().source = Some(host(9)), sure(None), false),
+        ("another's source filter", vec![], |s| s.stored.as_mut().unwrap().source = Some(host(8)), unlearned, false),
+        ("a filter for another group", vec![], |s| { let st = s.stored.as_mut().unwrap(); st.source = Some(host(9)); st.port = 5006 }, unlearned, false),
+        ("known for certain", vec![], |s| { s.known[0] = Some((at(GROUP), host(9))); s.certain[0] = true }, sure(None), false),
+        ("known, not for certain", vec![], |s| s.known[0] = Some((at(GROUP), host(9))), (Some(9), false, None), false),
+        ("another known for certain", vec![], |s| { s.known[0] = Some((at(GROUP), host(8))); s.certain[0] = true }, (Some(8), true, None), false),
+        ("another known for certain, announced", vec![own()], |s| { s.known[0] = Some((at(GROUP), host(8))); s.certain[0] = true }, learned_long, false),
+        ("its unit's address", vec![], |s| known_by(s, 9), sure(None), false),
+        ("its unit's, in dispute", vec![], |s| { known_by(s, 9); (s.known, s.unit.as_mut().unwrap().disputed) = ([None; 2], true) }, unlearned, false),
+        ("its device's address", vec![], |s| s.device_at = vec![host(9)], sure(None), false),
+        ("another device's", vec![], |s| s.device_at = vec![host(8)], unlearned, false),
+    ];
+    for (what, sources, with, then, shared) in cases {
+        let mut sub = playing_from([Some(9), None]);
+        with(&mut sub);
+        sub.state.stranger = Some(Stranger::NotYet(host(9)));
+        sub.heard_playing(&sources, &playing());
+        assert_eq!(learned(&sub, 0), then, "{what}");
+        assert_eq!(sub.state.shared.is_some(), shared, "{what}");
+        assert_eq!(sub.state.stranger, None, "{what}");
+        assert!(!sub.vouched, "{what}: the word is used up");
+        // The sessions it may be of, until one gives it.
+        let given = sources
+            .iter()
+            .any(|s| s.stream.origin == host(9) && s.stream.name == "Pulpit");
+        let ungiven = sources
+            .iter()
+            .filter(|s| s.stream.name == "Pulpit" && !given);
+        assert_eq!(sub.under.len(), ungiven.count(), "{what}");
+        // Heard again, nothing is learned twice.
+        sub.heard_playing(&sources, &playing());
+        assert_eq!(
+            sub.under.len(),
+            sub.under.iter().collect::<BTreeSet<_>>().len()
+        );
+    }
+    // Taken in doubt: by nothing but its address there, or in the place of another.
+    #[rustfmt::skip]
+    let cases = [
+        ("its name since announced", own(), doubt(0, true, false), false, false),
+        ("a newcomer, nothing new announced", own(), doubt(1_001, true, true), false, false),
+        ("a newcomer, announced as it came", own(), doubt(1_000, true, true), true, false),
+        ("a newcomer, not for long", own(), doubt(65_001, false, false), false, false),
+        ("no newcomer, for long", own(), doubt(65_000, false, false), true, false),
+        ("the announcement gives it", gives(), doubt(99_000, true, true), true, true),
+    ];
+    for (what, source, doubt, learns, over) in cases {
+        let mut sub = playing_from([Some(9), None]);
+        sub.doubt = doubt;
+        sub.heard_playing(&[source], &playing());
+        assert_eq!(learned(&sub, 0).0.is_some(), learns, "{what}");
+        assert_eq!(sub.confirmed[0].is_some(), learns, "{what}");
+        assert_eq!(sub.doubt.is_none(), over, "{what}");
+    }
+    // The unit known before a dispute, back at its address, with its own session announced.
+    for (session, settled) in [(1, true), (7, false)] {
+        let mut sub = playing_from([Some(9), None]);
+        known_by(&mut sub, 9);
+        sub.known = [None; 2];
+        let unit = sub.unit.as_mut().unwrap();
+        (unit.disputed, unit.session) = (true, Some((host(1), session)));
+        sub.heard_playing(&[own()], &playing());
+        assert_eq!(learned(&sub, 0), (Some(9), settled, Some(1)));
+        assert_eq!(sub.unit.as_ref().unwrap().disputed, !settled);
+        assert_eq!(sub.unwritten, settled);
+    }
+}
+
+/// The same of the second path, which goes by the first while both play, and by its own
+/// announcement while it plays alone.
+#[test]
+fn what_is_learned_of_the_second_path() {
+    use PathState::{Active, Silent};
+    let twice = |n: u8| {
+        let mut s = announced(of("Pulpit", n, GROUP), 1);
+        Arc::make_mut(&mut s.says).second = Some(of("Pulpit", n, SECOND));
+        s
+    };
+    let ask = |paths, sources: &[Source], first: Option<u8>| {
+        let mut sub = playing_from([first, Some(109)]);
+        sub.heard_playing(sources, &both_paths(paths));
+        [learned(&sub, 0), learned(&sub, 1)]
+    };
+    let nothing = (None, false, None);
+    // Both play: what the first's is, the second's is.
+    let both = ask([Active; 2], &[twice(9)], Some(9));
+    assert_eq!(both, [(Some(9), true, Some(9)), (Some(109), true, Some(9))]);
+    let both = ask([Active; 2], &[twice(1)], Some(9));
+    assert_eq!(
+        both,
+        [(Some(9), false, Some(1)), (Some(109), false, Some(1))]
+    );
+    // Of a path that is silent nothing is learned.
+    let one = ask([Active, Silent], &[twice(9)], Some(9));
+    assert_eq!(one, [(Some(9), true, Some(9)), nothing]);
+    let two = ask([Silent, Active], &[twice(109)], Some(9));
+    assert_eq!(two, [nothing, (Some(109), true, Some(109))]);
+    // The second alone, given or not.
+    let two = ask([Silent, Active], &[twice(109)], None);
+    assert_eq!(two, [nothing, (Some(109), true, Some(109))]);
+    let two = ask([Silent, Active], &[twice(1)], None);
+    assert_eq!(two, [nothing, (Some(109), false, Some(1))]);
+    // A person's word is for what plays then, on whichever path.
+    for (paths, path) in [([Silent, Active], 1), ([Active; 2], 0)] {
+        let mut sub = playing_from([Some(9), Some(109)]);
+        sub.vouched = true;
+        sub.heard_playing(&[], &both_paths(paths));
+        assert!(learned(&sub, path).1 && !sub.vouched, "{paths:?}");
+    }
+}
+
+/// The devices DNS-SD finds: each ID at an address.
+fn found(ids: &[(u8, &str)]) -> Devices {
+    let mut all = Devices::new();
+    for (n, id) in ids {
+        all.entry(host(*n)).or_default().insert(id.to_string());
+    }
+    all
+}
+
+/// Rule 22: the unit kept, and what is said, for each that plays from host 9 (or on the second path
+/// from 109) beside the one it is known by.
+#[test]
+fn what_is_kept_of_the_unit_that_plays() {
+    type With = fn(&mut Sub);
+    let unit = |device: Option<&str>, from: Option<u8>, session: Option<u8>, by| Unit {
+        device: device.map(str::to_string),
+        from: from.map(host),
+        session: session.map(|n| (host(n), n.into())),
+        by: Some(by),
+        ..Unit::default()
+    };
+    let gives = || announced(of("Pulpit", 9, GROUP), 1);
+    let own = || announced(of("Pulpit", 1, GROUP), 1);
+    let told: With = |s| (s.known[0], s.certain[0]) = (Some((at(GROUP), host(9))), true);
+    let (ann, person) = (By::Announcement, By::Person);
+    struct Case {
+        what: &'static str,
+        known: Option<Unit>,
+        sources: Vec<Source>,
+        devices: Devices,
+        with: With,
+        /// Then: whether another unit is said; the unit kept, but for whom it played last.
+        said: bool,
+        kept: Option<Unit>,
+    }
+    let case = |what,
+                known: Option<Unit>,
+                sources: Vec<Source>,
+                ids: &[(u8, &str)],
+                with,
+                said,
+                kept: Option<Unit>| Case {
+        what,
+        known,
+        sources,
+        devices: found(ids),
+        with,
+        said,
+        kept,
+    };
+    let first = |s: u8| Some(unit(None, Some(9), Some(s), ann));
+    let aa = |from, session| Some(unit(Some("aa"), Some(from), Some(session), ann));
+    #[rustfmt::skip]
+    let cases = vec![
+        case("the first unit, announced", None, vec![gives()], &[], told, false, first(9)),
+        case("and its device", None, vec![gives()], &[(9, "aa")], told, false, aa(9, 9)),
+        case("of two devices there neither", None, vec![gives()], &[(9, "aa"), (9, "bb")], told, false, first(9)),
+        case("not told to be its own, its name there", None, vec![own()], &[], |_| {}, false, None),
+        case("its sessions change, its device the same", aa(9, 7), vec![gives()], &[(9, "aa")], told, false, aa(9, 9)),
+        case("its device at another address", aa(8, 8), vec![gives()], &[(9, "aa")], told, false, aa(9, 9)),
+        case("another device", aa(8, 8), vec![gives()], &[(9, "bb")], told, true, aa(8, 8)),
+        case("a device with no ID", aa(8, 8), vec![gives()], &[], told, true, aa(8, 8)),
+        case("one of two devices there is its own", aa(8, 8), vec![gives()], &[(9, "aa"), (9, "bb")], told, false, aa(9, 9)),
+        case("its address and session", first(9), vec![gives()], &[], told, false, first(9)),
+        case("its address, another session", first(7), vec![gives()], &[], told, true, first(7)),
+        case("its address, announced as another's", first(9), vec![own()], &[], told, false, first(9)),
+        case("its address, not announced", first(9), vec![], &[], told, false, first(9)),
+        case("accepted, another session since", Some(unit(None, Some(9), Some(7), person)), vec![gives()], &[], told, false, Some(unit(None, Some(9), Some(9), person))),
+        case("accepted at another address", Some(unit(None, Some(8), Some(8), person)), vec![gives()], &[], told, true, Some(unit(None, Some(8), Some(8), person))),
+        case("a person's word now", aa(8, 8), vec![gives()], &[], |s| { (s.known[0], s.certain[0]) = (Some((at(GROUP), host(9))), true); s.accept_next = true }, false, Some(unit(None, Some(9), Some(9), person))),
+        case("only by a source filter", None, vec![], &[], |s| { (s.known[0], s.certain[0]) = (Some((at(GROUP), host(9))), true); s.joined.as_mut().unwrap().stream.source = Some(host(9)) }, false, Some(unit(None, Some(9), Some(1), person))),
+        case("only by the description's origin", None, vec![], &[], |s| { (s.known[0], s.certain[0]) = (Some((at(GROUP), host(9))), true); let j = s.joined.as_mut().unwrap(); (j.stream.origin, j.stream.session_id) = (host(9), 9) }, false, first(9)),
+        case("by nothing that says who", None, vec![], &[], told, false, Some(unit(None, Some(9), None, ann))),
+    ];
+    for c in cases {
+        let what = c.what;
+        let mut sub = playing_from([Some(9), None]);
+        sub.unit = c.known.clone();
+        (c.with)(&mut sub);
+        let mut acts = Vec::new();
+        weigh_unit(&mut sub, &c.sources, &c.devices, 100_000, &mut acts);
+        assert_eq!(sub.state.flags.unit_replaced, c.said, "{what}");
+        assert_eq!(sub.state.replaced.is_some(), c.said, "{what}");
+        let without_last = |u: Unit| Unit { last: None, ..u };
+        assert_eq!(sub.unit.clone().map(without_last), c.kept, "{what}");
+        // Whom it plays is remembered, whoever it is, once that is told.
+        let last = sub
+            .unit
+            .as_ref()
+            .and_then(|u| u.last)
+            .map(|l| (l.at, l.from));
+        let plays = c.kept.as_ref().map(|_| (at(GROUP), (host(9), None)));
+        assert_eq!(last, plays, "{what}");
+        let written = acts.iter().any(|a| matches!(a, Action::Remember { identity: Some(i), .. } if Unit::parse(i) == sub.unit));
+        assert_eq!(written, c.kept.is_some(), "{what}");
+        // Again: nothing new.
+        acts.clear();
+        sub.accept_next = false;
+        weigh_unit(&mut sub, &c.sources, &c.devices, 100_000, &mut acts);
+        assert!(acts.is_empty(), "{what}: {acts:?}");
+    }
+    // It is not weighed while it does not receive, or while alert 29 says that another shares it.
+    for (fine, shared) in [(Fine::Found, false), (Fine::Receiving, true)] {
+        let mut sub = playing_from([Some(9), None]);
+        told(&mut sub);
+        sub.unit = aa(8, 8);
+        sub.state.fine = fine;
+        let mut sources = vec![gives()];
+        if shared {
+            sources.push(announced(of("Vox", 3, GROUP), 1));
+            sub.state.shared = Some("Vox".into());
+        }
+        let mut acts = Vec::new();
+        weigh_unit(&mut sub, &sources, &found(&[]), 100_000, &mut acts);
+        assert!(acts.is_empty() && !sub.state.flags.unit_replaced);
+        assert_eq!(sub.unit, aa(8, 8));
+    }
+}
+
+/// The same of a unit that plays on its second path alone.
+#[test]
+fn what_is_kept_of_a_unit_on_its_second_path_alone() {
+    let twice = |n: u8| {
+        let mut s = announced(of("Pulpit", n, GROUP), 1);
+        Arc::make_mut(&mut s.says).second = Some(of("Pulpit", n, SECOND));
+        s
+    };
+    let known = |device: Option<&str>, from: u8, second: Option<u8>| {
+        let last = Last {
+            at: at(GROUP),
+            from: (host(from), second.map(host)),
+        };
+        Unit {
+            device: device.map(str::to_string),
+            from: Some(host(from)),
+            session: Some((host(from), from.into())),
+            last: Some(last),
+            by: Some(By::Announcement),
+            ..Unit::default()
+        }
+    };
+    #[rustfmt::skip]
+    let cases = [
+        // known, announced, found by DNS-SD, whether another is said
+        ("the second it was heard with", Some(known(None, 9, Some(109))), Some(9), None, false),
+        ("not heard together", Some(known(None, 9, Some(108))), Some(9), None, true),
+        ("its very session gives it", Some(known(None, 109, None)), Some(109), None, false),
+        ("another's session gives it", Some(known(None, 9, None)), Some(109), None, true),
+        ("its device", Some(known(Some("aa"), 9, None)), Some(109), Some("aa"), false),
+        ("another device", Some(known(Some("aa"), 9, None)), Some(109), Some("bb"), true),
+        ("a device with no ID", Some(known(None, 9, None)), Some(109), Some("bb"), true),
+    ];
+    for (what, unit, by, device, said) in cases {
+        let mut sub = playing_from([None, Some(109)]);
+        (sub.unit, sub.certain) = (unit.clone(), [true; 2]);
+        sub.known = [Some((at(GROUP), host(9))), Some((at(SECOND), host(109)))];
+        let sources: Vec<Source> = by.map(twice).into_iter().collect();
+        let devices = found(&device.map(|d| (109, d)).into_iter().collect::<Vec<_>>());
+        let mut acts = Vec::new();
+        weigh_unit(&mut sub, &sources, &devices, 100_000, &mut acts);
+        assert_eq!(sub.state.flags.unit_replaced, said, "{what}");
+        assert_eq!(sub.unit, unit, "{what}: what is known stays");
+    }
+    // Nothing known: the announcement that gives it is; without one, nothing.
+    for (by, session) in [(109, Some((host(109), 109))), (9, None)] {
+        let mut sub = playing_from([None, Some(109)]);
+        sub.known = [None, Some((at(SECOND), host(109)))];
+        weigh_unit(
+            &mut sub,
+            &[twice(by)],
+            &found(&[(109, "aa")]),
+            100_000,
+            &mut Vec::new(),
+        );
+        assert_eq!(sub.unit.as_ref().and_then(|u| u.session), session);
+        assert_eq!(
+            sub.unit.as_ref().and_then(|u| u.device.as_deref()),
+            session.map(|_| "aa")
+        );
+        assert_eq!(sub.unit.and_then(|u| u.from), None);
+    }
+}
+
+fn names(all: &[&Source]) -> Vec<String> {
+    let mut all: Vec<_> = (all.iter())
+        .map(|s| format!("{} {}", s.stream.name, s.stream.origin.octets()[3]))
+        .collect();
+    all.sort();
+    all
+}
+
+/// Rule 20: which announcements at an address are its own, and which another name's.
+#[test]
+fn whose_an_announcement_at_its_address_is() {
+    type With = fn(&mut Sub);
+    let nothing: With = |_| {};
+    let pulpit = |n| announced(of("Pulpit", n, GROUP), n.into());
+    let vox = |n| announced(of("Vox", n, GROUP), n.into());
+    let elsewhere = |name| announced(of(name, 4, "239.10.0.2"), 4);
+    let behind = |front: Source, back: Source| Source {
+        behind: vec![back],
+        ..front
+    };
+    let placed = |mut s: Source, placed: u64, key: &str| {
+        let a = Arc::make_mut(&mut s.says);
+        (a.placed, a.key) = (placed, key.to_string());
+        s
+    };
+    #[rustfmt::skip]
+    let cases: Vec<(&str, Vec<Source>, With, &[&str], &[&str])> = vec![
+        ("its name and another", vec![pulpit(1), vox(3)], nothing, &["Pulpit 1"], &["Vox 3"]),
+        ("elsewhere is not there", vec![elsewhere("Pulpit"), elsewhere("Vox")], nothing, &[], &[]),
+        ("its alias", vec![vox(3)], |s| s.aliases = vec![("sap 192.0.2.3 3".into(), 3)], &["Vox 3"], &[]),
+        ("the stream a controller gave, by another name", vec![vox(1)], |s| (s.set[0], s.ever) = (true, false), &["Vox 1"], &[]),
+        ("another session than the one given", vec![vox(3)], |s| (s.set[0], s.ever) = (true, false), &[], &["Vox 3"]),
+        ("not once its own name was heard", vec![vox(1)], |s| s.set[0] = true, &[], &["Vox 1"]),
+        ("nor when no controller gave it", vec![vox(1)], |s| s.ever = false, &[], &["Vox 1"]),
+        ("another behind its own is what it was called before", vec![behind(pulpit(1), vox(3))], nothing, &["Pulpit 1"], &[]),
+        ("another behind another still counts", vec![behind(vox(5), vox(3))], nothing, &[], &["Vox 3", "Vox 5"]),
+        ("and one behind its own elsewhere", vec![behind(elsewhere("Pulpit"), vox(3))], nothing, &[], &["Vox 3"]),
+        ("its alias behind another is no other", vec![behind(vox(5), vox(3))], |s| s.aliases = vec![("sap 192.0.2.3 3".into(), 3)], &[], &["Vox 5"]),
+        // One announcer's names for the address: the newest stands.
+        ("its own the newer", vec![placed(pulpit(1), 9, "sap 192.0.2.1 1"), placed(vox(1), 8, "sap 192.0.2.1 2")], nothing, &["Pulpit 1"], &[]),
+        ("its own the older", vec![placed(pulpit(1), 8, "sap 192.0.2.1 1"), placed(vox(1), 9, "sap 192.0.2.1 2")], nothing, &[], &["Vox 1"]),
+        ("two announcers' both stand", vec![placed(pulpit(1), 9, "sap 192.0.2.1 1"), placed(vox(3), 8, "sap 192.0.2.3 2")], nothing, &["Pulpit 1"], &["Vox 3"]),
+        ("two listings both stand", vec![placed(pulpit(1), 9, "ravenna 192.0.2.1 a"), placed(vox(1), 8, "ravenna 192.0.2.1 b")], nothing, &["Pulpit 1"], &["Vox 1"]),
+    ];
+    for (what, sources, with, own, others) in cases {
+        let mut sub = playing_from([Some(9), None]);
+        with(&mut sub);
+        let (o, t) = announced_at(&sub, &sources, at(GROUP));
+        assert_eq!(
+            (names(&o), names(&t)),
+            (
+                own.iter().map(|s| s.to_string()).collect(),
+                others.iter().map(|s| s.to_string()).collect()
+            ),
+            "{what}"
+        );
+    }
+    // The newer of one announcer's elsewhere says nothing of this address.
+    let sub = playing_from([Some(9), None]);
+    let mut far = placed(vox(1), 9, "sap 192.0.2.1 2");
+    let a = Arc::make_mut(&mut far.says);
+    a.addresses = vec![at(GROUP)];
+    a.stream.destination = "239.10.0.2".parse().unwrap();
+    let near = placed(pulpit(1), 8, "sap 192.0.2.1 1");
+    let all = [near, far];
+    let (own, others) = announced_at(&sub, &all, at(GROUP));
+    assert_eq!((own.len(), others.len()), (1, 1));
+}
+
+/// Rules 20 and 21: what `who` is told of a group: whether another name there is the very unit's
+/// that plays, renamed; whether its own lives; and which newcomer has waited.
+#[test]
+fn what_is_told_of_a_group() {
+    let ask = |with: &dyn Fn(&mut Sub), sources: &[Source]| {
+        let mut sub = playing_from([Some(9), None]);
+        sub.confirmed[0] = Some((host(9), (host(1), 1)));
+        with(&mut sub);
+        group(&sub, sources, 0, at(GROUP), None, 100_000)
+    };
+    let renamed =
+        |with: &dyn Fn(&mut Sub), sources: &[Source]| ask(with, sources).others[0].renamed;
+    let vox = |n: u8, id: u64| {
+        let mut s = of("Vox", n, GROUP);
+        s.session_id = id;
+        announced(s, 5)
+    };
+    let nothing = |_: &mut Sub| {};
+    assert!(
+        renamed(&nothing, &[vox(1, 1)]),
+        "the very session it is confirmed under"
+    );
+    assert!(
+        renamed(&nothing, &[vox(1, 8)]),
+        "its announcer, which gives its own name no more"
+    );
+    let own = || announced(of("Pulpit", 1, GROUP), 1);
+    // (By RAVENNA: of one announcer's names by SAP the newer stands alone.)
+    let mut listed = own();
+    Arc::make_mut(&mut listed.says).key = "ravenna 192.0.2.1 Pulpit".into();
+    assert!(
+        !renamed(&nothing, &[listed, vox(1, 8)]),
+        "its announcer, which gives both"
+    );
+    assert!(!renamed(&nothing, &[vox(3, 3)]), "another's");
+    let unconfirmed = |s: &mut Sub| s.confirmed[0] = None;
+    assert!(!renamed(&unconfirmed, &[vox(1, 1)]));
+    let under = |s: &mut Sub| s.under = vec![(host(3), 3)];
+    assert!(
+        renamed(&under, &[vox(3, 3)]),
+        "one it may have been announced under"
+    );
+    assert!(!renamed(
+        &|s: &mut Sub| {
+            under(s);
+            unconfirmed(s)
+        },
+        &[vox(3, 3)]
+    ));
+    // The session of the unit it is known by, when that is who plays: by its address or device.
+    let unit = |from: u8| {
+        move |s: &mut Sub| {
+            s.unit = Some(Unit {
+                from: Some(host(from)),
+                session: Some((host(3), 3)),
+                by: Some(By::Announcement),
+                ..Unit::default()
+            });
+        }
+    };
+    assert!(renamed(&unit(9), &[vox(3, 3)]));
+    assert!(!renamed(&unit(8), &[vox(3, 3)]), "another plays");
+    assert!(renamed(
+        &|s: &mut Sub| {
+            unit(8)(s);
+            s.device_at = vec![host(9)]
+        },
+        &[vox(3, 3)]
+    ));
+    assert!(
+        !renamed(
+            &|s: &mut Sub| {
+                unit(9)(s);
+                s.device_other = true
+            },
+            &[vox(3, 3)]
+        ),
+        "DNS-SD finds another"
+    );
+    // The other name is given for where its device is.
+    assert!(renamed(
+        &|s: &mut Sub| {
+            unit(9)(s);
+            s.device_at = vec![host(5)]
+        },
+        &[vox(5, 5)]
+    ));
+    assert!(
+        !renamed(&|s: &mut Sub| s.device_at = vec![host(5)], &[vox(5, 5)]),
+        "with no unit known"
+    );
+    // Its unit lives: announced anew since it was last heard.
+    for (heard, alive) in [
+        (None, true),
+        (Some(999), true),
+        (Some(1_000), false),
+        (Some(2_000), false),
+    ] {
+        assert_eq!(
+            ask(&|s: &mut Sub| s.heard_ms = heard, &[own()]).alive,
+            alive
+        );
+    }
+    // A newcomer has waited.
+    for (since, waited) in [(65_000, Some(host(4))), (65_001, None)] {
+        let g = ask(
+            &|s: &mut Sub| s.newcomer = Some((host(4), since, 100_000)),
+            &[],
+        );
+        assert_eq!(g.waited, waited);
+    }
+    // The name is announced, and only somewhere else.
+    let there = || announced(of("Pulpit", 4, "239.10.0.2"), 4);
+    assert!(ask(&nothing, &[there()]).elsewhere);
+    assert!(!ask(&nothing, &[there(), own()]).elsewhere && !ask(&nothing, &[vox(3, 3)]).elsewhere);
+    // Where its unit may be found: not on the second path by its address, nor in a dispute.
+    let known = |s: &mut Sub| {
+        unit(8)(s);
+        s.device_at = vec![host(5)]
+    };
+    assert_eq!(ask(&known, &[]).device, [host(5), host(8)]);
+    let mut sub = playing_from([Some(9), Some(109)]);
+    known(&mut sub);
+    assert_eq!(
+        group(&sub, &[], 1, at(SECOND), None, 100_000).device,
+        [host(5)]
+    );
+    sub.unit.as_mut().unwrap().disputed = true;
+    let g = group(&sub, &[], 0, at(GROUP), None, 100_000);
+    assert!(g.disputed && g.device.is_empty());
+}
+
+/// Rule 20: one stream under two names, by SAP and as RAVENNA lists it.
+#[test]
+fn which_other_names_are_its_own_stream() {
+    let listed = |s: StreamInfo, seen| {
+        let mut a = announced(s, seen);
+        Arc::make_mut(&mut a.says).key = "ravenna 192.0.2.1 Vox".into();
+        a
+    };
+    let own = || announced(of("Pulpit", 1, GROUP), 1);
+    let vox = || of("Vox", 1, GROUP);
+    let ask = |sources: &[Source], named: &[&str]| {
+        let mut sub = playing_from([Some(1), None]);
+        sub.named = named.iter().map(|s| s.to_string()).collect();
+        sub.learn_aliases(sources);
+        sub.learn_aliases(sources);
+        sub.aliases.len()
+    };
+    assert_eq!(ask(&[own(), listed(vox(), 2)], &[]), 1);
+    assert_eq!(
+        ask(
+            &[
+                own(),
+                announced(
+                    StreamInfo {
+                        session_id: 2,
+                        ..vox()
+                    },
+                    2
+                )
+            ],
+            &[]
+        ),
+        0,
+        "both by SAP"
+    );
+    assert_eq!(
+        ask(
+            &[
+                own(),
+                listed(
+                    StreamInfo {
+                        session_id: 2,
+                        ..vox()
+                    },
+                    2
+                )
+            ],
+            &[]
+        ),
+        0,
+        "another session"
+    );
+    assert_eq!(
+        ask(&[own(), listed(of("Vox", 1, "239.10.0.2"), 2)], &[]),
+        0,
+        "another address"
+    );
+    assert_eq!(ask(&[listed(vox(), 2)], &[]), 0, "its own is not announced");
+    assert_eq!(
+        ask(&[own(), listed(vox(), 2)], &["ravenna 192.0.2.1 Vox"]),
+        0,
+        "had its name before: renamed"
+    );
+    assert_eq!(
+        ask(&[own(), listed(vox(), 2)], &["ravenna 192.0.2.1 gone"]),
+        1,
+        "one that is announced no more"
+    );
+    // Its alias as long as it says what it said then.
+    let mut sub = playing_from([Some(1), None]);
+    sub.learn_aliases(&[own(), listed(vox(), 2)]);
+    sub.learn_aliases(&[listed(vox(), 2)]);
+    assert_eq!(sub.aliases.len(), 1);
+    sub.learn_aliases(&[listed(vox(), 3)]);
+    assert!(sub.aliases.is_empty());
+}
+
+/// Rule 19: the group, port and filter a controller set stand, per path, against what is announced,
+/// until the like is announced or somebody edits them.
+#[test]
+fn what_a_controller_set_stands_per_path_until_it_is_announced() {
+    let filtered = |s: StreamInfo, n: u8| StreamInfo {
+        source: Some(host(n)),
+        ..s
+    };
+    let set = || {
+        let first = filtered(of("Pulpit", 1, GROUP), 21);
+        let mut patch = super::sub(1, "Pulpit", Some(&first));
+        patch.redundant_set = 7;
+        patch.paths.push(PathEntry {
+            endpoint: 2,
+            sdp: Some(filtered(of("Pulpit", 1, SECOND), 22).to_sdp()),
+        });
+        let mut sim = super::sim(&[]);
+        sim.call(|r, now| r.upsert_set(now, &patch));
+        let flags = |sim: &Sim| (sim.r.subs[&1].set, sim.r.subs[&1].filter_set);
+        assert_eq!(flags(&sim), ([true; 2], [true; 2]));
+        (sim, patch, flags)
+    };
+    let announce = |sim: &mut Sim, first: StreamInfo, second: StreamInfo| {
+        let sighting = Sighting {
+            key: key(1, 1),
+            heard_from: None,
+            second: Some(second),
+            addresses: Vec::new(),
+            stream: first,
+        };
+        sim.call(|r, now| r.found(now, sighting));
+        let j = sim.r.subs[&1].joined.as_ref().unwrap();
+        let of = |s: &StreamInfo| (s.destination.octets()[1], s.source.map(|a| a.octets()[3]));
+        [of(&j.stream), of(j.second.as_ref().unwrap())]
+    };
+    let (one, two) = (|| of("Pulpit", 1, GROUP), || of("Pulpit", 1, SECOND));
+    let far = || of("Pulpit", 1, "239.30.0.1");
+    // Another second path announced: the one that was set stands; so do both filters.
+    let (mut sim, _, flags) = set();
+    assert_eq!(
+        announce(&mut sim, one(), far()),
+        [(10, Some(21)), (20, Some(22))]
+    );
+    assert_eq!(flags(&sim), ([false, true], [true; 2]));
+    // Announced as it was set, with a filter like the first's: these are followed from now.
+    announce(&mut sim, filtered(one(), 21), two());
+    assert_eq!(flags(&sim), ([false; 2], [false, true]));
+    announce(&mut sim, one(), filtered(two(), 22));
+    assert_eq!(flags(&sim), ([false; 2], [false; 2]));
+    assert_eq!(announce(&mut sim, one(), far())[1], (30, None));
+    // An edit of one path is of that path; the same again is none.
+    let (mut sim, mut patch, flags) = set();
+    sim.upsert(&patch);
+    assert_eq!(flags(&sim), ([true; 2], [true; 2]));
+    patch.paths[1].sdp = Some(far().to_sdp());
+    sim.upsert(&patch);
+    assert_eq!(flags(&sim), ([true, false], [true, false]));
+    patch.paths[0].sdp = Some(of("Pulpit", 1, "239.10.0.9").to_sdp());
+    sim.upsert(&patch);
+    assert_eq!(flags(&sim), ([false; 2], [false; 2]));
+}
+
+/// An edit that points it at another stream, or changes what it goes by, starts it afresh; any other
+/// does not.
+#[test]
+fn an_edit_forgets_only_what_it_changes() {
+    let stored = of("Pulpit", 1, GROUP);
+    let patch = super::sub(1, "Pulpit", Some(&stored));
+    let edited = |change: &dyn Fn(&mut Subscription)| {
+        let mut sub = playing_from([Some(1), None]);
+        sub.follow = patch.follow;
+        sub.known[0] = Some((at(GROUP), host(1)));
+        sub.aliases = vec![("ravenna x".into(), 1)];
+        let mut patch = patch.clone();
+        change(&mut patch);
+        let left = sub.update(&patch);
+        // Another stream; started afresh; who plays in doubt.
+        (
+            left,
+            !sub.ever && sub.aliases.is_empty(),
+            sub.doubt.is_some() && sub.known[0].is_none(),
+        )
+    };
+    assert_eq!(edited(&|_| {}), (false, false, false));
+    assert_eq!(edited(&|p| p.label = "Desk".into()), (false, false, false));
+    assert!(edited(&|p| p.name = "Vox".into()).0);
+    let another = StreamInfo {
+        session_id: 5,
+        ..stored.clone()
+    };
+    let of_another = |p: &mut Subscription| p.paths[0].sdp = Some(another.to_sdp());
+    let (left, afresh, _) = edited(&of_another);
+    assert!(left && afresh, "another session of its name");
+    let newer = StreamInfo {
+        session_version: 5,
+        ..stored.clone()
+    };
+    assert_eq!(
+        edited(&|p| p.paths[0].sdp = Some(newer.to_sdp())),
+        (false, false, false)
+    );
+    assert_eq!(
+        edited(&|p| p.follow = Some(Follow::Address)),
+        (false, true, true)
+    );
+    // One that only listens plays nobody to doubt.
+    let mut sub = playing_from([Some(1), None]);
+    sub.joined.as_mut().unwrap().listening = true;
+    let bare = Subscription {
+        follow: Some(Follow::Address),
+        ..patch.clone()
+    };
+    assert!(!sub.update(&bare) && sub.doubt.is_none());
+    // A second path taken away takes each of its flags along.
+    for flag in 0..4 {
+        let mut sub = playing_from([Some(1), Some(101)]);
+        let f = &mut sub.state.flags;
+        match flag {
+            0 => f.second_path_not_played = true,
+            1 => f.first_path_down = true,
+            2 => f.second_path_down = true,
+            _ => {}
+        }
+        sub.path_down = Some((1, 0));
+        sub.lines.clear();
+        sub.update(&patch);
+        assert_eq!(sub.state.flags, Flags::default(), "{flag}");
+        assert_eq!(
+            sub.lines.contains(&"second path removed".to_string()),
+            flag < 3
+        );
+        assert_eq!(sub.path_down.is_none(), flag < 3);
+    }
+}

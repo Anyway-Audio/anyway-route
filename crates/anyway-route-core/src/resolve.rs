@@ -3364,7 +3364,7 @@ impl Sub {
             let shared = !others.is_empty() || over;
             let vouched = self.vouched && !shared;
             // The word is used up: it stands in the unit known, or another name outweighs it.
-            self.vouched &= p == 0 && one_down;
+            self.vouched = false;
             let known = self.known_at(p, at) == Some(a);
             // Confirmed: never by time. A source filter in the description is a person's word.
             let described = [&self.stored, &self.second][p].as_ref();

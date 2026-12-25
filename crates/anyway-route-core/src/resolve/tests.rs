@@ -3258,4 +3258,5 @@ fn a_report_with_no_player_between_two_of_the_same_brings_no_new_resyncs() {
     }
 }
 
+mod parts;
 mod whose;
