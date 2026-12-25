@@ -306,6 +306,8 @@ export async function takes(browser, t, parts = [1, 2, 3]) {
     await page.press();
     ok((await page.word()) === "Locked", "take: a press ends Direct");
     await page.press();
+    // The line is at the top of the page, which the steps on a crosspoint scroll.
+    await browser.evaluate(`document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 0)`);
     await t.pressOn(browser, "#more");
     l = await page.lock();
     ok(l.word === "Direct" && l.line === "Direct. Next time, hold the lock", `take: the word beside the line does the same (${JSON.stringify(l)})`);

@@ -3365,7 +3365,21 @@ async function movedUnderThePointer(browser) {
   for (const p of [ca, cb]) p.close();
 }
 
-/** The lock: Edit, TAKE and Direct (e2e-take.mjs). */
+/**
+ * A Firefox of its own for what comes next (Chrome goes on). In a long run Firefox at times
+ * closes the test's connection, after 150 to 350 s (2026-12-25): it does not end, and says nothing.
+ * The cause is not known.
+ */
+let firefoxes = 1;
+async function fresh(browser) {
+  if (!FIREFOX) return browser;
+  browser.close();
+  browser.child.stoppedByTest = true;
+  browser.child.kill("SIGTERM");
+  return (current = await startFirefox(`firefox-${++firefoxes}`));
+}
+
+/** The lock: Edit, TAKE and Direct (e2e-take.mjs). Gives the browser it ended with. */
 const take = async (browser, scene = takes) => {
   const run = (b, parts) =>
     scene(
@@ -3378,14 +3392,11 @@ const take = async (browser, scene = takes) => {
       },
       parts,
     );
-  if (!FIREFOX || scene !== takes) return run(browser);
-  // In two halves, each in a Firefox of its own, and with fewer takes at random: in a long scene
-  // Firefox at times closes the test's connection (after 150 to 225 s, 2026-12-25; the cause is
-  // not known: it does not end, and says nothing).
+  if (!FIREFOX || scene !== takes) return run(browser).then(() => browser);
   await run(browser, [1]);
-  const fresh = await startFirefox("firefox-2");
-  await run(fresh, [2]);
-  fresh.close();
+  const second = await fresh(browser);
+  await run(second, [2]);
+  return second;
 };
 
 try {
@@ -3396,22 +3407,25 @@ try {
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
-      await scenes[name](current);
+      current = (await scenes[name](await fresh(current))) ?? current;
     }
     current.close();
     throw null;
   }
-  const browser = await main();
+  let browser = await main();
   await bareEngines(browser);
   await signalTree(browser);
   await virtualCard(browser);
   await mockupScene(browser);
+  browser = await fresh(browser);
   await movedUnderThePointer(browser);
+  browser = await fresh(browser);
   await homeComesLate(browser);
   await linkSign(browser);
   await asleep(browser);
+  browser = await fresh(browser);
   await replacedUnit(browser);
-  await take(browser);
+  browser = await take(await fresh(browser));
   browser.close();
 } catch (e) {
   if (e !== null) failures += 1;
