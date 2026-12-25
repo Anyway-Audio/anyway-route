@@ -9,7 +9,7 @@ use std::ptr::NonNull;
 use std::time::{Duration, Instant};
 
 use block2::{Block, RcBlock};
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
@@ -85,8 +85,13 @@ define_class!(
             _context: *mut std::ffi::c_void,
         ) {
             // SAFETY: a getter, on the main thread, where WebKit tells of it.
-            let url = unsafe { self.ivars().of.URL() }.and_then(|u| u.absoluteString());
-            if url.is_some_and(|u| u.length() > ENDLESS) {
+            let long = autoreleasepool(|_| {
+                let url = unsafe { self.ivars().of.URL() }.and_then(|u| u.absoluteString());
+                url.is_some_and(|u| u.length() > ENDLESS)
+            });
+            if long {
+                // Here and now: a hundred more may wait to be read.
+                end(&self.ivars().of);
                 shell::told(&self.ivars().app, Told::Floods);
             }
         }
@@ -345,15 +350,18 @@ pub fn gentle(window: &WebviewWindow) -> tauri::Result<()> {
 pub fn end_page(window: &WebviewWindow) -> tauri::Result<()> {
     window.with_webview(|w| {
         // SAFETY: Tauri gives the live web view, on the main thread.
-        let view = unsafe { &*w.inner().cast::<WKWebView>() };
-        if let Some(pid) = process(view) {
-            if let Ok(mut by_us) = BY_US.lock() {
-                *by_us = Some(Instant::now());
-            }
-            // SAFETY: a signal to the web engine's process of our own view.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-        }
+        end(unsafe { &*w.inner().cast::<WKWebView>() });
     })
+}
+
+fn end(view: &WKWebView) {
+    if let Some(pid) = process(view) {
+        if let Ok(mut by_us) = BY_US.lock() {
+            *by_us = Some(Instant::now());
+        }
+        // SAFETY: a signal to the web engine's process of our own view.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
 }
 
 /// Stops the page on its way; the one in the window stays.
