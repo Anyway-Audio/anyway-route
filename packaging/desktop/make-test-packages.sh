@@ -26,9 +26,10 @@ cp "${NOTICES:?NOTICES: the app's real THIRD-PARTY-NOTICES.txt (scripts/third-pa
 # deb
 sh "$repo/packaging/debian/build-deb-app.sh" "$version" "$arch" "$bin" "$work/docs" "$out"
 
-# rpm: from the source package, in Fedora
+# rpm: from the source package, in Fedora (SKIP_RPM=1: not now)
 # REAL_RPM=1: the rpm builds the app from this tree (apps/desktop, cargo, in the container), as a
 # release does; RPM_DIST=.fc45b gives it another release number, for a test of an update.
+if [ -z "${SKIP_RPM:-}" ]; then
 variant=app-stub; [ -n "${REAL_RPM:-}" ] && variant=app
 ANYWAY_TEST_VERSION="$version" sh "$repo/packaging/rpm/make-srpm.sh" "$work/srpm" "$variant" >/dev/null
 podman run --rm --arch "$arch" -e RPM_DIST="${RPM_DIST:-}" -v "$work:/w:Z" -v "$out:/out:Z" registry.fedoraproject.org/fedora:45 sh -c '
@@ -39,6 +40,7 @@ podman run --rm --arch "$arch" -e RPM_DIST="${RPM_DIST:-}" -v "$work:/w:Z" -v "$
   rpmbuild --rebuild --define "_rpmdir /w/rpms" ${RPM_DIST:+--define "dist $RPM_DIST"} "$srpm" >/w/rpmbuild.log 2>&1 || { tail -30 /w/rpmbuild.log; exit 1; }
   cp /w/rpms/*/anyway-[0-9]*.rpm /out/
 '
+fi
 
 # pacman: from archives of the programs (the release's layout), both architectures
 for a in amd64 arm64; do
