@@ -193,9 +193,12 @@ struct Waiting {
 /// 256 those of another sound device, and so on. A map is one entry an output, all blocks in one.
 pub const BLOCK_OUTPUTS: usize = anyway_route_core::patch::BLOCK_OUTPUTS as usize;
 
-/// The sound devices played on, by block: 0 is the engine's card.
+/// The sound devices played on, by block: 0 is the engine's card. Then whether the engine offers
+/// others than that ([`Runner::set_card`]): if so, a device that is away, the engine's card too,
+/// is only silent. What is routed to it stays joined and keeps its memory, so that nothing takes
+/// that meanwhile, and it sounds as soon as the device is back.
 #[derive(Default)]
-struct Cards(BTreeMap<usize, Box<dyn Sink>>);
+struct Cards(BTreeMap<usize, Box<dyn Sink>>, bool);
 
 impl Cards {
     fn get(&self, block: usize) -> Option<&dyn Sink> {
@@ -206,10 +209,9 @@ impl Cards {
         self.0.get_mut(&block).map(|s| &mut **s)
     }
 
-    /// Whether what `map` plays can be played at all: on the engine's card when that is there,
-    /// on another device also when it isn't, and then as soon as it is.
+    /// Whether what `map` plays can be played, now or as soon as its device is there.
     fn can_play(&self, map: &[Option<u16>]) -> bool {
-        self.0.contains_key(&0) || plays_elsewhere(map)
+        self.0.contains_key(&0) || self.1 || plays_elsewhere(map)
     }
 }
 
@@ -2918,6 +2920,7 @@ impl Runner {
         if block == 0 {
             return;
         }
+        self.cards.1 = true;
         self.lose(block);
         if let Some(sink) = sink {
             self.cards.0.insert(block, sink);
@@ -2948,7 +2951,7 @@ impl Runner {
 
     /// Whether a map can be played: why not, if it can't.
     fn fits(&self, map: &[Option<u16>]) -> Result<(), String> {
-        if plays_elsewhere(map) {
+        if plays_elsewhere(map) || (self.cards.1 && !self.device_present()) {
             return Ok(());
         }
         let channels = self.outputs().ok_or("no output device")?;

@@ -919,10 +919,23 @@ impl Random {
 /// `ANYWAY_ROUTE_BOUND_SEED` and `ANYWAY_ROUTE_BOUND_STEPS` choose another run.
 #[test]
 fn whatever_happens_what_plays_is_what_the_newest_map_asks_for() {
-    let _turn = turn();
     let from_env = |name: &str| std::env::var(name).ok().and_then(|v| v.parse().ok());
-    let seed: u64 = from_env("ANYWAY_ROUTE_BOUND_SEED").unwrap_or(10);
-    let steps: u64 = from_env("ANYWAY_ROUTE_BOUND_STEPS").unwrap_or(20);
+    random(
+        from_env("ANYWAY_ROUTE_BOUND_SEED").unwrap_or(10),
+        from_env("ANYWAY_ROUTE_BOUND_STEPS").unwrap_or(20),
+    );
+}
+
+/// The same, a run in which both devices are away and memory is short: what played on the
+/// engine's card has its memory when the card is back, though a stream that is only asked for on
+/// the other device waits for room meanwhile.
+#[test]
+fn a_stream_that_waits_for_the_card_keeps_its_memory() {
+    random(203, 18);
+}
+
+fn random(seed: u64, steps: u64) {
+    let _turn = turn();
     let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
 
     let stop = Arc::new(AtomicBool::new(false));
