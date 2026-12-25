@@ -3790,6 +3790,7 @@ fn seen(id: &str, name: &str, channels: u16) -> outputs::SeenOutput {
         id: id.into(),
         name: name.into(),
         channels,
+        twice: false,
     }
 }
 

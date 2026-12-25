@@ -766,6 +766,17 @@ pub fn route_plan(d: &Device, name: &str, channel: u16, output: u16, on: bool) -
     }
     let have: sorted::SortedSet<u16> = outputs.iter().map(|o| o.index).inserted();
     let subs = subscriptions_of(d);
+    // An output that failed with nothing routed to it never opens: the engine tries only what is
+    // routed to. (Its name says why.)
+    if let Some(g) = d.output_group(output).filter(|g| on && g.state == 3) {
+        let used = |e: &(u16, OcaPortID)| {
+            let index = e.1.index;
+            is_output(&e.1) && d.output_group(index).is_some_and(|x| x.first == g.first)
+        };
+        if !subs.iter().any(|s| s.map.iter().any(used)) {
+            return Err(matrix::output_fault(g));
+        }
+    }
     let at = |e: &(u16, OcaPortID)| is_output(&e.1) && e.1.index == output;
     let missing = |e: &(u16, OcaPortID)| is_output(&e.1) && !have.contains(&e.1.index);
     let any_missing = |map: &[(u16, OcaPortID)]| map.iter().any(missing);

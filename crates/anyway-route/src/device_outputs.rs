@@ -8,13 +8,13 @@
 //!
 //! A thread asks the system every [`EVERY`], and nothing of the engine waits for it.
 
-use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyway_stream_audio::{default_output, output_holds, outputs, OutputInfo};
 
-use crate::outputs::{Look, Open, System, SystemOutput};
+use crate::outputs::{asked_every, Look, Open, System, SystemOutput};
 use crate::sink::{DeviceSink, Sink};
 
 /// How often the system is asked. Windows opens each device for a moment to say what it is.
@@ -38,26 +38,7 @@ pub struct DeviceOutputs {
 
 impl DeviceOutputs {
     pub fn new() -> DeviceOutputs {
-        let seen: Arc<Mutex<Option<Look>>> = Arc::default();
-        let (ends, ended) = sync_channel(0);
-        let shared = seen.clone();
-        // Without a thread no output is ever listed: the engine plays on its card.
-        let _ = std::thread::Builder::new()
-            .name("route-outputs".into())
-            .spawn(move || {
-                let mut last = Look::default();
-                loop {
-                    let look = look();
-                    // An error to list them is no sign that they are gone.
-                    if let Some(look) = look.filter(|l| *l != last) {
-                        last = look.clone();
-                        *shared.lock().unwrap_or_else(PoisonError::into_inner) = Some(look);
-                    }
-                    if ended.recv_timeout(EVERY) != Err(RecvTimeoutError::Timeout) {
-                        return;
-                    }
-                }
-            });
+        let (seen, ends) = asked_every(EVERY, look);
         DeviceOutputs { seen, _ends: ends }
     }
 }
@@ -83,6 +64,7 @@ fn look() -> Option<Look> {
                 name: o.name,
                 channels: u16::try_from(o.channels).unwrap_or(u16::MAX),
                 priority: 0,
+                twice: false,
             })
             .collect(),
         default: default_output(),
@@ -118,7 +100,7 @@ mod tests {
         let mut outputs = DeviceOutputs::new();
         let began = std::time::Instant::now();
         while began.elapsed() < Duration::from_secs(3) {
-            if let Some(look) = outputs.look() {
+            if let Some(look) = System::look(&mut outputs) {
                 assert!(look
                     .outputs
                     .iter()

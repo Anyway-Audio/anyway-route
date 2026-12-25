@@ -12,11 +12,14 @@
 //! [`DeviceOutputs`] on macOS and Windows, a made-up one in tests.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::sync::Arc;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc::{
+    channel, sync_channel, Receiver, RecvTimeoutError, SyncSender, TryRecvError,
+};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use anyway_route_core::core::outputs::{OutputState, SeenOutput};
+use anyway_route_core::core::outputs::{OutputState, SeenOutput, TWICE};
 use anyway_route_core::core::{lock, Shared};
 use anyway_route_core::patch::{KnownOutput, SPEAKERS_BLOCK};
 
@@ -48,6 +51,8 @@ pub struct SystemOutput {
     pub channels: u16,
     /// How the system ranks it where nobody chose.
     pub priority: i32,
+    /// Two devices have this ID (as cheap ones of one make do): neither can be opened by it.
+    pub twice: bool,
 }
 
 /// What the system has now. Never listed: the engine's own card, and an output that has it
@@ -63,6 +68,21 @@ pub struct Look {
 impl Look {
     fn find(&self, id: &str) -> Option<&SystemOutput> {
         self.outputs.iter().find(|o| o.id == id)
+    }
+
+    /// Each ID once; one that two devices have is marked, and listed.
+    fn once_each(self) -> Look {
+        let mut once: Vec<SystemOutput> = Vec::with_capacity(self.outputs.len());
+        for output in self.outputs {
+            match once.iter_mut().find(|o| o.id == output.id) {
+                Some(o) => o.twice = true,
+                None => once.push(output),
+            }
+        }
+        Look {
+            outputs: once,
+            default: self.default,
+        }
     }
 
     fn uses(&self) -> Option<&str> {
@@ -90,6 +110,36 @@ pub trait System: Send {
     /// What there is, if it changed since the last call. Never waits.
     fn look(&mut self) -> Option<Look>;
     fn open(&self) -> Open;
+}
+
+/// What a thread that asks the system every `every` says of it: `look`'s answer whenever it is
+/// another. An error (None) or a fault in asking is no sign that the outputs are gone: what was
+/// said stands, and it is asked again the next time. The thread ends when what is returned second
+/// is dropped.
+pub fn asked_every(
+    every: Duration,
+    mut look: impl FnMut() -> Option<Look> + Send + 'static,
+) -> (Arc<Mutex<Option<Look>>>, SyncSender<()>) {
+    let new: Arc<Mutex<Option<Look>>> = Arc::default();
+    let (ends, ended) = sync_channel(0);
+    let shared = new.clone();
+    // Without a thread no output is ever listed: the engine plays on its card.
+    let _ = std::thread::Builder::new()
+        .name("route-outputs".into())
+        .spawn(move || {
+            let mut last = Look::default();
+            loop {
+                let asked = catch_unwind(AssertUnwindSafe(&mut look)).ok().flatten();
+                if let Some(look) = asked.filter(|l| *l != last) {
+                    last = look.clone();
+                    *shared.lock().unwrap_or_else(PoisonError::into_inner) = Some(look);
+                }
+                if ended.recv_timeout(every) != Err(RecvTimeoutError::Timeout) {
+                    return;
+                }
+            }
+        });
+    (new, ends)
 }
 
 /// Which output the Speakers are. At first the one the computer uses. When the computer uses
@@ -228,7 +278,7 @@ impl Outputs {
         let looked = self.system.look();
         let changed = looked.is_some();
         if let Some(look) = looked {
-            self.look = look;
+            self.look = look.once_each();
         }
         if !self.offers {
             if self.look.outputs.is_empty() {
@@ -260,6 +310,7 @@ impl Outputs {
                     id: o.id.clone(),
                     name: o.name.clone(),
                     channels: o.channels,
+                    twice: o.twice,
                 };
                 let seen: Vec<SeenOutput> = self.look.outputs.iter().map(seen).collect();
                 core.outputs_seen(now_ms, unix_ms, &seen);
@@ -421,6 +472,9 @@ impl Outputs {
             why,
             again_ms: now_ms + CHOICE_AFTER_MS,
         };
+        if self.look.find(&ask.id).is_some_and(|o| o.twice) {
+            return failed(TWICE.to_string());
+        }
         if self.slots.values().filter(busy).count() >= MOST_OPEN {
             return failed(format!("{MOST_OPEN} sound outputs are open already"));
         }

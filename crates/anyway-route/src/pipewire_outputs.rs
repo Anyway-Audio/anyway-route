@@ -390,6 +390,7 @@ fn listen(
                         name: said.unwrap_or(name).to_string(),
                         channels: count as u16,
                         priority: priority.and_then(|p| p.parse().ok()).unwrap_or(0),
+                        twice: false,
                     };
                     // The registry gives few of its properties, and not its channels.
                     let bound = registry.bind::<pw::node::Node, _>(global).ok();

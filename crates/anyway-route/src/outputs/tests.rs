@@ -24,6 +24,7 @@ fn output(id: &str, channels: u16) -> SystemOutput {
         name: format!("The {id}"),
         channels,
         priority: 0,
+        twice: false,
     }
 }
 
@@ -628,4 +629,59 @@ fn whatever_comes_and_goes_nothing_plays_elsewhere() {
         r.run(11_000);
         assert!(r.open().is_empty());
     }
+}
+
+/// Two devices with one ID are one group of columns that is never opened and says why; also when
+/// it is the one the computer uses. The others are as ever.
+#[test]
+fn two_devices_with_one_id_are_shown_and_not_opened() {
+    let mut r = Rig::new("twice", look(&["usb", "laptop", "usb"], "usb"), false);
+    r.route(1, &[1]);
+    r.run(100);
+    let usb = r.group(2);
+    assert_eq!(usb.name, "The usb (two with one ID)");
+    assert_eq!(usb.state, OutputState::Failed(TWICE.into()));
+    assert_eq!(r.group(3).name, "The laptop");
+    assert_eq!(r.alert(AlertKind::OutputFailed), None, "nobody asks for it");
+    r.route(1, &[257, 513, 769]);
+    r.run(3_000);
+    assert_eq!(r.open(), is(&[(3, "laptop")]));
+    let told = r.alert(AlertKind::OutputFailed).unwrap();
+    assert_eq!(told.matches(TWICE).count(), 2, "{told}");
+    // One of them is pulled out: the other can be told, and plays.
+    r.system.has(look(&["usb", "laptop"], "usb"));
+    r.run(2_000);
+    assert_eq!(r.open(), is(&[(1, "usb"), (2, "usb"), (3, "laptop")]));
+    assert_eq!(r.group(2).name, "The usb");
+}
+
+/// The system answers with an error, or its library faults, as it is asked: what was there stays,
+/// and it is asked again.
+#[test]
+fn an_error_or_a_fault_in_asking_the_system_ends_nothing() {
+    let mut turn = 0;
+    let every = Duration::from_millis(5);
+    let (new, ends) = asked_every(every, move || {
+        turn += 1;
+        match turn {
+            1 => Some(look(&["laptop"], "laptop")),
+            2 | 3 => None,
+            4 | 5 => panic!("made to fault, for this test"),
+            6..=8 => Some(look(&["laptop"], "laptop")),
+            _ => Some(look(&["laptop", "usb"], "usb")),
+        }
+    });
+    let next = || {
+        let began = Instant::now();
+        loop {
+            if let Some(look) = new.lock().unwrap().take() {
+                return look;
+            }
+            assert!(began.elapsed() < Duration::from_secs(5), "it ended");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    assert_eq!(next(), look(&["laptop"], "laptop"));
+    assert_eq!(next(), look(&["laptop", "usb"], "usb"), "nothing between");
+    drop(ends);
 }

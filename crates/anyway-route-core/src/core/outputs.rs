@@ -32,7 +32,13 @@ pub struct SeenOutput {
     pub id: String,
     pub name: String,
     pub channels: u16,
+    /// Two devices have this ID: the system can't be asked for either.
+    pub twice: bool,
 }
+
+/// Why such an output is never opened, and what its name says of it.
+pub const TWICE: &str = "two devices have one ID";
+const TWICE_NAME: &str = "(two with one ID)";
 
 /// How an output fares.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -66,6 +72,7 @@ pub struct OutputGroup {
 #[derive(Default)]
 struct Now {
     there: bool,
+    twice: bool,
     gone_ms: Option<u64>,
     state: OutputState,
     /// The device's name ("Speakers" play on another at times).
@@ -144,10 +151,15 @@ impl Core {
                 name: clean(&output.name),
                 channels: output.channels.min(BLOCK_OUTPUTS),
                 id: output.id.clone(),
+                twice: output.twice,
             };
             if let Some(block) = self.know(unix_ms, &output, seen) {
                 there.insert(block);
-                self.outputs.now.entry(block).or_default().name = output.name;
+                let now = self.outputs.now.entry(block).or_default();
+                now.name = output.name;
+                if std::mem::replace(&mut now.twice, output.twice) != output.twice {
+                    self.notices.push(Notice::Ports);
+                }
             }
         }
         for known in &self.patch.known_outputs {
@@ -372,14 +384,21 @@ impl Core {
     pub fn output_groups(&self) -> Vec<OutputGroup> {
         let group = |k: &KnownOutput| {
             let now = self.outputs.now.get(&k.block);
+            let twice = now.is_some_and(|n| n.twice && n.there);
             OutputGroup {
                 block: k.block,
                 first: k.first(),
                 channels: k.outputs.len() as u16,
-                name: k.name.clone(),
+                name: match twice {
+                    true => format!("{} {TWICE_NAME}", k.name),
+                    false => k.name.clone(),
+                },
                 now: now.map_or(String::new(), |n| n.name.clone()),
                 there: now.is_some_and(|n| n.there),
-                state: now.map(|n| n.state.clone()).unwrap_or_default(),
+                state: match twice {
+                    true => OutputState::Failed(TWICE.to_string()),
+                    false => now.map(|n| n.state.clone()).unwrap_or_default(),
+                },
                 next: self
                     .outputs
                     .used

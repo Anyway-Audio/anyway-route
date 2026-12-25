@@ -166,6 +166,9 @@ any other output. `--no-speakers` offers none of them, nor does the null card.
 - **Pulled out**, an output is silent and what is routed to it stays: nothing is played anywhere
   else. The stream is received on, so it sounds again as soon as the device is back. Alert 34 says
   which are away, 35 which could not be opened.
+- **Two devices with one ID** (cheap ones of one make) are shown as one, "(two with one ID)", in red,
+  and can't be routed to: the system can't be told which is meant. With one of them pulled out the
+  other works.
 - **Open only while needed**: from the first route to 10 s after the last. At most 8 at once. Each is
   opened and closed on a thread of its own, so one that takes its time holds up no other.
 - **In step?** Each output finds its own delay: two on one computer can be some milliseconds apart.

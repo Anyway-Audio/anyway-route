@@ -3031,6 +3031,7 @@ impl MadeUp {
             name: id.to_string(),
             channels: OUTPUTS as u16,
             priority: 0,
+            twice: false,
         };
         self.0.lock().unwrap().look = Some(Look {
             outputs: ids.iter().map(output).collect(),

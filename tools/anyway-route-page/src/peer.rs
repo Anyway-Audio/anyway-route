@@ -661,7 +661,6 @@ members!(lenient Snapshot {
     "foundName" => found_name: text,
     "role" => role: |v| opt(v, string),
     "ports" => ports: |v| entries(v, record::<Port>),
-    "outputGroups" => output_groups: |v| list(v, record::<OutputGroupEntry>),
     "endpoints" => endpoints: |v| entries(v, record::<Endpoint>),
     "endpointsStale" => endpoints_stale: flag,
     "statuses" => statuses: |v| list(v, |x| pair(x, u32_, endpoint_status)),
@@ -685,6 +684,7 @@ members!(lenient Snapshot {
     "history" => history: |v| list(v, record::<HistoryEntry>),
     "clockHistory" => clock_history: |v| list(v, record::<ClockPointEntry>),
     "unsupported" => unsupported: |v| list(v, string),
+    "outputGroups" => output_groups: |v| list(v, record::<OutputGroupEntry>),
 });
 
 impl Snapshot {
