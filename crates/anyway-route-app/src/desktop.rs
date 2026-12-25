@@ -888,9 +888,22 @@ impl Inside {
             let of = |w: &Watched| (!w.up, !on(w), !w.own, w.conn);
             of(a).cmp(&of(b)).then_with(|| a.id.cmp(&b.id))
         });
+        // One only found says who it is while it answers: silent, it is the one it was.
+        let mut was: BTreeMap<&str, &String> = BTreeMap::new();
+        for (id, row) in self.rows.iter().filter(|(_, r)| !r.rows.is_empty()) {
+            let known = row.rows.iter().filter(|w| w.aid.is_some());
+            was.extend(known.map(|w| (w.id.as_str(), id)));
+        }
         let mut there: BTreeMap<String, Row> = BTreeMap::new();
-        for w in now {
+        for mut w in now {
             let mut id = known_by(w.aid, &w.id, &w.name);
+            let before = was.get(w.id.as_str()).filter(|_| !w.up && w.aid.is_none());
+            if let Some(before) = before {
+                id = before.to_string();
+                let rows = self.rows.get(&id).map(|r| r.rows.as_slice());
+                let same = rows.and_then(|r| r.iter().find(|b| b.id == w.id));
+                w.aid = same.and_then(|b| b.aid);
+            }
             let clone = |r: &Row| r.up() && w.up && r.name != w.name;
             if there.get(&id).is_some_and(clone) {
                 id = format!("{id} at {}", w.id);

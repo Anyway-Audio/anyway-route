@@ -401,6 +401,26 @@ fn one_chosen_from_the_list_is_kept_and_one_forgotten_is_gone() {
     assert_eq!(s.title, "B");
 }
 
+/// One only found, not added: silent, it is still the one it was, once in the list.
+#[test]
+fn one_only_found_that_is_lost_is_listed_once() {
+    let dir = Folder::new("found-lost");
+    let face = Face::serve("Desk", 1, 0);
+    let app = start(&dir, None, Some(face.port));
+    let s = until(&app, "its page", |s| page(s).is_some());
+    let id = s.engines[0].id.clone();
+    let port = face.gone();
+    until(&app, "lost", |s| s.summary == "1 engine, 1 does not answer");
+    for _ in 0..50 {
+        let s = app.shown();
+        assert_eq!((s.engines.len(), &s.engines[0].id), (1, &id), "{s:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _face = Face::serve("Desk", 1, port);
+    let s = until(&app, "back", |s| s.engines[0].ok);
+    assert_eq!(s.engines.len(), 1);
+}
+
 #[test]
 fn the_time_the_app_was_closed_is_said() {
     let dir = Folder::new("gap");
