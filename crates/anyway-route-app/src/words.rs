@@ -63,7 +63,14 @@ pub fn opening(who: &str) -> String {
 /// What drew the engine's page has ended ([`crate::page_life`] says when it is loaded again).
 pub const ENDED: &str = "This engine's page stopped";
 pub const ENDED_AGAIN: &str = "It is loaded again.";
-pub const ENDED_OFTEN: &str = "It stopped several times. It is loaded again in a minute.";
+pub const ENDED_OFTEN: &str = "It stopped several times, and is not loaded again by itself.";
+/// Under what only the person sets going again.
+pub const OPEN_AGAIN: &str = "Open it again";
+/// The web engine did not take the rules that keep a page in its place.
+pub const UNRULED: &str = "Engines' pages are not shown";
+pub const UNRULED_WHY: &str = "The web engine could not store its rules on this computer, and without them a page could disturb it. Is the disk full? The menu Engine opens the page in the browser.";
+/// In the window's title, while a page just loaded does not answer yet.
+pub const BUSY: &str = "the page is still busy loading";
 /// The same of the app's own page, which can no longer say it itself.
 pub const WINDOW_ENDED: &str = "the window stopped, and is tried again in a minute";
 
@@ -82,10 +89,10 @@ pub const NOTICES_FAIL_BRIEF: &str = "alerts do not show";
 pub const fn alerts_why(on: System) -> Option<&'static str> {
     match on {
         System::Mac => Some(
-            "macOS asks next whether Anyway may notify you: allow it, to be told when an engine is lost.",
+            "macOS asks next whether Anyway may notify you: allow it, to be told when an engine is lost while Anyway runs.",
         ),
         System::Phone => Some(
-            "You are asked next whether Anyway Audio may notify you: allow it, to be told when an engine is lost.",
+            "You are asked next whether Anyway Audio may notify you: allow it, to be told when an engine is lost while Anyway runs.",
         ),
         System::Windows | System::Linux => None,
     }
