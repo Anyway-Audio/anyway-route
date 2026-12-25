@@ -117,10 +117,16 @@ cat >"$work/sess.sh" <<'EOS'
 export LANG=C.UTF-8 LC_ALL=C.UTF-8
 anyway-desktop >/tmp/app.out 2>&1 &
 p=$!
-sleep 15
+# The connection to the page is looked for every half second (the web view may close it at once).
+i=0; seen=""
+while [ $i -lt 30 ]; do
+  sleep 0.5; i=$((i + 1))
+  c=$(ss -tnp 2>/dev/null | grep ESTAB | grep ':8080 ' || true)
+  [ -n "$c" ] && seen=$c
+done
 if kill -0 $p 2>/dev/null; then echo "ALIVE"; else echo "DEAD"; fi
 xwininfo -root -tree | grep '"' | sed 's/^ *//'
-ss -tnp 2>/dev/null | grep ESTAB | grep ':8080 '
+[ -n "$seen" ] && echo "$seen"
 kill $p 2>/dev/null
 wait $p 2>/dev/null
 echo "-- app said:"; cat /tmp/app.out
