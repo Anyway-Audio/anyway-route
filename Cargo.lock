@@ -125,9 +125,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-card-bridge"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a29b3ce6c3f865173476d91584a9a83202fb95f2534a30af74ca79970a3690c"
+checksum = "f423f24107868f76c251dad4f1c6ff3651803c003391bca0a889a5741e5ef89e"
 dependencies = [
  "anyway-card",
  "anyway-card-layout",
@@ -375,9 +375,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-stream"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b07299359495af17b6bfd31b30ec9aae1628acc94c2870e657920d98287c23c1"
+checksum = "465a64eeff3c89f6cbfad85c31e7ecb0b8acaf9694208e70e38051758cc13f52"
 dependencies = [
  "anyway-conformance",
  "anyway-dns",
@@ -393,9 +393,9 @@ dependencies = [
 
 [[package]]
 name = "anyway-stream-audio"
-version = "0.1.0-beta.13"
+version = "0.1.0-beta.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec0ed78bf6301d3aad0159830ded7797f2d86819330f268f133912f23cb6fa75"
+checksum = "26ced02dfb16949205c36ec6a667c2058036e40c1503a41f09d661a4420cc4f5"
 dependencies = [
  "anyway-stream",
  "cpal",
