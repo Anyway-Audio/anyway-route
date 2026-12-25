@@ -79,7 +79,8 @@ case "$family" in
   pacman)
     prepare='pacman -Syu --noconfirm --needed systemd sudo libcap xorg-server-xvfb xorg-xauth xorg-xwininfo iproute2 dbus binutils desktop-file-utils appstream >/dev/null'
     mkrepo='cd /repo && repo-add -q anytest.db.tar.gz *.pkg.tar.zst && printf "\n[anytest]\nSigLevel = Never\nServer = file:///repo\n" >>/etc/pacman.conf && pacman -Sy >/dev/null'
-    refresh='cd /repo && repo-add -q anytest.db.tar.gz *.pkg.tar.zst && pacman -Sy >/dev/null'
+    # A new database each time (repo-add cannot extract an old one on a bind mount), without the old app package.
+    refresh='cd /repo && rm -f anytest.* anyway-old.pkg.tar.zst && repo-add -q anytest.db.tar.gz *.pkg.tar.zst && pacman -Sy >/dev/null'
     inst='pacman -S --noconfirm --needed'
     inst_norec='pacman -S --noconfirm --needed'
     upgrade='pacman -U --noconfirm /work/new.pkg.tar.zst'
