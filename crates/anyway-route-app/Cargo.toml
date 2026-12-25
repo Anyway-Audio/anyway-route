@@ -33,6 +33,8 @@ anyway-control-face = { version = "=0.1.0-beta.12", features = ["std", "engine"]
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
 # The interfaces with their netmasks (the search's subnet), as Anyway Stream reads them.
 if-addrs = { version = "0.16", optional = true }
+# The clock that goes on while the computer sleeps (src/awake.rs).
+libc = "0.2"
 # Route's engine for listening. Default features off: without its feature `ptp` the code that
 # starts a PTP clock is not built in, and PtpPolicy::Never is the only policy (see
 # src/listen.rs, ptp_never).

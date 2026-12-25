@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+use super::*;
+
+const WALL: u64 = 1_798_207_500_000;
+
+/// Engines, and a clock that steps by half a second.
+struct Run {
+    w: Watch,
+    now: u64,
+    network: bool,
+    seen: Vec<Seen>,
+    events: Vec<(u64, EventKind, String)>,
+    told: Vec<(u64, Notice)>,
+}
+
+impl Run {
+    /// `n` engines that answer, the quiet after the start over.
+    fn of(n: usize) -> Run {
+        let seen = (0..n)
+            .map(|i| Seen {
+                id: format!("id{i:02}"),
+                name: format!("E{i:02}"),
+                up: true,
+                failed: Vec::new(),
+            })
+            .collect();
+        let mut run = Run {
+            w: Watch::new(0),
+            now: 0,
+            network: true,
+            seen,
+            events: Vec::new(),
+            told: Vec::new(),
+        };
+        run.pass(QUIET + 500);
+        run.events.clear();
+        assert_eq!(run.told, [], "nothing is told of a start");
+        run
+    }
+
+    fn pass(&mut self, ms: u64) {
+        let end = self.now + ms;
+        while self.now < end {
+            let (events, told) = self
+                .w
+                .look(self.now, WALL + self.now, self.network, &self.seen);
+            let event = |e: Event| (self.now, e.kind, e.name);
+            self.events.extend(events.into_iter().map(event));
+            self.told.extend(told.into_iter().map(|n| (self.now, n)));
+            self.now += 500;
+        }
+    }
+
+    fn titles(&mut self) -> Vec<String> {
+        let told = std::mem::take(&mut self.told);
+        told.into_iter().map(|(_, n)| n.title).collect()
+    }
+
+    fn kinds(&mut self) -> Vec<EventKind> {
+        std::mem::take(&mut self.events)
+            .into_iter()
+            .map(|(_, k, _)| k)
+            .collect()
+    }
+}
+
+#[test]
+fn a_loss_is_told_within_four_seconds_and_the_return_with_how_long_it_was() {
+    let mut r = Run::of(3);
+    let at = r.now;
+    r.seen[1].up = false;
+    r.pass(60_000);
+    assert!(r.told[0].0 - at <= 4_000, "{}", r.told[0].0 - at);
+    assert_eq!(
+        r.told[0].1,
+        Notice {
+            title: "E01 does not answer".into(),
+            body: "Whether its sound goes on is not known from here.".into()
+        }
+    );
+    assert_eq!(r.titles().len(), 1, "once");
+    r.seen[1].up = true;
+    r.pass(60_000);
+    assert_eq!(
+        r.told[0].1,
+        Notice {
+            title: "E01 is back".into(),
+            body: "It did not answer for 60 s.".into()
+        }
+    );
+    assert_eq!(r.titles().len(), 1);
+    assert_eq!(r.kinds(), [EventKind::Lost, EventKind::Back]);
+}
+
+#[test]
+fn a_blink_is_in_the_history_and_not_told() {
+    let mut r = Run::of(1);
+    r.seen[0].up = false;
+    r.pass(1_000);
+    r.seen[0].up = true;
+    r.pass(60_000);
+    assert_eq!(r.titles(), [""; 0]);
+    assert_eq!(r.kinds(), [EventKind::Lost, EventKind::Back]);
+}
+
+/// Lost, and back before the loss was told (it waited for others): neither is told.
+#[test]
+fn a_loss_over_before_it_was_told_takes_its_return_with_it() {
+    let mut r = Run::of(1);
+    r.seen[0].up = false;
+    r.pass(2_500);
+    assert_eq!(r.told, []);
+    r.seen[0].up = true;
+    r.pass(60_000);
+    assert_eq!(r.titles(), [""; 0]);
+}
+
+/// A switch goes: its 20 engines fall silent over two seconds, and come back over three.
+#[test]
+fn a_switch_that_goes_is_told_once() {
+    let mut r = Run::of(25);
+    for i in 0..20 {
+        r.seen[i].up = false;
+        if i % 5 == 4 {
+            r.pass(500);
+        }
+    }
+    r.pass(120_000);
+    let plain = |s: &str| s.replace(['\u{2068}', '\u{2069}'], "");
+    assert_eq!(r.told.len(), 1, "{:?}", r.told);
+    assert_eq!(r.told[0].1.title, "20 engines do not answer");
+    assert_eq!(plain(&r.told[0].1.body), "E00, E01, E02 and 17 more");
+    r.told.clear();
+    for i in 0..20 {
+        r.seen[i].up = true;
+        if i % 5 == 4 {
+            r.pass(500);
+        }
+    }
+    r.pass(120_000);
+    assert_eq!(r.titles(), ["20 engines are back"]);
+}
+
+#[test]
+fn one_that_comes_and_goes_is_told_as_such_and_then_left_alone() {
+    let mut r = Run::of(2);
+    for _ in 0..100 {
+        r.seen[0].up = false;
+        r.pass(10_000);
+        r.seen[0].up = true;
+        r.pass(10_000);
+    }
+    let titles = r.titles();
+    assert_eq!(
+        titles,
+        [
+            "E00 does not answer",
+            "E00 is back",
+            "E00 does not answer",
+            "E00 is back",
+            "E00 comes and goes"
+        ]
+    );
+    // 100 losses: seven lines, not two hundred.
+    assert_eq!(r.kinds().len(), 7);
+    r.pass(STEADY_AFTER + 10_000);
+    assert_eq!(r.titles(), ["E00 stays"]);
+    assert_eq!(r.kinds(), [EventKind::Steady]);
+    // And told of again as any other.
+    r.seen[0].up = false;
+    r.pass(10_000);
+    assert_eq!(r.titles(), ["E00 does not answer"]);
+}
+
+#[test]
+fn an_unsteady_one_that_stays_away_is_told() {
+    let mut r = Run::of(1);
+    for _ in 0..3 {
+        r.seen[0].up = false;
+        r.pass(1_000);
+        r.seen[0].up = true;
+        r.pass(1_000);
+    }
+    r.pass(10_000);
+    assert_eq!(r.titles(), ["E00 comes and goes"]);
+    r.seen[0].up = false;
+    r.pass(GONE_AFTER + 10_000);
+    assert_eq!(r.titles(), ["E00 does not answer"]);
+}
+
+#[test]
+fn what_fails_is_told_once_with_its_words() {
+    let mut r = Run::of(3);
+    r.seen[2].failed = vec!["Console mix: no sound arriving".into()];
+    r.pass(300_000);
+    assert_eq!(
+        r.told.iter().map(|t| &t.1).collect::<Vec<_>>(),
+        [&Notice {
+            title: "E02 needs attention".into(),
+            body: "Console mix: no sound arriving".into()
+        }]
+    );
+    r.told.clear();
+    // Over, and raised again and again: not told within ten minutes, then once more.
+    for _ in 0..20 {
+        r.seen[2].failed.clear();
+        r.pass(5_000);
+        r.seen[2].failed = vec!["Console mix: no sound arriving".into()];
+        r.pass(5_000);
+    }
+    assert_eq!(r.titles(), [""; 0]);
+    r.pass(SAME_AGAIN);
+    assert_eq!(r.titles(), ["E02 needs attention"]);
+}
+
+#[test]
+fn a_fault_over_in_a_moment_is_not_told() {
+    let mut r = Run::of(1);
+    r.seen[0].failed = vec!["late".into()];
+    r.pass(2_000);
+    r.seen[0].failed.clear();
+    r.pass(60_000);
+    assert_eq!(r.titles(), [""; 0]);
+    assert_eq!(r.kinds(), []);
+}
+
+#[test]
+fn many_faults_at_once_are_one_notice() {
+    let mut r = Run::of(20);
+    for s in &mut r.seen {
+        s.failed = vec!["clock lost".into(), "no sound arriving".into()];
+    }
+    r.pass(120_000);
+    assert_eq!(r.titles(), ["20 engines need attention"]);
+}
+
+#[test]
+fn the_computers_own_network_gone_is_told_as_that() {
+    let mut r = Run::of(20);
+    r.network = false;
+    r.pass(5_000);
+    for s in &mut r.seen {
+        s.up = false;
+    }
+    r.pass(300_000);
+    assert_eq!(r.titles(), ["This computer is off the network"]);
+    assert_eq!(r.kinds(), [], "no engine was seen to be lost");
+    r.network = true;
+    r.pass(5_000);
+    for s in &mut r.seen[1..] {
+        s.up = true;
+    }
+    r.pass(60_000);
+    // All but one are back: only that one is told.
+    assert_eq!(
+        r.titles(),
+        [
+            "This computer is on the network again",
+            "E00 does not answer"
+        ]
+    );
+    assert_eq!(r.kinds(), [EventKind::Gap, EventKind::Lost]);
+}
+
+#[test]
+fn after_a_wake_the_engines_have_time_to_answer_again() {
+    let mut r = Run::of(5);
+    r.now += 8 * 3_600_000;
+    r.w.quiet(r.now);
+    for s in &mut r.seen {
+        s.up = false;
+    }
+    r.pass(8_000);
+    for s in &mut r.seen[..3] {
+        s.up = true;
+    }
+    r.pass(120_000);
+    assert_eq!(r.titles(), ["2 engines do not answer"]);
+}
+
+#[test]
+fn an_engine_that_never_answered_is_neither_lost_nor_back() {
+    let mut r = Run::of(1);
+    r.seen.push(Seen {
+        id: "kept".into(),
+        name: "Kept".into(),
+        ..Seen::default()
+    });
+    r.pass(120_000);
+    r.seen[1].up = true;
+    r.pass(120_000);
+    assert_eq!(r.titles(), [""; 0]);
+    assert_eq!(r.kinds(), [EventKind::Found]);
+}
+
+#[test]
+fn one_no_longer_watched_is_not_told_of() {
+    let mut r = Run::of(2);
+    r.seen[0].up = false;
+    r.pass(2_000);
+    r.seen.remove(0);
+    r.pass(60_000);
+    assert_eq!(r.titles(), [""; 0]);
+}
+
+/// The worst: 200 engines, each lost, back and failing at random, for an hour.
+#[test]
+fn no_storm_tells_more_than_the_budget() {
+    let mut r = Run::of(200);
+    let mut x = 1u64;
+    for _ in 0..3_600 {
+        for s in &mut r.seen {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            if x.is_multiple_of(20) {
+                s.up = !s.up;
+            }
+            if x % 20 == 1 {
+                s.failed = vec![format!("fault {}", x % 97)];
+            }
+        }
+        r.pass(1_000);
+    }
+    let told = r.told.len() as u64;
+    // The budget, what one look may tell past it, and one a REFILL.
+    let most = 5 + 7 + 3_600_000 / REFILL;
+    assert!(told <= most, "{told} told, {most} at most");
+    let writes = r.events.len();
+    // About a line a minute and engine: the alerts' ends and beginnings.
+    assert!(writes < 200 * 3_600 / 10, "{writes}");
+}

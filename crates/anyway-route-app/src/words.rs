@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! What the apps say of the engines watched, in one place, so that phone and desktop say the
+//! same. Few plain words, nothing that is not known: a connection that is gone says nothing of
+//! the engine's sound.
+
+use anyway_route_core::view::{isolated, tree::names_run_isolated};
+
+/// The app's name.
+pub const APP: &str = "Anyway";
+/// The tray's and the menu's last entry.
+pub const QUIT: &str = "Quit: alerts stop, audio goes on";
+/// While no engine has been found.
+pub const LOOKING: &str = "Looking for engines";
+/// Under it.
+pub const LOOKING_LINES: [&str; 2] = [
+    "None has answered yet on this network.",
+    "If you know its address, type it.",
+];
+/// Engines are there and none is chosen.
+pub const CHOOSE: &str = "Choose an engine";
+/// Under what does not answer.
+pub const TRIED_AGAIN: &str = "It is tried again by itself.";
+/// Likewise.
+pub const SOUND_UNKNOWN: &str = "Whether its sound goes on is not known from here.";
+/// An engine with nothing to see to.
+pub const OK: &str = "ok";
+/// An engine kept from before, or typed, that has not answered since the app started.
+pub const NOT_YET: &str = "has not answered yet";
+/// An engine whose address another device has now.
+pub const ANOTHER: &str = "another device answers at its address";
+/// Why nothing was watched.
+pub const GAP_ASLEEP: &str = "This computer was asleep.";
+pub const GAP_CLOSED: &str = "The app was closed.";
+pub const GAP_NETWORK: &str = "This computer was off the network.";
+/// This computer has no network now.
+pub const NO_NETWORK: &str = "This computer is off the network.";
+/// Under an engine whose page has not answered.
+pub const PAGE_LINES: [&str; 2] = [
+    "The engine itself answers, and it is watched.",
+    "Its page is tried again by itself.",
+];
+/// Under an engine that serves no page.
+pub const NO_PAGE_LINES: [&str; 2] = [
+    "It answers, and it is watched.",
+    "It was started without its page, or its version has none.",
+];
+/// An address nobody can type.
+pub const TYPE_ADDRESS: &str = "Type an address or a name, for example 192.0.2.10";
+
+/// A time of day where the person is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: i32,
+    /// From 1.
+    pub month: u32,
+    pub day: u32,
+    /// From 0, Sunday.
+    pub weekday: u32,
+    pub hour: u32,
+    pub minute: u32,
+}
+
+/// Seconds since 1970 as the person's clock shows them. The system's, given by the app's
+/// object: a phone has its own way to ask.
+pub type LocalClock = std::sync::Arc<dyn Fn(u64) -> LocalTime + Send + Sync>;
+
+const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// `at` as it is said at `now` (both seconds since 1970): "14:05", with the day when it is not
+/// today's, with the year when it is not this one.
+pub fn time(clock: &LocalClock, at: u64, now: u64) -> String {
+    let (t, today) = (clock(at), clock(now));
+    let hour = format!("{:02}:{:02}", t.hour, t.minute);
+    if (t.year, t.month, t.day) == (today.year, today.month, today.day) {
+        return hour;
+    }
+    let day = DAYS[t.weekday as usize % 7];
+    let month = MONTHS[(t.month as usize).saturating_sub(1) % 12];
+    let year = if t.year == today.year {
+        String::new()
+    } else {
+        format!(" {}", t.year)
+    };
+    format!("{day} {} {month}{year} {hour}", t.day)
+}
+
+/// How long, roughly: "40 s", "3 min", "2 h 5 min", "3 days".
+pub fn long(ms: u64) -> String {
+    let s = ms / 1000;
+    match s {
+        0..=89 => format!("{s} s"),
+        90..=5_399 => format!("{} min", (s + 30) / 60),
+        5_400..=172_799 => {
+            let min = (s + 30) / 60;
+            match min % 60 {
+                0 => format!("{} h", min / 60),
+                m => format!("{} h {m} min", min / 60),
+            }
+        }
+        _ => format!("{} days", s / 86_400),
+    }
+}
+
+/// When nothing was watched, from and to in seconds since 1970, and why.
+pub fn gap(clock: &LocalClock, from: u64, to: u64, now: u64, why: &str) -> String {
+    let (from, to) = (time(clock, from, now), time(clock, to, now));
+    format!("Nothing was watched from {from} to {to}. {why}")
+}
+
+/// The button that takes a device.
+pub fn use_it(name: &str) -> String {
+    format!("Use {}", isolated(name))
+}
+
+/// Another device answers where one the person chose was to be.
+pub fn other_here(at: &str) -> String {
+    format!("Another device answers at {at}")
+}
+
+/// Which: `was` is the one that did before.
+pub fn other_who(name: &str, was: Option<&String>) -> String {
+    match was {
+        Some(was) => format!("It is {}; it was {was}.", isolated(name)),
+        None => format!("It is {}.", isolated(name)),
+    }
+}
+
+/// The disk took nothing: `why`, in the system's words.
+pub fn not_kept(why: &str) -> String {
+    format!("What is seen cannot be kept on this computer's disk ({why}).")
+}
+
+/// `n` engines in words.
+pub fn engines(n: usize) -> String {
+    match n {
+        1 => "1 engine".to_string(),
+        n => format!("{n} engines"),
+    }
+}
+
+/// The names of several: three at most, and how many more.
+pub fn names(of: &[String]) -> String {
+    const MOST: usize = 3;
+    if of.len() <= MOST {
+        return names_run_isolated(of);
+    }
+    let said: Vec<String> = of.iter().take(MOST).map(|n| isolated(n)).collect();
+    format!("{} and {} more", said.join(", "), of.len() - MOST)
+}
+
+/// All engines in a line: `off` of them do not answer, `ill` of the others need attention.
+pub fn summary(all: usize, off: usize, ill: usize) -> String {
+    if all == 0 {
+        return LOOKING.to_string();
+    }
+    let mut said = vec![engines(all)];
+    match off {
+        0 => {}
+        1 => said.push("1 does not answer".to_string()),
+        n => said.push(format!("{n} do not answer")),
+    }
+    match ill {
+        0 => {}
+        1 => said.push("1 needs attention".to_string()),
+        n => said.push(format!("{n} need attention")),
+    }
+    if off + ill == 0 {
+        said.push(if all == 1 { "well" } else { "all well" }.to_string());
+    }
+    said.join(", ")
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A clock in UTC, for tests.
+    pub(crate) fn utc() -> LocalClock {
+        std::sync::Arc::new(|at| {
+            // Howard Hinnant's civil_from_days, as the calendar defines it.
+            let days = (at / 86_400) as i64;
+            let z = days + 719_468;
+            let era = z.div_euclid(146_097);
+            let doe = z.rem_euclid(146_097);
+            let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let month = if mp < 10 { mp + 3 } else { mp - 9 };
+            LocalTime {
+                year: (yoe + era * 400 + i64::from(month <= 2)) as i32,
+                month: month as u32,
+                day: (doy - (153 * mp + 2) / 5 + 1) as u32,
+                weekday: ((days + 4) % 7) as u32,
+                hour: (at % 86_400 / 3_600) as u32,
+                minute: (at % 3_600 / 60) as u32,
+            }
+        })
+    }
+
+    /// 2026-12-25 14:05 UTC.
+    pub(crate) const NOW: u64 = 1_798_207_500;
+
+    #[test]
+    fn a_time_says_its_day_only_when_it_is_another() {
+        let c = utc();
+        assert_eq!(time(&c, NOW, NOW), "14:05");
+        assert_eq!(time(&c, NOW - 86_400, NOW), "Thu 24 Dec 14:05");
+        assert_eq!(time(&c, NOW - 365 * 86_400, NOW), "Thu 25 Dec 2025 14:05");
+    }
+
+    #[test]
+    fn a_gap_says_from_when_to_when_and_why() {
+        assert_eq!(
+            gap(&utc(), NOW - 15 * 3_600, NOW - 60, NOW, GAP_ASLEEP),
+            "Nothing was watched from Thu 24 Dec 23:05 to 14:04. This computer was asleep."
+        );
+    }
+
+    #[test]
+    fn how_long_is_said_roughly() {
+        let said = |s: u64| long(s * 1000);
+        assert_eq!(said(40), "40 s");
+        assert_eq!(said(180), "3 min");
+        assert_eq!(said(7_500), "2 h 5 min");
+        assert_eq!(said(7_200), "2 h");
+        assert_eq!(said(3 * 86_400), "3 days");
+    }
+
+    #[test]
+    fn the_summary_says_what_is_wrong_or_that_all_is_well() {
+        assert_eq!(summary(0, 0, 0), "Looking for engines");
+        assert_eq!(summary(1, 0, 0), "1 engine, well");
+        assert_eq!(summary(3, 0, 0), "3 engines, all well");
+        assert_eq!(summary(3, 1, 0), "3 engines, 1 does not answer");
+        assert_eq!(
+            summary(9, 2, 3),
+            "9 engines, 2 do not answer, 3 need attention"
+        );
+    }
+
+    #[test]
+    fn at_most_three_names_are_said() {
+        let of = |n: usize| -> Vec<String> { (0..n).map(|i| format!("E{i}")).collect() };
+        let plain = |s: String| s.replace(['\u{2068}', '\u{2069}'], "");
+        assert_eq!(plain(names(&of(5))), "E0, E1, E2 and 2 more");
+        assert!(plain(names(&of(2))).contains("E1"));
+    }
+}

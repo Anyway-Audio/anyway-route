@@ -314,6 +314,7 @@ dependencies = [
  "anyway-stream",
  "anyway-stream-audio",
  "if-addrs 0.16.0",
+ "libc",
  "serde",
  "serde_json",
  "tokio",
