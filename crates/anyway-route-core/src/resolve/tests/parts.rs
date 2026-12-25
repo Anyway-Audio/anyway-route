@@ -2453,3 +2453,102 @@ fn a_lost_first_path_goes_over_to_its_senders_new_address_unless_a_controller_se
         assert_eq!(joined, (!set).then_some(shown));
     }
 }
+
+/// Rule 20: an address that another name has only where the stream had moved to is left for the one
+/// its description says, if that is its own.
+#[test]
+fn a_stream_whose_new_address_is_taken_goes_back_to_its_own() {
+    let mut sim = super::sim(&[super::sub(1, "Pulpit", Some(&of("Pulpit", 1, GROUP)))]);
+    sim.found(&of("Pulpit", 1, GROUP), 1);
+    sim.report(1, playing());
+    sim.found(&of("Pulpit", 2, "239.10.0.2"), 2);
+    let acts = sim.at(3_000);
+    assert_eq!(
+        joins(&acts).last().map(|s| s.origin),
+        Some(host(2)),
+        "it moved"
+    );
+    let mut renamed = of("Vox", 2, "239.10.0.2");
+    renamed.session_version = 2;
+    let acts = sim.found(&renamed, 2);
+    assert_eq!(joins(&acts).last().map(|s| s.origin), Some(host(1)), "back");
+    assert_eq!(sim.r.state(1).unwrap().taken, None);
+}
+
+/// Rule 20: a person is asked only where the announcement of its name gives whom it played last.
+#[test]
+fn a_person_is_asked_where_the_name_gives_who_played() {
+    let own = Source {
+        over: Some("Vox".into()),
+        ..announced(of("Pulpit", 1, GROUP), 1)
+    };
+    for (last, again) in [(None, true), (Some(1), true), (Some(9), false)] {
+        let mut sub = playing_from([None, None]);
+        (sub.state.fine, sub.last_from) = (Fine::Missing, last.map(host));
+        evaluate(
+            &mut sub,
+            std::slice::from_ref(&own),
+            true,
+            100_000,
+            &mut Vec::new(),
+        );
+        assert_eq!(sub.state.taken.as_deref(), Some("Vox"));
+        assert!(sub.state.untold);
+        assert_eq!(sub.state.again, again, "{last:?}");
+    }
+}
+
+/// Rule 21: one that goes by its address for good is still described by what is announced there; one
+/// that goes by its SDP until its own is announced is not.
+#[test]
+fn what_is_announced_at_an_address_describes_it() {
+    let stored = of("Pulpit", 1, GROUP);
+    let wide = StreamInfo {
+        channels: 4,
+        ..of("Pulpit", 7, GROUP)
+    };
+    let there = StreamInfo {
+        destination: "239.10.0.2".parse().unwrap(),
+        ..wide.clone()
+    };
+    let mut patch = super::sub(1, "Pulpit", Some(&stored));
+    patch.follow = Some(Follow::Address);
+    let mut sim = super::sim(&[patch]);
+    assert!(joins(&sim.found(&there, 8)).is_empty(), "it is not moved");
+    assert_eq!(joins(&sim.found(&wide, 7)), vec![&wide]);
+}
+
+/// Rule 19: the filter a controller set stands however long nothing comes.
+#[test]
+fn a_filter_that_was_set_stands_through_a_silence() {
+    let filtered = |n: u8, version: u64| StreamInfo {
+        source: Some(host(n)),
+        session_version: version,
+        ..of("Pulpit", 1, GROUP)
+    };
+    let patch = super::sub(1, "Pulpit", Some(&filtered(21, 1)));
+    for (set, source) in [(true, 21), (false, 5)] {
+        let mut sim = super::sim(&[]);
+        match set {
+            true => sim.call(|r, now| r.upsert_set(now, &patch)),
+            false => sim.upsert(&patch),
+        };
+        sim.at(5_000);
+        assert_eq!(sim.fine(1), Fine::Missing);
+        sim.found(&filtered(5, 2), 1);
+        assert_eq!(sim.r.joined(1).unwrap().0.source, Some(host(source)));
+    }
+}
+
+/// Which announcements have had its name is known as long as they are held.
+#[test]
+fn announcements_that_are_gone_are_forgotten() {
+    let mut sub = playing_from([Some(1), None]);
+    sub.named = vec!["sap 192.0.2.8 8".into(), "sap 192.0.2.3 3".into()];
+    let behind = Source {
+        behind: vec![announced(of("Vox", 3, GROUP), 1)],
+        ..announced(of("Pulpit", 1, GROUP), 2)
+    };
+    sub.learn_aliases(&[behind]);
+    assert_eq!(sub.named, ["sap 192.0.2.3 3", "sap 192.0.2.1 1"]);
+}
