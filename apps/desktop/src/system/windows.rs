@@ -49,15 +49,49 @@ unsafe fn hear(view: &ICoreWebView2, app: &AppHandle) -> Result<()> {
     let mut token = 0;
     // SAFETY: each call is to the live web view on its own thread; the texts live through theirs.
     unsafe {
+        // First, whatever becomes of the rest.
+        let to = app.clone();
+        view.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                args.ProcessFailedKind(&mut kind)?;
+                match kind {
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
+                        shell::told(&to, Told::Gone)
+                    }
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
+                        shell::told(&to, an_end())
+                    }
+                    // The others are started again by the web engine itself.
+                    _ => {}
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        // wry has destroyed the web view's window by now.
+        let to = app.clone();
+        view.add_WindowCloseRequested(
+            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
+                shell::told(&to, Told::Gone);
+                Ok(())
+            })),
+            &mut token,
+        )?;
+
         let settings = view.Settings()?;
         // window.chrome.webview.postMessage, which window.ipc stands on.
         settings.SetIsWebMessageEnabled(false)?;
         settings.SetAreDefaultScriptDialogsEnabled(false)?;
         // Requests to the program's own addresses: none to ipc:, and of the app's own page only
         // what a page is made of, so that no text can be sent there.
-        let ipc = HSTRING::from("http://ipc.localhost/*");
+        // Taken out by the very words wry has put in.
         let own = HSTRING::from("http://tauri.localhost/*");
-        for of in [&ipc, &own] {
+        for of in [
+            &HSTRING::from("http://ipc.*"),
+            &HSTRING::from("http://tauri.*"),
+        ] {
             match view.cast::<ICoreWebView2_22>() {
                 Ok(v) => v.RemoveWebResourceRequestedFilterWithRequestSourceKinds(
                     of,
@@ -144,35 +178,6 @@ unsafe fn hear(view: &ICoreWebView2, app: &AppHandle) -> Result<()> {
                 {
                     shell::told(&to, Told::Failed(url));
                 }
-                Ok(())
-            })),
-            &mut token,
-        )?;
-        let to = app.clone();
-        view.add_ProcessFailed(
-            &ProcessFailedEventHandler::create(Box::new(move |_, args| {
-                let Some(args) = args else { return Ok(()) };
-                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
-                args.ProcessFailedKind(&mut kind)?;
-                match kind {
-                    COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
-                        shell::told(&to, Told::Gone)
-                    }
-                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
-                        shell::told(&to, an_end())
-                    }
-                    // The others are started again by the web engine itself.
-                    _ => {}
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
-        // wry has destroyed the web view's window by now.
-        let to = app.clone();
-        view.add_WindowCloseRequested(
-            &WindowCloseRequestedEventHandler::create(Box::new(move |_, _| {
-                shell::told(&to, Told::Gone);
                 Ok(())
             })),
             &mut token,
