@@ -355,7 +355,10 @@ impl World {
             let who = who.map(|e| (e.aid, e.name.clone()));
             self.say(format!("takes the other at {at}: {who:?}"));
             self.saved.insert(at, who);
-            self.type_in(at);
+            let had = self.rows();
+            self.bench.inside.taken_at(&addr(at));
+            (self.meant, self.meant_as) = (None, (at, String::new()));
+            self.replaced(had, at);
             return;
         }
         let on = |e: &Eng| e.gone == 0 && e.seen.is_some() && e.row == id;
@@ -369,7 +372,31 @@ impl World {
         self.say(format!("chooses {name} #{n}"));
         self.saved.insert(at, Some(who));
         (self.meant, self.meant_as) = (Some(n), (at, name));
+        let had = self.rows();
         self.bench.inside.choose_id(id);
+        self.replaced(had, at);
+    }
+
+    fn rows(&self) -> Vec<String> {
+        self.bench.inside.rows.keys().cloned().collect()
+    }
+
+    /// What is taken at `at` puts the one that was there out of the list, and nobody else.
+    fn replaced(&mut self, had: Vec<String>, at: u8) {
+        let now = self.rows();
+        for id in had.iter().filter(|id| !now.contains(id)) {
+            for n in 0..self.engines.len() {
+                let e = &self.engines[n];
+                if e.row != *id || e.seen.is_none() {
+                    continue;
+                }
+                if e.gone == 0 || e.seen.as_ref().is_some_and(|s| s.1 != at) {
+                    self.wrong(format!("#{n} is put out by what is taken at {at}"));
+                }
+                let seen = self.engines[n].seen.take();
+                seen.map(|(name, ..)| self.told.remove(&name));
+            }
+        }
     }
 
     /// What [`Inside::forget`] of row `id` does to what is saved.

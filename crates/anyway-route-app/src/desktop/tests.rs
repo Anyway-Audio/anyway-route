@@ -531,15 +531,96 @@ fn a_clone_at_the_address_of_the_one_chosen_is_not_opened_after_a_start() {
     lobby.own = true;
     let s = b.see(std::slice::from_ref(&lobby));
     assert_eq!((s.title.as_str(), on(&b)), ("Desk", None));
-    assert_eq!(s.summary, "2 engines, 1 does not answer");
     assert!(offer(&s).is_some());
-    // The person lets go of Desk: Lobby, which has the address, stays, and stays saved.
+    // Desk has not answered since the start, and its ID answers where it was: no ghost of it.
+    assert_eq!(names(&s), [("Lobby", "ok")]);
+    assert!(!s.problem);
+}
+
+/// A clone has the address of one that is lost, and the person lets go of that one: the address
+/// stays saved, for the clone.
+#[test]
+fn to_forget_one_takes_no_address_from_another() {
+    let mut b = bench("address");
+    b.see(&[up(10, 7, "Desk", 1, 1)]);
+    b.see(&[]);
+    let mut lobby = up(10, 7, "Lobby", 2, 2);
+    lobby.own = true;
+    let s = b.see(std::slice::from_ref(&lobby));
+    assert_eq!(s.summary, "2 engines, 1 does not answer");
     let control = b.inside.control.clone();
     control.add("192.0.2.10:65000");
     b.inside.forget(&s.engines[0].id);
     assert!(control.saved_as("192.0.2.10:65000").is_some());
     let s = b.see(&[lobby]);
     assert_eq!(names(&s), [("Lobby", "ok")]);
+}
+
+/// The one chosen was renamed while the app was closed, and the person takes the offer (review
+/// n9): one engine, in the window, after another start too.
+#[test]
+fn one_renamed_while_the_app_was_closed_is_taken_by_one_press() {
+    let mut b = bench("n9");
+    let s = b.see(&[up(10, 7, "Desk", 1, 1)]);
+    b.choose(&s, "Desk");
+    b.see(&[up(10, 7, "Desk", 1, 1)]);
+    let mut b = b.again();
+    b.see(&[down(10, 7, "Desk")]);
+    let mut w = up(10, 7, "Stage", 1, 2);
+    w.own = true;
+    let s = b.see(std::slice::from_ref(&w));
+    b.inside.choose_id(&offer(&s).unwrap());
+    let s = b.see(std::slice::from_ref(&w));
+    assert_eq!((names(&s), on(&b).is_some()), (vec![("Stage", "ok")], true));
+    let mut b = b.again();
+    // The list still has its old name.
+    b.see(&[down(10, 7, "Desk")]);
+    let s = b.see(&[w]);
+    assert_eq!((names(&s), on(&b).is_some()), (vec![("Stage", "ok")], true));
+}
+
+/// Taken in the place of one that is gone: that one goes from the list by the same press, unless
+/// the two are known to be two.
+#[test]
+fn what_is_taken_in_the_place_of_another_leaves_no_ghost_of_it() {
+    // Another ID at the address: the mirror says who, and nothing else of it.
+    let mut b = bench("taken-other");
+    let mut desk = up(10, 7, "Desk", 1, 1);
+    desk.own = true;
+    let s = b.see(std::slice::from_ref(&desk));
+    b.choose(&s, "Desk");
+    b.see(std::slice::from_ref(&desk));
+    let mut w = down(10, 7, "Desk");
+    let (aid, name) = (Some([8; 16]), "Lobby".to_string());
+    w.other = Some(control::Other {
+        aid,
+        name,
+        first: false,
+    });
+    b.see(&[w]);
+    b.inside.taken_at("192.0.2.10:65000");
+    let mut lobby = up(10, 8, "Lobby", 2, 2);
+    lobby.own = true;
+    let s = b.see(&[lobby]);
+    assert_eq!((names(&s), on(&b).is_some()), (vec![("Lobby", "ok")], true));
+    // One ID, another name; seen elsewhere before, or not.
+    for known in [false, true] {
+        let mut b = bench(&format!("taken-{known}"));
+        let mut both = vec![up(10, 7, "Desk", 1, 1)];
+        if known {
+            both.push(up(11, 7, "Lobby", 2, 2));
+        }
+        let s = b.see(&both);
+        b.choose(&s, "Desk");
+        b.see(&both);
+        b.see(&[]);
+        let lobby = up(10, 7, "Lobby", 3, 2);
+        let s = b.see(std::slice::from_ref(&lobby));
+        b.inside.choose_id(&offer(&s).unwrap());
+        let s = b.see(&[lobby]);
+        assert_eq!(s.engines.len(), if known { 2 } else { 1 }, "{known}");
+        assert!(on(&b).is_some());
+    }
 }
 
 /// The engine chosen goes to a new address, and a clone of its name gets the old one, at once.

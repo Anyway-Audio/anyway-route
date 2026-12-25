@@ -50,6 +50,9 @@
 //! - One that comes up at a new address with the ID and the name of one that is silent, and
 //!   another number, is listed as that one: started again, or a clone, nobody can tell.
 //!
+//! - One that has not answered since the app started, whose ID answers now at its address by another
+//!   name, was renamed meanwhile: its old name leaves the list.
+//!
 //! **The window follows an engine only by that number.** Otherwise it stays with the address it is
 //! on, and any other that may be the engine there (started again elsewhere, a clone, another at
 //! its address) is offered, never opened by itself.
@@ -941,13 +944,7 @@ impl Inside {
         if let Some(row) = other {
             let taken = self.control.shown_now(&row);
             if taken.is_some_and(|shown| self.control.use_this(&shown).is_ok()) {
-                // Whoever goes on answering there on that connection.
-                self.choose(Chosen {
-                    id: None,
-                    place: row.clone(),
-                    row,
-                    name: String::new(),
-                });
+                self.taken_at(&row);
             }
             return;
         }
@@ -959,7 +956,31 @@ impl Inside {
                 let _ = self.control.add_shown(&shown);
             }
         }
+        // Taken in the place of the one chosen, which is gone: that one goes from the list, unless
+        // this one was elsewhere before. Then they are two.
+        let new = self.rows.get(id).filter(|r| r.places.len() == 1);
+        let replaced = new.and_then(|new| {
+            let old = self.rows.values().find(|r| self.is_chosen(r))?;
+            let there = old.places[0] == new.places[0];
+            (old.id != new.id && !old.up() && new.up() && there).then(|| old.id.clone())
+        });
         self.choose_row(id);
+        if let Some(old) = replaced {
+            self.rows.remove(&old);
+        }
+    }
+
+    /// The person took the other device at the address `row`, one of theirs: whoever goes on
+    /// answering there on that connection. The one that was there is not theirs any more.
+    fn taken_at(&mut self, row: &str) {
+        self.rows
+            .retain(|_, r| r.up() || r.places[0] != row || !r.rows.iter().any(|w| w.id == row));
+        self.choose(Chosen {
+            id: None,
+            place: row.to_string(),
+            row: row.to_string(),
+            name: String::new(),
+        });
     }
 
     /// The window goes to the row `id`, where it answers now.
@@ -1280,6 +1301,9 @@ impl Inside {
     fn add_row(&mut self, w: Watched, at: String, steady: u64) {
         if w.up {
             self.no_more_blank(&at);
+            // Renamed while the app was closed.
+            let old = |r: &Row| !r.was_up && w.aid.is_some() && r.aid == w.aid && r.places[0] == at;
+            self.rows.retain(|_, r| !old(r));
         }
         let mut id = known_by(w.aid, &at, &w.name);
         if self.rows.contains_key(&id) {
