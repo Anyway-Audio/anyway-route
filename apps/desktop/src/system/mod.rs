@@ -29,6 +29,8 @@ pub use windows::*;
 pub enum Told {
     /// Its rules hold: an engine's page may be loaded.
     Ruled,
+    /// It did not take them: no engine's page is.
+    Unruled,
     /// This address did not open.
     Failed(tauri::Url),
     /// The process that draws the page has ended, or hangs: what stands in the window is a

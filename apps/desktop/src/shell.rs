@@ -83,6 +83,8 @@ enum Stay {
     Picking,
     /// The page does not open.
     Stuck,
+    /// The web engine did not take its rules.
+    Unruled,
     /// The page's process ended; true: again and again, and it is not loaded again by itself.
     Ended(bool),
 }
@@ -101,6 +103,8 @@ struct Shell {
     stay: Mutex<Stay>,
     /// The web engine keeps to its rules (src/system).
     ruled: AtomicBool,
+    /// It did not take them.
+    unruled: AtomicBool,
     /// The web view is out of sight and reach: what is in it is not what the title says.
     covered: AtomicBool,
     /// When the web view's process ended, as far back as counts.
@@ -247,6 +251,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         drawn: Mutex::new(None),
         stay: Mutex::new(Stay::No),
         ruled: AtomicBool::new(false),
+        unruled: AtomicBool::new(false),
         covered: AtomicBool::new(false),
         ends: Mutex::new(Vec::new()),
         ended: AtomicBool::new(false),
@@ -366,6 +371,7 @@ fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Res
     let goes = app.clone();
     let shell = app.state::<Shell>();
     shell.ruled.store(false, Ordering::SeqCst);
+    shell.unruled.store(false, Ordering::SeqCst);
     shell.covered.store(false, Ordering::SeqCst);
     let mut builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App(to.into()))
         .title("Anyway")
@@ -514,6 +520,13 @@ pub fn told(app: &AppHandle, told: Told) {
                 shell.ruled.store(true, Ordering::SeqCst);
                 if let Some(w) = w {
                     said("the page", shell.onward(&w));
+                }
+            }
+            (Told::Unruled, w) => {
+                shell.unruled.store(true, Ordering::SeqCst);
+                let aimed = lock(&shell.guard).aimed().is_some();
+                if let (Some(w), Some(view), true) = (w, shell.view(), aimed) {
+                    said("the page", shell.go(&w, &view));
                 }
             }
             (Told::Failed(url), Some(w)) => {
@@ -708,6 +721,9 @@ impl Shell {
 
     /// What the core says, and what does not work in this window, which only the shell knows.
     fn with_own(&self, mut shown: Shown) -> Shown {
+        // Not for want of notifications: who refused them on purpose would have the tray's mark of
+        // trouble for good, and see no other.
+        shown.problem |= shown.trouble.is_some() || self.ended.load(Ordering::SeqCst);
         let own = [
             (&self.ended, say::WINDOW_ENDED),
             (&self.unnotified, say::NOTICES_FAIL),
@@ -797,13 +813,27 @@ impl Shell {
         if self.stays() != Stay::No || lock(&self.guard).aimed().is_some() {
             return Ok(());
         }
-        self.go(&w, &view)
+        self.go_again(&w, &view)
+    }
+
+    /// As `go`, asked for by the person: a web engine that took no rules is given them anew.
+    fn go_again(&self, window: &WebviewWindow, view: &View) -> tauri::Result<()> {
+        if let (true, View::Page { url, .. }) = (self.unruled.load(Ordering::SeqCst), view) {
+            lock(&self.guard).aim(Some(url));
+            self.remake(window);
+            return Ok(());
+        }
+        self.go(window, view)
     }
 
     /// Takes the window to what `view` is about: over the app's own page, always.
     fn go(&self, window: &WebviewWindow, view: &View) -> tauri::Result<()> {
         lock(&self.error).clear();
         let page = match view {
+            View::Page { .. } if self.unruled.load(Ordering::SeqCst) => {
+                *lock(&self.stay) = Stay::Unruled;
+                None
+            }
             View::Page { url, .. } => Some(url.as_str()),
             View::Say { .. } => None,
         };
@@ -966,6 +996,11 @@ impl Shell {
             View::Page { engine, .. } => match self.stays() {
                 Stay::Picking => (words::CHOOSE.into(), Vec::new(), None),
                 Stay::Stuck => (words::PAGE_STUCK.into(), Vec::new(), None),
+                Stay::Unruled => {
+                    let again = (engine.clone(), say::OPEN_AGAIN.to_string());
+                    let why = vec![say::UNRULED_WHY.to_string()];
+                    (say::UNRULED.into(), why, Some(again))
+                }
                 Stay::Ended(often) => {
                     let then = if often {
                         say::ENDED_OFTEN
@@ -1173,7 +1208,7 @@ fn do_act(app: &AppHandle, act: Act) {
             if let Some(view @ View::Page { .. }) = shell.view() {
                 *lock(&shell.stay) = Stay::No;
                 lock(&shell.ends).clear();
-                said("reload", shell.go(&w, &view));
+                said("reload", shell.go_again(&w, &view));
             }
         }
         Act::Browser => {
