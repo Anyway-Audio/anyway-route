@@ -1175,7 +1175,7 @@ fn a_take_does_what_its_list_said_or_nothing() {
                     t.check(&m, &ds, at_ms, true);
                     let what = |t: &Take| -> Vec<ListStep> {
                         let l = t.list().steps.into_iter();
-                        l.filter(|s| s.cancel != "").collect()
+                        l.filter(|s| !s.cancel.is_empty()).collect()
                     };
                     if locks[who].edits.iter().all(|e| e.fit != Fit::Gone) {
                         assert_eq!(what(&t), what(&locks[who]), "seed {seed}");
