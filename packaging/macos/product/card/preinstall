@@ -1,0 +1,19 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# The Sound card choice's preinstall (docs/packaging/macos.md), run by macOS Installer as root
+# before the driver is put in place: the driver in place is removed first, whatever build it was
+# (one installed by hand with Anyway Stream's install.sh, of another shared-memory layout, or by
+# the single package of the releases before this one), so that only this package's files are in
+# the bundle; and a legacy Paradiso.driver (the card's old name) is removed too: two cards would
+# both be offered. Core Audio is restarted by the postinstall.
+
+set -u
+hal=/Library/Audio/Plug-Ins/HAL
+for d in Anyway.driver Paradiso.driver; do
+  if [ -e "$hal/$d" ] || [ -L "$hal/$d" ]; then
+    /bin/rm -rf "$hal/$d" && echo "anyway-route: removed the driver that was in place, $hal/$d"
+  fi
+done
+exit 0

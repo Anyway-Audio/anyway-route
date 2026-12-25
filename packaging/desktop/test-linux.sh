@@ -160,14 +160,19 @@ wait_up() {
   done
 }
 wait_up
+in_it 'echo "a route of the user" >/home/tester/.config/anyway-route/marker; chown tester: /home/tester/.config/anyway-route/marker'
+sleep 5
 pid=$(as_tester 'systemctl --user show -p MainPID --value anyway-route')
 [ -n "$pid" ] && [ "$pid" != 0 ] || fail "no engine process"
-engine_sums() { in_it "for f in /usr/bin/anyway-route /usr/lib/systemd/user/anyway-route.service /usr/lib/systemd/system/anyway-route.service /usr/lib/anyway-route/package-setup; do sha256sum \$f; done; cd /home/tester/.config/anyway-route && sha256sum * ; ls -la /home/tester/.config/anyway-route | wc -l"; }
+# The engine's files, and the user's own in the folder the engine keeps its routes in: a marker of
+# ours stands for them (the engine's own writes there, while it runs, are not the test's business).
+engine_sums() { in_it "for f in /usr/bin/anyway-route /usr/lib/systemd/user/anyway-route.service /usr/lib/systemd/system/anyway-route.service /usr/lib/anyway-route/package-setup /home/tester/.config/anyway-route/service.env /home/tester/.config/anyway-route/marker; do sha256sum \$f; done; ls /home/tester/.config/anyway-route"; }
 sums=$(engine_sums)
 same_engine() {
   [ "$(as_tester 'systemctl --user show -p MainPID --value anyway-route')" = "$pid" ] || fail "$1: the engine's process changed"
   [ "$(as_tester 'systemctl --user is-active anyway-route')" = active ] || fail "$1: the engine does not run"
-  [ "$(engine_sums)" = "$sums" ] || fail "$1: the engine's files or the user's folder changed"
+  now=$(engine_sums)
+  [ "$now" = "$sums" ] || { printf '%s\n' "$sums" >"$work/sums-before"; printf '%s\n' "$now" >"$work/sums-now"; diff "$work/sums-before" "$work/sums-now" || true; fail "$1: the engine's files or the user's folder changed"; }
 }
 
 # --- 4. Update the app from OLD to NEW, through the repository.

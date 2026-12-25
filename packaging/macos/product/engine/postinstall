@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# The Engine choice's postinstall (docs/packaging/macos.md), run by macOS Installer as root after
+# the files are in place (/usr/local/bin/anyway-route, /usr/local/share/anyway-route): sets up
+# and starts the launchd agent for the user signed in at the screen. start-agent.sh gives it
+# --card virtual when the Anyway Card is on the Mac, whichever choice or earlier package put it
+# there. With nobody signed in (a remote install) it says so, and the user runs
+# /usr/local/share/anyway-route/start-agent.sh once.
+
+set -u
+user=$(stat -f %Su /dev/console 2>/dev/null || true)
+case "$user" in
+  "" | root | loginwindow | _mbsetupuser)
+    echo "anyway-route: nobody is signed in at the screen; run /usr/local/share/anyway-route/start-agent.sh as the user who runs it"
+    exit 0
+    ;;
+esac
+uid=$(id -u "$user") || exit 0
+# As that user, in that user's launchd domain.
+launchctl asuser "$uid" sudo -H -u "$user" /bin/sh /usr/local/share/anyway-route/start-agent.sh || \
+  echo "anyway-route: the agent was not started; run /usr/local/share/anyway-route/start-agent.sh as $user"
+exit 0

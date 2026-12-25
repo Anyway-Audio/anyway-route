@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  SPDX-License-Identifier: AGPL-3.0-or-later
+  Copyright (C) 2026 Chase Fiore
+
+  The Distribution file of the Anyway installer (packaging/macos/build-product.sh fills in
+  @VERSION@; docs/packaging/macos.md): three choices, all on by default, with the Customize
+  button. Each choice is a package of its own (a "component"):
+    app     Anyway.app, in /Applications                       audio.anyway.desktop.pkg
+    engine  the Anyway Route program and its launchd agent      audio.anyway.route.pkg
+    card    the Anyway Card, a Core Audio plug-in               audio.anyway.card.pkg
+  The engine's component keeps the identifier of the single package of the releases before it,
+  so that an update from that one replaces its receipt and files in place.
+  The card and the engine of one release are built on one shared-memory layout and refuse each
+  other when it differs, so the card is never installed without the engine of its release: the
+  engine's choice stays on while the card's is (selected: my.choice.selected || choices.card.selected).
+-->
+<installer-gui-script minSpecVersion="1">
+  <title>Anyway</title>
+  <options customize="allow" require-scripts="false" rootVolumeOnly="true" hostArchitectures="arm64"/>
+  <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
+  <choices-outline>
+    <line choice="app"/>
+    <line choice="engine"/>
+    <line choice="card"/>
+  </choices-outline>
+  <choice id="app" title="Anyway" description="The app: finds engines on the network and opens their routing page. It never starts or stops audio." start_selected="true">
+    <pkg-ref id="audio.anyway.desktop.pkg"/>
+  </choice>
+  <choice id="engine" title="Engine" description="Anyway Route: sends and receives AES67 audio. Runs in the background, from login." start_selected="true" selected="my.choice.selected || choices.card.selected">
+    <pkg-ref id="audio.anyway.route.pkg"/>
+  </choice>
+  <choice id="card" title="Sound card" description="The Anyway Card, a sound card for this Mac. Core Audio restarts, so sound stops for a moment." start_selected="true">
+    <pkg-ref id="audio.anyway.card.pkg"/>
+  </choice>
+  <pkg-ref id="audio.anyway.desktop.pkg" version="@VERSION@" onConclusion="none">anyway-app.pkg</pkg-ref>
+  <pkg-ref id="audio.anyway.route.pkg" version="@VERSION@" onConclusion="none">anyway-engine.pkg</pkg-ref>
+  <pkg-ref id="audio.anyway.card.pkg" version="@VERSION@" onConclusion="none">anyway-card.pkg</pkg-ref>
+  <!-- A running app is closed first (the installer asks). The engine is another program. -->
+  <pkg-ref id="audio.anyway.desktop.pkg">
+    <must-close>
+      <app id="audio.anyway.desktop"/>
+    </must-close>
+  </pkg-ref>
+</installer-gui-script>
