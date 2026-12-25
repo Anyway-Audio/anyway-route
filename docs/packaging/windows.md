@@ -64,7 +64,7 @@ certificate (below).
     msiexec /i anyway-route-<version>-x86_64-pc-windows-msvc.msi /qn NOSTART=1
     msiexec /x anyway-route-<version>-x86_64-pc-windows-msvc.msi /qn          # remove
 
-    msiexec /i anyway-route-<version>-x86_64-pc-windows-msvc.msi REINSTALL=ALL REINSTALLMODE=vomus /qn /norestart   # repair
+    msiexec /i anyway-route-<version>-x86_64-pc-windows-msvc.msi REINSTALL=ALL REINSTALLMODE=vamus /qn /norestart   # repair
 
 `msiexec /f` takes no properties: `/qn`, `/norestart` and `REBOOT=` after it are ignored, and the
 run uses the default restart behaviour. A repair stops the program first (the task removal), so no
