@@ -1702,8 +1702,8 @@ jobs:
   # It asks in a step, not in an `if`: there `needs.*` takes in the jobs further up as well, and
   # one of those is skipped on every tag (the unsigned Mac package).
   # The desktop app's packages (docs/packaging/desktop-linux.md, packaging/desktop/, and the
-  # product archive of docs/packaging/macos.md), built with the stand-in program of
-  # packaging/desktop/stub until the app (apps/desktop) is in the tree. ONLY in a run by hand with
+  # product archive of docs/packaging/macos.md), built from the app (apps/desktop), which
+  # this job needs in the tree. ONLY in a run by hand with
   # `desktop_packages` set: no tag, no pull request starts them. They are not in "ready"'s
   # needs and make no file the release job takes (it takes anyway-route-*, from the artifact
   # release-<version>; these artifacts are named desktop-*): nothing here is published, and no
@@ -1722,12 +1722,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: The stand-in program, on the oldest system that is to run it (glibc 2.35)
+      - name: The app (apps/desktop), on the oldest system that is to run it (glibc 2.35), and its notices
         run: |
           set -euo pipefail
+          [ -f apps/desktop/Cargo.toml ] || { echo "::error::no apps/desktop in this tree: this job needs the tree that has the app"; exit 1; }
           sudo apt-get -qq update
-          sudo apt-get -qq install -y --no-install-recommends gcc libc6-dev pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev binutils
-          sh packaging/desktop/stub/build.sh "$VERSION" "$RUNNER_TEMP/anyway-desktop"
+          sudo apt-get -qq install -y --no-install-recommends pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libdbus-1-dev binutils
+          rustup toolchain install 1.95 --profile minimal
+          cargo +1.95 build --release --locked --manifest-path apps/desktop/Cargo.toml
+          cp apps/desktop/target/release/anyway-desktop "$RUNNER_TEMP/anyway-desktop"
+          python3 -I scripts/third-party-notices.py --target x86_64-unknown-linux-gnu --manifest-path apps/desktop/Cargo.toml --package anyway-desktop -o "$RUNNER_TEMP/THIRD-PARTY-NOTICES.txt"
+          test -s "$RUNNER_TEMP/THIRD-PARTY-NOTICES.txt"
       - name: The Debian package, and a first try of it in a clean container
         run: |
           set -euo pipefail
@@ -1737,7 +1742,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/nfpm" && tar -xzf "$RUNNER_TEMP/$tgz" -C "$RUNNER_TEMP/nfpm" nfpm
           docs=$(mktemp -d)
           for f in LICENSE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md; do cp "$f" "$docs/"; done
-          cp LICENSE "$docs/THIRD-PARTY-NOTICES.txt"
+          cp "$RUNNER_TEMP/THIRD-PARTY-NOTICES.txt" "$docs/"
           PATH="$RUNNER_TEMP/nfpm:$PATH" sh packaging/debian/build-deb-app.sh "$VERSION" amd64 "$RUNNER_TEMP/anyway-desktop" "$docs" out
           deb=$(ls out/anyway_*_amd64.deb)
           # QUICK: the app alone, installed, run in a window, removed (no engine in it).

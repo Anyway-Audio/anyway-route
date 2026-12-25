@@ -76,7 +76,7 @@ out=$(./anyway-desktop --version 2>&1)
 %if %{without stub}
 python3 -I scripts/third-party-notices.py --target %{rust_target} --manifest-path apps/desktop/Cargo.toml --package anyway-desktop -o THIRD-PARTY-NOTICES.txt
 %else
-cp LICENSE THIRD-PARTY-NOTICES.txt
+[ -s THIRD-PARTY-NOTICES.txt ] || { echo "a stub build takes the notices file from the source tree" >&2; exit 1; }
 %endif
 
 %install

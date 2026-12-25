@@ -38,6 +38,13 @@ trap 'rm -rf "$top"' EXIT
 mkdir -p "$top/SOURCES" "$top/SPECS" "$out"
 git -C "$repo" archive --format=tar.gz --prefix="anyway-route-$version/" \
   -o "$top/SOURCES/anyway-route-$version.tar.gz" HEAD
+# A stand-in build (tests only) takes the app's real notices file, which is not in git
+if [ "$variant" = app-stub ] && [ -n "${NOTICES:-}" ]; then
+  t=$(mktemp -d); gunzip -c "$top/SOURCES/anyway-route-$version.tar.gz" > "$t/s.tar"
+  mkdir "$t/anyway-route-$version"; cp "$NOTICES" "$t/anyway-route-$version/THIRD-PARTY-NOTICES.txt"
+  tar -rf "$t/s.tar" -C "$t" "anyway-route-$version/THIRD-PARTY-NOTICES.txt"
+  gzip -n -c "$t/s.tar" > "$top/SOURCES/anyway-route-$version.tar.gz"; rm -rf "$t"
+fi
 # The %changelog entry names this release (the spec's own names the one it was written for).
 rpm_version=$(printf '%s' "$version" | tr - '~')
 spec="$top/SPECS/$name.spec"

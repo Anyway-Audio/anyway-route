@@ -21,7 +21,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/docs"
 for f in LICENSE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md; do cp "$repo/$f" "$work/docs/"; done
-cp "$repo/LICENSE" "$work/docs/THIRD-PARTY-NOTICES.txt"
+cp "${NOTICES:?NOTICES: the app's real THIRD-PARTY-NOTICES.txt (scripts/third-party-notices.py --manifest-path apps/desktop/Cargo.toml --package anyway-desktop)}" "$work/docs/THIRD-PARTY-NOTICES.txt"
 
 # deb
 sh "$repo/packaging/debian/build-deb-app.sh" "$version" "$arch" "$bin" "$work/docs" "$out"
