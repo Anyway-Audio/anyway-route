@@ -691,7 +691,7 @@ async function headerStands(browser) {
     // A few px on: just at 48 the tall header's own line still shows under the short one's.
     const rest = await at(tall - 44, left);
     const was = await browser.clip(rest.head);
-    for (const top of [tall - 35, tall + 12, farTop]) {
+    for (const top of [tall - 35, tall + 12, Math.floor(farTop) - 4]) {
       const now = await at(top, left);
       seen.push([now.top, now.left, now.on && rest.on && (await browser.clip(now.head)) === was]);
     }
