@@ -2231,3 +2231,81 @@ fn what_is_shown_of_where_it_is_announced_and_found() {
         None
     );
 }
+
+/// Rules 20 and 22: what was learned of a sender is of that sender: a session made again with it
+/// keeps it, and another one starts from nothing.
+#[test]
+fn what_was_learned_of_a_sender_goes_with_it() {
+    let own = [pair_from("Pulpit", 8)];
+    for (heard, kept) in [(&[(9, 9)][..], true), (&[(9, 9), (8, 8)], false)] {
+        let mut sub = playing_from([Some(9), None]);
+        sub.known[0] = Some((at(GROUP), host(9)));
+        sub.confirmed[0] = Some((host(9), (host(1), 1)));
+        let mut acts = Vec::new();
+        if kept {
+            sub.restart(&mut acts, 100_000, false);
+            settle(&mut sub, &own, &found(&[]), None, 100_000, &mut acts);
+        } else {
+            settle(
+                &mut sub,
+                &own,
+                &found(&[]),
+                Some(&window(1, heard, &[])),
+                100_000,
+                &mut acts,
+            );
+        }
+        let from = told(&acts).unwrap().0[0];
+        assert_eq!(from, Some(if kept { 9 } else { 8 }));
+        assert_eq!(sub.confirmed[0].is_some(), kept);
+    }
+    // A session joined again while nothing is received confirms nothing.
+    let mut sub = playing_from([Some(9), None]);
+    sub.known[0] = Some((at(GROUP), host(9)));
+    sub.confirmed[0] = Some((host(9), (host(1), 1)));
+    sub.state.fine = Fine::Found;
+    let mut acts = Vec::new();
+    sub.restart(&mut acts, 100_000, false);
+    settle(&mut sub, &own, &found(&[]), None, 100_000, &mut acts);
+    assert_eq!(sub.confirmed[0], None);
+    // The sessions it may be announced under.
+    let own = [announced(of("Pulpit", 1, GROUP), 1)];
+    for (before, under) in [
+        (9, vec![(host(3), 3), (host(1), 1)]),
+        (8, vec![(host(1), 1)]),
+    ] {
+        let mut sub = playing_from([Some(9), None]);
+        (sub.under_of, sub.under) = (Some(host(before)), vec![(host(3), 3)]);
+        sub.heard_playing(&own, &playing());
+        assert_eq!(sub.under, under);
+    }
+}
+
+/// The address its unit is known by confirms a sender on the first path alone; and a new sender
+/// there takes along whom it knew on the second.
+#[test]
+fn what_its_units_address_says_of_each_path() {
+    use PathState::{Active, Silent};
+    let by_unit = |sub: &mut Sub, n: u8| {
+        known_by(sub, n);
+        (sub.known, sub.certain) = ([None; 2], [false; 2]);
+    };
+    let mut sub = playing_from([Some(9), None]);
+    by_unit(&mut sub, 9);
+    sub.heard_playing(&[], &playing());
+    assert_eq!(learned(&sub, 0), (Some(9), true, None));
+    let mut sub = playing_from([None, Some(109)]);
+    by_unit(&mut sub, 109);
+    sub.heard_playing(&[], &both_paths([Silent, Active]));
+    assert_eq!(learned(&sub, 1), (None, false, None));
+    for (first, second) in [(8, None), (9, Some(109))] {
+        let mut sub = playing_from([Some(9), Some(109)]);
+        sub.known = [
+            Some((at(GROUP), host(first))),
+            Some((at(SECOND), host(109))),
+        ];
+        sub.heard_playing(&[pair_from("Pulpit", 9)], &both_paths([Active, Silent]));
+        assert_eq!(learned(&sub, 0).0, Some(9));
+        assert_eq!(sub.known[1].map(|(_, a)| a), second.map(host));
+    }
+}
