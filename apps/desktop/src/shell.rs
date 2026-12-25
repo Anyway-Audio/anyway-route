@@ -103,6 +103,9 @@ struct Shell {
     asking: AtomicBool,
     /// When that was last asked without a press for certain.
     unsure: Mutex<Option<Instant>>,
+    /// The engines that do not answer as the app's own page has them, and the number of that list:
+    /// each other one has another.
+    lost: Mutex<(u64, Vec<String>)>,
     /// What is wrong with the address typed.
     error: Mutex<String>,
     /// A refresh is on its way to the user interface's thread.
@@ -234,6 +237,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         unnotified: AtomicBool::new(false),
         asking: AtomicBool::new(false),
         unsure: Mutex::new(None),
+        lost: Mutex::default(),
         error: Mutex::new(String::new()),
         due: AtomicBool::new(false),
         way: AtomicU64::new(0),
@@ -589,10 +593,11 @@ impl Shell {
                 core.forget(&id);
                 return self.asked(app);
             }
-            (Some(core), Ask::ForgetLost(n)) => {
-                // Another number than was asked about: nothing, and the page asks anew.
-                if lost(&core.shown()) == n {
-                    core.forget_lost();
+            (Some(core), Ask::ForgetLost(asked)) => {
+                // Another list than was asked about: nothing, and the page asks anew.
+                let (number, ids) = lock(&self.lost).clone();
+                if number == asked {
+                    core.forget_lost(&ids);
                 }
                 return self.asked(app);
             }
@@ -903,6 +908,19 @@ impl Shell {
                 serde_json::json!({ "id": e.id, "name": name, "state": clean(&e.state, 80), "ok": e.ok, "forget": !e.answers })
             })
             .collect();
+        let lost: Vec<String> = shown
+            .engines
+            .iter()
+            .filter(|e| !e.answers)
+            .map(|e| e.id.clone())
+            .collect();
+        let list = {
+            let mut last = lock(&self.lost);
+            if last.1 != lost {
+                *last = (last.0 + 1, lost.clone());
+            }
+            last.0
+        };
         let state = serde_json::json!({
             "heading": heading,
             "address": words::ADDRESS_OF,
@@ -914,9 +932,10 @@ impl Shell {
             "trouble": shown.trouble,
             "error": *lock(&self.error),
             "forget": {
-                "lost": lost(shown),
+                "lost": lost.len(),
+                "list": list,
                 "all": words::FORGET_LOST,
-                "ask": words::forget_ask(lost(shown)),
+                "ask": words::forget_ask(lost.len()),
                 "one": words::FORGET,
                 "keep": words::KEEP,
             },
@@ -952,11 +971,6 @@ impl Shell {
             note!("the window's place is not kept: {e}");
         }
     }
-}
-
-/// How many engines do not answer.
-fn lost(shown: &Shown) -> usize {
-    shown.engines.iter().filter(|e| !e.answers).count()
 }
 
 /// The window's title: the engine, and what does not work here, over an engine's page too.

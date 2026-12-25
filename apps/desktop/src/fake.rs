@@ -166,8 +166,8 @@ impl Core for Fake {
         println!("fake core: forget {id}");
     }
 
-    fn forget_lost(&self) {
-        println!("fake core: forget the lost");
+    fn forget_lost(&self, ids: &[String]) {
+        println!("fake core: forget {}", ids.join(" "));
     }
 
     fn notices(&self) -> Vec<Notice> {
