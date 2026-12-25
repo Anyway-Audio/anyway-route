@@ -187,6 +187,8 @@ if ($Part -eq 'lives') {
     Write-Host '=== the page''s web process ended: the renderer'
     $r = @(& $wvProcs | Where-Object { $_.CommandLine -match '--type=renderer' })
     Write-Host "  renderers of the app: $($r.Count): $(($r | ForEach-Object { $_.ProcessId }) -join ',')"
+    Write-Host "  renderer priority: $((($r | ForEach-Object { (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).PriorityClass }) | Select-Object -Unique) -join ',') (expected BelowNormal)"
+    Expect (@($r | Where-Object { (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).PriorityClass -ne 'BelowNormal' }).Count -eq 0) 'the renderers run at below normal priority'
     Expect ($r.Count -ge 1) 'there is a renderer of the app to end'
     $old = @($r | ForEach-Object { $_.ProcessId })
     foreach ($x in $r) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -202,6 +204,28 @@ if ($Part -eq 'lives') {
     Save-Shot 'w2-3-renderer-again'
     Expect ($secs -ge 0) 'the page ended: the window loads it again by itself (within 120 s)'
     Expect (-not $app.HasExited) 'and the app is still running'
+
+    Write-Host '=== the page ended again and again'
+    for ($k = 1; $k -le 4; $k++) {
+        foreach ($x in @(& $wvProcs | Where-Object { $_.CommandLine -match '--type=renderer' })) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Seconds 6
+        Write-Host "  end number $($k + 1): window text: $(Window-Text $app)"
+    }
+    Start-Sleep -Seconds 5
+    $tx = Window-Text $app
+    Save-Shot 'w2-3b-stands-still'
+    Write-Host "--- after repeated ends: $tx"
+    Expect ($tx -match 'Open it again') 'after repeated ends the page stands still with the button "Open it again"'
+    $btn = $null
+    try {
+        $el = [System.Windows.Automation.AutomationElement]::FromHandle((Get-Process -Id $app.Id).MainWindowHandle)
+        $btn = $el.FindFirst('Descendants', (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Open it again')))
+        if ($btn) { $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+    } catch { Write-Host "  could not press it: $($_.Exception.Message)" }
+    Start-Sleep -Seconds 8
+    Write-Host "--- after pressing it: $(Window-Text $app)"
+    Save-Shot 'w2-3c-opened-again'
+    Expect ([bool]$btn -and ((Window-Text $app) -notmatch 'Open it again|having a problem')) 'the button opens the page again'
 
     Write-Host '=== the web engine''s browser process ended'
     $b = @(& $wvProcs | Where-Object { $_.CommandLine -notmatch '--type=' })
@@ -369,17 +393,27 @@ Scene 'link' 1 {
 
 Scene 'auth' 10 $null { param($app, $heard) Write-Host "  the server's 401s: $(@(Get-Content $slog | Where-Object { $_ -match '/secret' }).Count) requests; window text: $(Window-Text $app)" }
 
-# a page that hangs: the web view's processes and their load, counted
-Scene 'hang' 40 {
+# a page that hangs: the web view's processes and their load, counted at the start, at the end and after Quit
+Scene 'hang' 120 {
     param($app)
-    $n0 = @(& $wvProcs).Count
-    Write-Host "  web view processes of the app at the start: $n0"
+    $script:cpu0 = [math]::Round(((@(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue) | Measure-Object CPU -Sum).Sum), 1)
+    Write-Host "  web view processes of the app at the start: $(@(& $wvProcs).Count); CPU seconds in all: $($script:cpu0)"
 } {
     param($app, $heard, $m0, $m1)
     $n = @(& $wvProcs)
     $cpu = [math]::Round(((@(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue) | Measure-Object CPU -Sum).Sum), 1)
-    Write-Host "  web view processes of the app now: $($n.Count); their CPU seconds in all: $cpu; page asked for $(@(Get-Content $slog | Where-Object { $_ -match 'engine GET /( |$)' }).Count) time(s); text: $(Window-Text $app)"
+    Write-Host "  at the end (about 2 minutes): web view processes of the app: $($n.Count); CPU seconds in all $cpu (at the start $($script:cpu0)); page asked for $(@(Get-Content $slog | Where-Object { $_ -match 'engine GET /( |$)' }).Count) time(s); window text: $(Window-Text $app)"
     Expect ($n.Count -le 8) "hang: the web view's processes do not pile up ($($n.Count))"
+    Expect (@(Get-Content $slog | Where-Object { $_ -match 'engine GET /( |$)' }).Count -ge 2) 'hang: the hung page was ended and loaded again (asked for more than once)'
+    # Quit, then count again
+    [void](Focus $app)
+    [System.Windows.Forms.SendKeys]::SendWait('^q')
+    [void]$app.WaitForExit(15000)
+    Start-Sleep -Seconds 5
+    $left = @(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue).Count
+    Write-Host "  after Quit: the app ended: $($app.HasExited); web view processes left: $left"
+    Expect $app.HasExited 'hang: Ctrl+Q ends the app'
+    Expect ($left -eq 0) "hang: no web view process is left after Quit ($left)"
 }
 
 # the page's port stopped while the engine lives
