@@ -27,6 +27,7 @@ if has app; then
     rm -rf "$app"
     echo "removed $app"
   fi
+  rm -rf /usr/local/share/doc/anyway
   pkgutil --forget audio.anyway.desktop.pkg >/dev/null 2>&1 || true
 fi
 

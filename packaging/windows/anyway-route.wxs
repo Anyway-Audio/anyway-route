@@ -189,7 +189,7 @@
       <Component Id="AppDocs" Guid="0d458498-27eb-4be7-bf86-50d5e2a10f47" Bitness="always64">
         <File Id="AppLicense" Name="LICENSE" Source="$(var.DocDir)\LICENSE" KeyPath="yes" />
         <File Id="AppTrademarks" Name="TRADEMARKS.md" Source="$(var.DocDir)\TRADEMARKS.md" />
-        <File Id="AppNotices" Name="THIRD-PARTY-NOTICES.txt" Source="$(var.DocDir)\THIRD-PARTY-NOTICES.txt" />
+        <File Id="AppNotices" Name="THIRD-PARTY-NOTICES.txt" Source="$(var.AppNotices)" />
       </Component>
     </ComponentGroup>
 

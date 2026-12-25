@@ -1803,6 +1803,8 @@ jobs:
           tar -xf "$RUNNER_TEMP/kit-in/mac-kit.tar" -C "$kit"
           sh packaging/macos/make-stub-app.sh "$VERSION" "$RUNNER_TEMP"
           mkdir -p out
+          python3 -I scripts/third-party-notices.py --target aarch64-apple-darwin --manifest-path apps/desktop/Cargo.toml --package anyway-desktop -o "$RUNNER_TEMP/app-notices.txt"
+          export APP_NOTICES="$RUNNER_TEMP/app-notices.txt"
           DRIVER="$kit/root/Library/Audio/Plug-Ins/HAL/Anyway.driver" \
             sh packaging/macos/build-product.sh "$VERSION" "$kit/root/usr/local/bin/anyway-route" "$RUNNER_TEMP/Anyway.app" "$kit/root/usr/local/share/doc/anyway-route" "out/anyway-$VERSION-aarch64-apple-darwin.pkg"
           pkg="out/anyway-$VERSION-aarch64-apple-darwin.pkg"

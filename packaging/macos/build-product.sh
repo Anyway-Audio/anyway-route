@@ -39,6 +39,10 @@ version=$1 bin=$2 app=$3 docdir=$4 out=$5 identity=${6:-}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
 driver=${DRIVER:-}
+# The app's own licence notices (scripts/third-party-notices.py --manifest-path apps/desktop/Cargo.toml
+# --package anyway-desktop --target <the Mac triple>), carried by the app's package: never a placeholder.
+app_notices=${APP_NOTICES:?APP_NOTICES: the THIRD-PARTY-NOTICES.txt of the app}
+[ -s "$app_notices" ] || { echo "APP_NOTICES=$app_notices is empty or missing" >&2; exit 1; }
 kit=${KIT:-}
 if [ -n "$kit" ]; then
   mkdir -p "$kit"
@@ -77,7 +81,9 @@ mkdir "$w/scripts-engine"
 cp "$here/product/engine/"* "$w/scripts-engine/"
 
 # --- The app.
-mkdir -p "$w/root-app/Applications"
+mkdir -p "$w/root-app/Applications" "$w/root-app/usr/local/share/doc/anyway"
+install -m 0644 "$docdir/LICENSE" "$w/root-app/usr/local/share/doc/anyway/"
+install -m 0644 "$app_notices" "$w/root-app/usr/local/share/doc/anyway/THIRD-PARTY-NOTICES.txt"
 # -RX: no extended attributes (COPYFILE_DISABLE keeps pkgbuild from adding ._ files too).
 cp -RX "$app" "$w/root-app/Applications/Anyway.app" 2>/dev/null || cp -R "$app" "$w/root-app/Applications/Anyway.app"
 # Installed where it is, never "relocated" to a copy of the app found elsewhere (in Downloads,

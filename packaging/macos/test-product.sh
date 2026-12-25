@@ -26,6 +26,7 @@ sh "$here/make-stub-app.sh" 0.1.0-test "$t" >/dev/null
 xmllint --noout "$t/Anyway.app/Contents/Info.plist"
 
 # --- The parts, with the card and without.
+echo "app notices" >"$t/app-notices"; export APP_NOTICES="$t/app-notices"
 KIT="$t/kit" DRIVER="$t/driver" sh "$here/build-product.sh" 0.1.0-test "$t/anyway-route" "$t/Anyway.app" "$t/docs" - >/dev/null
 KIT="$t/kit-nocard" sh "$here/build-product.sh" 0.1.0-test "$t/anyway-route" "$t/Anyway.app" "$t/docs" - >/dev/null
 for k in kit kit-nocard; do

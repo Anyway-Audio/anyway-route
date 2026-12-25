@@ -38,6 +38,7 @@ param(
     [Parameter(Mandatory = $true)][string]$DocDir,
     [Parameter(Mandatory = $true)][string]$Out,
     [string]$AppExe,
+    [string]$AppNotices,
     [string]$CardDir,
     [string]$Wix = 'wix'
 )
@@ -73,6 +74,15 @@ if ($AppExe) {
     $sources += Join-Path $scriptDir 'anyway-ui.wxs'
     $exts += @('-ext', 'WixToolset.UI.wixext')
     $defs += @('-d', "AppExe=$((Resolve-Path $AppExe).Path)")
+    # The app's own notices (scripts/third-party-notices.py --manifest-path apps/desktop/Cargo.toml
+    # --package anyway-desktop --target x86_64-pc-windows-msvc); without -AppNotices the file of
+    # -DocDir (the engine's) is what the app's folder gets.
+    if ($AppNotices) {
+        if (-not (Test-Path -LiteralPath $AppNotices -PathType Leaf)) { throw "-AppNotices $AppNotices is not a file" }
+        $defs += @('-d', "AppNotices=$((Resolve-Path $AppNotices).Path)")
+    } else {
+        $defs += @('-d', "AppNotices=$((Resolve-Path $DocDir).Path)\THIRD-PARTY-NOTICES.txt")
+    }
     $extra += @('-loc', (Join-Path $scriptDir 'anyway-en-us.wxl'))
 }
 if ($CardDir) {
