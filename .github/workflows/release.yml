@@ -66,6 +66,11 @@ on:
         type: choice
         options: ["macos-26-intel", "macos-26"]
         default: "macos-26-intel"
+      desktop_packages:
+        description: "Also build the desktop app's packages with the stand-in program (jobs desktop-linux and desktop-mac): nothing of it is released"
+        required: false
+        type: boolean
+        default: false
   # A pull request that changes the release machinery runs the same dry
   # run, so it is tried before it is merged (workflow_dispatch works only
   # once the file is on the default branch).
@@ -1696,6 +1701,93 @@ jobs:
   # runs: 0.1.0-beta.4 had every job green and no release, as that job's own condition was false.
   # It asks in a step, not in an `if`: there `needs.*` takes in the jobs further up as well, and
   # one of those is skipped on every tag (the unsigned Mac package).
+  # The desktop app's packages (docs/packaging/desktop-linux.md, packaging/desktop/, and the
+  # product archive of docs/packaging/macos.md), built with the stand-in program of
+  # packaging/desktop/stub until the app (apps/desktop) is in the tree. ONLY in a run by hand with
+  # `desktop_packages` set: no tag, no pull request starts them. They are not in "ready"'s
+  # needs and make no file the release job takes (it takes anyway-route-*, from the artifact
+  # release-<version>; these artifacts are named desktop-*): nothing here is published, and no
+  # secret is read.
+  desktop-linux:
+    name: Desktop app, Linux packages (not released)
+    needs: version
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_packages }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      contents: read # the checkout
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: The stand-in program, on the oldest system that is to run it (glibc 2.35)
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y --no-install-recommends gcc libc6-dev pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev binutils
+          sh packaging/desktop/stub/build.sh "$VERSION" "$RUNNER_TEMP/anyway-desktop"
+      - name: The Debian package, and a first try of it in a clean container
+        run: |
+          set -euo pipefail
+          tgz=nfpm_2.49.2_Linux_x86_64.tar.gz
+          curl -fsSL -o "$RUNNER_TEMP/$tgz" "https://github.com/goreleaser/nfpm/releases/download/v2.49.2/$tgz"
+          echo "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15  $RUNNER_TEMP/$tgz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/nfpm" && tar -xzf "$RUNNER_TEMP/$tgz" -C "$RUNNER_TEMP/nfpm" nfpm
+          docs=$(mktemp -d)
+          for f in LICENSE README.md CHANGELOG.md COMMERCIAL.md TRADEMARKS.md; do cp "$f" "$docs/"; done
+          cp LICENSE "$docs/THIRD-PARTY-NOTICES.txt"
+          PATH="$RUNNER_TEMP/nfpm:$PATH" sh packaging/debian/build-deb-app.sh "$VERSION" amd64 "$RUNNER_TEMP/anyway-desktop" "$docs" out
+          deb=$(ls out/anyway_*_amd64.deb)
+          # QUICK: the app alone, installed, run in a window, removed (no engine in it).
+          QUICK=1 TMPDIR="$RUNNER_TEMP" sh packaging/desktop/test-linux.sh debian:12 amd64 "$deb" "$deb" "$deb" "$VERSION" "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-app-deb-amd64
+          path: out/anyway_*_amd64.deb
+          if-no-files-found: error
+
+  desktop-mac:
+    name: Desktop app, macOS installer (not released, not signed)
+    needs: [version, build]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop_packages }}
+    runs-on: ${{ inputs.mac_sign_runner == 'macos-26' && 'macos-26' || 'macos-26-intel' }}
+    timeout-minutes: 30
+    permissions: {}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-kit-aarch64-apple-darwin
+          path: ${{ runner.temp }}/kit-in
+      # Build only, and look: no installer run. The program and the driver are the kit's
+      # (ad-hoc signed); the app is the stand-in. The signing job's identity is not used.
+      - name: The product archive, unsigned, and what is in it
+        run: |
+          set -euo pipefail
+          kit="$RUNNER_TEMP/kit"
+          mkdir "$kit"
+          tar -xf "$RUNNER_TEMP/kit-in/mac-kit.tar" -C "$kit"
+          sh packaging/macos/make-stub-app.sh "$VERSION" "$RUNNER_TEMP"
+          mkdir -p out
+          DRIVER="$kit/root/Library/Audio/Plug-Ins/HAL/Anyway.driver" \
+            sh packaging/macos/build-product.sh "$VERSION" "$kit/root/usr/local/bin/anyway-route" "$RUNNER_TEMP/Anyway.app" "$kit/root/usr/local/share/doc/anyway-route" "out/anyway-$VERSION-aarch64-apple-darwin.pkg"
+          pkg="out/anyway-$VERSION-aarch64-apple-darwin.pkg"
+          pkgutil --check-signature "$pkg" || echo "(not signed, as meant)"
+          pkgutil --expand "$pkg" "$RUNNER_TEMP/expanded"
+          cat "$RUNNER_TEMP/expanded/Distribution"
+          for c in "$RUNNER_TEMP"/expanded/*.pkg; do echo "== $c"; cat "$c/PackageInfo"; pkgutil --payload-files "$c" | head -n 20; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-mac-product-archive-unsigned
+          path: out/anyway-*-aarch64-apple-darwin.pkg
+          if-no-files-found: error
+
   ready:
     name: Would this be released
     needs: [version, mac-sign, checksums, install-script, install-script-windows, msi, pkg, apt, rpm-test, card-test, upgrade-test, aur, pacman-test, musl-test]

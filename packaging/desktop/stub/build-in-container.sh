@@ -18,7 +18,7 @@ podman run --rm --arch "$arch" -v "$work:/w:Z" "$image" sh -c "
   set -eu
   export DEBIAN_FRONTEND=noninteractive
   apt-get -qq update
-  apt-get -qq install -y --no-install-recommends gcc libc6-dev pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev >/dev/null
+  apt-get -qq install -y --no-install-recommends gcc libc6-dev pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev >/dev/null
   sh /w/build.sh '$version' /w/anyway-desktop
   ldd --version | head -n 1
 "

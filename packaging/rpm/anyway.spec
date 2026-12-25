@@ -44,9 +44,8 @@ BuildRequires:  pkgconfig(gtk+-3.0)
 BuildRequires:  pkgconfig(webkit2gtk-4.1)
 BuildRequires:  desktop-file-utils
 BuildRequires:  appstream
-# The tray library is loaded when the program runs, so rpm does not see it; the libraries it
-# links (GTK 3, WebKitGTK 4.1) rpm finds in the program.
-Requires:       libayatana-appindicator-gtk3
+# The libraries the program links (GTK 3, WebKitGTK 4.1) rpm finds in it; the tray is spoken over
+# D-Bus by the program itself.
 Requires:       hicolor-icon-theme
 # One engine or the other, if either is there; if neither, the one with the sound card.
 Recommends:     (anyway-route-desktop or anyway-route)
@@ -72,7 +71,7 @@ unset RUSTFLAGS
 cargo build --release --locked --manifest-path apps/desktop/Cargo.toml --target %{rust_target}
 cp apps/desktop/target/%{rust_target}/release/anyway-desktop anyway-desktop
 %endif
-out=$(./anyway-desktop --version)
+out=$(./anyway-desktop --version 2>&1)
 [ "$out" = "anyway-desktop %{upstream_version}" ] || { echo "anyway-desktop --version said '$out'" >&2; exit 1; }
 %if %{without stub}
 # scripts/third-party-notices.py knows only anyway-route-cli: the app's own notices come with the

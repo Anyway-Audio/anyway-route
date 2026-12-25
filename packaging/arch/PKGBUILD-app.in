@@ -20,8 +20,8 @@ pkgdesc='Desktop app for Anyway Route, the AES67 audio engine'
 arch=('x86_64' 'aarch64')
 url='https://anyway.audio/'
 license=('AGPL-3.0-or-later')
-# The tray library is loaded when the program runs (libayatana-appindicator).
-depends=('glibc' 'gtk3' 'webkit2gtk-4.1' 'libayatana-appindicator' 'hicolor-icon-theme')
+# The tray is spoken over D-Bus by the program itself: no tray library.
+depends=('glibc' 'gtk3' 'webkit2gtk-4.1' 'hicolor-icon-theme')
 optdepends=('anyway-route-desktop: the engine, with its PipeWire sound card'
             'anyway-route: the engine without a sound card (servers)')
 options=('!strip' '!debug')

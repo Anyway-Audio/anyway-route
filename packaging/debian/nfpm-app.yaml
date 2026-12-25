@@ -33,8 +33,6 @@ depends:
   - libc6 (>= @LIBC@)
   - libgtk-3-0t64 | libgtk-3-0
   - libwebkit2gtk-4.1-0
-  # The tray library is loaded when the program runs, so dpkg-shlibdeps would not see it.
-  - libayatana-appindicator3-1 | libappindicator3-1
   - hicolor-icon-theme
 recommends:
   - anyway-route-desktop | anyway-route

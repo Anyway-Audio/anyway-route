@@ -116,8 +116,8 @@ snapshot "$work/s0"
 in_it "$inst_norec anyway" >"$work/i1.txt" 2>&1 || { tail -20 "$work/i1.txt"; fail "install of the app alone"; }
 have anyway || fail "anyway is not installed"
 if have anyway-route-desktop || have anyway-route; then fail "the app alone brought an engine"; fi
-[ "$(in_it '/usr/bin/anyway-desktop --version')" = "anyway-desktop $oldver" ] || fail "the program says '$(in_it '/usr/bin/anyway-desktop --version')'"
-out=$(xvfb '/usr/bin/anyway-desktop --self-test 2>&1') || { echo "$out"; fail "the self-test (a window with a web view, the tray library)"; }
+[ "$(in_it '/usr/bin/anyway-desktop --version 2>&1')" = "anyway-desktop $oldver" ] || fail "the program says '$(in_it '/usr/bin/anyway-desktop --version 2>&1')'"
+out=$(xvfb '/usr/bin/anyway-desktop --self-test 2>&1') || { echo "$out"; fail "the self-test (a window with a web view)"; }
 echo "  $out"
 in_it 'desktop-file-validate /usr/share/applications/audio.anyway.desktop.desktop'
 in_it 'appstreamcli validate --no-net /usr/share/metainfo/audio.anyway.desktop.metainfo.xml' >/dev/null
@@ -129,7 +129,7 @@ done
 if in_it 'ls /usr/lib/anyway-route /usr/lib/systemd/user/anyway-route.service /usr/bin/anyway-route' >/dev/null 2>&1; then fail "the app's install made engine files"; fi
 in_it 'test -z "$(getcap /usr/bin/anyway-desktop)"' || fail "the app has file capabilities"
 verify anyway >"$work/verify.txt" 2>&1 || { cat "$work/verify.txt"; fail "the package does not verify"; }
-say "the app alone: installed, runs (window, web view, tray library), verifies; no engine came"
+say "the app alone: installed, runs (window, web view), verifies; no engine came"
 
 # --- 2. Removed with what only it needed: nothing of ours is left.
 in_it "$rm_app_deps" >"$work/r1.txt" 2>&1 || { tail -20 "$work/r1.txt"; fail "remove"; }
@@ -144,6 +144,17 @@ if [ -n "$left" ]; then
 fi
 say "removed: no file of the app is left"
 if [ -n "${QUICK:-}" ]; then say "passed the app alone (QUICK: no engine, update or independence checks) ($(in_it '. /etc/os-release; echo $PRETTY_NAME'))"; exit 0; fi
+
+# --- 2b. An engine alone, with the app in the repository: updating brings no app unasked.
+in_it "SUDO_USER=tester $inst anyway-route-desktop" >"$work/i0.txt" 2>&1 || { tail -20 "$work/i0.txt"; fail "the engine alone"; }
+case "$family" in
+  deb) in_it 'DEBIAN_FRONTEND=noninteractive apt-get -y upgrade && DEBIAN_FRONTEND=noninteractive apt-get -y dist-upgrade' >"$work/up0.txt" 2>&1 ;;
+  rpm) in_it 'dnf -y upgrade' >"$work/up0.txt" 2>&1 ;;
+  pacman) in_it 'pacman -S --noconfirm --needed anyway-route-desktop' >"$work/up0.txt" 2>&1 ;;
+esac || { tail -20 "$work/up0.txt"; fail "the update with only the engine installed"; }
+if have anyway; then fail "an update of the engine alone brought the app"; fi
+say "the engine alone, updated with the app in the repository: no app came"
+in_it "$rm_engine" >"$work/r0.txt" 2>&1 || { tail -20 "$work/r0.txt"; fail "remove of the engine"; }
 
 # --- 3. A normal install: the engine comes with it (not on Arch, where pacman has no weak dependencies).
 in_it "SUDO_USER=tester $inst anyway" >"$work/i2.txt" 2>&1 || { tail -20 "$work/i2.txt"; fail "normal install"; }
@@ -183,7 +194,7 @@ cp "$work/new.$ext" "$work/repo/anyway-new.$ext"
 chmod a+r "$work/repo/anyway-new.$ext"
 in_it "$refresh" >/dev/null 2>&1
 in_it "$upgrade" >"$work/u.txt" 2>&1 || { tail -20 "$work/u.txt"; fail "the update"; }
-[ "$(in_it '/usr/bin/anyway-desktop --version')" = "anyway-desktop $newver" ] || fail "after the update the program says '$(in_it '/usr/bin/anyway-desktop --version')'"
+[ "$(in_it '/usr/bin/anyway-desktop --version 2>&1')" = "anyway-desktop $newver" ] || fail "after the update the program says '$(in_it '/usr/bin/anyway-desktop --version 2>&1')'"
 xvfb '/usr/bin/anyway-desktop --self-test' >/dev/null 2>&1 || fail "the self-test after the update"
 verify anyway >"$work/verify.txt" 2>&1 || { cat "$work/verify.txt"; fail "the updated package does not verify"; }
 same_engine "after the update"

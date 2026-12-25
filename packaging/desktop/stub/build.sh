@@ -9,4 +9,4 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 # shellcheck disable=SC2046
-gcc -O1 -Wall -DVERSION="\"$1\"" "$here/anyway-desktop-stub.c" -o "$2" $(pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1) -ldl
+gcc -O1 -Wall -DVERSION="\"$1\"" "$here/anyway-desktop-stub.c" -o "$2" $(pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1)
