@@ -10,16 +10,17 @@ use webview2_com::{
     ProcessFailedEventHandler, ScriptDialogOpeningEventHandler, WindowCloseRequestedEventHandler,
     take_pwstr,
 };
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
 };
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
 use windows::Win32::UI::WindowsAndMessaging::{
     IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, MessageBoxW,
 };
 use windows::core::{BOOL, HSTRING, Interface, PWSTR, Result, w};
 
-use super::{Answer, ENDLESS, Question, Told};
+use super::{Answer, BY_US, ENDLESS, Question, Told, an_end};
 use crate::{note, shell};
 
 /// Before a page's own scripts, for what WebView2 has no setting: no printing, no closing of the
@@ -157,9 +158,8 @@ unsafe fn hear(view: &ICoreWebView2, app: &AppHandle) -> Result<()> {
                     COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => {
                         shell::told(&to, Told::Gone)
                     }
-                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
-                    | COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => {
-                        shell::told(&to, Told::Ended)
+                    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => {
+                        shell::told(&to, an_end())
                     }
                     // The others are started again by the web engine itself.
                     _ => {}
@@ -190,6 +190,50 @@ fn address(get: impl FnOnce(*mut PWSTR) -> Result<()>) -> Option<Url> {
     let mut v = PWSTR::null();
     get(&mut v).ok()?;
     Url::parse(&take_pwstr(v)).ok()
+}
+
+/// The processes that draw pages for this program: its own web engine's alone, and it has one view.
+fn drawing(w: &tauri::webview::PlatformWebview) -> Result<Vec<u32>> {
+    let mut all = Vec::new();
+    // SAFETY: Tauri gives the live environment, on the thread that made it.
+    unsafe {
+        let infos = w
+            .environment()
+            .cast::<ICoreWebView2Environment8>()?
+            .GetProcessInfos()?;
+        let mut count = 0;
+        infos.Count(&mut count)?;
+        for i in 0..count {
+            let info = infos.GetValueAtIndex(i)?;
+            let mut kind = COREWEBVIEW2_PROCESS_KIND::default();
+            info.Kind(&mut kind)?;
+            if kind == COREWEBVIEW2_PROCESS_KIND_RENDERER {
+                let mut pid = 0;
+                info.ProcessId(&mut pid)?;
+                all.push(pid as u32);
+            }
+        }
+    }
+    Ok(all)
+}
+
+/// Ends the process that draws the page now. Navigating away may leave one that hangs behind, at
+/// full load beside whatever plays sound.
+pub fn end_page(window: &WebviewWindow) -> tauri::Result<()> {
+    window.with_webview(|w| {
+        for pid in drawing(&w).unwrap_or_default() {
+            // SAFETY: a process of our own web engine's; its handle is closed again.
+            unsafe {
+                if let Ok(process) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                    if let Ok(mut by_us) = BY_US.lock() {
+                        *by_us = Some(std::time::Instant::now());
+                    }
+                    let _ = TerminateProcess(process, 0);
+                    let _ = CloseHandle(process);
+                }
+            }
+        }
+    })
 }
 
 /// Stops the page on its way; the one in the window stays.

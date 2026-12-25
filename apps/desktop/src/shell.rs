@@ -51,10 +51,13 @@ const UNSURE_EVERY: Duration = Duration::from_secs(60);
 /// window; of a page that does not come the app says so.
 const WAY: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(3500)];
 
-/// When the process that draws a page ends, the page is loaded again after the first of these; and
-/// after the second once that has come more than [`ENDS`] times within it.
+/// When the process that draws a page ends, or the app ends one that hangs, the page is loaded again
+/// after the first of these. Once that has come more than [`ENDS`] times within [`ENDS_KEPT`], an
+/// engine's page stands still until the person opens it again: one that hangs each time would take
+/// a whole processor for good. The app's own page is tried again after the second.
 const AGAIN: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(60)];
 const ENDS: usize = 3;
+const ENDS_KEPT: Duration = Duration::from_secs(600);
 
 /// A page in an endless loop is a picture too: how often it is asked for a sign of life, and how
 /// many times in a row it gives none. Counted, not timed: a computer that slept is no reason.
@@ -80,7 +83,7 @@ enum Stay {
     Picking,
     /// The page does not open.
     Stuck,
-    /// The page's process ended; true: again and again.
+    /// The page's process ended; true: again and again, and it is not loaded again by itself.
     Ended(bool),
 }
 
@@ -123,6 +126,8 @@ struct Shell {
     way: AtomicU64,
     /// The window is being closed to be made again, without the page that would not go.
     renewing: AtomicBool,
+    /// The window that was closed to be made again had the keyboard: so has the new one.
+    front: AtomicBool,
     /// The window was not in the tray when last looked at.
     in_sight: AtomicBool,
     bar: Menu<Wry>,
@@ -193,11 +198,19 @@ pub fn run(options: Options, start: Start) -> Result<(), Box<dyn Error>> {
         RunEvent::ExitRequested {
             code: None, api, ..
         } => api.prevent_exit(),
+        // While the web view can still be spoken to.
+        RunEvent::ExitRequested { .. } => {
+            if let Some(w) = app.get_webview_window(WINDOW) {
+                said("the page", system::end_page(&w));
+            }
+        }
         RunEvent::Exit => {
             if let Some(shell) = app.try_state::<Shell>() {
                 shell.keep_place(app);
                 drop(lock(&shell.core).take());
             }
+            #[cfg(target_os = "linux")]
+            system::end_all();
         }
         _ => {}
     });
@@ -246,6 +259,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         due: AtomicBool::new(false),
         way: AtomicU64::new(0),
         renewing: AtomicBool::new(false),
+        front: AtomicBool::new(true),
         in_sight: AtomicBool::new(true),
         bar,
         engines: Mutex::new(engines),
@@ -272,6 +286,8 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         });
     });
     watch_page(app);
+    #[cfg(target_os = "linux")]
+    system::hear_signals(app);
     #[cfg(target_os = "macos")]
     {
         system::notices::hear_presses(app);
@@ -357,6 +373,7 @@ fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Res
         .title("Anyway")
         .menu(shell.bar.clone())
         .visible(visible)
+        .focused(shell.front.load(Ordering::SeqCst))
         .inner_size(place.width, place.height)
         .min_inner_size(place::SMALLEST.0, place::SMALLEST.1)
         .maximized(place.maximized)
@@ -516,6 +533,14 @@ pub fn told(app: &AppHandle, told: Told) {
                 }
             }
             (Told::Ended, Some(w)) => shell.ended(&w, false),
+            (Told::Left, Some(w)) => {
+                let guard = lock(&shell.guard);
+                let (there, own) = (guard.on_own_page(), guard.own_now());
+                drop(guard);
+                if !there {
+                    said("own page", w.navigate(own));
+                }
+            }
             (Told::Floods, Some(w)) => {
                 // Said of each; what came with the first is over.
                 if lock(&shell.guard).on_page() {
@@ -667,6 +692,7 @@ impl Shell {
         *lock(&self.error) = error;
         if taken {
             *lock(&self.stay) = Stay::No;
+            lock(&self.ends).clear();
             // The core takes the window there with a new view. When it was that engine's page all
             // along the view stays the same, and it is gone back to.
             later(app, CHOSEN, |app| {
@@ -806,6 +832,9 @@ impl Shell {
     fn leave(&self, window: &WebviewWindow) -> tauri::Result<()> {
         self.covered.store(true, Ordering::SeqCst);
         said("the page left", web(window).hide());
+        if lock(&self.guard).on_page() && !driven() {
+            said("the page left", system::end_page(window));
+        }
         let own = lock(&self.guard).leave();
         let way = self.way.fetch_add(1, Ordering::SeqCst) + 1;
         look_after(window.app_handle(), way);
@@ -817,11 +846,11 @@ impl Shell {
         self.draw_own(window);
         if self.covered.swap(false, Ordering::SeqCst) {
             web(window).show()?;
-            // GTK gives a widget shown again no focus of itself; elsewhere taking it would bring
-            // the window forward.
-            if cfg!(target_os = "linux") || window.is_focused().unwrap_or(false) {
-                web(window).set_focus()?;
-            }
+        }
+        // GTK gives a widget shown again, or in a window made behind another, no focus of itself;
+        // elsewhere taking it would bring the window forward.
+        if cfg!(target_os = "linux") || window.is_focused().unwrap_or(false) {
+            web(window).set_focus()?;
         }
         self.set_out(window)
     }
@@ -860,7 +889,7 @@ impl Shell {
     fn ended(&self, window: &WebviewWindow, gone: bool) {
         let now = Instant::now();
         let mut ends = lock(&self.ends);
-        ends.retain(|t| now - *t < AGAIN[1]);
+        ends.retain(|t| now - *t < ENDS_KEPT);
         ends.push(now);
         let often = ends.len() > ENDS;
         drop(ends);
@@ -893,7 +922,7 @@ impl Shell {
                 shell.ended.store(false, Ordering::SeqCst);
                 refresh_soon(app);
                 shell.afresh(&w, gone);
-            } else if matches!(shell.stays(), Stay::Ended(_)) {
+            } else if shell.stays() == Stay::Ended(false) {
                 *lock(&shell.stay) = Stay::No;
                 said("the page", shell.back(app));
             }
@@ -911,6 +940,9 @@ impl Shell {
     /// Closes the window, to be made again without what is in it (`renew`).
     fn remake(&self, window: &WebviewWindow) {
         self.keep_place(window.app_handle());
+        let front = window.is_focused().unwrap_or(false);
+        self.front.store(front, Ordering::SeqCst);
+        said("what held the window", system::end_page(window));
         self.renewing.store(true, Ordering::SeqCst);
         // Else the menu bar goes with it, and the new window has none.
         #[cfg(not(target_os = "macos"))]
@@ -937,7 +969,7 @@ impl Shell {
                 lines,
                 offer,
             } => (heading.clone(), lines.clone(), offer.clone()),
-            View::Page { .. } => match self.stays() {
+            View::Page { engine, .. } => match self.stays() {
                 Stay::Picking => (words::CHOOSE.into(), Vec::new(), None),
                 Stay::Stuck => (words::PAGE_STUCK.into(), Vec::new(), None),
                 Stay::Ended(often) => {
@@ -946,7 +978,8 @@ impl Shell {
                     } else {
                         say::ENDED_AGAIN
                     };
-                    (say::ENDED.into(), vec![then.to_string()], None)
+                    let again = often.then(|| (engine.clone(), say::OPEN_AGAIN.to_string()));
+                    (say::ENDED.into(), vec![then.to_string()], again)
                 }
                 Stay::No => {
                     let chosen = shown.engines.iter().find(|e| e.chosen);
@@ -1037,6 +1070,13 @@ fn title(shown: &Shown) -> String {
     parts.retain(|p| !p.is_empty());
     parts.dedup();
     parts.join(" \u{2013} ")
+}
+
+/// A test drives the page over WebDriver, whose session ends with the page's process. (What becomes
+/// of pages that are left is for tests/hostile.mjs, which does without.)
+fn driven() -> bool {
+    cfg!(feature = "fake-core")
+        && std::env::var_os("TAURI_WEBVIEW_AUTOMATION").is_some_and(|v| v == "true")
 }
 
 /// The web view of a window, whose own methods show and hide the window.
@@ -1145,6 +1185,7 @@ fn do_act(app: &AppHandle, act: Act) {
             // By its address, so that a page that failed to load is loaded, and not its error.
             if let Some(view @ View::Page { .. }) = shell.view() {
                 *lock(&shell.stay) = Stay::No;
+                lock(&shell.ends).clear();
                 said("reload", shell.go(&w, &view));
             }
         }

@@ -5,7 +5,10 @@
 
 use std::cell::RefCell;
 use std::ffi::CString;
+use std::io::Read;
+use std::os::fd::IntoRawFd;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use gtk::prelude::*;
 use tauri::{AppHandle, Manager, Url, WebviewWindow};
@@ -13,8 +16,9 @@ use webkit2gtk::glib::translate::{IntoGlib, ToGlibPtr, from_glib_full};
 use webkit2gtk::glib::{self, gobject_ffi};
 use webkit2gtk::{
     LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NetworkError,
-    PolicyDecisionExt, PolicyDecisionType, ScriptDialogType, URIRequestExt, UserContentManager,
-    UserContentManagerExt, WebView, WebViewExt, ffi, gio,
+    PolicyDecisionExt, PolicyDecisionType, ScriptDialogType, SettingsExt, URIRequestExt,
+    UserContentManager, UserContentManagerExt, WebProcessTerminationReason, WebView, WebViewExt,
+    ffi, gio,
 };
 
 use super::{Answer, ENDLESS, Question, RULES, Told};
@@ -29,6 +33,10 @@ pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
             pages.unregister_script_message_handler("ipc");
             rule(&app, pages);
         }
+        if let Some(settings) = WebViewExt::settings(&view) {
+            // It keeps the process of a page that was left, for the way back there is none of.
+            settings.set_enable_page_cache(false);
+        }
         // wry destroys the web view when its page calls window.close().
         forget_handlers(&view, c"close");
         // wry asks of an address alone, without what brought it about: the same question is put
@@ -36,7 +44,7 @@ pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
         // loads is no pressed link.
         forget_handlers(&view, c"decide-policy");
         let to = app.clone();
-        view.connect_decide_policy(move |view, decision, kind| {
+        view.connect_decide_policy(move |_, decision, kind| {
             let new_window = match kind {
                 PolicyDecisionType::NavigationAction => false,
                 PolicyDecisionType::NewWindowAction => true,
@@ -50,7 +58,7 @@ pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
             // to fill it: the page is ended.
             if uri.as_ref().is_some_and(|u| u.len() > ENDLESS) {
                 decision.ignore();
-                view.terminate_web_process();
+                shell::told(&to, Told::Floods);
                 return true;
             }
             let url = uri.and_then(|u| Url::parse(&u).ok());
@@ -90,7 +98,11 @@ pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
             true
         });
         let to = app.clone();
-        view.connect_web_process_terminated(move |_, _| shell::told(&to, Told::Ended));
+        view.connect_web_process_terminated(move |_, why| {
+            if why != WebProcessTerminationReason::TerminatedByApi {
+                shell::told(&to, Told::Ended);
+            }
+        });
     })
 }
 
@@ -156,6 +168,76 @@ fn rule(app: &AppHandle, pages: UserContentManager) {
         );
         gobject_ffi::g_object_unref(store.cast());
     }
+}
+
+/// Ends the process that draws the page now. Navigating away leaves one that hangs behind, at full
+/// load beside whatever plays sound.
+pub fn end_page(window: &WebviewWindow) -> tauri::Result<()> {
+    window.with_webview(|w| w.inner().terminate_web_process())
+}
+
+/// Ends every process of the web engine's that draws for this program, as the program ends: one
+/// that hangs would not notice.
+pub fn end_all() {
+    for pid in web_processes() {
+        // SAFETY: a signal to a process of our own.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
+/// The web engine's processes that draw pages, below this one.
+fn web_processes() -> Vec<libc::pid_t> {
+    let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    // Its ID, its parent's, its name.
+    let all: Vec<(u32, u32, String)> = all
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            let (name, rest) = stat.split_once('(')?.1.rsplit_once(')')?;
+            let parent = rest.split_whitespace().nth(1)?.parse().ok()?;
+            Some((pid, parent, name.to_string()))
+        })
+        .collect();
+    let ours = |mut pid: u32| {
+        // A sandbox may stand between.
+        for _ in 0..8 {
+            match all.iter().find(|(p, ..)| *p == pid) {
+                Some((_, parent, _)) if *parent == std::process::id() => return true,
+                Some((_, parent, _)) => pid = *parent,
+                None => return false,
+            }
+        }
+        false
+    };
+    let draws = |name: &str| name.starts_with("WebKitWebProces");
+    all.iter()
+        .filter(|(pid, _, name)| draws(name) && ours(*pid))
+        .map(|(pid, ..)| *pid as libc::pid_t)
+        .collect()
+}
+
+/// Asked to end by the system or a shell, the app ends as by Quit, with all that is its own.
+pub fn hear_signals(app: &AppHandle) {
+    /// The pipe a signal is passed on by: all a handler may do is write.
+    static TO: AtomicI32 = AtomicI32::new(-1);
+    extern "C" fn heard(_: libc::c_int) {
+        // SAFETY: write is allowed in a signal's handler; the byte lives through the call.
+        unsafe { libc::write(TO.load(Ordering::SeqCst), [1u8].as_ptr().cast(), 1) };
+    }
+    let Ok((mut from, to)) = std::io::pipe() else {
+        return;
+    };
+    TO.store(to.into_raw_fd(), Ordering::SeqCst);
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: the handler does nothing but write.
+        unsafe { libc::signal(signal, heard as *const () as libc::sighandler_t) };
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        while from.read_exact(&mut [0]).is_ok() {
+            app.exit(0);
+        }
+    });
 }
 
 /// Stops the page on its way; the one in the window stays.

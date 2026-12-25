@@ -34,12 +34,30 @@ pub enum Told {
     /// The process that draws the page has ended, or hangs: what stands in the window is a
     /// picture.
     Ended,
+    /// That process has ended because the app ended it ([`end_page`]), and may have taken the page
+    /// on its way with it.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    Left,
     /// The page asks for addresses longer than [`ENDLESS`].
     #[cfg_attr(target_os = "linux", allow(dead_code))]
     Floods,
     /// The window's web view is gone altogether: only a new window has one.
     #[cfg_attr(not(windows), allow(dead_code))]
     Gone,
+}
+
+/// When the app last ended a page's process itself, until the web engine has said so.
+#[cfg(not(target_os = "linux"))]
+static BY_US: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// What the end of a page's process is to the shell, on being told of it.
+#[cfg(not(target_os = "linux"))]
+fn an_end() -> Told {
+    let ours = BY_US.lock().ok().and_then(|mut t| t.take());
+    match ours {
+        Some(t) if t.elapsed().as_secs() < 3 => Told::Left,
+        _ => Told::Ended,
+    }
 }
 
 /// The longest address a page may ask for, in bytes. Each is read here, in the program's memory; no
