@@ -133,7 +133,7 @@
 //!   At the address the known device had, after a silence, the old announcement and DNS-SD's word
 //!   from before it say nothing of who sends now: it plays, and is flagged at once, unless it is
 //!   the same start of the same sender (its RTP counts went on) or DNS-SD has found the device
-//!   there since ([`Sub::is_stand_in`]); and once DNS-SD finds only another device there, it is
+//!   there since (`Sub::is_stand_in`); and once DNS-SD finds only another device there, it is
 //!   not played ([`Stranger::Another`]).
 //!   One that plays in doubt (rule 21) is flagged too, for as long as it plays, and nothing of it
 //!   is kept. A person's word is for what plays when it is given, or, given in a silence, for who
@@ -257,7 +257,7 @@ pub const START_SEEN_MS: u64 = 1_500;
 /// Rule 24: the most addresses its device has left that a subscription remembers.
 const LEFT_MOST: usize = 8;
 /// Rule 25: who sent it, for the key of a SAP announcement sent from another address than the
-/// origin it names ("sap <host> <session id> by <sender>"); None for other keys.
+/// origin it names (`sap <host> <session id> by <sender>`); None for other keys.
 pub fn announced_by_another(key: &str) -> Option<&str> {
     let of = key.strip_prefix("sap ")?;
     of.split_once(" by ").map(|(_, sender)| sender)
