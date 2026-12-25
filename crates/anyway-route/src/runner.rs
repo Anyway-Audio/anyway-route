@@ -265,6 +265,7 @@ struct Held {
     idle: bool,
     /// The grandmaster last seen, to see it change.
     grandmaster: Option<ClockIdentity>,
+    misread: Misread,
     /// The resampler's reach for this stream at a device rate, `(device rate, frames)`: made
     /// once (a `Playout` holds a kernel table and buffers) and made again only when the device
     /// rate changes.
@@ -1254,6 +1255,41 @@ fn combine(results: impl IntoIterator<Item = Result<(), String>>) -> Result<(), 
     }
 }
 
+/// How long packets that are as their description says come before a misread stream is over.
+const MISREAD_OVER_NS: i64 = 500_000_000;
+
+/// How long a session holds its audio before its description is taken for wrong: after the machine
+/// has slept it holds it too, for a moment.
+const HELD_LONG_NS: i64 = 2_000_000_000;
+
+/// Whether a session's packets are as its description says.
+#[derive(Default)]
+struct Misread {
+    /// The packets counted that are not (`ReceiveCounts::misframed`).
+    count: u64,
+    /// Since when the session has held its audio, since its timestamps do not fit.
+    held_ns: Option<i64>,
+    /// Since when they are not, and when that was last seen.
+    seen_ns: Option<(i64, i64)>,
+}
+
+impl Misread {
+    /// For how long, in ms; None: they are as described.
+    fn seen(&mut self, count: u64, holds: bool, now_ns: i64) -> Option<u64> {
+        self.held_ns = holds.then(|| self.held_ns.unwrap_or(now_ns));
+        let held_long = self.held_ns.is_some_and(|t| now_ns - t >= HELD_LONG_NS);
+        if count > std::mem::replace(&mut self.count, count) || held_long {
+            let since = self.seen_ns.map_or(now_ns, |(since, _)| since);
+            self.seen_ns = Some((since, now_ns));
+        }
+        self.seen_ns = self
+            .seen_ns
+            .filter(|(_, last)| now_ns - last <= MISREAD_OVER_NS);
+        self.seen_ns
+            .map(|(since, _)| ((now_ns - since).max(0) / 1_000_000) as u64)
+    }
+}
+
 /// How long a feed a map change replaced plays on at most while nothing after it has sounded.
 const OUTGOING_NS: i64 = 2_000_000_000;
 
@@ -1536,7 +1572,14 @@ fn report(
         // `Health` is `#[non_exhaustive]`: a state this program does not know is not a failure.
         _ => None,
     });
-    let tally = session.map(|s| Tally::of(&s.counts()));
+    let counts = session.map(|s| s.counts());
+    let tally = counts.as_ref().map(Tally::of);
+    // Packets in another format than described, or whose timestamps its media clock offset does
+    // not fit (the session holds its audio then).
+    let misframed = counts.as_ref().map_or(0, |c| c.misframed);
+    let unheld = session.is_none_or(|s| s.stream_timed() || s.anchor().read().playing);
+    let comes = packet_age_ms.is_some_and(|a| a <= 100);
+    let misread_ms = held.misread.seen(misframed, !unheld && comes, now_ns);
     let second_path = match (session, &held.second) {
         (Some(_), _) if held.waiting.is_some() => {
             let why = held.waiting.as_ref().map_or("", |w| w.why.as_str());
@@ -1633,6 +1676,7 @@ fn report(
                 .is_some_and(|n| now_ns.saturating_sub(n.since_ns) >= NO_ROOM_SAID_NS))
         .then(|| how_many(used_channels(&held.want, ChannelSet::NONE))),
         change_waits: session.is_some() && held.waits.is_some_and(|w| w.said) && plays(&held.map),
+        misread_ms,
         audio_bytes: session.map_or(0, |s| s.buffer_bytes() as u64),
         delay_ms: player.and_then(|p| p.offset()).map(|(ms, _)| ms as f32),
         counters: [
@@ -1725,6 +1769,7 @@ impl Held {
             started_ns: 0,
             idle: false,
             grandmaster: None,
+            misread: Misread::default(),
             session_number: 0,
             counted: Vec::new(),
             played_ms: 0.0,
@@ -5479,6 +5524,18 @@ pub(crate) mod tests {
             let stream = of(version, offset);
             let stop = Arc::new(AtomicBool::new(false));
             let sending = send_on_ptp(stream.clone(), gm.clone(), stop.clone());
+            // Until its new description comes, it is not said to be received.
+            let began = Instant::now();
+            while version > 1 && began.elapsed() < Duration::from_secs(5) {
+                it.report();
+                assert!(peak(card.run_blocks(1)) < 0.1);
+                let state = it.resolver.state(1).unwrap();
+                let long = began.elapsed() > Duration::from_secs(4);
+                assert!(
+                    !long || state.fine == anyway_route_core::resolve::Fine::FormatMismatch,
+                    "{state:?}"
+                );
+            }
             it.announce(&stream, None, "sap 127.0.0.1 75");
             let (began, mut loud) = (Instant::now(), 0);
             while loud < 50 {

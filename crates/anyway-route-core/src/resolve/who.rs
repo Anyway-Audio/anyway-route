@@ -101,6 +101,9 @@ pub struct Group {
     pub senders: Vec<Ipv4Addr>,
     /// The other names announced there.
     pub others: Vec<Other>,
+    /// Another name that a host announces there for another (rule 25): it takes the address from
+    /// nobody, but keeps one that nothing tells from being played there.
+    pub hint: Option<String>,
     /// The sender playing there now, confirmed as its own, with no gap since.
     pub confirmed: Option<Ipv4Addr>,
     /// The sender last played there.
@@ -225,6 +228,9 @@ pub fn first(g: &Group, heard: &[Heard]) -> Who {
     let known = || g.known.filter(|k| has(*k)).or_else(|| of(&g.device));
     if let Some(a) = of(own).or_else(known) {
         return Who::Play(a);
+    }
+    if let (None, Some(hint), [_, ..]) = (&g.own, &g.hint, heard) {
+        return Who::Anothers(hint.clone());
     }
     match heard {
         [] => Who::Nobody,

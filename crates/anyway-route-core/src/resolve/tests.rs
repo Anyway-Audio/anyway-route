@@ -91,6 +91,7 @@ fn playing() -> Report {
         failed: None,
         no_room: None,
         change_waits: false,
+        misread_ms: None,
         audio_bytes: 0,
         delay_ms: Some(2.0),
         counters: [0; 4],
@@ -494,6 +495,48 @@ fn a_new_version_over_sap_is_followed_beside_the_old_description_of_a_ravenna_li
     assert_eq!(sim.r.state(1).unwrap().not_sent, [2]);
 }
 
+/// Rule 8: packets that are not as described are not "receiving": a format mismatch, until the new
+/// description is joined, or they are as described again; and missing when they stop.
+#[test]
+fn packets_that_are_not_as_described_are_said_until_the_new_description_comes() {
+    let old = stream("Desk Mix", "239.10.0.1", 5004);
+    let misread = |ms| Report {
+        misread_ms: Some(ms),
+        ..playing()
+    };
+    let new = StreamInfo {
+        session_version: 2,
+        channels: 6,
+        ..old.clone()
+    };
+    for told in [true, false] {
+        let mut sim = sim(&[sub(1, "Desk Mix", Some(&old))]);
+        sim.found(&old, 10);
+        sim.report(1, playing());
+        assert_eq!(sim.r.follows(1), Some("sap 192.0.2.10 1"));
+        sim.report(1, misread(MISREAD_MS - 1));
+        assert_eq!(sim.fine(1), Fine::Receiving, "it may come at once");
+        let acts = sim.report(1, misread(MISREAD_MS));
+        assert_eq!(said(&acts, 1), Some(MISREAD));
+        assert_eq!((sim.fine(1), leaves(&acts)), (Fine::FormatMismatch, 0));
+        for ms in 1..60 {
+            let mut acts = sim.at(ms * 100);
+            acts.extend(sim.report(1, misread(MISREAD_MS + ms * 100)));
+            assert!(acts.is_empty(), "{acts:?}");
+        }
+        if told {
+            assert_eq!(joins(&sim.found(&new, 10)), vec![&new]);
+        }
+        sim.report(1, playing());
+        assert_eq!(sim.fine(1), Fine::Receiving);
+        // They stop while they are misread: missing, 2 s later.
+        sim.report(1, misread(MISREAD_MS));
+        sim.report(1, silent_for(600));
+        sim.at(9_000);
+        assert_eq!(sim.fine(1), Fine::Missing);
+    }
+}
+
 /// A sender that is back at once with another media clock offset is joined anew: read with the old
 /// one it would be silent. One that names no PTP clock is not read by it, and plays on.
 #[test]
@@ -645,11 +688,15 @@ fn a_sender_that_started_again_with_a_lower_version_is_followed() {
     assert_eq!((joins(&acts).len(), leaves(&acts)), (0, 0), "{acts:?}");
 }
 
-/// The announcer's address of a SAP packet is what the packet says: one that names a device known
-/// by its RAVENNA listing alone, with its session, changes nothing, whatever it gives.
+/// The key of what host `by` announces in the name of host 10, with its session.
+fn forged_key(by: u8) -> String {
+    format!("{} by 192.0.2.{by}", key(10, 1))
+}
+
+/// Rule 25: a packet sent from another address than the one it names changes nothing for a device
+/// that announces or lists itself, whatever it gives, and its going neither.
 #[test]
-fn a_sap_packet_in_the_name_of_a_device_that_only_lists_changes_nothing() {
-    let ravenna = "ravenna 192.0.2.10 Desk Mix";
+fn a_sap_packet_in_the_name_of_a_device_changes_nothing() {
     let s = StreamInfo {
         session_version: 5,
         ..stream("Desk Mix", "239.10.0.1", 5004)
@@ -666,14 +713,97 @@ fn a_sap_packet_in_the_name_of_a_device_that_only_lists_changes_nothing() {
         forged(|s| (s.session_version, s.channels) = (9, 8)),
         forged(|s| (s.session_version, s.destination) = (9, Ipv4Addr::new(239, 10, 0, 66))),
         forged(|s| (s.session_version, s.destination) = (1, Ipv4Addr::new(239, 10, 0, 66))),
+        forged(|s| (s.session_version, s.name) = (9, "Vox".into())),
+        forged(|s| (s.session_version, s.source) = (9, Some(Ipv4Addr::new(192, 0, 2, 66)))),
     ] {
-        let mut sim = sim(&[sub(1, "Desk Mix", None)]);
-        sim.found_as(&s, ravenna);
-        sim.report(1, playing());
-        let acts = sim.found(&forged, 10);
-        assert_eq!((joins(&acts).len(), leaves(&acts)), (0, 0), "{acts:?}");
-        assert_eq!(sim.fine(1), Fine::Receiving, "{forged:?}");
+        for own in [key(10, 1), "ravenna 192.0.2.10 Desk Mix".to_string()] {
+            for forged_first in [false, true] {
+                let mut sim = sim(&[sub(1, "Desk Mix", Some(&s))]);
+                if forged_first {
+                    sim.found_as(&forged, &forged_key(66));
+                }
+                sim.found_as(&s, &own);
+                sim.report(1, playing());
+                let mut acts = sim.found_as(&forged, &forged_key(66));
+                acts.extend(sim.report(1, playing()));
+                assert_eq!(sim.fine(1), Fine::Receiving, "{forged:?}");
+                assert!(!sim.flags(1).name_conflict);
+                acts.extend(sim.lost_as(&forged_key(66)));
+                assert_eq!((joins(&acts).len(), leaves(&acts)), (0, 0), "{acts:?}");
+                // Its own announcement gone, and silent for a while: it waits where it was.
+                sim.found_as(&forged, &forged_key(66));
+                let mut acts = sim.lost_as(&own);
+                for ms in (3_000..20_000).step_by(1_000) {
+                    acts.extend(sim.at(ms));
+                }
+                assert_eq!((joins(&acts).len(), leaves(&acts)), (0, 0), "{acts:?}");
+                sim.report(1, playing());
+                assert_eq!(sim.fine(1), Fine::Receiving, "{forged:?}");
+            }
+        }
     }
+}
+
+/// Rule 25: a device that cannot announce itself, whose stream a gateway announces: it is played,
+/// who announces it is said, and it is followed as that one says. What a second host says of it is
+/// not followed, until a person routes it again; and its own word goes before both.
+#[test]
+fn a_stream_that_only_another_host_announces_is_played_and_followed() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let of = |version: u64, last: u8| StreamInfo {
+        session_version: version,
+        destination: Ipv4Addr::new(239, 10, 0, last),
+        ..s.clone()
+    };
+    for stored in [None, Some(&s)] {
+        let mut sim = sim(&[sub(1, "Desk Mix", stored)]);
+        let acts = sim.found_as(&s, &forged_key(7));
+        assert_eq!(joins(&acts).len(), usize::from(stored.is_none()));
+        let said = said(&acts, 1).unwrap().to_string();
+        assert!(
+            said.contains("Desk Mix is announced by 192.0.2.7, for 192.0.2.10"),
+            "{said}"
+        );
+        sim.report(1, playing());
+        assert_eq!(sim.fine(1), Fine::Receiving);
+        let next = of(2, 2);
+        let acts = sim.found_as(&next, &forged_key(7));
+        assert_eq!(joins(&acts), vec![&next], "it moves");
+        sim.report(1, playing());
+        assert!(joins(&sim.found_as(&of(3, 3), &forged_key(66))).is_empty());
+        // The first says no more.
+        let acts = sim.lost_as(&forged_key(7));
+        assert!(joins(&acts).is_empty());
+        let line = "Desk Mix is announced by 192.0.2.66, for 192.0.2.10: not followed";
+        assert!(self::said(&acts, 1).unwrap().contains(line));
+        sim.at(10_000);
+        assert_eq!(sim.fine(1), Fine::Missing);
+        let mut acts = sim.call(|r, now| r.accept(now, 1));
+        acts.extend(sim.at(10_100));
+        assert_eq!(
+            joins(&acts).last(),
+            Some(&&of(3, 3)),
+            "a person means that one"
+        );
+        sim.report(1, playing());
+        // The device itself, elsewhere, once this falls silent.
+        sim.found(&of(4, 4), 10);
+        let acts = sim.at(20_000);
+        assert_eq!(joins(&acts), vec![&of(4, 4)]);
+    }
+}
+
+/// Rule 25: the many announcements a host sends in others' names do not keep a stream's own out.
+#[test]
+fn announcements_for_others_make_room_for_a_streams_own() {
+    let mut sim = sim(&[sub(1, "Desk Mix", None)]);
+    sim.r.set_most(4);
+    for n in 0..4 {
+        let other = stream(&format!("Fake {n}"), "239.10.0.9", 5004);
+        sim.found_as(&other, &format!("sap 192.0.2.{n} 1 by 192.0.2.66"));
+    }
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    assert_eq!(joins(&sim.found(&s, 10)), vec![&s]);
 }
 
 /// Two streams a host gives one session id are two: neither stands behind the other.
@@ -2670,6 +2800,7 @@ fn a_join_held_for_ptp_stays_found_until_its_session_starts() {
         failed: None,
         no_room: None,
         change_waits: false,
+        misread_ms: None,
         audio_bytes: 0,
         delay_ms: None,
         counters: [0; 4],

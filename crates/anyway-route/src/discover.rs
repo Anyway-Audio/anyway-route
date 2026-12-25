@@ -10,15 +10,16 @@
 //! are skipped).
 
 use std::io;
-use std::net::{Ipv4Addr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use anyway_stream::browse::{Browser, SessionKey, StreamEvent, Via};
+use anyway_stream::browse::{Browser, StreamEvent};
 use anyway_stream::discovery::Directory;
 use anyway_stream::link::Membership;
 use anyway_stream::net::{self, local_now_ns};
 use anyway_stream::proto::sap;
+use anyway_stream::redescribe::DescriptionSource;
 
 /// What the engine polls for streams found and lost.
 pub trait Discover: Send {
@@ -27,6 +28,12 @@ pub trait Discover: Send {
 
     /// Why RAVENNA sessions are not being looked for, when SAP still is.
     fn ravenna_unavailable(&self) -> Option<String> {
+        None
+    }
+
+    /// Where the announcement under `key` (as [`StreamEvent::key`] writes it) can be read again when
+    /// asked: a session a RAVENNA device lists. A SAP one comes again by itself.
+    fn read_again_at(&self, _key: &str) -> Option<String> {
         None
     }
 
@@ -54,6 +61,15 @@ impl Discover for Browser {
 
     fn ravenna_unavailable(&self) -> Option<String> {
         Browser::ravenna_unavailable(self).map(str::to_string)
+    }
+
+    fn read_again_at(&self, key: &str) -> Option<String> {
+        let (address, name) = key.strip_prefix("ravenna ")?.split_once(' ')?;
+        let found = self.choose_described(&format!("{name}@{address}"));
+        match found.ok()??.1.source {
+            DescriptionSource::Rtsp { url } => Some(url),
+            _ => None,
+        }
     }
 
     fn sap_dropped(&self) -> u64 {
@@ -101,21 +117,19 @@ impl SapOnly {
         Box::new(|interface| Ok(Box::new(SapOnly::start(interface)?) as Box<dyn Discover>))
     }
 
-    /// Takes a packet, if one came, and the sessions that have stopped announcing, by `now_ns`.
-    fn take(&mut self, packet: Option<&[u8]>, now_ns: i64, events: &mut Vec<StreamEvent>) {
-        if let Some(event) = packet.and_then(|p| self.directory.handle_packet(p, now_ns)) {
-            events.extend(StreamEvent::from_sap(event));
-        }
+    /// Takes a packet and the address it came from, if one came, and the sessions that have stopped
+    /// announcing, by `now_ns`.
+    fn take(
+        &mut self,
+        packet: Option<(&[u8], IpAddr)>,
+        now_ns: i64,
+        events: &mut Vec<StreamEvent>,
+    ) {
+        let directory = &mut self.directory;
+        let event = packet.and_then(|(p, from)| directory.handle_packet_from(p, from, now_ns));
+        events.extend(event.into_iter().flat_map(StreamEvent::from_sap));
         for session in self.directory.expire(now_ns) {
-            events.push(StreamEvent::Lost {
-                name: session.name().to_string(),
-                from: session.origin,
-                via: Via::Sap,
-                key: SessionKey::Sap {
-                    origin: session.origin,
-                    session_id: session.session_id(),
-                },
-            });
+            events.push(StreamEvent::sap_lost(&session));
         }
     }
 }
@@ -124,15 +138,16 @@ impl Discover for SapOnly {
     fn poll(&mut self, events: &mut Vec<StreamEvent>) -> io::Result<()> {
         self.membership.poll(&self.socket, local_now_ns());
         let mut buf = [0u8; 4096];
-        let length = match self.socket.recv_from(&mut buf) {
-            Ok((length, _)) => Some(length),
+        let packet = match self.socket.recv_from(&mut buf) {
+            Ok((length, from)) => Some((length, from.ip())),
             Err(e) if net::is_timeout(&e) || net::is_interrupted(&e) => None,
             Err(e) => {
                 std::thread::sleep(Duration::from_millis(50));
                 return Err(e);
             }
         };
-        self.take(length.map(|n| &buf[..n]), local_now_ns(), events);
+        let packet = packet.map(|(length, from)| (&buf[..length], from));
+        self.take(packet, local_now_ns(), events);
         Ok(())
     }
 
@@ -330,6 +345,7 @@ mod tests {
         );
     }
     use super::*;
+    use anyway_stream::browse::SessionKey;
 
     #[test]
     fn the_probe_answers_with_the_loopback_address_or_a_reason() {

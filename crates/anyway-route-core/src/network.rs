@@ -191,16 +191,33 @@ impl StreamsSeen {
 
     /// How many streams are held (as `list` would list them).
     pub fn len(&self) -> usize {
-        self.by_key.values().map(Vec::len).sum()
+        self.shown().count()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.by_key.values().all(Vec::is_empty)
+        self.shown().next().is_none()
+    }
+
+    /// The streams held, each once: what another host announces for a stream's own (a gateway, or
+    /// the second address of the same device) is not shown beside the same from that one itself.
+    fn shown(&self) -> impl Iterator<Item = &SeenStream> {
+        let by_another = |key: &str| crate::resolve::announced_by_another(key).is_some();
+        let same = |a: &SeenStream, b: &SeenStream| {
+            let host = b.host;
+            *b == SeenStream { host, ..a.clone() }
+        };
+        self.by_key.iter().flat_map(move |(key, streams)| {
+            let shown = move |s: &&SeenStream| {
+                let mut own = self.by_key.iter().filter(|(k, _)| !by_another(k));
+                !by_another(key) || !own.any(|(_, all)| all.iter().any(|o| same(s, o)))
+            };
+            streams.iter().filter(shown)
+        })
     }
 
     /// Every stream held, in the order of name, then host, then destination.
     pub fn list(&self) -> Vec<&SeenStream> {
-        let mut all: Vec<&SeenStream> = self.by_key.values().flatten().collect();
+        let mut all: Vec<&SeenStream> = self.shown().collect();
         all.sort_by(|a, b| {
             (&a.name, a.host, a.destination, a.port, a.session_id).cmp(&(
                 &b.name,

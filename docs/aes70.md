@@ -925,7 +925,7 @@ A stream seen (one entry of GetStreamsSeen):
 | Name | string | Its session name (the SDP `s=` line): what a subscription's adaptation data names (`name: `) to receive it |
 | Origin | string | The address in its description's origin (the SDP `o=` line), `a.b.c.d` |
 | Session ID | u64 | The session id in that origin |
-| Host | string | The address the announcement was heard from, `a.b.c.d`: the host that announces it, normally the one that sends it |
+| Host | string | The address the announcement was heard from, `a.b.c.d`: the host that announces it, normally the one that sends it. A SAP packet may name another origin than the address it came from (a gateway that speaks for a device, or somebody in its name): it is this address then, and where the origin announces the same stream itself only that is listed |
 | Destination | string | Where its audio goes, `a.b.c.d:port` (a multicast group, or a unicast address) |
 | Channels | u16 | Its channel count |
 | Encoding | string | Its encoding as SDP names it: `L16`, `L24`, `L20`, `AM824` or `x.anyway-F32` |
@@ -1072,6 +1072,18 @@ opposite has held for the time given, so a condition that comes and goes stays r
 | 32 sound given up | fail | with `--watchdog-sound` (off by default): the engine was ended 3 times because its sound stood still, with no 10 good minutes since, and it did again. It goes on without being ended for that. The alert stands after a restart too | the sound card's thread has gone round for 10 minutes without standing still |
 | 33 may be another | warn | a subscription plays from the address its device is known at, but as a new session (another session ID in the description), and DNS-SD finds the device's ID only at another address. Two things look so: another device took over the address and the name with no gap, or the device itself has two addresses and started again. Nothing is changed for it. The text ends with "Its device is found at" and the address. To change over to that one, set the subscription's adaptation data to the same name with its description as sent from there (origin and source filter, the same group and port); its name alone says that what plays is right | the device is found at the old address again, a person says which it is, or nothing plays |
 | 34 channels not sent | warn | a subscription receives a stream that does not have all the channels its map uses (its sender has fewer now). The text names them. The outputs on them are silent; the others play | the stream has them all again, the map uses none of them, or nothing is received |
+
+**Who announces it.** A SAP packet that comes from another address than the origin it names never
+moves, silences or renames a stream that its own host announces, and a deletion sent by another host
+ends nothing. Where only another host announces a stream (a gateway), a subscription goes by that: it
+says so in the history (`NAME is announced by ADDRESS, for ORIGIN`), and follows only that host. What it
+does not follow is said too (`: not followed`); the subscription set to the same name again while it is
+silent follows it. This stops mistakes, not a host that forges the address it sends from.
+
+**A description that does not fit.** Packets in another format than the description says, or with
+timestamps that its media clock offset does not fit, are not played: after 0.5 s (2 s for the timestamps)
+the fine state is 5, format mismatch, until the new description is there. A RAVENNA device is asked for it
+again every 5 s; a SAP announcement comes by itself.
 
 **Whose audio is played.** Each path of a subscription takes the packets of one sender, by source
 address. Before a session starts the engine listens to the address for 0.1 s at a time, and what

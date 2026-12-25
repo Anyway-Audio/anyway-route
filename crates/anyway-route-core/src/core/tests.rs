@@ -122,6 +122,7 @@ fn heard(age: u64) -> Report {
         failed: None,
         no_room: None,
         change_waits: false,
+        misread_ms: None,
         audio_bytes: 0,
         delay_ms: Some(2.0),
         counters: [0; 4],

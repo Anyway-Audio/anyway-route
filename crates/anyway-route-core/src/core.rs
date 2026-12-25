@@ -1167,6 +1167,11 @@ impl Core {
         self.run_others(now_ms, unix_ms, waiting);
     }
 
+    /// The announcement subscription `id` follows (discovery's key).
+    pub fn follows(&self, id: u32) -> Option<&str> {
+        self.resolver.follows(id)
+    }
+
     /// The streams subscription `id` is joined on now: its first path's, and its second's if
     /// it is joined on one; None while it has no session.
     pub fn joined(

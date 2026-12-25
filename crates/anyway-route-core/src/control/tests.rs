@@ -931,6 +931,7 @@ fn report(counters: [u64; 4]) -> Report {
         failed: None,
         no_room: None,
         change_waits: false,
+        misread_ms: None,
         audio_bytes: 0,
         delay_ms: None,
         counters,

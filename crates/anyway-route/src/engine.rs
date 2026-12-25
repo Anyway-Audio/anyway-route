@@ -295,6 +295,9 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
     };
     for event in events.drain(..) {
         let key = event.key().to_string();
+        // A host that speaks for the one its packet names (the resolver's rule 25): it is shown
+        // under its own address, and takes no send's address from it.
+        let by_another = event.key().announced_by_another();
         if streams.first().is_some_and(|a| a.key != key)
             || matches!(event, StreamEvent::Lost { .. })
         {
@@ -302,6 +305,7 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
         }
         match event {
             StreamEvent::Found { stream, from, .. } => {
+                let from = by_another.unwrap_or(from);
                 seen.push(seen_stream(&stream, from));
                 let at = (stream.destination, stream.port);
                 if let Some(s) = sighting.as_mut().filter(|s| !s.addresses.contains(&at)) {
@@ -349,6 +353,8 @@ pub fn take_events(core: &mut Core, now_ms: u64, unix_ms: u64, events: &mut Vec<
             StreamEvent::LeftOut { left_out, .. } => {
                 core.left_out(unix_ms, &left_out.name, &left_out.to_string());
             }
+            // Whoever did not announce a stream does not end it.
+            StreamEvent::WithdrawnByAnother { .. } => {}
             // An event this program does not know (the enum is `#[non_exhaustive]`): not acted on.
             _ => {}
         }
@@ -605,6 +611,8 @@ struct Pass {
     /// The input device was let go of because no enabled send took it (see `check_sends`).
     source_released: bool,
     browser: Option<Box<dyn Discover>>,
+    /// Descriptions asked for again.
+    reread: crate::reread::Reread,
     /// When the RAVENNA sessions held are next counted, and whether the browse was full then.
     ravenna_look: u64,
     ravenna_full: bool,
@@ -714,6 +722,7 @@ impl Pass {
                 Ok(())
             }
         };
+        self.reread.take(&mut self.events);
         if let Err(e) = polled {
             self.say_browse(format!("discovery: {e}"));
         }
@@ -1432,6 +1441,13 @@ impl Pass {
                 core.sample(now, unix, *id, sample);
             }
             for (id, report) in reports {
+                // Its description is not that of what comes: read again, where that can be asked.
+                let misread = report.misread_ms.is_some();
+                let key = core.follows(id).filter(|_| misread);
+                let at = key.and_then(|k| Some((k, self.browser.as_ref()?.read_again_at(k)?)));
+                if let Some((key, url)) = at {
+                    self.reread.ask(now, key, url);
+                }
                 core.report(now, unix, id, report);
             }
         }
@@ -1523,6 +1539,7 @@ impl Pass {
             source_lost: false,
             source_released: false,
             browser: None,
+            reread: Default::default(),
             ravenna_look: 0,
             ravenna_full: false,
             browse_at_ms: 0,
@@ -1893,6 +1910,7 @@ mod tests {
             failed: None,
             no_room: None,
             change_waits: false,
+            misread_ms: None,
             audio_bytes: 0,
             delay_ms: Some(2.0),
             counters: [0; 4],
@@ -2003,6 +2021,43 @@ mod tests {
             sub_lines.last().unwrap(),
             &format!("not received: {}", engine[0])
         );
+    }
+
+    /// A SAP packet that names a device and comes from another address: it is shown under that
+    /// address, and moves, ends or stops nothing.
+    #[test]
+    fn a_packet_in_another_devices_name_changes_nothing_that_plays() {
+        let d = Dir::new("in-its-name");
+        let mut core = d.core(&[sub("Desk")]);
+        let mut directory = Directory::new();
+        let stranger = Ipv4Addr::new(192, 0, 2, 66);
+        let mut hear = |core: &mut Core, packet: &[u8], from: Ipv4Addr| {
+            let event = directory.handle_packet_from(packet, from.into(), 0);
+            let mut events: Vec<_> = event.map(StreamEvent::from_sap).unwrap_or_default();
+            assert!(!events.is_empty());
+            take_events(core, 100, 1_100, &mut events);
+            joined(core)
+        };
+        let own = announce_sized("Desk", 1, "239.69.7.6", 48_000, 2);
+        let group = Ipv4Addr::new(239, 69, 7, 6);
+        assert_eq!(hear(&mut core, &own, ORIGIN), [group]);
+        let forged = announce_sized("Desk", 2, "239.69.7.66", 48_000, 2);
+        assert!(hear(&mut core, &forged, stranger).is_empty());
+        let seen: Vec<_> = core
+            .streams_seen()
+            .into_iter()
+            .map(|(s, _)| s.host)
+            .collect();
+        assert_eq!(seen, [IpAddr::V4(ORIGIN), IpAddr::V4(stranger)]);
+        // The same said for it by a second address is one stream.
+        assert!(hear(&mut core, &own, Ipv4Addr::new(192, 0, 2, 67)).is_empty());
+        assert_eq!(core.streams_seen().len(), 2);
+        // And a deletion.
+        let mut gone = own.clone();
+        gone[0] |= 0x04;
+        assert!(hear(&mut core, &gone, Ipv4Addr::new(192, 0, 2, 68)).is_empty());
+        assert_eq!(core.streams_seen().len(), 2);
+        assert_eq!(core.state(1).unwrap().fine, Fine::Found);
     }
 
     #[test]

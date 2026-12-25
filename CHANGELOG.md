@@ -12,6 +12,23 @@ listed at its end.
 - **Fixed** the licence notices of the prebuilt programs (`scripts/third-party-notices.py`): a crate's licence files are read from below its top folder too (a vendored part under its own licence was missing), each text once; the Rust standard library is named, and in the static musl build musl libc, with its licence text.
 - **Docs:** the install pages say that a browser installed as a Flatpak cannot open `.local` names (use the address), and the Windows page says what was sent from Windows and heard right.
 
+### Fixed: a packet in a device's name no longer moves or silences its route
+
+- A SAP packet that names a device as its sender, and comes from another address, changes nothing for a
+  stream that the device announces itself. Before, one such packet moved or silenced a route until the
+  device's next announcement (the known limit of beta.6), and a deletion by anybody ended a stream.
+- A stream that only another host announces (a gateway) plays as before, and the history says who
+  announces it. "Streams seen" gives that address as the host. A stream that one device announces from its
+  two addresses is one entry.
+- It stops mistakes, and hosts that can't forge their own address; not one that can.
+
+### Fixed: "receiving", with a sender in another format than its description
+
+- Between a sender's change of channels, encoding or packet time and its new description, the sound was
+  garbled, for good from a device that only lists its streams the RAVENNA way. It is silent now, says
+  "format mismatch", and asks such a device for its description every 5 s. Not told: another sampling
+  rate, or a format whose packets are as long.
+
 ### Fixed: silence for good after a sender came back with another media clock offset
 
 - A sender timed by PTP that started again within about 5 s may count its audio from another point (a new
