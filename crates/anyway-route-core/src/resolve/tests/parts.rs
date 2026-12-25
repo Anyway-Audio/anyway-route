@@ -2309,3 +2309,132 @@ fn what_its_units_address_says_of_each_path() {
         assert_eq!(sub.known[1].map(|(_, a)| a), second.map(host));
     }
 }
+
+/// Rule 22: whom a person accepted plays again: whatever was said of another is over at once, also
+/// while another name shares the address.
+#[test]
+fn whom_a_person_accepted_is_never_said_to_be_another() {
+    for (by, from, fine, over) in [
+        (By::Person, 9, Fine::Receiving, true),
+        (By::Announcement, 9, Fine::Receiving, false),
+        (By::Person, 8, Fine::Receiving, false),
+        (By::Person, 9, Fine::Found, false),
+    ] {
+        let mut sub = playing_from([Some(9), None]);
+        known_by(&mut sub, from);
+        sub.unit.as_mut().unwrap().by = Some(by);
+        (sub.state.fine, sub.state.shared) = (fine, Some("Vox".into()));
+        sub.state.flags.unit_replaced = true;
+        sub.state.replaced = Some("another".into());
+        let sources = [announced(of("Vox", 3, GROUP), 1)];
+        weigh_unit(&mut sub, &sources, &found(&[]), 100_000, &mut Vec::new());
+        assert_eq!(
+            !sub.state.flags.unit_replaced, over,
+            "{by:?} {from} {fine:?}"
+        );
+    }
+    // Nor one on the second path alone, by the first path's address.
+    let mut sub = playing_from([None, Some(109)]);
+    sub.unit = Some(Unit {
+        by: Some(By::Person),
+        session: Some((host(9), 9)),
+        ..Unit::default()
+    });
+    (sub.state.flags.unit_replaced, sub.state.shared) = (true, Some("Vox".into()));
+    weigh_unit(
+        &mut sub,
+        &[pair_from("Vox", 3)],
+        &found(&[]),
+        100_000,
+        &mut Vec::new(),
+    );
+    assert!(sub.state.flags.unit_replaced);
+}
+
+/// Rule 21: for one played by its address, which name is announced for who sends is said when it
+/// changes, unless it is its own; and after a while that nothing can be checked.
+#[test]
+fn which_name_plays_at_an_address_is_said_when_it_changes() {
+    let mut sub = playing_from([Some(9), None]);
+    (sub.follow, sub.ever) = (Some(Follow::Address), false);
+    let mut weigh = |ms: u64, sources: &[Source]| {
+        sub.lines.clear();
+        weigh_unit(&mut sub, sources, &found(&[]), ms, &mut Vec::new());
+        sub.lines.join("; ")
+    };
+    let vox = || announced(of("Vox", 9, GROUP), 1);
+    let line = "played by its address: Vox is announced there";
+    assert_eq!(
+        weigh(0, &[announced(of("Drums", 3, GROUP), 1)]),
+        "",
+        "another sender's"
+    );
+    assert_eq!(
+        weigh(0, &[announced(of("Drums", 9, "239.10.0.2"), 1)]),
+        "",
+        "another stream of it"
+    );
+    assert_eq!(weigh(0, &[vox()]), line);
+    assert_eq!(weigh(0, &[vox()]), "");
+    assert_eq!(weigh(0, &[]), "", "nothing announced changes nothing");
+    assert_eq!(
+        weigh(0, &[announced(of("Pulpit", 9, GROUP), 1)]),
+        "",
+        "its own name"
+    );
+    assert_eq!(weigh(0, &[vox()]), line);
+    assert_eq!(weigh(UNANNOUNCED_MS - 1, &[vox()]), "");
+    let unchecked = "played by its address alone: which device sends there cannot be checked";
+    assert_eq!(weigh(UNANNOUNCED_MS, &[vox()]), unchecked);
+    assert_eq!(weigh(UNANNOUNCED_MS + 1, &[vox()]), "");
+}
+
+/// Rule 22: a sender that nothing confirms, and what speaks for it: its description's origin; and of
+/// two announcements that do not give it, the one followed is its session's.
+#[test]
+fn what_speaks_for_a_sender_that_is_not_announced() {
+    for (origin, source, said) in [
+        (1, None, true),
+        (9, None, false),
+        (1, Some(9), false),
+        (1, Some(8), true),
+    ] {
+        let mut sub = playing_from([Some(9), None]);
+        let stored = sub.stored.as_mut().unwrap();
+        (stored.origin, stored.source) = (host(origin), source.map(host));
+        weigh_unit(&mut sub, &[], &found(&[]), 100_000, &mut Vec::new());
+        assert_eq!(sub.state.flags.unit_replaced, said, "{origin} {source:?}");
+    }
+    let two = [
+        announced(of("Pulpit", 1, GROUP), 1),
+        announced(of("Pulpit", 4, GROUP), 2),
+    ];
+    for (key, session) in [("sap 192.0.2.4 4", 4), ("sap 192.0.2.1 1", 1)] {
+        let mut sub = playing_from([Some(9), None]);
+        (sub.known[0], sub.certain[0]) = (Some((at(GROUP), host(9))), true);
+        sub.joined.as_mut().unwrap().key = Some(key.into());
+        weigh_unit(&mut sub, &two, &found(&[]), 100_000, &mut Vec::new());
+        assert_eq!(
+            sub.unit.unwrap().session,
+            Some((host(session), session.into()))
+        );
+    }
+}
+
+/// Rule 22: a unit that plays unannounced keeps what was known of it, and learns its device.
+#[test]
+fn what_an_unannounced_unit_keeps() {
+    let mut sub = playing_from([Some(9), None]);
+    known_by(&mut sub, 9);
+    weigh_unit(
+        &mut sub,
+        &[],
+        &found(&[(9, "aa")]),
+        100_000,
+        &mut Vec::new(),
+    );
+    let unit = sub.unit.unwrap();
+    assert_eq!(unit.device.as_deref(), Some("aa"));
+    assert_eq!(unit.session, Some((host(9), 9)));
+    assert_eq!(unit.last.map(|l| l.from.0), Some(host(9)));
+}
