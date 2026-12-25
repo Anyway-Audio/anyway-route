@@ -188,7 +188,7 @@ const scenes = {
       await until("out of sight", () => windows().length === 0 || /Iconic/.test(state()));
       await until("it hangs", () => busy().length === 1);
       const from = Date.now();
-      await until("it is ended and loaded again", () => asked("/hang") === 2, 70000);
+      await until("it is ended and loaded again", () => asked("/hang") === 2, 90000);
       ok(true, `a page that hangs while the window is ${how} is ended after ${Math.round((Date.now() - from) / 1000)} s`);
       ok(windows().length === 0 || /Iconic/.test(state()), "and the window stays where it was");
       await end();

@@ -492,14 +492,17 @@ fn watch_page(app: &AppHandle, turn: u32) {
             return;
         };
         let seen = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true);
-        // Into sight or out of it: counted anew, for the count goes by another measure.
-        if shell.watched_seen.swap(seen, Ordering::SeqCst) != seen || !lock(&shell.guard).on_page()
-        {
+        if !lock(&shell.guard).on_page() {
             return shell.alive(app);
+        }
+        // Into sight or out of it: counted anew, for the count goes by another measure.
+        let turned = shell.watched_seen.swap(seen, Ordering::SeqCst) != seen;
+        if turned {
+            shell.alive(app);
         }
         // How many times this one stands for.
         let times = if seen { 1 } else { ALIVE_UNSEEN };
-        if !turn.is_multiple_of(times) {
+        if !turned && !turn.is_multiple_of(times) {
             return;
         }
         let missed = shell.missed.fetch_add(times, Ordering::SeqCst);
