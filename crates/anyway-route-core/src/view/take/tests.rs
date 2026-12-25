@@ -1192,11 +1192,9 @@ fn a_take_does_what_its_list_said_or_nothing() {
                     let row = row_of(&m, &name, 1 + dice.roll(n) as u16);
                     let out = 1 + dice.roll(ports_of(&ds[k]).0.len()) as u16;
                     let col = col_key(&ds[k].id, out);
-                    let was = t.count();
                     let said = t.edit(&m, &ds, &row, &col);
-                    if t.edits.iter().any(|e| e.col() == col) && !said.contains(": ")
-                        || t.count() > was
-                    {
+                    // Planned: not refused, with an older edit of that column left as it was.
+                    if said.contains(" → ") && t.edits.iter().any(|e| e.col() == col) {
                         meant[who].retain(|x| x.0 != col);
                         let aid = ds[k].info.as_ref().unwrap().aid;
                         meant[who].push((col, aid, ds[k].name.clone()));
