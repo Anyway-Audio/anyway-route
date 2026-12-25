@@ -244,19 +244,21 @@ fn rule(app: &AppHandle, pages: Retained<WKUserContentController>, mtm: MainThre
         // SAFETY: WebKit gives one or the other, null or alive through the call.
         match unsafe { (rules.as_ref(), error.as_ref()) } {
             // SAFETY: on the main thread, where WebKit answers.
-            (Some(rules), _) => unsafe { pages.addContentRuleList(rules) },
-            (None, e) => note!(
-                "the web engine takes no rules: {}",
-                e.map(|e| e.localizedDescription().to_string())
-                    .unwrap_or_default()
-            ),
+            (Some(rules), _) => {
+                unsafe { pages.addContentRuleList(rules) };
+                shell::told(&to, Told::Ruled);
+            }
+            (None, e) => {
+                let why = e.map(|e| e.localizedDescription().to_string());
+                note!("the web engine takes no rules: {}", why.unwrap_or_default());
+                shell::told(&to, Told::Unruled);
+            }
         }
-        shell::told(&to, Told::Ruled);
     });
     // SAFETY: neither the name nor the rules are nil.
     unsafe {
         let Some(store) = WKContentRuleListStore::defaultStore(mtm) else {
-            return shell::told(app, Told::Ruled);
+            return shell::told(app, Told::Unruled);
         };
         store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
             Some(ns_string!("anyway")),

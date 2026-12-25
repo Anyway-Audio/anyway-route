@@ -158,16 +158,16 @@ fn rule(app: &AppHandle, pages: UserContentManager) {
             if filter.is_null() {
                 let error: glib::Error = from_glib_full(error);
                 crate::note!("the web engine takes no rules: {error}");
-            } else {
-                ffi::webkit_user_content_manager_add_filter(pages.to_glib_none().0, filter);
-                ffi::webkit_user_content_filter_unref(filter);
+                return shell::told(&app, Told::Unruled);
             }
+            ffi::webkit_user_content_manager_add_filter(pages.to_glib_none().0, filter);
+            ffi::webkit_user_content_filter_unref(filter);
             shell::told(&app, Told::Ruled);
         }
     }
     let folder = app.path().app_cache_dir().unwrap_or_default().join("rules");
     let Ok(folder) = CString::new(folder.as_os_str().as_encoded_bytes()) else {
-        return shell::told(app, Told::Ruled);
+        return shell::told(app, Told::Unruled);
     };
     let rules = glib::Bytes::from_static(RULES.as_bytes());
     let waits = Box::new(Waits(app.clone(), pages));

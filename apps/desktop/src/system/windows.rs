@@ -40,10 +40,16 @@ pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
     window.with_webview(move |w| {
         // SAFETY: Tauri gives the live controller, on the thread that made it.
         let done = unsafe { w.controller().CoreWebView2().and_then(|v| hear(&v, &app)) };
-        if let Err(e) = done {
-            note!("the web engine is not set up: {e}");
-        }
-        shell::told(&app, Told::Ruled);
+        shell::told(
+            &app,
+            match done {
+                Ok(()) => Told::Ruled,
+                Err(e) => {
+                    note!("the web engine takes no rules: {e}");
+                    Told::Unruled
+                }
+            },
+        );
     })
 }
 

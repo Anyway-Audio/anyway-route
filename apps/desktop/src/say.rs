@@ -24,6 +24,10 @@ pub const OPEN_AGAIN: &str = "Open it again";
 /// The same of the app's own page, which can no longer say it itself.
 pub const WINDOW_ENDED: &str = "the window stopped, and is tried again in a minute";
 
+/// The web engine did not take the rules that keep a page in its place.
+pub const UNRULED: &str = "Engines' pages are not shown";
+pub const UNRULED_WHY: &str = "The web engine could not store its rules on this computer, and without them a page could disturb it. Is the disk full? The menu Engine opens the page in the browser.";
+
 pub const NOTICES_FAIL: &str = if cfg!(target_os = "macos") {
     "Alerts are not allowed: System Settings, Notifications, Anyway"
 } else {
