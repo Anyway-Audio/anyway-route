@@ -1,0 +1,31 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Copyright (C) 2026 Chase Fiore -->
+
+# The desktop app: what each system has
+
+One table. "Last test" is what was last run, by whom, and on what; an empty cell is a feature
+nobody ran there. Sources: `docs/packaging/desktop-linux.md`, `windows.md`, `macos.md`,
+`apps/desktop/README.md`, and the commit messages of `feat/desktop-windows` (0cd30ab7) and
+`try/desktop-mac` (3b2c129a), whose runs on hosted runners were not repeated for this table
+(read, not re-run).
+
+| Feature | Linux | Windows | macOS |
+|---|---|---|---|
+| Package | deb, rpm, pacman (x86-64; arm64 stand-in only, see below) | one MSI with features App, Engine | one product archive with choices App, Engine, Sound card |
+| App updates leave routes, settings and the engine alone | tested in containers (Debian 12, Ubuntu 24.04, Arch, Fedora 45), 2026-12-25 | MSI tests (`packaging/windows/test/run-tests.ps1`) on a hosted Windows runner | UNVERIFIED (no Mac); try on a hosted runner |
+| Update from a release without the app brings no app | tested (apt, dnf, pacman) | MSI: features kept on update (tested on a runner) | by the Distribution's choices: UNVERIFIED |
+| Removing the app leaves engine and routes | tested (all four distributions) | tested on a runner | `uninstall.sh app`: UNVERIFIED |
+| Removing the engine leaves the app | tested | tested on a runner | `uninstall.sh engine`: UNVERIFIED |
+| Window on an engine's page | tested under Xvfb: window class, connection to :8080 | the real app on the real engine, on a runner (looked at) | try on a hosted runner |
+| Tray / menu bar icon | not tested on a real desktop (D-Bus StatusNotifier; GNOME as it comes shows none: the window is minimized instead) | looked at on a runner | UNVERIFIED |
+| Notifications | not tested on a real desktop | toast looked at on a runner | need the .app bundle: UNVERIFIED |
+| Pressing a notification | opens the window (design) | opens the window (design) | nothing yet |
+| Window place kept | size only on Wayland (design) | yes (design) | yes (design) |
+| Web view | WebKitGTK 4.1 from the distribution | WebView2: fetched from Microsoft's bootstrapper at install time when missing, never inside the MSI | WKWebView (the system's) |
+| Menu entry, icon, grouping | .desktop file, AppStream, icons; `StartupWMClass=anyway-desktop` from the running window; no GNOME/KDE test | Start-menu entry with AppUserModelID `audio.anyway.desktop` | `/Applications/Anyway.app` |
+| Licence notices of the app | `/usr/share/doc/anyway/THIRD-PARTY-NOTICES.txt` | app folder, `-AppNotices` of `build-msi.ps1` | `/usr/local/share/doc/anyway/` (app package) |
+| Sound card | the engine's own package (recommended, never required) | feature SoundCard, hidden, needs Microsoft-signed driver: not shipped | choice Sound card: UNVERIFIED |
+| Signing | none (the repositories sign) | MSI unsigned; no certificate used here | unsigned archive in the packaging job; the signing job unchanged |
+| arm64 | stand-in built under qemu only | engine/app target aarch64-pc-windows-msvc: `cargo check` only | Apple silicon is the one target |
+
+Not run anywhere: a real GNOME, KDE, Windows or macOS desktop session with a person using the tray.
