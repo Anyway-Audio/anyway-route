@@ -163,7 +163,9 @@ pub fn run(options: Options, start: Start) -> Result<(), Box<dyn Error>> {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
         another(app, args)
     }));
+    // Not Tauri's own menu bar on macOS: `setup` sets the app's.
     let app = builder
+        .enable_macos_default_menu(false)
         .setup(move |app| setup(app.handle(), options, start))
         .on_menu_event(|app, event| {
             if let Some(act) = Act::read(&event.id().0) {
@@ -213,6 +215,9 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
     };
     let core = start(config, Arc::new(move || refresh_soon(&teller)))?;
     let (bar, engines) = menu_bar(app)?;
+    // macOS has one menu bar for the app, whatever its window is given.
+    #[cfg(target_os = "macos")]
+    app.set_menu(bar.clone())?;
     let guard = Guard::new(Url::parse(OWN)?);
     let url = guard.own_now();
     let place = Place::load(&folder).fit(&screens(app));
