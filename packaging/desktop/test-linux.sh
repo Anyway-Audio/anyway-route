@@ -228,7 +228,7 @@ same_engine() {
 # --- 4. Update the app from OLD to NEW, through the repository.
 cp "$work/new.$ext" "$work/repo/anyway-new.$ext"
 chmod a+r "$work/repo/anyway-new.$ext"
-in_it "$refresh" >/dev/null 2>&1
+in_it "$refresh" >"$work/refresh.txt" 2>&1 || { cat "$work/refresh.txt"; fail "the repository after adding the new package"; }
 pkgver_before=$(ver anyway)
 in_it "$upgrade" >"$work/u.txt" 2>&1 || { tail -20 "$work/u.txt"; fail "the update"; }
 [ "$(ver anyway)" != "$pkgver_before" ] || fail "the package's version did not change in the update ($pkgver_before)"
