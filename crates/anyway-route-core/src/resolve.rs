@@ -172,9 +172,10 @@
 //!   names: a gateway or a controller that speaks for a device that cannot, the second address of
 //!   the device itself, or somebody in its name. Such an announcement never stands for the
 //!   origin's own: it moves, silences and takes the address of nothing. A subscription goes by one
-//!   only while its name has not been announced by any stream's own host, and only if it is the one
-//!   it went by already, or gives the stored stream at its address, or nothing is stored yet; who
-//!   sent it is said (`Resolver::admit`). Another name announced so at an address only keeps a
+//!   only while no stream's own host announces its name, nor that very origin another name for the
+//!   address; and only if it is the one it went by already, or gives the stored stream as it is
+//!   stored, or nothing is stored yet; who sent it is said, and what is not followed too
+//!   (`Resolver::admit`). Another name announced so at an address only keeps a
 //!   sender that nothing tells from being played there. (That the addresses agree is no proof: they
 //!   can be forged on the same network.)
 
@@ -739,8 +740,6 @@ struct Sub {
     /// another one where what plays comes from.
     device_at: Vec<Ipv4Addr>,
     device_other: bool,
-    /// Rule 25: its name has been announced by a stream's own host.
-    told_itself: bool,
     /// Rule 25: the key of the announcement sent by another host that it goes by, and of one that it
     /// does not.
     goes_by: Option<String>,
@@ -902,7 +901,6 @@ impl Sub {
             doubt: None,
             device_at: Vec::new(),
             device_other: false,
-            told_itself: false,
             goes_by: None,
             not_by: None,
             hints: Vec::new(),
@@ -1105,7 +1103,7 @@ impl Sub {
         }
         if renamed || chosen || goes_by {
             (self.ever, self.namesake_said) = (false, false);
-            (self.told_itself, self.goes_by, self.not_by) = (false, None, None);
+            (self.goes_by, self.not_by) = (None, None);
             self.aliases.clear();
             self.named.clear();
         }
@@ -2273,10 +2271,7 @@ fn view<'a>(views: &'a BTreeMap<u32, Vec<Source>>, sources: &'a [Source], id: u3
 }
 
 /// Rule 25: who announced it, for whom, as the history says it.
-fn by_words(source: &Option<Source>, end: &str) -> String {
-    let Some(s) = source else {
-        return String::new();
-    };
+fn by_words(s: &Source, end: &str) -> String {
     let by = announced_by_another(&s.key).unwrap_or_default();
     let of = s.stream.origin;
     format!("{} is announced by {by}, for {of}{end}", s.stream.name)
@@ -4031,49 +4026,60 @@ impl Resolver {
     /// Rule 25: which announcement sent by another host each subscription goes by, if any.
     fn admit(&mut self) {
         self.views.clear();
+        let itself = |s: &&Arc<Announced>| announced_by_another(&s.key).is_none();
+        let own: Vec<&Arc<Announced>> = self.held.iter().filter(itself).collect();
+        // Not one whose very origin gives the address it sends to another name.
+        let stands = |s: &&Source| {
+            let host = s.key.split(' ').nth(1);
+            !own.iter().any(|o| {
+                let its = o.stream.origin == s.stream.origin || announcer(&o.key) == host;
+                its && o.stream.name != s.stream.name && is_at(o, address(&s.stream))
+            })
+        };
         for sub in self.subs.values_mut() {
-            sub.told_itself |= self.sources.iter().any(|s| {
-                let behind = s.behind.iter().any(|b| b.stream.name == sub.name);
-                s.stream.name == sub.name || behind
-            });
+            let of_name = |s: &&&Arc<Announced>| s.stream.name == sub.name;
+            let told: Vec<_> = own.iter().filter(of_name).collect();
             let named = |s: &&Source| s.stream.name == sub.name;
             let hints = self.by_others.iter().filter(|s| !named(s));
             sub.hints = hints
                 .map(|s| (address(&s.stream), s.stream.name.clone()))
                 .collect();
-            let mut its = self.by_others.iter().filter(named);
-            let goes_by = [
-                sub.goes_by.clone(),
-                sub.joined.as_ref().and_then(|j| j.key.clone()),
-            ];
-            let as_stored = |s: &Source| {
+            let its = || self.by_others.iter().filter(named);
+            let joined_by = sub.joined.as_ref().and_then(|j| j.key.clone());
+            let goes_by = |s: &&Source| {
+                let by = [&sub.goes_by, &joined_by].into_iter().flatten();
+                by.into_iter().any(|k| *k == s.key)
+            };
+            let as_stored = |s: &&Source| {
                 sub.stored_now().is_none_or(|st| {
-                    same_address(st, &s.stream) && session(st) == session(&s.stream)
+                    let same = same_address(st, &s.stream) && same_format(st, &s.stream);
+                    same && st.source == s.stream.source && session(st) == session(&s.stream)
                 })
             };
-            let admitted = its
-                .clone()
-                .filter(|_| !sub.told_itself)
-                .find(|s| goes_by.iter().flatten().any(|k| *k == s.key))
-                .or_else(|| its.clone().find(|s| !sub.told_itself && as_stored(s)))
-                .cloned();
-            let left = its.find(|s| admitted.as_ref().is_none_or(|a| a.key != s.key));
-            let left = left.filter(|_| admitted.is_none()).map(|s| s.key.clone());
-            let goes_by = admitted.as_ref().map(|s| s.key.clone());
-            if goes_by.is_some() && goes_by != sub.goes_by {
-                sub.lines.push(by_words(&admitted, ""));
+            let may = || its().filter(|_| told.is_empty()).filter(stands);
+            let admitted = may().find(goes_by).or_else(|| may().find(as_stored));
+            let key = admitted.map(|s| s.key.clone());
+            if key.is_some() && key != sub.goes_by {
+                sub.lines.extend(admitted.map(|s| by_words(s, "")));
             }
-            if left.is_some() && left != sub.not_by && !sub.told_itself {
-                let s = self
-                    .by_others
-                    .iter()
-                    .find(|s| Some(&s.key) == left.as_ref());
-                sub.lines.push(by_words(&s.cloned(), ": not followed"));
+            // What is not followed is said, unless it says what is, or what plays.
+            let known = |s: &&Source| {
+                Some(&s.key) == key.as_ref()
+                    || told.iter().any(|o| same_address(&o.stream, &s.stream))
+                    || admitted.is_some_and(|a| same_address(&a.stream, &s.stream))
+                    || (sub.joined.as_ref()).is_some_and(|j| same_address(&j.stream, &s.stream))
+            };
+            let left = its().find(|s| !known(s));
+            if left.map(|s| &s.key) != sub.not_by.as_ref() {
+                sub.lines
+                    .extend(left.map(|s| by_words(s, ": not followed")));
             }
-            (sub.goes_by, sub.not_by) = (goes_by, left);
+            sub.not_by = left.map(|s| s.key.clone());
+            // Whom it went by is known on while somebody announces the name itself.
+            sub.goes_by = key.or(sub.goes_by.take());
             if let Some(admitted) = admitted {
                 let mut all = self.sources.clone();
-                all.push(admitted);
+                all.push(admitted.clone());
                 self.views.insert(sub.id, all);
             }
         }
@@ -4120,7 +4126,7 @@ impl Resolver {
                 sub.person_moved = shown;
                 // Rule 25: whoever announces it now, for whomever.
                 if sub.not_by.is_some() {
-                    (sub.told_itself, sub.goes_by) = (false, sub.not_by.clone());
+                    sub.goes_by = sub.not_by.clone();
                 }
                 if let Some(sdp) = sub.stored_sdp.clone().filter(|_| known) {
                     // In the patch too: an engine started again is to know no more.

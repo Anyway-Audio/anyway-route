@@ -774,12 +774,13 @@ fn a_stream_that_only_another_host_announces_is_played_and_followed() {
         let acts = sim.found_as(&next, &forged_key(7));
         assert_eq!(joins(&acts), vec![&next], "it moves");
         sim.report(1, playing());
-        assert!(joins(&sim.found_as(&of(3, 3), &forged_key(66))).is_empty());
-        // The first says no more.
-        let acts = sim.lost_as(&forged_key(7));
+        let acts = sim.found_as(&of(3, 3), &forged_key(66));
         assert!(joins(&acts).is_empty());
         let line = "Desk Mix is announced by 192.0.2.66, for 192.0.2.10: not followed";
         assert!(self::said(&acts, 1).unwrap().contains(line));
+        // The first says no more.
+        let acts = sim.lost_as(&forged_key(7));
+        assert!(joins(&acts).is_empty());
         sim.at(10_000);
         assert_eq!(sim.fine(1), Fine::Missing);
         let mut acts = sim.call(|r, now| r.accept(now, 1));
@@ -794,6 +795,41 @@ fn a_stream_that_only_another_host_announces_is_played_and_followed() {
         sim.found(&of(4, 4), 10);
         let acts = sim.at(20_000);
         assert_eq!(joins(&acts), vec![&of(4, 4)]);
+    }
+}
+
+/// Rule 25: another device announced the name itself for a while. While it does, the gateway's
+/// stream is said not to be followed; gone, that one is followed again, also where it is by then.
+#[test]
+fn a_gateway_is_followed_again_once_nobody_announces_the_name_itself() {
+    let s = stream("Desk Mix", "239.10.0.1", 5004);
+    let moved = StreamInfo {
+        session_version: 2,
+        destination: Ipv4Addr::new(239, 10, 0, 2),
+        ..s.clone()
+    };
+    for while_there in [true, false] {
+        let mut sim = sim(&[sub(1, "Desk Mix", None)]);
+        sim.found_as(&s, &forged_key(7));
+        sim.report(1, playing());
+        let other = StreamInfo {
+            origin: Ipv4Addr::new(192, 0, 2, 20),
+            ..stream("Desk Mix", "239.10.0.3", 5004)
+        };
+        sim.found(&other, 20);
+        assert_eq!(sim.fine(1), Fine::Receiving, "it plays on");
+        if while_there {
+            let acts = sim.found_as(&moved, &forged_key(7));
+            let line = "Desk Mix is announced by 192.0.2.7, for 192.0.2.10: not followed";
+            assert!(said(&acts, 1).unwrap().contains(line), "{acts:?}");
+        }
+        let mut acts = sim.lost(20);
+        if !while_there {
+            acts.extend(sim.found_as(&moved, &forged_key(7)));
+        }
+        acts.extend(sim.report(1, playing()));
+        acts.extend(sim.at(5_000));
+        assert_eq!(joins(&acts), vec![&moved], "{while_there}");
     }
 }
 

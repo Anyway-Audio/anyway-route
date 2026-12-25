@@ -1250,6 +1250,39 @@ fn the_device_itself_beside_a_new_program_is_not_silent_for_good() {
     }
 }
 
+/// Rule 25: a gateway announces the stream of a device; the device itself announces another name for
+/// the address it sends to: the gateway's word is old, or wrong, and that is not played, whichever
+/// came first.
+#[test]
+fn a_gateways_word_gives_way_to_another_name_from_the_device_itself() {
+    let gateway = |sim: &mut Sim| {
+        let key = format!("{} by 192.0.2.7", key(1, 11));
+        sim.found_as(&from("Pulpit", 1, 11, GROUP), &key);
+    };
+    for own in [key(1, 33), "ravenna 192.0.2.1 Drums".to_string()] {
+        let drums = |sim: &mut Sim| sim.found_as(&from("Drums", 1, 33, GROUP), &own);
+        let mut sim = sim(&[sub(1, "Pulpit", None)]);
+        gateway(&mut sim);
+        on_air_for(&mut sim, 2_000, &[1]);
+        assert_eq!(plays(&sim), Some(host(1)));
+        drums(&mut sim);
+        for _ in 0..6_000 {
+            assert_ne!(plays(&sim), Some(host(1)), "{own}");
+            on_air(&mut sim, &[1]);
+        }
+        assert!(state(&sim).taken.is_some(), "{own}");
+        // It is called so no more: the gateway's word counts again.
+        sim.lost_as(&own);
+        on_air_for(&mut sim, 40_000, &[1]);
+        assert_eq!(plays(&sim), Some(host(1)), "{own}");
+        let mut sim = self::sim(&[sub(1, "Pulpit", None)]);
+        drums(&mut sim);
+        gateway(&mut sim);
+        on_air_for(&mut sim, 60_000, &[1]);
+        assert_eq!(plays(&sim), None, "{own}");
+    }
+}
+
 /// The unit it stands in for turns up at another address, with DNS-SD's word: what plays is still
 /// another one, and that is still said (alert 33 is for the address its own unit had).
 #[test]
