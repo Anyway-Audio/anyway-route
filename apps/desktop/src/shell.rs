@@ -894,7 +894,7 @@ impl Shell {
     fn leave(&self, window: &WebviewWindow) -> tauri::Result<()> {
         self.covered.store(true, Ordering::SeqCst);
         said("the page left", web(window).hide());
-        if lock(&self.guard).on_page() {
+        if lock(&self.guard).on_page() && !driven() {
             said("the page left", system::end_page(window));
         }
         let own = lock(&self.guard).leave();
@@ -1147,6 +1147,13 @@ fn title(shown: &Shown) -> String {
     parts.retain(|p| !p.is_empty());
     parts.dedup();
     parts.join(" \u{2013} ")
+}
+
+/// A test drives the page over WebDriver, whose session ends with the page's process. (What becomes
+/// of pages that are left is for tests/hostile.mjs, which does without.)
+fn driven() -> bool {
+    cfg!(feature = "fake-core")
+        && std::env::var_os("TAURI_WEBVIEW_AUTOMATION").is_some_and(|v| v == "true")
 }
 
 /// The web view of a window, whose own methods show and hide the window.
