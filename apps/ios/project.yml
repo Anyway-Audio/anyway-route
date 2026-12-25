@@ -17,7 +17,8 @@ settings:
     SWIFT_VERSION: "6.0"
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    # The build number, CURRENT_PROJECT_VERSION, is Base.xcconfig's (1), set at the build for
+    # an upload: see the README.
 targets:
   AnywayAudio:
     type: application
@@ -25,6 +26,9 @@ targets:
     sources:
       - path: AnywayAudio
         excludes: ["Core/Generated/**", "Core/*.xcframework"]
+      # Nothing tracked or collected, and the required reasons (App Store Connect checks).
+      - path: AnywayAudio/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - target: AnywayRouteMobile
     info:
@@ -35,6 +39,8 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # Listen plays on with the screen locked and in the background, as a music app does.
+        UIBackgroundModes: [audio]
         NSLocalNetworkUsageDescription: Anyway Audio finds audio devices and streams on your local network so you can route and listen to them.
         NSBonjourServices: [_oca._tcp, _ocaws._tcp]
         NSCameraUsageDescription: Anyway Audio uses the camera to scan an engine's pairing code.
@@ -42,9 +48,14 @@ targets:
           - CFBundleURLName: audio.anyway.app.engine
             CFBundleURLSchemes: [anyway]
         ITSAppUsesNonExemptEncryption: false
+        # Whether this build claims the multicast entitlement (YES or NO, Base.xcconfig): the
+        # core is told whether the app can receive multicast.
+        AnywayMulticast: $(MULTICAST_ENTITLEMENT)
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: audio.anyway.app
+        # The multicast entitlement, only when MULTICAST_ENTITLEMENT is YES (Base.xcconfig).
+        CODE_SIGN_ENTITLEMENTS: $(MULTICAST_ENTITLEMENTS_FILE_$(MULTICAST_ENTITLEMENT))
         TARGETED_DEVICE_FAMILY: "1"
         # The Corner mark, white on black (assets/brand/corner-white.svg on the avatar's grid).
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -53,7 +64,11 @@ targets:
   AnywayRouteMobile:
     type: framework
     platform: iOS
-    sources: [AnywayAudio/Core/Generated]
+    sources:
+      - path: AnywayAudio/Core/Generated
+      # The framework's binary is scanned too: its own manifest.
+      - path: AnywayRouteMobile/PrivacyInfo.xcprivacy
+        buildPhase: resources
     dependencies:
       - framework: AnywayAudio/Core/AnywayRouteMobile.xcframework
         embed: false
@@ -75,7 +90,41 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: audio.anyway.app.tests
         GENERATE_INFOPLIST_FILE: YES
+  # Real touches through UIKit (scripts/uitest.sh only).
+  AnywayAudioUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [AnywayAudioUITests]
+    dependencies:
+      - target: AnywayAudio
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: audio.anyway.app.uitests
+        GENERATE_INFOPLIST_FILE: YES
+  # The assistive paths from inside the app (scripts/uitest.sh only).
+  AnywayAudioA11yTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [AnywayAudioA11yTests]
+    dependencies:
+      - target: AnywayAudio
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: audio.anyway.app.a11ytests
+        GENERATE_INFOPLIST_FILE: YES
 schemes:
+  AnywayAudioUI:
+    build:
+      targets:
+        AnywayAudio: all
+        AnywayAudioUITests: [test]
+        AnywayAudioA11yTests: [test]
+    test:
+      targets: [AnywayAudioUITests, AnywayAudioA11yTests]
+      # The test host's real core held to loopback (LoopbackOnly; UI tests launch their own
+      # app with -fake-core).
+      commandLineArguments:
+        "-core-loopback-only YES": true
   AnywayAudio:
     build:
       targets:
@@ -83,3 +132,7 @@ schemes:
         AnywayAudioTests: [test]
     test:
       targets: [AnywayAudioTests]
+      # The test host (the app) starts its real core held to loopback (LoopbackOnly): the
+      # Simulator never runs the real core on the network.
+      commandLineArguments:
+        "-core-loopback-only YES": true

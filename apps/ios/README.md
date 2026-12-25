@@ -9,15 +9,76 @@ health, patch what each Anyway Route engine receives and sends, and listen to
 any AES67 stream on the phone. Listening is packet-timed: the phone never
 runs PTP.
 
+## The screen
+
+The app has one screen. Its header has the link's state and the lock; under
+it, **Matrix │ Tree**, **Alerts** (with their count) and **Devices**.
+
+- **Matrix.** What is sent, down the side, against what receives it, across
+  the top, grouped by location and device. The first two columns, **Listen**
+  Left and Right, are this phone's ears. Groups fold, a device's name opens
+  its page, and the grid scrolls both ways.
+- **Tree.** Each send, what takes it and where it goes, with its state;
+  **Problems only** and **From here** narrow it.
+- **The lock.** The app opens **Locked**, and remembers the choice. Locked, a
+  tap on a crossing opens its trace and nothing changes. Unlocked, a tap
+  patches it or takes the patch off, and on a Listen column plays it in that
+  ear or stops it.
+- **Long press.** A finger held on a crossing names both ends, its state and
+  what letting go will do; drag away to do nothing.
+- **The trace.** A sheet over the matrix following one signal from end to
+  end. For one of the phone's ears it also lists what the listener measures,
+  and exports the log.
+- **Devices.** The menu has **Search the network**, **Scan engine code**,
+  **Add by address** and every device by name. A device's page has its facts,
+  inputs, outputs, sends and receives.
+- **Location.** Unlocked, a device's page takes its name, location and
+  channel names. Locations in use are offered as you type; one very nearly
+  the same as one in use is asked about before it is saved.
+
 ## Build
 
 Needs Xcode and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
     ./scripts/gen.sh      # writes AnywayAudio.xcodeproj from project.yml
     ./scripts/test.sh     # unit tests on the iPhone Simulator (SIM=<name> to pick one)
+    ./scripts/shots.sh    # screenshots of the screens beside the mockups, on the same Simulator
 
 The project file is generated and not kept in git; edit `project.yml`.
+
+`shots.sh` runs the app with its sample system and writes
+`build/shots/compare.html`, to compare by eye with the mockups in
+[docs/design/mockups](../../docs/design/mockups).
 
 To build for a phone, give Xcode your signing team once:
 
     sed 's/YOURTEAMID/<your team ID>/' Signing.xcconfig.example > Signing.xcconfig
+
+The build number (`CFBundleVersion`) is 1 unless the build is given another.
+Each build uploaded to App Store Connect (TestFlight too) needs one higher than
+the last one uploaded for that version: give it on the command line, which
+wins over Base.xcconfig's 1, for example
+
+    xcodebuild archive -project AnywayAudio.xcodeproj -scheme AnywayAudio \
+      -destination generic/platform=iOS CURRENT_PROJECT_VERSION=2 ...
+
+(in Xcode alone, set Current Project Version in the target's build settings
+for that build). Before uploading it, check the archive itself for the
+debug-only launch argument (it must not be there):
+
+    ./scripts/check-release.sh --archive <path to the .xcarchive> The version shown (`CFBundleShortVersionString`) is
+`MARKETING_VERSION` in project.yml.
+
+Debug builds take a launch argument for the Simulator, `-core-loopback-only
+YES`: the real core held to 127.0.0.1, with no SAP, no Bonjour and no search,
+for runs against an engine on the Mac's loopback. It is compiled out of a
+Release build (`scripts/check-release.sh`, which test.sh runs, shows it).
+
+The multicast entitlement (SAP and multicast Listen on a phone) is off until
+Apple grants it, because a build that claims it without the grant fails to
+sign. Once granted, set `MULTICAST_ENTITLEMENT = YES` in Base.xcconfig, and
+turn on the Multicast Networking capability for the App ID in the developer
+account, so that automatic signing fetches a profile that carries it.
+`test.sh` checks that the switch and the entitlements file agree. The
+Simulator does not enforce the entitlement: there the app always counts as
+able to receive multicast.

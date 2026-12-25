@@ -18,41 +18,114 @@ final class ListenModel {
 
     private let core: RouteCore
     private let session: AudioSessionControl
+    /// The time now, on a clock that counts while the phone sleeps (how long a pause lasted).
+    private let now: @MainActor () -> ContinuousClock.Instant
     private var observers: [NSObjectProtocol] = []
     private(set) var streams: [StreamRow] = []
     private(set) var current: Current?
     private(set) var report: ListenReport?
-    /// Why listening stopped or could not start, in one line; nil when nothing went wrong.
+    /// Why listening stopped, paused or could not start, in one line; nil when nothing went
+    /// wrong.
     var lastProblem: String?
+    /// What played when an interruption paused it, to play again if the system says to resume.
+    private(set) var paused: ListenPatch?
+    /// When the pause began, for how long it lasted (the core's rule resumes only a short one).
+    private var pausedAt: ContinuousClock.Instant?
     private var ticker: Task<Void, Never>?
+    /// Events posted off the main thread, carried out by one main-actor task in the order posted.
+    private let offMain: AsyncStream<ListenEvent>.Continuation
+    private var offMainReader: Task<Void, Never>?
 
     init(
         core: RouteCore, changes: CoreChanges? = nil,
         session: AudioSessionControl = AudioSession(),
-        notifications: NotificationCenter = .default
+        notifications: NotificationCenter = .default,
+        now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
         self.core = core
         self.session = session
+        self.now = now
+        let (events, offMain) = AsyncStream.makeStream(of: ListenEvent.self)
+        self.offMain = offMain
         changes?.add { [weak self] in self?.refreshStreams() }
         refreshStreams()
-        for name in [AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification] {
-            // No queue: the block runs where the notification is posted (the system may post
-            // from another thread), and hops to the main actor from there.
-            observers.append(notifications.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
-                guard let event = AudioEvent(note) else { return }
+        offMainReader = Task { [weak self] in
+            for await event in events {
+                self?.heard(event)
+            }
+        }
+        for name in ListenEvent.names {
+            // No queue: the block runs where the notification is posted. On the main thread it
+            // is carried out at once; from another thread (the system may post there) it goes
+            // through one stream that the main actor reads, so events keep their order.
+            observers.append(notifications.addObserver(forName: name, object: nil, queue: nil) { [weak self, offMain] note in
+                guard let event = ListenEvent(note) else { return }
                 if Thread.isMainThread {
                     MainActor.assumeIsolated { self?.heard(event) }
                 } else {
-                    Task { @MainActor in self?.heard(event) }
+                    offMain.yield(event)
                 }
             })
         }
     }
 
-    /// The system took the audio, or the output went: stop, and say why.
-    func heard(_ event: AudioEvent) {
-        guard current != nil else { return }
-        stop(reason: event.reason)
+    deinit {
+        offMain.finish()
+    }
+
+    /// Where the listening is, for the core's rule.
+    var life: ListenLife {
+        current != nil ? .playing : paused != nil ? .paused : .idle
+    }
+
+    /// What the system told: the core's rule says what it does, and the words; this only
+    /// carries it out.
+    func heard(_ event: ListenEvent) {
+        let pausedFor = pausedAt.map { now() - $0 } ?? .zero
+        let step = CoreRules.listenStep(life, event, pausedFor: pausedFor)
+        switch step.action {
+        case .nothing:
+            break
+        case .pause:
+            // Silent at once, here on the main thread: the core's output is closed before any
+            // pick still under way is cut short (review I1 of #138), and that pick sees a newer
+            // wish before it could open it again.
+            mute()
+            let kept = current?.patch
+            want(.pause(step.words))
+            paused = kept
+            pausedAt = now()
+        case .resume:
+            if let patch = paused { apply(patch) }
+        case .forget:
+            paused = nil
+            pausedAt = nil
+            // Not to play again: the audio session kept through the pause is let go now.
+            if current == nil { want(.stop(step.words)) }
+        case .stop:
+            mute()
+            stop(reason: step.words)
+        }
+        if let words = step.words { lastProblem = words }
+        if step.refresh { refreshNetwork() }
+    }
+
+    /// Silent at once, here on the main thread: the core's output is closed, and known closed
+    /// (`live`), so that the next pick opens it again (review of 923738f5) even when a pick
+    /// begun before comes back saying it was open.
+    private func mute() {
+        let core = self.core
+        wishes.next { core.setAudioActive(false) }
+        live = false
+        mutedAt = wishes.now
+    }
+
+    /// SAP joined again on the phone's interface now (off the main thread: it waits for the
+    /// browse before to end), and the streams read again.
+    private func refreshNetwork() {
+        let core = self.core
+        Task.detached { core.networkChanged() }
+        refreshStreams()
     }
 
     func refreshStreams() {
@@ -64,7 +137,7 @@ final class ListenModel {
         streams.first { $0.id == id }
     }
 
-    /// The Streams screen's tap: that channel of the stream to both Listen L and Listen R (an
+    /// That channel of the stream to both Listen L and Listen R (an
     /// explicit both-ears patch), replacing what played. Returns at once: the stream shows as
     /// starting until the core has started it.
     func listen(_ stream: StreamRow, channel: UInt16) {
@@ -95,6 +168,15 @@ final class ListenModel {
         var patch = current?.patch ?? ListenPatch()
         patch.set(ear, source)
         apply(patch)
+    }
+
+    /// A tap on a Listen crossing, with the state the person saw: `on`, the ear plays `source`;
+    /// off, it goes silent only while it plays exactly `source` (the core's rule). Built on the
+    /// core's patch, the one the grid draws, or on the pick still under way, so that a pick on
+    /// the other ear made just before is kept.
+    func want(_ ear: Ear, _ source: ListenSource, on: Bool) {
+        let base = worker != nil ? current?.patch ?? core.listenPatch() : core.listenPatch()
+        apply(CoreRules.listenWant(base, ear, source, on: on))
     }
 
     /// An empty patch is the stop path.
@@ -138,27 +220,43 @@ final class ListenModel {
     private enum Want {
         case listen(Current)
         case stop(String?)
+        /// An interruption: the core stops as by a stop, and the audio session is kept (a
+        /// pause is not a stop: review I2 of #138), so that the system tells the app when the
+        /// interruption ends.
+        case pause(String?)
     }
 
     /// Asked for, not yet begun.
     private var wanted: Want?
+    /// Every wish counted, so that the pick under way, off the main thread, can tell that a
+    /// newer one (a stop for the headphones pulled, say) came meanwhile and give way to it.
+    private let wishes = WishCount()
     private var worker: Task<Void, Never>?
-    /// The audio session is held and the core may be playing (known to the worker's results).
+    /// The audio session is held: taken, and not let go (known to the worker's results).
     private var holding = false
+    /// The core was told the audio is up (its output open).
+    private var live = false
+    /// The wish count at the main thread's last silencing: a step begun before it does not
+    /// leave the output taken for open.
+    private var mutedAt: UInt64 = 0
 
     private func want(_ w: Want) {
+        // A pick or a stop replaces a pause (the core's rule).
+        if CoreRules.listenStep(life, .picked).action == .forget { paused = nil }
         switch w {
         case .listen(let c):
             current = c
             report = nil
             lastProblem = nil
-        case .stop(let reason):
+        case .stop(let reason), .pause(let reason):
             ticker?.cancel()
             ticker = nil
             current = nil
             report = nil
             lastProblem = reason
         }
+        if case .pause = w {} else { pausedAt = nil }
+        wishes.next()
         wanted = w
         if worker != nil {
             // Returns at once: the core's listen under way gives up within a poll.
@@ -171,9 +269,16 @@ final class ListenModel {
     private func work() async {
         while let w = wanted {
             wanted = nil
-            let (core, session, holding) = (self.core, self.session, self.holding)
-            let done = await Task.detached { Self.carryOut(w, core: core, session: session, holding: holding) }.value
+            let (core, session, holding, live) = (self.core, self.session, self.holding, self.live)
+            // No newer wish than this one now (it would be in `wanted`).
+            let (wish, wishes) = (wishes.now, self.wishes)
+            let done = await Task.detached {
+                Self.carryOut(w, core: core, session: session, holding: holding, live: live,
+                              wish: wish, wishes: wishes)
+            }.value
             self.holding = done.holding
+            // Silenced since this step began: the output is closed, whatever it found.
+            self.live = done.live && wish >= mutedAt
             // A newer pick waits: this one's result is not shown.
             if wanted == nil { show(w, done.result) }
         }
@@ -182,6 +287,7 @@ final class ListenModel {
 
     private struct Done: Sendable {
         let holding: Bool
+        var live = false
         let result: Result<Void, Problem>
     }
 
@@ -192,30 +298,52 @@ final class ListenModel {
         var kept = ListenPatch()
     }
 
-    /// Carries out `w`, off the main thread.
+    /// Carries out `w`, off the main thread. Silent first: the core's output is closed before
+    /// the core stops (it deletes the engines' sends after, in the background), and the audio
+    /// session is let go last (review I1 of #138). A pick gives way to a wish newer than its own
+    /// (`wish`) before it opens the output and before it asks the core, so that a stop the main
+    /// thread made meanwhile (silent at once) is never undone: the output is opened only under
+    /// the count's lock, which the main thread's silencing takes too.
     private nonisolated static func carryOut(
-        _ w: Want, core: RouteCore, session: AudioSessionControl, holding: Bool
+        _ w: Want, core: RouteCore, session: AudioSessionControl, holding: Bool, live: Bool,
+        wish: UInt64, wishes: WishCount
     ) -> Done {
         switch w {
         case .stop:
             if holding {
+                core.setAudioActive(false)
                 core.stop()
                 session.deactivate()
-                core.setAudioActive(false)
             }
             return Done(holding: false, result: .success(()))
+        case .pause:
+            // The session is kept: never setActive(false) on an interruption.
+            if holding {
+                core.setAudioActive(false)
+                core.stop()
+            }
+            return Done(holding: holding, result: .success(()))
         case .listen(let c):
-            if !holding {
+            var live = live
+            if !holding || !live {
+                // After a pause the session is held, but the system took it for the
+                // interruption: it is made active again.
                 do {
                     try session.activate()
                 } catch {
+                    if holding { session.deactivate() }
                     return Done(holding: false, result: .failure(Problem(text: "could not start the audio: \(error)")))
                 }
-                core.setAudioActive(true)
+                // The session is held now, for whatever comes next to let go.
+                guard wishes.unlessNewer(than: wish, { core.setAudioActive(true) }) else {
+                    return Done(holding: true, live: live, result: .success(()))
+                }
+                live = true
             }
+            if wishes.now != wish { return Done(holding: true, live: live, result: .success(())) }
             do throws(CoreError) {
                 try core.setListen(c.patch)
-                return Done(holding: true, result: .success(()))
+                return Done(holding: true, live: true, result: .success(()))
             } catch {
                 let text = switch error {
                 case .refused(let why): why
@@ -225,18 +353,20 @@ final class ListenModel {
                 // One ear failed and the other plays on: keep the session.
                 let kept = core.listenPatch()
                 if !kept.isEmpty {
-                    return Done(holding: true, result: .failure(Problem(text: text, kept: kept)))
+                    return Done(holding: true, live: true, result: .failure(Problem(text: text, kept: kept)))
                 }
-                // The session was taken for this start, or held for one before: let it go.
+                // The session was taken for this start, or held for one before: let it go,
+                // silent first.
+                core.setAudioActive(false)
                 core.stop()
                 session.deactivate()
-                core.setAudioActive(false)
                 return Done(holding: false, result: .failure(Problem(text: text)))
             }
         }
     }
 
     private func show(_ w: Want, _ result: Result<Void, Problem>) {
+        // A pause or a stop shows what want() set.
         guard case .listen(var c) = w else { return }
         switch result {
         case .success:
@@ -267,5 +397,32 @@ final class ListenModel {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+}
+
+/// A count of the wishes made on the main thread, read by the worker off it.
+final class WishCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count: UInt64 = 0
+
+    /// A new wish, and `then` under the same hold of the lock.
+    func next(_ then: () -> Void = {}) {
+        lock.withLock {
+            count += 1
+            then()
+        }
+    }
+
+    /// `body`, under the lock, only while no wish newer than `wish` was made; whether it ran.
+    func unlessNewer(than wish: UInt64, _ body: () -> Void) -> Bool {
+        lock.withLock {
+            guard count == wish else { return false }
+            body()
+            return true
+        }
+    }
+
+    var now: UInt64 {
+        lock.withLock { count }
     }
 }

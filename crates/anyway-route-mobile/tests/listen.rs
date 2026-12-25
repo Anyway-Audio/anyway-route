@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyway_route::core::patch::MapEntry;
+use anyway_route::core::view::matrix::{col_key, row_key, LISTEN_DEVICE};
 use anyway_route::core::view::streams::key_of;
 use anyway_route::discover;
 use anyway_route::sink::{Sink, TestSink};
@@ -586,6 +587,9 @@ fn phone(dir: &Folder, interface: Ipv4Addr, sink: &TestSink) -> Arc<MobileCore> 
         CoreConfig {
             state_dir: dir.0.to_string_lossy().into_owned(),
             interface: None,
+            multicast: true,
+            sap: true,
+            loopback_only: false,
         },
         Options {
             interface: Some(interface),
@@ -973,9 +977,57 @@ fn a_stream_sent_to_the_phones_own_address_is_played() {
     drop(sender);
 }
 
+/// The app came back to the foreground, or the phone's network changed: SAP is joined again
+/// on the interface the phone has now, and what was heard before stays listed at once (it is
+/// not dropped until its sender is announced again); what is announced after is listed too.
+#[test]
+fn sap_is_joined_again_once_the_network_changed_and_keeps_what_it_heard() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("network-changed");
+    let sink = TestSink::new(2, RATE);
+    let core = phone(&dir, interface, &sink);
+    let before = Sender::start(
+        interface,
+        "Phone network before",
+        Ipv4Addr::new(239, 69, 252, 47),
+        5157,
+    );
+    let id = key_of(&before.stream);
+    let mut card = Card::new(&sink);
+    card.until("the stream is listed from SAP", || {
+        core.streams().iter().any(|s| s.id == id && !s.stale)
+    });
+    let joins = core.sap_joins();
+    core.network_changed();
+    assert_eq!(core.sap_joins(), joins + 1, "SAP was joined again");
+    assert!(
+        core.streams().iter().any(|s| s.id == id && !s.stale),
+        "a stream heard before is still listed straight after"
+    );
+    let after = Sender::start(
+        interface,
+        "Phone network after",
+        Ipv4Addr::new(239, 69, 252, 49),
+        5159,
+    );
+    let id_after = key_of(&after.stream);
+    card.until(
+        "a stream announced after is listed from SAP joined again",
+        || core.streams().iter().any(|s| s.id == id_after && !s.stale),
+    );
+    drop((before, after));
+}
+
 /// A stream nothing arrives from, listened to on `group`: what the listener says once
 /// [`NOT_HEARD_AFTER`] has passed (and that it says nothing of the kind before).
 fn unheard_on(name: &str, group: Ipv4Addr, port: u16) -> ListenStats {
+    unheard_with(name, group, port, true)
+}
+
+/// [`unheard_on`] by a listener told whether the app can receive multicast.
+fn unheard_with(name: &str, group: Ipv4Addr, port: u16, multicast: bool) -> ListenStats {
     let interface = Ipv4Addr::LOCALHOST;
     let dir = Folder::new(name);
     let sink = TestSink::new(2, RATE);
@@ -986,6 +1038,7 @@ fn unheard_on(name: &str, group: Ipv4Addr, port: u16) -> ListenStats {
         Arc::new(move || Ok(Box::new(opened.clone()) as _)),
         Arc::new(|| {}),
     );
+    listener.set_can_multicast(multicast);
     // Its description, with nothing sent: the sender is gone before the listening starts.
     let stream = Sender::start(interface, name, group, port).stream.clone();
     listener.set(&key_of(&stream), &stream, both(1)).unwrap();
@@ -1006,6 +1059,23 @@ fn a_multicast_stream_nothing_arrives_from_is_said_not_to_be_heard_on_this_netwo
     assert_eq!(
         s.state,
         "not heard: this Wi-Fi does not pass multicast to the phone"
+    );
+}
+
+/// An app without multicast access yet (the entitlement switched off in its build): the stream
+/// is said not to be heard for that, and the Wi-Fi is not blamed.
+#[test]
+fn a_multicast_stream_not_heard_by_an_app_without_multicast_access_says_so() {
+    let s = unheard_with(
+        "Unheard without access",
+        Ipv4Addr::new(239, 69, 77, 2),
+        5155,
+        false,
+    );
+    assert!(s.unheard);
+    assert_eq!(
+        s.state,
+        "not heard: this version of the app can't receive multicast streams yet"
     );
 }
 
@@ -1799,4 +1869,109 @@ fn a_captured_send_of_an_engine_plays_at_the_delay_it_started_with() {
     drop(sender);
     stop.store(true, Ordering::Relaxed);
     capturing.join().unwrap();
+}
+
+/// A stream only the phone hears (SAP, no engine) is a row before any ear plays it: a tap on
+/// it starts the first listen.
+#[test]
+fn act_on_a_heard_stream_starts_a_first_listen() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("first");
+    let sink = TestSink::new(2, RATE);
+    let core = phone(&dir, interface, &sink);
+    let sender = Sender::start(
+        interface,
+        "Lobby feed",
+        Ipv4Addr::new(239, 69, 252, 92),
+        5245,
+    );
+    let id = key_of(&sender.stream);
+    let mut card = Card::new(&sink);
+    card.until("the stream is listed from SAP", || {
+        core.streams().iter().any(|s| s.id == id)
+    });
+    let destination = format!("{}:{}", sender.stream.destination, sender.stream.port);
+    let cell = serde_json::json!({
+        "type": "cell",
+        "row": row_key("Lobby feed", &destination, 2),
+        "col": col_key(LISTEN_DEVICE, Ear::Left.output()),
+    })
+    .to_string();
+    core.act("unlocked".into(), cell).unwrap();
+    assert_eq!(core.listen_patch(), patch(source(&id, 2), None));
+    card.until("receiving", || {
+        core.listen_report()
+            .and_then(|r| r.left)
+            .is_some_and(|e| e.stats.state == "playing")
+    });
+    core.stop();
+}
+
+/// A tap let go on a Listen crossing toggles the ear: on, then off. The other ear plays the
+/// same channel first.
+#[test]
+fn act_on_a_listen_cell_toggles_the_ear() {
+    let Some(interface) = discover::loopback() else {
+        return;
+    };
+    let dir = Folder::new("act");
+    let sink = TestSink::new(2, RATE);
+    let core = phone(&dir, interface, &sink);
+    let sender = Sender::start(interface, "Act test", Ipv4Addr::new(239, 69, 252, 90), 5241);
+    let id = key_of(&sender.stream);
+    let mut card = Card::new(&sink);
+    card.until("the stream is listed from SAP", || {
+        core.streams().iter().any(|s| s.id == id)
+    });
+    assert_eq!(core.listen_note(), "");
+    core.set_listen(patch(None, source(&id, 1))).unwrap();
+    card.until("receiving", || {
+        core.listen_report()
+            .and_then(|r| r.right)
+            .is_some_and(|e| e.stats.state == "playing")
+    });
+
+    let (name, destination) = (
+        "Act test",
+        format!("{}:{}", sender.stream.destination, sender.stream.port),
+    );
+    let cell = serde_json::json!({
+        "type": "cell",
+        "row": row_key(name, &destination, 1),
+        "col": col_key(LISTEN_DEVICE, Ear::Left.output()),
+    })
+    .to_string();
+    let said = core.act("unlocked".into(), cell.clone()).unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&said).unwrap(),
+        serde_json::json!({
+            "said": "\u{2068}Act test\u{2069} 1 → \u{2068}Listen\u{2069} \u{2068}Left\u{2069} · done",
+            "open": null
+        })
+    );
+    assert_eq!(core.listen_patch(), patch(source(&id, 1), source(&id, 1)));
+    card.until("both playing", || both_say(&core, "playing"));
+    assert_eq!(core.listen_note(), "Both ears play Act test.");
+
+    core.act("unlocked".into(), cell.clone()).unwrap();
+    assert_eq!(core.listen_patch(), patch(None, source(&id, 1)));
+
+    // Locked, it only opens; a crossing that is gone is refused.
+    let said = core.act("locked".into(), cell).unwrap();
+    let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(
+        (&said["said"], &said["open"]["type"]),
+        (&"".into(), &"trace".into())
+    );
+    assert_eq!(core.listen_patch(), patch(None, source(&id, 1)));
+    let gone = serde_json::json!({ "type": "cell", "row": "x", "col": "y" }).to_string();
+    assert_eq!(
+        core.act("unlocked".into(), gone),
+        Err(CoreError::Refused {
+            reason: "no such crossing".into()
+        })
+    );
+    core.stop();
 }

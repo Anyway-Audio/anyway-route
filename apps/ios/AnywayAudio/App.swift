@@ -7,33 +7,125 @@ import SwiftUI
 struct AnywayAudioApp: App {
     @State private var devices: DevicesModel
     @State private var listen: ListenModel
+    @State private var screen: ScreenModel
     private let browser: Browser
+    private let path = PathSignal()
 
     init() {
         // The real core; the fake one with the launch argument -fake-core (screenshots, the
         // Simulator with no network).
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let stateDir = (try? StateDirectory.make(in: support)) ?? support.appendingPathComponent("core")
-        let core: RouteCore = UserDefaults.standard.bool(forKey: "fake-core") ? FakeCore() : RustCore(stateDir: stateDir.path)
+        // Debug builds: -core-loopback-only YES holds the real core to 127.0.0.1 (LoopbackOnly),
+        // with a state folder of its own; the Simulator never runs the real core without it.
+        #if DEBUG
+        let loopbackOnly = LoopbackOnly.asked()
+        #else
+        let loopbackOnly = false
+        #endif
+        let core: RouteCore
+        if UserDefaults.standard.bool(forKey: "fake-core") {
+            core = FakeCore()
+        } else if loopbackOnly {
+            #if DEBUG
+            core = RustCore(stateDir: stateDir.appendingPathComponent("loopback-only").path, loopbackOnly: true)
+            #else
+            core = RustCore(stateDir: stateDir.path)
+            #endif
+        } else {
+            core = RustCore(stateDir: stateDir.path)
+        }
+        // UI tests: the fake engine refuses its first acts.
+        (core as? FakeCore)?.refuseActs = UserDefaults.standard.integer(forKey: "fake-refuse-acts")
+        // UI tests: a device that offers "Add as mine".
+        if let id = UserDefaults.standard.string(forKey: "fake-not-own") { (core as? FakeCore)?.notOwn(id) }
+        if UserDefaults.standard.bool(forKey: "fake-show-contacts") { FakeCore.shown = core as? FakeCore }
+        // UI tests: the engine a code leads to answers by this name.
+        if let name = UserDefaults.standard.string(forKey: "fake-answer-as") { (core as? FakeCore)?.answerAs = name }
+        // UI tests: another device answers where the person's `id` did.
+        if let id = UserDefaults.standard.string(forKey: "fake-other") {
+            (core as? FakeCore)?.otherAnswers(id, name: "Monitors")
+        }
         let changes = CoreChanges()
         core.setObserver(changes)
         _devices = State(initialValue: DevicesModel(core: core, changes: changes))
         let listen = ListenModel(core: core, changes: changes)
-        if let s = UserDefaults.standard.string(forKey: "listen-stream"),
-           let row = listen.streams.first(where: { $0.id == s }) {
-            listen.listen(row, channel: 1)
+        // Hand checks: `-listen-left <stream>:<channel>` patches the left ear.
+        if let argument = UserDefaults.standard.string(forKey: "listen-left"),
+           let source = ListenSource(argument: argument) {
+            listen.setEar(.left, source)
         }
         _listen = State(initialValue: listen)
+        let screen = ScreenModel(core: core, listen: listen, changes: changes)
+        // Screenshots and hand checks, with -fake-core only: none acts on a real system.
+        if UserDefaults.standard.bool(forKey: "fake-core") {
+            screen.openStates(UserDefaults.standard, listen: listen)
+        }
+        _screen = State(initialValue: screen)
         browser = Browser(core: core)
-        browser.start()
+        // Held to loopback: no Bonjour browse and no search on a network change.
+        if !loopbackOnly {
+            browser.start()
+            // A new network: while no engine answers, the phone looks again (engines found
+            // there before are not kept).
+            let devices = _devices.wrappedValue
+            path.start { devices.networkChanged() }
+        }
     }
 
     var body: some Scene {
         WindowGroup {
-            RootView(devices: devices, listen: listen)
+            RootView(screen: screen, devices: devices, listen: listen)
                 // An engine's code opened from the system camera (anyway://engine?...).
-                // Offered only: the Devices screen asks before it connects.
+                // Offered only: the screen asks before it connects.
                 .onOpenURL { url in devices.offer(code: url.absoluteString) }
         }
+    }
+}
+
+extension ScreenModel {
+    /// The states the launch arguments ask for (`-open-view` and `-open-lock` are the model's
+    /// own, `-open-typed` and `-open-submit` the device page's):
+    /// - `-open-device <id>`: that device's page;
+    /// - `-open-problems YES` and `-open-here <id>`: the tree's tools;
+    /// - `-open-link YES`: the link's panel;
+    /// - `-open-callout <input>-<ear>`, as `vox-left`: a finger held on that crossing;
+    /// - `-open-trace listen-left` (or `left`): that ear's trace, with the ear listening to
+    ///   what the sample system patches to it, so that there is something measured.
+    fileprivate func openStates(_ arguments: UserDefaults, listen: ListenModel) {
+        if let id = arguments.string(forKey: "open-device") { openDevice(id) }
+        if arguments.bool(forKey: "open-problems") { treeOptions.problemsOnly = true }
+        if arguments.bool(forKey: "open-link") { openLinkPanel() }
+        if let id = arguments.string(forKey: "open-here") { treeOptions.fromHere = id }
+        if let words = arguments.string(forKey: "open-callout")?.split(separator: "-"), words.count == 2,
+           let ear = Ear(rawValue: String(words[1])), let col = column(of: ear),
+           let row = data.matrix()?.sends.lazy.flatMap(\.devices).flatMap(\.groups).flatMap(\.channels)
+               .first(where: { $0.input.lowercased() == words[0] }) {
+            press(row: row.key, col: col)
+        }
+        if let word = arguments.string(forKey: "open-trace"),
+           let ear = Ear(rawValue: String(word.trimmingPrefix("listen-"))) {
+            if let col = column(of: ear),
+               let row = data.matrix()?.routes.first(where: { $0.value[col] != nil })?.key,
+               case .listen(_, let source) = data.tap(.unlocked, .cell(row: row, col: col)) {
+                listen.setEar(ear, source)
+            }
+            showTrace(.listen(ear: ear))
+        }
+    }
+
+    /// The key of that ear's Listen column.
+    private func column(of ear: Ear) -> String? {
+        data.matrix()?.receives.lazy.flatMap(\.devices).flatMap(\.blocks).flatMap(\.channels)
+            .first { $0.target == .listen(ear: ear) }?.key
+    }
+}
+
+extension ListenSource {
+    /// `<stream>:<channel>`; a stream's id may hold colons of its own.
+    init?(argument: String) {
+        guard let colon = argument.lastIndex(of: ":"), colon != argument.startIndex,
+              let channel = UInt16(argument[argument.index(after: colon)...]) else { return nil }
+        self.init(stream: String(argument[..<colon]), channel: channel)
     }
 }

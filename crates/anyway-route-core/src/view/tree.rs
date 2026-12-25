@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::matrix::{section_location, Matrix};
+use super::matrix::{section_location, Matrix, LISTEN_DEVICE};
 use super::status::StatusKind;
 use super::trace::{
     cols_of, mark_line, output_step, receive_step, rows_of, send_step, Mark, RowAt, Step, TraceFrom,
@@ -173,6 +173,11 @@ pub struct HereLine {
     pub words: String,
     pub step: Step,
     pub square: Option<StatusKind>,
+    /// What a tap on it traces: a receive's first output up to what feeds it, a send's first
+    /// channel down to every receive of it. Only the phone's lines are tapped (feature
+    /// `phone`); the page draws them as text.
+    #[cfg(feature = "phone")]
+    pub from: TraceFrom,
 }
 
 /// A send that feeds the "from here" device, with where it is.
@@ -225,6 +230,16 @@ pub struct Tree {
 /// Names as a run: names "`<p> <n>`" with one prefix and consecutive numbers give "`<p> a-b`" (one
 /// name: itself); any others are joined by " · ".
 pub fn names_run(names: &[String]) -> String {
+    run_of(names, str::to_string)
+}
+
+/// As [`names_run`], each name (or a run's prefix) isolated ([`super::isolated`]) for words
+/// drawn beside other names: a right-to-left one cannot reorder them.
+pub fn names_run_isolated(names: &[String]) -> String {
+    run_of(names, super::isolated)
+}
+
+fn run_of(names: &[String], name: impl Fn(&str) -> String) -> String {
     let split = |n: &String| -> Option<(String, u64)> {
         let (p, d) = n.rsplit_once(' ')?;
         (!p.is_empty() && !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
@@ -232,7 +247,7 @@ pub fn names_run(names: &[String]) -> String {
             .flatten()
     };
     if let [one] = names {
-        return one.clone();
+        return name(one);
     }
     let parts: Option<Vec<(String, u64)>> = names.iter().map(split).collect();
     if let Some(v) = parts {
@@ -240,10 +255,11 @@ pub fn names_run(names: &[String]) -> String {
             && v.iter().all(|(p, _)| *p == v[0].0)
             && v.windows(2).all(|w| w[0].1.checked_add(1) == Some(w[1].1))
         {
-            return format!("{} {}-{}", v[0].0, v[0].1, v[v.len() - 1].1);
+            return format!("{} {}-{}", name(&v[0].0), v[0].1, v[v.len() - 1].1);
         }
     }
-    names.join(" · ")
+    let named: Vec<String> = names.iter().map(|n| name(n)).collect();
+    named.join(" · ")
 }
 
 /// Channels as ranges: sorted and distinct, runs as "a-b", joined by ", ".
@@ -399,7 +415,12 @@ fn root_of(
 /// location named "").
 pub fn tree(m: &Matrix, devices: &[Device], o: &TreeOptions) -> Tree {
     let all_rows = rows_of(m);
-    let cols = cols_of(m, devices);
+    let mut cols = cols_of(m, devices);
+    // The tree is of the engines: the phone's ears are no branches of it (the phone's tree
+    // mockup draws none). Only the phone's build has them (feature `phone`).
+    if cfg!(feature = "phone") {
+        cols.retain(|(_, device, _)| device != LISTEN_DEVICE);
+    }
     let receive_location = |device: &str| -> (String, String) {
         m.receives
             .iter()
@@ -547,9 +568,19 @@ fn here_of(m: &Matrix, devices: &[Device], rows: &[RowAt], id: &str) -> Option<H
         let mut step = receive_step(m, devices, x, id, o);
         step.label = super::display_name(&r.name);
         receives.push(HereLine {
-            words: format!("{} → {}", super::display_name(&r.name), names_run(&names)),
+            // Each name isolated: the send reads first, whatever the names' direction.
+            words: format!(
+                "{} → {}",
+                super::isolated(&r.name),
+                names_run_isolated(&names)
+            ),
             square: square(step.mark),
             step,
+            #[cfg(feature = "phone")]
+            from: TraceFrom::Receive {
+                device: id.to_string(),
+                output: o,
+            },
         });
     }
     let mut sends = Vec::new();
@@ -570,6 +601,12 @@ fn here_of(m: &Matrix, devices: &[Device], rows: &[RowAt], id: &str) -> Option<H
             words: format!("{} · {n} ch", super::display_name(&r.name)),
             square: square(step.mark),
             step,
+            #[cfg(feature = "phone")]
+            from: TraceFrom::Send {
+                name: r.name.clone(),
+                destination: r.destination.clone(),
+                channel: r.channel,
+            },
         });
     }
     Some(Here {

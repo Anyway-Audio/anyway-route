@@ -15,6 +15,8 @@ pub struct Kept {
     next: AtomicU64,
     /// The number of the text written last: taken while writing.
     written: Mutex<u64>,
+    /// Why the last write failed; None when it did not.
+    trouble: Mutex<Option<String>>,
 }
 
 impl Kept {
@@ -23,6 +25,7 @@ impl Kept {
             path,
             next: AtomicU64::new(1),
             written: Mutex::new(0),
+            trouble: Mutex::new(None),
         }
     }
 
@@ -37,8 +40,17 @@ impl Kept {
         if number <= *written {
             return;
         }
-        let _ = put(&self.path, text);
+        let trouble = put(&self.path, text).err().map(|e| e.to_string());
+        *self.trouble.lock().unwrap_or_else(PoisonError::into_inner) = trouble;
         *written = number;
+    }
+
+    /// Why what was to be written last is not in the file; None when it is.
+    pub fn trouble(&self) -> Option<String> {
+        self.trouble
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 

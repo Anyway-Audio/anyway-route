@@ -9,11 +9,16 @@ import Testing
 final class RefusingCore: RouteCore, @unchecked Sendable {
     let error: CoreError
     init(_ error: CoreError) { self.error = error }
+    func screen() -> ScreenData { FakeCore().screen() }
+    func act(_ mode: Mode, _ target: Target) throws(CoreError) -> Acted { throw error }
+    func linkWord() -> String { "No devices" }
+    func listenNote() -> String { "" }
+    func setName(device: String, name: String) throws(CoreError) { throw error }
+    func setLocation(device: String, text: String) throws(CoreError) { throw error }
+    func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError) { throw error }
     func devices() -> [DeviceRow] { [] }
-    func device(id: String) -> DeviceDetail? { nil }
-    func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError) {}
-    func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws(CoreError) {}
-    func addAddress(host: String, port: UInt16) {}
+    func addAddress(host: String, port: UInt16) -> String? { nil }
+    func foundNearby(host: String, port: UInt16, name: String) {}
     func streams() -> [StreamRow] { [StreamRow(id: "s-x", name: "X", origin: "Y", format: "44.1 kHz L24", channels: 2)] }
     func setListen(_ patch: ListenPatch) throws(CoreError) { throw error }
     func listenPatch() -> ListenPatch { ListenPatch() }
@@ -24,14 +29,15 @@ final class RefusingCore: RouteCore, @unchecked Sendable {
     func setObserver(_ observer: CoreObserver?) {}
     func search() {}
     func isSearching() -> Bool { false }
-    func pair(code: String) throws(CoreError) -> String { throw error }
+    func askEngine(code: String) throws(CoreError) -> Shown { throw error }
+    func pair(shown: Shown, replaces: Shown?) throws(CoreError) -> String { throw error }
 }
 
 @MainActor
 struct ListenModelTests {
     let core = FakeCore()
 
-    /// The Streams screen's tap patches the channel to both ears.
+    /// `listen` patches the channel to both ears.
     @Test func listenPatchesBothEars() async throws {
         let model = ListenModel(core: core)
         let stream = try #require(core.streams().first)
@@ -236,17 +242,6 @@ struct ListenModelTests {
         #expect(model.lastProblem == "Desk is switched off on its device")
     }
 
-    /// The line under a stream's name leaves out what is not known and says why one cannot be
-    /// listened to.
-    @Test func aStreamsLineSaysOffOrNotSentAndNoBlanks() async {
-        let on = StreamRow(id: "a", name: "A", origin: "192.0.2.1", format: "L24 48 kHz", channels: 2)
-        #expect(StreamsView.detail(on) == "192.0.2.1 · L24 48 kHz · 2 ch")
-        let off = StreamRow(id: "b", name: "B", origin: "", format: "", channels: 1, off: true)
-        #expect(StreamsView.detail(off) == "off · 1 ch")
-        let gone = StreamRow(id: "c", name: "C", origin: "192.0.2.2", format: "", channels: 2, stale: true)
-        #expect(StreamsView.detail(gone) == "not sent now · 192.0.2.2 · 2 ch")
-    }
-
     /// A stream nothing arrives from is said plainly not to be heard, rather than shown as
     /// silence; one playing is not.
     @Test func aStreamNothingArrivesFromIsSaidNotToBeHeard() async {
@@ -261,6 +256,13 @@ struct ListenModelTests {
             == "Not heard: this Wi-Fi does not pass multicast to the phone.")
         #expect(StatsFormat.notice(stats("playing", unheard: false)) == nil)
         #expect(StatsFormat.notice(stats("starting", unheard: false)) == nil)
+        // Built without the multicast entitlement: the app says it is its own limit, and
+        // blames neither the Wi-Fi nor the network.
+        let app = stats("not heard: this version of the app can't receive multicast streams yet", unheard: true)
+        let said = StatsFormat.notice(app)
+        #expect(said == "Not heard: this version of the app can't receive multicast streams yet.")
+        #expect(said?.contains("Wi-Fi") == false)
+        #expect(said?.contains("network") == false)
     }
 
     /// A count the core does not have (jitter, which Route does not give yet, is NaN) shows as

@@ -3,6 +3,7 @@
 
 import AnywayRouteMobile
 import Foundation
+import os
 
 /// The real core, anyway-route-mobile, through its UniFFI bindings: a thin mapping between its
 /// types and the app's, with nothing decided here.
@@ -12,30 +13,136 @@ final class RustCore: RouteCore, @unchecked Sendable {
     private var observer: Relay?
 
     init(stateDir: String) {
-        core = MobileCore(config: CoreConfig(stateDir: stateDir))
+        core = MobileCore(config: Self.config(stateDir: stateDir, info: Bundle.main.infoDictionary))
+    }
+
+    #if DEBUG
+    /// Debug builds: the core held to 127.0.0.1 (`LoopbackOnly`). The hold is the core's own
+    /// (`CoreConfig.loopbackOnly`): no SAP, no search, nothing an engine lists mirrored, only
+    /// addresses on loopback added and connected to, no pairing.
+    init(stateDir: String, loopbackOnly: Bool) {
+        let info = Bundle.main.infoDictionary
+        core = MobileCore(config: loopbackOnly
+            ? Self.loopbackConfig(stateDir: stateDir, info: info)
+            : Self.config(stateDir: stateDir, info: info))
+    }
+
+    /// The core's start held to loopback.
+    static func loopbackConfig(stateDir: String, info: [String: Any]?) -> CoreConfig {
+        var config = config(stateDir: stateDir, info: info)
+        config.interface = LoopbackOnly.host
+        config.sap = false
+        config.loopbackOnly = true
+        return config
+    }
+    #endif
+
+    /// The core's start, with whether this build can receive multicast: its Info.plist's
+    /// `AnywayMulticast`, which the build setting MULTICAST_ENTITLEMENT writes (YES only once
+    /// Apple grants the entitlement and the build claims it; see the README). The Simulator
+    /// does not enforce the entitlement, so there it always can.
+    static func config(stateDir: String, info: [String: Any]?, simulator: Bool = isSimulator) -> CoreConfig {
+        CoreConfig(
+            stateDir: stateDir, interface: nil,
+            multicast: simulator || info?["AnywayMulticast"] as? String == "YES")
+    }
+
+    #if targetEnvironment(simulator)
+    static let isSimulator = true
+    #else
+    static let isSimulator = false
+    #endif
+
+    func screen() -> ScreenData { RustScreenData(core.routeView()) }
+
+    func act(_ mode: Mode, _ target: Target) throws(CoreError) -> Acted {
+        var json = ""
+        try mapped { json = try core.act(mode: mode.rawValue, targetJson: RustScreenData.json(target)) }
+        return Self.acted(json)
+    }
+
+    /// The answer of an act the core carried out. One that does not decode is logged (by
+    /// `decode`) and reads as done with nothing to say or open: the act ran, so it is no
+    /// refusal, and a retry would undo it.
+    static func acted(_ json: String) -> Acted {
+        RustScreenData.decode(json) ?? Acted(said: "", open: nil)
+    }
+
+    func act(_ mode: Mode, _ target: Target, on: Bool) throws(CoreError) -> Acted {
+        var json = ""
+        try mapped { json = try core.actTo(mode: mode.rawValue, targetJson: RustScreenData.json(target), on: on) }
+        return Self.acted(json)
+    }
+
+    func linkWord() -> String { core.linkWord() }
+
+    func listenNote() -> String { core.listenNote() }
+
+    func setName(device: String, name: String) throws(CoreError) {
+        try mapped { try core.setName(device: device, name: name) }
+    }
+
+    func setLocation(device: String, text: String) throws(CoreError) {
+        try mapped { try core.setLocation(device: device, text: text) }
+    }
+
+    func setPortName(device: String, output: Bool, index: UInt16, name: String) throws(CoreError) {
+        try mapped { try core.setPortName(device: device, output: output, index: index, name: name) }
     }
 
     func devices() -> [DeviceRow] { core.devices().map(DeviceRow.init) }
+    func devicesNote() -> String? { core.devicesNote() }
 
-    func device(id: String) -> DeviceDetail? { core.device(id: id).map(DeviceDetail.init) }
-
-    func setFeed(device: String, output: UInt16, option: FeedOption?) throws(CoreError) {
-        try mapped { try core.setFeed(device: device, output: output, option: option.map(\.rust)) }
+    func trust() -> [DeviceTrust] {
+        core.trust().map {
+            DeviceTrust(id: $0.id, own: $0.own, reason: $0.reason, add: $0.add, addLine: $0.addLine, address: $0.address)
+        }
     }
 
-    func setSendInput(device: String, send: UInt32, channel: UInt16, input: UInt16?) throws(CoreError) {
-        try mapped { try core.setSendInput(device: device, send: send, channel: channel, input: input) }
+    func shownDevice(device: String) -> Shown? { core.shownDevice(device: device).map(Shown.init) }
+
+    func savedDevice(device: String) -> Shown? { core.savedDevice(device: device).map(Shown.init) }
+
+    func addAsMine(shown: Shown) throws(CoreError) { try mapped { try core.addAsMine(shown: shown.rust) } }
+
+    func needsYes(device: String) -> Bool { core.needsYes(device: device) }
+
+    func allowChanges(shown: Shown) throws(CoreError) { try mapped { try core.allowChanges(shown: shown.rust) } }
+
+    func useThisOne(shown: Shown) throws(CoreError) { try mapped { try core.useThisOne(shown: shown.rust) } }
+
+    func forget(shown: Shown) throws(CoreError) { try mapped { try core.forget(shown: shown.rust) } }
+
+    func otherDevice(device: String) -> OtherDevice? {
+        core.otherDevice(device: device).map { OtherDevice(name: $0.name, was: $0.was) }
     }
 
-    func addAddress(host: String, port: UInt16) { core.addAddress(host: host, port: port) }
+    func deviceNote(device: String) -> String? { core.deviceNote(device: device) }
+
+    func addAddress(host: String, port: UInt16) -> String? { core.addAddress(host: host, port: port) }
+
+    func pairReplaces(shown: Shown) -> Shown? { core.pairReplaces(shown: shown.rust).map(Shown.init) }
+
+    func canForget(device: String) -> Bool { core.canForget(device: device) }
+
+    func foundNearby(host: String, port: UInt16, name: String) {
+        core.foundNearby(host: host, port: port, name: name)
+    }
 
     func search() { core.search() }
 
     func isSearching() -> Bool { core.isSearching() }
 
-    func pair(code: String) throws(CoreError) -> String {
+    func askEngine(code: String) throws(CoreError) -> Shown {
+        var shown: AnywayRouteMobile.ShownDevice?
+        try mapped { shown = try core.askEngine(code: code) }
+        guard let shown else { throw .unreachable }
+        return Shown(shown)
+    }
+
+    func pair(shown: Shown, replaces: Shown?) throws(CoreError) -> String {
         var id = ""
-        try mapped { id = try core.pair(code: code) }
+        try mapped { id = try core.pair(shown: shown.rust, replaces: replaces?.rust) }
         return id
     }
 
@@ -57,6 +164,8 @@ final class RustCore: RouteCore, @unchecked Sendable {
 
     func setAudioActive(_ active: Bool) { core.setAudioActive(active: active) }
 
+    func networkChanged() { core.networkChanged() }
+
     func setObserver(_ observer: CoreObserver?) {
         let relay = observer.map(Relay.init)
         self.observer = relay
@@ -74,6 +183,73 @@ final class RustCore: RouteCore, @unchecked Sendable {
             }
         } catch {
             throw .refused("\(error)")
+        }
+    }
+}
+
+/// A `RouteView` of the core's, its JSON decoded. An answer that does not decode (an error in
+/// JSON, say) is logged and gives nothing.
+struct RustScreenData: ScreenData {
+    private let view: RouteView
+
+    init(_ view: RouteView) { self.view = view }
+
+    func matrix() -> Matrix? { Self.decode(view.matrix()) }
+
+    func rows(folds: Set<String>) -> [DrawnRow] { Self.decode(view.rows(folds: Array(folds))) ?? [] }
+
+    func columns(folds: Set<String>) -> [DrawnColumn] { Self.decode(view.columns(folds: Array(folds))) ?? [] }
+
+    func summary(rows: [String], cols: [String]) -> Summary {
+        Self.decode(view.summary(rows: rows, cols: cols)) ?? Summary()
+    }
+
+    func focus(_ device: String) -> ScreenData { RustScreenData(view.focus(device: device)) }
+
+    func trace(_ from: TraceFrom) -> TraceView? { Self.decode(view.traceView(fromJson: Self.json(from))) }
+
+    func tree(_ o: TreeOptions) -> Tree? { Self.decode(view.tree(optionsJson: Self.json(o))) }
+
+    func tap(_ mode: Mode, _ target: Target) -> Tap {
+        Self.decode(view.tap(mode: mode.rawValue, targetJson: Self.json(target))) ?? .nothing(why: "")
+    }
+
+    func crossing(_ mode: Mode, row: String, col: String) -> Crossing? {
+        view.crossing(mode: mode.rawValue, row: row, col: col).flatMap { Self.decode($0) }
+    }
+
+    func alerts() -> [AlertItem] { Self.decode(view.alerts()) ?? [] }
+
+    func devicePage(_ id: String) -> DevicePage? { view.devicePage(id: id).flatMap { Self.decode($0) } }
+
+    func suggest(except: String, typed: String) -> [Suggestion] {
+        Self.decode(view.locationSuggest(except: except, typed: typed)) ?? []
+    }
+
+    func question(except: String, typed: String) -> Question? {
+        view.locationQuestion(except: except, typed: typed).flatMap { Self.decode($0) }
+    }
+
+    func owners() -> Owners { Self.decode(view.owners()) ?? Owners() }
+
+    func devices() -> [Listed] { Self.decode(view.devices()) ?? [] }
+
+    func noPage(_ id: String) -> NoPage? { view.noPage(id: id).flatMap { Self.decode($0) } }
+
+    /// As the core reads it.
+    static func json(_ value: some Encodable) -> String {
+        (try? JSONEncoder().encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    static func decode<T: Decodable>(_ json: String) -> T? {
+        do {
+            return try JSONDecoder().decode(T.self, from: Data(json.utf8))
+        } catch {
+            // The type's name is the app's own; the error's coding path can hold stream names and
+            // addresses, so it stays private.
+            Logger(subsystem: "audio.anyway.app", category: "core")
+                .error("\(String(describing: T.self), privacy: .public) not read: \(String(describing: error), privacy: .private)")
+            return nil
         }
     }
 }
@@ -111,30 +287,6 @@ private extension DeviceRow {
     init(_ r: AnywayRouteMobile.DeviceRow) {
         self.init(id: r.id, name: r.name, displayName: r.displayName, kind: DeviceKind(r.kind), health: Health(r.health),
                   clockRole: r.clockRole, clockState: r.clockState, reachable: r.reachable)
-    }
-}
-
-private extension FeedOption {
-    init(_ o: AnywayRouteMobile.FeedOption) {
-        self.init(stream: o.stream, channel: o.channel, label: o.label)
-    }
-    var rust: AnywayRouteMobile.FeedOption {
-        AnywayRouteMobile.FeedOption(stream: stream, channel: channel, label: label)
-    }
-}
-
-private extension DeviceDetail {
-    init(_ d: AnywayRouteMobile.DeviceDetail) {
-        self.init(
-            row: DeviceRow(d.row),
-            outputs: d.outputs.map { o in
-                OutputPick(output: o.output, label: o.label, current: o.current.map(FeedOption.init),
-                           groups: o.groups.map { FeedGroup(stream: $0.stream, options: $0.options.map(FeedOption.init)) })
-            },
-            sends: d.sends.map {
-                SendPick(send: $0.send, sendName: $0.sendName, channel: $0.channel, current: $0.current, inputs: $0.inputs)
-            },
-            alerts: d.alerts)
     }
 }
 
@@ -212,5 +364,16 @@ private extension ListenStats {
                   resyncs: s.resyncs, jitterMs: s.jitterMs, longestDropoutMs: s.longestDropoutMs,
                   delayMs: s.delayMs, marginMs: s.marginMs, rateCorrectionPpm: s.rateCorrectionPpm,
                   unheard: s.unheard)
+    }
+}
+
+extension Shown {
+    init(_ s: AnywayRouteMobile.ShownDevice) {
+        self.init(id: s.id, address: s.address, deviceId: s.deviceId, name: s.name, connection: s.connection)
+    }
+
+    /// As the core takes it back.
+    var rust: AnywayRouteMobile.ShownDevice {
+        AnywayRouteMobile.ShownDevice(id: id, address: address, deviceId: deviceId, name: name, connection: connection)
     }
 }

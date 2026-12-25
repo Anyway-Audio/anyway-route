@@ -3,3 +3,6 @@
 * text=auto eol=lf
 # Fuzz seeds are bytes, line ends included (a request head's are CR LF).
 fuzz/corpus/** -text
+# The iPhone app's third-party notices, byte for byte as scripts/third-party-notices.py writes
+# them (some crates' licence texts end their lines with CR LF): apps/ios/scripts/test.sh compares.
+apps/ios/AnywayAudio/ThirdPartyNotices.txt -text

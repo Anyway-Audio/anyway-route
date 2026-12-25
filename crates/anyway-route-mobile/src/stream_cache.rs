@@ -247,6 +247,23 @@ mod tests {
         );
     }
 
+    /// A name with a control character and a right-to-left override is kept byte for byte
+    /// (a listen picks its stream by it), and only shown replaced.
+    #[test]
+    fn a_name_is_kept_byte_exact_and_only_shown_replaced() {
+        let path = temp("exact");
+        let name = "Mix\u{1}\u{202e}A";
+        {
+            let c = StreamCache::load(path.clone());
+            c.keep(&[row("239.69.1.3:5004|M", name)]);
+            c.settle();
+        }
+        let back = StreamCache::load(path).stale();
+        assert_eq!(back[0].name.as_bytes(), name.as_bytes());
+        assert_eq!(back[0].id, "239.69.1.3:5004|M");
+        assert_eq!(back[0].display_name, "Mix\u{fffd}\u{fffd}A");
+    }
+
     #[test]
     fn lines_that_are_not_rows_are_passed_over() {
         let path = temp("junk");

@@ -4,6 +4,12 @@
 use super::*;
 use crate::view::fixtures::*;
 use crate::view::status::{CounterEntry, CounterRead};
+#[cfg(feature = "phone")]
+use crate::view::{
+    matrix::{col_key, matrix, MatrixOptions, LISTEN_DEVICE},
+    sample::mockup_devices,
+    Ear,
+};
 
 fn marks(t: &Trace) -> Vec<Vec<Mark>> {
     t.lines
@@ -371,4 +377,76 @@ fn a_receive_last_heard_carries_the_time_not_words_of_it() {
         .unwrap();
     assert!(!receive.reason.contains("last heard"), "{}", receive.reason);
     assert_eq!(receive.heard_ms, Some(1_797_625_169_000));
+}
+
+#[cfg(feature = "phone")]
+/// The sample system with its Listen columns.
+fn listening() -> (Matrix, Vec<Device>) {
+    let (ds, listen) = mockup_devices();
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            listen: Some(listen),
+            ..Default::default()
+        },
+    );
+    (m, ds)
+}
+
+#[cfg(feature = "phone")]
+#[test]
+fn up_from_a_listen_column_ends_on_a_listen_step() {
+    let (m, ds) = listening();
+    let t = trace(&m, &ds, &TraceFrom::Listen { ear: Ear::Left });
+    assert_eq!(
+        t.lines[0].iter().map(|s| s.kind).collect::<Vec<_>>(),
+        [StepKind::Input, StepKind::Send, StepKind::Listen]
+    );
+    let end = t.lines[0].last().expect("an end");
+    assert_eq!(
+        (end.label.as_str(), end.device.as_str(), end.mark),
+        ("Listen Left", LISTEN_DEVICE, Mark::Ok)
+    );
+    assert_eq!(t.cols, [col_key(LISTEN_DEVICE, 1)]);
+}
+
+#[cfg(feature = "phone")]
+#[test]
+fn down_from_a_send_channel_a_listen_column_is_a_line_without_an_output() {
+    let (m, ds) = listening();
+    let t = trace(
+        &m,
+        &ds,
+        &TraceFrom::Send {
+            name: "Stage 1-8".into(),
+            destination: dest_of(&ds, "s"),
+            channel: 8,
+        },
+    );
+    assert_eq!(
+        t.lines[0].iter().map(|s| s.kind).collect::<Vec<_>>(),
+        [StepKind::Input, StepKind::Send, StepKind::Listen]
+    );
+    assert_eq!(t.lines[0][2].label, "Listen Left");
+    assert!(t.lines.len() > 1, "and the engines that play it");
+}
+
+#[cfg(feature = "phone")]
+#[test]
+fn a_silent_listen_column_traces_to_itself() {
+    let (ds, mut listen) = mockup_devices();
+    listen.columns = crate::view::listen_columns(&Default::default(), &[]);
+    let m = matrix(
+        &ds,
+        &MatrixOptions {
+            listen: Some(listen),
+            ..Default::default()
+        },
+    );
+    let t = trace(&m, &ds, &TraceFrom::Listen { ear: Ear::Right });
+    assert_eq!(t.note, "nothing connected");
+    assert_eq!(
+        (t.lines[0].len(), t.lines[0][0].label.as_str()),
+        (1, "Listen Right")
+    );
 }

@@ -656,5 +656,63 @@ pub fn device_page(m: &Matrix, devices: &[Device], id: &str) -> Option<DevicePag
     })
 }
 
+/// What a device with no page is (feature `phone`): what is drawn in place of its page.
+#[cfg(feature = "phone")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoPageKind {
+    /// Not among the devices any more.
+    Gone,
+    /// Its address is known, and it has not answered.
+    NotReached,
+    /// It answered and is being read.
+    BeingRead,
+    /// An AES70 device that is no Anyway engine.
+    NotEngine,
+    /// A Dante device an engine found.
+    Dante,
+}
+
+/// Device `id` has no page (feature `phone`): what it is, and the words drawn in its page's
+/// place.
+#[cfg(feature = "phone")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoPage {
+    pub kind: NoPageKind,
+    pub words: String,
+}
+
+/// Why device `id` has no page (feature `phone`); none when it has one ([`device_page`]).
+#[cfg(feature = "phone")]
+pub fn no_page(devices: &[Device], id: &str) -> Option<NoPage> {
+    let said = |kind, words: String| Some(NoPage { kind, words });
+    if let Some(x) = super::dante_found(devices).into_iter().find(|x| x.id == id) {
+        return said(
+            NoPageKind::Dante,
+            format!(
+                "{} is a Dante device: it is set up in Dante Controller",
+                display_name(&x.name)
+            ),
+        );
+    }
+    let Some(d) = devices.iter().find(|d| d.id == id) else {
+        return said(NoPageKind::Gone, "This device is gone".into());
+    };
+    let name = d.shown_name();
+    match d.engine {
+        Some(true) => None,
+        Some(false) => said(
+            NoPageKind::NotEngine,
+            format!("{name} is an AES70 device, not an Anyway engine: it has no page here"),
+        ),
+        None if d.reachable => said(NoPageKind::BeingRead, format!("{name} is being read")),
+        None => said(
+            NoPageKind::NotReached,
+            format!("{name} has not answered yet"),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests;
