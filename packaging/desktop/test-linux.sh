@@ -62,7 +62,7 @@ case "$family" in
     files() { in_it "dpkg -L $1 | while read -r f; do [ -f \"\$f\" ] && echo \"\$f\"; done | sort"; }
     ;;
   rpm)
-    prepare='dnf -y -q install systemd dbus-daemon sudo libcap util-linux procps-ng createrepo_c xorg-x11-server-Xvfb xauth xorg-x11-utils iproute binutils desktop-file-utils appstream rpm >/dev/null'
+    prepare='dnf -y -q install systemd dbus-daemon sudo libcap util-linux procps-ng createrepo_c xorg-x11-server-Xvfb xauth xwininfo iproute binutils desktop-file-utils appstream rpm >/dev/null'
     mkrepo='createrepo_c -q /repo && printf "[test]\nname=test\nbaseurl=file:///repo\nenabled=1\ngpgcheck=0\n" >/etc/yum.repos.d/test.repo'
     refresh='createrepo_c -q --update /repo && dnf -q clean metadata'
     inst='dnf -y install'
