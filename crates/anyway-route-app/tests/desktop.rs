@@ -828,3 +828,67 @@ fn an_app_that_is_held_up_ends_in_time() {
     let most = anyway_route_app::desktop::STOP_WAIT + Duration::from_secs(2);
     said.recv_timeout(most).expect("it ends in time");
 }
+
+/// The folder does not answer from the start (review n10): that is said, in time.
+#[cfg(unix)]
+#[test]
+fn a_disk_that_hangs_at_the_start_is_said() {
+    let dir = Folder::new("hung-start");
+    let pipe = dir.0.join(anyway_route_app::history::OLD);
+    let made = std::process::Command::new("mkfifo").arg(pipe).status();
+    assert!(made.unwrap().success());
+    let began = Instant::now();
+    let config = Config {
+        state_dir: dir.0.clone(),
+        ..Config::default()
+    };
+    let why = App::start(config, Arc::new(|| {})).err().expect("said");
+    assert!(why.contains(anyway_route_app::words::DISK_HANGS), "{why}");
+    assert!(began.elapsed() < Duration::from_secs(12));
+}
+
+/// Real engines that stop and start at random, two of them with one ID (review n11): what is shown
+/// is held against what runs. `ANYWAY_ROUNDS` for more.
+#[test]
+fn real_engines_at_random_are_shown_as_they_are() {
+    let dir = Folder::new("real");
+    let names = [("Desk", 1u8), ("Lobby", 1), ("Amp", 2)];
+    let serve = |i: usize, port| Some(Face::serve(names[i].0, names[i].1, port));
+    let mut faces: Vec<Option<Face>> = (0..3).map(|i| serve(i, 0)).collect();
+    let at: Vec<String> = faces.iter().flatten().map(Face::at).collect();
+    let ports: Vec<u16> = faces.iter().flatten().map(|f| f.port).collect();
+    let app = start(&dir, None, None);
+    for i in [2, 1, 0] {
+        app.choose_address(&at[i]).unwrap();
+        until(&app, "its page", |s| {
+            s.title == names[i].0 && page(s).is_some()
+        });
+    }
+    let rounds = std::env::var("ANYWAY_ROUNDS").ok();
+    let rounds = rounds.and_then(|r| r.parse().ok()).unwrap_or(3);
+    let mut dice = 0x9e37_79b9u32;
+    for round in 0..rounds {
+        for _ in 0..1 + round % 3 {
+            dice ^= dice << 13;
+            dice ^= dice >> 17;
+            dice ^= dice << 5;
+            let i = (dice % 3) as usize;
+            faces[i] = match faces[i].take() {
+                Some(face) => {
+                    face.gone();
+                    None
+                }
+                None => serve(i, ports[i]),
+            };
+        }
+        // A try every 10 s at most.
+        let url = faces[0].as_ref().map(Face::url);
+        let s = until(&app, "as it is", |s| {
+            assert_eq!(s.title, "Desk", "round {round}");
+            let there = |i: usize| s.engines.iter().find(|e| e.name == names[i].0);
+            let each = (0..3).all(|i| there(i).is_some_and(|e| e.answers == faces[i].is_some()));
+            each && page(s).map(|p| p.0.to_string()) == url
+        });
+        assert_eq!(s.engines.len(), 3, "round {round}");
+    }
+}

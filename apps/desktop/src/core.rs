@@ -63,5 +63,6 @@ pub fn nothing() -> Shown {
         gap: None,
         answered: None,
         trouble: None,
+        brief: None,
     }
 }

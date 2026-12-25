@@ -50,6 +50,9 @@
 //! - One that comes up at a new address with the ID and the name of one that is silent, and
 //!   another number, is listed as that one: started again, or a clone, nobody can tell.
 //!
+//! - One that has not answered since the app started, whose ID answers now at its address by another
+//!   name, was renamed meanwhile: its old name leaves the list.
+//!
 //! **The window follows an engine only by that number.** Otherwise it stays with the address it is
 //! on, and any other that may be the engine there (started again elsewhere, a clone, another at
 //! its address) is offered, never opened by itself.
@@ -80,7 +83,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::awake::{self, Looks, Told};
 use crate::control::{self, key, Control, Settings, Watched, DEFAULT_PORT};
-use crate::history::{Event, EventKind, Held, Limit};
+use crate::history::{Event, EventKind, Held, Limit, Whose};
 use crate::watch::{Failed, Seen, Watch};
 use crate::words::{self, LocalClock};
 use disk::Disk;
@@ -126,6 +129,8 @@ pub struct Shown {
     /// What the app could not keep on this computer's disk, in a sentence, to be shown where the
     /// engines are listed; None when all is kept.
     pub trouble: Option<String>,
+    /// The same in a few words, for the window's title ([`words::title`]).
+    pub brief: Option<&'static str>,
 }
 
 /// One engine in the list.
@@ -573,6 +578,7 @@ fn nothing() -> Shown {
         gap: None,
         answered: None,
         trouble: None,
+        brief: None,
     }
 }
 
@@ -718,6 +724,11 @@ impl Row {
         });
         let own = self.rows.first().map(|w| w.failed.clone());
         twin.into_iter().chain(own.unwrap_or_default()).collect()
+    }
+
+    /// The person saved it at no address but `row`: it goes with that one.
+    fn only_at(&self, row: &str) -> bool {
+        self.rows.iter().all(|w| !w.own || w.id == row)
     }
 
     /// Typed, and nobody has answered there yet.
@@ -941,13 +952,7 @@ impl Inside {
         if let Some(row) = other {
             let taken = self.control.shown_now(&row);
             if taken.is_some_and(|shown| self.control.use_this(&shown).is_ok()) {
-                // Whoever goes on answering there on that connection.
-                self.choose(Chosen {
-                    id: None,
-                    place: row.clone(),
-                    row,
-                    name: String::new(),
-                });
+                self.taken_at(&row);
             }
             return;
         }
@@ -959,7 +964,31 @@ impl Inside {
                 let _ = self.control.add_shown(&shown);
             }
         }
+        // Taken in the place of the one chosen, which is gone: that one goes from the list, unless
+        // this one was elsewhere before. Then they are two.
+        let new = self.rows.get(id).filter(|r| r.places.len() == 1);
+        let replaced = new.and_then(|new| {
+            let old = self.rows.values().find(|r| self.is_chosen(r))?;
+            let there = old.places[0] == new.places[0] && old.only_at(&new.rows.first()?.id);
+            (old.id != new.id && !old.up() && new.up() && there).then(|| old.id.clone())
+        });
         self.choose_row(id);
+        if let Some(old) = replaced {
+            self.rows.remove(&old);
+        }
+    }
+
+    /// The person took the other device at the address `row`, one of theirs: whoever goes on
+    /// answering there on that connection. The one that was there is not theirs any more.
+    fn taken_at(&mut self, row: &str) {
+        self.rows
+            .retain(|_, r| r.up() || r.places[0] != row || !r.only_at(row));
+        self.choose(Chosen {
+            id: None,
+            place: row.to_string(),
+            row: row.to_string(),
+            name: String::new(),
+        });
     }
 
     /// The window goes to the row `id`, where it answers now.
@@ -1083,11 +1112,16 @@ impl Inside {
             .collect();
         let (told, notices) = self.watch.look(steady, wall, network, &seen);
         events.extend(told);
-        let rows = &self.rows;
+        let (rows, chosen) = (&self.rows, &self.mine);
         let events = self.limit.pass(steady, wall, events, |e| {
-            let place = rows.get(&e.engine).map(|r| &r.places[0]);
-            let place = place.or(was_at.get(&e.engine));
-            device(place.unwrap_or(&e.engine)).to_string()
+            let row = rows.get(&e.engine);
+            let place = row.map(|r| &r.places[0]).or(was_at.get(&e.engine));
+            let place = place.unwrap_or(&e.engine);
+            Whose {
+                device: device(place).to_string(),
+                here: place.starts_with("here:"),
+                own: chosen.as_ref() == Some(&e.engine) || row.is_some_and(|r| r.kept),
+            }
         });
         if let Some(gap) = events.iter().rev().find(|e| e.kind == EventKind::Gap) {
             self.gap = Some(gap.clone());
@@ -1280,6 +1314,9 @@ impl Inside {
     fn add_row(&mut self, w: Watched, at: String, steady: u64) {
         if w.up {
             self.no_more_blank(&at);
+            // Renamed while the app was closed.
+            let old = |r: &Row| !r.was_up && w.aid.is_some() && r.aid == w.aid && r.places[0] == at;
+            self.rows.retain(|_, r| !old(r));
         }
         let mut id = known_by(w.aid, &at, &w.name);
         if self.rows.contains_key(&id) {
@@ -1580,6 +1617,7 @@ impl Inside {
             gap: gap.map(|g| words::gap(&self.clock, g.from / 1000, g.at / 1000, now, &g.text)),
             answered,
             trouble: self.disk.trouble(),
+            brief: self.disk.brief(),
         }
     }
 

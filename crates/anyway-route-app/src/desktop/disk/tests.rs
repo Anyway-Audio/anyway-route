@@ -59,6 +59,7 @@ fn a_disk_that_hangs_holds_nothing_up_and_is_said() {
     let long = steady_ms().saturating_sub(HUNG_MS + 1).max(1);
     disk.mail.began.store(long, Ordering::SeqCst);
     assert!(disk.trouble().unwrap().contains(words::DISK_HANGS));
+    assert_eq!(disk.brief(), Some(words::NOT_KEPT_BRIEF));
     let took = within(END + Duration::from_secs(2), move || {
         let start = Instant::now();
         disk.end();
