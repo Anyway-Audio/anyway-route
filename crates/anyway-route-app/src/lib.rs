@@ -10,16 +10,21 @@
 //!   in, rows and picks out; a pick in, the AES70 calls the routing page makes out.
 //! - [`control`]: the AES70 mirrors (OCP.1 over TCP) and the writes.
 //! - [`route_view`]: the screens, as JSON.
+//! - [`watch`], [`history`], [`awake`], [`words`]: what is told of the engines and when, what
+//!   is kept of it, when nothing was watched, and the words for all of it. For every app: no
+//!   feature, no thread, no toolkit.
 //! - Feature `desktop`: `desktop::App`, the desktop app's one object.
 //! - Feature `listen` (the phone): `phone::MobileCore`, the phone's one object; `listen`,
 //!   Route's engine playing Listen L and R, packet-timed, never on PTP; `streams`, SAP heard
 //!   on the phone's interface. Without the feature no audio engine is built in.
 
 pub mod api;
+pub mod awake;
 pub mod control;
 #[cfg(feature = "desktop")]
 pub mod desktop;
 pub mod files;
+pub mod history;
 pub mod known;
 #[cfg(feature = "listen")]
 pub mod listen;
@@ -36,6 +41,8 @@ pub mod search;
 pub mod stream_cache;
 #[cfg(feature = "listen")]
 pub mod streams;
+pub mod watch;
+pub mod words;
 
 pub use anyway_route_core::view;
 pub use api::*;

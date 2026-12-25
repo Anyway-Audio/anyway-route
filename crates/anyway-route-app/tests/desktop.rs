@@ -1,0 +1,484 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The desktop app's object against real engine faces on loopback.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyway_route_app::desktop::{App, Config, Engine, Notice, Options, Shown, View};
+use anyway_route_app::history::EventKind;
+use anyway_route_core::control::{self, Clock, Listen};
+use anyway_route_core::core::{lock, Core, Identity, NewPatch};
+use anyway_route_core::send_state::SendRules;
+use anyway_route_core::store::{Mode, Store};
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(tag: &str) -> Folder {
+        let d = std::env::temp_dir().join(format!("anyway-desktop-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        Folder(d)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// An engine's page, as far as this goes: a server that says it is there. Dropped, it is not.
+struct Page {
+    port: u16,
+    stop: Arc<AtomicBool>,
+}
+
+impl Page {
+    fn serve() -> Page {
+        Page::serve_at(0)
+    }
+
+    fn serve_at(port: u16) -> Page {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        std::thread::spawn(move || {
+            while let Ok((mut c, _)) = listener.accept() {
+                if stopping.load(Ordering::SeqCst) {
+                    return;
+                }
+                let _ = c.read(&mut [0; 512]);
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        Page { port, stop }
+    }
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+    }
+}
+
+/// An engine's face on loopback; dropped, it is gone.
+struct Face {
+    page: Option<Page>,
+    _folder: Folder,
+    port: u16,
+    runtime: Option<tokio::runtime::Runtime>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Face {
+    /// `aid`: the last byte of its device ID; 0: it says none.
+    fn serve(name: &str, aid: u8, port: u16) -> Face {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let folder = Folder::new(&format!("engine-{n}"));
+        let core = Arc::new(Mutex::new(Core::open_with(
+            Store::at(folder.0.join("patch.toml")).with_mode(Mode::Normal),
+            None,
+            NewPatch {
+                card: None,
+                name: name.into(),
+                device: None,
+                outputs: vec!["L".into()],
+                input_device: None,
+                inputs: vec!["Mic".into()],
+                send_name: name.into(),
+            },
+            SendRules::default(),
+            true,
+            0,
+            1_000,
+        )));
+        // The address it gives is another's: only the port is taken from it.
+        let page = Page::serve();
+        let said = format!("http://198.51.100.1:{}/", page.port);
+        lock(&core).set_web_url(said);
+        let start = Instant::now();
+        let clock: Clock = Arc::new(move || {
+            let ms = start.elapsed().as_millis() as u64;
+            (ms, 1_000 + ms)
+        });
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listen = Listen {
+            tcp: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            web: None,
+            core_web: None,
+        };
+        let served = runtime
+            .block_on(control::serve_on(
+                control::build(core.clone(), clock),
+                listen,
+            ))
+            .expect("the face binds on loopback");
+        // After it was built: its objects are an engine's whatever the capabilities say.
+        if aid != 0 {
+            let mut id = [0x5a; 16];
+            id[15] = aid;
+            lock(&core).set_identity(Identity { aid: id, caps: 0 });
+        }
+        let port = served.server.bound()[0].addr.port();
+        runtime.spawn(served.server.run());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (notify, stopping) = (served.notify, stop.clone());
+        std::thread::spawn(move || {
+            while !stopping.load(Ordering::Relaxed) {
+                notify();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        Face {
+            page: Some(page),
+            _folder: folder,
+            port,
+            runtime: Some(runtime),
+            stop,
+        }
+    }
+
+    fn at(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
+
+    fn gone(mut self) -> u16 {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(rt) = self.runtime.take() {
+            rt.shutdown_timeout(Duration::from_secs(1));
+        }
+        self.port
+    }
+}
+
+impl Drop for Face {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(rt) = self.runtime.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+fn start(dir: &Folder, engine: Option<String>, own_port: Option<u16>) -> App {
+    App::start_with(
+        Config {
+            state_dir: dir.0.clone(),
+            engine,
+            loopback: true,
+        },
+        Arc::new(|| {}),
+        Options {
+            search: false,
+            own_port,
+            ..Options::default()
+        },
+    )
+    .unwrap()
+}
+
+fn until(app: &App, what: &str, mut f: impl FnMut(&Shown) -> bool) -> Shown {
+    let start = Instant::now();
+    loop {
+        let shown = app.shown();
+        if f(&shown) {
+            return shown;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "{what}: {shown:#?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Another controller names the engine.
+fn rename(face: &Face, name: &str) {
+    use anyway_control_client::generated::calls::oca_device_manager::set_device_name;
+    use anyway_control_client::Caller as _;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let to = anyway_control_net::controller::connect_tcp(face.at(), Default::default());
+        let client = to.await.unwrap();
+        client.call(set_device_name(1, name.into())).await.unwrap();
+        client.close();
+    });
+}
+
+fn page(s: &Shown) -> Option<(&str, u64)> {
+    match &s.view {
+        View::Page { url, visit, .. } => Some((url, *visit)),
+        View::Say { .. } => None,
+    }
+}
+
+fn say(s: &Shown) -> (String, Vec<String>, Option<(String, String)>) {
+    let plain = |s: &String| s.replace(['\u{2068}', '\u{2069}'], "");
+    match &s.view {
+        View::Page { url, .. } => panic!("a page: {url}"),
+        View::Say {
+            heading,
+            lines,
+            offer,
+        } => (
+            plain(heading),
+            lines.iter().map(plain).collect(),
+            offer.as_ref().map(|(id, b)| (id.clone(), plain(b))),
+        ),
+    }
+}
+
+/// A build as it is given out holds no engine that is not there.
+#[test]
+fn nothing_there_is_said_as_that() {
+    let dir = Folder::new("nothing");
+    let app = start(&dir, None, None);
+    let s = app.shown();
+    assert_eq!(s.engines, []);
+    assert_eq!(
+        (s.title.as_str(), s.summary.as_str()),
+        ("Anyway", "Looking for engines")
+    );
+    assert!(!s.problem);
+    assert_eq!(say(&s).0, "Looking for engines");
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(app.shown(), s);
+    assert_eq!(app.notices(), []);
+}
+
+#[test]
+fn this_computers_own_engine_is_found_and_shown_with_nothing_chosen() {
+    let dir = Folder::new("own");
+    let face = Face::serve("Desk", 1, 0);
+    let app = start(&dir, None, Some(face.port));
+    let s = until(&app, "its page", |s| page(s).is_some());
+    // The address connected to, never the one it says; only the port is its word.
+    let url = format!("http://127.0.0.1:{}/", face.page.as_ref().unwrap().port);
+    assert_eq!(page(&s).unwrap().0, url);
+    assert_eq!(s.title, "Desk");
+    assert_eq!(s.summary, "1 engine, well");
+    let id = format!("{}01", "5a".repeat(15));
+    assert_eq!(
+        s.engines,
+        [Engine {
+            id,
+            name: "Desk".into(),
+            state: "ok".into(),
+            ok: true,
+            chosen: true,
+            own: false,
+            here: true,
+        }]
+    );
+}
+
+#[test]
+fn an_engine_typed_is_remembered_and_its_loss_and_return_are_told_once() {
+    let dir = Folder::new("typed");
+    let face = Face::serve("Desk", 1, 0);
+    let app = start(&dir, Some(face.at()), None);
+    let s = until(&app, "its page", |s| page(s).is_some());
+    assert!(s.engines[0].own && s.engines[0].chosen);
+    let first = page(&s).unwrap().1;
+    // Started again, with nothing typed.
+    app.stop();
+    let app = start(&dir, None, None);
+    until(&app, "its page again", |s| page(s).is_some());
+    // Past the quiet after a start.
+    std::thread::sleep(Duration::from_secs(31));
+    let port = face.gone();
+    let s = until(&app, "lost", |s| page(s).is_none());
+    let (heading, lines, offer) = say(&s);
+    assert_eq!(heading, "Desk does not answer");
+    assert!(lines[0].starts_with("Since "), "{lines:?}");
+    assert_eq!(offer, None);
+    assert_eq!(s.summary, "1 engine, 1 does not answer");
+    assert!(s.problem && !s.engines[0].ok);
+    let mut told: Vec<Notice> = Vec::new();
+    until(&app, "told", |_| {
+        told.extend(app.notices());
+        !told.is_empty()
+    });
+    let face = Face::serve("Desk", 1, port);
+    until(&app, "back", |s| page(s).is_some_and(|p| p.1 != first));
+    until(&app, "told of it", |_| {
+        told.extend(app.notices());
+        told.len() >= 2
+    });
+    let titles: Vec<&str> = told.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(titles, ["Desk does not answer", "Desk is back"]);
+    let kinds: Vec<EventKind> = app.history(3).iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [EventKind::Back, EventKind::Lost, EventKind::Found]);
+    drop(face);
+}
+
+/// Another engine has the chosen one's address now: its page is not shown, it is offered.
+#[test]
+fn another_engine_at_the_address_is_offered_and_never_shown_by_itself() {
+    let dir = Folder::new("another");
+    let face = Face::serve("Desk", 1, 0);
+    let app = start(&dir, Some(face.at()), None);
+    until(&app, "its page", |s| page(s).is_some());
+    let port = face.gone();
+    let face = Face::serve("Lobby", 2, port);
+    let s = until(&app, "said", |s| {
+        assert!(page(s).is_none_or(|_| s.title == "Desk"), "{s:?}");
+        matches!(&s.view, View::Say { offer: Some(_), .. })
+    });
+    let (heading, lines, offer) = say(&s);
+    assert_eq!(heading, format!("Another device answers at {}", face.at()));
+    assert_eq!(lines, ["It is Lobby; it was Desk."]);
+    let (id, button) = offer.unwrap();
+    assert_eq!(button, "Use Lobby");
+    assert_eq!(s.title, "Desk");
+    app.choose(&id);
+    let s = until(&app, "the other's page", |s| page(s).is_some());
+    assert_eq!(s.title, "Lobby");
+    // And it is the one from then on.
+    app.stop();
+    let app = start(&dir, None, None);
+    let s = until(&app, "its page again", |s| page(s).is_some());
+    assert_eq!(s.title, "Lobby");
+}
+
+/// Two that say no device ID, one after the other at one address, are two devices.
+#[test]
+fn one_with_no_device_id_is_not_taken_for_another() {
+    let dir = Folder::new("no-id");
+    let face = Face::serve("Old desk", 0, 0);
+    let app = start(&dir, Some(face.at()), None);
+    until(&app, "its page", |s| page(s).is_some());
+    // Renamed while it is connected: it is the same one.
+    rename(&face, "Old desk 2");
+    let s = until(&app, "its new name", |s| s.title == "Old desk 2");
+    assert!(page(&s).is_some(), "{s:?}");
+    assert_eq!(s.engines.len(), 1);
+    let port = face.gone();
+    until(&app, "lost", |s| page(s).is_none());
+    let _face = Face::serve("Stranger", 0, port);
+    let s = until(&app, "said", |s| {
+        assert!(page(s).is_none(), "{s:?}");
+        matches!(&s.view, View::Say { offer: Some(_), .. })
+    });
+    let (heading, _, offer) = say(&s);
+    assert!(
+        heading.starts_with("Another device answers at"),
+        "{heading}"
+    );
+    app.choose(&offer.unwrap().0);
+    let s = until(&app, "its page", |s| page(s).is_some());
+    assert_eq!(s.title, "Stranger");
+}
+
+#[test]
+fn one_chosen_from_the_list_is_kept_and_one_forgotten_is_gone() {
+    let dir = Folder::new("choose");
+    let (a, b) = (Face::serve("A", 1, 0), Face::serve("B", 2, 0));
+    let app = start(&dir, Some(a.at()), Some(b.port));
+    let s = until(&app, "both", |s| {
+        s.engines.len() == 2 && s.engines.iter().all(|e| e.ok)
+    });
+    assert_eq!((s.title.as_str(), s.engines[1].own), ("A", false));
+    app.choose(&s.engines[1].id);
+    let s = until(&app, "the other", |s| s.title == "B" && page(s).is_some());
+    assert!(s.engines[1].own && !s.engines[0].chosen);
+    app.forget(&s.engines[0].id);
+    let s = until(&app, "one", |s| s.engines.len() == 1);
+    assert_eq!(s.title, "B");
+}
+
+#[test]
+fn the_time_the_app_was_closed_is_said() {
+    let dir = Folder::new("gap");
+    start(&dir, None, None).stop();
+    assert_eq!(
+        start(&dir, None, None).shown().gap,
+        None,
+        "closed for a moment"
+    );
+    // As if it had been closed an hour ago.
+    let file = dir.0.join(anyway_route_app::awake::FILE);
+    let then = anyway_route_app::awake::wall_ms() - 3_600_000;
+    std::fs::write(&file, format!("{then:020}\n")).unwrap();
+    let app = start(&dir, None, None);
+    let gap = app.shown().gap.expect("said");
+    assert!(gap.starts_with("Nothing was watched from "), "{gap}");
+    assert!(gap.ends_with(". The app was closed."), "{gap}");
+    assert_eq!(app.history(1)[0].from, then);
+    // Still said after another start.
+    app.stop();
+    assert_eq!(start(&dir, None, None).shown().gap, Some(gap));
+}
+
+/// The shell's UI thread may be anything, an async runtime's too, and `changed` may let go of
+/// the app.
+#[test]
+fn it_is_driven_from_inside_a_runtime_and_let_go_of_inside_its_own_call() {
+    let dir = Folder::new("runtime");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let face = Face::serve("Desk", 1, 0);
+    let slot: Arc<Mutex<Option<App>>> = Arc::default();
+    let calls = Arc::new(AtomicUsize::new(0));
+    rt.block_on(async {
+        let (last, called) = (slot.clone(), calls.clone());
+        let app = App::start_with(
+            Config {
+                state_dir: dir.0.clone(),
+                engine: Some(face.at()),
+                loopback: true,
+            },
+            Arc::new(move || {
+                called.fetch_add(1, Ordering::SeqCst);
+                drop(last.lock().unwrap().take());
+            }),
+            Options {
+                search: false,
+                own_port: None,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        *slot.lock().unwrap() = Some(app);
+        let start = Instant::now();
+        while calls.load(Ordering::SeqCst) == 0 || slot.lock().unwrap().is_some() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+}
+
+/// The engine answers and its page does not (the engine has just started, say): said, and shown
+/// once it does.
+#[test]
+fn a_page_is_shown_only_once_it_answers() {
+    let dir = Folder::new("page");
+    let mut face = Face::serve("Desk", 1, 0);
+    let port = face.page.take().unwrap().port;
+    let app = start(&dir, Some(face.at()), None);
+    let s = until(&app, "said", |s| {
+        assert!(page(s).is_none());
+        s.engines.first().is_some_and(|e| e.ok)
+    });
+    let (heading, _, offer) = say(&s);
+    assert_eq!(
+        (heading.as_str(), offer),
+        ("The page of Desk does not answer yet", None)
+    );
+    assert!(!s.problem, "the engine is well");
+    let _page = Page::serve_at(port);
+    until(&app, "its page", |s| page(s).is_some());
+}

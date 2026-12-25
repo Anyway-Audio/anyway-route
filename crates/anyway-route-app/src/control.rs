@@ -54,6 +54,36 @@ use crate::known::{given, unix_s};
 /// The keep-alive interval: a device silent for three of them is lost.
 pub const KEEP_ALIVE_MS: u32 = 10_000;
 
+/// What an app may set otherwise than the phone: [`Settings::default`] is the phone's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    /// The keep-alive interval in ms: a device silent for three of them is lost. A pulled
+    /// cable is seen by nothing else.
+    pub keep_alive_ms: u32,
+    /// The longest wait before a device is tried again.
+    pub retry_most: Duration,
+    /// The most devices mirrored because they were found.
+    pub found_most: usize,
+    /// Devices known to be Anyway's (their announcement says a device ID) get a place before
+    /// any other found, and take one from another when there is none left: a site's many other
+    /// AES70 devices never keep an engine out.
+    pub anyway_first: bool,
+    /// Whether each engine is asked for its page's address.
+    pub web_page: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            keep_alive_ms: KEEP_ALIVE_MS,
+            retry_most: RETRY_MOST,
+            found_most: FOUND_MOST,
+            anyway_first: false,
+            web_page: false,
+        }
+    }
+}
+
 /// How long a write may take, all of it: past it the device is unreachable.
 pub const WRITE_WAIT: Duration = Duration::from_secs(3);
 
@@ -195,6 +225,11 @@ impl Place {
 /// whether it is found, was dropped a moment ago, or was never heard of.
 #[derive(Default)]
 struct Found {
+    /// [`Settings::found_most`] when it is not [`FOUND_MOST`].
+    most: Option<usize>,
+    /// [`Settings::anyway_first`]: the devices named now that are Anyway's, by id; None when
+    /// they go before no other.
+    anyway: Option<BTreeSet<String>>,
     places: BTreeMap<String, Place>,
     /// What the phone's own browser heard in the last [`FOUND_KEEP`], by id: the name and when.
     /// Judged as an engine's list is, at each look.
@@ -228,6 +263,15 @@ struct Found {
 }
 
 impl Found {
+    fn most(&self) -> usize {
+        self.most.unwrap_or(FOUND_MOST)
+    }
+
+    /// Whether `id` goes before another: known to be Anyway's.
+    fn is_first(&self, id: &str) -> bool {
+        self.anyway.as_ref().is_some_and(|a| a.contains(id))
+    }
+
     /// The phone's own browser heard a device at `at`.
     fn hear(&mut self, at: SocketAddr, name: String, now: Instant) {
         let id = at.to_string();
@@ -241,7 +285,7 @@ impl Found {
         }
         let ip = Some(at.ip().to_canonical());
         let there = |id: &&String| ip_of(id) == ip && !is_default(id);
-        let full = self.nearby.len() >= HEARD_MOST;
+        let full = self.nearby.len() >= HEARD_MOST.max(4 * self.most());
         if is_default(&id) {
             if full {
                 self.not_kept = Some(now);
@@ -364,15 +408,17 @@ impl Found {
             *at = since.min(*at);
         }
         waiting.sort_by_key(|(id, ..)| match is_default(id) {
-            true => (first[&ip_of(id)], 0),
-            false => (self.waits[id], 1),
+            true => (!self.is_first(id), first[&ip_of(id)], 0),
+            false => (!self.is_first(id), self.waits[id], 1),
         });
         let mut add = Vec::new();
         for (id, name, heard) in waiting {
             let ip = ip_of(&id);
             let here = self.places.keys().filter(|p| ip_of(p) == ip).count() >= FOUND_AT_ONE;
-            if here || self.places.len() >= FOUND_MOST {
-                let Some(out) = self.yielding(ip.filter(|_| here), now) else {
+            if here || self.places.len() >= self.most() {
+                let out = self.yielding(ip.filter(|_| here), now);
+                let other = || (!here && self.is_first(&id)).then(|| self.another_make());
+                let Some(out) = out.or_else(|| other().flatten()) else {
                     continue;
                 };
                 self.places.remove(&out);
@@ -401,6 +447,15 @@ impl Found {
         places
             .filter(|(id, _)| ip.is_none() || (ip_of(id) == ip && !is_default(id)))
             .min_by_key(|(_, p)| (p.answered.is_some(), p.answered.unwrap_or(p.since)))
+            .map(|(id, _)| id.clone())
+    }
+
+    /// The device not known to be Anyway's that has had its place longest ([`Settings::anyway_first`]).
+    fn another_make(&self) -> Option<String> {
+        let others = self.places.iter();
+        let others = others.filter(|(id, _)| !self.is_first(id) && !self.held.contains(*id));
+        others
+            .min_by_key(|(_, p)| p.since)
             .map(|(id, _)| id.clone())
     }
 
@@ -552,6 +607,17 @@ fn listed_now(devices: &[Device]) -> Vec<(String, String)> {
             out.push((address, name));
         }
     }
+    out
+}
+
+/// The devices known to be Anyway's, by id: those an engine that answers lists with a device ID,
+/// and those the app's own browser heard say so (`said`).
+fn anyways_now(devices: &[Device], said: &BTreeSet<String>) -> BTreeSet<String> {
+    let listed = devices.iter().filter(|d| d.reachable);
+    let listed = listed.flat_map(|d| &d.devices_found);
+    let listed = listed.filter(|f| f.aid != [0; 16]);
+    let mut out: BTreeSet<String> = listed.filter_map(|f| canonical(&f.address)).collect();
+    out.extend(said.iter().cloned());
     out
 }
 
@@ -794,6 +860,43 @@ pub struct Shown {
     pub conn: u64,
 }
 
+/// An engine as [`Control::engines`] gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Watched {
+    /// The row's id: the address as it was added or found.
+    pub id: String,
+    /// Its device ID, as it said on the connection up now, or as it is saved; None when it says
+    /// none, or has not answered yet.
+    pub aid: Option<[u8; 16]>,
+    /// "" when no name of it is known.
+    pub name: String,
+    /// The person added it.
+    pub own: bool,
+    pub up: bool,
+    /// The connection up now, another number after each reconnect; 0: none.
+    pub conn: u64,
+    /// Where it was connected to last.
+    pub at: Option<SocketAddr>,
+    /// Its page's address as it says it ([`Settings::web_page`]); "" for none.
+    pub page: String,
+    /// Red in every app ([`model::Health::Attention`]).
+    pub attention: bool,
+    /// Its alerts of the level "fail" that nobody acknowledged, and of the level "warn".
+    pub failed: Vec<String>,
+    pub warned: Vec<String>,
+    /// Another device answers there.
+    pub other: Option<Other>,
+}
+
+/// Another device that answers where one the person added was to be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Other {
+    pub aid: Option<[u8; 16]>,
+    pub name: String,
+    /// None answered there before: it may well be the one meant.
+    pub first: bool,
+}
+
 /// What the mirrors hold, shared with the tasks.
 #[derive(Default)]
 struct Inner {
@@ -853,6 +956,8 @@ struct Inner {
     reach: Option<ReachNow>,
     /// Held to loopback ([`Control::hold_to_loopback`]): no connection to anything else.
     loopback_only: bool,
+    /// The addresses the app's own browser heard Anyway devices at ([`Control::hears_anyway`]).
+    said_anyway: BTreeSet<String>,
     /// What is said of the devices shown, worked out in one pass when it is asked for after a
     /// change ([`Inner::changed`]), never for each row.
     view: Option<Arc<View>>,
@@ -886,6 +991,37 @@ impl Inner {
     /// another task has taken its place. An aborted task runs on to its next wait.
     fn is_task(&self, id: &str, number: u64) -> bool {
         self.tasks.get(id).is_some_and(|(n, _)| *n == number)
+    }
+
+    /// Device `d` as [`Control::engines`] gives it.
+    fn watched(&self, d: &Device) -> Watched {
+        let who = self.who.get(&d.id);
+        let failed = d.alerts.iter().filter(|a| a.level >= 2);
+        let kept = d.acknowledged.as_deref().unwrap_or(&[]);
+        let failed = failed.filter(|a| !kept.iter().any(|(s, t)| (*s, t) == (a.seq, &a.text)));
+        let warned = d.alerts.iter().filter(|a| a.level == 1);
+        Watched {
+            id: d.id.clone(),
+            aid: device_id(d).or(who.map(|w| w.aid)),
+            name: if d.name.is_empty() && d.found_name.is_empty() {
+                self.names.get(&d.id).cloned().unwrap_or_default()
+            } else {
+                d.shown_name()
+            },
+            own: self.found.is_own(&d.id),
+            up: d.reachable,
+            conn: self.conns.get(&d.id).copied().unwrap_or(0),
+            at: self.at.get(&d.id).copied(),
+            page: d.web_url.clone(),
+            attention: model::health_of(d) == model::Health::Attention,
+            failed: failed.map(|a| a.text.clone()).collect(),
+            warned: warned.map(|a| a.text.clone()).collect(),
+            other: self.strangers.get(&d.id).map(|s| Other {
+                aid: s.who.as_ref().map(|w| w.aid),
+                name: s.name.clone(),
+                first: self.first_answer(&d.id),
+            }),
+        }
     }
 
     /// [`Control::found_note`].
@@ -1374,6 +1510,7 @@ pub struct Control {
     inner: Arc<Mutex<Inner>>,
     rt: Handle,
     changed: Arc<dyn Fn() + Send + Sync>,
+    settings: Arc<Settings>,
 }
 
 fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
@@ -1392,10 +1529,19 @@ pub fn key(host: &str, port: u16) -> String {
 impl Control {
     /// No devices yet; `changed` is called after anything a mirror holds changes.
     pub fn new(rt: Handle, changed: Arc<dyn Fn() + Send + Sync>) -> Control {
+        Control::with(rt, changed, Settings::default())
+    }
+
+    /// [`Control::new`], set as `settings` says.
+    pub fn with(rt: Handle, changed: Arc<dyn Fn() + Send + Sync>, settings: Settings) -> Control {
+        let mut inner = Inner::default();
+        inner.found.most = Some(settings.found_most);
+        inner.found.anyway = settings.anyway_first.then(BTreeSet::new);
         Control {
-            inner: Arc::new(Mutex::new(Inner::default())),
+            inner: Arc::new(Mutex::new(inner)),
             rt,
             changed,
+            settings: Arc::new(settings),
         }
     }
 
@@ -1414,8 +1560,13 @@ impl Control {
         known: crate::known::Known,
         reach: ReachNow,
     ) -> Control {
+        Control::new(rt, changed).remember(known, reach)
+    }
+
+    /// [`Control::remembering`], of one made before.
+    pub fn remember(self, known: crate::known::Known, reach: ReachNow) -> Control {
         let entries = known.entries().to_vec();
-        let control = Control::new(rt, changed);
+        let control = self;
         {
             let mut inner = lock(&control.inner);
             inner.known = Some(known);
@@ -1442,6 +1593,26 @@ impl Control {
     /// screens have [`Control::snapshot`].
     pub fn mirrors(&self) -> Vec<Device> {
         lock(&self.inner).devices.clone()
+    }
+
+    /// The app's own browser hears Anyway devices at `ids` now ([`Settings::anyway_first`]).
+    pub fn hears_anyway(&self, ids: BTreeSet<String>) {
+        lock(&self.inner).said_anyway = ids;
+    }
+
+    /// What there is to watch: every device shown that is an engine, or that the person added
+    /// and that has not said what it is. Read under one lock, no mirror cloned: asked for at
+    /// every change.
+    pub fn engines(&self) -> Vec<Watched> {
+        let mut inner = lock(&self.inner);
+        let view = inner.view();
+        let by_id: BTreeMap<&str, &Device> =
+            inner.devices.iter().map(|d| (d.id.as_str(), d)).collect();
+        let shown = view.shown.iter().filter_map(|id| by_id.get(id.as_str()));
+        shown
+            .filter(|d| d.engine.unwrap_or_else(|| inner.found.is_own(&d.id)))
+            .map(|d| inner.watched(d))
+            .collect()
     }
 
     /// Holds on to engine `id`'s mirror, and so to the session a send to the phone lives in,
@@ -1562,6 +1733,9 @@ impl Control {
         let owned = owned.map(|(at, _)| at).collect();
         inner.found.owned = owned;
         let listed = listed_now(&inner.devices);
+        if inner.found.anyway.is_some() {
+            inner.found.anyway = Some(anyways_now(&inner.devices, &inner.said_anyway));
+        }
         // The name the phone's own browser heard is kept over an engine's.
         for (address, name) in &listed {
             let heard = inner.found.nearby.get(address);
@@ -2477,7 +2651,7 @@ impl Control {
             }
             let outcome = call(client.clone()).await.map_err(refusal);
             let ticket = self.ticket(id);
-            if let Ok(read) = read_parts(&client, &[part]).await {
+            if let Ok(read) = read_parts(&client, &[part], self.settings.web_page).await {
                 self.apply_read(id, ticket, read, |_| {});
             }
             outcome
@@ -2590,7 +2764,8 @@ pub fn refusal(e: Error) -> CoreError {
 /// True when `id` (`host:port`) answers over OCP.1 as an Anyway engine within `wait` (to
 /// connect, and again to answer): what pairing checks before it mirrors an address a code gave.
 pub async fn answers_as_engine(id: &str, wait: Duration) -> bool {
-    let Ok(Ok(client)) = tokio::time::timeout(wait, connect_tcp(id.to_string(), limits())).await
+    let Ok(Ok(client)) =
+        tokio::time::timeout(wait, connect_tcp(id.to_string(), limits(KEEP_ALIVE_MS))).await
     else {
         return false;
     };
@@ -2601,9 +2776,9 @@ pub async fn answers_as_engine(id: &str, wait: Duration) -> bool {
 
 // One device's task.
 
-fn limits() -> Limits {
+fn limits(keep_alive_ms: u32) -> Limits {
     let mut l = Limits::default();
-    l.keep_alive_ms = KEEP_ALIVE_MS;
+    l.keep_alive_ms = keep_alive_ms;
     l.command_timeout_ms = WRITE_WAIT.as_millis() as u64;
     l
 }
@@ -2647,7 +2822,13 @@ fn turn_of(all: Vec<SocketAddr>, round: usize) -> Vec<SocketAddr> {
 /// A connection to `id` (`host:port`; a name is looked up now) and the address it is at. Each
 /// address of a name has its share of [`CONNECT_WAIT`], so that one that does not answer (an
 /// IPv6 address with no way there) leaves time for the next.
-async fn dial(id: &str, round: usize, loopback_only: bool) -> Option<(SocketAddr, Client)> {
+async fn dial(
+    id: &str,
+    round: usize,
+    loopback_only: bool,
+    keep_alive_ms: u32,
+) -> Option<(SocketAddr, Client)> {
+    let limits = || limits(keep_alive_ms);
     let found = tokio::time::timeout(CONNECT_WAIT, addresses(id)).await;
     let mut all = turn_of(found.ok()?, round);
     if loopback_only {
@@ -2672,7 +2853,7 @@ async fn run(control: Control, id: String, number: u64) {
         let may = control.may_connect(&id);
         let held = lock(&control.inner).loopback_only;
         let attempt = if may {
-            dial(&id, round, held).await
+            dial(&id, round, held, control.settings.keep_alive_ms).await
         } else {
             None
         };
@@ -2730,7 +2911,7 @@ async fn run(control: Control, id: String, number: u64) {
             return;
         }
         tokio::time::sleep(wait).await;
-        wait = (wait * 2).min(RETRY_MOST);
+        wait = (wait * 2).min(control.settings.retry_most);
     }
 }
 
@@ -2774,7 +2955,7 @@ async fn who_answers(client: &Client) -> Result<(Option<crate::known::Who>, Stri
 /// The Anyway engine at `at` (`address:port`), for the person to read about before they pair
 /// with it: None when none answers there, each step within `wait`.
 pub async fn who_is_at(at: &str, wait: Duration) -> Option<Shown> {
-    let client = tokio::time::timeout(wait, connect_tcp(at.to_string(), limits()));
+    let client = tokio::time::timeout(wait, connect_tcp(at.to_string(), limits(KEEP_ALIVE_MS)));
     let client = client.await.ok()?.ok()?;
     let ask = async {
         if !has_role(&client, objects::ENGINE, roles::ENGINE).await? {
@@ -2797,7 +2978,7 @@ pub async fn who_is_at(at: &str, wait: Duration) -> Option<Shown> {
 /// Who answers at `at` (`address:port`), any AES70 device: asked again at the person's yes
 /// for one that says no device ID. None when none answers, each step within `wait`.
 pub async fn who_answers_at(at: &str, wait: Duration) -> Option<Shown> {
-    let client = tokio::time::timeout(wait, connect_tcp(at.to_string(), limits()));
+    let client = tokio::time::timeout(wait, connect_tcp(at.to_string(), limits(KEEP_ALIVE_MS)));
     let client = client.await.ok()?.ok()?;
     let said = tokio::time::timeout(wait, who_answers(&client)).await.ok();
     client.close();
@@ -2877,8 +3058,9 @@ async fn session(control: &Control, id: &str, number: u64, client: &Client) -> b
     if engine {
         parts.extend([Part::Transport, Part::Device, Part::Engine]);
     }
+    let page = control.settings.web_page;
     let ticket = control.ticket(id);
-    let read = read_parts(client, &parts).await;
+    let read = read_parts(client, &parts, page).await;
     let Ok(read) = read else {
         for f in forwarders {
             f.abort();
@@ -2909,7 +3091,7 @@ async fn session(control: &Control, id: &str, number: u64, client: &Client) -> b
             _ = client.closed() => break,
             _ = poll.tick(), if !unheard.is_empty() => {
                 let ticket = control.ticket(id);
-                match read_parts(client, &unheard).await {
+                match read_parts(client, &unheard, page).await {
                     Ok(read) => control.apply_read(id, ticket, read, |_| {}),
                     Err(_) => break,
                 }
@@ -2930,7 +3112,7 @@ async fn session(control: &Control, id: &str, number: u64, client: &Client) -> b
                     }
                 }
                 let ticket = control.ticket(id);
-                match read_parts(client, &parts).await {
+                match read_parts(client, &parts, page).await {
                     Ok(read) => control.apply_read(id, ticket, read, |_| {}),
                     Err(_) => break,
                 }
@@ -3008,6 +3190,7 @@ struct EngineRead {
     devices_found: Vec<FoundDeviceEntry>,
     alerts: Vec<AlertEntry>,
     health: Option<HealthEntry>,
+    web_url: Option<String>,
 }
 
 impl Read {
@@ -3036,13 +3219,14 @@ impl Read {
             d.devices_found = r.devices_found;
             d.alerts = r.alerts;
             d.health = r.health;
+            d.web_url = r.web_url.unwrap_or_default();
         }
     }
 }
 
 /// Reads the objects named. A lost connection is an error; a member the device does not
 /// answer (an older engine) is left empty.
-async fn read_parts(client: &Client, parts: &[Part]) -> Result<Read, Error> {
+async fn read_parts(client: &Client, parts: &[Part], page: bool) -> Result<Read, Error> {
     let mut read = Read::default();
     for part in parts {
         match part {
@@ -3085,6 +3269,10 @@ async fn read_parts(client: &Client, parts: &[Part]) -> Result<Read, Error> {
                     devices_found: paged(client, o, en::GET_DEVICES_FOUND).await?,
                     alerts: listed(client.call(get(o, en::GET_ALERTS)).await)?,
                     health: client.call(get(o, en::GET_HEALTH)).await.or_else(soft)?,
+                    web_url: match page {
+                        true => client.call(get(o, en::GET_WEB_URL)).await.or_else(soft)?,
+                        false => None,
+                    },
                 });
             }
         }
