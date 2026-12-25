@@ -2677,7 +2677,8 @@ async function linkSign(browser) {
   for (const op of newSendPlan(ca, "Desk", [1, 2]).ops) await ca.call(op.method, op.args);
   await until("the send", () => sendsOf(ca.snapshot()).some((x) => x.name === "Desk"));
   const MARKUP = `<img src=x onerror="window.__x=1"> <b>Desk</b>`;
-  const LONG = `${"\u{1F3B5}".repeat(63)}abc`;
+  // 255 bytes, wide in any font: how wide a note is drawn differs much from machine to machine.
+  const LONG = `${"\u{1F3B5}".repeat(40)}${"W".repeat(95)}`;
 
   for (const phone of [false, true]) {
     const at = phone ? "phone" : "desktop";

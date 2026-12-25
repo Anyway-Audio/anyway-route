@@ -65,3 +65,9 @@ the_second_path_alone_plays_when_the_first_cannot_be_joined | macos=no-multicast
 a_second_path_announced_at_a_new_group_is_followed_and_stored | macos=no-multicast | a stream on two paths, each sent to a multicast group out of loopback and heard there
 a_stream_announced_is_listed_played_counted_exported_and_stopped | windows=always | a stream sent to a multicast group out of loopback is heard there
 listening_to_a_stream_that_names_ptp_opens_no_ptp_socket | windows=always | a stream sent to a multicast group out of loopback is heard there
+a_send_switched_off_takes_down_what_an_older_thread_may_announce_yet | macos=no-multicast windows=always | the engine sends to a multicast group out of loopback
+a_send_whose_thread_is_held_is_opened_again_without_it | macos=no-multicast windows=always | the engine sends to a multicast group out of loopback
+a_send_withdrawn_while_its_thread_is_held_is_withdrawn_when_that_ends | macos=no-multicast windows=always | the engine sends to a multicast group out of loopback
+a_third_waits_no_longer_than_until_there_is_room | macos=no-multicast windows=always | the engine sends to a multicast group out of loopback
+one_that_ends_before_the_new_one_opens_is_parked_as_if_it_had_ended_at_once | macos=no-multicast windows=always | the engine sends to a multicast group out of loopback
+two_are_left_behind_and_a_third_is_waited_for_but_not_at_the_stop | macos=no-multicast windows=always | the engine sends to a multicast group out of loopback

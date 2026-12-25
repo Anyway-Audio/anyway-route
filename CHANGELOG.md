@@ -27,6 +27,36 @@ listed at its end.
   "Play it" plays it at once.
 - An engine that plays its own stream no longer says "unit replaced" when its own address changes.
 
+## 0.1.0-beta.6 (2026-12-24)
+
+What a user notices first:
+
+- **When the computer that leads the clock goes, the others play on.** On a network whose only PTP
+  clocks are Route engines, the streams of those left could fall silent for minutes.
+- **A send that gets more or fewer channels is heard right again within 0.3 s.** The engines that
+  played it had garbled sound for good.
+- **The matrix begins with the device you are on**, before every location.
+- **The page says who runs an older version**, in one line under the matrix.
+- **NMOS** (with `--nmos`): a controller can route single channels (IS-08) and see whether each
+  Receiver and Sender works (IS-12, BCP-008); the engine reads a System API (IS-09).
+- **The engine says when an audio thread stands still**, and with `--watchdog-sound` starts again for
+  it. One send that hangs no longer holds up the rest.
+- **Memory**: `--profile small` for devices with little of it; received audio is bounded; on Linux
+  the engine's memory stays in place where the system allows it.
+
+Known limits:
+
+- **A running computer whose address changes** (a new one from the router): its receivers are silent
+  for about 5 minutes or longer, and the alert says "no packets".
+- **A send changed within the first 30 s of a receiving engine's start** can still be read in the old
+  format, and so can one of a device that only lists the RAVENNA way.
+- **A forged SAP packet** that names a device as its sender can move or silence a route of that
+  device, until the device's own next announcement.
+- **Timed by the stream's own packets (as on Wi-Fi)**: if the sound output becomes slower while
+  playing, as when you change to Bluetooth, and the network later too, or the other way round, the
+  sound can stay off. Mended in the next Anyway Stream.
+- **On Fedora** the engine says "another version is ready" without its number.
+
 ### Fixed: minutes of silence on the other engines after the engine that led the clock was gone
 
 - On a network whose only PTP clocks are Route engines, the leader's cable out or its program
