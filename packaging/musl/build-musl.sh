@@ -8,7 +8,7 @@
 # Makes alsa-lib as a static library (Alpine has no static one), then
 # `cargo build --release --locked -p anyway-route-cli --target <arch>-unknown-linux-musl`
 # with no `pipewire` feature, and writes OUTDIR/anyway-route (static, no interpreter) and
-# OUTDIR/THIRD-PARTY-NOTICES.txt (the crates' notices, and alsa-lib's licence).
+# OUTDIR/THIRD-PARTY-NOTICES.txt (the crates' notices, musl's and alsa-lib's licences).
 # CARGO_TARGET_DIR is honoured; RUST_TOOLCHAIN (default stable; release.yml gives the
 # release's pinned version) is what rustup installs. alsa-lib's source and rustup's installer
 # are each downloaded by version and refused unless they have the SHA-256 written here.
@@ -96,7 +96,8 @@ bin="${CARGO_TARGET_DIR:-target}/$target/release/anyway-route"
 strip -o "$out/anyway-route" "$bin"
 # The crates' notices, and alsa-lib's licence: it is linked into the program (LGPL-2.1-or-later;
 # the program's source, which rebuilds it with another alsa-lib, is at the address it prints).
-python3 -I scripts/third-party-notices.py --target "$target" -o "$out/THIRD-PARTY-NOTICES.txt"
+musl_version=$(apk list -I musl | head -n 1 | cut -d' ' -f1 | sed 's/^musl-//; s/-r[0-9]*$//')
+python3 -I scripts/third-party-notices.py --target "$target" --musl-version "$musl_version" -o "$out/THIRD-PARTY-NOTICES.txt"
 {
   echo ""
   echo "================================================================================"
