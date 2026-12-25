@@ -12,6 +12,15 @@ listed at its end.
 - **Fixed** the licence notices of the prebuilt programs (`scripts/third-party-notices.py`): a crate's licence files are read from below its top folder too (a vendored part under its own licence was missing), each text once; the Rust standard library is named, and in the static musl build musl libc, with its licence text.
 - **Docs:** the install pages say that a browser installed as a Flatpak cannot open `.local` names (use the address), and the Windows page says what was sent from Windows and heard right.
 
+### Fixed: a click about 2 s after one path of a redundant pair was lost
+
+- When a pair was routed from a description without the source filter that its sender announces, the
+  engine opened the stream anew 2 s after a path was lost, and crossed over to it: a click, though the other
+  path played on. Now nothing is opened for that while one path plays, and the lost path is there again
+  by itself when it comes back.
+- **Changed:** a path whose sender has a new address is joined once that sender is heard with the same
+  packets as the path that plays, not 2 s after the announcement.
+
 ### Fixed: silence for good after a sender came back with another media clock offset
 
 - A sender timed by PTP that started again within about 5 s may count its audio from another point (a new

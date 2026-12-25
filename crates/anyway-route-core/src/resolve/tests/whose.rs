@@ -2863,3 +2863,84 @@ fn one_path_of_two_is_followed_to_its_new_address_while_the_other_plays() {
     }
     assert_eq!(both_from(&sim), [Some(host(7)), Some(host(101))]);
 }
+
+/// A pair that was routed before it was announced (`filter`: none, or a sender's, on both paths).
+fn pair_given(filter: Option<[u8; 2]>) -> (Sim, impl Fn(&mut Sim, [u8; 2])) {
+    let described = |filter: Option<[u8; 2]>| {
+        let of = |path: usize, group: &str| StreamInfo {
+            source: filter.map(|f| host(f[path])),
+            ..from("Pulpit", 1, 11, group)
+        };
+        (of(0, GROUP), of(1, SECOND))
+    };
+    let (first, second) = described(filter);
+    let mut sim = sim(&[two_paths(&first, Some(&second))]);
+    on_air_both_for(&mut sim, 2_000, &[1], &[(2, 1)]);
+    assert_eq!(both_from(&sim), [Some(host(1)), Some(host(2))]);
+    let announce = move |sim: &mut Sim, filter: [u8; 2]| {
+        let (stream, second) = described(Some(filter));
+        let sighting = Sighting {
+            key: key(1, 11),
+            heard_from: Some(host(1)),
+            addresses: vec![address(&stream), address(&second)],
+            second: Some(second),
+            stream,
+        };
+        sim.call(|r, now| r.found(now, sighting));
+    };
+    (sim, announce)
+}
+
+/// Its announcement names the senders that play already: a path that is lost, for however long,
+/// opens nothing, and is there again by itself.
+#[test]
+fn a_path_lost_opens_nothing_when_the_announcement_names_whom_it_plays() {
+    for lost in [0, 1] {
+        let (mut sim, announce) = pair_given(None);
+        announce(&mut sim, [1, 2]);
+        let (one, two): (&[u8], &[(u8, u8)]) = match lost {
+            0 => (&[], &[(2, 1)]),
+            _ => (&[1], &[]),
+        };
+        let mut acts = on_air_both_for(&mut sim, 60_000, one, two);
+        acts.extend(on_air_both_for(&mut sim, 5_000, &[1], &[(2, 1)]));
+        assert!(untouched(&acts), "path {lost}: {}", all_said(&acts));
+        assert_eq!(both_from(&sim), [Some(host(1)), Some(host(2))]);
+        assert_eq!(sim.fine(1), Fine::Receiving);
+    }
+}
+
+/// The announcement names a new sender for the path that is lost: nothing is opened for it until it
+/// sends the stream there; then it is joined once, over the session that plays. A stranger is not.
+#[test]
+fn a_path_lost_is_joined_from_its_new_sender_once_that_one_sends() {
+    for lost in [0, 1] {
+        let (mut sim, announce) = pair_given(Some([1, 2]));
+        let named = if lost == 0 { [5, 2] } else { [1, 5] };
+        let air = |sim: &mut Sim, ms, on_lost: &[(u8, u8)]| {
+            (0..ms / LISTEN_MS)
+                .flat_map(|_| match lost {
+                    0 => on_air_as(sim, on_lost, &[(2, 1)]),
+                    _ => on_air_as(sim, &[(1, 1)], on_lost),
+                })
+                .collect::<Vec<Action>>()
+        };
+        air(&mut sim, 1_000, &[]);
+        announce(&mut sim, named);
+        let mut acts = air(&mut sim, 60_000, &[]);
+        acts.extend(air(&mut sim, 10_000, &[(9, 9)]));
+        // Nor is one at the address announced that sends another stream.
+        acts.extend(air(&mut sim, 10_000, &[(5, 9)]));
+        assert!(untouched(&acts), "path {lost}: {}", all_said(&acts));
+        let acts = air(&mut sim, 10_000, &[(9, 9), (5, 1)]);
+        let over: Vec<bool> = acts
+            .iter()
+            .filter_map(|a| match a {
+                Action::Join { over_running, .. } => Some(*over_running),
+                _ => None,
+            })
+            .collect();
+        assert_eq!((over, leaves(&acts)), (vec![true], 0), "path {lost}");
+        assert_eq!(both_from(&sim), named.map(|n| Some(host(n))));
+    }
+}

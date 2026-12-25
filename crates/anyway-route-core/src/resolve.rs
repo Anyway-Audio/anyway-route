@@ -95,9 +95,9 @@
 //! - **A changed source filter in an announcement** joins nothing again while its path plays or
 //!   waits for its first packets: the session keeps the filter it has. A stream that is missing
 //!   is joined with the new one, once in [`MISSING_AFTER_MS`] at most, so that it has the time to
-//!   come up whatever is announced. So is a path that has been down that long while the other
-//!   plays (its sender may have a new address), over the session that runs, so with no break of
-//!   the other, once in [`FILTER_AGAIN_MS`] at most.
+//!   come up whatever is announced. While one path of two plays, a path that is down is not
+//!   joined for a filter: a session opened anew is a click in what plays. Its sender is known
+//!   already, or rule 21's look hears a new one send the stream there, and joins it then.
 //! - **Rule 20, never another device's stream.** A subscription never plays a device that
 //!   announces another name. While its own name is not announced at the address it is joined to
 //!   (or has stored) and another name is, it leaves at once, at that announcement, and stays
@@ -195,9 +195,6 @@ pub const NOT_ANNOUNCED: &str = "missing: not announced yet; still looking";
 
 /// Rule 9: this long without a packet is "missing".
 pub const MISSING_AFTER_MS: u64 = 2_000;
-/// A path that is down is joined with the source filter announced now, while the other path plays,
-/// this often at most.
-pub const FILTER_AGAIN_MS: u64 = 30_000;
 /// Rule 1: how long a session last timed by PTP waits for a lock at start.
 pub const PTP_WAIT_MS: u64 = 5_000;
 /// Rule 11: how often a failed session is joined again.
@@ -798,8 +795,6 @@ struct Sub {
     filter_set: [bool; 2],
     /// The path's session keeps another source filter than the one announced.
     filter_waits: [bool; 2],
-    /// When a path that was down was last joined with a new filter while the other played.
-    filter_joined_ms: Option<u64>,
     joined: Option<Joined>,
     /// Rule 12: ptp_locked and ptp_usable in the last report, to see them become true.
     ptp_locked: bool,
@@ -912,7 +907,6 @@ impl Sub {
             heard_name: None,
             filter_set: [false; 2],
             filter_waits: [false; 2],
-            filter_joined_ms: None,
             joined: None,
             ptp_locked: false,
             ptp_usable: false,
@@ -1367,26 +1361,15 @@ impl Sub {
         self.set[path] && [&self.stored, &self.second][path].is_some()
     }
 
-    /// Whether a path's session keeps the source filter it has when another is announced: while
-    /// the path plays, and until it has been silent long enough to have come up with the one it
-    /// has.
-    fn keeps_filter(&self, path: usize, now: u64) -> bool {
-        let within = |since: u64, ms: u64| now.saturating_sub(since) < ms;
-        if self.state.fine == Fine::Missing {
-            return self
+    /// Whether the session keeps the source filters it has when others are announced: while it
+    /// plays, on one path of two as well, and until it has been silent long enough to have come
+    /// up with those it has.
+    fn keeps_filter(&self, now: u64) -> bool {
+        self.state.fine != Fine::Missing
+            || self
                 .joined
                 .as_ref()
-                .is_some_and(|j| within(j.at_ms, MISSING_AFTER_MS));
-        }
-        match self.path_down {
-            Some((p, since)) if p == path => {
-                within(since, MISSING_AFTER_MS)
-                    || self
-                        .filter_joined_ms
-                        .is_some_and(|t| within(t, FILTER_AGAIN_MS))
-            }
-            _ => true,
-        }
+                .is_some_and(|j| now.saturating_sub(j.at_ms) < MISSING_AFTER_MS)
     }
 
     /// The source filter a path is joined with: `announced`, unless the session keeps `has`.
@@ -1397,15 +1380,13 @@ impl Sub {
         announced: Option<std::net::Ipv4Addr>,
         now: u64,
     ) -> Option<std::net::Ipv4Addr> {
-        let keeps = self.keeps_filter(path, now);
+        let keeps = self.keeps_filter(now);
         self.filter_waits[path] = keeps && has != announced;
         if keeps {
-            return has;
+            has
+        } else {
+            announced
         }
-        if has != announced && self.state.fine != Fine::Missing {
-            self.filter_joined_ms = Some(now);
-        }
-        announced
     }
 
     /// Rule 17: whether it is on the stream of this announcement, found or received.
@@ -2922,7 +2903,6 @@ fn settle(
     let paths = [Some(&j.stream), j.second.as_ref()];
     let receiving = sub.state.fine == Fine::Receiving;
     let at = address(&j.stream);
-    let beside = sub.filter_joined_ms == Some(now) && receiving;
     let groups = [0, 1].map(|p| {
         let s = paths[p]?;
         Some(group(sub, sources, p, address(s), s.source, now))
@@ -2989,7 +2969,6 @@ fn settle(
             from[1] = None;
         }
         next = Some(from);
-        over = beside;
     } else if let Some(playing) = sub.playing().filter(|_| !j.listening) {
         // What plays, by what is announced now.
         let mut kept = one.clone();
@@ -3071,11 +3050,14 @@ fn settle(
                 [_, Some(b)] => {
                     // The one that sends the same on the first path is its own too; another one
                     // only when it is told there and `b` was never confirmed.
-                    if let Who::Play(a) = who::first(one, &heard[0]) {
+                    // So is one its announcement gives in the place of the filter's, if it sends the
+                    // same: that filter is kept while a path plays.
+                    let who = who::first(one, &heard[0]);
+                    if let Who::Play(a) | Who::Moved(a) = who {
                         let same = who::second(two, [&heard[0], &heard[1]], Some(a), frames);
                         over = same == Some(b);
                         let unsure = sub.confirmed[1].is_none() || sub.doubt.is_some();
-                        let yields = unsure && who::is_told(one, a);
+                        let yields = who == Who::Play(a) && unsure && who::is_told(one, a);
                         if (over || yields) && j.from != [Some(a), same] {
                             next = Some([Some(a), same]);
                         }
@@ -4238,13 +4220,12 @@ impl Resolver {
             }
             // Rule 7: while missing, a move held back for 30 s may be due.
             let moves_due = was_missing && sub.joined.is_some() && sub.streak.is_some();
-            // A new filter waited for its path to be silent.
+            // A new filter waited for the stream to be silent.
             // Rule 24: DNS-SD may find the device after its announcement came.
             let filter_due = sub.path_down.is_some() && sub.joined.is_some()
                 || sub.joined.is_some()
-                    && [0, 1]
-                        .into_iter()
-                        .any(|p| sub.filter_waits[p] && !sub.keeps_filter(p, now_ms));
+                    && sub.filter_waits != [false; 2]
+                    && !sub.keeps_filter(now_ms);
             if devices_new
                 || filter_due
                 || (sub.state.fine == Fine::Missing && (!was_missing || moves_due))
