@@ -785,7 +785,9 @@ fn whose_an_announcement_at_its_address_is() {
         ("its own the newer", vec![placed(pulpit(1), 9, "sap 192.0.2.1 1"), placed(vox(1), 8, "sap 192.0.2.1 2")], nothing, &["Pulpit 1"], &[]),
         ("its own the older", vec![placed(pulpit(1), 8, "sap 192.0.2.1 1"), placed(vox(1), 9, "sap 192.0.2.1 2")], nothing, &[], &["Vox 1"]),
         ("two announcers' both stand", vec![placed(pulpit(1), 9, "sap 192.0.2.1 1"), placed(vox(3), 8, "sap 192.0.2.3 2")], nothing, &["Pulpit 1"], &["Vox 3"]),
-        ("two listings both stand", vec![placed(pulpit(1), 9, "ravenna 192.0.2.1 a"), placed(vox(1), 8, "ravenna 192.0.2.1 b")], nothing, &["Pulpit 1"], &["Vox 1"]),
+        ("of one host's listings the newer stands", vec![placed(pulpit(1), 9, "ravenna 192.0.2.1 a"), placed(vox(1), 8, "ravenna 192.0.2.1 b")], nothing, &["Pulpit 1"], &[]),
+        ("two hosts' listings both stand", vec![placed(pulpit(1), 9, "ravenna 192.0.2.1 a"), placed(vox(3), 8, "ravenna 192.0.2.3 b")], nothing, &["Pulpit 1"], &["Vox 3"]),
+        ("a listing and an announcement of one host both stand", vec![placed(pulpit(1), 9, "ravenna 192.0.2.1 a"), placed(vox(1), 8, "sap 192.0.2.1 2")], nothing, &["Pulpit 1"], &["Vox 1"]),
     ];
     for (what, sources, with, own, others) in cases {
         let mut sub = playing_from([Some(9), None]);

@@ -1250,6 +1250,33 @@ fn the_device_itself_beside_a_new_program_is_not_silent_for_good() {
     }
 }
 
+/// Rule 20, of a device that lists its streams the RAVENNA way: it was off for a moment, and lists
+/// another name for the address now; its old listing is still held. It is not played as that.
+#[test]
+fn a_device_that_lists_another_name_for_the_address_is_not_played_under_the_old() {
+    for gap in [0, 8_000] {
+        let mut sim = sim(&[sub(1, "Pulpit", None)]);
+        sim.found_as(&from("Pulpit", 1, 11, GROUP), "ravenna 192.0.2.1 a");
+        on_air_for(&mut sim, 2_000, &[1]);
+        assert_eq!(plays(&sim), Some(host(1)));
+        on_air_for(&mut sim, gap, &[]);
+        on_air_for(&mut sim, 100, &[1]);
+        sim.found_as(&from("Drums", 1, 12, GROUP), "ravenna 192.0.2.1 b");
+        for _ in 0..1_000 {
+            assert_ne!(plays(&sim), Some(host(1)), "gap {gap}");
+            on_air(&mut sim, &[1]);
+        }
+        // Read again, the old listing is no newer.
+        sim.found_as(&from("Pulpit", 1, 11, GROUP), "ravenna 192.0.2.1 a");
+        on_air_for(&mut sim, 60_000, &[1]);
+        assert_eq!(plays(&sim), None);
+        // The new one gone, the old one counts again.
+        sim.lost_as("ravenna 192.0.2.1 b");
+        on_air_for(&mut sim, 60_000, &[1]);
+        assert_eq!(plays(&sim), Some(host(1)));
+    }
+}
+
 /// Rule 25: a gateway announces the stream of a device; the device itself announces another name for
 /// the address it sends to: the gateway's word is old, or wrong, and that is not played, whichever
 /// came first.

@@ -106,7 +106,7 @@
 //!   on (`State::shared` names the other), unless the other name is tied to it: the other
 //!   announcement gives its address, or is of the origin and session its own was (a unit renamed in
 //!   place), or of its origin while that one announces its name no more. Of two names one SAP
-//!   announcer gives one address, the one first sighted last stands (as rule 17 does within a
+//!   announcer gives one address, or one host in its listings, the one first sighted last stands (as rule 17 does within a
 //!   name): the unit was renamed; and while the older has not timed out (300 s), a sender that
 //!   comes more than [`RENAMED_MS`] after the newer's announcement (or a person's word) is not
 //!   taken for it, since either may send. Two names are one stream when both were announced there at once from one
@@ -267,6 +267,14 @@ fn sap_announcer(key: &str) -> Option<&str> {
         .filter(|_| announced_by_another(key).is_none())?
         .rsplit_once(' ')
         .map(|(host, _)| host)
+}
+
+/// Rule 20: who gives an address its names, one way: a SAP announcer, or a host by its listings.
+fn speaker(key: &str) -> Option<(bool, &str)> {
+    let sap = sap_announcer(key);
+    let listed = || key.strip_prefix("ravenna ")?.split(' ').next();
+    sap.map(|host| (true, host))
+        .or_else(|| Some((false, listed()?)))
 }
 
 /// Rule 23: the host a key's announcement is of ("sap <host> <session id>", "ravenna <host>
@@ -2361,9 +2369,9 @@ fn announced_at<'a>(
     // Of one announcer's names for one address the newest stands (rule 20), also when rule 17 put
     // it behind another stream of its name elsewhere.
     let newer = |a: &Source, b: &Source| {
-        let announcer = sap_announcer(&a.key);
-        announcer.is_some()
-            && announcer == sap_announcer(&b.key)
+        let speaks = speaker(&a.key);
+        speaks.is_some()
+            && speaks == speaker(&b.key)
             && address(&a.stream) == address(&b.stream)
             && a.stream.name != b.stream.name
             && a.placed > b.placed
@@ -3941,9 +3949,9 @@ impl Resolver {
             }
         }
         // All that each announcer has at an address.
-        let mut places: BTreeMap<(&str, Address), Vec<usize>> = BTreeMap::new();
+        let mut places: BTreeMap<((bool, &str), Address), Vec<usize>> = BTreeMap::new();
         for (i, s) in held.iter().enumerate() {
-            if let Some(a) = sap(i) {
+            if let Some(a) = speaker(&s.key) {
                 let at = places.entry((a, address(&s.stream)));
                 at.or_default().push(i);
             }
@@ -3952,7 +3960,11 @@ impl Resolver {
         for there in places.values() {
             let shown = there.iter().copied().filter(|i| hidden[*i].is_none());
             if let Some(front) = shown.clone().max_by_key(|i| held[*i].placed) {
-                for i in shown.filter(|i| *i != front) {
+                // (Two listings of one name are two: which one describes it is `best`'s to say.)
+                let name = |i: usize| held[i].stream.name.as_str();
+                let other =
+                    |i: &usize| *i != front && (sap(*i).is_some() || name(*i) != name(front));
+                for i in shown.filter(other) {
                     by[i] = Some(front);
                 }
             }
@@ -4009,7 +4021,8 @@ impl Resolver {
             .map(|i| {
                 let its = behind.remove(&i).unwrap_or_default();
                 // Of all this announcer's at its address, in front or behind another elsewhere.
-                let here = sap(i).and_then(|a| places.get(&(a, address(&held[i].stream))));
+                let here =
+                    speaker(&held[i].key).and_then(|a| places.get(&(a, address(&held[i].stream))));
                 let older = here.into_iter().flatten().filter(|b| {
                     held[**b].stream.name != held[i].stream.name
                         && held[**b].placed < held[i].placed
