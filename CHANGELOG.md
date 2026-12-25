@@ -12,6 +12,18 @@ listed at its end.
 - **Fixed** the licence notices of the prebuilt programs (`scripts/third-party-notices.py`): a crate's licence files are read from below its top folder too (a vendored part under its own licence was missing), each text once; the Rust standard library is named, and in the static musl build musl libc, with its licence text.
 - **Docs:** the install pages say that a browser installed as a Flatpak cannot open `.local` names (use the address), and the Windows page says what was sent from Windows and heard right.
 
+### Changed: a spare plays, and that is said at once
+
+- A device is gone, and another with its name at its address, with no device ID, plays: a spare. "Unit
+  replaced" now comes with its first sound. Before, it came with the spare's own announcement (19 s
+  later in one measurement). "Accept this unit" ends it.
+- If the device lost its power, DNS-SD names it for up to two minutes more; until then the alert
+  comes with the spare's announcement.
+- The device itself, back after its cable was out, is not said to be another. Started again, it may be
+  for a second or two, until DNS-SD finds it.
+- **One that states another device ID at that address is not played.** The alert says so, and "Play it"
+  plays it. Before, it played, with "unit replaced".
+
 ### Fixed: five minutes of silence after a device's address changed
 
 - When a running engine got another address (a DHCP renewal), the others were silent on its

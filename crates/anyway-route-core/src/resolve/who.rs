@@ -32,6 +32,8 @@
 
 use std::net::Ipv4Addr;
 
+use anyway_stream_proto::sdp::StreamInfo;
+
 /// How long a window of listening is.
 pub const LISTEN_MS: u64 = 100;
 /// How long a sender new in the place of the one known has to have been heard, with nothing but
@@ -58,6 +60,22 @@ impl Heard {
     pub fn is_steady(&self, packet_time_us: u64) -> bool {
         let whole = LISTEN_MS * 1_000 / packet_time_us.max(1);
         u64::from(self.packets) >= (whole / 5).max(3)
+    }
+
+    /// Whether these are the packets of the sender that sent `before`, `ms` earlier, which has sent
+    /// on since (heard or not): one SSRC, and sequence numbers and timestamps as far on as that
+    /// time, within 2 s. One that has started again counts from anywhere.
+    pub fn goes_on(&self, before: &Heard, ms: u64, stream: &StreamInfo) -> bool {
+        let packets = ms * 1_000 / stream.packet_time_us().max(1);
+        let near = |apart: i64, a_second: u64| apart.unsigned_abs() <= 2 * a_second;
+        let sequence = self.sequence.wrapping_sub(before.sequence);
+        let sequence = sequence.wrapping_sub(packets as u16) as i16;
+        let frames = ms * u64::from(stream.sample_rate) / 1_000;
+        let timestamp = self.timestamp.wrapping_sub(before.timestamp);
+        let timestamp = timestamp.wrapping_sub(frames as u32) as i32;
+        (self.from, self.ssrc) == (before.from, before.ssrc)
+            && near(sequence.into(), 1_000_000 / stream.packet_time_us().max(1))
+            && near(timestamp.into(), stream.sample_rate.into())
     }
 
     /// Whether the two send one stream (SMPTE ST 2022-7: the same RTP packets on both paths, one
@@ -144,10 +162,16 @@ pub enum Who {
 /// Who is played on the only or the first path, of the steady senders `heard`.
 pub fn first(g: &Group, heard: &[Heard]) -> Who {
     let gone = heard.iter().find(|h| !g.bare && g.left.contains(&h.from));
+    let claimed = |a| g.own.as_ref().is_some_and(|own| own.contains(&a));
     if let Some(gone) = gone {
         let others = heard.iter().filter(|h| !g.left.contains(&h.from));
         return match first(g, &others.copied().collect::<Vec<Heard>>()) {
             Who::Nobody => Who::Left(gone.from),
+            // The name is announced from there, and not from where its device is found: that one may
+            // have another name by now.
+            Who::Play(a) if claimed(gone.from) && !claimed(a) && g.confirmed != Some(a) => {
+                Who::Left(gone.from)
+            }
             who => who,
         };
     }

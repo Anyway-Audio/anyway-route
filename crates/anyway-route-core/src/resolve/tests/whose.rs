@@ -49,11 +49,18 @@ fn sends(a: Ipv4Addr, ssrc: u32, now: u64) -> Heard {
 /// The runner's part: 100 ms in which these hosts send to the first path, and these to the
 /// second, each with the host whose stream it is.
 fn on_air_both(sim: &mut Sim, one: &[u8], two: &[(u8, u8)]) -> Vec<Action> {
+    let one: Vec<_> = one.iter().map(|n| (*n, *n)).collect();
+    on_air_as(sim, &one, two)
+}
+
+/// The same, each host with the stream it sends on the first path too: another number is another
+/// start, or another unit at that address.
+fn on_air_as(sim: &mut Sim, one: &[(u8, u8)], two: &[(u8, u8)]) -> Vec<Action> {
     sim.now += LISTEN_MS;
     let now = sim.now;
     let of = |n: u8, ssrc: u8| sends(host(n), ssrc.into(), now);
     let paths = [
-        one.iter().map(|n| of(*n, *n)).collect::<Vec<_>>(),
+        one.iter().map(|(n, s)| of(*n, *s)).collect::<Vec<_>>(),
         two.iter().map(|(n, s)| of(*n, *s)).collect(),
     ];
     let Some(j) = sim.r.subs[&1].joined.as_ref() else {
@@ -82,7 +89,7 @@ fn on_air_both(sim: &mut Sim, one: &[u8], two: &[(u8, u8)]) -> Vec<Action> {
     }
     let closed = j.second.is_some() && plays != [true; 2];
     let quiet = !any && j.last_packet_ms.is_none_or(|t| now - t >= 1_000);
-    if j.listening || quiet || closed || sim.r.subs[&1].doubt.is_some() {
+    if j.listening || quiet || closed || j.watch {
         report.look = Look { number: now, paths };
     }
     let mut acts = sim.report(1, report);
@@ -1015,6 +1022,172 @@ fn a_spare_is_played_and_flagged_until_a_person_accepts_it() {
     assert!(!sim.flags(1).unit_replaced);
 }
 
+/// "Pulpit" from host 1, which DNS-SD finds as device "aa", falls silent for 10 s; `gone`: DNS-SD
+/// says that it left. Then a device started since sends from there.
+fn stood_in_for(filter: bool, gone: bool) -> Sim {
+    let mut sim = if filter { an_engine(true) } else { pulpit() };
+    with_devices(&mut sim, &[(1, "aa")]);
+    on_air_for(&mut sim, 5_000, &[1]);
+    if gone {
+        with_devices(&mut sim, &[]);
+    }
+    on_air_for(&mut sim, 10_000, &[]);
+    sim
+}
+
+/// `ms` in which host 1 sends the stream `ssrc`.
+fn sends_as(sim: &mut Sim, ms: u64, ssrc: u8) -> Vec<Action> {
+    (0..ms / LISTEN_MS)
+        .flat_map(|_| on_air_as(sim, &[(1, ssrc)], &[]))
+        .collect()
+}
+
+fn theirs(filter: bool) -> StreamInfo {
+    StreamInfo {
+        source: filter.then(|| host(1)),
+        ..from("Pulpit", 1, 77, GROUP)
+    }
+}
+
+/// A device with the name and the address of the one that is gone, and no device ID, is a spare:
+/// it plays at once, and that is said at once, not when its own announcement comes.
+#[test]
+fn a_spare_at_the_same_address_plays_and_is_said_at_once() {
+    for filter in [true, false] {
+        let mut sim = stood_in_for(filter, true);
+        let acts = sends_as(&mut sim, 200, 9);
+        assert_eq!(plays(&sim), Some(host(1)));
+        assert!(sim.flags(1).unit_replaced, "{}", all_said(&acts));
+        let said = state(&sim).replaced.clone().unwrap();
+        assert!(
+            said.contains("a unit with no known ID at 192.0.2.1, was device aa"),
+            "{said}"
+        );
+        // For as long as it plays, also after its announcement and another silence.
+        sends_as(&mut sim, 20_000, 9);
+        sim.found(&theirs(filter), 1);
+        assert!(untouched(&sends_as(&mut sim, 400_000, 9)));
+        assert!(sim.flags(1).unit_replaced);
+        on_air_for(&mut sim, 5_000, &[]);
+        sends_as(&mut sim, 5_000, 9);
+        assert_eq!(plays(&sim), Some(host(1)));
+        assert!(sim.flags(1).unit_replaced);
+        // Until a person says that it is right; and then after a silence too.
+        let now = sim.now;
+        sim.call(|r, _| r.accept(now, 1));
+        sends_as(&mut sim, 5_000, 9);
+        on_air_for(&mut sim, 5_000, &[]);
+        sends_as(&mut sim, 5_000, 9);
+        assert_eq!(plays(&sim), Some(host(1)));
+        assert!(!sim.flags(1).unit_replaced);
+    }
+}
+
+/// The device lost its power, and DNS-SD holds what it said for two minutes more: then the
+/// spare's own announcement tells.
+#[test]
+fn a_spare_is_said_at_its_announcement_while_dns_sd_still_names_the_device_that_is_gone() {
+    let mut sim = stood_in_for(true, false);
+    sends_as(&mut sim, 5_000, 9);
+    assert!(!sim.flags(1).unit_replaced, "nothing tells yet");
+    sim.found(&theirs(true), 1);
+    sends_as(&mut sim, 100, 9);
+    assert_eq!(plays(&sim), Some(host(1)));
+    assert!(sim.flags(1).unit_replaced);
+    // Never announced: when DNS-SD lets go of the one that is gone.
+    let mut sim = stood_in_for(true, false);
+    sends_as(&mut sim, 60_000, 9);
+    with_devices(&mut sim, &[]);
+    sends_as(&mut sim, 200, 9);
+    assert!(sim.flags(1).unit_replaced);
+}
+
+/// The device itself comes back: it plays at once, and at most until DNS-SD finds it again it is
+/// said that nothing tells.
+#[test]
+fn the_device_itself_back_at_its_address_is_not_said_to_be_another() {
+    // Its cable was out, for longer than DNS-SD holds it: its packets go on where they were.
+    for (named, ms) in [
+        (&[][..], 300_000),
+        (&[(7, "aa")], 5_000),
+        (&[(1, "aa")], 5_000),
+    ] {
+        let mut sim = stood_in_for(true, false);
+        with_devices(&mut sim, named);
+        on_air_for(&mut sim, ms, &[]);
+        for _ in 0..600 {
+            on_air(&mut sim, &[1]);
+            assert!(!sim.flags(1).unit_replaced, "{named:?}");
+        }
+        assert_eq!(plays(&sim), Some(host(1)));
+    }
+    // It was started again, as an engine that is brought up to date: DNS-SD lost and finds it.
+    let mut sim = stood_in_for(true, true);
+    sends_as(&mut sim, 1_000, 9);
+    assert_eq!(plays(&sim), Some(host(1)));
+    with_devices(&mut sim, &[(1, "aa")]);
+    let acts = sends_as(&mut sim, 100, 9);
+    assert!(!sim.flags(1).unit_replaced);
+    assert!(all_said(&acts).contains("it is the unit it was known by"));
+    // The power was out for a moment: DNS-SD never lost it, and holds nothing for longer than
+    // two minutes that is not said again.
+    let mut sim = stood_in_for(true, false);
+    sends_as(&mut sim, 130_000, 9);
+    assert!(!sim.flags(1).unit_replaced);
+    sim.found(&theirs(true), 1);
+    sends_as(&mut sim, 1_000, 9);
+    assert!(
+        !sim.flags(1).unit_replaced,
+        "a new session of a device that is there"
+    );
+}
+
+/// One that states another device ID is no spare: not played, and it is said who sends.
+#[test]
+fn another_device_at_the_address_of_the_one_that_is_gone_is_silent() {
+    for filter in [true, false] {
+        let mut sim = stood_in_for(filter, true);
+        sends_as(&mut sim, 1_000, 9);
+        with_devices(&mut sim, &[(1, "bb")]);
+        for _ in 0..4_000 {
+            sends_as(&mut sim, 100, 9);
+            assert_ne!(plays(&sim), Some(host(1)));
+        }
+        sim.found(&theirs(filter), 1);
+        sends_as(&mut sim, 60_000, 9);
+        assert_eq!(plays(&sim), None);
+        assert_eq!(state(&sim).stranger, Some(Stranger::Another(host(1))));
+        // The one it is known by is back.
+        with_devices(&mut sim, &[(1, "aa")]);
+        sim.found(
+            &StreamInfo {
+                session_id: 11,
+                ..theirs(filter)
+            },
+            1,
+        );
+        sends_as(&mut sim, 1_000, 1);
+        assert_eq!(plays(&sim), Some(host(1)));
+        assert!(!sim.flags(1).unit_replaced);
+    }
+    // While DNS-SD names both, the old one from before: played and said, until its announcement
+    // shows another session too.
+    let mut sim = stood_in_for(true, false);
+    with_devices(&mut sim, &[(1, "aa"), (1, "bb")]);
+    sends_as(&mut sim, 1_000, 9);
+    assert!(sim.flags(1).unit_replaced);
+    sim.found(&theirs(true), 1);
+    sends_as(&mut sim, 1_000, 9);
+    assert_eq!(plays(&sim), None);
+    // A person who routes it again means that one.
+    sends_as(&mut sim, 5_000, 9);
+    let now = sim.now;
+    sim.call(|r, _| r.accept(now, 1));
+    sends_as(&mut sim, 5_000, 9);
+    assert_eq!(plays(&sim), Some(host(1)));
+    assert!(!sim.flags(1).unit_replaced);
+}
+
 /// The unit it stands in for turns up at another address, with DNS-SD's word: what plays is still
 /// another one, and that is still said (alert 33 is for the address its own unit had).
 #[test]
@@ -1758,9 +1931,14 @@ impl World {
             let strange = self.dir.held.values().any(|(i, ..)| {
                 i.origin == host(u.host) && i.name != NAMES[0] && Some(address(i)) == path.at
             });
+            // At the address of the device it is known by, another one is not played.
+            let unit = self.r.subs[&1].unit.as_ref();
+            let another = unit.is_some_and(|k| {
+                k.from == path.from && k.device.as_ref().is_some_and(|d| *d != u.device)
+            });
             // So does one of whom nothing was announced since it plays.
             assert!(
-                !given || strange || path.own.is_empty(),
+                !given || strange || another || path.own.is_empty(),
                 "its own audio was interrupted:\n{}",
                 self.log.join("\n")
             );
@@ -1984,6 +2162,88 @@ impl World {
     }
 }
 
+/// One random network, which settles at the end: how long its own audio and both paths of it played.
+fn a_network(seed: u64) -> (u64, u64) {
+    let mut w = World::new(seed);
+    for _ in 0..12_000 {
+        w.step();
+    }
+    // The network settles with one unit of the name, announced: it is played, at the latest
+    // once the announcements of those gone without a word have timed out (with three
+    // addresses under one name, rule 6 stays with the stored one until then).
+    for u in &mut w.units {
+        u.on = false;
+    }
+    let u = &mut w.units[0];
+    (u.on, u.announces, u.name, u.host, u.session) = (true, true, 0, 250, 999_999);
+    // An entry that goes by its address is played from there.
+    let sdp = w.patch.paths[0].sdp.as_deref();
+    if let (true, Some(sdp)) = (w.goes != Goes::Name || w.set, sdp) {
+        let at = |g: &str| sdp.contains(&format!("{g}/"));
+        u.group = GROUPS.iter().position(|g| at(g)).unwrap();
+    }
+    w.note("settled".into());
+    w.quiet = true;
+    let within = |w: &mut World, ms: u64, what: &str| {
+        let (from, before) = (w.now, w.own_ms);
+        while w.own_ms < before + 5_000 {
+            assert!(
+                w.now < from + ms,
+                "seed {seed}: {what}: not played:\n{}",
+                w.log.join("\n")
+            );
+            w.step();
+        }
+    };
+    within(&mut w, 380_000, "the only unit");
+    // It starts again with a new session, then the engine does.
+    for (what, session) in [("a new session", 1_000_000), ("and the engine again", 0)] {
+        w.note(what.into());
+        if session == 0 {
+            w.start_again();
+        } else {
+            w.units[0].on = false;
+            for _ in 0..40 {
+                w.step();
+            }
+            (w.units[0].on, w.units[0].session) = (true, session);
+        }
+        // From an address no announcement gives, it is not told from those of another name
+        // there: once they have timed out.
+        // And while a unit gone without a word is still announced under the name at another
+        // address, the entry may stay there (rule 6), as above.
+        let stale = w
+            .dir
+            .held
+            .values()
+            .any(|(i, ..)| i.name == NAMES[0] && i.origin != host(w.units[0].host));
+        let ms = if w.units[0].away.is_some() || stale {
+            380_000
+        } else {
+            60_000
+        };
+        within(&mut w, ms, what);
+    }
+    // Another address, under the same announcement.
+    if w.units[0].away.is_some() {
+        w.note("a new address".into());
+        w.units[0].away = Some(99);
+        within(&mut w, 60_000, "a new address under the same announcement");
+    }
+    (w.own_ms, w.both_ms)
+}
+
+/// Networks in which two announcements of the name at one group took turns, each joined anew ten
+/// times a second for good (166, 260); in which the known device, renamed, was played by its ID
+/// alone beside the one that the name's announcement gives (251); and in which one at the
+/// address its device has left was not named for 4 s (706, 1000).
+#[test]
+fn networks_that_went_wrong_before() {
+    for seed in [166, 251, 260, 706, 1_000] {
+        a_network(seed);
+    }
+}
+
 #[test]
 fn audio_announced_under_another_name_is_never_played_whatever_happens() {
     // By hand, more of them, from another start for several runs side by side:
@@ -1993,74 +2253,8 @@ fn audio_announced_under_another_name_is_never_played_whatever_happens() {
     let seeds = given("WHOSE_SEEDS").unwrap_or(40);
     let (mut own, mut both) = (0, 0);
     for seed in first..first + seeds {
-        let mut w = World::new(seed);
-        for _ in 0..12_000 {
-            w.step();
-        }
-        // The network settles with one unit of the name, announced: it is played, at the latest
-        // once the announcements of those gone without a word have timed out (with three
-        // addresses under one name, rule 6 stays with the stored one until then).
-        for u in &mut w.units {
-            u.on = false;
-        }
-        let u = &mut w.units[0];
-        (u.on, u.announces, u.name, u.host, u.session) = (true, true, 0, 250, 999_999);
-        // An entry that goes by its address is played from there.
-        let sdp = w.patch.paths[0].sdp.as_deref();
-        if let (true, Some(sdp)) = (w.goes != Goes::Name || w.set, sdp) {
-            let at = |g: &str| sdp.contains(&format!("{g}/"));
-            u.group = GROUPS.iter().position(|g| at(g)).unwrap();
-        }
-        w.note("settled".into());
-        w.quiet = true;
-        let within = |w: &mut World, ms: u64, what: &str| {
-            let (from, before) = (w.now, w.own_ms);
-            while w.own_ms < before + 5_000 {
-                assert!(
-                    w.now < from + ms,
-                    "seed {seed}: {what}: not played:\n{}",
-                    w.log.join("\n")
-                );
-                w.step();
-            }
-        };
-        within(&mut w, 380_000, "the only unit");
-        // It starts again with a new session, then the engine does.
-        for (what, session) in [("a new session", 1_000_000), ("and the engine again", 0)] {
-            w.note(what.into());
-            if session == 0 {
-                w.start_again();
-            } else {
-                w.units[0].on = false;
-                for _ in 0..40 {
-                    w.step();
-                }
-                (w.units[0].on, w.units[0].session) = (true, session);
-            }
-            // From an address no announcement gives, it is not told from those of another name
-            // there: once they have timed out.
-            // And while a unit gone without a word is still announced under the name at another
-            // address, the entry may stay there (rule 6), as above.
-            let stale = w
-                .dir
-                .held
-                .values()
-                .any(|(i, ..)| i.name == NAMES[0] && i.origin != host(w.units[0].host));
-            let ms = if w.units[0].away.is_some() || stale {
-                380_000
-            } else {
-                60_000
-            };
-            within(&mut w, ms, what);
-        }
-        // Another address, under the same announcement.
-        if w.units[0].away.is_some() {
-            w.note("a new address".into());
-            w.units[0].away = Some(99);
-            within(&mut w, 60_000, "a new address under the same announcement");
-        }
-        own += w.own_ms;
-        both += w.both_ms;
+        let of = a_network(seed);
+        (own, both) = (own + of.0, both + of.1);
     }
     assert!(own > 0 && both > 0, "{own} {both}");
 }

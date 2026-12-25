@@ -128,6 +128,11 @@
 //!   is known by ([`Unit::like`]): another, or one that cannot be told, is played (a spare takes
 //!   over by name) and flagged `unit_replaced`, until a person points the subscription at its
 //!   stream again ([`Resolver::accept`]) or the unit turns out to be, or is again, the known one.
+//!   At the address the known device had, after a silence, the old announcement and DNS-SD's word
+//!   from before it say nothing of who sends now: it plays, and is flagged at once, unless it is
+//!   the same start of the same sender (its RTP counts went on) or DNS-SD has found the device
+//!   there since ([`Sub::is_stand_in`]); and once DNS-SD finds only another device there, it is
+//!   not played ([`Stranger::Another`]).
 //!   One that plays in doubt (rule 21) is flagged too, for as long as it plays, and nothing of it
 //!   is kept. A person's word is for what plays when it is given, or, given in a silence, for who
 //!   plays next.
@@ -230,6 +235,12 @@ pub const MOVED_SAID_MS: u64 = 4_000;
 /// Rule 24: how long a new session of the unit counts as new when DNS-SD then finds the device
 /// elsewhere: DNS-SD may name the old address for some minutes after the device has gone.
 const RENEWED_MS: u64 = 300_000;
+/// Rule 22: DNS-SD's word of a device is no older than this: one that says nothing more is lost
+/// after two minutes (its SRV and A records live 120 s, RFC 6762 clause 10).
+pub const DNS_SD_LIVES_MS: u64 = 125_000;
+/// Rule 22: how long after a silence it is waited for a look at who sends (one a second) before
+/// the sender counts as one that has started since.
+pub const START_SEEN_MS: u64 = 1_500;
 /// Rule 24: the most addresses its device has left that a subscription remembers.
 const LEFT_MOST: usize = 8;
 /// Rule 17: the announcer part of a SAP key ("sap <host> <session id>"), None for other keys.
@@ -368,6 +379,9 @@ pub enum Stranger {
     Moved(Ipv4Addr),
     /// It sends from an address that the subscription's device had, and has left (rule 24).
     Left(Ipv4Addr),
+    /// It sends from the address that the subscription's device had, and DNS-SD finds only another
+    /// device there (rule 22).
+    Another(Ipv4Addr),
     /// Both its name and this one are announced there, and neither tells whose the sender is.
     Contested(String),
     /// Its announcer gave the address this name before, and nothing tells whose the sender is: a
@@ -649,6 +663,20 @@ struct Doubt {
     newcomer: bool,
 }
 
+/// Rule 22: a silence of a unit known by its device ID, until it is proven that this one sends
+/// again.
+#[derive(Clone, Copy, Debug)]
+struct Silence {
+    /// Its last packet before.
+    since_ms: u64,
+    /// When packets came again from its address.
+    back_ms: Option<u64>,
+    /// DNS-SD has not found the device there at some time since: found there, it is a new word.
+    lost: bool,
+    /// Whether what sends now has started since, once a look has told.
+    started: Option<bool>,
+}
+
 /// Per subscription: the stored facts, the current state and its timers.
 struct Sub {
     id: u32,
@@ -723,6 +751,12 @@ struct Sub {
     elsewhere: Option<Ipv4Addr>,
     /// Rule 24: who sends from another address, and since when: not said at once.
     moved: Option<(Ipv4Addr, u64)>,
+    /// Rule 22: the silence after which it is not proven that its own unit sends.
+    silence: Option<Silence>,
+    /// Rule 22: its own unit's packets as last looked at, and when.
+    start: Option<(Heard, u64)>,
+    /// Rule 22: DNS-SD finds only another device where its unit was.
+    another: bool,
     /// The time now, as of the call under way.
     now_ms: u64,
     /// Rule 21: that its name is announced for another stream than its SDP's has been said.
@@ -849,6 +883,9 @@ impl Sub {
             elsewhere: None,
             moved: None,
             accepted_ms: None,
+            silence: None,
+            start: None,
+            another: false,
             now_ms: 0,
             namesake_said: false,
             unannounced_said: false,
@@ -920,6 +957,7 @@ impl Sub {
         self.person_moved = None;
         self.left.clear();
         (self.renewed_ms, self.elsewhere) = (None, None);
+        (self.silence, self.start, self.another) = (None, None, false);
         self.state.stranger = None;
         self.state.shared = None;
         self.unannounced_said = false;
@@ -1533,6 +1571,20 @@ impl Sub {
             });
             self.plays_since = None;
             self.under_of = None;
+            // Rule 22: of a device that played from the address it is known at.
+            let device = self.unit.as_ref().is_some_and(|u| u.device.is_some());
+            if device && self.last_from == self.known_from() {
+                let was = self.known_from();
+                let lost = !was.is_some_and(|a| self.device_at.contains(&a));
+                let silence = self.silence.get_or_insert(Silence {
+                    since_ms: since,
+                    back_ms: None,
+                    lost,
+                    started: None,
+                });
+                // One that is not proven stays so.
+                (silence.back_ms, silence.started) = (None, None);
+            }
             self.set_fine(Fine::Missing, "missing");
         }
     }
@@ -1662,15 +1714,22 @@ fn best<'a>(sub: &Sub, group: &[&'a Source]) -> &'a Source {
     let stored = sub.stored_now();
     let followed = sub.joined.as_ref().and_then(|j| j.key.as_deref());
     let moved = sub.moved_to(group);
+    let is_stored = |s: &Source, st: &StreamInfo| {
+        same_address(st, &s.stream) && same_format(st, &s.stream) && st.source == s.stream.source
+    };
     moved
+        // Of two with no source filter, the one that is its sender's: else the two would take turns.
         .or_else(|| {
-            group.iter().copied().find(|s| {
-                stored.is_some_and(|st| {
-                    same_address(st, &s.stream)
-                        && same_format(st, &s.stream)
-                        && st.source == s.stream.source
-                })
-            })
+            group
+                .iter()
+                .copied()
+                .find(|s| stored.is_some_and(|st| is_stored(s, st) && st.origin == s.stream.origin))
+        })
+        .or_else(|| {
+            group
+                .iter()
+                .copied()
+                .find(|s| stored.is_some_and(|st| is_stored(s, st)))
         })
         .or_else(|| {
             group.iter().copied().find(|s| {
@@ -2242,7 +2301,9 @@ impl Sub {
             })
             .unwrap_or_default();
         let ids = |a: &Ipv4Addr| devices.get(a).into_iter().flatten();
-        let Some(was) = self.unit.as_ref().and_then(|u| u.from) else {
+        let was = self.unit.as_ref().and_then(|u| u.from);
+        self.weigh_silence(was, devices, sources);
+        let Some(was) = was else {
             return;
         };
         let gives = |s: &StreamInfo| s.name == self.name && sender(s) == was;
@@ -2258,7 +2319,10 @@ impl Sub {
             let new = |a: &&Ipv4Addr| !self.with_it.contains(a);
             let more: Vec<Ipv4Addr> = device_at.iter().filter(new).copied().collect();
             self.with_it.extend(more);
-            self.beside.extend(ids(&was).cloned());
+            // Since a silence, who else is there may be there in its place.
+            if self.silence.is_none() {
+                self.beside.extend(ids(&was).cloned());
+            }
         }
         if device_at.is_empty() || device_at.contains(&was) {
             return;
@@ -2287,6 +2351,80 @@ impl Sub {
         if another || announced {
             self.leave_address(was);
         }
+    }
+
+    /// Rule 22: what DNS-SD says since a silence of its unit, whose address was `was`.
+    fn weigh_silence(&mut self, was: Option<Ipv4Addr>, devices: &Devices, sources: &[Source]) {
+        self.another = false;
+        let (Some(was), Some(mut silence)) = (was, self.silence) else {
+            return;
+        };
+        let there = self.device_at.contains(&was);
+        silence.lost |= !there;
+        let old = self.now_ms.saturating_sub(silence.since_ms) <= DNS_SD_LIVES_MS;
+        let plays = self.state.fine == Fine::Receiving;
+        self.silence = (!(plays && there && (silence.lost || !old))).then_some(silence);
+        if self.silence.is_some() && silence.started != Some(false) {
+            let new = self.has_new_device(was, devices);
+            self.another = new && (!there || self.is_told_anew(was, sources));
+        }
+    }
+
+    /// Whether DNS-SD finds a device at `was` that was not there together with its own.
+    fn has_new_device(&self, was: Ipv4Addr, devices: &Devices) -> bool {
+        let own = self.unit.as_ref().and_then(|u| u.device.as_ref());
+        let mut ids = devices.get(&was).into_iter().flatten();
+        ids.any(|id| Some(id) != own && !self.beside.contains(id))
+    }
+
+    /// Whether its name has been announced from `was` as another session than its unit's since the
+    /// silence began.
+    fn is_told_anew(&self, was: Ipv4Addr, sources: &[Source]) -> bool {
+        let id = self.unit.as_ref().and_then(|u| u.session).map(|(_, id)| id);
+        self.silence.is_some_and(|silence| {
+            sources.iter().any(|s| {
+                s.stream.name == self.name
+                    && sender(&s.stream) == was
+                    && s.at_ms > silence.since_ms
+                    && id.is_some_and(|id| id != s.stream.session_id)
+            })
+        })
+    }
+
+    /// Rule 22: whether what plays from its unit's address may be another one, since a silence:
+    /// neither its packets go on where they were, nor has DNS-SD found the device there since.
+    fn is_stand_in(&self, a: Ipv4Addr, devices: &Devices, sources: &[Source]) -> bool {
+        let Some(silence) = self.silence else {
+            return false;
+        };
+        if self.unit.as_ref().and_then(|u| u.from) != Some(a) || silence.started == Some(false) {
+            return false;
+        }
+        let waited =
+            (silence.back_ms).is_some_and(|t| self.now_ms.saturating_sub(t) >= START_SEEN_MS);
+        let started = silence.started.is_some() || waited;
+        let there = self.device_at.contains(&a);
+        self.is_told_anew(a, sources) || started && (!there || self.has_new_device(a, devices))
+    }
+
+    /// Rule 22: a look at who sends, of whom `plays` plays, or is about to: whether its unit, or
+    /// one that has started since, is there after a silence.
+    fn start_seen(&mut self, heard: &[Heard], plays: Option<Ipv4Addr>, stream: &StreamInfo) {
+        let its = self.known_from().or(plays);
+        let Some(h) = heard.iter().find(|h| Some(h.from) == its) else {
+            return;
+        };
+        if let Some(silence) = self.silence.as_mut() {
+            let same = self.start.is_some_and(|(before, at)| {
+                h.goes_on(&before, self.now_ms.saturating_sub(at), stream)
+            });
+            silence.started = Some(!same);
+            if !same {
+                return;
+            }
+            self.silence = None;
+        }
+        self.start = Some((*h, self.now_ms));
     }
 
     /// Rule 24: its device is not at `was` any more.
@@ -2401,11 +2539,17 @@ impl Sub {
         unit.from.filter(|_| unit.by.is_some())
     }
 
+    /// The address its unit was last known to send from.
+    fn known_from(&self) -> Option<Ipv4Addr> {
+        self.unit.as_ref().and_then(|u| u.from)
+    }
+
     /// Rule 21: whether it is looked for others beside what plays: in doubt, and for as long as
     /// its name is announced there with another address than the one that plays. The very sender
     /// an announcement gives is its own before any other.
     fn looks_on(&self, sources: &[Source]) -> bool {
-        self.doubt.is_some() || self.yields(sources)
+        let unseen = self.silence.is_some_and(|s| s.started.is_none());
+        self.doubt.is_some() || unseen || self.yields(sources)
     }
 
     /// Rule 21: whether what plays gives way to a sender that its own announcement gives. With
@@ -2605,7 +2749,8 @@ fn group(
                 own.iter()
                     .any(|s| sender(&s.stream) == *a && sub.is_back(s))
             };
-            left.filter(|a| !back(a)).collect()
+            let another = sub.known_from().filter(|_| sub.another);
+            left.filter(|a| !back(a)).chain(another).collect()
         },
         elsewhere: own.is_empty() && sources.iter().any(|s| s.stream.name == sub.name),
         waited: sub
@@ -2894,6 +3039,14 @@ fn settle(
             (_, held) => held.filter(|(_, _, t)| now.saturating_sub(*t) <= MISSING_AFTER_MS),
         };
     }
+    if let Some(look) = look {
+        let stream = j.stream.clone();
+        let plays = next.unwrap_or(j.from)[0];
+        sub.start_seen(&steady(&look.paths[0]), plays, &stream);
+    }
+    let Some(j) = sub.joined.as_ref() else {
+        return;
+    };
     let number = look.map(|l| l.number);
     let (at_ms, first) = (j.at_ms, said);
     let before = one.others.iter().all(|o| o.before);
@@ -2959,8 +3112,11 @@ impl Sub {
     /// Rule 21: why nobody is played, said when it changes and shown while it lasts.
     fn say_who(&mut self, mut who: Who, before: bool, at: Address) {
         let now = self.now_ms;
+        let another = self.known_from().filter(|_| self.another);
+        let another = |a| another == Some(a);
         self.moved = match who {
-            Who::Moved(a) | Who::Left(a) => self.moved.filter(|(b, _)| *b == a).or(Some((a, now))),
+            // (Of `Left`, DNS-SD has found the device: there is nothing to wait for.)
+            Who::Moved(a) => self.moved.filter(|(b, _)| *b == a).or(Some((a, now))),
             _ => None,
         };
         if self
@@ -2988,6 +3144,10 @@ impl Sub {
             Who::Moved(a) => (
                 Some(Stranger::Moved(a)),
                 format!("not played: {name} is announced from another address, {a}, which sends, and nothing tells whether it is the same device"),
+            ),
+            Who::Left(a) if another(a) => (
+                Some(Stranger::Another(a)),
+                format!("not played: {a} {to}, and it is another device than the one that sent {name}"),
             ),
             Who::Left(a) => (
                 Some(Stranger::Left(a)),
@@ -3034,6 +3194,10 @@ impl Sub {
         self.newcomer = None;
         (self.person_moved, self.moved) = (None, None);
         self.last_from = from[0].or(from[1]);
+        let its = from[0].is_some() && from[0] == self.known_from();
+        if let Some(silence) = self.silence.as_mut().filter(|_| its) {
+            silence.back_ms.get_or_insert(self.now_ms);
+        }
         let now = self.now_ms;
         let played = self.plays_since.filter(|(a, f, _)| (*a, *f) == (at, from));
         let (.., since) = *self.plays_since.insert(played.unwrap_or((at, from, now)));
@@ -3154,7 +3318,9 @@ fn weigh_unit(
     let from = sub.joined.as_ref().and_then(|j| j.from[0]);
     let person = sub.unit.as_ref().is_some_and(|u| u.by == Some(By::Person));
     let its = person && from.is_some() && from == sub.known_unit();
-    if its && sub.state.fine == Fine::Receiving {
+    // Rule 22: at its address, after a silence, maybe another one.
+    let stands_in = from.is_some_and(|a| sub.is_stand_in(a, devices, sources));
+    if its && !stands_in && sub.state.fine == Fine::Receiving {
         sub.recognised();
     }
     let Some(j) = sub.joined.as_ref() else {
@@ -3277,6 +3443,7 @@ fn weigh_unit(
     // another's, and says nothing of this one.
     // And whom a person accepted is that one still, whatever session it is announced by.
     let the_known = known_by
+        .filter(|_| !stands_in)
         .filter(|u| from.is_some() && u.from == from && (!claimed || u.by == Some(By::Person)));
     // With nothing announced: the description's, when that gives the sender.
     let gives = |s: &&StreamInfo| from.is_some_and(|a| s.origin == a || s.source == Some(a));
@@ -3286,14 +3453,21 @@ fn weigh_unit(
     let Some(sender) = from.or(described.map(|d| d.origin)) else {
         return;
     };
+    let own_device = sub.unit.as_ref().and_then(|u| u.device.as_ref());
+    // Of a stand-in, neither DNS-SD's word of the device from before nor its session says anything.
+    let known_as = sub.unit.as_ref().and_then(|u| u.session);
     let now = Unit {
-        device: device_of(
-            devices,
-            sender,
-            sub.unit.as_ref().and_then(|u| u.device.as_ref()),
-        ),
+        device: match stands_in {
+            true => devices.get(&sender).and_then(|ids| {
+                let mut others = ids.iter().filter(|id| Some(*id) != own_device);
+                others.next().filter(|_| others.next().is_none()).cloned()
+            }),
+            false => device_of(devices, sender, own_device),
+        },
         from,
-        session: described.map(session),
+        session: described
+            .map(session)
+            .filter(|s| !stands_in || Some(*s) != known_as),
         last,
         disputed: false,
         // A source filter in a description that nobody announces is a person's word too.
@@ -3328,7 +3502,17 @@ fn weigh_unit(
             (u.like(&now), updated)
         }
     });
+    let known = known_by.is_some();
     sub.confirm("it is told to be its own");
+    let likeness = likeness.filter(|_| !stands_in).or_else(|| {
+        let another = now.device.is_some();
+        let like = if another {
+            Likeness::Other
+        } else {
+            Likeness::Unknown
+        };
+        (stands_in && known).then(|| (like, now.clone()))
+    });
     let kept = match likeness {
         None => now,
         Some((Likeness::Same, updated)) => {
@@ -3741,6 +3925,7 @@ impl Resolver {
             (sub.set, sub.filter_set) = ([false; 2], [false; 2]);
             (sub.accept_next, sub.vouched) = (true, true);
             (sub.renewed_ms, sub.elsewhere) = (None, None);
+            (sub.silence, sub.another) = (None, false);
             if sub.state.fine != Fine::Receiving {
                 // Silent: it starts from nothing remembered.
                 sub.set_flag(|f| &mut f.unit_replaced, false, "the new unit is accepted");
@@ -3792,6 +3977,7 @@ impl Resolver {
         remember_unit(sub, moved, &mut acts);
         (sub.known, sub.certain) = ([None; 2], [false; 2]);
         (sub.confirmed, sub.doubt) = ([None; 2], None);
+        (sub.silence, sub.start) = (None, None);
         sub.say(format!("changing over to its device at {to}"));
         evaluate(sub, &self.sources, self.device_present, now_ms, &mut acts);
         Some(self.finish(now_ms, acts))
