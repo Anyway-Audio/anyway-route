@@ -96,8 +96,7 @@ bin="${CARGO_TARGET_DIR:-target}/$target/release/anyway-route"
 strip -o "$out/anyway-route" "$bin"
 # The crates' notices, and alsa-lib's licence: it is linked into the program (LGPL-2.1-or-later;
 # the program's source, which rebuilds it with another alsa-lib, is at the address it prints).
-musl_version=$(apk list -I musl | head -n 1 | cut -d' ' -f1 | sed 's/^musl-//; s/-r[0-9]*$//')
-python3 -I scripts/third-party-notices.py --target "$target" --musl-version "$musl_version" -o "$out/THIRD-PARTY-NOTICES.txt"
+python3 -I scripts/third-party-notices.py --target "$target" -o "$out/THIRD-PARTY-NOTICES.txt"
 {
   echo ""
   echo "================================================================================"
