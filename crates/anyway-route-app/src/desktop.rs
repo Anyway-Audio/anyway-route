@@ -137,6 +137,9 @@ pub struct Engine {
     pub state: String,
     /// Nothing to see to: it answers, and nothing on it needs attention.
     pub ok: bool,
+    /// It answers now, whatever may need attention on it: false for those [`App::forget_lost`]
+    /// lets go of.
+    pub answers: bool,
     /// The one the window shows, or waits for.
     pub chosen: bool,
     /// The person chose or added it: kept in the list and over a restart.
@@ -149,8 +152,8 @@ pub struct Engine {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum View {
     /// The chosen engine's own page. Only while its AES70 connection is up, what answers there is
-    /// the engine chosen, and its page has answered over HTTP on that connection: the window
-    /// never has a browser's error page to show.
+    /// the engine chosen, and its page is there over HTTP on that connection: the window never
+    /// has an error page to show.
     Page {
         /// [`Engine::id`].
         engine: String,
@@ -225,14 +228,26 @@ impl Default for Options {
 const PAGE_EVERY: Duration = Duration::from_secs(1);
 const PAGE_WAIT: Duration = Duration::from_secs(2);
 
-/// Whether `url` ([`page_url`]'s) answers over HTTP, with anything but a fault of its own.
-async fn answers_http(url: &str) -> bool {
+/// What an engine's page address says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Page {
+    /// Nothing yet, or a fault of its own.
+    Silent,
+    /// A page.
+    There,
+    /// That it has none, or none for us (HTTP 4xx): an engine started with `--no-page`, say.
+    None,
+}
+
+/// What `url` ([`page_url`]'s) answers over HTTP.
+async fn ask_page(url: &str) -> Page {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let Some(host) = url
         .strip_prefix("http://")
         .and_then(|r| r.strip_suffix('/'))
     else {
-        return false;
+        return Page::Silent;
     };
     let ask = async {
         let mut to = tokio::net::TcpStream::connect(host).await?;
@@ -244,16 +259,20 @@ async fn answers_http(url: &str) -> bool {
         std::io::Result::Ok(said)
     };
     match tokio::time::timeout(PAGE_WAIT, ask).await {
-        Ok(Ok(said)) => said.starts_with(b"HTTP/1.") && matches!(said[9], b'1'..=b'4'),
-        _ => false,
+        Ok(Ok(said)) if said.starts_with(b"HTTP/1.") => match said[9] {
+            b'2' | b'3' => Page::There,
+            b'4' => Page::None,
+            _ => Page::Silent,
+        },
+        _ => Page::Silent,
     }
 }
 
-/// The page asked for ([`answers_http`]) of one connection to one engine.
+/// The page asked for ([`ask_page`]) of one connection to one engine.
 struct Asked {
     /// The row in [`Control`], its connection, and the address.
     of: (String, u64, String),
-    answered: Arc<std::sync::atomic::AtomicBool>,
+    answered: Arc<Mutex<Page>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -1275,25 +1294,29 @@ impl Inside {
         self.choose(now_chosen);
     }
 
-    /// Whether the page at `url` of the engine `w` has answered on the connection up now. Asked
-    /// for anew on each connection, until it does.
-    fn page_answers(&mut self, w: &Watched, url: &str) -> bool {
-        use std::sync::atomic::{AtomicBool, Ordering};
+    /// What the page at `url` of the engine `w` has answered on the connection up now. Asked for
+    /// anew on each connection, until it is there.
+    fn page_answers(&mut self, w: &Watched, url: &str) -> Page {
         let of = (w.id.clone(), w.conn, url.to_string());
         if self.asked.as_ref().is_none_or(|a| a.of != of) {
-            let answered = Arc::new(AtomicBool::new(false));
-            let (url, yes, shared) = (url.to_string(), answered.clone(), self.shared.clone());
+            let answered = Arc::new(Mutex::new(Page::Silent));
+            let (url, says, shared) = (url.to_string(), answered.clone(), self.shared.clone());
             let task = self.runtime.spawn(async move {
-                while !answers_http(&url).await {
+                loop {
+                    let now = ask_page(&url).await;
+                    if std::mem::replace(&mut *lock(&says), now) != now {
+                        shared.poke(None);
+                    }
+                    if now == Page::There {
+                        return;
+                    }
                     tokio::time::sleep(PAGE_EVERY).await;
                 }
-                yes.store(true, Ordering::SeqCst);
-                shared.poke(None);
             });
             self.asked = Some(Asked { of, answered, task });
         }
         let asked = self.asked.as_ref();
-        asked.is_some_and(|a| a.answered.load(Ordering::SeqCst))
+        asked.map_or(Page::Silent, |a| *lock(&a.answered))
     }
 
     fn shown(&mut self, now: u64, network: bool, nics: &[find::Nic]) -> Shown {
@@ -1327,8 +1350,9 @@ impl Inside {
             r.rows.iter().find(at)
         });
         let url = on.and_then(|w| Some((w, page_url(w.at?, &w.page)?)));
-        let answers = url.as_ref().is_some_and(|(w, u)| self.page_answers(w, u));
-        let page = url.map(|(_, u)| (u, answers));
+        let says = url.as_ref().map(|(w, u)| self.page_answers(w, u));
+        let page = url.zip(says).filter(|(_, says)| *says != Page::None);
+        let page = page.map(|((_, u), says)| (u, says == Page::There));
         let view = self.view(row, on, page, network, now);
         self.page = on.map(|w| (w.id.clone(), w.conn));
         let title = match (row, &self.chosen) {
@@ -1349,6 +1373,7 @@ impl Inside {
                 name: name(r),
                 state,
                 ok,
+                answers: r.up(),
                 chosen: chosen.as_ref() == Some(&r.id),
                 own: r.own(),
                 here: is_here(r),
