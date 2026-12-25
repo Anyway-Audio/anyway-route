@@ -50,7 +50,8 @@ It is somebody else's content.
 - The window goes to the chosen engine's origin and nowhere else. A link elsewhere goes to the
   browser only when the person pressed it: to https://anyway.audio/ and
   https://github.com/Anyway-Audio/ at once; to any other place after a question that shows the whole
-  address, one at a time.
+  address, one at a time. (macOS does not tell a press by VoiceOver from the page's own doing: that
+  is always asked, at most once a minute.)
 - Never a frame of another origin, a second window, a download, a dialog or printing; never the
   microphone, camera, clipboard or place. It cannot close the window.
 - The app's own page asks for something by a link that is read and not followed, with a token made

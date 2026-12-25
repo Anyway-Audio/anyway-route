@@ -63,7 +63,7 @@ pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
                 return true;
             }
             if action.is_user_gesture() && action.navigation_type() == NavigationType::LinkClicked {
-                shell::go_out(&to, &url);
+                shell::go_out(&to, &url, true);
             }
             decision.ignore();
             true

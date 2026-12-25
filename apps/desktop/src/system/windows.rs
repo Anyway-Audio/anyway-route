@@ -102,7 +102,7 @@ unsafe fn hear(view: &ICoreWebView2, app: &AppHandle) -> Result<()> {
                     args.SetCancel(true)?;
                     shell::told(&to, Told::Floods);
                 } else if yes(|v| args.IsUserInitiated(v)) {
-                    shell::go_out(&to, &url);
+                    shell::go_out(&to, &url, true);
                 }
                 Ok(())
             })),
@@ -115,7 +115,7 @@ unsafe fn hear(view: &ICoreWebView2, app: &AppHandle) -> Result<()> {
                     && yes(|v| args.IsUserInitiated(v))
                     && let Some(url) = address(|v| args.Uri(v))
                 {
-                    shell::go_out(&to, &url);
+                    shell::go_out(&to, &url, true);
                 }
                 Ok(())
             })),

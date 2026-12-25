@@ -39,6 +39,9 @@ const WINDOW: &str = "main";
 /// hundred.
 const BROWSER_EVERY: Duration = Duration::from_secs(1);
 
+/// The least time between two questions that nobody may have brought about by a press.
+const UNSURE_EVERY: Duration = Duration::from_secs(60);
+
 /// How long the window may be on its way: then it is sent once more, and then what holds it is given
 /// up. A page that will not go (a load of its own started again and again) is closed with its
 /// window; of a page that does not come the app says so.
@@ -98,6 +101,8 @@ struct Shell {
     unnotified: AtomicBool,
     /// The person is being asked about an address.
     asking: AtomicBool,
+    /// When that was last asked without a press for certain.
+    unsure: Mutex<Option<Instant>>,
     /// What is wrong with the address typed.
     error: Mutex<String>,
     /// A refresh is on its way to the user interface's thread.
@@ -223,6 +228,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         missed: Arc::new(AtomicU32::new(0)),
         unnotified: AtomicBool::new(false),
         asking: AtomicBool::new(false),
+        unsure: Mutex::new(None),
         error: Mutex::new(String::new()),
         due: AtomicBool::new(false),
         way: AtomicU64::new(0),
@@ -297,9 +303,7 @@ fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Res
         // link is heard in src/system, on macOS here.
         .on_new_window(move |_url, _| {
             #[cfg(target_os = "macos")]
-            if system::pressed() {
-                go_out(&opens, &_url);
-            }
+            go_out(&opens, &_url, system::pressed());
             NewWindowResponse::Deny
         })
         .on_download(|_, _| false)
@@ -479,19 +483,29 @@ pub fn frame_stays(app: &AppHandle, url: &Url) -> bool {
     app.state::<Shell>().judge(url) == Go::Here
 }
 
-/// The person pressed a link on an engine's page: when it leads elsewhere, to their browser. The
-/// project's own places at once; any other is shown and asked about, one at a time, and what comes
-/// meanwhile is dropped.
-pub fn go_out(app: &AppHandle, url: &Url) {
+/// A link on an engine's page that leads elsewhere: to the person's browser. The project's own places
+/// at once; any other is shown and asked about, one at a time, and what comes meanwhile is dropped.
+///
+/// `pressed`: by the person, for certain. Where that is not known (macOS, whose VoiceOver presses
+/// without a mouse or a key) it is always asked, at most once in [`UNSURE_EVERY`]: a page may have
+/// done it itself.
+pub fn go_out(app: &AppHandle, url: &Url, pressed: bool) {
     let shell = app.state::<Shell>();
     let Go::Out(url) = shell.judge(url) else {
         return;
     };
-    if guard::known(&url) {
+    if pressed && guard::known(&url) {
         return browse(app, &url);
     }
     if shell.asking.swap(true, Ordering::SeqCst) {
         return;
+    }
+    if !pressed {
+        let mut last = lock(&shell.unsure);
+        if last.is_some_and(|t| t.elapsed() < UNSURE_EVERY) {
+            return shell.asking.store(false, Ordering::SeqCst);
+        }
+        *last = Some(Instant::now());
     }
     later(app, Duration::ZERO, move |app| {
         let to = app.clone();
