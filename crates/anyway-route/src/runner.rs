@@ -196,10 +196,24 @@ pub const BLOCK_OUTPUTS: usize = anyway_route_core::patch::BLOCK_OUTPUTS as usiz
 
 /// The sound devices played on, by block: 0 is the engine's card. Then whether the engine offers
 /// others than that ([`Runner::set_card`]): if so, a device that is away, the engine's card too,
-/// is only silent. What is routed to it stays joined and keeps its memory, so that nothing takes
+/// is only silent (and since when each of those is there). What is routed to it stays joined and keeps its memory, so that nothing takes
 /// that meanwhile, and it sounds as soon as the device is back.
 #[derive(Default)]
-struct Cards(BTreeMap<usize, Box<dyn Sink>>, bool);
+struct Cards(BTreeMap<usize, Box<dyn Sink>>, bool, BTreeMap<usize, i64>);
+
+/// How long a device of [`Runner::set_card`] has to find its time once it is there: what its player
+/// skips and lacks meanwhile is its start, not a stream with dropouts (which is shown for a
+/// minute).
+const STARTS_NS: i64 = 3_000_000_000;
+
+/// What the player of a feed has counted while its device started.
+#[derive(Clone, Copy, Default)]
+struct Start {
+    feed: u64,
+    gaps: u64,
+    resyncs: u64,
+    underrun_frames: u64,
+}
 
 impl Cards {
     fn get(&self, block: usize) -> Option<&dyn Sink> {
@@ -259,6 +273,8 @@ struct Play {
     mixer_full: u32,
     /// The feed's number; 0 before the first.
     feed_number: u64,
+    /// Not counted of it.
+    start: Start,
     /// The sink was busy, or was replaced: the feed is added on the next report.
     add_pending: bool,
     /// Its feed went over to the join that takes its place ([`Play::hand_over`]).
@@ -1735,6 +1751,20 @@ fn report(
     let reach_frames = held.reach_frames(lead, cards.get(lead).map(|s| s.rate()));
     count_played(cards, held, now_ns);
     let nowhere = heard_nowhere(cards, held);
+    let starts = cards.2.get(&lead);
+    let starts = starts.is_some_and(|since| now_ns.saturating_sub(*since) < STARTS_NS);
+    let play = held.play(lead);
+    let number = play.feed_number;
+    if let Some((_, stats)) = play.feed.as_ref().filter(|_| starts) {
+        play.start = Start {
+            feed: number,
+            gaps: stats.gaps(),
+            resyncs: stats.read().2,
+            underrun_frames: stats.underrun_frames(),
+        };
+    }
+    let start = Some(play.start).filter(|s| s.feed == number);
+    let start = start.unwrap_or_default();
     let play = &held.plays[&lead];
     let session = held.session.as_ref();
     let player = play.feed.as_ref().map(|(_, stats)| stats);
@@ -1834,8 +1864,10 @@ fn report(
         } else {
             0
         },
-        resyncs: player.map_or(0, |p| p.read().2),
-        underrun_frames: player.map_or(0, |p| p.underrun_frames()),
+        resyncs: player.map_or(0, |p| p.read().2.saturating_sub(start.resyncs)),
+        underrun_frames: player.map_or(0, |p| {
+            p.underrun_frames().saturating_sub(start.underrun_frames)
+        }),
         margin_ms: player.and_then(|p| p.take_margin_ms()),
         played_ms: held.played_ms,
         reach_frames,
@@ -1865,8 +1897,8 @@ fn report(
         counters: [
             tally.map_or(0, |t| t.lost),
             tally.map_or(0, |t| t.late),
-            player.map_or(0, |p| p.gaps()),
-            player.map_or(0, |p| p.read().2),
+            player.map_or(0, |p| p.gaps().saturating_sub(start.gaps)),
+            player.map_or(0, |p| p.read().2.saturating_sub(start.resyncs)),
         ],
         player: sample.feed,
         second_path,
@@ -2978,6 +3010,7 @@ impl Runner {
         let old = self.lose(block);
         if let Some(sink) = sink {
             self.cards.0.insert(block, sink);
+            self.cards.2.insert(block, local_now_ns());
         }
         old
     }

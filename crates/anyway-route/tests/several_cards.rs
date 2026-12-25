@@ -379,7 +379,9 @@ fn a_stream_for_a_missing_device_waits_joined() {
     let there = map([None; 2], [Some(0), Some(1)]);
     rig.runner.apply(&join(&sender.stream), there).unwrap();
     let seen = rig.run(500);
-    assert!(seen.iter().all(|r| r.joined && !r.playing));
+    // Nothing is amiss with the stream: that the device is away is the device's to say.
+    assert!(seen.iter().all(|r| r.joined));
+    assert!(seen.last().unwrap().playing, "received as it is to be");
     assert!(seen.last().unwrap().packet_age_ms.is_some_and(|a| a < 100));
     let card = Card::new(48_000);
     rig.runner.set_card(1, Some(card.boxed()));
@@ -559,5 +561,39 @@ fn a_change_on_two_devices_keeps_the_memory_of_both() {
     let more = map([Some(2), None], [Some(5), Some(3)]);
     rig.runner.apply(&CHANGE, more).unwrap();
     assert_eq!(buffer_bytes() as u64, audio_bytes(48_000, 3));
+    rig.runner.stop_all();
+}
+
+/// A device just plugged in finds its time in its first seconds, and may jump as it does: that is
+/// its start, not a stream with dropouts, which would be shown red for a minute. A jump after that
+/// is one.
+#[test]
+fn what_a_device_does_as_it_starts_is_no_dropout() {
+    let _turn = turn();
+    let Some(sender) = Sender::start(9) else {
+        return;
+    };
+    let mut rig = Rig::new(None);
+    rig.runner
+        .apply(&join(&sender.stream), map([None; 2], [Some(1), None]))
+        .unwrap();
+    rig.run(300);
+    let usb = Card::new(48_000);
+    rig.runner.set_card(1, Some(usb.boxed()));
+    rig.others.push((1, Some(usb)));
+    let jumps = |rig: &mut Rig| {
+        rig.second().sink.skip(4_800);
+        let last = rig.run(600).pop().unwrap();
+        (
+            last.playing,
+            last.counters[3],
+            rig.runner.take_samples()[0].1.resyncs,
+        )
+    };
+    rig.run(800);
+    assert_eq!(jumps(&mut rig), (true, 0, 0), "as it starts");
+    rig.run(2_500);
+    let (playing, counted, sampled) = jumps(&mut rig);
+    assert!(playing && counted > 0 && sampled > 0, "{counted} {sampled}");
     rig.runner.stop_all();
 }
