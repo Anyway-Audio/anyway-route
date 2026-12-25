@@ -364,8 +364,6 @@ fn screens(app: &AppHandle) -> Vec<place::Screen> {
 fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Result<()> {
     let to = format!("index.html#{}", own.fragment().unwrap_or_default());
     let goes = app.clone();
-    #[cfg(target_os = "macos")]
-    let opens = app.clone();
     let shell = app.state::<Shell>();
     shell.ruled.store(false, Ordering::SeqCst);
     shell.covered.store(false, Ordering::SeqCst);
@@ -379,12 +377,8 @@ fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Res
         .maximized(place.maximized)
         .on_navigation(move |url| went(&goes, url))
         // A page's window.open or target=_blank: never a second window. Whether it was a press on a
-        // link is heard in src/system, on macOS here.
-        .on_new_window(move |_url, _| {
-            #[cfg(target_os = "macos")]
-            go_out(&opens, &_url, system::pressed());
-            NewWindowResponse::Deny
-        })
+        // link is heard in src/system.
+        .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_download(|_, _| false)
         // Microphone, camera, place, clipboard, notifications: none is an engine's page's.
         .on_permission_request(|_, _| PermissionResponse::Deny)

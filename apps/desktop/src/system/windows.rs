@@ -6,9 +6,9 @@
 use tauri::{AppHandle, Manager, Url, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    ContentLoadingEventHandler, NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    ProcessFailedEventHandler, ScriptDialogOpeningEventHandler, WindowCloseRequestedEventHandler,
-    take_pwstr,
+    BasicAuthenticationRequestedEventHandler, ContentLoadingEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    ScriptDialogOpeningEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Com::{
@@ -24,10 +24,15 @@ use super::{Answer, BY_US, ENDLESS, Question, Told, an_end};
 use crate::{note, shell};
 
 /// Before a page's own scripts, for what WebView2 has no setting: no printing, no closing of the
-/// window. A page that finds its way around the last is answered with a new window
-/// ([`Told::Gone`]).
+/// window, no box to choose a file. A page may find its way around them, and is then answered by the
+/// system's own box, or for the closing by a new window ([`Told::Gone`]).
 pub const FIRST: &str = "for (const n of ['print', 'close']) \
-    Object.defineProperty(window, n, { value: () => {} });";
+    Object.defineProperty(window, n, { value: () => {} }); \
+    { const file = (e) => e instanceof HTMLInputElement && e.type === 'file'; \
+    for (const n of ['click', 'showPicker']) { \
+      const does = HTMLInputElement.prototype[n] ?? HTMLElement.prototype[n]; \
+      Object.defineProperty(HTMLInputElement.prototype, n, { value() { if (!file(this)) return does.call(this); } }); } \
+    addEventListener('click', (e) => { if (e.composedPath().some(file)) e.preventDefault(); }, true); }";
 
 /// Sets up the web view of a window just made, before any engine's page is in it.
 pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
@@ -125,6 +130,14 @@ unsafe fn hear(view: &ICoreWebView2, app: &AppHandle) -> Result<()> {
             })),
             &mut token,
         )?;
+        // Nor a box for a password, in which the engine's server puts words of its own.
+        view.cast::<ICoreWebView2_10>()?
+            .add_BasicAuthenticationRequested(
+                &BasicAuthenticationRequestedEventHandler::create(Box::new(|_, args| {
+                    args.map_or(Ok(()), |a| a.SetCancel(true))
+                })),
+                &mut token,
+            )?;
         // Besides wry's, which asks shell::went whether the window goes there.
         let to = app.clone();
         view.add_NavigationStarting(

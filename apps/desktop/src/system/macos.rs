@@ -17,9 +17,10 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSError, NSString, NSURLErrorCancelled, NSURLErrorDomain, ns_string};
 use objc2_web_kit::{
-    WKContentRuleList, WKContentRuleListStore, WKNavigation, WKNavigationAction,
-    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
-    WKNavigationResponsePolicy, WKNavigationType, WKUserContentController, WKWebView,
+    WKContentRuleList, WKContentRuleListStore, WKFrameInfo, WKMediaCaptureType, WKNavigation,
+    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
+    WKNavigationResponsePolicy, WKNavigationType, WKPermissionDecision, WKSecurityOrigin,
+    WKUIDelegate, WKUserContentController, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
 use tauri::{AppHandle, Manager, Url, WebviewWindow};
 
@@ -33,7 +34,8 @@ thread_local! {
     /// When the person last pressed a button or a key in this app.
     static PRESSED: Cell<Option<Instant>> = const { Cell::new(None) };
     static WATCHED: Cell<bool> = const { Cell::new(false) };
-    /// The web view's delegate, which the web view itself does not hold.
+    /// The web view's delegates, which the web view itself does not hold.
+    static REFUSES: RefCell<Option<Retained<Refuses>>> = const { RefCell::new(None) };
     static EAR: RefCell<Option<Retained<Ear>>> = const { RefCell::new(None) };
 }
 
@@ -141,6 +143,42 @@ define_class!(
     }
 );
 
+define_class!(
+    /// What WebKit asks of a program for its page. All that is not here (a file, a dialog, a
+    /// password) it takes for refused: wry's own delegate, in whose place this is, opens files.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    struct Refuses;
+
+    unsafe impl NSObjectProtocol for Refuses {}
+
+    unsafe impl WKUIDelegate for Refuses {
+        /// A link to a new window has been heard of in `Ear` by then.
+        #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn window(
+            &self,
+            _view: &WKWebView,
+            _configuration: &WKWebViewConfiguration,
+            _action: &WKNavigationAction,
+            _features: &WKWindowFeatures,
+        ) -> Option<Retained<WKWebView>> {
+            None
+        }
+
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn capture(
+            &self,
+            _view: &WKWebView,
+            _origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            _kind: WKMediaCaptureType,
+            decide: &Block<dyn Fn(WKPermissionDecision)>,
+        ) {
+            decide.call((WKPermissionDecision::Deny,));
+        }
+    }
+);
+
 /// Sets up the web view of a window just made, before any engine's page is in it.
 pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
     let app = window.app_handle().clone();
@@ -169,6 +207,16 @@ pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
             // takes its place.
             unsafe { view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*ear))) };
             EAR.set(Some(ear));
+        }
+        let refuses = mtm.alloc::<Refuses>().set_ivars(());
+        // SAFETY: NSObject's init; and the web view does not hold its delegate, REFUSES does.
+        unsafe {
+            let refuses: Retained<Refuses> = msg_send![super(refuses), init];
+            view.setUIDelegate(Some(ProtocolObject::from_ref(&*refuses)));
+            REFUSES.set(Some(refuses));
+            // The title says whose page it is: none covers it.
+            let preferences = view.configuration().preferences();
+            preferences.setElementFullscreenEnabled(false);
         }
         watch_presses();
     })

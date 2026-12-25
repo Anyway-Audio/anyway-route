@@ -15,7 +15,8 @@ use tauri::{AppHandle, Manager, Url, WebviewWindow};
 use webkit2gtk::glib::translate::{IntoGlib, ToGlibPtr, from_glib_full};
 use webkit2gtk::glib::{self, gobject_ffi};
 use webkit2gtk::{
-    LoadEvent, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NetworkError,
+    AuthenticationRequestExt, ColorChooserRequestExt, FileChooserRequestExt, LoadEvent,
+    NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NetworkError,
     PolicyDecisionExt, PolicyDecisionType, ScriptDialogType, SettingsExt, URIRequestExt,
     UserContentManager, UserContentManagerExt, WebProcessTerminationReason, WebView, WebViewExt,
     ffi, gio,
@@ -36,6 +37,8 @@ pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
         if let Some(settings) = WebViewExt::settings(&view) {
             // It keeps the process of a page that was left, for the way back there is none of.
             settings.set_enable_page_cache(false);
+            // The title says whose page it is: none covers it.
+            settings.set_enable_fullscreen(false);
         }
         // wry destroys the web view when its page calls window.close().
         forget_handlers(&view, c"close");
@@ -85,6 +88,20 @@ pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
             true
         });
         view.connect_print(|_, _| true);
+        // Nor the web engine's box for a password, in which the engine's server puts words of its
+        // own; nor one for a file or a colour.
+        view.connect_authenticate(|_, request| {
+            request.cancel();
+            true
+        });
+        view.connect_run_file_chooser(|_, request| {
+            request.cancel();
+            true
+        });
+        view.connect_run_color_chooser(|_, request| {
+            request.cancel();
+            true
+        });
         let to = app.clone();
         view.connect_load_failed(move |_, event, uri, error| {
             // Not one that was stopped, or gave way to another.
