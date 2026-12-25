@@ -77,9 +77,9 @@ form button, #offer button { padding: 8px 16px; border: 1px solid var(--rule); b
 #offer { margin: 24px 0 0; }
 li { display: flex; gap: 16px; align-items: center; }
 li .forget { flex: none; text-decoration: underline; text-underline-offset: 3px; }
-#gap, #trouble { margin: 16px 0 0; }
+#answered, #gap, #trouble { margin: 16px 0 0; }
 #gap { color: var(--mute); }
 #trouble { color: var(--red); }
-#gap:empty, #trouble:empty { display: none; }
+#answered:empty, #gap:empty, #trouble:empty { display: none; }
 #error { min-height: 16px; margin: 8px 0 0; color: var(--red); }
 :focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }

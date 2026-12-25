@@ -19,9 +19,10 @@ use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, Window
 
 use anyway_route_core::view::PRESS_SETTLE_MS;
 
+use crate::core::words::clean;
 use crate::core::{Changed, Config, Core, Notice, Shown, View, nothing, words};
 use crate::guard::{Ask, Go, Guard};
-use crate::menus::{self, Act, Item, Os, System, clean};
+use crate::menus::{self, Act, Item, Os, System};
 use crate::options::Options;
 use crate::place::{self, Place};
 use crate::{TRIAL, notify, tray_there};
@@ -494,8 +495,8 @@ impl Shell {
             .iter()
             .map(|e| {
                 let here = if e.here { format!(" ({})", words::HERE) } else { String::new() };
-                let name = format!("{}{here}", clean(&e.name, 80));
-                serde_json::json!({ "id": e.id, "name": name, "state": clean(&e.state, 80), "ok": e.ok, "forget": e.own && !e.ok })
+                let name = format!("{}{here}", words::name(&e.name));
+                serde_json::json!({ "id": e.id, "name": name, "state": clean(&e.state, 80), "ok": e.ok, "forget": !e.ok })
             })
             .collect();
         let state = serde_json::json!({
@@ -505,6 +506,7 @@ impl Shell {
             "offer": offer.map(|(id, words)| serde_json::json!({ "id": id, "words": words })),
             "engines": engines,
             "gap": shown.gap,
+            "answered": shown.answered,
             "trouble": shown.trouble,
             "error": *lock(&self.error),
             "settle": { "ms": PRESS_SETTLE_MS, "moved": words::PAGE_MOVED },
@@ -721,7 +723,7 @@ fn menu_bar(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Live<Submenu<Wry>>)> {
 }
 
 /// A menu that is drawn again while a person may have it open: what stays is kept in its place, and
-/// only its words change. It is built anew when an engine comes or goes.
+/// only its words change.
 struct Live<M> {
     menu: M,
     items: Vec<(Item, Drawn)>,
@@ -736,29 +738,27 @@ enum Drawn {
 
 /// A menu of the bar, or the tray's.
 trait Holds {
-    fn add(&self, item: &dyn IsMenuItem<Wry>) -> tauri::Result<()>;
-    fn clear(&self) -> tauri::Result<()>;
+    fn put(&self, item: &dyn IsMenuItem<Wry>, at: usize) -> tauri::Result<()>;
+    fn take(&self, at: usize) -> tauri::Result<()>;
 }
 
 impl Holds for Menu<Wry> {
-    fn add(&self, item: &dyn IsMenuItem<Wry>) -> tauri::Result<()> {
-        self.append(item)
+    fn put(&self, item: &dyn IsMenuItem<Wry>, at: usize) -> tauri::Result<()> {
+        self.insert(item, at)
     }
 
-    fn clear(&self) -> tauri::Result<()> {
-        while self.remove_at(0)?.is_some() {}
-        Ok(())
+    fn take(&self, at: usize) -> tauri::Result<()> {
+        self.remove_at(at).map(|_| ())
     }
 }
 
 impl Holds for Submenu<Wry> {
-    fn add(&self, item: &dyn IsMenuItem<Wry>) -> tauri::Result<()> {
-        self.append(item)
+    fn put(&self, item: &dyn IsMenuItem<Wry>, at: usize) -> tauri::Result<()> {
+        self.insert(item, at)
     }
 
-    fn clear(&self) -> tauri::Result<()> {
-        while self.remove_at(0)?.is_some() {}
-        Ok(())
+    fn take(&self, at: usize) -> tauri::Result<()> {
+        self.remove_at(at).map(|_| ())
     }
 }
 
@@ -771,25 +771,33 @@ impl<M: Holds> Live<M> {
     }
 
     fn draw(&mut self, app: &AppHandle, new: Vec<Item>) -> tauri::Result<()> {
-        let same = self.items.len() == new.len()
-            && self
-                .items
-                .iter()
-                .zip(&new)
-                .all(|((was, _), now)| was.stays(now));
-        if !same {
-            self.menu.clear()?;
-            self.items.clear();
-            for item in new {
-                let drawn = drawn(app, &item)?;
-                self.menu.add(match &drawn {
+        // What stands at both ends stays; between them the engines that came or went are drawn anew.
+        // (Also: on Linux an item added after another was taken out has lost its shortcut.)
+        let same = |(was, now): &(&Item, &Item)| was.stays(now);
+        let was = || self.items.iter().map(|(i, _)| i);
+        let head = was().zip(&new).take_while(same).count();
+        let most = self.items.len().min(new.len()) - head;
+        let tail = was()
+            .rev()
+            .zip(new.iter().rev())
+            .take_while(same)
+            .count()
+            .min(most);
+        for _ in head..self.items.len() - tail {
+            self.menu.take(head)?;
+            self.items.remove(head);
+        }
+        for at in head..new.len() - tail {
+            let drawn = drawn(app, &new[at])?;
+            self.menu.put(
+                match &drawn {
                     Drawn::Plain(i) => i,
                     Drawn::Check(i) => i,
                     Drawn::Fixed(i) => i,
-                })?;
-                self.items.push((item, drawn));
-            }
-            return Ok(());
+                },
+                at,
+            )?;
+            self.items.insert(at, (new[at].clone(), drawn));
         }
         for ((was, drawn), now) in self.items.iter_mut().zip(new) {
             if *was == now {

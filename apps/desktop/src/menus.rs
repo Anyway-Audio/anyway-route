@@ -4,14 +4,14 @@
 //! What stands in the menus, as data, so that each system's menu can be tested on any system. Drawn by
 //! src/shell.rs.
 
-use crate::core::words::{HERE, NONE_YET, QUIT};
+use crate::core::words::{HERE, NONE_YET, QUIT, clean, name};
 use crate::core::{Engine, Shown};
 
 /// The most engines a menu lists; the app's own page has them all.
 const LISTED: usize = 24;
 
-/// The longest name shown, in characters.
-const NAME: usize = 48;
+/// The longest state shown, in characters.
+const STATE: usize = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {
@@ -118,36 +118,15 @@ fn act(id: &str, words: &str, key: Option<&'static str>) -> Item {
     Item::Act(id.to_string(), words.to_string(), key)
 }
 
-/// Text from the network, for a menu, a title or a notification: one line, no characters that
-/// hide or turn the text around them, cut to a length. The marks that keep a name apart from the
-/// words around it (U+2066 to U+2069) stay: the core sets them, and takes them out of names.
-pub fn clean(text: &str, most: usize) -> String {
-    let hides = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2065}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
-    };
-    let shown: String = text
-        .chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .filter(|c| !hides(*c))
-        .collect();
-    let shown = shown.trim();
-    if shown.chars().count() <= most {
-        return shown.to_string();
-    }
-    let cut: String = shown.chars().take(most.saturating_sub(1)).collect();
-    format!("{}…", cut.trim_end())
-}
-
 /// An engine's words in a menu, where `&` marks a shortcut's letter unless it is doubled.
 fn engine(e: &Engine) -> Item {
-    let name = clean(&e.name, NAME);
+    let who = name(&e.name);
     let here = if e.here {
         format!(" ({HERE})")
     } else {
         String::new()
     };
-    let words = format!("{name}{here}: {}", clean(&e.state, NAME));
+    let words = format!("{who}{here}: {}", clean(&e.state, STATE));
     Item::Engine(
         format!("engine:{}", e.id),
         words.replace('&', "&&"),
@@ -396,17 +375,5 @@ mod tests {
         let items = tray_menu(&shown(&names));
         assert_eq!(items.len(), 1 + LISTED + 1 + 3);
         assert!(items.contains(&act("other", "276 more…", None)));
-    }
-
-    #[test]
-    fn a_name_from_the_network_cannot_hide_or_turn_the_text() {
-        assert_eq!(clean("Stage\nbox\u{202e}A\u{0}", 48), "Stage boxA");
-        assert_eq!(clean("  Console\u{200b} ", 48), "Console");
-        assert_eq!(clean(&"x".repeat(100), 10), format!("{}…", "x".repeat(9)));
-        assert_eq!(
-            clean("\u{2068}Stage\u{2069} is back", 48),
-            "\u{2068}Stage\u{2069} is back"
-        );
-        assert_eq!(clean("Bühne 日本", 48), "Bühne 日本");
     }
 }

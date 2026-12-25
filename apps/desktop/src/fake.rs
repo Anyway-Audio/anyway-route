@@ -25,6 +25,7 @@ struct Script {
     say: Vec<String>,
     offer: Option<(String, String)>,
     gap: Option<String>,
+    answered: Option<String>,
     trouble: Option<String>,
     /// Title and body, sent once each time the file is read.
     notices: Vec<(String, String)>,
@@ -74,6 +75,7 @@ impl Script {
             engines,
             view,
             gap: self.gap,
+            answered: self.answered,
             trouble: self.trouble,
         }
     }

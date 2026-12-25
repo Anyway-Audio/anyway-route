@@ -124,6 +124,7 @@ window.__show = (s) => {
   if (had && !s.offer) by("address").focus();
   by("found").hidden = s.engines.length === 0;
   engines(s.engines);
+  text(by("answered"), s.answered ?? "");
   text(by("gap"), s.gap ?? "");
   text(by("trouble"), s.trouble ?? "");
   // What the page said itself (a press held back) stays until the shell has something else.

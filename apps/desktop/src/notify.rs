@@ -4,7 +4,7 @@
 //! The system's notifications.
 
 use crate::core::Notice;
-use crate::menus::clean;
+use crate::core::words::clean;
 
 /// Shows `notice`; `pressed` when the person presses it, where the system says so.
 pub fn show(notice: Notice, identifier: &str, pressed: impl FnOnce() + Send + 'static) {

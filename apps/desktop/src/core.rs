@@ -56,6 +56,7 @@ pub fn nothing() -> Shown {
             offer: None,
         },
         gap: None,
+        answered: None,
         trouble: None,
     }
 }
