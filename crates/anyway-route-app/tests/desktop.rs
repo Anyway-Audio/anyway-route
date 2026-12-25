@@ -51,7 +51,16 @@ impl Page {
     /// One that answers with this status.
     fn saying(status: &'static str, port: u16) -> Page {
         use std::io::{Read, Write};
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        // The one before it on this port lets go of it on its own thread.
+        let bind = || std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+        let listener = (0..100).find_map(|_| {
+            let bound = bind().ok();
+            if bound.is_none() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            bound
+        });
+        let listener = listener.expect("the port is free within 2 s");
         let port = listener.local_addr().unwrap().port();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
@@ -705,4 +714,11 @@ fn those_that_do_not_answer_are_let_go_of_together() {
     app.forget_lost();
     let s = until(&app, "one left", |s| s.engines.len() == 1);
     assert!(s.engines[0].name == "Stays" && s.engines[0].answers);
+}
+
+/// "Each call returns at once, from any thread": a shell holds one app for all of its threads.
+#[test]
+fn the_app_is_held_by_any_thread() {
+    fn held<T: Send + Sync>() {}
+    held::<App>();
 }

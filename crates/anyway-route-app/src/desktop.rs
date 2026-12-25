@@ -341,7 +341,7 @@ pub struct App {
     held: Held,
     files: Vec<PathBuf>,
     /// Hung up as the app's thread ends.
-    ended: Option<Receiver<()>>,
+    ended: Option<Mutex<Receiver<()>>>,
 }
 
 impl App {
@@ -438,7 +438,7 @@ impl App {
             shared,
             held,
             files,
-            ended: Some(ended),
+            ended: Some(Mutex::new(ended)),
         })
     }
 
@@ -533,7 +533,7 @@ impl Drop for App {
         self.shared.wake.notify_one();
         // The last hold may be let go inside `changed`, on that very thread.
         if let Some(ended) = self.ended.take().filter(|_| !HERE.get()) {
-            let _ = ended.recv_timeout(STOP_WAIT);
+            let _ = lock(&ended).recv_timeout(STOP_WAIT);
         }
     }
 }
