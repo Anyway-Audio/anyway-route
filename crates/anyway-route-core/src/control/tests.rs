@@ -2117,6 +2117,7 @@ fn state_with(flags: crate::resolve::Flags, counters: [u64; 4]) -> crate::resolv
         untold: false,
         replaced: None,
         elsewhere: None,
+        not_sent: Vec::new(),
     }
 }
 

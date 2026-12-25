@@ -483,13 +483,85 @@ fn a_new_version_over_sap_is_followed_beside_the_old_description_of_a_ravenna_li
             assert_eq!(joins(&acts), vec![&third], "SAP first: {sap_first}");
         }
     }
-    // Too few channels for the map: silent, and it says why.
+    // Too few channels for the map: the first plays on, and it says which is not sent.
     let mut sim = sim(&[sub(1, "Desk Mix", None)]);
     sim.found(&s, 10);
     sim.found_as(&s, ravenna);
     sim.report(1, playing());
     let acts = sim.found(&new(|s| s.channels = 1), 10);
+    assert_eq!((leaves(&acts), joins(&acts).len()), (0, 1));
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    assert_eq!(sim.r.state(1).unwrap().not_sent, [2]);
+}
+
+/// A send loses channels that a subscription uses: those left play, and it is said which are
+/// missing, until they come back. With none left it is silent, and says why.
+#[test]
+fn a_stream_that_loses_channels_plays_what_is_left_and_says_what_is_missing() {
+    let of = |channels, session_version| StreamInfo {
+        channels,
+        session_version,
+        ..stream("Desk Mix", "239.10.0.1", 5004)
+    };
+    let mut a = sub(1, "Desk Mix", None);
+    let entry = |(output, channel): (u16, u16)| MapEntry { output, channel };
+    a.map = [(1, 1), (2, 2), (3, 3), (4, 4), (5, 4)].map(entry).into();
+    let mut sim = sim(&[a.clone()]);
+    sim.found(&of(4, 1), 10);
+    sim.report(1, playing());
+    assert!(!sim.flags(1).channels_missing);
+    for (channels, version, gone, line) in [
+        (
+            2,
+            2,
+            vec![3, 4],
+            "channels 3 and 4 are not sent now: playing the others",
+        ),
+        (
+            3,
+            3,
+            vec![4],
+            "channel 4 is not sent now: playing the others",
+        ),
+        (8, 4, vec![], "all its channels are sent"),
+        (
+            1,
+            5,
+            vec![2, 3, 4],
+            "channels 2, 3 and 4 are not sent now: playing the others",
+        ),
+    ] {
+        let next = of(channels, version);
+        let acts = sim.found(&next, 10);
+        assert_eq!((leaves(&acts), joins(&acts)), (0, vec![&next]));
+        assert_eq!(said(&acts, 1), Some(line));
+        sim.report(1, playing());
+        assert_eq!(sim.fine(1), Fine::Receiving);
+        assert_eq!(sim.r.state(1).unwrap().not_sent, gone);
+        assert_eq!(sim.flags(1).channels_missing, !gone.is_empty());
+    }
+    // A person takes the outputs off what is gone: nothing is missing.
+    a.map.truncate(1);
+    let acts = sim.upsert(&a);
+    assert_eq!(said(&acts, 1), Some("all its channels are sent"));
+    // An output on what is not there alone: nothing to play.
+    a.map = vec![entry((1, 2))];
+    let acts = sim.upsert(&a);
     assert_eq!((leaves(&acts), sim.fine(1)), (1, Fine::FormatMismatch));
+    assert_eq!(said(&acts, 1), Some("format mismatch: channel 2 of 1"));
+    assert!(!sim.flags(1).channels_missing);
+    // And back.
+    let back = of(2, 6);
+    assert_eq!(joins(&sim.found(&back, 10)), vec![&back]);
+    sim.report(1, playing());
+    assert_eq!(sim.fine(1), Fine::Receiving);
+    // Silent, nothing is said to play.
+    a.map.push(entry((2, 7)));
+    sim.upsert(&a);
+    assert!(sim.flags(1).channels_missing);
+    sim.at(10_000);
+    assert_eq!(sim.fine(1), Fine::Missing);
+    assert!(!sim.flags(1).channels_missing);
 }
 
 /// It started again with the same session and counts its versions anew: what it says now stands,
@@ -1411,10 +1483,10 @@ fn a_subscription_in_format_mismatch_does_not_hold_the_old_session() {
     // A's map needs channel 8; host 10's S1 at X has 2 channels.
     let s1 = stream("Desk Mix", "239.10.0.1", 5004);
     let mut a = sub(1, "Desk Mix", Some(&s1));
-    a.map.push(MapEntry {
+    a.map = vec![MapEntry {
         output: 3,
         channel: 8,
-    });
+    }];
     let mut sim = sim(&[a]);
     sim.found(&s1, 10);
     assert_eq!(sim.fine(1), Fine::FormatMismatch);
@@ -1586,20 +1658,21 @@ fn a_wrong_sample_rate_is_a_format_mismatch_until_a_sighting_fits() {
 }
 
 #[test]
-fn a_map_channel_above_the_stream_is_a_format_mismatch() {
+fn a_map_with_no_channel_of_the_stream_is_a_format_mismatch() {
     let mono = StreamInfo {
         channels: 1,
         ..stream("Desk Mix", "239.10.0.1", 5004)
     };
-    let mut sim = sim(&[sub(1, "Desk Mix", None)]);
+    let mut s = sub(1, "Desk Mix", None);
+    s.map.remove(0);
+    let mut sim = sim(&[s.clone()]);
     let acts = sim.found(&mono, 10);
     assert!(joins(&acts).is_empty());
     assert_eq!(sim.fine(1), Fine::FormatMismatch);
     assert!(said(&acts, 1).unwrap().starts_with("format mismatch"));
 
     // Remapped to channel 1 only: it fits.
-    let mut s = sub(1, "Desk Mix", None);
-    s.map.truncate(1);
+    s.map[0].channel = 1;
     let acts = sim.upsert(&s);
     assert_eq!(joins(&acts), vec![&mono]);
     assert_eq!(sim.fine(1), Fine::Found);

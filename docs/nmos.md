@@ -75,7 +75,7 @@ is BCP-008's, in Anyway Control's `docs/design/nmos-is12.md`.
 |---|---|---|---|
 | Link | Every interface used is up: Linux says so, or packets come in on it | One of two is down; **or it cannot be told** (macOS and Windows, until packets come in) | Down, or its address has gone |
 | Connection (Receiver) | Packets come, none lost or late in the last second, and the sound has not dropped out | One of the two paths brings nothing | No packets for half a second; packets lost or too late to play; not received at all, and why (another device is at its address, say) |
-| Stream (Receiver) | It is a format the engine plays, and packets come | The playout jumps again and again; it plays from another device than the one it is known by; **or no packets, so it cannot be told** | A format the engine cannot play; its packets come, and nothing of them is played |
+| Stream (Receiver) | It is a format the engine plays, and packets come | The playout jumps again and again; it plays from another device than the one it is known by; its sender does not send all the channels used here, and the others play; **or no packets, so it cannot be told** | A format the engine cannot play; its packets come, and nothing of them is played |
 | Transmission (Sender) | Packets leave | | None leave, or the network refused some in the last second, and why |
 | Essence (Sender) | The input gives audio | It gave too little in time; **or nothing is sent, so it cannot be told** | No input device, or too few inputs |
 | Synchronisation | Locked to a PTP leader | The leader changed a moment ago; PTP is locked, but the stream is timed by its own packets; **or it cannot be told** | No lock, or it was lost |

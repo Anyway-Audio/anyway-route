@@ -141,6 +141,40 @@ fn an_add_is_in_the_file_before_it_returns() {
     assert!(c.take_notices().contains(&Notice::Endpoints));
 }
 
+/// A send that loses a channel in use: the alert, the AES70 state and the NMOS monitor say so
+/// while the rest plays, and until the channel is back; the route stays in the patch.
+#[test]
+fn channels_that_are_not_sent_any_more_are_said_everywhere() {
+    use crate::control::host::{receiver_status, CHANNELS_MISSING};
+    use crate::nmos::monitor::stream_reading;
+    use anyway_control_nmos::ncp::monitor::Reading;
+    let d = Dir::new("channels");
+    let mut c = open(&d);
+    let map = [(1, 1), (2, 2)];
+    let id = c.add(1, 1_000, sub(1, "Stream A", &map, None)).unwrap();
+    let mut on_air = |ms: u64, channels: u16, version: u64| {
+        let mut said = sighting("Stream A");
+        said.stream.channels = channels;
+        said.stream.session_version = version;
+        said.stream.destination = "192.0.2.77".parse().unwrap();
+        c.found(ms, ms, said);
+        c.report(ms + 100, ms + 100, id, heard(0));
+        let alerts = c.health().alerts().iter();
+        let alert = alerts.filter(|a| a.kind == AlertKind::ChannelsMissing);
+        let alert: Vec<String> = alert.map(|a| a.text.clone()).collect();
+        let st = c.state(id).unwrap();
+        let bits = receiver_status(st).flags & CHANNELS_MISSING;
+        assert_eq!(st.fine, Fine::Receiving);
+        assert_eq!(c.patch().get(id).unwrap().map.len(), 2);
+        let healthy = stream_reading(st.fine, st.flags, false) == Reading::Healthy;
+        (alert, bits != 0, healthy)
+    };
+    assert_eq!(on_air(1_000, 2, 1), (vec![], false, true));
+    let text = "channels not sent: channel 2 of Stream A is not sent now: the outputs on it are silent, the others play. By itself again when Stream A sends it";
+    assert_eq!(on_air(2_000, 1, 2), (vec![text.to_string()], true, false));
+    assert_eq!(on_air(3_000, 2, 3), (vec![], false, true));
+}
+
 #[test]
 fn a_failed_save_changes_nothing() {
     let d = Dir::new("fail");

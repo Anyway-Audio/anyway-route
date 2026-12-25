@@ -8,6 +8,8 @@
 //! Each numbered rule of the design is marked `Rule N` where it is applied. Rules added after
 //! the design are stated here, where their tests look for them:
 //!
+//! - **Rule 8, channels that are gone.** Of a stream that has not all the channels its map uses, those
+//!   it has play, and `State::not_sent` names the others; with none left it is a format mismatch.
 //! - **Rule 7, moving while missing.** A missing streak runs from the moment a subscription first
 //!   falls silent after audio (or after a join that brought none) until it has audio again; it
 //!   also ends when the subscription is left for any other reason (disabled, no device, no
@@ -316,6 +318,9 @@ pub struct Flags {
     /// Rule 18: receiving, but the playout jumped [`RESYNCING_JUMPS`] times or more within the
     /// last [`RESYNCING_WINDOW_MS`], and has jumped within it since.
     pub resyncing: bool,
+    /// Rule 8: receiving, and the stream does not have all the channels its map uses
+    /// (`State::not_sent`); the others play.
+    pub channels_missing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -350,6 +355,8 @@ pub struct State {
     /// Rule 24: it plays from the first address under another session than its device had there,
     /// and DNS-SD finds the device at the second: it may be another device.
     pub elsewhere: Option<(Ipv4Addr, Ipv4Addr)>,
+    /// Rule 8: the channels its map uses that the stream it receives does not have.
+    pub not_sent: Vec<u16>,
 }
 
 /// Rule 20: why another name at a subscription's address may be its unit's new one.
@@ -931,6 +938,7 @@ impl Sub {
                 shared: None,
                 replaced: None,
                 elsewhere: None,
+                not_sent: Vec::new(),
             },
             shown: None,
             lines: Vec::new(),
@@ -1138,6 +1146,24 @@ impl Sub {
         if std::mem::take(&mut self.unconfirmed) {
             self.state.replaced = None;
             self.set_flag(|f| &mut f.unit_replaced, false, line);
+        }
+    }
+
+    /// Rule 8: which of its channels the stream it receives has not, said when it changes.
+    fn count_channels(&mut self) {
+        let receives = self.state.fine == Fine::Receiving;
+        let j = self.joined.as_ref().filter(|_| receives);
+        let gone = j.map_or_else(Vec::new, |j| not_sent(&self.map, &j.stream));
+        if self.state.not_sent != gone {
+            if !gone.is_empty() {
+                let are = if gone.len() == 1 { "is" } else { "are" };
+                let gone = channels_words(&gone);
+                self.say(format!("{gone} {are} not sent now: playing the others"));
+            } else if receives {
+                self.say("all its channels are sent");
+            }
+            self.state.flags.channels_missing = !gone.is_empty();
+            self.state.not_sent = gone;
         }
     }
 
@@ -1653,14 +1679,35 @@ fn misfit(map: &[MapEntry], stream: &StreamInfo) -> Option<String> {
     if stream.sample_rate != ENGINE_RATE {
         return Some(format!("format mismatch: {} Hz", stream.sample_rate));
     }
+    // What is left of the channels it uses is played; with none left, nothing can be.
     let highest = map.iter().map(|m| m.channel).max().unwrap_or(0);
-    if highest > stream.channels {
+    let gone = not_sent(map, stream);
+    if !gone.is_empty() && map.iter().all(|m| gone.contains(&m.channel)) {
         return Some(format!(
             "format mismatch: channel {highest} of {}",
             stream.channels
         ));
     }
     None
+}
+
+/// Rule 8: the channels of the map that the stream does not have, in order.
+fn not_sent(map: &[MapEntry], stream: &StreamInfo) -> Vec<u16> {
+    let gone = map.iter().map(|m| m.channel);
+    let gone: BTreeSet<u16> = gone.filter(|c| *c > stream.channels).collect();
+    gone.into_iter().collect()
+}
+
+/// "channel 3", "channels 3 and 4", "channels 3, 4 and 7".
+pub fn channels_words(channels: &[u16]) -> String {
+    match channels {
+        [] => "no channel".to_string(),
+        [one] => format!("channel {one}"),
+        [most @ .., last] => {
+            let most: Vec<String> = most.iter().map(u16::to_string).collect();
+            format!("channels {} and {last}", most.join(", "))
+        }
+    }
 }
 
 fn same_address(a: &StreamInfo, b: &StreamInfo) -> bool {
@@ -4340,6 +4387,7 @@ impl Resolver {
             }
             let plays = sub.joined.as_ref().and_then(|j| j.from[0]);
             let plays = plays.filter(|_| sub.state.fine == Fine::Receiving);
+            sub.count_channels();
             let its = plays.filter(|a| sub.unit.as_ref().and_then(|u| u.from) == Some(*a));
             sub.state.elsewhere = its.zip(sub.elsewhere);
             sub.state.renamed = renamed(sub, &self.sources, &self.devices, &names);

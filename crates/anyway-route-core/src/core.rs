@@ -1286,7 +1286,15 @@ impl Core {
                 let name = &s.name;
                 format!("{name} plays from {from} as a new session: another device may have that address now, or its own has two addresses and started again. {}{at}", crate::health::FOUND_AT)
             });
+            let gone = state.filter(|st| !st.not_sent.is_empty()).map(|st| {
+                let (are, them) = match st.not_sent.len() {
+                    1 => ("is", "it"),
+                    _ => ("are", "them"),
+                };
+                format!("{} of {} {are} not sent now: the outputs on {them} are silent, the others play. By itself again when {} sends {them}", crate::resolve::channels_words(&st.not_sent), s.name, s.name)
+            });
             for (kind, detail) in [
+                (AlertKind::ChannelsMissing, gone),
                 (AlertKind::MayBeAnother, another),
                 (AlertKind::AddressTaken, taken),
                 (AlertKind::UnitReplaced, replaced),
@@ -2820,8 +2828,8 @@ impl Core {
                     fine: state.map_or(Fine::Missing, |st| st.fine),
                     flags: state.map(|st| st.flags).unwrap_or_default(),
                     explained: state.is_some_and(|st| {
-                        use crate::resolve::Stranger::{Left, Moved};
-                        matches!(st.stranger, Some(Moved(_) | Left(_)))
+                        use crate::resolve::Stranger::{Another, Left, Moved};
+                        matches!(st.stranger, Some(Moved(_) | Left(_) | Another(_)))
                     }),
                     since_start: self
                         .dropouts

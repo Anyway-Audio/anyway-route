@@ -175,6 +175,9 @@ fn face_fine(f: Fine) -> FaceFine {
     }
 }
 
+/// The flag of a subscription that receives not all the channels it uses, after the face's own.
+pub const CHANNELS_MISSING: u16 = 1024;
+
 /// A subscription's flags as the register's bits.
 pub fn flag_bits(f: &Flags) -> u16 {
     use anyway_control_face::numbers::flags as n;
@@ -189,6 +192,7 @@ pub fn flag_bits(f: &Flags) -> u16 {
         (f.first_path_down, n::FIRST_PATH_DOWN),
         (f.second_path_down, n::SECOND_PATH_DOWN),
         (f.resyncing, n::RESYNCING),
+        (f.channels_missing, CHANNELS_MISSING),
     ]
     .iter()
     .filter(|(on, _)| *on)

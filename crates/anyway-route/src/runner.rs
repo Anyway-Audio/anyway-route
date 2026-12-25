@@ -1214,6 +1214,14 @@ fn not_on_device(outputs: &[usize], channels: usize) -> String {
     }
 }
 
+/// The map without the channels the stream does not have (the resolver says which): the others play.
+fn only_sent(mut map: Vec<Option<u16>>, stream: &StreamInfo) -> Vec<Option<u16>> {
+    for channel in &mut map {
+        *channel = channel.filter(|c| *c < stream.channels);
+    }
+    map
+}
+
 /// Fits a map made for the patch's outputs to a device of `channels`: the outputs it has, and
 /// what to say about those it lacks. None of them on the device is an error.
 fn fit_map(
@@ -2255,6 +2263,7 @@ impl Runner {
             }
             _ => return Ok(()),
         };
+        let feed_map = feed_map.map(|map| only_sent(map, stream));
         // What plays on until the new session sounds: the session that ran, with its feed (or,
         // while that waits for room in the mixer, those before it). Anything else leaves below,
         // which removes its feeds: a feed whose Held is only dropped plays on for good.
@@ -2397,6 +2406,7 @@ impl Runner {
         let Some(held) = self.held.get_mut(&id) else {
             return Ok(());
         };
+        let want = only_sent(want, &held.stream);
         let asked = held.want != want;
         if asked {
             (held.want, held.waits) = (want, None);
@@ -3281,6 +3291,41 @@ pub(crate) mod tests {
         fn feeds(&self) -> usize {
             self.sink.feeds()
         }
+    }
+
+    /// Of a map with a channel the stream does not have, the others play, whether it was so at the
+    /// join or came with a change of the map.
+    #[test]
+    fn channels_the_stream_has_not_are_silent_and_the_others_play() {
+        let Some(interface) = interface() else { return };
+        let mut sender = Sender::start(
+            interface,
+            "anyway-route runner fewer channels",
+            Ipv4Addr::new(239, 69, 251, 74),
+            5174,
+        );
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let mut card = Card::new(&sink, 2);
+        let maps = [[Some(0), Some(5)], [Some(7), Some(1)]];
+        for (i, map) in maps.into_iter().enumerate() {
+            let action = match i {
+                0 => join(&sender.stream),
+                _ => Action::Refeed { id: 1 },
+            };
+            assert_eq!(runner.apply(&action, Some(map.to_vec())), Ok(()));
+            until_playing(&mut runner, &mut card);
+            // Past the change from the map before.
+            for _ in 0..100 {
+                card.run_blocks(1);
+                assert_eq!(report(&mut runner).failed, None);
+            }
+            let heard = card.run_blocks(20).to_vec();
+            let loud = |channel| peak(&Card::channel(&heard, channel, 2)) > 0.01;
+            assert_eq!([loud(0), loud(1)], [i == 0, i == 1]);
+        }
+        runner.stop_all();
+        sender.stop();
     }
 
     #[test]

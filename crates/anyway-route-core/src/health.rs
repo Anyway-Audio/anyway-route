@@ -267,6 +267,8 @@ pub enum AlertKind {
     /// A subscription plays from its device's address under another session, and DNS-SD finds the
     /// device at another address (rule 24): it may be another device. Nothing is changed for it.
     MayBeAnother,
+    /// A subscription receives a stream that has not all the channels it uses; the others play.
+    ChannelsMissing,
 }
 
 /// How alert 23 ends when pointing the subscription at its stream again would play it: a screen
@@ -287,7 +289,7 @@ pub const SAME_BY_SESSION: &str = ", announced as the same session";
 pub const FOUND_AT: &str = "Its device is found at ";
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 33] = [
+    pub const ALL: [AlertKind; 34] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -321,6 +323,7 @@ impl AlertKind {
         AlertKind::RegistryRefuses,
         AlertKind::SoundGivenUp,
         AlertKind::MayBeAnother,
+        AlertKind::ChannelsMissing,
     ];
 
     pub fn number(self) -> u8 {
@@ -358,6 +361,7 @@ impl AlertKind {
             AlertKind::RegistryRefuses => 31,
             AlertKind::SoundGivenUp => 32,
             AlertKind::MayBeAnother => 33,
+            AlertKind::ChannelsMissing => 34,
         }
     }
 
@@ -397,6 +401,7 @@ impl AlertKind {
             AlertKind::RegistryRefuses => "nmos_registry_refuses",
             AlertKind::SoundGivenUp => "sound_given_up",
             AlertKind::MayBeAnother => "may_be_another",
+            AlertKind::ChannelsMissing => "channels_missing",
         }
     }
 
@@ -473,6 +478,7 @@ impl AlertKind {
             AlertKind::RegistryRefuses => "NMOS",
             AlertKind::SoundGivenUp => "the sound keeps standing still",
             AlertKind::MayBeAnother => "another device may be playing",
+            AlertKind::ChannelsMissing => "channels not sent",
         }
     }
 }
