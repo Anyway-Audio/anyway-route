@@ -113,6 +113,7 @@ snapshot() {
 # The app in a window on a virtual display and a session bus of its own, as the user, for 15
 # seconds; what it says is the window's names and the connections to the engine's page (8080).
 cat >"$work/sess.sh" <<'EOS'
+export LANG=C.UTF-8 LC_ALL=C.UTF-8
 anyway-desktop >/tmp/app.out 2>&1 &
 p=$!
 sleep 15
@@ -126,7 +127,7 @@ EOS
 app_session() {
   out=$(podman exec -u tester "$name" sh -c 'dbus-run-session -- xvfb-run -a -s "-screen 0 1280x800x24" sh /work/sess.sh' 2>&1) || { echo "$out"; fail "$1: the app's session"; }
   case "$out" in *ALIVE*) ;; *) echo "$out"; fail "$1: the app did not stay up" ;; esac
-  case "$out" in *'Anyway"'*) ;; *) echo "$out"; fail "$1: the app has no window" ;; esac
+  case "$out" in *'"Anyway-desktop"'*) ;; *) echo "$out"; fail "$1: the app has no window" ;; esac
   session_out=$out
 }
 # With an engine on this computer (on 127.0.0.1): the app finds it, names it in the title ("NAME - Anyway"
