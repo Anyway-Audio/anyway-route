@@ -49,7 +49,7 @@ impl Told {
         let now_ms = (cell.clock)().0;
         let plan = {
             let core = lock(&cell.core);
-            (!core.has_notices()).then(|| LevelPlan::of(core.patch()))
+            (!core.has_notices()).then(|| core.level_plan())
         };
         if let Some(plan) = plan {
             let measured = measured.filter(|(of, _)| *of == plan);
@@ -94,7 +94,7 @@ impl LevelFace {
             let mut measured = None;
             if watched {
                 every.tick().await;
-                let plan = LevelPlan::of(lock(&cell.core).patch());
+                let plan = lock(&cell.core).level_plan();
                 // Off the server's thread: a wide patch is a few ms of reading.
                 let read = tokio::task::spawn_blocking(move || {
                     let frame = source.read(&plan);

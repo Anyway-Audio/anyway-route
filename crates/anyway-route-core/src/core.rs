@@ -197,6 +197,8 @@ struct HeldBack {
 
 pub struct Core {
     patch: Patch,
+    /// The sound outputs beside the engine's card, as they are now.
+    outputs: outputs::Outputs,
     /// The name the default send will take (see NewPatch::send_name); empty = not known.
     send_name: String,
     resolver: Resolver,
@@ -798,6 +800,7 @@ impl Core {
                 caps: ENGINE_CAPS,
             },
             opened_ms: now_ms,
+            outputs: Default::default(),
             labels,
             labels_path,
             seen_generation: 0,
@@ -1538,9 +1541,10 @@ impl Core {
     ) -> Result<(), Refused> {
         // A virtual card's channel removed is not a port, so a controller cannot name it: the
         // subscription's route there is kept, missing, whatever map it is given.
+        // Nor can it name another sound output's while that isn't listed.
         let mut map = map;
-        if let (Some(_), Some(s)) = (self.patch.card, self.patch.get(id)) {
-            let gone = |m: &&MapEntry| !self.patch.has_output(m.output);
+        if let Some(s) = self.patch.get(id) {
+            let gone = |m: &&MapEntry| !self.lists_output(m.output);
             for m in s.map.iter().filter(gone) {
                 if !map.iter().any(|n| n.output == m.output) {
                     map.push(*m);
@@ -2519,6 +2523,7 @@ impl Core {
         for id in changed {
             self.upsert(now_ms, unix_ms, id);
         }
+        self.look_at_outputs(now_ms, unix_ms);
     }
 
     /// One more output (or input) on the virtual card, after the last; answers its number. An
@@ -2833,6 +2838,7 @@ impl Core {
         }
         let acts = self.sends.tick(now_ms);
         self.apply_sends(unix_ms, acts);
+        self.look_at_outputs(now_ms, unix_ms);
         self.health_tick(now_ms, unix_ms);
     }
 
@@ -3879,6 +3885,7 @@ fn not_played(name: &str, state: &State) -> Option<String> {
     })
 }
 
+pub mod outputs;
 #[cfg(test)]
 mod tests;
 

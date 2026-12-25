@@ -264,6 +264,11 @@ pub enum AlertKind {
     /// The engine was ended for a sound that stands still so often (`--watchdog-sound`) that it
     /// is not any more.
     SoundGivenUp,
+    /// A sound output that something is routed to is not here (pulled out): silent, and never
+    /// played on another in its place.
+    OutputAway,
+    /// A sound output that something is routed to is here and could not be opened.
+    OutputFailed,
 }
 
 /// How alert 23 ends when pointing the subscription at its stream again would play it: a screen
@@ -281,7 +286,7 @@ pub const SAME_BY_ID: &str = ", the same device by its ID";
 pub const SAME_BY_SESSION: &str = ", announced as the same session";
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 32] = [
+    pub const ALL: [AlertKind; 34] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -314,6 +319,8 @@ impl AlertKind {
         AlertKind::PatchOverProfile,
         AlertKind::RegistryRefuses,
         AlertKind::SoundGivenUp,
+        AlertKind::OutputAway,
+        AlertKind::OutputFailed,
     ];
 
     pub fn number(self) -> u8 {
@@ -350,6 +357,9 @@ impl AlertKind {
             AlertKind::PatchOverProfile => 30,
             AlertKind::RegistryRefuses => 31,
             AlertKind::SoundGivenUp => 32,
+            // 33 is another branch's (another device may be playing).
+            AlertKind::OutputAway => 34,
+            AlertKind::OutputFailed => 35,
         }
     }
 
@@ -388,6 +398,8 @@ impl AlertKind {
             AlertKind::PatchOverProfile => "patch_over_profile",
             AlertKind::RegistryRefuses => "nmos_registry_refuses",
             AlertKind::SoundGivenUp => "sound_given_up",
+            AlertKind::OutputAway => "output_away",
+            AlertKind::OutputFailed => "output_failed",
         }
     }
 
@@ -401,7 +413,9 @@ impl AlertKind {
             | AlertKind::StepHeld
             | AlertKind::AddressTaken
             | AlertKind::PatchOverProfile
-            | AlertKind::SoundGivenUp => Level::Fail,
+            | AlertKind::SoundGivenUp
+            | AlertKind::OutputAway
+            | AlertKind::OutputFailed => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
             AlertKind::Pinned => Level::Info,
             _ => Level::Warn,
@@ -463,6 +477,8 @@ impl AlertKind {
             }
             AlertKind::RegistryRefuses => "NMOS",
             AlertKind::SoundGivenUp => "the sound keeps standing still",
+            AlertKind::OutputAway => "silent",
+            AlertKind::OutputFailed => "silent, could not be opened",
         }
     }
 }

@@ -1955,6 +1955,7 @@ fn the_speakers_get_their_outputs_once_and_nobody_loses_sound() {
     let before = fs::read(d.file()).unwrap();
 
     let mut c = open(&d);
+    c.offer_outputs(true);
     c.offer_speakers(0, 1_000, true);
     let maps = |p: &Patch| -> Vec<Vec<(u16, u16)>> {
         let of = |s: &Subscription| s.map.iter().map(|e| (e.output, e.channel)).collect();
@@ -3782,4 +3783,257 @@ fn an_edit_held_back_hides_its_own_lines_and_no_others() {
     let seen = c.history().last_seq();
     c.say(3_000, 0, "still here");
     assert_eq!(c.history().since(seen).len(), 1);
+}
+
+fn seen(id: &str, name: &str, channels: u16) -> outputs::SeenOutput {
+    outputs::SeenOutput {
+        id: id.into(),
+        name: name.into(),
+        channels,
+    }
+}
+
+/// The numbers of the ports listed beside the card's, as first and count.
+fn listed(c: &Core) -> Vec<(u16, usize)> {
+    let of = |k: &KnownOutput| (k.first(), k.outputs.len());
+    c.listed_outputs().map(of).collect()
+}
+
+fn standing(c: &Core, kind: AlertKind) -> Option<String> {
+    let all = c.health().alerts();
+    all.iter().find(|a| a.kind == kind).map(|a| a.text.clone())
+}
+
+/// Each sound output keeps its numbers for good: pulled out and back, under another system ID,
+/// renamed, after a restart. It is listed while it is there or routed to, and a minute more.
+#[test]
+fn an_output_keeps_its_numbers_and_is_listed_while_it_matters() {
+    let d = Dir::new("outputs-numbers");
+    let mut c = open(&d);
+    c.outputs_seen(0, 1_000, &[seen("a", "USB", 4)]);
+    assert!(listed(&c).is_empty(), "not offered");
+    c.offer_outputs(true);
+    c.outputs_seen(0, 1_000, &[seen("a", "USB", 4), seen("tv", "TV", 2)]);
+    assert_eq!(listed(&c), [(513, 4), (769, 2)]);
+    assert_eq!(c.patch().output_name(514), Some("USB 2"));
+    c.set_port_name(1_000, true, 514, "Booth".into()).unwrap();
+
+    // Gone with nothing routed: a minute, then no more.
+    c.outputs_seen(1_000, 1_000, &[seen("tv", "TV", 2)]);
+    c.tick(60_000, 1_000);
+    assert_eq!(listed(&c), [(513, 4), (769, 2)]);
+    c.take_notices();
+    c.tick(61_000, 1_000);
+    assert_eq!(listed(&c), [(769, 2)]);
+    assert!(c.take_notices().contains(&Notice::Ports));
+
+    // Back in another socket, under another ID and with another count: the same numbers, and a
+    // person's name stays.
+    c.outputs_seen(62_000, 1_000, &[seen("b", "USB", 6), seen("tv", "TV", 2)]);
+    assert_eq!(listed(&c), [(513, 6), (769, 2)]);
+    let name = |c: &Core, n| c.patch().output_name(n).unwrap().to_string();
+    assert_eq!(
+        (name(&c, 514), name(&c, 518)),
+        ("Booth".into(), "USB 6".into())
+    );
+    // Renamed in the system: found by its ID, and the names nobody gave follow.
+    c.outputs_seen(63_000, 1_000, &[seen("b", "Desk", 6), seen("tv", "TV", 2)]);
+    assert_eq!(
+        (name(&c, 513), name(&c, 514)),
+        ("Desk 1".into(), "Booth".into())
+    );
+    // Never a guess between two of one name.
+    c.outputs_seen(64_000, 1_000, &[]);
+    let two = [seen("x", "Desk", 2), seen("y", "Desk", 2)];
+    c.outputs_seen(65_000, 1_000, &two);
+    let ids = |c: &Core| -> Vec<(u8, String)> {
+        let known = c.patch().known_outputs.iter();
+        known.map(|k| (k.block, k.id.clone())).collect()
+    };
+    let is = |b: u8, id: &str| (b, id.to_string());
+    assert_eq!(ids(&c), [is(2, "b"), is(3, "tv"), is(4, "x"), is(5, "y")]);
+
+    drop(c);
+    let mut c = open(&d);
+    c.offer_outputs(true);
+    c.outputs_seen(0, 1_000, &[seen("y", "Desk", 2)]);
+    assert_eq!(listed(&c), [(1_281, 2)]);
+    assert_eq!(saved(&d).version, 6);
+}
+
+/// What is remembered is bounded, and what is there or routed to never makes room for another.
+#[test]
+fn no_more_outputs_are_kept_than_can_be_told() {
+    let d = Dir::new("outputs-most");
+    let mut c = open(&d);
+    c.offer_outputs(true);
+    let many = |from: usize| -> Vec<outputs::SeenOutput> {
+        let one = |n| seen(&format!("id {n}"), &format!("Device {n}"), 2);
+        (from..from + 29).map(one).collect()
+    };
+    c.outputs_seen(0, 1_000, &many(0));
+    assert_eq!(c.patch().known_outputs.len(), 29);
+    c.add(0, 1_000, sub(1, "a", &[(513, 1)], None)).unwrap();
+    // All others: each gets the place of one that is gone, but for the one routed to.
+    c.outputs_seen(1_000, 1_000, &many(100));
+    let known = &c.patch().known_outputs;
+    assert_eq!((known.len(), known[0].id.as_str()), (29, "id 0"));
+    assert!(known[1..].iter().all(|k| k.id.len() == 6), "{known:?}");
+    let all = c.history().since(0);
+    let lines = all.iter().filter(|e| e.line.contains("is not offered"));
+    let lines = lines.count();
+    assert_eq!(lines, 1, "said once");
+    let blocks: BTreeSet<u8> = known.iter().map(|k| k.block).collect();
+    assert_eq!(blocks, (2..=30).collect());
+
+    // By channels too: 1,024 ports at most.
+    let d = Dir::new("outputs-most-channels");
+    let mut c = open(&d);
+    c.offer_outputs(true);
+    let wide: Vec<_> = (0..9)
+        .map(|n| seen(&format!("w{n}"), "Wide", 300))
+        .collect();
+    c.outputs_seen(0, 1_000, &wide);
+    assert_eq!(
+        listed(&c),
+        [(513, 256), (769, 256), (1_025, 256), (1_281, 256)]
+    );
+    assert_eq!(crate::patch::MAX_KNOWN_CHANNELS, 4 * 256);
+    // Names that could not be kept don't get into the file.
+    let odd = [seen("odd", &format!("a\u{7}b{}", "é".repeat(200)), 2)];
+    let d = Dir::new("outputs-odd-name");
+    let mut c = open(&d);
+    c.offer_outputs(true);
+    c.outputs_seen(0, 1_000, &odd);
+    assert_eq!(saved(&d).known_outputs, c.patch().known_outputs);
+}
+
+/// Pulled out, an output that is routed to stays listed for as long as that lasts, and one alert
+/// says it; a stream that is off asks nothing of it. The Speakers are named with what they are.
+#[test]
+fn an_output_that_is_gone_is_told_and_its_routes_stay() {
+    let d = Dir::new("outputs-gone");
+    let mut c = open(&d);
+    c.offer_outputs(true);
+    c.offer_speakers(0, 1_000, false);
+    c.speakers_are(0, 1_000, "Laptop", true);
+    c.outputs_seen(0, 1_000, &[seen("usb", "USB", 2), seen("lap", "Laptop", 2)]);
+    c.add(0, 1_000, sub(1, "a", &[(1, 1), (257, 1), (514, 2)], None))
+        .unwrap();
+    assert_eq!(c.blocks_in_use(), [1, 2].into());
+    c.output_is(0, 1_000, 2, outputs::OutputState::Plays);
+    assert_eq!(standing(&c, AlertKind::OutputAway), None);
+
+    c.outputs_seen(1_000, 1_000, &[seen("lap", "Laptop", 2)]);
+    c.speakers_are(1_000, 1_000, "Booth", false);
+    c.tick(500_000, 1_000);
+    let away = "silent: Speakers: Booth is not here; USB is not here";
+    assert_eq!(standing(&c, AlertKind::OutputAway).as_deref(), Some(away));
+    assert_eq!(listed(&c), [(257, 2), (513, 2), (769, 2)]);
+    let there: Vec<bool> = c.output_groups().iter().map(|g| g.there).collect();
+    assert_eq!(there, [false, false, true]);
+
+    c.speakers_are(500_000, 1_000, "Booth", true);
+    c.output_is(
+        500_000,
+        1_000,
+        1,
+        outputs::OutputState::Failed("busy".into()),
+    );
+    let away = "silent: USB is not here";
+    assert_eq!(standing(&c, AlertKind::OutputAway).as_deref(), Some(away));
+    let failed = "silent, could not be opened: Speakers: Booth: busy";
+    assert_eq!(
+        standing(&c, AlertKind::OutputFailed).as_deref(),
+        Some(failed)
+    );
+
+    c.set_enabled(500_000, 1_000, 1, false).unwrap();
+    c.tick(500_000, 1_000);
+    assert_eq!(standing(&c, AlertKind::OutputAway), None);
+    assert_eq!(standing(&c, AlertKind::OutputFailed), None);
+    assert_eq!(listed(&c).len(), 3, "its route stays, so its column does");
+}
+
+/// A controller that isn't told of the speakers cannot name them in the map it sends: what is
+/// routed to them is kept, and plays when they are back.
+#[test]
+fn a_map_from_a_controller_that_does_not_see_the_speakers_keeps_them() {
+    let d = Dir::new("outputs-kept");
+    let mut c = open(&d);
+    c.offer_outputs(true);
+    c.offer_speakers(0, 1_000, false);
+    c.speakers_are(0, 1_000, "Laptop", true);
+    c.add(0, 1_000, sub(1, "a", &[(1, 1), (257, 1), (258, 2)], None))
+        .unwrap();
+    let numbers = |c: &Core| -> Vec<u16> {
+        let mut all: Vec<u16> = c
+            .patch()
+            .get(1)
+            .unwrap()
+            .map
+            .iter()
+            .map(|m| m.output)
+            .collect();
+        all.sort();
+        all
+    };
+    let entry = |output, channel| MapEntry { output, channel };
+    // The speakers are out: still listed, being routed to, so the map sent has them.
+    c.speakers_are(1_000, 1_000, "Laptop", false);
+    c.tick(900_000, 1_000);
+    assert_eq!(listed(&c), [(257, 2)]);
+    c.set_map(
+        900_000,
+        1_000,
+        1,
+        vec![entry(2, 1), entry(257, 1), entry(258, 2)],
+    )
+    .unwrap();
+    assert_eq!(numbers(&c), [2, 257, 258]);
+    // The engine is started with --no-speakers: not listed, and the map sent lacks them.
+    c.offer_outputs(false);
+    c.tick(900_000, 1_000);
+    assert!(listed(&c).is_empty());
+    c.set_map(900_000, 1_000, 1, vec![entry(3, 1)]).unwrap();
+    assert_eq!(numbers(&c), [3, 257, 258]);
+    c.offer_outputs(true);
+    c.speakers_are(900_000, 1_000, "Laptop", true);
+    // Told of them, a person takes them off.
+    c.set_map(900_000, 1_000, 1, vec![entry(3, 1)]).unwrap();
+    assert_eq!(numbers(&c), [3]);
+}
+
+/// Levels are told by the place in the list of ports, so a further output's come after the
+/// card's, whatever its number.
+#[test]
+fn the_levels_are_in_the_order_of_the_ports() {
+    let d = Dir::new("outputs-levels");
+    let mut c = open(&d);
+    c.offer_outputs(true);
+    c.offer_speakers(0, 1_000, false);
+    c.speakers_are(0, 1_000, "Laptop", true);
+    c.outputs_seen(0, 1_000, &[seen("usb", "USB", 3)]);
+    c.add(0, 1_000, sub(1, "a", &[(2, 1), (258, 2), (515, 3)], None))
+        .unwrap();
+    let plan = c.level_plan();
+    assert_eq!(
+        (plan.outputs, plan.more.clone()),
+        (4, vec![(257, 2), (513, 3)])
+    );
+    let from = |n: u16| Some((1, n));
+    let receives = [
+        None,
+        from(0),
+        None,
+        None, // the card's four
+        None,
+        from(1), // the speakers
+        None,
+        None,
+        from(2), // the USB device's three
+    ];
+    assert_eq!(plan.receives, receives);
+    let frame = plan.unmeasured();
+    assert_eq!((frame.outputs.len(), frame.receives.len()), (9, 9));
 }

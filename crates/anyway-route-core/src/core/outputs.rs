@@ -1,0 +1,369 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! The computer's sound outputs beside the engine's card: which are known, which are there, and
+//! how each fares. The engine looks at the system and opens them; here is what of that is kept,
+//! listed as ports and told to people.
+//!
+//! An output keeps its numbers for good ([`KnownOutput`]). It is listed while it is there, for as
+//! long as anything is routed to it, and for [`LISTED_AFTER_MS`] after: so its columns stay while
+//! something is asked of it, and one pulled out for a moment moves nothing.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{Core, Notice};
+use crate::health::AlertKind;
+use crate::levels::LevelPlan;
+use crate::patch::{
+    KnownOutput, BLOCK_OUTPUTS, MAX_KNOWN_CHANNELS, MAX_KNOWN_OUTPUTS, SPEAKERS_BLOCK,
+};
+
+/// How long an output with nothing routed to it stays listed once it is gone.
+pub const LISTED_AFTER_MS: u64 = 60_000;
+/// The most bytes of a device's name that its outputs' names begin with.
+const NAME_BYTES: usize = 64;
+
+/// A sound output of the computer, as the system lists it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SeenOutput {
+    /// The system's ID of it.
+    pub id: String,
+    pub name: String,
+    pub channels: u16,
+}
+
+/// How an output fares.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum OutputState {
+    /// Nothing is routed to it, or it is just being opened.
+    #[default]
+    Ready,
+    /// It is open: what is routed to it is heard there.
+    Plays,
+    /// It could not be opened, and why; it is tried again.
+    Failed(String),
+}
+
+/// The outputs one sound device has in the patch, as a controller is told of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputGroup {
+    pub block: u8,
+    /// The number of its first output.
+    pub first: u16,
+    pub channels: u16,
+    pub name: String,
+    /// The Speakers: the output the computer uses now. Else its own name.
+    pub now: String,
+    pub there: bool,
+    pub state: OutputState,
+}
+
+#[derive(Default)]
+struct Now {
+    there: bool,
+    gone_ms: Option<u64>,
+    state: OutputState,
+    /// The device's name ("Speakers" play on another at times).
+    name: String,
+}
+
+/// What of the outputs is not in the patch file.
+#[derive(Default)]
+pub(super) struct Outputs {
+    /// The engine plays on other outputs than its card at all.
+    offered: bool,
+    now: BTreeMap<u8, Now>,
+    /// The blocks listed at the last look.
+    listed: Vec<u8>,
+    /// The Speakers are to play on what the computer uses now.
+    moves: bool,
+    /// Said that there are more outputs than are kept.
+    full: bool,
+}
+
+/// The names of a device's outputs from `from` on: the device's, with the output's number.
+fn names(device: &str, from: usize, to: usize) -> impl Iterator<Item = String> + '_ {
+    (from + 1..=to).map(move |n| output_name(device, n))
+}
+
+fn output_name(device: &str, n: usize) -> String {
+    let end = (0..=NAME_BYTES.min(device.len()))
+        .rev()
+        .find(|end| device.is_char_boundary(*end));
+    let device = device[..end.unwrap_or(0)].trim();
+    match device {
+        "" => format!("Output {n}"),
+        device => format!("{device} {n}"),
+    }
+}
+
+/// A name as the patch file takes it: no control characters, and not too long.
+fn clean(name: &str) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).collect();
+    crate::patch::cut_text(name.trim()).to_string()
+}
+
+impl Core {
+    /// The engine plays on other outputs than its card, or (`--no-speakers`) on none: then they
+    /// are not listed, and routes on them are kept, silent.
+    pub fn offer_outputs(&mut self, on: bool) {
+        self.outputs.offered = on;
+    }
+
+    /// The sound outputs the system has now, but for the engine's own card. One not known yet
+    /// gets a block of numbers; one that is known is found again by its ID, or else by its name,
+    /// where that means one alone.
+    pub fn outputs_seen(&mut self, now_ms: u64, unix_ms: u64, seen: &[SeenOutput]) {
+        let before = self.patch.known_outputs.clone();
+        let mut there = BTreeSet::new();
+        for output in seen {
+            if output.id.is_empty() || output.channels == 0 {
+                continue;
+            }
+            let output = SeenOutput {
+                name: clean(&output.name),
+                channels: output.channels.min(BLOCK_OUTPUTS),
+                id: output.id.clone(),
+            };
+            if let Some(block) = self.know(unix_ms, &output, seen) {
+                there.insert(block);
+                self.outputs.now.entry(block).or_default().name = output.name;
+            }
+        }
+        for known in &self.patch.known_outputs {
+            if known.block == SPEAKERS_BLOCK {
+                continue;
+            }
+            let now = self.outputs.now.entry(known.block).or_default();
+            let is = there.contains(&known.block);
+            if now.there && !is {
+                now.gone_ms = Some(now_ms);
+            }
+            now.there = is;
+        }
+        let known = &self.patch.known_outputs;
+        self.outputs
+            .now
+            .retain(|block, _| known.iter().any(|k| k.block == *block));
+        if *known != before {
+            self.patch.version = self.patch.file_version();
+            self.save_remembered(now_ms, unix_ms);
+            self.notices.push(Notice::Ports);
+        }
+        self.look_at_outputs(now_ms, unix_ms);
+    }
+
+    /// The block of an output that is there, made if it has none; None: there is no place.
+    fn know(&mut self, unix_ms: u64, output: &SeenOutput, seen: &[SeenOutput]) -> Option<u8> {
+        let others = |k: &&mut KnownOutput| k.block != SPEAKERS_BLOCK;
+        let all = &self.patch.known_outputs;
+        let by_id = all.iter().find(|k| k.id == output.id).map(|k| k.block);
+        // The same name, and nobody else has it, there or remembered.
+        let by_name = || {
+            let mut named = all
+                .iter()
+                .filter(|k| k.block != SPEAKERS_BLOCK && k.name == output.name);
+            let one = named.next().filter(|_| named.next().is_none())?;
+            let alone = seen.iter().filter(|s| clean(&s.name) == output.name);
+            let gone = seen.iter().all(|s| s.id != one.id);
+            (alone.count() == 1 && gone && !output.name.is_empty()).then_some(one.block)
+        };
+        let block = by_id.or_else(by_name);
+        let channels = usize::from(output.channels);
+        if let Some(block) = block {
+            let mut all = self.patch.known_outputs.iter_mut();
+            let known = all.by_ref().filter(others).find(|k| k.block == block)?;
+            for (n, name) in (1..).zip(known.outputs.iter_mut()) {
+                // One a person has not named goes by the device's name.
+                if *name == output_name(&known.name, n) {
+                    *name = output_name(&output.name, n);
+                }
+            }
+            // Fewer channels than before (another profile): the numbers of the rest stay known.
+            let had = known.outputs.len();
+            known.outputs.extend(names(&output.name, had, channels));
+            known.id.clone_from(&output.id);
+            known.name.clone_from(&output.name);
+            return Some(block);
+        }
+        let block = self.free_block(channels, seen);
+        if block.is_none() && !std::mem::replace(&mut self.outputs.full, true) {
+            let line = format!(
+                "the sound output {} is not offered: no more than {MAX_KNOWN_OUTPUTS} with {MAX_KNOWN_CHANNELS} channels are, and the others are there or in use",
+                output.name
+            );
+            self.say(unix_ms, 0, line);
+        }
+        let block = block?;
+        self.patch.known_outputs.push(KnownOutput {
+            block,
+            id: output.id.clone(),
+            name: output.name.clone(),
+            outputs: names(&output.name, 0, channels).collect(),
+        });
+        self.patch.known_outputs.sort_by_key(|k| k.block);
+        self.outputs.now.remove(&block);
+        Some(block)
+    }
+
+    /// A block for a new output of `channels`. When all are taken, one that is not there and has
+    /// nothing routed to it gives its own up.
+    fn free_block(&mut self, channels: usize, seen: &[SeenOutput]) -> Option<u8> {
+        loop {
+            let all = &self.patch.known_outputs;
+            let taken: usize = all.iter().map(|k| k.outputs.len()).sum();
+            let last = SPEAKERS_BLOCK + MAX_KNOWN_OUTPUTS as u8 - 1;
+            let free = (SPEAKERS_BLOCK + 1..=last).find(|b| all.iter().all(|k| k.block != *b));
+            if let Some(block) = free.filter(|_| taken + channels <= MAX_KNOWN_CHANNELS) {
+                return Some(block);
+            }
+            let unused = |k: &KnownOutput| {
+                let there = seen.iter().any(|s| s.id == k.id);
+                k.block != SPEAKERS_BLOCK && !there && !self.has_route(k.block)
+            };
+            let at = all.iter().position(unused)?;
+            let gone = self.patch.known_outputs.remove(at);
+            self.outputs.now.remove(&gone.block);
+        }
+    }
+
+    /// The output the Speakers are now, by its name, and whether it is there.
+    pub fn speakers_are(&mut self, now_ms: u64, unix_ms: u64, name: &str, there: bool) {
+        let now = self.outputs.now.entry(SPEAKERS_BLOCK).or_default();
+        if now.there && !there {
+            now.gone_ms = Some(now_ms);
+        }
+        let name = clean(name);
+        if (now.there, &now.name) != (there, &name) {
+            (now.there, now.name) = (there, name);
+            self.notices.push(Notice::Ports);
+        }
+        self.look_at_outputs(now_ms, unix_ms);
+    }
+
+    /// How the output of `block` fares, as the engine finds.
+    pub fn output_is(&mut self, now_ms: u64, unix_ms: u64, block: u8, state: OutputState) {
+        let now = self.outputs.now.entry(block).or_default();
+        if now.state != state {
+            now.state = state;
+            self.notices.push(Notice::Ports);
+            self.look_at_outputs(now_ms, unix_ms);
+        }
+    }
+
+    fn is_there(&self, block: u8) -> bool {
+        self.outputs.now.get(&block).is_some_and(|n| n.there)
+    }
+
+    /// Whether any stream, on or off, is routed to an output of `block`.
+    fn has_route(&self, block: u8) -> bool {
+        let maps = self.patch.subscriptions.iter().flat_map(|s| &s.map);
+        maps.into_iter().any(|m| block_of(m.output) == block)
+    }
+
+    /// The blocks a stream that is on is routed to: those the engine opens.
+    pub fn blocks_in_use(&self) -> BTreeSet<u8> {
+        let on = self.patch.subscriptions.iter().filter(|s| s.enabled);
+        let blocks = on.flat_map(|s| &s.map).map(|m| block_of(m.output));
+        blocks.filter(|b| *b > 0).collect()
+    }
+
+    fn lists(&self, now_ms: u64, block: u8) -> bool {
+        let gone = self.outputs.now.get(&block).and_then(|n| n.gone_ms);
+        self.outputs.offered
+            && (self.is_there(block)
+                || self.has_route(block)
+                || gone.is_some_and(|at| now_ms.saturating_sub(at) < LISTED_AFTER_MS))
+    }
+
+    /// Whether controllers are told of this output, and so may route to it or take a route off.
+    pub(super) fn lists_output(&self, output: u16) -> bool {
+        self.patch.has_output(output)
+            && (block_of(output) == 0 || self.outputs.listed.contains(&block_of(output)))
+    }
+
+    /// The outputs beside the card that are listed, in the order of their numbers.
+    pub fn listed_outputs(&self) -> impl Iterator<Item = &KnownOutput> {
+        let known = self.patch.known_outputs.iter();
+        known.filter(|k| self.outputs.listed.contains(&k.block))
+    }
+
+    /// What is measured while somebody watches the levels.
+    pub fn level_plan(&self) -> LevelPlan {
+        let more = self.listed_outputs().map(|k| (k.first(), k.outputs.len()));
+        LevelPlan::with(&self.patch, more.collect())
+    }
+
+    /// A person has the Speakers play on what the computer uses now, theirs being gone. The
+    /// engine takes it at its next pass.
+    pub fn move_speakers(&mut self) -> bool {
+        let known = self.lists_output(u16::from(SPEAKERS_BLOCK) * BLOCK_OUTPUTS + 1);
+        self.outputs.moves |= known;
+        known
+    }
+
+    /// Whether that was asked for, once.
+    pub fn take_move(&mut self) -> bool {
+        std::mem::take(&mut self.outputs.moves)
+    }
+
+    /// The same as groups, for a controller to draw.
+    pub fn output_groups(&self) -> Vec<OutputGroup> {
+        let group = |k: &KnownOutput| {
+            let now = self.outputs.now.get(&k.block);
+            OutputGroup {
+                block: k.block,
+                first: k.first(),
+                channels: k.outputs.len() as u16,
+                name: k.name.clone(),
+                now: now.map_or(String::new(), |n| n.name.clone()),
+                there: now.is_some_and(|n| n.there),
+                state: now.map(|n| n.state.clone()).unwrap_or_default(),
+            }
+        };
+        self.listed_outputs().map(group).collect()
+    }
+
+    /// What is listed, and the alerts of what is routed to an output and not heard there: after
+    /// anything that may change them, and at each tick.
+    pub(super) fn look_at_outputs(&mut self, now_ms: u64, unix_ms: u64) {
+        let blocks = self.patch.known_outputs.iter().map(|k| k.block);
+        let listed: Vec<u8> = blocks.filter(|b| self.lists(now_ms, *b)).collect();
+        if listed != self.outputs.listed {
+            self.outputs.listed = listed;
+            self.notices.push(Notice::Ports);
+        }
+        let in_use = self.blocks_in_use();
+        let (mut away, mut failed) = (Vec::new(), Vec::new());
+        for group in self.output_groups() {
+            if !in_use.contains(&group.block) {
+                continue;
+            }
+            // The Speakers are named with the device they are, where that is known.
+            let name = match group.now.as_str() {
+                now if group.block == SPEAKERS_BLOCK && !now.is_empty() => {
+                    format!("{}: {now}", group.name)
+                }
+                _ => group.name,
+            };
+            match group.state {
+                _ if !group.there => away.push(format!("{name} is not here")),
+                OutputState::Failed(why) => failed.push(format!("{name}: {why}")),
+                _ => {}
+            }
+        }
+        for (kind, which) in [
+            (AlertKind::OutputAway, away),
+            (AlertKind::OutputFailed, failed),
+        ] {
+            let on = !which.is_empty();
+            let (changes, moved) = self.health.hold(kind, on, unix_ms, which.join("; "));
+            self.take_held(unix_ms, changes, moved);
+        }
+    }
+}
+
+/// The block an output number is of; 0 is the engine's card.
+pub fn block_of(output: u16) -> u8 {
+    (output.saturating_sub(1) / BLOCK_OUTPUTS) as u8
+}

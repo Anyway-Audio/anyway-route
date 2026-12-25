@@ -2061,6 +2061,10 @@ impl Runner {
     /// Where the levels of the device's outputs and of each session are read, into `points`.
     pub(crate) fn level_points(&self, points: &mut Points) {
         points.outputs = self.cards.get(0).and_then(|s| s.levels());
+        let others = self.cards.0.iter().filter(|(block, _)| **block > 0);
+        points.others = others
+            .filter_map(|(block, sink)| Some((*block, sink.levels()?)))
+            .collect();
         points.receives = self
             .held
             .iter()

@@ -34,6 +34,8 @@ pub const NEWEST_VERSION: u32 = OUTPUTS_VERSION;
 pub const BLOCK_OUTPUTS: u16 = 256;
 /// The most sound outputs beside the engine's card that are remembered.
 pub const MAX_KNOWN_OUTPUTS: usize = 30;
+/// The most outputs those have together: every one is a port a controller reads.
+pub const MAX_KNOWN_CHANNELS: usize = 1_024;
 /// The block of the Speakers: the output the computer uses.
 pub const SPEAKERS_BLOCK: u8 = 1;
 /// The most outputs, and the most inputs, a virtual sound card has (the device core's
@@ -1021,6 +1023,12 @@ impl Patch {
             if self.known_outputs[..i].iter().any(|o| o.block == k.block) {
                 return Err(format!("known_output {} is there twice", k.block));
             }
+        }
+        let known: usize = self.known_outputs.iter().map(|k| k.outputs.len()).sum();
+        if known > MAX_KNOWN_CHANNELS {
+            return Err(format!(
+                "the sound outputs have {known} channels: at most {MAX_KNOWN_CHANNELS} are kept"
+            ));
         }
         if !self.known_outputs.is_empty() && self.outputs.len() > usize::from(BLOCK_OUTPUTS) {
             return Err(format!(
