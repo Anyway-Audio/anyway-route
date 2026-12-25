@@ -28,8 +28,9 @@ pub const REST_MS: u64 = 800;
 /// matrix, and say so before.
 pub const DIRECT_MS: u64 = 5 * 60_000;
 pub const DIRECT_SAYS_MS: u64 = 30_000;
-/// How long TAKE waits for a device, or a send, that is not there (a link lost for a moment)
-/// before its edits leave the count.
+/// How long TAKE waits for a device, or a send, that is not there or not read (a link lost for a
+/// moment) before its edits leave the count. Names of one edit that change a third time within it
+/// hold TAKE no longer.
 pub const LOST_MS: u64 = 10_000;
 /// The page's beat ([`Take::beat`]) away for this long: the computer or the phone slept.
 pub const SLEPT_MS: u64 = 5000;
@@ -283,7 +284,7 @@ fn read<'a>(devices: &'a [Device], id: &str, name: &str) -> Result<&'a Device, N
     match asked(devices, id) {
         Some(d) => Ok(d),
         None if find(devices, id).is_some_and(|d| d.reachable) => {
-            not(Fit::Waits, name, " is being read")
+            not(Fit::Gone, name, " is being read")
         }
         None => not(Fit::Gone, name, " is not reachable"),
     }
@@ -316,6 +317,14 @@ struct Edit {
     was_words: String,
     /// Why it waits, or is out: "Stagebox B Out 1 changed elsewhere".
     why: String,
+    /// What to know of it: it was planned on another device than the one it is on now.
+    note: String,
+    /// Its fault was there when the list was opened.
+    seen: bool,
+    /// What the list last said of it, when that changed, and how often in a row.
+    told: String,
+    told_at: u64,
+    told_times: u32,
 }
 
 impl Edit {
@@ -373,12 +382,13 @@ impl Edit {
         e.fit = Fit::Holds;
         e.lost_at = None;
         e.why.clear();
+        e.seen = false;
         Ok(e)
     }
 
     /// Every text a reload keeps, in its order.
     #[inline(never)]
-    fn texts(&mut self) -> [&mut String; 15] {
+    fn texts(&mut self) -> [&mut String; 16] {
         [
             &mut self.device,
             &mut self.who,
@@ -395,7 +405,38 @@ impl Edit {
             &mut self.was_words,
             &mut self.why,
             &mut self.also,
+            &mut self.note,
         ]
+    }
+
+    /// Whether the list says another thing of it now than at the last check, and TAKE waits for
+    /// whoever reads it.
+    fn told_anew(&mut self, now: u64) -> bool {
+        let words = [
+            &self.device_name,
+            &self.out,
+            &self.from,
+            &self.was_words,
+            &self.also,
+        ];
+        let told = words.map(String::as_str).join("\n");
+        let was = std::mem::replace(&mut self.told, told);
+        if was.is_empty() || was == self.told {
+            return false;
+        }
+        if now >= self.told_at + LOST_MS {
+            self.told_times = 0;
+        }
+        self.told_at = now;
+        self.told_times += 1;
+        self.told_times < 3
+    }
+
+    /// Planned anew after `was`: said when that was on another device.
+    fn moved_from(&mut self, was: &Edit) {
+        if self.who != was.who || self.from_who != was.from_who {
+            self.note = " · another device than before".into();
+        }
     }
 
     fn line(&self) -> Line {
@@ -464,6 +505,8 @@ struct Taken {
     /// It gave no answer in time: what was last read of it may not be so any more.
     silent: bool,
     taken: bool,
+    /// Of a take before the last one, whose failure nobody has seen yet.
+    old: bool,
     /// What its output plays now, in words; none while its device cannot be asked.
     now: Option<(Vec<Plays>, String)>,
 }
@@ -475,7 +518,7 @@ pub struct Take {
     edits: Vec<Edit>,
     /// The button takes no press before this.
     rest_until: u64,
-    /// When the count last changed by another's doing.
+    /// When the list last changed by another's doing, so that TAKE rests.
     count_at: Option<u64>,
     /// The last press in the matrix, or when the last edit went.
     pressed_at: u64,
@@ -594,9 +637,30 @@ impl Take {
         }
     }
 
-    /// Whether TAKE takes a press: every device of the plan read, and something to take.
-    fn ready(&self, live: bool) -> bool {
-        live && self.count() > 0 && self.edits.iter().all(|e| e.fit != Fit::Waits)
+    /// Why TAKE takes no press now; "" when it does.
+    fn why_not(&self, now: u64, live: bool) -> String {
+        if !live {
+            return "Not connected: TAKE waits".into();
+        }
+        if let Some(e) = self.edits.iter().find(|e| e.fit == Fit::Waits) {
+            // A plan a reload kept waits until its devices are read.
+            return if e.why.is_empty() {
+                format!("{} is being read", e.device_name)
+            } else {
+                e.why.clone()
+            };
+        }
+        if self.count() == 0 {
+            return self.edits.first().map_or(String::new(), |e| e.why.clone());
+        }
+        // One take at a time: the one before has not been answered yet.
+        if let Some(t) = self.last.iter().find(|t| !t.answered) {
+            return format!("The last TAKE waits for {}", t.edit.device_name);
+        }
+        if self.count_at.is_some_and(|at| now < at + REST_MS) {
+            return "The list has just changed".into();
+        }
+        String::new()
     }
 
     /// Unlocked with nothing planned: it does not stay so by itself.
@@ -627,7 +691,7 @@ impl Take {
             self.pressed_at = now;
         }
         let rows = rows_of(m);
-        let before = self.saved();
+        let before = self.count();
         if live {
             self.edits.retain_mut(|e| {
                 fit(e, &rows, devices, now);
@@ -639,8 +703,13 @@ impl Take {
             }
             bring(&mut self.edits, devices);
         }
-        // Another's doing: the count, or anything that the list says.
-        if self.saved() != before {
+        // Another's doing: the count, or anything that the list says. A name that comes and goes
+        // does not hold TAKE for good: it takes by the devices, not by their names.
+        let mut held = self.count() != before;
+        for e in &mut self.edits {
+            held |= e.told_anew(now);
+        }
+        if held {
             self.count_at = Some(now);
         }
         for t in &mut self.last {
@@ -678,13 +747,18 @@ impl Take {
                 self.forget();
             }
             Mode::Edit if !self.edits.is_empty() => {
-                // One take at a time: the one before has not been answered yet.
-                let busy = self.last.iter().any(|t| !t.answered);
-                if busy || !self.ready(live) || self.count_at.is_some_and(|at| down < at + REST_MS)
-                {
+                if !self.why_not(down, live).is_empty() {
                     return false;
                 }
-                self.last.clear();
+                // What failed before and nobody has seen stays in the list, but for the outputs
+                // of this take.
+                self.forget();
+                let edits = &self.edits;
+                self.last
+                    .retain(|t| !t.taken && !edits.iter().any(|e| e.col() == t.edit.col()));
+                for t in &mut self.last {
+                    t.old = true;
+                }
                 for edit in std::mem::take(&mut self.edits) {
                     self.last.push(Taken {
                         answered: edit.out_of_it(),
@@ -692,6 +766,7 @@ impl Take {
                         edit,
                         silent: false,
                         taken: false,
+                        old: false,
                         now: None,
                     });
                 }
@@ -705,9 +780,10 @@ impl Take {
         false
     }
 
-    /// The last take's result goes, once it is over: something else begins.
+    /// The last take's result goes, once it is over: something else begins. Not a failure that
+    /// nobody has seen.
     fn forget(&mut self) {
-        if self.ended.is_some() {
+        if self.ended.is_some() && (self.seen || !self.failed()) {
             self.last.clear();
             self.ended = None;
         }
@@ -748,6 +824,9 @@ impl Take {
     /// The list is open: what was wrong is seen.
     pub fn opened(&mut self) {
         self.seen = true;
+        for e in &mut self.edits {
+            e.seen = !e.why.is_empty();
+        }
     }
 
     /// The `n`th edit of the list, dropped.
@@ -784,10 +863,13 @@ impl Take {
         e.output = c.output;
         e.on = !c.on;
         e.row.clone_from(r);
-        let edit = match e.now(devices, Some(&rows), true) {
+        let mut edit = match e.now(devices, Some(&rows), true) {
             Ok(e) => e,
             Err((_, why)) => return why,
         };
+        if let Some(i) = at.filter(|_| anew) {
+            edit.moved_from(&self.edits[i]);
+        }
         if let Some(why) = d.and_then(|d| planned(d, &[edit.line()]).err()) {
             return format!("{}: {why}", edit.said());
         }
@@ -796,7 +878,6 @@ impl Take {
         }
         let mut said = edit.said();
         let at = self.put(edit);
-        self.seen = false;
         bring(&mut self.edits, devices);
         let also = &self.edits[at].also;
         if !also.is_empty() {
@@ -824,18 +905,25 @@ impl Take {
             if t.taken {
                 continue;
             }
-            let e = t.edit.now(devices, Some(&rows), true).unwrap_or_else(|_| {
+            let e = match t.edit.now(devices, Some(&rows), true) {
+                Ok(mut e) => {
+                    e.moved_from(&t.edit);
+                    e
+                }
                 // Not to be read now: as it was planned, and judged when it can be.
-                let mut e = t.edit;
-                e.fit = Fit::Waits;
-                e.lost_at = None;
-                e
-            });
+                Err(_) => {
+                    let mut e = t.edit;
+                    e.fit = Fit::Waits;
+                    e.lost_at = None;
+                    e.why.clear();
+                    e
+                }
+            };
             if !self.edits.iter().any(|x| x.col() == e.col()) {
                 self.put(e);
             }
         }
-        self.seen = false;
+        self.ended = None;
         bring(&mut self.edits, devices);
         self.mode = Mode::Edit;
     }
@@ -918,34 +1006,44 @@ impl Take {
         if self.ended.is_none() {
             return String::new();
         }
-        let all = self.last.len();
-        let n = self.last.iter().filter(|t| t.taken).count();
-        if n == all {
+        let of = |old: bool| self.last.iter().filter(move |t| t.old == old);
+        let all = of(false).count();
+        let n = of(false).filter(|t| t.taken).count();
+        let before = of(true).filter(|t| !t.taken).count();
+        let mut out = if n == all {
             format!("{all} taken")
         } else {
             format!("{n} of {all} taken")
+        };
+        if before > 0 {
+            out = format!("{out}, {before} not before");
         }
+        out
     }
 
     /// What a draw needs: the button, the line under the tabs, and each crossing's mark.
     pub fn state(&self, m: &Matrix, now: u64, live: bool) -> State {
         let planned = self.mode == Mode::Edit && !self.edits.is_empty();
-        let first = |f: Fit| self.edits.iter().find(|e| e.fit == f);
+        let why_not = if planned {
+            self.why_not(now, live)
+        } else {
+            String::new()
+        };
         let failed = self.failed();
         let mut result = self.result();
         if let Some(clock) = &self.ended {
             result.push(' ');
             result.push_str(clock);
         }
-        let mut bad = String::new();
-        if let Some(e) = first(Fit::Changed)
-            .or_else(|| first(Fit::Gone))
-            .filter(|_| !self.seen)
-        {
-            bad.clone_from(&e.why);
-        } else if failed && !(planned && self.seen) {
-            bad.clone_from(&result);
-        }
+        let fault = self.edits.iter().find(|e| e.out_of_it() && !e.seen);
+        // A grey TAKE says why, whatever else there is; then what nobody has seen yet.
+        let resting = self.count_at.is_some_and(|at| now < at + REST_MS);
+        let bad = match fault {
+            Some(e) if why_not.is_empty() || resting => e.why.clone(),
+            _ if !why_not.is_empty() => why_not.clone(),
+            _ if failed && !(planned && self.seen) => result.clone(),
+            _ => String::new(),
+        };
         let quiet = match self.mode {
             Mode::Locked => result,
             _ if self.idle()
@@ -953,17 +1051,14 @@ impl Take {
             {
                 "Locks in 30 s".into()
             }
-            Mode::Edit => match first(Fit::Waits) {
-                Some(e) if live => e.why.clone(),
-                _ => "Edits wait for TAKE".into(),
-            },
+            Mode::Edit => "Edits wait for TAKE".into(),
             Mode::Direct => "Each press switches at once".into(),
         };
         State {
             mode: self.mode,
             word: self.word(),
             planned,
-            off: planned && !self.ready(live),
+            off: !why_not.is_empty(),
             bad,
             quiet,
             failed,
@@ -1006,18 +1101,20 @@ impl Take {
             };
             let after = match e.out_of_it() {
                 true => String::new(),
-                _ => format!("was {}", e.was_words),
+                _ => format!("was {}{}", e.was_words, e.note),
+            };
+            // One that waits says why, as one that is out does.
+            let after = if e.why.is_empty() {
+                after
+            } else {
+                String::new()
             };
             l.steps.push(ListStep {
                 heading: e.device_name.clone(),
                 out: e.out.clone(),
                 what: if e.on { e.from.clone() } else { "off".into() },
                 mark,
-                red: if e.out_of_it() {
-                    e.why.clone()
-                } else {
-                    String::new()
-                },
+                red: e.why.clone(),
                 after,
                 also: also_line("also starts: ", e),
                 cancel: format!("Cancel: {}", e.said()),
@@ -1087,7 +1184,7 @@ impl Take {
     /// reload loses: what became of it is read from the devices).
     pub fn saved(&self) -> String {
         let mut out = String::new();
-        let mut one = |e: &Edit, taking: bool| {
+        let mut one = |e: &Edit, taking: u32| {
             let mut put = |t: &str| {
                 out.extend(t.chars().filter(|c| ![FIELD, EDIT].contains(c)));
                 out.push(FIELD);
@@ -1102,7 +1199,7 @@ impl Take {
                 e.row.channel.into(),
                 e.on.into(),
                 (e.fit == Fit::Changed).into(),
-                taking.into(),
+                taking,
             ] {
                 put(&n.to_string());
             }
@@ -1114,10 +1211,15 @@ impl Take {
             out.push(EDIT);
         };
         for e in &self.edits {
-            one(e, false);
+            one(e, 0);
         }
-        for t in self.last.iter().filter(|t| !t.answered) {
-            one(&t.edit, true);
+        // All of a take that is not over: what is done of it counts too.
+        if self.ended.is_none() {
+            for t in &self.last {
+                let mut e = t.edit.clone();
+                e.why.clone_from(&t.error);
+                one(&e, 1 + u32::from(t.old));
+            }
         }
         out
     }
@@ -1128,7 +1230,7 @@ impl Take {
         for one in saved.split(EDIT) {
             let f: Vec<&str> = one.split(FIELD).collect();
             // Its fields, three for each channel played, and what follows the last mark: "".
-            if f.len() < 23 || f.len() % 3 != 2 {
+            if f.len() < 24 || !f.len().is_multiple_of(3) {
                 continue;
             }
             let mut e = Edit::default();
@@ -1136,7 +1238,7 @@ impl Take {
                 to.push_str(t);
             }
             let num = |i: usize| f[i].parse::<u32>().unwrap_or(0);
-            for i in (22..f.len() - 1).step_by(3) {
+            for i in (23..f.len() - 1).step_by(3) {
                 e.was.push(Plays {
                     name: f[i].to_string(),
                     channel: num(i + 1) as u16,
@@ -1146,19 +1248,20 @@ impl Take {
             if !e.from_who.is_empty() {
                 e.row.kind = RowKind::Engine;
             }
-            e.send = (num(15), num(16) as u16);
-            e.output = num(17) as u16;
-            e.row.channel = num(18) as u16;
-            e.on = num(19) == 1;
-            if num(20) == 1 {
+            e.send = (num(16), num(17) as u16);
+            e.output = num(18) as u16;
+            e.row.channel = num(19) as u16;
+            e.on = num(20) == 1;
+            if num(21) == 1 {
                 e.fit = Fit::Changed;
             }
-            if num(21) == 1 {
+            if num(22) > 0 {
                 t.ended = Some(clock.to_string());
                 t.last.push(Taken {
+                    error: std::mem::take(&mut e.why),
+                    old: num(22) == 2,
                     edit: e,
                     answered: true,
-                    error: String::new(),
                     silent: false,
                     taken: false,
                     now: None,
@@ -1187,13 +1290,17 @@ fn fit(e: &mut Edit, rows: &[RowAt], devices: &[Device], now: u64) {
         // Until it is planned anew, whatever is so now.
         _ if e.fit == Fit::Changed => {}
         Ok(is) => *e = is,
-        Err((f, why)) => {
+        Err((mut f, why)) => {
+            if f == Fit::Gone && now.saturating_sub(*e.lost_at.get_or_insert(now)) < LOST_MS {
+                f = Fit::Waits;
+            }
+            // A new fault, or one more that leaves the count: not seen yet.
+            if f != e.fit || why != e.why {
+                e.seen = false;
+            }
             e.fit = f;
             e.why = why;
             e.also.clear();
-            if f == Fit::Gone && now.saturating_sub(*e.lost_at.get_or_insert(now)) < LOST_MS {
-                e.fit = Fit::Waits;
-            }
         }
     }
 }

@@ -24,6 +24,7 @@ listed at its end.
   marked and not taken: an output, the input that a send's channel carries, a send renamed or made
   anew, another device at the same address (known by its device ID). When part of a take fails, the
   page says which, why, and what plays now.
+- **A grey Take says why**, and no device holds the others for more than 10 s.
 - A stopped subscription is started whole. The list says so before the take ("also starts: Out 2"),
   and in Direct the line does.
 - **On a phone** the matrix's header shrinks to 48 px while one scrolls, and the line above it is

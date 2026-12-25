@@ -70,7 +70,7 @@ function pageOf(browser, t, url) {
     on: () => browser.evaluate(`[...document.querySelectorAll('#matrix button.x[aria-pressed="true"]')].map((b) => b.title.split(':')[0]).sort()`),
     list: () => browser.evaluate(`(() => { const s = ['trace', 'sheet'].map((id) => document.getElementById(id)).find((n) => !n.hidden); return s ? { in: s.id, text: s.innerText.replace(/\\s+/g, ' ') } : null; })()`),
     /** What the list says will be done, line by line: {device, out, what, also}; none of those in red. */
-    planned: () => browser.evaluate(`(() => { const out = []; let device = ''; for (const n of document.querySelectorAll('#trace-body h3, #trace-body ol.steps > li')) { if (n.tagName === 'H3') { device = n.textContent; continue; } if (n.querySelector('.problem')) continue; const lines = [...n.querySelectorAll('.s')].map((x) => x.textContent); out.push({ device, out: n.querySelector('.k').textContent, what: n.children[1].textContent, also: (lines.find((x) => x.startsWith('also starts: ')) ?? '').slice(13).split(', ').filter(Boolean) }); } return out; })()`),
+    planned: () => browser.evaluate(`(() => { const out = []; let device = ''; for (const n of document.querySelectorAll('#trace-body h3, #trace-body ol.steps > li')) { if (n.tagName === 'H3') { device = n.textContent; continue; } if (n.querySelector('.problem') || !n.querySelector('button.mk')) continue; const lines = [...n.querySelectorAll('.s')].map((x) => x.textContent); out.push({ device, out: n.querySelector('.k').textContent, what: n.children[1].textContent, also: (lines.find((x) => x.startsWith('also starts: ')) ?? '').slice(13).split(', ').filter(Boolean) }); } return out; })()`),
   };
   return p;
 }
@@ -115,7 +115,8 @@ export async function takes(browser, t) {
     await until("no routes", () => every().every((x) => x === "off"));
   };
   const others = (mine) => all.filter((e) => e !== mine).map((e) => `engine=${encodeURIComponent(e.ws)}`).join("&");
-  const page = pageOf(browser, t, `http://127.0.0.1:${aWeb}/?${others(A)}`);
+  const url = `http://127.0.0.1:${aWeb}/?${others(A)}`;
+  const page = pageOf(browser, t, url);
   const said = async (peer, w, what) => ok(await until(what, () => same(every(), w)).catch(() => false), `take: ${what} (${JSON.stringify(every())})`);
   const NOTHING = ["off", "off", "off", "off", "off", "off"];
 
@@ -506,6 +507,114 @@ export async function takes(browser, t) {
   }
   await t.viewport(browser, false, 900);
   await browser.evaluate(`document.body.style.minHeight = ''; window.scrollTo(0, 0)`);
+  // List opened and closed: what goes wrong after it is said all the same, and a grey TAKE says why.
+  await t.lockTo(browser, "locked");
+  await clear();
+  await sleep(900);
+  await page.press();
+  await page.cell("Mix 1", col(A, 1));
+  await page.cell("Mix 2", col(B, 1));
+  await page.cell("Stage 1", col(C, 1));
+  await page.says("Take 3");
+  await sleep(900);
+  await browser.evaluate(`document.getElementById('more').click()`);
+  ok((await page.list())?.in === "sheet", "why: the list is a sheet at 900 px");
+  await browser.evaluate(`document.getElementById('sheet-close').click()`);
+  await other(ca, "Stage", 1, 1);
+  await page.says("Take 2");
+  l = await page.lock();
+  ok(l.bad && l.line === "Console Out 1 changed elsewhere", `why: a fault after the list was opened is said (${JSON.stringify(l)})`);
+  await browser.evaluate(`document.getElementById('more').click()`);
+  await browser.evaluate(`document.getElementById('sheet-close').click()`);
+  await sleep(1200);
+  l = await page.lock();
+  ok(!l.bad && !l.off, `why: seen, it is not said again (${JSON.stringify(l)})`);
+  C.child.stoppedByTest = true;
+  C.child.kill("SIGINT");
+  await until("TAKE grey", async () => ((x) => x.off && x.line.startsWith("Front"))(await page.lock()), 40000).catch(() => {});
+  l = await page.lock();
+  ok(l.word === "Take 2" && l.off && l.bad && l.line === "Front fill amp is not reachable", `why: a grey TAKE says why (${JSON.stringify(l)})`);
+  await browser.evaluate(`document.getElementById('more').click()`);
+  const waits = (await page.list())?.text;
+  ok(/OUT 1 Stage · 1 In 1 Front fill amp is not reachable/.test(waits), `why: and the list does at its line (${waits})`);
+  if (SHOTS) await screenshot(browser, join(SHOTS, "why-waits.png"), { x: 0, y: 0, width: 900, height: 700 });
+  await browser.evaluate(`document.getElementById('sheet-close').click()`);
+  await sleep(300);
+  l = await page.lock();
+  ok(l.off && l.bad, `why: while it is grey the reason stays, seen or not (${JSON.stringify(l)})`);
+  await until("out of the count", async () => ((x) => x.word === "Take 1" && !x.off)(await page.lock()), 20000);
+  ok(true, "why: after 10 s it holds the others no longer");
+  C.child = (await startEngine("Amp", allow, C.web, { name: "Front fill amp" })).child;
+  await page.read(3);
+  await until("read here", () => cc.reachable && !cc.snapshot().endpointsStale, 40000);
+  // One take waits for a device that does not answer: the next says so, and what failed is kept.
+  await t.lockTo(browser, "locked");
+  await clear();
+  await sleep(900);
+  await page.press();
+  await page.cell("Stage 1", col(C, 1));
+  await page.cell("Stage 1", col(B, 1));
+  await page.says("Take 2");
+  await sleep(900);
+  C.child.kill("SIGSTOP");
+  await page.press();
+  await until("Stagebox A's part", () => set(cb, 1) === "Stage 1");
+  // Reloaded in the middle of it: the counts are those of the whole take.
+  await browser.navigate(url);
+  await until("the result", async () => /taken/.test((await page.lock()).line), 40000);
+  await until("the count", async () => (await page.lock()).line.startsWith("1 of 2 taken")).catch(() => {});
+  l = await page.lock();
+  ok(l.bad && l.line.startsWith("1 of 2 taken"), `why: after a reload in the middle of a take the counts are true (${JSON.stringify(l)})`);
+  C.child.kill("SIGCONT");
+  await page.open(3, {});
+  await until("read here", () => cc.reachable && !cc.snapshot().endpointsStale, 40000);
+  await t.lockTo(browser, "locked");
+  await clear();
+  await sleep(900);
+  await page.press();
+  await page.cell("Stage 1", col(C, 1));
+  await page.says("Take 1");
+  await sleep(900);
+  C.child.kill("SIGSTOP");
+  await page.press();
+  await sleep(1000);
+  await page.press();
+  await page.cell("Mix 1", col(A, 1));
+  await sleep(1000);
+  l = await page.lock();
+  ok(l.off && l.line === "The last TAKE waits for Front fill amp", `why: while the take before waits, TAKE is grey and says for whom (${JSON.stringify(l)})`);
+  await until("TAKE ready", async () => ((x) => !x.off && x.word === "Take 1")(await page.lock()), 60000);
+  await page.press();
+  await until("theirs", () => set(ca, 1) === "Mix 1");
+  await until("the result", async () => /taken/.test((await page.lock()).line));
+  l = await page.lock();
+  const both = await page.list();
+  ok(l.bad && l.line.startsWith("1 taken, 1 not before") && /NOT TAKEN OUT 1 Front fill amp ← Stage · 1 In 1 .* TAKEN 1 OUT 1 Console ← Mix/.test(both?.text), `why: then it is taken, and the failure before it is not lost (${JSON.stringify([l, both])})`);
+  C.child.kill("SIGCONT");
+  await page.read(3);
+  await until("read here", () => cc.reachable && !cc.snapshot().endpointsStale, 40000);
+  await page.open(3, { width: 900 });
+  // A name that comes and goes all the time.
+  await clear();
+  await sleep(900);
+  await page.press();
+  await page.cell("Mix 1", col(A, 1));
+  await page.says("Take 1");
+  let flicker = true;
+  const flickers = (async () => {
+    for (let i = 0; flicker; i++) await ca.rename(i % 2 ? "Console" : "Desk"), await sleep(300);
+    await ca.rename("Console");
+  })();
+  await sleep(3000);
+  let presses = 0;
+  while (set(ca, 1) !== "Mix 1" && presses < 8) {
+    await page.press();
+    presses += 1;
+    await sleep(400);
+  }
+  flicker = false;
+  await flickers;
+  ok(set(ca, 1) === "Mix 1" && presses <= 3, `why: a name that flickers does not hold TAKE (${presses} presses)`);
   // List under the focus, and somebody else makes the last edit: Enter is no Direct.
   await t.lockTo(browser, "locked");
   await clear();
@@ -563,9 +672,25 @@ export async function takes(browser, t) {
   await browser.evaluate(`document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 0)`);
   await t.pressOn(browser, "#direct");
   l = await page.lock();
-  ok(l.word === "Direct" && l.line === "Direct. Next time, hold the lock", `take: the word beside the line does the same (${JSON.stringify(l)})`);
+  ok(l.word === "Direct" && l.line === "Each press switches at once", `take: the word beside the line does the same (${JSON.stringify(l)})`);
   await page.open(3, { keep: true });
   ok((await page.word()) === "Locked", "take: a reload ends Direct");
+
+  // Direct after 270 s without a press, by a page's clock that runs four times as fast (under the
+  // 5 s from one beat to the next that count as a sleep). 75 s long: with E2E_SLOW=1.
+  if (process.env.E2E_SLOW) {
+    const undo = await browser.before(`{ const now = performance.now.bind(performance); performance.now = () => now() * 4; }`);
+    await page.open(3, { keep: true });
+    await t.lockTo(browser, "direct");
+    await page.cell("Vox 1", col(A, 2));
+    await until("done", async () => / · on/.test((await page.lock()).line));
+    await until("the warning", async () => (await page.lock()).line === "Locks in 30 s", 90000);
+    ok((await page.word()) === "Direct", "take: in Direct it says that it locks soon, over what was done last");
+    await page.says("Locked", 20000);
+    ok(true, "take: and it locks");
+    await undo();
+    await page.open(3, { keep: true });
+  }
 
   // --- the keyboard
   await browser.evaluate(`document.getElementById('lock').focus()`);
@@ -725,6 +850,12 @@ export async function takes(browser, t) {
     }
     for (let i = roll(3); i > 0; i--) await change();
     const p = roll(2) ? page : page2;
+    // Names are what the check below knows the list's devices by: here and on the page the same.
+    const title = (e) => `document.querySelector('#matrix th.device[data-engine=${JSON.stringify(key(e))}]')?.title`;
+    await until("the page has the names", async () => {
+      const has = await p.browser.evaluate(`JSON.stringify([${all.map(title).join(", ")}])`);
+      return JSON.parse(has).every((x, i) => x?.includes(peers[i].identity.name));
+    });
     // At times at once, so that the change and the take cross on the way.
     if (roll(3)) await sleep(1200);
     const before = sounds();

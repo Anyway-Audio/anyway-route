@@ -199,7 +199,9 @@ pub fn fine_text(fine: crate::resolve::Fine) -> &'static str {
 /// A refusal by an engine in words (the page's `refusalText`), one short line.
 pub fn refusal_text(status: OcaStatus) -> String {
     match status {
-        OcaStatus::ParameterOutOfRange => "the engine refused it (out of range)".to_string(),
+        OcaStatus::ParameterOutOfRange => {
+            "the engine no longer has it, or does not take that value".to_string()
+        }
         OcaStatus::ParameterError => "the engine refused it (a bad name or value)".to_string(),
         OcaStatus::BufferOverflow => "the engine has no room for another subscription".to_string(),
         OcaStatus::DeviceError => "the engine could not save its patch".to_string(),

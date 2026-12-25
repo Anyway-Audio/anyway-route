@@ -280,10 +280,10 @@ fn a_device_that_goes_is_waited_for_then_leaves_the_count() {
     t.check(&m, &ds, 1000, true);
     let s = t.state(&m, 1000, true);
     assert_eq!((s.word.as_str(), s.off), ("Take 2", true));
-    assert_eq!(s.quiet, "Console is not reachable");
+    assert_eq!(s.bad, "Console is not reachable");
     assert!(!t.press("Take 2", 3000, 3000, true));
     t.check(&m, &ds, 1000 + LOST_MS, true);
-    let s = t.state(&m, 1000 + LOST_MS, true);
+    let s = t.state(&m, 1000 + LOST_MS + REST_MS, true);
     assert_eq!((s.word.as_str(), s.off), ("Take 1", false));
     assert_eq!(s.bad, "Console is not reachable");
     // Back, and as it was: counted again.
@@ -368,6 +368,9 @@ fn another_device_at_the_address_is_not_the_planned_one() {
     is_device(&mut ds, "c", 8);
     t.check(&m, &ds, 1000, true);
     let s = t.state(&m, 1000, true);
+    assert_eq!((s.word.as_str(), s.off), ("Take 1", true), "it rests");
+    assert_eq!(s.bad, "Console is another device now");
+    let s = t.state(&m, 1000 + REST_MS, true);
     assert_eq!((s.word.as_str(), s.off), ("Take 1", false));
     assert_eq!(s.bad, "Console is another device now");
     assert_eq!(t.list().steps[0].mark, "refused");
@@ -470,7 +473,7 @@ fn a_send_channel_with_another_input_is_not_the_planned_sound() {
     t.check(&m, &ds, 1000, true);
     let s = t.state(&m, 1000, true);
     assert_eq!(
-        (s.off, s.quiet.as_str()),
+        (s.off, s.bad.as_str()),
         (true, "Stagebox A is not reachable")
     );
     let said = edit().edit(&m, &ds, &row_of(&m, "Stage 1-8", 1), &col_key("c", 2));
@@ -588,6 +591,212 @@ fn what_a_stopped_subscription_brings_is_said_before() {
     assert_eq!(t.list().title, "2 taken");
     assert_eq!(t.list().steps[0].also, "also started: In 2, In 4, In 5");
     assert!(plays(at(&mut ds, "c"), 2).iter().all(|p| p.on));
+}
+
+/// Once the list was opened, each new fault is said again.
+#[test]
+fn a_fault_after_the_list_was_opened_is_said() {
+    let (m, mut ds) = mockup_system();
+    let mut t = edit();
+    let snare = row_of(&m, "Stage 1-8", 2);
+    t.edit(&m, &ds, &snare, &col_key("c", 1));
+    t.edit(&m, &ds, &snare, &col_key("l", 1));
+    t.edit(&m, &ds, &snare, &col_key("amp", 1));
+    t.opened();
+    route(&mut ds, "c", "Laptop play", 1, 1, true);
+    let m = redraw(&ds);
+    t.check(&m, &ds, 5000, true);
+    let bad = |t: &Take, at| t.state(&m, at, true).bad;
+    assert_eq!(bad(&t, 9000), "Console In 1 changed elsewhere");
+    t.opened();
+    t.check(&m, &ds, 9000, true);
+    assert_eq!(bad(&t, 9000), "", "seen");
+    let mut late = ds.clone();
+    route(&mut late, "l", "Laptop play", 1, 1, true);
+    t.check(&redraw(&late), &late, 10_000, true);
+    assert_eq!(bad(&t, 20_000), "Laptop Rec 1 changed elsewhere");
+    t.opened();
+    // One that waits, and then leaves the count: said both times, seen or not.
+    at(&mut late, "amp").reachable = false;
+    t.check(&redraw(&late), &late, 30_000, true);
+    assert_eq!(bad(&t, 30_000), "Amp rack is not reachable");
+    t.opened();
+    t.check(&redraw(&late), &late, 30_000 + LOST_MS, true);
+    let s = t.state(&m, 50_000, true);
+    assert_eq!((s.word.as_str(), s.off), ("Take 0", true));
+    assert_eq!(s.bad, "Amp rack is not reachable");
+    t.opened();
+    let bad = t.state(&m, 50_000, true).bad;
+    assert_eq!(bad, "Amp rack is not reachable", "a grey TAKE 0 says why");
+}
+
+/// A grey TAKE says why, in the line and at the line of the list; and nothing holds it for good.
+#[test]
+fn a_take_that_cannot_be_pressed_says_why() {
+    let (m, mut ds) = mockup_system();
+    let mut t = edit();
+    let snare = row_of(&m, "Stage 1-8", 2);
+    t.edit(&m, &ds, &snare, &col_key("c", 1));
+    t.edit(&m, &ds, &snare, &col_key("l", 1));
+    t.opened();
+    let said = |t: &Take, at, live| {
+        let s = t.state(&m, at, live);
+        assert_eq!(
+            s.off,
+            !t.clone().press(&t.word(), at, at, live),
+            "{}",
+            s.bad
+        );
+        assert!(!s.off || !s.bad.is_empty());
+        (s.word, s.bad)
+    };
+    at(&mut ds, "c").endpoints_stale = true;
+    t.check(&m, &ds, 1000, true);
+    let of = |w: &str, b: &str| (w.to_string(), b.to_string());
+    assert_eq!(said(&t, 1000, true), of("Take 2", "Console is being read"));
+    assert_eq!(t.list().steps[0].red, "Console is being read");
+    assert_eq!(t.list().steps[0].mark, "coming");
+    assert_eq!(t.list().steps[1].red, "");
+    // Read for good, it leaves the count as a lost one does.
+    t.check(&m, &ds, 1000 + LOST_MS - 1, true);
+    assert_eq!(t.word(), "Take 2");
+    t.check(&m, &ds, 1000 + LOST_MS, true);
+    assert_eq!(
+        said(&t, 12_000, true),
+        of("Take 1", "Console is being read")
+    );
+    at(&mut ds, "c").endpoints_stale = false;
+    t.check(&m, &ds, 20_000, true);
+    assert_eq!(
+        said(&t, 20_100, true),
+        of("Take 2", "The list has just changed")
+    );
+    assert_eq!(said(&t, 21_000, true), of("Take 2", ""));
+    assert_eq!(
+        said(&t, 21_000, false),
+        of("Take 2", "Not connected: TAKE waits")
+    );
+    // A plan that a reload kept.
+    let again = Take::restored(&t.saved(), "");
+    assert_eq!(said(&again, 1, true).1, "Console is being read");
+    // The take before waits for a device that does not answer.
+    assert!(t.press("Take 2", 21_000, 21_000, true));
+    t.answered("c", "", "14:32");
+    t.press("Locked", 30_000, 30_000, true);
+    t.edit(&m, &ds, &snare, &col_key("amp", 1));
+    assert_eq!(said(&t, 31_000, true).1, "The last TAKE waits for Laptop");
+    t.answered("l", "", "14:33");
+    assert!(!t.state(&m, 31_000, true).off);
+}
+
+/// A name that comes and goes holds TAKE once, not for good.
+#[test]
+fn a_name_that_flickers_does_not_hold_take() {
+    let (_, mut ds) = mockup_system();
+    is_device(&mut ds, "c", 7);
+    let m = redraw(&ds);
+    let mut t = edit();
+    t.edit(&m, &ds, &row_of(&m, "Stage 1-8", 2), &col_key("c", 1));
+    let mut held = 0;
+    for i in 0..100u64 {
+        let now = 1000 + i * 400;
+        at(&mut ds, "c").name = ["Console", "Desk"][i as usize % 2].into();
+        t.check(&redraw(&ds), &ds, now, true);
+        held += u32::from(t.state(&m, now, true).off);
+    }
+    // The second change holds it on from the first.
+    assert!((1..=5).contains(&held), "{held}");
+    assert_eq!(t.list().steps[0].heading, "Desk");
+    assert!(t.press("Take 1", 41_000, 41_000, true));
+}
+
+/// What failed, and nobody has seen, outlives the next take.
+#[test]
+fn a_failure_nobody_has_seen_outlives_the_next_take() {
+    let (m, mut ds) = mockup_system();
+    let snare = row_of(&m, "Stage 1-8", 2);
+    let mut t = edit();
+    t.edit(&m, &ds, &snare, &col_key("c", 1));
+    t.edit(&m, &ds, &snare, &col_key("l", 1));
+    t.edit(&m, &ds, &snare, &col_key("lobby", 1));
+    assert!(t.press("Take 3", 10, 10, true));
+    carry(&mut t, &mut ds, &["l", "lobby"]);
+    let m = redraw(&ds);
+    t.check(&m, &ds, 20, true);
+    let seen = t.clone();
+    let next = |mut t: Take, open: bool| {
+        if open {
+            t.opened();
+        }
+        let mut ds = ds.clone();
+        t.press("Locked", 5000, 5000, true);
+        assert_eq!(t.state(&m, 5000, true).failed, !open);
+        t.edit(&m, &ds, &snare, &col_key("amp", 1));
+        t.edit(&m, &ds, &snare, &col_key("lobby", 1));
+        assert!(t.press("Take 2", 6000, 6000, true));
+        // Reloaded in the middle of it.
+        let kept = Take::restored(&t.saved(), "14:50");
+        carry(&mut t, &mut ds, &[]);
+        let m = redraw(&ds);
+        [t, kept].map(|mut t| {
+            t.check(&m, &ds, 6100, true);
+            let l = t.list();
+            (
+                l.title,
+                l.again,
+                l.steps.len(),
+                t.state(&m, 6100, true).failed,
+            )
+        })
+    };
+    let kept = (
+        "2 taken, 1 not before".to_string(),
+        "Plan 1 again".to_string(),
+        3,
+        true,
+    );
+    assert_eq!(next(t, false), [kept.clone(), kept]);
+    let gone = ("2 taken".to_string(), String::new(), 2, false);
+    assert_eq!(next(seen, true), [gone.clone(), gone]);
+}
+
+/// Planned again after another device came to the address: the list says that it is another.
+#[test]
+fn planned_again_on_another_device_it_says_so() {
+    let (_, mut ds) = mockup_system();
+    is_device(&mut ds, "c", 7);
+    let m = redraw(&ds);
+    let snare = row_of(&m, "Stage 1-8", 2);
+    let c1 = col_key("c", 1);
+    let mut t = edit();
+    t.edit(&m, &ds, &snare, &c1);
+    t.edit(&m, &ds, &snare, &col_key("l", 1));
+    let mut anew = t.clone();
+    is_device(&mut ds, "c", 8);
+    let was = "was Stage 1-8 · 1 Kick · another device than before";
+    anew.check(&m, &ds, 100, true);
+    anew.edit(&m, &ds, &snare, &c1);
+    assert_eq!(anew.list().steps[0].after, was);
+    assert!(t.press("Take 2", 10, 10, true));
+    carry(&mut t, &mut ds, &[]);
+    t.check(&redraw(&ds), &ds, 20, true);
+    t.again(&m, &ds);
+    t.check(&m, &ds, 5000, true);
+    assert_eq!(
+        (t.word().as_str(), t.list().steps[0].after.as_str()),
+        ("Take 1", was)
+    );
+    let mut kept = Take::restored(&t.saved(), "");
+    kept.check(&m, &ds, 1, true);
+    assert_eq!(kept.list().steps[0].after, was);
+    // On the same one, nothing is said.
+    let mut t = edit();
+    t.edit(&m, &ds, &snare, &c1);
+    route(&mut ds, "c", "Laptop play", 1, 1, true);
+    let m = redraw(&ds);
+    t.check(&m, &ds, 100, true);
+    t.edit(&m, &ds, &snare, &c1);
+    assert_eq!(t.list().steps[0].after, "was Laptop play · 1 Play L");
 }
 
 /// Unlocked with nothing planned, it locks after a sleep, whichever clock stood still, and after
@@ -1065,7 +1274,10 @@ fn a_take_does_what_its_list_said_or_nothing() {
                         continue;
                     }
                     let mut list: Vec<Said> = Vec::new();
-                    for s in steps.into_iter().filter(|s| s.red.is_empty()) {
+                    for s in steps
+                        .into_iter()
+                        .filter(|s| s.red.is_empty() && !s.cancel.is_empty())
+                    {
                         let i = ds.iter().position(|d| d.name == s.heading).unwrap();
                         let port = ports_of(&ds[i]).0.into_iter().find(|p| p.name == s.out);
                         let also = s.also.strip_prefix("also starts: ").unwrap_or("");

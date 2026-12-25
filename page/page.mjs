@@ -3695,11 +3695,14 @@ function start() {
     if (!holding) text(ui.lock, word);
     ui.lock.className = `lock ${planned ? "take" : m}`;
     attr(ui.lock, "aria-disabled", off ? "true" : null);
-    attr(ui.lock, "title", planned ? (off ? quiet : null) : m === "locked" ? "Locked: a tap looks" : quiet);
+    attr(ui.lock, "title", planned ? (off ? bad : null) : m === "locked" ? "Locked: a tap looks" : quiet);
     ui.lock.hidden = false;
     // Where no list stands open beside the grid, the line scrolls away: the button does not.
     text(ui.beside, bad);
     ui.beside.title = bad;
+    // Grey for a moment only, mostly: it must not look so longer than it is.
+    clearTimeout(greyTimer);
+    if (off) greyTimer = setTimeout(beat, 250);
     const was = marks;
     marks = new Map(list.map(([row, col, kind, words]) => [crossKey(row, col), [kind, words, row, col]]));
     for (const [k, [kind, , row, col]] of was) if (!marks.has(k)) paintMark(row, col, null, kind);
@@ -3724,6 +3727,7 @@ function start() {
   }
   // The edits outlive a reload, not the tab.
   let keptEdits = "";
+  let greyTimer = 0;
   function keepEdits(v) {
     keptEdits = v;
     try {
@@ -3835,10 +3839,15 @@ function start() {
   window.addEventListener("pagehide", leave);
   // After a sleep, or five minutes, what is unlocked with nothing planned is locked: told by a beat,
   // and before any press is heard.
-  const beat = () => {
-    if (!lockDo("beat", "", "", Date.now())) return;
-    say("");
+  // Unlocked, it is drawn each second as well: how long a device is waited for, and when it locks,
+  // move with nothing else to draw.
+  const beat = (ev) => {
+    const ended = lockDo("beat", "", "", Date.now());
+    if (ended) say("");
+    if (!ended && (ev || mode === "locked")) return;
+    const was = JSON.stringify(lockIs);
     drawLock();
+    if (JSON.stringify(lockIs) !== was) drawTrace();
   };
   setInterval(beat, 1000);
   for (const type of ["pointerdown", "keydown", "click"]) document.addEventListener(type, beat, true);
@@ -3861,7 +3870,7 @@ function start() {
   });
   // A button of its own: List under somebody's finger or focus never becomes it.
   ui.direct.addEventListener("click", () => {
-    say(lockDo("hold") || "Direct. Next time, hold the lock");
+    say(lockDo("hold"));
     drawLock();
   });
   $("trace-close").addEventListener("click", () => (traced === null && lockIs.planned ? cancelEdits() : closeTrace()));
@@ -3896,7 +3905,9 @@ function start() {
     drawLine();
   };
   function drawLine() {
-    const [strong, t] = lockIs.bad ? ["", lockIs.bad] : told[0] || told[1] ? told : ["", lockIs.quiet];
+    // That it locks soon goes before what was done last.
+    const soon = lockIs.quiet.startsWith("Locks in");
+    const [strong, t] = lockIs.bad ? ["", lockIs.bad] : !soon && (told[0] || told[1]) ? told : ["", lockIs.quiet];
     if (ui.status.title !== strong + t || (ui.status.firstElementChild === null) !== (strong === "")) {
       ui.status.replaceChildren(...(strong ? [el("b", "", strong)] : []), t);
       ui.status.title = strong + t;
@@ -5049,6 +5060,11 @@ function start() {
     else drawTraceBlock();
   }
   function closeTrace() {
+    // The list closed is the list seen.
+    if (traced === null) {
+      lockDo("opened");
+      drawLock();
+    }
     traced = null;
     tracedCell = null;
     listOpen = false;
