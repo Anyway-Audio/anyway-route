@@ -726,6 +726,11 @@ impl Row {
         twin.into_iter().chain(own.unwrap_or_default()).collect()
     }
 
+    /// The person saved it at no address but `row`: it goes with that one.
+    fn only_at(&self, row: &str) -> bool {
+        self.rows.iter().all(|w| !w.own || w.id == row)
+    }
+
     /// Typed, and nobody has answered there yet.
     fn blank(&self) -> bool {
         self.aid.is_none() && self.name.is_empty() && !self.was_up
@@ -964,7 +969,7 @@ impl Inside {
         let new = self.rows.get(id).filter(|r| r.places.len() == 1);
         let replaced = new.and_then(|new| {
             let old = self.rows.values().find(|r| self.is_chosen(r))?;
-            let there = old.places[0] == new.places[0];
+            let there = old.places[0] == new.places[0] && old.only_at(&new.rows.first()?.id);
             (old.id != new.id && !old.up() && new.up() && there).then(|| old.id.clone())
         });
         self.choose_row(id);
@@ -977,7 +982,7 @@ impl Inside {
     /// answering there on that connection. The one that was there is not theirs any more.
     fn taken_at(&mut self, row: &str) {
         self.rows
-            .retain(|_, r| r.up() || r.places[0] != row || !r.rows.iter().any(|w| w.id == row));
+            .retain(|_, r| r.up() || r.places[0] != row || !r.only_at(row));
         self.choose(Chosen {
             id: None,
             place: row.to_string(),

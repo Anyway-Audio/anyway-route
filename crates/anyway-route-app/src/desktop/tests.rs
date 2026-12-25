@@ -800,3 +800,36 @@ fn a_known_clone_of_the_same_name_is_not_opened_either() {
     assert_eq!(on(&b), None);
     assert!(offer(&s).is_some());
 }
+
+/// The person saved it at two addresses, and takes another at one of them: it stays in the list for
+/// the other.
+#[test]
+fn one_saved_at_another_address_too_stays_when_its_place_is_taken() {
+    let mut b = bench("two-saved");
+    let own = |mut w: Watched| {
+        w.own = true;
+        w
+    };
+    // At 12, and then at 10.
+    let s = b.see(&[own(up(12, 7, "Desk", 1, 1))]);
+    b.choose(&s, "Desk");
+    b.see(&[own(up(12, 7, "Desk", 1, 1))]);
+    b.see(&[down(12, 7, "Desk"), own(up(10, 7, "Desk", 2, 1))]);
+    assert_eq!(on(&b).as_deref(), Some("192.0.2.10:65000"));
+    let mut w = down(10, 7, "Desk");
+    let (aid, name) = (Some([8; 16]), "Lobby".to_string());
+    w.other = Some(control::Other {
+        aid,
+        name,
+        first: false,
+    });
+    b.see(&[w, down(12, 7, "Desk")]);
+    b.inside.taken_at("192.0.2.10:65000");
+    let s = b.see(&[own(up(10, 8, "Lobby", 3, 3)), down(12, 7, "Desk")]);
+    assert_eq!(s.summary, "2 engines, 1 does not answer");
+    assert!(
+        s.engines[0].state.starts_with("does not answer since"),
+        "{s:?}"
+    );
+    assert_eq!(s.title, "Lobby");
+}

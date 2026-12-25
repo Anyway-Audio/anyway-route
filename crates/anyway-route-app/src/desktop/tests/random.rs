@@ -941,6 +941,10 @@ impl World {
                 self.slowest = self.slowest.max(late * u64::from(single));
                 self.told.insert(name.clone(), true);
                 self.told_at.extend(keys(name));
+                if more && !single {
+                    // The other of that name may be among them.
+                    self.told_at.insert(name.clone(), now);
+                }
             } else if back && said(name) {
                 self.told.insert(name.clone(), false);
                 self.back_at.extend(keys(name));
@@ -948,9 +952,10 @@ impl World {
                 self.told_at.insert(name.clone(), now);
             } else if more && back {
                 self.told.remove(name);
-                // One that is only just back is not among them yet.
+                // One that is only just back is not among them yet, nor one that is gone again.
                 let back = |e: &Eng| e.gone == 0 && now - e.came >= crate::watch::BACK_AFTER;
-                if self.engines.iter().any(|e| e.name == *name && back(e)) {
+                let mut of = self.engines.iter().filter(|e| e.name == *name).peekable();
+                if of.peek().is_some() && of.all(back) {
                     self.back_at.insert(name.clone(), now);
                 }
             }
