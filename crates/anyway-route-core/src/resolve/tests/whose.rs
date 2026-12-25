@@ -1369,6 +1369,7 @@ const WAYS: [&str; 9] = [
 ];
 
 struct World {
+    seed: u64,
     rng: Rng,
     now: u64,
     units: Vec<Box_>,
@@ -1418,6 +1419,7 @@ impl World {
         let patch = sub(1, NAMES[0], None);
         let (r, _) = Resolver::new(&[], true, 0);
         let mut w = World {
+            seed,
             rng,
             now: 0,
             units,
@@ -1458,8 +1460,17 @@ impl World {
         self.note(format!("entered by {}, {info:?}", WAYS[way]));
         let id = std::thread::current().id();
         let dir = std::env::temp_dir().join(format!("whose-{}-{id:?}", std::process::id()));
+        // Each entry is made through the patch's file: what can fail here is the disk (a full
+        // folder for temporary files, say), nothing of the resolver.
+        let seed = self.seed;
+        let refused = |e: &dyn std::fmt::Debug| -> ! {
+            panic!(
+                "seed {seed}: the entry could not be made in {}: {e:?}",
+                dir.display()
+            )
+        };
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir).unwrap_or_else(|e| refused(&e));
         let file = dir.join("patch.toml");
         let outputs = vec!["Out 1".into(), "Out 2".into()];
         let store = Store::at(file.clone());
@@ -1493,7 +1504,7 @@ impl World {
             })
         };
         let change = |c: &mut Core, change| {
-            edit(c, &FaceTime::mono(0), change, None).unwrap();
+            edit(c, &FaceTime::mono(0), change, None).unwrap_or_else(|e| refused(&e));
         };
         let sdp = info.to_sdp();
         let own = |sdp| stream(NAMES[0], sdp);
@@ -1515,7 +1526,8 @@ impl World {
                     transport_file: TransportFile::sdp(sdp),
                     transport_params: vec![ReceiverLeg::default()],
                 };
-                activate_receiver(&mut c, (0, 1_000), 1, &staged, way == 5).unwrap();
+                let made = activate_receiver(&mut c, (0, 1_000), 1, &staged, way == 5);
+                made.unwrap_or_else(|e| refused(&e));
             }
             _ => {
                 let mut old = sub(1, NAMES[0], (way > 6).then_some(&info));
@@ -1527,7 +1539,7 @@ impl World {
                         info.session_id
                     ));
                 }
-                c.add(0, 1_000, old).unwrap();
+                c.add(0, 1_000, old).unwrap_or_else(|e| refused(&e));
             }
         }
         drop(c);
