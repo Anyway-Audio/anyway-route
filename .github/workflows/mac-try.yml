@@ -95,4 +95,4 @@ jobs:
       - name: The installs
         run: |
           mkdir -p "$RUNNER_TEMP/b" && tar -xf "$RUNNER_TEMP/in/built.tar" -C "$RUNNER_TEMP/b"
-          bash try-mac/run-installer.sh "$RUNNER_TEMP/beta6.pkg" "$RUNNER_TEMP/b/anyway-0.1.0-beta.7-try.pkg"
+          bash try-mac/run-installer.sh "$RUNNER_TEMP/beta6.pkg" "$RUNNER_TEMP/b/anyway-0.1.0-beta.7-try.pkg" "$RUNNER_TEMP/b/anyway-route"

@@ -5,7 +5,7 @@
 # beta.6's package, then ours over it with chosen parts, then the app's removal. Not for a Mac in use.
 # Usage: run-installer.sh BETA6.pkg OURS.pkg
 set -u
-b6=$1 ours=$2
+b6=$1 ours=$2 built=${3:-}
 fails=0
 ok() { echo "  ok    $1"; }
 bad() { echo "  FAIL  $1"; fails=$((fails+1)); }
@@ -17,6 +17,7 @@ waitup() { for i in $(seq 1 40); do up && return 0; sleep 1; done; return 1; }
 agent_count() { launchctl print "gui/$(id -u)" 2>/dev/null | grep -c -E "^\s+[0-9-]+\s+[0-9-]+\s+audio.anyway.route$|audio.anyway.route =>|\"audio.anyway.route\"" ; }
 state() {
   echo "  --- $1"
+  echo "  program sha256: $(shasum -a 256 /usr/local/bin/anyway-route 2>/dev/null | cut -c1-16) (built here: ${built:+$(shasum -a 256 "$built" | cut -c1-16)}; beta.6's: ${b6sha:-?})"
   echo "  engine pids: $(engines)  65000 listening: $(up && echo yes || echo no)  version: $(/usr/local/bin/anyway-route --version 2>&1 | head -1)"
   echo "  receipts: $(pkgutil --pkgs | grep -E 'audio.anyway' | paste -sd' ' -)"
   echo "  app: $( [ -d /Applications/Anyway.app ] && /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/Anyway.app/Contents/Info.plist || echo none)"
@@ -51,21 +52,22 @@ pkgutil --check-signature "$b6" 2>&1 | head -4 | sed 's/^/  /'
 inst "$b6"
 waitup; state "beta.6 installed"
 check 'up' "beta.6's engine answers on 65000"
-check '[ "$(engines | tr , " " | wc -w)" = 1 ]' "one engine process"
+check '[ $(engines | tr , " " | wc -w) -eq 1 ]' "one engine process"
 mkdir -p "$routes"; echo "my route" >"$routes/test-route.txt"
 sleep 3
 before=$(cd "$routes" && ls | sort | paste -sd' ' -); echo "  routes before: $before"
-pid6=$(engines)
+pid6=$(engines); b6sha=$(shasum -a 256 /usr/local/bin/anyway-route | cut -c1-16)
 
 echo "== ours over beta.6, engine only (the app not chosen)"
-x=$(choices 0 1); sudo installer -pkg "$ours" -showChoiceChangesXML 2>/dev/null | sed -n 1,25p | sed 's/^/  default choices: /' | head -30
+x=$(choices 0 1); sudo installer -pkg "$ours" -target / -showChoiceChangesXML 2>/dev/null | sed -n 1,25p | sed 's/^/  default choices: /' | head -30
 inst "$ours" "$x" 0 1; waitup; state "engine-only update"
 check '[ ! -d /Applications/Anyway.app ]' "the app was not brought in unasked"
 check 'up' "the engine answers"
-check '[ "$(engines | tr , " " | wc -w)" = 1 ]' "one engine process, not two"
+check '[ $(engines | tr , " " | wc -w) -eq 1 ]' "one engine process, not two"
 check '[ -f "$routes/test-route.txt" ]' "routes kept"
 echo "  engine pid before $pid6, after $(engines)"
 check '[ -z "$(dups)" ]' "no file in two receipts"
+check '[ "$(shasum -a 256 /usr/local/bin/anyway-route | cut -c1-16)" != "$b6sha" ]' "the program was replaced (not beta.6's)"
 
 echo "== adding the app later (the engine is not chosen)"
 pid_e=$(engines)
@@ -78,7 +80,7 @@ check '[ "$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" /Applications
 echo "== ours again, every part (an update over itself)"
 inst "$ours"; waitup; state "all parts over themselves"
 check 'up' "the engine answers"
-check '[ "$(engines | tr , " " | wc -w)" = 1 ]' "one engine process"
+check '[ $(engines | tr , " " | wc -w) -eq 1 ]' "one engine process"
 check '[ "$(launchctl list | grep -c "audio.anyway.route$")" = 1 ]' "one launchd entry"
 check '[ -z "$(dups)" ]' "no file in two receipts"
 check '[ -f "$routes/test-route.txt" ]' "routes kept"
