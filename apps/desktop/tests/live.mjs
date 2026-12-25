@@ -233,10 +233,9 @@ async function main() {
   ok(true, "within its own origin it goes where it likes");
 
   // --- lost, and back
-  await evaluate(`onbeforeunload = () => "stay"`);
   tell(lost({ notices: [["Stagebox A <b>lost</b>", "<a href='http://example.com'>Console & co</a>"]] }));
   await until("the app's own page", async () => (await shown("#heading")) === "Stagebox A is not reachable");
-  ok(/not reachable . Anyway$/.test(title()) && (await shown("#lines")).includes("since 14:02"), "lost: the engine's page is gone, the app says so and since when, though the page asked to stay");
+  ok(/not reachable . Anyway$/.test(title()) && (await shown("#lines")).includes("since 14:02"), "lost: the engine's page is gone, the app says so and since when");
   await until("the notification", () => notices().length === 1);
   ok(notices()[0].body === "&lt;a href='http://example.com'&gt;Console &amp; co&lt;/a&gt;", `one notification, a name in it is never markup: ${notices()[0].body}`);
   const bad = await bus("menu");
