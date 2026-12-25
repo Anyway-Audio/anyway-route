@@ -11,7 +11,7 @@ nobody ran there. Sources: `docs/packaging/desktop-linux.md`, `windows.md`, `mac
 
 | Feature | Linux | Windows | macOS |
 |---|---|---|---|
-| Package | deb, rpm, pacman (x86-64; arm64 stand-in only, see below) | one MSI with features App, Engine | one product archive with choices App, Engine, Sound card |
+| Package | deb, rpm, pacman (x86-64 tested in full; arm64 see the last row) | one MSI with features App, Engine | one product archive with choices App, Engine, Sound card |
 | App updates leave routes, settings and the engine alone | tested in containers (Debian 12, Ubuntu 24.04, Arch, Fedora 45), 2026-12-25 | MSI tests (`packaging/windows/test/run-tests.ps1`) on a hosted Windows runner | UNVERIFIED (no Mac); try on a hosted runner |
 | Update from a release without the app brings no app | tested (apt, dnf, pacman) | MSI: features kept on update (tested on a runner) | by the Distribution's choices: UNVERIFIED |
 | Removing the app leaves engine and routes | tested (all four distributions) | tested on a runner | `uninstall.sh app`: UNVERIFIED |
@@ -26,6 +26,6 @@ nobody ran there. Sources: `docs/packaging/desktop-linux.md`, `windows.md`, `mac
 | Licence notices of the app | `/usr/share/doc/anyway/THIRD-PARTY-NOTICES.txt` | app folder, `-AppNotices` of `build-msi.ps1` | `/usr/local/share/doc/anyway/` (app package) |
 | Sound card | the engine's own package (recommended, never required) | feature SoundCard, hidden, needs Microsoft-signed driver: not shipped | choice Sound card: UNVERIFIED |
 | Signing | none (the repositories sign) | MSI unsigned; no certificate used here | unsigned archive in the packaging job; the signing job unchanged |
-| arm64 | stand-in built under qemu only | engine/app target aarch64-pc-windows-msvc: `cargo check` only | Apple silicon is the one target |
+| arm64 | cross-built; deb installed, run in a window and removed in a Debian 12 arm64 container under qemu; rpm and pacman not run | engine/app target aarch64-pc-windows-msvc: `cargo check` only | Apple silicon is the one target |
 
 Not run anywhere: a real GNOME, KDE, Windows or macOS desktop session with a person using the tray.

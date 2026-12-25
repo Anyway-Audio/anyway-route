@@ -115,3 +115,25 @@ program name. UNVERIFIED on a real GNOME or KDE session (grouping with the launc
 <triple> --manifest-path apps/desktop/Cargo.toml --package anyway-desktop`, from the app's own
 workspace: no placeholder. The rpm spec makes it in `%build`; the deb and pacman builds take the file
 in their DOCDIR; the CI job makes it before building the deb.
+
+## One tree, 2026-12-25 (branch feat/desktop)
+
+Every package below was made from the one tree of this branch (the real app of `apps/desktop`, built
+once per architecture; the real notices file; packages named the same, no stand-in).
+
+- x86-64: built in Ubuntu 22.04 (glibc 2.35, the oldest to run it) by `build-app-in-container.sh`.
+- arm64: cross-built on the x86-64 build machine by `build-app-cross-arm64.sh` (Ubuntu 22.04
+  multiarch libraries and gcc-aarch64-linux-gnu; no compiler under emulation): 4 minutes 24 seconds
+  of cargo. The result is an aarch64 ELF; the deb for arm64 was installed, run in a window, verified
+  and removed in a Debian 12 arm64 container under qemu (QUICK: the app alone).
+- Full tests (clean install, engine brought by the recommendation, update through a repository,
+  removal either way, nothing left, app starts with the engine running and its title names it):
+  Debian 12, Ubuntu 24.04, Fedora 45 (the rpm built from source in the Fedora 45 container, two
+  releases `fc45` and `fc45b` for the update), Arch Linux (the first Arch run missed the page's
+  connection, which the web view may close at once; the test now looks through all 15 seconds;
+  the rerun passed).
+- App alone (QUICK): Ubuntu 22.04, Ubuntu 26.04, Debian 13.
+- Not run: the rpm and the pacman package for arm64 (the pacman test image is x86-64 only, the rpm
+  would be a compile under emulation); a real desktop session; the update of a package whose
+  program really differs (the two versions of each test are one program under two labels, so the
+  test is of the package manager's path, with `APP_BIN_VERSION` naming what the program says).
