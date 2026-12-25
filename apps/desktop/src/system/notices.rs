@@ -103,7 +103,14 @@ pub fn look(app: &AppHandle) {
 pub fn request(app: &AppHandle) {
     let Some(center) = center() else { return };
     let app = app.clone();
-    let done = RcBlock::new(move |yes: Bool, _: *mut NSError| {
+    let done = RcBlock::new(move |yes: Bool, error: *mut NSError| {
+        // SAFETY: null, or alive through the call.
+        if let Some(e) = unsafe { error.as_ref() } {
+            note!(
+                "macOS does not ask about alerts: {}",
+                e.localizedDescription()
+            );
+        }
         let alerts = if yes.as_bool() {
             Alerts::Allowed
         } else {

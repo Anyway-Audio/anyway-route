@@ -77,13 +77,12 @@ define_class!(
                 handler.call((WKNavigationActionPolicy::Cancel,));
                 return shell::told(&self.ivars().app, Told::Floods);
             }
-            // A link the person pressed goes to the browser; never what a frame loads.
+            // A link goes to the browser; never what a frame loads, or a script by itself.
             if let Some(url) = url.and_then(|u| Url::parse(&u).ok())
                 && link
                 && !frame
-                && pressed()
             {
-                shell::go_out(&self.ivars().app, &url);
+                shell::go_out(&self.ivars().app, &url, pressed());
             }
             // SAFETY: the same method with the same arguments, to the delegate that had it.
             // It asks shell::went, for frames too.
