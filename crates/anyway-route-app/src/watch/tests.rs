@@ -215,6 +215,42 @@ fn what_fails_is_told_once_with_its_words() {
     assert_eq!(r.titles(), ["E02 needs attention"]);
 }
 
+/// An alert that stands while the app starts, on an engine it knew and on one it finds: shown,
+/// in the history once, never told; and told if it is raised anew much later.
+#[test]
+fn what_had_failed_before_the_start_is_not_told() {
+    let mut r = Run::of(1);
+    let old = vec!["no sound arriving".to_string()];
+    r.seen.push(Seen {
+        id: "kept".into(),
+        name: "Kept".into(),
+        ..Seen::default()
+    });
+    r.pass(2_000);
+    (r.seen[1].up, r.seen[1].failed) = (true, old.clone());
+    r.seen.push(Seen {
+        id: "found".into(),
+        name: "Found".into(),
+        up: true,
+        failed: old.clone(),
+    });
+    r.pass(3_600_000);
+    // Lost and back with the same alert: it is the same.
+    r.seen[2].up = false;
+    r.pass(60_000);
+    r.seen[2].up = true;
+    r.pass(3_600_000);
+    assert_eq!(r.titles(), ["Found does not answer", "Found is back"]);
+    let noted = r.kinds();
+    let noted = noted.iter().filter(|k| **k == EventKind::Attention);
+    assert_eq!(noted.count(), 2);
+    r.seen[1].failed.clear();
+    r.pass(SAME_AGAIN);
+    r.seen[1].failed = old;
+    r.pass(60_000);
+    assert_eq!(r.titles(), ["Kept needs attention"]);
+}
+
 #[test]
 fn a_fault_over_in_a_moment_is_not_told() {
     let mut r = Run::of(1);

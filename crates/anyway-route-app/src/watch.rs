@@ -24,6 +24,9 @@
 //! 7. *A budget* of [`BUDGET`] at once and one more every [`REFILL`], whatever happens: past it
 //!    what is due waits, and is told in one.
 //!
+//! What has failed on an engine before it is first seen is shown and goes into the history; it is
+//! not told, at no start of the app.
+//!
 //! An engine that is back before its loss was told takes the loss with it: neither is told.
 
 use std::collections::{BTreeMap, VecDeque};
@@ -99,6 +102,20 @@ struct One {
     /// Its loss is in the history.
     lost_noted: bool,
     problems: BTreeMap<String, Problem>,
+}
+
+/// What failed before an engine was first seen: as if it had been told.
+fn known(now: u64, failed: &[String]) -> BTreeMap<String, Problem> {
+    let there = |text: &String| {
+        let p = Problem {
+            since: now,
+            there: true,
+            noted: true,
+            told: Some(now),
+        };
+        (text.clone(), p)
+    };
+    failed.iter().take(PROBLEMS_MOST).map(there).collect()
 }
 
 /// What waits to be told.
@@ -262,15 +279,6 @@ impl Watch {
             if s.up {
                 note(EventKind::Found, String::new());
             }
-            let problem = |text: &String| {
-                let p = Problem {
-                    since: now,
-                    there: true,
-                    noted: true,
-                    told: Some(now),
-                };
-                (text.clone(), p)
-            };
             for text in s.failed.iter().take(PROBLEMS_MOST) {
                 note(EventKind::Attention, text.clone());
             }
@@ -281,7 +289,7 @@ impl Watch {
                     up: s.up,
                     since: now,
                     never: !s.up,
-                    problems: s.failed.iter().take(PROBLEMS_MOST).map(problem).collect(),
+                    problems: known(now, &s.failed),
                     ..One::default()
                 },
             );
@@ -322,7 +330,12 @@ impl Watch {
                     self.due.back.insert(s.id.clone(), away);
                 }
                 if std::mem::take(&mut o.never) {
+                    // What was wrong with it before the app looked is shown, not told.
                     note(EventKind::Found, String::new());
+                    o.problems = known(now, &s.failed);
+                    for text in s.failed.iter().take(PROBLEMS_MOST) {
+                        note(EventKind::Attention, text.clone());
+                    }
                 } else if o.lost_noted {
                     note(EventKind::Back, format!("after {}", words::long(away)));
                 }
