@@ -57,20 +57,39 @@ fn escaped(body: &str) -> String {
         .replace('>', "&gt;")
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
 fn send(n: &Notice, id: &str, _pressed: impl FnOnce()) -> Result<(), String> {
     let (title, body) = text(n);
+    let _ = notify_rust::set_application(id);
     let mut notification = notify_rust::Notification::new();
     notification.summary(&title).body(&body);
-    #[cfg(target_os = "macos")]
-    let _ = notify_rust::set_application(id);
-    // The Start menu's shortcut carries this ID; without one (a program run from a folder)
-    // Windows shows nothing, so a build that is not installed goes without it.
-    #[cfg(windows)]
-    if !cfg!(debug_assertions) {
-        notification.app_id(id);
-    }
     notification.show().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Not by notify-rust, which gives each toast an empty line under its title.
+#[cfg(windows)]
+fn send(n: &Notice, id: &str, pressed: impl FnOnce() + Send + 'static) -> Result<(), String> {
+    use tauri_winrt_notification::Toast;
+    let (title, body) = text(n);
+    // The Start menu's shortcut carries this ID; without one (a program run from a folder)
+    // Windows shows nothing, so a build that is not installed borrows PowerShell's.
+    let id = if cfg!(debug_assertions) {
+        Toast::POWERSHELL_APP_ID
+    } else {
+        id
+    };
+    let pressed = std::sync::Mutex::new(Some(pressed));
+    Toast::new(id)
+        .title(&title)
+        .text1(&body)
+        .on_activated(move |_| {
+            if let Some(pressed) = pressed.lock().ok().and_then(|mut p| p.take()) {
+                pressed();
+            }
+            Ok(())
+        })
+        .show()
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

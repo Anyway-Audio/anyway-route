@@ -63,6 +63,6 @@ The last three need Xvfb, openbox, xdotool, ImageMagick, WebKitWebDriver, Node a
 | | macOS | Windows | Linux |
 |---|---|---|---|
 | Closing the window | leaves the menu bar icon | leaves the tray icon | leaves the tray icon; without a tray (GNOME as it comes) the window is minimized and says so |
-| Pressing a notification | nothing yet | nothing yet | opens the window |
+| Pressing a notification | nothing yet | opens the window | opens the window |
 | Notifications before installing | need the `.app` bundle | need the Start menu's shortcut, which carries the ID `audio.anyway.desktop` | work |
 | Window's place kept | yes | yes | size only on Wayland |

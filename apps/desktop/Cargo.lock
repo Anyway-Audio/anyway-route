@@ -130,6 +130,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
+ "tauri-winrt-notification",
  "zbus",
 ]
 
