@@ -7,6 +7,16 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+- **A cable that was out for a few seconds no longer costs half a minute of silence.** A network
+  switch forgets, when a cable is pulled, which streams were asked for there; the engine now asks
+  again as soon as the cable is back. On virtual cables with such a switch: sound
+  after 0.5 to 1.3 s, where beta.6 took up to 16 s. On macOS and Windows it is not tested with a
+  real cable, and a pull under a second can be missed there.
+- **A stream on two paths keeps its pitch when a path is lost or comes back.** Without PTP it
+  played up to 0.05 % too fast or too slow for some seconds.
+
 ## 0.1.0-beta.6 (2026-12-24)
 
 What a user notices first:

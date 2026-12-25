@@ -19,6 +19,7 @@ use anyway_route_core::resolve::{
     LOOK_EVERY_MS,
 };
 use anyway_stream::follower::LockState;
+use anyway_stream::link::Membership;
 use anyway_stream::net::{self, local_now_ns};
 use anyway_stream::ordinary_clock::{AllowedGrandmasters, NotServing, Role};
 use anyway_stream::playout::Playout;
@@ -426,7 +427,9 @@ fn count(table: &mut Vec<Heard>, new: Heard) {
 /// session's packets.
 #[derive(Default)]
 struct Ear {
-    sockets: [Option<UdpSocket>; 2],
+    /// Each with its membership, joined again when the cable is back (`anyway_stream::link`): a
+    /// stream that went missing has no session, so this socket alone waits for it.
+    sockets: [Option<(UdpSocket, Membership)>; 2],
     /// Why a path cannot be heard: its group cannot be joined on its interface.
     refused: [Option<String>; 2],
     table: [Vec<Heard>; 2],
@@ -446,7 +449,10 @@ impl Ear {
             let opened = group.map(|(interface, s)| {
                 let socket = net::open_receiver(s.destination, s.port, interface, true)?;
                 socket.set_nonblocking(true)?;
-                Ok::<_, std::io::Error>(socket)
+                let mut membership = Membership::joined(s.destination, interface);
+                // It is told of every packet: silent until the first.
+                membership.heard(i64::MIN);
+                Ok::<_, std::io::Error>((socket, membership))
             });
             (self.sockets[p], self.refused[p]) = match opened {
                 Some(Ok(socket)) => (Some(socket), None),
@@ -469,11 +475,15 @@ impl Ear {
     fn read(&mut self, now_ns: i64) -> bool {
         // A whole packet: Windows gives no sender for one longer than the buffer.
         let mut packet = [0u8; 2048];
-        for (socket, table) in self.sockets.iter().zip(&mut self.table) {
-            let Some(socket) = socket else { continue };
+        for (socket, table) in self.sockets.iter_mut().zip(&mut self.table) {
+            let Some((socket, membership)) = socket else {
+                continue;
+            };
+            membership.poll(socket, now_ns);
             for _ in 0..EAR_PACKETS {
                 match socket.recv_from(&mut packet) {
                     Ok((length, SocketAddr::V4(from))) => {
+                        membership.heard(now_ns);
                         if let Some(new) = heard(*from.ip(), &packet[..length]) {
                             count(table, new);
                         }

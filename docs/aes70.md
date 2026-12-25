@@ -326,9 +326,14 @@ from the first path's description as it is now, so that a sender that restarts w
 offset or payload type is joined on both again; a renamed stream keeps its second path. A
 second path whose sender moves it to another group without announcing both sections is not
 followed: it reads "path 2 down" until a controller changes it. Both come in on the engine's
-interface, or the second on `--second-interface` when the engine was started with it. The
-player's delay on two paths is fixed at the start, to cover the slower path (20 ms on top of the
-sound card's), and is not raised by late audio.
+interface, or the second on `--second-interface` when the engine was started with it.
+
+The delay covers the slower path from the start, so losing either path, or having it back, is
+not heard for paths up to 10 ms apart. Timed by PTP it is 20 ms on top of the sound card's (10 ms
+more than on one path), and is not raised by late audio. On the stream's own clock (flag 16) it is
+60 ms on top of the sound card's, the same as on one path. The routing page shows it with each
+receive. Paths further apart are played together too, but a loss may then be heard; the engine
+does not yet say so before it happens.
 
 The second path is not played, and AnywayDevice's flag 32 ("second path not played") says so
 with a history line giving the reason, when its stored description cannot be read, or when
