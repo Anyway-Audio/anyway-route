@@ -2646,3 +2646,70 @@ fn what_a_stored_second_path_gives() {
     };
     assert_eq!(sub.leg_two(&first, None), Some(two));
 }
+
+/// What is forgotten, and kept in the patch, when it can't be told who sends, and when a person
+/// changes over to where its device is.
+#[test]
+fn what_a_dispute_and_a_change_over_leave_of_the_unit() {
+    let last = Last {
+        at: at(GROUP),
+        from: (host(9), None),
+    };
+    let known = || {
+        let mut sub = playing_from([Some(9), None]);
+        known_by(&mut sub, 9);
+        let unit = sub.unit.as_mut().unwrap();
+        (unit.last, unit.device) = (Some(last), Some("aa".into()));
+        sub.vouched = true;
+        sub
+    };
+    let mut sub = known();
+    let mut acts = Vec::new();
+    sub.dispute(&mut acts);
+    let unit = sub.unit.clone().unwrap();
+    assert!(unit.disputed && unit.last.is_none() && unit.device.is_some());
+    assert!(sub.known == [None; 2] && !sub.vouched);
+    assert!(
+        matches!(&acts[..], [Action::Remember { identity: Some(i), .. }] if Unit::parse(i) == Some(unit))
+    );
+
+    let (mut r, _) = Resolver::new(&[], true, 0);
+    let mut sub = known();
+    sub.state.elsewhere = Some((host(9), host(7)));
+    r.subs.insert(1, sub);
+    r.change_over(100_000, 1).unwrap();
+    let unit = r.subs[&1].unit.clone().unwrap();
+    assert_eq!(
+        (unit.from, unit.last, unit.by),
+        (Some(host(7)), None, Some(By::Person))
+    );
+    assert!(r.change_over(100_000, 2).is_none());
+}
+
+/// Rule 16: past what it may hold a new announcement is turned away, said once; and what is held is
+/// asked by name and by description.
+#[test]
+fn what_is_held_and_asked_for() {
+    let mut sim = super::sim(&[]);
+    sim.r.set_most(2);
+    let all: Vec<StreamInfo> = (1..=4).map(|n| of(&format!("S {n}"), n, GROUP)).collect();
+    let said: Vec<usize> = (all.iter())
+        .map(|s| sim.found(s, s.origin.octets()[3]).len())
+        .collect();
+    assert_eq!(said, [0, 0, 1, 0]);
+    let held = |name: &str| sim.r.is_announced(name);
+    assert_eq!([held("S 1"), held("S 2"), held("S 3")], [true, true, false]);
+    let as_given = |name: &str, s: &StreamInfo| sim.r.is_announced_as(name, &s.to_sdp());
+    assert!(as_given("S 1", &all[0]));
+    assert!(!as_given("S 1", &all[1]) && !as_given("S 3", &all[2]));
+    let moved = StreamInfo {
+        destination: "239.10.0.9".parse().unwrap(),
+        ..all[0].clone()
+    };
+    assert!(as_given("S 1", &moved), "its session, at another address");
+    let another = StreamInfo {
+        session_id: 77,
+        ..moved.clone()
+    };
+    assert!(!as_given("S 1", &another));
+}
