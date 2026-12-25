@@ -1666,3 +1666,364 @@ fn when_another_name_is_offered() {
     );
     assert_eq!(ask(&[], &known(Some("aa"), 1), &same, &[(3, "bb")]), None);
 }
+
+/// Hosts heard for a whole window, each with its own stream or (`n`, `ssrc`) the stream `ssrc`.
+fn window(number: u64, one: &[(u8, u8)], two: &[(u8, u8)]) -> Look {
+    let of = |list: &[(u8, u8)]| {
+        let of = |(n, ssrc): &(u8, u8)| Heard {
+            from: host(*n),
+            packets: 100,
+            ssrc: (*ssrc).into(),
+            sequence: 1,
+            timestamp: 48,
+        };
+        list.iter().map(of).collect()
+    };
+    Look {
+        number,
+        paths: [of(one), of(two)],
+    }
+}
+
+/// What a session is told by `settle`: per path whom to take; None: nothing. And whether over the
+/// session that runs.
+fn told(acts: &[Action]) -> Option<([Option<u8>; 2], bool, bool)> {
+    acts.iter().rev().find_map(|a| match a {
+        Action::Join {
+            from,
+            listen,
+            over_running,
+            ..
+        } => Some((
+            from.map(|a| a.map(|a| a.octets()[3])),
+            *listen,
+            *over_running,
+        )),
+        _ => None,
+    })
+}
+
+/// Announced twice, on both paths, from host `n`.
+fn pair_from(name: &str, n: u8) -> Source {
+    let mut s = announced(of(name, n, GROUP), 1);
+    Arc::make_mut(&mut s.says).second = Some(of(name, n, SECOND));
+    s
+}
+
+/// Rule 21: a session joined again goes on with its senders, or listens.
+#[test]
+fn whom_a_session_joined_again_takes() {
+    type With = fn(&mut Sub);
+    let nothing: With = |_| {};
+    let ask = |from: [Option<u8>; 2], sources: &[Source], with: With| {
+        let mut sub = playing_from(from);
+        sub.known = [
+            from[0].map(|n| (at(GROUP), host(n))),
+            from[1].map(|n| (at(SECOND), host(n))),
+        ];
+        with(&mut sub);
+        let mut acts = Vec::new();
+        sub.restart(&mut acts, 100_000, false);
+        settle(&mut sub, sources, &found(&[]), None, 100_000, &mut acts);
+        let j = sub.joined.as_ref().unwrap();
+        assert_eq!(j.listening, told(&acts).unwrap().1);
+        told(&acts).unwrap().0
+    };
+    let gives = [pair_from("Pulpit", 9)];
+    let vox = [pair_from("Vox", 3)];
+    let one = [Some(9), None];
+    let two = [Some(9), Some(109)];
+    assert_eq!(ask(one, &gives, nothing), one);
+    assert_eq!(
+        ask(one, &gives, |s| s.joined.as_mut().unwrap().last_packet_ms =
+            Some(99_000)),
+        one
+    );
+    assert_eq!(
+        ask(one, &gives, |s| s.joined.as_mut().unwrap().last_packet_ms =
+            Some(98_999)),
+        [None; 2],
+        "it sends no more"
+    );
+    assert_eq!(
+        ask(one, &gives, |s| s.joined.as_mut().unwrap().last_packet_ms =
+            None),
+        [None; 2]
+    );
+    assert_eq!(
+        ask(one, &vox, nothing),
+        [None; 2],
+        "another name has the address"
+    );
+    assert_eq!(ask(one, &[], nothing), one, "the one known");
+    // A filter is the sender.
+    let filter: With = |s| s.joined.as_mut().unwrap().stream.source = Some(host(5));
+    assert_eq!(ask(one, &gives, filter), [Some(5), None]);
+    assert_eq!(ask(one, &vox, filter), [None; 2]);
+    // The second path goes on if it is known where that is sent now; else it is looked at first.
+    assert_eq!(ask(two, &gives, nothing), two);
+    assert_eq!(ask(two, &gives, |s| s.known[1] = None), one);
+    assert_eq!(
+        ask(two, &gives, |s| s.known[1] = Some((at(SECOND), host(8)))),
+        one
+    );
+    // Another name alone on the second path speaks against both.
+    let mut elsewhere = pair_from("Vox", 3);
+    Arc::make_mut(&mut elsewhere.says).stream.destination = "239.10.0.2".parse().unwrap();
+    let own = announced(of("Pulpit", 9, GROUP), 1);
+    assert_eq!(ask(two, &[own, elsewhere], nothing), [None; 2]);
+}
+
+/// Rule 21: what plays, or has stopped, by what is announced now and by who is heard beside it.
+#[test]
+fn whom_a_session_that_runs_takes() {
+    type With = fn(&mut Sub);
+    let nothing: With = |_| {};
+    let missing: With = |s| {
+        s.state.fine = Fine::Missing;
+        s.joined.as_mut().unwrap().last_packet_ms = Some(97_999);
+    };
+    let ask = |from: [Option<u8>; 2], sources: &[Source], look: Option<Look>, with: With| {
+        let mut sub = playing_from(from);
+        with(&mut sub);
+        let mut acts = Vec::new();
+        settle(
+            &mut sub,
+            sources,
+            &found(&[]),
+            look.as_ref(),
+            100_000,
+            &mut acts,
+        );
+        told(&acts)
+    };
+    let gives = |n| [pair_from("Pulpit", n)];
+    let vox = [pair_from("Vox", 9)];
+    let one = [Some(9), None];
+    let listens = Some(([None; 2], true, false));
+    assert_eq!(ask(one, &gives(9), None, nothing), None);
+    assert_eq!(
+        ask(one, &vox, None, nothing),
+        listens,
+        "renamed while it plays"
+    );
+    assert_eq!(
+        ask(one, &vox, None, missing),
+        listens,
+        "or while it is silent"
+    );
+    assert_eq!(ask(one, &gives(9), None, missing), None);
+    // Silent for more than 2 s, another is heard alone, and nothing says whose it is.
+    let eight = || Some(window(1, &[(8, 8)], &[]));
+    let takes = |n| Some(([Some(n), None], false, false));
+    assert_eq!(ask(one, &gives(1), eight(), missing), takes(8));
+    let just: With = |s| {
+        s.state.fine = Fine::Missing;
+        s.joined.as_mut().unwrap().last_packet_ms = Some(98_000);
+    };
+    assert_eq!(ask(one, &gives(1), eight(), just), None, "for just 2 s");
+    let new: With = |s| {
+        s.state.fine = Fine::Missing;
+        let j = s.joined.as_mut().unwrap();
+        (j.last_packet_ms, j.from_ms) = (None, 98_000);
+    };
+    assert_eq!(
+        ask(one, &gives(1), eight(), new),
+        None,
+        "it has its time to begin"
+    );
+    // A window that was taken in, or that is none, says nothing.
+    assert_eq!(
+        ask(one, &gives(1), Some(window(0, &[(8, 8)], &[])), missing),
+        None
+    );
+    let seen: With = |s| {
+        s.state.fine = Fine::Missing;
+        let j = s.joined.as_mut().unwrap();
+        (j.last_packet_ms, j.look) = (Some(50_000), 1);
+    };
+    assert_eq!(ask(one, &gives(1), eight(), seen), None);
+    // Heard again itself, the session just goes on.
+    let nine = || Some(window(1, &[(9, 9)], &[]));
+    assert_eq!(ask(one, &gives(9), nine(), missing), None);
+    // What plays unconfirmed yields to the one its announcement gives.
+    let both = || Some(window(1, &[(9, 9), (8, 8)], &[]));
+    assert_eq!(ask(one, &gives(8), both(), nothing), takes(8));
+    assert_eq!(ask(one, &gives(9), both(), nothing), None);
+}
+
+/// Rule 14 and 21: a second path that is closed or down, and a first that is.
+#[test]
+fn whom_the_other_path_of_two_takes() {
+    type With = fn(&mut Sub);
+    let nothing: With = |_| {};
+    let ask = |from: [Option<u8>; 2], look: Look, with: With| {
+        let mut sub = playing_from([from[0], Some(109)]);
+        sub.joined.as_mut().unwrap().from = from.map(|n| n.map(host));
+        with(&mut sub);
+        let mut acts = Vec::new();
+        let sources = [pair_from("Pulpit", 9)];
+        settle(
+            &mut sub,
+            &sources,
+            &found(&[]),
+            Some(&look),
+            100_000,
+            &mut acts,
+        );
+        told(&acts)
+    };
+    let both = Some(([Some(9), Some(109)], false, true));
+    let one = [Some(9), None];
+    // The sender of the first's packets is the second's, joined over the session that runs.
+    assert_eq!(ask(one, window(1, &[(9, 9)], &[(109, 9)]), nothing), both);
+    assert_eq!(
+        ask(one, window(1, &[(9, 9)], &[(109, 7)]), nothing),
+        None,
+        "another stream"
+    );
+    assert_eq!(
+        ask(one, window(1, &[], &[(109, 9)]), nothing),
+        None,
+        "the first was not heard"
+    );
+    let two = [Some(9), Some(109)];
+    assert_eq!(
+        ask(two, window(1, &[(9, 9)], &[(109, 9)]), nothing),
+        None,
+        "it has them"
+    );
+    assert_eq!(
+        ask(two, window(1, &[(9, 9)], &[(108, 9)]), nothing),
+        Some(([Some(9), Some(108)], false, true))
+    );
+    // The second alone: the first is joined when it sends the same.
+    let second = [None, Some(109)];
+    let confirmed: With = |s| s.confirmed[1] = Some((host(109), (host(9), 9)));
+    assert_eq!(
+        ask(second, window(1, &[(9, 9)], &[(109, 9)]), confirmed),
+        both
+    );
+    assert_eq!(
+        ask(second, window(1, &[(9, 9)], &[(109, 7)]), confirmed),
+        None,
+        "what plays was confirmed"
+    );
+    assert_eq!(
+        ask(second, window(1, &[(9, 9)], &[(109, 7)]), nothing),
+        Some(([Some(9), None], false, false)),
+        "and was not"
+    );
+}
+
+/// Rule 21: with what doubt one is taken that was heard while nobody played.
+#[test]
+fn how_sure_it_is_of_whom_it_takes() {
+    type With = fn(&mut Sub);
+    let nothing: With = |_| {};
+    let ask = |sources: &[Source], with: With| {
+        let mut sub = playing_from([None, None]);
+        sub.state.fine = Fine::Found;
+        sub.joined.as_mut().unwrap().listening = true;
+        with(&mut sub);
+        let mut acts = Vec::new();
+        let look = window(1, &[(8, 8)], &[]);
+        settle(
+            &mut sub,
+            sources,
+            &found(&[]),
+            Some(&look),
+            100_000,
+            &mut acts,
+        );
+        let watch = sub.joined.as_ref().unwrap().watch;
+        let took = told(&acts).map(|(from, ..)| from[0]);
+        (took, sub.doubt.map(|d| (d.weak, d.newcomer)), watch)
+    };
+    let own = |n| [pair_from("Pulpit", n)];
+    let eight = Some(Some(8));
+    let waited: With = |s| {
+        known_by(s, 9);
+        s.heard_ms = Some(50_000);
+        s.newcomer = Some((host(8), 65_000, 99_900));
+    };
+    assert_eq!(ask(&own(8), nothing), (eight, None, false), "announced");
+    assert_eq!(ask(&own(1), nothing), (eight, Some((false, false)), true));
+    assert_eq!(
+        ask(&[], nothing),
+        (eight, Some((true, false)), true),
+        "nothing announced"
+    );
+    assert_eq!(
+        ask(&[], |s| (s.follow, s.ever) = (Some(Follow::Address), false)),
+        (eight, None, false),
+        "by its address"
+    );
+    assert_eq!(
+        ask(&own(1), |s| {
+            known_by(s, 9);
+            s.heard_ms = Some(50_000)
+        })
+        .0,
+        None,
+        "in the place of another, not yet"
+    );
+    assert_eq!(
+        ask(&own(1), waited),
+        (eight, Some((true, true)), true),
+        "but once it has waited"
+    );
+    let disputed: With = |s| {
+        s.unit = Some(Unit {
+            disputed: true,
+            ..Unit::default()
+        });
+        s.newcomer = Some((host(8), 65_000, 99_900));
+    };
+    assert_eq!(ask(&own(1), disputed), (eight, Some((true, true)), true));
+    assert_eq!(
+        ask(&own(1), |s| known_by(s, 8)),
+        (eight, None, true),
+        "the one known: only looked beside"
+    );
+    // The second path alone, by nothing but its name there.
+    let alone = |n: u8, heard: u8| {
+        let mut sub = playing_from([None, Some(109)]);
+        sub.state.fine = Fine::Found;
+        let j = sub.joined.as_mut().unwrap();
+        (j.listening, j.from) = (true, [None; 2]);
+        let mut acts = Vec::new();
+        let look = window(1, &[], &[(heard, 8)]);
+        settle(
+            &mut sub,
+            &own(n),
+            &found(&[]),
+            Some(&look),
+            100_000,
+            &mut acts,
+        );
+        (
+            told(&acts).map(|(from, ..)| from),
+            sub.doubt.map(|d| (d.weak, d.newcomer)),
+        )
+    };
+    assert_eq!(alone(8, 8), (Some([None, Some(8)]), None));
+    assert_eq!(alone(1, 8), (Some([None, Some(8)]), Some((false, false))));
+    // A pair that was silent and is heard again, on both paths or on the first alone, goes on.
+    for two in [&[(109, 9)][..], &[]] {
+        let mut sub = playing_from([Some(9), Some(109)]);
+        sub.known = [Some((at(GROUP), host(9))), Some((at(SECOND), host(109)))];
+        sub.state.fine = Fine::Missing;
+        sub.joined.as_mut().unwrap().last_packet_ms = Some(50_000);
+        let mut acts = Vec::new();
+        settle(
+            &mut sub,
+            &own(9),
+            &found(&[]),
+            Some(&window(1, &[(9, 9)], two)),
+            100_000,
+            &mut acts,
+        );
+        assert_eq!(told(&acts), None, "{two:?}");
+    }
+}
