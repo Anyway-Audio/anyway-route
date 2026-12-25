@@ -955,6 +955,13 @@ fn a_feed_that_goes_on_plays_no_channel_that_another_device_brings_back() {
     random(714, 18);
 }
 
+/// The same, a run in which a stream starts again just as another is due to be joined over what it
+/// plays: that one does not take the memory which the first has given up a moment before.
+#[test]
+fn a_join_over_what_plays_leaves_the_memory_of_a_stream_that_starts_again() {
+    random(532, 11);
+}
+
 fn random(seed: u64, steps: u64) {
     let _turn = turn();
     let mut dice = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);

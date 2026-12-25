@@ -44,6 +44,8 @@ listed at its end.
   an alert says that changes are not saved.
 - **`--no-speakers`** now leaves out all of the computer's own sound outputs, on every system.
 - **A new route of a stream that failed is tried at once**, not up to 5 s later.
+- **Fixed, where the memory for received audio is all taken:** a stream that started again could lose
+  its memory in that moment to another that waited, and stay silent.
 - **AES70**: these outputs are ports from 257 on, with gaps in their numbers; AnywayEngine is class
   version 4 (GetOutputGroups, MoveSpeakers); alerts 35 (output away), 36 (output failed), 37 (patch
   not saved) and 38 (spare plays).

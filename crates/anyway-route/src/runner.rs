@@ -2769,8 +2769,12 @@ impl Runner {
         }
     }
 
-    /// Tries again each join that could not be opened over a session that plays, once it is due.
+    /// Tries again each join that could not be opened over a session that plays, once it is due;
+    /// not while another waits for the memory it has just given up ([`comes_back`]).
     fn try_waiting(&mut self, now_ns: i64) {
+        if self.held.values().any(|h| comes_back(h, now_ns)) {
+            return;
+        }
         let due: Vec<(u32, Action, Vec<Option<u16>>)> = self
             .held
             .iter()
@@ -2844,7 +2848,7 @@ impl Runner {
                 }
             }
             reserved |= comes_back(held, now_ns);
-            if can_play {
+            if can_play && !reserved {
                 let retried = retry_both(interfaces, cards, ptp.clone(), held, now_ns, retry);
                 note(&mut self.notes, *id, held, retried);
             }
