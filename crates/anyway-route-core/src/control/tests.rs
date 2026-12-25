@@ -1273,7 +1273,7 @@ fn the_device_and_engine_objects_have_the_registers_class_ids_and_are_agents() {
             x,
             class_index::DEVICE,
             roles::DEVICE,
-            numbers::CLASS_VERSION,
+            numbers::DEVICE_CLASS_VERSION,
         ),
         (
             e,
@@ -1307,7 +1307,7 @@ fn the_device_and_engine_objects_have_the_registers_class_ids_and_are_agents() {
         ]
     );
     // Past their last members.
-    for (ono, index) in [(x, 16), (e, 17)] {
+    for (ono, index) in [(x, 17), (e, 19)] {
         let none: Result<(), _> = p.call(&mut dev, ono, MethodId { level: 3, index }, &());
         assert_eq!(none, Err(OcaStatus::BadMethod), "{ono}");
     }

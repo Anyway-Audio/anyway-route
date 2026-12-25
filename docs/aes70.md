@@ -694,9 +694,11 @@ OcaAgent's, `1.2`, followed by the proprietary fields `65535`, the organisation 
 IEEE Company ID is registered), and the class index: AnywayDevice `1.2.65535.0.0.2`,
 AnywayEngine `1.2.65535.0.0.3`. Anyway Route built with anyway-control 0.1.0-beta.2 or earlier
 served the placeholder `FF FF FF` (`1.2.65535.255.65535.<index>`); a controller that finds the
-objects by role, as the routing page does, is not affected. AnywayDevice is class version
-1, AnywayEngine class version 3 (version 2 added AcknowledgeAlert, ClearEvents and the
-metrics' address; version 3 added the PTP guards, methods 3.13 to 3.16; an engine of an earlier
+objects by role, as the routing page does, is not affected. AnywayDevice is class version 2
+(which added GetInstance), AnywayEngine class version 4 (version 2 added AcknowledgeAlert,
+ClearEvents and the metrics' address; version 3 added the PTP guards, methods 3.13 to 3.16;
+version 4 added GetOutputGroups and MoveSpeakers, methods 3.17 and 3.18: this engine has no
+groups, so the first gives an empty list and the second is refused; an engine of an earlier
 version answers the later methods BadMethod), their members at level 3. A method a class does not have answers BadMethod.
 
 Every number, role, wire layout and TXT key is in the device core's register,
