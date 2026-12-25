@@ -6,6 +6,7 @@
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyway_route::core::core::{lock, Core, NewPatch, Shared};
 use anyway_route::core::health::AlertKind;
@@ -123,20 +124,28 @@ impl Rig {
             self.runner.reports(local_now_ns());
             let wait = due - local_now_ns();
             if wait > 0 {
-                std::thread::sleep(std::time::Duration::from_nanos(wait as u64));
+                std::thread::sleep(Duration::from_nanos(wait as u64));
             }
         }
         heard
     }
 
-    /// Renders and reports for `ms`, as the engine and the card do, faster than real time but
-    /// for the runner's clock.
+    /// Renders and reports for `ms` of real time, as the engine and the card do. The runner goes
+    /// by the clock, so on a slow computer the blocks that are due by then come at once, and
+    /// `ms` does not become longer.
     fn run(&mut self, ms: u64) {
-        for _ in 0..ms / 10 {
-            self.sink.render(BLOCK);
+        let began = Instant::now();
+        let mut blocks = 0;
+        while blocks < ms / 10 {
+            let due = (began.elapsed().as_millis() as u64 / 10 + 1).min(ms / 10);
+            while blocks < due {
+                self.sink.render(BLOCK);
+                blocks += 1;
+            }
             self.runner.collect();
             self.runner.reports(local_now_ns());
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            let next = Duration::from_millis(due * 10);
+            std::thread::sleep(next.saturating_sub(began.elapsed()));
         }
     }
 
@@ -832,7 +841,7 @@ impl Random {
             self.runner.reports(local_now_ns());
             let wait = due - local_now_ns();
             if wait > 0 {
-                std::thread::sleep(std::time::Duration::from_nanos(wait as u64));
+                std::thread::sleep(Duration::from_nanos(wait as u64));
             }
         }
         blocks
@@ -1695,7 +1704,7 @@ impl Whole {
             }
             let wait = self.began_ns + self.rendered * 10_000_000 - local_now_ns();
             if wait > 0 {
-                std::thread::sleep(std::time::Duration::from_nanos(wait as u64));
+                std::thread::sleep(Duration::from_nanos(wait as u64));
             }
         }
         let frames = last.as_chunks::<OUTPUTS>().0;
