@@ -9,6 +9,7 @@ listed at its end.
 
 ## Unreleased
 
+- **Fixed** the licence notices of the prebuilt programs (`scripts/third-party-notices.py`): a crate's licence files are read from below its top folder too (a vendored part under its own licence was missing), each text once; the Rust standard library is named, and in the static musl build musl libc, with its licence text.
 - **Docs:** the install pages say that a browser installed as a Flatpak cannot open `.local` names (use the address), and the Windows page says what was sent from Windows and heard right.
 
 ### Fixed: five minutes of silence after a device's address changed
