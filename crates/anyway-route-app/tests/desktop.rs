@@ -298,9 +298,7 @@ fn an_engine_typed_is_remembered_and_its_loss_and_return_are_told_once() {
     app.stop();
     let app = start(&dir, None, None);
     until(&app, "its page again", |s| page(s).is_some());
-    // Past the quiet after a start.
-    std::thread::sleep(Duration::from_secs(31));
-    let port = face.gone();
+    let (port, went) = (face.gone(), Instant::now());
     let s = until(&app, "lost", |s| page(s).is_none());
     let (heading, lines, offer) = say(&s);
     assert_eq!(heading, "Desk does not answer");
@@ -313,6 +311,9 @@ fn an_engine_typed_is_remembered_and_its_loss_and_return_are_told_once() {
         told.extend(app.notices());
         !told.is_empty()
     });
+    // Right after the start, too.
+    let took = went.elapsed();
+    assert!(took < Duration::from_secs(6), "told after {took:?}");
     let face = Face::serve("Desk", 1, port);
     until(&app, "back", |s| page(s).is_some_and(|p| p.1 != first));
     until(&app, "told of it", |_| {

@@ -16,8 +16,8 @@ struct Run {
 }
 
 impl Run {
-    /// `n` engines that answer, the quiet after the start over.
-    fn of(n: usize) -> Run {
+    /// `n` engines that answer, at the start of the app.
+    fn started(n: usize) -> Run {
         let seen = (0..n)
             .map(|i| Seen {
                 id: format!("id{i:02}"),
@@ -26,14 +26,19 @@ impl Run {
                 failed: Vec::new(),
             })
             .collect();
-        let mut run = Run {
+        Run {
             w: Watch::new(0),
             now: 0,
             network: true,
             seen,
             events: Vec::new(),
             told: Vec::new(),
-        };
+        }
+    }
+
+    /// `n` engines that have answered for a while.
+    fn of(n: usize) -> Run {
+        let mut run = Run::started(n);
         run.pass(QUIET + 500);
         run.events.clear();
         assert_eq!(run.told, [], "nothing is told of a start");
@@ -314,6 +319,37 @@ fn after_a_wake_the_engines_have_time_to_answer_again() {
     }
     r.pass(120_000);
     assert_eq!(r.titles(), ["2 engines do not answer"]);
+}
+
+/// The app has just started: an engine that was seen well and went is told in the normal time.
+#[test]
+fn a_loss_right_after_the_start_is_told_in_the_normal_time() {
+    let mut r = Run::started(2);
+    r.pass(5_000);
+    let at = r.now;
+    r.seen[0].up = false;
+    r.pass(10_000);
+    let after = r.told[0].0 - at;
+    assert!(after <= 4_000, "{after} ms");
+}
+
+/// Likewise after a wake, for one that has answered again since.
+#[test]
+fn one_that_answered_since_the_wake_is_not_kept_quiet() {
+    let mut r = Run::of(3);
+    r.w.quiet(r.now);
+    r.pass(500);
+    r.seen[0].up = false;
+    r.seen[1].up = false;
+    r.pass(3_000);
+    r.seen[0].up = true;
+    r.pass(3_000);
+    assert_eq!(r.told, []);
+    let at = r.now;
+    r.seen[0].up = false;
+    r.pass(5_000);
+    assert_eq!(r.told[0].1.title, "E00 does not answer");
+    assert!(r.told[0].0 - at <= 4_000);
 }
 
 #[test]
