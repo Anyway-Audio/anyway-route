@@ -72,6 +72,19 @@ pub const NO_PAGE_LINES: [&str; 2] = [
     "It answers, and it is watched.",
     "It was started without its page, or its version has none.",
 ];
+/// Lets go of every engine that does not answer: what opens the question.
+pub const FORGET_LOST: &str = "Forget those that do not answer";
+/// Yes to [`forget_ask`], and beside one engine that does not answer.
+pub const FORGET: &str = "Forget";
+/// No to [`forget_ask`].
+pub const KEEP: &str = "Keep";
+/// The question before `n` engines that do not answer are let go of.
+pub fn forget_ask(n: usize) -> String {
+    match n {
+        1 => "Forget 1 engine that does not answer?".to_string(),
+        n => format!("Forget {n} engines that do not answer?"),
+    }
+}
 /// An address nobody can type.
 pub const TYPE_ADDRESS: &str = "Type an address or a name, for example 192.0.2.10";
 
@@ -452,6 +465,12 @@ pub(crate) mod tests {
             summary(9, 2, 3),
             "9 engines, 2 do not answer, 3 need attention"
         );
+    }
+
+    #[test]
+    fn the_question_before_forgetting_says_how_many() {
+        assert_eq!(forget_ask(1), "Forget 1 engine that does not answer?");
+        assert_eq!(forget_ask(3), "Forget 3 engines that do not answer?");
     }
 
     #[test]

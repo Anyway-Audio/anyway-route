@@ -45,6 +45,11 @@ impl Page {
     }
 
     fn serve_at(port: u16) -> Page {
+        Page::saying("200 OK", port)
+    }
+
+    /// One that answers with this status.
+    fn saying(status: &'static str, port: u16) -> Page {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -56,7 +61,8 @@ impl Page {
                     return;
                 }
                 let _ = c.read(&mut [0; 512]);
-                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                let said = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
+                let _ = c.write_all(said.as_bytes());
             }
         });
         Page { port, stop }
@@ -284,6 +290,7 @@ fn this_computers_own_engine_is_found_and_shown_with_nothing_chosen() {
             name: "Desk".into(),
             state: "ok".into(),
             ok: true,
+            answers: true,
             chosen: true,
             own: false,
             here: true,
@@ -656,4 +663,46 @@ fn a_page_is_shown_only_once_it_answers() {
     assert!(!s.problem, "the engine is well");
     let _page = Page::serve_at(port);
     until(&app, "its page", |s| page(s).is_some());
+}
+
+/// An engine started without its page answers there with 404: that is no page to show.
+#[test]
+fn an_answer_that_is_no_page_is_never_shown() {
+    let dir = Folder::new("no-page");
+    let mut face = Face::serve("Desk", 1, 0);
+    let port = face.page.take().unwrap().port;
+    let none = Page::saying("404 Not Found", port);
+    let app = start(&dir, Some(face.at()), None);
+    until(&app, "said", |s| {
+        assert!(page(s).is_none());
+        matches!(&s.view, View::Say { heading, .. } if heading.replace(['\u{2068}', '\u{2069}'], "") == "Desk has no page")
+    });
+    drop(none);
+    let _page = Page::serve_at(port);
+    until(&app, "its page", |s| page(s).is_some());
+}
+
+#[test]
+fn those_that_do_not_answer_are_let_go_of_together() {
+    let dir = Folder::new("forget-lost");
+    let (stays, one, two) = (
+        Face::serve("Stays", 1, 0),
+        Face::serve("One", 2, 0),
+        Face::serve("Two", 3, 0),
+    );
+    let app = start(&dir, Some(one.at()), None);
+    let named = |s: &Shown, n: usize| s.engines.iter().filter(|e| e.answers).count() == n;
+    until(&app, "the first", |s| named(s, 1));
+    app.choose_address(&two.at()).unwrap();
+    until(&app, "the second", |s| named(s, 2));
+    app.choose_address(&stays.at()).unwrap();
+    until(&app, "all three", |s| named(s, 3));
+    one.gone();
+    two.gone();
+    let s = until(&app, "two lost", |s| named(s, 1));
+    assert_eq!(s.engines.len(), 3);
+    assert!(s.engines.iter().all(|e| e.answers == e.ok));
+    app.forget_lost();
+    let s = until(&app, "one left", |s| s.engines.len() == 1);
+    assert!(s.engines[0].name == "Stays" && s.engines[0].answers);
 }
