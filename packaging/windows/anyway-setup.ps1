@@ -199,6 +199,22 @@ if ($Action -eq 'forget-autostart') {
     exit 0
 }
 
+function Remove-Folder([string]$d) {
+    # The app's web view runs in helper programs of its own that can outlive the app for a moment
+    # and hold files in its data folder: stop those that name this folder, then try again a few
+    # times. What is still there at the end is said, not hidden.
+    if (-not (Test-Path -LiteralPath $d)) { return }
+    for ($i = 0; $i -lt 10; $i++) {
+        Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($d, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $d)) { return }
+        Start-Sleep -Milliseconds 500
+    }
+    Write-Host "anyway-setup: could not remove $d (a program still holds files in it)"
+}
+
 if ($Action -eq 'forget-data') {
     # The app's start at sign-in has its own step when the app alone is removed; the app's
     # folder is not known here, so every Run entry that names Anyway's program files goes.
@@ -209,11 +225,11 @@ if ($Action -eq 'forget-data') {
         $local = Join-Path $profile.LocalPath 'AppData\Local'
         foreach ($n in $RoamingForgotten) {
             $d = Join-Path $roaming $n
-            if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
+            Remove-Folder $d
         }
         foreach ($n in $LocalForgotten) {
             $d = Join-Path $local $n
-            if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue }
+            Remove-Folder $d
         }
         $routes = Join-Path $roaming $RoutesFolder
         if (Test-Path -LiteralPath $routes) {

@@ -354,6 +354,7 @@ try {
     $r = Invoke-Msi 'uninstall-full8' @('/x', "`"$full8b`"")
     Check ($r.Code -eq 0) "msiexec /x exit $($r.Code)"
     Test-Clean 'after uninstall'
+    foreach ($left in @($appRoaming, $appLocal, $engineLocal)) { if (Test-Path $left) { Write-Host "  left: $left -> $((Get-ChildItem $left -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 5 | ForEach-Object { $_.FullName }) -join '; ')" } }
     Check (-not (Test-Path $appRoaming) -and -not (Test-Path $appLocal) -and -not (Test-Path $engineLocal)) "the app's settings and cache and the engine's log are gone"
     Check (-not (Get-ItemProperty 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name $runName -ErrorAction SilentlyContinue)) 'the start at sign-in is gone'
     Check ((Test-Path (Join-Path $routes 'test-route.txt')) -and (Get-FileHash (Join-Path $routes 'test-route.txt')).Hash -eq $routesHash) 'the routes are still there, unchanged'
