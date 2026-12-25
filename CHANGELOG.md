@@ -13,6 +13,16 @@ listed at its end.
 - **Fixed** Windows: repairing the installation while Anyway Route runs no longer needs a restart of the computer.
 - **Docs:** the install pages say that a browser installed as a Flatpak cannot open `.local` names (use the address), and the Windows page says what was sent from Windows and heard right.
 
+### Fixed: a click about 2 s after one path of a redundant pair was lost
+
+- When a pair was routed from a description without the source filter that its sender announces, the
+  engine opened the stream anew 2 s after a path was lost, and crossed over to it: a click, though the other
+  path played on. Now nothing is opened for that while one path plays, and the lost path is there again
+  by itself when it comes back.
+- **Changed:** a path whose sender has a new address is joined once that sender is heard with the same
+  packets as the path that plays, not 2 s after the announcement.
+- A source filter that an NMOS controller set stands for a lost path too, and `/active` names the sender a
+  path went over to.
 ### Fixed: a packet in a device's name no longer moves or silences its route
 
 - A SAP packet that names a device as its sender, and comes from another address, changes nothing for a

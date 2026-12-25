@@ -2344,7 +2344,7 @@ mod is05 {
     }
 
     #[test]
-    fn a_leg_that_is_down_is_joined_with_the_new_filter_while_the_other_plays() {
+    fn a_leg_that_is_down_is_not_joined_for_a_new_filter_while_the_other_plays() {
         use crate::resolve::{PathState, SecondPath};
         for leg in [0, 1] {
             let mut n = two_legs(&format!("leg-filter{leg}"));
@@ -2383,21 +2383,11 @@ mod is05 {
                 lock(&n.core).tick(ms, ms + 2_000);
                 let now = told.take(&n);
                 joins += if s > 4 { now } else { 0 };
-                // Down from step 4: not joined before 2 s of it, and no later than the next tick.
-                if (5..=40).contains(&s) {
-                    let (one, two) = told.receiver(&n).unwrap();
-                    let is = [one.2, two.unwrap().2];
-                    let mut want = [old; 2];
-                    want[leg] = if s >= 9 { new } else { old };
-                    if s != 8 {
-                        assert_eq!(is, want, "leg {leg}, step {s}");
-                    }
-                    assert_eq!(joins, usize::from(is[leg] == new), "leg {leg}, step {s}");
-                }
             }
-            // Every 30 s at most while the other leg plays, whatever is announced.
-            assert_eq!(joins, 2, "leg {leg}");
-            assert_eq!(told.1, 2, "each over the session that runs: no break");
+            // Nobody new is heard there: nothing is opened, whatever is announced.
+            assert_eq!(joins, 0, "leg {leg}");
+            let (one, two) = told.receiver(&n).unwrap();
+            assert_eq!([one.2, two.unwrap().2], [old, old], "leg {leg}");
         }
     }
 

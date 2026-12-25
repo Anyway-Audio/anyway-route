@@ -206,93 +206,33 @@ fn a_sender_that_nothing_confirms_is_said_unless_nothing_speaks_against_it() {
     }
 }
 
-/// A changed source filter waits while its path plays, and until it had time to come up.
+/// A changed source filter waits while anything plays, on one path of two as well, and until what is
+/// joined had time to come up.
 #[test]
-fn a_new_source_filter_waits_for_its_path_to_be_silent() {
+fn a_new_source_filter_waits_for_silence() {
     let (old, new) = (Some(host(1)), Some(host(5)));
-    let cases: [(&str, Fine, Option<(usize, u64)>, Option<u64>, [bool; 2]); 9] = [
-        // The path that is down since when, and when it was last joined over the other; per path,
-        // whether the filter it has is kept, at 100 s.
-        ("plays", Fine::Receiving, None, None, [true; 2]),
-        (
-            "the first is down a moment",
-            Fine::Receiving,
-            Some((0, 98_001)),
-            None,
-            [true; 2],
-        ),
-        (
-            "the first is down long",
-            Fine::Receiving,
-            Some((0, 98_000)),
-            None,
-            [false, true],
-        ),
-        (
-            "the second is down long",
-            Fine::Receiving,
-            Some((1, 98_000)),
-            None,
-            [true, false],
-        ),
-        (
-            "joined again a while ago",
-            Fine::Receiving,
-            Some((1, 50_000)),
-            Some(70_001),
-            [true; 2],
-        ),
-        (
-            "joined again long ago",
-            Fine::Receiving,
-            Some((1, 50_000)),
-            Some(70_000),
-            [true, false],
-        ),
-        ("missing", Fine::Missing, None, None, [false; 2]),
-        ("found", Fine::Found, None, None, [true; 2]),
-        (
-            "missing, whatever is down",
-            Fine::Missing,
-            Some((1, 99_999)),
-            None,
-            [false; 2],
-        ),
-    ];
-    for (what, fine, down, joined, keeps) in cases {
-        for path in [0, 1] {
+    for (what, fine, joined_ms, keeps) in [
+        ("plays", Fine::Receiving, 0, true),
+        ("found", Fine::Found, 0, true),
+        ("missing", Fine::Missing, 0, false),
+        ("missing, joined just now", Fine::Missing, 98_001, true),
+        ("missing, joined 2 s ago", Fine::Missing, 98_000, false),
+    ] {
+        for (path, down) in [(0, None), (1, None), (0, Some((0, 0))), (1, Some((1, 0)))] {
             let mut sub = playing_from([Some(1), Some(101)]);
-            (sub.state.fine, sub.path_down, sub.filter_joined_ms) = (fine, down, joined);
-            assert_eq!(
-                sub.keeps_filter(path, 100_000),
-                keeps[path],
-                "{what}, {path}"
-            );
-            // None announced where it has none: nothing waits.
+            (sub.state.fine, sub.path_down) = (fine, down);
+            sub.joined.as_mut().unwrap().at_ms = joined_ms;
+            assert_eq!(sub.keeps_filter(100_000), keeps, "{what}");
             assert_eq!(sub.filter_for(path, old, old, 100_000), old);
-            assert!(!sub.filter_waits[path]);
-            assert_eq!(
-                sub.filter_joined_ms, joined,
-                "{what}: nothing is joined for it"
-            );
-            let taken = if keeps[path] { old } else { new };
+            assert!(!sub.filter_waits[path], "nothing waits");
+            let taken = if keeps { old } else { new };
             assert_eq!(
                 sub.filter_for(path, old, new, 100_000),
                 taken,
                 "{what}, {path}"
             );
-            assert_eq!(sub.filter_waits[path], keeps[path], "{what}, {path}");
-            let over = !keeps[path] && fine != Fine::Missing;
-            let then = if over { Some(100_000) } else { joined };
-            assert_eq!(sub.filter_joined_ms, then, "{what}, {path}");
+            assert_eq!(sub.filter_waits[path], keeps, "{what}, {path}");
         }
-    }
-    // Missing, but joined just now: it has its time to come up.
-    let mut sub = playing_from([Some(1), None]);
-    sub.state.fine = Fine::Missing;
-    for (joined_ms, keeps) in [(98_001, true), (98_000, false)] {
-        sub.joined.as_mut().unwrap().at_ms = joined_ms;
-        assert_eq!(sub.keeps_filter(0, 100_000), keeps);
     }
 }
 
@@ -2476,4 +2416,40 @@ fn a_change_of_the_devices_is_looked_at_once() {
     assert!(!r.devices_new, "the same again");
     r.set_devices(found(&[(7, "aa")]));
     assert!(r.devices_new);
+}
+
+/// A lost path whose sender has a new address is joined with that one, heard with the packets of the
+/// path that plays, and its description says so (it is what NMOS shows as active); but not where a
+/// controller set the old one as its filter.
+#[test]
+fn a_lost_first_path_goes_over_to_its_senders_new_address_unless_a_controller_set_the_old() {
+    let filtered = |n: u8| StreamInfo {
+        source: Some(host(n)),
+        ..of("Pulpit", n, GROUP)
+    };
+    let mut own = announced(filtered(5), 1);
+    Arc::make_mut(&mut own.says).second = Some(of("Pulpit", 5, SECOND));
+    for set in [false, true] {
+        let mut sub = playing_from([None, Some(109)]);
+        sub.confirmed[1] = Some((host(109), (host(5), 5)));
+        sub.filter_set[0] = set;
+        sub.joined.as_mut().unwrap().stream = filtered(1);
+        let mut acts = Vec::new();
+        let look = window(1, &[(5, 9)], &[(109, 9)]);
+        settle(
+            &mut sub,
+            &[own.clone()],
+            &found(&[]),
+            Some(&look),
+            100_000,
+            &mut acts,
+        );
+        let goes = (!set).then_some(([Some(5), Some(109)], false, true));
+        assert_eq!(told(&acts), goes, "set {set}");
+        let shown = sub.joined.as_ref().unwrap().stream.source;
+        assert_eq!(shown, Some(host(if set { 1 } else { 5 })), "set {set}");
+        // What the runner joins says the same.
+        let joined = joins(&acts).last().map(|s| s.source);
+        assert_eq!(joined, (!set).then_some(shown));
+    }
 }

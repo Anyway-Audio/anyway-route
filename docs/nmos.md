@@ -204,10 +204,14 @@ Times are TAI read from the system clock.
   `/active` shows it. `/active` shows the addresses that are joined.
 - **A source filter that changes in an announcement does not break a playing stream**, on any
   subscription: the filter joined is kept. Once the stream has been silent for 2 s it is joined
-  with the filter announced, at most once in 2 s. With two legs, so is one that has been down for
-  2 s while the other plays, as when its sender got a new address, at most once in 30 s, with no
-  break of the leg that plays. A filter a
+  with the filter announced, at most once in 2 s. With two legs, nothing is joined for a filter
+  while one of them plays: a leg that is down is joined again when a sender that is announced for it
+  is heard there with the same packets as the leg that plays, and `/active` then names that sender;
+  a filter that a controller set stands. A filter a
   controller changes is joined at once.
+- **What a lost leg can't tell.** On a leg that is down, of a stream routed without a filter, any sender
+  with exactly the packets of the leg that plays is taken for its own, announced or not. That takes a
+  relay, or a host that copies the stream.
 - **A second leg is opened for its own stream only.** It is joined once its sender is heard and
   sends the first leg's packets (SMPTE ST 2022-7: the same RTP packets); until then it is closed
   and the first plays alone. `/active` shows the leg as on in both cases, since that is what was
