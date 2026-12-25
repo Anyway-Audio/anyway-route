@@ -29,7 +29,7 @@ listed at its end.
   stream that the device announces itself. Before, one such packet moved or silenced a route until the
   device's next announcement (the known limit of beta.6), and a deletion by anybody ended a stream.
 - A stream that only another host announces (a gateway) plays as before, and the history says who
-  announces it. "Streams seen" gives that address as the host. A stream that one device announces from its
+  announces it; not once the device itself announces another name there. "Streams seen" gives that address as the host. A stream that one device announces from its
   two addresses is one entry.
 - It stops mistakes, and hosts that can't forge their own address; not one that can.
 
@@ -51,6 +51,9 @@ listed at its end.
 
 ### Fixed: two devices of one name, one of them renamed
 
+- A device that gives the address it sends to another name, in its RAVENNA listing or by SAP, is no longer
+  played on under the old name while its old announcement is held. Before, only two SAP announcements
+  were compared.
 - A device plays that no announcement gives, and another is announced under the name and sends there too:
   "unit replaced" now says both addresses. The first may have been renamed or replaced; its old
   announcement stands for up to 5 minutes. Before, only the state "another source has this name" showed.

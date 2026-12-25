@@ -4093,6 +4093,20 @@ impl Resolver {
             if key.is_some() && key != sub.goes_by {
                 sub.lines.extend(admitted.map(|s| by_words(s, "")));
             }
+            // What only a gateway's word confirmed is not confirmed once that counts no more.
+            if admitted.is_none() {
+                let by = its().find(|s| Some(&s.key) == sub.goes_by.as_ref());
+                let of = by.map(|s| session(&s.stream));
+                let its = |c: &Option<(Ipv4Addr, _)>| c.map(|(_, c)| c) == of && of.is_some();
+                if sub.confirmed.iter().any(its) {
+                    (sub.confirmed, sub.certain) = ([None; 2], [false; 2]);
+                    sub.doubt = Some(Doubt {
+                        since_ms: sub.now_ms,
+                        weak: false,
+                        newcomer: false,
+                    });
+                }
+            }
             // What is not followed is said, unless it says what is, or what plays.
             let known = |s: &&Source| {
                 Some(&s.key) == key.as_ref()

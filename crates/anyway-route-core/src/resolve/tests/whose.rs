@@ -1319,6 +1319,24 @@ fn a_gateways_word_gives_way_to_another_name_from_the_device_itself() {
     }
 }
 
+/// Rule 25: a sender that only a gateway's word gave is not confirmed once devices announce the name
+/// themselves: it yields to the one that one of them gives and that sends.
+#[test]
+fn whom_a_gateway_gave_yields_to_whom_the_name_itself_gives() {
+    let mut sim = sim(&[sub(1, "Pulpit", None)]);
+    let by = format!("{} by 192.0.2.7", key(3, 33));
+    sim.found_as(&from("Pulpit", 3, 33, GROUP), &by);
+    on_air_for(&mut sim, 40_000, &[3]);
+    assert_eq!(plays(&sim), Some(host(3)));
+    // One that does not send, and one that does.
+    sim.found(&from("Pulpit", 2, 22, GROUP), 2);
+    on_air_for(&mut sim, 5_000, &[3]);
+    assert_eq!(plays(&sim), Some(host(3)), "nobody else is there");
+    sim.found(&from("Pulpit", 1, 11, GROUP), 1);
+    on_air_for(&mut sim, 2_000, &[3, 1]);
+    assert_eq!(plays(&sim), Some(host(1)));
+}
+
 /// The unit it stands in for turns up at another address, with DNS-SD's word: what plays is still
 /// another one, and that is still said (alert 33 is for the address its own unit had).
 #[test]
