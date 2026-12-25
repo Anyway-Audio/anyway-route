@@ -24,6 +24,8 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
+pub use crate::core::links::Question;
+
 /// What a web engine tells the shell (`shell::told`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Told {
@@ -73,16 +75,6 @@ const RULES: &str = r#"[
   {"trigger": {"url-filter": "^ipc:"}, "action": {"type": "block"}},
   {"trigger": {"url-filter": "^tauri:", "unless-top-url": ["^tauri:"]}, "action": {"type": "block"}}
 ]"#;
-
-/// A question to the person: its words, and the answers yes and no.
-pub struct Question {
-    pub ask: String,
-    pub about: String,
-    #[cfg_attr(windows, allow(dead_code))]
-    pub yes: &'static str,
-    #[cfg_attr(windows, allow(dead_code))]
-    pub no: &'static str,
-}
 
 /// Whoever waits for an answer gets one, once, whatever becomes of the dialog.
 struct Answer(Option<Box<dyn FnOnce(bool) + Send>>);

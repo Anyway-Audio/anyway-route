@@ -21,13 +21,15 @@ use tauri::{
 
 use anyway_route_core::view::PRESS_SETTLE_MS;
 
+use crate::core::links::{Link, Links};
+use crate::core::page_life::{self, Away};
 use crate::core::words::clean;
 use crate::core::{Changed, Config, Core, Notice, Shown, View, nothing, words};
-use crate::guard::{self, Ask, Go, Guard};
+use crate::guard::{Ask, Go, Guard};
 use crate::menus::{self, Act, Item, Os, System};
 use crate::options::Options;
 use crate::place::{self, Place};
-use crate::system::{self, Question, Told};
+use crate::system::{self, Told};
 use crate::{TRIAL, note, notify, say, tray_there};
 
 /// Starts the core.
@@ -35,16 +37,9 @@ pub type Start = fn(Config, Changed) -> Result<Box<dyn Core>, String>;
 
 const WINDOW: &str = "main";
 
-/// The least time between two pages opened in the browser: an engine's page cannot open a
-/// hundred.
-const BROWSER_EVERY: Duration = Duration::from_secs(1);
-
 /// How long until the core is started again when it could not: first, and at most. A disk that hangs
 /// holds a thread each time.
 const START_AGAIN: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(60)];
-
-/// The least time between two questions that nobody may have brought about by a press.
-const UNSURE_EVERY: Duration = Duration::from_secs(60);
 
 /// How long the window may be on its way: then it is sent once more, and then what holds it is given
 /// up. A page that will not go (a load of its own started again and again) is closed with its
@@ -52,11 +47,10 @@ const UNSURE_EVERY: Duration = Duration::from_secs(60);
 const WAY: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(3500)];
 
 /// When the process that draws a page ends, or the app ends one that hangs, the page is loaded again
-/// after the first of these. Once that has come more than [`ENDS`] times within [`ENDS_KEPT`], an
-/// engine's page stands still until the person opens it again: one that hangs each time would take
-/// a whole processor for good. The app's own page is tried again after the second.
-const AGAIN: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(60)];
-const ENDS: usize = 3;
+/// after [`page_life::AGAIN`]. Once that has come more than [`page_life::ENDS`] times within this,
+/// an engine's page stands still until the person opens it again: one that hangs each time would
+/// take a whole processor for good. The app's own page is tried again after
+/// [`page_life::AGAIN_OFTEN`].
 const ENDS_KEPT: Duration = Duration::from_secs(600);
 
 /// A page in an endless loop is a picture too: how often it is asked for a sign of life, and how
@@ -126,10 +120,12 @@ struct Shell {
     missed: AtomicU32,
     /// The last notification was not taken by the system.
     unnotified: AtomicBool,
-    /// The person is being asked about an address.
-    asking: AtomicBool,
-    /// When that was last asked without a press for certain.
-    unsure: Mutex<Option<Instant>>,
+    /// Links that lead out of an engine's page.
+    links: Mutex<Links>,
+    /// What the times given to the core count from.
+    begun: Instant,
+    /// The window's title as it is.
+    titled: Mutex<String>,
     /// The engines that do not answer as the app's own page has them, and the number of that list:
     /// each other one has another.
     lost: Mutex<(u64, Vec<String>)>,
@@ -150,7 +146,6 @@ struct Shell {
     tray: Mutex<Option<(TrayIcon, Live<Menu<Wry>>)>>,
     place: Mutex<Place>,
     folder: PathBuf,
-    browser: Mutex<Option<Instant>>,
     /// Closing the window without a tray has been explained.
     explained: AtomicBool,
 }
@@ -256,7 +251,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
     let place = Place::load(&folder).fit(&screens(app));
     app.manage(Shell {
         core: Mutex::new(None),
-        before: Mutex::new(before(say::STARTING, say::STARTING_WAITS, false)),
+        before: Mutex::new(before(words::STARTING, words::STARTING_WAITS, false)),
         asked_before: Mutex::new(None),
         guard: Mutex::new(guard),
         drawn: Mutex::new(None),
@@ -271,8 +266,9 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         busy: AtomicBool::new(false),
         missed: AtomicU32::new(0),
         unnotified: AtomicBool::new(false),
-        asking: AtomicBool::new(false),
-        unsure: Mutex::new(None),
+        links: Mutex::default(),
+        begun: Instant::now(),
+        titled: Mutex::default(),
         lost: Mutex::default(),
         error: Mutex::new(String::new()),
         due: AtomicBool::new(false),
@@ -285,7 +281,6 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         tray: Mutex::new(None),
         place: Mutex::new(place),
         folder,
-        browser: Mutex::new(None),
         explained: AtomicBool::new(false),
     });
     window(app, &url, place, true)?;
@@ -359,7 +354,7 @@ fn start_core(app: &AppHandle, start: Start) {
                 }
                 Err(why) => {
                     note!("{why}");
-                    *lock(&shell.before) = before(&why, say::STARTING_AGAIN, true);
+                    *lock(&shell.before) = before(&why, words::STARTING_AGAIN, true);
                     refresh_soon(&app);
                 }
             }
@@ -388,7 +383,7 @@ fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Res
     shell.unruled.store(false, Ordering::SeqCst);
     shell.covered.store(false, Ordering::SeqCst);
     let mut builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App(to.into()))
-        .title("Anyway")
+        .title(words::APP)
         .menu(shell.bar.clone())
         .visible(visible)
         .focused(shell.front.load(Ordering::SeqCst))
@@ -459,6 +454,7 @@ fn renew(app: &AppHandle) {
     }
     let url = lock(&shell.guard).leave();
     let place = lock(&shell.place).fit(&screens(app));
+    lock(&shell.titled).clear();
     let made = said(
         "window",
         window(app, &url, place, shell.in_sight.load(Ordering::SeqCst)),
@@ -466,7 +462,7 @@ fn renew(app: &AppHandle) {
     if let (Some(()), Some(w), Some(s)) =
         (made, app.get_webview_window(WINDOW), &*lock(&shell.drawn))
     {
-        said("title", w.set_title(&title(s)));
+        shell.draw_title(&w, s);
     }
 }
 
@@ -485,7 +481,10 @@ pub fn alerts(app: &AppHandle, are: system::notices::Alerts) {
         return later(app, Duration::ZERO, |app| {
             let to = app.clone();
             match app.get_webview_window(WINDOW) {
-                Some(w) => system::say_first(&w, say::ALERTS_WHY, say::GO_ON, move || request(&to)),
+                Some(w) => {
+                    let why = words::alerts_why(words::System::HERE).unwrap_or_default();
+                    system::say_first(&w, why, words::GO_ON, move || request(&to))
+                }
                 None => request(app),
             }
         });
@@ -599,42 +598,26 @@ pub fn frame_stays(app: &AppHandle, url: &Url) -> bool {
     app.state::<Shell>().judge(url) == Go::Here
 }
 
-/// A link on an engine's page that leads elsewhere: to the person's browser. The project's own places
-/// at once; any other is shown and asked about, one at a time, and what comes meanwhile is dropped.
-///
-/// `pressed`: by the person, for certain. Where that is not known (macOS, whose VoiceOver presses
-/// without a mouse or a key) it is always asked, at most once in [`UNSURE_EVERY`]: a page may have
-/// done it itself.
+/// A link on an engine's page that leads elsewhere: what becomes of it is the core's to say
+/// ([`Links`]). `pressed`: by the person, for certain; macOS, whose VoiceOver presses without a mouse
+/// or a key, does not always know.
 pub fn go_out(app: &AppHandle, url: &Url, pressed: bool) {
     let shell = app.state::<Shell>();
     let Go::Out(url) = shell.judge(url) else {
         return;
     };
-    if pressed && guard::known(&url) {
-        return browse(app, &url);
-    }
-    if shell.asking.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    if !pressed {
-        let mut last = lock(&shell.unsure);
-        if last.is_some_and(|t| t.elapsed() < UNSURE_EVERY) {
-            return shell.asking.store(false, Ordering::SeqCst);
-        }
-        *last = Some(Instant::now());
-    }
+    let link = lock(&shell.links).pressed(shell.now(), url.as_str(), pressed);
+    let question = match link {
+        Link::Open => return browse(&url),
+        Link::Ask(question) => question,
+        Link::Nowhere => return,
+    };
     later(app, Duration::ZERO, move |app| {
         let to = app.clone();
-        let question = Question {
-            ask: say::out(&guard::in_lines(url.host_str().unwrap_or_default())),
-            about: format!("{}\n\n{}", say::OUT_WHY, guard::in_lines(url.as_str())),
-            yes: say::OUT_YES,
-            no: say::OUT_NO,
-        };
         let answer = move |yes| {
-            to.state::<Shell>().asking.store(false, Ordering::SeqCst);
-            if yes {
-                browse(&to, &url);
+            let shell = to.state::<Shell>();
+            if lock(&shell.links).answered(shell.now(), yes) {
+                browse(&url);
             }
         };
         match app.get_webview_window(WINDOW) {
@@ -644,15 +627,10 @@ pub fn go_out(app: &AppHandle, url: &Url, pressed: bool) {
     });
 }
 
-fn browse(app: &AppHandle, url: &Url) {
-    let shell = app.state::<Shell>();
-    let mut last = lock(&shell.browser);
-    if last.is_some_and(|t| t.elapsed() < BROWSER_EVERY) {
-        return;
-    }
-    *last = Some(Instant::now());
+/// Hands `url` to the person's browser.
+fn browse(url: &Url) {
     let url = url.to_string();
-    // The system's way to a browser may take its time.
+    // The system's way there may take its time.
     std::thread::spawn(move || {
         #[cfg(windows)]
         system::before_opening();
@@ -741,6 +719,11 @@ impl Shell {
         });
     }
 
+    /// The time as the core is given it, in ms.
+    fn now(&self) -> u64 {
+        self.begun.elapsed().as_millis() as u64
+    }
+
     /// Nothing is missed of the page.
     fn alive(&self, app: &AppHandle) {
         self.missed.store(0, Ordering::SeqCst);
@@ -755,8 +738,8 @@ impl Shell {
         // trouble for good, and see no other.
         shown.problem |= shown.trouble.is_some() || self.ended.load(Ordering::SeqCst);
         let own = [
-            (&self.ended, say::WINDOW_ENDED),
-            (&self.unnotified, say::NOTICES_FAIL),
+            (&self.ended, words::WINDOW_ENDED),
+            (&self.unnotified, words::NOTICES_FAIL),
             (&self.busy, say::BUSY),
         ];
         let mut all: Vec<String> = shown.trouble.take().into_iter().collect();
@@ -782,10 +765,8 @@ impl Shell {
         let window = app.get_webview_window(WINDOW);
         let old = lock(&self.drawn).replace(new.clone());
         let old = old.as_ref();
-        if let Some(w) = &window
-            && old.is_none_or(|o| title(o) != title(&new))
-        {
-            said("title", w.set_title(&title(&new)));
+        if let Some(w) = &window {
+            self.draw_title(w, &new);
         }
         said("tray", self.draw_tray(app, old, &new));
         said(
@@ -807,6 +788,31 @@ impl Shell {
         self.draw_own(&window);
     }
 
+    /// The window's title: the engine, and what is wrong in the app itself, over an engine's page
+    /// too.
+    fn draw_title(&self, window: &WebviewWindow, shown: &Shown) {
+        let own = [
+            (&self.ended, words::WINDOW_ENDED),
+            (&self.unnotified, words::NOTICES_FAIL_BRIEF),
+            (&self.busy, say::BUSY),
+        ];
+        let own = own.iter().filter(|(is, _)| is.load(Ordering::SeqCst));
+        let wrong: Vec<&str> = shown
+            .brief
+            .into_iter()
+            .chain(own.map(|(_, w)| *w))
+            .collect();
+        let mut title = words::title(&shown.title, &wrong);
+        if !TRIAL.is_empty() {
+            title = format!("{TRIAL} \u{2013} {title}");
+        }
+        let mut titled = lock(&self.titled);
+        if *titled != title {
+            said("title", window.set_title(&title));
+            *titled = title;
+        }
+    }
+
     fn draw_tray(&self, app: &AppHandle, old: Option<&Shown>, new: &Shown) -> tauri::Result<()> {
         let mut tray = lock(&self.tray);
         let Some((tray, menu)) = &mut *tray else {
@@ -820,7 +826,7 @@ impl Shell {
             tray.set_icon(icon)?;
         }
         if old.is_none_or(|o| o.summary != new.summary) {
-            tray.set_tooltip(Some(format!("Anyway: {}", clean(&new.summary, 80))))?;
+            tray.set_tooltip(Some(words::tooltip(&new.summary)))?;
         }
         menu.draw(app, menus::tray_menu(new))
     }
@@ -963,7 +969,7 @@ impl Shell {
         let mut ends = lock(&self.ends);
         ends.retain(|t| now - *t < ENDS_KEPT);
         ends.push(now);
-        let often = ends.len() > ENDS;
+        let often = ends.len() > page_life::ENDS;
         drop(ends);
         let was_page = lock(&self.guard).on_page();
         note!("the web engine ended: engine's page {was_page}, often {often}");
@@ -984,21 +990,30 @@ impl Shell {
         } else {
             self.afresh(window, gone);
         }
-        later(window.app_handle(), AGAIN[usize::from(often)], move |app| {
-            let shell = app.state::<Shell>();
-            let last = lock(&shell.ends).last() == Some(&now);
-            let Some(w) = app.get_webview_window(WINDOW).filter(|_| last) else {
-                return;
-            };
-            if hold {
-                shell.ended.store(false, Ordering::SeqCst);
-                refresh_soon(app);
-                shell.afresh(&w, gone);
-            } else if shell.stays() == Stay::Ended(false) {
-                *lock(&shell.stay) = Stay::No;
-                said("the page", shell.back(app));
-            }
-        });
+        let again = if often {
+            page_life::AGAIN_OFTEN
+        } else {
+            page_life::AGAIN
+        };
+        later(
+            window.app_handle(),
+            Duration::from_millis(again),
+            move |app| {
+                let shell = app.state::<Shell>();
+                let last = lock(&shell.ends).last() == Some(&now);
+                let Some(w) = app.get_webview_window(WINDOW).filter(|_| last) else {
+                    return;
+                };
+                if hold {
+                    shell.ended.store(false, Ordering::SeqCst);
+                    refresh_soon(app);
+                    shell.afresh(&w, gone);
+                } else if shell.stays() == Stay::Ended(false) {
+                    *lock(&shell.stay) = Stay::No;
+                    said("the page", shell.back(app));
+                }
+            },
+        );
     }
 
     fn afresh(&self, window: &WebviewWindow, gone: bool) {
@@ -1035,42 +1050,38 @@ impl Shell {
         }
         let drawn = lock(&self.drawn);
         let Some(shown) = &*drawn else { return };
-        let (heading, lines, offer) = match &shown.view {
+        let ((heading, lines), offer) = match &shown.view {
             View::Say {
                 heading,
                 lines,
                 offer,
-            } => (heading.clone(), lines.clone(), offer.clone()),
-            View::Page { engine, .. } => match self.stays() {
-                Stay::Picking => (words::CHOOSE.into(), Vec::new(), None),
-                Stay::Stuck => (words::PAGE_STUCK.into(), Vec::new(), None),
-                Stay::Unruled => {
-                    let again = (engine.clone(), say::OPEN_AGAIN.to_string());
-                    let why = vec![say::UNRULED_WHY.to_string()];
-                    (say::UNRULED.into(), why, Some(again))
+            } => ((heading.clone(), lines.clone()), offer.clone()),
+            View::Page { engine, .. } => {
+                let chosen = shown.engines.iter().find(|e| e.chosen);
+                let who = chosen.map(|e| e.name.as_str()).unwrap_or_default();
+                let again = || Some((engine.clone(), say::OPEN_AGAIN.to_string()));
+                let says = |away: Away| away.says(who);
+                match self.stays() {
+                    Stay::No => (says(Away::Opening), None),
+                    Stay::Picking => (says(Away::Picking), None),
+                    Stay::Stuck => (says(Away::Stuck), None),
+                    Stay::Ended(false) => (says(Away::Ended { often: false }), None),
+                    Stay::Ended(true) => {
+                        let lines = vec![say::ENDED_OFTEN.to_string()];
+                        ((words::ENDED.to_string(), lines), again())
+                    }
+                    Stay::Unruled => {
+                        let lines = vec![say::UNRULED_WHY.to_string()];
+                        ((say::UNRULED.to_string(), lines), again())
+                    }
                 }
-                Stay::Ended(often) => {
-                    let then = if often {
-                        say::ENDED_OFTEN
-                    } else {
-                        say::ENDED_AGAIN
-                    };
-                    let again = often.then(|| (engine.clone(), say::OPEN_AGAIN.to_string()));
-                    (say::ENDED.into(), vec![then.to_string()], again)
-                }
-                Stay::No => {
-                    let chosen = shown.engines.iter().find(|e| e.chosen);
-                    let who = chosen.map_or_else(String::new, |e| words::name(&e.name));
-                    (say::opening(&who), Vec::new(), None)
-                }
-            },
+            }
         };
         let engines: Vec<_> = shown
             .engines
             .iter()
             .map(|e| {
-                let here = if e.here { format!(" ({})", words::HERE) } else { String::new() };
-                let name = format!("{}{here}", words::name(&e.name));
+                let name = words::listed(&e.name, e.here);
                 serde_json::json!({ "id": e.id, "name": name, "state": clean(&e.state, 80), "ok": e.ok, "forget": !e.answers })
             })
             .collect();
@@ -1090,6 +1101,8 @@ impl Shell {
         let state = serde_json::json!({
             "heading": heading,
             "address": words::ADDRESS_OF,
+            "open": words::OPEN,
+            "list": words::ENGINES,
             "lines": lines,
             "offer": offer.map(|(id, words)| serde_json::json!({ "id": id, "words": words })),
             "engines": engines,
@@ -1137,16 +1150,6 @@ impl Shell {
             note!("the window's place is not kept: {e}");
         }
     }
-}
-
-/// The window's title: the engine, and what does not work here, over an engine's page too.
-fn title(shown: &Shown) -> String {
-    let of = clean(&shown.title, 80);
-    let trouble = clean(shown.trouble.as_deref().unwrap_or_default(), 120);
-    let mut parts = vec![TRIAL, &of, &trouble, words::APP];
-    parts.retain(|p| !p.is_empty());
-    parts.dedup();
-    parts.join(" \u{2013} ")
 }
 
 /// A test drives the page over WebDriver, whose session ends with the page's process. (What becomes
@@ -1269,8 +1272,9 @@ fn do_act(app: &AppHandle, act: Act) {
         Act::Browser => {
             if let Some(View::Page { url, .. }) = shell.view()
                 && let Some(url) = Url::parse(&url).ok().filter(|u| u.scheme() == "http")
+                && lock(&shell.links).opens(shell.now())
             {
-                browse(app, &url);
+                browse(&url);
             }
         }
         Act::ZoomIn => zoom(Some(1)),
@@ -1284,8 +1288,10 @@ fn do_act(app: &AppHandle, act: Act) {
         }
         Act::Close => close(app),
         Act::Source => {
-            if let Ok(url) = Url::parse(env!("CARGO_PKG_REPOSITORY")) {
-                browse(app, &url);
+            if let Ok(url) = Url::parse(env!("CARGO_PKG_REPOSITORY"))
+                && lock(&shell.links).opens(shell.now())
+            {
+                browse(&url);
             }
         }
     }
@@ -1309,7 +1315,7 @@ fn tray(app: &AppHandle) -> tauri::Result<(TrayIcon, Live<Menu<Wry>>)> {
     #[cfg(not(target_os = "macos"))]
     let builder = builder.icon(icon(false)?);
     let tray = builder
-        .tooltip("Anyway")
+        .tooltip(words::APP)
         .menu(&menu.menu)
         // Windows: a click opens the window, the other button the menu.
         .show_menu_on_left_click(!cfg!(windows))
@@ -1339,11 +1345,14 @@ fn menu_bar(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Live<Submenu<Wry>>)> {
         let mut menu = Live::new(Submenu::new(app, name, true)?);
         menu.draw(app, items)?;
         bar = bar.item(&menu.menu);
-        if name == "Engine" {
+        if name == words::MENU_ENGINE {
             engines = Some(menu);
         }
     }
-    let engines = engines.map_or_else(|| Submenu::new(app, "Engine", true).map(Live::new), Ok)?;
+    let engines = engines.map_or_else(
+        || Submenu::new(app, words::MENU_ENGINE, true).map(Live::new),
+        Ok,
+    )?;
     Ok((bar.build()?, engines))
 }
 
@@ -1464,7 +1473,7 @@ fn drawn(app: &AppHandle, item: &Item) -> tauri::Result<Drawn> {
 fn system(app: &AppHandle, item: System) -> tauri::Result<PredefinedMenuItem<Wry>> {
     use PredefinedMenuItem as P;
     match item {
-        System::About => P::about(app, Some("About Anyway"), None),
+        System::About => P::about(app, Some(words::ABOUT_APP), None),
         System::Services => P::services(app, None),
         System::Hide => P::hide(app, None),
         System::HideOthers => P::hide_others(app, None),

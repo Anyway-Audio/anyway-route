@@ -327,18 +327,18 @@ const scenes = {
   },
   async said() {
     await on("/quiet");
-    show("/quiet", 1, { gap: "Nothing was watched from 02:10 to 07:55.", trouble: "The disk is full." });
-    await until("the title", () => /The disk is full/.test(title()));
+    show("/quiet", 1, { gap: "Nothing was watched from 02:10 to 07:55.", trouble: "The disk is full.", brief: "the disk takes nothing" });
+    await until("the title", () => /the disk takes nothing/.test(title()));
     const all = await labels();
     ok(all.includes("The disk is full.") && all.some((l) => l.includes("02:10")), `over an engine's page the title and the tray say what is wrong: "${title()}"`);
     shoot("trouble");
     await bus("notices off");
     show("/quiet", 1, { notices: [["Stagebox A lost", "x"]] });
-    await until("the title", () => /Notifications do not show/.test(title()));
+    await until("the title", () => /alerts do not show/.test(title()));
     ok((await labels()).some((l) => /Notifications do not show/.test(l)), "a notification the system does not take is said there too");
     await bus("notices on");
     show("/quiet", 1, { notices: [["Stagebox A back", "x"]] });
-    await until("the title", () => !/Notifications/.test(title()));
+    await until("the title", () => !/alerts do not/.test(title()));
     ok(true, "until one is taken again");
   },
   async full() {

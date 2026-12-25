@@ -21,7 +21,7 @@
   </div>
   <p id="offer" hidden><button type="button" id="offer-button"></button></p>
   <section id="found" hidden>
-    <h3>Engines</h3>
+    <h3 id="engines-of"></h3>
     <ul id="engines"></ul>
     <p id="forget-lost" hidden><button type="button" class="text" id="forget-all"></button></p>
     <p id="forget-ask" role="group" aria-labelledby="forget-question" hidden><span id="forget-question"></span> <button type="button" id="forget-yes"></button> <button type="button" class="text" id="forget-no"></button></p>
@@ -31,7 +31,7 @@
   <p id="trouble" role="alert"></p>
   <form id="by-address">
     <label for="address" id="address-of"></label>
-    <span class="field"><input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.0.2.10"><button type="submit">Open</button></span>
+    <span class="field"><input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.0.2.10"><button type="submit" id="open"></button></span>
     <p id="error" role="alert"></p>
   </form>
 </main>
