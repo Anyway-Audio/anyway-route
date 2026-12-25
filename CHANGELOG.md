@@ -7,6 +7,10 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
+## Unreleased
+
+- **Docs:** the install pages say that a browser installed as a Flatpak cannot open `.local` names (use the address), and the Windows page says what was sent from Windows and heard right.
+
 ## 0.1.0-beta.6 (2026-12-24)
 
 What a user notices first:
