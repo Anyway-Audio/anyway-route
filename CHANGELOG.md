@@ -45,6 +45,8 @@ listed at its end.
   claims the device ID of one the person added is listed beside it, and a line says so; so are
   two of the person's own that answer at once with one ID (cards cloned from one image).
 
+- **Fixed** the licence notices of the prebuilt programs (`scripts/third-party-notices.py`): a crate's licence files are read from below its top folder too (a vendored part under its own licence was missing), each text once; the Rust standard library is named, and in the static musl build musl libc, with its licence text.
+
 ## 0.1.0-beta.6 (2026-12-24)
 
 What a user notices first:

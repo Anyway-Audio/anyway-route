@@ -1,0 +1,21 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# The Sound card choice's postinstall (docs/packaging/macos.md), run by macOS Installer as root
+# after the driver is in place: restarts Core Audio, which loads a driver only when it starts
+# (the sound stops for a moment); then, if the engine is already installed, gives the agent of
+# the user at the screen --card virtual (start-agent.sh --if-changed: nothing is restarted when
+# the agent already runs on the card). If the engine is not there yet, its own postinstall comes
+# after or before this one and finds the card either way.
+
+set -u
+/usr/bin/killall coreaudiod 2>/dev/null ||
+  echo "anyway-route: Core Audio was not restarted; the Anyway Card appears after: sudo killall coreaudiod (or a restart)"
+[ -x /usr/local/share/anyway-route/start-agent.sh ] || exit 0
+user=$(stat -f %Su /dev/console 2>/dev/null || true)
+case "$user" in "" | root | loginwindow | _mbsetupuser) exit 0 ;; esac
+uid=$(id -u "$user") || exit 0
+launchctl asuser "$uid" sudo -H -u "$user" /bin/sh /usr/local/share/anyway-route/start-agent.sh --if-changed || \
+  echo "anyway-route: the agent was not changed over to the card; run /usr/local/share/anyway-route/start-agent.sh as $user"
+exit 0

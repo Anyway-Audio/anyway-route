@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+#
+# The Debian package of the Anyway desktop app (docs/packaging/desktop-linux.md), built with
+# nfpm by packaging/debian/build-deb-app.sh, which fills in @VERSION@, @DEB_ARCH@, @BIN@ (the
+# program, anyway-desktop), @LIBC@ (the least glibc the program needs, read from it), @DATA@
+# (the menu entry, icons and metadata from packaging/desktop/stage-data.sh) and @STAGE@ (the
+# documents).
+#
+# The app and the engine are two programs in two packages. This one has no scripts: installing,
+# updating or removing it never touches the engine, the sound card or anybody's routes. It
+# recommends the engine (anyway-route-desktop, with the sound card; or the plain anyway-route,
+# if that is what is installed), so that a normal install brings all of them and leaving it
+# out works.
+name: anyway
+arch: @DEB_ARCH@
+platform: linux
+version: @VERSION@
+version_schema: semver
+section: sound
+priority: optional
+maintainer: Anyway Audio <chase@anyway.audio>
+description: |-
+  Desktop app for Anyway Route, the AES67 audio engine
+  Anyway finds the Anyway Route engines on the network, opens the routing page of the
+  one you choose, stays in the tray, and says when an engine is lost or back. The engine
+  is a separate package (anyway-route-desktop, with the PipeWire sound card): the app
+  never starts or stops audio.
+vendor: Anyway Audio
+homepage: https://anyway.audio/
+license: AGPL-3.0-or-later
+depends:
+  - libc6 (>= @LIBC@)
+  - libgtk-3-0t64 | libgtk-3-0
+  - libwebkit2gtk-4.1-0
+  # Linked by the program itself (the tray and the notifications speak D-Bus).
+  - libdbus-1-3
+  - hicolor-icon-theme
+recommends:
+  - anyway-route-desktop | anyway-route
+contents:
+  - src: @BIN@
+    dst: /usr/bin/anyway-desktop
+    file_info:
+      mode: 0755
+  - src: @DATA@/usr/share/applications/audio.anyway.desktop.desktop
+    dst: /usr/share/applications/audio.anyway.desktop.desktop
+    file_info:
+      mode: 0644
+  - src: @DATA@/usr/share/metainfo/audio.anyway.desktop.metainfo.xml
+    dst: /usr/share/metainfo/audio.anyway.desktop.metainfo.xml
+    file_info:
+      mode: 0644
+  - src: @DATA@/usr/share/icons/hicolor/scalable/apps/audio.anyway.desktop.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/audio.anyway.desktop.svg
+    file_info:
+      mode: 0644
+  - src: @DATA@/usr/share/icons/hicolor/48x48/apps/audio.anyway.desktop.png
+    dst: /usr/share/icons/hicolor/48x48/apps/audio.anyway.desktop.png
+    file_info:
+      mode: 0644
+  - src: @DATA@/usr/share/icons/hicolor/128x128/apps/audio.anyway.desktop.png
+    dst: /usr/share/icons/hicolor/128x128/apps/audio.anyway.desktop.png
+    file_info:
+      mode: 0644
+  - src: @DATA@/usr/share/icons/hicolor/256x256/apps/audio.anyway.desktop.png
+    dst: /usr/share/icons/hicolor/256x256/apps/audio.anyway.desktop.png
+    file_info:
+      mode: 0644
+  - src: @STAGE@/doc/
+    dst: /usr/share/doc/anyway/
+    file_info:
+      mode: 0644
+deb:
+  fields:
+    Bugs: https://github.com/Anyway-Audio/anyway-route/issues

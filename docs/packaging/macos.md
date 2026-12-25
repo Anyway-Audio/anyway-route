@@ -74,6 +74,56 @@ ticket was stapled, and `spctl --assess --type install` gave "accepted" and
 "source=Notarized Developer ID" (release.yml, "macOS notarization of the package"). Not
 tried yet: a package opened by a person on a Mac.
 
+## The installer with choices (product archive)
+
+Not released yet: `packaging/macos/build-product.sh` builds it, release.yml's job `desktop-mac`
+(a run by hand with `desktop_packages`, unsigned, never published) tries the build. Today's
+single package above stays the release until the app is.
+
+One file, `anyway-<version>-aarch64-apple-darwin.pkg`, made with `productbuild` from three
+packages and a Distribution file (`packaging/macos/product/Distribution.in`). The first screen
+installs everything; **Customize** shows three ticks, all on:
+
+| Choice | Package (receipt) | Installs |
+|---|---|---|
+| Anyway (the app) | `audio.anyway.desktop.pkg` | `/Applications/Anyway.app` |
+| Engine | `audio.anyway.route.pkg` | `/usr/local/bin/anyway-route`, the agent's templates, `start-agent.sh`, `uninstall.sh`, the documents; the postinstall starts the agent |
+| Sound card | `audio.anyway.card.pkg` | `/Library/Audio/Plug-Ins/HAL/Anyway.driver`; the preinstall removes the driver in place, the postinstall restarts Core Audio |
+
+- **Each part on its own.** The app has no scripts. The engine's scripts never touch Core Audio
+  or the app. The card's never touch the app; it only changes the engine's agent over to the
+  card (`start-agent.sh --if-changed`: nothing is restarted when the agent already runs on it).
+- **Card and engine stay tied.** They share one shared-memory layout and refuse each other
+  when it differs, so the engine's choice stays on while the card's is, and the card is built
+  from the same pinned Stream release as before (`anyway-stream.pin`).
+- **The agent follows the card.** `start-agent.sh` writes the agent for `run --card virtual`
+  when the Anyway Card is on the Mac, whichever package put it there, and for `run` otherwise
+  (two templates, `audio.anyway.route.plist` and `.card.plist`). It works with the single
+  package's layout too.
+- **Updating from today's single package.** The engine keeps the identifier
+  `audio.anyway.route.pkg`, so its receipt and files are replaced in place; the driver is
+  replaced by the card's package; the app is new. Nothing is doubled: no file is in two of the
+  parts (`test-product.sh` checks it), the app is never "relocated" to a copy found elsewhere
+  (`BundleIsRelocatable` false), and the agent has one label. Routes and settings are not in
+  any package (`~/Library/Application Support/Anyway Route`, the app's settings): untouched.
+- **A running app** is closed first by the installer (`must-close`); the engine, a separate
+  program, keeps playing, except that updating the engine itself restarts its agent, as today.
+- **Removing.** `sudo sh /usr/local/share/anyway-route/uninstall.sh [app] [engine] [card]`,
+  each part alone, or all with none named. The button in the app is the app's.
+- **Signing.** Only the product archive is signed (`productbuild --sign "Developer ID
+  Installer: ..."`, with a timestamp) and notarized; the program, the app and the driver are
+  signed before, as now. No identity is used by these scripts: the release job's keys go where
+  `build-product.sh`'s last lines are, in `KIT` mode (nothing built, the parts left for the job
+  that holds the keys, which runs the `pkgbuild` and `productbuild` lines).
+
+Checked on Linux only (`packaging/macos/test-product.sh`): the parts, that no file is in two,
+the Distribution file's well-formedness and choices, the scripts' syntax, and `start-agent.sh`'s
+decisions with stand-ins for `launchctl`. **UNVERIFIED on a Mac:** `pkgbuild` and `productbuild`
+accept the hand-written component lists and the Distribution file; that Customize shows three
+ticks, all on; that the engine's tick stays on while the card's is (`selected="my.choice.selected
+|| choices.card.selected"`); that `must-close` asks to close the app; the order the parts install
+in (the scripts do not depend on it); an update over the single package; removal by parts.
+
 ## Local Network privacy (macOS 15 and later)
 
 The question from the review: is a program started by launchd, not in an app bundle, ever

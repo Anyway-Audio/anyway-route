@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Anyway
+GenericName=Audio routing
+Comment=Find AES67 engines and route audio between them
+Exec=anyway-desktop
+StartupWMClass=anyway-desktop
+Icon=audio.anyway.desktop
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;
+Keywords=AES67;Dante;AES70;NMOS;audio;routing;

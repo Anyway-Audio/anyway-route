@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<!-- Copyright (C) 2026 Chase Fiore -->
+<component type="desktop-application">
+  <id>audio.anyway.desktop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <name>Anyway</name>
+  <summary>Find AES67 engines and route audio between them</summary>
+  <developer id="audio.anyway">
+    <name>Anyway Audio</name>
+  </developer>
+  <description>
+    <p>Anyway shows the Anyway Route engines on your network and opens the routing page of the one you choose. It stays in the tray and says when an engine is lost or back.</p>
+    <p>The engine and the sound card are separate packages. Installing, updating or removing this app never stops audio.</p>
+  </description>
+  <launchable type="desktop-id">audio.anyway.desktop.desktop</launchable>
+  <provides>
+    <binary>anyway-desktop</binary>
+  </provides>
+  <url type="homepage">https://anyway.audio/</url>
+  <url type="bugtracker">https://github.com/Anyway-Audio/anyway-route/issues</url>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

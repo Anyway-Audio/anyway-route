@@ -21,7 +21,7 @@ for f in "$debdir"/*.deb; do
   [ -f "$f" ] || continue
   # Named in the pool as Debian names it, whatever the download was called.
   name=$(dpkg-deb -f "$f" Package)_$(dpkg-deb -f "$f" Version)_$(dpkg-deb -f "$f" Architecture).deb
-  case "$name" in anyway-route_*_amd64.deb | anyway-route_*_arm64.deb | anyway-route-desktop_*_amd64.deb | anyway-route-desktop_*_arm64.deb) ;; *) continue ;; esac
+  case "$name" in anyway-route_*_amd64.deb | anyway-route_*_arm64.deb | anyway-route-desktop_*_amd64.deb | anyway-route-desktop_*_arm64.deb | anyway_*_amd64.deb | anyway_*_arm64.deb) ;; *) continue ;; esac
   cp "$f" "$out/pool/main/a/anyway-route/$name"
   found=yes
 done

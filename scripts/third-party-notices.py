@@ -4,7 +4,7 @@
 """Writes the licence notices of the crates linked into the `anyway-route` program.
 
 Usage: python3 scripts/third-party-notices.py --target TRIPLE [--features LIST]
-       [--package NAME] [-o FILE]
+       [--package NAME] [--manifest-path Cargo.toml] [-o FILE]
 
 Run from the repository (it runs `cargo metadata --locked --filter-platform
 TRIPLE`, with `--features LIST` when given, e.g. `anyway-route-cli/pipewire`,
@@ -127,9 +127,20 @@ for _name, _version in [
         kept_text("MPL-2.0.txt"),
     )]
 
+# Crates of the desktop app whose packages carry no licence file: the text is kept beside this script.
+for _key, _label, _file in [
+    (("alloc-stdlib", "0.3.0"), "BSD-3-Clause, LICENSE of https://github.com/dropbox/rust-alloc-no-stdlib", "alloc-no-stdlib-LICENSE.txt"),
+    (("dlopen2", "0.8.2"), "MIT, LICENSE of https://github.com/OpenByteDev/dlopen2", "dlopen2-LICENSE.txt"),
+    (("libappindicator-sys", "0.10.0"), "MIT (of MIT OR Apache-2.0), LICENSE-MIT of https://github.com/tauri-apps/libappindicator-rs", "libappindicator-rs-LICENSE-MIT.txt"),
+    (("selectors", "0.41.0"), "MPL-2.0 (servo's stylo), the standard text", "MPL-2.0.txt"),
+]:
+    LICENCE_OVERRIDES[_key] = [(_label, kept_text(_file))]
 
-def metadata(target, features=None):
+
+def metadata(target, features=None, manifest=None):
     extra = ["--features", features] if features else []
+    if manifest:
+        extra += ["--manifest-path", manifest]
     out = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target]
         + extra,
@@ -201,11 +212,12 @@ def main():
     ap.add_argument("--target", required=True)
     ap.add_argument("--features", default=None)
     ap.add_argument("--package", default=ROOT_PACKAGE)
+    ap.add_argument("--manifest-path", default=None, help="a workspace of its own (apps/desktop/Cargo.toml, with --package anyway-desktop)")
     ap.add_argument("-o", "--output", default="-")
     args = ap.parse_args()
 
     try:
-        meta = metadata(args.target, args.features)
+        meta = metadata(args.target, args.features, args.manifest_path)
     except subprocess.CalledProcessError as e:
         print(f"third-party-notices: cargo metadata failed ({e.returncode})", file=sys.stderr)
         return 1
