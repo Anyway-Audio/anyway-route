@@ -50,6 +50,9 @@ const WAY: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(3
 /// many times in a row it gives none. Counted, not timed: a computer that slept is no reason.
 const ALIVE_EVERY: Duration = Duration::from_secs(4);
 const ALIVE_MISSED: u32 = 3;
+/// A window out of sight is asked only every so many times: one that hangs takes a whole processor
+/// there too, but nobody waits for it.
+const ALIVE_UNSEEN: u32 = 3;
 /// The same of a page that has given none since it was loaded, which may have much to do first.
 const ALIVE_FIRST: u32 = 15;
 
@@ -96,6 +99,8 @@ struct Shell {
     busy: AtomicBool,
     /// The signs of life asked for since the page last gave one.
     missed: AtomicU32,
+    /// Whether the window was in sight when that was asked last.
+    watched_seen: AtomicBool,
     /// The last notification was not taken by the system.
     unnotified: AtomicBool,
     /// Links that lead out of an engine's page.
@@ -242,6 +247,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         lived: AtomicBool::new(false),
         busy: AtomicBool::new(false),
         missed: AtomicU32::new(0),
+        watched_seen: AtomicBool::new(true),
         unnotified: AtomicBool::new(false),
         links: Mutex::default(),
         begun: Instant::now(),
@@ -276,7 +282,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
             }
         });
     });
-    watch_page(app);
+    watch_page(app, 0);
     #[cfg(target_os = "linux")]
     system::hear_signals(app);
     #[cfg(target_os = "macos")]
@@ -477,25 +483,38 @@ fn told_notices(app: &AppHandle, taken: bool) {
     }
 }
 
-/// Notices an engine's page that no longer runs, as long as it is in sight.
-fn watch_page(app: &AppHandle) {
-    later(app, ALIVE_EVERY, |app| {
-        watch_page(app);
+/// Notices an engine's page that no longer runs, in sight or not. `turn` counts.
+fn watch_page(app: &AppHandle, turn: u32) {
+    later(app, ALIVE_EVERY, move |app| {
+        watch_page(app, turn.wrapping_add(1));
         let shell = app.state::<Shell>();
         let Some(w) = app.get_webview_window(WINDOW) else {
             return;
         };
         let seen = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true);
-        if !seen || !lock(&shell.guard).on_page() {
+        // Into sight or out of it: counted anew, for the count goes by another measure.
+        if shell.watched_seen.swap(seen, Ordering::SeqCst) != seen || !lock(&shell.guard).on_page()
+        {
             return shell.alive(app);
         }
-        let missed = shell.missed.fetch_add(1, Ordering::SeqCst);
+        // How many times this one stands for.
+        let times = if seen { 1 } else { ALIVE_UNSEEN };
+        if !turn.is_multiple_of(times) {
+            return;
+        }
+        let missed = shell.missed.fetch_add(times, Ordering::SeqCst);
         let lived = shell.lived.load(Ordering::SeqCst);
-        if missed >= if lived { ALIVE_MISSED } else { ALIVE_FIRST } {
+        if missed
+            >= if lived {
+                ALIVE_MISSED * times
+            } else {
+                ALIVE_FIRST
+            }
+        {
             shell.alive(app);
             return shell.ended(&w, false);
         }
-        if missed >= ALIVE_MISSED && !shell.busy.swap(true, Ordering::SeqCst) {
+        if !lived && missed >= ALIVE_MISSED && !shell.busy.swap(true, Ordering::SeqCst) {
             refresh_soon(app);
         }
         let to = app.clone();

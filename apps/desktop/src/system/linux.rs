@@ -264,7 +264,8 @@ fn web_processes() -> Vec<libc::pid_t> {
         .collect()
 }
 
-/// Asked to end by the system or a shell, the app ends as by Quit, with all that is its own.
+/// Asked to end by the system or a shell, the app ends as by Quit, with all that is its own. A signal
+/// it was started to ignore (`nohup`, a shell's `&`) stays ignored.
 pub fn hear_signals(app: &AppHandle) {
     /// The pipe a signal is passed on by: all a handler may do is write.
     static TO: AtomicI32 = AtomicI32::new(-1);
@@ -277,6 +278,15 @@ pub fn hear_signals(app: &AppHandle) {
     };
     TO.store(to.into_raw_fd(), Ordering::SeqCst);
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: all zeros is a sigaction; the call only fills it.
+        let ignored = unsafe {
+            let mut now: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(signal, std::ptr::null(), &mut now) == 0
+                && now.sa_sigaction == libc::SIG_IGN
+        };
+        if ignored {
+            continue;
+        }
         // SAFETY: the handler does nothing but write.
         unsafe { libc::signal(signal, heard as *const () as libc::sighandler_t) };
     }

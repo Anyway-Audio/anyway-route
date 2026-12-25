@@ -71,8 +71,8 @@ It is somebody else's content.
 - When what is to come does not either, the window is closed after 5 s and a new one opens; it takes
   the keyboard only if the old one had it.
 - When the process that draws a page ends, or the page gives no sign of life for some 15 s (60 s just
-  after it was loaded), the app says so and loads the page again. After three times in ten minutes the
-  page stands still until the person opens it again.
+  after it was loaded, and with the window out of sight), the app says so and loads the page again.
+  After three times in ten minutes the page stands still until the person opens it again.
 - The title, the menus and the tray are the system's own, drawn from the core: they hold when the web
   engine does not. What does not work on this computer (a full disk, notifications the system does
   not take) is said in all three.

@@ -181,6 +181,38 @@ const scenes = {
     shoot("hang-lost");
     ok(windows().length === 1 && busy().length === 0, "a page that hangs does not keep the window from saying that the engine is lost");
   },
+  async unseen() {
+    for (const [how, hide] of [["in the tray", () => key("ctrl+w")], ["minimized", () => run("xdotool", "windowminimize", "--sync", windows()[0])]]) {
+      await on("/hang");
+      await hide();
+      await until("out of sight", () => windows().length === 0 || /Iconic/.test(state()));
+      await until("it hangs", () => busy().length === 1);
+      const from = Date.now();
+      await until("it is ended and loaded again", () => asked("/hang") === 2, 70000);
+      ok(true, `a page that hangs while the window is ${how} is ended after ${Math.round((Date.now() - from) / 1000)} s`);
+      ok(windows().length === 0 || /Iconic/.test(state()), "and the window stays where it was");
+      await end();
+      await on("/quiet");
+      await hide();
+      await sleep(65000);
+      ok(asked("/quiet") === 1, `a page that is well is left alone ${how}`);
+      await end();
+    }
+  },
+  async terminal() {
+    show("/quiet");
+    await launch();
+    child.kill("SIGHUP");
+    await until("gone", () => !alive(), 5000);
+    ok(child.over === "0", "the terminal is closed: the app ends as by Quit");
+    await launch({}, "nohup", [APP]);
+    child.kill("SIGHUP");
+    await sleep(3000);
+    ok(alive() && windows().length === 1, "under nohup it stays");
+    child.kill("SIGTERM");
+    await until("gone", () => !alive(), 5000);
+    ok(child.over === "0", "and ends when it is asked to");
+  },
   async engines() {
     for (const [path, what] of [["/press", "that goes"], ["/fights", "that will not go"]]) {
       await on(path);
