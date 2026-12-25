@@ -327,6 +327,19 @@ fn process(view: &WKWebView) -> Option<libc::pid_t> {
     (pid > 1).then_some(pid)
 }
 
+/// Lets the process that draws the page step back behind an engine on this computer, whose sound
+/// runs in real time and whose other threads are ordinary ones.
+pub fn gentle(window: &WebviewWindow) -> tauri::Result<()> {
+    window.with_webview(|w| {
+        // SAFETY: Tauri gives the live web view, on the main thread.
+        let view = unsafe { &*w.inner().cast::<WKWebView>() };
+        if let Some(pid) = process(view) {
+            // SAFETY: a number for the web engine's process of our own view.
+            unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, 5) };
+        }
+    })
+}
+
 /// Ends the process that draws the page now. Navigating away may leave one that hangs behind, at
 /// full load beside whatever plays sound.
 pub fn end_page(window: &WebviewWindow) -> tauri::Result<()> {
