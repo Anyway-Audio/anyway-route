@@ -58,11 +58,11 @@ here="$PWD"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 root="$PWD"
 NAMES=(index.html page.css page.mjs favicon.svg anyway_control_web.js anyway_control_web_bg.wasm anyway_control_web_rest.wasm)
-# The module's exports that are not part of the first load: the device page, the trace and the
-# Location field's editing. What only these reach is moved to anyway_control_web_rest.wasm, and
+# The module's exports that are not part of the first load: the device page, the trace, the
+# list of what waits for TAKE and the Location field's editing. What only these reach is moved to anyway_control_web_rest.wasm, and
 # calling one before the page has loaded that part traps (page.mjs: REST_EXPORTS, needRest).
 # Moving a name here is a change to the page as well: page.mjs must load the rest before it.
-REST_EXPORTS=(routeview_devicePage routeview_traceView routeview_trace locationParse locationQuestion locationSuggest)
+REST_EXPORTS=(lock_list routeview_devicePage routeview_traceView locationParse locationQuestion locationSuggest)
 # The Binaryen release the module is split with: another version gives other bytes.
 binaryen_version=133
 # The toolchain the page is built with: the workspace's rust-version, so that

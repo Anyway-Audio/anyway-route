@@ -14,12 +14,9 @@ import {
   gridMoved,
   scrollJudge,
   gridPlaces,
-  lockAfterResize,
-  lockKey,
   nearestCell,
   otherWasThere,
   readFocus,
-  readLock,
   samePlaces,
   screenOf,
   PRESS_SETTLE_MS,
@@ -28,22 +25,6 @@ import {
 
 test("the screen is told by width at 700 and 1200 px", () => {
   assert.deepEqual([390, 699, 700, 1199, 1200].map(screenOf), ["phone", "phone", "narrow", "narrow", "desktop"]);
-});
-
-test("readLock keeps a stored word and otherwise opens the phone locked, the rest unlocked", () => {
-  assert.equal(readLock("unlocked", "phone"), "unlocked");
-  assert.equal(readLock(null, "phone"), "locked");
-  assert.equal(readLock("yes", "desktop"), "unlocked");
-  assert.equal(readLock("x", "phone"), "locked");
-  assert.equal(readLock(null, "narrow"), "unlocked");
-  assert.equal(lockKey("narrow"), "anyway-route-lock-desktop");
-  assert.equal(lockKey("desktop"), "anyway-route-lock-desktop");
-  assert.equal(lockKey("phone"), "anyway-route-lock-phone");
-});
-
-test("lockAfterResize keeps the mode in force", () => {
-  assert.equal(lockAfterResize("locked", "phone", "desktop"), "locked");
-  assert.equal(lockAfterResize("unlocked", "desktop", "phone"), "unlocked");
 });
 
 test("tabOf reads the address, a device route is no tab", () => {

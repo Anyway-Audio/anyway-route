@@ -435,7 +435,7 @@ fn options_read_as_the_core_reads_them() {
         assert_eq!(hand_m, serde_m, "{s}");
         assert_eq!(hand_t, serde_t, "{s}");
     }
-    for m in ["locked", "unlocked", "Locked", ""] {
+    for m in ["locked", "edit", "direct", "unlocked", "Locked", ""] {
         let serde_mode = serde_json::from_value::<lock::Mode>(json!(m)).map_err(|e| e.to_string());
         assert_eq!(route::mode_of(m), serde_mode, "{m}");
     }
@@ -457,8 +457,6 @@ fn locations_and_the_lock_answer_from_peers_and_screens() {
         route::location_question_json(peers, "n", "FOH Booth"),
         "null"
     );
-    assert_eq!(route::lock_default("phone"), "locked");
-    assert_eq!(route::lock_default("desktop"), "unlocked");
     let v = route::RouteView::build("[]", "{}").unwrap();
     assert_eq!(v.crossing_json("locked", "a", "b"), "null");
     assert!(v.crossing_json("bad", "a", "b").contains("error"));
@@ -899,7 +897,7 @@ fn answers_serialise_as_serde_json_serialises_them() {
                 same("trace view", trace_view::trace_view(&m, &devices, f, &o));
             }
         }
-        for mode in [lock::Mode::Locked, lock::Mode::Unlocked] {
+        for mode in [lock::Mode::Locked, lock::Mode::Edit, lock::Mode::Direct] {
             let rows = fold::drawn_rows(&m, &BTreeSet::new());
             let cols = fold::drawn_columns(&m, &BTreeSet::new());
             for r in &rows {
@@ -1138,4 +1136,66 @@ fn a_view_with_the_long_lists_kept_is_the_view_of_the_whole_snapshots() {
     lists.keep("[]");
     let gone = of(route::RouteView::build_with(&light, "{}", &lists).unwrap());
     assert!(!gone.0.contains("Mic") && !gone.0.contains("Box"));
+}
+
+#[test]
+fn an_edit_waits_in_the_lock_until_its_take() {
+    let peers = r#"[{"id":"ws://c/","reachable":true,"engine":true,"name":"Console",
+        "ports":[{"Owner":1,"ID":{"Direction":2,"Index":1},"Role":"Out 1"}],"endpoints":[],
+        "streamsSeen":[{"name":"Mix","destination":"239.0.0.1:5004","host":"192.0.2.9","channels":2}]}]"#;
+    let v = route::RouteView::build(peers, "{}").unwrap();
+    let m = parse(&v.matrix_json());
+    let sends = &m["sends"][0]["devices"];
+    let from = sends
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["groups"][0].is_object());
+    let row = from.unwrap()["groups"][0]["channels"][1]["key"].clone();
+    let col = m["receives"][0]["devices"][0]["blocks"][0]["channels"][0]["key"].clone();
+    let (row, col) = (row.as_str().unwrap(), col.as_str().unwrap());
+    let t = parse(&v.tap_json(
+        "edit",
+        &json!({"type":"cell","row":row,"col":col}).to_string(),
+    ));
+    assert_eq!(t, json!({"type": "edit"}));
+    let mut l = route::Lock::new("", "");
+    let state = |l: &mut route::Lock, v, now| parse(&l.on("state", v, "", "", now, true));
+    assert_eq!(l.act("press", "Locked", "", 1.0, 1.0, true), "");
+    assert_eq!(
+        l.on("edit", &v, row, col, 1.0, true),
+        "Mix 2 → Console Out 1"
+    );
+    let s = state(&mut l, &v, 2.0);
+    let marks = json!([[row, col, "coming", "planned on"]]);
+    assert_eq!(
+        s,
+        json!([
+            ["edit", "Take 1", "", "Edits wait for TAKE"],
+            true,
+            false,
+            false,
+            marks
+        ])
+    );
+    assert_eq!(
+        parse(&l.list())[0],
+        json!(["1 planned", "Nothing changes until TAKE.", ""])
+    );
+    assert_eq!(parse(&l.list())[1][2], "Mix · 2");
+    let kept = l.act("saved", "", "", 0.0, 0.0, true);
+    assert_eq!(l.act("press", "Take 1", "", 3.0, 3.0, true), "take");
+    assert_eq!(l.act("devices", "", "", 0.0, 0.0, true), "ws://c/");
+    let one = parse(peers)[0].to_string();
+    assert_eq!(
+        parse(&l.plan(&one)),
+        parse(&route::route_plan_json(&one, "Mix", 2, 1, true))
+    );
+    l.act("answered", "ws://c/\n14:32", "it failed", 0.0, 0.0, true);
+    assert_eq!(state(&mut l, &v, 4.0)[0][2], "0 of 1 taken 14:32");
+    let mut l = route::Lock::new(&kept, "");
+    assert_eq!(state(&mut l, &v, 5.0)[0][1], "Take 1");
+    assert_eq!(parse(&v.column_words(col)), json!(["Console · Out 1", ""]));
+    let short = route::short_names(r#"[["Console",45],["Ab Cd",9]]"#, r#"{"C":5,"o":5,"A":4}"#);
+    assert_eq!(parse(&short), json!(["Console", "Ab Cd"]));
 }

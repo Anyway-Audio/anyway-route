@@ -49,3 +49,84 @@ A two-path subscription (ST 2022-7) is planned on its first path's ID, which is 
 subscription's: the engine keeps one map for both paths (a second path's own map is ignored)
 and DeleteEndpoint on that ID removes the subscription with both its paths (only a second
 path's ID removes that path alone; patch.rs remove_path).
+
+## The page's own time
+
+The time the page itself was running and reading, by a beat every BEAT_MS. A page that was
+stopped (its computer asleep, its tab frozen) or too busy to read its sockets did not listen in
+that time, and must not take its own silence for a device's:
+- a gap between two beats counts for BUSY_MS at most;
+- one of more than STOPPED_MS is a stop, not a busy page (`wokeAt`): Network.checking then holds
+  the sign while the page reads its links again;
+- `listened`, the time silence is counted by, moves only once what waited to be read when the
+  beat came has had its turn: each beat posts a message behind it (`post`), and the time is
+  the beat's when that message comes.
+
+## The press guard
+
+**How long.** How long a control must have been where it is before a press on it acts, in ms. The page is
+drawn anew when another controller, or an engine just read, adds or removes a send: rows and
+columns then move under a pointer already aimed, and the press would make another route than
+the one meant, with an ordinary "done". Nobody re-aims in less than a reaction time (some
+200 to 300 ms to see a change, more to stop a press already under way), so a press that soon
+after a move is not trusted; 800 ms because a wrong route in a live room costs far more than
+a second press.
+
+**Whose scroll.** Whether a scroll seen at a look is the user's own, and whether one taken for theirs before
+is taken back. `was` is `{ viewAt, theirsAt }`: when the window's size last changed and
+when a scroll was last taken for the user's. At this look, at `now`: `resized` (the size is
+another than at the look before), `scrolled`, `input` (the user did something that scrolls
+less than USER_SCROLL_MS ago, or holds a mouse button), `strict` (around a draw).
+
+A scroll is the user's when it follows their input, and not when the window's size changed
+with it: made full screen or tiled by a key, the browser scrolls by itself. The two may be
+seen in either order and a look apart: a scroll within USER_SCROLL_MS after a change of
+size is not theirs, and one taken for theirs within USER_SCROLL_MS before a change of size
+is taken back (`takenBack`: everything has moved). Returns `{ users, takenBack, viewAt,
+theirsAt }`, the last two for the next look.
+
+**The one question.** The one question of the guard: did what is pressed stand at this place in the window for
+the last PRESS_SETTLE_MS, apart from the user's own scrolling? The page looks where its
+matrix's rows and columns and its other controls stand (client coordinates) every
+PLACE_SAMPLE_MS, before and after each draw, at a scroll, a resize and at every press, and
+keeps what was not where the look before had it, whatever moved it: a draw, a line that
+grew, a font, the window, the browser's own scroll when the page got shorter. A move is
+dated when it is seen, never earlier than it was.
+
+**A scroll at a look.** Scrolled, and the user did something that scrolls a moment ago: theirs. Not when the
+window's size changed with it (made full screen or tiled by a key, the browser then
+scrolls by itself): that is no scroll of theirs, whatever key or wheel came before.
+The two may be seen in either order and a look apart, so a scroll within USER_SCROLL_MS
+after a change of size is not theirs either, and one taken for theirs within
+USER_SCROLL_MS before it is taken back: everything has moved.
+
+**When it looks.** The look every PLACE_SAMPLE_MS runs only while somebody is there: the page is visible
+and a pointer is in the window or was used less than ATTENDED_MS ago. A page left open
+looks only when something happens (a draw, a scroll, a resize). When a pointer comes
+back the page looks at once, and so it does at every press: what moved with no event
+while nobody was there is dated then, and holds back only a press on what moved.
+
+**What is not measured.** Not measured at each draw: the matrix's own header controls (a fold, a channel's name, a
+device's link), which are most of a large page's controls and only open something. A press
+on one that slid under the pointer opens the wrong trace or fold, never changes a route.
+The crosspoints have their own rule (cellUnsettled); every other control is measured.
+The e2e lists what this leaves out and fails if any of it sends a change to an engine.
+
+## The lock
+
+What it does is the core's (`view::take`): the page draws it and tells it of presses.
+
+- `drawLock` asks the core for the button's word, the line's words and the marks, after each draw
+  and after each press, against the view last drawn. It draws no matrix.
+- A press on the button is judged by the core by the word that stood there as it went down
+  (`Take::press`): so a count that changed under the finger makes no take. The button is the one
+  control the press guard leaves out.
+- `pressLock` sends every engine its part at once (`Network.edit`, in the queue of each engine), from
+  a plan made of what that engine says at that moment (`Take::plan`). The calls are those a
+  single route is made with, which every engine has: an engine that refuses one after another was done has taken part of it,
+  and the list says which outputs play what.
+- The edits are kept in `sessionStorage`: they outlive a reload, not the tab.
+- The list is drawn as a trace is (`listView`), in the panel or the sheet; its words are in the
+  module's second part.
+- The phone's short header (`drawStrip`) is a line of its own over the table, as wide as the real
+  columns: a table's header that sticks cannot change its height without moving the rows.

@@ -42,6 +42,7 @@ pub mod replaced;
 mod sorted;
 pub mod status;
 pub mod streams;
+pub mod take;
 pub mod trace;
 pub mod trace_view;
 pub mod tree;
@@ -743,83 +744,14 @@ pub fn route_plan(d: &Device, name: &str, channel: u16, output: u16, on: bool) -
     if let Some(p) = name_problem(name) {
         return Err(p.to_string());
     }
-    readable(d)?;
-    if !(1..=MAX_STREAM_CHANNEL).contains(&channel) {
-        return Err("no such channel".into());
+    let line = (output, on.then(|| (name.to_string(), channel)));
+    let calls = take::take_plan(d, &[line])?;
+    // Its own channel alone is taken off: nothing is, when another plays there.
+    let there = |p: &take::Plays| p.name == name && p.channel == channel;
+    if !on && !take::plays(d, output).iter().any(there) {
+        return Err("that route is not there".into());
     }
-    let (outputs, _) = ports_of(d);
-    if !outputs.iter().any(|o| o.index == output) {
-        return Err("this engine has no such output".into());
-    }
-    let have: sorted::SortedSet<u16> = outputs.iter().map(|o| o.index).inserted();
-    let subs = subscriptions_of(d);
-    let at = |e: &(u16, OcaPortID)| is_output(&e.1) && e.1.index == output;
-    let missing = |e: &(u16, OcaPortID)| is_output(&e.1) && !have.contains(&e.1.index);
-    let any_missing = |map: &[(u16, OcaPortID)]| map.iter().any(missing);
-    let without = |map: &[(u16, OcaPortID)]| -> Vec<(u16, OcaPortID)> {
-        map.iter()
-            .filter(|e| !at(e) && !missing(e))
-            .cloned()
-            .collect()
-    };
-    let exact = |s: &Sub| s.map.iter().any(|e| e.0 == channel && at(e));
-    let set_map = |s: &Sub, rest: Vec<(u16, OcaPortID)>| Call::SetMap {
-        id: s.id,
-        map: rest,
-        kept: s.map.iter().filter(|e| missing(e)).cloned().collect(),
-    };
-    let shrink = |s: &Sub, rest: Vec<(u16, OcaPortID)>| {
-        if !rest.is_empty() || any_missing(&s.map) {
-            set_map(s, rest)
-        } else {
-            Call::Delete { id: s.id }
-        }
-    };
-    if !on {
-        let Some(s) = subs.iter().find(|x| x.name == name && exact(x)) else {
-            return Err("that route is not there".into());
-        };
-        let rest = s
-            .map
-            .iter()
-            .filter(|e| !(e.0 == channel && at(e)) && !missing(e))
-            .cloned()
-            .collect();
-        return Ok(vec![shrink(s, rest)]);
-    }
-    let holder = subs.iter().find(|s| s.map.iter().any(at));
-    if let Some(h) = holder {
-        if h.name == name && exact(h) && h.on {
-            return Ok(Vec::new());
-        }
-    }
-    let target = match holder {
-        Some(h) if h.name == name => Some(h),
-        _ => {
-            let mine: Vec<&Sub> = subs.iter().filter(|s| s.name == name).collect();
-            mine.iter().find(|s| s.on).or(mine.first()).copied()
-        }
-    };
-    let mut ops = Vec::new();
-    match target {
-        Some(t) => {
-            let mut map = without(&t.map);
-            map.push(to_output(channel, output));
-            ops.push(set_map(t, map));
-            if !t.on {
-                ops.push(Call::Start { id: t.id });
-            }
-        }
-        None => ops.push(Call::Add {
-            endpoint: new_subscription(name, vec![to_output(channel, output)], free_set_id(d)),
-        }),
-    }
-    if let Some(h) = holder {
-        if target.map(|t| t.id) != Some(h.id) {
-            ops.push(shrink(h, without(&h.map)));
-        }
-    }
-    Ok(ops)
+    Ok(calls)
 }
 
 /// Why a send's map cannot be given again as it stands: the channels of it, other than `k`,

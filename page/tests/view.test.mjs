@@ -1459,21 +1459,21 @@ test("the drawn rows and the summary come from the core", () => {
   );
   const keys = rows.filter((r) => r.type === "channel").map((r) => r.key);
   const cols = JSON.parse(v.core.columns("[]")).map((c) => c.key);
-  assert.deepEqual(JSON.parse(v.core.summary(JSON.stringify(keys), JSON.stringify(cols))), { on: true, problem: true }); // fine 1: no sound arriving
+  assert.deepEqual(JSON.parse(v.core.summaries(JSON.stringify([keys]), JSON.stringify([cols]))), [[0, 0, true]]); // fine 1: no sound arriving
   // A whole draw's answers are those of one cell at a time.
   const labels = JSON.parse(v.core.labels(JSON.stringify([...keys, ""]), JSON.stringify([...cols, ""])));
   assert.deepEqual([labels.length, labels[0].length], [keys.length + 1, cols.length + 1]);
   labels.forEach((row, i) =>
     row.forEach((x, j) => {
-      const one = JSON.parse(v.core.crossing("unlocked", keys[i] ?? "", cols[j] ?? ""));
+      const one = JSON.parse(v.core.crossing("direct", keys[i] ?? "", cols[j] ?? ""));
       assert.deepEqual(x, one && [one.label, one.own]);
     }),
   );
   const cells = JSON.parse(v.core.summaries(JSON.stringify(keys.map((k) => [k])), JSON.stringify([...cols.map((c) => [c]), cols, []])));
   const said = keys.flatMap((k, i) =>
     [...cols.map((c) => [c]), cols, []].flatMap((c, j) => {
-      const one = JSON.parse(v.core.summary(JSON.stringify([k]), JSON.stringify(c)));
-      return one.on ? [[i, j, one.problem]] : [];
+      const [one] = JSON.parse(v.core.summaries(JSON.stringify([[k]]), JSON.stringify([c])));
+      return one ? [[i, j, one[2]]] : [];
     }),
   );
   assert.ok(said.length > 0);
