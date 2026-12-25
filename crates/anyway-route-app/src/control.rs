@@ -898,9 +898,9 @@ pub struct Watched {
     pub page: String,
     /// Red in every app ([`model::Health::Attention`]).
     pub attention: bool,
-    /// Its alerts of the level "fail" that nobody acknowledged, and of the level "warn".
-    pub failed: Vec<String>,
-    pub warned: Vec<String>,
+    /// Its alerts of the level "fail", and of the level "warn".
+    pub failed: Vec<crate::watch::Failed>,
+    pub warned: Vec<crate::watch::Failed>,
     /// Another device answers there.
     pub other: Option<Other>,
 }
@@ -1015,10 +1015,23 @@ impl Inner {
     /// Device `d` as [`Control::engines`] gives it.
     fn watched(&self, d: &Device) -> Watched {
         let who = self.who.get(&d.id);
-        let failed = d.alerts.iter().filter(|a| a.level >= 2);
-        let kept = d.acknowledged.as_deref().unwrap_or(&[]);
-        let failed = failed.filter(|a| !kept.iter().any(|(s, t)| (*s, t) == (a.seq, &a.text)));
-        let warned = d.alerts.iter().filter(|a| a.level == 1);
+        // What each is about, as every controller says it.
+        let said = model::alerts::alert_list(std::slice::from_ref(d));
+        let alert = |a: &AlertEntry| {
+            let i = said.iter().find(|i| i.seq == a.seq);
+            let (about, acknowledged) =
+                i.map_or((String::new(), false), |i| (i.about.clone(), i.acked));
+            crate::watch::Failed {
+                number: a.seq,
+                subject: format!("{} {}", a.kind, a.endpoint),
+                text: crate::words::alert(&about, &a.text),
+                acknowledged,
+            }
+        };
+        let of = |level: fn(u8) -> bool| {
+            let alerts = d.alerts.iter().filter(move |a| level(a.level));
+            alerts.map(alert).collect::<Vec<_>>()
+        };
         Watched {
             id: d.id.clone(),
             aid: device_id(d).or(who.map(|w| w.aid)),
@@ -1035,8 +1048,8 @@ impl Inner {
             at: self.at.get(&d.id).copied(),
             page: d.web_url.clone(),
             attention: model::health_of(d) == model::Health::Attention,
-            failed: failed.map(|a| a.text.clone()).collect(),
-            warned: warned.map(|a| a.text.clone()).collect(),
+            failed: of(|level| level >= 2),
+            warned: of(|level| level == 1),
             other: self.strangers.get(&d.id).map(|s| Other {
                 aid: s.who.as_ref().map(|w| w.aid),
                 name: s.name.clone(),

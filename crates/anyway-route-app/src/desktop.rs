@@ -71,7 +71,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use anyway_route_core::view::{display_name, isolated, name_order};
+use anyway_route_core::view::{isolated, name_order};
 use serde::{Deserialize, Serialize};
 
 use crate::awake::{self, Looks, Marker, Told};
@@ -79,7 +79,7 @@ use crate::control::{self, key, Control, Settings, Watched, DEFAULT_PORT};
 use crate::files::Kept;
 use crate::history::{Event, EventKind, Held, History};
 use crate::known::Known;
-use crate::watch::{Seen, Watch};
+use crate::watch::{Failed, Seen, Watch};
 use crate::words::{self, LocalClock};
 
 pub use crate::watch::Notice;
@@ -621,6 +621,18 @@ impl Row {
         self.rows.first().is_some_and(|r| r.up)
     }
 
+    /// What has failed on it; that another states its ID is one of it.
+    fn failed(&self) -> Vec<Failed> {
+        let twin = (!self.twins.is_empty()).then(|| Failed {
+            number: 0,
+            subject: "device ID".to_string(),
+            text: words::same_id(&self.twins),
+            acknowledged: false,
+        });
+        let own = self.rows.first().map(|w| w.failed.clone());
+        twin.into_iter().chain(own.unwrap_or_default()).collect()
+    }
+
     fn own(&self) -> bool {
         self.rows.iter().any(|r| r.own)
     }
@@ -645,16 +657,14 @@ impl Row {
             };
             return (said, false);
         };
-        let twin = (!self.twins.is_empty()).then(|| words::same_id(&self.twins));
-        let alerts: Vec<&String> = twin.iter().chain(&r.failed).chain(&r.warned).collect();
+        let failed = self.failed();
+        let alerts: Vec<&Failed> = failed.iter().chain(&r.warned).collect();
+        let shown = |a: &Failed| words::clean(&a.text, words::TEXT_MOST);
         match alerts.as_slice() {
-            _ if !r.attention && twin.is_none() => (words::OK.to_string(), true),
+            _ if !r.attention && self.twins.is_empty() => (words::OK.to_string(), true),
             [] => ("needs attention".to_string(), false),
-            [one] => (display_name(one), false),
-            [one, more @ ..] => (
-                format!("{} and {} more", display_name(one), more.len()),
-                false,
-            ),
+            [one] => (shown(one), false),
+            [one, more @ ..] => (format!("{} and {} more", shown(one), more.len()), false),
         }
     }
 }
@@ -915,9 +925,9 @@ impl Inside {
             .values()
             .map(|r| Seen {
                 id: r.id.clone(),
-                name: display_name(&r.name),
+                name: words::name(&r.name),
                 up: r.up(),
-                failed: r.rows.first().map(|w| w.failed.clone()).unwrap_or_default(),
+                failed: r.failed(),
             })
             .collect();
         let (told, notices) = self.watch.look(steady, wall, network, &seen);

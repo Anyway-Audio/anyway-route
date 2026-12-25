@@ -5,7 +5,7 @@
 //! same. Few plain words, nothing that is not known: a connection that is gone says nothing of
 //! the engine's sound.
 
-use anyway_route_core::view::{isolated, tree::names_run_isolated};
+use anyway_route_core::view::isolated;
 
 /// The app's name.
 pub const APP: &str = "Anyway";
@@ -45,6 +45,10 @@ pub const OK: &str = "ok";
 pub const NOT_YET: &str = "has not answered yet";
 /// An engine whose address another device has now.
 pub const ANOTHER: &str = "another device answers at its address";
+/// The most characters of an alert's text shown.
+pub const TEXT_MOST: usize = 200;
+/// Every engine went within a few seconds.
+pub const ALL_GONE: &str = "No engine answers any more";
 /// Why nothing was watched.
 pub const GAP_ASLEEP: &str = "This computer slept, or held the app up.";
 pub const GAP_CLOSED: &str = "The app was closed.";
@@ -121,6 +125,11 @@ pub fn long(ms: u64) -> String {
         }
         _ => format!("{} days", s / 86_400),
     }
+}
+
+/// Under [`ALL_GONE`], of `n` engines.
+pub fn all_gone(n: usize) -> String {
+    format!("All {n} went at once: this computer's own connection may be gone.")
 }
 
 /// When nothing was watched, from and to in seconds since 1970, and why.
@@ -226,6 +235,14 @@ pub fn no_engine(who: &str, at: &str) -> String {
     format!("{} is no Anyway engine", name_at(who, at))
 }
 
+/// An alert's `text` with what it is `about`, unless it says that itself.
+pub fn alert(about: &str, text: &str) -> String {
+    match about.is_empty() || text.contains(about) {
+        true => text.to_string(),
+        false => format!("{}: {text}", name(about)),
+    }
+}
+
 /// The button that takes a device.
 pub fn use_it(name: &str) -> String {
     format!("Use {}", isolated(&self::name(name)))
@@ -257,14 +274,16 @@ pub fn engines(n: usize) -> String {
     }
 }
 
-/// The names of several: three at most, and how many more.
+/// The names of several: three at most, and how many more. For a notification: plain text, with
+/// no mark in it that a system would show as a box.
 pub fn names(of: &[String]) -> String {
     const MOST: usize = 3;
-    if of.len() <= MOST {
-        return names_run_isolated(of);
+    let said: Vec<String> = of.iter().take(MOST).map(|n| name(n)).collect();
+    let said = said.join(", ");
+    match of.len().saturating_sub(MOST) {
+        0 => said,
+        more => format!("{said} and {more} more"),
     }
-    let said: Vec<String> = of.iter().take(MOST).map(|n| isolated(n)).collect();
-    format!("{} and {} more", said.join(", "), of.len() - MOST)
 }
 
 /// All engines in a line: `off` of them do not answer, `ill` of the others need attention.

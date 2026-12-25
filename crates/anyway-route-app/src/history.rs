@@ -41,6 +41,8 @@ pub enum EventKind {
     Found,
     /// It does not answer any more.
     Lost,
+    /// All engines went at once: this computer's own connection, it may be.
+    AllLost,
     /// It answers again.
     Back,
     /// It is lost and back again and again: its losses are counted, not written, until
@@ -219,6 +221,7 @@ impl History {
         }
         let mut lines = Vec::with_capacity(events.len());
         for mut e in events {
+            cut(&mut e.engine);
             cut(&mut e.name);
             cut(&mut e.text);
             lines.push(line_of(&e));
@@ -422,6 +425,26 @@ mod tests {
         assert_eq!(kept[0], 500);
         assert!(kept.len() > 20, "{}", kept.len());
         assert!(kept.windows(2).all(|w| w[0] == w[1] + 1), "no hole");
+    }
+
+    /// A name of 65,000 bytes that is part of an engine's id (review r7) costs no night.
+    #[test]
+    fn no_field_is_longer_than_it_may_be() {
+        let dir = Dir::new("long");
+        let mut h = History::open(&dir.0, LIMIT);
+        h.add(vec![event(1)]);
+        for n in 2..=60 {
+            let long = "\u{1}".repeat(65_000);
+            let (engine, name, text) = (format!("at x {long}"), long.clone(), long);
+            h.add(vec![Event {
+                engine,
+                name,
+                text,
+                ..event(n)
+            }]);
+        }
+        drop(h);
+        assert_eq!(at(&History::open(&dir.0, LIMIT)).last(), Some(&1));
     }
 
     #[test]

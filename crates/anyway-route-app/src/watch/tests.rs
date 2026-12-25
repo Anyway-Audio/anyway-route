@@ -3,6 +3,21 @@
 
 use super::*;
 
+/// An alert numbered `number`, about `subject`.
+fn alert(number: u64, subject: &str, text: &str) -> Failed {
+    Failed {
+        number,
+        subject: subject.into(),
+        text: text.into(),
+        acknowledged: false,
+    }
+}
+
+/// One whose number and subject do not matter.
+fn silent() -> Vec<Failed> {
+    vec![alert(1, "silent 1", "Console mix: no sound arriving")]
+}
+
 const WALL: u64 = 1_798_207_500_000;
 
 /// Engines, and a clock that steps by half a second.
@@ -122,6 +137,117 @@ fn a_loss_over_before_it_was_told_takes_its_return_with_it() {
     assert_eq!(r.titles(), [""; 0]);
 }
 
+/// Two streams fall silent one after the other, with one text (finding 4): both are told.
+#[test]
+fn a_second_alert_that_reads_alike_is_told_too() {
+    let mut r = Run::of(1);
+    r.seen[0].failed = vec![alert(1, "silent 1", "silence: no packets")];
+    r.pass(30_000);
+    assert_eq!(r.titles(), ["E00 needs attention"]);
+    r.seen[0]
+        .failed
+        .push(alert(2, "silent 2", "silence: no packets"));
+    r.pass(30_000);
+    assert_eq!(r.titles(), ["E00 needs attention"]);
+    // One of them is over: only that.
+    r.events.clear();
+    r.seen[0].failed.remove(0);
+    r.pass(10_000);
+    assert_eq!(r.kinds(), [EventKind::Settled]);
+}
+
+/// A text that changes every second (a count in it) is one alert, told with what it says then.
+#[test]
+fn an_alert_whose_text_keeps_changing_is_told_once() {
+    let mut r = Run::of(1);
+    for n in 0..60 {
+        r.seen[0].failed = vec![alert(1, "late", &format!("{n} packets late"))];
+        r.pass(1_000);
+    }
+    assert_eq!(r.told.len(), 1);
+    assert_ne!(r.told[0].1.body, "0 packets late");
+    assert_eq!(r.kinds(), [EventKind::Attention]);
+}
+
+#[test]
+fn an_acknowledged_alert_is_not_told_and_not_over() {
+    let mut r = Run::of(1);
+    r.seen[0].failed = silent();
+    r.seen[0].failed[0].acknowledged = true;
+    r.pass(30_000);
+    assert_eq!(r.titles(), [""; 0]);
+    // Told, then acknowledged: it goes on.
+    let mut r = Run::of(1);
+    r.seen[0].failed = silent();
+    r.pass(30_000);
+    r.seen[0].failed[0].acknowledged = true;
+    r.pass(30_000);
+    assert_eq!(r.kinds(), [EventKind::Attention]);
+    r.seen[0].failed.clear();
+    r.pass(1_000);
+    assert_eq!(r.kinds(), [EventKind::Settled]);
+}
+
+/// The cable of this computer is pulled, and its interfaces say nothing of it (finding 6).
+#[test]
+fn all_engines_gone_at_once_is_one_sentence_about_this_computer() {
+    let mut r = Run::of(20);
+    for i in 0..20 {
+        r.seen[i].up = false;
+        if i % 5 == 4 {
+            r.pass(500);
+        }
+    }
+    r.pass(60_000);
+    let told: Vec<&Notice> = r.told.iter().map(|t| &t.1).collect();
+    assert_eq!(
+        told,
+        [&Notice {
+            title: "No engine answers any more".into(),
+            body: "All 20 went at once: this computer's own connection may be gone.".into(),
+        }]
+    );
+    assert!(r.kinds().contains(&EventKind::AllLost));
+}
+
+/// This computer's own Wi-Fi goes three times: no engine comes and goes.
+#[test]
+fn an_engine_is_not_blamed_for_this_computers_connection_nor_for_a_wake() {
+    let mut r = Run::of(4);
+    for wake in [false, false, true, true] {
+        if wake {
+            r.w.quiet(r.now);
+            r.pass(500);
+        }
+        for s in &mut r.seen {
+            s.up = false;
+        }
+        r.pass(20_000);
+        for s in &mut r.seen {
+            s.up = true;
+        }
+        r.pass(40_000);
+    }
+    let kinds = r.kinds();
+    assert!(!kinds.contains(&EventKind::Unsteady), "{kinds:?}");
+    assert!(!r.titles().iter().any(|t| t.contains("come")));
+}
+
+/// Names and texts come from the network (finding 8).
+#[test]
+fn what_an_engine_calls_itself_cannot_hide_what_is_said_of_it() {
+    let mut r = Run::of(2);
+    r.seen[0].name = format!("\u{202e}{}\n\u{7}", "long ".repeat(50));
+    r.seen[0].up = false;
+    r.pass(10_000);
+    let n = r.told.remove(0).1;
+    assert!(n.title.ends_with("… does not answer"), "{n:?}");
+    assert!(n.title.chars().count() <= 60, "{n:?}");
+    r.seen[1].failed = vec![alert(1, "x", "a\u{202e}b\nc\u{7}")];
+    r.pass(10_000);
+    assert_eq!(r.told[0].1.body, "ab c");
+}
+
 /// A switch goes: its 20 engines fall silent over two seconds, and come back over three.
 #[test]
 fn a_switch_that_goes_is_told_once() {
@@ -198,7 +324,7 @@ fn an_unsteady_one_that_stays_away_is_told() {
 #[test]
 fn what_fails_is_told_once_with_its_words() {
     let mut r = Run::of(3);
-    r.seen[2].failed = vec!["Console mix: no sound arriving".into()];
+    r.seen[2].failed = silent();
     r.pass(300_000);
     assert_eq!(
         r.told.iter().map(|t| &t.1).collect::<Vec<_>>(),
@@ -209,10 +335,10 @@ fn what_fails_is_told_once_with_its_words() {
     );
     r.told.clear();
     // Over, and raised again and again: not told within ten minutes, then once more.
-    for _ in 0..20 {
+    for n in 0..20 {
         r.seen[2].failed.clear();
         r.pass(5_000);
-        r.seen[2].failed = vec!["Console mix: no sound arriving".into()];
+        r.seen[2].failed = vec![alert(2 + n, "silent 1", "Console mix: no sound arriving")];
         r.pass(5_000);
     }
     assert_eq!(r.titles(), [""; 0]);
@@ -225,7 +351,7 @@ fn what_fails_is_told_once_with_its_words() {
 #[test]
 fn what_had_failed_before_the_start_is_not_told() {
     let mut r = Run::of(1);
-    let old = vec!["no sound arriving".to_string()];
+    let old = silent();
     r.seen.push(Seen {
         id: "kept".into(),
         name: "Kept".into(),
@@ -259,7 +385,7 @@ fn what_had_failed_before_the_start_is_not_told() {
 #[test]
 fn a_fault_over_in_a_moment_is_not_told() {
     let mut r = Run::of(1);
-    r.seen[0].failed = vec!["late".into()];
+    r.seen[0].failed = vec![alert(1, "late", "late")];
     r.pass(2_000);
     r.seen[0].failed.clear();
     r.pass(60_000);
@@ -271,7 +397,7 @@ fn a_fault_over_in_a_moment_is_not_told() {
 fn many_faults_at_once_are_one_notice() {
     let mut r = Run::of(20);
     for s in &mut r.seen {
-        s.failed = vec!["clock lost".into(), "no sound arriving".into()];
+        s.failed = vec![alert(1, "clock", "clock lost"), silent().remove(0)];
     }
     r.pass(120_000);
     assert_eq!(r.titles(), ["20 engines need attention"]);
@@ -391,7 +517,7 @@ fn no_storm_tells_more_than_the_budget() {
                 s.up = !s.up;
             }
             if x % 20 == 1 {
-                s.failed = vec![format!("fault {}", x % 97)];
+                s.failed = vec![alert(x, &format!("{}", x % 97), "fault")];
             }
         }
         r.pass(1_000);
