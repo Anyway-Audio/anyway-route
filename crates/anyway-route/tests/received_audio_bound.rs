@@ -1339,7 +1339,12 @@ fn new_maps_for_eight_streams_at_the_limit_leave_what_stays_whole() {
     let mut rendered = 0;
     // Plays the blocks due and makes a pass, as the card and the engine do; the blocks.
     let mut pass = |runner: &mut Runner, blocks: &mut Vec<(Vec<f32>, u64)>| -> usize {
+        let since_ns = local_now_ns();
         while began_ns + rendered * 10_000_000 <= local_now_ns() {
+            assert!(
+                local_now_ns() < since_ns + 20_000_000_000,
+                "this machine is too busy, or this build too slow, to play in real time"
+            );
             rendered += 1;
             let before = worked_ns();
             let block = sink.render(BLOCK);
@@ -1492,6 +1497,11 @@ fn a_correction_is_heard_as_soon_as_a_change_and_a_salvo_lands_together() {
         let mut heard = Vec::new();
         while local_now_ns() < until {
             while began_ns + rendered * 10_000_000 <= local_now_ns() {
+                // It would never catch up: this loop went on for 40 minutes on a busy one.
+                assert!(
+                    local_now_ns() < until + 5_000_000_000,
+                    "this machine is too busy, or this build too slow, to play in real time"
+                );
                 rendered += 1;
                 let block = sink.render(BLOCK);
                 let frames = block.as_chunks::<OUTPUTS>().0;
