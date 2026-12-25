@@ -1,0 +1,207 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Chase Fiore
+
+# The Anyway app's Linux package (docs/packaging/desktop-linux.md) in a container with systemd,
+# on a podman machine: a clean install without the engine; remove, and nothing is left; a normal
+# install, which brings the engine (not on Arch: pacman has no weak dependencies); an update
+# from OLD to NEW through a repository; removing the app; removing the engine. Through all of it
+# the engine, which the release before made, runs as a user's service and is never touched:
+# the same process, the same files, the same routes (the user's folder), and the app likewise
+# when the engine goes.
+# Usage: sh packaging/desktop/test-linux.sh IMAGE ARCH OLD NEW ENGINE OLDVER NEWVER
+#   IMAGE: debian:12, ubuntu:24.04, fedora:latest, archlinux:latest and so on. ARCH: amd64 or
+#   arm64 (the container's; arm64 on an x86-64 machine is run by qemu-user-static, slowly).
+#   OLD, NEW: two packages of the app (anyway) for the image. ENGINE: the release's
+#   anyway-route-desktop package for it. OLDVER, NEWVER: the app's versions, as they are said
+#   (0.1.0-beta.6).
+# Needs the machine's network (the distribution's repositories bring GTK and WebKitGTK).
+
+set -eu
+image=$1 arch=$2 old=$(realpath "$3") new=$(realpath "$4") engine=$(realpath "$5") oldver=$6 newver=$7
+work=$(mktemp -d)
+name=anyway-app-test-$$
+trap 'podman rm -f "$name" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+fail() { echo "test-linux.sh: $image $arch: $*" >&2; exit 1; }
+say() { echo "test-linux.sh: $image $arch: $*"; }
+in_it() { podman exec "$name" sh -c "$1"; }
+as_tester() { podman exec -u tester -e XDG_RUNTIME_DIR=/run/user/1000 "$name" sh -c "$1"; }
+has() { case "$1" in *"$2"*) ;; *) echo "$1"; fail "not said: $2" ;; esac; }
+
+case "$image" in
+  *ubuntu* | *debian*) family=deb ;;
+  *fedora* | *almalinux* | *rocky*) family=rpm ;;
+  *arch*) family=pacman ;;
+  *) fail "no preparation for this image" ;;
+esac
+ext=${new##*.}
+[ "$family" = pacman ] && ext=pkg.tar.zst
+mkdir "$work/repo"
+cp "$old" "$work/repo/anyway-old.$ext"
+cp "$engine" "$work/repo/engine.$ext"
+cp "$new" "$work/new.$ext"
+chmod -R a+rX "$work"
+
+case "$family" in
+  deb)
+    prepare='export DEBIAN_FRONTEND=noninteractive; apt-get -qq update; apt-get -qq install -y systemd systemd-sysv dbus dbus-user-session libpam-systemd sudo libcap2-bin apt-utils xvfb xauth binutils desktop-file-utils appstream >/dev/null'
+    mkrepo='cd /repo && apt-ftparchive packages . >Packages && echo "deb [trusted=yes] file:/repo ./" >/etc/apt/sources.list.d/test.list && apt-get -qq update'
+    refresh='cd /repo && apt-ftparchive packages . >Packages && apt-get -qq update'
+    inst='DEBIAN_FRONTEND=noninteractive apt-get install -y'
+    inst_norec='DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends'
+    upgrade='DEBIAN_FRONTEND=noninteractive apt-get install -y --only-upgrade anyway'
+    rm_app='DEBIAN_FRONTEND=noninteractive apt-get remove -y anyway'
+    rm_app_deps='DEBIAN_FRONTEND=noninteractive apt-get remove -y --autoremove --purge anyway'
+    rm_engine='DEBIAN_FRONTEND=noninteractive apt-get remove -y anyway-route-desktop'
+    have() { in_it "dpkg-query -W -f '\${Status}' $1 2>/dev/null | grep -q 'install ok installed'"; }
+    ver() { in_it "dpkg-query -W -f '\${Version}' $1"; }
+    verify() { in_it "dpkg -V $1"; }
+    files() { in_it "dpkg -L $1 | while read -r f; do [ -f \"\$f\" ] && echo \"\$f\"; done | sort"; }
+    ;;
+  rpm)
+    prepare='dnf -y -q install systemd dbus-daemon sudo libcap util-linux procps-ng createrepo_c xorg-x11-server-Xvfb xauth binutils desktop-file-utils appstream rpm >/dev/null'
+    mkrepo='createrepo_c -q /repo && printf "[test]\nname=test\nbaseurl=file:///repo\nenabled=1\ngpgcheck=0\n" >/etc/yum.repos.d/test.repo'
+    refresh='createrepo_c -q --update /repo && dnf -q clean metadata'
+    inst='dnf -y install'
+    inst_norec='dnf -y --setopt=install_weak_deps=False install'
+    upgrade='dnf -y upgrade anyway'
+    rm_app='dnf -y --setopt=clean_requirements_on_remove=False remove anyway'
+    rm_app_deps='dnf -y --setopt=clean_requirements_on_remove=True remove anyway'
+    rm_engine='dnf -y --setopt=clean_requirements_on_remove=False remove anyway-route-desktop'
+    have() { in_it "rpm -q $1 >/dev/null 2>&1"; }
+    ver() { in_it "rpm -q --qf '%{VERSION}' $1"; }
+    verify() { in_it "rpm -V $1"; }
+    files() { in_it "rpm -ql $1 | while read -r f; do [ -f \"\$f\" ] && echo \"\$f\"; done | sort"; }
+    ;;
+  pacman)
+    prepare='pacman -Syu --noconfirm --needed systemd sudo libcap xorg-server-xvfb xorg-xauth binutils desktop-file-utils appstream >/dev/null'
+    mkrepo='cd /repo && repo-add -q anytest.db.tar.gz *.pkg.tar.zst && printf "\n[anytest]\nSigLevel = Never\nServer = file:///repo\n" >>/etc/pacman.conf && pacman -Sy >/dev/null'
+    refresh='cd /repo && repo-add -q anytest.db.tar.gz *.pkg.tar.zst && pacman -Sy >/dev/null'
+    inst='pacman -S --noconfirm --needed'
+    inst_norec='pacman -S --noconfirm --needed'
+    upgrade='pacman -U --noconfirm /work/new.pkg.tar.zst'
+    rm_app='pacman -R --noconfirm anyway'
+    rm_app_deps='pacman -Rs --noconfirm anyway'
+    rm_engine='pacman -R --noconfirm anyway-route-desktop'
+    have() { in_it "pacman -Q $1 >/dev/null 2>&1"; }
+    ver() { in_it "pacman -Q $1 | cut -d' ' -f2 | cut -d- -f1"; }
+    verify() { in_it "pacman -Qk $1"; }
+    files() { in_it "pacman -Ql $1 | cut -d' ' -f2 | while read -r f; do [ -f \"\$f\" ] && echo \"\$f\"; done | sort"; }
+    ;;
+esac
+
+# --- A container with systemd, a user, and a repository of the packages.
+podman run -d --name "$name" --arch "$arch" --systemd=always --privileged -v "$work:/work:Z" -v "$work/repo:/repo:Z" "$image" \
+  sh -c "{ $prepare; userdel ubuntu 2>/dev/null; useradd -m -u 1000 tester; touch /work/prepared; } >/work/prepare.txt 2>&1; exec /sbin/init" >/dev/null
+i=0
+until [ -e "$work/prepared" ] && in_it 'systemctl is-system-running 2>/dev/null | grep -q "running\|degraded"'; do
+  i=$((i + 1)); [ "$i" -lt 900 ] || { tail -5 "$work/prepare.txt"; fail "systemd did not come up"; }
+  sleep 1
+done
+in_it "$mkrepo" >"$work/mkrepo.txt" 2>&1 || { cat "$work/mkrepo.txt"; fail "the repository"; }
+# The engine runs on loopback: no interface of the container is the point of this test.
+in_it 'h=$(getent passwd tester | cut -d: -f6); d=$h/.config/anyway-route; mkdir -p "$d"; echo "ANYWAY_ROUTE_ARGS=--interface 127.0.0.1" >"$d/service.env"; chown -R tester: "$h/.config"'
+
+# What a list of files and folders looks like: the package managers' own state, caches and
+# the logs are left out; they change with every command.
+snapshot() {
+  in_it "find / -xdev \\( -path /proc -o -path /sys -o -path /work -o -path /repo -o -path /tmp -o -path /run -o -path /var/log -o -path /var/cache -o -path /var/lib/dpkg -o -path /var/lib/apt -o -path /var/lib/rpm -o -path /usr/lib/sysimage -o -path /var/lib/dnf -o -path /var/lib/pacman -o -path /var/lib/systemd -o -path /var/tmp -o -path /root -o -path /etc/apt/sources.list.d/test.list \\) -prune -o -print | sort" >"$1"
+}
+xvfb() { in_it "xvfb-run -a $1"; }
+
+# --- 1. The app alone, from the repository, with no engine.
+snapshot "$work/s0"
+in_it "$inst_norec anyway" >"$work/i1.txt" 2>&1 || { tail -20 "$work/i1.txt"; fail "install of the app alone"; }
+have anyway || fail "anyway is not installed"
+if have anyway-route-desktop || have anyway-route; then fail "the app alone brought an engine"; fi
+[ "$(in_it '/usr/bin/anyway-desktop --version')" = "anyway-desktop $oldver" ] || fail "the program says '$(in_it '/usr/bin/anyway-desktop --version')'"
+out=$(xvfb '/usr/bin/anyway-desktop --self-test 2>&1') || { echo "$out"; fail "the self-test (a window with a web view, the tray library)"; }
+echo "  $out"
+in_it 'desktop-file-validate /usr/share/applications/audio.anyway.desktop.desktop'
+in_it 'appstreamcli validate --no-net /usr/share/metainfo/audio.anyway.desktop.metainfo.xml' >/dev/null
+for f in /usr/share/applications/audio.anyway.desktop.desktop /usr/share/metainfo/audio.anyway.desktop.metainfo.xml \
+  /usr/share/icons/hicolor/scalable/apps/audio.anyway.desktop.svg /usr/share/icons/hicolor/128x128/apps/audio.anyway.desktop.png; do
+  in_it "test -s $f" || fail "$f is not there"
+done
+# Nothing of the engine's is touched or made: no unit, no capabilities, no marker.
+if in_it 'ls /usr/lib/anyway-route /usr/lib/systemd/user/anyway-route.service /usr/bin/anyway-route' >/dev/null 2>&1; then fail "the app's install made engine files"; fi
+in_it 'test -z "$(getcap /usr/bin/anyway-desktop)"' || fail "the app has file capabilities"
+verify anyway >"$work/verify.txt" 2>&1 || { cat "$work/verify.txt"; fail "the package does not verify"; }
+say "the app alone: installed, runs (window, web view, tray library), verifies; no engine came"
+
+# --- 2. Removed with what only it needed: nothing of ours is left.
+in_it "$rm_app_deps" >"$work/r1.txt" 2>&1 || { tail -20 "$work/r1.txt"; fail "remove"; }
+snapshot "$work/s1"
+if have anyway; then fail "anyway is still installed"; fi
+left=$(diff "$work/s0" "$work/s1" | grep '^[<>]' || true)
+if [ -n "$left" ]; then
+  mine=$(printf '%s\n' "$left" | grep -i 'anyway\|webkit\|appindicator' || true)
+  echo "$left" | head -20
+  [ -z "$mine" ] || fail "left behind: $mine"
+  say "the removal changed other files too (the list above: caches of other packages); none is the app's"
+fi
+say "removed: no file of the app is left"
+
+# --- 3. A normal install: the engine comes with it (not on Arch, where pacman has no weak dependencies).
+in_it "SUDO_USER=tester $inst anyway" >"$work/i2.txt" 2>&1 || { tail -20 "$work/i2.txt"; fail "normal install"; }
+if [ "$family" = pacman ]; then
+  have anyway-route-desktop && fail "pacman brought an engine by itself"
+  in_it "SUDO_USER=tester $inst anyway-route-desktop" >"$work/i3.txt" 2>&1 || { tail -20 "$work/i3.txt"; fail "the engine"; }
+  say "Arch: the app alone does not bring the engine (optdepends); installed on request"
+else
+  have anyway-route-desktop || fail "a normal install did not bring the engine (anyway-route-desktop)"
+  say "a normal install brought the engine"
+fi
+wait_up() {
+  i=0
+  until [ "$(as_tester 'systemctl --user is-active anyway-route' || true)" = active ]; do
+    i=$((i + 1)); [ "$i" -lt 60 ] || { in_it 'journalctl -b --no-pager | tail -20'; fail "the engine did not come up"; }
+    sleep 1
+  done
+}
+wait_up
+pid=$(as_tester 'systemctl --user show -p MainPID --value anyway-route')
+[ -n "$pid" ] && [ "$pid" != 0 ] || fail "no engine process"
+engine_sums() { in_it "for f in /usr/bin/anyway-route /usr/lib/systemd/user/anyway-route.service /usr/lib/systemd/system/anyway-route.service /usr/lib/anyway-route/package-setup; do sha256sum \$f; done; cd /home/tester/.config/anyway-route && sha256sum * ; ls -la /home/tester/.config/anyway-route | wc -l"; }
+sums=$(engine_sums)
+same_engine() {
+  [ "$(as_tester 'systemctl --user show -p MainPID --value anyway-route')" = "$pid" ] || fail "$1: the engine's process changed"
+  [ "$(as_tester 'systemctl --user is-active anyway-route')" = active ] || fail "$1: the engine does not run"
+  [ "$(engine_sums)" = "$sums" ] || fail "$1: the engine's files or the user's folder changed"
+}
+
+# --- 4. Update the app from OLD to NEW, through the repository.
+cp "$work/new.$ext" "$work/repo/anyway-new.$ext"
+chmod a+r "$work/repo/anyway-new.$ext"
+in_it "$refresh" >/dev/null 2>&1
+in_it "$upgrade" >"$work/u.txt" 2>&1 || { tail -20 "$work/u.txt"; fail "the update"; }
+[ "$(in_it '/usr/bin/anyway-desktop --version')" = "anyway-desktop $newver" ] || fail "after the update the program says '$(in_it '/usr/bin/anyway-desktop --version')'"
+xvfb '/usr/bin/anyway-desktop --self-test' >/dev/null 2>&1 || fail "the self-test after the update"
+verify anyway >"$work/verify.txt" 2>&1 || { cat "$work/verify.txt"; fail "the updated package does not verify"; }
+same_engine "after the update"
+say "updated $oldver to $newver through the repository: the engine is the same process, with the same files and routes"
+
+# --- 5. Remove the app: the engine goes on.
+in_it "$rm_app" >"$work/r2.txt" 2>&1 || { tail -20 "$work/r2.txt"; fail "remove of the app"; }
+have anyway && fail "anyway is still installed"
+for f in /usr/bin/anyway-desktop /usr/share/applications/audio.anyway.desktop.desktop; do in_it "test ! -e $f" || fail "$f is left"; done
+same_engine "after the app's removal"
+say "the app removed: the engine runs on, same process, same files and routes"
+# What an automatic clean-up would do to the engine, which the app had brought (said, not judged).
+case "$family" in
+  deb) say "apt autoremove would remove: $(in_it 'apt-get -s autoremove 2>/dev/null | grep "^Remv" | cut -d" " -f2 | tr "\n" " "')" ;;
+  rpm) say "dnf autoremove would remove: $(in_it 'dnf -q autoremove --assumeno 2>&1 | grep -o "anyway-route[a-z-]*" | sort -u | tr "\n" " "')" ;;
+esac
+
+# --- 6. The other way: the app on, the engine removed.
+in_it "SUDO_USER=tester $inst_norec anyway" >"$work/i4.txt" 2>&1 || { tail -20 "$work/i4.txt"; fail "the app again"; }
+have anyway || fail "the app again"
+app_sums=$(in_it 'sha256sum /usr/bin/anyway-desktop /usr/share/applications/audio.anyway.desktop.desktop')
+in_it "$rm_engine" >"$work/r3.txt" 2>&1 || { tail -20 "$work/r3.txt"; fail "remove of the engine"; }
+have anyway-route-desktop && fail "the engine is still installed"
+have anyway || fail "removing the engine removed the app"
+[ "$(in_it 'sha256sum /usr/bin/anyway-desktop /usr/share/applications/audio.anyway.desktop.desktop')" = "$app_sums" ] || fail "the app's files changed"
+xvfb '/usr/bin/anyway-desktop --self-test' >/dev/null 2>&1 || fail "the app does not run without the engine"
+in_it 'test -s /home/tester/.config/anyway-route/service.env' || fail "the user's folder lost its file"
+say "the engine removed: the app is as it was and runs; the user's routes folder is kept"
+say "passed ($(in_it '. /etc/os-release; echo $PRETTY_NAME'))"
