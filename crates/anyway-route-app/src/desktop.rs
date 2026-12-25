@@ -83,7 +83,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::awake::{self, Looks, Told};
 use crate::control::{self, key, Control, Settings, Watched, DEFAULT_PORT};
-use crate::history::{Event, EventKind, Held, Limit};
+use crate::history::{Event, EventKind, Held, Limit, Whose};
 use crate::watch::{Failed, Seen, Watch};
 use crate::words::{self, LocalClock};
 use disk::Disk;
@@ -1104,11 +1104,16 @@ impl Inside {
             .collect();
         let (told, notices) = self.watch.look(steady, wall, network, &seen);
         events.extend(told);
-        let rows = &self.rows;
+        let (rows, chosen) = (&self.rows, &self.mine);
         let events = self.limit.pass(steady, wall, events, |e| {
-            let place = rows.get(&e.engine).map(|r| &r.places[0]);
-            let place = place.or(was_at.get(&e.engine));
-            device(place.unwrap_or(&e.engine)).to_string()
+            let row = rows.get(&e.engine);
+            let place = row.map(|r| &r.places[0]).or(was_at.get(&e.engine));
+            let place = place.unwrap_or(&e.engine);
+            Whose {
+                device: device(place).to_string(),
+                here: place.starts_with("here:"),
+                own: chosen.as_ref() == Some(&e.engine) || row.is_some_and(|r| r.kept),
+            }
         });
         if let Some(gap) = events.iter().rev().find(|e| e.kind == EventKind::Gap) {
             self.gap = Some(gap.clone());

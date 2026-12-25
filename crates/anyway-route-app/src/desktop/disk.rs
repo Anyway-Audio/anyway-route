@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use super::{lock, CHOSEN};
 use crate::awake::{steady_ms, wall_ms, Gap, Marker};
 use crate::files::{private, Kept};
-use crate::history::{Event, EventKind, Held, History, HELD};
+use crate::history::{Event, EventKind, Held, History};
 use crate::known::Known;
 use crate::words;
 
@@ -36,7 +36,7 @@ const LOCK_WAIT: Duration = Duration::from_secs(3);
 /// How long the start waits for the folder to be read, at most.
 const START_WAIT: Duration = Duration::from_secs(10);
 /// The most records of the history that wait to be written.
-const WAITING: usize = HELD;
+const WAITING: usize = 1_000;
 /// How often what the disk did not take is tried again.
 const AGAIN: Duration = Duration::from_secs(5);
 /// A write under way for longer than this is a disk that does not answer.
