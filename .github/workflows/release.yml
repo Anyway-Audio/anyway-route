@@ -198,7 +198,7 @@ jobs:
       - name: Build Anyway.driver at the pinned commit
         id: driver
         env:
-          # Anyway Stream's macos-driver/build.sh at v0.1.0-beta.13 (as it was at beta.7), whose lines the cross
+          # Anyway Stream's macos-driver/build.sh at v0.1.0-beta.14 (as it was at beta.7), whose lines the cross
           # build below follows.
           BUILD_SH_SHA256: ed372e5cfa08ae47c95740985cebe36b91b7af1d3349002b44af774b834f1844
         run: |
