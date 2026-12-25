@@ -9,6 +9,13 @@ listed at its end.
 
 ## Unreleased
 
+- **A cable that was out for a few seconds no longer costs half a minute of silence.** A network
+  switch forgets, when a cable is pulled, which streams were asked for there; the engine now asks
+  again as soon as the cable is back. On virtual cables with such a switch: sound
+  after 0.5 to 1.3 s, where beta.6 took up to 16 s. On macOS and Windows it is not tested with a
+  real cable, and a pull under a second can be missed there.
+- **A stream on two paths keeps its pitch when a path is lost or comes back.** Without PTP it
+  played up to 0.05 % too fast or too slow for some seconds.
 - **Fixed** the licence notices of the prebuilt programs (`scripts/third-party-notices.py`): a crate's licence files are read from below its top folder too (a vendored part under its own licence was missing), each text once; the Rust standard library is named, and in the static musl build musl libc, with its licence text.
 - **Fixed** Windows: repairing the installation while Anyway Route runs no longer needs a restart of the computer.
 - **Docs:** the install pages say that a browser installed as a Flatpak cannot open `.local` names (use the address), and the Windows page says what was sent from Windows and heard right.
