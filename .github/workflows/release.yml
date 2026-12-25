@@ -1354,6 +1354,29 @@ jobs:
           if (Get-NetFirewallRule -DisplayName 'Anyway Route (*' -ErrorAction SilentlyContinue) { throw 'a firewall rule is still there' }
           Write-Host 'MSI: installed, checked and removed'
 
+  # The MSI's features, update and removal (packaging/windows/test/run-tests.ps1), with stand-ins for
+  # the engine and the app: built, installed, changed, updated and removed on a Windows runner.
+  # It publishes nothing and nothing waits for it: no job lists it in `needs`, and it takes no
+  # secret. (A run on a computer in use needs care: docs/packaging/windows.md, "Tests".)
+  msi-features:
+    name: MSI features on windows-latest
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install WiX and run the tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw 'wix did not install' }
+          wix extension add -g WixToolset.Firewall.wixext/5.0.2 WixToolset.Util.wixext/5.0.2 WixToolset.UI.wixext/5.0.2
+          if ($LASTEXITCODE -ne 0) { throw 'the WiX extensions did not install' }
+          ./packaging/windows/test/run-tests.ps1 -WorkDir "$env:RUNNER_TEMP/msi-tests"
+
   # The macOS package installed and removed on a macOS runner: the program in /usr/local/bin
   # with its embedded Info.plist, the launchd agent of the runner's user (started, then
   # stopped by the uninstaller), /usr/local/share/anyway-route/uninstall.sh leaving nothing.

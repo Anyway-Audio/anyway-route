@@ -5,7 +5,37 @@ built by `.github/workflows/release.yml` from [`packaging/windows/`](../../packa
 with WiX Toolset 5.0.2, and listed in `SHA256SUMS`. Windows is still **not supported**: the
 program has not been run on a real audio network on Windows.
 
-## What it installs
+## Features: App and Engine (the MSI that has the app)
+
+Built with `build-msi.ps1 -AppExe <anyway-desktop.exe>`. Without `-AppExe` the MSI is the engine alone, with no dialogs, as in the releases before the app (and as the section below describes).
+
+- **Install** has two buttons: **Install** (App and Engine, both on by default) and **Customize** (the list; each can be left out). Settings, Apps, **Modify** opens the list again; `msiexec /i <msi> ADDLOCAL=App` and `REMOVE=Engine` do the same without the screen. The name in Settings, Apps is **Anyway**.
+- **App**: `anyway-desktop.exe` in `C:\Program Files\Anyway`, the Start-menu entry **Anyway** with the notification identity (AppUserModelID `audio.anyway.desktop`, also registered under `HKLM\SOFTWARE\Classes\AppUserModelId` with name and icon). The installer never makes it start at sign-in: the app does that, in the current user's Run key, only if the user chooses.
+- **Engine**: as before (below). Its Start-menu link **Anyway Route** (the page in the browser) exists only where the engine is installed and the app is not: with the app, one entry, **Anyway**.
+- **Sound card**: in the source, not built, not shown, not on by default (below).
+- **Update** brings what was there. From beta.6 (engine alone) it is the engine alone; the app is added with Modify or `ADDLOCAL=App`. A new install brings both. The engine is stopped for its file to be replaced and started again by its task (unless `NOSTART=1`); a newer MSI cannot avoid that gap.
+- **Changing one feature leaves the other running**: the engine's task is touched only when the Engine feature is added, removed or repaired, and the app is closed only when the App feature is. Removing the app never stops the engine.
+- **Repair, update, change and removal stop our own programs before their files are replaced**, so that no file is in use and no restart is needed; the MSI also carries `REBOOT=ReallySuppress` (UNVERIFIED that the property alone is enough: the tests pass it on the command line too). Every test run uses `/norestart`.
+- **Uninstall** removes everything but the users' routes (`%APPDATA%\Anyway Route`), and says so: on the last page of the removal, in the log, and in `KEPT-BY-ANYWAY.txt` in that folder. What the app and engine kept per user (`%APPDATA%\audio.anyway.desktop`, `%LOCALAPPDATA%\audio.anyway.desktop`, `%LOCALAPPDATA%\Anyway Route`, and the app's start at sign-in) is removed for every profile on the computer. An update, which is a removal and an install, forgets nothing.
+
+### WebView2
+
+The app's window needs Microsoft's WebView2 Runtime. Windows 11 has it. When the App feature is installed and the runtime is missing (Windows 10), the installer fetches Microsoft's Evergreen Bootstrapper (`https://go.microsoft.com/fwlink/p/?LinkId=2124703`) at install time, runs it only if it is signed by Microsoft, and removes it. Nothing of Microsoft's is in this repository. Without a connection, or if the file is not Microsoft's, the install still succeeds, the log says `WebView2 Runtime NOT installed` and where to get it, and **the app must say so when it opens** (it cannot draw its window), and where to install the runtime. `WEBVIEW2FORCE=1` fetches even when it is there; `WEBVIEW2URL=https://...` names another address (a mirror; still Microsoft-signed).
+
+### The sound card
+
+Not in the installer. Its driver is not signed by Microsoft, and an unsigned or test-signed driver is never shipped or installed, and test signing is never switched on. The source has a feature **SoundCard** (`-d WithCard=1`, `build-msi.ps1 -CardDir`): Level 2 (not on by default) and hidden (not in the Customize list), installed with `pnputil` from `anyway-setup.ps1`. `build-msi.ps1` stops unless the driver's catalog is signed by Microsoft. UNTESTED, and it may need a restart of the computer (UNVERIFIED).
+
+### WiX: staying on 5.0.2
+
+The release uses WiX Toolset 5.0.2 and its firewall, util and UI extensions (same licence). Version 7 (April 2026) asks each user of the tool to accept the Open Source Maintenance Fee terms (a fee only from a revenue of US$10,000 a year, per the study); we accept no new terms. A move would involve: changing the pinned tool and extension versions in `release.yml` and `build-msi.ps1`; accepting the terms in CI (a legal step for the owner); checking that the `Wix4UtilCA_X64` custom-action binary and the `fw:`, `ui:` namespaces still exist under those names; rebuilding and re-running `packaging/windows/test/run-tests.ps1`. UNVERIFIED: the exact command to accept the terms, and the names in 7.
+
+### Tests
+
+`packaging/windows/test/run-tests.ps1` (needs an elevated PowerShell, `wix`, `rustc`): builds stand-ins for the engine and the app, installs, changes, updates and removes them, and compares a snapshot of the computer before and after. `release.yml` runs it in the job `msi-features` (no job waits for it, it publishes nothing). **Run it on a computer in use only with care**: it installs and removes Anyway for real, starts programs from Program Files, and uses `/norestart`. On 2026-12-25 a repair of the released beta.6 MSI with its engine running (`-TryBeta6Repair`, off by default) made a computer restart; beta.6 has that fault.
+
+## What it installs (the engine alone, and the engine's part of the full MSI)
+
 
 Per machine (an administrator's consent, one User Account Control prompt):
 
@@ -24,7 +54,7 @@ ran in the console user's session, as that user). `NOSTART=1` leaves it to the n
 
 Removing it (Settings, Apps, or `msiexec /x`) stops every copy run from that folder, removes
 the task, the rules, the link and the files. Kept: each user's patch, in
-`%APPDATA%\Anyway Route`, and the program's output, in `%LOCALAPPDATA%\Anyway Route`.
+`%APPDATA%\Anyway Route`; with the full MSI the program's output goes too, and a note says so (above).
 
 The program's output (with the line `web: http://<address>:8080/ (the routing page by
 address ...)`) goes to `%LOCALAPPDATA%\Anyway Route\output.log`, replaced at each start; its
@@ -82,6 +112,8 @@ then **Run anyway**. The User Account Control prompt then names an unknown publi
 file can be checked against `SHA256SUMS`:
 
     (Get-FileHash anyway-route-<version>-x86_64-pc-windows-msvc.msi).Hash   # PowerShell
+
+winget: its manifest templates still say the entry is "Anyway Route"; when the MSI with the app ships, the entry is "Anyway" and `winget/templates` must change with it.
 
 *A suggestion only, nothing depends on it:* a certificate would remove the "unknown
 publisher" and, over time, the SmartScreen warning. The options are an organisation

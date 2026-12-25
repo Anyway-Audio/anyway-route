@@ -3,12 +3,22 @@
 
 <#
 .SYNOPSIS
-Builds the Anyway Route MSI with WiX Toolset 5 (anyway-route.wxs).
+Builds the Anyway MSI with WiX Toolset 5 (anyway-route.wxs).
 
 .DESCRIPTION
-Needs the `wix` command (dotnet tool install --global wix --version 5.0.2) and its firewall
-and util extensions (wix extension add -g WixToolset.Firewall.wixext/5.0.2
-WixToolset.Util.wixext/5.0.2). release.yml installs them; by hand, the same two lines.
+Needs the `wix` command (dotnet tool install --global wix --version 5.0.2) and its firewall,
+util and UI extensions (wix extension add -g WixToolset.Firewall.wixext/5.0.2
+WixToolset.Util.wixext/5.0.2 WixToolset.UI.wixext/5.0.2). release.yml installs the first two;
+by hand, the same lines. The UI extension is needed only with -AppExe.
+
+Without -AppExe the MSI is the engine alone, with no dialogs, as in the releases before the
+app. With -AppExe (the full path of anyway-desktop.exe, the app's program) it has the features
+App and Engine, both on by default, and the dialogs with Install and Customize.
+
+-CardDir is for a sound-card driver folder (AnywayCard.inf, anywaycard.cat, AnywayCard.sys) and
+is refused unless its catalog is signed by Microsoft: the driver is not (docs/packaging/windows.md,
+"The sound card"), so today nothing passes it. The feature it adds is not shown and not on by
+default.
 
 An MSI version is three numbers, MAJOR.MINOR.BUILD (at most 255.255.65535), and Windows
 Installer compares only those, so a SemVer pre-release is folded into BUILD, keeping the order
@@ -18,12 +28,17 @@ rc.N, 900 for the release itself. 0.1.0-alpha.3 is 0.1.103; 0.1.0 is 0.1.900; 0.
 
 .EXAMPLE
 ./packaging/windows/build-msi.ps1 -Version 0.1.0-alpha.3 -BinDir target/x86_64-pc-windows-msvc/release -DocDir . -Out out/anyway-route-0.1.0-alpha.3-x86_64-pc-windows-msvc.msi
+
+.EXAMPLE
+./packaging/windows/build-msi.ps1 -Version 0.1.0-beta.7 -BinDir target/x86_64-pc-windows-msvc/release -AppExe apps/desktop/target/release/anyway-desktop.exe -DocDir . -Out out/anyway-0.1.0-beta.7-x86_64-pc-windows-msvc.msi
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Version,
     [Parameter(Mandatory = $true)][string]$BinDir,
     [Parameter(Mandatory = $true)][string]$DocDir,
     [Parameter(Mandatory = $true)][string]$Out,
+    [string]$AppExe,
+    [string]$CardDir,
     [string]$Wix = 'wix'
 )
 
@@ -46,11 +61,34 @@ function ConvertTo-MsiVersion([string]$v) {
 
 $msiVersion = ConvertTo-MsiVersion $Version
 $scriptDir = $PSScriptRoot
-Write-Host "Anyway Route $Version as MSI version $msiVersion"
-& $Wix build (Join-Path $scriptDir 'anyway-route.wxs') -arch x64 `
-    -ext WixToolset.Firewall.wixext -ext WixToolset.Util.wixext `
-    -d "Version=$Version" -d "MsiVersion=$msiVersion" `
-    -d "BinDir=$((Resolve-Path $BinDir).Path)" -d "DocDir=$((Resolve-Path $DocDir).Path)" `
-    -d "ScriptDir=$scriptDir" -o $Out
+$sources = @((Join-Path $scriptDir 'anyway-route.wxs'))
+$exts = @('-ext', 'WixToolset.Firewall.wixext', '-ext', 'WixToolset.Util.wixext')
+$defs = @('-d', "Version=$Version", '-d', "MsiVersion=$msiVersion",
+    '-d', "BinDir=$((Resolve-Path $BinDir).Path)", '-d', "DocDir=$((Resolve-Path $DocDir).Path)",
+    '-d', "ScriptDir=$scriptDir")
+$extra = @()
+if ($AppExe) {
+    if (-not (Test-Path -LiteralPath $AppExe -PathType Leaf)) { throw "-AppExe $AppExe is not a file" }
+    if ((Split-Path $AppExe -Leaf) -ne 'anyway-desktop.exe') { throw "-AppExe must be anyway-desktop.exe, not $(Split-Path $AppExe -Leaf)" }
+    $sources += Join-Path $scriptDir 'anyway-ui.wxs'
+    $exts += @('-ext', 'WixToolset.UI.wixext')
+    $defs += @('-d', "AppExe=$((Resolve-Path $AppExe).Path)")
+    $extra += @('-loc', (Join-Path $scriptDir 'anyway-en-us.wxl'))
+}
+if ($CardDir) {
+    if (-not $AppExe) { throw '-CardDir needs -AppExe: the sound card is a feature of the full installer' }
+    foreach ($f in 'AnywayCard.inf', 'anywaycard.cat', 'AnywayCard.sys') {
+        if (-not (Test-Path -LiteralPath (Join-Path $CardDir $f))) { throw "$CardDir has no $f" }
+    }
+    # Never ship an unsigned driver, and never switch on test signing: a catalog that Microsoft
+    # has not signed stops the build here.
+    $sig = Get-AuthenticodeSignature -LiteralPath (Join-Path $CardDir 'anywaycard.cat')
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft Windows Hardware Compatibility Publisher') {
+        throw "the sound card's catalog is not signed by Microsoft ($($sig.Status)): the card is not put in the installer"
+    }
+    $defs += @('-d', 'WithCard=1', '-d', "CardDir=$((Resolve-Path $CardDir).Path)")
+}
+Write-Host "Anyway $Version as MSI version $msiVersion ($(if ($AppExe) { 'with the app' } else { 'engine only' }))"
+& $Wix build @sources -arch x64 @exts @defs @extra -o $Out
 if ($LASTEXITCODE -ne 0) { throw "wix build failed ($LASTEXITCODE)" }
 Write-Host "Built $Out"
