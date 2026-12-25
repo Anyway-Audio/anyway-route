@@ -2564,12 +2564,15 @@ async function soundOutputs(browser) {
   usb();
   uses("test.laptop");
   const web = await freePort();
-  const booth = await startEngine("booth", ["--page", PAGE, "--card", "virtual"], web, { sound: false, name: "Booth" });
-  const stage = await startEngine("stage", ["--allow-page", `http://127.0.0.1:${web}`, "--card", "null"], null, { sound: false, name: "Stage" });
+  const booth = await startEngine("booth", ["--page", PAGE, "--card", "virtual"], web, { sound: false });
+  const stage = await startEngine("stage", ["--allow-page", `http://127.0.0.1:${web}`, "--card", "null"], null, { sound: false });
   const [cb, cs] = [await checker(booth), await checker(stage)];
   const key = normalUrl(`ws://127.0.0.1:${web}/`);
   for (const op of newSendPlan(cs, "Band", [1, 2]).ops) await cs.call(op.method, op.args);
-  // Made on the page's own device: its columns first.
+  for (const [peer, name, place] of [[cb, "Booth", "FOH"], [cs, "Stagebox", "Stage"]]) {
+    await peer.rename(name);
+    await peer.setRole(place);
+  }
   await viewport(browser, false);
   await browser.navigate(`http://127.0.0.1:${web}/?engine=${encodeURIComponent(stage.ws)}`);
   const heads = () =>
@@ -2614,24 +2617,30 @@ async function soundOutputs(browser) {
   ok(true, "outputs: routed on the page, each stream of the engine plays to its own device");
   const page = `http://127.0.0.1:${web}/?engine=${encodeURIComponent(stage.ws)}`;
   const shot = async (name) => {
-    if (SHOTS) await screenshot(browser, join(SHOTS, `outputs-${name}-${FIREFOX ? "firefox" : "chrome"}.png`));
+    if (!SHOTS) return;
+    await browser.evaluate("document.activeElement?.blur()");
+    if (browser.dark) await browser.dark(true);
+    await sleep(3000); // the marks of the route just made go
+    await screenshot(browser, join(SHOTS, `outputs-${name}-${FIREFOX ? "firefox" : "chrome"}.png`));
+    if (browser.dark) await browser.dark(false);
   };
-  await shot("laptop-open");
+  await shot("desktop-open");
 
   gone("test.usb");
   const silent = await shows(2, first + 2, "nosound");
   const red = await heads();
   ok(same(red.gone, ["Example USB"]) && silent.label.includes("Example USB is not here"), `outputs: pulled out, its name and its route are red, and say why (${JSON.stringify([red.gone, silent.label])})`);
   ok((await cellState(browser, "Band 1", at(258))).kind === "playing", "outputs: the Speakers play on");
-  await shot("laptop-gone");
+  await shot("desktop-gone");
   await pressOn(browser, "#matrix button.fold.more");
   const dot = () => browser.evaluate(`[...document.querySelectorAll('#matrix tr.channel td.sum')].map((t) => t.className.replace('bl-grp', '').trim())`);
   await until("a red dot on the fold", async () => (await dot()).some((c) => c.includes("prob")));
   ok(true, `outputs: folded, a red dot says that one of those is silent (${JSON.stringify(await dot())})`);
-  await shot("laptop-gone-folded");
+  await shot("desktop-gone-folded");
   usb();
   await until("no longer red", async () => !(await dot()).some((c) => c.includes("prob")) && (await dot()).some((c) => c.includes("on")), 20000);
   ok(playsTo(`anyway_route.out.${(first - 1) / 256}`) === "test.usb", "outputs: plugged in again, it plays again by itself");
+  await shot("desktop-folded");
 
   // The phone, and its device page.
   await viewport(browser, true);
@@ -2642,6 +2651,12 @@ async function soundOutputs(browser) {
   await pressOn(browser, "#matrix button.fold.more");
   await until("open on the phone", async () => (await heads()).open === "true");
   await shot("phone-open");
+  gone("test.usb");
+  await until("red on the phone", async () => (await heads()).gone.length === 1, 20000);
+  await browser.evaluate("(() => { const g = document.querySelector('.phone-grid'); g.scrollLeft = g.scrollWidth; })()");
+  await shot("phone-gone");
+  usb();
+  await until("back on the phone", async () => (await heads()).gone.length === 0, 20000);
   await pressOn(browser, "#matrix button.fold.more");
   await viewport(browser, false);
   await browser.navigate(page);
