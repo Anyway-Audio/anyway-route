@@ -5,7 +5,7 @@
 
 use std::error::Error;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,10 @@ const WINDOW: &str = "main";
 /// hundred.
 const BROWSER_EVERY: Duration = Duration::from_secs(1);
 
+/// How long a page may hold the window that is leaving it (a question before it goes, a load of
+/// its own started again and again) until it is asked once more, and then closed with its window.
+const LEAVE: Duration = Duration::from_millis(1500);
+
 /// Where Tauri serves the app's own files.
 const OWN: &str = if cfg!(windows) {
     "http://tauri.localhost/index.html"
@@ -56,6 +60,13 @@ struct Shell {
     error: Mutex<String>,
     /// A refresh is on its way to the user interface's thread.
     due: AtomicBool,
+    /// Counts the ways from page to page, so that a look at one that is over sees that.
+    way: AtomicU64,
+    /// The window is being closed to be made again, without the page that would not go.
+    renewing: AtomicBool,
+    /// The window was not in the tray when last looked at.
+    in_sight: AtomicBool,
+    bar: Menu<Wry>,
     engines: Submenu<Wry>,
     tray: Mutex<Option<TrayIcon>>,
     place: Mutex<Place>,
@@ -99,6 +110,10 @@ pub fn run(options: Options, start: Start) -> Result<(), Box<dyn Error>> {
         RunEvent::WindowEvent { event, .. } => window_event(app, &event),
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => open(app),
+        // The last window is closed only to be made again; quitting has a code.
+        RunEvent::ExitRequested {
+            code: None, api, ..
+        } => api.prevent_exit(),
         RunEvent::Exit => {
             if let Some(shell) = app.try_state::<Shell>() {
                 shell.keep_place(app);
@@ -133,6 +148,10 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         chose: AtomicBool::new(false),
         error: Mutex::new(String::new()),
         due: AtomicBool::new(false),
+        way: AtomicU64::new(0),
+        renewing: AtomicBool::new(false),
+        in_sight: AtomicBool::new(true),
+        bar,
         engines,
         tray: Mutex::new(None),
         place: Mutex::new(place),
@@ -140,7 +159,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         browser: Mutex::new(None),
         explained: AtomicBool::new(false),
     });
-    window(app, bar, &url, place)?;
+    window(app, &url, place, true)?;
     let tray = said("no tray icon", tray(app, &first));
     *lock(&app.state::<Shell>().tray) = tray;
     let watcher = app.clone();
@@ -171,12 +190,13 @@ fn screens(app: &AppHandle) -> Vec<place::Screen> {
         .collect()
 }
 
-fn window(app: &AppHandle, bar: Menu<Wry>, own: &Url, place: Place) -> tauri::Result<()> {
+fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Result<()> {
     let to = format!("index.html#{}", own.fragment().unwrap_or_default());
     let (goes, opens) = (app.clone(), app.clone());
     let mut builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App(to.into()))
         .title("Anyway")
-        .menu(bar)
+        .menu(app.state::<Shell>().bar.clone())
+        .visible(visible)
         .inner_size(place.width, place.height)
         .min_inner_size(place::SMALLEST.0, place::SMALLEST.1)
         .maximized(place.maximized)
@@ -194,8 +214,8 @@ fn window(app: &AppHandle, bar: Menu<Wry>, own: &Url, place: Place) -> tauri::Re
         .on_page_load(|window, load| {
             let shell = window.state::<Shell>();
             let own = {
-                let guard = lock(&shell.guard);
-                guard.on_own_page() && guard.is_here(load.url())
+                let mut guard = lock(&shell.guard);
+                guard.shows(load.url()) && guard.on_own_page()
             };
             let ready = own && matches!(load.event(), PageLoadEvent::Finished);
             shell.own_ready.store(ready, Ordering::SeqCst);
@@ -209,6 +229,63 @@ fn window(app: &AppHandle, bar: Menu<Wry>, own: &Url, place: Place) -> tauri::Re
     let window = builder.build()?;
     said("zoom", window.set_zoom(place.zoom));
     Ok(())
+}
+
+/// Looks after the window on its way number `way`: asked to go once more, and then made again, on
+/// the app's own page. An engine that is lost never stays in sight because its page would not go.
+fn left_soon(app: &AppHandle, way: u64) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        for again in [true, false] {
+            std::thread::sleep(LEAVE);
+            let to = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let shell = to.state::<Shell>();
+                let Some(w) = to.get_webview_window(WINDOW).filter(|_| shell.on_way(way)) else {
+                    return;
+                };
+                if again {
+                    let guard = lock(&shell.guard);
+                    let url = guard.now();
+                    drop(guard);
+                    said("the next page", w.navigate(url));
+                } else {
+                    shell.keep_place(&to);
+                    shell.renewing.store(true, Ordering::SeqCst);
+                    said("window", w.destroy());
+                }
+            });
+        }
+    });
+}
+
+fn renew_soon(app: &AppHandle) {
+    // After Tauri has let go of the window's name.
+    let to = app.clone();
+    std::thread::spawn(move || {
+        let app = to.clone();
+        to.run_on_main_thread(move || renew(&app))
+    });
+}
+
+/// The window is gone with the page that held it: a new one, on the app's own page.
+fn renew(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    if !shell.renewing.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let url = lock(&shell.guard).go_own();
+    shell.own_ready.store(false, Ordering::SeqCst);
+    let place = lock(&shell.place).fit(&screens(app));
+    let made = said(
+        "window",
+        window(app, &url, place, shell.in_sight.load(Ordering::SeqCst)),
+    );
+    if let (Some(()), Some(w), Some(s)) =
+        (made, app.get_webview_window(WINDOW), &*lock(&shell.drawn))
+    {
+        said("title", w.set_title(&title(&s.title)));
+    }
 }
 
 /// The shown page wishes to go to `url`: whether the window does.
@@ -331,7 +408,14 @@ impl Shell {
         };
         self.own_ready.store(false, Ordering::SeqCst);
         lock(&self.error).clear();
+        let way = self.way.fetch_add(1, Ordering::SeqCst) + 1;
+        left_soon(window.app_handle(), way);
         window.navigate(to)
+    }
+
+    /// Whether the window is still on its way number `way`.
+    fn on_way(&self, way: u64) -> bool {
+        self.way.load(Ordering::SeqCst) == way && !lock(&self.guard).has_arrived()
     }
 
     /// The list of engines, asked for by the person.
@@ -359,7 +443,7 @@ impl Shell {
                 if self.picking.load(Ordering::SeqCst) {
                     "Choose an engine"
                 } else {
-                    "This engine gives no page the app can open"
+                    "This engine's page does not open"
                 },
                 Vec::new(),
                 None,
@@ -389,8 +473,10 @@ impl Shell {
         let Some(w) = app.get_webview_window(WINDOW) else {
             return;
         };
+        let visible = w.is_visible().unwrap_or(false);
+        self.in_sight.store(visible, Ordering::SeqCst);
         let mut place = lock(&self.place);
-        if w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true) {
+        if visible && !w.is_minimized().unwrap_or(true) {
             place.maximized = w.is_maximized().unwrap_or(false);
             let whole = w.is_fullscreen().unwrap_or(false);
             if let (false, false, Ok(scale)) = (place.maximized, whole, w.scale_factor()) {
@@ -436,6 +522,7 @@ fn window_event(app: &AppHandle, event: &WindowEvent) {
             api.prevent_close();
             close(app);
         }
+        WindowEvent::Destroyed => renew_soon(app),
         WindowEvent::Focused(false) => shell.keep_place(app),
         _ => {}
     }

@@ -231,12 +231,10 @@ async function main() {
   ok(true, "within its own origin it goes where it likes");
 
   // --- lost, and back
-  await evaluate(`onbeforeunload = () => "stay"; setInterval(() => { location.href = "/still-here" }, 5)`);
+  await evaluate(`onbeforeunload = () => "stay"`);
   tell(lost({ notices: [["Stagebox A <b>lost</b>", "<a href='http://example.com'>Console & co</a>"]] }));
   await until("the app's own page", async () => (await shown("#heading")) === "Stagebox A is not reachable");
-  ok(/not reachable . Anyway$/.test(title()) && (await shown("#lines")).includes("since 14:02"), "lost: the engine's page is gone, the app says so and since when, though the page fought to stay");
-  await sleep(500);
-  ok((await shown("#heading")) === "Stagebox A is not reachable", "and it stays so");
+  ok(/not reachable . Anyway$/.test(title()) && (await shown("#lines")).includes("since 14:02"), "lost: the engine's page is gone, the app says so and since when, though the page asked to stay");
   await until("the notification", () => notices().length === 1);
   ok(notices()[0].body === "&lt;a href='http://example.com'&gt;Console &amp; co&lt;/a&gt;", `one notification, a name in it is never markup: ${notices()[0].body}`);
   const bad = await bus("menu");
@@ -301,8 +299,27 @@ async function main() {
   await until("minimized", () => /Iconic/.test(state()));
   ok(true, "the tray goes while the window is hidden: the window comes back, minimized");
 
-  // --- quit, and the next start
+  // --- a page that will not go: the window is made again without it. The driver's hold on the page
+  // goes with it, so what is looked at from here on is the screen.
   await bus("tray on");
+  tell(page(4));
+  second();
+  await until("the page", async () => (await shown("#engine")) === "/");
+  await sleep(1100);
+  const before = browsed().length;
+  await evaluate(`onbeforeunload = () => "stay"; setInterval(() => { location.href = "/held" + Math.random() }, 5); setInterval(() => fetch("/alive"), 100)`);
+  await until("it is there", () => seen.at(-1).includes("/alive"));
+  tell(lost());
+  await until("the page is gone", async () => {
+    const n = seen.length;
+    await sleep(600);
+    return seen.length === n;
+  });
+  await until("a window", () => windows().length === 1);
+  ok(/not reachable . Anyway$/.test(title()) && browsed().length === before, `a page that fights to stay is gone too, and opened nothing in the browser meanwhile: "${title()}"`);
+  if (process.env.SHOTS) run("import", "-window", windows()[0], join(process.env.SHOTS, "after-held.png"));
+
+  // --- quit, and the next start
   second();
   await until("the window", () => windows().length === 1);
   run("xdotool", "windowsize", "--sync", windows()[0], "900", "640");

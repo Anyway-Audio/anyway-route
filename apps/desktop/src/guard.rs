@@ -7,6 +7,9 @@
 //! The app's own page asks for something by a link to [`DO`] on its own origin, with the token of
 //! this visit to it, which no other page is given. There is no other way in: the app has no
 //! command a page could call.
+//!
+//! While the window is on its way from one page to the next, the one it leaves has no wish that
+//! counts.
 
 use tauri::Url;
 
@@ -36,6 +39,8 @@ pub struct Guard {
     own: Url,
     /// The engine's page the window is on; None: the app's own.
     page: Option<Url>,
+    /// The window is there: the page it left is gone.
+    arrived: bool,
     token: String,
 }
 
@@ -44,6 +49,7 @@ impl Guard {
         Guard {
             own,
             page: None,
+            arrived: false,
             token: token(),
         }
     }
@@ -55,6 +61,7 @@ impl Guard {
     /// The window goes to the app's own page: the address to load, with a new token.
     pub fn go_own(&mut self) -> Url {
         self.page = None;
+        self.arrived = false;
         self.token = token();
         self.own_now()
     }
@@ -70,7 +77,24 @@ impl Guard {
     pub fn go_page(&mut self, url: &str) -> Option<Url> {
         let url = engine_page(url).filter(|u| !same_origin(u, &self.own))?;
         self.page = Some(url.clone());
+        self.arrived = false;
         Some(url)
+    }
+
+    /// Where the window is meant to be.
+    pub fn now(&self) -> Url {
+        self.page.clone().unwrap_or_else(|| self.own_now())
+    }
+
+    /// The window shows `url` now. Whether that is where it was sent.
+    pub fn shows(&mut self, url: &Url) -> bool {
+        let here = self.is_here(url);
+        self.arrived |= here;
+        here
+    }
+
+    pub fn has_arrived(&self) -> bool {
+        self.arrived
     }
 
     /// Whether `url` is where the window is meant to be.
@@ -83,7 +107,7 @@ impl Guard {
         if same_origin(to, &self.own) {
             return match &self.page {
                 Some(_) => Go::No,
-                None if to.path() == DO => self.asked(to).map_or(Go::No, Go::Do),
+                None if to.path() == DO && self.arrived => self.asked(to).map_or(Go::No, Go::Do),
                 None if to.path() == self.own.path() => Go::Here,
                 None => Go::No,
             };
@@ -92,6 +116,7 @@ impl Guard {
             return Go::Here;
         }
         match to.scheme() {
+            _ if !self.arrived => Go::No,
             "http" | "https" if to.has_host() => Go::Browser(to.clone()),
             _ => Go::No,
         }
@@ -151,11 +176,38 @@ mod tests {
         Guard::new(url(own))
     }
 
+    fn at_page(g: &mut Guard) {
+        g.go_page(PAGE).unwrap();
+        assert!(g.shows(&url(PAGE)));
+    }
+
+    #[test]
+    fn a_page_being_left_has_no_wish_that_counts() {
+        for own in OWN {
+            let mut g = guard(own);
+            at_page(&mut g);
+            let to = g.go_own();
+            let wishes = [PAGE, "https://example.com/", "http://192.0.2.11:8080/"];
+            assert_eq!(g.judge(&to), Go::Here);
+            for w in wishes {
+                assert_eq!(g.judge(&url(w)), Go::No, "{w}");
+            }
+            // It loads itself once more: that is not where the window was sent.
+            assert!(!g.shows(&url(PAGE)) && !g.has_arrived());
+            assert!(g.shows(&to) && g.has_arrived());
+            // From one engine's page to another's.
+            at_page(&mut g);
+            let next = g.go_page("http://192.0.2.11:8080/").unwrap();
+            assert_eq!(g.judge(&next), Go::Here);
+            assert_eq!(g.judge(&url(PAGE)), Go::No);
+        }
+    }
+
     #[test]
     fn an_engines_page_stays_on_its_own_origin() {
         for own in OWN {
             let mut g = guard(own);
-            g.go_page(PAGE).unwrap();
+            at_page(&mut g);
             let same = "http://192.0.2.10:8080/?engine=ws%3A%2F%2F192.0.2.11%3A65001%2F#dev";
             assert_eq!(g.judge(&url(same)), Go::Here);
             for other in [
@@ -177,8 +229,9 @@ mod tests {
         for own in OWN {
             let mut g = guard(own);
             for page in [false, true] {
+                g.shows(&url(own));
                 if page {
-                    g.go_page(PAGE).unwrap();
+                    at_page(&mut g);
                 }
                 for s in [
                     "file:///etc/passwd",
@@ -203,7 +256,7 @@ mod tests {
         for own in OWN {
             let mut g = guard(own);
             let token = g.own_now().fragment().unwrap().to_string();
-            g.go_page(PAGE).unwrap();
+            at_page(&mut g);
             for path in ["index.html", "do?choose=x", "do?token=T&choose=x", ""] {
                 let to = url(own).join(&path.replace('T', &token)).unwrap();
                 assert_eq!(g.judge(&to), Go::No, "{to}");
@@ -216,6 +269,7 @@ mod tests {
         for own in OWN {
             let mut g = guard(own);
             let first = g.go_own().fragment().unwrap().to_string();
+            assert!(g.shows(&url(own)));
             let ask = |t: &str, rest: &str| url(own).join(&format!("do?token={t}&{rest}")).unwrap();
             let chosen = Go::Do(Ask::Choose("a1".into()));
             assert_eq!(g.judge(&ask(&first, "choose=a1")), chosen);
@@ -227,8 +281,9 @@ mod tests {
             assert_eq!(g.judge(&ask(&first, "else=a1")), Go::No);
             assert_eq!(g.judge(&url(own).join("do?choose=a1").unwrap()), Go::No);
             // Back from an engine's page: the old token is worth nothing.
-            g.go_page(PAGE).unwrap();
+            at_page(&mut g);
             let second = g.go_own().fragment().unwrap().to_string();
+            assert!(g.shows(&url(own)));
             assert_ne!(first, second);
             assert_eq!(g.judge(&ask(&first, "choose=a1")), Go::No);
             assert_eq!(g.judge(&ask(&second, "choose=a1")), chosen);
