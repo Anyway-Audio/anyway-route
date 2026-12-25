@@ -3,6 +3,8 @@
 
 //! The bound on the memory received audio takes, with real sessions on loopback, in a program of its own: the bound is the whole program's.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -720,6 +722,9 @@ impl Asked {
     }
 }
 
+/// How late a sleep may end before the machine counts as having stood still.
+const STOOD_STILL_NS: i64 = 30_000_000;
+
 struct Random {
     runner: Runner,
     sink: TestSink,
@@ -736,6 +741,9 @@ struct Random {
     /// The other device's outputs, and its frames in 10 ms: each that comes is of another width
     /// and rate.
     kind: (usize, usize),
+    /// How often a sleep ended far too late: no thread waited for a processor, as far as the
+    /// system knows, and the machine stood still (a virtual one, say).
+    stood_still: u32,
     /// What each output played at the end of the last step.
     sounded: Outputs<(usize, u16)>,
 }
@@ -829,6 +837,16 @@ impl Random {
         }
     }
 
+    /// What each thread has waited for a processor so far, and how often the machine stood still.
+    fn waits(&self) -> (BTreeMap<OsString, u64>, u32) {
+        (waits(), self.stood_still)
+    }
+
+    /// Whether the machine was busy since `before`.
+    fn busy_since(&self, before: &(BTreeMap<OsString, u64>, u32)) -> bool {
+        self.stood_still > before.1 || waited_ms(&before.0) >= WAITED_MS
+    }
+
     /// Plays for `ms` in real time, a pass every block; what each output played, for each block.
     fn hear(&mut self, ms: i64) -> Vec<Vec<f32>> {
         let mut blocks = Vec::new();
@@ -855,6 +873,7 @@ impl Random {
             let wait = due - local_now_ns();
             if wait > 0 {
                 std::thread::sleep(Duration::from_nanos(wait as u64));
+                self.stood_still += u32::from(local_now_ns() > due + STOOD_STILL_NS);
             }
         }
         blocks
@@ -900,22 +919,34 @@ impl Random {
         let mut quiet_ms = 0;
         let mut last = String::new();
         for _ in 0..40 {
-            let before_it = waits();
+            let before_it = self.waits();
             let heard = self.listen(100);
             let heard = heard.and_then(|played| match wrong(&played, self.device) {
                 Some(why) => Err(why),
                 None => Ok(played),
             });
-            if waited_ms(&before_it) >= WAITED_MS {
+            if self.busy_since(&before_it) {
                 (busy, quiet_ms) = (true, 0);
             }
             match heard {
                 Err(why) if busy && quiet_ms < 3_000 => last = why,
+                Err(why) => {
+                    // Whether it stays so, for whoever reads it.
+                    let from = self.rendered;
+                    let right =
+                        |r: &mut Random| r.listen(100).is_ok_and(|p| wrong(&p, r.device).is_none());
+                    let again = (0..40).any(|_| right(self));
+                    let ms = (self.rendered - from) * 10;
+                    return Err(match again {
+                        true => format!("{why} (right again after {ms} ms)"),
+                        false => format!("{why} (4 s later too)"),
+                    });
+                }
                 heard => return heard,
             }
-            let before_it = waits();
+            let before_it = self.waits();
             self.hear(500);
-            quiet_ms = match waited_ms(&before_it) >= WAITED_MS {
+            quiet_ms = match self.busy_since(&before_it) {
                 true => 0,
                 false => quiet_ms + 600,
             };
@@ -1013,6 +1044,7 @@ fn random(seed: u64, steps: u64) {
         second: None,
         began_ns,
         rendered: 0,
+        stood_still: 0,
         kind: (HEARD, BLOCK),
         sounded: [None; HEARD],
     };
@@ -1031,7 +1063,7 @@ fn random(seed: u64, steps: u64) {
     let mut not_judged = 0;
     for step in 0..steps {
         let before = r.asked.clone();
-        let before_it = waits();
+        let before_it = r.waits();
         // What was asked for meanwhile, and what was heard of it, where changes come quickly.
         let mut meanwhile: Vec<Asked> = Vec::new();
         let mut heard_meanwhile = Vec::new();
@@ -1233,7 +1265,7 @@ fn random(seed: u64, steps: u64) {
         let staying: Vec<usize> = (0..HEARD).filter(stay).collect();
         // Fades, and the new feed's way to its first sound.
         let mut blocks = r.hear(700);
-        let busy = waited_ms(&before_it) >= WAITED_MS;
+        let busy = r.busy_since(&before_it);
         {
             blocks.splice(0..0, heard_meanwhile);
             // Whatever is heard on the way was asked for: nothing but levels of the maps before,
@@ -1329,7 +1361,7 @@ fn random(seed: u64, steps: u64) {
         });
         // Now and then time for what waits: then either all plays, or there is no room.
         if r.device && dice.roll(3) == 0 {
-            let before_it = waits();
+            let before_it = r.waits();
             r.hear(1_600);
             let asked = r.asked.clone();
             let waits_with_room = |played: &Outputs<(usize, u16)>, _| {
@@ -1360,12 +1392,12 @@ fn random(seed: u64, steps: u64) {
                 })
                 .sum();
             let taken = buffer_bytes() - filler_bytes;
-            if taken as u64 > most && waited_ms(&before_it) < WAITED_MS {
+            if taken as u64 > most && !r.busy_since(&before_it) {
                 tell(format!(
                     "{taken} bytes taken, where all that is asked for needs {most}"
                 ));
             }
-            let busy = waited_ms(&before_it) >= WAITED_MS;
+            let busy = r.busy_since(&before_it);
             let played = r.settles(busy, waits_with_room);
             r.sounded = played.unwrap_or_else(|e| tell(e));
         }
@@ -1388,13 +1420,13 @@ fn random(seed: u64, steps: u64) {
         r.swap_second();
         r.hear(10);
     }
-    let before_it = waits();
+    let before_it = r.waits();
     r.hear(3_500);
     let asked: Outputs<(usize, u16)> = std::array::from_fn(|output| r.asked.on(output));
     let all = |played: &Outputs<(usize, u16)>, _| {
         (*played != asked).then(|| format!("with room for all, {played:?} of {asked:?} play"))
     };
-    let busy = waited_ms(&before_it) >= WAITED_MS;
+    let busy = r.busy_since(&before_it);
     if let Err(why) = r.settles(busy, all) {
         panic!("seed {seed}, at the end: {why}\n{}", done.join("\n"));
     }
