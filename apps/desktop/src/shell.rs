@@ -66,6 +66,9 @@ const ALIVE_MISSED: u32 = 3;
 /// The same of a page that has given none since it was loaded, which may have much to do first.
 const ALIVE_FIRST: u32 = 15;
 
+/// How long after a page is asked for its process gets its lower priority.
+const GENTLE_AFTER: Duration = Duration::from_secs(1);
+
 /// How long the core may take to show the engine chosen.
 const CHOSEN: Duration = Duration::from_millis(500);
 
@@ -919,6 +922,12 @@ impl Shell {
         match next.filter(|_| self.ruled.load(Ordering::SeqCst)) {
             Some(url) => {
                 self.lived.store(false, Ordering::SeqCst);
+                // The page may have a process of its own, which is there by then.
+                later(window.app_handle(), GENTLE_AFTER, |app| {
+                    if let Some(w) = app.get_webview_window(WINDOW) {
+                        said("a lower priority", system::gentle(&w));
+                    }
+                });
                 self.alive(window.app_handle());
                 window.navigate(url)
             }

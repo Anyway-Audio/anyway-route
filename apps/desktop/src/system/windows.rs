@@ -15,7 +15,10 @@ use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
 };
-use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+use windows::Win32::System::Threading::{
+    BELOW_NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_SET_INFORMATION, PROCESS_TERMINATE,
+    SetPriorityClass, TerminateProcess,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, MessageBoxW,
 };
@@ -252,6 +255,22 @@ fn drawing(w: &tauri::webview::PlatformWebview) -> Result<Vec<u32>> {
         }
     }
     Ok(all)
+}
+
+/// Lets the processes that draw pages step back behind an engine on this computer, whose sound runs
+/// above all ordinary programs and whose other threads are ordinary ones.
+pub fn gentle(window: &WebviewWindow) -> tauri::Result<()> {
+    window.with_webview(|w| {
+        for pid in drawing(&w).unwrap_or_default() {
+            // SAFETY: a process of our own web engine's; its handle is closed again.
+            unsafe {
+                if let Ok(process) = OpenProcess(PROCESS_SET_INFORMATION, false, pid) {
+                    let _ = SetPriorityClass(process, BELOW_NORMAL_PRIORITY_CLASS);
+                    let _ = CloseHandle(process);
+                }
+            }
+        }
+    })
 }
 
 /// Ends the process that draws the page now. Navigating away may leave one that hangs behind, at

@@ -200,6 +200,28 @@ pub fn end_page(window: &WebviewWindow) -> tauri::Result<()> {
     window.with_webview(|w| w.inner().terminate_web_process())
 }
 
+/// How much the processes that draw pages step back behind others, as `nice` counts.
+const GENTLE: libc::c_int = 5;
+
+/// Lets the processes that draw pages step back behind an engine on this computer, whose threads
+/// that do not run in real time are ordinary ones. (Linux counts this within one group of
+/// processes; a service and a desktop's program are in two, which share a processor evenly.)
+pub fn gentle(_window: &WebviewWindow) -> tauri::Result<()> {
+    std::thread::spawn(|| {
+        for pid in web_processes() {
+            // Of each thread; those to come have it of the one that starts them.
+            let threads = std::fs::read_dir(format!("/proc/{pid}/task"));
+            for thread in threads.into_iter().flatten().flatten() {
+                if let Some(id) = thread.file_name().to_str().and_then(|n| n.parse().ok()) {
+                    // SAFETY: a number for a thread of our own.
+                    unsafe { libc::setpriority(libc::PRIO_PROCESS, id, GENTLE) };
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
 /// Ends every process of the web engine's that draws for this program, as the program ends: one
 /// that hangs would not notice.
 pub fn end_all() {
