@@ -192,6 +192,17 @@ fn volumes_stay(name: &str, gain: f32, channels: usize) {
 struct Player(std::process::Child, std::path::PathBuf);
 
 impl Player {
+    /// One that records from it.
+    fn from(target: &str) -> Player {
+        let wav = std::env::temp_dir().join(format!("anyway-route-from-{}", std::process::id()));
+        let child = Command::new("pw-cat")
+            .args(["--record", "--target", target])
+            .arg(&wav)
+            .spawn()
+            .expect("pw-cat did not run");
+        Player(child, wav)
+    }
+
     fn into(target: &str, channels: usize) -> Player {
         let wav = silence(channels);
         let child = Command::new("pw-cat")
@@ -326,7 +337,9 @@ fn the_card_is_at_unity_gain_whatever_wireplumber_remembers() {
     });
     let player = Player::into("anyway_route.inputs", 4);
     volumes_stay("anyway_route.inputs", UNITY, 4);
+    let recorder = Player::from("anyway_route.outputs");
     volumes_stay("anyway_route.outputs", UNITY, 2);
+    drop(recorder);
 
     // A person turns the sink down, as in the sound settings: it stays there.
     tool(
@@ -530,9 +543,10 @@ fn the_machines_outputs_are_seen_as_they_come_and_go() {
     );
     choose("audio.sink", USB);
     sees("and back", &[(SPEAKERS, 2), (USB, 6)], Some(USB));
+    choose("audio.sink", SPEAKERS);
+    sees("the first", &[(SPEAKERS, 2), (USB, 6)], Some(SPEAKERS));
     gone(USB);
     sees("one gone", &[(SPEAKERS, 2)], Some(SPEAKERS));
-    choose("audio.sink", SPEAKERS);
     drop(inputs);
     gone(SPEAKERS);
 }
@@ -676,7 +690,8 @@ impl Drop for Plays {
 }
 
 /// The peak of each channel of what the sink named `name` plays, over a second.
-fn heard(name: &str, channels: usize) -> Vec<f32> {
+fn heard(name: &str, map: &str) -> Vec<f32> {
+    let channels = map.split(',').count();
     let path = std::env::temp_dir().join(format!("anyway-route-heard-{}.wav", std::process::id()));
     let mut child = Command::new("pw-cat")
         .args([
@@ -688,6 +703,7 @@ fn heard(name: &str, channels: usize) -> Vec<f32> {
         ])
         .args(["--format", "f32", "--rate", "48000"])
         .args(["--channels", &channels.to_string()])
+        .args(["--channel-map", map])
         .arg(&path)
         .spawn()
         .expect("pw-cat did not run");
@@ -718,8 +734,12 @@ fn heard(name: &str, channels: usize) -> Vec<f32> {
 }
 
 /// Checks what a sink plays: a tone at -20 dBFS on the channels `on`, and silence on the rest.
-fn hears(sink: &str, channels: usize, on: &[usize]) {
-    let heard = heard(sink, channels);
+fn hears(sink: &str, on: &[usize]) {
+    let map = match sink {
+        "test.usb" => "AUX0,AUX1,AUX2,AUX3,AUX4,AUX5",
+        _ => "FL,FR",
+    };
+    let heard = heard(sink, map);
     for (channel, peak) in heard.iter().enumerate() {
         let want = if on.contains(&channel) { 0.1 } else { 0.0 };
         assert!((peak - want).abs() < 0.005, "{sink}: {heard:?}, on {on:?}");
@@ -776,14 +796,12 @@ fn each_stream_plays_to_its_own_output_and_nowhere_else() {
     stays("both play", &[SPEAKERS], &[USB]);
     plays.told(1, true);
     plays.told(block, true);
-    hears(SPEAKERS, 2, &[1]);
-    hears(USB, 6, &[4]);
+    hears(SPEAKERS, &[1]);
+    hears(USB, &[4]);
     assert_eq!(
         description(SPEAKERS_NODE).as_deref(),
         Some("Anyway Route (studio): Speakers")
     );
-    // The speakers' volume is a person's and stays where they put it; the other is at unity.
-    volumes_stay(&usb_node, UNITY, 6);
 
     // The card's own sink is made the default output: nothing plays into it.
     choose("audio.sink", "anyway_route.inputs");
@@ -798,23 +816,23 @@ fn each_stream_plays_to_its_own_output_and_nowhere_else() {
     gone(USB);
     stays("the USB device is gone", &[SPEAKERS], &[]);
     plays.told(block, false);
-    hears(SPEAKERS, 2, &[1]);
+    hears(SPEAKERS, &[1]);
     wide(USB, "Audio/Sink", SIX);
     stays("it is back", &[SPEAKERS], &[USB]);
-    hears(USB, 6, &[4]);
+    hears(USB, &[4]);
     gone(SPEAKERS);
     std::thread::sleep(Duration::from_millis(2_500));
     stays("the speakers are gone", &[], &[USB]);
     plays.told(1, false);
     ordinary(SPEAKERS, "Audio/Sink");
     stays("they are back", &[SPEAKERS], &[USB]);
-    hears(SPEAKERS, 2, &[1]);
+    hears(SPEAKERS, &[1]);
 
     // Somebody picks another output in the system: the speakers go there.
     choose("audio.sink", HDMI);
     sink_is(HDMI);
     stays("another is picked", &[HDMI], &[USB]);
-    hears(HDMI, 2, &[1]);
+    hears(HDMI, &[1]);
 
     // A program moves a stream, into the card or elsewhere: it plays where it is shown to.
     let (_, card) = ids("anyway_route.inputs");

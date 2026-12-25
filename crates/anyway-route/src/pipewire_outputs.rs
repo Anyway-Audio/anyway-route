@@ -403,12 +403,15 @@ fn listen(
                                 else {
                                     return;
                                 };
+                                let count = props.get("audio.channels");
+                                let position = props.get("audio.position");
+                                if count.is_none() && position.is_none() {
+                                    // Something else of it changed, or it never says.
+                                    return;
+                                }
                                 let mut graph = graph.borrow_mut();
                                 if let Some(output) = graph.outputs.get_mut(&id) {
-                                    let (count, places) = channels(
-                                        props.get("audio.channels"),
-                                        props.get("audio.position"),
-                                    );
+                                    let (count, places) = channels(count, position);
                                     output.out.channels = count as u16;
                                     output.places = places;
                                     let _ = wake.send(Tell::Look);
