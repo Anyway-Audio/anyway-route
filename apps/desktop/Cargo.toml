@@ -27,22 +27,36 @@ anyway-route-core = { path = "../../crates/anyway-route-core", default-features 
 # No default features: `dynamic-acl` (permissions given while the program runs) stays out. The tray
 # is spoken over D-Bus in Rust (`linux-ksni`), with no C library to install beside the app.
 tauri = { version = "2.13.1", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11", "dbus", "tray-icon", "linux-ksni", "image-png"] }
-tauri-plugin-single-instance = "2.5.5"
-open = "5.4"
+# On Windows by the system's call, not by a PowerShell.
+open = { version = "5.4", features = ["shellexecute-on-windows"] }
 getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-[target.'cfg(not(windows))'.dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
 # 4.18: on the zbus version the tray and the single instance use.
 notify-rust = "4.18, <4.19"
-
-[target.'cfg(windows)'.dependencies]
-tauri-winrt-notification = "0.8"
-
-[target.'cfg(target_os = "linux")'.dependencies]
 # Whether this desktop shows tray icons at all.
 zbus = "5"
+# The web engine told what Tauri has no word for, and a dialog (src/system). The versions Tauri uses.
+gtk = "0.19"
+webkit2gtk = { version = "3", features = ["v2_40"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+tauri-plugin-single-instance = "2.5.5"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_WindowsAndMessaging"] }
+tauri-winrt-notification = "0.8"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAlert", "NSButton", "NSControl", "NSEvent", "NSPanel", "NSResponder", "NSView", "NSWindow", "NSApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSDictionary", "NSError", "NSString", "NSURL", "NSURLError", "NSURLRequest", "NSUUID"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationTrigger", "UNUserNotificationCenter"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKContentRuleList", "WKContentRuleListStore", "WKDownload", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKNavigationResponse", "WKUserContentController", "WKWebView"] }
 
 [build-dependencies]
 tauri-build = "2.8.1"

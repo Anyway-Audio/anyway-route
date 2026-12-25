@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright (C) 2026 Chase Fiore
 """A desktop's side of the session bus, for tests/live.mjs: takes the notifications, and is the
-panel that shows tray icons ("tray on", "tray off"). Commands on stdin, one a line; answers and
+panel that shows tray icons ("tray on", "tray off", and "host off" for a panel gone alone). Commands on stdin, one a line; answers and
 what the app sends as JSON lines on stdout. Runs on the test's own bus only (dbus-run-session)."""
 import json
 import sys
@@ -23,6 +23,7 @@ WATCHER = "org.kde.StatusNotifierWatcher"
 WATCH = f"""<node><interface name="{WATCHER}">
 <method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method>
 <method name="RegisterStatusNotifierHost"><arg type="s" direction="in"/></method>
+<signal name="StatusNotifierHostRegistered"/><signal name="StatusNotifierHostUnregistered"/>
 <property name="RegisteredStatusNotifierItems" type="as" access="read"/>
 <property name="IsStatusNotifierHostRegistered" type="b" access="read"/>
 <property name="ProtocolVersion" type="i" access="read"/></interface></node>"""
@@ -31,6 +32,8 @@ bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 items = []
 last = 0
 owned = None
+host = True  # a panel shows the icons
+takes = True  # notifications are taken
 
 
 def say(**what):
@@ -39,7 +42,9 @@ def say(**what):
 
 def notifications(_c, _s, _p, _i, method, args, call):
     global last
-    if method == "Notify":
+    if method == "Notify" and not takes:
+        call.return_dbus_error("org.freedesktop.Notifications.Error", "not now")
+    elif method == "Notify":
         last += 1
         _app, _r, icon, title, body, actions, _h, _t = args.unpack()
         say(notice={"id": last, "title": title, "body": body, "icon": icon, "actions": actions})
@@ -62,7 +67,7 @@ def watcher(_c, sender, _p, _i, method, args, call):
 
 def watched(_c, _s, _p, _i, prop):
     return {
-        "IsStatusNotifierHostRegistered": GLib.Variant("b", True),
+        "IsStatusNotifierHostRegistered": GLib.Variant("b", host),
         "ProtocolVersion": GLib.Variant("i", 0),
         "RegisteredStatusNotifierItems": GLib.Variant("as", [a + b for a, b in items]),
     }[prop]
@@ -82,7 +87,7 @@ def menu(item):
 
 
 def command(line):
-    global owned
+    global owned, host, takes
     words = line.strip().split(" ", 1)
     if words[0] == "tray":
         if words[1] == "on":
@@ -91,6 +96,14 @@ def command(line):
             Gio.bus_unown_name(owned)
             owned = None
             items.clear()
+        say(done=line.strip())
+    elif words[0] == "host":  # the panel alone comes and goes, what keeps the list stays
+        host = words[1] == "on"
+        name = "StatusNotifierHostRegistered" if host else "StatusNotifierHostUnregistered"
+        bus.emit_signal(None, "/StatusNotifierWatcher", WATCHER, name, None)
+        say(done=line.strip())
+    elif words[0] == "notices":
+        takes = words[1] == "on"
         say(done=line.strip())
     elif words[0] == "menu":
         _, entries = menu(items[-1])

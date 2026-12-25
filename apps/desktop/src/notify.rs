@@ -5,18 +5,47 @@
 
 use crate::core::Notice;
 use crate::core::words::clean;
+#[cfg(not(target_os = "macos"))]
+use crate::note;
 
-/// Shows `notice`; `pressed` when the person presses it, where the system says so.
-pub fn show(notice: Notice, identifier: &str, pressed: impl FnOnce() + Send + 'static) {
+/// Shows `notice`; `done` hears whether the system took it. A press is heard in
+/// src/system/notices.rs.
+#[cfg(target_os = "macos")]
+pub fn show(
+    notice: Notice,
+    _identifier: &str,
+    done: impl FnOnce(bool) + Send + 'static,
+    _pressed: impl FnOnce() + Send + 'static,
+) {
+    let (title, body) = text(&notice);
+    crate::system::notices::show(&title, &body, done);
+}
+
+/// Shows `notice`. `done` hears whether the system took it; `pressed` when the person presses it,
+/// where the system says so.
+#[cfg(not(target_os = "macos"))]
+pub fn show(
+    notice: Notice,
+    identifier: &str,
+    done: impl FnOnce(bool) + Send + 'static,
+    pressed: impl FnOnce() + Send + 'static,
+) {
     let identifier = identifier.to_string();
     // Its own thread: the system's service may take its time, and on Linux the wait for a press
     // lasts as long as the notification.
     std::thread::spawn(move || {
-        if let Err(e) = send(&notice, &identifier, pressed) {
-            eprintln!(
+        let sent = send(&notice, &identifier, pressed);
+        if let Err(e) = &sent {
+            note!(
                 "notification not shown: {e}: {} {}",
-                notice.title, notice.body
+                notice.title,
+                notice.body
             );
+        }
+        done(sent.is_ok());
+        #[cfg(target_os = "linux")]
+        if let Ok(wait) = sent {
+            wait();
         }
     });
 }
@@ -26,7 +55,7 @@ fn text(notice: &Notice) -> (String, String) {
 }
 
 #[cfg(target_os = "linux")]
-fn send(n: &Notice, id: &str, pressed: impl FnOnce()) -> Result<(), String> {
+fn send(n: &Notice, id: &str, pressed: impl FnOnce()) -> Result<impl FnOnce(), String> {
     let (title, body) = text(n);
     let marks = notify_rust::get_capabilities()
         .map_err(|e| e.to_string())?
@@ -41,12 +70,13 @@ fn send(n: &Notice, id: &str, pressed: impl FnOnce()) -> Result<(), String> {
         .action("default", "Open")
         .show()
         .map_err(|e| e.to_string())?;
-    let mut open = false;
-    handle.wait_for_action(|action| open = action == "default");
-    if open {
-        pressed();
-    }
-    Ok(())
+    Ok(move || {
+        let mut open = false;
+        handle.wait_for_action(|action| open = action == "default");
+        if open {
+            pressed();
+        }
+    })
 }
 
 /// A name from the network is text, never markup: Linux notifications know bold, links, pictures.
@@ -55,15 +85,6 @@ fn escaped(body: &str) -> String {
     body.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
-}
-
-#[cfg(target_os = "macos")]
-fn send(n: &Notice, id: &str, _pressed: impl FnOnce()) -> Result<(), String> {
-    let (title, body) = text(n);
-    let _ = notify_rust::set_application(id);
-    let mut notification = notify_rust::Notification::new();
-    notification.summary(&title).body(&body);
-    notification.show().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Not by notify-rust, which gives each toast an empty line under its title.

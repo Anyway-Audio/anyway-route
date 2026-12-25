@@ -4,6 +4,7 @@
 //! Stands in for the app core in the shell's own tests (feature `fake-core`, never in a release): it
 //! shows what the file named by `ANYWAY_FAKE_CORE` says, read again when it changes, and prints
 //! what it is asked for.
+#![allow(clippy::print_stderr, clippy::print_stdout)]
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Chase Fiore
+
+//! WKWebView. It shows no dialog and prints nothing for a page, and `window.close()` does nothing,
+//! where the program does not provide for it, as here.
+
+use std::cell::{Cell, RefCell};
+use std::ptr::NonNull;
+use std::time::{Duration, Instant};
+
+use block2::{Block, RcBlock};
+use objc2::rc::Retained;
+use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{
+    NSAlert, NSAlertSecondButtonReturn, NSEvent, NSEventMask, NSModalResponse, NSWindow,
+};
+use objc2_foundation::{NSError, NSString, NSURLErrorCancelled, NSURLErrorDomain, ns_string};
+use objc2_web_kit::{
+    WKContentRuleList, WKContentRuleListStore, WKNavigation, WKNavigationAction,
+    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
+    WKNavigationResponsePolicy, WKNavigationType, WKUserContentController, WKWebView,
+};
+use tauri::{AppHandle, Manager, Url, WebviewWindow};
+
+use super::{Answer, ENDLESS, Question, RULES, Told};
+use crate::{note, shell};
+
+/// How long after a press what a page does may come of it.
+const PRESS: Duration = Duration::from_secs(1);
+
+thread_local! {
+    /// When the person last pressed a button or a key in this app.
+    static PRESSED: Cell<Option<Instant>> = const { Cell::new(None) };
+    static WATCHED: Cell<bool> = const { Cell::new(false) };
+    /// The web view's delegate, which the web view itself does not hold.
+    static EAR: RefCell<Option<Retained<Ear>>> = const { RefCell::new(None) };
+}
+
+/// Whether the person has just pressed something in this app.
+pub fn pressed() -> bool {
+    PRESSED.get().is_some_and(|t| t.elapsed() < PRESS)
+}
+
+struct Hears {
+    app: AppHandle,
+    /// wry's own, which goes on doing its work.
+    wry: Retained<ProtocolObject<dyn WKNavigationDelegate>>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Hears]
+    struct Ear;
+
+    unsafe impl NSObjectProtocol for Ear {}
+
+    unsafe impl WKNavigationDelegate for Ear {
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn action(
+            &self,
+            view: &WKWebView,
+            action: &WKNavigationAction,
+            handler: &Block<dyn Fn(WKNavigationActionPolicy)>,
+        ) {
+            // SAFETY: getters of a live action, on the main thread.
+            let (link, frame, url) = unsafe {
+                (
+                    action.navigationType() == WKNavigationType::LinkActivated,
+                    action.targetFrame().is_some_and(|f| !f.isMainFrame()),
+                    action.request().URL().and_then(|u| u.absoluteString()),
+                )
+            };
+            let url = url.map(|u| u.to_string());
+            if url.as_ref().is_some_and(|u| u.len() > ENDLESS) {
+                handler.call((WKNavigationActionPolicy::Cancel,));
+                return shell::told(&self.ivars().app, Told::Floods);
+            }
+            // A link the person pressed goes to the browser; never what a frame loads.
+            if let Some(url) = url.and_then(|u| Url::parse(&u).ok())
+                && link
+                && !frame
+                && pressed()
+            {
+                shell::go_out(&self.ivars().app, &url);
+            }
+            // SAFETY: the same method with the same arguments, to the delegate that had it.
+            // It asks shell::went, for frames too.
+            unsafe {
+                msg_send![&*self.ivars().wry, webView: view, decidePolicyForNavigationAction: action, decisionHandler: handler]
+            }
+        }
+
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        fn response(
+            &self,
+            view: &WKWebView,
+            response: &WKNavigationResponse,
+            handler: &Block<dyn Fn(WKNavigationResponsePolicy)>,
+        ) {
+            // SAFETY: as above.
+            unsafe {
+                msg_send![&*self.ivars().wry, webView: view, decidePolicyForNavigationResponse: response, decisionHandler: handler]
+            }
+        }
+
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn commit(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
+            // SAFETY: as above.
+            unsafe { msg_send![&*self.ivars().wry, webView: view, didCommitNavigation: navigation] }
+        }
+
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn finish(&self, view: &WKWebView, navigation: Option<&WKNavigation>) {
+            // SAFETY: as above.
+            unsafe { msg_send![&*self.ivars().wry, webView: view, didFinishNavigation: navigation] }
+        }
+
+        #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+        fn failed(&self, _view: &WKWebView, _navigation: Option<&WKNavigation>, error: &NSError) {
+            // SAFETY: a constant of Foundation's.
+            let web = &*error.domain() == unsafe { NSURLErrorDomain };
+            // Not one that was stopped, or gave way to another (WebKit's own domain).
+            if !web || error.code() == NSURLErrorCancelled {
+                return;
+            }
+            let url = error
+                .userInfo()
+                .objectForKey(ns_string!("NSErrorFailingURLStringKey"))
+                .and_then(|u| u.downcast::<NSString>().ok())
+                .and_then(|u| Url::parse(&u.to_string()).ok());
+            if let Some(url) = url {
+                shell::told(&self.ivars().app, Told::Failed(url));
+            }
+        }
+
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn ended(&self, _view: &WKWebView) {
+            shell::told(&self.ivars().app, Told::Ended);
+        }
+    }
+);
+
+/// Sets up the web view of a window just made, before any engine's page is in it.
+pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
+    let app = window.app_handle().clone();
+    window.with_webview(move |w| {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        // SAFETY: Tauri gives the live web view and its controller, on the main thread.
+        let (view, pages) = unsafe {
+            (
+                &*w.inner().cast::<WKWebView>(),
+                Retained::retain(w.controller().cast::<WKUserContentController>()),
+            )
+        };
+        if let Some(pages) = pages {
+            // SAFETY: the name wry has registered.
+            unsafe { pages.removeScriptMessageHandlerForName(ns_string!("ipc")) };
+            rule(&app, pages, mtm);
+        }
+        // SAFETY: a getter, on the main thread.
+        if let Some(wry) = unsafe { view.navigationDelegate() } {
+            let ear = mtm.alloc::<Ear>().set_ivars(Hears { app, wry });
+            // SAFETY: NSObject's init.
+            let ear: Retained<Ear> = unsafe { msg_send![super(ear), init] };
+            // SAFETY: the web view does not hold its delegate; EAR does, until the next window's
+            // takes its place.
+            unsafe { view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*ear))) };
+            EAR.set(Some(ear));
+        }
+        watch_presses();
+    })
+}
+
+fn watch_presses() {
+    if WATCHED.replace(true) {
+        return;
+    }
+    let seen = RcBlock::new(|event: NonNull<NSEvent>| {
+        PRESSED.set(Some(Instant::now()));
+        event.as_ptr()
+    });
+    let presses = NSEventMask::LeftMouseDown | NSEventMask::LeftMouseUp | NSEventMask::KeyDown;
+    // SAFETY: the block gives back the event it was given.
+    let monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(presses, &seen) };
+    // For as long as the app runs.
+    std::mem::forget(monitor);
+}
+
+/// Has [`RULES`] kept, and says when they are.
+fn rule(app: &AppHandle, pages: Retained<WKUserContentController>, mtm: MainThreadMarker) {
+    let to = app.clone();
+    let done = RcBlock::new(move |rules: *mut WKContentRuleList, error: *mut NSError| {
+        // SAFETY: WebKit gives one or the other, null or alive through the call.
+        match unsafe { (rules.as_ref(), error.as_ref()) } {
+            // SAFETY: on the main thread, where WebKit answers.
+            (Some(rules), _) => unsafe { pages.addContentRuleList(rules) },
+            (None, e) => note!(
+                "the web engine takes no rules: {}",
+                e.map(|e| e.localizedDescription().to_string())
+                    .unwrap_or_default()
+            ),
+        }
+        shell::told(&to, Told::Ruled);
+    });
+    // SAFETY: neither the name nor the rules are nil.
+    unsafe {
+        let Some(store) = WKContentRuleListStore::defaultStore(mtm) else {
+            return shell::told(app, Told::Ruled);
+        };
+        store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
+            Some(ns_string!("anyway")),
+            Some(&NSString::from_str(RULES)),
+            Some(&done),
+        );
+    }
+}
+
+/// Stops the page on its way; the one in the window stays.
+pub fn stop(window: &WebviewWindow) -> tauri::Result<()> {
+    // SAFETY: Tauri gives the live web view, on the main thread.
+    window.with_webview(|w| unsafe { (*w.inner().cast::<WKWebView>()).stopLoading() })
+}
+
+/// Says something before `then`.
+pub fn say_first(window: &WebviewWindow, words: &str, go_on: &str, then: impl Fn() + 'static) {
+    let (Some(mtm), Ok(parent)) = (MainThreadMarker::new(), window.ns_window()) else {
+        return then();
+    };
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(words));
+    alert.addButtonWithTitle(&NSString::from_str(go_on));
+    let done = RcBlock::new(move |_: NSModalResponse| then());
+    // SAFETY: Tauri gives the live window, on the main thread.
+    let parent = unsafe { &*parent.cast::<NSWindow>() };
+    alert.beginSheetModalForWindow_completionHandler(parent, Some(&done));
+}
+
+pub fn ask(window: &WebviewWindow, q: Question, answer: impl FnOnce(bool) + Send + 'static) {
+    let answer = RefCell::new(Answer(Some(Box::new(answer))));
+    let (Some(mtm), Ok(parent)) = (MainThreadMarker::new(), window.ns_window()) else {
+        return;
+    };
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(&q.ask));
+    alert.setInformativeText(&NSString::from_str(&q.about));
+    // The first is Return's.
+    alert.addButtonWithTitle(&NSString::from_str(q.no));
+    alert.addButtonWithTitle(&NSString::from_str(q.yes));
+    let done = RcBlock::new(move |response: NSModalResponse| {
+        answer
+            .borrow_mut()
+            .give(response == NSAlertSecondButtonReturn);
+    });
+    // SAFETY: Tauri gives the live window, on the main thread.
+    let parent = unsafe { &*parent.cast::<NSWindow>() };
+    alert.beginSheetModalForWindow_completionHandler(parent, Some(&done));
+}

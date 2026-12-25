@@ -30,6 +30,10 @@ libraries, and no other for its tray. Windows 11 has the web engine (WebView2).
 |---|---|
 | `src/shell.rs` | the window, menus, tray and notifications, drawn with Tauri |
 | `src/guard.rs` | where the window may go |
+| `src/system/` | what each system's web engine has to be told itself, and the app's one dialog |
+| `src/notify.rs` | the system's notifications |
+| `src/one.rs` | one running app per person, on macOS |
+| `src/say.rs` | the shell's own words, until the core has them |
 | `src/menus.rs` | what stands in the menus and the tray, as data |
 | `src/tray_there.rs` | whether this desktop shows tray icons |
 | `src/place.rs` | the window's size, place and zoom |
@@ -40,29 +44,45 @@ libraries, and no other for its tray. Windows 11 has the web engine (WebView2).
 
 It is somebody else's content.
 
-- It reaches none of the app's functions. The app has no command, no capability, and an app
-  manifest with nothing in it, so Tauri refuses every call.
-- The window goes to the chosen engine's origin and nowhere else. A link elsewhere opens in the
-  browser, at most one a second. Never a second window, never a download, never the microphone,
-  camera, clipboard or place.
+- It reaches none of the app's functions. The app has no command and no capability, and the ways
+  Tauri gives a page to send it texts are taken away: what a page sends cannot fill the memory of a
+  computer that plays sound.
+- The window goes to the chosen engine's origin and nowhere else. A link elsewhere goes to the
+  browser only when the person pressed it: to https://anyway.audio/ and
+  https://github.com/Anyway-Audio/ at once; to any other place after a question that shows the whole
+  address, one at a time.
+- Never a frame of another origin, a second window, a download, a dialog or printing; never the
+  microphone, camera, clipboard or place. It cannot close the window.
 - The app's own page asks for something by a link that is read and not followed, with a token made
   for that visit.
-- A page that will not go when its engine is lost is closed with its window, and a new window opens.
+
+## What stands in the window
+
+- From one engine to another the way is over the app's own page. The page left is out of sight and
+  reach at once, so that no press meant for one engine reaches another; the app's own page stays
+  until the new one is there, or says that it does not open.
+- A page that will not go is closed with its window after 5 s, and a new window opens.
+- When the process that draws a page ends, or the page gives no sign of life for some 15 s, the app
+  says so and loads the page again, at most three times a minute.
+- The title, the menus and the tray are the system's own, drawn from the core: they hold when the web
+  engine does not. What does not work on this computer (a full disk, notifications the system does
+  not take) is said in all three.
 
 ## Tests
 
     cargo test --features fake-core
     cargo build --features fake-core && node tests/live.mjs    # Linux: the app itself, a hostile page in it
+    cargo build --features fake-core && node tests/hostile.mjs # Linux: the worst a page can do, each on its own
     cargo build && node tests/engines.mjs                      # Linux: the real core and real engines
     tests/page.sh                                              # Linux: the page's own test in the app's window
 
-The last three need Xvfb, openbox, xdotool, ImageMagick, WebKitWebDriver, Node and Python's gi.
+`fake-core` does not compile in a release build. The last four need Xvfb, openbox, xdotool, xwininfo, ImageMagick, WebKitWebDriver, Node and Python's gi.
 
 ## What differs between the systems
 
 | | macOS | Windows | Linux |
 |---|---|---|---|
 | Closing the window | leaves the menu bar icon | leaves the tray icon | leaves the tray icon; without a tray (GNOME as it comes) the window is minimized and says so |
-| Pressing a notification | nothing yet | opens the window | opens the window |
-| Notifications before installing | need the `.app` bundle | need the Start menu's shortcut, which carries the ID `audio.anyway.desktop` | work |
+| Pressing a notification | opens the window | opens the window | opens the window |
+| Notifications before installing | need the `.app` bundle; the first start asks the person to allow them | need the Start menu's shortcut, which carries the ID `audio.anyway.desktop` | work |
 | Window's place kept | yes | yes | size only on Wayland |
