@@ -23,9 +23,10 @@ pub mod mixer_front;
 pub mod outputs;
 #[cfg(all(target_os = "linux", feature = "pipewire"))]
 pub mod pipewire_card;
+#[cfg(all(target_os = "linux", feature = "pipewire"))]
+pub mod pipewire_outputs;
 pub mod ptp_watch;
 pub mod runner;
 pub mod send_runner;
 pub mod sink;
 pub mod source;
-pub mod speakers_target;

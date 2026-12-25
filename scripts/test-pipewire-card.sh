@@ -6,8 +6,9 @@
 # its own: crates/anyway-route/tests/pipewire_default.rs, which checks the card's names, that
 # WirePlumber never makes it the default output or input on its own, that the card is at
 # unity gain even where WirePlumber remembers a lower volume for it (this WirePlumber is made
-# to remember 40 % for it, as a laptop's did), and that the speakers passthrough never plays
-# into the card's own sink, whatever the default output is.
+# to remember 40 % for it, as a laptop's did), and that each stream the
+# engine plays to one of the machine's outputs goes to that one and nowhere else, whatever comes,
+# goes, is made the default or is moved, and is heard there on its own channels.
 #
 # The private PipeWire has a runtime, state and config directory of its own (a new temporary
 # one), loads no conf.d snippets (no AirPlay discovery), and its WirePlumber watches no sound
@@ -77,7 +78,7 @@ cat >"$dir/config/wireplumber/bluetooth.lua.d/80-private.lua" <<'EOF'
 bluez_monitor.enabled = false
 EOF
 
-# Volumes WirePlumber remembers for the card's nodes and the speakers' capture side: 40 %
+# Volumes WirePlumber remembers for the card's nodes: 40 %
 # (0.064 linear, -23.88 dB), which the card must not take.
 mkdir -p "$dir/state/wireplumber"
 low4='{"mute":false, "volume":1.000000, "channelVolumes":[0.064000, 0.064000, 0.064000, 0.064000], "channelMap":["AUX0", "AUX1", "AUX2", "AUX3"]}'
@@ -86,7 +87,6 @@ cat >"$dir/state/wireplumber/stream-properties" <<EOF
 [stream-properties]
 Audio/Sink:media.name:anyway-route=$low4
 Audio/Source:media.name:anyway-route=$low2
-Input/Audio:media.name:Anyway\\sRoute\\s(studio):\\snetwork\\sto\\sspeakers\\sinput=$low2
 EOF
 # The same in WirePlumber 0.4's own store, one line for each value.
 old04() { # key, channel volumes, channel map
@@ -97,8 +97,6 @@ old04() { # key, channel volumes, channel map
   echo '[restore-stream]'
   old04 'Audio/Sink:media.name:anyway-route' '0.064000;0.064000;0.064000;0.064000;' 'AUX0;AUX1;AUX2;AUX3;'
   old04 'Audio/Source:media.name:anyway-route' '0.064000;0.064000;' 'FL;FR;'
-  old04 'Input/Audio:media.name:Anyway\sRoute\s(studio):\snetwork\sto\sspeakers\sinput' \
-    '0.064000;0.064000;' 'FL;FR;'
 } >"$dir/state/wireplumber/restore-stream"
 
 export XDG_RUNTIME_DIR="$dir/run" PIPEWIRE_RUNTIME_DIR="$dir/run"

@@ -816,7 +816,10 @@ impl Random {
 
     /// Whether the device an output is on is there.
     fn there(&self, output: usize) -> bool {
-        output < ELSEWHERE || self.second.is_some()
+        match output < ELSEWHERE {
+            true => self.device,
+            false => self.second.is_some(),
+        }
     }
 
     /// Plays for `ms` in real time, a pass every block; what each output played, for each block.
@@ -1191,7 +1194,7 @@ fn random(seed: u64, steps: u64) {
             panic!("seed {seed}, step {step}: {why}\n{last}");
         };
         let stay = |output: &usize| {
-            keeps && r.there(*output) && r.sounded[*output].is_some() && r.asked.on(*output) == r.sounded[*output]
+            keeps && (r.there(*output) || *output < ELSEWHERE) && r.sounded[*output].is_some() && r.asked.on(*output) == r.sounded[*output]
                 // By the same subscription: moved to another, it is another feed's.
                 && r.asked.outputs[*output].map(|(s, _)| s)
                     == before.outputs[*output].map(|(s, _)| s)
@@ -1226,8 +1229,8 @@ fn random(seed: u64, steps: u64) {
             }
         }
         not_judged += u32::from(busy && unbroken && r.device);
-        if unbroken && r.device && !busy {
-            for output in &staying {
+        if unbroken && !busy {
+            for output in staying.iter().filter(|o| r.there(**o)) {
                 let (stream, channel) = r.asked.on(*output).unwrap();
                 let frames = blocks.iter().flat_map(|b| b.as_chunks::<OUTPUTS>().0);
                 let wrong = frames.map(|f| f[*output] - level(stream, channel));
@@ -1239,19 +1242,18 @@ fn random(seed: u64, steps: u64) {
                 }
             }
         }
-        let silent = |played: &Outputs<(usize, u16)>, device: bool| {
-            let silent = staying.iter().find(|o| device && played[**o].is_none());
+        let there: Vec<bool> = (0..HEARD).map(|o| r.there(o)).collect();
+        let silent = |played: &Outputs<(usize, u16)>, _: bool| {
+            let silent = staying.iter().find(|o| there[**o] && played[**o].is_none());
             silent.map(|output| format!("output {output} stays, and is silent"))
         };
         let played = r.settles(busy, silent).unwrap_or_else(|e| tell(e));
-        if r.device {
-            r.sounded = played;
-        } else {
-            // (The other device plays on; not judged while the card is away.)
-            // What played before the device went away comes first when it is back, as far as
-            // no edit meanwhile asked for something else.
-            r.sounded = std::array::from_fn(|o| r.sounded[o].filter(|_| staying.contains(&o)));
-        }
+        // What played on the card before it went away comes first when it is back, as far as no
+        // edit meanwhile asked for something else. The other device plays on.
+        r.sounded = std::array::from_fn(|o| match there[o] {
+            true => played[o],
+            false => r.sounded[o].filter(|_| staying.contains(&o)),
+        });
         // Now and then time for what waits: then either all plays, or there is no room.
         if r.device && dice.roll(3) == 0 {
             let before_it = waits();

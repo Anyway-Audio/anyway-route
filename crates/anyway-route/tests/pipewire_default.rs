@@ -16,7 +16,24 @@
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use anyway_route::pipewire_card::{speakers_args, PwSink, PwSource, SPEAKERS_NODE};
+use std::net::Ipv4Addr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use anyway_route::core::core::outputs::OutputState;
+use anyway_route::core::core::{lock, Core, Shared};
+use anyway_route::core::patch::{MapEntry, PathEntry, Subscription};
+use anyway_route::core::resolve::Action;
+use anyway_route::core::store::Store;
+use anyway_route::outputs::{Outputs, System};
+use anyway_route::pipewire_card::{Name, PwSink, PwSource};
+use anyway_route::pipewire_outputs::{PwOutputs, SPEAKERS_NODE};
+use anyway_route::runner::Runner;
+use anyway_route::sink::{Sink, TestSink};
+use anyway_stream::clock::ClockModel;
+use anyway_stream::net::{local_now_ns, system_tai_ns};
+use anyway_stream::proto::sdp::StreamInfo;
+use anyway_stream::send_session::{SendConfig, SendSession, Tone};
 
 /// Unity gain: 1.0, 0 dB.
 const UNITY: f32 = 1.0;
@@ -47,9 +64,14 @@ fn tool(program: &str, args: &[&str]) -> String {
 /// Makes an ordinary node of `class` named `name`, which stays when pw-cli leaves. Never
 /// suspended: WirePlumber 0.4.13 crashes when it suspends a node already taken away.
 fn ordinary(name: &str, class: &str) {
+    wide(name, class, "FL FR");
+}
+
+/// The same, with these channels.
+fn wide(name: &str, class: &str, position: &str) {
     let props = format!(
         "{{ factory.name = support.null-audio-sink node.name = {name} media.class = {class} \
-           object.linger = true audio.position = [ FL FR ] \
+           object.linger = true audio.position = [ {position} ] \
            session.suspend-timeout-seconds = 0 }}"
     );
     tool("pw-cli", &["create-node", "adapter", &props]);
@@ -246,16 +268,12 @@ fn the_card_is_never_the_default_on_its_own_but_can_be_chosen() {
     ordinary(SPEAKERS, "Audio/Sink");
     ordinary(MIC, "Audio/Source");
     defaults_are(SPEAKERS, MIC);
-    let outputs = PwSink::open(CARD, 2, true).expect("the card's outputs");
+    let outputs = PwSink::open(CARD, 2).expect("the card's outputs");
     let inputs = PwSource::open(CARD, 2).expect("the card's inputs");
-    until(
-        "the card's nodes and the speakers' stream are in the graph",
-        || {
-            description("anyway_route.inputs").is_some()
-                && description("anyway_route.outputs").is_some()
-                && description(SPEAKERS_NODE).is_some()
-        },
-    );
+    until("the card's nodes are in the graph", || {
+        description("anyway_route.inputs").is_some()
+            && description("anyway_route.outputs").is_some()
+    });
     defaults_stay(SPEAKERS, MIC);
 
     // The names say which way the sound goes.
@@ -266,10 +284,6 @@ fn the_card_is_never_the_default_on_its_own_but_can_be_chosen() {
     assert_eq!(
         description("anyway_route.outputs").as_deref(),
         Some("Anyway Route (studio): from network")
-    );
-    assert_eq!(
-        description(SPEAKERS_NODE).as_deref(),
-        Some("Anyway Route (studio): network to speakers")
     );
 
     // The card came first and the ordinary nodes later: they still win (between nodes of one
@@ -295,8 +309,8 @@ fn the_card_is_never_the_default_on_its_own_but_can_be_chosen() {
     gone(MIC);
 }
 
-/// The script's WirePlumber remembers 40 % (0.064 linear, -23.88 dB) for the card's nodes and
-/// the speakers' capture side, as a laptop's did for the sink: they are at unity all the same. A person can
+/// The script's WirePlumber remembers 40 % (0.064 linear, -23.88 dB) for the card's nodes,
+/// as a laptop's did for the sink: they are at unity all the same. A person can
 /// still turn the "to network" sink down; it stays where they put it while the node is there,
 /// and is at unity again when it is made again.
 #[test]
@@ -304,23 +318,15 @@ fn the_card_is_never_the_default_on_its_own_but_can_be_chosen() {
 fn the_card_is_at_unity_gain_whatever_wireplumber_remembers() {
     on_the_private_pipewire();
     ordinary(SPEAKERS, "Audio/Sink");
-    let outputs = PwSink::open(CARD, 2, true).expect("the card's outputs");
+    let outputs = PwSink::open(CARD, 2).expect("the card's outputs");
     let inputs = PwSource::open(CARD, 4).expect("the card's inputs");
-    until(
-        "the card's nodes and the speakers' stream are in the graph",
-        || {
-            description("anyway_route.inputs").is_some()
-                && description("anyway_route.outputs").is_some()
-                && description("anyway_route.speakers.capture").is_some()
-        },
-    );
+    until("the card's nodes are in the graph", || {
+        description("anyway_route.inputs").is_some()
+            && description("anyway_route.outputs").is_some()
+    });
     let player = Player::into("anyway_route.inputs", 4);
     volumes_stay("anyway_route.inputs", UNITY, 4);
     volumes_stay("anyway_route.outputs", UNITY, 2);
-    volumes_stay("anyway_route.speakers.capture", UNITY, 2);
-    // The speakers' playing side is a person's, as any program's sound: remembered by
-    // WirePlumber, and at its default, 100 %, the first time.
-    volumes_stay(SPEAKERS_NODE, UNITY, 2);
 
     // A person turns the sink down, as in the sound settings: it stays there.
     tool(
@@ -376,29 +382,16 @@ fn links() -> Vec<(String, String)> {
     found
 }
 
-/// The nodes the speakers' playing side is linked to.
-fn speakers_play_to() -> Vec<String> {
+/// The nodes the stream named `node` is linked to.
+fn plays_to(node: &str) -> Vec<String> {
     let mut to: Vec<String> = links()
         .into_iter()
-        .filter(|(a, _)| a == SPEAKERS_NODE)
+        .filter(|(a, _)| a == node)
         .map(|(_, b)| b)
         .collect();
     to.sort();
     to.dedup();
     to
-}
-
-/// No link joins two of Route's own nodes but the outputs to the speakers' capture side.
-fn no_loop() {
-    for (a, b) in links() {
-        if a.starts_with("anyway_route.") && b.starts_with("anyway_route.") {
-            assert_eq!(
-                (a.as_str(), b.as_str()),
-                ("anyway_route.outputs", "anyway_route.speakers.capture"),
-                "a link between the card's own nodes"
-            );
-        }
-    }
 }
 
 /// Every link made while it lives (`pw-link -m -l`), for links too brief for a look to see.
@@ -466,44 +459,11 @@ impl Drop for LinkWatch {
     }
 }
 
-/// Waits until the speakers play to `sinks` (none: the stream links nowhere), then checks
-/// they still do a second later and nothing loops.
-fn speakers_stay_on(sinks: &[&str]) {
-    let start = Instant::now();
-    let mut now = speakers_play_to();
-    while now != sinks {
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "not within five seconds: the speakers play to {now:?}, not {sinks:?}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-        now = speakers_play_to();
-    }
-    std::thread::sleep(Duration::from_secs(1));
-    assert_eq!(speakers_play_to(), sinks);
-    no_loop();
-}
-
-/// Waits until the speakers play to `sink` and nowhere else.
-fn speakers_play_to_only(sink: &str) {
-    until(&format!("the speakers play to {sink} alone"), || {
-        speakers_play_to() == [sink]
-    });
-}
-
 /// Waits until the default output is the node named `name`.
 fn sink_is(name: &str) {
     until(&format!("the default output is {name}"), || {
         default("audio.sink").as_deref() == Some(name)
     });
-}
-
-/// Whether a node named `name` is in the graph.
-fn exists(name: &str) -> bool {
-    Command::new("pw-cli")
-        .args(["info", name])
-        .output()
-        .is_ok_and(|o| !String::from_utf8_lossy(&o.stderr).contains("unknown global"))
 }
 
 /// The global id and the `object.serial` of the node named `name`.
@@ -524,143 +484,377 @@ fn ids(name: &str) -> (String, String) {
     (id, serial)
 }
 
-/// A loopback with the engine's own arguments, and no engine beside it to undo a move: moved into
-/// the card, it is not linked there. WirePlumber 0.5 (to 0.5.19 at least) links a moved stream
-/// that says `node.dont-reconnect` to the new target beside the old one, and takes neither link
-/// away when the move is undone: what the engine received ran back into the card.
-#[test]
-#[ignore = "needs the private PipeWire of scripts/test-pipewire-card.sh"]
-fn the_speakers_stream_is_not_moved_by_the_session_manager() {
-    on_the_private_pipewire();
-    // The card's own nodes, which the engine is not there to make.
-    const CARDS: &str = "anyway_route.inputs";
-    const OUTPUTS: &str = "anyway_route.outputs";
-    ordinary(OUTPUTS, "Audio/Source/Virtual");
-    ordinary(SPEAKERS, "Audio/Sink");
-    ordinary(CARDS, "Audio/Sink");
-    let args = speakers_args(CARD, 2, SPEAKERS);
-    let loopback = Command::new("pw-cli")
-        .args(["-m", "load-module", "libpipewire-module-loopback", &args])
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .expect("pw-cli did not run");
-    let loopback = Ends(loopback);
-    speakers_stay_on(&[SPEAKERS]);
-    let (stream, _) = ids(SPEAKERS_NODE);
-    let (_, card) = ids(CARDS);
-    tool(
-        "pw-metadata",
-        &["-n", "default", &stream, "target.object", &card, "Spa:Id"],
-    );
-    // WirePlumber 0.4 ends a moved stream instead, which the engine then loads again.
-    std::thread::sleep(Duration::from_secs(2));
-    let to = speakers_play_to();
-    assert!(to.is_empty() || to == [SPEAKERS], "it plays to {to:?}");
-    no_loop();
-    drop(loopback);
-    gone(SPEAKERS);
-    gone(CARDS);
-    gone(OUTPUTS);
+fn name() -> Name {
+    Arc::new(|| CARD.to_string())
 }
 
-/// A program that ends with the test.
-struct Ends(std::process::Child);
+/// The outputs of the machine as the engine sees them: name, channels, by the system's name; the
+/// default one marked. The card is none of them, though it is a sink too, nor when it is the
+/// default.
+#[test]
+#[ignore = "needs the private PipeWire of scripts/test-pipewire-card.sh"]
+fn the_machines_outputs_are_seen_as_they_come_and_go() {
+    on_the_private_pipewire();
+    const USB: &str = "test.usb";
+    ordinary(SPEAKERS, "Audio/Sink");
+    wide(USB, "Audio/Sink", "AUX0 AUX1 AUX2 AUX3 AUX4 AUX5");
+    sink_is(SPEAKERS);
+    let inputs = PwSource::open(CARD, 2).expect("the card's inputs");
+    let mut system = PwOutputs::new(name());
+    let mut now = None;
+    let mut sees = |what: &str, want: &[(&str, u16)], default: Option<&str>| {
+        until(what, || {
+            if let Some(look) = system.look() {
+                now = Some(look);
+            }
+            now.as_ref().is_some_and(|look| {
+                let mut all: Vec<(&str, u16)> = look
+                    .outputs
+                    .iter()
+                    .map(|o| (o.id.as_str(), o.channels))
+                    .collect();
+                all.sort();
+                all == want && look.default.as_deref() == default
+            })
+        });
+    };
+    sees("both", &[(SPEAKERS, 2), (USB, 6)], Some(SPEAKERS));
+    choose("audio.sink", USB);
+    sees("another default", &[(SPEAKERS, 2), (USB, 6)], Some(USB));
+    let card = "anyway_route.inputs";
+    choose("audio.sink", card);
+    sees(
+        "the card as default",
+        &[(SPEAKERS, 2), (USB, 6)],
+        Some(card),
+    );
+    choose("audio.sink", USB);
+    sees("and back", &[(SPEAKERS, 2), (USB, 6)], Some(USB));
+    gone(USB);
+    sees("one gone", &[(SPEAKERS, 2)], Some(SPEAKERS));
+    choose("audio.sink", SPEAKERS);
+    drop(inputs);
+    gone(SPEAKERS);
+}
 
-impl Drop for Ends {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+/// A tone sent on loopback, eight channels wide.
+struct Sender(StreamInfo, Arc<AtomicBool>);
+
+impl Sender {
+    fn start(n: u8) -> Sender {
+        let mut config = SendConfig::new(format!("pipewire outputs {n}"), 8);
+        config.destination = Some(Ipv4Addr::new(239, 69, 245, n));
+        config.port = 5376;
+        let model = ClockModel::fixed(local_now_ns(), system_tai_ns());
+        let mut send = SendSession::open(Ipv4Addr::LOCALHOST, config, None, model)
+            .expect("a send on loopback");
+        let sender = Sender(send.stream().clone(), Arc::default());
+        let stop = sender.1.clone();
+        std::thread::spawn(move || {
+            let mut tone = Tone::new(1_000.0, -20.0, 48_000, 8);
+            while !stop.load(Ordering::Relaxed) {
+                send.send_next(&mut tone);
+            }
+        });
+        sender
     }
 }
 
-/// B-2026-12-21-c: with the card's own "to network" sink made the default output, the
-/// speakers' stream followed it, and what the engine received was sent back to the network
-/// instead of played. It plays to a real sink whatever the default is, follows sinks coming
-/// and going, plays nowhere when there is none, and a move into the card is undone.
+impl Drop for Sender {
+    fn drop(&mut self) {
+        self.1.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The engine's part that plays on the machine's outputs, going round on a thread as the engine
+/// does, with one stream.
+struct Plays {
+    core: Shared,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    dir: std::path::PathBuf,
+    _sender: Sender,
+}
+
+impl Plays {
+    /// `routes`: channel (from 1) by output number.
+    fn start(n: u8, routes: &[(u16, u16)]) -> Plays {
+        let sender = Sender::start(n);
+        let dir = std::env::temp_dir().join(format!("anyway-route-pw-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let outputs = vec!["Out 1".into(), "Out 2".into()];
+        let store = Store::at(dir.join("patch.toml"));
+        let core = Core::open(store, None, "studio", None, outputs, true, 0, 1_000);
+        let core = Arc::new(Mutex::new(core));
+        let card = TestSink::new(2, 48_000);
+        let opener = Box::new(move || Ok(Box::new(card.clone()) as Box<dyn Sink>));
+        let mut runner = Runner::new(Ipv4Addr::LOCALHOST, opener);
+        let mut outputs = Outputs::new(Box::new(PwOutputs::new(name())), false);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stream, stopping, shared) = (sender.0.clone(), stop.clone(), core.clone());
+        let routes = routes.to_vec();
+        let thread = std::thread::spawn(move || {
+            let began = Instant::now();
+            let mut joined = false;
+            while !stopping.load(Ordering::Relaxed) {
+                let now = began.elapsed().as_millis() as u64;
+                outputs.pass(now, 1_000, &shared, &mut runner);
+                if !joined && outputs.offers() {
+                    joined = true;
+                    let entry = |(output, channel): &(u16, u16)| MapEntry {
+                        output: *output,
+                        channel: *channel,
+                    };
+                    let sub = Subscription {
+                        id: 1,
+                        label: String::new(),
+                        name: stream.name.clone(),
+                        identity: None,
+                        follow: None,
+                        enabled: true,
+                        last_ptp: false,
+                        redundant_set: 0,
+                        map: routes.iter().map(entry).collect(),
+                        paths: vec![PathEntry {
+                            endpoint: 1,
+                            sdp: None,
+                        }],
+                    };
+                    let mut core = lock(&shared);
+                    core.add(now, 1_000, sub).unwrap();
+                    let map = core.patch().feed_map(1);
+                    drop(core);
+                    let join = Action::Join {
+                        id: 1,
+                        stream: stream.clone(),
+                        second: None,
+                        wait_for_ptp_ms: 0,
+                        stream_clock: true,
+                        listen: false,
+                        watch: false,
+                        from: [Some(Ipv4Addr::LOCALHOST), None],
+                        over_running: false,
+                    };
+                    runner.apply(&join, map).unwrap();
+                }
+                runner.reports(local_now_ns());
+                runner.collect();
+                lock(&shared).tick(now, 1_000);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            runner.stop_all();
+            outputs.stop(&mut runner);
+        });
+        Plays {
+            core,
+            stop,
+            thread: Some(thread),
+            dir,
+            _sender: sender,
+        }
+    }
+
+    /// Waits until the output of `block` is told to be `there`, and to play if so.
+    fn told(&self, block: u8, there: bool) {
+        until(&format!("block {block} there: {there}"), || {
+            let all = lock(&self.core).output_groups();
+            let group = all.iter().find(|g| g.block == block);
+            group.is_some_and(|g| g.there == there && (!there || g.state == OutputState::Plays))
+        });
+    }
+}
+
+impl Drop for Plays {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The peak of each channel of what the sink named `name` plays, over a second.
+fn heard(name: &str, channels: usize) -> Vec<f32> {
+    let path = std::env::temp_dir().join(format!("anyway-route-heard-{}.wav", std::process::id()));
+    let mut child = Command::new("pw-cat")
+        .args([
+            "--record",
+            "--target",
+            name,
+            "-P",
+            "stream.capture.sink=true",
+        ])
+        .args(["--format", "f32", "--rate", "48000"])
+        .args(["--channels", &channels.to_string()])
+        .arg(&path)
+        .spawn()
+        .expect("pw-cat did not run");
+    std::thread::sleep(Duration::from_millis(1_500));
+    let _ = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status();
+    let _ = child.wait();
+    let wav = std::fs::read(&path).expect("what was recorded");
+    let _ = std::fs::remove_file(&path);
+    let data = wav
+        .windows(4)
+        .position(|w| w == b"data")
+        .expect("a WAV file")
+        + 8;
+    let samples = wav[data..].as_chunks::<4>().0.iter();
+    let samples: Vec<f32> = samples.map(|b| f32::from_le_bytes(*b)).collect();
+    assert!(
+        samples.len() > 20_000 * channels,
+        "{} samples",
+        samples.len()
+    );
+    let peak = |c: usize| {
+        let all = samples.iter().skip(c).step_by(channels);
+        all.fold(0.0f32, |p, s| p.max(s.abs()))
+    };
+    (0..channels).map(peak).collect()
+}
+
+/// Checks what a sink plays: a tone at -20 dBFS on the channels `on`, and silence on the rest.
+fn hears(sink: &str, channels: usize, on: &[usize]) {
+    let heard = heard(sink, channels);
+    for (channel, peak) in heard.iter().enumerate() {
+        let want = if on.contains(&channel) { 0.1 } else { 0.0 };
+        assert!((peak - want).abs() < 0.005, "{sink}: {heard:?}, on {on:?}");
+    }
+}
+
+/// With the card's own "to network" sink made the default output, the speakers' stream once
+/// followed it, and what the engine received was sent back to the network. Each stream plays to
+/// the output it is for and to no other, whatever is default, comes, goes, or is moved; and only
+/// what is routed there is heard, on its own channel.
 #[test]
 #[ignore = "needs the private PipeWire of scripts/test-pipewire-card.sh"]
-fn the_speakers_never_play_into_the_card_itself() {
+fn each_stream_plays_to_its_own_output_and_nowhere_else() {
     on_the_private_pipewire();
     const HDMI: &str = "test.hdmi";
+    const USB: &str = "test.usb";
+    const SIX: &str = "AUX0 AUX1 AUX2 AUX3 AUX4 AUX5";
     ordinary(SPEAKERS, "Audio/Sink");
+    choose("audio.sink", SPEAKERS);
     sink_is(SPEAKERS);
-    let watch = LinkWatch::start();
-    let outputs = PwSink::open(CARD, 2, true).expect("the card's outputs");
+    wide(USB, "Audio/Sink", SIX);
+    let outputs = PwSink::open(CARD, 2).expect("the card's outputs");
     let inputs = PwSource::open(CARD, 2).expect("the card's inputs");
     until("the card's nodes are in the graph", || {
-        description("anyway_route.inputs").is_some() && description(SPEAKERS_NODE).is_some()
+        description("anyway_route.inputs").is_some()
     });
-    speakers_stay_on(&[SPEAKERS]);
+    let watch = LinkWatch::start();
+    // Known in no order here: both sinks get a block, and the USB one's is asked for.
+    let mut look = PwOutputs::new(name());
+    let mut all = None;
+    until("the outputs are seen", || {
+        all = look.look().or(all.take());
+        all.as_ref().is_some_and(|l| l.outputs.len() == 2)
+    });
+    let at = all
+        .unwrap()
+        .outputs
+        .iter()
+        .position(|o| o.id == USB)
+        .unwrap();
+    drop(look);
+    let block = 2 + at as u8;
+    let first = u16::from(block) * 256 + 1;
+    // Channel 1 on Speakers 2 alone, channel 2 on the USB device's fifth.
+    let plays = Plays::start(1, &[(258, 1), (first + 4, 2)]);
+    let usb_node = format!("anyway_route.out.{block}");
+    let stays = |what: &str, speakers: &[&str], usb: &[&str]| {
+        let now = || (plays_to(SPEAKERS_NODE), plays_to(&usb_node));
+        until(what, || now().0 == speakers && now().1 == usb);
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(now().0, speakers, "{what}, a second later");
+        assert_eq!(now().1, usb, "{what}, a second later");
+    };
+    stays("both play", &[SPEAKERS], &[USB]);
+    plays.told(1, true);
+    plays.told(block, true);
+    hears(SPEAKERS, 2, &[1]);
+    hears(USB, 6, &[4]);
+    assert_eq!(
+        description(SPEAKERS_NODE).as_deref(),
+        Some("Anyway Route (studio): Speakers")
+    );
+    // The speakers' volume is a person's and stays where they put it; the other is at unity.
+    volumes_stay(&usb_node, UNITY, 6);
 
-    // The bug: a person makes the card's sink the default output.
+    // The card's own sink is made the default output: nothing plays into it.
     choose("audio.sink", "anyway_route.inputs");
     sink_is("anyway_route.inputs");
-    speakers_stay_on(&[SPEAKERS]);
+    std::thread::sleep(Duration::from_millis(1_500));
+    stays("the card is the default", &[SPEAKERS], &[USB]);
+    choose("audio.sink", SPEAKERS);
+    sink_is(SPEAKERS);
 
-    // Another sink comes, and the one played to goes: the new one is played to.
+    // One goes: silent, and the other plays on. The system uses another meanwhile.
     ordinary(HDMI, "Audio/Sink");
-    speakers_stay_on(&[SPEAKERS]);
+    gone(USB);
+    stays("the USB device is gone", &[SPEAKERS], &[]);
+    plays.told(block, false);
+    hears(SPEAKERS, 2, &[1]);
+    wide(USB, "Audio/Sink", SIX);
+    stays("it is back", &[SPEAKERS], &[USB]);
+    hears(USB, 6, &[4]);
     gone(SPEAKERS);
-    speakers_stay_on(&[HDMI]);
-
-    // No real sink: the outputs play nowhere (and not into the card).
-    gone(HDMI);
-    speakers_stay_on(&[]);
-    assert!(!exists(SPEAKERS_NODE), "no stream with nowhere to play");
-
-    // One comes back: it is played to.
+    std::thread::sleep(Duration::from_millis(2_500));
+    stays("the speakers are gone", &[], &[USB]);
+    plays.told(1, false);
     ordinary(SPEAKERS, "Audio/Sink");
-    speakers_stay_on(&[SPEAKERS]);
+    stays("they are back", &[SPEAKERS], &[USB]);
+    hears(SPEAKERS, 2, &[1]);
 
-    // A person moves the stream into the card, with a tool of PipeWire: undone. Many times:
-    // when WirePlumber 0.5 saw the move before it was undone (2 runs of 50), the link it made into
-    // the card stayed (see `the_speakers_stream_is_not_moved_by_the_session_manager`).
+    // Somebody picks another output in the system: the speakers go there.
+    choose("audio.sink", HDMI);
+    sink_is(HDMI);
+    stays("another is picked", &[HDMI], &[USB]);
+    hears(HDMI, 2, &[1]);
+
+    // A program moves a stream, into the card or elsewhere: it plays where it is shown to.
     let (_, card) = ids("anyway_route.inputs");
-    for _ in 0..20 {
-        // Its stream may be made again after each: there for good, then moved.
-        speakers_play_to_only(SPEAKERS);
+    let (_, other) = ids(SPEAKERS);
+    for to in [&card, &other].into_iter().cycle().take(10) {
+        until("the speakers play", || plays_to(SPEAKERS_NODE) == [HDMI]);
         let (stream, _) = ids(SPEAKERS_NODE);
         tool(
             "pw-metadata",
-            &["-n", "default", &stream, "target.object", &card, "Spa:Id"],
+            &["-n", "default", &stream, "target.object", to, "Spa:Id"],
         );
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(300));
+        let now = plays_to(SPEAKERS_NODE);
+        assert!(now.is_empty() || now == [HDMI], "moved to {now:?}");
     }
-    speakers_stay_on(&[SPEAKERS]);
-    // ... and to another real output: followed (the engine plays there).
-    ordinary(HDMI, "Audio/Sink");
-    let (stream, _) = ids(SPEAKERS_NODE);
-    // By its name, as docs/virtual-card.md says to.
-    tool(
-        "pw-metadata",
-        &["-n", "default", &stream, "target.object", HDMI],
-    );
-    speakers_stay_on(&[HDMI]);
+    until("it plays on", || plays_to(SPEAKERS_NODE) == [HDMI]);
 
-    // The person chooses a default output again: that newer choice wins over the move.
-    choose("audio.sink", SPEAKERS);
-    sink_is(SPEAKERS);
-    speakers_stay_on(&[SPEAKERS]);
-
+    drop(plays);
+    until("the streams are closed", || {
+        plays_to(SPEAKERS_NODE).is_empty() && plays_to(&usb_node).is_empty()
+    });
     drop(inputs);
     drop(outputs);
-    // Not even for a moment (WirePlumber 0.4, which has no node.dont-fallback, linked the
-    // stream to the default output for under a millisecond once its sink went).
+    // Not even for a moment.
     let (seen, out) = watch.seen();
+    let of_the_speakers = |(a, _): &&(String, String)| a == SPEAKERS_NODE;
     assert!(
-        seen.iter()
-            .any(|(a, b)| a == SPEAKERS_NODE && b == SPEAKERS),
-        "the watch saw the links: {out}"
+        seen.iter().any(|l| of_the_speakers(&l)),
+        "it saw none: {out}"
     );
     for (a, b) in seen {
-        if a.starts_with("anyway_route.") && b.starts_with("anyway_route.") {
-            assert_eq!(
-                (a.as_str(), b.as_str()),
-                ("anyway_route.outputs", "anyway_route.speakers.capture"),
-                "a link between the card's own nodes, at some moment"
-            );
+        if a == SPEAKERS_NODE {
+            assert!(b == SPEAKERS || b == HDMI, "the speakers played to {b}");
+        } else if a == usb_node {
+            assert_eq!(b, USB);
         }
+        let card = a.starts_with("anyway_route.") && b.starts_with("anyway_route.");
+        assert!(!card, "{a} played into the card");
     }
-    gone(SPEAKERS);
-    gone(HDMI);
+    for sink in [SPEAKERS, HDMI, USB] {
+        gone(sink);
+    }
 }
