@@ -203,7 +203,7 @@ async function checker(engine) {
     onChange: () => {},
   });
   peer.start();
-  await until(`checker on ${engine.label}`, () => peer.reachable && peer.endpoints && peer.states !== null);
+  await until(`checker on ${engine.label}`, () => peer.reachable && peer.endpoints && peer.states !== null && !peer.snapshot().endpointsStale);
   return peer;
 }
 
@@ -687,7 +687,7 @@ const lockTo = (browser, want) =>
   until(`the lock at ${want}`, async () => {
     const at = await lockMode(browser);
     if (at === want) return true;
-    const by = at === "take" ? "cancel" : at === "edit" && want === "direct" ? "more" : "lock";
+    const by = at === "take" ? "cancel" : at === "edit" && want === "direct" ? "direct" : "lock";
     await browser.evaluate(`document.getElementById('${by}').click()`);
     await sleep(50);
     return (await lockMode(browser)) === want;
@@ -2643,8 +2643,11 @@ async function asleep(browser) {
   };
   // All three when the scene is asked for by name; one of them in a whole run.
   for (const s of (process.env.E2E_SCENE ?? "").includes("asleep") ? [12, 22, 50] : [22]) {
+    await lockTo(browser, "direct");
     await watch();
     await stop(s * 1000);
+    await until(`locked after a stop of ${s} s`, async () => (await lockMode(browser)) === "locked", 3000);
+    ok(true, `asleep: stopped for ${s} s in Direct, the page wakes Locked`);
     await until("the page checks", async () => (await seen()).some((x) => x === "good Checking"), 15000).catch(async (e) => {
       throw new Error(`${e.message} after a stop of ${s} s (${await browser.evaluate("JSON.stringify([window.__signs, Math.round(performance.now())])")})`);
     });

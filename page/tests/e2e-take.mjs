@@ -8,7 +8,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { newSendPlan, normalUrl, outputColKey, portCountPlan, portsOf, routePlan, sendNamePlan, sendsOf, subscriptionsOf } from "../page.mjs";
+import { enablePlan, newSendPlan, normalUrl, outputColKey, pickPlan, portCountPlan, portsOf, routePlan, sendNamePlan, sendsOf, subscriptionsOf } from "../page.mjs";
 
 /** A small generator, the same at every run (E2E_SEED gives another). */
 function dice(seed) {
@@ -32,8 +32,8 @@ function pageOf(browser, t, url) {
     browser,
     box,
     /** The page opened and every engine of it read; `n`: how many. */
-    async open(n, { phone = false, keep = false } = {}) {
-      await t.viewport(browser, phone);
+    async open(n, { phone = false, keep = false, width = 1280 } = {}) {
+      await t.viewport(browser, phone, width);
       if (!keep) await browser.evaluate(`localStorage.clear(); sessionStorage.clear()`).catch(() => {});
       await browser.navigate(url);
       await p.read(n);
@@ -45,8 +45,8 @@ function pageOf(browser, t, url) {
       }, 40000),
     /** The button's word, whether it is grey, the line, and what stands beside it. */
     lock: () =>
-      browser.evaluate(`(() => { const l = document.getElementById('lock'), s = document.getElementById('status'), c = document.getElementById('cancel'), m = document.getElementById('more');
-        return { word: l.textContent, off: l.getAttribute('aria-disabled') === 'true', kind: l.className, line: s.textContent, bad: s.classList.contains('bad'), cancel: !c.hidden, more: m.hidden ? '' : m.textContent }; })()`),
+      browser.evaluate(`(() => { const l = document.getElementById('lock'), s = document.getElementById('status'), c = document.getElementById('cancel'), m = [...document.querySelectorAll('#more, #direct')].find((b) => !b.hidden);
+        return { word: l.textContent, off: l.getAttribute('aria-disabled') === 'true', kind: l.className, line: s.textContent, bad: s.classList.contains('bad'), cancel: !c.hidden, more: m ? m.textContent : '' }; })()`),
     word: async () => (await p.lock()).word,
     says: (word, ms) => until(`the button says ${word}`, async () => ((await p.word()) === word ? true : Promise.reject(new Error(js([await p.lock(), p.last])))), ms),
     /** A press with the mouse on the button, as a person's. */
@@ -69,6 +69,8 @@ function pageOf(browser, t, url) {
     marks: () => browser.evaluate(`[...document.querySelectorAll('#matrix button.x')].filter((b) => /^(coming|going|refused)$/.test(b.dataset.kind ?? '')).map((b) => b.title.split(':')[0] + ' ' + b.dataset.kind).sort()`),
     on: () => browser.evaluate(`[...document.querySelectorAll('#matrix button.x[aria-pressed="true"]')].map((b) => b.title.split(':')[0]).sort()`),
     list: () => browser.evaluate(`(() => { const s = ['trace', 'sheet'].map((id) => document.getElementById(id)).find((n) => !n.hidden); return s ? { in: s.id, text: s.innerText.replace(/\\s+/g, ' ') } : null; })()`),
+    /** What the list says will be done, line by line: {device, out, what, also}; none of those in red. */
+    planned: () => browser.evaluate(`(() => { const out = []; let device = ''; for (const n of document.querySelectorAll('#trace-body h3, #trace-body ol.steps > li')) { if (n.tagName === 'H3') { device = n.textContent; continue; } if (n.querySelector('.problem')) continue; const lines = [...n.querySelectorAll('.s')].map((x) => x.textContent); out.push({ device, out: n.querySelector('.k').textContent, what: n.children[1].textContent, also: (lines.find((x) => x.startsWith('also starts: ')) ?? '').slice(13).split(', ').filter(Boolean) }); } return out; })()`),
   };
   return p;
 }
@@ -277,7 +279,172 @@ export async function takes(browser, t) {
   await page.press();
   await said(cb, ["off", "off", "Stage 1", "off", "Stage 2", "off"], "back in time, it is taken with the others");
 
+  // --- another device at the address of one that is planned, by the same name: another ID
+  await clear();
+  await sleep(900);
+  await page.press();
+  await page.cell("Stage 1", col(B, 1));
+  await page.cell("Stage 2", col(C, 1));
+  await page.says("Take 2");
+  const swap = async (label, name = "Front fill amp") => {
+    C.child.stoppedByTest = true;
+    C.child.kill("SIGINT");
+    await until("the engine stopped", () => C.child.exitCode !== null || C.child.signalCode !== null, 20000);
+    C.child = (await startEngine(label, allow, C.web, { name })).child;
+    const aid = cc.deviceInfo?.aid;
+    await until("read here", () => cc.reachable && !cc.snapshot().endpointsStale && (label === "Amp") === (cc.deviceInfo.aid === ampId), 40000).catch((e) => {
+      throw new Error(`${e.message} (${aid}, ${cc.deviceInfo?.aid}, ${ampId})`);
+    });
+  };
+  const ampId = cc.deviceInfo.aid;
+  await swap("Spare");
+  await until("the page has read it", async () => ((l) => !l.off && l.line === "Front fill amp is another device now")(await page.lock()), 60000).catch(() => {});
+  l = await page.lock();
+  ok(l.word === "Take 1" && l.line === "Front fill amp is another device now", `take: another device at the address is a red cross (${JSON.stringify(l)})`);
+  await sleep(900);
+  await page.press();
+  await said(cc, ["off", "off", "Stage 1", "off", "off", "off"], "and nothing is set on it");
+  await sleep(500);
+  await swap("Amp");
+  await page.read(3);
+  await browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
+  await t.lockTo(browser, "locked");
+
+  // --- the planned channel gets another input
+  const carry = async (peer, plan) => {
+    if (plan.error) throw new Error(plan.error);
+    for (const op of plan.ops) await peer.call(op.method, op.args);
+  };
+  const inputs = (peer, name) => sendsOf(peer.snapshot()).find((x) => x.name === name).inputs;
+  const input = async (peer, name, k, i) => {
+    await carry(peer, pickPlan(peer.snapshot(), sendsOf(peer.snapshot()).find((x) => x.name === name).id, k, i));
+    await until("its input", () => inputs(peer, name)[k - 1] === i);
+  };
+  await clear();
+  await sleep(900);
+  await page.press();
+  await page.cell("Vox 1", col(A, 1));
+  await page.cell("Vox 2", col(C, 1));
+  await page.says("Take 2");
+  await input(cb, "Vox", 1, 2);
+  await page.says("Take 1");
+  l = await page.lock();
+  ok(l.bad && l.line === "In 1 changed elsewhere" || l.line === "Vox 1 changed elsewhere", `take: a channel with another input is a red cross (${JSON.stringify(l)})`);
+  await sleep(900);
+  await page.press();
+  await said(ca, ["off", "off", "off", "off", "Vox 2", "off"], "and is not taken");
+  await browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
+  await input(cb, "Vox", 1, 1);
+
+  // --- a stopped subscription is started whole: said before, in the list and in Direct
+  const turn = async (peer, name, on) => {
+    const s = subscriptionsOf(peer.snapshot()).find((x) => x.name === name);
+    await carry(peer, enablePlan(peer.snapshot(), s.id, on));
+    await until(on ? "started" : "stopped", () => subscriptionsOf(peer.snapshot()).find((x) => x.id === s.id)?.on === on);
+  };
+  const isOn = (peer, name) => subscriptionsOf(peer.snapshot()).find((x) => x.name === name)?.on;
+  for (const direct of [false, true]) {
+    await t.lockTo(browser, "locked");
+    await clear();
+    await other(ca, "Stage", 1, 1);
+    await other(ca, "Stage", 2, 2);
+    await turn(ca, "Stage", false);
+    await until("the page has read it", () => browser.evaluate(`[...document.querySelectorAll('#matrix button.x[aria-pressed="true"]')].length === 2 && [...document.querySelectorAll('#matrix button.x[aria-pressed="true"]')].every((b) => b.dataset.kind !== 'playing')`));
+    await sleep(900);
+    await t.lockTo(browser, direct ? "direct" : "edit");
+    await page.cell("Stage 2", col(A, 1));
+    if (!direct) {
+      await page.says("Take 1");
+      const li = await page.planned();
+      ok(same(li, [{ device: "Console", out: "Out 1", what: "Stage · 2 In 2", also: ["Out 2"] }]) && !isOn(ca, "Stage"), `take: the list says what a stopped subscription brings, before the take (${JSON.stringify(li)})`);
+      if (SHOTS) await screenshot(browser, join(SHOTS, "take-also-starts.png"));
+      await page.press();
+    }
+    await said(ca, ["Stage 2", "Stage 2", "off", "off", "off", "off"], "it is taken");
+    await until("both play", () => isOn(ca, "Stage"));
+    if (direct) await until("said", async () => (await page.lock()).line.endsWith("also starts Out 2")).catch(() => {});
+    l = await page.lock();
+    ok(!direct || l.line.endsWith("also starts Out 2"), `take: ${direct ? "in Direct the line says it" : "and starts it"} (${JSON.stringify(l.line)})`);
+  }
+  await t.lockTo(browser, "locked");
+  await clear();
+
+  // --- two devices renamed crosswise: the list says each by the name it has now
+  await sleep(900);
+  await page.press();
+  await page.cell("Mix 1", col(A, 1));
+  await page.cell("Stage 2", col(B, 1));
+  await page.says("Take 2");
+  const rename = async (one, two) => {
+    const [n1, n2] = [one.identity.name, two.identity.name];
+    await one.rename(n2);
+    await two.rename(n1);
+  };
+  await rename(ca, cb);
+  const crossed = [
+    { device: "Console", out: "Out 1", what: "Stage · 2 In 2", also: [] },
+    { device: "Stagebox A", out: "Out 1", what: "Mix · 1 In 1", also: [] },
+  ];
+  await until("the names of now", async () => same(await page.planned(), crossed)).catch(() => {});
+  ok(same(await page.planned(), crossed), `take: renamed crosswise, the list has the names of now (${JSON.stringify(await page.planned())})`);
+  await rename(ca, cb);
+  await t.lockTo(browser, "locked");
+
+  // --- narrow: no list beside the grid; the red words stand beside the button, wherever one scrolls
+  await page.open(3, { width: 900 });
+  await page.press();
+  await page.cell("Mix 1", col(A, 1));
+  await page.cell("Mix 2", col(C, 2));
+  await page.says("Take 2");
+  const beside = () => browser.evaluate(`(() => { const n = document.getElementById('lock-bad'), r = n.getBoundingClientRect(), l = document.getElementById('lock').getBoundingClientRect(), h = document.querySelector('header.top').getBoundingClientRect(); return { words: n.textContent, shown: r.width > 20 && r.right <= l.left && l.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, high: h.height, cut: n.scrollWidth > n.clientWidth }; })()`);
+  const quiet = await beside();
+  await other(ca, "Stage", 1, 1);
+  await page.says("Take 1");
+  await browser.evaluate(`document.body.style.minHeight = '3000px'; document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 400)`);
+  await sleep(300);
+  const red = await beside();
+  if (SHOTS) await screenshot(browser, join(SHOTS, "take-narrow-red.png"), { x: 0, y: 0, width: 900, height: 700 });
+  ok(quiet.words === "" && red.words === "Console Out 1 changed elsewhere" && red.shown && !red.cut && red.high === quiet.high, `take: at 900 px the red words stand beside the button, in sight, and move nothing (${JSON.stringify([quiet, red])})`);
+  for (const [width, there] of [[700, true], [1199, true], [1200, false]]) {
+    await t.viewport(browser, false, width);
+    const b = await beside();
+    if (SHOTS) await screenshot(browser, join(SHOTS, `take-narrow-${width}.png`), { x: 0, y: 0, width, height: 300 });
+    ok(b.shown === there && b.high === quiet.high, `take: and at ${width} px ${there ? "too" : "the list stands open instead"} (${JSON.stringify(b)})`);
+  }
+  await t.viewport(browser, false, 900);
+  await browser.evaluate(`document.body.style.minHeight = ''; window.scrollTo(0, 0)`);
+  // List under the focus, and somebody else makes the last edit: Enter is no Direct.
+  await t.lockTo(browser, "locked");
+  await clear();
+  await sleep(900);
+  await page.press();
+  await page.cell("Mix 1", col(A, 1));
+  await page.says("Take 1");
+  await browser.evaluate(`document.getElementById('more').focus()`);
+  await other(ca, "Mix", 1, 1);
+  await page.says("Edit");
+  await sleep(1000);
+  await t.key(browser, "Enter", "Enter", 13);
+  await sleep(300);
+  l = await page.lock();
+  ok(l.word === "Edit" && l.more === "Direct", `take: List that went under the focus does not become Direct (${JSON.stringify(l)})`);
+  await page.open(3);
+
   // --- Direct
+  // The page stopped for 6 s (as in a sleep), and a press before anything else is heard.
+  for (const mode of ["direct", "edit"]) {
+    await t.lockTo(browser, "locked");
+    await clear();
+    await t.lockTo(browser, mode);
+    await browser.evaluate(`{ const b = [...document.querySelectorAll('#matrix button.x')].find((b) => b.dataset.col === ${JSON.stringify(col(A, 1))} && b.title.startsWith('Mix 1 →')); for (const end = Date.now() + 6000; Date.now() < end; ); b.click(); }`);
+    await sleep(600);
+    l = await page.lock();
+    ok(l.word === "Locked" && same(every(), NOTHING), `take: after a stop of 6 s ${mode === "direct" ? "Direct" : "Edit with nothing planned"} is Locked before the first press counts (${JSON.stringify(l)})`);
+    await browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
+  }
+  await clear();
+  await other(cb, "Stage", 1, 1);
+  await other(cc, "Stage", 2, 1);
   await sleep(900);
   await page.press(400);
   ok((await page.word()) === "Edit", "take: let go before 0.6 s it is a press");
@@ -301,7 +468,7 @@ export async function takes(browser, t) {
   await page.press();
   // The line is at the top of the page, which the steps on a crosspoint scroll.
   await browser.evaluate(`document.dispatchEvent(new WheelEvent('wheel')); window.scrollTo(0, 0)`);
-  await t.pressOn(browser, "#more");
+  await t.pressOn(browser, "#direct");
   l = await page.lock();
   ok(l.word === "Direct" && l.line === "Direct. Next time, hold the lock", `take: the word beside the line does the same (${JSON.stringify(l)})`);
   await page.open(3, { keep: true });
@@ -358,9 +525,9 @@ export async function takes(browser, t) {
   // what the engine said before. The engine refuses it, or it overwrites theirs (a map is set
   // whole): either way what is shown must be what is set.
   const names = ["Console", "Stagebox A", "Front fill amp"];
-  const shown = async (p) => {
+  const shown = async (p, called = names) => {
     const on = await p.on();
-    return names.flatMap((n) => [1, 2].map((o) => on.filter((x) => x.endsWith(`→ ${n} Out ${o}`)).map((x) => x.split(" → ")[0]).join(" + ") || "off"));
+    return called.flatMap((n) => [1, 2].map((o) => on.filter((x) => x.endsWith(`→ ${n} Out ${o}`)).map((x) => x.split(" → ")[0]).join(" + ") || "off"));
   };
   for (const [what, theirs, alone] of [
     ["the same output", ["Vox", 2, 1], true],
@@ -418,57 +585,93 @@ export async function takes(browser, t) {
   ok(true, `take: six outputs of three engines, 10 takes: the first and the last change ${say(all6)} apart; the two of one engine ${say(one)}`);
   await t.lockTo(browser, "locked");
 
-  // --- at random: two pages, edits, takes, and a third with neither
+  // --- at random: two pages, edits, takes, and a third with neither, that routes, changes
+  // inputs, stops and starts subscriptions, renames, and puts another device in one's place. What
+  // each take did is held against what its list said when it was pressed.
   const seed = Number(process.env.E2E_SEED) || 20261225;
   const rounds = Number(process.env.E2E_ROUNDS) || 25;
   const roll = dice(seed);
   const rows = ["Mix 1", "Mix 2", "Stage 1", "Stage 2", "Vox 1", "Vox 2"];
-  const count = { takes: 0, taken: 0, refused: 0, wrong: 0 };
+  const count = { takes: 0, taken: 0, refused: 0, brought: 0, others: 0, wrong: 0 };
+  const by = { Mix: ca, Stage: cb, Vox: cb };
+  /** What an output plays, as the list says it: the send's channel and the input that it carries now. */
+  const sound = (peer, out) =>
+    subscriptionsOf(peer.snapshot())
+      .flatMap((s) => s.map.filter(([, p]) => p.Index === out).map(([ch]) => `${s.name} · ${ch} In ${inputs(by[s.name], s.name)[ch - 1]}${s.on ? "" : " (stopped)"}`))
+      .join(" + ") || "off";
+  const sounds = () => peers.flatMap((p) => [sound(p, 1), sound(p, 2)]);
+  let spare = false;
+  const change = async () => {
+    const peer = peers[roll(3)];
+    const [name, ch] = rows[roll(6)].split(" ");
+    const kind = roll(12);
+    if (kind < 3) {
+      const out = 1 + roll(2);
+      if (set(peer, out) !== `${name} ${ch}`) await other(peer, name, Number(ch), out);
+    } else if (kind < 6) await input(by[name], name, Number(ch), 1 + roll(2));
+    else if (kind < 9) {
+      const s = subscriptionsOf(peer.snapshot());
+      const one = s[roll(Math.max(1, s.length))];
+      if (one) await turn(peer, one.name, !one.on);
+    } else if (kind < 11) await rename(peer, peers[roll(3)]);
+    else {
+      spare = !spare;
+      const name = cc.identity.name;
+      await swap(spare ? "Spare" : "Amp", name);
+      if (cc.identity.name !== name) await cc.rename(name);
+      count.others += 1;
+    }
+  };
   for (let round = 0; round < rounds; round++) {
     for (const p of [page, page2]) {
+      await p.read(3);
       if ((await p.word()) === "Locked") {
         await until("the button at rest", async () => (await p.press(), (await p.word()) === "Edit"));
       }
       for (let i = 1 + roll(3); i > 0; i--) await p.cell(rows[roll(6)], col(all[roll(3)], 1 + roll(2)));
     }
-    if (roll(2)) {
-      const [name, ch] = rows[roll(6)].split(" ");
-      const [peer, out] = [peers[roll(3)], 1 + roll(2)];
-      if (set(peer, out) !== `${name} ${ch}`) await other(peer, name, Number(ch), out);
-    }
+    for (let i = roll(3); i > 0; i--) await change();
     const p = roll(2) ? page : page2;
     // At times at once, so that the change and the take cross on the way.
     if (roll(3)) await sleep(1200);
-    const before = every();
+    const before = sounds();
+    const who = peers.map((x) => x.identity.name);
+    // The list and the press in one, so that what is read is what was pressed on.
     const l = await p.lock();
-    const marks = await p.marks();
     if (!/^Take [1-9]/.test(l.word) || l.off) continue;
+    const list = await p.planned();
     await p.press();
     if ((await p.word()) !== "Locked") continue;
     count.takes += 1;
     await until("the take over", async () => /taken \d\d:\d\d$/.test((await p.lock()).line), 30000);
-    await until("shown is set", async () => same(await shown(p), every()), 10000).catch(() => {});
-    const [now, seen, res] = [every(), await shown(p), await p.lock()];
+    await until("shown is set", async () => same(await shown(p, who), every()), 10000).catch(() => {});
+    const [now, seen, res] = [sounds(), await shown(p, who), await p.lock()];
     const want = [...before];
-    let refused = 0;
-    for (const m of marks) {
-      const [, row, name, out, kind] = /^(.*) → (.*) Out (\d) (coming|going|refused)$/.exec(m);
-      const i = names.indexOf(name) * 2 + Number(out) - 1;
-      if (kind === "refused") refused += 1;
-      else if (kind === "coming") want[i] = row;
-      else if (!marks.some((x) => x.endsWith(`→ ${name} Out ${out} coming`))) want[i] = "off";
+    const brings = [];
+    for (const x of list) {
+      const i = who.indexOf(x.device) * 2 + Number(x.out.slice(4)) - 1;
+      want[i] = x.what;
+      for (const o of x.also) brings.push(who.indexOf(x.device) * 2 + Number(o.slice(4)) - 1);
     }
-    const right = same(now, want) && same(seen, now) && res.bad === refused > 0;
-    count.taken += now.filter((x, i) => x !== before[i]).length;
-    count.refused += refused;
+    for (const i of brings) want[i] = want[i].replace(" (stopped)", "");
+    count.brought += brings.length;
+    count.taken += list.length;
+    const n = Number(l.word.slice(5));
+    // A red cross in the list, or a part refused in the last instant, is said.
+    const whole = /^(\d+) taken/.exec(res.line);
+    const right = n === list.length && same(now, want) && same(seen, every()) && (res.bad || Number(whole?.[1]) === n);
+    if (res.bad) count.refused += 1;
     if (!right) {
       count.wrong += 1;
-      ok(false, `take: seed ${seed}, round ${round}: planned ${JSON.stringify(marks)}, before ${JSON.stringify(before)}, wanted ${JSON.stringify(want)}, set ${JSON.stringify(now)}, shown ${JSON.stringify(seen)}, said ${JSON.stringify(res)}`);
+      ok(false, `take: seed ${seed}, round ${round}: listed ${JSON.stringify(list)}, before ${JSON.stringify(before)}, wanted ${JSON.stringify(want)}, plays ${JSON.stringify(now)}, shown ${JSON.stringify(seen)}, said ${JSON.stringify([l, res])}`);
     }
     await p.browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
     await sleep(900);
   }
-  ok(count.takes > rounds / 3 && count.wrong === 0, `take: at random, after each take what was planned, what is shown and what is set agree (seed ${seed}: ${JSON.stringify(count)})`);
+  ok(count.takes > rounds / 4 && count.wrong === 0, `take: at random, each take did what its list said when it was pressed (seed ${seed}: ${JSON.stringify(count)})`);
+  if (spare) await swap("Amp");
+  for (const [p, name] of [[ca, "Console"], [cb, "Stagebox A"], [cc, "Front fill amp"]]) if (p.identity.name !== name) await p.rename(name);
+  for (const [name, p] of Object.entries(by)) for (const k of [1, 2]) await input(p, name, k, k);
   ok(second.errors.length === 0, `take: no script errors on the second page${second.errors.length ? `: ${second.errors.join("; ")}` : ""}`);
   second.close();
   await t.lockTo(browser, "locked");

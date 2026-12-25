@@ -15,10 +15,15 @@ listed at its end.
   in the grid, and change nothing until **Take**, which carries all out at once and locks again.
   An edit is dropped by pressing it again, all by **Cancel**.
 - **Direct**, the button held for 0.6 s, is what Unlocked was: each press switches at once. The
-  button blinks, and it ends by itself after 5 minutes without a press.
+  button blinks, and it ends by itself after 5 minutes without a press, and when the computer or
+  the phone wakes from a sleep. So does Edit with nothing planned.
 - Every screen opens Locked, the desktop too.
-- What somebody else changed since it was planned is marked and not taken. When part of a take
-  fails, the page says which, why, and what plays now.
+- **A take does what its list says, or not.** What somebody else changed since it was planned is
+  marked and not taken: an output, the input that a send's channel carries, a send renamed or made
+  anew, another device at the same address (known by its device ID). When part of a take fails, the
+  page says which, why, and what plays now.
+- A stopped subscription is started whole. The list says so before the take ("also starts: Out 2"),
+  and in Direct the line does.
 - **On a phone** the matrix's header shrinks to 48 px while one scrolls, and the line above it is
   one row.
 - The page draws its matrix once its own device is read: the first column no longer comes in

@@ -122,9 +122,16 @@ What it does is the core's (`view::take`): the page draws it and tells it of pre
   (`Take::press`): so a count that changed under the finger makes no take. The button is the one
   control the press guard leaves out.
 - `pressLock` sends every engine its part at once (`Network.edit`, in the queue of each engine), from
-  a plan made of what that engine says at that moment (`Take::plan`). The calls are those a
+  a plan made of what that engine, and those whose sends it is to play, say at that moment
+  (`Take::plan`, `Take::devices`). An edit that is not as the list said it at the press is left out. The calls are those a
   single route is made with, which every engine has: an engine that refuses one after another was done has taken part of it,
   and the list says which outputs play what.
+- Until a device that was reconnected has said again who it is and its states (`Peer.unread`), its
+  snapshot says `endpointsStale`: no plan is made from what the device before it said.
+- `beat` tells the core the page's time and the wall's every second, and before any press is heard:
+  one of the two goes on in a sleep.
+- Direct has a button of its own beside List: a button never changes what it does under a finger or
+  the focus.
 - The edits are kept in `sessionStorage`: they outlive a reload, not the tab.
 - The list is drawn as a trace is (`listView`), in the panel or the sheet; its words are in the
   module's second part.

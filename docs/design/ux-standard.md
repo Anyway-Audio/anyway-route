@@ -157,9 +157,11 @@ says its mode in a word, not by colour **(maintainer, 2026-12-23)**.
 - **The button:** Locked, a press: Edit. Edit with nothing planned, a press: Locked. Take n, a press:
   carried out, Locked. Held for 0.6 s: Direct, but not while edits wait. Take is one steady block;
   Direct a thick frame with a gap, its middle on and off once a second (still with reduced motion).
-- **Every screen opens Locked,** and Direct ends by itself.
+- **Every screen opens Locked,** and Direct ends by itself, as does Edit with nothing planned: after
+  5 minutes, and after a sleep. Nothing but its own press, or holding the button, begins Direct.
 - **Marks:** a full square plays, a half square will come on, a cut square will go off, a red cross
   was changed elsewhere or not taken.
+- **The list says all that a take does,** also what nobody planned: "also starts: Out 2".
 - An edit is dropped by pressing it again, all by Cancel, only before the Take.
 - In Locked mode every value can be followed to its context: this is where "click a link to get
   more real-time information" lives **(maintainer)**.
