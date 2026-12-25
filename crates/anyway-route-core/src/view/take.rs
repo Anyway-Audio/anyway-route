@@ -455,7 +455,7 @@ impl Take {
                 let p = plays(d, t.edit.output);
                 t.taken = t.edit.is(&p);
                 let words = plays_words(&rows, devices, &p);
-                t.now = Some((p, words)).filter(|_| !t.silent);
+                t.now = (!t.silent).then_some((p, words));
             }
         }
     }

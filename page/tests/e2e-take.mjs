@@ -353,7 +353,8 @@ export async function takes(browser, t) {
   await said(cc, ["Stage 1", "off", "off", "off", "Stage 1", "Mix 2"], "planned anew, it is taken");
 
   // --- another's change in the instant of the take: the page's call is held on its way, made of
-  // what the engine said before. Ours overwrites theirs; what is shown must be what is set.
+  // what the engine said before. The engine refuses it, or it overwrites theirs (a map is set
+  // whole): either way what is shown must be what is set.
   const names = ["Console", "Stagebox A", "Front fill amp"];
   const shown = async (p) => {
     const on = await p.on();
@@ -361,7 +362,7 @@ export async function takes(browser, t) {
   };
   for (const [what, theirs, alone] of [
     ["the same output", ["Vox", 2, 1], true],
-    ["another output, of the same subscription", ["Stage", 1, 2], false],
+    ["another output, of the same subscription", ["Mix", 2, 2], false],
   ]) {
     await t.lockTo(browser, "locked");
     await clear();
@@ -386,7 +387,7 @@ export async function takes(browser, t) {
     await until("the take over", async () => /taken \d\d:\d\d$/.test((await page.lock()).line), 30000);
     await sleep(1500);
     const [is, seen, res, list] = [every(), await shown(page), await page.lock(), await page.list()];
-    ok(held > 0 && same(is, seen), `take: a change of ${what} in the instant of the take: what is shown is what is set (between ${JSON.stringify(between.slice(4))}, set ${JSON.stringify(is.slice(4))}, shown ${JSON.stringify(seen.slice(4))}, said ${JSON.stringify(res.line)}, ${JSON.stringify(list)})`);
+    ok(held > 0 && same(is, seen) && res.bad === !is.includes(alone ? "Mix 1" : "Mix 2"), `take: a change of ${what} in the instant of the take: what is shown is what is set (between ${JSON.stringify(between.slice(4))}, set ${JSON.stringify(is.slice(4))}, shown ${JSON.stringify(seen.slice(4))}, said ${JSON.stringify(res.line)}, ${JSON.stringify(list)})`);
     await browser.evaluate(`{ const b = document.getElementById('trace-close'); if (b.offsetParent) b.click(); }`);
   }
 
@@ -394,12 +395,11 @@ export async function takes(browser, t) {
   const apart = [];
   const was = peers.map((p) => p.onChange);
   for (let i = 0; i < 10; i++) {
-    const ch = 1 + (i % 2);
     await t.lockTo(browser, "locked");
     await sleep(900);
     await page.press();
-    for (const e of all) for (const o of [1, 2]) await page.cell(`${i % 4 < 2 ? "Stage" : "Vox"} ${o === 1 ? ch : 3 - ch}`, col(e, o));
-    await page.says("Take 6");
+    for (const e of all) for (const o of [1, 2]) await page.cell(`${(i + o) % 2 ? "Stage" : "Vox"} ${1 + ((i >> 1) % 2)}`, col(e, o)); // Two streams an engine: two calls or more.
+    await page.says("Take 6", 20000);
     const from = every();
     const at = from.map(() => null);
     const hear = () => every().forEach((x, k) => x !== from[k] && (at[k] ??= performance.now()));
