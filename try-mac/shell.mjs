@@ -54,9 +54,13 @@ await until("first page", () => count("A /press"));
 await sleep(3000); shot("first-start");
 console.log("   the sheet:", ui("get name of every button of sheet 1 of window 1"), "|", ui("get value of every static text of sheet 1 of window 1"));
 console.log("   ", ui(`click button "Continue" of sheet 1 of window 1`)); await sleep(3000); shot("system-question");
+for (const t of [5000, 8000]) { await sleep(t); shot("system-question-later"); }
+console.log("   who shows windows:", osa(`tell application "System Events" to get name of every process whose (count of windows) > 0`)); console.log("   notes:", said().trim());
+const bar = ui("get name of every menu bar item of menu bar 1"); ok(/Anyway, File, Edit, Engine, View, Window, Help/.test(bar), `the app's own menu bar: ${bar}`); console.log("   Engine:", ui(`get name of every menu item of menu 1 of menu bar item "Engine" of menu bar 1`));
+ui(`click (first menu item of menu 1 of menu bar item "Engine" of menu bar 1 whose name starts with "All engines")`); await sleep(1500); shot("engines-list"); show("/quiet", 90); osa(`tell application "System Events" to keystroke "r" using command down`); ok(await until("Cmd+R", () => count("A /quiet") > 0), "Cmd+R loads the page"); show("/press", 91); await sleep(2500);
 press(); await sleep(700); ok(count("A /rep?pressed") > 0, "a press reaches the page");
 const p = drawing(); console.log("   web processes", p.join(" ")); for (const i of p) run("kill", "-9", i);
-await sleep(1000); shot("web-process-ended"); await until("loaded again", () => count("A /press") > 1); await sleep(1000);
+await sleep(1000); shot("web-process-ended"); await until("loaded again", () => count("A /press") > 2); await sleep(1000);
 let had = count("A /rep?pressed"); press(); await sleep(700); ok(count("A /rep?pressed") > had, "loaded again after its process ended, and works");
 had = count("A /rep?pressed");
 const b = (path, v) => tell({ title: "Console B", summary: "2 engines", engines: engines(true), page: [B + path, v] });
