@@ -3016,8 +3016,8 @@ mod is05 {
                         given.extend(streams_of(&sdp).get(1).map(|s| s.destination));
                     }
                 }
-                // One refused only when it was activated stays staged, as given for what is
-                // received (its Sender is staged with it).
+                // An accepted request's addresses are given for what is received (its Sender is
+                // staged with it). One refused when it was activated leaves /staged as it was.
                 if let Some((body, s)) = &asked {
                     for (i, leg) in body["transport_params"]
                         .as_array()
@@ -3029,7 +3029,7 @@ mod is05 {
                             continue;
                         };
                         let g: std::net::Ipv4Addr = g.parse().unwrap();
-                        if i == 1 {
+                        if i == 1 && matches!(s, 200 | 202) {
                             given.push(g);
                         }
                         // With a sender_id, the group it has already is not one given (staging

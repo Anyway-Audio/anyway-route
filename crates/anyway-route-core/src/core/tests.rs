@@ -146,8 +146,9 @@ fn an_add_is_in_the_file_before_it_returns() {
 /// while the rest plays, and until the channel is back; the route stays in the patch.
 #[test]
 fn channels_that_are_not_sent_any_more_are_said_everywhere() {
-    use crate::control::host::{receiver_status, CHANNELS_MISSING};
+    use crate::control::host::receiver_status;
     use crate::nmos::monitor::stream_reading;
+    use anyway_control_face::numbers::flags::CHANNELS_MISSING;
     use anyway_control_nmos::ncp::monitor::Reading;
     let d = Dir::new("channels");
     let mut c = open(&d);

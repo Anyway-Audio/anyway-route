@@ -51,6 +51,13 @@ listed at its end.
   `mediaclk:direct=` in its description). The receiving engine read it as before: silent for good, and
   "receiving". It now follows the new description. Found by reading, then repeated.
 
+### Changed: on Anyway Control 0.1.0-beta.13
+
+- NMOS: a request that is refused as it is activated at once leaves `/staged` as it was. Before, its
+  addresses stayed there, and a later request that did not name any used them.
+- A controller can tell one engine at two addresses from two engines with one device ID: `GetInstance`
+  on the AES70 face gives a random number drawn at each start.
+
 ### Fixed: two devices of one name, one of them renamed
 
 - A device that gives the address it sends to another name, in its RAVENNA listing or by SAP, is no longer
