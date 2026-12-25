@@ -8,7 +8,8 @@ use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     BasicAuthenticationRequestedEventHandler, ContentLoadingEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
-    ScriptDialogOpeningEventHandler, WindowCloseRequestedEventHandler, take_pwstr,
+    ScriptDialogOpeningEventHandler, SourceChangedEventHandler, WindowCloseRequestedEventHandler,
+    take_pwstr,
 };
 use windows::Win32::Foundation::{CloseHandle, HWND};
 use windows::Win32::System::Com::{
@@ -157,6 +158,18 @@ unsafe fn hear(view: &ICoreWebView2, app: &AppHandle) -> Result<()> {
                     shell::told(&to, Told::Floods);
                 } else if yes(|v| args.IsUserInitiated(v)) {
                     shell::go_out(&to, &url, true);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let to = app.clone();
+        // history.replaceState and pushState too give this program an address each.
+        view.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |view, _| {
+                let url = view.and_then(|v| address(|u| v.Source(u)));
+                if url.is_some_and(|u| u.as_str().len() > ENDLESS) {
+                    shell::told(&to, Told::Floods);
                 }
                 Ok(())
             })),

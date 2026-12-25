@@ -79,6 +79,13 @@ pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
             decision.ignore();
             true
         });
+        // history.replaceState and pushState too give this program an address each.
+        let to = app.clone();
+        view.connect_uri_notify(move |view| {
+            if view.uri().is_some_and(|u| u.len() > ENDLESS) {
+                shell::told(&to, Told::Floods);
+            }
+        });
         // No dialog is an engine's page's: it could say what it likes, again and again, in one of
         // the system's. A question before it goes is answered yes.
         view.connect_script_dialog(|_, dialog| {
