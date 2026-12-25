@@ -5,7 +5,9 @@
 //! `notes/mobile/2026-12-20-ios-core-api.md`).
 //!
 //! The device and stream records are anyway-route-core's (`view`), the one routing model every
-//! controller shares. `ListenStats` and `CoreError` are the
+//! controller shares. What is declared here, in `phone`, `pairing` and `listen_life` for the
+//! phone is written once more in anyway-route-mobile, for UniFFI, documentation and all: its
+//! `tests/copies.rs` fails when the two differ. `ListenStats` and `CoreError` are the
 //! phone's own. Numbers: channels, outputs and inputs 1-based
 //! `u16`; send ids `u32` (the engine's own); counters `u64`; times in ms and rates in ppm as
 //! `f64`. Names from the network come through as they are in `name`: any length, any script,

@@ -297,7 +297,7 @@ fn chosen_interface(given: Option<&str>) -> Option<Ipv4Addr> {
     match chosen_interface_in(given, &anyway_stream::net::interfaces()) {
         Ok(chosen) => chosen,
         Err(why) => {
-            eprintln!("anyway-route-mobile: interface {why}: the phone's own choice is used");
+            eprintln!("anyway-route-app: interface {why}: the phone's own choice is used");
             None
         }
     }

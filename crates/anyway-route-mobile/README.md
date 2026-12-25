@@ -8,7 +8,7 @@ The iPhone app's door to the Anyway apps' one core, `anyway-route-app` (with its
 in aes-coordination `notes/mobile/2026-12-20-ios-core-api.md`: one object, `MobileCore`.
 
 **No logic belongs here.** Each record is declared again for UniFFI (the compiler holds it to the
-core's, field for field) and each call is handed on as it is. A rule, a word or a state goes into
+core's, field for field; `tests/copies.rs` holds what is written above them to it) and each call is handed on as it is. A rule, a word or a state goes into
 `anyway-route-app`, so that every app has it.
 
 ## Swift bindings
