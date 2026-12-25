@@ -39,6 +39,10 @@ const WINDOW: &str = "main";
 /// hundred.
 const BROWSER_EVERY: Duration = Duration::from_secs(1);
 
+/// How long until the core is started again when it could not: first, and at most. A disk that hangs
+/// holds a thread each time.
+const START_AGAIN: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(60)];
+
 /// The least time between two questions that nobody may have brought about by a press.
 const UNSURE_EVERY: Duration = Duration::from_secs(60);
 
@@ -47,15 +51,23 @@ const UNSURE_EVERY: Duration = Duration::from_secs(60);
 /// window; of a page that does not come the app says so.
 const WAY: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(3500)];
 
-/// When the process that draws a page ends, the page is loaded again after the first of these; and
-/// after the second once that has come more than [`ENDS`] times within it.
+/// When the process that draws a page ends, or the app ends one that hangs, the page is loaded again
+/// after the first of these. Once that has come more than [`ENDS`] times within [`ENDS_KEPT`], an
+/// engine's page stands still until the person opens it again: one that hangs each time would take
+/// a whole processor for good. The app's own page is tried again after the second.
 const AGAIN: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(60)];
 const ENDS: usize = 3;
+const ENDS_KEPT: Duration = Duration::from_secs(600);
 
 /// A page in an endless loop is a picture too: how often it is asked for a sign of life, and how
 /// many times in a row it gives none. Counted, not timed: a computer that slept is no reason.
 const ALIVE_EVERY: Duration = Duration::from_secs(4);
 const ALIVE_MISSED: u32 = 3;
+/// The same of a page that has given none since it was loaded, which may have much to do first.
+const ALIVE_FIRST: u32 = 15;
+
+/// How long after a page is asked for its process gets its lower priority.
+const GENTLE_AFTER: Duration = Duration::from_secs(1);
 
 /// How long the core may take to show the engine chosen.
 const CHOSEN: Duration = Duration::from_millis(500);
@@ -76,33 +88,51 @@ enum Stay {
     Picking,
     /// The page does not open.
     Stuck,
-    /// The page's process ended; true: again and again.
+    /// The web engine did not take its rules.
+    Unruled,
+    /// The page's process ended; true: again and again, and it is not loaded again by itself.
     Ended(bool),
 }
 
 struct Shell {
-    /// None once the app ends: its folder is written and its connections closed by then.
+    /// None until it has started, and once the app ends: its folder is written and its connections
+    /// closed by then.
     core: Mutex<Option<Arc<dyn Core>>>,
+    /// Shown while there is none.
+    before: Mutex<Shown>,
+    /// What was asked for meanwhile, the last of it.
+    asked_before: Mutex<Option<Ask>>,
     guard: Mutex<Guard>,
     /// What is drawn now.
     drawn: Mutex<Option<Shown>>,
     stay: Mutex<Stay>,
     /// The web engine keeps to its rules (src/system).
     ruled: AtomicBool,
+    /// It did not take them.
+    unruled: AtomicBool,
     /// The web view is out of sight and reach: what is in it is not what the title says.
     covered: AtomicBool,
+    /// The engine's page that `ends` counts for.
+    counted: Mutex<String>,
     /// When the web view's process ended, as far back as counts.
     ends: Mutex<Vec<Instant>>,
     /// Not even the app's own page stays.
     ended: AtomicBool,
+    /// The page has given a sign of life since it was loaded.
+    lived: AtomicBool,
+    /// It has not, for longer than one that has may take.
+    busy: AtomicBool,
     /// The signs of life asked for since the page last gave one.
-    missed: Arc<AtomicU32>,
+    missed: AtomicU32,
     /// The last notification was not taken by the system.
     unnotified: AtomicBool,
     /// The person is being asked about an address.
     asking: AtomicBool,
     /// When that was last asked without a press for certain.
     unsure: Mutex<Option<Instant>>,
+    /// The engines that do not answer as the app's own page has them, and the number of that list:
+    /// each other one has another.
+    lost: Mutex<(u64, Vec<String>)>,
     /// What is wrong with the address typed.
     error: Mutex<String>,
     /// A refresh is on its way to the user interface's thread.
@@ -111,6 +141,8 @@ struct Shell {
     way: AtomicU64,
     /// The window is being closed to be made again, without the page that would not go.
     renewing: AtomicBool,
+    /// The window that was closed to be made again had the keyboard: so has the new one.
+    front: AtomicBool,
     /// The window was not in the tray when last looked at.
     in_sight: AtomicBool,
     bar: Menu<Wry>,
@@ -181,11 +213,19 @@ pub fn run(options: Options, start: Start) -> Result<(), Box<dyn Error>> {
         RunEvent::ExitRequested {
             code: None, api, ..
         } => api.prevent_exit(),
+        // While the web view can still be spoken to.
+        RunEvent::ExitRequested { .. } => {
+            if let Some(w) = app.get_webview_window(WINDOW) {
+                said("the page", system::end_page(&w));
+            }
+        }
         RunEvent::Exit => {
             if let Some(shell) = app.try_state::<Shell>() {
                 shell.keep_place(app);
                 drop(lock(&shell.core).take());
             }
+            #[cfg(target_os = "linux")]
+            system::end_all();
         }
         _ => {}
     });
@@ -207,13 +247,6 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
             Err(e) => note!("whether the app runs already is not known: {e}"),
         }
     }
-    let teller = app.clone();
-    let config = Config {
-        state_dir: folder.clone(),
-        engine: None,
-        loopback: true,
-    };
-    let core = start(config, Arc::new(move || refresh_soon(&teller)))?;
     let (bar, engines) = menu_bar(app)?;
     // macOS has one menu bar for the app, whatever its window is given.
     #[cfg(target_os = "macos")]
@@ -222,22 +255,30 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
     let url = guard.own_now();
     let place = Place::load(&folder).fit(&screens(app));
     app.manage(Shell {
-        core: Mutex::new(Some(core.into())),
+        core: Mutex::new(None),
+        before: Mutex::new(before(say::STARTING, say::STARTING_WAITS, false)),
+        asked_before: Mutex::new(None),
         guard: Mutex::new(guard),
         drawn: Mutex::new(None),
         stay: Mutex::new(Stay::No),
         ruled: AtomicBool::new(false),
+        unruled: AtomicBool::new(false),
         covered: AtomicBool::new(false),
+        counted: Mutex::default(),
         ends: Mutex::new(Vec::new()),
         ended: AtomicBool::new(false),
-        missed: Arc::new(AtomicU32::new(0)),
+        lived: AtomicBool::new(false),
+        busy: AtomicBool::new(false),
+        missed: AtomicU32::new(0),
         unnotified: AtomicBool::new(false),
         asking: AtomicBool::new(false),
         unsure: Mutex::new(None),
+        lost: Mutex::default(),
         error: Mutex::new(String::new()),
         due: AtomicBool::new(false),
         way: AtomicU64::new(0),
         renewing: AtomicBool::new(false),
+        front: AtomicBool::new(true),
         in_sight: AtomicBool::new(true),
         bar,
         engines: Mutex::new(engines),
@@ -264,17 +305,68 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         });
     });
     watch_page(app);
+    #[cfg(target_os = "linux")]
+    system::hear_signals(app);
     #[cfg(target_os = "macos")]
     {
         system::notices::hear_presses(app);
         system::notices::look(app);
     }
+    start_core(app, start);
     // Not by Config: an address that is none is then said in the window, and the app runs.
     if let Some(engine) = options.engine {
         app.state::<Shell>().ask(app, Ask::Address(engine));
     }
     refresh_soon(app);
     Ok(())
+}
+
+/// What the window says while there is no core.
+fn before(heading: &str, line: &str, problem: bool) -> Shown {
+    Shown {
+        summary: heading.into(),
+        problem,
+        view: View::Say {
+            heading: heading.into(),
+            lines: vec![line.into()],
+            offer: None,
+        },
+        ..nothing()
+    }
+}
+
+/// Starts the core on a thread of its own: it waits for a second copy of the app and for the disk.
+/// When it cannot, the window says why, and it is tried again.
+fn start_core(app: &AppHandle, start: Start) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let shell = app.state::<Shell>();
+        let mut wait = START_AGAIN[0];
+        loop {
+            let teller = app.clone();
+            let config = Config {
+                state_dir: shell.folder.clone(),
+                engine: None,
+                loopback: true,
+            };
+            match start(config, Arc::new(move || refresh_soon(&teller))) {
+                Ok(core) => {
+                    *lock(&shell.core) = Some(core.into());
+                    if let Some(ask) = lock(&shell.asked_before).take() {
+                        shell.ask(&app, ask);
+                    }
+                    return refresh_soon(&app);
+                }
+                Err(why) => {
+                    note!("{why}");
+                    *lock(&shell.before) = before(&why, say::STARTING_AGAIN, true);
+                    refresh_soon(&app);
+                }
+            }
+            std::thread::sleep(wait);
+            wait = (wait * 2).min(START_AGAIN[1]);
+        }
+    });
 }
 
 fn screens(app: &AppHandle) -> Vec<place::Screen> {
@@ -291,26 +383,22 @@ fn screens(app: &AppHandle) -> Vec<place::Screen> {
 fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Result<()> {
     let to = format!("index.html#{}", own.fragment().unwrap_or_default());
     let goes = app.clone();
-    #[cfg(target_os = "macos")]
-    let opens = app.clone();
     let shell = app.state::<Shell>();
     shell.ruled.store(false, Ordering::SeqCst);
+    shell.unruled.store(false, Ordering::SeqCst);
     shell.covered.store(false, Ordering::SeqCst);
     let mut builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App(to.into()))
         .title("Anyway")
         .menu(shell.bar.clone())
         .visible(visible)
+        .focused(shell.front.load(Ordering::SeqCst))
         .inner_size(place.width, place.height)
         .min_inner_size(place::SMALLEST.0, place::SMALLEST.1)
         .maximized(place.maximized)
         .on_navigation(move |url| went(&goes, url))
         // A page's window.open or target=_blank: never a second window. Whether it was a press on a
-        // link is heard in src/system, on macOS here.
-        .on_new_window(move |_url, _| {
-            #[cfg(target_os = "macos")]
-            go_out(&opens, &_url, system::pressed());
-            NewWindowResponse::Deny
-        })
+        // link is heard in src/system.
+        .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_download(|_, _| false)
         // Microphone, camera, place, clipboard, notifications: none is an engine's page's.
         .on_permission_request(|_, _| PermissionResponse::Deny)
@@ -423,15 +511,23 @@ fn watch_page(app: &AppHandle) {
         };
         let seen = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true);
         if !seen || !lock(&shell.guard).on_page() {
-            return shell.missed.store(0, Ordering::SeqCst);
+            return shell.alive(app);
         }
-        if shell.missed.load(Ordering::SeqCst) >= ALIVE_MISSED {
-            shell.missed.store(0, Ordering::SeqCst);
+        let missed = shell.missed.fetch_add(1, Ordering::SeqCst);
+        let lived = shell.lived.load(Ordering::SeqCst);
+        if missed >= if lived { ALIVE_MISSED } else { ALIVE_FIRST } {
+            shell.alive(app);
             return shell.ended(&w, false);
         }
-        shell.missed.fetch_add(1, Ordering::SeqCst);
-        let missed = shell.missed.clone();
-        let answer = move |_| missed.store(0, Ordering::SeqCst);
+        if missed >= ALIVE_MISSED && !shell.busy.swap(true, Ordering::SeqCst) {
+            refresh_soon(app);
+        }
+        let to = app.clone();
+        let answer = move |_| {
+            let shell = to.state::<Shell>();
+            shell.lived.store(true, Ordering::SeqCst);
+            shell.alive(&to);
+        };
         said("a sign of life", w.eval_with_callback("1", answer));
     });
 }
@@ -448,6 +544,13 @@ pub fn told(app: &AppHandle, told: Told) {
                     said("the page", shell.onward(&w));
                 }
             }
+            (Told::Unruled, w) => {
+                shell.unruled.store(true, Ordering::SeqCst);
+                let aimed = lock(&shell.guard).aimed().is_some();
+                if let (Some(w), Some(view), true) = (w, shell.view(), aimed) {
+                    said("the page", shell.go(&w, &view));
+                }
+            }
             (Told::Failed(url), Some(w)) => {
                 let guard = lock(&shell.guard);
                 // Over an engine's page that is there already a failure changes nothing (a download,
@@ -459,6 +562,14 @@ pub fn told(app: &AppHandle, told: Told) {
                 }
             }
             (Told::Ended, Some(w)) => shell.ended(&w, false),
+            (Told::Left, Some(w)) => {
+                let guard = lock(&shell.guard);
+                let (there, own) = (guard.on_own_page(), guard.own_now());
+                drop(guard);
+                if !there {
+                    said("own page", w.navigate(own));
+                }
+            }
             (Told::Floods, Some(w)) => {
                 // Said of each; what came with the first is over.
                 if lock(&shell.guard).on_page() {
@@ -515,7 +626,7 @@ pub fn go_out(app: &AppHandle, url: &Url, pressed: bool) {
     later(app, Duration::ZERO, move |app| {
         let to = app.clone();
         let question = Question {
-            ask: say::out(url.host_str().unwrap_or_default()),
+            ask: say::out(&guard::in_lines(url.host_str().unwrap_or_default())),
             about: format!("{}\n\n{}", say::OUT_WHY, guard::in_lines(url.as_str())),
             yes: say::OUT_YES,
             no: say::OUT_NO,
@@ -576,8 +687,7 @@ impl Shell {
 
     fn ask(&self, app: &AppHandle, ask: Ask) {
         let error = match (self.core(), ask) {
-            (None, _) => return,
-            (Some(_), Ask::Ready) => {
+            (_, Ask::Ready) => {
                 lock(&self.guard).own_is_there();
                 return later(app, Duration::ZERO, |app| {
                     if let Some(w) = app.get_webview_window(WINDOW) {
@@ -585,14 +695,19 @@ impl Shell {
                     }
                 });
             }
+            (None, ask) => {
+                *lock(&self.asked_before) = Some(ask);
+                return self.asked(app);
+            }
             (Some(core), Ask::Forget(id)) => {
                 core.forget(&id);
                 return self.asked(app);
             }
-            (Some(core), Ask::ForgetLost(n)) => {
-                // Another number than was asked about: nothing, and the page asks anew.
-                if lost(&core.shown()) == n {
-                    core.forget_lost();
+            (Some(core), Ask::ForgetLost(asked)) => {
+                // Another list than was asked about: nothing, and the page asks anew.
+                let (number, ids) = lock(&self.lost).clone();
+                if number == asked {
+                    core.forget_lost(&ids);
                 }
                 return self.asked(app);
             }
@@ -606,6 +721,7 @@ impl Shell {
         *lock(&self.error) = error;
         if taken {
             *lock(&self.stay) = Stay::No;
+            lock(&self.ends).clear();
             // The core takes the window there with a new view. When it was that engine's page all
             // along the view stays the same, and it is gone back to.
             later(app, CHOSEN, |app| {
@@ -625,11 +741,23 @@ impl Shell {
         });
     }
 
+    /// Nothing is missed of the page.
+    fn alive(&self, app: &AppHandle) {
+        self.missed.store(0, Ordering::SeqCst);
+        if self.busy.swap(false, Ordering::SeqCst) {
+            refresh_soon(app);
+        }
+    }
+
     /// What the core says, and what does not work in this window, which only the shell knows.
     fn with_own(&self, mut shown: Shown) -> Shown {
+        // Not for want of notifications: who refused them on purpose would have the tray's mark of
+        // trouble for good, and see no other.
+        shown.problem |= shown.trouble.is_some() || self.ended.load(Ordering::SeqCst);
         let own = [
             (&self.ended, say::WINDOW_ENDED),
             (&self.unnotified, say::NOTICES_FAIL),
+            (&self.busy, say::BUSY),
         ];
         let mut all: Vec<String> = shown.trouble.take().into_iter().collect();
         all.extend(
@@ -646,7 +774,7 @@ impl Shell {
     fn refresh(&self, app: &AppHandle) {
         let (notices, new) = match self.core() {
             Some(core) => (core.notices(), self.with_own(core.shown())),
-            None => return,
+            None => (Vec::new(), self.with_own(lock(&self.before).clone())),
         };
         for notice in notices {
             notify(app, notice);
@@ -716,16 +844,37 @@ impl Shell {
         if self.stays() != Stay::No || lock(&self.guard).aimed().is_some() {
             return Ok(());
         }
-        self.go(&w, &view)
+        self.go_again(&w, &view)
+    }
+
+    /// As `go`, asked for by the person: a web engine that took no rules is given them anew.
+    fn go_again(&self, window: &WebviewWindow, view: &View) -> tauri::Result<()> {
+        if let (true, View::Page { url, .. }) = (self.unruled.load(Ordering::SeqCst), view) {
+            lock(&self.guard).aim(Some(url));
+            self.remake(window);
+            return Ok(());
+        }
+        self.go(window, view)
     }
 
     /// Takes the window to what `view` is about: over the app's own page, always.
     fn go(&self, window: &WebviewWindow, view: &View) -> tauri::Result<()> {
         lock(&self.error).clear();
         let page = match view {
+            View::Page { .. } if self.unruled.load(Ordering::SeqCst) => {
+                *lock(&self.stay) = Stay::Unruled;
+                None
+            }
             View::Page { url, .. } => Some(url.as_str()),
             View::Say { .. } => None,
         };
+        if let Some(page) = page {
+            let mut counted = lock(&self.counted);
+            if *counted != page {
+                *counted = page.to_string();
+                lock(&self.ends).clear();
+            }
+        }
         let mut guard = lock(&self.guard);
         let had = guard.aimed().is_some();
         let aimed = guard.aim(page);
@@ -745,6 +894,9 @@ impl Shell {
     fn leave(&self, window: &WebviewWindow) -> tauri::Result<()> {
         self.covered.store(true, Ordering::SeqCst);
         said("the page left", web(window).hide());
+        if lock(&self.guard).on_page() {
+            said("the page left", system::end_page(window));
+        }
         let own = lock(&self.guard).leave();
         let way = self.way.fetch_add(1, Ordering::SeqCst) + 1;
         look_after(window.app_handle(), way);
@@ -756,11 +908,11 @@ impl Shell {
         self.draw_own(window);
         if self.covered.swap(false, Ordering::SeqCst) {
             web(window).show()?;
-            // GTK gives a widget shown again no focus of itself; elsewhere taking it would bring
-            // the window forward.
-            if cfg!(target_os = "linux") || window.is_focused().unwrap_or(false) {
-                web(window).set_focus()?;
-            }
+        }
+        // GTK gives a widget shown again, or in a window made behind another, no focus of itself;
+        // elsewhere taking it would bring the window forward.
+        if cfg!(target_os = "linux") || window.is_focused().unwrap_or(false) {
+            web(window).set_focus()?;
         }
         self.set_out(window)
     }
@@ -778,7 +930,17 @@ impl Shell {
     fn onward(&self, window: &WebviewWindow) -> tauri::Result<()> {
         let next = lock(&self.guard).next();
         match next.filter(|_| self.ruled.load(Ordering::SeqCst)) {
-            Some(url) => window.navigate(url),
+            Some(url) => {
+                self.lived.store(false, Ordering::SeqCst);
+                // The page may have a process of its own, which is there by then.
+                later(window.app_handle(), GENTLE_AFTER, |app| {
+                    if let Some(w) = app.get_webview_window(WINDOW) {
+                        said("a lower priority", system::gentle(&w));
+                    }
+                });
+                self.alive(window.app_handle());
+                window.navigate(url)
+            }
             None => Ok(()),
         }
     }
@@ -799,7 +961,7 @@ impl Shell {
     fn ended(&self, window: &WebviewWindow, gone: bool) {
         let now = Instant::now();
         let mut ends = lock(&self.ends);
-        ends.retain(|t| now - *t < AGAIN[1]);
+        ends.retain(|t| now - *t < ENDS_KEPT);
         ends.push(now);
         let often = ends.len() > ENDS;
         drop(ends);
@@ -832,7 +994,7 @@ impl Shell {
                 shell.ended.store(false, Ordering::SeqCst);
                 refresh_soon(app);
                 shell.afresh(&w, gone);
-            } else if matches!(shell.stays(), Stay::Ended(_)) {
+            } else if shell.stays() == Stay::Ended(false) {
                 *lock(&shell.stay) = Stay::No;
                 said("the page", shell.back(app));
             }
@@ -850,6 +1012,9 @@ impl Shell {
     /// Closes the window, to be made again without what is in it (`renew`).
     fn remake(&self, window: &WebviewWindow) {
         self.keep_place(window.app_handle());
+        let front = window.is_focused().unwrap_or(false);
+        self.front.store(front, Ordering::SeqCst);
+        said("what held the window", system::end_page(window));
         self.renewing.store(true, Ordering::SeqCst);
         // Else the menu bar goes with it, and the new window has none.
         #[cfg(not(target_os = "macos"))]
@@ -876,16 +1041,22 @@ impl Shell {
                 lines,
                 offer,
             } => (heading.clone(), lines.clone(), offer.clone()),
-            View::Page { .. } => match self.stays() {
+            View::Page { engine, .. } => match self.stays() {
                 Stay::Picking => (words::CHOOSE.into(), Vec::new(), None),
                 Stay::Stuck => (words::PAGE_STUCK.into(), Vec::new(), None),
+                Stay::Unruled => {
+                    let again = (engine.clone(), say::OPEN_AGAIN.to_string());
+                    let why = vec![say::UNRULED_WHY.to_string()];
+                    (say::UNRULED.into(), why, Some(again))
+                }
                 Stay::Ended(often) => {
                     let then = if often {
                         say::ENDED_OFTEN
                     } else {
                         say::ENDED_AGAIN
                     };
-                    (say::ENDED.into(), vec![then.to_string()], None)
+                    let again = often.then(|| (engine.clone(), say::OPEN_AGAIN.to_string()));
+                    (say::ENDED.into(), vec![then.to_string()], again)
                 }
                 Stay::No => {
                     let chosen = shown.engines.iter().find(|e| e.chosen);
@@ -903,6 +1074,19 @@ impl Shell {
                 serde_json::json!({ "id": e.id, "name": name, "state": clean(&e.state, 80), "ok": e.ok, "forget": !e.answers })
             })
             .collect();
+        let lost: Vec<String> = shown
+            .engines
+            .iter()
+            .filter(|e| !e.answers)
+            .map(|e| e.id.clone())
+            .collect();
+        let list = {
+            let mut last = lock(&self.lost);
+            if last.1 != lost {
+                *last = (last.0 + 1, lost.clone());
+            }
+            last.0
+        };
         let state = serde_json::json!({
             "heading": heading,
             "address": words::ADDRESS_OF,
@@ -914,9 +1098,10 @@ impl Shell {
             "trouble": shown.trouble,
             "error": *lock(&self.error),
             "forget": {
-                "lost": lost(shown),
+                "lost": lost.len(),
+                "list": list,
                 "all": words::FORGET_LOST,
-                "ask": words::forget_ask(lost(shown)),
+                "ask": words::forget_ask(lost.len()),
                 "one": words::FORGET,
                 "keep": words::KEEP,
             },
@@ -952,11 +1137,6 @@ impl Shell {
             note!("the window's place is not kept: {e}");
         }
     }
-}
-
-/// How many engines do not answer.
-fn lost(shown: &Shown) -> usize {
-    shown.engines.iter().filter(|e| !e.answers).count()
 }
 
 /// The window's title: the engine, and what does not work here, over an engine's page too.
@@ -1075,7 +1255,8 @@ fn do_act(app: &AppHandle, act: Act) {
             // By its address, so that a page that failed to load is loaded, and not its error.
             if let Some(view @ View::Page { .. }) = shell.view() {
                 *lock(&shell.stay) = Stay::No;
-                said("reload", shell.go(&w, &view));
+                lock(&shell.ends).clear();
+                said("reload", shell.go_again(&w, &view));
             }
         }
         Act::Browser => {

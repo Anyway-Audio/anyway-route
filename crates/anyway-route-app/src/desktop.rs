@@ -39,14 +39,14 @@
 //! address and its name together. What is one engine, then:
 //!
 //! - On one connection it is the same one, whatever it calls itself meanwhile.
-//! - At the address it was at, with the ID it said (or none, and the name it had), it is the
-//!   same one.
+//! - At the address it was at, with the ID it said and the name it had, it is the same one.
 //! - An engine draws a number at each start and says it on every connection (GetInstance). **One
 //!   ID and one such number is one engine**: at two addresses at once, or at another than before.
 //! - **Two that answer at once with one ID, and not one number, are two**, whatever their names:
 //!   both are listed, each says of the other that it states its ID, and that is told as an
-//!   alert. So are two of an older version, which say no number, unless they are at this
-//!   computer's own addresses with one port.
+//!   alert. Two of an older version, which say no number, and one name are listed both too,
+//!   unless they are at this computer's own addresses with one port. They may be one with two
+//!   addresses: only the second says so, in one sentence.
 //! - One that comes up at a new address with the ID and the name of one that is silent, and
 //!   another number, is listed as that one: started again, or a clone, nobody can tell.
 //!
@@ -58,7 +58,10 @@
 //!
 //! **Nothing leaves the list by itself.** An engine that does not answer stays, and the summary
 //! says so, until a person forgets it ([`App::forget`], [`App::forget_lost`]). Past
-//! [`LISTED_MOST`] the one lost longest that the person did not add goes, and the history says so.
+//! [`LISTED_MOST`] the one lost longest that the person did not add goes, and the history says so;
+//! never the one chosen, and none before its loss was told.
+//!
+//! **No call waits for the disk**, but for [`App::start`], which reads the folder.
 
 mod disk;
 mod find;
@@ -77,8 +80,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::awake::{self, Looks, Told};
 use crate::control::{self, key, Control, Settings, Watched, DEFAULT_PORT};
-use crate::history::{Event, EventKind, Held};
-use crate::known::Known;
+use crate::history::{Event, EventKind, Held, Limit};
 use crate::watch::{Failed, Seen, Watch};
 use crate::words::{self, LocalClock};
 use disk::Disk;
@@ -118,7 +120,8 @@ pub struct Shown {
     /// None when there is nothing to say, or it was more than a day ago. To be shown where the
     /// engines are listed: silence before it says nothing.
     pub gap: Option<String>,
-    /// Who answered at the address a person typed, in a sentence, for two minutes.
+    /// Who answered at the address a person typed, in a sentence, for two minutes, or until it
+    /// does not answer any more.
     pub answered: Option<String>,
     /// What the app could not keep on this computer's disk, in a sentence, to be shown where the
     /// engines are listed; None when all is kept.
@@ -137,8 +140,8 @@ pub struct Engine {
     pub state: String,
     /// Nothing to see to: it answers, and nothing on it needs attention.
     pub ok: bool,
-    /// It answers now, whatever may need attention on it: false for those [`App::forget_lost`]
-    /// lets go of.
+    /// It answers now, whatever may need attention on it. The ids of those that do not are what
+    /// [`App::forget_lost`] takes.
     pub answers: bool,
     /// The one the window shows, or waits for.
     pub chosen: bool,
@@ -183,9 +186,11 @@ const LOOK_SOON: Duration = Duration::from_millis(250);
 const LOOK_MOST: Duration = Duration::from_secs(1);
 /// The most engines listed, those that do not answer any more among them.
 pub const LISTED_MOST: usize = 512;
-/// The most that do not answer kept of one address, but for the person's own: a device that says
-/// another ID at each connection fills no list.
+/// The most that do not answer kept of one address, whatever the port, but for the person's own:
+/// a device that says another ID at each connection fills no list.
 const LOST_AT_ONE: usize = 3;
+/// Likewise while the person was not told of their loss yet.
+const UNTOLD_AT_ONE: usize = 16;
 /// How long it is said who answered at the address typed.
 const ANSWERED_SAID_S: u64 = 120;
 /// A gap is said for this long.
@@ -301,7 +306,7 @@ enum Act {
     Choose(String),
     Address(String),
     Forget(String),
-    ForgetLost,
+    ForgetLost(Vec<String>),
 }
 
 /// What the app's thread and the shell's calls share.
@@ -345,7 +350,9 @@ pub struct App {
 }
 
 impl App {
-    /// Starts it. Err: why it cannot, in a sentence (its folder cannot be made, say).
+    /// Starts it. Err: why it cannot, in a sentence (its folder cannot be made, say). Reads the
+    /// folder first: it waits up to 3 s for another copy of the app that is just ending, and gives
+    /// up after 10 s when the disk does not answer.
     pub fn start(config: Config, changed: Arc<dyn Fn() + Send + Sync>) -> Result<App, String> {
         App::start_with(config, changed, Options::default())
     }
@@ -358,8 +365,12 @@ impl App {
     ) -> Result<App, String> {
         let dir = config.state_dir;
         let typed = config.engine.as_deref().map(address).transpose()?;
-        make(&dir)
-            .map_err(|e| format!("The app's folder cannot be made ({e}): {}", dir.display()))?;
+        let disk::Found {
+            disk,
+            gap,
+            chosen,
+            known,
+        } = Disk::open(&dir, awake::wall_ms())?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("anyway-app")
@@ -386,13 +397,6 @@ impl App {
             found_most: FOUND_MOST,
             anyway_first: true,
             web_page: true,
-        };
-        let disk::Found { disk, gap, chosen } = Disk::open(&dir, awake::wall_ms());
-        let known = Known::load(dir.join(crate::known::FILE));
-        let known = if disk.second {
-            known.only_read()
-        } else {
-            known
         };
         let loopback = config.loopback;
         let control = Control::with(runtime.handle().clone(), Arc::new(poker), settings).remember(
@@ -495,10 +499,11 @@ impl App {
         self.shared.poke(Some(Act::Forget(id.to_string())));
     }
 
-    /// Lets go of every engine that does not answer now, as [`App::forget`] does of one: ask
-    /// first, with their number.
-    pub fn forget_lost(&self) {
-        self.shared.poke(Some(Act::ForgetLost));
+    /// Lets go of the engines `ids`, as [`App::forget`] does of one: those of [`Shown::engines`]
+    /// that did not answer ([`Engine::answers`]) when the person was asked, by their number. One
+    /// of them that answers by now is kept, and so is one lost since, which is not among them.
+    pub fn forget_lost(&self, ids: &[String]) {
+        self.shared.poke(Some(Act::ForgetLost(ids.to_vec())));
     }
 
     /// The notifications due now, each handed over once. Grouping, engines that come and go, and
@@ -537,6 +542,12 @@ impl Drop for App {
         }
     }
 }
+
+/// "Each call returns at once, from any thread": a shell holds one app for all of its threads.
+const _: fn() = || {
+    fn held<T: Send + Sync>() {}
+    held::<App>();
+};
 
 /// Makes the app's folder, for the user alone; one that is there stays as it is.
 fn make(dir: &std::path::Path) -> std::io::Result<()> {
@@ -623,6 +634,19 @@ fn place(w: &Watched, nics: &[find::Nic]) -> String {
     }
 }
 
+/// Whether `a` and `b`, which answer both, are one engine: one ID, and the number it drew at its
+/// start, or one address they were reached at (one of them was typed as a name, say).
+fn one(a: &Watched, b: &Watched) -> bool {
+    let number = a.aid.is_some() && a.instance.is_some() && a.instance == b.instance;
+    let reached = a.at.is_some() && a.at == b.at && (a.aid.is_some() || a.name == b.name);
+    a.aid == b.aid && (number || reached)
+}
+
+/// The address in a place ([`place`]), without its port: one device, whatever it opens.
+fn device(place: &str) -> &str {
+    place.rsplit_once(':').map_or(place, |(host, _)| host)
+}
+
 /// `http://` with the address connected to and the port of the page `said` by the engine: an
 /// engine cannot send the window elsewhere. None for no page, for another scheme, and for an
 /// address no link can name (IPv6 with a zone).
@@ -652,10 +676,21 @@ struct Row {
     places: Vec<String>,
     /// Its rows in [`Control`] as they are now, or as they were last: those that answer first.
     rows: Vec<Watched>,
-    /// Others have answered at once with its ID: none that is silent is taken for it any more.
+    /// Others have answered at once with its ID and name: silent, it is taken for none that comes
+    /// up elsewhere.
     twice: bool,
-    /// Who does now: their names and addresses.
+    /// Who does now, and is another for sure: their names and addresses.
     twins: Vec<String>,
+    /// The one listed before this that it may be, at another address: name and address.
+    maybe: Option<String>,
+    /// It was so when it answered last.
+    again: bool,
+    /// It has answered since the app started.
+    was_up: bool,
+    /// The person added it, once: it stays, though another may have its address now.
+    kept: bool,
+    /// Which came first into the list.
+    born: u64,
     /// Since when it does not answer, in seconds since 1970; None when it does, or never did
     /// since the app started.
     lost_at: Option<u64>,
@@ -670,14 +705,24 @@ impl Row {
 
     /// What has failed on it; that another states its ID is one of it.
     fn failed(&self) -> Vec<Failed> {
-        let twin = (!self.twins.is_empty()).then(|| Failed {
+        let same = match (&self.maybe, self.twins.as_slice()) {
+            (Some(other), []) => Some(words::maybe_same(other)),
+            (None, []) => None,
+            (_, others) => Some(words::same_id(others)),
+        };
+        let twin = same.map(|text| Failed {
             number: 0,
             subject: "device ID".to_string(),
-            text: words::same_id(&self.twins),
+            text,
             acknowledged: false,
         });
         let own = self.rows.first().map(|w| w.failed.clone());
         twin.into_iter().chain(own.unwrap_or_default()).collect()
+    }
+
+    /// Typed, and nobody has answered there yet.
+    fn blank(&self) -> bool {
+        self.aid.is_none() && self.name.is_empty() && !self.was_up
     }
 
     fn own(&self) -> bool {
@@ -708,7 +753,9 @@ impl Row {
         let alerts: Vec<&Failed> = failed.iter().chain(&r.warned).collect();
         let shown = |a: &Failed| words::clean(&a.text, words::TEXT_MOST);
         match alerts.as_slice() {
-            _ if !r.attention && self.twins.is_empty() => (words::OK.to_string(), true),
+            _ if !r.attention && self.twins.is_empty() && self.maybe.is_none() => {
+                (words::OK.to_string(), true)
+            }
             [] => ("needs attention".to_string(), false),
             [one] => (shown(one), false),
             [one, more @ ..] => (format!("{} and {} more", shown(one), more.len()), false),
@@ -731,11 +778,18 @@ struct Inside {
     chosen_instance: Option<[u8; 16]>,
     /// What the person added and is no engine, by its row in [`Control`]: its name.
     no_engines: BTreeMap<String, String>,
-    /// Who answered at the address typed last, and until when it is said (seconds since 1970).
-    answered: Option<(String, u64)>,
-    /// What [`Inside::gather`] let go of, for the history.
-    dropped: Vec<Event>,
+    /// Who answered at the address typed last, until when it is said (seconds since 1970), and
+    /// its [`Row::id`].
+    answered: Option<(String, u64, String)>,
+    /// What [`Inside::gather`] let go of, for the history, each with where it was.
+    dropped: Vec<(String, Event)>,
+    /// What keeps one device from filling the history.
+    limit: Limit,
     chosen: Option<Chosen>,
+    /// The [`Row::id`] of the engine chosen, once it was seen since the start.
+    mine: Option<String>,
+    /// Rows made so far.
+    born: u64,
     /// Which connection the window is on: the row and its number.
     page: Option<(String, u64)>,
     /// Whether the page the window is to show answers.
@@ -781,7 +835,10 @@ impl Inside {
             no_engines: BTreeMap::new(),
             answered: None,
             dropped: Vec::new(),
+            limit: Limit::default(),
             chosen,
+            mine: None,
+            born: 0,
             page: None,
             asked: None,
             runtime,
@@ -819,7 +876,9 @@ impl Inside {
             }
             std::thread::sleep(LOOK_LEAST);
         }
-        self.disk.mark(awake::wall_ms());
+        let wall = awake::wall_ms();
+        self.disk.events(self.limit.rest(wall));
+        self.disk.mark(wall);
         self.disk.end();
         self.control.shutdown();
         runtime.shutdown_background();
@@ -842,27 +901,33 @@ impl Inside {
             Act::Forget(id) => {
                 self.forget(&id);
             }
-            Act::ForgetLost => {
-                let lost = self.rows.values().filter(|r| !r.up());
-                let lost: Vec<String> = lost.map(|r| r.id.clone()).collect();
-                for id in lost {
-                    self.forget(&id);
+            Act::ForgetLost(ids) => {
+                for id in ids {
+                    if self.rows.get(&id).is_some_and(|r| !r.up()) {
+                        self.forget(&id);
+                    }
                 }
             }
         }
     }
 
     fn forget(&mut self, id: &str) {
+        let chosen = self.rows.get(id).is_some_and(|r| self.is_chosen(r));
         let Some(row) = self.rows.remove(id) else {
             return;
         };
         for r in &row.rows {
+            // Another has the address by now: that one is not let go of.
+            let theirs = |o: &Row| o.up() && o.rows.iter().any(|w| w.id == r.id);
+            if self.rows.values().any(theirs) {
+                continue;
+            }
             if let Some(saved) = self.control.saved_as(&r.id) {
                 let _ = self.control.forget(&saved);
             }
         }
-        if self.chosen.as_ref().is_some_and(|c| is(c, &row)) {
-            self.chosen = None;
+        if chosen {
+            (self.chosen, self.mine) = (None, None);
             self.keep_chosen();
         }
     }
@@ -905,18 +970,29 @@ impl Inside {
         let (Some(first), Some(place)) = (row.rows.first(), row.places.first()) else {
             return;
         };
+        // Nobody has answered there yet: whoever does is the one meant.
+        let (blank, id, instance) = (row.blank(), row.id.clone(), row.instance);
         self.choose(Chosen {
-            id: Some(known_by(row.aid, place, &row.name)),
+            id: (!blank).then(|| known_by(row.aid, place, &row.name)),
             row: first.id.clone(),
             place: place.clone(),
             name: row.name.clone(),
         });
+        (self.mine, self.chosen_instance) = ((!blank).then_some(id), instance);
     }
 
-    fn choose(&mut self, chosen: Chosen) {
-        if self.chosen.as_ref().map(|c| &c.id) != Some(&chosen.id) {
-            self.chosen_instance = None;
+    /// Whether `row` is the engine chosen.
+    fn is_chosen(&self, row: &Row) -> bool {
+        match (&self.mine, &self.chosen) {
+            (Some(id), Some(_)) => *id == row.id,
+            (None, Some(chosen)) => is(chosen, row),
+            (_, None) => false,
         }
+    }
+
+    /// The window goes to `chosen`; which row that is, is to be found out.
+    fn choose(&mut self, chosen: Chosen) {
+        (self.mine, self.chosen_instance) = (None, None);
         if self.chosen.as_ref() != Some(&chosen) {
             self.chosen = Some(chosen);
             self.keep_chosen();
@@ -932,6 +1008,24 @@ impl Inside {
     /// history.
     fn look(&mut self) -> bool {
         let (steady, wall) = (awake::steady_ms(), awake::wall_ms());
+        let nics = find::nics();
+        let network = {
+            let reach = self.control.reach();
+            reach.loopback || !reach.own.is_empty()
+        };
+        self.meant();
+        self.look_at(steady, wall, network, self.control.engines(), &nics)
+    }
+
+    /// [`Inside::look`] at what is given.
+    fn look_at(
+        &mut self,
+        steady: u64,
+        wall: u64,
+        network: bool,
+        engines: Vec<Watched>,
+        nics: &[find::Nic],
+    ) -> bool {
         let mut events = Vec::new();
         match self.looks.look(steady, wall) {
             Told::Awake => {}
@@ -954,26 +1048,47 @@ impl Inside {
                 ),
             }),
         }
-        let nics = find::nics();
-        let network = {
-            let reach = self.control.reach();
-            reach.loopback || !reach.own.is_empty()
+        self.gather(engines, steady, wall, nics);
+        let mut was_at = BTreeMap::new();
+        for (at, e) in std::mem::take(&mut self.dropped) {
+            was_at.insert(e.engine.clone(), at);
+            events.push(e);
+        }
+        let mut named: BTreeMap<String, usize> = BTreeMap::new();
+        for r in self.rows.values() {
+            *named.entry(words::name(&r.name)).or_default() += 1;
+        }
+        // Two of one name: which of them it is says the address.
+        let name = |r: &Row| {
+            let name = words::name(&r.name);
+            match (named.get(&name), r.rows.first()) {
+                (Some(2..), Some(w)) => {
+                    // Where it was last; its first row may be another address it was saved at.
+                    let here = r.places[0].starts_with("here:");
+                    words::name_apart(&r.name, if here { &w.id } else { &r.places[0] })
+                }
+                _ => name,
+            }
         };
-        self.meant();
-        self.gather(self.control.engines(), steady, wall, &nics);
-        events.append(&mut self.dropped);
         let seen: Vec<Seen> = self
             .rows
             .values()
             .map(|r| Seen {
                 id: r.id.clone(),
-                name: words::name(&r.name),
+                name: name(r),
                 up: r.up(),
                 failed: r.failed(),
+                again: r.again,
             })
             .collect();
         let (told, notices) = self.watch.look(steady, wall, network, &seen);
         events.extend(told);
+        let rows = &self.rows;
+        let events = self.limit.pass(steady, wall, events, |e| {
+            let place = rows.get(&e.engine).map(|r| &r.places[0]);
+            let place = place.or(was_at.get(&e.engine));
+            device(place.unwrap_or(&e.engine)).to_string()
+        });
         if let Some(gap) = events.iter().rev().find(|e| e.kind == EventKind::Gap) {
             self.gap = Some(gap.clone());
         }
@@ -981,7 +1096,7 @@ impl Inside {
             self.marked = steady;
             self.disk.mark(wall);
         }
-        let shown = self.shown(wall / 1000, network, &nics);
+        let shown = self.shown(wall / 1000, network, nics);
         let news = {
             let mut now = lock(&self.shared.shown);
             let news = **now != shown;
@@ -1020,7 +1135,6 @@ impl Inside {
     /// those of before that do not answer.
     fn gather(&mut self, all: Vec<Watched>, steady: u64, wall: u64, nics: &[find::Nic]) {
         let (no, now): (Vec<_>, Vec<_>) = all.into_iter().partition(|w| w.engine == Some(false));
-        self.no_engines = no.into_iter().map(|w| (w.id, w.name)).collect();
         let before: BTreeSet<String> = self
             .rows
             .values()
@@ -1031,29 +1145,33 @@ impl Inside {
         let mut held: BTreeMap<String, Vec<Watched>> = BTreeMap::new();
         for row in self.rows.values_mut() {
             held.insert(row.id.clone(), std::mem::take(&mut row.rows));
-            row.twins.clear();
+            (row.twins, row.maybe) = (Vec::new(), None);
         }
-        let (up, down): (Vec<Watched>, Vec<Watched>) = now.into_iter().partition(|w| w.up);
-        // Those that are where they were first, so that no other is taken for them.
-        let mut new = Vec::new();
-        for w in up {
-            match self.same(&held, &w, &place(&w, nics)) {
-                Some(id) => self.join(&id, w, nics, steady),
-                None => new.push(w),
+        for w in &no {
+            self.no_more_blank(&place(w, nics));
+        }
+        self.no_engines = no.into_iter().map(|w| (w.id, w.name)).collect();
+        let (mut up, down): (Vec<Watched>, Vec<Watched>) = now.into_iter().partition(|w| w.up);
+        // The surest first, so that no other is taken for an engine that is there itself.
+        let on = |_: &Inside, w: &Watched, _: &str| {
+            let same = |b: &Watched| b.up && b.id == w.id && b.conn == w.conn;
+            let row = held.iter().find(|(_, rows)| rows.iter().any(same));
+            row.map(|(id, _)| id.clone())
+        };
+        type Which<'a> = &'a dyn Fn(&Inside, &Watched, &str) -> Option<String>;
+        let known: [Which; 3] = [&on, &Inside::of_number, &Inside::there];
+        for which in known {
+            for w in std::mem::take(&mut up) {
+                match which(self, &w, &place(&w, nics)) {
+                    Some(id) => self.join(&id, w, nics, steady),
+                    None => up.push(w),
+                }
             }
         }
-        for w in new {
+        for w in up {
             let at = place(&w, nics);
-            let of_its_id = || {
-                self.rows
-                    .values()
-                    .filter(|r| w.aid.is_some() && r.aid == w.aid)
-            };
-            // The very same, by the number it drew; else one that is silent, moved.
-            let same = of_its_id().find(|r| w.instance.is_some() && r.instance == w.instance);
-            let silent = |r: &&Row| r.rows.is_empty() && !r.twice && r.name == w.name;
-            let moved = same.or_else(|| of_its_id().find(silent));
-            match moved.map(|r| r.id.clone()) {
+            let same = self.of_number(&w, &at).or_else(|| self.moved(&w));
+            match same {
                 Some(id) => self.join(&id, w, nics, steady),
                 None => self.add_row(w, at, steady),
             }
@@ -1087,6 +1205,7 @@ impl Inside {
                 }
                 row.rows = last;
             }
+            row.kept |= row.own();
             match (before.contains(&row.id), row.up()) {
                 (_, true) => row.lost_at = None,
                 (true, false) => row.lost_at = Some(wall / 1000),
@@ -1098,32 +1217,54 @@ impl Inside {
         self.follow(wall / 1000, nics);
     }
 
-    /// The row `w`, which answers at `at`, was before, by its connection or its place.
-    fn same(
-        &self,
-        held: &BTreeMap<String, Vec<Watched>>,
-        w: &Watched,
-        at: &String,
-    ) -> Option<String> {
-        let on = |(_, rows): &(&String, &Vec<Watched>)| {
-            rows.iter()
-                .any(|b| b.up && b.id == w.id && b.conn == w.conn)
+    /// The row `w`, which answers, is by the number it drew at its start, or by where it was
+    /// reached ([`one`]).
+    fn of_number(&self, w: &Watched, _: &str) -> Option<String> {
+        let number = |r: &Row| w.aid.is_some() && w.instance.is_some() && r.instance == w.instance;
+        let same = |r: &&Row| r.aid == w.aid && (number(r) || r.rows.iter().any(|x| one(x, w)));
+        self.rows.values().find(same).map(|r| r.id.clone())
+    }
+
+    /// The row that was at `at`, where `w` answers now, with its ID and its name. One that has not
+    /// answered since the start may have been given another name meanwhile; if it is the one
+    /// chosen, that is for the person to say.
+    fn there(&self, w: &Watched, at: &str) -> Option<String> {
+        let theirs = |r: &&Row| {
+            let renamed = w.aid.is_some() && !r.was_up && !self.is_chosen(r);
+            let here = r.places.iter().any(|p| p == at);
+            // It answers elsewhere: whoever is here now is another.
+            let away = !r.rows.is_empty() && r.places[0] != at;
+            r.aid == w.aid && here && !away && (r.name == w.name || renamed)
         };
-        if let Some((id, _)) = held.iter().find(on) {
-            return Some(id.clone());
-        }
-        let there = |r: &&Row| {
-            let named = w.aid.is_some() || r.name == w.name;
-            r.aid == w.aid && named && r.places.contains(at)
+        // Of several, the one that was here last, before one that was here once.
+        let likely = |r: &&Row| (r.name == w.name, r.places[0] == at, r.seen);
+        let row = self.rows.values().filter(theirs).max_by_key(likely);
+        row.map(|r| r.id.clone())
+    }
+
+    /// The silent row that `w`, which answers where none of its ID was, may well be: started
+    /// again there, or a clone.
+    fn moved(&self, w: &Watched) -> Option<String> {
+        let silent = |r: &&Row| {
+            let same = w.aid.is_some() && r.aid == w.aid && r.name == w.name;
+            same && r.rows.is_empty() && !r.twice
         };
-        self.rows.values().find(there).map(|r| r.id.clone())
+        self.rows.values().find(silent).map(|r| r.id.clone())
+    }
+
+    /// Somebody answers at `at`: the row of an address typed there, where nobody had, is no
+    /// engine of its own.
+    fn no_more_blank(&mut self, at: &str) {
+        self.rows
+            .retain(|_, r| !(r.blank() && r.places.iter().any(|p| p == at)));
     }
 
     fn join(&mut self, id: &str, w: Watched, nics: &[find::Nic], steady: u64) {
+        let at = place(&w, nics);
+        self.no_more_blank(&at);
         let Some(row) = self.rows.get_mut(id) else {
             return;
         };
-        let at = place(&w, nics);
         if row.rows.is_empty() {
             row.places.retain(|p| *p != at);
             row.places.insert(0, at);
@@ -1131,15 +1272,15 @@ impl Inside {
             row.places.push(at);
         }
         (row.name, row.seen, row.instance) = (w.name.clone(), steady, w.instance);
+        row.was_up = true;
         row.rows.push(w);
     }
 
     /// A row of its own for `w` at `at`.
     fn add_row(&mut self, w: Watched, at: String, steady: u64) {
-        // One typed that had said nothing is this one, now that it says something.
-        let blank = |r: &Row| r.aid.is_none() && r.lost_at.is_none() && r.name.is_empty();
-        self.rows
-            .retain(|_, r| !(w.up && blank(r) && r.rows.is_empty() && r.places.contains(&at)));
+        if w.up {
+            self.no_more_blank(&at);
+        }
         let mut id = known_by(w.aid, &at, &w.name);
         if self.rows.contains_key(&id) {
             id = format!("{id} at {at}");
@@ -1147,19 +1288,26 @@ impl Inside {
         while self.rows.contains_key(&id) {
             id.push('+');
         }
-        let twice = w.aid.is_some() && self.rows.values().any(|r| r.aid == w.aid && r.twice);
+        let same = |r: &Row| r.aid == w.aid && r.name == w.name;
+        let twice = w.aid.is_some() && self.rows.values().any(|r| r.twice && same(r));
         let row = Row {
             id: id.clone(),
             aid: w.aid,
             instance: w.instance,
             name: w.name.clone(),
             places: vec![at],
-            rows: vec![w],
             twice,
             twins: Vec::new(),
+            maybe: None,
+            again: false,
+            was_up: w.up,
+            kept: w.own,
+            born: self.born,
             lost_at: None,
             seen: steady,
+            rows: vec![w],
         };
+        self.born += 1;
         self.rows.insert(id, row);
     }
 
@@ -1173,11 +1321,9 @@ impl Inside {
                 .sort_by_key(|w| (chosen.as_ref() != Some(&w.id), w.conn));
             let stays = row.rows[0].clone();
             let at = place(&stays, nics);
-            let (kept, parted): (Vec<_>, Vec<_>) =
-                std::mem::take(&mut row.rows).into_iter().partition(|w| {
-                    let one = w.instance.is_some() && w.instance == stays.instance;
-                    one || place(w, nics) == at
-                });
+            let (kept, parted): (Vec<_>, Vec<_>) = std::mem::take(&mut row.rows)
+                .into_iter()
+                .partition(|w| one(w, &stays) || place(w, nics) == at);
             row.rows = kept;
             (row.name, row.instance) = (stays.name, stays.instance);
             row.places.retain(|p| *p != at);
@@ -1195,62 +1341,79 @@ impl Inside {
         }
     }
 
-    /// Says of each engine that answers who else does with its ID.
+    /// Says of each engine that answers who else does with its ID: of both that are two for sure,
+    /// by their numbers or their names; else only of the one listed later, that it may be the
+    /// other.
     fn twins(&mut self) {
-        let mut by_aid: BTreeMap<[u8; 16], Vec<(String, String)>> = BTreeMap::new();
-        for r in self.rows.values().filter(|r| r.up()) {
+        type Twin = (u64, String, String, Option<[u8; 16]>, String);
+        let mut by_aid: BTreeMap<[u8; 16], Vec<Twin>> = BTreeMap::new();
+        for r in self.rows.values_mut().filter(|r| r.up()) {
+            r.again = false;
             if let Some(aid) = r.aid {
                 let said = words::name_at(&r.name, &r.rows[0].id);
-                by_aid.entry(aid).or_default().push((r.id.clone(), said));
+                let twin = (r.born, r.id.clone(), r.name.clone(), r.instance, said);
+                by_aid.entry(aid).or_default().push(twin);
             }
         }
-        for all in by_aid.values().filter(|all| all.len() > 1) {
-            for (id, _) in all {
+        for all in by_aid.values_mut().filter(|all| all.len() > 1) {
+            all.sort();
+            for (born, id, name, number, _) in all.iter() {
                 let Some(row) = self.rows.get_mut(id) else {
                     continue;
                 };
-                row.twice = true;
-                let others = all.iter().filter(|(other, _)| other != id);
-                row.twins = others.map(|(_, said)| said.clone()).collect();
+                let two = |t: &Twin| {
+                    let numbers = number.is_some() && t.3.is_some() && *number != t.3;
+                    numbers || *name != t.2
+                };
+                let others = all.iter().filter(|t| t.1 != *id);
+                let (sure, maybe): (Vec<_>, Vec<_>) = others.partition(|t| two(t));
+                row.twice |= all.iter().any(|t| t.1 != *id && t.2 == *name);
+                row.twins = sure.into_iter().map(|t| t.4.clone()).collect();
+                let first = maybe.first().filter(|t| t.0 < *born);
+                row.maybe = first.map(|t| t.4.clone());
+                row.again = row.maybe.is_some();
             }
         }
     }
 
     /// Keeps the list within [`LISTED_MOST`] and [`LOST_AT_ONE`].
     fn drop_past_the_most(&mut self, wall: u64) {
-        let may = |r: &&Row| {
-            let chosen = self.chosen.as_ref().is_some_and(|c| is(c, r));
-            !r.up() && !r.own() && !chosen
-        };
+        let may = |r: &&Row| !r.up() && !r.kept && !self.is_chosen(r);
         let mut lost: Vec<&Row> = self.rows.values().filter(may).collect();
         lost.sort_by_key(|r| std::cmp::Reverse(r.seen));
         let mut at_one: BTreeMap<&str, usize> = BTreeMap::new();
         let mut over = self.rows.len().saturating_sub(LISTED_MOST);
-        let mut gone: Vec<(String, String)> = Vec::new();
+        let mut gone: BTreeSet<String> = BTreeSet::new();
         for r in &lost {
-            let n = at_one.entry(r.places[0].as_str()).or_default();
+            let n = at_one.entry(device(&r.places[0])).or_default();
             *n += 1;
-            if *n > LOST_AT_ONE {
-                gone.push((r.id.clone(), r.name.clone()));
+            let most = match self.watch.untold(&r.id) {
+                true => UNTOLD_AT_ONE,
+                false => LOST_AT_ONE,
+            };
+            if *n > most {
+                gone.insert(r.id.clone());
                 over = over.saturating_sub(1);
             }
         }
         for r in lost.iter().rev() {
-            if over > 0 && !gone.iter().any(|(id, _)| *id == r.id) {
-                gone.push((r.id.clone(), r.name.clone()));
+            if over > 0 && !self.watch.untold(&r.id) && gone.insert(r.id.clone()) {
                 over -= 1;
             }
         }
-        for (id, name) in gone {
-            self.rows.remove(&id);
-            self.dropped.push(Event {
+        for id in gone {
+            let Some(row) = self.rows.remove(&id) else {
+                continue;
+            };
+            let event = Event {
                 at: wall,
                 from: 0,
                 kind: EventKind::Dropped,
                 engine: id,
-                name: words::name(&name),
+                name: words::name(&row.name),
                 text: String::new(),
-            });
+            };
+            self.dropped.push((row.places[0].clone(), event));
         }
     }
 
@@ -1265,7 +1428,7 @@ impl Inside {
         let stayed = up().find_map(|r| {
             let w = r.rows.iter().find(there)?;
             let on = self.page.as_ref() == Some(&(w.id.clone(), w.conn));
-            (chosen.id.is_none() || on || is(chosen, r)).then_some((r, w))
+            (chosen.id.is_none() || on || self.is_chosen(r)).then_some((r, w))
         });
         // Or it says the number it said there, somewhere else.
         let number = |w: &&Watched| w.up && w.instance == self.chosen_instance;
@@ -1276,7 +1439,19 @@ impl Inside {
                 .is_some_and(|a| chosen.id == Some(crate::known::Who::hex(&a)));
             (self.chosen_instance.is_some() && same).then_some((r, w))
         };
-        let Some((row, w)) = stayed.or_else(went) else {
+        // Or one that came up elsewhere was taken for it, and now this answers where it was, as it
+        // did. Not one that was elsewhere before and says another number: that is a clone.
+        let again = || {
+            let two = |w: &Watched| {
+                let number = w.instance.is_some() && self.chosen_instance.is_some();
+                number && w.instance != self.chosen_instance
+            };
+            up().filter(|r| is(chosen, r)).find_map(|r| {
+                let w = r.rows.iter().find(there)?;
+                (r.places.len() == 1 || !two(w)).then_some((r, w))
+            })
+        };
+        let Some((row, w)) = stayed.or_else(went).or_else(again) else {
             return;
         };
         let place = place(w, nics);
@@ -1286,12 +1461,13 @@ impl Inside {
             place,
             name: row.name.clone(),
         };
-        self.chosen_instance = w.instance;
+        let (id, instance) = (row.id.clone(), w.instance);
         if self.typed.remove(&w.id) {
             let said = words::answered(&row.name, &w.id);
-            self.answered = Some((said, now + ANSWERED_SAID_S));
+            self.answered = Some((said, now + ANSWERED_SAID_S, id.clone()));
         }
         self.choose(now_chosen);
+        (self.mine, self.chosen_instance) = (Some(id), instance);
     }
 
     /// What the page at `url` of the engine `w` has answered on the connection up now. Asked for
@@ -1336,8 +1512,10 @@ impl Inside {
         }
         let chosen = self.chosen.clone();
         let row = chosen.as_ref().and_then(|c| {
-            let theirs = self.rows.values().find(|r| is(c, r));
-            theirs.cloned()
+            let theirs = self.rows.values().filter(|r| self.is_chosen(r));
+            // An address typed: whoever answers there.
+            let there = |r: &&Row| r.up() && r.rows.iter().any(|w| w.id == c.row);
+            theirs.max_by_key(|r| (there(r), r.seen)).cloned()
         });
         let row = row.as_ref();
         let name = |r: &Row| match r.name.is_empty() {
@@ -1384,8 +1562,15 @@ impl Inside {
             let said = now.saturating_mul(1000).saturating_sub(g.at);
             g.from > 0 && said < GAP_SAID_MS
         });
-        let answered = self.answered.as_ref().filter(|(_, until)| now < *until);
-        let answered = answered.map(|(said, _)| said.clone());
+        let up = |id: &String| self.rows.get(id).is_some_and(Row::up);
+        if self
+            .answered
+            .as_ref()
+            .is_some_and(|(_, until, id)| now >= *until || !up(id))
+        {
+            self.answered = None;
+        }
+        let answered = self.answered.as_ref().map(|(said, ..)| said.clone());
         Shown {
             title,
             summary: words::summary(engines.len(), off, ill),
@@ -1410,7 +1595,8 @@ impl Inside {
             })
         };
         let up = || self.rows.values().filter(|r| r.up());
-        let there = |r: &&Row| !is(chosen, r) && r.rows.iter().any(|w| w.up && w.id == chosen.row);
+        let there =
+            |r: &&Row| !self.is_chosen(r) && r.rows.iter().any(|w| w.up && w.id == chosen.row);
         if let Some(r) = up().find(there) {
             let who = words::other_who(&r.name, Some(&isolated(name)));
             return say(words::other_here(&chosen.row), vec![who], r);
@@ -1516,13 +1702,15 @@ impl Inside {
     }
 }
 
-/// Whether `row` is the engine chosen: what it says it is, and one of the places it was at. With
-/// one ID in two places, the place decides.
+/// Whether `row` is the engine chosen before the app was started: what it says it is, its name, and
+/// one of the places it was at. With one ID in two places, the place decides; at one place, the
+/// name does.
 fn is(chosen: &Chosen, row: &Row) -> bool {
     match &chosen.id {
         Some(id) => {
             let says = |p: &String| known_by(row.aid, p, &row.name) == *id;
-            row.places.contains(&chosen.place) && says(&chosen.place)
+            let named = chosen.name.is_empty() || row.name == chosen.name;
+            row.places.contains(&chosen.place) && says(&chosen.place) && named
         }
         None => row.rows.iter().any(|r| r.id == chosen.row),
     }

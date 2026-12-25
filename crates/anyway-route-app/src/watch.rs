@@ -21,9 +21,12 @@
 //!    [`SAME_AGAIN`]. An alert is known by its number: two that read alike are two, and one
 //!    whose text changes is one, told with the text it has then. One a person acknowledged is
 //!    not told, and not said to be over before it is.
-//! 5. *All engines gone within [`AT_ONCE`]* (two at least) is one sentence about this computer's
-//!    connection. Its interfaces seldom tell: a virtual one stays up when the cable is pulled.
-//!    Where they do, that is said. Such a loss is not held against an engine as coming and going.
+//! 5. *All engines gone within [`AT_ONCE`]* (two at least; those that did not answer before that
+//!    count for nothing) is one sentence about this computer's connection. Its interfaces seldom
+//!    tell: a virtual one stays up when the cable is pulled. Where they do, that is said. Such a
+//!    loss is not held against an engine as coming and going. **It names nobody, so whoever stays
+//!    gone when others are back is told by name:** once one has answered for [`AFTER_ALL`], or
+//!    [`AFTER_ALL_MOST`] after the first was back, if they come and go.
 //! 6. *Quiet* ([`Watch::quiet`]) for [`QUIET`] after the computer woke or found its network
 //!    again: engines have the time to answer again (a try every 10 s at most, once the network
 //!    is there); those that have not are then told together. It is for them only: an engine
@@ -43,7 +46,7 @@
 //!
 //! An engine that is back before its loss was told takes the loss with it: neither is told.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::history::{Event, EventKind};
 use crate::words;
@@ -69,6 +72,11 @@ pub const BUDGET: i64 = 5;
 pub const REFILL: u64 = 15_000;
 /// All engines that go within this are gone for one reason, this computer's likely.
 pub const AT_ONCE: u64 = 10_000;
+/// After all were gone, one that answers this long shows that those that do not are gone
+/// themselves: an engine is tried every 10 s at most.
+pub const AFTER_ALL: u64 = 20_000;
+/// The same, where none answers that long.
+pub const AFTER_ALL_MOST: u64 = 60_000;
 /// The most alerts of one engine kept in mind.
 const PROBLEMS_MOST: usize = 64;
 
@@ -88,6 +96,9 @@ pub struct Seen {
     pub up: bool,
     /// What has failed on it.
     pub failed: Vec<Failed>,
+    /// It may be one that is listed already, at another address: the two going together are not
+    /// all engines going at once.
+    pub again: bool,
 }
 
 /// An alert of an engine, of the level "fail".
@@ -125,6 +136,12 @@ struct One {
     came: u64,
     /// The person was told that it is lost, and not yet that it is back.
     told_lost: bool,
+    /// The name that was told by.
+    told_name: String,
+    /// That is all the person was told: that every engine is gone, and no name.
+    unnamed: bool,
+    /// [`Seen::again`].
+    again: bool,
     drops: VecDeque<u64>,
     unsteady: bool,
     /// The loss it is in was this computer's, and is not counted.
@@ -188,11 +205,24 @@ impl Due {
     }
 }
 
+/// All engines gone at once ([`Watch::all_at_once`]).
+struct All {
+    ids: BTreeSet<String>,
+    /// How many that is.
+    n: usize,
+    /// Others had not answered before that.
+    before: bool,
+}
+
 /// The engines watched.
 #[derive(Debug)]
 pub struct Watch {
     engines: BTreeMap<String, One>,
     due: Due,
+    /// It was told that all are gone, and none has answered since.
+    told_all: bool,
+    /// When the first was back after that, while some are left to be named.
+    after_all: Option<u64>,
     /// Quiet from when until when, for what has not answered since.
     quiet_from: u64,
     quiet_until: u64,
@@ -210,6 +240,8 @@ impl Watch {
         Watch {
             engines: BTreeMap::new(),
             due: Due::default(),
+            told_all: false,
+            after_all: None,
             quiet_from: now,
             quiet_until: now,
             no_network: None,
@@ -229,10 +261,18 @@ impl Watch {
         self.engines.get(id).map(|o| o.since)
     }
 
+    /// Whether engine `id` is lost and the person was not told yet: not to be left out of what
+    /// [`Watch::look`] is given.
+    pub fn untold(&self, id: &str) -> bool {
+        let waits = |o: &One| !o.up && !o.never && !o.told_lost;
+        self.due.lost.contains_key(id) || self.engines.get(id).is_some_and(waits)
+    }
+
     /// Something waits for its time: look again soon, though nothing changes.
     pub fn busy(&self) -> bool {
         !self.due.is_empty()
             || self.no_network.is_some()
+            || self.after_all.is_some()
             || self
                 .engines
                 .values()
@@ -251,7 +291,7 @@ impl Watch {
     ) -> (Vec<Event>, Vec<Notice>) {
         let mut events = Vec::new();
         self.network(now, wall, network, &mut events);
-        let mut kept: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        let mut kept: BTreeSet<&str> = BTreeSet::new();
         for s in seen {
             kept.insert(&s.id);
             self.one(now, wall, s, &mut events);
@@ -268,6 +308,7 @@ impl Watch {
                 self.due.forget(&id);
             }
         }
+        self.name_who_stays_gone(now);
         let all = self.all_at_once(now);
         let notices = self.tell(now, wall, all, &mut events);
         (events, notices)
@@ -330,6 +371,7 @@ impl Watch {
                 since: now,
                 came: now,
                 never: !s.up,
+                again: s.again,
                 ..One::default()
             };
             one.known(now, &s.failed);
@@ -337,6 +379,7 @@ impl Watch {
             return;
         };
         o.name.clone_from(&s.name);
+        o.again = s.again;
         while o.drops.front().is_some_and(|at| now - at > UNSTEADY_IN) {
             o.drops.pop_front();
         }
@@ -351,6 +394,11 @@ impl Watch {
         match (o.up, s.up) {
             (true, false) => {
                 (o.up, o.since, o.lost_noted) = (false, now, false);
+                // Told as lost by another name, and gone again before it was said to be back: that
+                // it is this one nobody was told.
+                if o.told_lost && !o.unnamed && o.told_name != o.name {
+                    o.told_lost = false;
+                }
                 // Going as the computer wakes is not the engine's doing.
                 o.excused = now < until;
                 self.due.back.remove(&s.id);
@@ -370,7 +418,7 @@ impl Watch {
                 let away = now - o.since;
                 (o.up, o.since, o.came) = (true, now, now);
                 // Not told of its loss yet: neither is told.
-                if self.due.lost.remove(&s.id).is_some() {
+                if self.due.lost.remove(&s.id).is_some() && !o.unnamed {
                     o.told_lost = false;
                 }
                 if o.told_lost {
@@ -459,26 +507,59 @@ impl Watch {
         self.due.attention.retain(|_, waits| !waits.is_empty());
     }
 
-    /// Whether every engine that ever answered is gone, all within [`AT_ONCE`], and more than
-    /// one: how many. None of them is said to come and go for it.
-    fn all_at_once(&mut self, now: u64) -> Option<usize> {
+    /// All were gone, which was told with no name, and some answer again: those that do not, once
+    /// it is time ([`AFTER_ALL`]), are to be told by theirs.
+    fn name_who_stays_gone(&mut self, now: u64) {
         let known = || self.engines.values().filter(|o| !o.never);
-        let first = known().map(|o| o.since).min()?;
-        let last = known().map(|o| o.since).max()?;
-        let n = known().count();
-        if n < 2 || known().any(|o| o.up) || last - first > AT_ONCE {
+        let Some(longest) = known().filter(|o| o.up).map(|o| now - o.since).max() else {
+            return;
+        };
+        self.told_all = false;
+        if !known().any(|o| o.unnamed && !o.up) {
+            self.after_all = None;
+            return;
+        }
+        let first = *self.after_all.get_or_insert(now);
+        let time = longest >= AFTER_ALL || now - first >= AFTER_ALL_MOST;
+        if !time || now < self.quiet_until {
+            return;
+        }
+        for (id, o) in &self.engines {
+            if o.unnamed && !o.up && now - o.since >= LOST_AFTER {
+                self.due.lost.insert(id.clone(), ());
+            }
+        }
+    }
+
+    /// The engines that answered until just now, when that is more than one and all are gone,
+    /// within [`AT_ONCE`] of the last. None of them is said to come and go for it.
+    fn all_at_once(&mut self, now: u64) -> Option<All> {
+        let known = || self.engines.iter().filter(|(_, o)| !o.never);
+        if known().any(|(_, o)| o.up) {
             return None;
         }
-        for (id, o) in self.engines.iter_mut().filter(|(_, o)| !o.never) {
+        let last = known().map(|(_, o)| o.since).max()?;
+        let just = || known().filter(|(_, o)| last - o.since <= AT_ONCE);
+        let n = just().filter(|(_, o)| !o.again).count();
+        if n < 2 {
+            return None;
+        }
+        let ids: BTreeSet<String> = just().map(|(id, _)| id.clone()).collect();
+        let before = ids.len() < known().count();
+        for id in &ids {
+            let Some(o) = self.engines.get_mut(id) else {
+                continue;
+            };
             if std::mem::replace(&mut o.excused, true) {
                 continue;
             }
             o.drops.pop_back();
-            if o.unsteady && self.due.unsteady.remove(id).is_some() && now - o.since < AT_ONCE {
+            let just = now - o.since < AT_ONCE;
+            if o.unsteady && just && self.due.unsteady.remove(id).is_some() {
                 o.unsteady = false;
             }
         }
-        Some(n)
+        Some(All { ids, n, before })
     }
 
     /// What is due now, grouped, within the budget.
@@ -486,7 +567,7 @@ impl Watch {
         &mut self,
         now: u64,
         wall: u64,
-        all: Option<usize>,
+        all: Option<All>,
         events: &mut Vec<Event>,
     ) -> Vec<Notice> {
         let more = (now - self.refilled) / REFILL;
@@ -507,6 +588,15 @@ impl Watch {
             return Vec::new();
         }
         let mut out = Vec::new();
+        let mut lost = std::mem::take(&mut self.due.lost);
+        let (mut all_gone, mut unnamed) = (None, BTreeMap::new());
+        if let Some(all) = all {
+            (unnamed, lost) = lost.into_iter().partition(|(id, _)| all.ids.contains(id));
+            // One whose time came later than the others' is among those told of already.
+            if !unnamed.is_empty() && !std::mem::replace(&mut self.told_all, true) {
+                all_gone = Some(words::all_gone(all.n, all.before));
+            }
+        }
         let name = |id: &String| {
             let o = self.engines.get(id);
             o.map(|o| words::name(&o.name)).unwrap_or_default()
@@ -528,21 +618,19 @@ impl Watch {
             ),
             None => {}
         }
-        let lost = std::mem::take(&mut self.due.lost);
+        if let Some(said) = all_gone {
+            events.push(Event {
+                at: wall,
+                from: 0,
+                kind: EventKind::AllLost,
+                engine: String::new(),
+                name: String::new(),
+                text: said.clone(),
+            });
+            say(words::ALL_GONE.to_string(), said);
+        }
         match names(&mut lost.keys()).as_slice() {
             [] => {}
-            [_, ..] if all.is_some() => {
-                let said = words::all_gone(all.unwrap_or(0));
-                events.push(Event {
-                    at: wall,
-                    from: 0,
-                    kind: EventKind::AllLost,
-                    engine: String::new(),
-                    name: String::new(),
-                    text: said.clone(),
-                });
-                say(words::ALL_GONE.to_string(), said);
-            }
             [one] => say(
                 format!("{one} does not answer"),
                 words::SOUND_UNKNOWN.to_string(),
@@ -623,9 +711,15 @@ impl Watch {
                 words::names(many),
             ),
         }
+        for id in lost.keys().chain(unnamed.keys()) {
+            if let Some(o) = self.engines.get_mut(id) {
+                o.unnamed = unnamed.contains_key(id);
+                o.told_name.clone_from(&o.name);
+            }
+        }
         for id in back.keys() {
             if let Some(o) = self.engines.get_mut(id) {
-                o.told_lost = false;
+                (o.told_lost, o.unnamed) = (false, false);
             }
         }
         self.due.since = (!self.due.is_empty()).then_some(now);

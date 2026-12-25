@@ -48,7 +48,7 @@ fn main() {
     }
     #[cfg(feature = "fake-core")]
     let start: shell::Start =
-        |config, changed| Ok(Box::new(fake::Fake::start(config.engine, changed)));
+        |config, changed| Ok(Box::new(fake::Fake::start(config.engine, changed)?));
     #[cfg(not(feature = "fake-core"))]
     let start: shell::Start = |config, changed| {
         let app = anyway_route_app::desktop::App::start(config, changed)?;

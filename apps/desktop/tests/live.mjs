@@ -181,7 +181,7 @@ async function main() {
   ok(cores().at(-1) === "fake core: choose a1", "the same engine chosen again: back on its page");
 
   // --- forgetting all that do not answer
-  const off = (n) => ({ ...lost(), engines: Array.from({ length: n }, (_, i) => ({ id: `c${i}`, name: `Box ${i}`, state: "off", ok: false, answers: false })) });
+  const off = (n, from = 0) => ({ ...lost(), engines: Array.from({ length: n }, (_, i) => ({ id: `c${i + from}`, name: `Box ${i + from}`, state: "off", ok: false, answers: false })) });
   tell(off(3));
   await until("three lost", async () => (await shown("#engines")).includes("Box 2"));
   await evaluate(`document.getElementById("forget-all").click()`);
@@ -189,11 +189,15 @@ async function main() {
   tell(off(2));
   await until("another number", async () => !(await shown("#engines")).includes("Box 2"));
   ok(await evaluate(`return document.getElementById("forget-ask").hidden`), "another number closes the question");
+  await evaluate(`document.getElementById("forget-all").click()`);
+  tell(off(2, 1));
+  await until("another two", async () => (await shown("#engines")).includes("Box 2"));
+  ok(await evaluate(`return document.getElementById("forget-ask").hidden`), "and so do as many others");
   await evaluate(`document.getElementById("forget-all").click(); document.getElementById("forget-yes").click()`);
-  await until("asked", () => cores().at(-1) === "fake core: forget the lost");
-  ok(true, "and a yes goes to the core");
+  await until("asked", () => cores().at(-1) === "fake core: forget c1 c2");
+  ok(true, "a yes names the engines that were asked about to the core");
   // A press on what has just come under the pointer.
-  tell({ ...off(2), engines: [engines[1], ...off(2).engines] });
+  tell({ ...off(2), engines: [engines[1], ...off(2, 1).engines] });
   await until("a row more", async () => (await shown("#engines")).includes("Console"));
   const asked = cores().length;
   await press("#engines li:nth-child(2) button");

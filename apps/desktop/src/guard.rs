@@ -41,8 +41,8 @@ pub enum Ask {
     Choose(String),
     Address(String),
     Forget(String),
-    /// All that do not answer: as many as the person was asked about.
-    ForgetLost(usize),
+    /// All that do not answer: the list the person was asked about, by its number.
+    ForgetLost(u64),
 }
 
 /// What stands in the window.

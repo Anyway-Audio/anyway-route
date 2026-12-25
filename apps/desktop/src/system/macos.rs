@@ -10,20 +10,25 @@ use std::time::{Duration, Instant};
 
 use block2::{Block, RcBlock};
 use objc2::rc::Retained;
-use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAlert, NSAlertSecondButtonReturn, NSEvent, NSEventMask, NSModalResponse, NSWindow,
 };
-use objc2_foundation::{NSError, NSString, NSURLErrorCancelled, NSURLErrorDomain, ns_string};
+use objc2_foundation::{
+    NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions,
+    NSObjectNSKeyValueObserverRegistration, NSString, NSURLErrorCancelled, NSURLErrorDomain,
+    ns_string,
+};
 use objc2_web_kit::{
-    WKContentRuleList, WKContentRuleListStore, WKNavigation, WKNavigationAction,
-    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
-    WKNavigationResponsePolicy, WKNavigationType, WKUserContentController, WKWebView,
+    WKContentRuleList, WKContentRuleListStore, WKFrameInfo, WKMediaCaptureType, WKNavigation,
+    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
+    WKNavigationResponsePolicy, WKNavigationType, WKPermissionDecision, WKSecurityOrigin,
+    WKUIDelegate, WKUserContentController, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
 use tauri::{AppHandle, Manager, Url, WebviewWindow};
 
-use super::{Answer, ENDLESS, Question, RULES, Told};
+use super::{Answer, BY_US, ENDLESS, Question, RULES, Told, an_end};
 use crate::{note, shell};
 
 /// How long after a press what a page does may come of it.
@@ -33,7 +38,8 @@ thread_local! {
     /// When the person last pressed a button or a key in this app.
     static PRESSED: Cell<Option<Instant>> = const { Cell::new(None) };
     static WATCHED: Cell<bool> = const { Cell::new(false) };
-    /// The web view's delegate, which the web view itself does not hold.
+    /// The web view's delegates, which the web view itself does not hold.
+    static REFUSES: RefCell<Option<Retained<Refuses>>> = const { RefCell::new(None) };
     static EAR: RefCell<Option<Retained<Ear>>> = const { RefCell::new(None) };
 }
 
@@ -46,6 +52,18 @@ struct Hears {
     app: AppHandle,
     /// wry's own, which goes on doing its work.
     wry: Retained<ProtocolObject<dyn WKNavigationDelegate>>,
+    of: Retained<WKWebView>,
+}
+
+impl Drop for Ear {
+    fn drop(&mut self) {
+        // SAFETY: observed since `set_up`.
+        unsafe {
+            self.ivars()
+                .of
+                .removeObserver_forKeyPath(self, ns_string!("URL"))
+        };
+    }
 }
 
 define_class!(
@@ -55,6 +73,24 @@ define_class!(
     struct Ear;
 
     unsafe impl NSObjectProtocol for Ear {}
+
+    impl Ear {
+        /// The address has changed: history.replaceState and pushState too give this program one each.
+        #[unsafe(method(observeValueForKeyPath:ofObject:change:context:))]
+        fn moved(
+            &self,
+            _path: Option<&NSString>,
+            _of: Option<&AnyObject>,
+            _change: Option<&NSDictionary<NSKeyValueChangeKey, AnyObject>>,
+            _context: *mut std::ffi::c_void,
+        ) {
+            // SAFETY: a getter, on the main thread, where WebKit tells of it.
+            let url = unsafe { self.ivars().of.URL() }.and_then(|u| u.absoluteString());
+            if url.is_some_and(|u| u.length() > ENDLESS) {
+                shell::told(&self.ivars().app, Told::Floods);
+            }
+        }
+    }
 
     unsafe impl WKNavigationDelegate for Ear {
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
@@ -136,7 +172,43 @@ define_class!(
 
         #[unsafe(method(webViewWebContentProcessDidTerminate:))]
         fn ended(&self, _view: &WKWebView) {
-            shell::told(&self.ivars().app, Told::Ended);
+            shell::told(&self.ivars().app, an_end());
+        }
+    }
+);
+
+define_class!(
+    /// What WebKit asks of a program for its page. All that is not here (a file, a dialog, a
+    /// password) it takes for refused: wry's own delegate, in whose place this is, opens files.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    struct Refuses;
+
+    unsafe impl NSObjectProtocol for Refuses {}
+
+    unsafe impl WKUIDelegate for Refuses {
+        /// A link to a new window has been heard of in `Ear` by then.
+        #[unsafe(method_id(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn window(
+            &self,
+            _view: &WKWebView,
+            _configuration: &WKWebViewConfiguration,
+            _action: &WKNavigationAction,
+            _features: &WKWindowFeatures,
+        ) -> Option<Retained<WKWebView>> {
+            None
+        }
+
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn capture(
+            &self,
+            _view: &WKWebView,
+            _origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            _kind: WKMediaCaptureType,
+            decide: &Block<dyn Fn(WKPermissionDecision)>,
+        ) {
+            decide.call((WKPermissionDecision::Deny,));
         }
     }
 );
@@ -162,13 +234,36 @@ pub fn set_up(window: &WebviewWindow) -> tauri::Result<()> {
         }
         // SAFETY: a getter, on the main thread.
         if let Some(wry) = unsafe { view.navigationDelegate() } {
-            let ear = mtm.alloc::<Ear>().set_ivars(Hears { app, wry });
+            // SAFETY: as above.
+            let Some(of) = (unsafe { Retained::retain(w.inner().cast::<WKWebView>()) }) else {
+                return;
+            };
+            let ear = mtm.alloc::<Ear>().set_ivars(Hears { app, wry, of });
             // SAFETY: NSObject's init.
             let ear: Retained<Ear> = unsafe { msg_send![super(ear), init] };
             // SAFETY: the web view does not hold its delegate; EAR does, until the next window's
             // takes its place.
             unsafe { view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*ear))) };
+            // SAFETY: Ear has the method for it, and stops observing before it goes.
+            unsafe {
+                view.addObserver_forKeyPath_options_context(
+                    &ear,
+                    ns_string!("URL"),
+                    NSKeyValueObservingOptions::empty(),
+                    std::ptr::null_mut(),
+                );
+            }
             EAR.set(Some(ear));
+        }
+        let refuses = mtm.alloc::<Refuses>().set_ivars(());
+        // SAFETY: NSObject's init; and the web view does not hold its delegate, REFUSES does.
+        unsafe {
+            let refuses: Retained<Refuses> = msg_send![super(refuses), init];
+            view.setUIDelegate(Some(ProtocolObject::from_ref(&*refuses)));
+            REFUSES.set(Some(refuses));
+            // The title says whose page it is: none covers it.
+            let preferences = view.configuration().preferences();
+            preferences.setElementFullscreenEnabled(false);
         }
         watch_presses();
     })
@@ -196,19 +291,21 @@ fn rule(app: &AppHandle, pages: Retained<WKUserContentController>, mtm: MainThre
         // SAFETY: WebKit gives one or the other, null or alive through the call.
         match unsafe { (rules.as_ref(), error.as_ref()) } {
             // SAFETY: on the main thread, where WebKit answers.
-            (Some(rules), _) => unsafe { pages.addContentRuleList(rules) },
-            (None, e) => note!(
-                "the web engine takes no rules: {}",
-                e.map(|e| e.localizedDescription().to_string())
-                    .unwrap_or_default()
-            ),
+            (Some(rules), _) => {
+                unsafe { pages.addContentRuleList(rules) };
+                shell::told(&to, Told::Ruled);
+            }
+            (None, e) => {
+                let why = e.map(|e| e.localizedDescription().to_string());
+                note!("the web engine takes no rules: {}", why.unwrap_or_default());
+                shell::told(&to, Told::Unruled);
+            }
         }
-        shell::told(&to, Told::Ruled);
     });
     // SAFETY: neither the name nor the rules are nil.
     unsafe {
         let Some(store) = WKContentRuleListStore::defaultStore(mtm) else {
-            return shell::told(app, Told::Ruled);
+            return shell::told(app, Told::Unruled);
         };
         store.compileContentRuleListForIdentifier_encodedContentRuleList_completionHandler(
             Some(ns_string!("anyway")),
@@ -216,6 +313,47 @@ fn rule(app: &AppHandle, pages: Retained<WKUserContentController>, mtm: MainThre
             Some(&done),
         );
     }
+}
+
+/// The process that draws the page now, by a method of WebKit's own that is not in its
+/// documentation; None where it is not there (any more), or there is none.
+fn process(view: &WKWebView) -> Option<libc::pid_t> {
+    let method = objc2::sel!(_webProcessIdentifier);
+    if !view.respondsToSelector(method) {
+        return None;
+    }
+    // SAFETY: WebKit's source has it as `@property (readonly) pid_t`.
+    let pid: libc::pid_t = unsafe { msg_send![view, _webProcessIdentifier] };
+    (pid > 1).then_some(pid)
+}
+
+/// Lets the process that draws the page step back behind an engine on this computer, whose sound
+/// runs in real time and whose other threads are ordinary ones.
+pub fn gentle(window: &WebviewWindow) -> tauri::Result<()> {
+    window.with_webview(|w| {
+        // SAFETY: Tauri gives the live web view, on the main thread.
+        let view = unsafe { &*w.inner().cast::<WKWebView>() };
+        if let Some(pid) = process(view) {
+            // SAFETY: a number for the web engine's process of our own view.
+            unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, 5) };
+        }
+    })
+}
+
+/// Ends the process that draws the page now. Navigating away may leave one that hangs behind, at
+/// full load beside whatever plays sound.
+pub fn end_page(window: &WebviewWindow) -> tauri::Result<()> {
+    window.with_webview(|w| {
+        // SAFETY: Tauri gives the live web view, on the main thread.
+        let view = unsafe { &*w.inner().cast::<WKWebView>() };
+        if let Some(pid) = process(view) {
+            if let Ok(mut by_us) = BY_US.lock() {
+                *by_us = Some(Instant::now());
+            }
+            // SAFETY: a signal to the web engine's process of our own view.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    })
 }
 
 /// Stops the page on its way; the one in the window stays.

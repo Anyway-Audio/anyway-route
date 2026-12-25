@@ -87,13 +87,11 @@ impl Marker {
     /// The app watches at `wall` (ms since 1970). In place and of one length, so that no stop
     /// leaves half of it. Not synced: a loss of power may cost some of it, which makes the gap
     /// said longer, not shorter.
-    pub fn mark(&self, wall: u64) {
+    pub fn mark(&self, wall: u64) -> std::io::Result<()> {
         let mut options = OpenOptions::new();
         options.write(true).create(true).truncate(false);
-        let file = crate::files::private(&mut options).open(&self.path);
-        if let Ok(mut f) = file {
-            let _ = f.write_all(format!("{wall:020}\n").as_bytes());
-        }
+        let mut file = crate::files::private(&mut options).open(&self.path)?;
+        file.write_all(format!("{wall:020}\n").as_bytes())
     }
 
     /// The time between the last mark and `wall`; None for the first start, one shorter than
@@ -200,7 +198,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let m = Marker::new(&dir);
         assert_eq!(m.gap(DAY), None, "the first start");
-        m.mark(DAY);
+        m.mark(DAY).unwrap();
         assert_eq!(m.gap(DAY + 10_000), None, "started again at once");
         assert_eq!(
             m.gap(DAY + 60_000),

@@ -186,7 +186,7 @@ pub struct Note {
 
 impl Note {
     pub fn write(self) {
-        self.file.write(self.number, &self.text);
+        self.file.keep(self.number, self.text);
     }
 }
 
@@ -201,6 +201,11 @@ impl Known {
     pub fn only_read(self) -> Known {
         self.file.only_read();
         self
+    }
+
+    /// The file, for who writes it on a thread of its own ([`Kept::by`]).
+    pub fn file(&self) -> Arc<Kept> {
+        self.file.clone()
     }
 
     /// [`Known::load`] at `now`.

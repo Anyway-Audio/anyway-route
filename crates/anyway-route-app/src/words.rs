@@ -147,9 +147,27 @@ pub fn long(ms: u64) -> String {
     }
 }
 
-/// Under [`ALL_GONE`], of `n` engines.
-pub fn all_gone(n: usize) -> String {
-    format!("All {n} went at once: this computer's own connection may be gone.")
+/// Under [`ALL_GONE`], of `n` engines; `before`: others did not answer before that.
+pub fn all_gone(n: usize, before: bool) -> String {
+    let which = if before { " that still answered" } else { "" };
+    format!("All {n}{which} went at once: this computer's own connection may be gone.")
+}
+
+/// So many records of the history are not in it: one device made too many.
+pub fn left_out(n: usize) -> String {
+    let records = if n == 1 { "record" } else { "records" };
+    format!("{n} more {records} of it within an hour, left out here")
+}
+
+/// Likewise: the disk took none for a time.
+pub fn left_unwritten(n: usize) -> String {
+    let records = if n == 1 { "record" } else { "records" };
+    format!("{n} {records} before this could not be written")
+}
+
+/// The app cannot start: reading its folder does not end.
+pub fn folder_hangs(dir: &str) -> String {
+    format!("The app cannot start: {DISK_HANGS}: {dir}")
 }
 
 /// When nothing was watched, from and to in seconds since 1970, and why.
@@ -216,12 +234,29 @@ pub fn name_at(who: &str, at: &str) -> String {
     format!("{} at {at}", name(who))
 }
 
+/// [`name_at`] where a name alone would do but two have it: no longer than a name may be.
+pub fn name_apart(who: &str, at: &str) -> String {
+    let at = at.strip_suffix(":65000").unwrap_or(at);
+    match NAME_MOST.checked_sub(at.chars().count() + 4) {
+        Some(room) if room >= 8 => match clean(who, room) {
+            who if who.is_empty() => name(who.as_str()),
+            who => format!("{who} at {at}"),
+        },
+        _ => name(who),
+    }
+}
+
 /// What an engine says of others that state its device ID.
 pub fn same_id(others: &[String]) -> String {
     match others {
         [one] => format!("{one} states the same device ID"),
         many => format!("{} others state the same device ID", many.len()),
     }
+}
+
+/// What one of two says that state one device ID and one name, and not whether they are one.
+pub fn maybe_same(other: &str) -> String {
+    format!("states the device ID of {other}: the same engine at another address, or a second one")
 }
 
 /// An engine that answered and does not any more.
@@ -302,7 +337,8 @@ pub fn event(clock: &LocalClock, e: &Event, now: u64) -> String {
         EventKind::Gap => gap(clock, e.from / 1000, e.at / 1000, now, &text),
         EventKind::ClockSet => text,
         EventKind::Dropped => format!("{who} left the list, which was full"),
-        EventKind::Other => [who, text].join(": "),
+        EventKind::LeftOut if e.name.is_empty() => text,
+        EventKind::LeftOut | EventKind::Other => [who, text].join(": "),
     }
 }
 
@@ -471,6 +507,16 @@ pub(crate) mod tests {
     fn the_question_before_forgetting_says_how_many() {
         assert_eq!(forget_ask(1), "Forget 1 engine that does not answer?");
         assert_eq!(forget_ask(3), "Forget 3 engines that do not answer?");
+    }
+
+    #[test]
+    fn two_of_one_name_are_told_apart_by_their_address() {
+        assert_eq!(name_apart("Desk", "192.0.2.10:65000"), "Desk at 192.0.2.10");
+        let long = name_apart(&"D".repeat(90), "192.0.2.10:65001");
+        assert!(long.ends_with("… at 192.0.2.10:65001"), "{long}");
+        assert_eq!(name(&long), long, "it is a name still");
+        let v6 = "[2001:db8:1111:2222:3333:4444:5555:6666]:65000";
+        assert_eq!(name_apart("Desk", v6), "Desk");
     }
 
     #[test]
