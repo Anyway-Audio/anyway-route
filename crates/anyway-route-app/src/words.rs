@@ -151,9 +151,84 @@ fn utc_offset(min: i32) -> String {
     }
 }
 
+/// The most characters of a name shown: what stands after it stays readable.
+pub const NAME_MOST: usize = 40;
+
+/// Text from the network as it is shown everywhere: one line, nothing in it that hides or turns
+/// what is around it, at most `most` characters (then "…").
+pub fn clean(text: &str, most: usize) -> String {
+    let hides = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    let spaced = text
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c });
+    let shown: String = spaced.filter(|c| !hides(*c)).collect();
+    let shown = shown.trim();
+    if shown.chars().count() <= most {
+        return shown.to_string();
+    }
+    let cut: String = shown.chars().take(most.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// A name from the network as it is shown: cleaned, or "(no name)".
+pub fn name(text: &str) -> String {
+    match clean(text, NAME_MOST) {
+        shown if shown.is_empty() => "(no name)".to_string(),
+        shown => shown,
+    }
+}
+
+/// A name and where: "Desk at 192.0.2.10".
+pub fn name_at(who: &str, at: &str) -> String {
+    let at = at.strip_suffix(":65000").unwrap_or(at);
+    format!("{} at {at}", name(who))
+}
+
+/// What an engine says of others that state its device ID.
+pub fn same_id(others: &[String]) -> String {
+    match others {
+        [one] => format!("{one} states the same device ID"),
+        many => format!("{} others state the same device ID", many.len()),
+    }
+}
+
+/// An engine that answered and does not any more.
+pub fn lost(who: &str) -> String {
+    format!("{} does not answer", isolated(&name(who)))
+}
+
+/// The engine chosen, at another address than it was.
+pub fn now_at(who: &str, at: &str) -> String {
+    format!("{} now", name_at(who, at))
+}
+
+/// Under it.
+pub fn was_at(at: &str) -> String {
+    let at = at.strip_suffix(":65000").unwrap_or(at);
+    format!("It was at {at}. It was started again, or it is another with its device ID.")
+}
+
+/// Who answered at an address a person typed.
+pub fn answered(who: &str, at: &str) -> String {
+    format!("{} answered at {at}.", name(who))
+}
+
+/// Somebody answers where none was known.
+pub fn answers_here(who: &str, at: &str) -> String {
+    format!("{} answers at {at}", name(who))
+}
+
+/// What answers at an address typed is another kind of device.
+pub fn no_engine(who: &str, at: &str) -> String {
+    format!("{} is no Anyway engine", name_at(who, at))
+}
+
 /// The button that takes a device.
 pub fn use_it(name: &str) -> String {
-    format!("Use {}", isolated(name))
+    format!("Use {}", isolated(&self::name(name)))
 }
 
 /// Another device answers where one the person chose was to be.
@@ -164,8 +239,8 @@ pub fn other_here(at: &str) -> String {
 /// Which: `was` is the one that did before.
 pub fn other_who(name: &str, was: Option<&String>) -> String {
     match was {
-        Some(was) => format!("It is {}; it was {was}.", isolated(name)),
-        None => format!("It is {}.", isolated(name)),
+        Some(was) => format!("It is {}; it was {was}.", isolated(&self::name(name))),
+        None => format!("It is {}.", isolated(&self::name(name))),
     }
 }
 

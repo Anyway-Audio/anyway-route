@@ -53,6 +53,8 @@ pub enum EventKind {
     Settled,
     /// Nothing was watched for a time.
     Gap,
+    /// It left the list: the list was full, or it was one of many at one address.
+    Dropped,
     /// This computer's clock was set: the times before are by another clock.
     ClockSet,
     /// Written by a later version.

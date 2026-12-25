@@ -68,7 +68,8 @@ pub struct Settings {
     /// any other found, and take one from another when there is none left: a site's many other
     /// AES70 devices never keep an engine out.
     pub anyway_first: bool,
-    /// Whether each engine is asked for its page's address.
+    /// Whether each engine is asked for its page's address, and each device which running one it
+    /// is ([`Watched::instance`]).
     pub web_page: bool,
 }
 
@@ -86,6 +87,13 @@ impl Default for Settings {
 
 /// How long a write may take, all of it: past it the device is unreachable.
 pub const WRITE_WAIT: Duration = Duration::from_secs(3);
+
+/// AnywayDevice's GetInstance (class version 2; Anyway Control 0.1.0-beta.13 names it).
+const GET_INSTANCE: anyway_control_client::model::MethodId =
+    anyway_control_client::model::MethodId {
+        level: 3,
+        index: 16,
+    };
 
 /// How long one attempt to connect may take.
 pub const CONNECT_WAIT: Duration = Duration::from_secs(3);
@@ -875,7 +883,13 @@ pub struct Watched {
     pub name: String,
     /// The person added it.
     pub own: bool,
+    /// It is an Anyway engine; None: it has not said yet.
+    pub engine: Option<bool>,
     pub up: bool,
+    /// Which running device answers: 16 bytes it drew at its start, the same on every connection
+    /// until it ends (GetInstance). None: it does not say, or no connection is up. No proof of
+    /// who it is: a device can say another's.
+    pub instance: Option<[u8; 16]>,
     /// The connection up now, another number after each reconnect; 0: none.
     pub conn: u64,
     /// Where it was connected to last.
@@ -924,6 +938,8 @@ struct Inner {
     names: BTreeMap<String, String>,
     /// By device: the connection up now ([`Shown::conn`]), numbered from 1.
     conns: BTreeMap<String, u64>,
+    /// By device: which running one it says it is, on the connection up now.
+    instances: BTreeMap<String, [u8; 16]>,
     /// The last connection number given.
     conn_serial: u64,
     /// By device that says no device ID: the connection on which the person said yes to
@@ -1012,7 +1028,9 @@ impl Inner {
                 d.shown_name()
             },
             own: self.found.is_own(&d.id),
+            engine: d.engine,
             up: d.reachable,
+            instance: self.instances.get(&d.id).copied().filter(|_| d.reachable),
             conn: self.conns.get(&d.id).copied().unwrap_or(0),
             at: self.at.get(&d.id).copied(),
             page: d.web_url.clone(),
@@ -1603,8 +1621,8 @@ impl Control {
         lock(&self.inner).said_anyway = ids;
     }
 
-    /// What there is to watch: every device shown that is an engine, or that the person added
-    /// and that has not said what it is. Read under one lock, no mirror cloned: asked for at
+    /// What there is to watch: every device shown that is an engine, and what the person added
+    /// whatever it is ([`Watched::engine`]). Read under one lock, no mirror cloned: asked for at
     /// every change.
     pub fn engines(&self) -> Vec<Watched> {
         let mut inner = lock(&self.inner);
@@ -1613,7 +1631,7 @@ impl Control {
             inner.devices.iter().map(|d| (d.id.as_str(), d)).collect();
         let shown = view.shown.iter().filter_map(|id| by_id.get(id.as_str()));
         shown
-            .filter(|d| d.engine.unwrap_or_else(|| inner.found.is_own(&d.id)))
+            .filter(|d| d.engine == Some(true) || inner.found.is_own(&d.id))
             .map(|d| inner.watched(d))
             .collect()
     }
@@ -2908,6 +2926,7 @@ async fn run(control: Control, id: String, number: u64) {
             }
             inner.clients.remove(&id);
             inner.conns.remove(&id);
+            inner.instances.remove(&id);
             inner.consent.remove(&id);
         }
         if !control.lost(&id, number) {
@@ -3062,6 +3081,23 @@ async fn session(control: &Control, id: &str, number: u64, client: &Client) -> b
         parts.extend([Part::Transport, Part::Device, Part::Engine]);
     }
     let page = control.settings.web_page;
+    if page {
+        // An older device has no such method, and refuses: then nothing is known.
+        let Ok(said) = client
+            .call(get(objects::DEVICE, GET_INSTANCE))
+            .await
+            .or_else(soft)
+        else {
+            return false;
+        };
+        let mut inner = lock(&control.inner);
+        if inner.is_task(id, number) {
+            match said.filter(|i: &[u8; 16]| *i != [0; 16]) {
+                Some(i) => inner.instances.insert(id.to_string(), i),
+                None => inner.instances.remove(id),
+            };
+        }
+    }
     let ticket = control.ticket(id);
     let read = read_parts(client, &parts, page).await;
     let Ok(read) = read else {
