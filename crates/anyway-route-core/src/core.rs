@@ -1167,6 +1167,11 @@ impl Core {
         self.run_others(now_ms, unix_ms, waiting);
     }
 
+    /// Whether the announcement under this key (discovery's) is held.
+    pub fn is_announced_under(&self, key: &str) -> bool {
+        self.resolver.is_held(key)
+    }
+
     /// The announcement subscription `id` follows (discovery's key).
     pub fn follows(&self, id: u32) -> Option<&str> {
         self.resolver.follows(id)

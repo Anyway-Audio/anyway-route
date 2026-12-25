@@ -1789,7 +1789,17 @@ fn best<'a>(sub: &Sub, group: &[&'a Source]) -> &'a Source {
     let is_stored = |s: &Source, st: &StreamInfo| {
         same_address(st, &s.stream) && same_format(st, &s.stream) && st.source == s.stream.source
     };
+    // Rule 8: what comes is not as the one followed says: one told later may say it.
+    let newer = || {
+        let j = sub.joined.as_ref().filter(|_| sub.misread)?;
+        let followed = group.iter().find(|s| Some(&s.key) == j.key.as_ref());
+        let since = followed.map_or(0, |s| s.seen);
+        let others = group.iter().copied();
+        let others = others.filter(|s| s.seen > since && !same_format(&j.stream, &s.stream));
+        others.max_by_key(|s| s.seen)
+    };
     moved
+        .or_else(newer)
         // Of two with no source filter, the one that is its sender's: else the two would take turns.
         .or_else(|| {
             group
@@ -2231,6 +2241,9 @@ fn follow(sub: &mut Sub, source: &Source, now: u64, acts: &mut Vec<Action>) {
             j.announced_second = source.second.clone();
             j.key = key;
             sub.restart(acts, now, false);
+            if std::mem::take(&mut sub.misread) && sub.state.fine == Fine::FormatMismatch {
+                sub.set_fine(Fine::Found, "joining its new description");
+            }
         }
         // Rule 2: the same stream; a new version restarts nothing, unless (rule 14) the second
         // path it announces changed for a subscription with two paths.
@@ -4251,6 +4264,8 @@ impl Resolver {
             sub.streak = None;
             sub.misread = true;
             sub.set_fine(Fine::FormatMismatch, MISREAD);
+            let sources = view(&self.views, &self.sources, sub.id);
+            evaluate(sub, sources, self.device_present, now_ms, &mut acts);
         } else if !misread && std::mem::take(&mut sub.misread) {
             if let Some(j) = sub.joined.as_mut() {
                 (j.at_ms, j.from_ms) = (now_ms, now_ms);
@@ -4554,6 +4569,11 @@ impl Resolver {
     pub fn is_announced(&self, name: &str) -> bool {
         let mut all = self.sources.iter().chain(&self.by_others);
         all.any(|s| s.stream.name == name)
+    }
+
+    /// Whether the announcement under this key is held.
+    pub fn is_held(&self, key: &str) -> bool {
+        self.held.iter().any(|s| s.key == key)
     }
 
     /// The announcement a subscription follows (discovery's key).

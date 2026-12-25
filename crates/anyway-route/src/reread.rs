@@ -49,11 +49,16 @@ impl Reread {
         }
     }
 
-    /// Asks `url` for the description listed under `key`, unless it was asked a moment ago.
-    pub fn ask(&mut self, now_ms: u64, key: &str, url: String) {
+    /// Whether `key` may be asked for: not a moment after it was, and not many at once.
+    pub fn may_ask(&mut self, now_ms: u64, key: &str) -> bool {
         self.asked
             .retain(|_, at| now_ms.saturating_sub(*at) < AGAIN_MS);
-        if self.asked.contains_key(key) || self.asked.len() >= MOST {
+        !self.asked.contains_key(key) && self.asked.len() < MOST
+    }
+
+    /// Asks `url` for the description listed under `key`, if it may.
+    pub fn ask(&mut self, now_ms: u64, key: &str, url: String) {
+        if !self.may_ask(now_ms, key) {
             return;
         }
         self.asked.insert(key.to_string(), now_ms);
@@ -69,9 +74,11 @@ impl Reread {
             .spawn(asks);
     }
 
-    /// Appends what came.
-    pub fn take(&mut self, events: &mut Vec<StreamEvent>) {
-        events.extend(self.told.try_iter().flatten());
+    /// Appends what came, of the listings that are still there (`listed`, by key): one that has gone
+    /// meanwhile would be there for good.
+    pub fn take(&mut self, events: &mut Vec<StreamEvent>, listed: impl Fn(&str) -> bool) {
+        let told = self.told.try_iter().flatten();
+        events.extend(told.filter(|e| listed(&e.key().to_string())));
     }
 }
 
@@ -126,10 +133,19 @@ mod tests {
         assert_eq!(key.to_string(), KEY);
         // Asked once so far; and again when that was a while ago.
         let mut events = Vec::new();
-        r.take(&mut events);
+        r.take(&mut events, |_| true);
         assert!(events.is_empty());
-        r.ask(1_000 + AGAIN_MS, KEY, url());
-        assert!(r.told.recv_timeout(Duration::from_secs(10)).is_ok());
+        assert!(!r.may_ask(1_000 + AGAIN_MS - 1, KEY) && r.may_ask(1_000, "ravenna 192.0.2.9 b"));
+        // Asked again after a while; of a listing gone by then nothing is taken.
+        for listed in [true, false] {
+            let now = if listed { 1 } else { 2 } * AGAIN_MS + 1_000;
+            r.ask(now, KEY, url());
+            let told = r.told.recv_timeout(Duration::from_secs(10)).unwrap();
+            r.tell.send(told).unwrap();
+            events.clear();
+            r.take(&mut events, |key| listed && key == KEY);
+            assert_eq!(events.len(), usize::from(listed));
+        }
     }
 
     #[test]

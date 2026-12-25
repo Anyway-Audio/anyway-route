@@ -1269,7 +1269,8 @@ fn combine(results: impl IntoIterator<Item = Result<(), String>>) -> Result<(), 
 }
 
 /// How long packets that are as their description says come before a misread stream is over.
-const MISREAD_OVER_NS: i64 = 500_000_000;
+/// (Where some are and some are not, it is one: it does not come and go each second.)
+const MISREAD_OVER_NS: i64 = 3_000_000_000;
 
 /// How long a session holds its audio before its description is taken for wrong: after the machine
 /// has slept it holds it too, for a moment.
@@ -1288,7 +1289,8 @@ struct Misread {
 
 impl Misread {
     /// For how long, in ms; None: they are as described.
-    fn seen(&mut self, count: u64, holds: bool, now_ns: i64) -> Option<u64> {
+    /// `comes`: packets come.
+    fn seen(&mut self, count: u64, holds: bool, comes: bool, now_ns: i64) -> Option<u64> {
         self.held_ns = holds.then(|| self.held_ns.unwrap_or(now_ns));
         let held_long = self.held_ns.is_some_and(|t| now_ns - t >= HELD_LONG_NS);
         if count > std::mem::replace(&mut self.count, count) || held_long {
@@ -1297,7 +1299,7 @@ impl Misread {
         }
         self.seen_ns = self
             .seen_ns
-            .filter(|(_, last)| now_ns - last <= MISREAD_OVER_NS);
+            .filter(|(_, last)| comes && now_ns - last <= MISREAD_OVER_NS);
         self.seen_ns
             .map(|(since, _)| ((now_ns - since).max(0) / 1_000_000) as u64)
     }
@@ -1592,7 +1594,9 @@ fn report(
     let misframed = counts.as_ref().map_or(0, |c| c.misframed);
     let unheld = session.is_none_or(|s| s.stream_timed() || s.anchor().read().playing);
     let comes = packet_age_ms.is_some_and(|a| a <= 100);
-    let misread_ms = held.misread.seen(misframed, !unheld && comes, now_ns);
+    let misread_ms = held
+        .misread
+        .seen(misframed, !unheld && comes, comes, now_ns);
     let second_path = match (session, &held.second) {
         (Some(_), _) if held.waiting.is_some() => {
             let why = held.waiting.as_ref().map_or("", |w| w.why.as_str());
@@ -3351,6 +3355,35 @@ pub(crate) mod tests {
         }
     }
 
+    /// Packets that are not as described for a part of each second are one misread stream, not one
+    /// that comes and goes; it is over 3 s after the last, or when nothing comes.
+    #[test]
+    fn a_stream_misread_now_and_then_is_misread_all_the_while() {
+        let ms = |n: i64| n * 1_000_000;
+        let mut m = Misread::default();
+        let mut count = 0;
+        for t in 0..100 {
+            count += u64::from(t % 10 < 6);
+            assert_eq!(
+                m.seen(count, false, true, ms(t * 100)),
+                Some(t as u64 * 100)
+            );
+        }
+        assert_eq!(m.seen(count, false, true, ms(12_500)), Some(12_500));
+        assert_eq!(m.seen(count, false, true, ms(12_501)), None);
+        assert_eq!(m.seen(count + 1, false, true, ms(13_000)), Some(0), "anew");
+        assert_eq!(
+            m.seen(count + 1, false, false, ms(13_100)),
+            None,
+            "nothing comes"
+        );
+        // Audio held is no sign for 2 s: a machine that has slept holds it too.
+        let mut m = Misread::default();
+        assert_eq!(m.seen(0, true, true, 0), None);
+        assert_eq!(m.seen(0, true, true, ms(1_999)), None);
+        assert_eq!(m.seen(0, true, true, ms(2_000)), Some(0));
+    }
+
     /// The looks at 64 streams that play are spread over the second, one a second each.
     #[test]
     fn the_looks_at_many_streams_do_not_come_at_once() {
@@ -3380,6 +3413,84 @@ pub(crate) mod tests {
             (3 * 64 - 8..=3 * 64 + 8).contains(&opened),
             "{opened} in 3.1 s"
         );
+    }
+
+    /// A pair whose second path comes in another format than described from some moment on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_is_said_of_a_pair_with_a_path_in_another_format_is_what_is_heard() {
+        let Some(interface) = interface() else { return };
+        let of = |n: u8| StreamInfo {
+            destination: Ipv4Addr::new(239, 69, 251, n),
+            ..unsent(interface, "anyway-route pair misread", 77, 5177)
+        };
+        let (first, second) = (of(77), of(78));
+        let wrong = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let sending = {
+            let (first, second) = (first.clone(), second.clone());
+            let (wrong, stop) = (wrong.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let tx = net::open_sender(interface, 1, 0).unwrap();
+                let began = Instant::now();
+                let mut n = 0u32;
+                while !stop.load(Ordering::Relaxed) {
+                    while u128::from(n) <= began.elapsed().as_millis() {
+                        for (p, s) in [&first, &second].into_iter().enumerate() {
+                            let wide = wrong.load(Ordering::Relaxed) & (1 << p) != 0;
+                            let mut out = vec![0u8; 12 + 48 * if wide { 12 } else { 6 }];
+                            anyway_stream::proto::rtp::RtpHeader {
+                                marker: false,
+                                payload_type: s.payload_type,
+                                sequence: n as u16,
+                                timestamp: n.wrapping_mul(48),
+                                ssrc: 7,
+                            }
+                            .write(&mut out);
+                            for (i, sample) in
+                                out[12..].as_chunks_mut::<3>().0.iter_mut().enumerate()
+                            {
+                                *sample = if i / 2 % 48 < 24 {
+                                    [0x20, 0, 0]
+                                } else {
+                                    [0xe0, 0, 0]
+                                };
+                            }
+                            tx.send_to(&out, (s.destination, s.port)).unwrap();
+                        }
+                        n += 1;
+                    }
+                    std::thread::sleep(Duration::from_micros(300));
+                }
+            })
+        };
+        let sink = TestSink::new(2, RATE);
+        let mut runner = Runner::new(interface, opener(&sink));
+        let map = Some(vec![Some(0), None]);
+        runner.apply(&join_both(&first, &second), map).unwrap();
+        let mut card = Card::new(&sink, 2);
+        until_playing(&mut runner, &mut card);
+        for which in [0, 2, 0, 1, 0, 3] {
+            wrong.store(which, Ordering::Relaxed);
+            let (mut silent, mut misread, mut last) = (0, 0, None);
+            for n in 0..400 {
+                let quiet = peak(&Card::channel(card.run_blocks(1), 0, 2)) < 0.1;
+                let r = report(&mut runner);
+                silent += usize::from(quiet && n >= 100);
+                misread += usize::from(r.misread_ms.is_some_and(|ms| ms >= 500));
+                last = Some(r);
+            }
+            let said = last.unwrap().misread_ms.is_some();
+            // The second path wrong: the first plays on. The first wrong: what it brings comes
+            // before the second's copies, and the pair is silent.
+            let mute = which & 1 != 0;
+            assert_eq!(silent, if mute { 300 } else { 0 }, "wrong {which}");
+            assert_eq!(said, mute, "wrong {which}");
+            assert_eq!(misread > 300, mute, "wrong {which}: {misread}");
+        }
+        stop.store(true, Ordering::Relaxed);
+        sending.join().unwrap();
+        runner.stop_all();
     }
 
     /// Of a map with a channel the stream does not have, the others play, whether it was so at the

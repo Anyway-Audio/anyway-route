@@ -537,6 +537,50 @@ fn packets_that_are_not_as_described_are_said_until_the_new_description_comes() 
     }
 }
 
+/// Rule 8: a device lists its stream anew under another name, in another format, and its old listing
+/// is still held: what comes is not as that one says, so the newer is followed; an older one is not.
+#[test]
+fn a_newer_listing_is_followed_when_packets_are_not_as_the_old_one_says() {
+    let old = stream("Desk Mix", "239.10.0.1", 5004);
+    let new = StreamInfo {
+        session_id: 2,
+        channels: 6,
+        ..old.clone()
+    };
+    let misread = Report {
+        misread_ms: Some(MISREAD_MS),
+        ..playing()
+    };
+    let keys = ["ravenna 192.0.2.10 A", "ravenna 192.0.2.10 B"];
+    for newer in [true, false] {
+        let mut sim = sim(&[]);
+        if !newer {
+            sim.found_as(&new, keys[1]);
+        }
+        sim.found_as(&old, keys[0]);
+        sim.upsert(&sub(1, "Desk Mix", Some(&old)));
+        if newer {
+            sim.found_as(&new, keys[1]);
+        }
+        sim.report(1, playing());
+        assert_eq!(sim.r.follows(1), Some(keys[0]));
+        let acts = sim.report(1, misread.clone());
+        if !newer {
+            assert!(joins(&acts).is_empty());
+            continue;
+        }
+        assert_eq!(joins(&acts), vec![&new]);
+        assert_eq!(sim.r.follows(1), Some(keys[1]));
+        sim.report(1, playing());
+        assert_eq!(sim.fine(1), Fine::Receiving);
+        // Wrong too: it stays, and does not go back and forth.
+        for _ in 0..5 {
+            assert!(joins(&sim.report(1, misread.clone())).is_empty());
+            assert_eq!(sim.fine(1), Fine::FormatMismatch);
+        }
+    }
+}
+
 /// A sender that is back at once with another media clock offset is joined anew: read with the old
 /// one it would be silent. One that names no PTP clock is not read by it, and plays on.
 #[test]

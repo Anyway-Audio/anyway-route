@@ -37,8 +37,11 @@ listed at its end.
 
 - Between a sender's change of channels, encoding or packet time and its new description, the sound was
   garbled, for good from a device that only lists its streams the RAVENNA way. It is silent now, says
-  "format mismatch", and asks such a device for its description every 5 s. Not told: another sampling
+  "format mismatch", and asks such a device for its description every 5 s. If the device has listed the
+  stream anew meanwhile, that is followed at once. Not told: another sampling
   rate, or a format whose packets are as long.
+- **Known limit:** a pair whose first path comes in another format is silent, though the second is right.
+  That is said ("format mismatch").
 
 ### Fixed: silence for good after a sender came back with another media clock offset
 

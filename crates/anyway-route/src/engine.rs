@@ -722,7 +722,9 @@ impl Pass {
                 Ok(())
             }
         };
-        self.reread.take(&mut self.events);
+        let core = &self.core;
+        let listed = |key: &str| lock(core).is_announced_under(key);
+        self.reread.take(&mut self.events, listed);
         if let Err(e) = polled {
             self.say_browse(format!("discovery: {e}"));
         }
@@ -1444,6 +1446,7 @@ impl Pass {
                 // Its description is not that of what comes: read again, where that can be asked.
                 let misread = report.misread_ms.is_some();
                 let key = core.follows(id).filter(|_| misread);
+                let key = key.filter(|k| self.reread.may_ask(now, k));
                 let at = key.and_then(|k| Some((k, self.browser.as_ref()?.read_again_at(k)?)));
                 if let Some((key, url)) = at {
                     self.reread.ask(now, key, url);
