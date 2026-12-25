@@ -147,14 +147,14 @@ fn an_edit_is_dropped_by_pressing_it_again_and_all_by_cancel() {
     t.edit(&m, &ds, &snare, &c1);
     assert_eq!(
         t.edit(&m, &ds, &snare, &c1),
-        "Snare → Console In 1 · let go"
+        "Snare → Console In 1 · dropped"
     );
     assert_eq!(t.word(), "Edit");
     // Another in its place; then the one that plays: back to what plays now.
     t.edit(&m, &ds, &snare, &c1);
     t.edit(&m, &ds, &row_of(&m, "Stage 1-8", 3), &c1);
     assert_eq!(t.word(), "Take 1");
-    assert!(t.edit(&m, &ds, &kick, &c1).ends_with("let go"));
+    assert!(t.edit(&m, &ds, &kick, &c1).ends_with("dropped"));
     assert_eq!(t.word(), "Edit");
     t.edit(&m, &ds, &kick, &c1);
     t.edit(&m, &ds, &snare, &col_key("l", 1));
@@ -209,7 +209,7 @@ fn what_somebody_else_changed_leaves_the_count_and_says_so() {
     assert_eq!(t.word(), "Take 1");
     assert_eq!(
         t.state(&m, 5000, true).bad,
-        "Console In 1 changed elsewhere"
+        "Console In 1 changed since"
     );
     assert!(marks(&t, &m).contains(&("o/c/1".into(), "refused".into())));
     // The count changed a moment ago, or while the button was down: no take.
@@ -233,7 +233,7 @@ fn what_somebody_else_changed_leaves_the_count_and_says_so() {
     t.check(&m, &ds, 9100, true);
     assert_eq!(t.state(&m, 9100, true).bad, "1 of 2 taken 14:32");
     let l = t.list();
-    assert_eq!(l.steps[0].red, "Console In 1 changed elsewhere");
+    assert_eq!(l.steps[0].red, "Console In 1 changed since");
     assert_eq!(l.steps[0].after, ". Plays Laptop play · 1 Play L");
     assert_eq!(
         now(&ds, "c", 1),
@@ -247,10 +247,53 @@ fn done_elsewhere_already_there_is_nothing_left_to_take() {
     let (m, mut ds) = mockup_system();
     let mut t = edit();
     t.edit(&m, &ds, &row_of(&m, "Stage 1-8", 2), &col_key("c", 1));
+    let before = redraw(&ds);
+    t.check(&before, &ds, 4000, true);
+    assert_eq!(t.state(&before, 4000, true).done, "");
     route(&mut ds, "c", "Stage 1-8", 2, 1, true);
     let m = redraw(&ds);
     t.check(&m, &ds, 5000, true);
     assert_eq!(t.word(), "Edit");
+    // It is said by name, once.
+    let done = "Snare → Console In 1 · already done elsewhere";
+    assert_eq!(t.state(&m, 5000, true).done, done);
+    t.check(&m, &ds, 5100, true);
+    assert_eq!(t.state(&m, 5100, true).done, "");
+}
+
+/// A take that failed in part and that nobody has seen outlives a reload, as it was; in Direct it
+/// does not stand before what a press did.
+#[test]
+fn a_failure_nobody_has_seen_outlives_a_reload() {
+    let (m, mut ds) = mockup_system();
+    let snare = row_of(&m, "Stage 1-8", 2);
+    let mut t = edit();
+    t.edit(&m, &ds, &snare, &col_key("c", 1));
+    t.edit(&m, &ds, &snare, &col_key("l", 1));
+    assert!(t.press("Take 2", 10, 10, true));
+    carry(&mut t, &mut ds, &["l"]);
+    let m = redraw(&ds);
+    t.check(&m, &ds, 20, true);
+    let list = t.list();
+    assert_eq!(list.title, "1 of 2 taken");
+    let mut kept = Take::restored(&t.saved(), "15:55");
+    // Somebody changes what was taken, before the page has read it: it was taken all the same.
+    route(&mut ds, "c", "Laptop play", 1, 1, true);
+    let m = redraw(&ds);
+    kept.check(&m, &ds, 5, true);
+    let s = kept.state(&m, 5, true);
+    assert_eq!((s.word.as_str(), s.failed), ("Locked", true));
+    assert_eq!(s.bad, "1 of 2 taken 14:32", "by the time it was taken");
+    assert_eq!((kept.list().title, kept.list().again), (list.title, list.again));
+    assert_eq!(Take::restored(&kept.saved(), "16:00").saved(), kept.saved());
+    kept.hold(2000, 2000);
+    let s = kept.state(&m, 2000, true);
+    assert_eq!((s.bad.as_str(), s.failed), ("", true));
+    kept.hold(3000, 3000);
+    assert_eq!(kept.state(&m, 3000, true).bad, "1 of 2 taken 14:32");
+    // Seen, a reload ends it.
+    t.opened();
+    assert_eq!(t.saved(), "");
 }
 
 #[test]
@@ -328,9 +371,9 @@ fn a_send_that_goes_is_not_taken() {
     let m = redraw(&ds);
     t.check(&m, &ds, 1000, true);
     assert_eq!(t.word(), "Take 0");
-    assert_eq!(t.state(&m, 1000, true).bad, "Play L changed elsewhere");
+    assert_eq!(t.state(&m, 1000, true).bad, "Play L changed since");
     assert!(!t.press("Take 0", 20_000, 20_000, true));
-    assert!(t.drop_edit(0).ends_with("let go"));
+    assert!(t.drop_edit(0).ends_with("dropped"));
     assert_eq!(t.word(), "Edit");
 }
 
@@ -352,7 +395,7 @@ fn a_stream_of_no_engine_that_goes_is_waited_for_and_from_elsewhere_is_another()
     at(&mut ds, "s").streams_seen[0] = seen("Mic", "239.9.9.9:5004", 1, "192.0.2.78");
     let m = redraw(&ds);
     t.check(&m, &ds, 1000, true);
-    assert_eq!(t.state(&m, 1000, true).bad, "Mic 1 changed elsewhere");
+    assert_eq!(t.state(&m, 1000, true).bad, "Mic 1 changed since");
 }
 
 #[test]
@@ -443,24 +486,24 @@ fn a_send_channel_with_another_input_is_not_the_planned_sound() {
     // Another input; and back again, it stays out.
     let mut t = kick_to_c2(&ds);
     send_now(&mut ds, "s", "Stage 1-8", 1, 8);
-    assert_eq!(bad(&mut t, &ds), out("Kick changed elsewhere"));
+    assert_eq!(bad(&mut t, &ds), out("Kick changed since"));
     assert_eq!(t.list().steps[0].what, "Stage 1-8 · 1 Kick");
     send_now(&mut ds, "s", "Stage 1-8", 1, 1);
-    assert_eq!(bad(&mut t, &ds), out("Kick changed elsewhere"));
+    assert_eq!(bad(&mut t, &ds), out("Kick changed since"));
     // Another channel's input is no concern of it.
     let mut t = kick_to_c2(&ds);
     send_now(&mut ds, "s", "Stage 1-8", 2, 8);
     assert_eq!(bad(&mut t, &ds).0, "Take 1");
     // Renamed; made anew under the same name; another device sends it.
     send_now(&mut ds, "s", "Stage", 1, 1);
-    assert_eq!(bad(&mut t, &ds), out("Kick changed elsewhere"));
+    assert_eq!(bad(&mut t, &ds), out("Kick changed since"));
     send_now(&mut ds, "s", "Stage 1-8", 1, 1);
     let mut t = kick_to_c2(&ds);
     let was = ds.clone();
     let s = at(&mut ds, "s");
     s.endpoints.as_mut().unwrap()[0].id_internal = 44;
     s.send_states[0].endpoint = 44;
-    assert_eq!(bad(&mut t, &ds), out("Kick changed elsewhere"));
+    assert_eq!(bad(&mut t, &ds), out("Kick changed since"));
     let mut ds = was;
     let mut t = kick_to_c2(&ds);
     is_device(&mut ds, "s", 10);
@@ -490,7 +533,7 @@ fn a_send_channel_with_another_input_is_not_the_planned_sound() {
     assert_eq!(bad(&mut u, &ds).0, "Take 1");
     carry(&mut t, &mut ds, &[]);
     assert_eq!(now(&ds, "c", 2), [("Stage 1-8".to_string(), 2)]);
-    assert_eq!(t.list().steps[0].red, "Kick changed elsewhere");
+    assert_eq!(t.list().steps[0].red, "Kick changed since");
 }
 
 /// Two renamed crosswise: the list says each device, input and output by the name it has now, and
@@ -581,7 +624,7 @@ fn what_a_stopped_subscription_brings_is_said_before() {
     let m = redraw(&then);
     late.check(&m, &then, 6001, true);
     assert_eq!(late.list().title, "1 of 2 taken");
-    assert_eq!(late.list().steps[0].red, "Console In 1 changed elsewhere");
+    assert_eq!(late.list().steps[0].red, "Console In 1 changed since");
     assert!(plays(at(&mut then, "c"), 2).iter().all(|p| !p.on));
     // Taken: it says what it started.
     assert!(t.press("Take 2", 7000, 7000, true));
@@ -607,14 +650,14 @@ fn a_fault_after_the_list_was_opened_is_said() {
     let m = redraw(&ds);
     t.check(&m, &ds, 5000, true);
     let bad = |t: &Take, at| t.state(&m, at, true).bad;
-    assert_eq!(bad(&t, 9000), "Console In 1 changed elsewhere");
+    assert_eq!(bad(&t, 9000), "Console In 1 changed since");
     t.opened();
     t.check(&m, &ds, 9000, true);
     assert_eq!(bad(&t, 9000), "", "seen");
     let mut late = ds.clone();
     route(&mut late, "l", "Laptop play", 1, 1, true);
     t.check(&redraw(&late), &late, 10_000, true);
-    assert_eq!(bad(&t, 20_000), "Laptop Rec 1 changed elsewhere");
+    assert_eq!(bad(&t, 20_000), "Laptop Rec 1 changed since");
     t.opened();
     // One that waits, and then leaves the count: said both times, seen or not.
     at(&mut late, "amp").reachable = false;
@@ -775,12 +818,13 @@ fn planned_again_on_another_device_it_says_so() {
     is_device(&mut ds, "c", 8);
     let was = "was Stage 1-8 · 1 Kick · another device than before";
     anew.check(&m, &ds, 100, true);
-    anew.edit(&m, &ds, &snare, &c1);
+    let said = "Snare → Console In 1 · another device than before";
+    assert_eq!(anew.edit(&m, &ds, &snare, &c1), said);
     assert_eq!(anew.list().steps[0].after, was);
     assert!(t.press("Take 2", 10, 10, true));
     carry(&mut t, &mut ds, &[]);
     t.check(&redraw(&ds), &ds, 20, true);
-    t.again(&m, &ds);
+    assert_eq!(t.again(&m, &ds), said);
     t.check(&m, &ds, 5000, true);
     assert_eq!(
         (t.word().as_str(), t.list().steps[0].after.as_str()),

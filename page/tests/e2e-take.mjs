@@ -24,7 +24,7 @@ function dice(seed) {
 }
 
 /** The page of one engine, in one browser, and what is read from it. */
-function pageOf(browser, t, url) {
+export function pageOf(browser, t, url) {
   const { cellAt, until, settled } = t;
   const js = (s) => JSON.stringify(s);
   const box = (sel) => browser.evaluate(`(() => { const r = document.querySelector(${js(sel)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, left: r.left, top: r.top, width: r.width }; })()`);
@@ -32,8 +32,8 @@ function pageOf(browser, t, url) {
     browser,
     box,
     /** The page opened and every engine of it read; `n`: how many. */
-    async open(n, { phone = false, keep = false, width = 1280 } = {}) {
-      await t.viewport(browser, phone, width);
+    async open(n, { phone = false, keep = false, width = 1280, height = 1000 } = {}) {
+      await t.viewport(browser, phone, width, height);
       if (!keep) await browser.evaluate(`localStorage.clear(); sessionStorage.clear()`).catch(() => {});
       await browser.navigate(url);
       await p.read(n);
@@ -150,8 +150,8 @@ export async function takes(browser, t) {
   // One dropped by a press on it, one by its mark in the list; and planned again.
   await page.cell("Vox 2", col(C, 1));
   await page.says("Take 2");
-  ok((await page.lock()).line.endsWith("· let go"), "take: an edit pressed again is dropped");
-  await browser.evaluate(`document.querySelector('#trace button.mk[aria-label^="Cancel: Mix 2 → Stagebox A"]').click()`);
+  ok((await page.lock()).line.endsWith("· dropped"), "take: an edit pressed again is dropped");
+  await browser.evaluate(`document.querySelector('#trace button.mk[aria-label^="Drop: Mix 2 → Stagebox A"]').click()`);
   await page.says("Take 1");
   await page.cell("Mix 2", col(B, 2));
   await page.cell("Vox 2", col(C, 1));
@@ -193,13 +193,13 @@ export async function takes(browser, t) {
   await browser.mouseUp(down);
   await sleep(500);
   l = await page.lock();
-  ok(set(cb, 1) === "off" && l.word === "Take 1" && l.bad && l.line === "Console Out 1 changed elsewhere", `take: the count changed under the press: no take, and it says what changed (${JSON.stringify(l)})`);
+  ok(set(cb, 1) === "off" && l.word === "Take 1" && l.bad && l.line === "Console Out 1 changed since", `take: the count changed under the press: no take, and it says what changed (${JSON.stringify(l)})`);
   await sleep(900);
   await page.press();
   await said(cb, ["Mix 2", "off", "Stage 2", "Mix 2", "Vox 2", "off"], "their change stands, the rest is taken");
   l = await until("the result", async () => ((l) => l.bad && l)(await page.lock()));
   const not = await page.list();
-  ok(/^1 of 2 taken/.test(l.line) && /NOT TAKEN OUT 1 Console ← Stage · 2 In 2 Console Out 1 changed elsewhere\. Plays Mix · 2 In 2 TAKEN 1 OUT 1 Stagebox A ← Stage · 2 In 2 was off PLAN 1 AGAIN/.test(not?.text), `take: the list opens and says which was not taken, why, and what plays now (${JSON.stringify([l.line, not])})`);
+  ok(/^1 of 2 taken/.test(l.line) && /NOT TAKEN OUT 1 Console ← Stage · 2 In 2 Console Out 1 changed since\. Plays Mix · 2 In 2 TAKEN 1 OUT 1 Stagebox A ← Stage · 2 In 2 was off PLAN 1 AGAIN/.test(not?.text), `take: the list opens and says which was not taken, why, and what plays now (${JSON.stringify([l.line, not])})`);
   await t.pressOn(browser, "#trace p.tools button");
   await page.says("Take 1");
   await sleep(900);
@@ -335,7 +335,7 @@ export async function takes(browser, t) {
   await input(cb, "Vox", 1, 2);
   await page.says("Take 1");
   l = await page.lock();
-  ok(l.bad && l.line === "In 1 changed elsewhere" || l.line === "Vox 1 changed elsewhere", `take: a channel with another input is a red cross (${JSON.stringify(l)})`);
+  ok(l.bad && l.line === "In 1 changed since" || l.line === "Vox 1 changed since", `take: a channel with another input is a red cross (${JSON.stringify(l)})`);
   await sleep(900);
   await page.press();
   await said(ca, ["off", "off", "off", "off", "Vox 2", "off"], "and is not taken");
@@ -440,7 +440,7 @@ export async function takes(browser, t) {
   await browser.evaluate(`document.getElementById('lock').click()`);
   await page.says("Locked");
   await until("the question gone", async () => ((x) => x.words === "" && x.value === "1")(await asks(mix)));
-  ok(inputs(ca, "Mix")[0] === 1, "pick: changed elsewhere, or locked, the question goes and nothing is changed");
+  ok(inputs(ca, "Mix")[0] === 1, "pick: changed since, or locked, the question goes and nothing is changed");
   await t.lockTo(browser, "direct");
   await choose(mix, 1, 2);
   await until("changed", () => inputs(ca, "Mix")[0] === 2);
@@ -503,7 +503,7 @@ export async function takes(browser, t) {
   await sleep(300);
   const red = await beside();
   if (SHOTS) await screenshot(browser, join(SHOTS, "take-narrow-red.png"), { x: 0, y: 0, width: 900, height: 700 });
-  ok(quiet.words === "" && red.words === "Console Out 1 changed elsewhere" && red.shown && !red.cut && red.high === quiet.high, `take: at 900 px the red words stand beside the button, in sight, and move nothing (${JSON.stringify([quiet, red])})`);
+  ok(quiet.words === "" && red.words === "Console Out 1 changed since" && red.shown && !red.cut && red.high === quiet.high, `take: at 900 px the red words stand beside the button, in sight, and move nothing (${JSON.stringify([quiet, red])})`);
   for (const [width, there] of [[700, true], [1199, true], [1200, false]]) {
     await t.viewport(browser, false, width);
     const b = await beside();
@@ -528,7 +528,7 @@ export async function takes(browser, t) {
   await other(ca, "Stage", 1, 1);
   await page.says("Take 2");
   l = await page.lock();
-  ok(l.bad && l.line === "Console Out 1 changed elsewhere", `why: a fault after the list was opened is said (${JSON.stringify(l)})`);
+  ok(l.bad && l.line === "Console Out 1 changed since", `why: a fault after the list was opened is said (${JSON.stringify(l)})`);
   await browser.evaluate(`document.getElementById('more').click()`);
   await browser.evaluate(`document.getElementById('sheet-close').click()`);
   await sleep(1200);
@@ -738,7 +738,7 @@ export async function takes(browser, t) {
   await said(cc, ["off", "off", "off", "off", "Mix 1", "Mix 2"], "the first TAKE wins");
   await page2.says("Take 1");
   l = await page2.lock();
-  ok(l.line === "Front fill amp Out 1 changed elsewhere" && (await page2.marks()).includes("Stage 1 → Front fill amp Out 1 refused"), `take: the other person gets the red cross (${JSON.stringify(l)})`);
+  ok(l.line === "Front fill amp Out 1 changed since" && (await page2.marks()).includes("Stage 1 → Front fill amp Out 1 refused"), `take: the other person gets the red cross (${JSON.stringify(l)})`);
   await page2.cell("Stage 1", col(C, 1));
   await page2.says("Take 2");
   await sleep(900);

@@ -30,6 +30,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { PRESS_SETTLE_MS, Peer, enablePlan, newSendPlan, newSubscription, normalUrl, outputColKey, portCountPlan, portsOf, sendNamePlan, sendsOf, subscriptionsOf, useCore } from "../page.mjs";
+import { hands } from "./e2e-hands.mjs";
 import { takePictures, takes } from "./e2e-take.mjs";
 
 // On Linux the whole test runs in a network namespace of its own (unshare: a user and a network
@@ -332,6 +333,9 @@ function sendOpen(ws, message, rej) {
   else rej(new Error("the connection to the browser is closed"));
 }
 
+/** The keys the steps hold down: their code, their number and what they write. */
+const KEY_CODES = { Enter: ["Enter", 13, "\r"], " ": ["Space", 32, " "], Escape: ["Escape", 27], ArrowDown: ["ArrowDown", 40], Control: ["ControlLeft", 17] };
+
 async function startChrome(folder = "chrome") {
   const profile = join(temp, folder);
   const child = spawn(
@@ -382,6 +386,7 @@ async function startChrome(folder = "chrome") {
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   const page = (method, params) => send(method, params, sessionId);
+  const pressed = new Set();
   const errors = [];
   listeners.push((m) => {
     if (m.method === "Runtime.exceptionThrown") errors.push(`${m.params.exceptionDetails.text} ${m.params.exceptionDetails.exception?.description ?? ""}`.trim());
@@ -448,9 +453,23 @@ async function startChrome(folder = "chrome") {
       if (k === "Enter") await page("Input.dispatchKeyEvent", { type: "char", text: "\r", ...base });
       await page("Input.dispatchKeyEvent", { type: "keyUp", ...base });
     },
+    /** A key down, and up; down again before it is up, it repeats, as a keyboard's held key does. */
+    async keyDown(k) {
+      const [code, n, text] = KEY_CODES[k];
+      const autoRepeat = pressed.has(k);
+      pressed.add(k);
+      await page("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", key: k, code, windowsVirtualKeyCode: n, nativeVirtualKeyCode: n, autoRepeat, modifiers: pressed.has("Control") ? 2 : 0, ...(text ? { text, unmodifiedText: text } : {}) });
+    },
+    async keyUp(k) {
+      const [code, n] = KEY_CODES[k];
+      pressed.delete(k);
+      await page("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: n, nativeVirtualKeyCode: n, modifiers: pressed.has("Control") ? 2 : 0 });
+    },
+    /** The mouse moved with its button down. */
+    dragTo: ({ x, y }) => page("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "left", buttons: 1 }),
     async viewport(phone, width = 1280, height = 1000) {
       if (phone) {
-        await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+        await page("Emulation.setDeviceMetricsOverride", { width: width === 1280 ? 390 : width, height: height === 1000 ? 844 : height, deviceScaleFactor: 2, mobile: true });
         await page("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
       } else {
         await page("Emulation.setTouchEmulationEnabled", { enabled: false });
@@ -568,7 +587,8 @@ async function startFirefox() {
         actions: [{ type: "pointer", id: type, parameters: { pointerType: type }, actions: steps }],
       });
     const at = ({ x, y }) => ({ x: Math.round(x), y: Math.round(y) });
-    const KEYS = { Enter: "\uE007", Tab: "\uE004", Escape: "\uE00C" };
+    const KEYS = { Enter: "\uE007", Tab: "\uE004", Escape: "\uE00C", ArrowDown: "\uE015", Control: "\uE009" };
+    const keyboard = (type, k) => send("input.performActions", { context, actions: [{ type: "key", id: "keyboard", actions: [{ type, value: KEYS[k] ?? k }] }] });
     return {
       child,
       evaluate,
@@ -604,10 +624,14 @@ async function startFirefox() {
           context,
           actions: [{ type: "key", id: "keyboard", actions: [{ type: "keyDown", value: KEYS[k] ?? k }, { type: "keyUp", value: KEYS[k] ?? k }] }],
         }),
+      // Down again before it is up, it repeats (WebDriver's own rule).
+      keyDown: (k) => keyboard("keyDown", k),
+      keyUp: (k) => keyboard("keyUp", k),
+      dragTo: (p) => pointer("mouse", [{ type: "pointerMove", ...at(p) }]),
       viewport: (phone, width = 1280, height = 1000) =>
         send("browsingContext.setViewport", {
           context,
-          viewport: phone ? { width: 390, height: 844 } : { width, height },
+          viewport: phone ? { width: width === 1280 ? 390 : width, height: height === 1000 ? 844 : height } : { width, height },
           devicePixelRatio: phone ? 2 : 1,
         }),
       async clip(r) {
@@ -730,8 +754,8 @@ const pressOn = async (b, selector) => {
 };
 const key = (b, k, code = k, keyCode = 0) => b.key(k, code, keyCode);
 
-async function viewport(browser, phone, width = 1280) {
-  await browser.viewport(phone, width);
+async function viewport(browser, phone, width = 1280, height = 1000) {
+  await browser.viewport(phone, width, height);
   await sleep(400);
 }
 
@@ -3448,7 +3472,7 @@ try {
   // E2E_SCENE=<name>[,<name>...]: these scenes alone, one after another in one browser (mockup
   // with SCREENSHOTS: its shots).
   if (process.env.E2E_SCENE) {
-    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, take, takepictures: (b) => take(b, takePictures) };
+    const scenes = { moved: movedUnderThePointer, mockup: mockupScene, link: linkSign, asleep, unit: replacedUnit, home: homeComesLate, take, hands: (b) => take(b, hands), takepictures: (b) => take(b, takePictures) };
     current = FIREFOX ? await startFirefox() : await startChrome();
     for (const name of process.env.E2E_SCENE.split(",")) {
       if (!scenes[name]) throw new Error(`no scene ${name}: ${Object.keys(scenes).join(", ")}`);
@@ -3468,6 +3492,7 @@ try {
   await asleep(browser);
   await replacedUnit(browser);
   await take(browser);
+  await take(browser, hands);
   browser.close();
 } catch (e) {
   if (e !== null) failures += 1;
