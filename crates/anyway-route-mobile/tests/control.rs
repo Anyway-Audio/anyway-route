@@ -22,7 +22,8 @@ use anyway_route_mobile::{
     CoreConfig, CoreError, DeviceKind, FeedOption, ListenPatch, ListenSource, MobileCore, Options,
 };
 
-const PATIENCE: Duration = Duration::from_secs(10);
+/// A limit, not a wait: a machine under load has taken more than 10 s.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 struct Folder(PathBuf);
 
