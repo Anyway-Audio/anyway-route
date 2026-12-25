@@ -63,6 +63,8 @@ const ENDS_KEPT: Duration = Duration::from_secs(600);
 /// many times in a row it gives none. Counted, not timed: a computer that slept is no reason.
 const ALIVE_EVERY: Duration = Duration::from_secs(4);
 const ALIVE_MISSED: u32 = 3;
+/// The same of a page that has given none since it was loaded, which may have much to do first.
+const ALIVE_FIRST: u32 = 15;
 
 /// How long the core may take to show the engine chosen.
 const CHOSEN: Duration = Duration::from_millis(500);
@@ -111,8 +113,12 @@ struct Shell {
     ends: Mutex<Vec<Instant>>,
     /// Not even the app's own page stays.
     ended: AtomicBool,
+    /// The page has given a sign of life since it was loaded.
+    lived: AtomicBool,
+    /// It has not, for longer than one that has may take.
+    busy: AtomicBool,
     /// The signs of life asked for since the page last gave one.
-    missed: Arc<AtomicU32>,
+    missed: AtomicU32,
     /// The last notification was not taken by the system.
     unnotified: AtomicBool,
     /// The person is being asked about an address.
@@ -255,7 +261,9 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         covered: AtomicBool::new(false),
         ends: Mutex::new(Vec::new()),
         ended: AtomicBool::new(false),
-        missed: Arc::new(AtomicU32::new(0)),
+        lived: AtomicBool::new(false),
+        busy: AtomicBool::new(false),
+        missed: AtomicU32::new(0),
         unnotified: AtomicBool::new(false),
         asking: AtomicBool::new(false),
         unsure: Mutex::new(None),
@@ -497,15 +505,23 @@ fn watch_page(app: &AppHandle) {
         };
         let seen = w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true);
         if !seen || !lock(&shell.guard).on_page() {
-            return shell.missed.store(0, Ordering::SeqCst);
+            return shell.alive(app);
         }
-        if shell.missed.load(Ordering::SeqCst) >= ALIVE_MISSED {
-            shell.missed.store(0, Ordering::SeqCst);
+        let missed = shell.missed.fetch_add(1, Ordering::SeqCst);
+        let lived = shell.lived.load(Ordering::SeqCst);
+        if missed >= if lived { ALIVE_MISSED } else { ALIVE_FIRST } {
+            shell.alive(app);
             return shell.ended(&w, false);
         }
-        shell.missed.fetch_add(1, Ordering::SeqCst);
-        let missed = shell.missed.clone();
-        let answer = move |_| missed.store(0, Ordering::SeqCst);
+        if missed >= ALIVE_MISSED && !shell.busy.swap(true, Ordering::SeqCst) {
+            refresh_soon(app);
+        }
+        let to = app.clone();
+        let answer = move |_| {
+            let shell = to.state::<Shell>();
+            shell.lived.store(true, Ordering::SeqCst);
+            shell.alive(&to);
+        };
         said("a sign of life", w.eval_with_callback("1", answer));
     });
 }
@@ -719,6 +735,14 @@ impl Shell {
         });
     }
 
+    /// Nothing is missed of the page.
+    fn alive(&self, app: &AppHandle) {
+        self.missed.store(0, Ordering::SeqCst);
+        if self.busy.swap(false, Ordering::SeqCst) {
+            refresh_soon(app);
+        }
+    }
+
     /// What the core says, and what does not work in this window, which only the shell knows.
     fn with_own(&self, mut shown: Shown) -> Shown {
         // Not for want of notifications: who refused them on purpose would have the tray's mark of
@@ -727,6 +751,7 @@ impl Shell {
         let own = [
             (&self.ended, say::WINDOW_ENDED),
             (&self.unnotified, say::NOTICES_FAIL),
+            (&self.busy, say::BUSY),
         ];
         let mut all: Vec<String> = shown.trouble.take().into_iter().collect();
         all.extend(
@@ -892,7 +917,11 @@ impl Shell {
     fn onward(&self, window: &WebviewWindow) -> tauri::Result<()> {
         let next = lock(&self.guard).next();
         match next.filter(|_| self.ruled.load(Ordering::SeqCst)) {
-            Some(url) => window.navigate(url),
+            Some(url) => {
+                self.lived.store(false, Ordering::SeqCst);
+                self.alive(window.app_handle());
+                window.navigate(url)
+            }
             None => Ok(()),
         }
     }
