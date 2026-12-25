@@ -165,6 +165,14 @@ function Start-Engine {
 }
 $wvProcs = { Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'audio\.anyway\.desktop' } }
 
+function Reset-App([string]$why) {
+    # Whatever is left of an earlier start (a program of this job's own), and what the app kept: a clean start.
+    $left = @(Get-CimInstance Win32_Process -Filter "Name = 'anyway-desktop.exe'" -ErrorAction SilentlyContinue)
+    Write-Host "  [$why] anyway-desktop processes already there: $($left.Count) $(($left | ForEach-Object { "pid $($_.ProcessId) parent $($_.ParentProcessId) since $($_.CreationDate.ToString('HH:mm:ss'))" }) -join '; ')"
+    foreach ($x in $left) { Stop-Process -Id $x.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 2
+    foreach ($d in @((Join-Path $env:APPDATA 'audio.anyway.desktop'), (Join-Path $env:LOCALAPPDATA 'audio.anyway.desktop'))) { if (Test-Path $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue } }
+}
 function Wait-Until([scriptblock]$cond, [int]$seconds) {
     $t0 = Get-Date
     while (((Get-Date) - $t0).TotalSeconds -lt $seconds) { if (& $cond) { return [int]((Get-Date) - $t0).TotalSeconds }; Start-Sleep -Milliseconds 500 }
@@ -177,6 +185,7 @@ function Finish {
 }
 
 if ($Part -eq 'lives') {
+    Reset-App 'lives start'
     $eng = Start-Engine
     $app = Start-App
     Start-Sleep -Seconds 20
@@ -301,6 +310,7 @@ function Scene([string]$name, [int]$seconds, [scriptblock]$during = $null, [scri
     Write-Host "=== scene $name"
     Set-Content $scene $name
     Set-Content $slog ''
+    Reset-App "scene $name"
     [void](Starts)
     $limited = $true
     $app = Start-App
@@ -419,6 +429,7 @@ Scene 'hang' 120 {
 # the page's port stopped while the engine lives
 Write-Host '=== the page''s port stopped while the engine lives'
 Set-Content $scene 'quiet'
+Reset-App 'port scene'
 $app = Start-App
 Start-Sleep -Seconds 15
 Write-Host "--- engine lives, page served: windows $(@(Shown $app).Count); text: $(Window-Text $app)"
