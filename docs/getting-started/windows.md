@@ -1,6 +1,6 @@
 # Install on Windows (not supported yet)
 
-**Anyway Route is not supported on Windows yet.** It has been built and tested on one Windows computer, but it has never been run on a real audio network. Sending audio from Windows is known not to work in tests. Install it only to try it and to tell us what happens, in [GitHub issues](https://github.com/Anyway-Audio/anyway-route/issues).
+**Anyway Route is not supported on Windows yet.** It has been built and tested on one Windows computer, but it has never been run on a real audio network. Sending from Windows worked in a test on a wired network with other computers: Route sending silence from its null card, and the `anyway` program sending a tone, arrived right on Linux, on a Mac and on Windows. Real sound from a sound card on Windows has not been sent: it has no virtual sound card yet. Install it only to try it and to tell us what happens, in [GitHub issues](https://github.com/Anyway-Audio/anyway-route/issues).
 
 For Windows 10 or 11 on a 64-bit Intel or AMD processor.
 
