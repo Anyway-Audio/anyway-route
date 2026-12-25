@@ -105,6 +105,13 @@
         <File Id="RouteLoop" Source="$(var.ScriptDir)\route-loop.ps1" />
         <File Id="OpenPage" Source="$(var.ScriptDir)\open-page.ps1" />
         <File Id="SetupTask" Source="$(var.ScriptDir)\setup-task.ps1" />
+<?ifdef AppExe?>
+        <!-- Says "the engine is installed" to the next MSI (its name is the one beta.6 used for its
+             Start-menu link). The link itself is made by anyway-setup.ps1 (engine-link): only
+             when the app is not installed. -->
+        <RegistryValue Root="HKLM" Key="Software\Anyway Audio\Anyway Route" Name="StartMenuLink"
+                       Type="integer" Value="1" />
+<?endif?>
       </Component>
       <Component Id="EngineDocs" Guid="d45b4f71-cb67-481f-bd16-fbbdcdfff45d" Bitness="always64">
         <File Id="License" Source="$(var.DocDir)\LICENSE" KeyPath="yes" />
@@ -122,9 +129,13 @@
     <ComponentGroup Id="SharedFiles" Directory="INSTALLFOLDER">
       <Component Id="SetupScript" Guid="f07298cb-2446-4423-ae4a-f6d21e555767" Bitness="always64">
         <File Id="AnywaySetup" Source="$(var.ScriptDir)\anyway-setup.ps1" KeyPath="yes" />
+<?ifdef AppExe?>
+        <File Id="EngineIcon" Name="anyway.ico" Source="$(var.ScriptDir)\anyway.ico" />
+<?endif?>
       </Component>
     </ComponentGroup>
 
+<?ifndef AppExe?>
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuLink" Guid="96dcbc17-56e3-4894-8d51-7acd285d99f5" Bitness="always64">
         <Shortcut Id="OpenPageShortcut"
@@ -139,12 +150,25 @@
                        Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>
+<?endif?>
 
+<?ifdef AppExe?>
+    <!-- An update brings what was there and nothing else: from beta.6 (the engine alone) the
+         engine alone; after the user removed a feature, the other one alone. A new install, or
+         ADDLOCAL=..., has both. -->
+    <Property Id="WASAPP"><RegistrySearch Id="WasAppSearch" Root="HKLM" Key="SOFTWARE\Anyway Audio\Anyway" Name="StartMenuEntry" Type="raw" Bitness="always64" /></Property>
+    <Property Id="WASENGINE"><RegistrySearch Id="WasEngineSearch" Root="HKLM" Key="SOFTWARE\Anyway Audio\Anyway Route" Name="StartMenuLink" Type="raw" Bitness="always64" /></Property>
+<?endif?>
     <Feature Id="Engine" Title="Engine" Level="1" Display="2" AllowAbsent="yes" AllowAdvertise="no"
              Description="Plays and routes the audio. It starts when you sign in and goes on when the app is closed.">
       <ComponentGroupRef Id="EngineFiles" />
       <ComponentGroupRef Id="SharedFiles" />
+<?ifdef AppExe?>
+      <Level Value="0" Condition="WIX_UPGRADE_DETECTED AND WASAPP AND NOT WASENGINE AND NOT ADDLOCAL AND NOT ADDDEFAULT" />
+<?endif?>
+<?ifndef AppExe?>
       <ComponentRef Id="StartMenuLink" />
+<?endif?>
     </Feature>
 
 <?ifdef AppExe?>
@@ -190,6 +214,7 @@
       <ComponentGroupRef Id="AppFiles" />
       <ComponentGroupRef Id="SharedFiles" />
       <ComponentRef Id="AppStartMenu" />
+      <Level Value="0" Condition="WIX_UPGRADE_DETECTED AND WASENGINE AND NOT WASAPP AND NOT ADDLOCAL AND NOT ADDDEFAULT" />
     </Feature>
 <?endif?>
 
@@ -258,6 +283,18 @@
                   Execute="deferred" Impersonate="no" Return="ignore" />
 
 <?ifdef AppExe?>
+    <!-- The Start-menu link "Anyway Route" (the page in the browser) exists only where the engine
+         is installed and the app is not: the app's own entry is then the one. -->
+    <SetProperty Id="EngineLinkOn" Sequence="execute" Before="EngineLinkOn"
+                 Value="&quot;$(var.PS)&quot; $(var.PSARGS) -File &quot;[INSTALLFOLDER]anyway-setup.ps1&quot; engine-link on &quot;[INSTALLFOLDER]&quot;" />
+    <SetProperty Id="EngineLinkOff" Sequence="execute" Before="EngineLinkOff"
+                 Value="&quot;$(var.PS)&quot; $(var.PSARGS) -File &quot;[INSTALLFOLDER]anyway-setup.ps1&quot; engine-link off &quot;[INSTALLFOLDER]&quot;" />
+    <SetProperty Id="EngineLinkGone" Sequence="execute" Before="EngineLinkGone"
+                 Value="&quot;$(var.PS)&quot; $(var.PSARGS) -File &quot;[INSTALLFOLDER]anyway-setup.ps1&quot; engine-link off &quot;[INSTALLFOLDER]&quot;" />
+    <CustomAction Id="EngineLinkGone" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="EngineLinkOn" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="EngineLinkOff" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="ignore" />
+
     <!-- The app is closed (and only the app) before its file is replaced or removed. Audio is
          the engine's, and goes on. -->
     <SetProperty Id="AppStop" Sequence="execute" Before="AppStop"
@@ -293,18 +330,21 @@
                   Execute="deferred" Impersonate="no" Return="ignore" />
 
     <InstallExecuteSequence>
-      <Custom Action="TaskRemoveRollback" Before="TaskRemove" Condition="(&amp;Engine=2 AND !Engine=3) OR (&amp;Engine=3 AND !Engine=3 AND REINSTALL)" />
+      <Custom Action="TaskRemoveRollback" Before="TaskRemove" Condition="!Engine=3 AND (REMOVE~=&quot;ALL&quot; OR &amp;Engine=2 OR REINSTALL~=&quot;ALL&quot; OR REINSTALL&gt;&lt;&quot;Engine&quot;)" />
 <?ifdef AppExe?>
-      <Custom Action="TaskRemove" Before="AppStop" Condition="(&amp;Engine=2 AND !Engine=3) OR (&amp;Engine=3 AND !Engine=3 AND REINSTALL)" />
-      <Custom Action="AppStop" Before="ForgetAutostart" Condition="(&amp;App=2 AND !App=3) OR (&amp;App=3 AND !App=3 AND REINSTALL)" />
+      <Custom Action="TaskRemove" Before="AppStop" Condition="!Engine=3 AND (REMOVE~=&quot;ALL&quot; OR &amp;Engine=2 OR REINSTALL~=&quot;ALL&quot; OR REINSTALL&gt;&lt;&quot;Engine&quot;)" />
+      <Custom Action="AppStop" Before="ForgetAutostart" Condition="!App=3 AND (REMOVE~=&quot;ALL&quot; OR &amp;App=2 OR REINSTALL~=&quot;ALL&quot; OR REINSTALL&gt;&lt;&quot;App&quot;)" />
       <Custom Action="ForgetAutostart" Before="ForgetData" Condition="&amp;App=2 AND !App=3 AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="WebView2" After="InstallFiles" Condition="&amp;App=3 AND NOT !App=3" />
+      <Custom Action="EngineLinkGone" Before="ForgetData" Condition="!Engine=3 AND (REMOVE~=&quot;ALL&quot; OR &amp;Engine=2)" />
+      <Custom Action="EngineLinkOn" After="TaskAdd" Condition="(&amp;Engine=3 OR (!Engine=3 AND NOT &amp;Engine=2)) AND NOT (&amp;App=3 OR (!App=3 AND NOT &amp;App=2))" />
+      <Custom Action="EngineLinkOff" After="EngineLinkOn" Condition="(&amp;Engine=3 OR (!Engine=3 AND NOT &amp;Engine=2)) AND (&amp;App=3 OR (!App=3 AND NOT &amp;App=2))" />
 <?else?>
-      <Custom Action="TaskRemove" Before="ForgetData" Condition="(&amp;Engine=2 AND !Engine=3) OR (&amp;Engine=3 AND !Engine=3 AND REINSTALL)" />
+      <Custom Action="TaskRemove" Before="ForgetData" Condition="!Engine=3 AND (REMOVE~=&quot;ALL&quot; OR &amp;Engine=2 OR REINSTALL~=&quot;ALL&quot; OR REINSTALL&gt;&lt;&quot;Engine&quot;)" />
 <?endif?>
       <Custom Action="ForgetData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
-      <Custom Action="TaskAddRollback" After="InstallFiles" Condition="&amp;Engine=3 AND (NOT !Engine=3 OR REINSTALL)" />
-      <Custom Action="TaskAdd" After="TaskAddRollback" Condition="&amp;Engine=3 AND (NOT !Engine=3 OR REINSTALL)" />
+      <Custom Action="TaskAddRollback" After="InstallFiles" Condition="(&amp;Engine=3 AND NOT !Engine=3) OR (!Engine=3 AND (REINSTALL~=&quot;ALL&quot; OR REINSTALL&gt;&lt;&quot;Engine&quot;))" />
+      <Custom Action="TaskAdd" After="TaskAddRollback" Condition="(&amp;Engine=3 AND NOT !Engine=3) OR (!Engine=3 AND (REINSTALL~=&quot;ALL&quot; OR REINSTALL&gt;&lt;&quot;Engine&quot;))" />
     </InstallExecuteSequence>
 
 <?ifdef AppExe?>

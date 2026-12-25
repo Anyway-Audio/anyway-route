@@ -19,6 +19,8 @@ that runs in it is the stand-in: nothing in these tests sends a packet.
 
   ./packaging/windows/test/run-tests.ps1 -Wix wix -Beta6Msi anyway-route-0.1.0-beta.6-x86_64-pc-windows-msvc.msi
 
+-TryBeta6Repair repairs the released beta.6 MSI with its engine running: on 2026-12-25 that made the computer restart, with and without /norestart; never on a computer that is in use.
+
 -StartByTask also lets the installer start the engine through its scheduled task, which needs a
 user signed in at the screen (a flash of a hidden window may show): without it every install is
 NOSTART=1 and the test starts the stand-in itself. -AppExe takes a real anyway-desktop.exe in
@@ -33,6 +35,7 @@ param(
     [string]$RepoRoot,
     [string]$WorkDir = (Join-Path $env:TEMP 'anyway-msi-tests'),
     [switch]$StartByTask,
+    [switch]$TryBeta6Repair,
     [switch]$KeepWork
 )
 
@@ -172,7 +175,7 @@ try {
     Section 'The MSI as built'
     function Query-Msi([string]$msi, [string]$sql) {
         $db = $installer.OpenDatabase($msi, 0)
-        try { $v = $db.OpenView($sql) } catch { return , @() }   # no such table: no rows
+        try { $v = $db.OpenView($sql) } catch { return }   # no such table: no rows
         $v.Execute() | Out-Null
         $rows = @()
         $n = (($sql -split ' FROM ')[0] -split ',').Count
@@ -182,19 +185,19 @@ try {
         }
         $v.Close() | Out-Null
         $v = $null; $db = $null; [GC]::Collect(); [GC]::WaitForPendingFinalizers()
-        return , $rows
+        return $rows
     }
     $feat = @(Query-Msi $full7 'SELECT Feature, Level, Display FROM Feature') | Sort-Object
     Check ($feat.Count -eq 2 -and $feat[0] -like 'App|1|1' -and $feat[1] -like 'Engine|1|2') "features App and Engine, both level 1 (on by default): $($feat -join ' ; ')"
     Check (-not ($feat -match 'SoundCard')) 'no sound card feature in the MSI'
-    $aumid = Query-Msi $full7 'SELECT PropertyKey, PropertyValue FROM MsiShortcutProperty'
+    $aumid = @(Query-Msi $full7 'SELECT PropertyKey, PropertyValue FROM MsiShortcutProperty')
     Check ($aumid -contains 'System.AppUserModel.ID|audio.anyway.desktop') "the app's Start entry carries the AppUserModelID audio.anyway.desktop: $($aumid -join ' ; ')"
-    $run = Query-Msi $full7 "SELECT ``Root``, ``Key`` FROM Registry WHERE ``Key`` LIKE '%Run%'" 
+    $run = @(Query-Msi $full7 "SELECT ``Root``, ``Key`` FROM Registry WHERE ``Key`` LIKE '%Run%'")
     Check ($run.Count -eq 0) 'the MSI writes no start-at-sign-in entry'
-    $featE = Query-Msi $eng7 'SELECT Feature FROM Feature'
+    $featE = @(Query-Msi $eng7 'SELECT Feature FROM Feature')
     Check ($featE.Count -eq 1 -and $featE[0] -eq 'Engine') 'the engine-only MSI has one feature'
-    Check ((Query-Msi $eng7 "SELECT Dialog FROM Dialog").Count -eq 0) 'the engine-only MSI has no dialogs'
-    $dlg = Query-Msi $full7 'SELECT Dialog FROM Dialog'
+    Check (@(Query-Msi $eng7 "SELECT Dialog FROM Dialog").Count -eq 0) 'the engine-only MSI has no dialogs'
+    $dlg = @(Query-Msi $full7 'SELECT Dialog FROM Dialog')
     Check ($dlg -contains 'InstallChoiceDlg' -and $dlg -contains 'CustomizeDlg') 'the full MSI has the Install/Customize dialog and the feature list'
 
     # ---- the sound card is refused, and compiles only when asked --------------------------------
@@ -214,7 +217,7 @@ try {
         -loc (Join-Path $win 'anyway-en-us.wxl') -d Version=0.1.0-beta.7 -d MsiVersion=0.1.307 -d "BinDir=$(Join-Path $WorkDir 'bin-0.1.0-beta.7')" -d "DocDir=$(Join-Path $WorkDir 'docs')" `
         -d "ScriptDir=$win" -d "AppExe=$(Join-Path $WorkDir 'app-0.1.0-beta.7\anyway-desktop.exe')" -d WithCard=1 -d "CardDir=$cardDir" -o $cardMsi 2>&1 | Out-Null
     if (Test-Path $cardMsi) {
-        $cf = Query-Msi $cardMsi "SELECT Feature, Level, Display FROM Feature WHERE Feature = 'SoundCard'"
+        $cf = @(Query-Msi $cardMsi "SELECT Feature, Level, Display FROM Feature WHERE Feature = 'SoundCard'")
         Check ($cf.Count -eq 1 -and $cf[0] -like 'SoundCard|2|*') "with WithCard the feature is level 2 (not on by default) and hidden: $($cf -join ' ; ')"
         Remove-Item -LiteralPath $cardMsi -Force -ErrorAction SilentlyContinue
     } else { Check $false 'the card source did not compile' }
@@ -247,7 +250,7 @@ try {
     Check (@(Get-Apps).Count -eq 1 -and @(Get-Apps)[0].DisplayName -eq 'Anyway' -and @(Get-Apps)[0].DisplayVersion -eq '0.1.307') 'one entry in Apps: Anyway 0.1.307'
     Check ((Test-Path "$engineDir\anyway-route.exe") -and (Test-Path "$engineDir\setup-task.ps1") -and (Test-Path "$engineDir\LICENSE")) 'engine files'
     Check ((Test-Path "$appDir\anyway-desktop.exe") -and (Test-Path "$appDir\anyway.ico") -and (Test-Path "$appDir\LICENSE")) 'app files'
-    Check ((Test-Path (Join-Path $startMenu 'Anyway.lnk')) -and (Test-Path (Join-Path $startMenu 'Anyway Route.lnk'))) 'two Start-menu entries: Anyway (app) and Anyway Route (opens the page)'
+    Check ((Test-Path (Join-Path $startMenu 'Anyway.lnk')) -and -not (Test-Path (Join-Path $startMenu 'Anyway Route.lnk'))) 'one Start-menu entry, Anyway: the page link Anyway Route only appears without the app'
     # The Start menu's index takes a few seconds to see a new entry.
     [void](Wait-Until { @(Get-StartApps -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'Anyway' }).Count -gt 0 } 30)
     $sa = @(Get-StartApps -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'Anyway' })
@@ -286,10 +289,11 @@ try {
     Check ((Get-FeatureState 'App') -ne 3 -and (Get-FeatureState 'Engine') -eq 3) 'Engine installed, App not'
     Check (@(Get-Apps).Count -eq 1) 'still one entry in Apps'
     Check ((Get-FileHash (Join-Path $appRoaming 'settings.json')).Hash -eq $settingsHash) "the app's settings are kept when only the app is removed"
+    Check ((Test-Path (Join-Path $startMenu 'Anyway Route.lnk')) -and -not (Test-Path (Join-Path $startMenu 'Anyway.lnk'))) 'engine without the app: the Anyway Route link is there'
 
     $r = Invoke-Msi 'add-app' @('/i', "`"$full7`"", 'ADDLOCAL=App')
     Check ($r.Code -eq 0) "ADDLOCAL=App exit $($r.Code)"
-    Check ((Test-Path "$appDir\anyway-desktop.exe") -and (Test-Path (Join-Path $startMenu 'Anyway.lnk'))) 'app back'
+    Check ((Test-Path "$appDir\anyway-desktop.exe") -and (Test-Path (Join-Path $startMenu 'Anyway.lnk')) -and -not (Test-Path (Join-Path $startMenu 'Anyway Route.lnk'))) 'app back, and the Anyway Route link is gone again'
     Check ((-not $eng.HasExited) -and (Get-Procs 'anyway-route' $engineDir).Count -eq 1) 'the engine was not restarted and not doubled'
     Check (@(Get-Rules).Count -eq 2 -and @(Get-ScheduledTask -TaskName 'Anyway Route').Count -eq 1) 'two rules, one task'
     $app = Start-Stub "$appDir\anyway-desktop.exe" @()
@@ -304,14 +308,15 @@ try {
 
     $r = Invoke-Msi 'add-engine' @('/i', "`"$full7`"", 'ADDLOCAL=Engine', 'NOSTART=1')
     Check ($r.Code -eq 0) "ADDLOCAL=Engine exit $($r.Code)"
-    Check ((Get-Task) -and @(Get-Rules).Count -eq 2 -and (Test-Path "$engineDir\anyway-route.exe") -and (Test-Path (Join-Path $startMenu 'Anyway Route.lnk'))) 'engine back: task, rules, files, link'
+    Check ((Get-Task) -and @(Get-Rules).Count -eq 2 -and (Test-Path "$engineDir\anyway-route.exe") -and -not (Test-Path (Join-Path $startMenu 'Anyway Route.lnk'))) 'engine back: task, rules, files (no page link: the app is there)'
     Check (-not $app.HasExited) 'the app was not touched'
     Check (@(Get-Apps).Count -eq 1) 'still one entry in Apps'
 
     # Repair: with the engine running, the engine is stopped and put back, once.
     $eng = Start-Stub "$engineDir\anyway-route.exe" @('run')
+    if ($app.HasExited) { $app = Start-Stub "$appDir\anyway-desktop.exe" @() }
     $r = Invoke-Msi 'repair' @('/fa', "`"$full7`"", 'NOSTART=1')
-    Check ($r.Code -eq 0) "repair exit $($r.Code)"
+    Check ($r.Code -eq 0) "repair with engine and app running: exit $($r.Code) (1641 would be a restart, 3010 one asked for)"
     Check ($eng.HasExited -and @(Get-Rules).Count -eq 2 -and @(Get-ScheduledTask -TaskName 'Anyway Route').Count -eq 1) 'repair replaced the engine file (stopped it) and left one task and two rules'
 
     # ---- update to the next build, with both running ---------------------------------------------------
@@ -383,16 +388,26 @@ try {
         Set-Content -LiteralPath (Join-Path $routes 'patch.log') -Value 'history'
         $routesHash = (Get-FileHash (Join-Path $routes 'test-route.txt')).Hash
         $eng = Start-Stub "$engineDir\anyway-route.exe" @('run')
+        # Does beta.6 itself restart a computer when it is repaired with the engine running? (Only
+        # the command line says no restart; the exit code says whether it wanted one: 3010.)
+        if ($TryBeta6Repair) {
+        $r = Invoke-Msi 'repair-beta6' @('/fa', "`"$Beta6Msi`"", 'NOSTART=1')
+        Write-Host "  info  beta.6 repaired with the engine running: exit $($r.Code) (0 no restart wanted; 3010 beta.6 wants one, 1641 it would have done it)"
+        }
+        Copy-Item -LiteralPath (Join-Path $stub6 'anyway-route.exe') -Destination "$engineDir\anyway-route.exe" -Force -ErrorAction SilentlyContinue
+        if ($eng.HasExited) { $eng = Start-Stub "$engineDir\anyway-route.exe" @('run') }
         # The loop runs it again if it ends: start it the way the task does, when asked.
         $noStart = if ($StartByTask) { @() } else { @('NOSTART=1') }
         $r = Invoke-Msi 'update-from-beta6' (@('/i', "`"$full7`"") + $noStart)
-        Check ($r.Code -eq 0) "update from beta.6 exit $($r.Code)"
+        Check ($r.Code -in 0, 3010 -and $r.Code -ne 1641) "update from beta.6 with the engine running: exit $($r.Code) (never 1641)"
         Check (@(Get-Products).Count -eq 1 -and @(Get-Apps).Count -eq 1 -and @(Get-Apps)[0].DisplayVersion -eq '0.1.307') 'one product, one entry in Apps, 0.1.307: nothing doubled'
         Check ($eng.HasExited) 'the beta.6 engine was stopped for its file to be replaced (the old MSI does that)'
         Check ((Get-InstalledVersion "$engineDir\anyway-route.exe") -eq 'anyway-route 0.1.0-beta.7') 'the engine file is the new one'
-        Check ((Test-Path "$appDir\anyway-desktop.exe") -and (Get-FeatureState 'App') -eq 3) 'the app came with the update (both features are on by default)'
+        Check (-not (Test-Path $appDir) -and (Get-FeatureState 'App') -ne 3 -and (Get-FeatureState 'Engine') -eq 3) 'the update brought only the engine, as beta.6 had: no app unasked'
         Check (@(Get-ScheduledTask -TaskName 'Anyway Route').Count -eq 1 -and @(Get-Rules).Count -eq 2) 'one task, two firewall rules'
-        Check ((Test-Path (Join-Path $startMenu 'Anyway Route.lnk')) -and (Test-Path (Join-Path $startMenu 'Anyway.lnk'))) 'Start entries: the old link and the new one, once each'
+        Check ((Test-Path (Join-Path $startMenu 'Anyway Route.lnk')) -and -not (Test-Path (Join-Path $startMenu 'Anyway.lnk'))) 'Start menu: the one Anyway Route link, once'
+        $r2 = Invoke-Msi 'add-app-to-updated' @('/i', "`"$full7`"", 'ADDLOCAL=App')
+        Check ($r2.Code -eq 0 -and (Test-Path "$appDir\anyway-desktop.exe") -and (Test-Path (Join-Path $startMenu 'Anyway.lnk')) -and -not (Test-Path (Join-Path $startMenu 'Anyway Route.lnk'))) 'the app can be added afterwards; its entry takes the place of the link'
         Check ((Get-FileHash (Join-Path $routes 'test-route.txt')).Hash -eq $routesHash -and (Test-Path (Join-Path $routes 'patch.log'))) 'routes and history kept'
         if ($StartByTask) {
             Check (Wait-Until { (Get-Procs 'anyway-route' $engineDir).Count -eq 1 }) 'the task started exactly one engine'
@@ -435,6 +450,19 @@ finally {
     if (@(Get-Products).Count -and $Beta6Msi) { Start-Process msiexec.exe -ArgumentList '/x', "`"$Beta6Msi`"", '/qn', '/norestart' -Wait | Out-Null }
     foreach ($d in $routes, $appRoaming, $appLocal, $engineLocal) { if (Test-Path $d) { Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue } }
     Remove-ItemProperty 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name 'AnywayTestAutostart' -ErrorAction SilentlyContinue
+    # A file in use (the beta.6 repair) can leave a replace-at-restart entry for our own folder:
+    # take out those pairs, so that no file of ours comes back at the next restart.
+    $sm = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager'
+    $pend = @((Get-ItemProperty $sm -Name PendingFileRenameOperations -ErrorAction SilentlyContinue).PendingFileRenameOperations)
+    if ($pend.Count -and ($pend -match 'Program Files\\Anyway')) {
+        $keep = New-Object System.Collections.Generic.List[string]
+        for ($i = 0; $i + 1 -lt $pend.Count; $i += 2) {
+            if (($pend[$i] + $pend[$i + 1]) -notmatch 'Program Files\\Anyway') { $keep.Add($pend[$i]); $keep.Add($pend[$i + 1]) }
+        }
+        Write-Host "  note  removed $(($pend.Count - $keep.Count) / 2) replace-at-restart entries of ours"
+        if ($keep.Count) { Set-ItemProperty $sm -Name PendingFileRenameOperations -Value $keep.ToArray() -Type MultiString }
+        else { Remove-ItemProperty $sm -Name PendingFileRenameOperations }
+    }
 }
 
 Section 'The computer afterwards'

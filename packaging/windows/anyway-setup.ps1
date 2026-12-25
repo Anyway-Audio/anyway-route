@@ -3,6 +3,9 @@
 
 # Run by the MSI (anyway-route.wxs), elevated, from the folder it installed into. One action
 # per run:
+#   engine-link on|off <engine folder>  makes or removes the Start-menu link "Anyway Route" (opens the
+#                             routing page in the browser): there only while the engine is
+#                             installed without the app, whose own entry is then the one.
 #   stop-app <folder>         closes anyway-desktop.exe run from <folder> (and no other program):
 #                             the window first, then the process. The engine is the engine's own
 #                             business and is never touched here.
@@ -25,14 +28,19 @@
 
 param(
     [Parameter(Mandatory = $true, Position = 0)]
-    [ValidateSet('stop-app', 'webview2', 'forget-autostart', 'forget-data', 'card-install', 'card-remove')]
+    [ValidateSet('engine-link', 'stop-app', 'webview2', 'forget-autostart', 'forget-data', 'card-install', 'card-remove')]
     [string]$Action,
     [Parameter(Position = 1)][string]$Folder,
+    [Parameter(Position = 2)][string]$EngineFolder,
     [switch]$Force,
     [string]$Url = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
 )
 
 $ErrorActionPreference = 'Stop'
+# A folder ends in a backslash in the MSI's command line, and a backslash before the closing quote
+# is read as part of the quote: take both off.
+if ($Folder) { $Folder = $Folder.Trim('"').TrimEnd('\') }
+if ($EngineFolder) { $EngineFolder = $EngineFolder.Trim('"').TrimEnd('\') }
 
 # What the app keeps for each user, by its identifier (audio.anyway.desktop, as in tauri.conf.json),
 # and what the engine's scripts keep. The routes are NOT in this list: %APPDATA%\Anyway Route.
@@ -45,6 +53,28 @@ function Get-Profiles {
     # Every real user's profile folder (not the system's), loaded or not.
     Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue |
         Where-Object { -not $_.Special -and $_.LocalPath -and (Test-Path -LiteralPath $_.LocalPath) }
+}
+
+# ---- engine-link ----------------------------------------------------------------------------
+if ($Action -eq 'engine-link') {
+    $lnk = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\Anyway Route.lnk'
+    if ($Folder -eq 'on') {
+        $dir = $EngineFolder.TrimEnd('\')
+        $sh = New-Object -ComObject WScript.Shell
+        $l = $sh.CreateShortcut($lnk)
+        $l.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $l.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$dir\open-page.ps1`""
+        $l.WorkingDirectory = $dir
+        $l.Description = 'Open the routing page (and start Anyway Route if it is not running)'
+        $l.WindowStyle = 7
+        if (Test-Path -LiteralPath "$dir\anyway.ico") { $l.IconLocation = "$dir\anyway.ico,0" }
+        $l.Save()
+        Write-Host 'anyway-setup: Start-menu link Anyway Route made'
+    } else {
+        Remove-Item -LiteralPath $lnk -Force -ErrorAction SilentlyContinue
+        Write-Host 'anyway-setup: Start-menu link Anyway Route not there'
+    }
+    exit 0
 }
 
 # ---- stop-app -----------------------------------------------------------------------------

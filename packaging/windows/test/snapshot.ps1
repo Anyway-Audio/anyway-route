@@ -53,5 +53,7 @@ Get-Process | Where-Object { $_.Path -like "$env:ProgramFiles\Anyway*" } | ForEa
 $inst = New-Object -ComObject WindowsInstaller.Installer
 foreach ($p in $inst.ProductsEx('', '', 7)) { Add-Line 'product' "$($p.ProductCode) $($p.InstallProperty('ProductName'))" }
 
+$pend = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name PendingFileRenameOperations).PendingFileRenameOperations
+foreach ($x in $pend) { if ($x -match 'Anyway') { Add-Line 'pending-rename' $x } }
 $lines | Sort-Object -Unique | Set-Content -LiteralPath $Out -Encoding UTF8
 Write-Host "snapshot: $($lines.Count) lines in $Out"
