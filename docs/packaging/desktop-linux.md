@@ -101,3 +101,17 @@ What the app writes in the user's own folders (`~/.config/audio.anyway.desktop`,
 `QUICK=1` stops after 2. Not tested: a real desktop (a session, GNOME or KDE, Wayland or X11, NVIDIA),
 that the menu shows the entry, the tray, notifications (the stand-in has none), GNOME Software or
 Discover installing the package from a downloaded file.
+
+## Window class (StartupWMClass)
+
+The running window, read with `xprop` under Xvfb, has `WM_CLASS` instance `anyway-desktop` and
+class `Anyway-desktop`. The .desktop file says `StartupWMClass=anyway-desktop`: the instance, which
+desktops on X11 compare as well, and the same as the Wayland application id GTK takes from the
+program name. UNVERIFIED on a real GNOME or KDE session (grouping with the launcher icon).
+
+## Notices
+
+`THIRD-PARTY-NOTICES.txt` in the packages is made by `scripts/third-party-notices.py --target
+<triple> --manifest-path apps/desktop/Cargo.toml --package anyway-desktop`, from the app's own
+workspace: no placeholder. The rpm spec makes it in `%build`; the deb and pacman builds take the file
+in their DOCDIR; the CI job makes it before building the deb.
