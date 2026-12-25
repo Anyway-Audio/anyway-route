@@ -5,11 +5,11 @@
 //! routed to it, on a thread of its own, and closed when nothing has been for a while.
 //!
 //! An output that is pulled out is silent, and what is routed to it is played nowhere else; it
-//! plays again when it is back. The Speakers are the output the computer uses ([`Speakers`]):
+//! plays again when it is back. The Speakers are the output the computer uses (`Speakers`):
 //! they follow a person who picks another in the system, and never a device that is gone.
 //!
-//! What the system does is behind [`System`]: [`crate::pipewire_outputs`] on Linux,
-//! [`DeviceOutputs`] on macOS and Windows, a made-up one in tests.
+//! What the system does is behind [`System`]: `pipewire_outputs` on Linux, `device_outputs` on
+//! macOS and Windows, a made-up one in tests.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
