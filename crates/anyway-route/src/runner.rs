@@ -439,6 +439,15 @@ struct Ear {
     look: Look,
 }
 
+/// When in the second a stream is looked at, by its address: groups and ports one after the other
+/// come far apart.
+fn look_after_ns(stream: Option<&StreamInfo>) -> i64 {
+    let place = stream.map_or(0, |s| {
+        u64::from(u32::from(s.destination)) + u64::from(s.port)
+    });
+    (place * 617 % LOOK_EVERY_MS) as i64 * 1_000_000 + 1
+}
+
 impl Ear {
     fn open(&mut self, paths: [Option<(Ipv4Addr, &StreamInfo)>; 2], now_ns: i64) {
         self.until_ns = now_ns.saturating_add(LISTEN_NS);
@@ -503,6 +512,10 @@ impl Ear {
             if self.read(now_ns) && !always {
                 self.close();
             }
+        } else if !always && self.next_ns == 0 {
+            // The looks at many streams are spread over the second: each one joins its group, and
+            // 64 in one pass held that up for 47 ms.
+            self.next_ns = now_ns.saturating_add(look_after_ns(paths[0].map(|(_, s)| s)));
         } else if always || now_ns >= self.next_ns {
             self.next_ns = now_ns.saturating_add(LOOK_EVERY_MS as i64 * 1_000_000);
             self.open(paths, now_ns);
@@ -3336,6 +3349,37 @@ pub(crate) mod tests {
         fn feeds(&self) -> usize {
             self.sink.feeds()
         }
+    }
+
+    /// The looks at 64 streams that play are spread over the second, one a second each.
+    #[test]
+    fn the_looks_at_many_streams_do_not_come_at_once() {
+        let Some(interface) = interface() else { return };
+        let streams: Vec<StreamInfo> = (0..64)
+            .map(|n| StreamInfo {
+                destination: Ipv4Addr::new(239, 69, 250, n),
+                ..unsent(interface, "anyway-route many looks", 76, 5176)
+            })
+            .collect();
+        let mut ears: Vec<Ear> = streams.iter().map(|_| Ear::default()).collect();
+        let start = net::local_now_ns();
+        let (mut most, mut opened) = (0, 0);
+        for pass in 0..310 {
+            let now = start + pass * 10_000_000;
+            let mut at_once = 0;
+            for (ear, s) in ears.iter_mut().zip(&streams) {
+                let was = ear.is_open();
+                ear.look([Some((interface, s)), None], false, now);
+                at_once += usize::from(ear.is_open() && !was);
+            }
+            most = most.max(at_once);
+            opened += at_once;
+        }
+        assert!(most <= 2, "{most} at once");
+        assert!(
+            (3 * 64 - 8..=3 * 64 + 8).contains(&opened),
+            "{opened} in 3.1 s"
+        );
     }
 
     /// Of a map with a channel the stream does not have, the others play, whether it was so at the

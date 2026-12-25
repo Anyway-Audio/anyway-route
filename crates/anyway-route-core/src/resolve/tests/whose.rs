@@ -1188,6 +1188,42 @@ fn another_device_at_the_address_of_the_one_that_is_gone_is_silent() {
     assert!(!sim.flags(1).unit_replaced);
 }
 
+/// Two units are announced under the name at one address. One plays that no announcement gives (its
+/// announcer's address is another), and the other, which its announcement gives, sends too: the
+/// first may be a unit renamed, whose old announcement stands. It plays on, and that is said, until
+/// a person says that it is right.
+#[test]
+fn one_that_no_announcement_gives_is_said_beside_one_that_is_given() {
+    for ends in ["a person", "the other stops", "the other is withdrawn"] {
+        let mut sim = pulpit_from(9);
+        assert!(!sim.flags(1).unit_replaced);
+        sim.found(&from("Pulpit", 5, 55, GROUP), 5);
+        on_air_for(&mut sim, 1_000, &[9]);
+        assert!(!sim.flags(1).unit_replaced, "nobody else sends");
+        let acts = on_air_for(&mut sim, 1_000, &[9, 5]);
+        assert!(untouched(&acts));
+        assert!(sim.flags(1).unit_replaced);
+        let said = state(&sim).replaced.clone().unwrap();
+        assert!(said.contains("192.0.2.9 plays") && said.contains("192.0.2.5 sends too"));
+        let hosts: &[u8] = match ends {
+            "a person" => {
+                let now = sim.now;
+                sim.call(|r, _| r.accept(now, 1));
+                &[9, 5]
+            }
+            "the other stops" => &[9],
+            _ => {
+                sim.lost_as(&key(5, 55));
+                &[9, 5]
+            }
+        };
+        let acts = on_air_for(&mut sim, 200_000, hosts);
+        assert!(untouched(&acts), "{ends}");
+        assert_eq!(plays(&sim), Some(host(9)));
+        assert!(!sim.flags(1).unit_replaced, "{ends}");
+    }
+}
+
 /// The unit it stands in for turns up at another address, with DNS-SD's word: what plays is still
 /// another one, and that is still said (alert 33 is for the address its own unit had).
 #[test]

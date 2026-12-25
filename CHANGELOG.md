@@ -35,6 +35,14 @@ listed at its end.
   `mediaclk:direct=` in its description). The receiving engine read it as before: silent for good, and
   "receiving". It now follows the new description. Found by reading, then repeated.
 
+### Fixed: two devices of one name, one of them renamed
+
+- A device plays that no announcement gives, and another is announced under the name and sends there too:
+  "unit replaced" now says both addresses. The first may have been renamed or replaced; its old
+  announcement stands for up to 5 minutes. Before, only the state "another source has this name" showed.
+- The engine's looks at who sends to a stream's address are spread over the second. With 64 streams
+  looked at, all came in one pass (47 ms at worst).
+
 ### Changed: a send that loses channels plays on with those that are left
 
 - A send in use gets fewer channels than a route uses: the channels that are left play, and the alert

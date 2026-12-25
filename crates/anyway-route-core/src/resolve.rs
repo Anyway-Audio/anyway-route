@@ -750,6 +750,11 @@ struct Sub {
     not_by: Option<String>,
     /// Rule 25: the other names that hosts announce for others, and where.
     hints: Vec<(Address, String)>,
+    /// Rule 22: a sender that an announcement of its name gives, heard beside the one that plays,
+    /// which none gives, though it was confirmed under another; and the one a person has said is
+    /// not theirs.
+    rival: Option<Ipv4Addr>,
+    not_rival: Option<Ipv4Addr>,
     /// Rule 8: its packets are not as described: joined, and shown as a format mismatch.
     misread: bool,
     /// Rule 21: its name has been announced at some time.
@@ -906,6 +911,8 @@ impl Sub {
             goes_by: None,
             not_by: None,
             hints: Vec::new(),
+            rival: None,
+            not_rival: None,
             misread: false,
             ever: false,
             follow: None,
@@ -2655,12 +2662,21 @@ impl Sub {
     /// an announcement gives is its own before any other.
     fn looks_on(&self, sources: &[Source]) -> bool {
         let unseen = self.silence.is_some_and(|s| s.started.is_none());
-        self.doubt.is_some() || unseen || self.yields(sources)
+        self.doubt.is_some() || unseen || self.is_ungiven(sources)
     }
 
     /// Rule 21: whether what plays gives way to a sender that its own announcement gives. With
     /// two announcements of the name, one confirmed plays on: it may be the other's.
     fn yields(&self, sources: &[Source]) -> bool {
+        let one = self.joined.as_ref().is_some_and(|j| {
+            let (own, _) = announced_at(self, sources, address(&j.stream));
+            own.len() == 1
+        });
+        self.is_ungiven(sources) && (one || self.confirmed[0].is_none())
+    }
+
+    /// Whether its name is announced where it plays, and no announcement gives who plays.
+    fn is_ungiven(&self, sources: &[Source]) -> bool {
         let Some(j) = self.joined.as_ref().filter(|j| !j.listening) else {
             return false;
         };
@@ -2670,11 +2686,7 @@ impl Sub {
         let (own, _) = announced_at(self, sources, address(&j.stream));
         let given = own.iter().any(|s| claims(s).any(|c| c == a));
         let described = j.stream.source == Some(a);
-        !self.is_bare()
-            && !own.is_empty()
-            && !given
-            && !described
-            && (own.len() == 1 || self.confirmed[0].is_none())
+        !self.is_bare() && !own.is_empty() && !given && !described
     }
 
     /// Rule 21: what plays is its own with no doubt: from now on its sender is known.
@@ -3150,9 +3162,12 @@ fn settle(
         };
     }
     if let Some(look) = look {
-        let stream = j.stream.clone();
+        let (stream, listens) = (j.stream.clone(), j.listening);
         let plays = next.unwrap_or(j.from)[0];
-        sub.start_seen(&steady(&look.paths[0]), plays, &stream);
+        let heard = steady(&look.paths[0]);
+        let ungiven = next.is_none() && !listens && sub.is_ungiven(sources);
+        sub.rival = yields_to(one, plays, &heard).filter(|_| ungiven);
+        sub.start_seen(&heard, plays, &stream);
     }
     let Some(j) = sub.joined.as_ref() else {
         return;
@@ -3480,6 +3495,19 @@ fn weigh_unit(
     let (own, others) = announced_at(sub, sources, here);
     if multicast && !others.is_empty() && sub.state.shared.is_some() {
         // Alert 29 says that.
+        return;
+    }
+    if let (Some(a), Some(b)) = (from, sub.rival.filter(|b| sub.not_rival != Some(*b))) {
+        // It may be the other announcement's; or a unit renamed or replaced, whose old one stands.
+        let name = &sub.name;
+        let text = format!(
+            "{a} plays, which no announcement gives, and {b} sends too, which {name} is announced from"
+        );
+        if sub.state.replaced.as_ref() != Some(&text) {
+            sub.unconfirmed = true;
+            sub.set_flag(|f| &mut f.unit_replaced, true, &text);
+            sub.state.replaced = Some(text);
+        }
         return;
     }
     if multicast && !told {
@@ -4081,6 +4109,7 @@ impl Resolver {
             (sub.accept_next, sub.vouched) = (true, true);
             (sub.renewed_ms, sub.elsewhere) = (None, None);
             (sub.silence, sub.another) = (None, false);
+            sub.not_rival = sub.rival;
             if sub.state.fine != Fine::Receiving {
                 // Silent: it starts from nothing remembered.
                 sub.set_flag(|f| &mut f.unit_replaced, false, "the new unit is accepted");
