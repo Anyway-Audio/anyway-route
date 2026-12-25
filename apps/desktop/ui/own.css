@@ -44,7 +44,10 @@ body {
 header { border-bottom: 2px solid var(--rule); padding-bottom: 8px; }
 
 h1, h2 { margin: 0; font-size: 24px; line-height: 32px; letter-spacing: -0.01em; }
+h2 { overflow-wrap: anywhere; }
 h1 { display: flex; gap: 16px; align-items: center; }
+/* In the page's own colour: a picture beside it would not know of a dark desktop. */
+h1 svg { flex: none; fill: currentColor; }
 h3 { margin: 0 0 8px; font-size: 13px; }
 
 main { max-width: 480px; margin-top: 48px; }
@@ -76,7 +79,7 @@ button, input { font: inherit; color: inherit; border-radius: 0; }
 form button, #offer button { padding: 8px 16px; border: 1px solid var(--rule); background: var(--fg); color: var(--bg); }
 #offer { margin: 24px 0 0; }
 li { display: flex; gap: 16px; align-items: center; }
-li .forget { flex: none; white-space: nowrap; }
+li .forget { flex: none; white-space: nowrap; overflow-wrap: normal; }
 li .forget, .text { border: 0; padding: 0; background: none; text-decoration: underline; text-underline-offset: 3px; }
 li .forget { padding: 12px 0; }
 #forget-lost, #forget-ask { margin: 16px 0 0; }
@@ -88,3 +91,13 @@ li .forget { padding: 12px 0; }
 #answered:empty, #gap:empty, #trouble:empty { display: none; }
 #error { min-height: 16px; margin: 8px 0 0; color: var(--red); }
 :focus-visible { outline: 2px solid var(--fg); outline-offset: 1px; }
+
+/* The smallest window at a large zoom. */
+@media (max-width: 320px) {
+  body { padding: 12px; }
+  h1, h2 { font-size: 16px; line-height: 20px; overflow-wrap: anywhere; }
+  h1 { gap: 8px; }
+  h1 svg { width: 20px; height: 20px; }
+  main { margin-top: 20px; }
+  li, li button, .field { flex-wrap: wrap; gap: 4px 12px; }
+}

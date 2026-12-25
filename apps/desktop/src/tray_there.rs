@@ -16,16 +16,21 @@ pub fn now() -> bool {
     linux::ask().unwrap_or(false)
 }
 
-/// Calls `gone` each time the last tray goes.
+/// Calls `gone` each time a tray goes: the program that keeps the list of icons, or the panel that
+/// shows them.
 #[cfg(not(target_os = "linux"))]
-pub fn watch(_gone: impl Fn() + Send + 'static) {}
+pub fn watch(_gone: impl Fn() + Send + Sync + 'static) {}
 
 #[cfg(target_os = "linux")]
-pub fn watch(gone: impl Fn() + Send + 'static) {
-    std::thread::spawn(move || {
-        // No session bus, no tray: nothing to watch.
-        let _ = linux::watch(gone);
-    });
+pub fn watch(gone: impl Fn() + Send + Sync + 'static) {
+    let gone = std::sync::Arc::new(gone);
+    for sign in linux::SIGNS {
+        let gone = gone.clone();
+        std::thread::spawn(move || {
+            // No session bus, no tray: nothing to watch.
+            let _ = linux::watch(sign, || gone());
+        });
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -43,16 +48,32 @@ mod linux {
         on(&Connection::session()?)
     }
 
-    pub fn watch(gone: impl Fn()) -> zbus::Result<()> {
+    /// Who says that a tray may have gone: sender, interface and name of the signal, and its first
+    /// argument. The list's keeper is gone; or it stays, and has no panel left.
+    pub const SIGNS: [[&str; 4]; 3] = [
+        [BUS, BUS, "NameOwnerChanged", WATCHER],
+        [WATCHER, WATCHER, "StatusNotifierHostUnregistered", ""],
+        [
+            WATCHER,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            WATCHER,
+        ],
+    ];
+    const BUS: &str = "org.freedesktop.DBus";
+
+    pub fn watch(sign: [&'static str; 4], gone: impl Fn()) -> zbus::Result<()> {
         let bus = Connection::session()?;
-        let rule = zbus::MatchRule::builder()
+        let [sender, interface, name, about] = sign;
+        let mut rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
-            .sender("org.freedesktop.DBus")?
-            .interface("org.freedesktop.DBus")?
-            .member("NameOwnerChanged")?
-            .add_arg(WATCHER)?
-            .build();
-        for message in MessageIterator::for_match_rule(rule, &bus, Some(8))? {
+            .sender(sender)?
+            .interface(interface)?
+            .member(name)?;
+        if !about.is_empty() {
+            rule = rule.add_arg(about)?;
+        }
+        for message in MessageIterator::for_match_rule(rule.build(), &bus, Some(8))? {
             message?;
             if !on(&bus).unwrap_or(false) {
                 gone();

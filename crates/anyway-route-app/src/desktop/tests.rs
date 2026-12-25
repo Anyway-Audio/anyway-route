@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod random;
+
 #[test]
 fn what_a_person_types_is_an_address_or_a_name_or_is_refused_in_words() {
     let ok = |t: &str| address(t).unwrap();
@@ -76,11 +78,22 @@ fn one_with_no_device_id_is_known_by_address_and_name_together() {
     assert_eq!(id, known_by(Some([7; 16]), "192.0.2.11:65000", "Desk"));
 }
 
+impl Drop for Bench {
+    fn drop(&mut self) {
+        self.inside.disk.end();
+        if !self.stays {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+}
+
 /// What [`Inside`] makes of what is seen, with no network: the engines are given.
 struct Bench {
     inside: Inside,
     now: u64,
     dir: PathBuf,
+    /// Its folder is another's too.
+    stays: bool,
     _runtime: tokio::runtime::Runtime,
 }
 
@@ -98,7 +111,8 @@ fn up(at: u8, aid: u8, name: &str, conn: u64, n: u8) -> Watched {
         up: true,
         instance: of(n),
         conn,
-        page: "http://192.0.2.1:8080/".into(),
+        // No page: nothing is asked for on a network.
+        page: String::new(),
         attention: false,
         failed: Vec::new(),
         warned: Vec::new(),
@@ -116,13 +130,19 @@ fn bench_in(dir: PathBuf) -> Bench {
         notices: Mutex::default(),
     });
     let control = Control::new(runtime.handle().clone(), Arc::new(|| {}));
-    let disk::Found { disk, gap, chosen } = Disk::open(&dir, 0);
+    control.hold_to_loopback();
+    let disk::Found {
+        disk, gap, chosen, ..
+    } = Disk::open(&dir, 0).unwrap();
     let clock = crate::words::tests::utc();
     let handle = runtime.handle().clone();
+    let mut inside = Inside::new(control, disk, gap, chosen, clock, shared, handle);
+    inside.watch = Watch::new(0);
     Bench {
-        inside: Inside::new(control, disk, gap, chosen, clock, shared, handle),
+        inside,
         now: 1_000,
         dir,
+        stays: false,
         _runtime: runtime,
     }
 }
@@ -154,7 +174,7 @@ impl Bench {
     /// Started again, with what is on the disk.
     fn again(mut self) -> Bench {
         let dir = self.dir.clone();
-        self.inside.disk.end();
+        self.stays = true;
         drop(self);
         bench_in(dir)
     }
@@ -229,10 +249,17 @@ fn a_clone_with_the_same_name_is_not_shown_in_its_place() {
         let both = [up(10, 7, "Route", 1, n[0]), up(11, 7, "Route", 2, n[1])];
         let s = b.see(&both);
         assert_eq!(s.engines.len(), 2, "{tag}");
-        assert!(s
-            .engines
-            .iter()
-            .all(|e| e.state.contains("states the same device ID")));
+        // Without a number it may be one engine at two addresses: said once.
+        let said = s.engines.iter().filter(|e| !e.ok);
+        let said: Vec<&str> = said.map(|e| e.state.as_str()).collect();
+        let sure = "Route at 192.0.2.10 states the same device ID";
+        match n {
+            [0, 0] => assert_eq!(
+                said,
+                ["states the device ID of Route at 192.0.2.10: the same engine at another address, or a second one"]
+            ),
+            _ => assert!(said.len() == 2 && said.contains(&sure), "{said:?}"),
+        }
         b.inside.choose_id(&s.engines[0].id);
         b.see(&both);
         let was = on(&b).unwrap();
@@ -305,7 +332,11 @@ fn what_is_lost_stays_in_the_list_until_it_is_forgotten() {
     b.now += 7 * 86_400_000;
     let s = b.see(&[up(10, 7, "Desk", 1, 1)]);
     assert_eq!(s.summary, "3 engines, 2 do not answer");
-    b.inside.act(Act::ForgetLost);
+    let gone = |s: &Shown| {
+        let lost = s.engines.iter().filter(|e| !e.answers);
+        lost.map(|e| e.id.clone()).collect::<Vec<_>>()
+    };
+    b.inside.act(Act::ForgetLost(gone(&s)));
     let s = b.see(&[up(10, 7, "Desk", 1, 1)]);
     assert_eq!(s.summary, "1 engine, well");
 }
@@ -422,4 +453,268 @@ fn what_is_kept_is_for_the_user_alone() {
         std::fs::metadata(new).unwrap().permissions().mode() & 0o077,
         0
     );
+}
+
+/// Two of one image; the one chosen is off and the other gets its address (review n4).
+#[test]
+fn a_clone_that_gets_the_address_of_the_one_chosen_is_only_offered() {
+    let mut b = bench("n4");
+    let s = b.see(&[up(10, 7, "Desk", 1, 1), up(11, 7, "Lobby", 2, 2)]);
+    b.choose(&s, "Desk");
+    b.see(&[up(10, 7, "Desk", 1, 1), up(11, 7, "Lobby", 2, 2)]);
+    b.see(&[]);
+    let s = b.see(&[up(10, 7, "Lobby", 3, 2)]);
+    assert_eq!((s.title.as_str(), on(&b)), ("Desk", None));
+    let lobby = s.engines.iter().find(|e| e.name == "Lobby").unwrap();
+    assert_eq!(offer(&s).as_ref(), Some(&lobby.id));
+    assert_eq!(s.engines.len(), 2);
+}
+
+/// The list full of lost ones from ports of one address (review n7).
+#[test]
+fn one_address_with_many_ports_pushes_nobody_out() {
+    let mut b = bench("n7");
+    let s = b.see(&[up(10, 7, "Desk", 1, 1), up(11, 8, "Amp", 2, 2)]);
+    b.choose(&s, "Desk");
+    b.see(&[]);
+    for k in 0..150u32 {
+        let one = |i| {
+            let mut w = up(66, 0, &format!("X{k} {i}"), u64::from(10 + k * 4 + i), 0);
+            w.id = format!("192.0.2.66:{}", 1_000 + k * 4 + i);
+            w.at = w.id.parse().ok();
+            w
+        };
+        let four: Vec<Watched> = (0..4).map(one).collect();
+        b.see(&four);
+    }
+    let s = b.see(&[]);
+    let has = |n: &str| s.engines.iter().any(|e| e.name == n);
+    assert!(has("Desk"), "the chosen one");
+    assert!(has("Amp"), "a real one that is lost");
+}
+
+/// Desk went to another address, and the person types it (review n8). No engine says a number.
+#[test]
+fn a_new_address_typed_for_an_engine_that_is_listed_leaves_no_ghost() {
+    let mut b = bench("n8");
+    b.see(&[up(10, 7, "Desk", 1, 0)]);
+    b.see(&[]);
+    let mut typed = up(20, 0, "", 0, 0);
+    (typed.up, typed.own, typed.engine) = (false, true, None);
+    b.see(std::slice::from_ref(&typed));
+    let mut there = up(20, 7, "Desk", 2, 0);
+    there.own = true;
+    let s = b.see(std::slice::from_ref(&there));
+    assert_eq!(names(&s), [("Desk", "ok")]);
+    assert!(!s.problem, "{}", s.summary);
+}
+
+/// The address of one saved, which does not answer or not as itself.
+fn down(at: u8, aid: u8, name: &str) -> Watched {
+    let mut w = up(at, aid, name, 0, 0);
+    (w.up, w.own, w.at, w.engine) = (false, true, None, None);
+    w
+}
+
+/// Started while the engine chosen is off and a clone has its address (its number is not known any
+/// more): the name tells them apart.
+#[test]
+fn a_clone_at_the_address_of_the_one_chosen_is_not_opened_after_a_start() {
+    let mut b = bench("clone-start");
+    let s = b.see(&[up(10, 7, "Desk", 1, 1)]);
+    b.choose(&s, "Desk");
+    b.see(&[up(10, 7, "Desk", 1, 1)]);
+    let mut b = b.again();
+    let s = b.see(&[down(10, 7, "Desk")]);
+    assert_eq!(names(&s), [("Desk", words::NOT_YET)]);
+    let mut lobby = up(10, 7, "Lobby", 1, 2);
+    lobby.own = true;
+    let s = b.see(std::slice::from_ref(&lobby));
+    assert_eq!((s.title.as_str(), on(&b)), ("Desk", None));
+    assert_eq!(s.summary, "2 engines, 1 does not answer");
+    assert!(offer(&s).is_some());
+    // The person lets go of Desk: Lobby, which has the address, stays, and stays saved.
+    let control = b.inside.control.clone();
+    control.add("192.0.2.10:65000");
+    b.inside.forget(&s.engines[0].id);
+    assert!(control.saved_as("192.0.2.10:65000").is_some());
+    let s = b.see(&[lobby]);
+    assert_eq!(names(&s), [("Lobby", "ok")]);
+}
+
+/// The engine chosen goes to a new address, and a clone of its name gets the old one, at once.
+#[test]
+fn the_window_goes_with_the_engine_and_not_with_its_address() {
+    let mut b = bench("swap");
+    let s = b.see(&[up(10, 7, "Route", 1, 1)]);
+    b.choose(&s, "Route");
+    b.see(&[up(10, 7, "Route", 1, 1)]);
+    for all in [
+        [up(10, 7, "Route", 2, 2), up(20, 7, "Route", 3, 1)],
+        [up(20, 7, "Route", 3, 1), up(10, 7, "Route", 2, 2)],
+    ] {
+        b.see(&all);
+        assert_eq!(on(&b).as_deref(), Some("192.0.2.20:65000"));
+    }
+}
+
+/// One that was renamed while the app was closed is that one still, unless it is the one chosen.
+#[test]
+fn one_renamed_while_the_app_was_closed_is_listed_once() {
+    let mut b = bench("renamed-closed");
+    b.see(&[down(10, 7, "Desk")]);
+    let mut w = up(10, 7, "Stage", 1, 1);
+    w.own = true;
+    assert_eq!(names(&b.see(&[w])), [("Stage", "ok")]);
+}
+
+/// Typed by its name and found by its address: one engine, reached at one place.
+#[test]
+fn one_engine_reached_twice_at_one_address_is_one() {
+    for aid in [7, 0] {
+        let mut b = bench(&format!("reached-{aid}"));
+        let mut typed = up(10, aid, "Desk", 1, 0);
+        typed.id = "desk.example:65000".into();
+        let s = b.see(&[typed, up(10, aid, "Desk", 2, 0)]);
+        assert_eq!(names(&s), [("Desk", "ok")]);
+    }
+}
+
+/// What is typed and turns out to be no engine leaves no row that waits for it for ever.
+#[test]
+fn a_device_that_turns_out_to_be_no_engine_leaves_no_ghost() {
+    let mut b = bench("no-engine-later");
+    let mut typed = down(10, 0, "");
+    assert_eq!(b.see(std::slice::from_ref(&typed)).engines.len(), 1);
+    (typed.engine, typed.up, typed.name) = (Some(false), true, "Amp".into());
+    let s = b.see(&[typed]);
+    assert_eq!(s.engines, []);
+    assert!(!s.problem);
+}
+
+/// An address nobody has answered at yet, chosen in the list: whoever answers is meant.
+#[test]
+fn a_blank_row_that_is_chosen_waits_for_whoever_answers() {
+    let mut b = bench("blank");
+    let s = b.see(&[down(10, 0, "")]);
+    b.inside.choose_id(&s.engines[0].id);
+    b.see(&[up(10, 7, "Desk", 1, 1)]);
+    assert_eq!(on(&b).as_deref(), Some("192.0.2.10:65000"));
+}
+
+/// One saved that never answered, and the first who does: not "another".
+#[test]
+fn the_first_to_answer_is_not_called_another() {
+    let mut b = bench("first");
+    let s = b.see(&[down(10, 0, "")]);
+    b.inside.choose_id(&s.engines[0].id);
+    let heading = |b: &mut Bench, first| {
+        let mut w = down(10, 0, "");
+        let (aid, name) = (Some([7; 16]), "Desk".to_string());
+        w.other = Some(control::Other { aid, name, first });
+        let s = b.see(&[w]);
+        assert!(offer(&s).is_some());
+        match s.view {
+            View::Say { heading, .. } => heading,
+            View::Page { .. } => panic!("a page"),
+        }
+    };
+    assert_eq!(heading(&mut b, true), "Desk answers at 192.0.2.10:65000");
+    assert_eq!(
+        heading(&mut b, false),
+        "Another device answers at 192.0.2.10:65000"
+    );
+}
+
+/// Those the person was shown are let go of: not one that answers by now, nor one lost since.
+#[test]
+fn only_those_that_were_shown_as_lost_are_forgotten() {
+    let mut b = bench("asked");
+    let (one, two, three) = (
+        up(10, 1, "One", 1, 1),
+        up(11, 2, "Two", 2, 2),
+        up(12, 3, "Three", 3, 3),
+    );
+    b.see(&[one.clone(), two, three.clone()]);
+    let s = b.see(std::slice::from_ref(&three));
+    let asked = s.engines.iter().filter(|e| !e.answers);
+    let asked = asked.map(|e| e.id.clone()).collect();
+    // One is back and Three is gone while the question is open.
+    b.see(std::slice::from_ref(&one));
+    b.inside.act(Act::ForgetLost(asked));
+    let s = b.see(&[one]);
+    let left: Vec<&str> = s.engines.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(left, ["One", "Three"]);
+}
+
+/// A loss is told before its row may go, whatever fills the list meanwhile.
+#[test]
+fn a_loss_that_is_not_told_yet_keeps_its_row() {
+    let mut b = bench("untold");
+    let wall = crate::words::tests::NOW * 1_000;
+    let look = |b: &mut Bench, all: Vec<Watched>| {
+        b.now += 500;
+        b.inside.look_at(b.now, wall + b.now, true, all, &[]);
+        std::mem::take(&mut *lock(&b.inside.shared.notices))
+    };
+    // Six devices at one address, one of them real, which go one after the other.
+    let at = |port: u16, name: &str| {
+        let mut w = up(10, 0, name, u64::from(port), 0);
+        w.id = format!("192.0.2.10:{port}");
+        w.at = w.id.parse().ok();
+        w
+    };
+    let mut all: Vec<Watched> = (1..=6).map(|n| at(n, &format!("E{n}"))).collect();
+    all.push(up(11, 9, "Stays", 99, 9));
+    look(&mut b, all.clone());
+    let mut told = Vec::new();
+    for _ in 0..6 {
+        all.remove(0);
+        told.extend(look(&mut b, all.clone()));
+    }
+    for _ in 0..20 {
+        told.extend(look(&mut b, all.clone()));
+    }
+    let titles: Vec<&str> = told.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(titles, ["5 engines do not answer", "E6 does not answer"]);
+    assert_eq!(lock(&b.inside.shared.shown).engines.len(), LOST_AT_ONE + 1);
+}
+
+/// While the engine chosen is off, a clone of its name comes up elsewhere and is taken for it, as
+/// nobody can tell. Then the one chosen is back where it was: the window goes back to it.
+#[test]
+fn the_one_chosen_is_back_in_the_window_though_a_clone_was_taken_for_it() {
+    let mut b = bench("back");
+    let s = b.see(&[up(10, 7, "Route", 1, 0)]);
+    b.choose(&s, "Route");
+    b.see(&[up(10, 7, "Route", 1, 0)]);
+    b.see(&[]);
+    let clone = up(20, 7, "Route", 2, 2);
+    let s = b.see(std::slice::from_ref(&clone));
+    assert_eq!((s.engines.len(), on(&b)), (1, None));
+    assert!(offer(&s).is_some());
+    let s = b.see(&[clone, up(10, 7, "Route", 3, 0)]);
+    assert_eq!(s.engines.len(), 2);
+    assert_eq!(on(&b).as_deref(), Some("192.0.2.10:65000"));
+}
+
+/// A clone that is known, with its number, gets the address of the one chosen, whose name it has:
+/// offered.
+#[test]
+fn a_known_clone_of_the_same_name_is_not_opened_either() {
+    let mut b = bench("known-clone");
+    let both = [up(10, 7, "Route", 1, 1), up(11, 7, "Route", 2, 2)];
+    let s = b.see(&both);
+    b.inside.choose_id(&s.engines[0].id);
+    b.see(&both);
+    let was = on(&b).unwrap();
+    b.see(&[]);
+    let (at, n) = if was.contains(".10:") {
+        (10, 2)
+    } else {
+        (11, 1)
+    };
+    let s = b.see(&[up(at, 7, "Route", 3, n)]);
+    assert_eq!(on(&b), None);
+    assert!(offer(&s).is_some());
 }

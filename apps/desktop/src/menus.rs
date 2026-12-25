@@ -13,6 +13,9 @@ const LISTED: usize = 24;
 /// The longest state shown, in characters.
 const STATE: usize = 60;
 
+/// The longest sentence shown, in characters.
+const SAID: usize = 120;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Os {
     Mac,
@@ -143,12 +146,20 @@ fn engines(shown: &Shown) -> Vec<Item> {
     items
 }
 
-/// The menu "Engine", the one that changes.
+/// What is to be said where the engines are listed: what does not work here, and when nothing was
+/// watched.
+fn besides(shown: &Shown) -> impl Iterator<Item = Item> {
+    let say = |s: &String| Item::Say(clean(s, SAID).replace('&', "&&"));
+    [&shown.trouble, &shown.gap].into_iter().flatten().map(say)
+}
+
+/// The menu "Engine", the one that changes. It is there over an engine's page too.
 pub fn engine_menu(shown: &Shown) -> Vec<Item> {
     let mut items = engines(shown);
     if items.is_empty() {
         items.push(Item::Say(NONE_YET.into()));
     }
+    items.extend(besides(shown));
     items.extend([
         Item::Line,
         act("other", "All engines, or by address…", Some("CmdOrCtrl+L")),
@@ -161,6 +172,7 @@ pub fn engine_menu(shown: &Shown) -> Vec<Item> {
 pub fn tray_menu(shown: &Shown) -> Vec<Item> {
     let mut items = vec![Item::Say(clean(&shown.summary, 80).replace('&', "&&"))];
     items.extend(engines(shown));
+    items.extend(besides(shown));
     items.extend([
         Item::Line,
         act("open", "Open Anyway", None),

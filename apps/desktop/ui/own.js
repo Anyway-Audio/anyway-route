@@ -103,12 +103,15 @@ function engines(list, forget) {
 // --- letting go of all that do not answer: asked first, with their number
 
 let lost = 0;
+/** The number of the list of them: another engine lost, or one back, is another list. */
+let list = 0;
 let asking = false;
 function forgetting(f) {
-  // Another number is another question: the one open is closed, never answered for it.
-  const closed = asking && f.lost !== lost;
+  // Another list is another question: the one open is closed, never answered for it.
+  const closed = asking && f.list !== list;
   if (closed) asking = false;
   lost = f.lost;
+  list = f.list;
   const had = by("forget-ask").contains(document.activeElement);
   text(by("forget-all"), f.all);
   text(by("forget-question"), f.ask);
@@ -129,7 +132,7 @@ by("forget-all").addEventListener("click", () => askLost(true));
 by("forget-no").addEventListener("click", () => askLost(false));
 by("forget-yes").addEventListener("click", () => {
   askLost(false);
-  ask("forget-lost", lost);
+  ask("forget-lost", list);
 });
 
 let offer = null;

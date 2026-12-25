@@ -59,7 +59,7 @@ pub fn simple_drawing() {
         .args(std::env::args_os().skip(1))
         .env(OFF, "1")
         .exec();
-    eprintln!("anyway-desktop: --simple-drawing: {e}");
+    crate::note!("anyway-desktop: --simple-drawing: {e}");
 }
 
 #[cfg(not(target_os = "linux"))]

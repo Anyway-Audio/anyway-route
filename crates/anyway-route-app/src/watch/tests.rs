@@ -38,7 +38,7 @@ impl Run {
                 id: format!("id{i:02}"),
                 name: format!("E{i:02}"),
                 up: true,
-                failed: Vec::new(),
+                ..Seen::default()
             })
             .collect();
         Run {
@@ -364,6 +364,7 @@ fn what_had_failed_before_the_start_is_not_told() {
         name: "Found".into(),
         up: true,
         failed: old.clone(),
+        ..Seen::default()
     });
     r.pass(3_600_000);
     // Lost and back with the same alert: it is the same.
@@ -529,4 +530,111 @@ fn no_storm_tells_more_than_the_budget() {
     let writes = r.events.len();
     // About a line a minute and engine: the alerts' ends and beginnings.
     assert!(writes < 200 * 3_600 / 10, "{writes}");
+}
+
+/// One was switched off yesterday and stays listed; now this computer's cable is pulled (review
+/// n1).
+#[test]
+fn one_long_gone_does_not_hide_that_all_others_went_at_once() {
+    let mut r = Run::of(6);
+    r.seen[0].up = false;
+    r.pass(400_000);
+    assert_eq!(r.titles(), ["E00 does not answer"]);
+    for s in &mut r.seen {
+        s.up = false;
+    }
+    r.pass(60_000);
+    assert_eq!(r.told[0].1.title, words::ALL_GONE);
+    assert_eq!(r.told[0].1.body, words::all_gone(5, true));
+    assert_eq!(r.titles().len(), 1);
+}
+
+/// All go together and all but one come back: that one is told by its name (review n2).
+#[test]
+fn of_all_gone_the_one_that_stays_gone_is_told_by_name() {
+    let mut r = Run::of(3);
+    for s in &mut r.seen {
+        s.up = false;
+    }
+    r.pass(30_000);
+    assert_eq!(r.titles(), [words::ALL_GONE]);
+    let back = r.now;
+    (r.seen[1].up, r.seen[2].up) = (true, true);
+    r.pass(600_000);
+    let named = r
+        .told
+        .iter()
+        .find(|(_, n)| n.title == "E00 does not answer");
+    let took = named.expect("told by name").0 - back;
+    assert!(took <= 24_000, "after {took} ms");
+    assert_eq!(r.titles(), ["2 engines are back", "E00 does not answer"]);
+}
+
+/// The network comes and goes after all were gone: the one that stays gone is told by name all
+/// the same.
+#[test]
+fn one_that_stays_gone_is_named_though_the_others_come_and_go() {
+    let mut r = Run::of(3);
+    let mut back = None;
+    r.pass(1_000);
+    for _ in 0..8 {
+        r.seen.iter_mut().for_each(|s| s.up = false);
+        r.pass(10_000);
+        back = back.or(Some(r.now));
+        (r.seen[1].up, r.seen[2].up) = (true, true);
+        r.pass(12_000);
+    }
+    let named: Vec<u64> = r
+        .told
+        .iter()
+        .filter(|(_, n)| n.title == "E00 does not answer")
+        .map(|(t, _)| *t)
+        .collect();
+    assert_eq!(named.len(), 1, "{:?}", r.told);
+    let took = named[0] - back.unwrap();
+    assert!(took <= AFTER_ALL_MOST + 25_000, "after {took} ms");
+}
+
+/// The last of them is seen to be gone a moment after that was told: it is not told again.
+#[test]
+fn that_all_are_gone_is_told_once() {
+    let mut r = Run::of(4);
+    r.seen[0].up = false;
+    r.pass(1_000);
+    r.seen[1].up = false;
+    r.pass(1_500);
+    (r.seen[2].up, r.seen[3].up) = (false, false);
+    r.pass(120_000);
+    assert_eq!(r.titles(), [words::ALL_GONE]);
+}
+
+/// One engine that is listed at two addresses is told by its name when it goes.
+#[test]
+fn one_engine_at_two_addresses_is_not_all_engines_at_once() {
+    let mut r = Run::of(2);
+    r.seen[1].again = true;
+    r.pass(1_000);
+    r.seen.iter_mut().for_each(|s| s.up = false);
+    r.pass(60_000);
+    assert_eq!(r.titles(), ["2 engines do not answer"]);
+}
+
+/// Told as lost by one name, back for a moment by another, and gone again: told by the name it has.
+#[test]
+fn one_renamed_between_two_losses_is_told_by_its_new_name() {
+    let mut r = Run::of(3);
+    r.seen[0].up = false;
+    r.pass(10_000);
+    assert_eq!(r.titles(), ["E00 does not answer"]);
+    (r.seen[0].up, r.seen[0].name) = (true, "Desk".into());
+    r.pass(1_000);
+    r.seen[0].up = false;
+    r.pass(60_000);
+    assert_eq!(r.titles(), ["Desk does not answer"]);
+    // By the same name it is not told twice.
+    r.seen[0].up = true;
+    r.pass(1_000);
+    r.seen[0].up = false;
+    r.pass(50_000);
+    assert_eq!(r.titles().len(), 1, "it comes and goes by now");
 }
