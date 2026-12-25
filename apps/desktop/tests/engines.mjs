@@ -84,7 +84,7 @@ try {
   const env = { XDG_CONFIG_HOME: join(temp, "config"), XDG_DATA_HOME: join(temp, "data"), XDG_CACHE_HOME: join(temp, "cache") };
   let app = start(APP, [], env);
   await until("a window", window_);
-  await sleep(1500);
+  await sleep(5000);
   shot("looking");
   ok(title() === "Anyway", `with no engine: "${title()}"`);
 
@@ -99,9 +99,8 @@ try {
   // Killed: the connection breaks at once.
   let t = Date.now();
   a.kill("SIGKILL");
-  await until("lost in the window", () => pages() === 0 && title() !== "Stagebox A – Anyway" || (notices().length > 0), 40000).catch(() => {});
   await until("a notification", () => notices().length === 1, 40000);
-  ok(true, `the engine is killed: one notification after ${((Date.now() - t) / 1000).toFixed(1)} s: ${notices()[0]}`);
+  ok(Date.now() - t < 15000 && /Stagebox A/.test(title()), `the engine is killed: "${title()}", one notification after ${((Date.now() - t) / 1000).toFixed(1)} s: ${notices()[0]}`);
   await sleep(500);
   shot("lost");
   console.log(`     tray: ${JSON.stringify(await menu())}; window: "${title()}"`);
@@ -128,6 +127,7 @@ try {
   b.kill("SIGKILL");
   a = engine("Stagebox A");
   await until("back", () => title().startsWith("Stagebox A") && pages() > 0, 60000);
+  await until("the notification", () => notices().length === 4, 60000);
 
   // The app is killed: the engine goes on.
   app.kill("SIGKILL");

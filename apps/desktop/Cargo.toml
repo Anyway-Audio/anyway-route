@@ -22,6 +22,8 @@ fake-core = []
 [dependencies]
 # The apps' one core: which engines there are, lost and back, what to notify, and every word of it.
 anyway-route-app = { path = "../../crates/anyway-route-app", features = ["desktop"] }
+# The press guard's time, one for every renderer.
+anyway-route-core = { path = "../../crates/anyway-route-core", default-features = false }
 # No default features: `dynamic-acl` (permissions given while the program runs) stays out. The tray
 # is spoken over D-Bus in Rust (`linux-ksni`), with no C library to install beside the app.
 tauri = { version = "2.13.1", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11", "dbus", "tray-icon", "linux-ksni", "image-png"] }

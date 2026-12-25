@@ -17,6 +17,8 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, Tray
 use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WindowEvent, Wry};
 
+use anyway_route_core::view::PRESS_SETTLE_MS;
+
 use crate::core::{Changed, Config, Core, Notice, Shown, View, nothing, words};
 use crate::guard::{Ask, Go, Guard};
 use crate::menus::{self, Act, Item, Os, System, clean};
@@ -33,9 +35,12 @@ const WINDOW: &str = "main";
 /// hundred.
 const BROWSER_EVERY: Duration = Duration::from_secs(1);
 
+/// What a press held back on the app's own page says: the routing page's sentence (`MOVED_PAGE`).
+const MOVED: &str = "The page moved as you pressed. Nothing changed; press again.";
+
 /// How long a page may hold the window that is leaving it (a question before it goes, a load of
 /// its own started again and again) until it is asked once more, and then closed with its window.
-const LEAVE: Duration = Duration::from_millis(1500);
+const LEAVE: [Duration; 2] = [Duration::from_millis(1500), Duration::from_millis(3500)];
 
 /// How long the core may take to show the engine chosen.
 const CHOSEN: Duration = Duration::from_millis(500);
@@ -70,8 +75,8 @@ struct Shell {
     /// The window was not in the tray when last looked at.
     in_sight: AtomicBool,
     bar: Menu<Wry>,
-    engines: Submenu<Wry>,
-    tray: Mutex<Option<TrayIcon>>,
+    engines: Mutex<Live<Submenu<Wry>>>,
+    tray: Mutex<Option<(TrayIcon, Live<Menu<Wry>>)>>,
     place: Mutex<Place>,
     folder: PathBuf,
     browser: Mutex<Option<Instant>>,
@@ -137,8 +142,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         loopback: true,
     };
     let core = start(config, Arc::new(move || refresh_soon(&teller)))?;
-    let first = nothing();
-    let (bar, engines) = menu_bar(app, &first)?;
+    let (bar, engines) = menu_bar(app)?;
     let guard = Guard::new(Url::parse(OWN)?);
     let url = guard.own_now();
     let place = Place::load(&folder).fit(&screens(app));
@@ -155,7 +159,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         renewing: AtomicBool::new(false),
         in_sight: AtomicBool::new(true),
         bar,
-        engines,
+        engines: Mutex::new(engines),
         tray: Mutex::new(None),
         place: Mutex::new(place),
         folder,
@@ -163,7 +167,7 @@ fn setup(app: &AppHandle, options: Options, start: Start) -> Result<(), Box<dyn 
         explained: AtomicBool::new(false),
     });
     window(app, &url, place, true)?;
-    let tray = said("no tray icon", tray(app, &first));
+    let tray = said("no tray icon", tray(app));
     *lock(&app.state::<Shell>().tray) = tray;
     let watcher = app.clone();
     // The panel is gone, or GNOME's extension was turned off, while the window was hidden.
@@ -243,8 +247,8 @@ fn window(app: &AppHandle, own: &Url, place: Place, visible: bool) -> tauri::Res
 fn left_soon(app: &AppHandle, way: u64) {
     let app = app.clone();
     std::thread::spawn(move || {
-        for again in [true, false] {
-            std::thread::sleep(LEAVE);
+        for (again, wait) in [true, false].into_iter().zip(LEAVE) {
+            std::thread::sleep(wait);
             let to = app.clone();
             let _ = app.run_on_main_thread(move || {
                 let shell = to.state::<Shell>();
@@ -386,13 +390,10 @@ impl Shell {
         if old.is_none_or(|o| o.title != new.title) {
             window.set_title(&title(&new.title))?;
         }
-        if old.is_none_or(|o| o.engines != new.engines) {
-            while self.engines.remove_at(0)?.is_some() {}
-            append(app, &menus::engine_menu(&new), |i| self.engines.append(i))?;
-        }
-        if let Some(tray) = &*lock(&self.tray) {
-            if old.is_none_or(|o| o.engines != new.engines || o.summary != new.summary) {
-                tray.set_menu(Some(tray_menu(app, &new)?))?;
+        lock(&self.engines).draw(app, menus::engine_menu(&new))?;
+        if let Some((tray, menu)) = &mut *lock(&self.tray) {
+            menu.draw(app, menus::tray_menu(&new))?;
+            if old.is_none_or(|o| o.summary != new.summary) {
                 tray.set_tooltip(Some(format!("Anyway: {}", clean(&new.summary, 80))))?;
             }
             if old.is_none_or(|o| o.problem != new.problem) {
@@ -498,6 +499,7 @@ impl Shell {
             "gap": shown.gap,
             "trouble": shown.trouble,
             "error": *lock(&self.error),
+            "settle": { "ms": PRESS_SETTLE_MS, "moved": MOVED },
         });
         said("own page", window.eval(format!("window.__show?.({state})")));
     }
@@ -663,15 +665,17 @@ fn icon(problem: bool) -> tauri::Result<Image<'static>> {
     })
 }
 
-fn tray(app: &AppHandle, shown: &Shown) -> tauri::Result<TrayIcon> {
+fn tray(app: &AppHandle) -> tauri::Result<(TrayIcon, Live<Menu<Wry>>)> {
+    let mut menu = Live::new(Menu::new(app)?);
+    menu.draw(app, menus::tray_menu(&nothing()))?;
     let builder = TrayIconBuilder::with_id("anyway");
     #[cfg(target_os = "macos")]
     let builder = builder.icon_templated(icon(false)?);
     #[cfg(not(target_os = "macos"))]
     let builder = builder.icon(icon(false)?);
-    builder
+    let tray = builder
         .tooltip("Anyway")
-        .menu(&tray_menu(app, shown)?)
+        .menu(&menu.menu)
         // Windows: a click opens the window, the other button the menu.
         .show_menu_on_left_click(!cfg!(windows))
         .on_tray_icon_event(|tray, event| {
@@ -688,53 +692,132 @@ fn tray(app: &AppHandle, shown: &Shown) -> tauri::Result<TrayIcon> {
                 let _ = tray.app_handle().run_on_main_thread(move || open(&app));
             }
         })
-        .build(app)
-}
-
-fn tray_menu(app: &AppHandle, shown: &Shown) -> tauri::Result<Menu<Wry>> {
-    let menu = Menu::new(app)?;
-    append(app, &menus::tray_menu(shown), |i| menu.append(i))?;
-    Ok(menu)
+        .build(app)?;
+    Ok((tray, menu))
 }
 
 /// The menu bar, and its menu "Engine".
-fn menu_bar(app: &AppHandle, shown: &Shown) -> tauri::Result<(Menu<Wry>, Submenu<Wry>)> {
+fn menu_bar(app: &AppHandle) -> tauri::Result<(Menu<Wry>, Live<Submenu<Wry>>)> {
     let mut bar = MenuBuilder::new(app);
     let mut engines = None;
-    for (name, items) in menus::bar(Os::HERE, shown) {
-        let menu = Submenu::new(app, name, true)?;
-        append(app, &items, |i| menu.append(i))?;
-        bar = bar.item(&menu);
+    for (name, items) in menus::bar(Os::HERE, &nothing()) {
+        let mut menu = Live::new(Submenu::new(app, name, true)?);
+        menu.draw(app, items)?;
+        bar = bar.item(&menu.menu);
         if name == "Engine" {
             engines = Some(menu);
         }
     }
-    let engines = engines.map_or_else(|| Submenu::new(app, "Engine", true), Ok)?;
+    let engines = engines.map_or_else(|| Submenu::new(app, "Engine", true).map(Live::new), Ok)?;
     Ok((bar.build()?, engines))
 }
 
-fn append(
-    app: &AppHandle,
-    items: &[Item],
-    to: impl Fn(&dyn IsMenuItem<Wry>) -> tauri::Result<()>,
-) -> tauri::Result<()> {
-    for item in items {
-        match item {
-            Item::Act(id, words, key) => to(&MenuItem::with_id(app, id, words, true, *key)?)?,
-            Item::Engine(id, words, chosen) => to(&CheckMenuItem::with_id(
-                app,
-                id,
-                words,
-                true,
-                *chosen,
-                None::<&str>,
-            )?)?,
-            Item::Say(words) => to(&MenuItem::new(app, words, false, None::<&str>)?)?,
-            Item::Line => to(&PredefinedMenuItem::separator(app)?)?,
-            Item::System(s) => to(&system(app, *s)?)?,
+/// A menu that is drawn again while a person may have it open: what stays is kept in its place, and
+/// only its words change. It is built anew when an engine comes or goes.
+struct Live<M> {
+    menu: M,
+    items: Vec<(Item, Drawn)>,
+}
+
+/// An item drawn, for as much of it as changes.
+enum Drawn {
+    Plain(MenuItem<Wry>),
+    Check(CheckMenuItem<Wry>),
+    Fixed(PredefinedMenuItem<Wry>),
+}
+
+/// A menu of the bar, or the tray's.
+trait Holds {
+    fn add(&self, item: &dyn IsMenuItem<Wry>) -> tauri::Result<()>;
+    fn clear(&self) -> tauri::Result<()>;
+}
+
+impl Holds for Menu<Wry> {
+    fn add(&self, item: &dyn IsMenuItem<Wry>) -> tauri::Result<()> {
+        self.append(item)
+    }
+
+    fn clear(&self) -> tauri::Result<()> {
+        while self.remove_at(0)?.is_some() {}
+        Ok(())
+    }
+}
+
+impl Holds for Submenu<Wry> {
+    fn add(&self, item: &dyn IsMenuItem<Wry>) -> tauri::Result<()> {
+        self.append(item)
+    }
+
+    fn clear(&self) -> tauri::Result<()> {
+        while self.remove_at(0)?.is_some() {}
+        Ok(())
+    }
+}
+
+impl<M: Holds> Live<M> {
+    fn new(menu: M) -> Live<M> {
+        Live {
+            menu,
+            items: Vec::new(),
         }
     }
-    Ok(())
+
+    fn draw(&mut self, app: &AppHandle, new: Vec<Item>) -> tauri::Result<()> {
+        let same = self.items.len() == new.len()
+            && self
+                .items
+                .iter()
+                .zip(&new)
+                .all(|((was, _), now)| was.stays(now));
+        if !same {
+            self.menu.clear()?;
+            self.items.clear();
+            for item in new {
+                let drawn = drawn(app, &item)?;
+                self.menu.add(match &drawn {
+                    Drawn::Plain(i) => i,
+                    Drawn::Check(i) => i,
+                    Drawn::Fixed(i) => i,
+                })?;
+                self.items.push((item, drawn));
+            }
+            return Ok(());
+        }
+        for ((was, drawn), now) in self.items.iter_mut().zip(new) {
+            if *was == now {
+                continue;
+            }
+            match (&*drawn, &now) {
+                (Drawn::Plain(i), Item::Act(_, words, _) | Item::Say(words)) => {
+                    i.set_text(words)?
+                }
+                (Drawn::Check(i), Item::Engine(_, words, chosen)) => {
+                    i.set_text(words)?;
+                    i.set_checked(*chosen)?;
+                }
+                _ => {}
+            }
+            *was = now;
+        }
+        Ok(())
+    }
+}
+
+fn drawn(app: &AppHandle, item: &Item) -> tauri::Result<Drawn> {
+    Ok(match item {
+        Item::Act(id, words, key) => Drawn::Plain(MenuItem::with_id(app, id, words, true, *key)?),
+        Item::Engine(id, words, chosen) => Drawn::Check(CheckMenuItem::with_id(
+            app,
+            id,
+            words,
+            true,
+            *chosen,
+            None::<&str>,
+        )?),
+        Item::Say(words) => Drawn::Plain(MenuItem::new(app, words, false, None::<&str>)?),
+        Item::Line => Drawn::Fixed(PredefinedMenuItem::separator(app)?),
+        Item::System(s) => Drawn::Fixed(system(app, *s)?),
+    })
 }
 
 fn system(app: &AppHandle, item: System) -> tauri::Result<PredefinedMenuItem<Wry>> {

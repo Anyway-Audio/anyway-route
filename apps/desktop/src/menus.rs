@@ -61,6 +61,19 @@ pub enum Item {
     Line,
 }
 
+impl Item {
+    /// Whether `now` is this item with other words at most, so that it can stay where it is.
+    pub fn stays(&self, now: &Item) -> bool {
+        match (self, now) {
+            (Item::Act(a, _, k), Item::Act(b, _, l)) => a == b && k == l,
+            (Item::Engine(a, ..), Item::Engine(b, ..)) => a == b,
+            (Item::Say(_), Item::Say(_)) | (Item::Line, Item::Line) => true,
+            (Item::System(a), Item::System(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 /// What an item does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -356,6 +369,19 @@ mod tests {
             items[2],
             Item::Engine("engine:id1".into(), "Stagebox && Co: ok".into(), true)
         );
+    }
+
+    #[test]
+    fn an_engines_new_state_moves_nothing_and_another_engine_takes_no_ones_place() {
+        let two = tray_menu(&shown(&["Console", "Stagebox A"]));
+        let mut s = shown(&["Console", "Stagebox A"]);
+        s.engines[0].state = "not reachable".into();
+        s.engines[0].chosen = true;
+        let stays =
+            |a: &[Item], b: &[Item]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.stays(b));
+        assert!(stays(&two, &tray_menu(&s)));
+        s.engines[0].id = "another".into();
+        assert!(!stays(&two, &tray_menu(&s)));
     }
 
     #[test]
