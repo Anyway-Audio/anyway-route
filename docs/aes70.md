@@ -765,12 +765,14 @@ and the next label set replaces it.
 | Method 3.13 | SetPowerLossRestore(ono: u32, restore: boolean) | ParameterOutOfRange for an object that is not a phantom switch: on the engine, every call |
 | Method 3.14 | Restart() | On the engine NotImplemented: its service manager restarts it |
 | Method 3.15 | FactoryReset(device ID: 16 bytes) | ParameterError unless the ID is the device's own; on the engine NotImplemented otherwise: its patch file is its own to reset |
+| Method 3.16 | GetInstance() | Class version 2. Which running engine answers: 16 random bytes, drawn when the program starts and the same on every connection until it ends; never in a file or a log. One device ID and one instance at two addresses are one engine; one device ID and two instances at the same time are two, made from one image say; an instance that changed is a restart, or another engine. It is no authentication: whoever reads it can say it. An older engine has no such method and refuses it |
 | Property 3.1 | DeviceInfo | Raised as PropertyChanged, with the GetDeviceInfo value, when the capability bits, the state bits or the limits change; never for the uptime or the time |
 | Property 3.2 | States | Raised as PropertyChanged, with the GetStates list, when a state changes |
 | Property 3.3 | SendStates | Raised as PropertyChanged, with the GetSendStates list, when a send's state, flags, name or address changes |
 | Property 3.4 | DeviceStates | Raised as PropertyChanged, with the GetDeviceStates list, when it changes |
 | Property 3.5 | Clock | Raised as PropertyChanged, with the GetClock value, when anything in it changes but the offset's and the jitter's values (they move with every measurement: a controller reads them when it wants them; a change in whether each is known is raised) |
 | Property 3.6 | PowerLossRestore | Raised whole when it changes; never on the engine |
+| Property 3.7 | Instance | Never raised: it changes only as the engine starts |
 | Event 3.1 | HistoryAdded | One history line, each time one is added |
 
 The device info (GetDeviceInfo, and the DeviceInfo property):

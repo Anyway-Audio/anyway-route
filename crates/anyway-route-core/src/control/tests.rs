@@ -4317,6 +4317,25 @@ fn a_pinned_engine_reads_as_locked() {
     assert!(!access.locked);
 }
 
+/// Which run of the program answers (GetInstance): nothing until the program says, then the same
+/// at each read; and the program draws it once.
+#[test]
+fn the_instance_is_the_programs_and_one_for_its_run() {
+    let d = Dir::new("instance");
+    let core = open(&d);
+    let (mut dev, _, x, mut p, _) = rig(&core);
+    let read = |p: &mut Peer, dev: &mut Device| -> Result<([u8; 16],), OcaStatus> {
+        p.call(dev, x, dv::GET_INSTANCE, &())
+    };
+    assert_eq!(read(&mut p, &mut dev), Err(OcaStatus::NotImplemented));
+    let drawn = crate::ident::instance();
+    assert_ne!(drawn, [0; 16]);
+    assert_eq!(crate::ident::instance(), drawn);
+    lock(&core).set_instance(drawn);
+    assert_eq!(read(&mut p, &mut dev), Ok((drawn,)));
+    assert_eq!(read(&mut p, &mut dev), Ok((drawn,)));
+}
+
 #[test]
 fn a_clock_role_is_set_over_aes70_as_its_priority1_and_kept_in_the_patch() {
     use crate::event_log::Kind;

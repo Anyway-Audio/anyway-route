@@ -2752,6 +2752,7 @@ fn session(
         caps: control::ENGINE_CAPS | page_host,
     });
     lock(&core).set_own_address(address);
+    lock(&core).set_instance(anyway_route::core::ident::instance());
     // What is said at start waits until the AES70 address is known, so that the lines naming
     // the devices, the patch file and the address come before the history lines.
     let mut described = Vec::new();
