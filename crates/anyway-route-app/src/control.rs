@@ -1384,6 +1384,15 @@ impl Inner {
         self.reach.as_ref().map_or_else(Reach::default, |r| r())
     }
 
+    /// The refusal of a change to device `id` where that waits for the person's yes.
+    fn yes_first(&self, id: &str) -> Option<&'static str> {
+        let d = self.devices.iter().find(|d| d.id == id)?;
+        self.needs_yes(id).then(|| match device_id(d) {
+            Some(_) => YES_FIRST_NOT_YOURS,
+            None => YES_FIRST,
+        })
+    }
+
     /// Whether changes to device `id` wait for the person's yes: it says no device ID and no
     /// yes holds for the connection up now, by the name it answers by now.
     fn needs_yes(&self, id: &str) -> bool {
@@ -1761,6 +1770,11 @@ impl Control {
     /// so that those that take turns ([`FOUND_AT_ONE`]) move no row; they are only counted
     /// ([`Control::found_note`]). One that answered stays until it is dropped.
     pub fn snapshot(&self) -> Vec<Device> {
+        self.snapshot_and_twins().0
+    }
+
+    /// [`Control::snapshot`], and by id the device ID of each that does not keep it there.
+    pub(crate) fn snapshot_and_twins(&self) -> (Vec<Device>, BTreeMap<String, [u8; 16]>) {
         let (view, mut all) = {
             let mut inner = lock(&self.inner);
             (inner.view(), inner.devices.clone())
@@ -1770,12 +1784,21 @@ impl Control {
         all.sort_by_key(|d| place.get(d.id.as_str()).copied());
         // A device ID that two of them say tells neither from the other: only the first keeps
         // it, or the screens would take them for one ([`model::rows`]).
+        let mut twins = BTreeMap::new();
         for d in all.iter_mut().filter(|d| view.repeats.contains(&d.id)) {
             if let Some(info) = &mut d.info {
-                info.aid = [0; 16];
+                twins.insert(d.id.clone(), std::mem::take(&mut info.aid));
             }
         }
-        all
+        (all, twins)
+    }
+
+    /// When what is shown of device `id` was good last, by the steady clock: as it last answered,
+    /// and whatever changed was read. None: it is not connected.
+    #[cfg(feature = "listen")]
+    pub(crate) fn good(&self, id: &str) -> Option<u64> {
+        let inner = lock(&self.inner);
+        Some(inner.clients.get(id)?.good())
     }
 
     /// The lines to show under the devices, one a line: how many were found that are not shown
@@ -2009,6 +2032,12 @@ impl Control {
         }
         inner.allow_in(&shown.id, shown);
         Ok(())
+    }
+
+    /// Why nothing may be changed on device `id` before the person's yes; None: it may.
+    #[cfg(feature = "listen")]
+    pub(crate) fn yes_first(&self, id: &str) -> Option<&'static str> {
+        lock(&self.inner).yes_first(id)
     }
 
     /// Whether changes to device `id` wait for the person's yes on this connection
@@ -2615,12 +2644,7 @@ impl Control {
             _ => return Err(CoreError::Unreachable),
         };
         let conn = inner.conns.get(id).copied().ok_or(CoreError::Unreachable)?;
-        if change && inner.needs_yes(id) {
-            let why = if device_id(d).is_some() {
-                YES_FIRST_NOT_YOURS
-            } else {
-                YES_FIRST
-            };
+        if let Some(why) = inner.yes_first(id).filter(|_| change) {
             return Err(CoreError::refused(why));
         }
         Ok((client, inner.writing[id].clone(), conn))

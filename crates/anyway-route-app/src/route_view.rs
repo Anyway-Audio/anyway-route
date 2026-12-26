@@ -66,6 +66,10 @@ pub(crate) fn drawn(devices: &[Device], listen: Option<ListenOptions>) -> Matrix
 pub struct RouteView {
     /// Shared by a view and the views focused from it.
     pub(crate) devices: Arc<Vec<Device>>,
+    /// The same with every device ID as it is said: which device each is, to the lock
+    /// ([`crate::take::Lock`]), as it is when a take asks. In `devices` only the first that says one
+    /// has it ([`crate::control::Control::snapshot`]).
+    pub(crate) asked: Arc<Vec<Device>>,
     pub(crate) matrix: Matrix,
     /// By id of a device that is connected and does not answer: the line that says so.
     old: Arc<BTreeMap<String, String>>,
@@ -75,13 +79,15 @@ pub struct RouteView {
 
 impl RouteView {
     pub(crate) fn of(devices: Vec<Device>, listen: ListenOptions) -> Arc<RouteView> {
-        RouteView::of_old(devices, listen, BTreeMap::new())
+        RouteView::of_old(devices, BTreeMap::new(), listen, BTreeMap::new())
     }
 
     /// [`RouteView::of`] where the devices in `old` do not answer, each with the line that says
-    /// so: their routes are shown as they were, and no state of them.
+    /// so: their routes are shown as they were, and no state of them. `twins`: the device ID of
+    /// each that has none in `devices` because another one there says the same.
     pub(crate) fn of_old(
         mut devices: Vec<Device>,
+        twins: BTreeMap<String, [u8; 16]>,
         listen: ListenOptions,
         old: BTreeMap<String, String>,
     ) -> Arc<RouteView> {
@@ -106,8 +112,18 @@ impl RouteView {
         let live = devices
             .iter()
             .any(|d| d.reachable && !old.contains_key(&d.id));
+        let devices = Arc::new(devices);
+        let mut asked = Arc::clone(&devices);
+        if !twins.is_empty() {
+            for d in Arc::make_mut(&mut asked) {
+                if let (Some(aid), Some(info)) = (twins.get(&d.id), &mut d.info) {
+                    info.aid = *aid;
+                }
+            }
+        }
         Arc::new(RouteView {
-            devices: Arc::new(devices),
+            devices,
+            asked,
             matrix,
             old: Arc::new(old),
             live,
@@ -146,6 +162,7 @@ impl RouteView {
     pub fn focus(&self, device: String) -> Arc<RouteView> {
         Arc::new(RouteView {
             devices: Arc::clone(&self.devices),
+            asked: Arc::clone(&self.asked),
             matrix: fold::focus(&self.matrix, &device),
             old: Arc::clone(&self.old),
             live: self.live,
