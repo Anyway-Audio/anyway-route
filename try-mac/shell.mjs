@@ -27,6 +27,7 @@ const P = {
   "/link": `<a style="position:fixed;inset:0;display:block;font-size:40px" href="https://example.com/${"long/".repeat(40)}">elsewhere</a>`,
   "/nav": `<script>let i=0;setInterval(()=>{location.href="https://anyway.audio/"+i++},300)</script>`,
   "/close": `<script>setTimeout(()=>{window.close();alert("x");rep("goes on "+confirm("y"));print();rep("printed")},300)</script>`,
+  "/well": `<script>let t=0;setInterval(()=>rep("tick "+(++t)),5000);document.addEventListener("visibilitychange",()=>rep("vis "+document.visibilityState))</script>`,
   "/hang": `<script>setTimeout(()=>{for(;;);},5000)</script>`,
   "/secret-page": `<script>setTimeout(()=>fetch("/secret").then(async r=>rep("got "+r.status),()=>rep("got nothing")),300)</script>`,
   "/file": `<input type=file id=f><button style="position:fixed;inset:0;width:100%;height:100%" onclick="rep('file');f.click()">FILE</button>`,
@@ -84,6 +85,16 @@ console.log("   ", ui(`click button "Do not open" of sheet 1 of window 1`)); awa
 press(); await sleep(1000); ok(/execution error/.test(ui("get name of sheet 1 of window 1")), "a press not known for one asks once a minute");
 { const [x, y] = ui("get position of window 1").split(",").map(Number); console.log("   ", click(x + 60, y + 60)); await sleep(1500); shot("question-by-mouse"); console.log("   the question:", sheet()); console.log("   ", ui(`click button "Do not open" of sheet 1 of window 1`)); await sleep(700); }
 show("/nav", 4); await until("nav page", () => count("A /nav")); await sleep(3000); ok(!run("pgrep", "-x", "Safari") && !/sheet/.test(ui("get sheets of window 1")), "a page that goes elsewhere by itself opens and asks nothing");
+show("/well", 11); await until("well page", () => count("A /well")); await sleep(1500);
+{ const loads = count("A /well"); const ticks = () => seen.filter((x) => x.startsWith("A /rep?tick")).length; const t0 = ticks();
+  console.log("   well page: loads", loads, "ticks", t0, "web processes", info());
+  ui(`set value of attribute "AXMinimized" of window 1 to true`); await sleep(2000); shot("well-minimised");
+  for (let i = 1; i <= 5; i++) { await sleep(30000); console.log(`   minimised ${i * 30} s: loads ${count("A /well")} ticks ${ticks() - t0} visibility ${seen.filter((x) => x.startsWith("A /rep?vis")).slice(-1)} title: ${title()} | ${info()}`); }
+  ui(`set value of attribute "AXMinimized" of window 1 to false`); await sleep(2000); shot("well-back-from-minimised"); console.log("   back: title", title());
+  osa(`tell application "System Events" to set visible of process "anyway-desktop" to false`); await sleep(2000);
+  for (let i = 1; i <= 5; i++) { await sleep(30000); console.log(`   hidden ${i * 30} s: loads ${count("A /well")} ticks ${ticks() - t0} visibility ${seen.filter((x) => x.startsWith("A /rep?vis")).slice(-1)} | ${info()}`); }
+  osa(`tell application "System Events" to set visible of process "anyway-desktop" to true`); await sleep(3000); shot("well-back-from-hidden"); console.log("   back: title", title(), "pid", child.pid);
+  ok(count("A /well") === loads && child.over === undefined && !/stopped|stands still|did not answer/i.test(title()), `a well page hidden or minimised for 5 minutes (twice): loaded ${count("A /well")} times (was ${loads}), app ${child.over ?? "alive"}, title "${title()}", ticks ${ticks() - t0}`); }
 show("/close", 5); await until("close page", () => seen.some((s) => s.startsWith("A /rep?printed"))); await sleep(700); shot("close-alert-print"); console.log("   ", seen.filter((s) => /goes%20on/.test(s)), title());
 show("/ipc", 6); await until("ipc page", () => count("A /ipc")); let most = 0;
 await until("ipc over", () => { most = Math.max(most, Number(run("ps", "-o", "rss=", "-p", String(child.pid))) / 1024); return most > 2000 || seen.some((s) => s.startsWith("A /rep?sent")); }, 40000);
