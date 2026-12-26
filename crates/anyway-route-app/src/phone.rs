@@ -468,6 +468,10 @@ impl MobileCore {
         } else {
             options.audio
         };
+        let disk = runtime.handle().clone();
+        let lock = Lock::kept_in(state_dir.join(crate::take::FILE), move |file, n, text| {
+            disk.spawn_blocking(move || file.write(n, &text));
+        });
         let listener = Arc::new(listen::Listener::new(
             state_dir,
             here.clone(),
@@ -493,7 +497,7 @@ impl MobileCore {
             changed,
             stream_cache,
             fading: stream_cache::Fading::default(),
-            lock: Lock::new(),
+            lock,
         })
     }
 
@@ -1197,7 +1201,8 @@ impl MobileCore {
         let target = route_view::target_of(&target_json).map_err(CoreError::refused)?;
         self.lock.stands(mode)?;
         let listen = self.listen_options();
-        let v = RouteView::of(self.control.snapshot(), listen.clone());
+        let (devices, twins) = self.control.snapshot_and_twins();
+        let v = RouteView::of_old(devices, twins, listen.clone(), Default::default());
         let done = || match &target {
             lock::Target::Cell { row, col } => {
                 lock::crossing(&v.matrix, &v.devices, mode, row, col)
@@ -1236,7 +1241,10 @@ impl MobileCore {
                 (said, None)
             }
             lock::Tap::Edit => match &target {
-                lock::Target::Cell { row, col } => (self.lock.edit(&v, row, col), None),
+                lock::Target::Cell { row, col } => {
+                    let refused = |id: &str| self.control.yes_first(id).map(String::from);
+                    (self.lock.edit_unless(&v, row, col, refused)?, None)
+                }
                 _ => (String::new(), None),
             },
             lock::Tap::Listen { ear, source } => {
@@ -1264,8 +1272,10 @@ impl MobileCore {
     pub fn route_view(&self) -> Arc<RouteView> {
         let old = self.old_lines().into_iter();
         let old = old.map(|(id, (_, line))| (id, line)).collect();
-        let devices = self.control.snapshot();
-        RouteView::of_old(devices, self.listen_options(), old)
+        // Before the devices are read: what the lock learns of is in them.
+        self.lock.heard(|id| self.control.good(id));
+        let (devices, twins) = self.control.snapshot_and_twins();
+        RouteView::of_old(devices, twins, self.listen_options(), old)
     }
 
     /// Does what a tap on `target_json` (a `Target`) means in `mode`, as the core says it now:
@@ -1344,6 +1354,8 @@ impl Drop for MobileCore {
     fn drop(&mut self) {
         // The next start reads what was listed last.
         self.stream_cache.settle();
+        // And what waits for TAKE.
+        self.lock.settle();
         self.phone_send.stop();
         self.control.shutdown();
         if let Some(rt) = self.runtime.take() {

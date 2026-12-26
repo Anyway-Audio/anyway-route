@@ -292,6 +292,12 @@ impl Link {
         (old, next, talk.ask_at(now))
     }
 
+    /// When what is shown of the device was good last ([`Talk::good`]).
+    #[cfg(feature = "listen")]
+    pub(crate) fn good(&self) -> u64 {
+        held(&self.line.talk).good()
+    }
+
     pub(crate) fn has_read(&self) {
         self.talk(|t| t.has_read(Instant::now(), steady_ms()));
     }

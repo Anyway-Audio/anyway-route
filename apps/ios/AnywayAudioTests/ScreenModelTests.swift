@@ -269,6 +269,25 @@ struct ScreenModelTests {
         #expect(f.model.mode == .locked && f.model.lockState.marks.isEmpty)
     }
 
+    /// What was planned is there at the next start (the core keeps it), in Edit, and waits for TAKE;
+    /// Edit with nothing planned is not remembered.
+    @Test func aPlanIsThereAtTheNextStart() async {
+        let f = Fixture()
+        f.model.pressLock()
+        #expect(f.model.mode == .edit)
+        #expect(f.again().mode == .locked)
+        // The same core, so the same lock: locked now.
+        f.model.lockBeat()
+        f.model.pressLock()
+        f.model.tap(row: f.row(8), col: f.lobby)
+        await f.idle()
+        let again = f.again()
+        #expect(again.mode == .edit && again.lockState.word == "Take 1")
+        #expect(again.lockState.marks == f.model.lockState.marks)
+        again.cancelEdits()
+        #expect(f.again().mode == .locked)
+    }
+
     @Test func foldsAndFocusAreRemembered() async {
         let f = Fixture()
         let all = f.model.rows

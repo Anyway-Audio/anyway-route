@@ -139,6 +139,12 @@ impl Talk {
         self.coming = Some(now);
     }
 
+    /// When what is shown was good last, by the steady clock, in ms.
+    #[cfg(feature = "listen")]
+    pub(crate) fn good(&self) -> u64 {
+        self.good
+    }
+
     /// What changed is being read, from now on or already.
     pub(crate) fn reads(&mut self, now: Instant) {
         self.reading.get_or_insert(now);

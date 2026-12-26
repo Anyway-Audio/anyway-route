@@ -5,7 +5,13 @@
 //! out at once and locks; Direct, each press switches at once. Its rules, its words and its marks
 //! are the core's ([`anyway_route_core::view::take`]), the same the routing page follows: this
 //! gives them the app's clocks and its view, and says them as JSON. A bad press changes nothing.
+//!
+//! The app's own lock keeps in a file what a reload of the page keeps ([`Take::saved`]): the system
+//! closes an app when it likes, and what was planned is there at the next start. Nothing of it is
+//! carried out by itself.
 
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -15,7 +21,16 @@ use anyway_route_core::view::{display_name, Device, Plan};
 use serde_json::{json, Value};
 
 use crate::api::CoreError;
+use crate::files::Kept;
 use crate::{awake, words, RouteView};
+
+/// The file in the core's state directory.
+#[cfg(feature = "listen")]
+pub(crate) const FILE: &str = "planned.txt";
+
+/// The most of the file read: far more than a plan of every output of a large system.
+#[cfg(feature = "listen")]
+const READ_MOST: u64 = 16 * 1024 * 1024;
 
 /// A press on a crossing drawn in another mode than the lock is in by then.
 pub const TURNED: &str = "The lock changed as you pressed. Nothing changed; press again.";
@@ -27,6 +42,23 @@ pub struct Lock {
     /// Of the view last given: whether any device is connected and answers. TAKE waits while
     /// none does.
     live: AtomicBool,
+    silent: Mutex<Silent>,
+    kept: Option<Edits>,
+}
+
+/// The devices that gave no answer to a take, for [`Lock::heard`].
+#[derive(Default)]
+struct Silent {
+    /// By id: when that was, by the steady clock.
+    since: BTreeMap<String, u64>,
+    /// Those that have answered since: what they play is news of now, from the next look on.
+    again: BTreeSet<String>,
+}
+
+/// The file the edits are kept in, and what is in it.
+struct Edits {
+    file: Arc<Kept>,
+    last: Mutex<(u64, String)>,
 }
 
 /// Words of the lock with the names in them as the apps show a name: nothing in one can reorder
@@ -46,6 +78,27 @@ fn mode_word(mode: Mode) -> &'static str {
     }
 }
 
+/// `devices` for what is planned on `id`: a change of the app's own to another device, still under
+/// way, makes no news of what that one sends (it changes what that one receives), and does not hold
+/// up those it sends to.
+fn asked_for<'a>(devices: &'a [Device], id: &str) -> Cow<'a, [Device]> {
+    let changing = |d: &Device| d.endpoints_stale && d.id != id;
+    if !devices.iter().any(changing) {
+        return Cow::Borrowed(devices);
+    }
+    let mut devices = devices.to_vec();
+    for d in devices.iter_mut().filter(|d| changing(d)) {
+        d.endpoints_stale = false;
+    }
+    Cow::Owned(devices)
+}
+
+fn clock_now() -> String {
+    let now = awake::wall_ms() / 1000;
+    let clock: words::LocalClock = Arc::new(crate::local_time::system);
+    words::time(&clock, now, now)
+}
+
 /// When what happened `ago_ms` ago was, by the clock the lock goes by.
 fn at(ago_ms: u64) -> u64 {
     awake::steady_ms().saturating_sub(ago_ms)
@@ -57,8 +110,15 @@ impl Lock {
         Arc::default()
     }
 
-    fn take(&self) -> MutexGuard<'_, Take> {
-        self.take.lock().unwrap_or_else(PoisonError::into_inner)
+    fn take(&self) -> Held<'_> {
+        Held {
+            take: self.take.lock().unwrap_or_else(PoisonError::into_inner),
+            kept: self.kept.as_ref(),
+        }
+    }
+
+    fn silent(&self) -> MutexGuard<'_, Silent> {
+        self.silent.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// While it is locked nobody need give the [`Lock::beat`]: the time since the last one is no
@@ -90,7 +150,17 @@ impl Lock {
         let (now, live) = (awake::steady_ms(), view.live);
         self.live.store(live, Ordering::Relaxed);
         let mut take = self.take();
-        take.check(&view.matrix, &view.devices, now, live);
+        let again = std::mem::take(&mut self.silent().again);
+        if !again.is_empty() {
+            // Looked at once as if it were away, as a device is that the page connects to anew:
+            // what is read of it from then on counts again. Not live: no edit is judged by it.
+            let mut away = view.asked.to_vec();
+            for d in away.iter_mut().filter(|d| again.contains(&d.id)) {
+                d.reachable = false;
+            }
+            take.check(&view.matrix, &away, now, false);
+        }
+        take.check(&view.matrix, &view.asked, now, live);
         let s = take.state(&view.matrix, now, live);
         let marks = s.marks.iter().map(
             |[row, col, kind, words]| json!({ "row": row, "col": col, "kind": kind, "words": shown(words) }),
@@ -128,14 +198,38 @@ impl Lock {
     /// A press on the crossing of `row` and `col` in Edit: planned, dropped or planned anew. What
     /// it did, in words. Nothing changes at any device.
     pub fn edit(&self, view: &RouteView, row: &str, col: &str) -> String {
+        self.edit_unless(view, row, col, |_| None)
+            .unwrap_or_default()
+    }
+
+    /// [`Lock::edit`], where `refused` says why nothing may be changed on a device now, if so:
+    /// said at the press, not after TAKE. An edit that is there can still be dropped.
+    pub(crate) fn edit_unless(
+        &self,
+        view: &RouteView,
+        row: &str,
+        col: &str,
+        refused: impl Fn(&str) -> Option<String>,
+    ) -> Result<String, CoreError> {
+        // A column's key: "o", the device and the output.
+        let device = col.split('\u{1}').nth(1).unwrap_or_default();
+        let why = refused(device);
+        let devices = asked_for(&view.asked, device);
         let mut take = self.take();
         take.pressed(awake::steady_ms());
-        shown(&take.edit(&view.matrix, &view.devices, row, col))
+        let mut then = take.clone();
+        let said = then.edit(&view.matrix, &devices, row, col);
+        let dropped = then.list().steps.len() < take.list().steps.len();
+        if let Some(why) = why.filter(|_| !dropped && take.mode() == Mode::Edit) {
+            return Err(CoreError::refused(why));
+        }
+        *take = then;
+        Ok(shown(&said))
     }
 
     /// What was not taken, planned again: TAKE n. What to know of it, in words, or "".
     pub fn again(&self, view: &RouteView) -> String {
-        let said = self.take().again(&view.matrix, &view.devices);
+        let said = self.take().again(&view.matrix, &view.asked);
         shown(&said)
     }
 
@@ -204,7 +298,7 @@ impl Lock {
 
     /// The calls of the take under way on engine `id`, as `devices` are at this moment.
     pub fn plan(&self, devices: &[Device], id: &str) -> Plan {
-        self.take().plan(devices, id)
+        self.take().plan(&asked_for(devices, id), id)
     }
 
     /// What became of the take's part on engine `id`.
@@ -216,10 +310,13 @@ impl Lock {
             Err(CoreError::Unreachable) => "no answer: nothing was sent".to_string(),
             Err(CoreError::NotFound) => "not reachable".to_string(),
         };
-        let now = awake::wall_ms() / 1000;
-        let clock: words::LocalClock = Arc::new(crate::local_time::system);
-        self.take()
-            .answered(id, &why, &words::time(&clock, now, now));
+        self.take().answered(id, &why, &clock_now());
+        if matches!(made, Err(CoreError::Unreachable)) {
+            // After the rules know of it: heard of before, it would count as silent for good.
+            let mut silent = self.silent();
+            silent.again.remove(id);
+            silent.since.insert(id.to_string(), awake::steady_ms());
+        }
     }
 
     /// The take under way is carried out by nobody (a sample view, with no engines): each part of
@@ -237,6 +334,95 @@ impl Lock {
             Ok(())
         } else {
             Err(CoreError::refused(TURNED))
+        }
+    }
+}
+
+/// The app's own lock ([`crate::MobileCore`]).
+#[cfg(feature = "listen")]
+impl Lock {
+    /// The app's own, kept in `path`: locked, or with what the last start left planned. `write`:
+    /// see [`Kept::by`].
+    pub(crate) fn kept_in(
+        path: std::path::PathBuf,
+        write: impl Fn(Arc<Kept>, u64, String) + Send + Sync + 'static,
+    ) -> Arc<Lock> {
+        let mut bytes = Vec::new();
+        // Not there, or not to be read: nothing is planned.
+        if let Ok(f) = std::fs::File::open(&path) {
+            let _ = std::io::Read::read_to_end(&mut std::io::Read::take(f, READ_MOST), &mut bytes);
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let file = Arc::new(Kept::new(path));
+        let of = Arc::downgrade(&file);
+        file.by(move |number, text| {
+            if let Some(file) = of.upgrade() {
+                write(file, number, text);
+            }
+        });
+        Arc::new(Lock {
+            take: Mutex::new(Take::restored(&text, &clock_now())),
+            kept: Some(Edits {
+                file,
+                last: Mutex::new((0, text)),
+            }),
+            ..Lock::default()
+        })
+    }
+
+    /// What is to be in the file is in it when this returns.
+    pub(crate) fn settle(&self) {
+        if let Some(kept) = &self.kept {
+            let last = kept.last.lock().unwrap_or_else(PoisonError::into_inner);
+            if last.0 > 0 {
+                kept.file.write(last.0, &last.1);
+            }
+        }
+    }
+
+    /// Asked before a view is made: of each device that gave no answer to a take, `good` says when
+    /// what is shown of it was good last, by the steady clock (none: it is not connected).
+    pub(crate) fn heard(&self, good: impl Fn(&str) -> Option<u64>) {
+        let mut silent = self.silent();
+        let Silent { since, again } = &mut *silent;
+        since.retain(|id, at| {
+            let answers = good(id).is_some_and(|good| good > *at);
+            if answers {
+                again.insert(id.clone());
+            }
+            !answers
+        });
+    }
+}
+
+/// The lock's rules, held. Let go, what a restart keeps of them is on its way to the file.
+struct Held<'a> {
+    take: MutexGuard<'a, Take>,
+    kept: Option<&'a Edits>,
+}
+
+impl std::ops::Deref for Held<'_> {
+    type Target = Take;
+
+    fn deref(&self) -> &Take {
+        &self.take
+    }
+}
+
+impl std::ops::DerefMut for Held<'_> {
+    fn deref_mut(&mut self) -> &mut Take {
+        &mut self.take
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        let Some(kept) = self.kept else { return };
+        let text = self.take.saved();
+        let mut last = kept.last.lock().unwrap_or_else(PoisonError::into_inner);
+        if last.1 != text {
+            *last = (kept.file.number(), text);
+            kept.file.keep(last.0, last.1.clone());
         }
     }
 }
@@ -320,6 +506,40 @@ mod tests {
         assert_eq!(value(&lock.list())["again"], "Plan 1 again");
         lock.again(&view);
         assert_eq!(value(&lock.state(&view))["word"], "Take 1");
+    }
+
+    /// Nothing may be changed on the device any more (its connection is another, and the person's yes
+    /// was for the one before): what is planned there can still be dropped, and not planned again.
+    #[test]
+    fn an_edit_is_dropped_though_its_device_waits_for_a_yes() {
+        let (lock, view) = (Lock::new(), RouteView::sample());
+        let (row, col) = cell(&view);
+        let press = |yes: bool| {
+            let no = |id: &str| (id == "c" && !yes).then(|| "say yes first".to_string());
+            lock.edit_unless(&view, &row, &col, no)
+        };
+        lock.press("Locked", 0);
+        assert_eq!(press(true), Ok("Play L → Console In 7".into()));
+        assert_eq!(press(false), Ok("Play L → Console In 7 · dropped".into()));
+        assert_eq!(press(false), Err(CoreError::refused("say yes first")));
+        assert_eq!(value(&lock.state(&view))["word"], "Edit");
+    }
+
+    /// A device whose own change is under way is still not planned on: what it receives is not
+    /// known. What it sends is.
+    #[test]
+    fn a_change_under_way_holds_up_only_its_own_device() {
+        let device = |id: &str| Device {
+            id: id.into(),
+            endpoints_stale: true,
+            ..Device::default()
+        };
+        let all = [device("a"), device("b")];
+        let stale = asked_for(&all, "a")
+            .iter()
+            .map(|d| d.endpoints_stale)
+            .collect::<Vec<_>>();
+        assert_eq!(stale, [true, false]);
     }
 
     /// A name cannot turn the words around it, or fake a line.

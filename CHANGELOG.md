@@ -34,6 +34,14 @@ listed at its end.
   are planned and change nothing until **Take**, which carries all out at once and locks again.
   **Direct**, the button held, is what Unlocked was. The rules, the words, the list of what waits and the
   marks are the page's: they are the same code.
+- What is planned, and what a take left undone, is kept when iOS closes the app, as the page keeps it
+  over a reload. Nothing of it is carried out by itself.
+- A take in which one engine receives and also sends to another one of the take is made whole. A part
+  could be left out ("Stagebox is being read"), more often the more unequal the ways were.
+- Of two entries with one device ID (a copied card, or one engine at two addresses) both are planned
+  and taken. The second was said to be "another device now".
+- A crossing of a device that is not one's own is refused at the tap in Edit, not after **Take**.
+- When an engine that gave no answer to a take answers again, the list says what it plays.
 - Listening is the phone's own: its two columns are switched at once in Edit too.
 - Of two sends of one name the phone asks for the one pressed, by its address; where an engine cannot
   tell them apart, that is said and nothing is changed. Before, either could play.

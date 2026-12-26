@@ -3906,21 +3906,31 @@ fn press_take(core: &MobileCore, word: &str) {
     assert!(press_lock(core));
 }
 
-/// The crossing of engine `id`'s own first send channel and its output `output`.
-fn crossing_of(core: &MobileCore, id: &str, output: u16) -> String {
+/// The crossing of the first send channel of engine `from` and output `output` of engine `to`.
+fn crossing_from(core: &MobileCore, from: &str, to: &str, output: u16) -> String {
     let m: serde_json::Value = serde_json::from_str(&core.route_view().matrix()).unwrap();
     let devices = m["sends"].as_array().unwrap().iter();
     let mut devices = devices.flat_map(|l| l["devices"].as_array().unwrap());
-    let d = devices.find(|d| d["key"] == id).expect("its sends");
+    let d = devices.find(|d| d["key"] == from).expect("its sends");
     let row = d["groups"][0]["channels"][0]["key"].clone();
-    serde_json::json!({ "type": "cell", "row": row, "col": col_key(id, output) }).to_string()
+    serde_json::json!({ "type": "cell", "row": row, "col": col_key(to, output) }).to_string()
+}
+
+/// The crossing of engine `id`'s own first send channel and its output `output`.
+fn crossing_of(core: &MobileCore, id: &str, output: u16) -> String {
+    crossing_from(core, id, id, output)
+}
+
+/// A press in Edit on `cell`: what it did, in words.
+fn press_edit(core: &MobileCore, cell: String) -> String {
+    let said = core.act("edit".into(), cell);
+    let said: serde_json::Value = serde_json::from_str(&said.unwrap()).unwrap();
+    said["said"].as_str().unwrap().to_string()
 }
 
 /// A press in Edit on [`crossing_of`]: what it did, in words.
 fn planned(core: &MobileCore, id: &str, output: u16) -> String {
-    let said = core.act("edit".into(), crossing_of(core, id, output));
-    let said: serde_json::Value = serde_json::from_str(&said.unwrap()).unwrap();
-    said["said"].as_str().unwrap().to_string()
+    press_edit(core, crossing_of(core, id, output))
 }
 
 /// `face`, mirrored by `core` with its outputs and its send.
@@ -4032,6 +4042,211 @@ fn an_engine_that_does_not_answer_a_take_holds_no_other_and_makes_nothing_later(
     let mut steps = l["steps"].as_array().unwrap().iter();
     let not = steps.find(|s| s["mark"] == "refused").unwrap();
     assert_eq!(not["red"], "the device did not answer", "{l}");
+}
+
+/// An engine that receives in a take and sends to another one of the same take: its own write, still
+/// under way (its way is shorter, its disk slow), does not leave the other's part out.
+#[test]
+fn a_take_onto_a_sender_and_its_receiver_leaves_no_part_out() {
+    for (n, crosswise) in [true, false, true, false].into_iter().enumerate() {
+        let dir = Folder::new(&format!("take-across-{n}"));
+        let near = Face::serve(&dir, "a.toml", "Stagebox", Mode::Normal);
+        let far = Face::serve(&dir, "b.toml", "Console", Mode::Normal);
+        let core = phone(&dir);
+        let ways = [Way::to(near.port), Way::to(far.port)];
+        let ids = ways.each_ref().map(|way| {
+            add_live(&core, "127.0.0.1", way.port);
+            let id = format!("127.0.0.1:{}", way.port);
+            until("the engine is read", || {
+                core.device(id.clone())
+                    .is_some_and(|d| !d.outputs.is_empty() && !d.sends.is_empty())
+            });
+            id
+        });
+        let [a, b] = &ids;
+        into_edit(&core);
+        let from = if crosswise { b } else { a };
+        press_edit(&core, crossing_from(&core, from, a, 1));
+        press_edit(&core, crossing_from(&core, a, b, 1));
+        for (way, ms) in ways.iter().zip([4, 12]) {
+            way.there_and_back(ms);
+            way.disk.store(50, Ordering::Relaxed);
+        }
+        press_take(&core, "Take 2");
+        core.take();
+        let l = lock_list(&core);
+        assert_eq!(l["title"], "2 taken", "crosswise {crosswise}: {l}");
+        let sent = if crosswise { "Console" } else { "Stagebox" };
+        assert_eq!(played_on(&near, 1), [sent]);
+        assert_eq!(played_on(&far, 1), ["Stagebox"]);
+    }
+}
+
+/// Two entries of one device ID (a copied card): each is planned, stays planned and is taken, on
+/// itself, as what it is; also when the other one goes.
+#[test]
+fn of_two_with_one_device_id_each_is_taken() {
+    let dir = Folder::new("take-twins");
+    let faces = ["Desk", "One", "Two"]
+        .map(|name| Face::serve(&dir, &format!("{name}.toml"), name, Mode::Normal));
+    let [desk, one, two] = &faces;
+    for f in [one, two] {
+        let aid = [0x77; 16];
+        let twin = anyway_route_core::core::Identity { aid, caps: 0 };
+        lock(&f.core).set_identity(twin);
+    }
+    let core = phone(&dir);
+    for f in &faces {
+        mirror_whole(&core, f);
+    }
+    into_edit(&core);
+    for f in [one, two] {
+        press_edit(&core, crossing_from(&core, &desk.id(), &f.id(), 1));
+    }
+    // And as those that send.
+    press_edit(&core, crossing_from(&core, &one.id(), &desk.id(), 1));
+    press_edit(&core, crossing_from(&core, &two.id(), &desk.id(), 2));
+    press_take(&core, "Take 4");
+    core.take();
+    let l = lock_list(&core);
+    assert_eq!(l["title"], "4 taken", "{l}");
+    for f in [one, two] {
+        assert_eq!(played_on(f, 1), ["Desk"]);
+    }
+    assert_eq!(played_on(desk, 1), ["One"]);
+    assert_eq!(played_on(desk, 2), ["Two"]);
+
+    // The second's plan stands when the first goes.
+    until("it is unlocked again", || {
+        lock_state(&core)["mode"] == "edit" || press_lock(&core)
+    });
+    let id = two.id();
+    press_edit(&core, crossing_from(&core, &desk.id(), &id, 2));
+    let [_desk, one, two] = faces;
+    let gone = one.id();
+    one.gone();
+    until("the first is gone", || {
+        !core.devices().iter().any(|d| d.id == gone && d.reachable)
+    });
+    press_take(&core, "Take 1");
+    core.take();
+    assert_eq!(played_on(&two, 2), ["Desk"]);
+}
+
+/// A device that is not the person's own: its crossing is refused at the press in Edit, with the
+/// words of what is to be done first, and nothing is planned; after their yes it is planned.
+#[test]
+fn a_crossing_that_waits_for_a_yes_is_refused_at_the_press_in_edit() {
+    let dir = Folder::new("take-yes");
+    let own = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let found = Face::serve(&dir, "b.toml", "Booth", Mode::Normal);
+    lock(&own.core).set_engines(1_000, vec![found_at("Booth", found.id())]);
+    let core = phone(&dir);
+    mirror_whole(&core, &own);
+    until("the found one is read", || {
+        core.device(found.id())
+            .is_some_and(|d| d.row.reachable && !d.outputs.is_empty())
+    });
+    assert!(core.needs_yes(found.id()));
+    into_edit(&core);
+    planned(&core, &own.id(), 1);
+    let cell = crossing_from(&core, &own.id(), &found.id(), 1);
+    assert_eq!(
+        core.act("edit".into(), cell.clone()),
+        Err(CoreError::Refused {
+            reason: anyway_route_app::control::YES_FIRST_NOT_YOURS.into()
+        })
+    );
+    assert_eq!(lock_state(&core)["word"], "Take 1");
+    let shown = core.shown_device(found.id()).unwrap();
+    core.allow_changes(shown).unwrap();
+    press_edit(&core, cell);
+    press_take(&core, "Take 2");
+    core.take();
+    assert_eq!(played_on(&own, 1), ["Desk"]);
+    assert_eq!(played_on(&found, 1), ["Desk"]);
+}
+
+/// The system closes the app: what was planned is there at the next start, and nothing of it is
+/// done by itself; so is what became of a take, until it was looked at.
+#[test]
+fn a_plan_and_what_became_of_a_take_are_kept_when_the_app_is_closed() {
+    let dir = Folder::new("take-kept");
+    let face = Face::serve(&dir, "a.toml", "Desk", Mode::Normal);
+    let read = |core: &MobileCore| {
+        until("the engine is read", || {
+            core.device(face.id())
+                .is_some_and(|d| d.row.reachable && !d.sends.is_empty())
+        });
+    };
+    let core = phone(&dir);
+    mirror_whole(&core, &face);
+    into_edit(&core);
+    planned(&core, &face.id(), 1);
+    // Killed: nothing of it is told to the app.
+    until("it is kept as soon as it is planned", || {
+        phone_elsewhere(&dir).lock().mode() == "edit"
+    });
+    drop(core);
+
+    let core = phone_elsewhere(&dir);
+    read(&core);
+    assert!(played_on(&face, 1).is_empty());
+    assert_eq!(lock_list(&core)["title"], "1 planned");
+    press_take(&core, "Take 1");
+    // Closed after the press, before anything was sent.
+    drop(core);
+
+    let core = phone_elsewhere(&dir);
+    read(&core);
+    let s = lock_state(&core);
+    assert_eq!(
+        (&s["mode"], &s["failed"]),
+        (&"locked".into(), &true.into()),
+        "{s}"
+    );
+    let l = lock_list(&core);
+    assert_eq!(l["steps"][0]["after"], ". Off as before", "{l}");
+    assert!(played_on(&face, 1).is_empty());
+    core.lock().again(&core.route_view());
+    press_take(&core, "Take 1");
+    core.take();
+    assert_eq!(played_on(&face, 1), ["Desk"]);
+    assert_eq!(lock_list(&core)["title"], "1 taken");
+    drop(core);
+
+    // All taken, or cancelled: nothing is kept, and it opens locked.
+    let core = phone_elsewhere(&dir);
+    read(&core);
+    assert_eq!(lock_state(&core)["mode"], "locked");
+    press_lock(&core);
+    planned(&core, &face.id(), 2);
+    core.lock().cancel();
+    drop(core);
+    assert_eq!(phone_elsewhere(&dir).lock().mode(), "locked");
+}
+
+/// An engine that was silent at a take and answers again, on the same connection: the list says
+/// what it plays, and not before.
+#[test]
+fn what_an_engine_silent_at_the_take_plays_is_said_once_it_answers_again() {
+    let dir = Folder::new("take-back");
+    let (_face, way, core, id) = Way::mirrored(&dir);
+    into_edit(&core);
+    planned(&core, &id, 1);
+    press_take(&core, "Take 1");
+    way.hangs(true);
+    core.take();
+    let step = || lock_list(&core)["steps"][0].clone();
+    assert_eq!(step()["red"], "the device did not answer");
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(step()["after"], "", "nothing is known of it");
+    way.hangs(false);
+    until("it is said what it plays", || {
+        step()["after"] == ". Off as before"
+    });
+    assert_eq!(step()["red"], "the device did not answer");
+    assert!(way.none_ended());
 }
 
 /// `face` hears a stream "Desk" at 239.69.9.`n` from 198.51.100.`n`.
