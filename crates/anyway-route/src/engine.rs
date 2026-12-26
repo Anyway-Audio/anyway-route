@@ -266,6 +266,7 @@ fn action_id(action: &Action) -> u32 {
         | Action::RememberSecond { id, .. }
         | Action::FollowName { id }
         | Action::Watch { id, .. }
+        | Action::Beside { id, .. }
         | Action::Changed { id, .. }
         | Action::Say { id, .. } => *id,
     }
@@ -2071,6 +2072,7 @@ mod tests {
             player: 1,
             second_path: anyway_route_core::resolve::SecondPath::None,
             look: Default::default(),
+            beside: None,
         }
     }
 

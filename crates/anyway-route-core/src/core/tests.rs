@@ -131,6 +131,7 @@ fn heard(age: u64) -> Report {
         player: 1,
         second_path: SecondPath::None,
         look: Default::default(),
+        beside: None,
     }
 }
 

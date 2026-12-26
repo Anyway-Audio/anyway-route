@@ -1738,6 +1738,7 @@ mod is05 {
                 second_path,
                 player: 1,
                 look: Default::default(),
+                beside: None,
             }
         }
         fn report(&self, ms: u64, report: crate::resolve::Report) {
@@ -4691,6 +4692,7 @@ mod monitors {
                 counters: [0; 4],
                 second_path: SecondPath::None,
                 look: Default::default(),
+                beside: None,
             };
             let (ms, unix_ms) = (self.ms, 1_000 + self.ms);
             self.core.sample(ms, unix_ms, self.id, &sample);

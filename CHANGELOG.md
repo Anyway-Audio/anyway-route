@@ -7,7 +7,42 @@ each change of that kind is marked **Changed** or **Breaking**. The rules
 of the AES70 face are in `docs/aes70.md`; those still provisional are
 listed at its end.
 
-## Unreleased
+## 0.1.0-beta.7 (2026-12-26)
+
+What a user notices first:
+
+- **Edit and Take on the routing page.** A press on Locked goes to Edit: presses in the matrix are
+  planned, and **Take** carries them all out at once. **Direct**, the button held, is what Unlocked was.
+- **Every sound output of a computer is in the matrix**: its Speakers, and each other one. One that is
+  pulled out is silent and red.
+- **The right device plays, or it is said.** Of two sends of one name the picked one plays, also after a
+  restart; a spare plays at once and says so; another device at a known address is refused.
+- **A send that loses channels plays on with those that are left.**
+- **A device whose address changes** is followed within seconds, where its receivers were silent for 5
+  minutes. A cable that was out for a moment costs about a second.
+
+Before the update:
+
+- **Update all computers together.** Every page opens Locked, the desktop too.
+- **Linux, with `--no-speakers`:** start this version once with it before you take it out (below, "a
+  computer's sound outputs").
+- **The patch file becomes version 6** once a computer's sound outputs are known; an older Anyway Route
+  refuses it. The file as it was is kept beside it.
+
+Known limits:
+
+- **The sound outputs were not tried on a real Mac or Windows computer**, nor with a real sound card that
+  has several, nor with a real plug pulled out.
+- **A device that takes over the address, the name and the group of another with no gap** plays on: it
+  can't be told from it.
+- **In rare cases another device plays at the known one's address** though DNS-SD names it there: when the
+  engine goes back, while it runs, from a device of the same name to the known address. Found by reading and
+  once in 3,000 random networks with many restarts; no rule covers it yet.
+- **A pair whose first path comes in another format is silent**, though the second is right. It says
+  "format mismatch".
+- **On Fedora** the engine says "another version is ready" without its number.
+
+### Fixed: silence after a short cable pull, a pair's pitch, and the Windows repair
 
 - **A cable that was out for a few seconds no longer costs half a minute of silence.** A network
   switch forgets, when a cable is pulled, which streams were asked for there; the engine now asks
@@ -43,6 +78,7 @@ listed at its end.
   packets as the path that plays, not 2 s after the announcement.
 - A source filter that an NMOS controller set stands for a lost path too, and `/active` names the sender a
   path went over to.
+
 ### Fixed: a packet in a device's name no longer moves or silences its route
 
 - A SAP packet that names a device as its sender, and comes from another address, changes nothing for a
@@ -135,6 +171,15 @@ listed at its end.
   found it there, and it alone, for 3 s.
 - The known device is played as soon after a start as before.
 
+### Fixed: after a restart of the engine another device of the same name played
+
+- Two devices send streams of one name, one of them picked. After a restart the engine played whichever it
+  heard of first, so now and then the other one, with "unit replaced", for good (also in beta.5 and beta.6).
+  Now the picked one plays. The other plays, with the alert, only if the picked one is not heard within 2 s.
+- After a power cut the picked device may take longer to start than its namesake. Within 5 minutes of the
+  engine's start the engine goes back to it once it has sent for 2 s, with a break of a fraction of a second,
+  or press "Accept this unit" to keep the other. After the 5 minutes the namesake plays on until you pick again.
+
 ### Fixed: five minutes of silence after a device's address changed
 
 - When a running engine got another address (a DHCP renewal), the others were silent on its
@@ -198,11 +243,13 @@ listed at its end.
   other. Started on such a port, the engine moves to the card that gets a real address, after 30 s;
   a cable that brings a real address is changed over to at once, as before.
 
-### Fixed: the phone app, a pick after one that got no answer
+### Fixed: the phone app, a pick after one that got no answer, and a device just added
 
 - When an engine did not answer a pick in time, the next pick could be taken by the engine and still
   not be heard: it was made from what the app had read before. Now the app reads first what the
   engine holds.
+- A device you added is saved before it is shown as reached. An app closed in that instant did not
+  find it again.
 
 ### New: a computer's sound outputs in the matrix
 

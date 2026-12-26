@@ -938,6 +938,7 @@ fn report(counters: [u64; 4]) -> Report {
         player: 1,
         second_path: SecondPath::None,
         look: Default::default(),
+        beside: None,
     }
 }
 

@@ -167,7 +167,7 @@ fn run_with(seed: u64, secs: u64, t: &mut Tally, edits: bool) {
             sdp: None,
         });
     }
-    // In one network of four only a Dante line uses it (rule 26): no output, no sound device.
+    // In one network of four only a Dante line uses it (rule 27): no output, no sound device.
     // By the seed itself, so that the networks of the other seeds stay what they were. (Not where a
     // person changes the outputs.)
     let line = seed % 4 == 1 && !edits;
@@ -488,6 +488,13 @@ fn run_with(seed: u64, secs: u64, t: &mut Tally, edits: bool) {
                     }),
                 };
             }
+            rep.beside = r.beside(1).map(|at| Window {
+                number: now,
+                heard: (units.iter().enumerate())
+                    .filter(|(_, u)| u.on && address(&info(u)) == at)
+                    .map(|(i, u)| sends(host(u.from), i as u32, now))
+                    .collect(),
+            });
             let a = r.report(now, 1, rep);
             take(a, &mut patch, &mut log, now);
         }

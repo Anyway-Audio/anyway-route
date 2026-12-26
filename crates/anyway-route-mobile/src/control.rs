@@ -1140,15 +1140,16 @@ async fn session(control: &Control, id: &str, number: u64, client: &Client) -> b
         }
         return false;
     };
-    control.apply_read(id, ticket, read, |d| {
-        d.engine = Some(engine);
-        d.reachable = true;
-    });
+    // Saved before it is shown as reached: an app closed in that instant would have forgotten it.
     // Written after the lock is let go: the screens' reads wait on it.
     let note = lock(&control.inner).reached(id, number);
     if let Some(note) = note {
         note.write();
     }
+    control.apply_read(id, ticket, read, |d| {
+        d.engine = Some(engine);
+        d.reachable = true;
+    });
     let mut hearing = !forwarders.is_empty();
     let mut poll = tokio::time::interval(POLL);
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

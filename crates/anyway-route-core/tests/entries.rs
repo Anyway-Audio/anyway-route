@@ -645,6 +645,7 @@ impl W {
             });
         }
         let r = Report {
+            beside: None,
             joined: true,
             packet_age_ms: age,
             playing: self.plays.is_some(),
