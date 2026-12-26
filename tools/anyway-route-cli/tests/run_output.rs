@@ -7,7 +7,7 @@
 //! Loopback only, with a sound card of no hardware.
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// A free loopback port in the range the engine takes (AES70-3-2024 8.4.3.1.1), given once.
@@ -97,7 +97,7 @@ impl Engine {
     /// Holds the engine's thread for good, as a tracer does (ptrace(2) on this test's own
     /// child), and waits for the program to end: how, and how long after.
     #[cfg(target_os = "linux")]
-    fn hang(&mut self) -> (ExitStatus, Duration) {
+    fn hang(&mut self) -> (std::process::ExitStatus, Duration) {
         let tasks = std::fs::read_dir(format!("/proc/{}/task", self.child.id())).unwrap();
         let id: libc::pid_t = tasks
             .filter_map(|t| {
