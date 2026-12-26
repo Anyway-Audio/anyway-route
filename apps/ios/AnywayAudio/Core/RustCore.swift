@@ -4,6 +4,7 @@
 import AnywayRouteMobile
 import Foundation
 import os
+import UIKit
 
 /// The real core, anyway-route-mobile, through its UniFFI bindings: a thin mapping between its
 /// types and the app's, with nothing decided here.
@@ -11,9 +12,28 @@ final class RustCore: RouteCore, @unchecked Sendable {
     private let core: MobileCore
     /// Kept: the core holds its observer weakly through the callback.
     private var observer: Relay?
+    /// Kept as long as the core: what tells it that the app is in the background.
+    private let life: [NSObjectProtocol]
 
     init(stateDir: String) {
         core = MobileCore(config: Self.config(stateDir: stateDir, info: Bundle.main.infoDictionary))
+        life = Self.follow(core)
+    }
+
+    deinit { life.forEach { NotificationCenter.default.removeObserver($0) } }
+
+    /// In the background (Listen plays on there) the core asks no engine only to see whether it
+    /// answers; on the return it asks each at once.
+    private static func follow(_ core: MobileCore) -> [NSObjectProtocol] {
+        let moves = [
+            (UIApplication.didEnterBackgroundNotification, true),
+            (UIApplication.willEnterForegroundNotification, false),
+        ]
+        return moves.map { name, background in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak core] _ in
+                core?.setBackground(background: background)
+            }
+        }
     }
 
     #if DEBUG
@@ -25,6 +45,7 @@ final class RustCore: RouteCore, @unchecked Sendable {
         core = MobileCore(config: loopbackOnly
             ? Self.loopbackConfig(stateDir: stateDir, info: info)
             : Self.config(stateDir: stateDir, info: info))
+        life = Self.follow(core)
     }
 
     /// The core's start held to loopback.
