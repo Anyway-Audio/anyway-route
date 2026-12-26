@@ -64,6 +64,8 @@ pub struct Received<'a> {
     pub clock: Option<&'a RefClock>,
     /// Whether its session is timed by PTP; None before it says.
     pub ptp: Option<bool>,
+    /// Its packets come.
+    pub comes: bool,
     /// It has named another leader than the line's for this long, after it named the same.
     pub other_leader_ms: Option<u64>,
 }
@@ -122,17 +124,21 @@ pub fn source_state(
         return (SourceState::NoChannel, false);
     }
     let its = r.clock.unwrap_or(&stream.ref_clock);
+    // Of one from which nothing comes that is the reason, not the leader it named last: a lone device
+    // that led PTP itself and was switched off names itself for good.
+    let other_clock = match r.fine {
+        Fine::Missing if !r.comes => SourceState::Silent,
+        _ => SourceState::OtherClock,
+    };
     match its {
-        RefClock::Ptp { domain, .. } if *domain != clock.domain => {
-            return (SourceState::OtherClock, false)
-        }
+        RefClock::Ptp { domain, .. } if *domain != clock.domain => return (other_clock, false),
         RefClock::Ptp { .. } if names_another_leader(its, clock) => {
             // Only one that was on the line's clock before may be on its way to the new leader.
             let on_its_way = r.other_leader_ms.is_some_and(|ms| {
                 ms < LEADER_FIRST_MS || clock.leader_ms.is_some_and(|ms| ms < LEADER_SAID_MS)
             });
             if !on_its_way {
-                return (SourceState::OtherClock, false);
+                return (other_clock, false);
             }
         }
         RefClock::Ptp { .. } | RefClock::PtpTraceable => {}

@@ -299,6 +299,7 @@ dependencies = [
  "anyway-stream",
  "anyway-stream-audio",
  "pipewire",
+ "socket2",
  "tokio",
 ]
 

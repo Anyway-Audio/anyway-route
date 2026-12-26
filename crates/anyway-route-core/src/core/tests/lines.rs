@@ -11,7 +11,7 @@ use crate::dante::document::{Computer, Document, Holds, Id, LineError};
 use crate::dante::line::{ReceiverState, SourceState, GONE_MS, LEADER_FIRST_MS, LOOK_FIRST_MS};
 use crate::dante::store::DANTE_FILE;
 use crate::network::{ClockState, FoundEngine, CAP_DANTE_FOUND};
-use crate::resolve::{Heard, Look, StreamClockWhy, LISTEN_MS};
+use crate::resolve::{Heard, LineHeard, Look, StreamClockWhy, LISTEN_MS};
 use crate::send_state::{Carried, Feed, Listening, SendSpec, LINE_WATCH_MS};
 
 const HOST: u8 = 200;
@@ -44,6 +44,8 @@ struct Unit {
     /// When it left the engine's clock for another leader.
     left_ms: Option<u64>,
     on: bool,
+    /// Its rate, and the frames of a packet.
+    format: (u32, u32),
 }
 
 impl Unit {
@@ -56,6 +58,7 @@ impl Unit {
             clock: Clock::Ours,
             left_ms: None,
             on: true,
+            format: (48_000, 48),
         }
     }
     fn stream(&self) -> StreamInfo {
@@ -73,6 +76,8 @@ impl Unit {
                 Clock::OtherDomain => ptp(1, 5),
                 Clock::Its => RefClock::Local,
             },
+            sample_rate: self.format.0,
+            frames_per_packet: self.format.1,
             ..super::stream(&self.name)
         }
     }
@@ -93,6 +98,8 @@ enum Relay {
     NoWord,
     /// One packet in fifty is late.
     SomeLate,
+    /// One frame in two hundred is late.
+    FewLate,
     /// One packet in fifty is not.
     MostLate,
     /// It stays with the source it had.
@@ -457,7 +464,13 @@ impl Rig {
                     timestamp: 0,
                 });
             }
-            self.c.line_heard(now, now, id, &heard);
+            let of = |heard| LineHeard {
+                heard,
+                sounds: 0,
+                age: None,
+            };
+            let heard: Vec<LineHeard> = heard.into_iter().map(of).collect();
+            self.c.line_heard(now, now, id, &heard, 0);
         }
         self.c.tick(now, now);
         self.take();
@@ -503,6 +516,10 @@ impl Rig {
                     Relay::MostLate => {
                         c.late += FRAMES - FRAMES / 50;
                         c.audio += FRAMES / 50;
+                    }
+                    Relay::FewLate => {
+                        c.late += FRAMES / 200;
+                        c.audio += FRAMES - FRAMES / 200;
                     }
                     Relay::SomeLate => {
                         c.late += FRAMES / 50;

@@ -3729,6 +3729,13 @@ impl Core {
         self.audio_held = bytes;
     }
 
+    /// The most it may take: the patch's streams, and those of the Dante lines this engine sends.
+    pub fn audio_limit(&self) -> u64 {
+        let profile = self.patch.profile;
+        let lines = self.sends_lines().then(|| profile.line_audio_bytes());
+        profile.audio_bytes() + lines.unwrap_or(0)
+    }
+
     pub fn audio_held(&self) -> u64 {
         self.audio_held
     }

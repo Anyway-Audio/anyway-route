@@ -300,6 +300,8 @@ pub enum AlertKind {
     /// A Dante line, or who carries them, was changed on two computers that were apart: one version
     /// holds, the other waits.
     LineVersions,
+    /// A channel of a Dante line loses audio all the time: late, or lost on the way.
+    LineLoses,
 }
 
 /// How the name of a sound output ends that was found by its name alone, and is not the device it
@@ -325,7 +327,7 @@ pub const SAME_BY_SESSION: &str = ", announced as the same session";
 pub const FOUND_AT: &str = "Its device is found at ";
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 47] = [
+    pub const ALL: [AlertKind; 48] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -373,6 +375,7 @@ impl AlertKind {
         AlertKind::LineSource,
         AlertKind::LinesTakenAway,
         AlertKind::LineVersions,
+        AlertKind::LineLoses,
     ];
 
     pub fn number(self) -> u8 {
@@ -424,6 +427,7 @@ impl AlertKind {
             AlertKind::LineSource => 45,
             AlertKind::LinesTakenAway => 46,
             AlertKind::LineVersions => 47,
+            AlertKind::LineLoses => 48,
         }
     }
 
@@ -482,6 +486,7 @@ impl AlertKind {
             AlertKind::LineSource => "line_source",
             AlertKind::LinesTakenAway => "lines_taken_away",
             AlertKind::LineVersions => "line_versions",
+            AlertKind::LineLoses => "line_loses",
         }
     }
 
@@ -502,6 +507,7 @@ impl AlertKind {
             | AlertKind::LineAddressShared
             | AlertKind::LineSilent
             | AlertKind::LineOtherClock
+            | AlertKind::LineLoses
             | AlertKind::LinesFile
             | AlertKind::LinesTakenAway => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
@@ -571,10 +577,11 @@ impl AlertKind {
             AlertKind::LineSilent => "a Dante line is silent",
             AlertKind::LineOtherClock => "a Dante line's source is on another clock",
             AlertKind::LineNameTaken => "two Dante lines have one name",
-            AlertKind::LinesFile => "the file of the Dante lines did not read",
+            AlertKind::LinesFile => "the file of the Dante lines",
             AlertKind::LineSource => "a Dante line may carry another device",
             AlertKind::LinesTakenAway => "Dante lines were taken away",
             AlertKind::LineVersions => "two versions of a Dante line",
+            AlertKind::LineLoses => "a Dante line loses audio",
             AlertKind::ChannelsMissing => "channels not sent",
             AlertKind::OutputAway => "silent",
             AlertKind::OutputFailed => "silent, could not be opened",

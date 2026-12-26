@@ -25,7 +25,8 @@
 use super::*;
 use crate::dante::document::{
     is_another_unit, is_line_name, session_of, Avoid, Computer, Document, Holds, Id, Line,
-    LineError, Most, Receiver, Route, Session, Source as LineSource, MAX_BEFORE, RULES,
+    LineError, Most, Receiver, Route, Session, Source as LineSource, DANTE_AES67_LATENCY_MS,
+    MAX_BEFORE, RULES,
 };
 use crate::dante::line::{
     names_another_leader, names_our_leader, seen, source_state, LineClock, Received, ReceiverState,
@@ -33,9 +34,10 @@ use crate::dante::line::{
 };
 use crate::dante::store::{DanteStore, Loaded as LinesLoaded};
 use crate::patch::PathEntry;
-use crate::resolve::{Heard, OnLine, StreamClockWhy};
+use crate::resolve::{LineHeard, OnLine, StreamClockWhy};
 use crate::send_state::{
-    Carried, Goes, LineWhy, Listening, SendClock, LINE_PACKET_US, LINE_WATCH_MS,
+    Backs, Carried, Goes, LineWhy, Listening, SendClock, LINE_PACKET_US, LINE_WATCH_MS,
+    NOT_CARRIED_MS, OPENING,
 };
 use crate::unit::Unit;
 
@@ -53,6 +55,8 @@ const WATCHED_EMPTY: u32 = 3;
 const READ_AGAIN_MS: u64 = 30_000;
 /// How often a listing whose clock is in doubt is asked again.
 const ASK_AGAIN_MS: u64 = 30_000;
+/// How often it is said in the history that an alert says something else by now, at most.
+const TELL_AGAIN_MS: u64 = 10_000;
 /// The lines an alert names, and the changes it tells, at most.
 const NAMED: usize = 6;
 
@@ -84,6 +88,8 @@ struct SourceClock {
     failed: Option<String>,
     ptp: Option<bool>,
     why: Option<StreamClockWhy>,
+    /// Its packets come.
+    comes: bool,
     /// Its description may be an old one, and when it was last asked for again.
     doubted: bool,
     asked_ms: Option<u64>,
@@ -168,7 +174,10 @@ pub(super) struct Lines {
     /// Learned and not saved yet; when the file was last written.
     unsaved: bool,
     saved_ms: Option<u64>,
-    save_failing: bool,
+    /// Why it could not be, the last time.
+    save_failing: Option<String>,
+    /// What the history has of each alert that stands, and since when.
+    told: BTreeMap<(AlertKind, u32), (String, u64)>,
 }
 
 /// The lines as a controller reads them.
@@ -278,6 +287,34 @@ fn carrier(doc: &Document) -> String {
         "" => who.id.to_string(),
         name => name.to_string(),
     }
+}
+
+/// Whose a line's packets are that come from `a`, where this computer alone is to send them.
+fn copy_words(a: Ipv4Addr, name: &str) -> String {
+    format!("{a} sends {name}, though only this computer is to. Either it still has the lines as they were before this computer was chosen: choose this one there too. Or its folder or its disk is a copy of this one's: switch it off")
+}
+
+/// What a computer that stands by has to say of a line as the one at `a` sends it.
+fn backs_words(line: &Line, a: Ipv4Addr, b: &Backs) -> Option<String> {
+    let name = named(line);
+    let mut out = Vec::new();
+    let lacks = |c: &u16| b.silent & (1u8 << (c - 1)) != 0;
+    for c in (1..=line.channels.min(8)).filter(lacks) {
+        let stream = line.route(c).map_or("its source", |r| r.stream.as_str());
+        out.push(format!(
+            "{a} sends {name} with channel {c} silent, and this computer has audio for it from {stream}: look at that computer's network"
+        ));
+    }
+    if let Some(n) = b.arrive {
+        out.push(format!("of 100 packets of {name} from {a} only {n} arrive here: look at the network between them, that computer's first"));
+    }
+    if let Some(ms) = b.late_ms {
+        out.push(format!("the packets of {name} from {a} are {ms} ms late, and a Dante receiver plays none of them: look at that computer's network and its load"));
+    }
+    if b.often {
+        out.push(format!("{name} has been taken over from {a} three times or more in ten minutes: that computer stands still again and again"));
+    }
+    (!out.is_empty()).then(|| out.join("; "))
 }
 
 /// A line by its name and its receiver's.
@@ -401,7 +438,8 @@ impl Core {
             refused: None,
             unsaved: false,
             saved_ms: None,
-            save_failing: false,
+            save_failing: None,
+            told: BTreeMap::new(),
         });
         l.load();
         l.look_before();
@@ -919,6 +957,12 @@ impl Core {
         its.into_iter().collect()
     }
 
+    /// What each channel of a line is to carry: the subscription and the channel, from 1. Of one that
+    /// this engine does not send now too, for what it would have ([`Core::line_heard`]).
+    pub fn line_carries_of(&self, id: u32) -> &[Option<(u32, u16)>] {
+        self.line_routes.get(&id).map_or(&[], Vec::as_slice)
+    }
+
     /// What each channel of an open line puts on the network, once a pass and before the pass's
     /// [`Core::send_report`]: without it no channel of it counts as sent.
     pub fn line_carries(&mut self, now_ms: u64, id: u32, generation: u64, channels: &[Carried]) {
@@ -1071,14 +1115,25 @@ impl Core {
                 let why = format!("{a} already sends to {name}'s address, so {name} is not sent: switch the other one off, and it starts by itself");
                 return vec![shared(why, true, 0)];
             }
-            OnLine::Standby(_) if doc.chain.computers.len() > 1 => return Vec::new(),
+            OnLine::Standby(a) if doc.chain.computers.len() > 1 => {
+                let backs = self.sends.line_backs(id);
+                let why = backs.and_then(|b| backs_words(line, a, b));
+                let loses = why.map(|why| Remark {
+                    kind: AlertKind::LineLoses,
+                    ..shared(why, false, 0)
+                });
+                return loses.into_iter().collect();
+            }
             OnLine::Standby(a) => {
-                let why = format!("{a} sends {name}, though only this computer is to. Either it still has the lines as they were before this computer was chosen: choose this one there too. Or its folder or its disk is a copy of this one's: switch it off. {name} is not sent beside it");
+                let why = format!("{}. {name} is not sent beside it", copy_words(a, &name));
                 return vec![shared(why, false, LINE_SILENT_MS)];
             }
             OnLine::Intruder(a) => {
                 let why = format!("{a} sends to {name}'s address too. {name} goes on, and what its receiver plays is not known: switch the other one off");
                 out.push(shared(why, false, 0));
+            }
+            OnLine::Beside(a) if doc.chain.computers.len() == 1 => {
+                out.push(shared(copy_words(a, &name), false, LINE_BESIDE_MS));
             }
             OnLine::Beside(a) => {
                 let why = format!(
@@ -1102,6 +1157,17 @@ impl Core {
                 continue;
             };
             let Some(why) = self.why_silent(l, line, r, *state) else {
+                let long = self.packets_too_long(l, r, doc.chain.delay_ms);
+                let loses = self.sends.line_loses(id, channel);
+                let loses = loses.map(|w| format!("{}: {w}", r.stream));
+                out.extend(long.or(loses).map(|why| Remark {
+                    channel,
+                    kind: AlertKind::LineLoses,
+                    all: false,
+                    silent: false,
+                    after_ms: 0,
+                    why,
+                }));
                 continue;
             };
             out.push(Remark {
@@ -1140,6 +1206,31 @@ impl Core {
         })
     }
 
+    /// Whether the packets of a source hold more audio than a line's delay leaves time for: their first
+    /// sample is too old when they come. Known before any has come.
+    fn packets_too_long(&self, l: &Lines, r: &Route, delay_ms: u16) -> Option<String> {
+        let sub = l.sources.get(&r.stream)?;
+        let its = self.resolver_of(sub.id).described_by_sender(sub.id)?;
+        let us = its.packet_time_us();
+        let room = u64::from(delay_ms.saturating_sub(DANTE_AES67_LATENCY_MS)) * 1_000;
+        let long = (us > room).then(|| {
+            let ms = us as f64 / 1_000.0;
+            format!("{}: its packets are {ms} ms long", r.stream)
+        })?;
+        Some(match delay_ms <= 5 && us <= 8_000 {
+            true => format!("{long}: choose 10 ms"),
+            false => format!("{long}, too long for a Dante line: set it to 1 ms"),
+        })
+    }
+
+    /// The rate of a source that is not a line's, 48 kHz.
+    fn other_rate(&self, sub: Option<&SourceSub>, stream: &str) -> Option<u32> {
+        let joined = sub.and_then(|s| self.resolver_of(s.id).joined(s.id));
+        let its = joined.map(|(s, _)| s);
+        let its = its.or_else(|| self.resolver.announced_as(stream).next())?;
+        (its.sample_rate != 48_000).then_some(its.sample_rate)
+    }
+
     /// Why the channel of a line that `r` is for is silent.
     fn why_silent(&self, l: &Lines, line: &Line, r: &Route, s: SourceState) -> Option<String> {
         let (stream, from) = (r.stream.as_str(), r.from);
@@ -1174,7 +1265,10 @@ impl Core {
                 ),
                 Some(st) => not_played(stream, st).unwrap_or_else(|| match st.fine {
                     Fine::Conflict => format!("two sources are named {stream}: route the right one again, or give one of them another name"),
-                    Fine::FormatMismatch => format!("{stream}: format mismatch"),
+                    Fine::FormatMismatch => match self.other_rate(sub, stream) {
+                        Some(rate) => format!("{stream} is at {rate} Hz, and a Dante line carries 48000 Hz only: set it to 48000 Hz"),
+                        None => format!("{stream}: its format cannot be sent on"),
+                    },
                     Fine::Held => format!("{stream}: this computer has no room for its audio: use fewer channels of the lines' sources"),
                     _ if failed.is_some() => {
                         let why = failed.map_or("", String::as_str);
@@ -1245,20 +1339,29 @@ impl Core {
     /// Who was heard sending to a line's address in one window of listening
     /// ([`SendAction::Listen`]). The engine's own packets may be among them: they are told by the
     /// address the engine was given ([`Core::set_own_address`]), which has to be the one the lines
-    /// leave from. From another, they read as a second computer's.
-    pub fn line_heard(&mut self, now_ms: u64, unix_ms: u64, id: u32, heard: &[Heard]) {
+    /// leave from. From another, they read as a second computer's. `sources`: while the line isn't sent
+    /// by this engine, the channels, a bit each, that its own sources have audio for
+    /// ([`Core::line_carries_of`]).
+    pub fn line_heard(
+        &mut self,
+        now_ms: u64,
+        unix_ms: u64,
+        id: u32,
+        heard: &[LineHeard],
+        sources: u8,
+    ) {
         let own = self.own_address;
         let watched = self.lines.iter_mut().flat_map(|l| l.watched.values_mut());
         if let Some(w) = watched.into_iter().find(|w| w.id == id) {
-            let its = |h: &&Heard| h.ssrc == w.ssrc && h.is_steady(LINE_PACKET_US);
-            let sent = heard.iter().filter(its).any(|h| Some(h.from) != own);
+            let its = |h: &&LineHeard| h.heard.ssrc == w.ssrc && h.heard.is_steady(LINE_PACKET_US);
+            let sent = heard.iter().filter(its).any(|h| Some(h.heard.from) != own);
             w.window_ms = Some(now_ms);
             w.heard |= sent;
             w.empty = if sent { 0 } else { w.empty.saturating_add(1) };
             return;
         }
         let ours: Vec<Ipv4Addr> = self.own_address.into_iter().collect();
-        let acts = self.sends.line_heard(now_ms, id, &ours, heard);
+        let acts = self.sends.line_heard(now_ms, id, &ours, heard, sources);
         self.apply_sends(unix_ms, acts);
     }
 
@@ -1280,6 +1383,7 @@ impl Core {
     pub(super) fn line_source_report(&mut self, id: u32, report: &Report) {
         if let Some(c) = self.lines.as_mut().and_then(|l| l.clocks.get_mut(&id)) {
             (c.ptp, c.why) = (report.ptp, report.stream_clock_why);
+            c.comes = report.packet_age_ms.is_some_and(|ms| ms < NOT_CARRIED_MS);
             c.failed.clone_from(&report.failed);
         }
     }
@@ -1341,7 +1445,7 @@ impl Core {
         self.follow_receivers(&mut l, now_ms, unix_ms);
         self.follow_remarks(&mut l, now_ms);
         self.line_alerts(&mut l, unix_ms);
-        self.save_learned(&mut l, now_ms, unix_ms);
+        self.save_learned(&mut l, now_ms);
         self.lines = Some(l);
     }
 
@@ -1647,7 +1751,6 @@ impl Core {
             false => self.sessions_of(l.doc.as_ref()),
         };
         let (mut told, mut changed) = (Vec::new(), Vec::new());
-        let mut lacking = Vec::new();
         let mut now = BTreeMap::new();
         for line in sent {
             let mut states = Vec::new();
@@ -1674,6 +1777,7 @@ impl Core {
                         stream: stream.filter(|_| !listens),
                         clock: its.map(|s| &s.ref_clock),
                         ptp: c.ptp,
+                        comes: c.comes,
                         other_leader_ms: c
                             .other_since_ms
                             .filter(|_| {
@@ -1700,10 +1804,6 @@ impl Core {
                 carries.push(carried);
             }
             let id = l.ids[&line.uid];
-            let has = |s: &SourceState| matches!(s, SourceState::None | SourceState::Sent);
-            // (Unknown: the line itself is not sent.)
-            let lacks = states.iter().any(|s| !has(s) && *s != SourceState::Unknown);
-            lacking.push((id, lacks));
             // Silent at first: that needs no telling.
             let was = self.line_routes.get(&id);
             let silent = was.is_none() && carries.iter().all(Option::is_none);
@@ -1717,9 +1817,6 @@ impl Core {
             now.insert(line.uid, states);
         }
         self.send_actions.append(&mut told);
-        for (id, lacks) in lacking {
-            self.sends.line_lacks(id, lacks);
-        }
         self.line_routes.extend(changed);
         if now != l.channels {
             l.channels = now;
@@ -1809,6 +1906,9 @@ impl Core {
         was.retain(|(uid, c), s| lines.iter().any(|l| l.uid == *uid) && route(*uid, *c) == s.of);
         for (key, last) in now {
             let before = was.remove(&key);
+            // What it waited for has come: opening has its own time.
+            let anew = |s: &Standing| last.why == OPENING && s.last.all && s.last.why != OPENING;
+            let before = before.filter(|s| !anew(s));
             let held_ms = before.map_or(0, |s| s.held_ms + ms);
             let of = route(key.0, key.1);
             let standing = Standing {
@@ -1848,7 +1948,7 @@ impl Core {
             let (key, why) = ((s.last.kind, *id), &s.last.why);
             match (s.last.all, *channel) {
                 (true, _) => all.entry(why.as_str()).or_default().push(named(line)),
-                (_, 0) if s.last.kind == AlertKind::LineAddressShared => {
+                (_, 0) if s.last.kind != AlertKind::LineSilent => {
                     now.entry(key).or_default().push(why.clone())
                 }
                 (_, 0) => {
@@ -1902,7 +2002,27 @@ impl Core {
                 .hold_at(key.0, key.1, true, unix_ms, text.clone());
             self.take_held(unix_ms, changes, moved);
         }
+        self.tell_changes(l, &now, unix_ms);
         l.alerts = now;
+    }
+
+    /// An alert that stands and says something else by now, in the history, which has only what it said
+    /// when it was raised: one line, and not again within [`TELL_AGAIN_MS`].
+    fn tell_changes(
+        &mut self,
+        l: &mut Lines,
+        now: &BTreeMap<(AlertKind, u32), String>,
+        unix_ms: u64,
+    ) {
+        l.told.retain(|key, _| now.contains_key(key));
+        for (key, text) in now {
+            let new = || (text.clone(), unix_ms);
+            let told = l.told.entry(*key).or_insert_with(new);
+            if told.0 != *text && unix_ms.abs_diff(told.1) >= TELL_AGAIN_MS {
+                *told = new();
+                self.say(unix_ms, 0, text.clone());
+            }
+        }
     }
 
     /// What there is to say of the lines beside their sound: their receivers, their names, their
@@ -1911,6 +2031,10 @@ impl Core {
         let mut out = Vec::new();
         let file = l.file.iter().map(|t| (AlertKind::LinesFile, t.clone()));
         out.extend(file);
+        if let Some(why) = &l.save_failing {
+            let text = format!("which devices the Dante lines carry is not saved ({why}): after a restart another one of the same name may be taken for one of them");
+            out.push((AlertKind::LinesFile, text));
+        }
         if !l.taken_away.is_empty() {
             let file = crate::dante::store::DANTE_FILE;
             let text = format!(
@@ -1982,7 +2106,7 @@ impl Core {
     }
 
     /// Saves what was learned, at most once every [`REMEMBER_SAVE_MS`].
-    fn save_learned(&mut self, l: &mut Lines, now_ms: u64, unix_ms: u64) {
+    fn save_learned(&mut self, l: &mut Lines, now_ms: u64) {
         let due = l.saved_ms.is_none_or(|t| now_ms >= t + REMEMBER_SAVE_MS);
         let Some(doc) = l
             .doc
@@ -1993,16 +2117,9 @@ impl Core {
         };
         l.saved_ms = Some(now_ms);
         match l.store.save(doc) {
-            Ok(()) => (l.unsaved, l.save_failing) = (false, false),
-            Err(e) if !l.save_failing => {
-                l.save_failing = true;
-                self.say(
-                    unix_ms,
-                    0,
-                    format!("the Dante lines could not be saved: {e}"),
-                );
-            }
-            Err(_) => {}
+            Ok(()) => (l.unsaved, l.save_failing) = (false, None),
+            // An alert says so.
+            Err(e) => l.save_failing = Some(e.to_string()),
         }
     }
 
@@ -2011,7 +2128,7 @@ impl Core {
         if let Some(mut l) = self.lines.take() {
             self.learn_sources(&mut l, now_ms, unix_ms);
             l.saved_ms = None;
-            self.save_learned(&mut l, 0, unix_ms);
+            self.save_learned(&mut l, 0);
             self.lines = Some(l);
         }
     }

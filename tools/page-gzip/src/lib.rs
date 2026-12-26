@@ -205,20 +205,32 @@ mod tests {
         for (source, want) in [
             ("a(); // b\n", "a();\n"),
             ("  // b\na();\n", "a();\n"),
-            ("/** b\n * c */\nexport const a = 1;\n", "export const a = 1;\n"),
+            (
+                "/** b\n * c */\nexport const a = 1;\n",
+                "export const a = 1;\n",
+            ),
             ("a /* b */ c\n", "a  c\n"),
             ("return /* b\n */ c\n", "return\n c\n"),
             ("a();\n\n\nb();\n", "a();\nb();\n"),
-            ("const u = \"http://a\"; // b\n", "const u = \"http://a\";\n"),
+            (
+                "const u = \"http://a\"; // b\n",
+                "const u = \"http://a\";\n",
+            ),
             ("const q = '\\'//'; // b\n", "const q = '\\'//';\n"),
-            ("s.replace(/\\/$/, \"\") // b\n", "s.replace(/\\/$/, \"\")\n"),
+            (
+                "s.replace(/\\/$/, \"\") // b\n",
+                "s.replace(/\\/$/, \"\")\n",
+            ),
             ("s.split(/[/'\"]/) // b\n", "s.split(/[/'\"]/)\n"),
             ("return /'/.test(a); // b\n", "return /'/.test(a);\n"),
             ("a / b; // '\nc / d;\n", "a / b;\nc / d;\n"),
             ("(a) / 2 // '\n", "(a) / 2\n"),
-            ("`ws://${a /* b */}//` // c\n", "`ws://${a  }//`\n"),
+            ("`ws://${a /* b */}//` // c\n", "`ws://${a }//`\n"),
             ("`a  \n\n  // b\n` // c\n", "`a  \n\n  // b\n`\n"),
-            ("`${{ a: `//${b}` }}//`; // c\n", "`${{ a: `//${b}` }}//`;\n"),
+            (
+                "`${{ a: `//${b}` }}//`; // c\n",
+                "`${{ a: `//${b}` }}//`;\n",
+            ),
             ("`\\`//` // c\n", "`\\`//`\n"),
             ("a", "a\n"),
         ] {
@@ -229,7 +241,8 @@ mod tests {
     #[test]
     fn the_licence_stays_and_says_where_the_comments_are() {
         let got = without_comments("// SPDX\n// Copyright\n\n// The page.\na();\n");
-        let want = "// SPDX\n// Copyright\n// Its comments are in the source: page/page.mjs.\na();\n";
+        let want =
+            "// SPDX\n// Copyright\n// Its comments are in the source: page/page.mjs.\na();\n";
         assert_eq!(got, want);
     }
 
@@ -238,11 +251,15 @@ mod tests {
     fn the_routing_page_without_its_comments() {
         let source = include_str!("../../../page/page.mjs");
         let got = without_comments(source);
-        assert_eq!(without_comments(&got).len(), got.len() + "// Its comments are in the source: page/page.mjs.\n".len());
+        assert_eq!(
+            without_comments(&got).len(),
+            got.len() + "// Its comments are in the source: page/page.mjs.\n".len()
+        );
         let mut lines = source.lines().map(str::trim_end);
         for line in got.lines().filter(|l| !l.starts_with("// Its comments")) {
             assert!(
-                lines.any(|l| l == line || l.starts_with(line) && l[line.len()..].trim_start().starts_with("//")),
+                lines.any(|l| l == line
+                    || l.starts_with(line) && l[line.len()..].trim_start().starts_with("//")),
                 "{line}"
             );
         }

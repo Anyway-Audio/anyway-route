@@ -214,9 +214,12 @@ use crate::patch::{Follow, MapEntry, Subscription, MAX_CHANNELS};
 use crate::unit::{By, Last, Likeness, Unit};
 
 mod who;
-pub(crate) use who::{line as on_line, LineGroup, OnLine, Stands, LINE_ALONE_MS, LINE_SETTLE_MS};
+pub(crate) use who::{
+    line as on_line, LineGroup, OnLine, Sound, Stands, LINE_ALONE_MS, LINE_COVERS_MS,
+    LINE_SETTLE_MS,
+};
 use who::{Group, Other, Who};
-pub use who::{Heard, LISTEN_MS, NEWCOMER_MS};
+pub use who::{Heard, LineHeard, LISTEN_MS, NEWCOMER_MS};
 
 /// Rules 1 and 9: what a subscription with no description says while no stream of its name is
 /// announced. It is missing, and keeps looking for as long as it is enabled: every sighting is

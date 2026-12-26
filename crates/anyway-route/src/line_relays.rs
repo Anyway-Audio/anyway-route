@@ -6,8 +6,10 @@
 //!
 //! A tap is taken a shift and a packet before it is given to the relay, since a channel that nobody
 //! used has nothing from before: the source before plays on until then, so that a change of route, or
-//! a session that takes the place of another, has no hole. But no longer than [`CHANGE_NS`]: a person
-//! chose another source, and the old one is not to stay on the air for that.
+//! a session that takes the place of another, has no hole. (With Anyway Stream before 0.1.0-beta.17 it
+//! has one of about 2 ms: its relay takes a source just set for one that has stopped, until the next
+//! packet.) But no longer than [`CHANGE_NS`]: a person chose another source, and the old one is not to
+//! stay on the air for that.
 
 use std::collections::BTreeMap;
 
@@ -67,6 +69,10 @@ impl Relays {
             channels: (0..channels).map(|_| Channel::default()).collect(),
         };
         self.0.insert(spec.id, line);
+    }
+
+    pub fn is_open(&self, id: u32) -> bool {
+        self.0.contains_key(&id)
     }
 
     pub fn closed(&mut self, id: u32) {

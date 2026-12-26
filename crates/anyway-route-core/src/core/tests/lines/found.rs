@@ -954,3 +954,99 @@ fn after_a_start_a_line_goes_back_to_the_picked_device() {
     assert_eq!(r.audio(r.line())[0], Some((1, 1)));
     assert!(r.beside.is_empty());
 }
+
+/// Which device a line carries could not be written down: one line in the history, and after a power cut
+/// another of its name is taken with no word.
+#[cfg(unix)]
+#[test]
+fn what_the_lines_learn_and_cannot_be_saved_is_an_alert() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut r = Rig::new("found-disk", &[Unit::new("X", 1)]);
+    let uid = r.add(9);
+    r.route(uid, 1, Some(("X", 1)));
+    let folder = r.d.0.clone();
+    let mode = |m| fs::set_permissions(&folder, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    if fs::write(folder.join("x"), "").is_ok() {
+        // The superuser's: nothing refuses a write.
+        return mode(0o755);
+    }
+    r.run(60_000);
+    let said = r.alert(AlertKind::LinesFile).unwrap_or_default();
+    mode(0o755);
+    assert!(said.contains("is not saved"), "{said}");
+    r.run(60_000);
+    assert_eq!(r.alert(AlertKind::LinesFile), None);
+    assert!(r.kept().unwrap().lines[0].routes[0].unit.is_some());
+}
+
+/// A lone device that led PTP is switched off, and another leads: the person was sent to look at clocks.
+#[test]
+fn a_source_that_led_ptp_and_is_off_brings_no_packets() {
+    let mut r = Rig::new("found-led", &[Unit::new("X", 1)]);
+    let uid = r.add(9);
+    r.route(uid, 1, Some(("X", 1)));
+    r.run(10_000);
+    r.units[0].on = false;
+    r.run(3_000);
+    r.c.set_clock(ClockState {
+        locked: true,
+        leader: Some("02-00-00-FF-FE-00-00-07".into()),
+        ..ClockState::default()
+    });
+    for _ in 0..60 {
+        r.run(1_000);
+        assert_eq!(r.alert(AlertKind::LineOtherClock), None);
+    }
+    let said = r.alert(AlertKind::LineSilent).unwrap();
+    assert!(said.contains("X: no packets"), "{said}");
+    // It is back, and does not follow the new one: now it is the clock.
+    r.units[0].on = true;
+    r.announce(0);
+    r.run(20_000);
+    let said = r.alert(AlertKind::LineOtherClock).unwrap();
+    assert!(said.contains("Different clocks"), "{said}");
+}
+
+/// Sixteen red alerts of one line each at a slow start, and the time that a network was away counted as
+/// time in which the line was being opened.
+#[test]
+fn lines_that_are_being_opened_are_one_alert_after_their_time() {
+    let mut r = Rig::new("found-opening", &[]);
+    put_file(&mut r, &many(16));
+    r.deaf = true;
+    r.run(6_000);
+    r.deaf = false;
+    r.run(3_000);
+    r.c.send_link(r.now, r.now, LinkKind::Absent);
+    r.take();
+    r.run(40_000);
+    let said = r.alert(AlertKind::LineSilent).unwrap();
+    assert!(said.contains("not sent: no network"), "{said}");
+    r.broken = true;
+    r.c.send_link(r.now, r.now, LinkKind::Wired);
+    r.take();
+    r.run(400);
+    let alerts = r.alerts();
+    assert!(alerts.is_empty(), "{alerts:?}");
+}
+
+/// The history had only what an alert said first.
+#[test]
+fn an_alert_of_a_line_that_says_something_else_is_in_the_history() {
+    let mut r = Rig::new("found-told", &[Unit::new("X", 1), Unit::new("Y", 2)]);
+    let uid = r.add(9);
+    r.route(uid, 1, Some(("X", 1)));
+    r.route(uid, 2, Some(("Y", 1)));
+    r.run(5_000);
+    r.units[0].on = false;
+    r.units[1].on = false;
+    r.run(20_000);
+    let seq = r.c.history().last_seq();
+    r.units[1].on = true;
+    r.announce(1);
+    r.run(30_000);
+    let said = r.said_since(seq);
+    let of = |s: &&String| s.contains("channel 1: X") && !s.contains("channel 2");
+    assert_eq!(said.iter().filter(of).count(), 1, "{said:?}");
+}

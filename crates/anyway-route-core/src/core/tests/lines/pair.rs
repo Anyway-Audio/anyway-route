@@ -53,6 +53,9 @@ struct Machine {
     sent: Vec<(u64, u64)>,
     /// Which half of a cut network it is on.
     half: u8,
+    /// The channels it has audio for, a bit each, and from how long after the path is opened.
+    has: u8,
+    after: u64,
 }
 
 struct Net {
@@ -63,6 +66,8 @@ struct Net {
     /// How long nobody has sent, and more than one, in milliseconds.
     none: u64,
     both: u64,
+    /// How long all that was sent was silent, though one of the computers has audio.
+    silent: u64,
     /// Windows lost, in a hundred.
     loss: u64,
     random: Box<dyn FnMut() -> u64>,
@@ -71,6 +76,11 @@ struct Net {
 impl Machine {
     fn sends(&self, now: u64, t: &Timing) -> bool {
         self.c.is_some() && self.open.as_ref().is_some_and(|o| now >= o.1 + t.start)
+    }
+    /// The channels that its packets have audio on.
+    fn sounds(&self, now: u64) -> u8 {
+        let open = self.open.as_ref();
+        open.map_or(0, |o| if now >= o.1 + self.after { self.has } else { 0 })
     }
     fn stop(&mut self) {
         (self.c, self.open, self.listens) = (None, None, None);
@@ -119,6 +129,8 @@ impl Net {
                 next_report: 0,
                 sent: Vec::new(),
                 half: 0,
+                has: 3,
+                after: 100,
             }
         };
         Net {
@@ -128,6 +140,7 @@ impl Net {
             ssrc: one.lines[0].ssrc(),
             none: 0,
             both: 0,
+            silent: 0,
             loss: 0,
             random: Box::new(random),
         }
@@ -198,6 +211,11 @@ impl Net {
             1 => {}
             _ => self.both += 10,
         }
+        let sounds = |m: &Machine| m.sounds(now) != 0;
+        let could = self.all.iter().any(|m| m.c.is_some() && m.has != 0);
+        if could && !self.all.iter().zip(&on).any(|(m, on)| *on && sounds(m)) {
+            self.silent += 10;
+        }
         for (m, on) in self.all.iter_mut().zip(on) {
             match m.sent.last_mut() {
                 Some(last) if on && last.1 == now - 10 => last.1 = now,
@@ -226,7 +244,7 @@ impl Net {
     }
 
     /// What machine `i` could hear in the 100 ms just past.
-    fn window(&mut self, i: usize) -> Vec<Heard> {
+    fn window(&mut self, i: usize) -> Vec<LineHeard> {
         let (now, ssrc) = (self.now, self.ssrc);
         let Some((_, since)) = self.all[i].listens else {
             return Vec::new();
@@ -243,19 +261,23 @@ impl Net {
                 .map(|(a, b)| (*b).min(now).saturating_sub((*a).max(from)))
                 .sum();
             if ms > 0 && (m.at == own || (self.random)() % 100 >= self.loss) {
-                out.push(Heard {
-                    from: host(m.at),
-                    packets: ms as u32,
-                    ssrc,
-                    sequence: 1,
-                    timestamp: 1,
+                out.push(LineHeard {
+                    heard: Heard {
+                        from: host(m.at),
+                        packets: ms as u32,
+                        ssrc,
+                        sequence: 1,
+                        timestamp: now as u32 * 48,
+                    },
+                    sounds: m.sounds(now),
+                    age: Some(60),
                 });
             }
         }
         out
     }
 
-    fn look(&mut self, i: usize, heard: &[Heard]) {
+    fn look(&mut self, i: usize, heard: &[LineHeard]) {
         let (now, t) = (self.now, self.t);
         let m = &mut self.all[i];
         let Some((id, _)) = m.listens.filter(|_| now >= m.next_look && !m.deaf) else {
@@ -266,7 +288,7 @@ impl Net {
                 Listening::Closely => t.early,
                 _ => t.late,
             };
-        m.c.as_mut().unwrap().line_heard(now, now, id, heard);
+        m.c.as_mut().unwrap().line_heard(now, now, id, heard, m.has);
     }
 
     fn report(&mut self, i: usize) {
@@ -298,7 +320,7 @@ impl Net {
     }
 
     fn zero(&mut self) {
-        (self.none, self.both) = (0, 0);
+        (self.none, self.both, self.silent) = (0, 0, 0);
     }
 
     fn count(&self) -> usize {
@@ -401,8 +423,8 @@ fn of_two_spares_one_takes_over() {
         net.zero();
         net.run(20_000);
         assert_eq!(net.count(), 1, "seed {seed}");
-        assert!(net.none <= 1_500, "silent for {} ms", net.none);
-        assert!(net.both <= 1_500, "both for {} ms", net.both);
+        assert!(net.none <= 600, "silent for {} ms", net.none);
+        assert!(net.both <= 500, "both for {} ms", net.both);
     }
 }
 
@@ -440,6 +462,102 @@ fn one_that_stands_by_and_hears_nothing_says_so() {
         net.all[1].deaf = false;
         net.run(20_000);
         assert_eq!((net.count(), said(&net)), (1, String::new()));
+    }
+}
+
+/// The review of 2026-12-26: a port deaf to the source is enough, and two computers that start together
+/// after a power cut. The one that hears it stood by, and the line was silent for good.
+#[test]
+fn the_one_that_has_the_audio_sends_whoever_starts_first() {
+    for t in timings().into_iter().take(4) {
+        for deaf in 0..2 {
+            for apart in [0, 100, 700, 5_000] {
+                for seed in 1..=4 {
+                    let mut net = Net::new("hears", 2, seed, t);
+                    net.all[deaf].has = 0;
+                    net.boot(0);
+                    net.run(apart);
+                    net.boot(1);
+                    net.run(12_000);
+                    let what = format!("{t:?}, {deaf} deaf, {apart} ms apart, seed {seed}");
+                    assert_eq!(net.count(), 1, "{what}");
+                    assert!(net.all[1 - deaf].sends(net.now, &t), "{what}");
+                    assert!(net.silent <= 6_500 + apart, "{what}: {} ms", net.silent);
+                    net.zero();
+                    net.run(60_000);
+                    assert_eq!((net.count(), net.silent, net.both), (1, 0, 0), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// It also stops to hear it while it sends, or the source comes back for the other one alone. A third
+/// computer changes nothing; and one that lacks a channel of two keeps the line, which is said.
+#[test]
+fn one_that_goes_deaf_gives_the_line_to_one_that_hears() {
+    for n in [2, 3] {
+        for seed in 1..=10 {
+            let mut net = Net::new("goes-deaf", n, seed, USUAL);
+            (0..usize::from(n)).for_each(|i| net.boot(i));
+            net.run(10_000);
+            net.zero();
+            net.all[0].has = 0;
+            net.run(10_000);
+            assert!(net.count() == 1 && !net.all[0].sends(net.now, &USUAL));
+            assert!(net.silent <= 4_000 && net.none == 0, "{} ms", net.silent);
+            // Nobody hears it for a while.
+            let last = usize::from(n) - 1;
+            net.all.iter_mut().for_each(|m| m.has = 0);
+            net.run(20_000);
+            net.zero();
+            net.all[last].has = 3;
+            net.run(10_000);
+            assert!(net.count() == 1 && net.all[last].sends(net.now, &USUAL));
+            assert!(net.silent <= 4_000, "{} ms", net.silent);
+        }
+    }
+    let mut net = Net::new("one-channel", 2, 1, USUAL);
+    net.boot(0);
+    net.run(3_000);
+    net.boot(1);
+    net.run(5_000);
+    net.all[0].has = 1;
+    net.run(20_000);
+    assert!(net.count() == 1 && net.all[0].sends(net.now, &USUAL));
+    let c = net.all[1].c.as_ref().unwrap();
+    let said = &c.health().alerts()[0].text;
+    let of = "a Dante line loses audio: 192.0.2.11 sends Anyway Out 1 (";
+    assert!(said.starts_with(of), "{said}");
+    assert!(said.contains("channel 2 silent"), "{said}");
+}
+
+/// Nothing is taken over from one that sends, however long it goes on and however many windows are
+/// lost by chance. PAIRS_HOURS=100 for more.
+#[test]
+fn a_line_that_is_sent_is_not_taken_over() {
+    let hours: u64 = std::env::var("PAIRS_HOURS").map_or(1, |v| v.parse().unwrap());
+    for (seed, loss) in [(1, 0), (2, 1), (3, 5)] {
+        let mut net = Net::new("quiet", 2, seed, USUAL);
+        net.boot(0);
+        net.run(3_000);
+        net.boot(1);
+        net.run(5_000);
+        net.loss = loss;
+        net.zero();
+        net.run(hours * 3_600_000);
+        // Four windows in a row lost by chance: one time in 160,000 where one in twenty is.
+        let opens = net.both / 100;
+        println!(
+            "{hours} h, {loss} % of the windows lost: both sent for {} ms",
+            net.both
+        );
+        assert!(
+            opens <= if loss == 5 { 4 * hours } else { 0 },
+            "{} ms",
+            net.both
+        );
+        assert_eq!(net.none, 0);
     }
 }
 

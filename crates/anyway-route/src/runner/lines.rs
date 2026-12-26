@@ -13,7 +13,10 @@
 
 use super::*;
 use anyway_route_core::profile::audio_bytes;
+use anyway_route_core::resolve::LineHeard;
 use anyway_route_core::send_state::{Listening, LINE_LISTEN_MS, LINE_WATCH_MS};
+use anyway_stream::clock::{ClockModel, MediaClock};
+use anyway_stream::delivery::FrameState;
 use anyway_stream::relay::Tap;
 
 /// How long a replaced session is kept beside the new one after that could be tapped: some passes, in
@@ -23,6 +26,15 @@ const CHANGES_OVER_NS: i64 = 500_000_000;
 const EAR_AGAIN_NS: i64 = 5_000_000_000;
 /// How often a line that is sent is listened to.
 const STEADILY_NS: i64 = 1_000_000_000;
+/// An ear's room in the system for what comes between two passes: twice what an open line sends in 100 ms
+/// (it counts what a packet takes there, 2.3 KB for 8 channels, and gives twice what is asked for). The
+/// megabyte that a stream's socket has would be filled with this engine's own packets, for each line.
+const EAR_BYTES: usize = 256 << 10;
+/// The frames of a line's packet, and the bytes of a sample.
+const PACKET_FRAMES: usize = 48;
+const SAMPLE: usize = 3;
+/// How far back a source is looked at for audio: a window of listening.
+const SOUNDS_FRAMES: u32 = 48 * LISTEN_MS as u32;
 /// How long before a window a group is joined that is heard only now and then: as long as a switch may
 /// take to pass it on, and a little more.
 const JOINED_NS: i64 = LINE_LISTEN_MS as i64 * 1_000_000;
@@ -49,6 +61,48 @@ impl Source {
     }
 }
 
+/// The channels of a line's packet that are not digital silence, a bit each, beside those of `known`.
+fn sounds(packet: &[u8], known: u8) -> u8 {
+    let payload = packet.get(12..).filter(|_| packet[0] == 0x80);
+    let one = PACKET_FRAMES * SAMPLE;
+    let payload =
+        payload.filter(|p| p.len().is_multiple_of(one) && (1..=8).contains(&(p.len() / one)));
+    let Some(payload) = payload else {
+        return known;
+    };
+    let step = payload.len() / PACKET_FRAMES;
+    let quiet = |c: &usize| known & (1 << c) == 0;
+    let has = |c: &usize| {
+        let mut frames = payload.chunks_exact(step);
+        frames.any(|f| f[c * SAMPLE..][..SAMPLE] != [0; SAMPLE])
+    };
+    let new = (0..step / SAMPLE).filter(quiet).filter(has);
+    new.fold(known, |all, c| all | 1 << c)
+}
+
+/// Counts a packet in a window's table, which when full drops who sent the fewest.
+fn count_line(table: &mut Vec<LineHeard>, new: Heard, packet: &[u8]) {
+    if let Some(h) = table.iter_mut().find(|h| h.heard.from == new.from) {
+        let packets = h.heard.packets.saturating_add(1);
+        h.heard = Heard { packets, ..new };
+        h.sounds = sounds(packet, h.sounds);
+        return;
+    }
+    if table.len() >= EAR_SENDERS {
+        let fewest = (0..table.len()).min_by_key(|i| table[*i].heard.packets);
+        table.swap_remove(fewest.unwrap_or(0));
+    }
+    table.push(LineHeard {
+        heard: new,
+        sounds: sounds(packet, 0),
+        age: None,
+    });
+}
+
+fn newest(h: &LineHeard) -> (Ipv4Addr, u32) {
+    (h.heard.from, h.heard.timestamp)
+}
+
 /// Who sends to a line's address, heard as closely as the core asks ([`Listening`]).
 struct LineEar {
     at: (Ipv4Addr, u16),
@@ -57,7 +111,7 @@ struct LineEar {
     joined_ns: i64,
     /// A packet has come since: the network passes the group on.
     passes: bool,
-    table: Vec<Heard>,
+    table: Vec<LineHeard>,
     /// When the window under way ends.
     until_ns: Option<i64>,
     /// When the next one begins, or the group is joined for it.
@@ -91,6 +145,7 @@ impl LineEar {
         let (group, port) = self.at;
         let socket = net::open_receiver(group, port, interface, true)?;
         socket.set_nonblocking(true)?;
+        let _ = socket2::SockRef::from(&socket).set_recv_buffer_size(EAR_BYTES);
         let mut membership = Membership::joined(group, interface);
         membership.heard(i64::MIN);
         self.socket = Some((socket, membership));
@@ -99,21 +154,22 @@ impl LineEar {
         Ok(())
     }
 
-    /// Takes in what came; whether anything did.
-    fn read(&mut self, now_ns: i64) -> bool {
+    /// Takes in what came; whether anything did. `clock`: the one the lines are timed by.
+    fn read(&mut self, now_ns: i64, clock: Option<ClockModel>) -> bool {
         let Some((socket, membership)) = self.socket.as_mut() else {
             return false;
         };
         membership.poll(socket, now_ns);
         let mut packet = [0u8; 2048];
         let mut any = false;
+        let had: Vec<(Ipv4Addr, u32)> = self.table.iter().map(newest).collect();
         for _ in 0..EAR_PACKETS {
             match socket.recv_from(&mut packet) {
                 Ok((length, SocketAddr::V4(from))) => {
                     membership.heard(now_ns);
                     any = true;
                     if let Some(new) = heard(*from.ip(), &packet[..length]) {
-                        count(&mut self.table, new);
+                        count_line(&mut self.table, new, &packet[..length]);
                     }
                 }
                 Ok(_) => {}
@@ -121,11 +177,28 @@ impl LineEar {
                 Err(_) => break,
             }
         }
+        // The queue is empty now, so the newest one has just come.
+        if let Some(clock) = clock {
+            let media = MediaClock {
+                sample_rate: 48_000,
+                offset: 0,
+            };
+            let now = media.timestamp_at(clock.ptp_ns(local_now_ns()));
+            for h in self.table.iter_mut().filter(|h| !had.contains(&newest(h))) {
+                let age = now.wrapping_sub(h.heard.timestamp) as i32;
+                h.age = Some(h.age.map_or(age, |a| a.min(age)));
+            }
+        }
         any
     }
 
     /// One pass: a window that has ended, or why nothing can be heard, once.
-    fn step(&mut self, interface: Ipv4Addr, now_ns: i64) -> Option<Result<Vec<Heard>, String>> {
+    fn step(
+        &mut self,
+        interface: Ipv4Addr,
+        clock: Option<ClockModel>,
+        now_ns: i64,
+    ) -> Option<Result<Vec<LineHeard>, String>> {
         if self.socket.is_none() {
             if now_ns < self.next_ns {
                 return None;
@@ -148,7 +221,7 @@ impl LineEar {
                 return None;
             }
         }
-        self.passes |= self.read(now_ns);
+        self.passes |= self.read(now_ns, clock);
         let Some(until_ns) = self.until_ns else {
             // Between windows: what came is of no window. An empty one counts only once the group
             // is surely passed on.
@@ -616,16 +689,45 @@ impl Runner {
 
     /// The windows of listening that have ended, each with who was heard in it. An ear that cannot
     /// be opened tells none, and says why.
-    pub fn line_windows(&mut self, now_ns: i64) -> Vec<(u32, Vec<Heard>)> {
+    pub fn line_windows(&mut self, now_ns: i64) -> Vec<(u32, Vec<LineHeard>)> {
         let mut out = Vec::new();
+        let clock = self.ptp.get(&self.domain).and_then(|c| c.service.clock());
         for (id, ear) in &mut self.lines.ears {
-            match ear.step(self.interface, now_ns) {
+            match ear.step(self.interface, clock, now_ns) {
                 Some(Ok(heard)) => out.push((*id, heard)),
                 Some(Err(why)) => {
                     let line = format!("nobody can be heard at its address: {why}");
                     self.notes.push((*id, line));
                 }
                 None => {}
+            }
+        }
+        out
+    }
+
+    /// Which of these channels of the lines' sources (a subscription and a channel from 1, for each channel
+    /// of a line) had audio in the last window's length, a bit each: what a line that another computer
+    /// sends would have from this one.
+    pub fn line_sounds(&self, of: &[Option<(u32, u16)>]) -> u8 {
+        let mut out = 0;
+        for (n, (id, channel)) in (0..8).zip(of).filter_map(|(n, of)| Some((n, (*of)?))) {
+            let source = self.lines.sources.get(&id);
+            let session = source.and_then(|s| s.held.session.as_ref());
+            let Some(session) = session.filter(|s| !s.stream_timed()) else {
+                continue;
+            };
+            let mut reader = session.reader().of_channels(&[channel.wrapping_sub(1)]);
+            let Some(head) = reader.head() else {
+                continue;
+            };
+            let (mut samples, mut marks) = ([0.0f32; 480], [FrameState::NotHeld; 480]);
+            let mut chunks = (1..=SOUNDS_FRAMES / 480).map(|k| {
+                reader.read_marked(head.wrapping_sub(k * 480), &mut samples, &mut marks);
+                let mut all = samples.iter().zip(&marks);
+                all.any(|(s, m)| *s != 0.0 && *m == FrameState::Audio)
+            });
+            if chunks.any(|sounds| sounds) {
+                out |= 1 << n;
             }
         }
         out

@@ -86,6 +86,7 @@ fn a_source_is_sent_on_only_when_it_may_play_and_is_on_the_lines_clock() {
             stream: Some(&s),
             clock: None,
             ptp,
+            comes: true,
             other_leader_ms,
         };
         assert_eq!(source_state(&r, from, CLOCK, &none), want, "{what}");
@@ -102,6 +103,7 @@ fn a_source_is_sent_on_only_when_it_may_play_and_is_on_the_lines_clock() {
         stream: Some(&s),
         clock: None,
         ptp: Some(true),
+        comes: true,
         other_leader_ms: None,
     };
     // The sender played is another than the one whose description is followed.

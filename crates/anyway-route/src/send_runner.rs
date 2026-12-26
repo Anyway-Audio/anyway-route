@@ -624,6 +624,9 @@ impl SendPath for SessionSends {
         if let Feed::Line { ssrc, origin, .. } = &spec.feed {
             // The same packets, whichever computer sends the line, and after every start.
             (config.numbered, config.origin) = (Some(*ssrc), Some(*origin));
+            // What is late after a standstill is of no use to a Dante receiver, which plays 2 ms after:
+            // a hundred packets of every line at once would only fill its port.
+            config.late_burst = false;
         }
         config.domain = match spec.clock {
             SendClock::Ptp { domain } => domain,

@@ -98,6 +98,11 @@ class Net:
     def link(self, host, up):
         run("ip", "link", "set", f"v-{host}", "up" if up else "down")
 
+    def deaf(self, *hosts, on=True):
+        """These hear nothing of each other; the others hear them all."""
+        for host in hosts:
+            run("ip", "link", "set", "dev", f"v-{host}", "type", "bridge_slave", "isolated", "on" if on else "off")
+
     def shape(self, host, *netem):
         """What leaves `host` is delayed or lost so; nothing: as it was."""
         subprocess.run(self.enter(host) + ["tc", "qdisc", "del", "dev", "eth0", "root"], stderr=subprocess.DEVNULL)
@@ -329,7 +334,7 @@ def takeover(net):
         whole(heard)
         assert list(heard[0]["senders"]) == [ip(other)], "the one that sends goes on"
     print(f"   hole and silence in ms, each time: {holes}")
-    assert max(h for h, _ in holes) <= 2_000, holes
+    assert max(h for h, _ in holes) <= 900, holes
 
 
 def power_cut(net):
@@ -345,7 +350,7 @@ def power_cut(net):
     told("cut at 1 s", heard)
     right_or_silent(heard)
     assert ends_right(heard[0], ip("two")), heard
-    assert heard[0]["longest_ms"] <= 2_000, heard
+    assert heard[0]["longest_ms"] <= 900, heard
     net.link("one", True)
 
 
@@ -426,8 +431,69 @@ def full_takeover(net):
     assert max(l["longest_ms"] for l in heard) <= 2_500, heard
 
 
+def deaf_from_the_start(net):
+    "both computers start together, as after a power cut, and the lower address is deaf to the source"
+    net.clock(); net.sources(); net.document(("one", "two")); net.deaf("one", "source")
+    time.sleep(3)
+    net.engine("one"); net.engine("two")
+    time.sleep(12)
+    heard = net.hear(20)
+    told("12 to 32 s after the start", heard)
+    whole(heard)
+    assert list(heard[0]["senders"]) == [ip("two")], heard
+
+
+def goes_deaf(net):
+    "the one that sends stops hearing the source, which the other one hears"
+    pair(net)
+
+    def doing():
+        time.sleep(2)
+        net.deaf("one", "source")
+
+    heard = net.hear(25, doing)
+    told("deaf from 2 s", heard)
+    right_or_silent(heard)
+    assert ends_right(heard[0], ip("two")), heard
+    assert heard[0]["silent"][0] <= 6_000 and heard[0]["longest_ms"] <= (20 if TIMED else 200), heard
+
+
+def one_channel_deaf(net):
+    "it hears one of a line's two sources no more: it keeps the line, and the other computer says so"
+    net.clock(); net.sources(1, 1); net.sources(1, 1, "source2", 2)
+    net.document(("one", "two"), streams=2, wide=1)
+    net.engine("one"); net.settle(); net.engine("two"); time.sleep(8)
+    net.deaf("one", "source2")
+    time.sleep(12)
+    heard = net.hear(3)
+    told("12 s after", heard)
+    assert list(heard[0]["senders"]) == [ip("one")], heard
+    assert "with channel 2 silent, and this computer has audio for it" in net.said("two"), net.said("two")
+
+
+def half_dead(net):
+    "most packets of the one that sends are lost, then all of them come late: the other one says so"
+    pair(net)
+    net.shape("one", "loss", "60%")
+    told("60 % lost", net.hear(12))
+    said = net.said("two")
+    assert re.search(r"of 100 packets of Anyway Out 1 .* from 192.0.2.11 only \d+ arrive here", said), said
+    net.shape("one", "delay", "100ms")
+    told("100 ms late", net.hear(12))
+    assert re.search(r"packets of Anyway Out 1 .* from 192.0.2.11 are \d+ ms late", net.said("two")), net.said("two")
+
+
+def quiet(net):
+    "nothing is touched for 120 s: nobody takes over"
+    pair(net)
+    heard = net.hear(120)
+    told("120 s", heard)
+    assert list(heard[0]["senders"]) == [ip("one")], heard
+    assert "gives way" not in net.said("two"), net.said("two")
+
+
 SCENARIOS = [first_sound, leads, dead_source, two_sources, loss, jitter, killed, takeover, power_cut, cut_apart,
-             stranger, full, full_takeover]
+             deaf_from_the_start, goes_deaf, one_channel_deaf, half_dead, quiet, stranger, full, full_takeover]
 
 
 class Took:

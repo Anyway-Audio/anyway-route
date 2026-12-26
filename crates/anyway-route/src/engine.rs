@@ -1388,7 +1388,12 @@ impl Pass {
             let (now, unix) = (self.now_ms(), unix_ms());
             let mut core = lock(&self.core);
             for (id, heard) in &windows {
-                core.line_heard(now, unix, *id, heard);
+                // One that is sent is told by its own packets, among those heard.
+                let sources = match self.relays.is_open(*id) {
+                    true => 0,
+                    false => self.runner.line_sounds(core.line_carries_of(*id)),
+                };
+                core.line_heard(now, unix, *id, heard, sources);
             }
         }
         let sources = self.runner.line_sources();

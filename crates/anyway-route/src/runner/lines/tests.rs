@@ -458,7 +458,7 @@ fn an_ear_tells_every_window_an_empty_one_too() {
     // The time is the test's own.
     let mut windows = Vec::new();
     for t in (0..=1_000).step_by(50) {
-        if let Some(Ok(heard)) = ear.step(interface, ms(t)) {
+        if let Some(Ok(heard)) = ear.step(interface, None, ms(t)) {
             windows.push((t, heard.len()));
         }
     }
@@ -479,20 +479,21 @@ fn an_ear_tells_every_window_an_empty_one_too() {
         for _ in 0..50 {
             socket.send_to(&packet, at).unwrap();
         }
-        if let Some(Ok(heard)) = ear.step(interface, ms(t)) {
+        if let Some(Ok(heard)) = ear.step(interface, None, ms(t)) {
             told = heard;
         }
     }
     let [one] = told[..] else {
         panic!("{told:?}");
     };
+    let one = one.heard;
     assert_eq!((one.from, one.ssrc), (interface, 7));
     assert!(one.packets >= 50, "{one:?}");
     // Less closely: one a second, and what came between is of no window.
     (ear.how, ear.next_ns) = (Listening::Steadily, 0);
     let mut windows = Vec::new();
     for t in (1_350..=4_350).step_by(50) {
-        if let Some(Ok(_)) = ear.step(interface, ms(t)) {
+        if let Some(Ok(_)) = ear.step(interface, None, ms(t)) {
             windows.push(t);
         }
     }
@@ -502,7 +503,7 @@ fn an_ear_tells_every_window_an_empty_one_too() {
     ear.next_ns = 0;
     let (mut windows, mut open) = (0, 0);
     for t in (0..20_000).step_by(50) {
-        windows += u32::from(matches!(ear.step(interface, ms(t)), Some(Ok(_))));
+        windows += u32::from(matches!(ear.step(interface, None, ms(t)), Some(Ok(_))));
         open += u32::from(ear.socket.is_some());
     }
     assert_eq!(windows, 4);
@@ -511,7 +512,53 @@ fn an_ear_tells_every_window_an_empty_one_too() {
     let mut ear = LineEar::new(at, Listening::Closely);
     let all = (0..20_000).step_by(50);
     let all: Vec<_> = all
-        .filter_map(|t| ear.step(Ipv4Addr::new(192, 0, 2, 77), ms(t)))
+        .filter_map(|t| ear.step(Ipv4Addr::new(192, 0, 2, 77), None, ms(t)))
         .collect();
     assert!(matches!(&all[..], [Err(_)]), "{all:?}");
+}
+
+/// What an ear tells of a line's packets beside who sends them: on which channels they have audio, how old
+/// the newest was; and what this computer's own sources have.
+#[test]
+fn an_ear_tells_what_a_lines_packets_carry_and_how_old_they_are() {
+    let Some(mut lab) = Lab::new(42_364, 80) else {
+        return;
+    };
+    let mut all = vec![0u8; 12 + 48 * 3 * 8];
+    all[0] = 0x80;
+    assert_eq!(sounds(&all, 0), 0);
+    all[12 + 3 * 7 + 2] = 1;
+    let last = all.len() - 1;
+    all[last - 3 * 7] = 1;
+    assert_eq!(
+        (sounds(&all, 0), sounds(&all, 2)),
+        (0b1000_0001, 0b1000_0011)
+    );
+    assert_eq!(sounds(&all[..last], 0), 0, "no line's packet");
+
+    lab.join(1, false);
+    lab.route(None, Some((1, 1)));
+    lab.run(500);
+    assert_eq!(
+        lab.runner.line_sounds(&[None, Some((1, 2)), Some((9, 1))]),
+        2
+    );
+    let at = (lab.group, 5004);
+    lab.runner
+        .listen_at_line(LINE, Some(at), Listening::Closely);
+    let mut heard = Vec::new();
+    for _ in 0..30 {
+        lab.run(10);
+        heard.extend(lab.runner.line_windows(local_now_ns()));
+    }
+    let Some((LINE, one)) = heard.last() else {
+        panic!("{heard:?}");
+    };
+    let [one] = one[..] else {
+        panic!("{heard:?}");
+    };
+    assert_eq!((one.heard.from, one.sounds), (lab.interface, 2));
+    let age = one.age.unwrap();
+    assert!((40..48 * 20).contains(&age), "{age} frames");
+    lab.runner.listen_at_line(LINE, None, Listening::Closely);
 }

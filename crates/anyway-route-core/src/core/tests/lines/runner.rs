@@ -73,23 +73,67 @@ fn what_arrives_and_does_not_go_out_is_not_sent() {
     );
 }
 
-/// Some of it too late: it is sent, and that is there to be read, with no alert.
+/// Some of it too late: it is sent, and that is there to be read; an alert where it is more than one in a
+/// hundred for 20 s. What is said stands still while the figure wavers.
 #[test]
 fn what_goes_out_in_part_says_so() {
     let (mut r, uid) = playing("runner-some");
-    r.relay = Relay::SomeLate;
-    r.run(25_000);
-    let (state, word) = r.word(uid, 1);
-    assert_eq!(state, SourceState::Sent);
-    let word = word.unwrap();
-    assert!(
-        word.contains("came too late for a delay of 5 ms in the last 10 s"),
-        "{word}"
-    );
+    r.relay = Relay::FewLate;
+    r.run(60_000);
+    let few = "less than 1 % of its audio comes too late for a delay of 5 ms: choose 10 ms";
+    assert_eq!(r.word(uid, 1), (SourceState::Sent, Some(few.into())));
     assert_eq!(all_alerts(&r), "");
+    r.relay = Relay::SomeLate;
+    r.run(15_000);
+    assert_eq!(all_alerts(&r), "", "not for a moment");
+    r.run(20_000);
+    let (state, word) = r.word(uid, 1);
+    let much = "about 2 % of its audio comes too late for a delay of 5 ms: choose 10 ms";
+    assert_eq!((state, word.as_deref()), (SourceState::Sent, Some(much)));
+    let said = r.alert(AlertKind::LineLoses).unwrap();
+    assert_eq!(
+        said,
+        format!("a Dante line loses audio: Anyway Out 1, channel 1: Mic: {much}")
+    );
     r.relay = Relay::Goes;
-    r.run(25_000);
+    r.run(45_000);
     assert_eq!(r.word(uid, 1), (SourceState::Sent, None));
+    assert_eq!(all_alerts(&r), "");
+}
+
+/// A packet of 4 ms cannot be sent on 3 ms after its first sample: known before one has come.
+#[test]
+fn a_source_whose_packets_are_too_long_for_the_delay_is_said_at_once() {
+    let mut long = Unit::new("Mic", 1);
+    long.format.1 = 192;
+    let mut r = Rig::new("runner-long", &[long]);
+    let uid = r.add(1);
+    r.route(uid, 1, Some(("Mic", 1)));
+    r.run(1_000);
+    let said = r.alert(AlertKind::LineLoses).unwrap();
+    assert_eq!(
+        said,
+        "a Dante line loses audio: Anyway Out 1, channel 1: Mic: its packets are 4 ms long: choose 10 ms"
+    );
+    r.c.set_line_delay(r.now, r.now, 10).unwrap();
+    r.take();
+    r.run(10_000);
+    assert_eq!(all_alerts(&r), "");
+}
+
+/// "format mismatch" said nothing of what to do.
+#[test]
+fn a_source_at_another_rate_is_said_with_the_rate() {
+    let mut fast = Unit::new("Mic", 1);
+    fast.format = (96_000, 96);
+    let mut r = Rig::new("runner-rate", &[fast]);
+    let uid = r.add(1);
+    r.route(uid, 1, Some(("Mic", 1)));
+    r.run(10_000);
+    assert_eq!(
+        r.alert(AlertKind::LineSilent).unwrap(),
+        "a Dante line is silent: Anyway Out 1, channel 1: Mic is at 96000 Hz, and a Dante line carries 48000 Hz only: set it to 48000 Hz"
+    );
 }
 
 /// The old source goes on until the new one is taken over: that is not the new one's audio.
@@ -134,7 +178,7 @@ fn what_a_line_carries_is_told_right_after_each_open() {
     assert_eq!(told(&mut r), ["close"]);
     r.c.send_clock(now, now, PtpState::Following);
     let id = *r.listens.keys().next().unwrap();
-    r.c.line_heard(now + 600, now, id, &[]);
+    r.c.line_heard(now + 600, now, id, &[], 0);
     assert_eq!(told(&mut r), ["open", "routes"]);
     // One that carries nothing is told nothing.
     r.c.route_line(now, now, uid, 1, None).unwrap();
