@@ -3193,11 +3193,15 @@ fn settled(seed: u64, also: Also) -> World {
     }
     w.note("settled".into());
     w.quiet = true;
-    let within = |w: &mut World, ms: u64, what: &str| {
-        let (from, before) = (w.now, w.own_ms);
+    let mut channels = w.units[0].channels;
+    let mut within = |w: &mut World, ms: u64, what: &str| {
+        let (mut by, before) = (w.now + ms, w.own_ms);
         while w.own_ms < before + 5_000 {
+            // In a new format it is not heard until it is described anew, at most 10 s later.
+            let new = w.units[0].channels != channels;
+            (channels, by) = (w.units[0].channels, by + 10_000 * u64::from(new));
             assert!(
-                w.now < from + ms,
+                w.now < by,
                 "seed {seed}: {what}: not played:\n{}",
                 w.log.join("\n")
             );
