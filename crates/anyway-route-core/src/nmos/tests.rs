@@ -2559,7 +2559,7 @@ mod is05 {
     #[test]
     fn repeats_each_second_are_bounded_whatever_the_filters_do() {
         use crate::resolve::{PathState, SecondPath};
-        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut x = 0x2545_f491_4f6c_dd1du64 ^ crate::seeds::seeds(0, 0).start;
         let mut random = move |n: u64| {
             x ^= x << 13;
             x ^= x >> 7;
@@ -2859,7 +2859,7 @@ mod is05 {
     /// (`ANYWAY_TEST_RUNS` for more than 30 runs.)
     #[test]
     fn what_active_shows_is_what_is_joined_whatever_was_asked() {
-        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut x = 0x9e37_79b9_7f4a_7c15u64 ^ crate::seeds::seeds(0, 0).start;
         let mut random = move |n: u64| {
             x ^= x << 13;
             x ^= x >> 7;
@@ -4222,7 +4222,7 @@ mod is08 {
             names.push(stream_id(&ids(&c), &key));
             names
         };
-        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut x = 0x2545_f491_4f6c_dd1du64 ^ crate::seeds::seeds(0, 0).start;
         let mut random = |n: u64| {
             x ^= x << 13;
             x ^= x >> 7;

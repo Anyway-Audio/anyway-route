@@ -3685,6 +3685,9 @@ pub(crate) mod tests {
             println!("quarter {part}: a block of 10 ms took {median} us, {worst} at most");
         }
         println!("{made} changes, {most} feeds held at most");
+        // They piled up to 64, until a session was stopped (B-2026-12-22-zj). Now: the one that
+        // is heard, the one that is to be, the other output's, and one that is just going.
+        assert!(most <= 4, "{most} feeds held at once");
         // The last map is played once the changes stop, by one feed (and one for output 3).
         let ended = Instant::now();
         while sink.feeds() > 2 {
