@@ -245,8 +245,8 @@ configure() {
     case "$card" in
       virtual)
         echo "  The Anyway Route sound card, among the system's outputs and inputs (never the"
-        echo "  default by itself). Its outputs also play to the speakers: --no-speakers in"
-        echo "  ANYWAY_ROUTE_ARGS there turns that off." ;;
+        echo "  default by itself). To hear a stream, route it to Speakers in the matrix;"
+        echo "  --no-speakers in ANYWAY_ROUTE_ARGS there leaves this computer's speakers out." ;;
       null)
         echo "  PipeWire is not $user's sound server now: no sound card is used. For the Anyway"
         echo "  Route sound card, on the desktop, as $user:"

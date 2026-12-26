@@ -56,6 +56,10 @@ const LAYOUTS: &[(&str, &str)] = &[
         "[{seq:q,time:t,id:w,line:s,source:{kind:b,principal:s,name:s,via:b,peer:s}}]",
     ),
     (
+        "outputGroups",
+        "[{first:h,channels:h,kind:b,name:s,now:s,state:b,next:s,nextId:s}]",
+    ),
+    (
         "sendStates",
         "[{id:w,fine:b,flags:h,name:s,uid:s,destination:s,sent:q}]",
     ),
@@ -377,6 +381,7 @@ mod tests {
             ("eventsCleared", &wire::EVENTS_CLEARED),
             ("health", &wire::HEALTH),
             ("history", &wire::HISTORY_LINE),
+            ("outputGroups", &wire::OUTPUT_GROUP),
             ("sendStates", &wire::SEND_STATE),
             ("states", &wire::STATE),
             ("streamsSeen", &wire::STREAM_SEEN),

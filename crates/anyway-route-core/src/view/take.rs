@@ -14,7 +14,7 @@
 //! engine's edits into the fewest of the calls every engine has.
 
 use super::lock::{cross, receive_words, Mode};
-use super::matrix::{col_key, Matrix, RowKind};
+use super::matrix::{col_key, output_fault, Matrix, RowKind};
 use super::trace::{input_step, rows_of, send_of, RowAt};
 use super::{
     adaptation, display_name, engines, is_output, name_problem, new_subscription, ports_of,
@@ -209,6 +209,18 @@ pub(super) fn stream_of(
     Ok(of)
 }
 
+/// Why nothing can be routed to `output` of `d`: its sound device failed with nothing routed to it,
+/// and never opens then, as an engine tries only what is routed to. (Its name says why.)
+fn unopened(d: &Device, output: u16) -> Option<String> {
+    let g = d.output_group(output).filter(|g| g.state == 3)?;
+    let of_it = |e: &(u16, OcaPortID)| {
+        let of = d.output_group(e.1.index);
+        is_output(&e.1) && of.is_some_and(|x| x.first == g.first)
+    };
+    let used = subscriptions_of(d).iter().any(|s| s.map.iter().any(of_it));
+    (!used).then(|| output_fault(g))
+}
+
 /// One output of one engine, and what it is to play: a stream's channel, or nothing.
 pub type Line = (u16, Option<Of>);
 
@@ -253,6 +265,9 @@ pub(super) fn planned(
             }
             if !(1..=MAX_STREAM_CHANNEL).contains(channel) {
                 return Err("no such channel".into());
+            }
+            if let Some(why) = unopened(d, *output) {
+                return Err(why);
             }
         }
     }
@@ -492,6 +507,10 @@ impl Edit {
         }
         if !ports_of(d).0.iter().any(|p| p.index == self.output) {
             return not(Fit::Gone, &self.receive(), NOT_SEEN);
+        }
+        // Said here, of this line alone: `planned` refuses all of a device's.
+        if let Some(why) = unopened(d, self.output).filter(|_| self.on) {
+            return not(Fit::Gone, &d.name, &[": ", &why].concat());
         }
         let row = rows.and_then(|l| l.iter().find(|r| r.key == self.row.key));
         if self.on && self.row.kind == RowKind::Engine {

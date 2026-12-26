@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::backoff::Backoff;
 use crate::deaf::{Guard, Reading, TimedBy};
 use crate::input_gaps::OutputErrors;
+use crate::outputs::Outputs;
 use anyway_route_core::core::{lock, Core, Shared};
 use anyway_route_core::metrics::CardCounts;
 use anyway_route_core::network::{
@@ -632,6 +633,8 @@ struct Pass {
     notice_said: Option<String>,
     /// The device was lost and has not been opened since: its opening is said as "again".
     device_lost: bool,
+    /// The computer's other sound outputs, where the engine plays on them.
+    outputs: Option<Outputs>,
     /// The last error said for each subscription's join.
     join_said: BTreeMap<u32, String>,
     events: Vec<StreamEvent>,
@@ -750,6 +753,7 @@ impl Pass {
     /// when it is not there and once when it is.
     fn check_device(&mut self) {
         let now = self.now_ms();
+        let others = self.plays_on_others();
         // A virtual card is made again when a person changes how many outputs it has.
         let card_outputs = {
             let core = lock(&self.core);
@@ -796,7 +800,8 @@ impl Pass {
             self.device_said = Some(line.clone());
             let mut core = lock(&self.core);
             core.say(unix_ms(), 0, line);
-            core.device(now, unix_ms(), false);
+            core.card_is(now, unix_ms(), false);
+            core.device(now, unix_ms(), others);
         }
         if now < self.device_at_ms {
             return;
@@ -846,7 +851,30 @@ impl Pass {
                     }
                 }
             }
+            core.card_is(now, unix_ms(), true);
             core.device(now, unix_ms(), true);
+        }
+    }
+
+    /// Whether streams are received though the engine's card is away: there are other sound
+    /// outputs, and what is routed to the card is only silent.
+    fn plays_on_others(&self) -> bool {
+        self.outputs.as_ref().is_some_and(|o| o.offers())
+    }
+
+    /// The computer's other sound outputs: opened and closed as they come, go and are routed to.
+    fn check_outputs(&mut self) {
+        let (now, before) = (self.now_ms(), self.plays_on_others());
+        if let Some(outputs) = self.outputs.as_mut() {
+            outputs.pass(now, unix_ms(), &self.core, &mut self.runner);
+        }
+        if self.plays_on_others() && !before {
+            let there = self.runner.device_present();
+            let mut core = lock(&self.core);
+            core.card_is(now, unix_ms(), there);
+            if !there {
+                core.device(now, unix_ms(), true);
+            }
         }
     }
 
@@ -1385,6 +1413,7 @@ impl Pass {
         self.runner.collect();
         self.at(Part::OutputDevice);
         self.check_device();
+        self.check_outputs();
         self.at(Part::Clock);
         let domain = self.runner.domain();
         let running = self.runner.running_ptp(domain);
@@ -1516,6 +1545,9 @@ impl Pass {
             ));
         }
         self.runner.stop_all();
+        if let Some(outputs) = self.outputs.as_mut() {
+            outputs.stop(&mut self.runner);
+        }
     }
 
     fn new(
@@ -1525,6 +1557,8 @@ impl Pass {
         options: EngineOptions,
         notify: Box<dyn Fn() + Send>,
     ) -> Pass {
+        let mut runner = runner;
+        let outputs = runner.take_outputs();
         Pass {
             core,
             doing: Arc::default(),
@@ -1564,6 +1598,7 @@ impl Pass {
             device_said: None,
             notice_said: None,
             device_lost: false,
+            outputs,
             join_said: BTreeMap::new(),
             events: Vec::new(),
             timed_by: TimedBy::default(),

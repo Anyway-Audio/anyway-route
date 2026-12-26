@@ -7,6 +7,7 @@
 use super::*;
 use crate::view::fixtures::*;
 use crate::view::lock::{Target, ValueOf};
+use crate::view::matrix::{matrix, MatrixOptions};
 use crate::view::{to_output, Access};
 use anyway_control_device::model::{OcaIODirection, OcaPort};
 use anyway_control_face::wire::{DeviceInfoEntry, DeviceStateEntry, StateEntry};
@@ -941,4 +942,23 @@ fn a_send_is_silent_only_when_that_is_sure() {
     assert!(!silent(&ds), "on: anything may receive it");
     ds[sender].send_states.clear();
     assert!(!silent(&ds), "its state is not known");
+}
+
+/// Each sound device's outputs apart, the Speakers with what they are now; the card's count is its
+/// own, which is what a person sets.
+#[test]
+fn a_computers_other_outputs_are_groups_on_its_page() {
+    let ds = [with_outputs("b", 1)];
+    let m = matrix(&ds, &MatrixOptions::default());
+    let page = device_page(&m, &ds, "b").unwrap();
+    let groups = page.output_groups.iter();
+    let groups: Vec<(&str, usize)> = groups.map(|g| (g.kind.as_str(), g.ports.len())).collect();
+    let want = [
+        ("App", 2),
+        ("Speakers: now Laptop", 2),
+        ("USB", 2),
+        ("TV", 2),
+    ];
+    assert_eq!(groups, want);
+    assert_eq!(page.card, "Virtual card, 0 in, 2 out");
 }

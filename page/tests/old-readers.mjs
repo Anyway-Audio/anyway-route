@@ -239,6 +239,11 @@ export function readAcknowledged(r) {
   return { seq: r.u64(), text: r.string() };
 }
 
+/** The outputs of one sound device of the engine's computer (AnywayEngine class version 4, GetOutputGroups). */
+export function readOutputGroup(r) {
+  return { first: r.u16(), channels: r.u16(), kind: r.u8(), name: r.string(), now: r.string(), state: r.u8(), next: r.string(), nextId: r.string() };
+}
+
 /** The engine's events cutoff (AnywayEngine class version 2, GetEventsCleared): its newest event's number and time when last cleared; 0 and 0 never. */
 export function readEventsCleared(r) {
   return { seq: r.u64(), time: readTime(r) };
@@ -344,5 +349,6 @@ export const READERS = {
   events: readEvent,
   acknowledgedAlerts: (r) => r.list(readAcknowledged),
   eventsCleared: readEventsCleared,
+  outputGroups: (r) => r.list(readOutputGroup),
   metricsUrl: (r) => r.string(),
 };

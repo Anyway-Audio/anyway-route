@@ -1187,3 +1187,19 @@ fn the_view_s_sort_is_stable() {
     sort_with(&mut e, Ord::cmp);
     assert!(e.is_empty());
 }
+
+/// An output that can never be opened (two devices have its ID) is there to be read, and is not
+/// routed to; one that failed while something is routed to it still takes more, and gives it up.
+#[test]
+fn an_output_that_cannot_be_chosen_is_not_routed_to() {
+    let mut d = with_outputs("b", 3);
+    let why = Err("USB could not be opened".to_string());
+    assert!(route_plan(&d, ("Stagebox A", ""), 1, 513, true).is_ok(), "in use");
+    let tv = d.output_groups.last_mut().unwrap();
+    (tv.state, tv.name) = (3, "TV (two with one ID)".into());
+    let no = Err("TV (two with one ID) could not be opened".to_string());
+    assert_eq!(route_plan(&d, ("Stagebox A", ""), 1, 769, true), no);
+    d.endpoints = Some(vec![sub(1, "Stagebox A", vec![to_output(1, 257)])]);
+    assert_eq!(route_plan(&d, ("Stagebox A", ""), 1, 513, true), why);
+    assert!(route_plan(&d, ("Stagebox A", ""), 1, 1, true).is_ok());
+}

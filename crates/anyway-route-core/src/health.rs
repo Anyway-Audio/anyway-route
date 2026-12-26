@@ -269,7 +269,22 @@ pub enum AlertKind {
     MayBeAnother,
     /// A subscription receives a stream that has not all the channels it uses; the others play.
     ChannelsMissing,
+    /// A sound output that something is routed to is not here (pulled out): silent, and never
+    /// played on another in its place.
+    OutputAway,
+    /// A sound output that something is routed to is here and could not be opened.
+    OutputFailed,
+    /// The patch file could not be written: what runs is not what the next start reads.
+    PatchNotSaved,
+    /// What is routed to a sound output plays on another device of its name, as that one is gone
+    /// (a spare), until a person has it otherwise.
+    SparePlays,
 }
+
+/// How the name of a sound output ends that was found by its name alone, and is not the device it
+/// was (alert 38): a screen offers a button then, to give its routes to the first one once that
+/// is back.
+pub const SPARE_NAME: &str = " (spare)";
 
 /// How alert 23 ends when pointing the subscription at its stream again would play it: a screen
 /// offers a button for that then.
@@ -289,7 +304,7 @@ pub const SAME_BY_SESSION: &str = ", announced as the same session";
 pub const FOUND_AT: &str = "Its device is found at ";
 
 impl AlertKind {
-    pub const ALL: [AlertKind; 34] = [
+    pub const ALL: [AlertKind; 38] = [
         AlertKind::ClockUnlocked,
         AlertKind::LeaderChanged,
         AlertKind::Silence,
@@ -324,6 +339,10 @@ impl AlertKind {
         AlertKind::SoundGivenUp,
         AlertKind::MayBeAnother,
         AlertKind::ChannelsMissing,
+        AlertKind::OutputAway,
+        AlertKind::OutputFailed,
+        AlertKind::PatchNotSaved,
+        AlertKind::SparePlays,
     ];
 
     pub fn number(self) -> u8 {
@@ -362,6 +381,10 @@ impl AlertKind {
             AlertKind::SoundGivenUp => 32,
             AlertKind::MayBeAnother => 33,
             AlertKind::ChannelsMissing => 34,
+            AlertKind::OutputAway => 35,
+            AlertKind::OutputFailed => 36,
+            AlertKind::PatchNotSaved => 37,
+            AlertKind::SparePlays => 38,
         }
     }
 
@@ -402,6 +425,10 @@ impl AlertKind {
             AlertKind::SoundGivenUp => "sound_given_up",
             AlertKind::MayBeAnother => "may_be_another",
             AlertKind::ChannelsMissing => "channels_missing",
+            AlertKind::OutputAway => "output_away",
+            AlertKind::OutputFailed => "output_failed",
+            AlertKind::PatchNotSaved => "patch_not_saved",
+            AlertKind::SparePlays => "spare_plays",
         }
     }
 
@@ -415,9 +442,12 @@ impl AlertKind {
             | AlertKind::StepHeld
             | AlertKind::AddressTaken
             | AlertKind::PatchOverProfile
-            | AlertKind::SoundGivenUp => Level::Fail,
+            | AlertKind::SoundGivenUp
+            | AlertKind::OutputAway
+            | AlertKind::OutputFailed
+            | AlertKind::PatchNotSaved => Level::Fail,
             // A choice made when the engine was set up, not a fault: said, not warned of.
-            AlertKind::Pinned => Level::Info,
+            AlertKind::Pinned | AlertKind::SparePlays => Level::Info,
             _ => Level::Warn,
         }
     }
@@ -479,6 +509,10 @@ impl AlertKind {
             AlertKind::SoundGivenUp => "the sound keeps standing still",
             AlertKind::MayBeAnother => "another device may be playing",
             AlertKind::ChannelsMissing => "channels not sent",
+            AlertKind::OutputAway => "silent",
+            AlertKind::OutputFailed => "silent, could not be opened",
+            AlertKind::PatchNotSaved => "changes are not saved, and lost at a restart",
+            AlertKind::SparePlays => "a spare plays",
         }
     }
 }

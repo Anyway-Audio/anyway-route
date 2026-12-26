@@ -9,12 +9,15 @@
 //! them by.
 
 use anyway_control_face::numbers::time_source;
-use anyway_control_face::wire::{AlertEntry, WireTime};
+use anyway_control_face::wire::{AlertEntry, OutputGroupEntry, WireTime};
 use serde::Serialize;
 
 use super::clocks::{alarms, ClockOptions, LeaderAlarm};
 use super::lock::{Target, ValueOf};
-use super::{alert_key, display_name, engines, sort_with, Device};
+use super::{
+    alert_key, display_name, engines, is_output, sort_with, subscriptions_of, Device, OcaPortID,
+};
+use crate::health::SPARE_NAME;
 
 /// One alert of one engine. `level` is "fail", "warn" or "info".
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -52,6 +55,8 @@ pub struct AlertItem {
     pub opens: Target,
     /// The press that settles what it asks of a person ([`super::replaced`]).
     pub settle: Option<super::replaced::Settle>,
+    /// It has a press that has the Speakers play on what the computer uses now.
+    pub moves_speakers: Option<MovesTo>,
 }
 
 /// page.mjs `TAI_UTC_S`: TAI is ahead of UTC by 37 s.
@@ -86,14 +91,105 @@ pub fn engine_id(d: &Device) -> String {
 /// What an alert of the engine itself (endpoint 0) is about (page.mjs `engineAlertAbout`,
 /// `PATCH_FILE_ALERTS` and `NETWORK_ALERTS`): its patch file (kinds 7 to 11), the network (its
 /// lists of it full, 12 and 13; its DNS-SD keys not announced, 14; another with its ID, 25; what
-/// its NMOS system says, 26 to 28, and what its registry refuses, 31), else the clock.
+/// its NMOS system says, 26 to 28, and what its registry refuses, 31), its sound (32) and its
+/// computer's sound outputs (35, 36 and 38), else the clock. 37 is of the patch file too.
 fn engine_alert_about(kind: u8) -> &'static str {
     match kind {
-        7..=11 => "patch file",
+        7..=11 | 37 => "patch file",
         12..=14 | 25..=28 | 31 => "network",
         32 => "sound",
+        35 | 36 | 38 => "sound output",
         _ => "clock",
     }
+}
+
+/// Where `a` says that the Speakers are silent: the output the computer uses now, on which a person
+/// may have them play (AnywayEngine's MoveSpeakers). Else, where a spare plays, or is gone, and
+/// the device it stands in for is back: that one.
+fn moves_speakers(d: &Device, a: &AlertEntry) -> Option<MovesTo> {
+    let state = match a.kind {
+        35 => 2,
+        36 => 3,
+        38 => return gives_back(d),
+        _ => return None,
+    };
+    let mut groups = d.output_groups.iter();
+    let to = groups.find(|g| g.kind == 1 && g.state == state && !g.next_id.is_empty());
+    match to {
+        Some(g) => Some(MovesTo {
+            id: g.next_id.clone(),
+            words: format!("Use {}", display_name(&g.next)),
+            ops: Vec::new(),
+        }),
+        None if state == 2 => gives_back(d),
+        None => None,
+    }
+}
+
+/// The routes on a spare's outputs, made on the same ones of the device it stands in for, which
+/// is there again with outputs of its own, and nothing routed to them.
+fn gives_back(d: &Device) -> Option<MovesTo> {
+    let on = |g: &OutputGroupEntry, p: &OcaPortID| {
+        is_output(p) && p.index >= g.first && p.index - g.first < g.channels
+    };
+    let subs = subscriptions_of(d);
+    let uses = |g: &OutputGroupEntry| subs.iter().any(|s| s.map.iter().any(|(_, p)| on(g, p)));
+    d.output_groups.iter().find_map(|spare| {
+        let name = spare.name.strip_suffix(SPARE_NAME)?;
+        let mut firsts = d.output_groups.iter().filter(|g| g.name == name);
+        let first = firsts.next().filter(|g| g.state < 2 && !uses(g))?;
+        if firsts.next().is_some() {
+            return None;
+        }
+        let ops = subs
+            .iter()
+            .filter(|s| s.map.iter().any(|(_, p)| on(spare, p)));
+        let ops = ops.map(|s| {
+            let to = |(channel, p): &(u16, OcaPortID)| {
+                let at = p.index.wrapping_sub(spare.first);
+                let index = match on(spare, p) && at < first.channels {
+                    true => first.first + at,
+                    false => p.index,
+                };
+                let direction = p.direction as u8;
+                (*channel, PortJson { direction, index })
+            };
+            SetsMap {
+                method: "SetEndpointChannelMap",
+                args: (s.id, s.map.iter().map(to).collect()),
+            }
+        });
+        let ops: Vec<SetsMap> = ops.collect();
+        (!ops.is_empty()).then(|| MovesTo {
+            id: String::new(),
+            words: "Use the first one".to_string(),
+            ops,
+        })
+    })
+}
+
+/// An output the Speakers may be sent to, and the press's words, which name it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MovesTo {
+    pub id: String,
+    pub words: String,
+    /// Else the calls that make it so, as the page's plans are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ops: Vec<SetsMap>,
+}
+
+/// SetEndpointChannelMap, as the page calls it: a subscription, and its map.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SetsMap {
+    pub method: &'static str,
+    pub args: (u32, Vec<(u16, PortJson)>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct PortJson {
+    pub direction: u8,
+    pub index: u16,
 }
 
 /// An alert's level in one word (page.mjs `alertList`): 2 fail, 0 info, any other warn.
@@ -165,6 +261,7 @@ fn alerts_of_device(d: &Device) -> Vec<AlertItem> {
                 since_ms: since,
                 about,
                 settle: super::replaced::settle_alert(d, a),
+                moves_speakers: moves_speakers(d, a),
                 subscription,
                 opens: Target::Value { of },
                 key,
@@ -215,6 +312,7 @@ pub fn leader_alerts(raised: &[(LeaderAlarm, u64)]) -> Vec<AlertItem> {
                     },
                 },
                 settle: None,
+                moves_speakers: None,
             }
         })
         .collect()

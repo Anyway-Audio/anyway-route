@@ -4,7 +4,7 @@
 // The module's reading of the device core's answers (tools/anyway-route-page/src/answers.rs) held
 // against the page's own readers that it replaced (old-readers.mjs): on answers recorded from
 // two running engines (answers.json: 2026-12-25, among 30 simulated devices), on random ones, and on both cut short or
-// damaged. node --test page/tests/   ANSWERS=<n>: how many random answers of each member.
+// damaged (outputGroups is written by hand). node --test page/tests/   ANSWERS=<n>: how many random answers of each member.
 import "./core.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -64,6 +64,7 @@ const SHAPE = {
   events: "[qtbhwbssbss]",
   acknowledgedAlerts: "[qs]",
   eventsCleared: "qt",
+  outputGroups: "[hhbssbss]",
   metricsUrl: "s",
 };
 function made(shape) {

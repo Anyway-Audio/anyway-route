@@ -20,8 +20,9 @@ use crate::labels::{self, LabelOf, Labels};
 use crate::network::{ClockState, FoundEngine, SeenStream, StreamsSeen};
 use crate::patch::{
     check_location, check_sdp, check_text, cut_text, Card, CardKind, ClockPin, Follow, Format,
-    MapEntry, MapLine, Patch, PatchError, Played, RouteLine, RoutesEdit, SendStream, Subscription,
-    DEFAULT_CARD_PORTS, MAX_CARD_PORTS, SEND_PORT,
+    KnownOutput, MapEntry, MapLine, Patch, PatchError, Played, RouteLine, RoutesEdit, SendStream,
+    Subscription, BLOCK_OUTPUTS, DEFAULT_CARD_PORTS, MAX_CARD_PORTS, OUTPUTS_VERSION, SEND_PORT,
+    SPEAKERS_BLOCK,
 };
 use crate::profile::{audio_bytes, in_mb, Profile};
 use crate::resolve::{self, Action, Fine, Report, Resolver, Sighting, State};
@@ -30,7 +31,8 @@ use crate::send_state::{
     Announced, ClockChange, DeviceState, LinkKind, PtpState, SendAction, SendMachine, SendReport,
     SendRules, SendState,
 };
-use crate::store::{Loaded, Mode, Store};
+use crate::speakers::{self, SpeakersWere};
+use crate::store::{Loaded, Mode, Store, OLDER_KEPT};
 use anyway_control_face::transport::UNICAST_SEND_KEEP_ALIVE_MS;
 use anyway_control_face::{DeviceState as FaceDeviceState, Source as FaceSource};
 
@@ -197,6 +199,8 @@ struct HeldBack {
 
 pub struct Core {
     patch: Patch,
+    /// The sound outputs beside the engine's card, as they are now.
+    outputs: outputs::Outputs,
     /// The name the default send will take (see NewPatch::send_name); empty = not known.
     send_name: String,
     resolver: Resolver,
@@ -300,6 +304,9 @@ pub struct Core {
     /// that keeps them (`labels`).
     labels: Labels,
     labels_path: PathBuf,
+    /// What is remembered of the Speakers beside the patch, and where it is kept.
+    speakers: SpeakersWere,
+    speakers_path: PathBuf,
     /// Raised by one each time the streams seen, or the devices found, may have changed: the
     /// generations AnywayEngine's paged lists carry.
     seen_generation: u32,
@@ -739,6 +746,11 @@ impl Core {
         if let Some(line) = labels_unread {
             say(&mut history, line);
         }
+        let speakers_path = speakers::path_beside(store.path());
+        let (speakers, speakers_unread) = speakers::load(&speakers_path);
+        if let Some(line) = speakers_unread {
+            say(&mut history, line);
+        }
         let guards_path = guards::path_beside(store.path());
         let (guards, guards_unread) = guards::load(&guards_path);
         if let Some(line) = guards_unread {
@@ -805,8 +817,11 @@ impl Core {
             },
             instance: None,
             opened_ms: now_ms,
+            outputs: Default::default(),
             labels,
             labels_path,
+            speakers,
+            speakers_path,
             seen_generation: 0,
             found_generation: 0,
             sap: SapDirectory::default(),
@@ -1140,11 +1155,36 @@ impl Core {
         Ok(())
     }
 
+    /// The alert that the patch file is not being written, and why; None: it is.
+    fn not_saved(&mut self, unix_ms: u64, why: Option<String>) {
+        let (kind, on) = (AlertKind::PatchNotSaved, why.is_some());
+        let (changes, moved) = self.health.hold(kind, on, unix_ms, why.unwrap_or_default());
+        self.take_held(unix_ms, changes, moved);
+    }
+
     /// A save worked: if the last ones had failed, say the file is being written again.
     fn note_saved(&mut self, unix_ms: u64) {
+        self.not_saved(unix_ms, None);
         if self.save_failing {
             self.save_failing = false;
             self.say(unix_ms, 0, "the patch file is being saved again");
+        }
+        if let Some((version, kept)) = self.store.take_raised() {
+            // Said for the one an update writes by itself: nobody asked for it.
+            if version == OUTPUTS_VERSION {
+                let head = format!("the patch file is version {version} now, which an Anyway Route before 0.1.0-beta.7 does not read");
+                let line = match kept {
+                    Some(kept) => {
+                        let copy = kept.file_name().unwrap_or_default().to_string_lossy();
+                        format!(
+                            "{head}. The file as it was is kept as {}. To go back to an older Anyway Route: stop this one, copy {copy} over patch.toml, and start the older one; changes made since are lost",
+                            kept.display()
+                        )
+                    }
+                    None => format!("{head}. The file as it was is not kept: there are {OLDER_KEPT} older ones beside it"),
+                };
+                self.say(unix_ms, 0, line);
+            }
         }
     }
 
@@ -1343,11 +1383,12 @@ impl Core {
         match self.store.save(&self.patch) {
             Ok(()) => self.note_saved(unix_ms),
             // Said once per streak of failures, not on every remembered value.
-            Err(e) if !self.save_failing => {
-                self.save_failing = true;
-                self.say(unix_ms, 0, format!("the patch could not be saved: {e}"));
+            Err(e) => {
+                self.not_saved(unix_ms, Some(e.to_string()));
+                if !std::mem::replace(&mut self.save_failing, true) {
+                    self.say(unix_ms, 0, format!("the patch could not be saved: {e}"));
+                }
             }
-            Err(_) => {}
         }
     }
 
@@ -1549,9 +1590,11 @@ impl Core {
     ) -> Result<(), Refused> {
         // A virtual card's channel removed is not a port, so a controller cannot name it: the
         // subscription's route there is kept, missing, whatever map it is given.
+        // Nor can it name another sound output's while that isn't listed.
         let mut map = map;
-        if let (Some(card), Some(s)) = (self.patch.card, self.patch.get(id)) {
-            for m in s.map.iter().filter(|m| m.output > card.outputs) {
+        if let Some(s) = self.patch.get(id) {
+            let gone = |m: &&MapEntry| !self.lists_output(m.output);
+            for m in s.map.iter().filter(gone) {
                 if !map.iter().any(|n| n.output == m.output) {
                     map.push(*m);
                 }
@@ -2378,15 +2421,15 @@ impl Core {
         name: String,
     ) -> Result<(), Refused> {
         let kind = if output { "output" } else { "input" };
-        let names = if output {
-            &self.patch.outputs
-        } else {
-            &self.patch.inputs
-        };
-        let Some(i) = usize::from(index)
-            .checked_sub(1)
-            .filter(|i| *i < names.len())
-        else {
+        fn slot(patch: &mut Patch, output: bool, index: u16) -> Option<&mut String> {
+            let input = usize::from(index).checked_sub(1);
+            match output {
+                true => patch.output_name_mut(index),
+                false => patch.inputs.get_mut(input?),
+            }
+        }
+        let mut copy = self.patch.clone();
+        let Some(slot) = slot(&mut copy, output, index) else {
             let unknown = if output {
                 PatchError::UnknownOutput(index)
             } else {
@@ -2394,19 +2437,13 @@ impl Core {
             };
             return Err(unknown.into());
         };
-        if names[i] == name {
+        if *slot == name {
             return Ok(());
         }
         if name.trim().is_empty() {
             return Err(PatchError::EmptyText(kind).into());
         }
         check_text(kind, &name)?;
-        let mut copy = self.patch.clone();
-        let slot = if output {
-            &mut copy.outputs[i]
-        } else {
-            &mut copy.inputs[i]
-        };
         let old = std::mem::replace(slot, name.clone());
         self.commit(unix_ms, copy)?;
         self.notices.push(Notice::Ports);
@@ -2504,6 +2541,65 @@ impl Core {
             self.sends_changed();
         }
         Ok(())
+    }
+
+    /// The engine plays on the output the computer uses, beside its card: the Speakers, which get
+    /// outputs of their own for good ([`SPEAKERS_BLOCK`]). `copied`: until now they played what
+    /// the card's first two outputs did, so each route on those is made on them too, once, when
+    /// they are first known: nobody loses sound. Nothing when they are known already.
+    ///
+    /// Asked by the engine at its start, not by a person: with a pinned patch it holds in memory.
+    pub fn offer_speakers(&mut self, now_ms: u64, unix_ms: u64, copied: bool) {
+        let known = &self.patch.known_outputs;
+        if known.iter().any(|k| k.block == SPEAKERS_BLOCK) {
+            return;
+        }
+        let speakers = KnownOutput {
+            block: SPEAKERS_BLOCK,
+            id: String::new(),
+            name: "Speakers".to_string(),
+            was: None,
+            outputs: vec!["Speakers 1".to_string(), "Speakers 2".to_string()],
+        };
+        let first = speakers.first();
+        if !self.room_for_speakers(speakers.outputs.len()) {
+            return;
+        }
+        self.card_within_its_block(now_ms, unix_ms);
+        let copied = copied && self.speakers.app_heard;
+        let card = self.patch.active_outputs().len();
+        self.patch.known_outputs.push(speakers);
+        let mut changed = Vec::new();
+        for s in self.patch.subscriptions.iter_mut().filter(|_| copied) {
+            let channel = |output: u16| s.map.iter().find(|e| e.output == output);
+            // A card of one output was heard on both sides.
+            let right = if card == 1 { 1 } else { 2 };
+            let copies = [(first, 1), (first + 1, right)].map(|(output, of)| {
+                let entry = channel(of).filter(|_| usize::from(of) <= card)?;
+                let channel = entry.channel;
+                Some(MapEntry { output, channel })
+            });
+            let had = s.map.len();
+            s.map.extend(copies.into_iter().flatten());
+            if s.map.len() > had {
+                changed.push(s.id);
+            }
+        }
+        self.patch.version = self.patch.file_version();
+        self.save_remembered(now_ms, unix_ms);
+        self.notices.push(Notice::Ports);
+        if !changed.is_empty() {
+            self.notices.push(Notice::Endpoints);
+            self.say(
+                unix_ms,
+                0,
+                "the speakers have outputs of their own now: what plays on the card's outputs 1 and 2 was routed to Speakers 1 and 2 too, so it is heard as before",
+            );
+        }
+        for id in changed {
+            self.upsert(now_ms, unix_ms, id);
+        }
+        self.look_at_outputs(now_ms, unix_ms);
     }
 
     /// One more output (or input) on the virtual card, after the last; answers its number. An
@@ -2643,6 +2739,9 @@ impl Core {
         for n in &names {
             check_text("output", n)?;
         }
+        // The numbers after its block are other sound outputs'.
+        let mut names = names;
+        names.truncate(usize::from(BLOCK_OUTPUTS));
         let count = names.len();
         let mut copy = self.patch.clone();
         copy.outputs = names;
@@ -2818,6 +2917,7 @@ impl Core {
         }
         let acts = self.sends.tick(now_ms);
         self.apply_sends(unix_ms, acts);
+        self.look_at_outputs(now_ms, unix_ms);
         self.health_tick(now_ms, unix_ms);
     }
 
@@ -3031,11 +3131,11 @@ impl Core {
             Some((name, channel)) => format!("{name:?} channel {channel}"),
             None => "nothing".to_string(),
         };
-        let name = usize::from(output)
-            .checked_sub(1)
-            .and_then(|i| self.patch.outputs.get(i))
-            .cloned()
-            .unwrap_or_default();
+        let name = self
+            .patch
+            .output_name(output)
+            .unwrap_or_default()
+            .to_string();
         let line = format!("output {output} ({name}): {}, was {}", said(now), said(was));
         if let Some(held) = &mut self.held_back {
             held.any = true;
@@ -3907,6 +4007,7 @@ fn not_played(name: &str, state: &State) -> Option<String> {
     })
 }
 
+pub mod outputs;
 #[cfg(test)]
 mod tests;
 
