@@ -1131,6 +1131,9 @@ over the address, the name and the group with no gap, while the one that moved a
 Anyway engine does not send beside another at its group), cannot be told from it and plays on.
 If it comes as another session, alert 33 says so. Once the old announcement has
 timed out, the table above and alert 24 hold.
+When DNS-SD finds only another device at the address of the one the stream is known by, what that sends
+is not played, and alert 23 says it. This holds over a restart of the engine. Where the other device
+took the address while the engine was off, it is heard until DNS-SD has found it, and it alone, for 3 s.
 While it plays and nothing says that it is the stream's own, alert 24 says so. After a silence because it could
 not be told who sends, no sender is known, also after a restart of the engine: a lone one waits
 like a new one, until the unit known before has played for 35 s from the address it had. When two or more send and nothing tells which is right, none is played: the stream

@@ -114,6 +114,14 @@ listed at its end.
 - **One that states another device ID at that address is not played.** The alert says so, and "Play it"
   plays it. Before, it played, with "unit replaced".
 
+### Fixed: a restart of the engine forgot that another device is refused
+
+- DNS-SD finds another device at the address of the one a route is known by: that is not played, and an
+  alert says so. After a restart of the engine it played all the same, for good and with no alert (also
+  in beta.6). It stays refused now. If it took the address while the engine was off, it is left once DNS-SD has
+  found it there, and it alone, for 3 s.
+- The known device is played as soon after a start as before.
+
 ### Fixed: five minutes of silence after a device's address changed
 
 - When a running engine got another address (a DHCP renewal), the others were silent on its
