@@ -60,7 +60,7 @@ impl Lines {
             mut device,
             objects,
             cell,
-            levels: _,
+            ..
         } = build(core.clone(), clock);
         let p = Peer::connect(&mut device);
         let h = (objects, cell);
