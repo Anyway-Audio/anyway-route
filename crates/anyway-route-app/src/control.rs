@@ -14,15 +14,24 @@
 //!
 //! A write waits for the device's writes before it (one plan at a time per device, as the page
 //! queues them), plans from the mirror, makes the calls, and reads the engine's endpoints again
-//! before it ends, so the next plan starts from what the engine now holds. All of it within
-//! [`WRITE_WAIT`]; past it the device is unreachable. A call that is not answered is still on its
-//! way, and TCP may bring it seconds later, over what somebody has set since. So a change is sent
-//! only to an engine that has just answered a question ([`answers`]); and where a change has no
-//! answer all the same, its connection is ended, and what the engine holds is read anew. Every read
-//! of a device's endpoints (the task's, a write's read back, a dropped write's) takes a ticket when
-//! it is asked for, and its endpoints are kept only if no read asked for later has been kept
-//! already and no write began after it was asked for: a slow read never puts older endpoints over
-//! newer ones.
+//! before it ends, so the next plan starts from what the engine now holds. The wait for the
+//! writes before it is [`TURN_WAIT`] at most; from its turn on, the engine has [`WRITE_WAIT`] for
+//! each answer, so a slow way is not taken for one that is gone.
+//!
+//! **A change the phone has given up is not made later by itself.** What was written to a TCP
+//! connection is sent again and again while the way is gone, and would be carried out when it is
+//! back, over what somebody has set since. So a change is sent only to an engine that has just
+//! answered a question ([`answers`]): without that answer nothing was sent, and the engine is
+//! unreachable. Where the change itself then has no answer, its connection is ended at once
+//! ([`crate::line`]): what had not arrived never does. What had arrived may be carried out, so
+//! that is said ([`UNANSWERED`]), and what the engine holds is read anew on the next connection.
+//! The one exception is the end of the phone's own send ([`Control::delete_endpoint`]), which is
+//! wanted however late it comes.
+//!
+//! Every read of a device's endpoints (the task's, a write's read back, a dropped write's) takes
+//! a ticket when it is asked for, and its endpoints are kept only if no read asked for later has
+//! been kept already and no write began after it was asked for: a slow read never puts older
+//! endpoints over newer ones.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
@@ -54,6 +63,7 @@ use anyway_route_core::view::location::Location;
 use anyway_route_core::view::{self as model, Device};
 
 use crate::known::{given, unix_s};
+use crate::line::Link;
 
 /// The keep-alive interval: a device silent for three of them is lost.
 pub const KEEP_ALIVE_MS: u32 = 10_000;
@@ -89,8 +99,24 @@ impl Default for Settings {
     }
 }
 
-/// How long a write may take, all of it: past it the device is unreachable.
+/// How long an engine may take to answer: the question before a change, and each call of the
+/// change.
 pub const WRITE_WAIT: Duration = Duration::from_secs(3);
+
+/// How long a write waits for the ones before it on its device; past it nothing is sent.
+pub const TURN_WAIT: Duration = Duration::from_secs(10);
+
+/// What is said of a change that was sent and had no answer. A refusal's reason: "unreachable"
+/// is said only where nothing was sent.
+pub const UNANSWERED: &str = "No answer from the engine. The change may have been made: look \
+                              before you press again.";
+
+/// The same of a send to the phone: what the engine may have made of it ends with the
+/// connection, so there is nothing to look for.
+const SEND_UNANSWERED: &str = "no answer from the engine: try again";
+
+/// What is said of a write whose turn did not come in [`TURN_WAIT`].
+const TURN_MISSED: &str = "Not made: the changes before it are still waiting for the engine.";
 
 /// AnywayDevice's GetInstance (class version 2; Anyway Control 0.1.0-beta.13 names it).
 const GET_INSTANCE: anyway_control_client::model::MethodId =
@@ -98,9 +124,6 @@ const GET_INSTANCE: anyway_control_client::model::MethodId =
         level: 3,
         index: 16,
     };
-
-/// How long an engine may take to answer the question that goes before a change (see the module).
-const ASK_WAIT: Duration = Duration::from_secs(1);
 
 /// How long one attempt to connect may take.
 pub const CONNECT_WAIT: Duration = Duration::from_secs(3);
@@ -928,7 +951,7 @@ struct Inner {
     used: Arc<tokio::sync::Notify>,
     /// By id (`host:port`), in the order added.
     devices: Vec<Device>,
-    clients: BTreeMap<String, Client>,
+    clients: BTreeMap<String, Link>,
     /// One write at a time per device.
     writing: BTreeMap<String, Arc<tokio::sync::Mutex<()>>>,
     /// By device: the tickets of its endpoint reads (see the module).
@@ -2465,18 +2488,14 @@ impl Control {
         }
     }
 
-    /// Runs `fut` on the core's runtime, waiting for it up to [`WRITE_WAIT`] (Unreachable past
-    /// it). Called from a thread of the app's, never from the runtime's.
+    /// Runs `fut` on the core's runtime and waits for it: each of its steps has its own end.
+    /// Called from a thread of the app's, never from the runtime's.
     fn block<T>(&self, fut: impl Future<Output = Result<T, CoreError>>) -> Result<T, CoreError> {
-        self.rt.block_on(async {
-            tokio::time::timeout(WRITE_WAIT, fut)
-                .await
-                .unwrap_or(Err(CoreError::Unreachable))
-        })
+        self.rt.block_on(fut)
     }
 
     /// The engine `id`, its client and its write lock; or why a write cannot be made.
-    fn engine(&self, id: &str) -> Result<(Client, Arc<tokio::sync::Mutex<()>>), CoreError> {
+    fn engine(&self, id: &str) -> Result<(Link, Arc<tokio::sync::Mutex<()>>), CoreError> {
         self.engine_for(id, true)
     }
 
@@ -2486,7 +2505,7 @@ impl Control {
         &self,
         id: &str,
         change: bool,
-    ) -> Result<(Client, Arc<tokio::sync::Mutex<()>>), CoreError> {
+    ) -> Result<(Link, Arc<tokio::sync::Mutex<()>>), CoreError> {
         let (client, writing, _) = Self::engine_in(&lock(&self.inner), id, change)?;
         Ok((client, writing))
     }
@@ -2498,7 +2517,7 @@ impl Control {
         inner: &Inner,
         id: &str,
         change: bool,
-    ) -> Result<(Client, Arc<tokio::sync::Mutex<()>>, u64), CoreError> {
+    ) -> Result<(Link, Arc<tokio::sync::Mutex<()>>, u64), CoreError> {
         let d = inner
             .devices
             .iter()
@@ -2541,7 +2560,7 @@ impl Control {
         let this = self.clone();
         let id = id.to_string();
         self.block(async move {
-            let _turn = writing.lock().await;
+            let _turn = turn(&writing).await?;
             answers(&client).await?;
             let devices = this.mirrors();
             let d = devices
@@ -2553,51 +2572,50 @@ impl Control {
                 return Ok(());
             }
             this.write_begins(&id, |d| d.endpoints_stale = true);
-            // Whatever ends the write, the mirror is not left stale: past WRITE_WAIT this future
-            // is dropped where it stands, and the guard reads the endpoints again then.
+            // Whatever ends the write, the mirror is not left stale: where its endpoints could
+            // not be read back, the guard reads them again.
             let mut settle = Settle {
                 control: this.clone(),
                 id: id.clone(),
-                client: client.clone(),
+                client: Client::clone(&client),
                 armed: true,
             };
-            let mut sent = Sent::new(&client);
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
             let mut outcome = Ok(());
             for call in calls {
-                sent.open = true;
-                let r = match call {
+                let made = match call {
                     model::Call::SetMap { id, map, .. } => {
-                        app.set_endpoint_channel_map(id, OcaMultiMap(map)).await
+                        let set = app.set_endpoint_channel_map(id, OcaMultiMap(map));
+                        change(&client, UNANSWERED, set).await
                     }
-                    model::Call::Add { endpoint } => app
-                        .add_endpoint(endpoint, OcaMediaStreamEndpointState::Running)
-                        .await
-                        .map(|_| ()),
-                    model::Call::Delete { id } => app.delete_endpoint(id).await,
+                    model::Call::Add { endpoint } => {
+                        let add = app.add_endpoint(endpoint, OcaMediaStreamEndpointState::Running);
+                        change(&client, UNANSWERED, add).await.map(|_| ())
+                    }
+                    model::Call::Delete { id } => {
+                        change(&client, UNANSWERED, app.delete_endpoint(id)).await
+                    }
                     model::Call::Start { id } => {
-                        app.apply_endpoint_command(id, OcaMediaStreamEndpointCommand::Start)
-                            .await
+                        let start =
+                            app.apply_endpoint_command(id, OcaMediaStreamEndpointCommand::Start);
+                        change(&client, UNANSWERED, start).await
                     }
                 };
-                match r {
-                    Ok(()) => sent.done(),
-                    Err(e) => {
-                        sent.answered(&e);
-                        outcome = Err(refusal(e));
-                        break;
-                    }
+                if made.is_err() {
+                    outcome = made;
+                    break;
                 }
             }
-            drop(sent);
             // What the engine holds now, whatever happened.
             let ticket = this.ticket(&id);
-            let read = Read {
-                transport: read_transport(&client).await.ok(),
-                ..Read::default()
-            };
-            this.apply_read(&id, ticket, read, |d| d.endpoints_stale = false);
-            settle.armed = false;
+            if let Ok(transport) = read_transport_at_once(&client).await {
+                let read = Read {
+                    transport: Some(transport),
+                    ..Read::default()
+                };
+                this.apply_read(&id, ticket, read, |d| d.endpoints_stale = false);
+                settle.armed = false;
+            }
             outcome
         })
     }
@@ -2693,13 +2711,13 @@ impl Control {
         }
         let (client, writing) = self.engine(id)?;
         self.block(async {
-            let _turn = writing.lock().await;
+            let _turn = turn(&writing).await?;
             answers(&client).await?;
             if part == Part::Transport {
                 // Endpoint reads asked for before this are older than it (see the module).
                 self.write_begins(id, |_| {});
             }
-            let outcome = Sent::new(&client).of(call(client.clone())).await;
+            let outcome = change(&client, UNANSWERED, call(Client::clone(&client))).await;
             let ticket = self.ticket(id);
             if let Ok(read) = read_parts(&client, &[part], self.settings.web_page).await {
                 self.apply_read(id, ticket, read, |_| {});
@@ -2720,12 +2738,11 @@ impl Control {
         // Listening, which any device may be used for: no yes (only the phone's own send).
         let (client, writing, conn) = Self::engine_in(&lock(&self.inner), id, false)?;
         let made = self.block(async move {
-            let _turn = writing.lock().await;
+            let _turn = turn(&writing).await?;
             answers(&client).await?;
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
-            Sent::new(&client)
-                .of(app.add_endpoint(endpoint, OcaMediaStreamEndpointState::Running))
-                .await
+            let add = app.add_endpoint(endpoint, OcaMediaStreamEndpointState::Running);
+            change(&client, SEND_UNANSWERED, add).await
         })?;
         Ok((made, conn))
     }
@@ -2740,10 +2757,9 @@ impl Control {
         let (client, _) = self.engine_for(id, false)?;
         self.block(async move {
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
-            app.get_endpoint(endpoint)
-                .await
-                .map(|e| e.adaptation_data)
-                .map_err(refusal)
+            let read = tokio::time::timeout(WRITE_WAIT, app.get_endpoint(endpoint)).await;
+            let read = read.unwrap_or(Err(Error::Timeout));
+            read.map(|e| e.adaptation_data).map_err(refusal)
         })
     }
 
@@ -2764,19 +2780,30 @@ impl Control {
             }
         };
         self.block(async move {
-            let _turn = writing.lock().await;
-            answers(&client).await?;
+            // Not asked first, and no connection ended for it: late is better than never, since
+            // an engine that did not hear of it sends to the phone for as long as they are
+            // connected. It is in the way of no plan, so its turn matters little.
+            let _turn = turn(&writing).await;
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
-            Sent::new(&client).of(app.delete_endpoint(endpoint)).await
+            let ended = tokio::time::timeout(WRITE_WAIT, app.delete_endpoint(endpoint)).await;
+            ended.unwrap_or(Err(Error::Timeout)).map_err(refusal)
         })
     }
+}
+
+/// A write's turn on its device, once the ones before it are done.
+async fn turn(
+    writing: &tokio::sync::Mutex<()>,
+) -> Result<tokio::sync::MutexGuard<'_, ()>, CoreError> {
+    let turn = tokio::time::timeout(TURN_WAIT, writing.lock()).await;
+    turn.map_err(|_| CoreError::refused(TURN_MISSED))
 }
 
 /// Whether the engine answers now: one harmless question, before anything is changed. Without an
 /// answer nothing was sent that could be carried out later.
 async fn answers(client: &Client) -> Result<(), CoreError> {
     let asked = client.call(generic::role_of(objects::ENGINE));
-    match tokio::time::timeout(ASK_WAIT, asked).await {
+    match tokio::time::timeout(WRITE_WAIT, asked).await {
         Err(_) | Ok(Err(Error::Timeout | Error::Closed(_) | Error::TaskEnded)) => {
             Err(CoreError::Unreachable)
         }
@@ -2785,44 +2812,31 @@ async fn answers(client: &Client) -> Result<(), CoreError> {
     }
 }
 
-/// A change on its way. Dropped with no answer, or timed out, it ends its connection: the change
-/// may still be carried out, so nothing is planned from what the mirror held before.
-struct Sent {
-    client: Client,
-    open: bool,
-}
-
-impl Sent {
-    fn new(client: &Client) -> Sent {
-        Sent {
-            client: client.clone(),
-            open: true,
+/// Makes `call`, which changes something on the engine at `link`. Without an answer in
+/// [`WRITE_WAIT`] the connection is ended at once, so that the change is not made later by
+/// itself, and `unanswered` is said: it may have been made already.
+async fn change<T>(
+    link: &Link,
+    unanswered: &str,
+    call: impl Future<Output = Result<T, Error>>,
+) -> Result<T, CoreError> {
+    /// Ends the connection, unless the call had its answer (dropped before it, too).
+    struct Open<'a>(Option<&'a Link>);
+    impl Drop for Open<'_> {
+        fn drop(&mut self) {
+            if let Some(link) = self.0 {
+                link.close();
+            }
         }
     }
-
-    fn done(&mut self) {
-        self.open = false;
-    }
-
-    /// It ended with `e`: an answer, unless none came in time.
-    fn answered(&mut self, e: &Error) {
-        self.open = matches!(e, Error::Timeout);
-    }
-
-    async fn of<T>(mut self, call: impl Future<Output = Result<T, Error>>) -> Result<T, CoreError> {
-        let r = call.await;
-        match &r {
-            Ok(_) => self.done(),
-            Err(e) => self.answered(e),
+    let mut open = Open(Some(link));
+    match tokio::time::timeout(WRITE_WAIT, call).await {
+        Err(_) | Ok(Err(Error::Timeout | Error::Closed(_) | Error::TaskEnded)) => {
+            Err(CoreError::refused(unanswered))
         }
-        r.map_err(refusal)
-    }
-}
-
-impl Drop for Sent {
-    fn drop(&mut self) {
-        if self.open {
-            self.client.close();
+        Ok(answer) => {
+            open.0 = None;
+            answer.map_err(refusal)
         }
     }
 }
@@ -2934,7 +2948,7 @@ async fn dial(
     round: usize,
     loopback_only: bool,
     keep_alive_ms: u32,
-) -> Option<(SocketAddr, Client)> {
+) -> Option<(SocketAddr, Link)> {
     let limits = || limits(keep_alive_ms);
     let found = tokio::time::timeout(CONNECT_WAIT, addresses(id)).await;
     let mut all = turn_of(found.ok()?, round);
@@ -2943,7 +2957,7 @@ async fn dial(
     }
     let share = CONNECT_WAIT / u32::try_from(all.len().max(1)).unwrap_or(1);
     for at in all {
-        if let Ok(Ok(client)) = tokio::time::timeout(share, connect_tcp(at, limits())).await {
+        if let Ok(Ok(client)) = tokio::time::timeout(share, Link::to(at, limits())).await {
             return Some((at, client));
         }
     }
@@ -3416,6 +3430,16 @@ async fn read_transport(client: &Client) -> Result<Transport, Error> {
         .map(|m| m.0)
         .or_else(|e| soft(e).map(Option::unwrap_or_default))?;
     Ok((ports, endpoints, statuses))
+}
+
+/// [`read_transport`] with its questions asked together: one time there and back.
+async fn read_transport_at_once(client: &Client) -> Result<Transport, Error> {
+    let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
+    let statuses = async {
+        let read = app.get_endpoint_statuses().await.map(|m| m.0);
+        read.or_else(|e| soft(e).map(Option::unwrap_or_default))
+    };
+    tokio::try_join!(app.get_ports(), app.get_endpoints(), statuses)
 }
 
 /// A refusal of one member is no value; a lost connection stays an error.
