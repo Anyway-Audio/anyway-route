@@ -49,12 +49,14 @@ It is somebody else's content.
 - The window goes to the chosen engine's origin and nowhere else. A link elsewhere goes to the
   browser only when the person pressed it: to https://anyway.audio/ and
   https://github.com/Anyway-Audio/ at once; to any other place after a question that shows the whole
-  address, one at a time. (macOS does not tell a press by VoiceOver from the page's own doing: that
-  is always asked, at most once a minute.)
+  address, one at a time. (macOS does not tell a press by VoiceOver, and Windows no press at all, from
+  the page's own doing: there it is always asked, at most once a minute.)
 - Never a frame of another origin, a second window, a download, a dialog, a box for a password or a
   file, printing or the full screen; never the microphone, camera, clipboard or place. It cannot
   close the window. (WebView2 has no setting against its box for a file: there a script stands in for
   one, which a page made for it can get around.)
+- Its process takes at most 3 GB of memory, or half of the computer's when that is less; then it is
+  ended as one that hangs. (A page of 1,000 devices and 64 engines took 1.6 GB.)
 - When the web engine cannot store the rules that keep a page from the app, no engine's page is shown.
 - The app's own page asks for something by a link that is read and not followed, with a token made
   for that visit.
