@@ -558,6 +558,8 @@ struct Way {
     at_change: Arc<AtomicBool>,
     /// This many more endpoints in every answer that lists an engine's: a large one.
     more: Arc<std::sync::atomic::AtomicUsize>,
+    /// The most bytes the engine's answers come through with in 100 ms; 0: no limit.
+    narrow: Arc<std::sync::atomic::AtomicUsize>,
     /// How long everything takes, in ms, each way.
     takes: Arc<std::sync::atomic::AtomicU64>,
     /// How the phone's connections ended, in turn.
@@ -574,11 +576,13 @@ impl Way {
             passes: Arc::default(),
             at_change: Arc::default(),
             more: Arc::default(),
+            narrow: Arc::default(),
             takes: Arc::default(),
             ended: Arc::default(),
         };
         let (passes, takes, ended) = (way.passes.clone(), way.takes.clone(), way.ended.clone());
         let (at_change, more) = (way.at_change.clone(), way.more.clone());
+        let narrow = way.narrow.clone();
         // What `from` says, each piece with when it is due at the other end.
         let read = move |mut from: std::net::TcpStream, ended: Option<Arc<Mutex<Vec<Ended>>>>| {
             let (tx, rx) = std::sync::mpsc::channel::<(Instant, Vec<u8>)>();
@@ -614,7 +618,7 @@ impl Way {
                 let answered = read(engine.try_clone().unwrap(), None);
                 // The questions for the engine's endpoints not yet answered.
                 let lists = Arc::new(Mutex::new(std::collections::BTreeSet::new()));
-                let (asked_for, more) = (lists.clone(), more.clone());
+                let (asked_for, more, narrow) = (lists.clone(), more.clone(), narrow.clone());
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
                     'way: for (due, said) in answered {
@@ -622,8 +626,17 @@ impl Way {
                         framer.push(&said);
                         while let Ok(Some(pdu)) = framer.next_pdu() {
                             let pdu = swollen(&pdu, &asked_for, more.load(Ordering::Relaxed));
-                            if phone.write_all(&pdu).is_err() {
-                                break 'way;
+                            let most = match narrow.load(Ordering::Relaxed) {
+                                0 => pdu.len(),
+                                most => most,
+                            };
+                            for piece in pdu.chunks(most) {
+                                if phone.write_all(piece).is_err() {
+                                    break 'way;
+                                }
+                                if piece.len() < pdu.len() {
+                                    std::thread::sleep(Duration::from_millis(100));
+                                }
                             }
                         }
                     }
@@ -735,6 +748,8 @@ fn swollen(pdu: &[u8], lists: &Mutex<std::collections::BTreeSet<u32>>, more: usi
             for n in 0..more as u32 {
                 let name = format!("One of the many streams of a large system {n}");
                 let mut e = anyway_route_core::view::new_subscription(&name, Vec::new(), 0);
+                // With a description, as an engine keeps it: some 700 bytes in all.
+                e.adaptation_data.extend_from_slice(&[b'x'; 500]);
                 e.id_internal = 1_000_000 + n;
                 all.push(e);
             }
@@ -895,6 +910,7 @@ fn quick_picks_on_a_slow_way_are_all_made_on_one_connection() {
     let before = connection(&core, &id);
     way.there_and_back(300);
     let said = presses(&core, &id, 6, 400);
+    println!("six picks, 400 ms apart, 300 ms there and back: {said:?}");
     assert!(said.iter().all(|(r, _)| r.is_ok()), "{said:?}");
     assert_eq!(connection(&core, &id), before);
     assert!(way.none_ended());
@@ -1215,6 +1231,24 @@ fn picks_waiting_behind_one_without_an_answer_fail_with_it() {
     assert!(way.none_ended());
 }
 
+/// A large answer that takes longer than an engine has for an answer is waited for as long as it
+/// is coming in: the engine is there.
+#[test]
+fn a_pick_on_a_large_engine_on_a_narrow_way_is_made() {
+    let dir = Folder::new("narrow");
+    let (face, way, core, id) = Way::mirrored(&dir);
+    let before = connection(&core, &id);
+    way.more.store(1_024, Ordering::Relaxed);
+    way.narrow.store(16_384, Ordering::Relaxed);
+    let began = Instant::now();
+    assert_eq!(want(&core, &id, 1, true), Ok(()));
+    println!("on a narrow way: {:?}", began.elapsed());
+    assert!(began.elapsed() > Duration::from_secs(6), "not narrow");
+    assert_eq!(played_on(&face, 1), ["Slow"]);
+    assert_eq!(connection(&core, &id), before);
+    assert!(way.none_ended());
+}
+
 /// `scripts/test-late-change.sh` runs it too: a pick on an engine with 1,024 more streams than
 /// the one it is for, 300 ms away, over real TCP.
 #[test]
@@ -1413,38 +1447,59 @@ impl Refuser {
 /// What [`Gate`] does with the engine's answers to the phone.
 #[derive(Default)]
 struct GateState {
-    /// Set by the test: once the next notice has gone to the phone, the next two commands from
-    /// the phone are marked.
+    /// Set by the test: once the next notice has gone to the phone, two of its commands are
+    /// marked.
     armed: bool,
     marking: bool,
-    /// The handles of the commands marked since it was armed.
-    marked: Vec<u32>,
-    /// Every answer to the phone is held (from the first command marked).
-    hold_all: bool,
-    /// Notices to the phone are put aside (from the first command marked until let go): no
-    /// read is asked for after the one marked until the write is let go.
+    /// The handles of the commands marked: [`READ`], [`CHANGE`].
+    marked: [Option<u32>; 2],
+    /// The answers to them, put aside each until it is let go.
+    aside: [Vec<Vec<u8>>; 2],
+    let_go: [bool; 2],
+    /// Notices to the phone are put aside (from the first command marked until the change is let
+    /// go): no read is asked for after the one marked but the write's own.
     hold_notices: bool,
-    /// Answers to the second command marked are put aside until let go.
-    held: Option<u32>,
-    aside: Vec<Vec<u8>>,
-    let_go: bool,
+    notices: Vec<Vec<u8>>,
+}
+
+impl GateState {
+    /// Marks what `pdu`, the phone's, holds of the two commands.
+    fn mark(&mut self, pdu: &[u8]) {
+        use anyway_control_client::ocp1::{decode_pdu, Pdu};
+        use anyway_control_face::numbers::objects;
+        let Ok(Pdu::Commands { messages, .. }) = decode_pdu(pdu).map(|d| d.pdu) else {
+            return;
+        };
+        for m in messages.iter().filter(|m| m.target == objects::STREAMS) {
+            let which = match (m.method, m.param_count) {
+                (GET_ENDPOINTS, _) => READ,
+                (_, 1..) => CHANGE,
+                _ => continue,
+            };
+            if self.marking && self.marked[which].is_none() {
+                self.marked[which] = Some(m.handle);
+                self.hold_notices = true;
+            }
+        }
+    }
 }
 
 /// An OCP.1 connection between the phone and an engine's face, passed through as it is, but
-/// for what the test asks of it: once armed, and a notice has gone to the phone, the answers to
-/// the phone's next command are held back until [`Gate::open`], and those to the command after
-/// it until [`Gate::let_go`].
+/// for what the test asks of it: once armed, and a notice has gone to the phone, the answer to
+/// the phone's next question for the endpoints is held back until [`Gate::let_go`] of [`READ`],
+/// and that to its next change until that of [`CHANGE`].
 struct Gate {
     port: u16,
     state: Arc<(Mutex<GateState>, std::sync::Condvar)>,
     to_phone: Arc<Mutex<Option<std::net::TcpStream>>>,
 }
 
+const READ: usize = 0;
+const CHANGE: usize = 1;
+
 impl Gate {
     fn start(engine_port: u16) -> Gate {
-        use anyway_control_client::model::OcaStatus;
-        use anyway_control_client::ocp1::{decode_pdu, encode_pdu, Command, Framer, Pdu, Response};
-        use anyway_control_face::numbers::{engine::GET_WEB_URL, objects};
+        use anyway_control_client::ocp1::{decode_pdu, encode_pdu, Framer, Pdu};
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1462,55 +1517,15 @@ impl Gate {
                 };
                 *tp.lock().unwrap() = phone.try_clone().ok();
                 // The phone's commands: marked once armed, and passed on.
-                let (st2, tp2) = (st.clone(), tp.clone());
+                let st2 = st.clone();
                 let mut to_engine = engine.try_clone().unwrap();
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
                     let mut buf = [0u8; 8192];
-                    loop {
-                        let n = match phone.read(&mut buf) {
-                            Ok(0) | Err(_) => return,
-                            Ok(n) => n,
-                        };
+                    while let Ok(n @ 1..) = phone.read(&mut buf) {
                         framer.push(&buf[..n]);
                         while let Ok(Some(pdu)) = framer.next_pdu() {
-                            if let Ok(d) = decode_pdu(&pdu) {
-                                if let Pdu::Commands { messages, .. } = d.pdu {
-                                    let mut g = st2.0.lock().unwrap();
-                                    // The question before a write (GetWebUrl) is no part of it:
-                                    // answered here, with a refusal, which is an answer too.
-                                    let asks = |m: &Command| {
-                                        (m.target, m.method) == (objects::ENGINE, GET_WEB_URL)
-                                    };
-                                    if g.marking && messages.iter().all(asks) {
-                                        let refused = |m: &Command| Response {
-                                            handle: m.handle,
-                                            status: OcaStatus::NotImplemented as u8,
-                                            param_count: 0,
-                                            params: &[],
-                                        };
-                                        let all = messages.iter().map(refused).collect();
-                                        let mut out = Vec::new();
-                                        encode_pdu(&Pdu::Responses(all), &mut out).unwrap();
-                                        let mut w = tp2.lock().unwrap();
-                                        w.as_mut().unwrap().write_all(&out).unwrap();
-                                        continue;
-                                    }
-                                    for m in &messages {
-                                        if g.marking {
-                                            g.marked.push(m.handle);
-                                            match g.marked.len() {
-                                                1 => (g.hold_all, g.hold_notices) = (true, true),
-                                                _ => {
-                                                    g.held = Some(m.handle);
-                                                    g.marking = false;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    st2.1.notify_all();
-                                }
-                            }
+                            st2.0.lock().unwrap().mark(&pdu);
                             if to_engine.write_all(&pdu).is_err() {
                                 return;
                             }
@@ -1518,57 +1533,49 @@ impl Gate {
                     }
                 });
                 // The engine's answers and notices: passed on, but for what is held.
-                let (st3, tp3) = (st.clone(), tp.clone());
                 let mut framer = Framer::new(1 << 20);
                 let mut buf = [0u8; 8192];
-                loop {
-                    let n = match engine.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => n,
-                    };
+                while let Ok(n @ 1..) = engine.read(&mut buf) {
                     framer.push(&buf[..n]);
                     while let Ok(Some(pdu)) = framer.next_pdu() {
-                        let (lock, wake) = &*st3;
-                        let mut g = wake
-                            .wait_while(lock.lock().unwrap(), |g| g.hold_all)
-                            .unwrap();
-                        let mut out = pdu.clone();
-                        if g.armed
-                            && decode_pdu(&pdu).is_ok_and(|d| {
-                                matches!(d.pdu, Pdu::Notifications1(_) | Pdu::Notifications2(_))
-                            })
-                        {
-                            (g.armed, g.marking) = (false, true);
-                        }
-                        if g.hold_notices
-                            && decode_pdu(&pdu).is_ok_and(|d| {
-                                matches!(d.pdu, Pdu::Notifications1(_) | Pdu::Notifications2(_))
-                            })
-                        {
-                            g.aside.push(std::mem::take(&mut out));
-                        } else if let (Some(h), false) = (g.held, g.let_go) {
-                            if let Ok(d) = decode_pdu(&pdu) {
-                                if let Pdu::Responses(rs) = d.pdu {
-                                    let (mine, rest): (Vec<_>, Vec<_>) =
-                                        rs.into_iter().partition(|r| r.handle == h);
-                                    if !mine.is_empty() {
-                                        let mut aside = Vec::new();
-                                        encode_pdu(&Pdu::Responses(mine), &mut aside).unwrap();
-                                        g.aside.push(aside);
-                                        out.clear();
-                                        if !rest.is_empty() {
-                                            encode_pdu(&Pdu::Responses(rest), &mut out).unwrap();
+                        let mut g = st.0.lock().unwrap();
+                        let mut out = Vec::new();
+                        match decode_pdu(&pdu).map(|d| d.pdu) {
+                            Ok(Pdu::Notifications1(_) | Pdu::Notifications2(_)) => {
+                                if g.armed {
+                                    (g.armed, g.marking) = (false, true);
+                                }
+                                if g.hold_notices {
+                                    g.notices.push(pdu);
+                                    continue;
+                                }
+                                out = pdu;
+                            }
+                            Ok(Pdu::Responses(all)) => {
+                                let mut pass = Vec::new();
+                                for r in all {
+                                    let mark = g.marked.iter().position(|m| *m == Some(r.handle));
+                                    match mark {
+                                        Some(n) if !g.let_go[n] => {
+                                            let mut held = Vec::new();
+                                            encode_pdu(&Pdu::Responses(vec![r]), &mut held)
+                                                .unwrap();
+                                            g.aside[n].push(held);
                                         }
+                                        _ => pass.push(r),
                                     }
                                 }
+                                if !pass.is_empty() {
+                                    encode_pdu(&Pdu::Responses(pass), &mut out).unwrap();
+                                }
                             }
+                            _ => out = pdu,
                         }
                         drop(g);
-                        if !out.is_empty() {
-                            let mut w = tp3.lock().unwrap();
-                            if w.as_mut().is_none_or(|w| w.write_all(&out).is_err()) {
-                                break;
-                            }
+                        st.1.notify_all();
+                        let mut w = tp.lock().unwrap();
+                        if w.as_mut().is_none_or(|w| w.write_all(&out).is_err()) {
+                            break;
                         }
                     }
                 }
@@ -1585,35 +1592,31 @@ impl Gate {
         self.state.0.lock().unwrap().armed = true;
     }
 
-    /// Waits until `n` commands are marked.
-    fn marked(&self, n: usize) {
+    /// Waits until the answer to the command marked `n` is held.
+    fn held(&self, n: usize) {
         let (lock, wake) = &*self.state;
-        let (g, timeout) = wake
-            .wait_timeout_while(lock.lock().unwrap(), PATIENCE, |g| g.marked.len() < n)
+        let held = |g: &mut GateState| g.aside[n].is_empty();
+        let (_g, timeout) = wake
+            .wait_timeout_while(lock.lock().unwrap(), PATIENCE, held)
             .unwrap();
-        assert!(
-            !timeout.timed_out(),
-            "{n} commands marked: not in time ({:?})",
-            g.marked
-        );
+        assert!(!timeout.timed_out(), "nothing held of {n} in time");
     }
 
-    /// The answers held back go on (but for those put aside).
-    fn open(&self) {
-        self.state.0.lock().unwrap().hold_all = false;
-        self.state.1.notify_all();
-    }
-
-    /// The answers put aside go on, and nothing more is.
-    fn let_go(&self) {
-        let aside = {
+    /// The answer held back of the command marked `n` goes on; of the change: the notices too.
+    fn let_go(&self, n: usize) {
+        let mut on = {
             let mut g = self.state.0.lock().unwrap();
-            (g.let_go, g.hold_notices) = (true, false);
-            std::mem::take(&mut g.aside)
+            g.let_go[n] = true;
+            std::mem::take(&mut g.aside[n])
         };
+        if n == CHANGE {
+            let mut g = self.state.0.lock().unwrap();
+            g.hold_notices = false;
+            on.append(&mut g.notices);
+        }
         let mut w = self.to_phone.lock().unwrap();
         let w = w.as_mut().expect("the phone is connected");
-        for pdu in aside {
+        for pdu in on {
             use std::io::Write;
             w.write_all(&pdu).unwrap();
         }
@@ -1623,10 +1626,10 @@ impl Gate {
 /// A read of an engine's endpoints asked for before a write began is not kept, even when it
 /// answers while the write is under way and before the write's own read back: what it found is
 /// older than the write. Here a change made in the engine (a subscription of its own, and a
-/// stream it now sees) is read on its notice; that read is held back until the phone's write
-/// has begun, then answered while the write's first call is held. The stream seen shows that
-/// read was applied; its endpoints are not kept (the subscription is not shown) until the
-/// write's read back, which is.
+/// stream it now sees) is read on its notice, and that answer is held back; the subscription is
+/// taken away again, which the write reads before it plans. The old answer comes while the
+/// write's change is held. The stream seen shows that it was applied; its endpoints are not kept
+/// (the subscription is not shown).
 #[test]
 fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_write() {
     let dir = Folder::new("beforewrite");
@@ -1682,21 +1685,21 @@ fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_
         )
         .unwrap();
     }
-    // The read on the notice has asked; its answers are held.
-    gate.marked(1);
+    // The read on the notice has its answer, which is held; then the subscription goes.
+    gate.held(READ);
+    lock(&face.core).remove(0, 2_000, 40).unwrap();
     let writer = {
         let core = core.clone();
         std::thread::spawn(move || core.act("unlocked".into(), cell))
     };
-    // The write has begun: its first call is made, and its answer will be put aside.
-    gate.marked(2);
-    gate.open();
+    // The write has begun: its change is made, and the answer held.
+    gate.held(CHANGE);
+    gate.let_go(READ);
     // Until the read asked for before the write is applied (the stream seen shows it), for a
     // second at most: the write must end within WRITE_WAIT. The engine's notices are put aside
-    // meanwhile, so no read asked for after the write began comes in: only a read asked for
-    // before it can show the subscription now. (Should the notices have come in two bursts and
-    // the first held read not carry the stream seen, this waits its second and checks all the
-    // same.)
+    // meanwhile, so only that read can show the subscription now. (Should the notices have come
+    // in two bursts and the read held not carry the stream seen, this waits its second and
+    // checks all the same.)
     let began = Instant::now();
     while began.elapsed() < Duration::from_secs(1)
         && !core.streams().iter().any(|s| s.id.ends_with("|Elsewhere"))
@@ -1708,14 +1711,11 @@ fn a_read_asked_for_before_a_write_began_is_not_kept_when_it_answers_during_the_
         None,
         "the endpoints read before the write began were kept"
     );
-    gate.let_go();
+    gate.let_go(CHANGE);
     writer.join().unwrap().expect("the write is made");
-    // The write's read back: what the engine now holds, the subscription made there included.
+    // What the engine now holds.
     let d = core.device(id.clone()).unwrap();
-    assert!(d.outputs[0]
-        .current
-        .as_ref()
-        .is_some_and(|c| c.label == "Desk 2"));
+    assert_eq!(d.outputs[0].current, None);
     assert!(d.outputs[1].current.is_some());
 }
 
