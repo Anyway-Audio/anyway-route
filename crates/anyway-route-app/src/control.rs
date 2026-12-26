@@ -2512,9 +2512,8 @@ impl Control {
     /// (see the module); the rest of it, and `then`, always.
     fn apply_read(&self, id: &str, ticket: u64, mut read: Read, then: impl FnOnce(&mut Device)) {
         self.update_with_reads(id, |d, reads| {
-            if !reads.keep(ticket) {
-                read.transport = None;
-            }
+            // Only one that has endpoints: else an older one that has them were refused for it.
+            read.transport = read.transport.take().filter(|_| reads.keep(ticket));
             read.apply(d);
             then(d);
         });
