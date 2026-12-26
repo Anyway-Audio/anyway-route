@@ -1594,7 +1594,7 @@ export const REST_RETRY_MAX_MS = 60000;
 export const REST_FETCH_MS = 20000;
 
 /** The ID of the build this file is of, written by scripts/page.sh; empty in the source (page-code.md, "The file"). */
-export const PAGE_ID = "4280f8453a471c36";
+export const PAGE_ID = "447f8ae1a594a995";
 
 /** What the page says when its files are not of one build. Nothing is tried again. */
 export const PARTS_NOTE = "This page's files are from two versions of the engine. Reload the page.";
