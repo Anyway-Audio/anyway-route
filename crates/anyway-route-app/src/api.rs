@@ -44,6 +44,7 @@ pub struct DeviceRow {
     pub old: Option<String>,
 }
 
+#[cfg(feature = "listen")]
 impl DeviceRow {
     /// `row`, of a device that is connected and does not answer (`old`: how, and the line that
     /// says so), or does (None).
