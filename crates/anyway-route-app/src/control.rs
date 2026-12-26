@@ -15,10 +15,14 @@
 //! A write waits for the device's writes before it (one plan at a time per device, as the page
 //! queues them), plans from the mirror, makes the calls, and reads the engine's endpoints again
 //! before it ends, so the next plan starts from what the engine now holds. All of it within
-//! [`WRITE_WAIT`]; past it the device is unreachable. Every read of a device's endpoints (the
-//! task's, a write's read back, a dropped write's) takes a ticket when it is asked for, and its
-//! endpoints are kept only if no read asked for later has been kept already and no write began
-//! after it was asked for: a slow read never puts older endpoints over newer ones.
+//! [`WRITE_WAIT`]; past it the device is unreachable. A call that is not answered is still on its
+//! way, and TCP may bring it seconds later, over what somebody has set since. So a change is sent
+//! only to an engine that has just answered a question ([`answers`]); and where a change has no
+//! answer all the same, its connection is ended, and what the engine holds is read anew. Every read
+//! of a device's endpoints (the task's, a write's read back, a dropped write's) takes a ticket when
+//! it is asked for, and its endpoints are kept only if no read asked for later has been kept
+//! already and no write began after it was asked for: a slow read never puts older endpoints over
+//! newer ones.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
@@ -94,6 +98,9 @@ const GET_INSTANCE: anyway_control_client::model::MethodId =
         level: 3,
         index: 16,
     };
+
+/// How long an engine may take to answer the question that goes before a change (see the module).
+const ASK_WAIT: Duration = Duration::from_secs(1);
 
 /// How long one attempt to connect may take.
 pub const CONNECT_WAIT: Duration = Duration::from_secs(3);
@@ -2535,6 +2542,7 @@ impl Control {
         let id = id.to_string();
         self.block(async move {
             let _turn = writing.lock().await;
+            answers(&client).await?;
             let devices = this.mirrors();
             let d = devices
                 .iter()
@@ -2553,9 +2561,11 @@ impl Control {
                 client: client.clone(),
                 armed: true,
             };
+            let mut sent = Sent::new(&client);
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
             let mut outcome = Ok(());
             for call in calls {
+                sent.open = true;
                 let r = match call {
                     model::Call::SetMap { id, map, .. } => {
                         app.set_endpoint_channel_map(id, OcaMultiMap(map)).await
@@ -2570,11 +2580,16 @@ impl Control {
                             .await
                     }
                 };
-                if let Err(e) = r {
-                    outcome = Err(refusal(e));
-                    break;
+                match r {
+                    Ok(()) => sent.done(),
+                    Err(e) => {
+                        sent.answered(&e);
+                        outcome = Err(refusal(e));
+                        break;
+                    }
                 }
             }
+            drop(sent);
             // What the engine holds now, whatever happened.
             let ticket = this.ticket(&id);
             let read = Read {
@@ -2679,11 +2694,12 @@ impl Control {
         let (client, writing) = self.engine(id)?;
         self.block(async {
             let _turn = writing.lock().await;
+            answers(&client).await?;
             if part == Part::Transport {
                 // Endpoint reads asked for before this are older than it (see the module).
                 self.write_begins(id, |_| {});
             }
-            let outcome = call(client.clone()).await.map_err(refusal);
+            let outcome = Sent::new(&client).of(call(client.clone())).await;
             let ticket = self.ticket(id);
             if let Ok(read) = read_parts(&client, &[part], self.settings.web_page).await {
                 self.apply_read(id, ticket, read, |_| {});
@@ -2705,10 +2721,11 @@ impl Control {
         let (client, writing, conn) = Self::engine_in(&lock(&self.inner), id, false)?;
         let made = self.block(async move {
             let _turn = writing.lock().await;
+            answers(&client).await?;
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
-            app.add_endpoint(endpoint, OcaMediaStreamEndpointState::Running)
+            Sent::new(&client)
+                .of(app.add_endpoint(endpoint, OcaMediaStreamEndpointState::Running))
                 .await
-                .map_err(refusal)
         })?;
         Ok((made, conn))
     }
@@ -2748,9 +2765,65 @@ impl Control {
         };
         self.block(async move {
             let _turn = writing.lock().await;
+            answers(&client).await?;
             let app: OcaMediaTransportApplicationProxy<Client> = client.object(objects::STREAMS);
-            app.delete_endpoint(endpoint).await.map_err(refusal)
+            Sent::new(&client).of(app.delete_endpoint(endpoint)).await
         })
+    }
+}
+
+/// Whether the engine answers now: one harmless question, before anything is changed. Without an
+/// answer nothing was sent that could be carried out later.
+async fn answers(client: &Client) -> Result<(), CoreError> {
+    let asked = client.call(generic::role_of(objects::ENGINE));
+    match tokio::time::timeout(ASK_WAIT, asked).await {
+        Err(_) | Ok(Err(Error::Timeout | Error::Closed(_) | Error::TaskEnded)) => {
+            Err(CoreError::Unreachable)
+        }
+        // A refusal is an answer too.
+        Ok(_) => Ok(()),
+    }
+}
+
+/// A change on its way. Dropped with no answer, or timed out, it ends its connection: the change
+/// may still be carried out, so nothing is planned from what the mirror held before.
+struct Sent {
+    client: Client,
+    open: bool,
+}
+
+impl Sent {
+    fn new(client: &Client) -> Sent {
+        Sent {
+            client: client.clone(),
+            open: true,
+        }
+    }
+
+    fn done(&mut self) {
+        self.open = false;
+    }
+
+    /// It ended with `e`: an answer, unless none came in time.
+    fn answered(&mut self, e: &Error) {
+        self.open = matches!(e, Error::Timeout);
+    }
+
+    async fn of<T>(mut self, call: impl Future<Output = Result<T, Error>>) -> Result<T, CoreError> {
+        let r = call.await;
+        match &r {
+            Ok(_) => self.done(),
+            Err(e) => self.answered(e),
+        }
+        r.map_err(refusal)
+    }
+}
+
+impl Drop for Sent {
+    fn drop(&mut self) {
+        if self.open {
+            self.client.close();
+        }
     }
 }
 

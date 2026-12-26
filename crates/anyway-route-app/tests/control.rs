@@ -536,6 +536,139 @@ fn a_write_that_times_out_leaves_the_next_pick_free() {
         .is_some_and(|c| c.label == "Slow 1"));
 }
 
+/// The way from the phone to an engine. While it is cut, what the phone sends waits, and comes
+/// through once it is mended, as TCP sends it again after a Wi-Fi that was away.
+struct Way {
+    port: u16,
+    /// How many of the phone's messages still pass; None: all.
+    passes: Arc<(Mutex<Option<usize>>, std::sync::Condvar)>,
+}
+
+impl Way {
+    fn to(engine_port: u16) -> Way {
+        use anyway_control_client::ocp1::Framer;
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let passes = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
+        let of = passes.clone();
+        std::thread::spawn(move || {
+            for phone in listener.incoming() {
+                let (Ok(mut phone), Ok(mut engine)) = (
+                    phone,
+                    std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, engine_port)),
+                ) else {
+                    return;
+                };
+                let (mut back, mut answers) =
+                    (phone.try_clone().unwrap(), engine.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut answers, &mut back);
+                    let _ = back.shutdown(std::net::Shutdown::Both);
+                });
+                let of = of.clone();
+                std::thread::spawn(move || {
+                    let mut framer = Framer::new(1 << 20);
+                    let mut buf = [0u8; 8192];
+                    while let Ok(n @ 1..) = phone.read(&mut buf) {
+                        framer.push(&buf[..n]);
+                        while let Ok(Some(pdu)) = framer.next_pdu() {
+                            let left = of.0.lock().unwrap();
+                            let mut left = of.1.wait_while(left, |l| *l == Some(0)).unwrap();
+                            *left = left.map(|l| l - 1);
+                            drop(left);
+                            if engine.write_all(&pdu).is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    let _ = engine.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        });
+        Way { port, passes }
+    }
+
+    /// Cut after `passes` more messages of the phone; None: whole again.
+    fn cut_after(&self, passes: Option<usize>) {
+        *self.passes.0.lock().unwrap() = passes;
+        self.passes.1.notify_all();
+    }
+}
+
+/// The names of the streams engine `face` plays on `output`.
+fn played_on(face: &Face, output: u16) -> Vec<String> {
+    let patch = lock(&face.core).patch().clone();
+    let on = patch.subscriptions.into_iter();
+    on.filter(|s| s.map.iter().any(|m| m.output == output))
+        .map(|s| s.name)
+        .collect()
+}
+
+/// A pick whose engine did not answer is said not to be made. It is not made later either, when
+/// the way is there again: over what somebody else has set meanwhile.
+#[test]
+fn a_pick_said_not_to_be_made_is_not_made_later() {
+    let dir = Folder::new("late");
+    let face = Face::serve(&dir, "l.toml", "Slow", Mode::Normal);
+    let way = Way::to(face.port);
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", way.port);
+    let id = format!("127.0.0.1:{}", way.port);
+    until("the engine is read", || {
+        core.device(id.clone())
+            .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
+    });
+    let cell = first_crossing(&core, &id, 1);
+    way.cut_after(Some(0));
+    assert_eq!(
+        core.act("unlocked".into(), cell),
+        Err(CoreError::Unreachable)
+    );
+    assert!(played_on(&face, 1).is_empty());
+    way.cut_after(None);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(played_on(&face, 1), [""; 0], "made later, by itself");
+    // The way is there: a pick is made.
+    until("a pick is made", || {
+        core.act("unlocked".into(), first_crossing(&core, &id, 1))
+            .is_ok()
+    });
+    assert_eq!(played_on(&face, 1), ["Slow"]);
+}
+
+/// The way goes in the very moment of the pick: it may still be made. The phone ends that
+/// connection, so that it shows and plans from what it has read anew, not from before.
+#[test]
+fn after_a_pick_without_an_answer_the_engine_is_read_anew() {
+    let dir = Folder::new("moment");
+    let face = Face::serve(&dir, "m.toml", "Slow", Mode::Normal);
+    let way = Way::to(face.port);
+    let core = phone(&dir);
+    add_live(&core, "127.0.0.1", way.port);
+    let id = format!("127.0.0.1:{}", way.port);
+    until("the engine is read", || {
+        core.device(id.clone())
+            .is_some_and(|d| !d.outputs.is_empty() && !d.outputs[0].groups.is_empty())
+    });
+    // What it asks first passes, and no more.
+    let cell = first_crossing(&core, &id, 1);
+    way.cut_after(Some(1));
+    assert_eq!(
+        core.act("unlocked".into(), cell),
+        Err(CoreError::Unreachable)
+    );
+    let up = |core: &MobileCore| core.devices().iter().any(|r| r.id == id && r.reachable);
+    until("the connection is ended", || !up(&core));
+    way.cut_after(None);
+    until("it is there again", || up(&core));
+    until("it shows what the engine plays", || {
+        let shown = core.device(id.clone()).unwrap().outputs;
+        let shown = shown.first().and_then(|o| o.current.as_ref()).is_some();
+        shown != played_on(&face, 1).is_empty()
+    });
+}
+
 /// A device that answers every command "not implemented", subscriptions included, and answers
 /// keep-alives: AES70 as a minimal device may speak it. It counts the connections it takes.
 struct Refuser {
@@ -631,7 +764,8 @@ struct Gate {
 
 impl Gate {
     fn start(engine_port: u16) -> Gate {
-        use anyway_control_client::ocp1::{decode_pdu, encode_pdu, Framer, Pdu};
+        use anyway_control_client::model::OcaStatus;
+        use anyway_control_client::ocp1::{decode_pdu, encode_pdu, Command, Framer, Pdu, Response};
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -649,7 +783,8 @@ impl Gate {
                 };
                 *tp.lock().unwrap() = phone.try_clone().ok();
                 // The phone's commands: marked once armed, and passed on.
-                let (st2, mut to_engine) = (st.clone(), engine.try_clone().unwrap());
+                let (st2, tp2) = (st.clone(), tp.clone());
+                let mut to_engine = engine.try_clone().unwrap();
                 std::thread::spawn(move || {
                     let mut framer = Framer::new(1 << 20);
                     let mut buf = [0u8; 8192];
@@ -663,6 +798,24 @@ impl Gate {
                             if let Ok(d) = decode_pdu(&pdu) {
                                 if let Pdu::Commands { messages, .. } = d.pdu {
                                     let mut g = st2.0.lock().unwrap();
+                                    // The question before a write (GetRole) is no part of it:
+                                    // answered here, with a refusal, which is an answer too.
+                                    let asks =
+                                        |m: &Command| (m.method.level, m.method.index) == (1, 5);
+                                    if g.marking && messages.iter().all(asks) {
+                                        let refused = |m: &Command| Response {
+                                            handle: m.handle,
+                                            status: OcaStatus::NotImplemented as u8,
+                                            param_count: 0,
+                                            params: &[],
+                                        };
+                                        let all = messages.iter().map(refused).collect();
+                                        let mut out = Vec::new();
+                                        encode_pdu(&Pdu::Responses(all), &mut out).unwrap();
+                                        let mut w = tp2.lock().unwrap();
+                                        w.as_mut().unwrap().write_all(&out).unwrap();
+                                        continue;
+                                    }
                                     for m in &messages {
                                         if g.marking {
                                             g.marked.push(m.handle);
