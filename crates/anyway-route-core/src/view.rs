@@ -771,7 +771,7 @@ pub fn route_plan(
 /// [`route_plan`], and the names of the other outputs that begin to play with it ("" for none):
 /// those of a stopped subscription, which is started whole. `shared`: some device knows another
 /// stream of the name.
-fn route_planned(
+pub fn route_planned(
     d: &Device,
     (name, to, shared): (&str, &str, bool),
     channel: u16,
@@ -787,13 +787,25 @@ fn route_planned(
     };
     let k = take::Known::new(std::slice::from_ref(d));
     let (calls, mut also) = take::planned(&k, d, &[(output, of)])?;
-    // Its own channel alone is taken off: nothing is, when another plays there.
-    let there = |p: &take::Plays| {
-        let one = to.is_empty() || p.destination.is_empty() || !(shared || k.shared(name));
-        let its = one || p.destination == to;
-        p.name == name && p.channel == channel && its
+    // Its own channel alone is taken off: nothing is, when another plays there. Another is one the
+    // subscription asks for and this engine hears; else a screen that knows more than the engine
+    // may well draw it as this one, and what is drawn can be taken off.
+    let one = to.is_empty() || !(shared || k.shared(name));
+    let heard = |to: &str| {
+        let seen = d.streams_seen.iter();
+        let mut seen = seen
+            .filter(|s| s.name == name)
+            .map(|s| s.destination.as_str());
+        let sends = sends_of(d);
+        let mut own = sends.iter().filter(|s| s.name == name);
+        seen.any(|x| x == to) || own.any(|s| s.destination == to)
     };
-    if !on && !take::plays(&k, d, output).iter().any(there) {
+    let there = |s: &Sub| {
+        let at = |e: &(u16, OcaPortID)| e.0 == channel && is_output(&e.1) && e.1.index == output;
+        let its = one || s.destination == to || !heard(&s.destination);
+        s.name == name && s.map.iter().any(at) && its
+    };
+    if !on && !subscriptions_of(d).iter().any(there) {
         return Err("that route is not there".into());
     }
     Ok((calls, also.pop().unwrap_or_default().1))

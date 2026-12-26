@@ -422,7 +422,7 @@ fn run_with(seed: u64, secs: u64, t: &mut Tally, edits: bool) {
                 if failed {
                     // At once, and once; of whom is judged below, as at every join.
                     let joins = a.iter().filter(|a| matches!(a, Action::Join { .. }));
-                    assert_eq!(joins.count(), 1, "seed {seed} at {now}");
+                    assert_eq!(joins.count(), 1, "seed {seed} at {now}: {a:?}");
                     t.anew += 1;
                 }
                 take(a, &mut patch, &mut log, now);

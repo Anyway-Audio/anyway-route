@@ -1709,6 +1709,35 @@ fn a_send_that_cannot_be_told_from_another_is_refused() {
     assert_eq!(drawn(&ds), [(1, BETA)]);
 }
 
+/// A subscription by its name alone, which never played: the engine hears one of two sends of that
+/// name, and the matrix draws it at the other. Drawn there, it can be taken off there.
+#[test]
+fn what_is_drawn_can_be_taken_off() {
+    use crate::view::lock::{tap, Tap, Target};
+    for heard in [Some(GAMMA), Some(BETA), None] {
+        let mut ds = twins();
+        let r = at_r(&mut ds);
+        r.streams_seen.retain(|s| Some(&*s.destination) == heard);
+        r.endpoints = Some(vec![sub(7, "Stage", vec![to_output(1, 1)])]);
+        let [(1, to)] = drawn(&ds)[..] else {
+            panic!("{:?}", drawn(&ds));
+        };
+        let m = redraw(&ds);
+        let target = Target::Cell {
+            row: stage(to),
+            col: col_key("r", 1),
+        };
+        let Tap::Plan { plan, .. } = tap(&m, &ds, Mode::Direct, &target) else {
+            panic!("no plan");
+        };
+        let off = Ok(vec![Call::Delete { id: 7 }]);
+        assert_eq!(plan, off, "heard: {heard:?}");
+        // As the page plans it again in its turn, and on the phone.
+        assert_eq!(route_plan(&ds[0], ("Stage", to), 1, 1, false), off);
+        assert_eq!(crate::view::feed_plan(&ds, &ds[0], 1, None), Some(off));
+    }
+}
+
 /// Names that differ in case or spaces only are different names: an engine finds each by its own.
 #[test]
 fn names_that_only_look_alike_are_not_shared() {

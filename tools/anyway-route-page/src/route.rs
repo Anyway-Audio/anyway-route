@@ -157,13 +157,13 @@ pub(crate) fn free_set_id_json(peer: &str) -> String {
 
 pub(crate) fn route_plan_json(
     peer: &str,
-    (name, to): (&str, &str),
+    of: (&str, &str, bool),
     channel: u16,
     output: u16,
     on: bool,
 ) -> String {
     with_peer(peer, |d| {
-        plan_value(&view::route_plan(d, (name, to), channel, output, on))
+        plan_value(&view::route_planned(d, of, channel, output, on).map(|p| p.0))
     })
 }
 
@@ -214,8 +214,16 @@ pub fn free_set_id(peer: &str) -> String {
 }
 
 #[wasm_bindgen(js_name = routePlan)]
-pub fn route_plan(peer: &str, name: &str, to: &str, channel: u16, output: u16, on: bool) -> String {
-    route_plan_json(peer, (name, to), channel, output, on)
+pub fn route_plan(
+    peer: &str,
+    name: &str,
+    to: &str,
+    shared: bool,
+    channel: u16,
+    output: u16,
+    on: bool,
+) -> String {
+    route_plan_json(peer, (name, to, shared), channel, output, on)
 }
 
 #[wasm_bindgen(js_name = pickPlan)]

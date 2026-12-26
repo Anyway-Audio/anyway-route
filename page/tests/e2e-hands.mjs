@@ -394,6 +394,7 @@ export async function hands(browser, t) {
     list = await page.list();
     ok(list?.text.includes(`${WARNS} Off as before`) && !list.text.includes(".."), `unsure: the list says it, and what plays (${js(list)})`);
     // On a phone the whole warning is in sight.
+    const seen = () => ev(`(() => { const s = document.getElementById('status'), r = s.getBoundingClientRect(), x = document.createRange(), w = document.createTreeWalker(s, NodeFilter.SHOW_TEXT); let out = ''; for (let n; (n = w.nextNode()); ) for (let i = 0; i < n.length; i++) { x.setStart(n, i); x.setEnd(n, i + 1); if (x.getBoundingClientRect().right <= r.right + 0.5) out += n.data[i]; } return out; })()`);
     for (const width of [390, 360]) {
       await page.open(3, { phone: true, width });
       await plan([]);
@@ -401,9 +402,18 @@ export async function hands(browser, t) {
       await lose(false, "w.close()");
       await page.cell("Stage 1", col(C, 1));
       await until("said", async () => (await page.lock()).line.includes("No answer")).catch(() => {});
-      const fits = await ev(`(() => { const s = document.getElementById('status'), r = s.getBoundingClientRect(), x = document.createRange(), w = document.createTreeWalker(s, NodeFilter.SHOW_TEXT); let out = ''; for (let n; (n = w.nextNode()); ) for (let i = 0; i < n.length; i++) { x.setStart(n, i); x.setEnd(n, i + 1); if (x.getBoundingClientRect().right <= r.right + 0.5) out += n.data[i]; } return out; })()`);
+      const fits = await seen();
       ok(fits.startsWith(WARNS), `unsure: at ${width} px the warning is whole (${js(fits)})`);
       if (SHOTS) await screenshot(browser, join(SHOTS, `hands-phone-unsure-${width}.png`), { x: 0, y: 0, width, height: 300 });
+      // A device that does not answer the question before it: nothing is sent, and that is in sight.
+      await page.open(3, { phone: true, width });
+      await lockTo(browser, "direct");
+      C.child.kill("SIGSTOP");
+      await page.cell("Stage 1", col(C, 1));
+      await until("said", async () => (await page.lock()).line.includes("nothing was sent")).catch(() => {});
+      const none = await seen();
+      C.child.kill("SIGCONT");
+      ok(none.startsWith("No answer: nothing was sent."), `unsure: at ${width} px it is whole that nothing was sent (${js(none)})`);
     }
     await page.open(3);
   });

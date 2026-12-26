@@ -877,6 +877,13 @@ test("an engine not read yet, or being read again, is not planned for", () => {
   assert.match(pickPlan(stale, 1, 1, 1).error, /being read again/);
 });
 
+test("of two sends of one name, one the engine has not heard is not asked for by name", () => {
+  const p = engine("ws://a/", "A");
+  const row = { name: "S", destination: "239.1.1.1:5004", channel: 1, output: 1 };
+  assert.equal(routePlan(p, row, true).ops.length, 1);
+  assert.match(routePlan(p, { ...row, shared: true }, true).error, /another send is called S/);
+});
+
 test("a route the engine would refuse is not tried", () => {
   assert.match(routePlan(engine("ws://a/", "A"), { name: "a\tb", channel: 1, output: 1 }, true).error, /control character/);
   assert.match(routePlan(engine("ws://a/", "A"), { name: "S", channel: 1, output: 3 }, true).error, /no such output/);

@@ -786,7 +786,7 @@ export function buildView(
         missing: g.missing,
         shared: g.shared,
         sending: g.sending,
-        channels: g.channels.map((c) => ({ key: c.key, n: c.n, label: c.label, input: c.input, row: { kind: "stream", name: c.name, channel: c.n, destination: g.destination } })),
+        channels: g.channels.map((c) => ({ key: c.key, n: c.n, label: c.label, input: c.input, row: { kind: "stream", name: c.name, channel: c.n, destination: g.destination, shared: g.shared } })),
       })),
     }));
   const receives = m.receives
@@ -896,14 +896,16 @@ export function nameProblem(name) {
 }
 
 const NOT_READ = "this engine has not been read yet; try again in a moment";
+const NOT_SENT = "no answer: nothing was sent";
 const STALE = "this engine's state is being read again; try again in a moment";
 
 /**
  * The calls that turn one route on or off on an engine, `{ops}` or `{error}`: the output is never
  * silent longer than the engine takes (docs/design/page-code.md, "A route on, a route off").
+ * `shared`: another send is known by that name, which this engine may not have heard of.
  */
-export function routePlan(peer, { name, destination, channel, output }, on) {
-  return JSON.parse(core.routePlan(asCore(peer), String(name ?? ""), destination ?? "", u16(channel), u16(output), Boolean(on)));
+export function routePlan(peer, { name, destination, shared, channel, output }, on) {
+  return JSON.parse(core.routePlan(asCore(peer), String(name ?? ""), destination ?? "", Boolean(shared), u16(channel), u16(output), Boolean(on)));
 }
 
 /**
@@ -3183,7 +3185,7 @@ export class Network {
       if (!(await this.heard(peer))) {
         // Connected again, it is read again: what it was last heard to play is no word of now.
         peer.connectAgain();
-        throw new Error("no answer: nothing was sent");
+        throw new Error(NOT_SENT);
       }
       if (!peer.reachable) throw new Error(away);
       const plan = makePlan(peer.snapshot());
@@ -4778,7 +4780,7 @@ function start() {
     // the engine has said it is done and the page has drawn it.
     for (const [k, state] of asked) mine.set(k, { on: state, until: performance.now() + 10_000 });
     const made = network
-      .route(t.device, { name: r.ch.row.name, destination: r.ch.row.destination, channel: r.ch.row.channel, output: c.ch.col.index }, !on)
+      .route(t.device, { ...r.ch.row, output: c.ch.col.index }, !on)
       .then(() => {
         showMade(r.key, c.key);
         return word;
@@ -5435,8 +5437,8 @@ function start() {
       .then((r) => say(`${what} · ${typeof r === "string" && r ? r : "done"}`))
       .catch((err) => {
         const why = refusalText(err && err.message);
-        // Cut on a phone: what to do comes before what it was.
-        say(why.startsWith("No answer") ? `${why} ${what}` : `${what} · not done: ${why}`);
+        // Cut on a phone: what became of it, or what to do, comes before what it was.
+        say(why === NOT_SENT ? `No answer: nothing was sent. ${what}` : why.startsWith("No answer") ? `${why} ${what}` : `${what} · not done: ${why}`);
       })
       .finally(() => {
         if (after) after();
