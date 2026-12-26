@@ -372,9 +372,13 @@ try {
     Check ($r.Code -eq 0) "install exit $($r.Code)"
     Check (@(Get-Apps).Count -eq 1 -and @(Get-Apps)[0].DisplayName -eq 'Anyway Route') 'entry in Apps: Anyway Route'
     Check ((Test-Path (Join-Path $startMenu 'Anyway Route.lnk')) -and (Get-Task) -and @(Get-Rules).Count -eq 2 -and -not (Test-Path $appDir)) 'link, task, two rules, no app'
+    New-Item -ItemType Directory -Force -Path $engineLocal | Out-Null
+    Set-Content -LiteralPath (Join-Path $engineLocal 'output.log') -Value 'the engine said this'
     $r = Invoke-Msi 'uninstall-engine7' @('/x', "`"$eng7`"")
     Check ($r.Code -eq 0) "uninstall exit $($r.Code)"
     Test-Clean 'engine-only removal'
+    Check (Test-Path (Join-Path $engineLocal 'output.log')) "engine-only removal: the engine's log is left, as before"
+    Remove-Item -LiteralPath $engineLocal -Recurse -Force -ErrorAction SilentlyContinue
 
     # ---- from beta.6 ----------------------------------------------------------------------------------------------
     if ($Beta6Msi) {

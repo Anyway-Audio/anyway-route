@@ -321,29 +321,29 @@
                  Value="&quot;$(var.PS)&quot; $(var.PSARGS) -File &quot;[INSTALLFOLDER]anyway-setup.ps1&quot; forget-autostart &quot;[APPFOLDER]&quot;" />
     <CustomAction Id="ForgetAutostart" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="ignore" />
-<?endif?>
 
     <!-- Everything removed (not replaced): what the app and the engine kept for each user goes,
-         except the routes. -->
+         except the routes. The MSI of the engine alone leaves the engine's output log, as before. -->
     <SetProperty Id="ForgetData" Sequence="execute" Before="ForgetData"
                  Value="&quot;$(var.PS)&quot; $(var.PSARGS) -File &quot;[INSTALLFOLDER]anyway-setup.ps1&quot; forget-data" />
     <CustomAction Id="ForgetData" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="ignore" />
+<?endif?>
 
     <InstallExecuteSequence>
       <Custom Action="TaskRemoveRollback" Before="TaskRemove" Condition="!Engine=3 AND (REMOVE~=&quot;ALL&quot; OR &amp;Engine=2 OR REINSTALL~=&quot;ALL&quot; OR REINSTALL&gt;&lt;&quot;Engine&quot;)" />
 <?ifdef AppExe?>
       <Custom Action="TaskRemove" Before="AppStop" Condition="!Engine=3 AND (REMOVE~=&quot;ALL&quot; OR &amp;Engine=2 OR REINSTALL~=&quot;ALL&quot; OR REINSTALL&gt;&lt;&quot;Engine&quot;)" />
       <Custom Action="AppStop" Before="ForgetAutostart" Condition="!App=3 AND (REMOVE~=&quot;ALL&quot; OR &amp;App=2 OR REINSTALL~=&quot;ALL&quot; OR REINSTALL&gt;&lt;&quot;App&quot;)" />
+      <Custom Action="ForgetData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="ForgetAutostart" Before="ForgetData" Condition="&amp;App=2 AND !App=3 AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="WebView2" After="InstallFiles" Condition="&amp;App=3 AND NOT !App=3" />
       <Custom Action="EngineLinkGone" Before="ForgetData" Condition="!Engine=3 AND (REMOVE~=&quot;ALL&quot; OR &amp;Engine=2)" />
       <Custom Action="EngineLinkOn" After="TaskAdd" Condition="(&amp;Engine=3 OR (!Engine=3 AND NOT &amp;Engine=2)) AND NOT (&amp;App=3 OR (!App=3 AND NOT &amp;App=2))" />
       <Custom Action="EngineLinkOff" After="EngineLinkOn" Condition="(&amp;Engine=3 OR (!Engine=3 AND NOT &amp;Engine=2)) AND (&amp;App=3 OR (!App=3 AND NOT &amp;App=2))" />
 <?else?>
-      <Custom Action="TaskRemove" Before="ForgetData" Condition="!Engine=3 AND (REMOVE~=&quot;ALL&quot; OR &amp;Engine=2 OR REINSTALL~=&quot;ALL&quot; OR REINSTALL&gt;&lt;&quot;Engine&quot;)" />
+      <Custom Action="TaskRemove" Before="RemoveFiles" Condition="!Engine=3 AND (REMOVE~=&quot;ALL&quot; OR &amp;Engine=2 OR REINSTALL~=&quot;ALL&quot; OR REINSTALL&gt;&lt;&quot;Engine&quot;)" />
 <?endif?>
-      <Custom Action="ForgetData" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="TaskAddRollback" After="InstallFiles" Condition="(&amp;Engine=3 AND NOT !Engine=3) OR (!Engine=3 AND (REINSTALL~=&quot;ALL&quot; OR REINSTALL&gt;&lt;&quot;Engine&quot;))" />
       <Custom Action="TaskAdd" After="TaskAddRollback" Condition="(&amp;Engine=3 AND NOT !Engine=3) OR (!Engine=3 AND (REINSTALL~=&quot;ALL&quot; OR REINSTALL&gt;&lt;&quot;Engine&quot;))" />
     </InstallExecuteSequence>

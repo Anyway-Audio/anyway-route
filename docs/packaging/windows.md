@@ -54,7 +54,8 @@ ran in the console user's session, as that user). `NOSTART=1` leaves it to the n
 
 Removing it (Settings, Apps, or `msiexec /x`) stops every copy run from that folder, removes
 the task, the rules, the link and the files. Kept: each user's patch, in
-`%APPDATA%\Anyway Route`; with the full MSI the program's output goes too, and a note says so (above).
+`%APPDATA%\Anyway Route`, and with the MSI of the engine alone the program's output (below); with
+the full MSI that goes too, and a note says so (above).
 
 The program's output (with the line `web: http://<address>:8080/ (the routing page by
 address ...)`) goes to `%LOCALAPPDATA%\Anyway Route\output.log`, replaced at each start; its

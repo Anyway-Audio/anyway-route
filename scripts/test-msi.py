@@ -66,7 +66,12 @@ def built(text, app):
 
 
 def faults(text):
-    return faults_of(built(text, False)) + faults_of(built(text, True))
+    out = faults_of(built(text, False)) + faults_of(built(text, True))
+    # docs/packaging/windows.md: only the MSI that has the app removes what was kept for each user.
+    for app in (False, True):
+        if ('Action="ForgetData"' in built(text, app)) != app:
+            out.append(f"what was kept for each user is {'left by the MSI with the app' if app else 'removed by the MSI of the engine alone'}")
+    return out
 
 
 def faults_of(text):
@@ -112,6 +117,8 @@ def main():
         ('Id="MSIRESTARTMANAGERCONTROL" Value="Disable"', 'Id="MSIRESTARTMANAGERCONTROL" Value="0"', "Restart Manager"),
         (again, ')" />', "stopped at a repair"),
         ('<Custom Action="ForgetData" Before="RemoveFiles"', '<Custom Action="ForgetData" After="RemoveFiles"', "before files"),
+        ('<Custom Action="TaskRemove" Before="RemoveFiles"', '<Custom Action="TaskRemove" After="RemoveFiles"', "before files"),
+        ('<Custom Action="TaskRemove" Before="RemoveFiles"', '<Custom Action="ForgetData" After="TaskRemove" /><Custom Action="TaskRemove" Before="RemoveFiles"', "engine alone"),
     ):
         if old not in text:
             found.append(f"not there any more, look at this test: {old}")
