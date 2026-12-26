@@ -581,7 +581,7 @@ impl Way {
                     }
                 };
                 if let Some(ended) = ended {
-                    lock(&ended).push(end);
+                    ended.lock().unwrap().push(end);
                 }
             });
             rx
@@ -638,6 +638,20 @@ impl Way {
     /// From now on an answer takes `ms` at least: half of it there, half back.
     fn there_and_back(&self, ms: u64) {
         self.takes.store(ms / 2, Ordering::Relaxed);
+    }
+
+    /// The phone's connection has ended, and at once: its system sends nothing of it again.
+    fn end_seen(&self) {
+        until("the end is seen", || !self.ended.lock().unwrap().is_empty());
+        assert_eq!(
+            *self.ended.lock().unwrap(),
+            [Err(std::io::ErrorKind::ConnectionReset)]
+        );
+    }
+
+    /// No connection of the phone's has ended.
+    fn none_ended(&self) -> bool {
+        self.ended.lock().unwrap().is_empty()
     }
 
     /// An engine of its own and a phone that has read it over this way.
@@ -714,12 +728,7 @@ fn after_a_pick_without_an_answer_the_engine_is_read_anew() {
     assert_eq!(core.act("unlocked".into(), cell), unanswered());
     let up = |core: &MobileCore| core.devices().iter().any(|r| r.id == id && r.reachable);
     until("the connection is ended", || !up(&core));
-    // At once: the phone's system sends nothing of it again.
-    until("the end is seen", || !lock(&way.ended).is_empty());
-    assert_eq!(
-        *lock(&way.ended),
-        [Err(std::io::ErrorKind::ConnectionReset)]
-    );
+    way.end_seen();
     way.cut_after(None);
     until("it is there again", || up(&core));
     until("it shows what the engine plays", || {
@@ -750,10 +759,7 @@ fn a_name_without_an_answer_is_said_and_not_sent_again() {
             Err(CoreError::Unreachable),
             "{tag}"
         );
-        assert!(
-            lock(&way.ended).is_empty(),
-            "{tag}: a question ends nothing"
-        );
+        assert!(way.none_ended(), "{tag}: a question ends nothing");
         way.cut_after(Some(1));
         // The question left over from before passes, and the new one does not.
         assert_eq!(
@@ -767,12 +773,7 @@ fn a_name_without_an_answer_is_said_and_not_sent_again() {
         std::thread::sleep(Duration::from_millis(500));
         way.cut_after(Some(1));
         assert_eq!(edit(&core, id.clone()), unanswered(), "{tag}");
-        until("the end is seen", || !lock(&way.ended).is_empty());
-        assert_eq!(
-            *lock(&way.ended),
-            [Err(std::io::ErrorKind::ConnectionReset)],
-            "{tag}"
-        );
+        way.end_seen();
         way.cut_after(None);
     }
 }
@@ -812,7 +813,7 @@ fn quick_picks_on_a_slow_way_are_all_made_on_one_connection() {
     let said = presses(&core, &id, 6, 400);
     assert!(said.iter().all(|(r, _)| r.is_ok()), "{said:?}");
     assert_eq!(connection(&core, &id), before);
-    assert!(lock(&way.ended).is_empty());
+    assert!(way.none_ended());
     // Three presses each: on, off, on.
     assert_eq!(played_on(&face, 1).len(), 1);
     assert_eq!(played_on(&face, 2).len(), 1);
@@ -854,7 +855,7 @@ fn a_pick_that_waits_too_long_for_the_ones_before_is_not_made() {
         "{said:?}"
     );
     assert_eq!(connection(&core, &id), before);
-    assert!(lock(&way.ended).is_empty());
+    assert!(way.none_ended());
 }
 
 /// The end of the phone's own send is the one thing that may come late: the engine would send
@@ -879,12 +880,12 @@ fn a_send_to_the_phone_is_ended_even_when_the_way_was_cut() {
     way.cut_after(Some(0));
     core.stop();
     std::thread::sleep(Duration::from_millis(3_500));
-    assert!(lock(&opened).closes.is_empty(), "the way is cut");
+    assert!(opened.lock().unwrap().closes.is_empty(), "the way is cut");
     way.cut_after(None);
     until("the send to the phone is ended", || {
-        !lock(&opened).closes.is_empty()
+        !opened.lock().unwrap().closes.is_empty()
     });
-    assert!(lock(&way.ended).is_empty());
+    assert!(way.none_ended());
     stop.store(true, Ordering::Relaxed);
 }
 
@@ -913,11 +914,7 @@ fn a_listen_without_an_answer_is_said_and_ends_its_connection() {
             if reason.ends_with("no answer from the engine: try again")),
         "{said:?}"
     );
-    until("the end is seen", || !lock(&way.ended).is_empty());
-    assert_eq!(
-        *lock(&way.ended),
-        [Err(std::io::ErrorKind::ConnectionReset)]
-    );
+    way.end_seen();
     way.cut_after(None);
     // What had reached the engine's side already is carried out, and ends with the connection.
     std::thread::sleep(Duration::from_secs(2));
@@ -928,7 +925,7 @@ fn a_listen_without_an_answer_is_said_and_ends_its_connection() {
             .filter(|(_, g, _, _)| *g == Ipv4Addr::LOCALHOST);
         mine.map(|(id, ..)| *id).collect()
     };
-    let o = lock(&opened);
+    let o = opened.lock().unwrap();
     assert!(to_phone(&o).iter().all(|id| o.closes.contains(id)));
     drop(o);
     stop.store(true, Ordering::Relaxed);
