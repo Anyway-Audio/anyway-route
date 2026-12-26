@@ -81,6 +81,61 @@ member's layout and gives JSON; `decodeAnswer` parses it. A Rust test holds the 
 anyway-control-face's own descriptions, page/tests/answers.test.mjs the values against the page's
 former readers. JSON has no NaN: it is written null, with a space before the text to say so.
 
+## Functions
+
+**`foundDevices`.** The devices found that are no engine the page has (`[{host, name}]`): each
+engine's DevicesFound entry (DNS-SD's _ocaws._tcp) that is not a device the page has opened or is
+opening, and each device opened that is not an Anyway device. An entry is an engine's when its
+device ID is one, its URL is one's, or it is at an engine's address and the device IDs cannot tell
+them apart (the entry has none, or an engine there has not been read yet: the served engine finds
+itself at its core listener, another port than the page's). A device found as a Dante device
+(capability bit 16) is `{host, name, dante: true, clock}`, `clock` its PTP clock's identity ("" when
+unknown); it is listed whatever else is at its address.
+
+**`linkDevices`.** What the link sign is asked about: every Anyway engine the page talks to
+(`peers`, their snapshots), the one that served the page (`homeKey`) marked. A name is the matrix's
+(`names`, by key), else the device's own, else its address: never a guess. `seen` (a Map the caller
+keeps) holds what only the page knows: whether a device ever answered, since when it is asked
+(`listened`, the page's running time: Attention), and since when (`now`, Unix ms) one that answered
+no longer does. How long is too long is the core's to say (`waited_ms`: asked with no answer, or
+live and not heard).
+
+**`secondPathAdaptation`.** The adaptation data of a second path to `group:port` for stream `name`:
+the first path's description (`first`, its adaptation data's bytes) with its addresses and its first
+audio port moved there, else a short description (the engine takes the format from the first path;
+docs/aes70.md: "the stored second endpoint's address ... with the rest ... taken from the first
+path's description").
+
+**`secondPathPlan`.** The calls that give subscription `id` a second path to `address`
+(`a.b.c.d:port`): AddEndpoint in its redundant set. A subscription in no set (one made before the
+page put each in its own, or by another controller) is made again in a new set (same stream, label,
+map and on or off), the path added to it, and the old one removed: it joins again. `{ops, remake}`
+or `{error}`.
+
+**`Network.setClockRole`.** Sets engine `key`'s clock role ("auto", "primary" or "backup"). One
+primary and one backup per domain: the engine asked is set first, then any other engine this page
+sees holding that role in the same domain is set to automatic. Set in that order, a failure leaves
+the old holder pinned (two pins, which the page warns of, never none). Each engine's kept role is
+taken as set when its answer comes, before the clock is read again, so a second quick change plans
+from it.
+
+**`nearestCell`.** The crosspoint under a finger: the `button.x` of `table` whose centre is nearest
+to the point (client coordinates), among the cell rows and columns the point falls between; `null`
+outside the body of the grid (over the sticky headers, the row names, or past its edge, as drawn
+after a scroll), and where no crosspoint is within a finger's 44 px. Geometry only: what the cell
+means is the core's.
+
+**`stillChecking`.** After a stop the page's own connections may have timed out, and it makes and
+reads them again. Until each engine that was live before was heard after the wake (that its
+connection still counts as live says nothing: it is left over from before), or a new attempt to
+reach it has failed, what the page knows of its links is not judged: CHECKING_MS, at least and at
+most.
+
+**`gridMoved`.** The rows and columns of `after` that are not where `before` had them: moved, or
+new. None when there was no `before` (the matrix first shown is where it is, and slid under
+nothing). `by` (`{ dx, dy }`): how far the user scrolled in between; a row or column that is where
+that scroll alone puts it (to a px, for the rounding) has not moved.
+
 ## The page's own time
 
 The time the page itself was running and reading, by a beat every BEAT_MS. A page that was

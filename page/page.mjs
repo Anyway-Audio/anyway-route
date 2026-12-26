@@ -643,15 +643,7 @@ export function linkSummary(devices, utcOffsetMin = -new Date().getTimezoneOffse
   return JSON.parse(core.linkSummary(JSON.stringify(devices), utcOffsetMin));
 }
 
-/**
- * What the link sign is asked about: every Anyway engine the page talks to (`peers`, their
- * snapshots), the one that served the page (`homeKey`) marked. A name is the matrix's
- * (`names`, by key), else the device's own, else its address: never a guess. `seen` (a Map
- * the caller keeps) holds what only the page knows: whether a device ever answered, since when
- * it is asked (`listened`, the page's running time: Attention), and since when (`now`, Unix ms)
- * one that answered no longer does. How long is too long is the core's to say (`waited_ms`:
- * asked with no answer, or live and not heard).
- */
+/** What the link sign is asked about (page-code.md, "Functions"). */
 export function linkDevices(peers, homeKey, names, seen, now, listened = now) {
   const list = peers.filter((p) => p.isAnyway !== false);
   const keys = new Set(list.map((p) => p.key));
@@ -875,16 +867,7 @@ export function addressHost(address) {
   return core.addressHost(String(address ?? ""));
 }
 
-/**
- * The devices found that are no engine the page has (`[{host, name}]`): each engine's
- * DevicesFound entry (DNS-SD's _ocaws._tcp) that is not a device the page has opened or is
- * opening, and each device opened that is not an Anyway device. An entry is an engine's when
- * its device ID is one, its URL is one's, or it is at an engine's address and the device IDs
- * cannot tell them apart (the entry has none, or an engine there has not been read yet: the
- * served engine finds itself at its core listener, another port than the page's). A device
- * found as a Dante device (capability bit 16) is `{host, name, dante: true, clock}`, `clock` its
- * PTP clock's identity ("" when unknown); it is listed whatever else is at its address.
- */
+/** The devices found that are no engine the page has (page-code.md, "Functions"). */
 export function foundDevices(list, engines) {
   const all = (x) => JSON.stringify((Array.isArray(x) ? x : []).map(peerSnapshot));
   return JSON.parse(core.foundDevices(all(list), all(engines)));
@@ -953,13 +936,7 @@ export function parseAddress(text) {
   return { group: parts.join("."), port };
 }
 
-/**
- * The adaptation data of a second path to `group:port` for stream `name`: the first path's
- * description (`first`, its adaptation data's bytes) with its addresses and its first audio
- * port moved there, else a short description (the engine takes the format from the first
- * path; docs/aes70.md: "the stored second endpoint's address ... with the rest ... taken from
- * the first path's description").
- */
+/** The adaptation data of a second path (page-code.md, "Functions"). */
 export function secondPathAdaptation(first, name, group, port) {
   let sdp = "";
   try {
@@ -998,13 +975,7 @@ export function secondPathAdaptation(first, name, group, port) {
   return Array.from(ENCODER.encode(`anyway-route-stream 1\nname: ${name}\n\n${sdp}`));
 }
 
-/**
- * The calls that give subscription `id` a second path to `address` (`a.b.c.d:port`):
- * AddEndpoint in its redundant set. A subscription in no set (one made before the page put
- * each in its own, or by another controller) is made again in a new set (same stream, label,
- * map and on or off), the path added to it, and the old one removed: it joins again.
- * `{ops, remake}` or `{error}`.
- */
+/** The calls that give a subscription a second path (page-code.md, "Functions"). */
 export function secondPathPlan(peer, id, address) {
   const at = parseAddress(address);
   if (!at) return { error: "give the second path's address as a.b.c.d:port" };
@@ -3007,12 +2978,7 @@ export class Network {
     }
   }
 
-  /**
-   * After a stop the page's own connections may have timed out, and it makes and reads them again.
-   * Until each engine that was live before was heard after the wake (that its connection still
-   * counts as live says nothing: it is left over from before), or a new attempt to reach it has
-   * failed, what the page knows of its links is not judged: CHECKING_MS, at least and at most.
-   */
+  /** Whether the links are not judged yet, after a stop (page-code.md, "Functions"). */
   stillChecking() {
     const since = this.attention.now() - this.check.at;
     // What fails before FAILED_TELLS_MS says nothing, neither then nor later.
@@ -3294,14 +3260,7 @@ export class Network {
     return this.run(peer, (snap) => orphanPlan(snap, ids), "removing subscriptions that play on no output");
   }
 
-  /**
-   * Sets engine `key`'s clock role ("auto", "primary" or "backup"). One primary and one backup
-   * per domain: the engine asked is set first, then any other engine this page sees holding
-   * that role in the same domain is set to automatic. Set in that order, a failure leaves the
-   * old holder pinned (two pins, which the page warns of, never none). Each engine's kept role
-   * is taken as set when its answer comes, before the clock is read again, so a second quick
-   * change plans from it.
-   */
+  /** Sets an engine's clock role (page-code.md, "Functions"). */
   async setClockRole(key, role) {
     const peer = this.peer(key);
     if (!peer || !peer.reachable || !peer.clock) throw new Error("the page cannot reach that engine now");
@@ -3434,13 +3393,7 @@ export function routable(row, col) {
   return Boolean(row && col) && row.kind === "stream" && col.kind === "output";
 }
 
-/**
- * The crosspoint under a finger: the `button.x` of `table` whose centre is nearest to the point
- * (client coordinates), among the cell rows and columns the point falls between; `null` outside
- * the body of the grid (over the sticky headers, the row names, or past its edge, as drawn after
- * a scroll), and where no
- * crosspoint is within a finger's 44 px. Geometry only: what the cell means is the core's.
- */
+/** The crosspoint under a finger (page-code.md, "Functions"). */
 export function nearestCell(table, x, y) {
   const inside = (r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
   const body = table.querySelector("tbody");
@@ -3495,12 +3448,7 @@ export function gridPlaces(table, of = null) {
   return { rows, cols };
 }
 
-/**
- * The rows and columns of `after` that are not where `before` had them: moved, or new. None
- * when there was no `before` (the matrix first shown is where it is, and slid under nothing).
- * `by` (`{ dx, dy }`): how far the user scrolled in between; a row or column that is where
- * that scroll alone puts it (to a px, for the rounding) has not moved.
- */
+/** The rows and columns of `after` that are not where `before` had them (page-code.md, "Functions"). */
 export function gridMoved(before, after, by = null) {
   const out = { rows: new Set(), cols: new Set() };
   if (!before || !after) return out;
