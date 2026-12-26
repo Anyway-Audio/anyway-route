@@ -79,6 +79,8 @@
 //!   (fine state and flags) changed, and a Say alone for one with something to say without a
 //!   change; nothing is said again while it stays so, however often it is told or ticked.
 
+use crate::entry;
+use crate::line::{self, Area, Level, Line};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
@@ -284,7 +286,7 @@ pub enum SendAction {
     /// A history line; 0 is the engine.
     Say {
         id: u32,
-        line: String,
+        line: Line,
     },
     /// S8: the device states changed; the new set.
     Device {
@@ -341,7 +343,7 @@ struct Send {
     state: SendState,
     /// The fine state and flags last announced with Changed; None = never announced.
     shown: Option<(SendFine, SendFlags)>,
-    lines: Vec<String>,
+    lines: Vec<Line>,
 }
 
 /// S1: the stored format is the one format sent.
@@ -349,17 +351,17 @@ fn supported(f: &Format) -> bool {
     f.encoding == "L24" && f.sample_rate == 48_000 && f.frames_per_packet == 48
 }
 
-fn clock_words(spec: &SendSpec, world: &World) -> String {
+fn clock_words(spec: &SendSpec, world: &World) -> Line {
     if !spec.group.is_multicast() {
         return "timed by its own clock: a send to a unicast address is packet-timed, wired or not"
-            .to_string();
+            .into();
     }
     match spec.clock {
-        SendClock::Ptp { domain } => format!("timed by PTP domain {domain}"),
+        SendClock::Ptp { domain } => entry!(Info, Stream, "timed by PTP domain {}", domain),
         SendClock::Own if !world.wired() => {
-            "timed by its own clock, high latency: the network is not wired, and the start options allow that".to_string()
+            "timed by its own clock, high latency: the network is not wired, and the start options allow that".into()
         }
-        SendClock::Own => "timed by its own clock".to_string(),
+        SendClock::Own => "timed by its own clock".into(),
     }
 }
 
@@ -389,18 +391,22 @@ impl Send {
         self.stream.id
     }
 
-    fn say(&mut self, line: impl Into<String>) {
-        self.lines.push(line.into());
+    fn say(&mut self, line: impl Into<Line>) {
+        self.lines.push(line.into().of(Area::Stream));
     }
 
-    fn set_fine(&mut self, fine: SendFine, line: impl Into<String>) {
+    fn set_fine(&mut self, fine: SendFine, line: impl Into<Line>) {
         if self.state.fine != fine || self.shown.is_none() {
             self.state.fine = fine;
-            self.say(line);
+            self.say(line.into().at(match fine {
+                SendFine::Failed => Level::Error,
+                SendFine::Sending | SendFine::Opening | SendFine::Disabled => Level::Info,
+                _ => Level::Warn,
+            }));
         }
     }
 
-    fn set_flag(&mut self, pick: fn(&mut SendFlags) -> &mut bool, on: bool, line: &str) {
+    fn set_flag(&mut self, pick: fn(&mut SendFlags) -> &mut bool, on: bool, line: &'static str) {
         let flag = pick(&mut self.state.flags);
         if *flag != on {
             *flag = on;
@@ -440,26 +446,28 @@ impl Send {
     }
 
     /// S1, the states before Failed: what stops the send, and the line for it.
-    fn blocked(&self, world: &World) -> Option<(SendFine, String)> {
+    fn blocked(&self, world: &World) -> Option<(SendFine, Line)> {
         let s = &self.stream;
         let f = &s.format;
         if !s.enabled {
-            return Some((SendFine::Disabled, "disabled".to_string()));
+            return Some((SendFine::Disabled, "disabled".into()));
         }
         if self.held {
-            return Some((SendFine::Held, "held: over this device's limit".to_string()));
+            return Some((SendFine::Held, "held: over this device's limit".into()));
         }
         if !supported(f) {
             return Some((
                 SendFine::Unsupported,
-                format!(
+                entry!(
+                    Warn,
+                    Stream,
                     "unsupported format: {} at {} Hz, {} frames a packet; only L24 at 48000 Hz, 48 frames a packet is sent",
-                    f.encoding, f.sample_rate, f.frames_per_packet
+                    line::other(&f.encoding), f.sample_rate, f.frames_per_packet
                 ),
             ));
         }
         if world.link == LinkKind::Absent {
-            return Some((SendFine::NoNetwork, "no network".to_string()));
+            return Some((SendFine::NoNetwork, "no network".into()));
         }
         // S2.
         if !world.wired() && !world.rules.allow_wifi && !s.is_unicast() {
@@ -468,7 +476,7 @@ impl Send {
             } else {
                 "needs a wired network"
             };
-            return Some((SendFine::NeedsWired, line.to_string()));
+            return Some((SendFine::NeedsWired, line.into()));
         }
         // S4.
         if world
@@ -481,7 +489,9 @@ impl Send {
         {
             return Some((
                 SendFine::Conflict,
-                format!(
+                entry!(
+                    Warn,
+                    Stream,
                     "conflict: another origin announces a stream at {}:{}; not sent until another address is picked or that one goes",
                     s.group, s.port
                 ),
@@ -489,19 +499,25 @@ impl Send {
         }
         // S5.
         let Some(channels) = world.source else {
-            return Some((SendFine::NoSource, "no input device".to_string()));
+            return Some((SendFine::NoSource, "no input device".into()));
         };
         if let Some(&beyond) = s.sources.iter().find(|&&n| usize::from(n) > channels) {
             return Some((
                 SendFine::SourceMissing,
-                format!("input {beyond} is picked and the input device has {channels} inputs"),
+                entry!(
+                    Warn,
+                    Stream,
+                    "input {} is picked and the input device has {} inputs",
+                    beyond,
+                    channels
+                ),
             ));
         }
         // S3.
         if matches!(self.spec(world).clock, SendClock::Ptp { .. })
             && world.ptp == PtpState::Unlocked
         {
-            return Some((SendFine::NoClock, "waiting for a PTP clock".to_string()));
+            return Some((SendFine::NoClock, "waiting for a PTP clock".into()));
         }
         None
     }
@@ -548,12 +564,18 @@ impl Send {
     }
 
     /// S6: a death or a stall.
-    fn fail(&mut self, acts: &mut Vec<SendAction>, now: u64, why: String) {
+    fn fail(&mut self, acts: &mut Vec<SendAction>, now: u64, why: Line) {
         self.close(acts, Close::LeaveAnnounced);
         if self.failing.is_none() {
             self.set_fine(
                 SendFine::Failed,
-                format!("failed: {why}; trying again every {} s", RETRY_MS / 1000),
+                entry!(
+                    Error,
+                    Stream,
+                    "failed: {}; trying again every {} s",
+                    why,
+                    RETRY_MS / 1000
+                ),
             );
         }
         self.failing = Some(Some(now.saturating_add(RETRY_MS)));
@@ -598,12 +620,20 @@ fn evaluate(send: &mut Send, world: &World, now: u64, acts: &mut Vec<SendAction>
         let (how, line) = if moved {
             (
                 Close::Withdraw,
-                format!("opening again at {}:{}", spec.group, spec.port),
+                entry!(
+                    Info,
+                    Stream,
+                    "opening again at {}:{}",
+                    spec.group,
+                    spec.port
+                ),
             )
         } else {
             (
                 Close::LeaveAnnounced,
-                format!(
+                entry!(
+                    Info,
+                    Stream,
                     "opening again on the same session and group, {}",
                     clock_words(&spec, world)
                 ),
@@ -637,7 +667,9 @@ fn evaluate(send: &mut Send, world: &World, now: u64, acts: &mut Vec<SendAction>
         }
         Some(_) => {}
         None => {
-            let line = format!(
+            let line = entry!(
+                Info,
+                Stream,
                 "opening to {}:{}, {}",
                 spec.group,
                 spec.port,
@@ -718,7 +750,14 @@ impl SendMachine {
         send.held = self.held.contains(&s.id);
         let old = std::mem::replace(&mut send.stream, s.clone());
         if old.name != s.name {
-            send.say(format!("renamed \"{}\" (was \"{}\")", s.name, old.name));
+            let (now, was) = (line::name(&s.name), line::name(&old.name));
+            send.say(entry!(
+                Info,
+                Stream,
+                "renamed \"{}\" (was \"{}\")",
+                now,
+                was
+            ));
         }
         if (old.group, old.port) != (s.group, s.port) {
             send.say(format!(
@@ -727,7 +766,8 @@ impl SendMachine {
             ));
         }
         if old.sources != s.sources {
-            send.say(format!("now carries inputs {:?}", s.sources));
+            let sources = line::joined(&s.sources, ", ");
+            send.say(entry!(Info, Stream, "now carries inputs [{}]", sources));
         }
         evaluate(send, &self.world, now_ms, &mut acts);
         self.finish(acts)
@@ -838,8 +878,8 @@ impl SendMachine {
         ];
         send.state.sdp = report.sdp;
         let died = match report.died {
-            Some(why) => Some(why),
-            None if !report.open => Some("the runner holds no open path for it".to_string()),
+            Some(why) => Some(Line::from(why)),
+            None if !report.open => Some("the runner holds no open path for it".into()),
             None => None,
         };
         if let Some(why) = died {
@@ -871,7 +911,7 @@ impl SendMachine {
         }
         if rose {
             let s = &send.stream;
-            let line = format!("sending to {}:{}", s.group, s.port);
+            let line = entry!(Info, Stream, "sending to {}:{}", s.group, s.port);
             match send.state.fine {
                 SendFine::Opening => send.set_fine(SendFine::Sending, line),
                 SendFine::Failed => {
@@ -885,7 +925,7 @@ impl SendMachine {
             send.fail(
                 &mut acts,
                 now_ms,
-                format!("no packet left for {} s", STALL_MS / 1000),
+                entry!(Error, Stream, "no packet left for {} s", STALL_MS / 1000),
             );
         }
         self.finish(acts)
@@ -971,7 +1011,12 @@ impl SendMachine {
                 send.fail(
                     &mut acts,
                     now_ms,
-                    format!("no report from the send for {} s", NO_REPORT_MS / 1000),
+                    entry!(
+                        Error,
+                        Stream,
+                        "no report from the send for {} s",
+                        NO_REPORT_MS / 1000
+                    ),
                 );
             }
             if send.failing.is_some() {
@@ -1035,13 +1080,13 @@ impl SendMachine {
             if !send.lines.is_empty() {
                 acts.push(SendAction::Say {
                     id: send.stream.id,
-                    line: std::mem::take(&mut send.lines).join("; "),
+                    line: Line::joined(std::mem::take(&mut send.lines)),
                 });
             }
         }
         let device = self.device_now();
         if device != self.device {
-            let mut lines = Vec::new();
+            let mut lines: Vec<Line> = Vec::new();
             for (state, on, off) in [
                 (
                     DeviceState::NeedsWiredNetwork,
@@ -1055,8 +1100,8 @@ impl SendMachine {
                 ),
             ] {
                 match (self.device.contains(&state), device.contains(&state)) {
-                    (false, true) => lines.push(on),
-                    (true, false) => lines.push(off),
+                    (false, true) => lines.push(Line::from(on).at(Level::Warn)),
+                    (true, false) => lines.push(off.into()),
                     _ => {}
                 }
             }
@@ -1064,7 +1109,7 @@ impl SendMachine {
             acts.push(SendAction::Device { states: device });
             acts.push(SendAction::Say {
                 id: 0,
-                line: lines.join("; "),
+                line: Line::joined(lines).of(Area::Sound),
             });
         }
         acts

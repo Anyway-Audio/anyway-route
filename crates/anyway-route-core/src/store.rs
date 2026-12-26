@@ -85,6 +85,8 @@ pub struct Store {
     /// Saves leave `<file>.previous` alone (an empty start beside a previous copy that could
     /// not be read), until a [`Store::save_change`] succeeds.
     keep_previous: std::cell::Cell<bool>,
+    /// How long the last save took, until it is asked for.
+    pub(crate) took: std::cell::Cell<std::time::Duration>,
     /// A test's save whose rename of the temporary over the file fails.
     #[cfg(test)]
     fail_rename: std::cell::Cell<bool>,
@@ -390,6 +392,7 @@ impl Store {
             frozen_bytes: Default::default(),
             raised: Default::default(),
             keep_previous: Default::default(),
+            took: Default::default(),
             #[cfg(test)]
             fail_rename: Default::default(),
             edited: None,
@@ -625,10 +628,17 @@ impl Store {
     /// life of this Store. In a mode other than Normal it writes nothing and returns Ok: the
     /// patch is kept in memory only.
     pub fn save(&self, patch: &Patch) -> io::Result<()> {
-        use std::io::Write;
         if self.mode != Mode::Normal {
             return Ok(());
         }
+        let began = std::time::Instant::now();
+        let saved = self.write(patch);
+        self.took.set(began.elapsed());
+        saved
+    }
+
+    fn write(&self, patch: &Patch) -> io::Result<()> {
+        use std::io::Write;
         if self.unreadable {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,

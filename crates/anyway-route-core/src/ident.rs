@@ -10,6 +10,9 @@ use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::entry;
+use crate::line::{self, Line};
+
 /// A number that is different on every call and on every run.
 pub fn random_u64() -> u64 {
     static CALLS: AtomicU64 = AtomicU64::new(0);
@@ -57,7 +60,7 @@ fn read_hex(text: &str) -> Option<[u8; 16]> {
 /// when there is none or it does not read, 16 random bytes, written there when `write` (kept
 /// for this run only otherwise). Never in the patch file. The line says what was done, when
 /// something was.
-pub fn device_id(dir: &std::path::Path, write: bool) -> ([u8; 16], Option<String>) {
+pub fn device_id(dir: &std::path::Path, write: bool) -> ([u8; 16], Option<Line>) {
     let path = dir.join(DEVICE_ID_FILE);
     let found = std::fs::read_to_string(&path).ok();
     if let Some(aid) = found.as_deref().and_then(read_hex) {
@@ -74,22 +77,32 @@ pub fn device_id(dir: &std::path::Path, write: bool) -> ([u8; 16], Option<String
     if !write {
         return (
             aid,
-            Some(format!(
-                "device ID: {} ({why}made for this run only: nothing is written beside the patch file)",
-                hex(&aid)
+            Some(entry!(
+                Info,
+                File,
+                "device ID: {} ({}made for this run only: nothing is written beside the patch file)",
+                line::id(hex(&aid)),
+                why
             )),
         );
     }
     let line = match write_whole(&path, format!("{}\n", hex(&aid)).as_bytes()) {
-        Ok(()) => format!(
-            "device ID: {} ({why}made and kept in {})",
-            hex(&aid),
-            path.display()
+        Ok(()) => entry!(
+            Info,
+            File,
+            "device ID: {} ({}made and kept in {})",
+            line::id(hex(&aid)),
+            why,
+            line::path(&path)
         ),
-        Err(e) => format!(
-            "device ID: {} ({why}made, but it cannot be kept in {}: {e}; a new one at each start)",
-            hex(&aid),
-            path.display()
+        Err(e) => entry!(
+            Error,
+            File,
+            "device ID: {} ({}made, but it cannot be kept in {}: {}; a new one at each start)",
+            line::id(hex(&aid)),
+            why,
+            line::path(&path),
+            line::other(e)
         ),
     };
     (aid, Some(line))

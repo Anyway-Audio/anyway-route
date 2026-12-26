@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 use anyway_route_core::core::outputs::{OutputState, SeenOutput, TWICE};
 use anyway_route_core::core::{lock, Shared};
+use anyway_route_core::line::{Area, Level, Line};
 use anyway_route_core::patch::{output_key, KnownOutput, SPEAKERS_BLOCK};
 use anyway_route_core::speakers::SpeakersWere;
 
@@ -477,7 +478,8 @@ impl Outputs {
         let looked = self.system.look();
         let changed = looked.new.is_some();
         if looked.moved {
-            lock(core).say(unix_ms, 0, MOVED);
+            let line = Line::from(MOVED).of(Area::Sound).at(Level::Warn);
+            lock(core).say(unix_ms, 0, line);
         }
         if let Some(look) = looked.new {
             self.look = look.once_each();

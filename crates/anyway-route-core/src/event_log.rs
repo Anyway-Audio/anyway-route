@@ -43,6 +43,8 @@
 //! peer, as the face was given them; for the others the engine itself, named `patch-file` for a
 //! change read from the patch file. AnywayEngine's GetEvents carries `who`.
 
+use crate::entry;
+use crate::line::{self, Area, Line};
 use std::collections::VecDeque;
 
 /// The version of the kinds' numbering.
@@ -177,6 +179,29 @@ impl Kind {
                 )
             }
             Kind::Clock { event } => event.text(),
+        }
+    }
+
+    /// Its text with the private parts marked.
+    pub fn line(&self) -> Line {
+        match self {
+            Kind::RouteChanged { change, what } => {
+                // `what` is "send" or "subscription" and the name.
+                let (kind, name) = what.split_once(' ').unwrap_or(("", what));
+                let kind = ["send", "subscription"].into_iter().find(|k| *k == kind);
+                let name = line::name(name.trim_matches('"'));
+                entry!(Info, Control, "{} \"{}\": {}", kind, name, change.words())
+            }
+            Kind::LeaderChanged { from, to } => {
+                let from = from.as_deref().unwrap_or("none");
+                let (from, to) = (line::id(from), line::id(to));
+                entry!(Warn, Clock, "PTP leader changed from {} to {}", from, to)
+            }
+            Kind::Clock { event } => event.line(),
+            Kind::EngineStarted | Kind::EngineStopping | Kind::ClockRoleSet { .. } => {
+                Line::ours(&self.text()).of(Area::Clock)
+            }
+            Kind::AlertRaised { .. } | Kind::AlertCleared { .. } => self.text().into(),
         }
     }
 }

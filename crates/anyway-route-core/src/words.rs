@@ -22,6 +22,9 @@
 //! meant to be shown with one decimal. Names go in as they are: nothing here cleans them, so what is made here
 //! is set as text on a screen, never as HTML.
 
+use crate::entry;
+use crate::line::{self, Line};
+
 /// What a detail is. More kinds can follow; one that is not known makes the whole sentence unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -345,11 +348,16 @@ impl Said {
     /// message's. One pass over the sentence: what a detail holds is never looked at again, so a
     /// device named `{by}` reads as that.
     pub fn english(&self) -> Option<String> {
+        self.line().map(String::from)
+    }
+
+    /// The same as a line of the log: the names, identities and addresses in it are marked.
+    pub fn line(&self) -> Option<Line> {
         let m = message(self.message)?;
         if !m.takes(&self.details) {
             return None;
         }
-        let mut out = String::with_capacity(m.english.len() + 32);
+        let mut out = Line::ours("");
         let mut rest = m.english;
         while let Some((before, after)) = rest.split_once('{') {
             let (place, after) = after.split_once('}')?;
@@ -359,18 +367,25 @@ impl Said {
             if !how.suits(m.places[slot].kind) {
                 return None;
             }
-            out.push_str(before);
+            out = out.followed_by(Line::ours(before));
             let here = self.details.iter().filter(|d| usize::from(d.slot) == slot);
             for (i, d) in here.enumerate() {
                 if i > 0 {
-                    out.push_str(", ");
+                    out = out.followed_by(Line::ours(", "));
                 }
-                out.push_str(&how.write(d));
+                let text = how.write(d);
+                out = out.followed_by(match d.kind {
+                    k if k == Kind::Name as u8 => entry!(Info, Engine, "{}", line::name(text)),
+                    // A PTP domain is a literal too, and nobody's.
+                    k if k == Kind::Literal as u8 && text.parse::<u8>().is_err() => {
+                        entry!(Info, Engine, "{}", line::id(text))
+                    }
+                    _ => Line::ours(&text),
+                });
             }
             rest = after;
         }
-        out.push_str(rest);
-        Some(out)
+        Some(out.followed_by(Line::ours(rest)))
     }
 
     fn new(message: u16) -> Said {

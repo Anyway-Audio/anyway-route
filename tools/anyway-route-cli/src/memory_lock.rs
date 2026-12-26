@@ -15,19 +15,18 @@
 
 /// Locks what the program uses and will use. The line to say when it is not locked.
 #[cfg(target_os = "linux")]
-pub fn in_place() -> Option<String> {
+pub fn in_place() -> Option<&'static str> {
     if may_lock_without_limit() && lock_on_use() {
         return None;
     }
     Some(
-        "memory: not locked; the sound may break up if this computer runs short of memory (docs/service.md)"
-            .to_string(),
+        "memory: not locked; the sound may break up if this computer runs short of memory (docs/service.md)",
     )
 }
 
 /// Elsewhere nothing is locked, nor said: no other system locks what is in use in one call.
 #[cfg(not(target_os = "linux"))]
-pub fn in_place() -> Option<String> {
+pub fn in_place() -> Option<&'static str> {
     None
 }
 

@@ -65,6 +65,8 @@
 //! clock keeps HISTORY_POINTS of 80 bytes (about 23.4 KiB) once. A point is taken once a second,
 //! and costs one step for each subscription.
 
+use crate::entry;
+use crate::line::{self, Area, Line};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dropouts::Counts;
@@ -458,6 +460,42 @@ impl AlertKind {
         }
     }
 
+    /// Where the log files it.
+    fn area(self) -> Area {
+        match self {
+            AlertKind::ClockUnlocked
+            | AlertKind::LeaderChanged
+            | AlertKind::SyncLost
+            | AlertKind::LeaderThrashing
+            | AlertKind::MasterContested
+            | AlertKind::LeaderStepped
+            | AlertKind::PathDelayJumped
+            | AlertKind::ClockRoleChanged
+            | AlertKind::PtpExcessTraffic
+            | AlertKind::StepHeld
+            | AlertKind::LeaderRefused => Area::Clock,
+            AlertKind::PatchRecovered
+            | AlertKind::PatchUnreadable
+            | AlertKind::PatchEdited
+            | AlertKind::PatchNotSaved
+            | AlertKind::ChangesNotKept
+            | AlertKind::Pinned => Area::File,
+            AlertKind::StreamsSeenFull
+            | AlertKind::DevicesFoundFull
+            | AlertKind::KeysNotAnnounced
+            | AlertKind::SameDeviceId => Area::Discovery,
+            AlertKind::OtherSystem
+            | AlertKind::SystemDomain
+            | AlertKind::SlowHeartbeat
+            | AlertKind::RegistryRefuses => Area::Control,
+            AlertKind::SoundGivenUp
+            | AlertKind::OutputAway
+            | AlertKind::OutputFailed
+            | AlertKind::SparePlays => Area::Sound,
+            _ => Area::Stream,
+        }
+    }
+
     /// Words for people.
     fn words(self) -> &'static str {
         match self {
@@ -611,6 +649,25 @@ impl Alert {
     pub fn level(&self) -> Level {
         self.kind.level()
     }
+
+    /// As the log keeps it, after `before`. Of a sentence with no number yet the kind's own words
+    /// are shown, and the rest, which may name anybody, is private as a whole.
+    pub fn line(&self, before: &'static str) -> Line {
+        let line = self.said.as_ref().and_then(Said::line).unwrap_or_else(|| {
+            let words = self.kind.words();
+            match self.text.strip_prefix(words) {
+                Some(rest) => entry!(Info, Engine, "{}{}", words, line::other(rest)),
+                None => self.text.clone().into(),
+            }
+        });
+        let line = entry!(Info, Engine, "{}{}", before, line);
+        let level = match self.level() {
+            Level::Fail => line::Level::Error,
+            Level::Warn => line::Level::Warn,
+            Level::Info => line::Level::Info,
+        };
+        line.at(level).of(self.kind.area())
+    }
 }
 
 /// A link's grade, as the page shows it.
@@ -676,6 +733,12 @@ impl ClockEvent {
     pub fn text(&self) -> String {
         let (kind, said) = self.alert();
         Says::numbered(kind, said).text
+    }
+
+    /// The same as a line: the clocks' identities marked.
+    pub fn line(&self) -> Line {
+        let line = self.alert().1.line().unwrap_or_else(|| self.text().into());
+        line.at(line::Level::Warn).of(Area::Clock)
     }
 
     fn alert(&self) -> (AlertKind, Said) {
