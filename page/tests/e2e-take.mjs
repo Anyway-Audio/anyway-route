@@ -580,7 +580,12 @@ export async function takes(browser, t) {
   await page.cell("Stage 1", col(C, 1));
   await page.says("Take 1");
   await sleep(900);
-  C.child.kill("SIGSTOP");
+  // It answers whether it is there, and then not to the call: lost on its way.
+  await browser.evaluate(`(() => {
+    const real = WebSocket.prototype.send;
+    let its = null;
+    WebSocket.prototype.send = function (d) { if (this === its) return; if (!its && this.url.includes(':${C.web}/')) its = this; real.call(this, d); };
+  })()`);
   await page.press();
   await sleep(1000);
   await page.press();
@@ -768,7 +773,9 @@ export async function takes(browser, t) {
     await page.says("Take 1");
     await browser.evaluate(`(() => {
       const real = WebSocket.prototype.send, held = [];
-      WebSocket.prototype.send = function (d) { if (this.url.includes(':${C.web}/')) held.push([this, new Uint8Array(d).slice()]); else real.call(this, d); };
+      // The first is the question whether it answers.
+      let asked = false;
+      WebSocket.prototype.send = function (d) { if (this.url.includes(':${C.web}/') && (asked || !(asked = true))) held.push([this, new Uint8Array(d).slice()]); else real.call(this, d); };
       window.__go = () => { WebSocket.prototype.send = real; for (const [w, d] of held) real.call(w, d); return held.length; };
     })()`);
     await sleep(900);

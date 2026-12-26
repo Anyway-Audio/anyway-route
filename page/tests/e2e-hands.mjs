@@ -273,7 +273,8 @@ export async function hands(browser, t) {
     await browser.keyUp("Control");
     await sleep(500);
     const words = await ev(`window.__words`);
-    ok(same(words, ["Locked"]) && same(every(), ["Mix 1", "off", "Vox 1", "off", "off", "off"]), `held key: Ctrl+Enter with the focus on the button takes, and it stays Locked (${js(words)})`);
+    await until("both taken", () => set(ca, 1) === "Mix 1" && set(cb, 1) === "Vox 1").catch(() => {});
+    ok(same(words, ["Locked"]) && same(every(), ["Mix 1", "off", "Vox 1", "off", "off", "off"]), `held key: Ctrl+Enter with the focus on the button takes, and it stays Locked (${js([words, every()])})`);
     // The Ctrl key comes down before Enter is let go: that is still let go.
     await lockTo(browser, "locked");
     await sleep(900);

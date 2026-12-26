@@ -2932,6 +2932,8 @@ export class Peer {
   }
 }
 
+/** How long nothing is heard of a device that was asked before a plan is given up (Network.heard; and 0.1 s). */
+const ANSWER_MS = 1400;
 /** How long a plan waits, after its calls, for the endpoints they changed to be raised. */
 const SETTLE_MS = 1500;
 // How long a device has to say its role (GetDeviceRole) before it is taken to have none.
@@ -2946,8 +2948,9 @@ const STILL_WAITING = "still waiting for the engine to say what it did; tap agai
  * hosts (localEngineUrl) are opened, besides the engine that served the page.
  */
 export class Network {
-  constructor({ homeUrl, extraUrls = [], ignoredUrls = [], glue, WebSocketImpl, now, onChange, onLevels = null, settleMs = SETTLE_MS, roleMs = ROLE_MS }) {
+  constructor({ homeUrl, extraUrls = [], ignoredUrls = [], glue, WebSocketImpl, now, onChange, onLevels = null, settleMs = SETTLE_MS, answerMs = ANSWER_MS, roleMs = ROLE_MS }) {
     this.settleMs = settleMs;
+    this.answerMs = answerMs;
     this.roleMs = roleMs;
     this.glue = glue;
     this.WebSocketImpl = WebSocketImpl;
@@ -3178,16 +3181,48 @@ export class Network {
     return job;
   }
 
+  /**
+   * Whether the device answers now, asked what changes nothing (a refusal is an answer too). What is
+   * sent on a link that is down is carried out when it is back, long after it was given up; and
+   * what another controller did before the answer is known when it comes.
+   */
+  async heard(peer) {
+    let timer;
+    const from = this.now();
+    // On a slow way it waits its turn behind other calls: as long as anything is heard, it is there.
+    const quiet = () => this.now() - Math.max(from, peer.lastWord ?? 0) >= this.answerMs;
+    const late = new Promise((r) => {
+      // A busy page hears what has come before it looks a second time.
+      const look = (was) => (was && quiet() ? r(false) : (timer = setTimeout(look, 100, quiet())));
+      look(false);
+    });
+    const asked = peer.callOn(DEVICE_MANAGER, "GetOperationalState", []).then(() => true, (e) => !/^no answer/.test(e?.message));
+    const yes = await Promise.race([asked, late]);
+    clearTimeout(timer);
+    return yes;
+  }
+
   async runNow(peer, makePlan, pending) {
-    if (!peer.reachable) throw new Error("the page cannot reach that engine now");
-    const plan = makePlan(peer.snapshot());
-    if (plan.error) throw new Error(plan.error);
+    const away = "the page cannot reach that engine now";
+    if (!peer.reachable) throw new Error(away);
     peer.pending = pending;
     peer.error = "";
     this.onChange();
-    const before = new Set((peer.endpoints ?? []).map((e) => e.IDInternal));
+    let sent = false;
     try {
-      for (const op of plan.ops) await peer.call(op.method, op.args);
+      if (!(await this.heard(peer))) {
+        // Connected again, it is read again: what it was last heard to play is no word of now.
+        peer.connectAgain();
+        throw new Error("no answer: nothing was sent");
+      }
+      if (!peer.reachable) throw new Error(away);
+      const plan = makePlan(peer.snapshot());
+      if (plan.error) throw new Error(plan.error);
+      const before = new Set((peer.endpoints ?? []).map((e) => e.IDInternal));
+      for (const op of plan.ops) {
+        sent = true;
+        await peer.call(op.method, op.args);
+      }
       // The next plan is made from endpoints that show all this one did, whenever their change
       // comes (before the last answer or after it). If they do not in time, none is made.
       if (plan.ops.length) {
@@ -3198,12 +3233,20 @@ export class Network {
         }
       }
     } catch (err) {
-      peer.error = refusalText(err && err.message);
-      throw err;
+      if (!sent) throw err;
+      let why = err;
+      // Given up: nothing that waits behind it is sent on that connection. What is on its way may
+      // still be carried out: the device says so when it is read again.
+      if (/^no answer/.test(err?.message)) {
+        peer.connectAgain();
+        why = new Error("No answer: it may have been made. Look before you press again.");
+      }
+      peer.error = refusalText(why && why.message);
+      throw why;
     } finally {
       peer.pending = "";
       // The states may not have been raised yet: read them now.
-      peer.readMember("states");
+      if (sent) peer.readMember("states");
       this.onChange();
     }
   }
@@ -5405,7 +5448,10 @@ function start() {
     say(`${what} …`);
     promise
       .then((r) => say(`${what} · ${typeof r === "string" && r ? r : "done"}`))
-      .catch((err) => say(`${what} · not done: ${refusalText(err && err.message)}`))
+      .catch((err) => {
+        const why = refusalText(err && err.message);
+        say(`${what} · ${why.startsWith("No answer") ? "" : "not done: "}${why}`);
+      })
       .finally(() => {
         if (after) after();
         queueDraw();

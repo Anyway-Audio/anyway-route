@@ -25,6 +25,9 @@ listed at its end.
   anew, another device at the same address (known by its device ID). When part of a take fails, the
   page says which, why, and what plays now.
 - **A grey Take says why**, and no device holds the others for more than 10 s.
+- **What was not taken is not carried out later.** A device whose link was lost for some seconds
+  carried out a given-up take or press when it was back, over whatever was set meanwhile. It is asked
+  first whether it answers; if it does not within 1.5 s, nothing is sent, and that is said.
 - **A key held down is one press**: Enter held on a crosspoint switched the route on and off again
   and again.
 - What takes an edit out is said: somebody else's change ("changed since"), or that it is done

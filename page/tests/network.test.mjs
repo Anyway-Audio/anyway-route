@@ -93,7 +93,9 @@ class FakeEngine {
   call(ono, method, args) {
     const id = this.next++;
     this.calls.push({ id, ono, method, args });
-    if (this.serve) this.serve(id, method, args);
+    // The question before a plan (Network.heard) is answered at once, but by a silent device.
+    if (method === "GetOperationalState" && !this.silent) this.push({ type: "answer", request: id, ok: true });
+    else if (this.serve) this.serve(id, method, args);
     return id;
   }
   push(...changes) {
@@ -194,6 +196,39 @@ function tellStates(fake, aid = NO_AID, not = "") {
   }
 }
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test("nothing is sent to a device that does not answer, and a plan is made after its answer", async () => {
+  const net = new Network({ homeUrl: "ws://127.0.0.1:1/", glue, WebSocketImpl: class {}, now: () => performance.now(), onChange: () => {}, answerMs: 250 });
+  made.push(net);
+  const fake = FakeEngine.last;
+  const peer = net.peer(net.homeKey);
+  fake.push({ type: "state", state: "live" });
+  peer.drive();
+  let planned = 0;
+  const plan = () => ((planned += 1), { ops: [{ method: "Try", args: [] }] });
+  const tried = () => fake.calls.filter((c) => c.method === "Try").length;
+  fake.silent = true;
+  let ended = 0;
+  peer.connectAgain = () => (ended += 1);
+  await assert.rejects(net.runNow(peer, plan, "a route"), /^Error: no answer: nothing was sent$/);
+  assert.deepEqual([planned, tried(), ended, peer.pending], [0, 0, 1, ""]);
+  // A slow way: the answer waits behind others, and those are heard meanwhile.
+  peer.connectAgain = () => assert.fail("a connection that is heard is not ended");
+  const words = setInterval(() => (peer.lastWord = performance.now()), 50);
+  const slow = net.runNow(peer, () => ({ ops: [] }), "a route");
+  await new Promise((r) => setTimeout(r, 700));
+  clearInterval(words);
+  fake.push({ type: "answer", request: fake.calls.at(-1).id, ok: true });
+  peer.drive();
+  await slow;
+  peer.connectAgain = () => (ended += 1);
+  // It answers; its call is given up: the connection ends, and nothing more is sent on it.
+  fake.silent = false;
+  fake.serve = (id) => fake.push({ type: "answer", request: id, ok: false, error: "no answer within the command timeout" });
+  const two = () => ((planned += 1), { ops: [{ method: "Try", args: [] }, { method: "Try", args: [] }] });
+  await assert.rejects(net.runNow(peer, two, "a route"), /^Error: No answer: it may have been made\. Look before you press again\.$/);
+  assert.deepEqual([planned, tried(), ended], [1, 1, 2]);
+});
 
 test("an older GetStates answer never overwrites a newer States change in the same batch", () => {
   const { peer, fake } = livePeer();

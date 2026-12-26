@@ -134,6 +134,12 @@ What it does is the core's (`view::take`): the page draws it and tells it of pre
   (`Take::plan`, `Take::devices`). An edit that is not as the list said it at the press is left out. The calls are those a
   single route is made with, which every engine has: an engine that refuses one after another was done has taken part of it,
   and the list says which outputs play what.
+- Before any plan is made the device is asked a question that changes nothing (`Network.heard`), and
+  given up when nothing at all is heard of it for 1.5 s (on a slow way the answer waits behind
+  others): with no answer nothing is sent, so nothing is carried out when a lost link is
+  back. The plan is made after the answer, from all that was changed before it. A call that is given
+  up ends the connection; what was on its way may still be carried out (a
+  browser cannot take it back): that is said, and the device, read anew, says what is so.
 - Until a device that was reconnected has said again who it is and its states (`Peer.unread`), its
   snapshot says `endpointsStale`: no plan is made from what the device before it said.
 - `beat` tells the core the page's time and the wall's every second, and before any press is heard:
