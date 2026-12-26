@@ -192,8 +192,9 @@ struct Run {
     /// system lists it: `eth0`, `en0`, `Ethernet`); AES70 listens on it too. By name, the
     /// engine takes the interface's address and follows it when it changes (a DHCP renewal, a
     /// link-local fallback), starting again on the new one. `auto` (the default): the program
-    /// chooses one at start (a wired one first, then the one the default route leaves by; never
-    /// a container's, a VPN's or loopback), says which, and follows it by its name
+    /// chooses one at start (a wired one first, then the one the default route leaves by; one with
+    /// only a link-local address last; never a container's, a VPN's or loopback), says which, and
+    /// follows it by its name
     #[arg(long, value_parser = interface::parse, default_value = "auto")]
     interface: InterfaceArg,
     /// At start, wait this long for the --interface address to be there (a machine starting

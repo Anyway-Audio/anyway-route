@@ -212,9 +212,10 @@ pub fn may_be_chosen(name: &str, address: Ipv4Addr) -> bool {
 }
 
 /// The interface to use when `--interface` is not given, of those in `listing`: of the ones that
-/// [`may_be_chosen`], a wired one first (audio wants a cable), then the one the machine's
-/// default route leaves by (`default_route`, the address it would send from), then a routable
-/// address before a link-local one, then the system's order. None when no interface may be.
+/// [`may_be_chosen`], one with a routable address before one with a link-local one only (a port
+/// with nothing on it has that, on Windows), then a wired one (audio wants a cable), then the one
+/// the machine's default route leaves by (`default_route`, the address it would send from), then
+/// the system's order. None when no interface may be.
 pub fn choose(
     listing: &[(String, Ipv4Addr)],
     wired: impl Fn(Ipv4Addr) -> bool,
@@ -224,7 +225,7 @@ pub fn choose(
         .iter()
         .enumerate()
         .filter(|(_, (n, a))| may_be_chosen(n, *a))
-        .min_by_key(|(i, (_, a))| (!wired(*a), default_route != Some(*a), a.is_link_local(), *i))
+        .min_by_key(|(i, (_, a))| (a.is_link_local(), !wired(*a), default_route != Some(*a), *i))
         .map(|(_, (n, a))| (n.clone(), *a))
 }
 
@@ -235,8 +236,9 @@ pub const AUTO_MISSING_MS: u64 = 30_000;
 /// chosen has come (a machine that came up on Wi-Fi and is cabled later, a dock plugged in, a
 /// USB adapter whose address comes after Wi-Fi's at boot), and says when to move to it: when
 /// [`choose`] now picks another interface and either it is wired and the one in use is not, or
-/// the one in use has had no address for [`AUTO_MISSING_MS`]. Two looks running must agree on
-/// it, as for an address change.
+/// the one in use has had no address for [`AUTO_MISSING_MS`]. A link-local address counts as none
+/// beside another interface's routable one, and is moved to only after that time where the one in
+/// use has none. Two looks running must agree on it, as for an address change.
 #[derive(Debug, Default)]
 pub struct Rechoose {
     pending: Option<String>,
@@ -258,18 +260,23 @@ impl Rechoose {
         best: Option<(String, Ipv4Addr)>,
         best_wired: bool,
     ) -> Option<(String, Ipv4Addr)> {
-        let current_wired = held.map(|(_, wired)| wired);
-        match current_wired {
-            Some(_) => self.missing_since = None,
-            None => {
+        let best_real = best.as_ref().is_some_and(|(_, a)| !a.is_link_local());
+        match held {
+            Some((a, _)) if !(a.is_link_local() && best_real) => self.missing_since = None,
+            _ => {
                 self.missing_since.get_or_insert(now_ms);
             }
         }
+        let cabled = best_wired
+            && match held {
+                Some((_, wired)) => !wired,
+                None => best_real,
+            };
         let gone = self
             .missing_since
             .is_some_and(|t| now_ms.saturating_sub(t) >= AUTO_MISSING_MS);
         let better = match &best {
-            Some((n, _)) if n != current => (best_wired && current_wired != Some(true)) || gone,
+            Some((n, _)) if n != current => cabled || gone,
             _ => false,
         };
         if !better {

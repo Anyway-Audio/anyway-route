@@ -178,6 +178,13 @@ listed at its end.
 - The page draws its matrix once its own device is read: the first column no longer comes in
   before the others under a finger.
 
+### Changed: a network port with nothing on it is not chosen
+
+- With no `--interface`, a network card that has only a 169.254 address (no cable, or no DHCP server)
+  is used only when no other card has a real one. Two computers on one cable go on finding each
+  other. Started on such a port, the engine moves to the card that gets a real address, after 30 s;
+  a cable that brings a real address is changed over to at once, as before.
+
 ### Fixed: the phone app, a pick after one that got no answer
 
 - When an engine did not answer a pick in time, the next pick could be taken by the engine and still
