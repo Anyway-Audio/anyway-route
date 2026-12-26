@@ -126,6 +126,9 @@ struct Rig {
     others: Vec<(usize, Option<Card>)>,
     /// What each thread had waited for a processor when it began.
     began: std::collections::BTreeMap<std::ffi::OsString, u64>,
+    /// The longest a pause here lasted beyond its time, in ms: a machine that wakes late, as
+    /// GitHub's Macs do, wakes the sender late too, and then the sound has gaps by itself.
+    overslept_ms: u64,
 }
 
 impl Rig {
@@ -144,15 +147,20 @@ impl Rig {
             first,
             others,
             began: waits(),
+            overslept_ms: 0,
         }
     }
 
     /// `ms` of silence, where `most` may be: more is a fault, unless a thread had to wait for a
-    /// processor meanwhile.
+    /// processor meanwhile, or the machine woke one late.
     fn silent(&self, ms: usize, most: usize, what: &str) {
         let waited = waited_ms(&self.began);
-        if ms > most && waited >= WAITED_MS {
-            eprintln!("NOT JUDGED: {what}: {ms} ms silent; a thread waited {waited} ms");
+        let late = self.overslept_ms;
+        if ms > most && waited.max(late) >= WAITED_MS {
+            eprintln!(
+                "NOT JUDGED: {what}: {ms} ms silent; a thread waited {waited} ms, a pause was \
+                 {late} ms too long"
+            );
             return;
         }
         assert!(ms <= most, "{what}: {ms} ms silent, of {most}");
@@ -174,7 +182,10 @@ impl Rig {
             self.runner.collect();
             let reports = self.runner.reports(local_now_ns());
             seen.extend(reports.into_iter().map(|(_, r)| r));
+            let slept = std::time::Instant::now();
             std::thread::sleep(Duration::from_millis(5));
+            let over = slept.elapsed().as_millis() as u64;
+            self.overslept_ms = self.overslept_ms.max(over.saturating_sub(5));
         }
         for r in &seen {
             assert_eq!(r.failed, None);
